@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<g transform="rotate(-10 20 24)"><rect x="6" y="12" width="28" height="24" fill="#FFFFFF" stroke="#8C99A8" stroke-width=".8"/><rect x="8.5" y="14.5" width="23" height="16" fill="#F5C95E"/></g><rect x="14" y="10" width="28" height="26" fill="#FFFFFF" stroke="#8C99A8" stroke-width=".8"/><rect x="16.5" y="12.5" width="23" height="17" fill="#86C8F5"/><path d="M16.5 29.5l7-7 5 4 4-3 7 6z" fill="#3E9B3A"/><circle cx="35" cy="17" r="2.2" fill="#FFF3B0"/>
+</svg>

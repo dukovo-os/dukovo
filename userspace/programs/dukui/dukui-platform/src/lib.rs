@@ -20,9 +20,15 @@
 //! platform's [`Presenter`], which it takes from the platform once
 //! ([`Platform::presenter`]); an app with no render thread hands whole
 //! frames to [`Platform::present`] instead.
+//!
+//! What a window holds for the screen reader comes as AccessKit's
+//! updates ([`Platform::access`]), which a platform writes as version 2
+//! of the reader's format while a reader listens; what the reader asks
+//! of a node comes back as AccessKit's requests ([`Event::Act`]).
 
 #![forbid(unsafe_code)]
 
+mod access;
 pub mod event_loop;
 pub mod headless;
 pub mod keys;
@@ -35,6 +41,7 @@ use std::io;
 use std::os::fd::BorrowedFd;
 use std::time::{Duration, Instant};
 
+pub use access::{PIECE_MOST, WHOLE_MOST};
 pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
@@ -377,6 +384,25 @@ pub enum Event {
     AboutToShow(WindowId),
     /// The show the last [`Event::AboutToShow`] foretold will not come.
     ShowCanceled(WindowId),
+    /// A screen reader listens to the window's tree, or no longer does.
+    /// The app describes the window only while one does
+    /// ([`Platform::access`]), and its first update after one begins to
+    /// listen holds the whole tree.
+    TreeWanted {
+        /// The window.
+        window: WindowId,
+        /// Whether a reader listens now.
+        wanted: bool,
+    },
+    /// The screen reader asks something of a node of the window, as
+    /// AccessKit names it: the node, the action, and what it is done
+    /// with, read from the reader's words as a person's typing is.
+    Act {
+        /// The window.
+        window: WindowId,
+        /// What is asked.
+        request: accesskit::ActionRequest,
+    },
 }
 
 /// Why the platform could not do what was asked.
@@ -482,6 +508,21 @@ pub trait Platform {
     /// When the window is not open.
     fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError>;
 
+    /// Asks the window server for a window of `size` points. The server
+    /// answers with a configure, which may give another size: the window
+    /// keeps the size it is configured with, and draws for that.
+    ///
+    /// A platform that cannot ask says so, and a window that is told no
+    /// size keeps the one it has.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open, the window server is gone, or the
+    /// platform cannot ask for a size.
+    fn resize(&mut self, _window: WindowId, _size: Size) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a request for a window's size"))
+    }
+
     /// Has the pointer show as `shape` while it is over the window.
     ///
     /// # Errors
@@ -499,6 +540,23 @@ pub trait Platform {
     /// the window server is gone, or the render thread took the
     /// presenter.
     fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError>;
+
+    /// Hands over what the window holds, for the screen reader: an update
+    /// of its tree, with the nodes that changed. It goes to the reader
+    /// while one listens ([`Event::TreeWanted`]); an update that holds the
+    /// tree's information (`tree`) holds the whole tree, and is the one
+    /// the reader is sent first, the updates before it being dropped, as
+    /// are those while nobody listens.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open, no file can be made for the update,
+    /// or the window server is gone.
+    fn access(
+        &mut self,
+        window: WindowId,
+        update: accesskit::TreeUpdate,
+    ) -> Result<(), PlatformError>;
 
     /// Gives the render thread the presenter, through which it draws and
     /// commits every window's frames from then on; the platform then

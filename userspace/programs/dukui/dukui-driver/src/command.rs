@@ -14,9 +14,17 @@ use window_protocols::test_input::Axis;
 
 use crate::driver::{Driver, Error};
 use crate::keys::{self, Chord};
+use crate::tree::{self, Found};
 
 /// How long `wait` waits if it is given no time.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Where a window's geometry starts on the desktop, in logical pixels:
+/// x and y.
+type Corner = (i32, i32);
+
+/// How long the window server has to send a window's tree.
+const TREE_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The pointer's buttons `click` knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +59,21 @@ pub enum Command {
         app_id: String,
         /// How long to wait for it.
         patience: Duration,
+    },
+    /// Say each node of the windows' trees of a role and a name.
+    Find {
+        /// The role, as the tree spells it (`button`).
+        role: String,
+        /// The name, whole.
+        name: String,
+    },
+    /// Move the pointer to the middle of the first node of a role and a
+    /// name, and click it.
+    ClickOn {
+        /// The role, as the tree spells it.
+        role: String,
+        /// The name, whole.
+        name: String,
     },
     /// Press each chord in turn.
     Keys(Vec<Chord>),
@@ -106,6 +129,10 @@ impl Command {
                     .map_err(|_| format!("`{seconds}` is more seconds than a wait can last"))?;
                 Ok(Command::Wait { app_id: (*app_id).to_owned(), patience })
             }
+            ["find"] | ["find", _] => Err("`find` needs a role and a name".to_owned()),
+            ["find", role, name @ ..] => {
+                Ok(Command::Find { role: (*role).to_owned(), name: name.join(" ") })
+            }
             ["keys"] => Err("`keys` needs at least one key".to_owned()),
             ["keys", chords @ ..] => {
                 let chords = chords.iter().map(|chord| keys::chord(chord));
@@ -124,6 +151,9 @@ impl Command {
                 "middle" => Button::Middle,
                 other => return Err(format!("`{other}` is not a button: left, right or middle")),
             })),
+            ["click", role, name @ ..] => {
+                Ok(Command::ClickOn { role: (*role).to_owned(), name: name.join(" ") })
+            }
             ["scroll", direction] => scroll(direction, "1"),
             ["scroll", direction, clicks] => scroll(direction, clicks),
             ["tell", name, line @ ..] if !line.is_empty() => {
@@ -208,27 +238,91 @@ pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
             lines.iter().try_for_each(|line| writeln!(out, "{line}")).map_err(|e| e.to_string())
         }
         Command::Wait { app_id, patience } => wait(&mut connect()?, &app_id, patience, out),
-        Command::Keys(chords) => send(connect()?, |input| {
+        Command::Find { role, name } => {
+            let lines = find_lines(&mut connect()?, &role, &name)?;
+            lines.iter().try_for_each(|line| writeln!(out, "{line}")).map_err(|e| e.to_string())
+        }
+        Command::ClickOn { role, name } => click_on(&mut connect()?, &role, &name),
+        Command::Keys(chords) => send(&mut connect()?, |input| {
             chords
                 .iter()
                 .flat_map(Chord::events)
                 .try_for_each(|(code, down)| input.key(code.into(), down))
         }),
-        Command::Type(text) => send(connect()?, |input| input.type_text(&text)),
-        Command::Pointer { x, y } => send(connect()?, |input| input.pointer_to(x, y)),
-        Command::Click(button) => send(connect()?, |input| {
+        Command::Type(text) => send(&mut connect()?, |input| input.type_text(&text)),
+        Command::Pointer { x, y } => send(&mut connect()?, |input| input.pointer_to(x, y)),
+        Command::Click(button) => send(&mut connect()?, |input| {
             input
                 .button(button.code().into(), true)
                 .and_then(|()| input.button(button.code().into(), false))
         }),
-        Command::Scroll { axis, clicks } => send(connect()?, |input| input.scroll(axis, clicks)),
+        Command::Scroll { axis, clicks } => {
+            send(&mut connect()?, |input| input.scroll(axis, clicks))
+        }
     }
+}
+
+/// What `find` and `click` say when no node is of the role and name.
+fn none_found(role: &str, name: &str) -> String {
+    format!("no {role} called {name} in any window's tree")
+}
+
+/// The lines `find` says for the nodes of `role` and `name` in the
+/// trees of the windows.
+///
+/// # Errors
+///
+/// When a tree cannot be had, or no node matches.
+pub fn find_lines(driver: &mut Driver, role: &str, name: &str) -> Result<Vec<String>, String> {
+    let found = found_in_windows(driver, role, name)?;
+    if found.is_empty() {
+        return Err(none_found(role, name));
+    }
+    Ok(found.iter().map(|(_, node)| node.line()).collect())
+}
+
+/// Moves the pointer to the middle of the first node of `role` and
+/// `name` in the trees of the windows, and clicks the left button.
+///
+/// # Errors
+///
+/// When a tree cannot be had, or no node matches.
+pub fn click_on(driver: &mut Driver, role: &str, name: &str) -> Result<(), String> {
+    let found = found_in_windows(driver, role, name)?;
+    let Some(((left, top), first)) = found.first() else {
+        return Err(none_found(role, name));
+    };
+    let (x, y) = first.center();
+    send(driver, |input| {
+        input.pointer_to(f64::from(*left) + x, f64::from(*top) + y)?;
+        input.button(BTN_LEFT.into(), true)?;
+        input.button(BTN_LEFT.into(), false)
+    })
+}
+
+/// Each node of a role and a name in the trees of the windows, in the
+/// order of the windows, with the place of its window on the desktop.
+/// A window that has no tree has no node.
+fn found_in_windows(
+    driver: &mut Driver,
+    role: &str,
+    name: &str,
+) -> Result<Vec<(Corner, Found)>, String> {
+    let mut all = Vec::new();
+    for window in driver.said().windows {
+        let tree = driver.tree(window.number, TREE_PATIENCE).map_err(|why| why.to_string())?;
+        let Some(tree) = tree else { continue };
+        let nodes = tree::find(&tree.json, role, name)
+            .map_err(|why| format!("the window {}: {why}", window.number))?;
+        all.extend(nodes.into_iter().map(|node| (tree.at, node)));
+    }
+    Ok(all)
 }
 
 /// Sends what `how` has the test input send, and has the window server
 /// answer for it.
 fn send(
-    mut driver: Driver,
+    driver: &mut Driver,
     how: impl FnOnce(&TestInput) -> Result<(), NotSent>,
 ) -> Result<(), String> {
     how(driver.input()).map_err(|why| Error::from(why).to_string())?;
@@ -332,6 +426,22 @@ mod tests {
         assert_eq!(scrolled("scroll right 2"), (Axis::Horizontal, 2));
         assert_eq!(scrolled("scroll left"), (Axis::Horizontal, -1));
         assert!(parsed("scroll sideways").unwrap_err().contains("up, down, left or right"));
+    }
+
+    #[test]
+    fn find_and_click_take_a_role_and_a_name_of_the_words_after_it() {
+        let find = Command::Find { role: "button".into(), name: "Save as".into() };
+        assert_eq!(parsed("find button Save as").unwrap(), find);
+        let click = Command::ClickOn { role: "heading".into(), name: "Notes".into() };
+        assert_eq!(parsed("click heading Notes").unwrap(), click);
+        assert!(parsed("find button").unwrap_err().contains("a role and a name"));
+        assert!(parsed("find").is_err());
+    }
+
+    #[test]
+    fn click_with_one_word_is_still_a_button_of_the_pointer() {
+        assert_eq!(parsed("click right").unwrap(), Command::Click(Button::Right));
+        assert!(parsed("click back").is_err());
     }
 
     #[test]

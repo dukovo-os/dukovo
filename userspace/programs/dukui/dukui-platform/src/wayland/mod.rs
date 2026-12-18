@@ -20,10 +20,12 @@
 //!
 //! The parts: `window` (a window's objects and scale), `present` (its
 //! buffers and commits, on the render thread's own event queue once the
-//! render thread takes them), `seat` (the keyboard) and `pointer`. When
+//! render thread takes them), `access` (its tree for the screen reader),
+//! `seat` (the keyboard) and `pointer`. When
 //! a window shows nothing or the wrong thing, look at the protocol
 //! messages first: `WAYLAND_DEBUG=1` prints them.
 
+mod access;
 mod pointer;
 mod present;
 mod seat;
@@ -61,7 +63,7 @@ use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
     CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError, Presenter,
-    Scheme, Subpixel, WindowId, WindowOptions,
+    Scheme, Size, Subpixel, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -103,6 +105,7 @@ struct Told {
     /// The number and version of the globals of Dukovo's own that a
     /// window asks for its object of.
     frame_clocks: Option<Global>,
+    accessibility: Option<Global>,
     /// The look, bound when the window server offered it, and how many
     /// of its batches were taken as events.
     look: Option<LookObject>,
@@ -250,6 +253,7 @@ impl Wayland {
                 put_hint(&mut told.events, *window, hint(*window));
             }
         }
+        told.hear_readers();
         Ok(())
     }
 }
@@ -389,6 +393,10 @@ impl Platform for Wayland {
         self.told.retitle(window, title)
     }
 
+    fn resize(&mut self, window: WindowId, size: Size) -> Result<(), PlatformError> {
+        self.told.refit(window, size)
+    }
+
     fn set_cursor(&mut self, window: WindowId, shape: CursorShape) -> Result<(), PlatformError> {
         self.told.reshape(window, shape)
     }
@@ -396,6 +404,14 @@ impl Platform for Wayland {
     fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError> {
         let presenter = self.presenter.as_mut().ok_or(PlatformError::PresenterTaken)?;
         self.told.present_frame(window, frame, presenter)
+    }
+
+    fn access(
+        &mut self,
+        window: WindowId,
+        update: accesskit::TreeUpdate,
+    ) -> Result<(), PlatformError> {
+        self.told.send_tree(window, update)
     }
 
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
@@ -499,6 +515,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 told.cursor_shapes = Some(registry.bind(name, 1, handle, ()));
             }
             "dukovo_frame_clock_manager_v1" => told.frame_clocks = Some((name, version)),
+            "dukovo_accessibility_manager_v1" => told.accessibility = Some((name, version)),
             // A connection that is gone is found when it is read: a
             // look that could not be asked for is not a failure of its
             // own.

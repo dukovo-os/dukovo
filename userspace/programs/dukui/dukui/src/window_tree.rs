@@ -1,0 +1,660 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! One window's tree of widgets: the views shown in it, laid out, painted,
+//! hit-tested, sent events and described to the screen reader.
+//!
+//! [`WindowTree::show`] matches a view's elements to the last view's
+//! (`reconcile`), builds the widgets of new nodes and gives the others
+//! their new elements, marking what must be laid out, painted or described
+//! again. [`WindowTree::layout`] runs a pass (`pass`) over what changed;
+//! [`WindowTree::paint`] records the window into a scene;
+//! [`WindowTree::hit`] and [`WindowTree::event`] follow every transform
+//! and clip to the widgets under a point; [`WindowTree::access_nodes`]
+//! gives each widget's accessibility node with its bounds, and
+//! [`WindowTree::access`] the AccessKit tree they make (`adapter`), whose
+//! nodes the screen reader's requests name ([`WindowTree::perform`]).
+//!
+//! The tree keeps what changed of the window's pixels since its last
+//! paint ([`WindowTree::take_damage`]): the places of the widgets whose
+//! own look changed, as their updates and events said, or the whole
+//! window once anything is laid out again or the environment changes.
+//!
+//! Nodes are named by their path, the child indexes from the root. A part
+//! shows its own view where its holder's view places it: the launch puts
+//! the part's view in as the part node's one child, which is laid out as
+//! a stack. When a window shows something wrong, compare its access nodes
+//! and the places of `node(path)` with what the view describes; a debug
+//! build's log names every element that does not fit, once.
+
+pub(crate) mod access;
+mod adapter;
+pub(crate) mod env;
+mod hit;
+pub(crate) mod paint;
+pub(crate) mod pass;
+#[cfg(test)]
+mod tests;
+
+use std::rc::Rc;
+
+use accesskit::{Action as Asks, ActionData, ActionRequest, NodeId, TreeUpdate};
+use dukui_platform::CursorShape;
+use dukui_render::geometry::{self, Point, Rect, Size};
+use dukui_render::scene::Scene;
+use dukui_tokens::Token;
+
+use crate::access::Action;
+use crate::element::{Act, Kind, Node};
+use crate::layout::Layers;
+use crate::modifiers::Modifiers;
+use crate::reconcile::{Retained, reconcile};
+use crate::render::Painter;
+use crate::style::{ControlSize, Scheme};
+use crate::widget::{BuildCx, Constraints, Dirty, Event, EventCx, Handled, Loop, UpdateCx, Widget};
+use access::{AccessNode, Numbers};
+use adapter::Adapter;
+use env::{CommandStates, Env, Inherited};
+use pass::Pass;
+
+/// A window's widgets.
+pub(crate) struct WindowTree {
+    env: Env,
+    root: Option<Retained>,
+    /// The view `root` shows, which its widgets read again when the
+    /// person's languages change.
+    view: Option<Rc<Node>>,
+    /// The window's size in logical pixels at the last layout.
+    size: Size,
+    /// The number of the last layout pass.
+    pass: u64,
+    /// The path of the widget with the keyboard's focus.
+    focus: Option<Vec<usize>>,
+    /// The paths of the widgets the pointer was last over, the deepest
+    /// first.
+    hover: Vec<Vec<usize>>,
+    /// The numbers its widgets' accessibility nodes take.
+    numbers: Numbers,
+    adapter: Adapter,
+    /// What changed of the window's pixels since its last paint.
+    damage: Damage,
+}
+
+/// What changed of a window's pixels.
+enum Damage {
+    /// The widgets at these paths look different where they are.
+    Widgets(Vec<Vec<usize>>),
+    /// The whole window may.
+    All,
+}
+
+/// What an event did.
+#[derive(Default)]
+pub(crate) struct Dispatched {
+    /// Whether a widget handled it.
+    pub(crate) handled: bool,
+    /// The commands the widgets sent, in order, each with the path of the
+    /// widget that sent it.
+    pub(crate) sent: Vec<(Vec<usize>, Act)>,
+    /// The pointer's shape the deepest widget that named one asked for.
+    pub(crate) cursor: Option<CursorShape>,
+}
+
+impl WindowTree {
+    pub(crate) fn new(env: Env) -> WindowTree {
+        WindowTree {
+            env,
+            root: None,
+            view: None,
+            size: Size::default(),
+            pass: 0,
+            focus: None,
+            hover: Vec::new(),
+            numbers: Numbers::new(),
+            adapter: Adapter::new(),
+            damage: Damage::All,
+        }
+    }
+
+    /// Takes a changed environment (a scale, a text size, a direction, a
+    /// scheme, the person's languages), after which everything is laid
+    /// out and painted again. Other languages come as another
+    /// `Rc<Translations>`: the widgets are given the view they show once
+    /// more, so each formats its words in the person's languages.
+    pub(crate) fn set_env(&mut self, env: Env) {
+        let retranslated = !Rc::ptr_eq(&self.env.translations, &env.translations);
+        self.env = env;
+        self.damage = Damage::All;
+        let Some(root) = &mut self.root else { return };
+        mark_all(root);
+        if retranslated && let Some(view) = &self.view {
+            update(root, view, &self.env, &mut Vec::new(), &mut Vec::new());
+        }
+    }
+
+    /// Gives the widgets the answers of `command_state`, which they read
+    /// when the next view is shown.
+    pub(crate) fn set_command_states(&mut self, states: CommandStates) {
+        self.env.set_command_states(states);
+    }
+
+    /// The environment the widgets read.
+    pub(crate) fn env(&self) -> &Env {
+        &self.env
+    }
+
+    /// Shows the view whose root is `root`.
+    pub(crate) fn show(&mut self, root: &Rc<Node>) {
+        let mut retained = reconcile(self.root.take(), root, "the window");
+        let mut repainted = Vec::new();
+        update(&mut retained, root, &self.env, &mut Vec::new(), &mut repainted);
+        if let Damage::Widgets(paths) = &mut self.damage {
+            paths.append(&mut repainted);
+        }
+        self.root = Some(retained);
+        self.view = Some(Rc::clone(root));
+    }
+
+    /// Whether a layout pass has work to do.
+    pub(crate) fn needs_layout(&self) -> bool {
+        self.root.as_ref().is_some_and(|root| root.dirty.layout)
+    }
+
+    /// Whether the window looks different from its last paint.
+    pub(crate) fn needs_paint(&self) -> bool {
+        self.root.as_ref().is_some_and(|root| root.dirty.paint)
+    }
+
+    /// Lays the window out at `size` logical pixels.
+    pub(crate) fn layout(&mut self, size: Size) {
+        let Some(root) = &mut self.root else { return };
+        if !root.dirty.layout && size == self.size {
+            return;
+        }
+        self.size = size;
+        self.pass += 1;
+        self.damage = Damage::All;
+        let pass = Pass { env: &self.env, number: self.pass };
+        let around = Inherited::root(&self.env);
+        let measure = pass::measure(&pass, root, Constraints::tight(size), around);
+        let place = Rect::new(Point::new(0.0, 0.0), measure.size);
+        root.laid.relative = place;
+        root.laid.placed = true;
+        pass::settle(root, place, self.env.device_scale(), self.env.direction);
+    }
+
+    /// Records the window, its ground and its widgets, into a scene at the
+    /// window's device scale.
+    pub(crate) fn paint(&mut self) -> Scene {
+        let mut scene = Scene::new(self.env.device_scale());
+        let window = Rect::new(Point::new(0.0, 0.0), self.size);
+        let mut painter = Painter::new(&mut scene, window);
+        painter.fill(&window, paint::color(self.env.tokens().color(Token::Background)));
+        if let Some(root) = &mut self.root {
+            let walk = paint::PaintWalk { env: &self.env };
+            paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
+            clear(root, |dirty| dirty.paint = false);
+        }
+        scene
+    }
+
+    /// What changed of the window's pixels since the last paint, in its
+    /// logical pixels, a little beyond each widget's place for what it
+    /// draws around itself (a focus ring, a shadow's edge); none for all of
+    /// it. The next change is counted from here.
+    pub(crate) fn take_damage(&mut self) -> Option<Vec<Rect>> {
+        let Damage::Widgets(paths) =
+            std::mem::replace(&mut self.damage, Damage::Widgets(Vec::new()))
+        else {
+            return None;
+        };
+        let root = self.root.as_ref()?;
+        Some(
+            paths
+                .iter()
+                .filter_map(|path| window_place(root, path))
+                .map(|place| place.outset(AROUND))
+                .collect(),
+        )
+    }
+
+    /// The paths of the widgets under `point`, in the window's logical
+    /// pixels: the deepest first, then each one above it to the root.
+    pub(crate) fn hit(&self, point: Point) -> Vec<Vec<usize>> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            hit::hit(&self.env, root, point, &mut Vec::new(), &mut found);
+        }
+        found
+    }
+
+    /// Sends `event` to the widget it is for and up through the widgets
+    /// above it until one handles it: a pointer's and a scroll's to the
+    /// widgets under the pointer, a key's and an action's to the focus.
+    ///
+    /// A widget the pointer has gone from is sent a pointer event of phase
+    /// `Leave`, so its hover look ends when the pointer moves onto another
+    /// widget or out of the window.
+    pub(crate) fn event(&mut self, event: &Event) -> Dispatched {
+        let chain = match event.position() {
+            Some(point) => self.hit(point),
+            None => self.focus.as_deref().map_or_else(Vec::new, above),
+        };
+        let mut left = Dispatched::default();
+        if matches!(event, Event::Pointer(_)) {
+            let over = if event.is_leave() { Vec::new() } else { chain.clone() };
+            for gone in std::mem::replace(&mut self.hover, over.clone()) {
+                if !over.contains(&gone) {
+                    let mut sent = Vec::new();
+                    self.deliver_one(&gone, &Event::left(), &mut sent, &mut left.cursor);
+                    left.sent.extend(sent.into_iter().map(|act| (gone.clone(), act)));
+                }
+            }
+        }
+        let mut dispatched = self.deliver(&chain, event);
+        left.sent.append(&mut dispatched.sent);
+        dispatched.sent = left.sent;
+        dispatched
+    }
+
+    /// Sends the screen reader's `action` to the widget whose node is
+    /// `node`, and up from it: nothing when the node does not offer the
+    /// action, as a reader's mistake is dropped.
+    pub(crate) fn act(&mut self, node: NodeId, action: Action) -> Dispatched {
+        let Some(path) = self.path_of(node).filter(|_| self.adapter.takes(node, &action)) else {
+            return Dispatched::default();
+        };
+        let chain = above(&path);
+        self.deliver(&chain, &Event::Action(action))
+    }
+
+    /// The path of the widget whose node is `node`, as the tree holds it:
+    /// a view shown since the reader was last told may have moved it.
+    fn path_of(&self, node: NodeId) -> Option<Vec<usize>> {
+        fn find(node: &Retained, id: u32, path: &mut Vec<usize>) -> bool {
+            if node.access_id == Some(id) {
+                return true;
+            }
+            for (index, child) in node.children.iter().enumerate() {
+                path.push(index);
+                if find(child, id, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        let id = u32::try_from(node.0).ok()?;
+        let mut path = Vec::new();
+        find(self.root.as_ref()?, id, &mut path).then_some(path)
+    }
+
+    /// Does what the screen reader's `request` asks: an action goes to the
+    /// widget of the node it names ([`WindowTree::act`]), and a named
+    /// command is the one the node's element offers, sent as the widget
+    /// would send it. A value that is no number, and a request DukUI has
+    /// no action for, do nothing.
+    pub(crate) fn perform(&mut self, request: &ActionRequest) -> Dispatched {
+        let node = request.target_node;
+        let action = match (request.action, &request.data) {
+            (Asks::CustomAction, Some(ActionData::CustomAction(number))) => {
+                return self.run_offered(node, *number);
+            }
+            (Asks::Click, _) => Action::Default,
+            (Asks::Focus, _) => Action::Focus,
+            (Asks::ScrollIntoView, _) => Action::ScrollIntoView,
+            (Asks::Increment, _) => Action::Increment,
+            (Asks::Decrement, _) => Action::Decrement,
+            (Asks::Expand, _) => Action::Expand,
+            (Asks::Collapse, _) => Action::Collapse,
+            (Asks::ShowContextMenu, _) => Action::ShowMenu,
+            (Asks::SetValue, Some(ActionData::NumericValue(value))) if value.is_finite() => {
+                Action::SetValue(*value)
+            }
+            (Asks::SetValue, Some(ActionData::Value(value))) => match value.trim().parse::<f64>() {
+                Ok(value) if value.is_finite() => Action::SetValue(value),
+                _ => return Dispatched::default(),
+            },
+            (Asks::SetTextSelection, Some(ActionData::SetTextSelection(selection))) => {
+                match self.adapter.selection(node, selection) {
+                    Some(bytes) => Action::SetSelection(bytes),
+                    None => return Dispatched::default(),
+                }
+            }
+            _ => return Dispatched::default(),
+        };
+        self.act(node, action)
+    }
+
+    /// Runs the command whose custom action is `number` on the node
+    /// `node`. In a group read as one, that is first a command a part of
+    /// it offers, or a control in it, which is pressed as the reader would
+    /// press it (section 17.2); then the first command the node's element,
+    /// or one above it, offers, sent as the widget would send it.
+    fn run_offered(&mut self, node: NodeId, number: i32) -> Dispatched {
+        let (Some(path), Some(id)) = (self.path_of(node), self.adapter.command(node, number))
+        else {
+            return Dispatched::default();
+        };
+        let id = id.to_owned();
+        if let Some(group) = self.node(&path).filter(|group| group.modifiers.read_as_one) {
+            let mut at = path.clone();
+            match inside(group, &id, &mut at) {
+                Some(Inside::Offer(offer)) => {
+                    return Dispatched { handled: true, sent: vec![(at, offer)], cursor: None };
+                }
+                Some(Inside::Control) => {
+                    return self.deliver(&above(&at), &Event::Action(Action::Default));
+                }
+                None => {}
+            }
+        }
+        let offered = above(&path).into_iter().find_map(|path| {
+            let offers = &self.node(&path)?.offers;
+            let offer = offers.iter().find(|offer| offer.command.id() == id).cloned()?;
+            Some((path, offer))
+        });
+        Dispatched { handled: offered.is_some(), sent: offered.into_iter().collect(), cursor: None }
+    }
+
+    /// Gives the keyboard's focus to the widget at `path`.
+    pub(crate) fn set_focus(&mut self, path: Option<Vec<usize>>) {
+        self.focus = path;
+    }
+
+    /// Each widget's accessibility node, with its bounds and children.
+    /// Bounds and text runs are in the window's points, as
+    /// dukovo-accessibility(7) and the test driver read them: logical
+    /// pixels times the text size.
+    pub(crate) fn access_nodes(&mut self) -> Vec<AccessNode> {
+        let mut nodes = Vec::new();
+        if let Some(root) = &mut self.root {
+            if self.numbers.spent() {
+                access::forget_numbers(root);
+                self.numbers = Numbers::new();
+                self.adapter.restart();
+            }
+            let window = geometry::Transform::scale(self.env.text_size);
+            access::describe(root, window, &mut Vec::new(), &mut self.numbers, &mut nodes);
+            clear(root, |dirty| dirty.access = false);
+        }
+        nodes
+    }
+
+    /// The motions the placed widgets run over and over on the render
+    /// thread, with where the part that moves is in the window.
+    pub(crate) fn loops(&self) -> Vec<Loop> {
+        fn walk(node: &Retained, out: &mut Vec<Loop>) {
+            if let Some(widget) = &node.state {
+                out.extend(widget.loops(node.content));
+            }
+            for child in node.children.iter().filter(|child| child.laid.placed) {
+                walk(child, out);
+            }
+        }
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            walk(root, &mut found);
+        }
+        found
+    }
+
+    /// The window's tree for the screen reader, for a window titled
+    /// `title`: the whole tree after [`WindowTree::restart_access`] and the
+    /// first time, and then what changed, or none when nothing did.
+    pub(crate) fn access(&mut self, title: &str) -> Option<TreeUpdate> {
+        let nodes = self.access_nodes();
+        let focus = self.focus.as_deref().and_then(|path| focused(&nodes, path));
+        self.adapter.update(&nodes, title, focus, &self.env)
+    }
+
+    /// A screen reader begins to listen: the next update holds the whole
+    /// tree.
+    pub(crate) fn restart_access(&mut self) {
+        self.adapter.restart();
+    }
+
+    /// The node at `path`.
+    pub(crate) fn node(&self, path: &[usize]) -> Option<&Retained> {
+        let mut node = self.root.as_ref()?;
+        for &index in path {
+            node = node.children.get(index)?;
+        }
+        Some(node)
+    }
+
+    /// Sends `event` to the widgets of `chain` in turn, the first first,
+    /// until one handles it: a pointer's event made the widget's own.
+    pub(crate) fn deliver(&mut self, chain: &[Vec<usize>], event: &Event) -> Dispatched {
+        let mut dispatched = Dispatched::default();
+        for path in chain {
+            let event = match event.position().and_then(|point| self.local(path, point)) {
+                Some(local) => event.at(local),
+                None => event.clone(),
+            };
+            let mut sent = Vec::new();
+            let handled = self.deliver_one(path, &event, &mut sent, &mut dispatched.cursor);
+            dispatched.sent.extend(sent.into_iter().map(|act| (path.clone(), act)));
+            if handled == Handled::Yes {
+                dispatched.handled = true;
+                break;
+            }
+        }
+        dispatched
+    }
+
+    /// Sends `event` to the widget at `path`, and marks what it changed on
+    /// it and every node above it.
+    fn deliver_one(
+        &mut self,
+        path: &[usize],
+        event: &Event,
+        sent: &mut Vec<Act>,
+        cursor: &mut Option<CursorShape>,
+    ) -> Handled {
+        let Some(root) = self.root.as_mut() else { return Handled::No };
+        let mut dirty = Dirty::default();
+        let handled = {
+            let mut node = &mut *root;
+            for &index in path {
+                let Some(child) = node.children.get_mut(index) else { return Handled::No };
+                node = child;
+            }
+            let Some(widget) = &mut node.state else { return Handled::No };
+            let mut cx = EventCx {
+                size: node.content.size,
+                direction: node.laid.direction,
+                sent,
+                dirty: &mut dirty,
+                cursor,
+            };
+            widget.event(&mut cx, event)
+        };
+        mark_path(root, path, dirty);
+        if dirty.paint
+            && !dirty.layout
+            && let Damage::Widgets(paths) = &mut self.damage
+        {
+            paths.push(path.to_vec());
+        }
+        handled
+    }
+
+    /// `point`, in the window, from the top-left corner of the content of
+    /// the widget at `path`, before its transforms.
+    fn local(&self, path: &[usize], point: Point) -> Option<Point> {
+        let mut node = self.root.as_ref()?;
+        let mut point = hit::untransformed(node, point)?;
+        for &index in path {
+            point = hit::unturned(node, point);
+            node = node.children.get(index)?;
+            point = hit::untransformed(node, point)?;
+        }
+        let point = hit::unturned(node, point);
+        Some(Point::new(point.x - node.content.left(), point.y - node.content.top()))
+    }
+}
+
+/// The number of the node of the widget at `path`, or of the nearest one
+/// above it that has a node.
+fn focused(nodes: &[AccessNode], path: &[usize]) -> Option<u32> {
+    nodes.iter().find_map(|node| {
+        if !path.starts_with(&node.path) {
+            return None;
+        }
+        focused(&node.children, path).or(Some(node.id))
+    })
+}
+
+/// What in a group read as one runs a command by its ID.
+enum Inside {
+    /// A part offers it.
+    Offer(Act),
+    /// A control sends it when pressed.
+    Control,
+}
+
+/// The first part of `node`'s subtree, below it, that offers the command
+/// `id` or is a control that sends it; `path` is `node`'s, and becomes the
+/// part's.
+fn inside(node: &Retained, id: &str, path: &mut Vec<usize>) -> Option<Inside> {
+    for (index, child) in node.children.iter().enumerate() {
+        if !child.laid.placed {
+            continue;
+        }
+        path.push(index);
+        if let Some(offer) = child.offers.iter().find(|offer| offer.command.id() == id) {
+            return Some(Inside::Offer(offer.clone()));
+        }
+        if child.sends.as_ref().is_some_and(|act| act.command.id() == id) {
+            return Some(Inside::Control);
+        }
+        if let Some(found) = inside(child, id, path) {
+            return Some(found);
+        }
+        path.pop();
+    }
+    None
+}
+
+/// `path` and the paths above it, to the root's.
+fn above(path: &[usize]) -> Vec<Vec<usize>> {
+    (0..=path.len()).rev().map(|end| path[..end].to_vec()).collect()
+}
+
+/// Builds the widget of a node of `kind`.
+fn build(kind: &Kind, env: &Env) -> Box<dyn Widget> {
+    match kind {
+        Kind::Widget(kind) => kind.build(&mut BuildCx { env }),
+        Kind::Empty | Kind::Part(_) => Box::new(Layers),
+    }
+}
+
+/// Builds or updates the widgets of `node`'s subtree from `element`'s, and
+/// returns what must be done again in it. The paths of the widgets whose own
+/// look changed go to `repainted`; `node` is at `path`.
+fn update(
+    node: &mut Retained,
+    element: &Node,
+    env: &Env,
+    path: &mut Vec<usize>,
+    repainted: &mut Vec<Vec<usize>>,
+) -> Dirty {
+    let mut dirty = Dirty::default();
+    match (&mut node.state, &element.kind) {
+        (Some(widget), Kind::Widget(kind)) => {
+            widget.update(&**kind, &mut UpdateCx { dirty: &mut dirty, env });
+        }
+        (Some(_), Kind::Empty | Kind::Part(_)) => {}
+        (None, kind) => {
+            node.state = Some(build(kind, env));
+            dirty = Dirty::ALL;
+        }
+    }
+    if *node.modifiers != *element.modifiers {
+        // The widgets below read the scheme, the direction and the control
+        // size this node's modifiers set, so they are laid out and drawn
+        // again too.
+        if passes_down(&node.modifiers) != passes_down(&element.modifiers) {
+            node.children.iter_mut().for_each(mark_all);
+        }
+        node.modifiers = Rc::clone(&element.modifiers);
+        dirty = Dirty::ALL;
+    }
+    if !same_offers(&node.offers, &element.offers) {
+        node.offers.clone_from(&element.offers);
+        dirty.access = true;
+    }
+    node.sends = match &element.kind {
+        Kind::Widget(kind) => kind.command().cloned(),
+        Kind::Empty | Kind::Part(_) => None,
+    };
+    if node.laid.children != element.children.len() {
+        dirty.merge(Dirty::ALL);
+    }
+    if dirty.paint {
+        repainted.push(path.clone());
+    }
+    for (index, (child, child_element)) in
+        node.children.iter_mut().zip(&element.children).enumerate()
+    {
+        path.push(index);
+        dirty.merge(update(child, child_element, env, path, repainted));
+        path.pop();
+    }
+    node.dirty.merge(dirty);
+    node.dirty
+}
+
+/// Whether `kept` and `offered` are the same commands, in the same order.
+fn same_offers(kept: &[Act], offered: &[Act]) -> bool {
+    kept.len() == offered.len()
+        && kept.iter().zip(offered).all(|(kept, offered)| kept.command.same(&*offered.command))
+}
+
+/// How far past a widget's place a change of its look may draw, in logical
+/// pixels: the spec's 2 px focus ring and its gap, and antialiasing.
+const AROUND: f64 = 4.0;
+
+/// Where the node at `path` is in the window after every transform, if the
+/// last layout placed it and every node above it.
+fn window_place(root: &Retained, path: &[usize]) -> Option<Rect> {
+    let mut node = root;
+    let mut to_window = geometry::Transform::identity();
+    for &index in path {
+        let own = node.transform.map_or(to_window, |transform| transform.then(&to_window));
+        to_window = node.turn.map_or(own, |turn| turn.then(&own));
+        node = node.children.get(index).filter(|child| child.laid.placed)?;
+    }
+    let own = node.transform.map_or(to_window, |transform| transform.then(&to_window));
+    Some(access::bounds(own, node.place))
+}
+
+/// Marks `dirty` on the nodes from `root` along `path`.
+fn mark_path(root: &mut Retained, path: &[usize], dirty: Dirty) {
+    let mut node = root;
+    node.dirty.merge(dirty);
+    for &index in path {
+        node = &mut node.children[index];
+        node.dirty.merge(dirty);
+    }
+}
+
+/// Marks everything in `node`'s subtree to be done again.
+/// What of `modifiers` the node's subtree inherits (`Inherited::inside`).
+fn passes_down(modifiers: &Modifiers) -> (Option<Scheme>, bool, Option<ControlSize>) {
+    (modifiers.scheme, modifiers.keep_direction, modifiers.control_size)
+}
+
+fn mark_all(node: &mut Retained) {
+    node.dirty = Dirty::ALL;
+    node.children.iter_mut().for_each(mark_all);
+}
+
+/// Clears a bit of `node`'s subtree's dirty marks.
+fn clear(node: &mut Retained, bit: fn(&mut Dirty)) {
+    bit(&mut node.dirty);
+    for child in &mut node.children {
+        clear(child, bit);
+    }
+}

@@ -350,6 +350,37 @@ progress.2 = "#3FCB4A"
 progress.3 = "#1E9A2B"
 progress.track = "#0B131F"
 
+# Sliders and switches: the fill of a slider's filled part and a switch that is on,
+# and the thumb, with its border.
+slider.fill.1 = "#7CC0FF"
+slider.fill.2 = "#2C7FD4"
+slider.thumb.1 = "#FFFFFF"
+slider.thumb.2 = "#C9D7E6"
+slider.thumb.border = "#5C7C9E"
+
+# The bars that stand in for content while it loads, a count's badge and its
+# text, and the ground of selected text.
+placeholder = "#1E2E45"
+badge.fill = "#2870C0"
+badge.text = "#FFFFFF"
+selection = "#2C5C93"
+
+# The twelve named colors the person chooses from, in this order: red, orange,
+# yellow, green, mint, teal, blue, indigo, purple, pink, brown and gray. Each is
+# at least 3:1 with every ground of the scheme.
+label.1 = "#E5484D"
+label.2 = "#F08C2E"
+label.3 = "#E9C53A"
+label.4 = "#3FA34D"
+label.5 = "#3CC4A8"
+label.6 = "#2A9DB0"
+label.7 = "#2C7FD4"
+label.8 = "#6060D7"
+label.9 = "#9156C9"
+label.10 = "#D6589F"
+label.11 = "#9A6B4B"
+label.12 = "#7A828C"
+
 # The shadow of a dialog and of a menu: layers, the lowest first.
 elevation.dialog = [
     { dx = 0, dy = 2, blur = 6, spread = 0, color = "#00000080" },
@@ -540,6 +571,37 @@ progress.1 = "#DDF7DB"
 progress.2 = "#3CC23F"
 progress.3 = "#22A52A"
 progress.track = "#E6E9EE"
+
+# Sliders and switches: the fill of a slider's filled part and a switch that is on,
+# and the thumb, with its border.
+slider.fill.1 = "#5AA2E6"
+slider.fill.2 = "#1C62B0"
+slider.thumb.1 = "#FFFFFF"
+slider.thumb.2 = "#DCE4EE"
+slider.thumb.border = "#6B7989"
+
+# The bars that stand in for content while it loads, a count's badge and its
+# text, and the ground of selected text.
+placeholder = "#E3E9F0"
+badge.fill = "#1C62B0"
+badge.text = "#FFFFFF"
+selection = "#BBD6F5"
+
+# The twelve named colors the person chooses from, in this order: red, orange,
+# yellow, green, mint, teal, blue, indigo, purple, pink, brown and gray. Each is
+# at least 3:1 with every ground of the scheme.
+label.1 = "#E5484D"
+label.2 = "#D26D0F"
+label.3 = "#A58612"
+label.4 = "#3C9A49"
+label.5 = "#2E9983"
+label.6 = "#2896A8"
+label.7 = "#2C7FD4"
+label.8 = "#5B5BD6"
+label.9 = "#9156C9"
+label.10 = "#D6589F"
+label.11 = "#9A6B4B"
+label.12 = "#7A828C"
 
 # The shadow of a dialog and of a menu: layers, the lowest first.
 elevation.dialog = [
@@ -783,6 +845,37 @@ progress.1 = "#7CFF9B"
 progress.2 = "#7CFF9B"
 progress.3 = "#7CFF9B"
 progress.track = "#000000"
+
+# Sliders and switches: the fill of a slider's filled part and a switch that is on,
+# and the thumb, with its border.
+slider.fill.1 = "#FFD166"
+slider.fill.2 = "#FFD166"
+slider.thumb.1 = "#000000"
+slider.thumb.2 = "#000000"
+slider.thumb.border = "#FFFFFF"
+
+# The bars that stand in for content while it loads, a count's badge and its
+# text, and the ground of selected text.
+placeholder = "#000000"
+badge.fill = "#FFD166"
+badge.text = "#000000"
+selection = "#FFD166"
+
+# The twelve named colors the person chooses from, in this order: red, orange,
+# yellow, green, mint, teal, blue, indigo, purple, pink, brown and gray. Each is
+# at least 3:1 with every ground of the scheme.
+label.1 = "#E7555A"
+label.2 = "#F29C4A"
+label.3 = "#ECCC51"
+label.4 = "#73C97F"
+label.5 = "#6AD2BD"
+label.6 = "#63C9DA"
+label.7 = "#5E9DDE"
+label.8 = "#6464D8"
+label.9 = "#9F6CD0"
+label.10 = "#D963A6"
+label.11 = "#C0987D"
+label.12 = "#979DA5"
 
 # The shadow of a dialog and of a menu: layers, the lowest first.
 elevation.dialog = []

@@ -8,7 +8,8 @@
 //! Dukovo's release. A Rust app carries its own copy of DukUI, but the
 //! record still matters for what lives outside the app (windowd, actionsd,
 //! the system's dialogs), so an app is read as built against [`DUKUI`].
-//! A test runs as another version with `dukui::testing::set_built_against`.
+//! A test runs as another version with `TestApp::set_built_against` in
+//! `dukui::testing`.
 //!
 //! A minor version that changes what an existing app shows or does adds a
 //! [`Switch`] in the [`switches!`] list below, and the runtime asks

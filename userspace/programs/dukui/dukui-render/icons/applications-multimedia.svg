@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<radialGradient id="gGlobe" cx=".38" cy=".32" r=".75"><stop offset="0" stop-color="#BFE6FF"/><stop offset=".45" stop-color="#3A93E0"/><stop offset="1" stop-color="#0B4793"/></radialGradient>
+</defs>
+<circle cx="24" cy="24" r="19" fill="url(#gGlobe)" stroke="#0A3C7C" stroke-width=".8"/><path d="M20 15l13 9-13 9z" fill="#FFFFFF"/><ellipse cx="21" cy="13" rx="11" ry="5" fill="#FFFFFF" opacity=".28"/>
+</svg>

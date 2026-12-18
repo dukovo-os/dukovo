@@ -47,6 +47,8 @@ use window_protocols::accessibility::{
 use crate::reader::FAR;
 
 use crate::shell::Shell;
+#[cfg(feature = "test-input")]
+use crate::tree_kept::Kept;
 
 /// How many updates of one window may wait for the reader before the
 /// window's program is told to stop.
@@ -81,6 +83,17 @@ pub struct Accessible {
     /// the text cursor is, as the program last said while it was
     /// asked ([`Spot`]).
     spots: [Option<Rectangle<i32, Logical>>; 2],
+    /// Whether a test that drives the desktop is bound, which asks
+    /// for the tree of every window described, reader or none.
+    #[cfg(feature = "test-input")]
+    pub tests: bool,
+    /// The tree as the program last described it, for that test.
+    #[cfg(feature = "test-input")]
+    pub kept: Kept,
+    /// Whether the program was told that the tree is wanted and has
+    /// sent no update since: the first it sends holds the whole tree.
+    #[cfg(feature = "test-input")]
+    coming: bool,
 }
 
 impl Accessible {
@@ -113,7 +126,11 @@ impl Accessible {
     /// The desktop wants `listens` of the window now. Returns what the
     /// program is to be told is wanted, if it was told otherwise.
     fn listened(&mut self, listens: u32) -> Option<u32> {
+        #[cfg(feature = "test-input")]
+        let listens = if self.tests { listens | wanted::TREE } else { listens };
         if listens & wanted::TREE == 0 {
+            #[cfg(feature = "test-input")]
+            self.kept.clear();
             // No reader waits for what was passed on: a program that
             // was stopped begins again when one listens. Of an update
             // it is still sending, the rest is dropped.
@@ -128,15 +145,55 @@ impl Accessible {
         }
         let what = if self.stopped { listens & !wanted::TREE } else { listens };
         (self.told != Some(what)).then(|| {
+            #[cfg(feature = "test-input")]
+            if what & wanted::TREE == 0 {
+                self.coming = false;
+            } else if !self.tree_wanted() {
+                self.coming = true;
+            }
             self.told = Some(what);
             what
         })
+    }
+
+    /// Whether a test that asks for the tree is to wait for it: the
+    /// program was asked for it for the tests, and the whole tree it
+    /// sends first has yet to come.
+    #[cfg(feature = "test-input")]
+    pub fn tree_coming(&self) -> bool {
+        self.tests && self.coming
     }
 
     /// Whether the program was told that updates of the tree are
     /// wanted.
     fn tree_wanted(&self) -> bool {
         self.told.is_some_and(|told| told & wanted::TREE != 0)
+    }
+
+    /// Keeps the first `size` bytes of `file`, a piece of an update
+    /// that is the `last` or not, for the tests that ask for the tree,
+    /// while the program is asked for it. A file that is shorter than
+    /// `size`, or no file that can be read from the start, is dropped
+    /// with its update, as the reader drops it, and so is a piece that
+    /// would make its update larger than one may be ([`Kept::fits`]).
+    #[cfg(feature = "test-input")]
+    fn keep(&mut self, file: &OwnedFd, size: u32, last: bool) {
+        // Whatever becomes of it, an update that ends ends the wait for
+        // the first.
+        self.coming &= !last;
+        if !self.tests || !self.tree_wanted() {
+            return;
+        }
+        let size = size as usize;
+        let Some(bytes) = self.kept.fits(size).then(|| held_in(file, size)).flatten() else {
+            self.kept.lose(last);
+            return;
+        };
+        if last {
+            self.kept.last(&bytes);
+        } else {
+            self.kept.piece(&bytes);
+        }
     }
 
     /// The version of `dukovo_accessible_v1` the window's program
@@ -233,6 +290,23 @@ impl Accessible {
     }
 }
 
+/// The first `size` bytes of `file`, if it holds them by its own
+/// account. A pipe or a terminal, which a read could wait on for as long
+/// as its program liked, has no length, and windowd waits on no program
+/// (as the reader does not, `desktop-reader`'s `update_in`).
+#[cfg(feature = "test-input")]
+fn held_in(file: &OwnedFd, size: usize) -> Option<Vec<u8>> {
+    use std::os::unix::fs::FileExt;
+
+    let file = std::fs::File::from(file.try_clone().ok()?);
+    let length = file.metadata().ok()?.len();
+    if length < u64::try_from(size).ok()? {
+        return None;
+    }
+    let mut bytes = vec![0; size];
+    file.read_exact_at(&mut bytes, 0).ok().map(|()| bytes)
+}
+
 /// What becomes of a piece of an update that is not its last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Piece {
@@ -313,8 +387,13 @@ impl ObjectData<Shell> for Manager {
             return None;
         }
         let version = handle.object_info(object.clone()).map_or(1, |info| info.version);
-        *Accessible::of(&window) =
-            Accessible { object: Some(object.clone()), version, ..Accessible::default() };
+        *Accessible::of(&window) = Accessible {
+            object: Some(object.clone()),
+            version,
+            #[cfg(feature = "test-input")]
+            tests: shell.test_input.bound(),
+            ..Accessible::default()
+        };
         // The program is answered at once, with what is wanted of a
         // window the reader knows, and with nothing for one it has yet
         // to be told of ([`crate::reader::settle`]). The reader hears
@@ -417,6 +496,8 @@ impl Object {
         let window = self.window(shell, &request.sender_id)?;
         let display = DisplayHandle::from(handle.clone());
         let mut accessible = Accessible::of(&window);
+        #[cfg(feature = "test-input")]
+        accessible.keep(&file, size, last);
         if !last {
             match accessible.part(shell.reader.takes_parts()) {
                 Piece::TooMany => too_large(),

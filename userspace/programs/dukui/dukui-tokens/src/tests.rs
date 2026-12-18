@@ -8,7 +8,7 @@ use toml::{Table, Value as Toml};
 
 use crate::compact::{FILE_MOST, FIRST_LINE, Refusal};
 use crate::contrast::ratio;
-use crate::spec::{SPECS, Token};
+use crate::spec::{NamedColor, SPECS, Token};
 use crate::value::{Color, Kind, Value};
 use crate::{BUILT_IN, Resolved};
 
@@ -17,27 +17,9 @@ use crate::{BUILT_IN, Resolved};
 const SCHEMES: [(&str, Option<&str>); 3] =
     [("dark", None), ("light", Some("light")), ("high contrast", Some("high-contrast"))];
 
-/// Lays `over` on `under` key by key, as window-frame lays a scheme's
-/// table over the dark one.
-fn lay(under: &mut Table, over: &Table) {
-    for (key, value) in over {
-        match (under.get_mut(key), value) {
-            (Some(Toml::Table(under)), Toml::Table(over)) => lay(under, over),
-            _ => {
-                under.insert(key.clone(), value.clone());
-            }
-        }
-    }
-}
-
 /// The tokens of the built-in theme's scheme `table`, `None` for dark.
 fn scheme(table: Option<&str>) -> Resolved {
-    let file: Table = BUILT_IN.parse().unwrap();
-    let mut app = file["app"].as_table().unwrap().clone();
-    if let Some(table) = table {
-        lay(&mut app, file[table]["app"].as_table().unwrap());
-    }
-    Resolved::from_table(&app).unwrap()
+    crate::built_in_scheme(table)
 }
 
 fn color(resolved: &Resolved, name: &str) -> Color {
@@ -47,8 +29,8 @@ fn color(resolved: &Resolved, name: &str) -> Color {
 #[test]
 fn the_public_tokens_are_the_first_of_the_table_in_their_order() {
     for token in Token::ALL {
-        assert_eq!(SPECS[token as usize].name, token.name());
-        assert_eq!(SPECS[token as usize].kind, Kind::Color);
+        assert_eq!(SPECS[token.place()].name, token.name());
+        assert_eq!(SPECS[token.place()].kind, Kind::Color);
     }
     assert_eq!(SPECS[Token::ALL.len()].name, "button.fill.1");
 }
@@ -90,6 +72,14 @@ fn the_schemes_differ_where_the_spec_does() {
     assert_eq!(light.get("font.ui"), dark.get("font.ui"));
     let Some(Value::Shadow(layers)) = high.get("elevation.dialog") else { panic!("no shadow") };
     assert!(layers.is_empty());
+}
+
+#[test]
+fn each_built_in_scheme_is_its_table_laid_over_the_dark_one() {
+    assert_eq!(Resolved::built_in(), &scheme(None));
+    assert_eq!(Resolved::built_in_light().color(Token::Text), Color::rgb(0x1B, 0x1F, 0x24));
+    assert_eq!(Resolved::built_in_high_contrast().color(Token::Background), Color::rgb(0, 0, 0));
+    assert_eq!(Resolved::built_in_light().get("font.ui"), Resolved::built_in().get("font.ui"));
 }
 
 #[test]
@@ -294,7 +284,7 @@ fn taken(key: &str, value: &str) -> Result<Resolved, crate::Refused> {
     let file: Table = BUILT_IN.parse().unwrap();
     let mut app = file["app"].as_table().unwrap().clone();
     let over: Table = format!("{key} = {value}").parse().unwrap();
-    lay(&mut app, &over);
+    crate::lay(&mut app, &over);
     Resolved::from_table(&app)
 }
 
@@ -348,6 +338,13 @@ const BODY: f64 = 4.5;
 /// of a focus ring and an accent (success criteria 1.4.3 and 1.4.11).
 const LARGE: f64 = 3.0;
 
+/// The twelve named colors, which are drawn beside text and as marks on
+/// any ground.
+const LABEL_NAMES: [&str; 12] = [
+    "label.1", "label.2", "label.3", "label.4", "label.5", "label.6", "label.7", "label.8",
+    "label.9", "label.10", "label.11", "label.12",
+];
+
 /// The grounds a page of an app is drawn on.
 const GROUNDS: [&str; 4] = ["background", "page", "pane", "area"];
 
@@ -372,6 +369,15 @@ fn pairs(high_contrast: bool) -> Vec<Pair> {
         [("ok", "ok-soft"), ("warn", "warn-soft"), ("bad", "bad-soft"), ("on-accent", "accent")]
     {
         pairs.push(Pair { text, ground, least: BODY });
+    }
+    pairs.push(Pair { text: "badge.text", ground: "badge.fill", least: BODY });
+    let selected = if high_contrast { "on-accent" } else { "text" };
+    pairs.push(Pair { text: selected, ground: "selection", least: BODY });
+    for ground in GROUNDS {
+        pairs.push(Pair { text: "slider.fill.2", ground, least: LARGE });
+        for text in LABEL_NAMES {
+            pairs.push(Pair { text, ground, least: LARGE });
+        }
     }
     let plain = [
         "button.fill.1",
@@ -432,4 +438,39 @@ fn contrast_is_wcags_relative_luminance_ratio() {
     // The WCAG's own example: #777777 on white is 4.48:1, just short.
     let grey = Color::rgb(0x77, 0x77, 0x77);
     assert!((ratio(grey, white) - 4.48).abs() < 0.005);
+}
+
+#[test]
+fn the_twelve_named_colors_are_tokens_of_every_scheme() {
+    for (name, table) in SCHEMES {
+        let resolved = scheme(table);
+        for named in NamedColor::ALL {
+            let label = Token::Label(named);
+            assert_eq!(label.name(), format!("label.{}", named.number()), "{name}");
+            assert_eq!(resolved.color(label), color(&resolved, label.name()), "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_named_colors_keep_their_hues_and_are_shifted_where_a_ground_needs_it() {
+    let (dark, light) = (scheme(None), scheme(Some("light")));
+    assert_eq!(dark.color(Token::Label(NamedColor::Red)), Color::rgb(0xE5, 0x48, 0x4D));
+    assert_ne!(
+        dark.color(Token::Label(NamedColor::Yellow)),
+        light.color(Token::Label(NamedColor::Yellow)),
+        "yellow darkens in light"
+    );
+}
+
+#[test]
+fn the_named_colors_are_numbered_1_to_12_and_no_other_number_is_one() {
+    let numbers: Vec<u8> = NamedColor::ALL.iter().map(|named| named.number()).collect();
+    assert_eq!(numbers, (1..=12).collect::<Vec<u8>>());
+    assert_eq!(NamedColor::from_number(3), Some(NamedColor::Yellow));
+    assert_eq!(NamedColor::from_number(12), Some(NamedColor::Gray));
+    for outside in [0, 13, u8::MAX] {
+        assert_eq!(NamedColor::from_number(outside), None, "{outside}");
+    }
+    assert_eq!(Token::Label(NamedColor::Gray).name(), "label.12");
 }

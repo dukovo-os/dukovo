@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-tool"
+description = "dukui, the developer's command: `dukui new` writes a first app, `dukui run` builds it for Dukovo, bundles it and opens it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dukui"
+path = "src/main.rs"
+
+[dependencies]
+# bundle.toml, the manifest `dukui new` writes and `dukui run` reads.
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+
+[lints]
+workspace = true

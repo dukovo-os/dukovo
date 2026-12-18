@@ -1,0 +1,7 @@
+format = 1
+prefix = "tests-text"
+
+[commands.greeting]
+description = "Says hello."
+
+[internal.quiet]

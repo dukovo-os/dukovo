@@ -439,6 +439,31 @@ pub fn pack_test_signed(
     Ok(out)
 }
 
+/// Signs the folder `folder` of an app's bundle with the build key, as the
+/// bundle `id` at `version`, and packs it into `out/apps`, which `ob app`
+/// puts on a disk. The key is the build's, so that an app built again
+/// stays the one the computer bound to its ID.
+pub fn pack_app(ctx: &Ctx, folder: &Path, id: &str, version: &str) -> Result<PathBuf> {
+    let key = signing_key(ctx)?;
+    let signed_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or_default();
+    dkv::signed::sign_folder(folder, &key, signed_at, &crate::licenses::rfc3339(signed_at))
+        .map_err(|why| Error::new(format!("signing {id}: {why}")))?;
+    let dir = ctx.out.join("apps");
+    process::create_dir(&dir)?;
+    let out = dir.join(format!("{id}-{version}.{}", dkv::EXTENSION));
+    let mut writer = std::io::BufWriter::new(
+        std::fs::File::create(&out).context(|| format!("writing {}", out.display()))?,
+    );
+    dkv::signed::pack(folder, &mut writer)
+        .map_err(|why| Error::new(format!("packing {id}: {why}")))?;
+    std::io::Write::flush(&mut writer).context(|| format!("writing {}", out.display()))?;
+    Ok(out)
+}
+
 /// Signs the update feed in `folder` with the build key, adding `files`,
 /// with `bundle feed` of this machine's build of systools (ADR 0390).
 pub fn sign_test_feed(ctx: &Ctx, folder: &Path, files: &[PathBuf]) -> Result<()> {

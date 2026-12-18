@@ -156,6 +156,15 @@ impl Color {
         self.alpha
     }
 
+    /// The color's red, green and blue as an sRGB display shows them, 0 to
+    /// 1, with a color wider than sRGB brought inside it as the renderer
+    /// does.
+    #[must_use]
+    pub fn srgb_channels(self) -> [f32; 3] {
+        let [red, green, blue, _] = self.to_standard();
+        [red, green, blue]
+    }
+
     /// The mix of two colors in Oklab, `t` of the way from `a` to `b`.
     #[must_use]
     pub fn mix(a: Self, b: Self, t: f32) -> Self {
@@ -266,6 +275,13 @@ mod tests {
     fn rgb8_and_hex_name_the_same_color() {
         assert_eq!(Color::hex("#1e90ff"), Color::rgb8(30, 144, 255));
         assert_eq!(Color::hex("#fff").alpha(), 1.0);
+    }
+
+    #[test]
+    fn srgb_channels_are_what_a_display_shows() {
+        assert_eq!(Color::rgb8(255, 0, 51).srgb_channels(), [1.0, 0.0, 0.2]);
+        let inside = Color::display_p3(1.0, 0.0, 0.0).srgb_channels();
+        assert!(inside.iter().all(|c| (0.0..=1.0).contains(c)));
     }
 
     #[test]

@@ -558,6 +558,68 @@ again with *now* at 45, and the reader says *45*. For the row it says
 and its Enter sends *act_on* with the action 10, *run*, and the argument
 *task.pin* (*desktop-reader*(8), *KEYS*).
 
+# DUKUI PROGRAMS
+
+A program built with DukUI, the UI kit, writes its tree itself and
+sends it as this page describes, in version 2 and in pieces, and only
+while someone listens. DukUI builds the tree with AccessKit from what
+each widget writes while the window is laid out, and the window's
+platform layer writes AccessKit's updates as the format above: an
+update holds the whole tree when a reader begins to listen and after
+that only the nodes that differ from those sent, and none when nothing
+does. A node keeps its *id* for as long as its widget lives. The window
+is the root, named by its title, and the order of a node's *children* is
+the order of the widgets, which is the reading order and the focus
+order.
+
+Each widget of DukUI writes these:
+
+[[ *Widget*
+:[ *Role*
+:[ *Name, value and states*
+:< *Actions*
+|  *text*
+:  *label*, or *heading* at its *level*
+:  The words it shows, as the name, and its *lines*
+:  none
+|  *image*, *icon*
+:  *image*
+:  The description the app gave. One made with *decorative* writes no
+   node.
+:  none
+|  *swatch*
+:  *image*
+:  Its description, as the name
+:  none
+|  *button*
+:  *button*
+:  The command's label as the name, its hint as the *description*, and
+   the texts of its content, in reading order, as the value
+:  *press*
+|  *toggle*
+:  *check*, *switch* or *toggle-button*
+:  The command's label, the value as *checked* (as *pressed* for a toggle
+   button), and the texts of its content as the value
+:  *press*
+|  *progress*
+:  *progress*
+:  A fraction as a *range* from 0 to 1 with its *now*; a bar that does
+   not know how far it has come as *busy*, with no *now*
+:  none
+
+A control that is not available writes *disabled* and the *reason* the
+command gives, which the reader says after *unavailable*, and takes no
+*press*. A control with a command that has others to offer lists them in
+*commands*, and the action *run* runs one by its *id*. A node's *at* is
+its place in the window after every offset, scale, rotation and
+quarter turn above it.
+
+The words a text shows are sent as *lines*: the rows of its layout, each
+at most 255 characters long, so that a reader counts a row's words in
+bytes as AccessKit does. A text of more rows than a node keeps (1024) is cut
+there. A reader moves through a text by
+character, word and line from these rows.
+
 # TRYING IT
 
 Start the computer with the kernel flags *speech reader-log*, and
@@ -577,4 +639,4 @@ and each action with its argument, as *step asked-run-136-task.pin*.
 # SEE ALSO
 
 *desktop-reader*(8), *windowd*(1), *reader*(1), *readerd*(8),
-*consoled*(8), *terminal*(1), *dukovo-boot*(7)
+*consoled*(8), *terminal*(1), *dukovo-boot*(7), *dukui*(1)

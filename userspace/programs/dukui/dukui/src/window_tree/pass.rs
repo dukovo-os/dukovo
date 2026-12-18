@@ -1,0 +1,376 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! One layout pass (section 11.2 of the design): constraints down, sizes
+//! up, places from the parent.
+//!
+//! [`lay_out`] applies a node's own modifiers around its widget's layout:
+//! its lengths, smallest and largest sizes and aspect ratio narrow the
+//! room, its padding and quarter turns change the room the widget sees,
+//! and the widget's answer is cut to the room. A widget that wants more
+//! than the room is clipped, and a debug build hatches its edge and logs it
+//! once, naming it.
+//!
+//! [`measure`] keeps each child's sizes for the pass, so a parent asking
+//! again with the same constraints costs nothing, and a subtree that did
+//! not change and is asked under last pass's constraints is not laid out
+//! at all. A child asked under a third set of constraints in one layout of
+//! its parent is a bug, which fails a debug build: measuring again and
+//! again is what makes nested layouts slow. A parent that is itself laid
+//! out twice in a pass asks again, and each of its layouts is held to the
+//! rule alone.
+//!
+//! [`settle`] runs once the root is laid out: it turns the places each
+//! parent gave (from its start corner, unsnapped) into places in the
+//! window, mirrored in right-to-left regions and snapped to device pixels,
+//! and works out each node's transform.
+
+use std::f64::consts::FRAC_PI_2;
+use std::rc::Rc;
+
+use dukui_render::geometry::{self, Point, Rect, Size, Vector};
+
+use super::env::{Direction, Env, Inherited};
+use crate::layout::Align;
+use crate::log;
+use crate::modifiers::Modifiers;
+use crate::reconcile::Retained;
+use crate::widget::{Constraints, LayoutCx, Length};
+
+/// How far a size may pass its place before it counts as an overflow: the
+/// rounding of sums of lengths.
+const SLACK: f64 = 1e-6;
+
+/// One pass over a window's tree.
+pub(crate) struct Pass<'e> {
+    pub(crate) env: &'e Env,
+    pub(crate) number: u64,
+}
+
+/// What a node answered under a set of constraints.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Measure {
+    /// Its size, which meets the constraints.
+    pub(crate) size: Size,
+    /// The size it wanted: larger than `size` when it could not fit.
+    pub(crate) wanted: Size,
+}
+
+impl Laid {
+    /// The constraints it was measured under in the pass that last laid it
+    /// out, with its answers.
+    #[cfg(feature = "testing")]
+    pub(crate) fn measured(&self) -> impl Iterator<Item = (Constraints, Measure)> + '_ {
+        self.measured.iter().copied()
+    }
+}
+
+/// What the layout passes left on a node.
+#[derive(Debug, Default)]
+pub(crate) struct Laid {
+    /// The pass `measured` belongs to.
+    pass: u64,
+    /// The sizes asked of it in that pass, by constraints.
+    measured: Vec<(Constraints, Measure)>,
+    /// The constraints its parent's running layout asked it under.
+    asked: Vec<Constraints>,
+    /// The constraints its subtree is arranged for, and its answer.
+    pub(crate) arranged: Option<(Constraints, Measure)>,
+    /// The size its widget chose, before a quarter turn.
+    pub(crate) content: Size,
+    /// Its padding on each side.
+    pub(crate) padding: f64,
+    /// Which way its content runs.
+    pub(crate) direction: Direction,
+    /// Where its parent placed it, from the parent's start corner.
+    pub(crate) relative: Rect,
+    /// Whether its parent placed it in the last layout.
+    pub(crate) placed: bool,
+    /// Whether its children's places mirror.
+    pub(crate) mirrors: bool,
+    /// How many children it had when it was laid out.
+    pub(crate) children: usize,
+    /// Whether a debug build has logged it overflowing.
+    pub(crate) overflow_logged: bool,
+}
+
+/// Child `node`'s answer under `room`, laying it out only when this pass
+/// has not asked it that yet and its arrangement is not already for it.
+pub(crate) fn measure(
+    pass: &Pass<'_>,
+    node: &mut Retained,
+    room: Constraints,
+    around: Inherited<'_>,
+) -> Measure {
+    if node.laid.pass != pass.number {
+        node.laid.pass = pass.number;
+        node.laid.measured.clear();
+        node.laid.asked.clear();
+    }
+    if !node.laid.asked.contains(&room) {
+        if node.laid.asked.len() == 2 {
+            log::bug(format_args!(
+                "{} was asked its size under a third set of constraints in one layout of its \
+                 parent ({room:?}); a layout may measure a child under two at most",
+                node.name
+            ));
+        }
+        node.laid.asked.push(room);
+    }
+    if let Some((_, measure)) = node.laid.measured.iter().find(|(asked, _)| *asked == room) {
+        return *measure;
+    }
+    let measure = match node.laid.arranged {
+        Some((arranged, measure)) if arranged == room && !node.dirty.layout => measure,
+        Some(_) | None => lay_out(pass, node, room, around),
+    };
+    node.laid.measured.push((room, measure));
+    measure
+}
+
+/// Places child `node` at `origin` at `size`, laying it out again for the
+/// constraints that gave `size` when its arrangement is for others. A
+/// size smaller than one the child chose keeps that arrangement and clips
+/// the child to `size`, which is how a line clips a child from its end
+/// without measuring it a third time.
+pub(crate) fn place(
+    pass: &Pass<'_>,
+    node: &mut Retained,
+    origin: Point,
+    size: Size,
+    around: Inherited<'_>,
+) {
+    if node.laid.pass != pass.number {
+        measure(pass, node, Constraints::tight(size), around);
+    }
+    if node.laid.arranged.map(|(_, measure)| measure.size) != Some(size) {
+        let measured = &node.laid.measured;
+        let asked = measured.iter().find(|(_, measure)| measure.size == size).or_else(|| {
+            measured.iter().rev().find(|(_, measure)| {
+                measure.size.width >= size.width && measure.size.height >= size.height
+            })
+        });
+        let room = match asked {
+            Some((room, _)) => *room,
+            None => {
+                let room = Constraints::tight(size);
+                measure(pass, node, room, around);
+                room
+            }
+        };
+        if node.laid.arranged.map(|(arranged, _)| arranged) != Some(room) {
+            lay_out(pass, node, room, around);
+        }
+    }
+    node.laid.relative = Rect::new(origin, size);
+    node.laid.placed = true;
+}
+
+/// Lays `node` out under `room`: its modifiers around its widget.
+pub(crate) fn lay_out(
+    pass: &Pass<'_>,
+    node: &mut Retained,
+    room: Constraints,
+    around: Inherited<'_>,
+) -> Measure {
+    let modifiers = Rc::clone(&node.modifiers);
+    let inside = around.inside(pass.env, &modifiers);
+    let outer = outer_room(&modifiers, room);
+    let padding = modifiers.padding.map_or(0.0, |gap| gap.px(inside.tokens));
+    let turned = modifiers.turns() % 2 == 1;
+    let mut inner = outer.deflate(2.0 * padding, 2.0 * padding);
+    if turned {
+        inner = inner.swapped();
+    }
+    for child in &mut node.children {
+        child.laid.placed = false;
+        child.laid.asked.clear();
+    }
+    let Retained { state, children, laid, .. } = node;
+    let widget = state.as_mut().expect("the window tree builds every node before laying it out");
+    let mut cx = LayoutCx {
+        pass,
+        children,
+        inherited: inside,
+        modifiers: &modifiers,
+        mirrors: inside.direction == Direction::RightToLeft,
+    };
+    let content = widget.layout(&mut cx, inner);
+    laid.mirrors = cx.mirrors;
+    laid.content = content;
+    laid.padding = padding;
+    laid.direction = inside.direction;
+    laid.children = node.children.len();
+    let turned_content = if turned { Size::new(content.height, content.width) } else { content };
+    let wanted =
+        Size::new(turned_content.width + 2.0 * padding, turned_content.height + 2.0 * padding);
+    let measure = Measure { size: outer.fit(wanted), wanted };
+    node.laid.arranged = Some((room, measure));
+    node.dirty.layout = false;
+    measure
+}
+
+/// The room a node with `modifiers` has inside `room`: its length, its
+/// smallest and largest sizes and its aspect ratio, within what the parent
+/// allows, which always wins.
+fn outer_room(modifiers: &Modifiers, room: Constraints) -> Constraints {
+    let (min_width, max_width) = axis_room(
+        modifiers.width,
+        modifiers.min_width,
+        modifiers.max_width,
+        room.min.width,
+        room.max.width,
+    );
+    let (min_height, max_height) = axis_room(
+        modifiers.height,
+        modifiers.min_height,
+        modifiers.max_height,
+        room.min.height,
+        room.max.height,
+    );
+    let outer = Constraints {
+        min: Size::new(min_width, min_height),
+        max: Size::new(max_width, max_height),
+    };
+    match modifiers.aspect_ratio {
+        Some(ratio) if ratio > 0.0 && ratio.is_finite() => Constraints::tight(shaped(outer, ratio)),
+        Some(_) | None => outer,
+    }
+}
+
+/// One axis of [`outer_room`]: the smallest and the largest length.
+fn axis_room(
+    length: Length,
+    least: Option<f64>,
+    most: Option<f64>,
+    min: f64,
+    max: f64,
+) -> (f64, f64) {
+    let (mut low, mut high) = match length {
+        Length::Fixed(px) => {
+            let px = px.max(min).min(max);
+            (px, px)
+        }
+        // Filling a room with no end would be infinite: such a length
+        // shrinks to its content, as it does in a scroll.
+        Length::Fill | Length::Share(_) if max.is_finite() => (max, max),
+        Length::Fill | Length::Share(_) | Length::Shrink => (min, max),
+    };
+    if let Some(least) = least {
+        low = low.max(least).min(high);
+    }
+    if let Some(most) = most {
+        high = high.min(most).max(low);
+    }
+    (low, high)
+}
+
+/// The largest size of width over height `ratio` within `room`, or, when
+/// the room has no end, the smallest that meets its smallest size.
+fn shaped(room: Constraints, ratio: f64) -> Size {
+    let mut width = room.max.width.min(room.max.height * ratio);
+    if width.is_infinite() {
+        width = room.min.width.max(room.min.height * ratio);
+    }
+    room.fit(Size::new(width, width / ratio))
+}
+
+/// Where `node`'s first line of text sits, from its outer top, as it was
+/// last laid out.
+pub(crate) fn baseline(node: &Retained) -> Option<f64> {
+    if node.modifiers.turns() != 0 {
+        return None;
+    }
+    let widget = node.state.as_ref()?;
+    Some(widget.baseline()? + node.laid.padding)
+}
+
+/// Gives `node` and the nodes below it their places in the window: `outer`
+/// is where its parent placed it, unsnapped, and `around` the direction it
+/// sits in. Each place is snapped to device pixels at `scale`, edge by
+/// edge, so two places that meet in layout meet on the screen.
+pub(crate) fn settle(node: &mut Retained, outer: Rect, scale: f64, around: Direction) {
+    note_overflow(node);
+    let modifiers = Rc::clone(&node.modifiers);
+    node.place = outer.snapped(scale);
+    let padding = node.laid.padding;
+    let padded = Rect::new(
+        outer.origin + Vector::new(padding, padding),
+        Size::new(
+            (outer.width() - 2.0 * padding).max(0.0),
+            (outer.height() - 2.0 * padding).max(0.0),
+        ),
+    );
+    let turns = modifiers.turns();
+    let area = if turns % 2 == 1 {
+        let size = Size::new(padded.height(), padded.width());
+        let center = padded.center();
+        Rect::new(center - Vector::new(size.width / 2.0, size.height / 2.0), size)
+    } else {
+        padded
+    };
+    let content = node.laid.content;
+    let align = modifiers.align_self.unwrap_or(Align::Start);
+    let along = align.offset(area.width(), content.width);
+    let x = match around {
+        Direction::LeftToRight => area.left() + along,
+        Direction::RightToLeft => area.right() - along - content.width,
+    };
+    let y = area.top() + align.offset(area.height(), content.height);
+    node.content = Rect::new(Point::new(x, y), content);
+    node.turn = (turns != 0).then(|| about(outer.center(), f64::from(turns) * FRAC_PI_2));
+    node.transform = modifiers.moves().then(|| {
+        let anchor = modifiers
+            .anchor_point
+            .map_or(outer.center(), |point| outer.origin + Vector::new(point.x, point.y));
+        modifiers.combined().about(anchor)
+    });
+    let mirrors = node.laid.mirrors;
+    let direction = node.laid.direction;
+    let origin = node.content.origin;
+    for child in node.children.iter_mut().filter(|child| child.laid.placed) {
+        let mut relative = child.laid.relative;
+        if mirrors {
+            relative.origin.x = content.width - relative.origin.x - relative.width();
+        }
+        let window =
+            Rect::new(origin + Vector::new(relative.origin.x, relative.origin.y), relative.size);
+        settle(child, window, scale, direction);
+    }
+}
+
+/// A turn by `angle` radians about `center`.
+fn about(center: Point, angle: f64) -> geometry::Transform {
+    let to_center = Vector::new(center.x, center.y);
+    geometry::Transform::translate(-to_center)
+        .then(&geometry::Transform::rotate(angle))
+        .then(&geometry::Transform::translate(to_center))
+}
+
+/// The size `node` wanted, when it does not fit its place: it wanted
+/// more than its room allowed, or its parent placed it smaller than it
+/// chose.
+pub(crate) fn overflow(node: &Retained) -> Option<Size> {
+    let (_, measure) = node.laid.arranged?;
+    let wanted = Size::new(
+        measure.wanted.width.max(measure.size.width),
+        measure.wanted.height.max(measure.size.height),
+    );
+    let has = node.laid.relative.size;
+    (wanted.width > has.width + SLACK || wanted.height > has.height + SLACK).then_some(wanted)
+}
+
+/// Logs, once in a debug build, that `node` does not fit its place, so an
+/// overflow found at 200 percent text is found in development.
+fn note_overflow(node: &mut Retained) {
+    let Some(wanted) = overflow(node) else { return };
+    if node.laid.overflow_logged || !cfg!(debug_assertions) {
+        return;
+    }
+    node.laid.overflow_logged = true;
+    let has = node.laid.relative.size;
+    log::debug(format_args!(
+        "{} needs {:.1} by {:.1} px and has {:.1} by {:.1}; it is clipped",
+        node.name, wanted.width, wanted.height, has.width, has.height
+    ));
+}

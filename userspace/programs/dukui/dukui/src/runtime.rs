@@ -9,8 +9,9 @@
 //! 1. each command, then the commands it queued (`run_next`, `send`, the
 //!    commands `.then` makes, a model's `changes` and `changed_keys`), in
 //!    the order asked, until none are left; each checked first against its
-//!    chain (a client's `uses`, the marks it met) and by `command_state`
-//!    unless it is internal;
+//!    chain (a client's `uses`, the marks it met), against its `range` (a
+//!    value outside it, or NaN, is refused from every sender) and by
+//!    `command_state` unless it is internal;
 //! 2. the undo step each command and its descendants recorded;
 //! 3. the views that changed, by the rebuild rule: the component that ran,
 //!    its holders up to the window and every part inside it; and every
@@ -86,6 +87,9 @@ pub(crate) struct Runtime {
 struct Root {
     component: Box<dyn AnyComponent>,
     hidden: bool,
+    /// One of the window's components was viewed since the window's view
+    /// was last taken.
+    viewed: bool,
 }
 
 /// A component's life: a window's root or a part.
@@ -101,6 +105,8 @@ struct Instance {
     /// The models the last view read.
     reads: Vec<ModelId>,
     retained: Option<Retained>,
+    /// The element tree its last view returned.
+    view: Option<Rc<Node>>,
     memos: Memos,
     /// The parts the last view showed.
     parts: Vec<InstanceId>,
@@ -128,6 +134,7 @@ impl Instance {
             needs_view: true,
             reads: Vec::new(),
             retained: None,
+            view: None,
             memos: Memos::default(),
             parts: Vec::new(),
             names: Vec::new(),
@@ -275,6 +282,12 @@ impl Runtime {
         }
     }
 
+    /// Has what tasks and senders hand back wake the UI thread's loop
+    /// through `waker`.
+    pub(crate) fn wake_with(&self, waker: dukui_platform::Waker) {
+        self.tasks.inbox().set_wake(Box::new(move || waker.wake()));
+    }
+
     /// Makes `model` the app's one model of its type, and starts it.
     pub(crate) fn add_app_model<M: Model>(&mut self, model: M) {
         let (_, cell) = Shared::of_app_value(model);
@@ -289,7 +302,8 @@ impl Runtime {
         // subscriptions may name.
         self.take_lives();
         let id = InstanceId::new();
-        self.roots.insert(id, Root { component: Box::new(component), hidden: false });
+        let root = Root { component: Box::new(component), hidden: false, viewed: false };
+        self.roots.insert(id, root);
         self.instances.insert(id, Instance::new(None, id, 0, std::any::type_name::<C>()));
         self.start_instance(id);
         id
@@ -318,6 +332,118 @@ impl Runtime {
     pub(crate) fn send(&mut self, to: Address, command: Box<dyn AnyCommand>, origin: Origin) {
         let window = self.window_of(to);
         self.queue_new_chain(to, command, origin, window);
+    }
+
+    /// The whole element tree of the window whose root is `root`, if one of
+    /// its components was viewed since this was last asked: each part's
+    /// view stands in its place, as the one child of the node that shows
+    /// the part.
+    pub(crate) fn take_window_view(&mut self, root: InstanceId) -> Option<Rc<Node>> {
+        let found = self.roots.get_mut(&root)?;
+        if !std::mem::take(&mut found.viewed) {
+            return None;
+        }
+        let view = self.instances.get(&root)?.view.as_ref()?;
+        Some(self.with_parts(view))
+    }
+
+    /// `node` with the views of the parts in it put in their places.
+    fn with_parts(&self, node: &Rc<Node>) -> Rc<Node> {
+        if let Kind::Part(part) = &node.kind {
+            let shown = self.instances.get(&part.id).and_then(|found| found.view.as_ref());
+            let mut placed = Node::clone(node);
+            placed.children = shown.map(|view| self.with_parts(view)).into_iter().collect();
+            return Rc::new(placed);
+        }
+        let children: Vec<Rc<Node>> =
+            node.children.iter().map(|child| self.with_parts(child)).collect();
+        if children.iter().zip(&node.children).all(|(new, old)| Rc::ptr_eq(new, old)) {
+            return Rc::clone(node);
+        }
+        Rc::new(Node { children, ..Node::clone(node) })
+    }
+
+    /// Sends `act`, held by the element at `path` of `view`, the window
+    /// view of `root`, as a control of that window does: from the
+    /// component whose view holds it, to where its route says, in a new
+    /// chain begun by `origin`.
+    pub(crate) fn send_act(
+        &mut self,
+        root: InstanceId,
+        view: &Node,
+        path: &[usize],
+        act: &Act,
+        origin: Origin,
+    ) {
+        let Some(to) = self.act_address(root, view, path, act) else { return };
+        self.queue_new_chain(to, act.command.clone_command(), origin, Some(root));
+    }
+
+    /// What `command_state` answers now for `act`, held by the element at
+    /// `path` of `view`, the window view of `root`: asked of where
+    /// [`Runtime::send_act`] would send it. A command nothing receives any
+    /// more, and an internal one, which `command_state` is never asked of,
+    /// can run.
+    pub(crate) fn act_state(
+        &mut self,
+        root: InstanceId,
+        view: &Node,
+        path: &[usize],
+        act: &Act,
+    ) -> CommandState {
+        if act.command.attributes().internal {
+            return CommandState::available();
+        }
+        self.act_address(root, view, path, act)
+            .and_then(|to| self.state_at(to, &*act.command))
+            .unwrap_or_else(CommandState::available)
+    }
+
+    /// Where `act`, held by the element at `path` of `view`, the window
+    /// view of `root`, goes: from the component whose view holds it, by
+    /// its route.
+    fn act_address(
+        &self,
+        root: InstanceId,
+        view: &Node,
+        path: &[usize],
+        act: &Act,
+    ) -> Option<Address> {
+        let mut node = view;
+        let mut owner = root;
+        let mut routes: Vec<ModelRoute> = node.models.clone();
+        for &index in path {
+            if let Kind::Part(part) = &node.kind {
+                owner = part.id;
+                routes.clear();
+            }
+            node = node.children.get(index)?;
+            routes.extend(node.models.iter().copied());
+        }
+        let type_name = self.type_name(Address::Instance(owner));
+        self.route(act, &routes, type_name, owner)
+    }
+
+    /// What `to`'s `command_state` answers for `command` now, as a batch
+    /// asks it before `run`; none when `to` has ended.
+    pub(crate) fn state_at(
+        &mut self,
+        to: Address,
+        command: &dyn AnyCommand,
+    ) -> Option<CommandState> {
+        context::start_reads();
+        let state = match to {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| {
+                    component.command_state(command)
+                })
+            }
+            Address::Model(model) => self.model(model).map(|model| model.command_state(command)),
+        };
+        // The batch that runs the command asks again, and its chain notes
+        // what that asking reads.
+        context::stop_reads();
+        state
     }
 
     /// Sends the command of the `index`th offer of `instance`'s view, as a
@@ -364,12 +490,14 @@ impl Runtime {
         true
     }
 
-    /// Runs one batch.
-    pub(crate) fn run_batch(&mut self) {
+    /// Runs one batch. Returns whether it ran a command: one sent, or a
+    /// task's result.
+    pub(crate) fn run_batch(&mut self) -> bool {
         self.now = (self.clock)();
         let mut arrived = Outcome::default();
         self.tasks.arrived(&mut arrived);
         self.deliver(arrived);
+        let ran = !self.input.is_empty();
         while let Some(group) = self.input.pop_front() {
             let Some(first) = group.first() else { continue };
             let (window, undo) = (first.window, first.undo);
@@ -410,6 +538,7 @@ impl Runtime {
         let mut started = Outcome::default();
         self.tasks.start_spawned(&mut started);
         self.deliver(started);
+        ran
     }
 
     /// Queues what tasks handed back, each command a group of its own, and
@@ -465,7 +594,6 @@ impl Runtime {
     /// Ends every task but `.latest` ones, which then run past the pools'
     /// caps: the app quits once none is left (section 7.6). The window
     /// that names a write still waiting after three seconds is PR 5a's.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the launch of PR 2e quits"))]
     pub(crate) fn quit(&mut self) {
         let mut outcome = Outcome::default();
         self.tasks.quit(&mut outcome);
@@ -473,7 +601,6 @@ impl Runtime {
     }
 
     /// Tasks not yet ended.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the launch of PR 2e waits for them"))]
     pub(crate) fn tasks_left(&self) -> usize {
         self.tasks.len()
     }
@@ -625,6 +752,10 @@ impl Runtime {
         {
             item.chain.fail();
             refuse(item, refusal.reason(), queue);
+            return;
+        }
+        if !item.command.in_range() {
+            refuse(item, Text::message("dukui-refused-out-of-range"), queue);
             return;
         }
         if !attributes.internal {
@@ -1364,6 +1495,10 @@ impl Runtime {
         let retained = reconcile(found.retained.take(), &node, type_name);
         found.retained = Some(retained);
         found.reads = reads;
+        found.view = Some(Rc::clone(&node));
+        if let Some(root) = self.roots.get_mut(&window) {
+            root.viewed = true;
+        }
 
         let mut walk = Walk::default();
         walk.visit(&node, &mut Vec::new(), &mut Vec::new());
@@ -1592,6 +1727,27 @@ impl Walk {
             place.pop();
         }
         routes.truncate(around);
+    }
+}
+
+/// What `TestApp` asks of the runtime beside what the window host does.
+#[cfg(feature = "testing")]
+impl Runtime {
+    /// Whether commands wait for the next batch: `run_apart`'s, and what
+    /// tasks and senders handed back.
+    pub(crate) fn has_input(&self) -> bool {
+        !self.input.is_empty() || !self.later.is_empty()
+    }
+
+    /// Where a command of the group `group` that a test runs goes, as
+    /// section 23.2's `run` sends it: the window's root component when the
+    /// group is its own, or else the app's one model of that group.
+    pub(crate) fn owner_of(&self, root: InstanceId, group: TypeId) -> Option<Address> {
+        if self.roots.get(&root).is_some_and(|window| window.component.group() == group) {
+            return Some(Address::Instance(root));
+        }
+        let model = self.app_models.iter().find(|model| model.group() == group)?;
+        Some(Address::Model(model.id()))
     }
 }
 

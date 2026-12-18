@@ -139,3 +139,8 @@ about = "Long stories of an owner's life with a new server, told on one install:
 name = "containers"
 title = "Containers"
 about = "OCI containers that Hull runs from images in a person's Btrfs home, hull-monitor watching them as conmon watches Podman's, and Podman, Docker Compose and container services driving them"
+
+[[category]]
+name = "dukui"
+title = "DukUI"
+about = "DukUI's own speed on a machine's screen: the nightly report of the rows that report without a budget"

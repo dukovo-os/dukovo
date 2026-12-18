@@ -29,11 +29,34 @@ pub struct Text(Words);
 enum Words {
     /// A message of the app's or DukUI's translations, by its Fluent ID,
     /// with the arguments its placeables name.
-    Message { id: Cow<'static, str>, args: Vec<(Cow<'static, str>, Arg)> },
+    /// `english` is the message's English entry (its value and
+    /// attributes, and the entries it refers to) as `t!` embedded it, so
+    /// English needs no registry.
+    Message { id: Cow<'static, str>, english: English, args: Vec<(Cow<'static, str>, Arg)> },
     /// The person's data, shown as it is.
     Data(String),
     /// Words that are never translated, such as a product's name.
     Verbatim(&'static str),
+}
+
+/// A message's English Fluent source. Two messages are equal when their
+/// IDs and arguments are, wherever each one's English came from.
+#[derive(Clone, Copy, Debug)]
+struct English(Option<&'static str>);
+
+impl PartialEq for English {
+    fn eq(&self, _: &English) -> bool {
+        true
+    }
+}
+
+/// What a [`Text`] holds, for the translations that format it.
+pub(crate) enum Parts<'a> {
+    /// A message: its ID, its English entry if the macro embedded one,
+    /// and its arguments.
+    Message { id: &'a str, english: Option<&'static str>, args: &'a [(Cow<'static, str>, Arg)] },
+    /// Words that are shown as they are.
+    Words(&'a str),
 }
 
 /// One argument of a translated message: text, or a number that the
@@ -70,7 +93,36 @@ impl Text {
     #[doc(hidden)]
     #[must_use]
     pub fn message(id: impl Into<Cow<'static, str>>) -> Text {
-        Text(Words::Message { id: id.into(), args: Vec::new() })
+        Text(Words::Message { id: id.into(), english: English(None), args: Vec::new() })
+    }
+
+    /// The message `id` with its English entry `source`, which `t!` and
+    /// the derives embed next to the ID: `id = value` and its `.attribute
+    /// = value` lines, as the English file has them, then the terms and
+    /// messages it refers to.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn message_in(id: impl Into<Cow<'static, str>>, source: &'static str) -> Text {
+        Text(Words::Message { id: id.into(), english: English(Some(source)), args: Vec::new() })
+    }
+
+    /// What the text holds.
+    pub(crate) fn parts(&self) -> Parts<'_> {
+        match &self.0 {
+            Words::Message { id, english, args } => Parts::Message { id, english: english.0, args },
+            Words::Data(words) => Parts::Words(words),
+            Words::Verbatim(words) => Parts::Words(words),
+        }
+    }
+
+    /// The text in English, as the log and an MCP client read it
+    /// (section 14.2 of the design).
+    #[must_use]
+    pub fn in_english(&self) -> String {
+        thread_local! {
+            static ENGLISH: crate::i18n::Translations = crate::i18n::Translations::english();
+        }
+        ENGLISH.with(|english| english.format(self))
     }
 
     /// The message with the argument `name` set to `value`, for `t!`.
@@ -86,6 +138,19 @@ impl Text {
         };
         args.push((name.into(), value.into()));
         self
+    }
+}
+
+impl Text {
+    /// The words as they read before translations are applied: the data
+    /// or the literal as it is, and for a message its ID, which is what a
+    /// log and the tests of a layout read.
+    pub(crate) fn untranslated(&self) -> Cow<'_, str> {
+        match &self.0 {
+            Words::Message { id, .. } => Cow::Borrowed(id),
+            Words::Data(words) => Cow::Borrowed(words),
+            Words::Verbatim(words) => Cow::Borrowed(words),
+        }
     }
 }
 
@@ -226,6 +291,42 @@ macro_rules! number_text_args {
 
 number_text_args!(i8, i16, i32, i64, u8, u16, u32, u64, usize, f32, f64);
 
+/// A command field as a message argument, when its type reads as text.
+/// The derive writes `(&Probe(field)).probe()` for each field with both
+/// traits in scope: the method on `Probe` itself wins over the one on a
+/// reference to it, so a field of a [`TextArg`] type gives its argument
+/// and any other type gives none, with no bound the derive would have to
+/// know. The message then lacks that argument, and a translation that
+/// uses it falls back to English.
+#[doc(hidden)]
+pub struct Probe<'a, T>(pub &'a T);
+
+/// The probe of a type that is a [`TextArg`].
+#[doc(hidden)]
+pub trait Readable {
+    /// The argument.
+    fn probe(&self) -> Option<Arg>;
+}
+
+impl<T: TextArg + Clone> Readable for Probe<'_, T> {
+    fn probe(&self) -> Option<Arg> {
+        Some(self.0.clone().into_arg())
+    }
+}
+
+/// The probe of any other type.
+#[doc(hidden)]
+pub trait Unreadable {
+    /// None.
+    fn probe(&self) -> Option<Arg>;
+}
+
+impl<T> Unreadable for &Probe<'_, T> {
+    fn probe(&self) -> Option<Arg> {
+        None
+    }
+}
+
 pub(crate) fn no_answer() -> Text {
     Text::message("dukui-no-answer")
 }
@@ -267,6 +368,13 @@ mod tests {
     }
 
     #[test]
+    fn untranslated_words_are_the_id_or_the_literal() {
+        assert_eq!(Text::message("note-save").untranslated(), "note-save");
+        assert_eq!(Text::data("Plans").untranslated(), "Plans");
+        assert_eq!(Text::verbatim("10:42").untranslated(), "10:42");
+    }
+
+    #[test]
     fn data_and_verbatim_words_differ_in_kind() {
         let name = String::from("Groceries");
         assert_eq!(Text::from(&name), Text::data("Groceries"));
@@ -278,6 +386,13 @@ mod tests {
     fn a_borrowed_argument_is_data() {
         assert_eq!(Arg::from("Plans"), Arg::Text(Text::data("Plans")));
         assert_eq!(Arg::from(u64::MAX), Arg::Integer(i64::MAX));
+    }
+
+    #[test]
+    fn the_english_a_message_carries_is_not_part_of_its_identity() {
+        let embedded = Text::message_in("note-gone", "note-gone = The note is gone.\n");
+        assert_eq!(embedded, Text::message("note-gone"));
+        assert_eq!(embedded.in_english(), "The note is gone.");
     }
 
     #[test]

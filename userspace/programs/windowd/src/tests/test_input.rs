@@ -12,13 +12,14 @@
 //! for the protocol.
 
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
 use dukui_driver::{Driver, Error};
 use input::abi::{
     BTN_LEFT, BTN_RIGHT, KEY_A, KEY_B, KEY_F2, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_TAB,
 };
-use window_protocols::client::{WindowSaid, WindowsSaid};
+use window_protocols::client::{TreeSaid, WindowSaid, WindowsSaid};
 use window_protocols::test_input::Axis;
 use window_test::Heard;
 
@@ -352,4 +353,258 @@ fn a_second_driver_is_told_of_the_windows_that_are_there_and_the_first_still_hea
     assert_eq!(said.active, 1);
     // The first driver still hears.
     assert_eq!(windows_of(&mut world, &tester, 1).windows.len(), 1);
+}
+
+const SAVE: &str = r#"{"root":1,"focus":2,"nodes":[
+    {"id":1,"role":"window","name":"Notes","at":[0,0,320,200],"children":[2]},
+    {"id":2,"role":"button","name":"Save","at":[10,20,60,24]}]}"#;
+
+/// The tree the driver is given of the window `number`, and where the
+/// window is.
+fn tree_of(world: &mut World, tester: &Tester, number: u32) -> Result<Option<TreeSaid>, Error> {
+    drive(world, tester, move |driver| driver.tree(number, PATIENCE))
+}
+
+/// Has the driver ask for the tree of the window `number`, without
+/// running the desktop: where the answer comes.
+fn asks_tree(tester: &Tester, number: u32) -> Receiver<Result<Option<TreeSaid>, Error>> {
+    let (answer, answered) = mpsc::channel();
+    let job = move |driver: &mut Driver| {
+        // The test that asked may have failed meanwhile.
+        let _ = answer.send(driver.tree(number, PATIENCE));
+    };
+    tester.jobs.send(Box::new(job)).unwrap();
+    answered
+}
+
+/// Runs the desktop until `done` says it is, for as long as a program
+/// waits for it.
+fn turn_until(world: &mut World, done: impl Fn(&World) -> bool) {
+    let until = Instant::now() + PATIENCE;
+    while !done(world) {
+        assert!(Instant::now() < until, "the desktop never got there");
+        world.turn();
+    }
+}
+
+fn nodes(json: &str) -> Vec<serde_json::Value> {
+    let tree: serde_json::Value = serde_json::from_str(json).unwrap();
+    tree["nodes"].as_array().unwrap().clone()
+}
+
+#[test]
+fn the_tree_of_a_window_that_described_itself_is_what_its_program_sent() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    // The test is bound: the program is asked for its tree, though no
+    // reader listens.
+    assert!(world.wants_tree(&program));
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    world.settle();
+    windows_of(&mut world, &tester, 1);
+    let tree = tree_of(&mut world, &tester, 1).unwrap().expect("no tree");
+    let sent: serde_json::Value = serde_json::from_str(SAVE).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&tree.json).unwrap();
+    assert_eq!(kept, sent);
+    // The window is where the driver puts the pointer to click it.
+    let (left, top) = middle((320, 200));
+    assert_eq!(tree.at, (i32::try_from(left).unwrap(), i32::try_from(top).unwrap()));
+}
+
+#[test]
+fn a_number_no_window_has_is_answered_with_none() {
+    let mut world = World::one_screen();
+    let _program = world.describing(7);
+    let tester = start(&mut world);
+    windows_of(&mut world, &tester, 1);
+    assert_eq!(tree_of(&mut world, &tester, 99).unwrap(), None);
+}
+
+#[test]
+fn a_tree_asked_for_before_its_program_sent_it_is_sent_when_it_comes() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    windows_of(&mut world, &tester, 1);
+    // The program was asked for its tree when the test bound, and has
+    // sent nothing yet: the request waits for it, as a driver that
+    // binds for one look asks at once.
+    let answered = asks_tree(&tester, 1);
+    turn_until(&mut world, |world| world.desktop.trees_held() == 1);
+    for _ in 0..20 {
+        world.turn();
+    }
+    assert!(matches!(answered.try_recv(), Err(TryRecvError::Empty)));
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    let tree = wait_for(&mut world, &answered).unwrap().expect("no tree");
+    let sent: serde_json::Value = serde_json::from_str(SAVE).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&tree.json).unwrap();
+    assert_eq!(kept, sent);
+    assert_eq!(world.desktop.trees_held(), 0);
+}
+
+#[test]
+fn a_tree_that_was_coming_is_none_once_its_window_goes_or_is_described_no_more() {
+    type End = fn(&mut window_test::Client) -> window_test::Outcome;
+    let ends: [(&str, End); 2] = [
+        ("closed", window_test::Client::close_window),
+        ("described no more", window_test::Client::describe_no_more),
+    ];
+    for (what, end) in ends {
+        let mut world = World::one_screen();
+        let program = world.describing(7);
+        let tester = start(&mut world);
+        windows_of(&mut world, &tester, 1);
+        let answered = asks_tree(&tester, 1);
+        turn_until(&mut world, |world| world.desktop.trees_held() == 1);
+        world.ask(&program, move |client| end(client).unwrap());
+        assert_eq!(wait_for(&mut world, &answered).unwrap(), None, "{what}");
+        assert_eq!(world.desktop.trees_held(), 0, "{what}");
+    }
+}
+
+#[test]
+fn a_test_that_gives_up_waiting_for_a_tree_takes_its_request_with_it() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    windows_of(&mut world, &tester, 1);
+    let gave_up = drive(&mut world, &tester, |driver| driver.tree(1, Duration::from_millis(100)));
+    assert!(matches!(gave_up, Err(Error::Silent)), "{gave_up:?}");
+    assert_eq!(world.desktop.trees_held(), 1);
+    drop(tester);
+    turn_until(&mut world, |world| world.desktop.trees_held() == 0);
+    // The tree that comes then is sent to no one.
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    world.settle();
+}
+
+#[test]
+fn a_tree_that_came_is_sent_at_once_to_a_test_that_binds_after() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let first = start(&mut world);
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    world.settle();
+    windows_of(&mut world, &first, 1);
+    // The program was asked already, and is not asked again: what came
+    // is the tree.
+    let second = start(&mut world);
+    windows_of(&mut world, &second, 1);
+    assert!(tree_of(&mut world, &second, 1).unwrap().is_some());
+    assert_eq!(world.desktop.trees_held(), 0);
+}
+
+#[test]
+fn a_window_that_does_not_describe_itself_has_no_tree() {
+    let (mut world, _program, tester) = with_window();
+    windows_of(&mut world, &tester, 1);
+    assert_eq!(tree_of(&mut world, &tester, 1).unwrap(), None);
+}
+
+#[test]
+fn an_update_after_the_tree_is_put_into_it() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    world.settle();
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    let more = r#"{"focus":3,"nodes":[
+        {"id":1,"role":"window","name":"Notes","at":[0,0,320,200],"children":[2,3]},
+        {"id":2,"role":"button","name":"Save as","at":[10,20,60,24]},
+        {"id":3,"role":"heading","name":"Today","at":[10,60,100,30]}]}"#;
+    world.ask(&program, move |client| client.update(more, None).unwrap());
+    world.settle();
+    windows_of(&mut world, &tester, 1);
+    let tree = tree_of(&mut world, &tester, 1).unwrap().expect("no tree");
+    let kept: serde_json::Value = serde_json::from_str(&tree.json).unwrap();
+    assert_eq!(kept["focus"], 3);
+    let names: Vec<String> =
+        nodes(&tree.json).iter().map(|node| node["name"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(names, ["Notes", "Save as", "Today"]);
+}
+
+#[test]
+fn an_update_in_pieces_is_kept_whole() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    world.settle();
+    world.ask(&program, |client| client.update_in_pieces(SAVE, 23).unwrap());
+    world.settle();
+    windows_of(&mut world, &tester, 1);
+    let tree = tree_of(&mut world, &tester, 1).unwrap().expect("no tree");
+    assert_eq!(nodes(&tree.json).len(), 2);
+}
+
+#[test]
+fn a_window_that_comes_after_the_test_is_asked_for_its_tree_once_described() {
+    let mut world = World::one_screen();
+    let tester = start(&mut world);
+    let program = world.describing(7);
+    assert!(world.wants_tree(&program));
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    world.settle();
+    windows_of(&mut world, &tester, 1);
+    assert!(tree_of(&mut world, &tester, 1).unwrap().is_some());
+}
+
+#[test]
+fn a_big_tree_comes_in_parts_that_fit_a_message_and_is_joined_by_the_driver() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    world.settle();
+    // A name of multi-byte characters, so that a part ends at the end
+    // of one.
+    let name = "é".repeat(3000);
+    let update = format!(
+        r#"{{"root":1,"nodes":[{{"id":1,"role":"window","name":"{name}","at":[0,0,1,1]}}]}}"#
+    );
+    world.ask(&program, move |client| client.update(&update, None).unwrap());
+    world.settle();
+    windows_of(&mut world, &tester, 1);
+    let tree = tree_of(&mut world, &tester, 1).unwrap().expect("no tree");
+    assert_eq!(nodes(&tree.json)[0]["name"], name.as_str());
+}
+
+#[test]
+fn a_program_is_no_longer_asked_for_its_tree_when_the_last_test_is_gone() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    assert!(world.wants_tree(&program));
+    drop(tester);
+    // The desktop notices the connection is gone.
+    for _ in 0..8 {
+        world.turn();
+    }
+    assert!(!world.wants_tree(&program));
+}
+
+#[test]
+fn the_driver_finds_a_control_by_role_and_name_and_says_where_it_is() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    world.settle();
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    world.settle();
+    windows_of(&mut world, &tester, 1);
+    let (left, top) = middle((320, 200));
+    let said = drive(&mut world, &tester, |driver| {
+        let mut out = Vec::new();
+        let found = dukui_driver::command::find_lines(driver, "button", "Save");
+        out.extend(found.unwrap());
+        out
+    });
+    assert_eq!(said, ["button Save 10 20 60 24"]);
+    // Clicking it moves the pointer to its middle on the desktop.
+    drive(&mut world, &tester, |driver| {
+        dukui_driver::command::click_on(driver, "button", "Save").unwrap();
+    });
+    let (x, y) = (f64::from(left) + 40.0, f64::from(top) + 32.0);
+    world.settle();
+    assert_eq!(world.desktop.pointer_at(), (x, y));
 }

@@ -11,9 +11,9 @@
 //! finds it full is dropped. What the other thread has for the UI
 //! thread goes by a channel of its own; the byte only says to look.
 //!
-//! A timer wakes the loop at its deadline, or as near after it as poll
-//! allows: poll counts in whole milliseconds and rounds up, so a timer
-//! is never early and at most a millisecond late.
+//! A timer wakes the loop at its deadline, counted to the nanosecond
+//! (`sysapi::poll::poll_until`), so it is never early and late only by
+//! how long the kernel takes to run the thread again.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -22,7 +22,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::time::Instant;
 
-use sysapi::poll::{PollFd, poll};
+use sysapi::poll::{PollFd, poll_until};
 
 use crate::{Interest, Platform, PlatformError};
 
@@ -234,7 +234,6 @@ impl EventLoop {
             (Some(timer), Some(until)) => Some(timer.min(until)),
             (timer, until) => timer.or(until),
         };
-        let timeout = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
         let read_write = libc::POLLIN | libc::POLLOUT;
         let events = |write: bool| if write { read_write } else { libc::POLLIN };
         let mut fds = std::mem::take(&mut self.fds);
@@ -246,7 +245,7 @@ impl EventLoop {
             events(platform.is_some_and(|(_, write)| write)),
         ));
         fds.extend(sources.iter().map(|source| PollFd::new(source.fd, events(source.write))));
-        let polled = match poll(&mut fds, timeout) {
+        let polled = match poll_until(&mut fds, deadline) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => false,
             Err(error) => return Err(error),
             Ok(_) => true,
@@ -313,6 +312,21 @@ mod tests {
         assert_eq!(waits.wait(&mut [], None).unwrap().timers, [later]);
         assert_eq!(waits.next_deadline(), None);
         assert!(!waits.cancel(later));
+    }
+
+    #[test]
+    fn a_timer_under_a_millisecond_away_ends_the_wait_on_time() {
+        let mut waits = EventLoop::new().unwrap();
+        let started = Instant::now();
+        // Counted in whole milliseconds, twenty waits of 100 microseconds
+        // would take at least 20 ms.
+        for _ in 0..20 {
+            let deadline = Instant::now() + Duration::from_micros(100);
+            let timer = waits.at(deadline);
+            assert_eq!(waits.wait(&mut [], None).unwrap().timers, [timer]);
+            assert!(Instant::now() >= deadline);
+        }
+        assert!(started.elapsed() < Duration::from_millis(16), "took {:?}", started.elapsed());
     }
 
     #[test]
@@ -427,9 +441,25 @@ mod tests {
         ) -> Result<bool, PlatformError> {
             Ok(false)
         }
+        fn access(
+            &mut self,
+            _: crate::WindowId,
+            _: accesskit::TreeUpdate,
+        ) -> Result<(), PlatformError> {
+            Ok(())
+        }
         fn presenter(&mut self) -> Result<Box<dyn crate::Presenter>, PlatformError> {
             Err(PlatformError::PresenterTaken)
         }
+    }
+
+    #[test]
+    fn a_platform_that_does_not_implement_resize_lacks_a_request_for_a_size() {
+        let (read, _write) = sysapi::fd::pipe().unwrap();
+        let mut platform = Piped { read, holds: false, readies: Vec::new() };
+        let asked = platform.resize(crate::WindowId(1), crate::Size { width: 10, height: 10 });
+        let Err(PlatformError::Lacks(what)) = asked else { panic!("{asked:?}") };
+        assert_eq!(what, "a request for a window's size");
     }
 
     #[test]

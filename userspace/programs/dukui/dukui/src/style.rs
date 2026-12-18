@@ -1,8 +1,19 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Colors and gradients (section 15.6). Tokens, schemes and motion come
-//! with later PRs.
+//! Colors and gradients (section 15.6), the theme's tokens and the colors
+//! from the person's data (section 15.3), and an element's outline,
+//! border, shadow, scheme and control size (section 15). Motion comes with
+//! a later PR.
 
+mod data;
+mod outline;
+
+pub use data::DataColor;
+pub use dukui_platform::Scheme;
 pub use dukui_render::color::{Color, ColorError, ColorSpace};
 pub use dukui_render::gradient::Gradient;
+pub use dukui_tokens::{NamedColor, Token};
+pub use outline::{Border, ControlSize, Corner, Elevation, Outline};
+
+pub(crate) use outline::token_size;

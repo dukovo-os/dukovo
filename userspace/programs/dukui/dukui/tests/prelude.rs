@@ -188,6 +188,15 @@ fn a_message_with_its_arguments_is_a_text() {
 }
 
 #[test]
+fn a_message_reads_the_terms_and_messages_it_places_in_english() {
+    let welcome = t!("tests-text-welcome", reason = &SaveError::DiskFull);
+    assert_eq!(
+        welcome.in_english(),
+        "Welcome to Notes. Could not save: \u{2068}The disk is full.\u{2069}"
+    );
+}
+
+#[test]
 fn a_message_is_an_expression_in_any_position() {
     let texts = [t!("tests-text-greeting"), t!("tests-text-greeting")];
     let same = |text: Text| text == t!("tests-text-greeting");

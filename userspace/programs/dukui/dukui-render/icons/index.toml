@@ -1,0 +1,1142 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The system icon set (section 15.5 of the DukUI design): each icon's name,
+# what it shows, keywords to find it by, the size in pixels it is drawn for
+# and, where it points, `mirrors`. extract-icons.py writes this file.
+
+[[icon]]
+name = "accessibility"
+shows = "The Accessibility app"
+keywords = ["access", "assistive", "screen", "reader"]
+size = 48
+
+[[icon]]
+name = "accessories-calculator"
+shows = "The Calculator app"
+keywords = ["calculator", "math", "numbers"]
+size = 48
+
+[[icon]]
+name = "accessories-text-editor"
+shows = "A text editor"
+keywords = ["edit", "write", "notes"]
+size = 48
+
+[[icon]]
+name = "application-certificate"
+shows = "A document page for certificates"
+keywords = ["certificate", "pem", "crt", "trust"]
+size = 48
+
+[[icon]]
+name = "application-epub-zip"
+shows = "A document page for e-books"
+keywords = ["book", "ebook", "epub", "reader"]
+size = 48
+
+[[icon]]
+name = "application-json"
+shows = "A document page for JSON"
+keywords = ["json", "data"]
+size = 48
+
+[[icon]]
+name = "application-octet-stream"
+shows = "A document page with a question mark"
+keywords = ["unknown", "type", "binary"]
+size = 48
+
+[[icon]]
+name = "application-pdf"
+shows = "A document page for PDF files"
+keywords = ["pdf", "document"]
+size = 48
+
+[[icon]]
+name = "application-pgp-keys"
+shows = "A document page for keys"
+keywords = ["key", "ssh", "gpg", "pgp", "secret"]
+size = 48
+
+[[icon]]
+name = "application-wasm"
+shows = "A document page for WebAssembly"
+keywords = ["wasm", "webassembly", "binary"]
+size = 48
+
+[[icon]]
+name = "application-x-bittorrent"
+shows = "A document page for torrents"
+keywords = ["torrent", "download", "peer"]
+size = 48
+
+[[icon]]
+name = "application-x-cd-image"
+shows = "A document page for disc images"
+keywords = ["iso", "img", "disc", "image"]
+size = 48
+
+[[icon]]
+name = "application-x-desktop"
+shows = "A document page for shortcuts"
+keywords = ["shortcut", "desktop", "entry", "launcher"]
+size = 48
+
+[[icon]]
+name = "application-x-executable"
+shows = "A document page for programs"
+keywords = ["program", "executable", "run"]
+size = 48
+
+[[icon]]
+name = "application-x-sharedlib"
+shows = "A document page for shared libraries"
+keywords = ["library", "so", "shared", "object"]
+size = 48
+
+[[icon]]
+name = "application-x-sqlite3"
+shows = "A document page for databases"
+keywords = ["database", "sqlite", "data"]
+size = 48
+
+[[icon]]
+name = "application-zip"
+shows = "A document page for archives"
+keywords = ["archive", "zip", "7z", "tar", "zst", "compressed"]
+size = 48
+
+[[icon]]
+name = "applications-multimedia"
+shows = "A media player"
+keywords = ["video", "audio", "player"]
+size = 48
+
+[[icon]]
+name = "archive-manager"
+shows = "The Archive manager app"
+keywords = ["zip", "unpack", "compress"]
+size = 48
+
+[[icon]]
+name = "arrow-next"
+shows = "A white arrow pointing forward, for a colored button"
+keywords = ["right", "continue"]
+size = 16
+mirrors = true
+
+[[icon]]
+name = "arrow-previous"
+shows = "A white arrow pointing back, for a colored button"
+keywords = ["left", "return"]
+size = 16
+mirrors = true
+
+[[icon]]
+name = "audio-headphones"
+shows = "Headphones"
+keywords = ["audio", "listen"]
+size = 48
+
+[[icon]]
+name = "audio-input-microphone"
+shows = "A microphone"
+keywords = ["audio", "record", "voice"]
+size = 48
+
+[[icon]]
+name = "audio-playlist"
+shows = "A document page for playlists"
+keywords = ["playlist", "m3u", "songs"]
+size = 48
+
+[[icon]]
+name = "audio-speakers"
+shows = "Speakers"
+keywords = ["audio", "sound"]
+size = 48
+
+[[icon]]
+name = "audio-volume-high"
+shows = "A speaker with sound waves"
+keywords = ["sound", "loud"]
+size = 16
+
+[[icon]]
+name = "audio-x-generic"
+shows = "A document page for sound files"
+keywords = ["audio", "ogg", "flac", "mp3", "opus", "music"]
+size = 48
+
+[[icon]]
+name = "avatar-default"
+shows = "A person's head and shoulders"
+keywords = ["user", "account", "profile", "person"]
+size = 48
+
+[[icon]]
+name = "backup"
+shows = "The Backup app"
+keywords = ["copy", "restore", "history"]
+size = 48
+
+[[icon]]
+name = "battery"
+shows = "A battery"
+keywords = ["power", "charge"]
+size = 48
+
+[[icon]]
+name = "bluetooth"
+shows = "The Bluetooth mark"
+keywords = ["bluetooth", "wireless", "devices"]
+size = 48
+
+[[icon]]
+name = "camera-photo"
+shows = "A camera"
+keywords = ["photograph", "picture"]
+size = 48
+
+[[icon]]
+name = "camera-web"
+shows = "A webcam"
+keywords = ["video", "camera"]
+size = 48
+
+[[icon]]
+name = "chevron-up"
+shows = "A chevron pointing up"
+keywords = ["collapse", "arrow"]
+size = 16
+
+[[icon]]
+name = "clock"
+shows = "The Clock app"
+keywords = ["time", "alarm", "timer"]
+size = 48
+
+[[icon]]
+name = "command-arrow"
+shows = "An arrow pointing on, for a command link"
+keywords = ["next", "proceed"]
+size = 16
+mirrors = true
+
+[[icon]]
+name = "computer"
+shows = "A desktop computer"
+keywords = ["pc", "machine"]
+size = 48
+
+[[icon]]
+name = "computer-laptop"
+shows = "A laptop"
+keywords = ["notebook", "computer"]
+size = 48
+
+[[icon]]
+name = "dialog-blocked"
+shows = "A red ball with a bar across it"
+keywords = ["blocked", "refused", "forbidden"]
+size = 48
+
+[[icon]]
+name = "dialog-error"
+shows = "A red ball for an error"
+keywords = ["failure", "problem"]
+size = 48
+
+[[icon]]
+name = "dialog-information"
+shows = "A blue ball with the letter i"
+keywords = ["information", "notice"]
+size = 48
+
+[[icon]]
+name = "dialog-question"
+shows = "A blue ball with a question mark"
+keywords = ["question", "ask"]
+size = 48
+
+[[icon]]
+name = "dialog-success"
+shows = "A green ball with a check mark"
+keywords = ["success", "done", "correct"]
+size = 48
+
+[[icon]]
+name = "dialog-warning"
+shows = "A yellow warning sign"
+keywords = ["caution", "alert"]
+size = 48
+
+[[icon]]
+name = "disks"
+shows = "The Disks app"
+keywords = ["drives", "partitions", "storage"]
+size = 48
+
+[[icon]]
+name = "document-open"
+shows = "An open folder with an arrow"
+keywords = ["open", "load"]
+size = 16
+
+[[icon]]
+name = "document-print"
+shows = "A printer"
+keywords = ["print", "paper"]
+size = 16
+
+[[icon]]
+name = "document-properties"
+shows = "A page of lines with a check mark"
+keywords = ["properties", "details", "info"]
+size = 16
+
+[[icon]]
+name = "document-save"
+shows = "A tray with an arrow pointing down into it"
+keywords = ["save", "store"]
+size = 16
+
+[[icon]]
+name = "document-viewer"
+shows = "The PDF viewer app"
+keywords = ["pdf", "reader", "documents"]
+size = 48
+
+[[icon]]
+name = "drive-harddisk"
+shows = "A hard disk drive"
+keywords = ["storage", "volume"]
+size = 48
+
+[[icon]]
+name = "drive-harddisk-solidstate"
+shows = "An NVMe or solid-state drive"
+keywords = ["ssd", "nvme", "flash", "storage"]
+size = 48
+
+[[icon]]
+name = "drive-removable-media-usb"
+shows = "A USB flash drive"
+keywords = ["usb", "stick", "removable"]
+size = 48
+
+[[icon]]
+name = "edit-copy"
+shows = "Two pages"
+keywords = ["copy", "duplicate"]
+size = 16
+
+[[icon]]
+name = "edit-cut"
+shows = "Scissors"
+keywords = ["cut", "scissors"]
+size = 16
+
+[[icon]]
+name = "edit-delete"
+shows = "A red cross for deleting"
+keywords = ["delete", "remove", "trash"]
+size = 16
+
+[[icon]]
+name = "edit-find"
+shows = "A magnifying glass"
+keywords = ["search", "find", "lens"]
+size = 16
+
+[[icon]]
+name = "edit-paste"
+shows = "A clipboard"
+keywords = ["paste", "clipboard"]
+size = 16
+
+[[icon]]
+name = "edit-redo"
+shows = "A curved arrow pointing forward"
+keywords = ["redo", "repeat"]
+size = 16
+mirrors = true
+
+[[icon]]
+name = "edit-rename"
+shows = "A text box with a pencil"
+keywords = ["rename", "name"]
+size = 16
+
+[[icon]]
+name = "edit-undo"
+shows = "A curved arrow pointing back"
+keywords = ["undo", "revert"]
+size = 16
+mirrors = true
+
+[[icon]]
+name = "emblem-favorite"
+shows = "A star badge for favorites"
+keywords = ["favorite", "star", "starred"]
+size = 48
+
+[[icon]]
+name = "emblem-locked"
+shows = "A padlock badge for locked or private things"
+keywords = ["locked", "private", "padlock"]
+size = 48
+
+[[icon]]
+name = "emblem-new"
+shows = "A green plus badge for new things"
+keywords = ["new", "added"]
+size = 48
+
+[[icon]]
+name = "emblem-readonly"
+shows = "A red badge for read-only things with no access"
+keywords = ["read-only", "no", "access"]
+size = 48
+
+[[icon]]
+name = "emblem-shared"
+shows = "A badge for things shared on the network"
+keywords = ["shared", "network"]
+size = 48
+
+[[icon]]
+name = "emblem-snapshots"
+shows = "A badge for things that have snapshots"
+keywords = ["snapshots", "history"]
+size = 48
+
+[[icon]]
+name = "emblem-symbolic-link"
+shows = "An arrow badge for shortcuts and links"
+keywords = ["shortcut", "link"]
+size = 48
+
+[[icon]]
+name = "emblem-synchronizing"
+shows = "A badge for syncing or copying"
+keywords = ["sync", "copying", "progress"]
+size = 48
+
+[[icon]]
+name = "firewall"
+shows = "The Firewall app"
+keywords = ["network", "security", "protect"]
+size = 48
+
+[[icon]]
+name = "folder"
+shows = "A closed manila folder"
+keywords = ["directory", "files"]
+size = 48
+
+[[icon]]
+name = "folder-code"
+shows = "A folder for code, marked with angle brackets"
+keywords = ["code", "source", "projects", "directory"]
+size = 48
+
+[[icon]]
+name = "folder-copy"
+shows = "A folder with an arrow pointing out of it"
+keywords = ["copy", "transfer", "progress"]
+size = 48
+mirrors = true
+
+[[icon]]
+name = "folder-documents"
+shows = "A folder for documents"
+keywords = ["documents", "directory"]
+size = 48
+
+[[icon]]
+name = "folder-download"
+shows = "A folder for downloads"
+keywords = ["downloads", "directory"]
+size = 48
+
+[[icon]]
+name = "folder-music"
+shows = "A folder for music"
+keywords = ["music", "songs", "directory"]
+size = 48
+
+[[icon]]
+name = "folder-new"
+shows = "A folder with a plus"
+keywords = ["new", "folder", "create"]
+size = 16
+
+[[icon]]
+name = "folder-open"
+shows = "An open manila folder"
+keywords = ["directory", "files"]
+size = 48
+
+[[icon]]
+name = "folder-pictures"
+shows = "A folder with a photograph leaning out of it"
+keywords = ["pictures", "photos", "images", "directory"]
+size = 48
+
+[[icon]]
+name = "folder-publicshare"
+shows = "A folder for what is shared with others"
+keywords = ["public", "shared", "directory"]
+size = 48
+
+[[icon]]
+name = "folder-remote"
+shows = "A folder on another computer"
+keywords = ["network", "remote", "directory"]
+size = 48
+
+[[icon]]
+name = "folder-snapshots"
+shows = "A folder for snapshots"
+keywords = ["snapshots", "history", "directory"]
+size = 48
+
+[[icon]]
+name = "folder-templates"
+shows = "A folder for templates"
+keywords = ["templates", "directory"]
+size = 48
+
+[[icon]]
+name = "folder-videos"
+shows = "A folder for videos"
+keywords = ["videos", "movies", "directory"]
+size = 48
+
+[[icon]]
+name = "font-x-generic"
+shows = "A document page showing the letters Aa"
+keywords = ["font", "typeface", "ttf", "otf", "woff"]
+size = 48
+
+[[icon]]
+name = "gear"
+shows = "A cog"
+keywords = ["settings", "options"]
+size = 16
+
+[[icon]]
+name = "go-home"
+shows = "A house"
+keywords = ["home", "start"]
+size = 16
+
+[[icon]]
+name = "go-next"
+shows = "A blue ball with an arrow pointing forward"
+keywords = ["forward", "right"]
+size = 16
+mirrors = true
+
+[[icon]]
+name = "go-previous"
+shows = "A blue ball with an arrow pointing back"
+keywords = ["back", "left"]
+size = 16
+mirrors = true
+
+[[icon]]
+name = "go-up"
+shows = "A folder with an arrow pointing up"
+keywords = ["up", "parent", "folder"]
+size = 16
+
+[[icon]]
+name = "help-about"
+shows = "A blue ball with a question mark"
+keywords = ["question", "support"]
+size = 16
+
+[[icon]]
+name = "help-browser"
+shows = "The Help app"
+keywords = ["manual", "support", "documentation"]
+size = 48
+
+[[icon]]
+name = "image-raw"
+shows = "A document page for camera photographs"
+keywords = ["raw", "jxl", "camera", "photo"]
+size = 48
+
+[[icon]]
+name = "image-svg-xml"
+shows = "A document page for vector images"
+keywords = ["vector", "drawing", "svg"]
+size = 48
+
+[[icon]]
+name = "image-x-generic"
+shows = "A picture of a landscape"
+keywords = ["image", "picture", "png", "jpeg", "webp", "avif"]
+size = 48
+
+[[icon]]
+name = "input-gaming"
+shows = "A game controller"
+keywords = ["gamepad", "play", "joystick"]
+size = 48
+
+[[icon]]
+name = "input-keyboard"
+shows = "A keyboard"
+keywords = ["keys", "typing"]
+size = 48
+
+[[icon]]
+name = "input-mouse"
+shows = "A mouse"
+keywords = ["pointer", "click"]
+size = 48
+
+[[icon]]
+name = "internet-mail"
+shows = "The Mail app"
+keywords = ["email", "messages", "inbox"]
+size = 48
+
+[[icon]]
+name = "list-add"
+shows = "A plus"
+keywords = ["add", "new", "plus"]
+size = 16
+
+[[icon]]
+name = "list-remove"
+shows = "A minus"
+keywords = ["remove", "minus"]
+size = 16
+
+[[icon]]
+name = "lock"
+shows = "A padlock"
+keywords = ["lock", "secure", "private"]
+size = 16
+
+[[icon]]
+name = "media-eject"
+shows = "An eject mark"
+keywords = ["eject", "remove", "disc"]
+size = 16
+
+[[icon]]
+name = "media-flash-sd"
+shows = "An SD card"
+keywords = ["sd", "card", "memory", "flash"]
+size = 48
+
+[[icon]]
+name = "media-optical"
+shows = "An optical disc"
+keywords = ["cd", "dvd", "bluray", "disc"]
+size = 48
+
+[[icon]]
+name = "message-rfc822"
+shows = "A document page for email messages"
+keywords = ["email", "message", "eml"]
+size = 48
+
+[[icon]]
+name = "music"
+shows = "A musical note for music"
+keywords = ["audio", "songs"]
+size = 48
+
+[[icon]]
+name = "nebix"
+shows = "The Nebix mark, an ember spark in a blue orbit"
+keywords = ["nebix", "spark", "orbit", "ask"]
+size = 24
+
+[[icon]]
+name = "nebix-app"
+shows = "The Nebix app, a purple ball with a four-pointed spark"
+keywords = ["nebix", "spark", "ask", "voice", "local"]
+size = 48
+
+[[icon]]
+name = "network-router"
+shows = "A router"
+keywords = ["network", "gateway", "modem"]
+size = 48
+
+[[icon]]
+name = "network-server"
+shows = "A rack server"
+keywords = ["host", "machine"]
+size = 48
+
+[[icon]]
+name = "network-signal"
+shows = "Four rising bars of signal strength"
+keywords = ["signal", "bars", "connection"]
+size = 16
+
+[[icon]]
+name = "network-storage"
+shows = "A network storage box"
+keywords = ["nas", "storage", "server"]
+size = 48
+
+[[icon]]
+name = "network-wireless"
+shows = "A Wi-Fi signal"
+keywords = ["wifi", "wireless", "network"]
+size = 48
+
+[[icon]]
+name = "network-workgroup"
+shows = "Computers joined by a network"
+keywords = ["network", "lan"]
+size = 48
+
+[[icon]]
+name = "notes"
+shows = "The Notes app"
+keywords = ["notes", "memo", "write"]
+size = 48
+
+[[icon]]
+name = "notifications"
+shows = "A bell for notifications"
+keywords = ["alerts", "messages"]
+size = 16
+
+[[icon]]
+name = "office-calendar"
+shows = "The Calendar app"
+keywords = ["dates", "events", "schedule"]
+size = 48
+
+[[icon]]
+name = "package-x-bundle"
+shows = "A document page for app bundles"
+keywords = ["app", "bundle", "application"]
+size = 48
+
+[[icon]]
+name = "package-x-generic"
+shows = "A document page for packages"
+keywords = ["package", "port", "tarball"]
+size = 48
+
+[[icon]]
+name = "paint"
+shows = "The Paint app"
+keywords = ["draw", "picture", "brush"]
+size = 48
+
+[[icon]]
+name = "phone"
+shows = "A phone"
+keywords = ["mobile", "smartphone"]
+size = 48
+
+[[icon]]
+name = "photos"
+shows = "The Photos app"
+keywords = ["pictures", "gallery", "images"]
+size = 48
+
+[[icon]]
+name = "pin"
+shows = "A push pin"
+keywords = ["pinned", "keep", "attach"]
+size = 16
+
+[[icon]]
+name = "preferences-system"
+shows = "A cog for the settings"
+keywords = ["settings", "configuration", "options"]
+size = 48
+
+[[icon]]
+name = "preview-pane"
+shows = "A window with a pane on its right side"
+keywords = ["preview", "details", "layout"]
+size = 16
+
+[[icon]]
+name = "printer"
+shows = "A printer"
+keywords = ["print", "paper"]
+size = 48
+
+[[icon]]
+name = "scanner"
+shows = "A scanner"
+keywords = ["scan", "paper"]
+size = 48
+
+[[icon]]
+name = "screenshot"
+shows = "The Screenshot app"
+keywords = ["capture", "screen", "picture"]
+size = 48
+
+[[icon]]
+name = "search"
+shows = "A magnifying glass"
+keywords = ["find", "lens"]
+size = 16
+
+[[icon]]
+name = "share"
+shows = "A tray with an arrow pointing up out of it"
+keywords = ["share", "send"]
+size = 16
+
+[[icon]]
+name = "shield"
+shows = "A shield for changes that need permission"
+keywords = ["administrator", "security", "permission"]
+size = 48
+
+[[icon]]
+name = "shield-check"
+shows = "A shield with a check mark"
+keywords = ["health", "protected", "secure"]
+size = 16
+
+[[icon]]
+name = "software-store"
+shows = "The Store app"
+keywords = ["apps", "install", "software"]
+size = 48
+
+[[icon]]
+name = "system-software-update"
+shows = "A green ball with a circular arrow"
+keywords = ["update", "refresh", "upgrade"]
+size = 48
+
+[[icon]]
+name = "system-users"
+shows = "The Users app"
+keywords = ["accounts", "people"]
+size = 48
+
+[[icon]]
+name = "tablet"
+shows = "A tablet"
+keywords = ["slate", "touch"]
+size = 48
+
+[[icon]]
+name = "terminal"
+shows = "A terminal prompt"
+keywords = ["console", "shell", "command", "line"]
+size = 16
+
+[[icon]]
+name = "text-calendar"
+shows = "A document page for calendar events"
+keywords = ["calendar", "event", "ics"]
+size = 48
+
+[[icon]]
+name = "text-css"
+shows = "A document page for CSS"
+keywords = ["style", "sheet", "css"]
+size = 48
+
+[[icon]]
+name = "text-html"
+shows = "A document page for HTML"
+keywords = ["web", "page", "html"]
+size = 48
+
+[[icon]]
+name = "text-markdown"
+shows = "A document page for Markdown"
+keywords = ["markdown", "md", "text"]
+size = 48
+
+[[icon]]
+name = "text-rtf"
+shows = "A document page for rich text"
+keywords = ["rtf", "formatted", "text"]
+size = 48
+
+[[icon]]
+name = "text-vcard"
+shows = "A document page for contact cards"
+keywords = ["contact", "vcard", "vcf"]
+size = 48
+
+[[icon]]
+name = "text-x-c++src"
+shows = "A document page for C++ source"
+keywords = ["c++", "cpp", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-chdr"
+shows = "A document page for C headers"
+keywords = ["header", "h", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-config"
+shows = "A document page for settings files"
+keywords = ["settings", "configuration", "conf", "ini"]
+size = 48
+
+[[icon]]
+name = "text-x-csrc"
+shows = "A document page for C source"
+keywords = ["c", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-generic"
+shows = "A page of plain text lines"
+keywords = ["text", "document", "txt"]
+size = 48
+
+[[icon]]
+name = "text-x-git"
+shows = "A document page for Git files"
+keywords = ["git", "ignore", "version", "control"]
+size = 48
+
+[[icon]]
+name = "text-x-go"
+shows = "A document page for Go source"
+keywords = ["go", "golang", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-java"
+shows = "A document page for Java source"
+keywords = ["java", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-javascript"
+shows = "A document page for JavaScript"
+keywords = ["javascript", "js", "source"]
+size = 48
+
+[[icon]]
+name = "text-x-kotlin"
+shows = "A document page for Kotlin source"
+keywords = ["kotlin", "kt", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-log"
+shows = "A page of log lines with green, amber and red dots"
+keywords = ["log", "journal", "events"]
+size = 48
+
+[[icon]]
+name = "text-x-lua"
+shows = "A document page for Lua source"
+keywords = ["lua", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-makefile"
+shows = "A document page for build files"
+keywords = ["build", "make", "cargo", "makefile"]
+size = 48
+
+[[icon]]
+name = "text-x-patch"
+shows = "A document page for patches"
+keywords = ["diff", "patch", "changes"]
+size = 48
+
+[[icon]]
+name = "text-x-php"
+shows = "A document page for PHP source"
+keywords = ["php", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-python"
+shows = "A document page for Python source"
+keywords = ["python", "py", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-ruby"
+shows = "A document page for Ruby source"
+keywords = ["ruby", "rb", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-rust"
+shows = "A document page for Rust source"
+keywords = ["rust", "rs", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-script"
+shows = "A document page for shell scripts"
+keywords = ["shell", "script", "sh", "command"]
+size = 48
+
+[[icon]]
+name = "text-x-sql"
+shows = "A document page for SQL"
+keywords = ["sql", "query", "database"]
+size = 48
+
+[[icon]]
+name = "text-x-swift"
+shows = "A document page for Swift source"
+keywords = ["swift", "source", "code"]
+size = 48
+
+[[icon]]
+name = "text-x-toml"
+shows = "A document page for TOML"
+keywords = ["toml", "data", "configuration"]
+size = 48
+
+[[icon]]
+name = "text-x-typescript"
+shows = "A document page for TypeScript"
+keywords = ["typescript", "ts", "source"]
+size = 48
+
+[[icon]]
+name = "text-x-yaml"
+shows = "A document page for YAML"
+keywords = ["yaml", "data", "configuration"]
+size = 48
+
+[[icon]]
+name = "text-xml"
+shows = "A document page for XML"
+keywords = ["xml", "markup", "data"]
+size = 48
+
+[[icon]]
+name = "user-desktop"
+shows = "A folder for the desktop"
+keywords = ["desktop", "directory"]
+size = 48
+
+[[icon]]
+name = "user-home"
+shows = "A folder for a person's home"
+keywords = ["home", "directory"]
+size = 48
+
+[[icon]]
+name = "user-trash"
+shows = "An empty trash bin"
+keywords = ["delete", "recycle", "bin"]
+size = 48
+
+[[icon]]
+name = "user-trash-full"
+shows = "A trash bin with things in it"
+keywords = ["delete", "recycle", "bin", "full"]
+size = 48
+
+[[icon]]
+name = "utilities-system-monitor"
+shows = "The System monitor app"
+keywords = ["processes", "performance", "cpu", "memory"]
+size = 48
+
+[[icon]]
+name = "utilities-terminal"
+shows = "A terminal window with a prompt"
+keywords = ["console", "shell", "command", "line"]
+size = 48
+
+[[icon]]
+name = "video-x-generic"
+shows = "A document page for video files"
+keywords = ["video", "webm", "mkv", "av1", "movie"]
+size = 48
+
+[[icon]]
+name = "view-grid"
+shows = "A grid of icons"
+keywords = ["icon", "view", "tiles"]
+size = 16
+
+[[icon]]
+name = "view-list-details"
+shows = "A list with details"
+keywords = ["details", "view", "list"]
+size = 16
+
+[[icon]]
+name = "view-refresh"
+shows = "A circular arrow"
+keywords = ["refresh", "reload"]
+size = 16
+
+[[icon]]
+name = "view-sort"
+shows = "A down arrow beside lines of different lengths"
+keywords = ["sort", "order", "arrange"]
+size = 16
+
+[[icon]]
+name = "views"
+shows = "Four small blue squares"
+keywords = ["windows", "tiles", "overview"]
+size = 16
+
+[[icon]]
+name = "web-browser"
+shows = "A globe for the web browser"
+keywords = ["internet", "web"]
+size = 48
+
+[[icon]]
+name = "x-office-address-book"
+shows = "The Contacts app"
+keywords = ["people", "address", "book"]
+size = 48
+
+[[icon]]
+name = "x-office-document"
+shows = "A document page for word-processor files"
+keywords = ["document", "odt", "docx", "word"]
+size = 48
+
+[[icon]]
+name = "x-office-presentation"
+shows = "A document page for slide shows"
+keywords = ["presentation", "slides", "odp", "pptx"]
+size = 48
+
+[[icon]]
+name = "x-office-spreadsheet"
+shows = "A document page for spreadsheets"
+keywords = ["spreadsheet", "table", "ods", "xlsx", "csv"]
+size = 48
+
+[[icon]]
+name = "zoom-in"
+shows = "A magnifying glass with a plus"
+keywords = ["zoom", "enlarge", "bigger"]
+size = 16
+
+[[icon]]
+name = "zoom-out"
+shows = "A magnifying glass with a minus"
+keywords = ["zoom", "shrink", "smaller"]
+size = 16

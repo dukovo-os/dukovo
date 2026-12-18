@@ -294,6 +294,57 @@ fn command_state_refuses_before_run_and_the_sender_hears_why() {
 }
 
 #[test]
+fn a_value_outside_its_command_s_range_or_nan_is_refused_from_any_sender() {
+    #[derive(Clone, Debug, PartialEq)]
+    enum ZoomCommand {
+        Set(f64),
+    }
+    impl Commands for ZoomCommand {
+        fn id(&self) -> &'static str {
+            "zoom.set"
+        }
+        fn attributes(&self) -> Attributes {
+            Attributes::new()
+        }
+        fn in_range(&self) -> bool {
+            match self {
+                ZoomCommand::Set(field_0) => crate::__private::in_range(field_0, 0.5..=4.0),
+            }
+        }
+    }
+    struct Zoomer;
+    impl Component for Zoomer {
+        type Command = ZoomCommand;
+        fn view(&self) -> Element<ZoomCommand> {
+            Element::empty()
+        }
+        fn run(&mut self, command: ZoomCommand, _: &mut Cx<Zoomer>) {
+            let ZoomCommand::Set(scale) = command;
+            trace(format!("zoom {scale}"));
+        }
+    }
+    let mut runtime = Runtime::for_test(NOW);
+    let zoomer = runtime.open_root(Zoomer);
+    runtime.run_until_idle();
+    take_trace();
+    crate::log::take();
+    for (scale, origin) in [
+        (2.0, Origin::Person),
+        (8.0, Origin::Person),
+        (f64::NAN, Origin::App),
+        (-f64::INFINITY, Origin::App),
+        (0.5, Origin::App),
+    ] {
+        runtime.send(Address::Instance(zoomer), Box::new(ZoomCommand::Set(scale)), origin);
+    }
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["zoom 2", "zoom 0.5"]);
+    let lines = crate::log::take();
+    let refused = lines.iter().filter(|line| line.contains("zoom.set is refused")).count();
+    assert_eq!(refused, 3, "{lines:?}");
+}
+
+#[test]
 fn a_failed_command_records_no_undo_step_and_its_sender_hears_the_reason() {
     let (mut runtime, library) = notes_app();
     runtime.send(

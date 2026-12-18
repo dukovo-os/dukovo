@@ -25,6 +25,20 @@
 //! - `wait APP_ID [SECONDS]`: waits until a window with the app ID is
 //!   mapped, 10 seconds if no time is given, and says its number; a window
 //!   already mapped is found at once.
+//! - `find ROLE NAME...`: says each node of the windows' accessibility
+//!   trees that has the role and the name, one line each: the role, the
+//!   name, then its x, y, width and height in the window's logical
+//!   pixels, from the top left corner of the window's geometry. The role
+//!   is spelled as dukovo-accessibility(7) spells it, in lower case
+//!   (`button`, `heading`); the words after it, joined with single
+//!   spaces, are the name, which must match whole and with its case. The
+//!   trees are those the windows' programs last described, which a test
+//!   windowd asks them for while a test program is bound. Ends with
+//!   status 1, and says so, if no node matches.
+//! - `click ROLE NAME...`: moves the pointer to the middle of the first
+//!   node `find` would say, in the order of `windows`, and clicks it with
+//!   the left button. Ends with status 1 if no node matches. `click`
+//!   with a button's name or none, as below, clicks where the pointer is.
 //! - `keys KEY...`: presses each key in turn, down and up. A key is named
 //!   as Linux names it without `KEY_`, in any case (`enter`, `f5`,
 //!   `leftctrl`; `ctrl`, `shift`, `alt` and `super` name the left key of
@@ -66,6 +80,8 @@ use dukui_driver::{Command, run};
 const USAGE: &str = "\
 usage: dukui-driver windows
        dukui-driver wait APP_ID [SECONDS]
+       dukui-driver find ROLE NAME
+       dukui-driver click ROLE NAME
        dukui-driver keys KEY...
        dukui-driver type TEXT
        dukui-driver pointer X Y

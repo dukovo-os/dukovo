@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gDarkGlass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4A5562"/><stop offset="1" stop-color="#151B22"/></linearGradient>
+<linearGradient id="gSilver" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F4F7FA"/><stop offset=".5" stop-color="#C9D2DC"/><stop offset="1" stop-color="#9AA6B3"/></linearGradient>
+<linearGradient id="gScreen" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9AD3FF"/><stop offset=".5" stop-color="#2D7FD6"/><stop offset="1" stop-color="#0D3E86"/></linearGradient>
+</defs>
+<path d="M15 13l3-4h12l3 4" fill="url(#gDarkGlass)"/><rect x="4" y="13" width="40" height="27" rx="4" fill="url(#gDarkGlass)" stroke="#11161C" stroke-width=".8"/><circle cx="24" cy="27" r="9.5" fill="url(#gSilver)" stroke="#5C6977" stroke-width=".8"/><circle cx="24" cy="27" r="6.5" fill="url(#gScreen)" stroke="#0E1318" stroke-width="1"/><circle cx="21.5" cy="24.5" r="1.8" fill="#FFFFFF" opacity=".7"/><rect x="35" y="16" width="5" height="3" rx="1" fill="#FFE48A"/>
+</svg>

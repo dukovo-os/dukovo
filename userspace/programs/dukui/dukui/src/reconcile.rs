@@ -10,24 +10,88 @@
 //! matched node keeps its widget's state; a value control whose target
 //! changed starts fresh, as does every node that matched none.
 
-use std::any::{Any, TypeId};
+use std::any::TypeId;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::rc::Rc;
 
-use crate::element::{Kind, Node};
+use dukui_render::geometry::{self, Rect};
+
+use crate::element::{Act, Kind, Node};
 use crate::ids::InstanceId;
 use crate::key::ElementKey;
 use crate::log;
+use crate::modifiers::Modifiers;
+use crate::widget::{Dirty, Widget};
+use crate::window_tree::pass::Laid;
 
-/// A widget as the last view left it.
-#[derive(Debug)]
+/// A widget as the last view left it, with where the last layout put it.
 pub(crate) struct Retained {
     identity: Identity,
     key: Option<ElementKey>,
     target: Option<u64>,
-    /// The widget's own state, which its kind makes on first use.
-    pub(crate) state: Option<Box<dyn Any>>,
+    /// Its kind's name, for a debug build's messages.
+    pub(crate) name: &'static str,
+    /// The widget, which the window tree builds on the node's first show.
+    pub(crate) state: Option<Box<dyn Widget>>,
     pub(crate) children: Vec<Retained>,
+    /// The modifiers of the element it last showed.
+    pub(crate) modifiers: Rc<Modifiers>,
+    /// The commands the element it last showed offers, which the screen
+    /// reader runs by name.
+    pub(crate) offers: Vec<Act>,
+    /// The command its widget sends when it is pressed (a button's, a
+    /// toggle's change), which a group read as one offers in its place.
+    pub(crate) sends: Option<Act>,
+    /// The number of its accessibility node, which it keeps while it
+    /// lives, once it has one.
+    pub(crate) access_id: Option<u32>,
+    /// Where it is in the window, in logical pixels on device pixels, as
+    /// the layout placed it, before its transform.
+    pub(crate) place: Rect,
+    /// Where its widget lays out and draws: inside its padding, and before
+    /// its quarter turns.
+    pub(crate) content: Rect,
+    /// Its move, scale and turn, in the window's space, if it has any.
+    pub(crate) transform: Option<geometry::Transform>,
+    /// Its quarter turns about its center, if it has any.
+    pub(crate) turn: Option<geometry::Transform>,
+    /// What must be done again for it or below it.
+    pub(crate) dirty: Dirty,
+    pub(crate) laid: Laid,
+}
+
+impl Retained {
+    fn new(node: &Node) -> Retained {
+        Retained {
+            identity: identity(node),
+            key: node.key.clone(),
+            target: target(node),
+            name: node.kind.name(),
+            state: None,
+            children: Vec::new(),
+            modifiers: Rc::default(),
+            offers: Vec::new(),
+            sends: None,
+            access_id: None,
+            place: Rect::default(),
+            content: Rect::default(),
+            transform: None,
+            turn: None,
+            dirty: Dirty::ALL,
+            laid: Laid::default(),
+        }
+    }
+}
+
+impl fmt::Debug for Retained {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(self.name)
+            .field("key", &self.key)
+            .field("place", &self.place)
+            .field("children", &self.children)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a node must be to take an old node's place.
@@ -62,24 +126,30 @@ pub(crate) fn reconcile(last: Option<Retained>, root: &Rc<Node>, owner: &str) ->
 
 fn one(last: Option<Retained>, node: &Node, owner: &str) -> Retained {
     let target = target(node);
-    let (state, last_children) = match last {
-        Some(last) if last.target == target => (last.state, Some(last.children)),
+    let (mut retained, last_children) = match last {
+        Some(mut last) if last.target == target => {
+            let children = std::mem::take(&mut last.children);
+            (last, Some(children))
+        }
         // A value control acting on another target starts fresh, children
         // and all: they belong to the old target too.
-        Some(_) | None => (None, None),
+        Some(_) | None => (Retained::new(node), None),
     };
-    Retained {
-        identity: identity(node),
-        key: node.key.clone(),
-        target,
-        state,
-        children: children(last_children, node, owner),
+    let (children, moved) = children(last_children, node, owner);
+    retained.children = children;
+    // A child kept from another place among its siblings still holds the
+    // place the last layout gave it there, so the node lays its children
+    // out again even when their number and sizes are the same.
+    if moved {
+        retained.dirty.merge(Dirty::ALL);
     }
+    retained
 }
 
 /// The children of `node` matched to `last`, the children of the same node
-/// in the last view, or `None` when the node is new or starts fresh.
-fn children(last: Option<Vec<Retained>>, node: &Node, owner: &str) -> Vec<Retained> {
+/// in the last view, or `None` when the node is new or starts fresh; and
+/// whether a kept child is at another index than in the last view.
+fn children(last: Option<Vec<Retained>>, node: &Node, owner: &str) -> (Vec<Retained>, bool) {
     let new = &node.children;
     // A first view of a list has no earlier count to differ from.
     if let Some(last) = &last
@@ -109,22 +179,24 @@ fn children(last: Option<Vec<Retained>>, node: &Node, owner: &str) -> Vec<Retain
         }
     }
     let mut last: Vec<Option<Retained>> = last.into_iter().map(Some).collect();
-    new.iter()
-        .map(|child| {
-            let identity = identity(child);
-            let place = match &child.key {
-                Some(key) => {
-                    let place = keyed.remove(&(identity, key.clone()));
-                    if place.is_none() && duplicated.contains(key) {
-                        log::debug(format_args!("{owner}: two siblings have the key {key:?}"));
-                    }
-                    place
+    let mut moved = false;
+    let mut matched = Vec::with_capacity(new.len());
+    for (at, child) in new.iter().enumerate() {
+        let identity = identity(child);
+        let place = match &child.key {
+            Some(key) => {
+                let place = keyed.remove(&(identity, key.clone()));
+                if place.is_none() && duplicated.contains(key) {
+                    log::debug(format_args!("{owner}: two siblings have the key {key:?}"));
                 }
-                None => unkeyed.get_mut(&identity).and_then(VecDeque::pop_front),
-            };
-            one(place.and_then(|place| last[place].take()), child, owner)
-        })
-        .collect()
+                place
+            }
+            None => unkeyed.get_mut(&identity).and_then(VecDeque::pop_front),
+        };
+        moved |= place.is_some_and(|place| place != at);
+        matched.push(one(place.and_then(|place| last[place].take()), child, owner));
+    }
+    (matched, moved)
 }
 
 /// The keys that more than one of `nodes` has. Only a debug build's warning
@@ -144,6 +216,7 @@ fn duplicated_keys(nodes: &[Rc<Node>]) -> HashSet<&ElementKey> {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
     use std::rc::Rc;
 
     use super::{Retained, reconcile};
@@ -151,6 +224,7 @@ mod tests {
     use crate::element::{Element, IntoElement, Node};
     use crate::log;
     use crate::rng::Rng;
+    use crate::widget::probe::Stamp;
 
     type E = Element<()>;
 
@@ -158,13 +232,14 @@ mod tests {
         listed("list", children).node
     }
 
-    /// Gives each retained node a state of `value`.
+    /// Gives each retained node a widget that holds `value`.
     fn stamp(retained: &mut Retained, value: u64) {
-        retained.state = Some(Box::new(value));
+        retained.state = Some(Box::new(Stamp(value)));
     }
 
     fn state(retained: &Retained) -> Option<u64> {
-        retained.state.as_ref().and_then(|state| state.downcast_ref::<u64>()).copied()
+        let widget: &dyn Any = &**retained.state.as_ref()?;
+        widget.downcast_ref::<Stamp>().map(|stamp| stamp.0)
     }
 
     #[test]

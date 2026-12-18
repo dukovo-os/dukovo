@@ -154,12 +154,12 @@ fn a_window_closed_takes_its_waiting_frame_and_a_lifted_finger_s_speed_is_kept()
     let (window, other) = (WindowId(3), WindowId(4));
     handover.put(window, Frame::new((10, 10), 1.0, (0, 1)));
     handover.put(other, Frame::new((10, 10), 1.0, (0, 1)));
-    assert!(handover.waiting());
     handover.note(Note::Closed(window));
     let waiting = handover.take();
     assert_eq!(waiting.frames.keys().copied().collect::<Vec<_>>(), [other]);
     assert_eq!(waiting.notes, [Note::Closed(window)]);
-    assert!(!handover.waiting());
+    let rest = handover.take();
+    assert!(rest.frames.is_empty() && rest.notes.is_empty(), "all was taken");
 
     let mut changes = Vec::new();
     let lifted = Change::Animate {

@@ -35,17 +35,24 @@ skrifa = { version = "0.50.0", default-features = false, features = ["libm"] }
 # Pictures' ICC profiles and CICP tags, without its processor-specific paths.
 moxcms = { version = "0.9.3", default-features = false }
 libm = "0.2.16"
+# The system icons' SVG files, read once into the shapes and paints the
+# painter draws; no type of it is in DukUI's API. Without its text, font
+# and compression features: the icons hold paths only.
+usvg = { version = "0.50.0", default-features = false }
 # The fixed-capacity vectors of the stroker's root finders, as in kurbo.
 arrayvec = { version = "0.7.9", default-features = false }
+# The golden images' files, for the harness of the `testing` feature.
+png = { version = "0.18.1", optional = true }
 
 [features]
 # The golden-image harness, for DukUI's tests and apps' own: it draws at
 # the scalar SIMD level, which needs fearless_simd to keep that path.
-testing = ["fearless_simd/force_support_fallback"]
+testing = ["fearless_simd/force_support_fallback", "dep:png"]
 
 [dev-dependencies]
 fearless_simd = { version = "1.3.0", default-features = false, features = ["std", "force_support_fallback"] }
-png = "0.18.1"
+# The crate's own harness, which its golden test uses as an app's does.
+dukui-render = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true

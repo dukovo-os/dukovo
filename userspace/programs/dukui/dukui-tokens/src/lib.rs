@@ -33,7 +33,7 @@ use std::sync::OnceLock;
 use toml::Table;
 
 pub use compact::{FILE_MOST, FIRST_LINE, Refusal};
-pub use spec::{SPECS, Spec, Token};
+pub use spec::{NamedColor, SPECS, Spec, Token};
 pub use theme::Refused;
 pub use value::{Color, Kind, Layer, Value};
 
@@ -83,17 +83,29 @@ impl Resolved {
     /// test holds it to have.
     pub fn built_in() -> &'static Resolved {
         static BUILT: OnceLock<Resolved> = OnceLock::new();
-        BUILT.get_or_init(|| {
-            let file = BUILT_IN.parse::<Table>().expect("the built-in theme is TOML");
-            let app = file.get("app").and_then(toml::Value::as_table);
-            match app.map(Resolved::from_table) {
-                Some(Ok(built)) => built,
-                Some(Err(refused)) => {
-                    panic!("the built-in theme's app token {}: {}", refused.key, refused.why)
-                }
-                None => panic!("the built-in theme has no app table"),
-            }
-        })
+        BUILT.get_or_init(|| built_in_scheme(None))
+    }
+
+    /// The tokens of the built-in theme in its light scheme, for a
+    /// `.scheme(Light)` region of a window in another scheme.
+    ///
+    /// # Panics
+    ///
+    /// As [`Resolved::built_in`], or if the theme's light table holds a
+    /// key that is not a token, which a unit test holds it not to.
+    pub fn built_in_light() -> &'static Resolved {
+        static BUILT: OnceLock<Resolved> = OnceLock::new();
+        BUILT.get_or_init(|| built_in_scheme(Some("light")))
+    }
+
+    /// The tokens of the built-in theme in its high contrast scheme.
+    ///
+    /// # Panics
+    ///
+    /// As [`Resolved::built_in_light`].
+    pub fn built_in_high_contrast() -> &'static Resolved {
+        static BUILT: OnceLock<Resolved> = OnceLock::new();
+        BUILT.get_or_init(|| built_in_scheme(Some("high-contrast")))
     }
 
     /// The value of the token `name`, if it is one: a token of
@@ -112,7 +124,7 @@ impl Resolved {
     /// If the table holds another kind of value for the token, which
     /// no way of making one lets it.
     pub fn color(&self, token: Token) -> Color {
-        match &self.values[token as usize] {
+        match &self.values[token.place()] {
             Value::Color(color) => *color,
             other => panic!("the token {} holds {other:?}", token.name()),
         }
@@ -140,6 +152,39 @@ impl Resolved {
         match self.get(name)? {
             Value::Duration(ms) => Some(*ms),
             _ => None,
+        }
+    }
+}
+
+/// The built-in theme's tokens for the scheme whose table, laid over the
+/// dark one, is `table`: `None` for dark.
+fn built_in_scheme(table: Option<&str>) -> Resolved {
+    let file = BUILT_IN.parse::<Table>().expect("the built-in theme is TOML");
+    let Some(mut app) = file.get("app").and_then(toml::Value::as_table).cloned() else {
+        panic!("the built-in theme has no app table");
+    };
+    if let Some(table) = table {
+        let over = file.get(table).and_then(|scheme| scheme.get("app"));
+        let Some(over) = over.and_then(toml::Value::as_table) else {
+            panic!("the built-in theme has no {table}.app table");
+        };
+        lay(&mut app, over);
+    }
+    match Resolved::from_table(&app) {
+        Ok(built) => built,
+        Err(refused) => panic!("the built-in theme's app token {}: {}", refused.key, refused.why),
+    }
+}
+
+/// Lays `over` on `under` key by key, as window-frame lays a scheme's
+/// table over the dark one.
+fn lay(under: &mut Table, over: &Table) {
+    for (key, value) in over {
+        match (under.get_mut(key), value) {
+            (Some(toml::Value::Table(under)), toml::Value::Table(over)) => lay(under, over),
+            _ => {
+                under.insert(key.clone(), value.clone());
+            }
         }
     }
 }

@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The person's look as a window's environment: the tokens of the scheme
+//! that shows, as windowd resolved them, and the built-in theme's tokens
+//! of the other two for `.scheme(..)` regions; the text size; the reading
+//! direction of the person's first language; and the desktop style,
+//! Horizon until the look carries one.
+//!
+//! Tokens windowd gives that do not read are refused whole, logged once
+//! for each look, and the built-in theme's for that scheme stand in.
+
+use std::rc::Rc;
+
+use dukui_platform::Look;
+use dukui_tokens::Resolved;
+
+use crate::log;
+use crate::style::Scheme;
+use crate::window_tree::env::{Env, Shared};
+
+/// The environment of a window at `scale` device pixels a point, in
+/// `look`, with `shared`'s shaper and icons, translated into the look's
+/// languages.
+pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
+    shared.set_languages(&look.languages);
+    let mut env = Env::new(look.scheme, Rc::new(tokens(look)), shared);
+    for scheme in [Scheme::Dark, Scheme::Light, Scheme::HighContrast] {
+        if scheme != look.scheme {
+            env.add_scheme(scheme, Rc::new(built_in(scheme).clone()));
+        }
+    }
+    env.scale = scale;
+    // A look the window server has yet to give has no text size.
+    env.text_size = if look.text_size == 0 { 1.0 } else { f64::from(look.text_size) / 100.0 };
+    env
+}
+
+/// The tokens of the scheme that shows.
+fn tokens(look: &Look) -> Resolved {
+    if look.tokens.is_empty() {
+        return built_in(look.scheme).clone();
+    }
+    Resolved::read(&look.tokens).unwrap_or_else(|refusal| {
+        log::info(format_args!(
+            "the desktop's tokens for its {:?} scheme do not read ({refusal}); the built-in \
+             theme's are used",
+            look.scheme
+        ));
+        built_in(look.scheme).clone()
+    })
+}
+
+fn built_in(scheme: Scheme) -> &'static Resolved {
+    match scheme {
+        Scheme::Dark => Resolved::built_in(),
+        Scheme::Light => Resolved::built_in_light(),
+        Scheme::HighContrast => Resolved::built_in_high_contrast(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dukui_tokens::Token;
+
+    use crate::window_tree::env::Direction;
+
+    use super::*;
+
+    #[test]
+    fn the_look_gives_the_scheme_its_tokens_text_size_and_direction() {
+        let mut shared = Shared::for_tests();
+        let look = Look {
+            scheme: Scheme::Light,
+            text_size: 150,
+            languages: vec!["he-IL".into(), "en-US".into()],
+            ..Look::default()
+        };
+        let env = env(&look, 2.0, &mut shared);
+        assert_eq!(env.scheme, Scheme::Light);
+        assert_eq!(env.tokens().color(Token::Text), Resolved::built_in_light().color(Token::Text));
+        assert_eq!(env.device_scale(), 3.0);
+        assert_eq!(env.direction, Direction::RightToLeft);
+        let (_, dark) = env.region(Scheme::Light, Scheme::Dark).unwrap();
+        assert_eq!(dark, Resolved::built_in());
+        assert!(env.region(Scheme::Light, Scheme::HighContrast).is_some());
+    }
+
+    #[test]
+    fn tokens_that_do_not_read_give_way_to_the_built_in_theme() {
+        let mut shared = Shared::for_tests();
+        let look = Look { tokens: b"not tokens".to_vec(), ..Look::default() };
+        let env = env(&look, 1.0, &mut shared);
+        assert_eq!(env.tokens(), Resolved::built_in());
+        assert_eq!(env.text_size, 1.0);
+        assert_eq!(log::take().len(), 1);
+    }
+}

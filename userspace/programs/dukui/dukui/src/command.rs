@@ -18,6 +18,7 @@
 
 use std::any::{Any, TypeId};
 use std::fmt;
+use std::ops::RangeBounds;
 
 use crate::Text;
 
@@ -37,6 +38,23 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
 
     /// What this command's attributes say of it.
     fn attributes(&self) -> Attributes;
+
+    /// The command's Fluent message with its English entry and the
+    /// arguments that read as text, which the translations format as the
+    /// command's label and attributes. `#[derive(Commands)]` writes it;
+    /// a command with no message answers none.
+    fn message(&self) -> Option<Text> {
+        None
+    }
+
+    /// Whether the value it carries lies within its `#[command(range =
+    /// ..)]`: the runtime refuses one outside it, or one that is not a
+    /// number, from every sender, a screen reader and a client as well as
+    /// a control. The derive writes it for a group with a range.
+    #[doc(hidden)]
+    fn in_range(&self) -> bool {
+        true
+    }
 }
 
 /// Lets a component's views show the commands of the group `G`, which run
@@ -90,6 +108,8 @@ impl Route {
 pub(crate) trait AnyCommand: Send + 'static {
     fn id(&self) -> &'static str;
     fn attributes(&self) -> Attributes;
+    fn message(&self) -> Option<Text>;
+    fn in_range(&self) -> bool;
     fn clone_command(&self) -> Box<dyn AnyCommand>;
     fn same(&self, other: &dyn AnyCommand) -> bool;
     fn as_any(&self) -> &dyn Any;
@@ -105,6 +125,14 @@ impl<C: Commands> AnyCommand for C {
 
     fn attributes(&self) -> Attributes {
         Commands::attributes(self)
+    }
+
+    fn message(&self) -> Option<Text> {
+        Commands::message(self)
+    }
+
+    fn in_range(&self) -> bool {
+        Commands::in_range(self)
     }
 
     fn clone_command(&self) -> Box<dyn AnyCommand> {
@@ -136,6 +164,14 @@ impl fmt::Debug for dyn AnyCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.fmt_command(f)
     }
+}
+
+/// The message that is `command`'s label: the one its derive names, with
+/// its English built in, or else its ID with the group's dot a hyphen, as
+/// the commands' Fluent files name it (`note.set-pinned` is
+/// `note-set-pinned`).
+pub(crate) fn label_message(command: &dyn AnyCommand) -> Text {
+    command.message().unwrap_or_else(|| Text::message(command.id().replace('.', "-")))
 }
 
 /// Takes the command of group `C` out of `command`.
@@ -268,6 +304,13 @@ macro_rules! numbers {
 
 numbers!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, f32, f64);
 
+/// Whether `value` lies within `range`, the command's `range`: a value
+/// that is not equal to itself is NaN, which no range holds.
+#[doc(hidden)]
+pub fn in_range<T: Number + PartialOrd>(value: &T, range: impl RangeBounds<T>) -> bool {
+    value.partial_cmp(value).is_some() && range.contains(value)
+}
+
 /// What a command's attributes say of it (section 9.1): `#[derive(Commands)]`
 /// writes one for each variant, from `Attributes::new()` and a method for
 /// each attribute it carries, so an attribute a later version adds is a
@@ -309,6 +352,11 @@ pub struct Attributes {
     /// The ID of the standard command it handles (`edit.delete`), whose
     /// label, icon and shortcut it takes.
     pub standard: Option<&'static str>,
+    /// Its default shortcuts, as the attribute writes them (`Ctrl+Up`).
+    pub shortcuts: &'static [&'static str],
+    /// The name of its icon in the system's set (`pin`), which an
+    /// `icon_only` button shows.
+    pub icon: Option<&'static str>,
 }
 
 /// The type a command answers with, which `cx.reply` is checked against
@@ -371,6 +419,8 @@ impl Attributes {
             bridge: false,
             while_locked: false,
             standard: None,
+            shortcuts: &[],
+            icon: None,
         }
     }
 
@@ -463,6 +513,20 @@ impl Attributes {
     #[must_use]
     pub const fn standard(mut self, id: &'static str) -> Attributes {
         self.standard = Some(id);
+        self
+    }
+
+    /// `#[command(shortcut = ..)]`: its default shortcuts.
+    #[must_use]
+    pub const fn shortcuts(mut self, keys: &'static [&'static str]) -> Attributes {
+        self.shortcuts = keys;
+        self
+    }
+
+    /// `#[command(icon = ..)]`: the name of its icon in the system's set.
+    #[must_use]
+    pub const fn icon(mut self, name: &'static str) -> Attributes {
+        self.icon = Some(name);
         self
     }
 

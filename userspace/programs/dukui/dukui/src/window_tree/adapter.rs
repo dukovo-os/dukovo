@@ -1,0 +1,475 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The AccessKit adapter (section 17.1 of the design): a window's access
+//! nodes, as `access::describe` gives them, made AccessKit's tree, whose
+//! updates the platform writes for the screen reader (section 17.6).
+//!
+//! The window's own node is the root, named by its title; each widget's
+//! node keeps the number its widget took while the widget lives, and a
+//! text's lines are text runs within it, numbered from it ([`run_id`]),
+//! at most 255 characters each, as AccessKit counts a run's words in
+//! bytes. The first update after a reader begins to listen holds the
+//! whole tree; each later one the nodes that differ from those sent, and
+//! there is none when nothing does. A command an element offers is a
+//! custom action, numbered in the window's own list of command IDs.
+//!
+//! The reader's requests come back by the numbers this gave: the window
+//! tree finds a node's widget by the number it keeps, and
+//! [`Adapter::takes`] says whether the node offers an action,
+//! [`Adapter::command`] a custom action's command, and
+//! [`Adapter::selection`] the bytes of a text a selection covers. When a
+//! reader reads a control wrongly, compare a test's [`AccessNode`]s with
+//! the nodes [`Adapter::update`] gives for them.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use accesskit::{
+    Action as Asks, CustomAction, HasPopup, Invalid, NodeId, Role as Kit, TextSelection, Toggled,
+    TreeId, TreeInfo, TreeUpdate,
+};
+
+use super::access::{AccessNode, Numbers};
+use super::env::Env;
+use crate::access::{Action, Role, State, TextRun};
+
+#[cfg(test)]
+mod tests;
+
+/// The most characters a text run holds: AccessKit counts the word starts
+/// of a run in bytes.
+const RUN_CHARACTERS_MOST: usize = 255;
+
+/// The ID of the window's own node.
+pub(crate) const WINDOW: NodeId = NodeId(Numbers::WINDOW as u64);
+
+/// The ID of the `index`th text run of the node numbered `owner`: above
+/// every widget's number, so no widget's node takes it.
+fn run_id(owner: u32, index: usize) -> NodeId {
+    let index = u64::try_from(index).unwrap_or(u64::MAX >> 32);
+    NodeId(((index + 1) << 32) | u64::from(owner))
+}
+
+/// A text run that was sent: whose it is, where in its widget's text it
+/// starts, and how many bytes each of its characters has.
+struct Run {
+    owner: NodeId,
+    start: usize,
+    lengths: Vec<u8>,
+}
+
+/// One window's adapter: what its reader was sent, and how to find what
+/// the reader names.
+pub(crate) struct Adapter {
+    /// The nodes as they were last sent, each by its ID.
+    sent: HashMap<NodeId, accesskit::Node>,
+    /// The IDs of the widgets' nodes in the last update.
+    widgets: HashSet<NodeId>,
+    runs: HashMap<NodeId, Run>,
+    /// The IDs of the commands offered, each custom action's by its place.
+    commands: Vec<String>,
+    focus: NodeId,
+    /// The next update holds the whole tree.
+    whole: bool,
+}
+
+impl Adapter {
+    /// The adapter of a window whose reader was sent nothing yet.
+    pub(crate) fn new() -> Adapter {
+        Adapter {
+            sent: HashMap::new(),
+            widgets: HashSet::new(),
+            runs: HashMap::new(),
+            commands: Vec::new(),
+            focus: WINDOW,
+            whole: true,
+        }
+    }
+
+    /// A reader begins to listen, or the widgets were numbered anew: the
+    /// next update holds the whole tree.
+    pub(crate) fn restart(&mut self) {
+        self.sent.clear();
+        self.whole = true;
+    }
+
+    /// The update of the tree that `nodes` make in a window titled
+    /// `title`, whose focus is on the node `focus`, or on the window's
+    /// own: the whole tree after [`Adapter::restart`], or else what
+    /// differs from what was sent, if anything does.
+    pub(crate) fn update(
+        &mut self,
+        nodes: &[AccessNode],
+        title: &str,
+        focus: Option<u32>,
+        env: &Env,
+    ) -> Option<TreeUpdate> {
+        let mut window = accesskit::Node::new(Kit::Window);
+        window.set_label(title);
+        window.set_children(nodes.iter().map(|node| NodeId(node.id.into())).collect::<Vec<_>>());
+        let mut built = vec![(WINDOW, window)];
+        self.widgets.clear();
+        self.runs.clear();
+        for node in nodes {
+            self.build(node, env, &mut built);
+        }
+        let focus = focus.map(|id| NodeId(id.into())).filter(|id| self.widgets.contains(id));
+        let focus = focus.unwrap_or(WINDOW);
+        let whole = std::mem::take(&mut self.whole);
+        let changed: Vec<(NodeId, accesskit::Node)> = built
+            .into_iter()
+            .filter(|(id, node)| {
+                let same = self.sent.get(id) == Some(node);
+                if !same {
+                    self.sent.insert(*id, node.clone());
+                }
+                whole || !same
+            })
+            .collect();
+        let kept: HashSet<NodeId> =
+            self.widgets.iter().chain(self.runs.keys()).copied().chain([WINDOW]).collect();
+        self.sent.retain(|id, _| kept.contains(id));
+        if !whole && changed.is_empty() && focus == self.focus {
+            return None;
+        }
+        self.focus = focus;
+        Some(TreeUpdate {
+            nodes: changed,
+            tree: whole.then(|| TreeInfo::new(WINDOW)),
+            tree_id: TreeId::ROOT,
+            focus,
+        })
+    }
+
+    /// Makes AccessKit's nodes of `node`, its text's runs and the nodes
+    /// within it, onto `built`.
+    fn build(&mut self, node: &AccessNode, env: &Env, built: &mut Vec<(NodeId, accesskit::Node)>) {
+        let id = NodeId(node.id.into());
+        self.widgets.insert(id);
+        let mut kit = self.kit_node(node, env);
+        let mut start = 0;
+        let mut index = 0;
+        for run in node.node.text_runs() {
+            let pieces = run_pieces(run);
+            let count = pieces.len();
+            for (at, piece) in pieces.into_iter().enumerate() {
+                let run_node = run_node(run, &piece, (index, at, count), node.id);
+                let run_id = run_id(node.id, index);
+                kit.push_child(run_id);
+                let lengths = run_node.character_lengths().to_vec();
+                self.runs.insert(run_id, Run { owner: id, start: start + piece.start, lengths });
+                built.push((run_id, run_node));
+                index += 1;
+            }
+            start += run.text.len();
+        }
+        for child in &node.children {
+            kit.push_child(NodeId(child.id.into()));
+        }
+        built.push((id, kit));
+        for child in &node.children {
+            self.build(child, env, built);
+        }
+    }
+
+    /// AccessKit's node for what `node`'s widget and modifiers wrote,
+    /// without the nodes within it.
+    fn kit_node(&mut self, node: &AccessNode, env: &Env) -> accesskit::Node {
+        let written = &node.node;
+        // `describe` gives only nodes with a role.
+        let role = written.role().unwrap_or(Role::Group);
+        let mut kit = accesskit::Node::new(kit_role(role));
+        match role {
+            Role::ToggleButton
+            | Role::CheckBox
+            | Role::Switch
+            | Role::RadioButton
+            | Role::CheckMenuItem
+            | Role::RadioMenuItem => kit.set_toggled(Toggled::False),
+            Role::PopupButton => kit.set_has_popup(HasPopup::Menu),
+            _ => {}
+        }
+        if let Some(name) = written.name() {
+            kit.set_label(env.text(name));
+        } else if !written.parts().is_empty() {
+            let parts: Vec<String> = written.parts().iter().map(|part| env.text(part)).collect();
+            kit.set_label(parts.join(", "));
+        }
+        if let Some(description) = written.description() {
+            kit.set_description(env.text(description));
+        }
+        if let Some(value) = written.value_text() {
+            kit.set_value(env.text(value));
+        } else if !written.value_parts().is_empty() {
+            let parts: Vec<String> =
+                written.value_parts().iter().map(|part| env.text(part)).collect();
+            kit.set_value(parts.join(", "));
+        }
+        if let Some((value, range)) = written.value() {
+            kit.set_numeric_value(value);
+            kit.set_min_numeric_value(*range.start());
+            kit.set_max_numeric_value(*range.end());
+        }
+        if let Some(level) = written.heading_level() {
+            kit.set_level(level.into());
+        }
+        if let Some(keys) = written.shortcut() {
+            kit.set_keyboard_shortcut(keys);
+        }
+        if let Some(reason) = written.disabled_reason() {
+            kit.set_state_description(env.text(reason));
+        }
+        set_states(&mut kit, written);
+        for action in written.actions() {
+            kit.add_action(kit_action(action));
+        }
+        let mut commands: Vec<(String, String)> =
+            written.commands().iter().map(|(id, label)| (id.clone(), env.text(label))).collect();
+        for offer in &node.offers {
+            let id = offer.command.id();
+            if commands.iter().all(|(known, _)| known != id) {
+                commands.push((id.to_owned(), env.label(&*offer.command)));
+            }
+        }
+        let actions: Vec<CustomAction> = commands
+            .into_iter()
+            .map(|(id, description)| CustomAction { id: self.command_number(id), description })
+            .collect();
+        if !actions.is_empty() {
+            kit.add_action(Asks::CustomAction);
+            kit.set_custom_actions(actions);
+        }
+        kit.set_bounds(kit_rect(node.bounds));
+        kit
+    }
+
+    /// The number of the command `id` among the window's custom actions,
+    /// which stays its number while the window lasts.
+    fn command_number(&mut self, id: String) -> i32 {
+        let at = match self.commands.iter().position(|known| *known == id) {
+            Some(at) => at,
+            None => {
+                self.commands.push(id);
+                self.commands.len() - 1
+            }
+        };
+        // An app has far fewer commands than an `i32` counts.
+        i32::try_from(at).unwrap_or(i32::MAX)
+    }
+
+    /// Whether the node `node` offers `action`, as it was sent: every node
+    /// takes the focus. No scroll area moves to show a node yet, so being
+    /// scrolled into sight is taken only where a node offers it.
+    pub(crate) fn takes(&self, node: NodeId, action: &Action) -> bool {
+        matches!(action, Action::Focus)
+            || self.sent.get(&node).is_some_and(|sent| sent.supports_action(kit_action(action)))
+    }
+
+    /// The ID of the command the custom action `number` of the node `node`
+    /// runs, if the node offers it.
+    pub(crate) fn command(&self, node: NodeId, number: i32) -> Option<&str> {
+        let sent = self.sent.get(&node)?;
+        sent.custom_actions().iter().find(|action| action.id == number)?;
+        self.commands.get(usize::try_from(number).ok()?).map(String::as_str)
+    }
+
+    /// The bytes of the text of the node `node` that `selection` covers,
+    /// if both its ends are in the node's runs.
+    pub(crate) fn selection(
+        &self,
+        node: NodeId,
+        selection: &TextSelection,
+    ) -> Option<Range<usize>> {
+        let byte = |position: &accesskit::TextPosition| {
+            let run = self.runs.get(&position.node).filter(|run| run.owner == node)?;
+            let before = run.lengths.get(..position.character_index)?;
+            Some(run.start + before.iter().map(|length| usize::from(*length)).sum::<usize>())
+        };
+        let (anchor, focus) = (byte(&selection.anchor)?, byte(&selection.focus)?);
+        Some(anchor.min(focus)..anchor.max(focus))
+    }
+}
+
+/// The states `written` has, on `kit`, which its role made already.
+fn set_states(kit: &mut accesskit::Node, written: &crate::access::Node) {
+    if written.has_state(State::Checked) {
+        kit.set_toggled(Toggled::True);
+    }
+    if written.has_state(State::Mixed) {
+        kit.set_toggled(Toggled::Mixed);
+    }
+    if written.has_state(State::Selected) {
+        kit.set_selected(true);
+    }
+    if written.has_state(State::Expanded) {
+        kit.set_expanded(true);
+    } else if written.has_state(State::Collapsed) {
+        kit.set_expanded(false);
+    }
+    if written.has_state(State::Disabled) {
+        kit.set_disabled();
+    }
+    if written.has_state(State::Invalid) {
+        kit.set_invalid(Invalid::True);
+    }
+    if written.has_state(State::Busy) {
+        kit.set_busy();
+    }
+}
+
+/// A piece of a text run: its bytes, and how many each of its characters
+/// has.
+struct Piece {
+    start: usize,
+    end: usize,
+    lengths: Vec<u8>,
+}
+
+/// `run` cut into pieces of at most [`RUN_CHARACTERS_MOST`] characters.
+/// A character of more than 255 bytes, a cluster of many marks, is cut
+/// between its code points, as AccessKit counts each one's bytes in one.
+fn run_pieces(run: &TextRun) -> Vec<Piece> {
+    let mut lengths = Vec::new();
+    let mut start = 0;
+    for &end in &run.character_ends {
+        let Some(character) = run.text.get(start..end) else { break };
+        let mut length = 0_usize;
+        for code_point in character.chars() {
+            if length + code_point.len_utf8() > usize::from(u8::MAX) {
+                lengths.push(length);
+                length = 0;
+            }
+            length += code_point.len_utf8();
+        }
+        lengths.push(length);
+        start = end;
+    }
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    for chunk in lengths.chunks(RUN_CHARACTERS_MOST) {
+        // Each length was kept to 255 above.
+        let lengths: Vec<u8> =
+            chunk.iter().map(|length| u8::try_from(*length).unwrap_or(u8::MAX)).collect();
+        let end = at + chunk.iter().sum::<usize>();
+        pieces.push(Piece { start: at, end, lengths });
+        at = end;
+    }
+    pieces
+}
+
+/// AccessKit's node of `piece` of `run`, which is the `at`th of the
+/// run's `count` pieces and the `index`th run of the node numbered
+/// `owner`: the pieces of one line lead from one to the next.
+fn run_node(
+    run: &TextRun,
+    piece: &Piece,
+    (index, at, count): (usize, usize, usize),
+    owner: u32,
+) -> accesskit::Node {
+    let mut node = accesskit::Node::new(Kit::TextRun);
+    node.set_value(&run.text[piece.start..piece.end]);
+    let mut offset = piece.start;
+    let mut starts = Vec::new();
+    for (character, length) in piece.lengths.iter().enumerate() {
+        if run.word_starts.contains(&offset) {
+            // At most 255 characters a piece, so the index fits.
+            starts.push(u8::try_from(character).unwrap_or(u8::MAX));
+        }
+        offset += usize::from(*length);
+    }
+    node.set_character_lengths(piece.lengths.clone());
+    node.set_word_starts(starts);
+    node.set_bounds(kit_rect(run.rect));
+    if at > 0 {
+        node.set_previous_on_line(run_id(owner, index - 1));
+    }
+    if at + 1 < count {
+        node.set_next_on_line(run_id(owner, index + 1));
+    }
+    node
+}
+
+fn kit_rect(rect: crate::layout::Rect) -> accesskit::Rect {
+    accesskit::Rect { x0: rect.left(), y0: rect.top(), x1: rect.right(), y1: rect.bottom() }
+}
+
+/// AccessKit's role for each of DukUI's (section 17.8). AccessKit marks a
+/// toggle button and a popup button on a button, and has no status bar,
+/// chart or view the graphics card draws, which go as the landmark at a
+/// window's foot, ARIA's graphics document and an embedded object.
+pub(crate) fn kit_role(role: Role) -> Kit {
+    match role {
+        Role::Window => Kit::Window,
+        Role::Dialog => Kit::Dialog,
+        Role::AlertDialog => Kit::AlertDialog,
+        Role::Pane => Kit::Pane,
+        Role::Toolbar => Kit::Toolbar,
+        Role::MenuBar => Kit::MenuBar,
+        Role::StatusBar => Kit::ContentInfo,
+        Role::Navigation => Kit::Navigation,
+        Role::Menu => Kit::Menu,
+        Role::MenuItem => Kit::MenuItem,
+        Role::CheckMenuItem => Kit::MenuItemCheckBox,
+        Role::RadioMenuItem => Kit::MenuItemRadio,
+        Role::Group => Kit::Group,
+        Role::Heading => Kit::Heading,
+        Role::Label => Kit::Label,
+        Role::Link => Kit::Link,
+        Role::Image => Kit::Image,
+        Role::Button | Role::ToggleButton | Role::PopupButton => Kit::Button,
+        Role::CheckBox => Kit::CheckBox,
+        Role::Switch => Kit::Switch,
+        Role::RadioGroup => Kit::RadioGroup,
+        Role::RadioButton => Kit::RadioButton,
+        Role::ComboBox => Kit::ComboBox,
+        Role::Slider => Kit::Slider,
+        Role::SpinButton => Kit::SpinButton,
+        Role::ProgressBar => Kit::ProgressIndicator,
+        Role::Meter => Kit::Meter,
+        Role::TextField => Kit::TextInput,
+        Role::SearchField => Kit::SearchInput,
+        Role::PasswordField => Kit::PasswordInput,
+        Role::DateField => Kit::DateInput,
+        Role::TimeField => Kit::TimeInput,
+        Role::Document => Kit::Document,
+        Role::List => Kit::List,
+        Role::ListItem => Kit::ListItem,
+        Role::Grid => Kit::Grid,
+        Role::GridCell => Kit::GridCell,
+        Role::Table => Kit::Table,
+        Role::Row => Kit::Row,
+        Role::Cell => Kit::Cell,
+        Role::ColumnHeader => Kit::ColumnHeader,
+        Role::RowHeader => Kit::RowHeader,
+        Role::Tree => Kit::Tree,
+        Role::TreeItem => Kit::TreeItem,
+        Role::TabList => Kit::TabList,
+        Role::Tab => Kit::Tab,
+        Role::TabPanel => Kit::TabPanel,
+        Role::Chart => Kit::GraphicsDocument,
+        Role::Video => Kit::Video,
+        Role::WebView => Kit::WebView,
+        Role::Alert => Kit::Alert,
+        Role::Status => Kit::Status,
+        Role::Tooltip => Kit::Tooltip,
+        Role::Canvas => Kit::Canvas,
+        Role::GpuView => Kit::EmbeddedObject,
+    }
+}
+
+/// AccessKit's action for each of DukUI's: the default one is a click.
+fn kit_action(action: &Action) -> Asks {
+    match action {
+        Action::Default => Asks::Click,
+        Action::Increment => Asks::Increment,
+        Action::Decrement => Asks::Decrement,
+        Action::Focus => Asks::Focus,
+        Action::ScrollIntoView => Asks::ScrollIntoView,
+        Action::SetValue(_) => Asks::SetValue,
+        Action::SetSelection(_) => Asks::SetTextSelection,
+        Action::ShowMenu => Asks::ShowContextMenu,
+        Action::Expand => Asks::Expand,
+        Action::Collapse => Asks::Collapse,
+    }
+}

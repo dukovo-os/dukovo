@@ -21,6 +21,10 @@ mod common;
 mod fluent;
 mod queries;
 mod reason;
+// How a shortcut is written, which the window host reads from the same
+// file.
+#[path = "../../interface/shortcut.rs"]
+mod shortcut;
 mod text;
 
 use proc_macro::TokenStream;

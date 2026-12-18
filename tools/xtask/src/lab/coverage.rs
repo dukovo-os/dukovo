@@ -61,6 +61,11 @@ const SERVICES: &str = "userspace/defaults/spark/services";
 /// The manual pages.
 const MAN: &str = "docs/man";
 
+/// Commands with a manual page that run on a developer's machine, not on
+/// Dukovo, so no lab test can run them: `dukui`, until Dukovo builds apps
+/// on itself. The boot test `dukui-window` runs it.
+const HOST_COMMANDS: [&str; 1] = ["dukui"];
+
 /// What an item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -330,11 +335,7 @@ fn browser_scripts(text: &str) -> impl Iterator<Item = &str> {
 /// The commands and services the tree has.
 fn in_tree(ctx: &Ctx) -> Result<BTreeSet<Item>> {
     let mut found = BTreeSet::new();
-    for name in file_names(&ctx.root.join(MAN))? {
-        if let Some(command) = name.strip_suffix(".1.scd").or_else(|| name.strip_suffix(".8.scd")) {
-            found.insert(Item::new(Kind::Command, command));
-        }
-    }
+    found.extend(man_commands(&file_names(&ctx.root.join(MAN))?));
     for name in file_names(&ctx.root.join(SERVICES))? {
         if let Some(service) = name.strip_suffix(".toml") {
             found.insert(Item::new(Kind::Service, service));
@@ -355,6 +356,17 @@ fn in_tree(ctx: &Ctx) -> Result<BTreeSet<Item>> {
         }
     }
     Ok(found)
+}
+
+/// The commands of the system that the manual pages in `names` describe:
+/// those of sections 1 and 8, but for [`HOST_COMMANDS`].
+fn man_commands(names: &[String]) -> BTreeSet<Item> {
+    names
+        .iter()
+        .filter_map(|name| name.strip_suffix(".1.scd").or_else(|| name.strip_suffix(".8.scd")))
+        .filter(|command| !HOST_COMMANDS.contains(command))
+        .map(|command| Item::new(Kind::Command, command))
+        .collect()
 }
 
 /// The names of the files in `dir`.
@@ -399,6 +411,18 @@ fn parse_before(text: &str) -> std::result::Result<BTreeSet<Item>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_program_s_page_names_no_command_of_the_system() {
+        let names: Vec<String> =
+            ["dukui.1.scd", "ping.8.scd", "bundle.1.scd", "dukovo-font-index.5.scd"]
+                .map(String::from)
+                .to_vec();
+        assert_eq!(
+            man_commands(&names),
+            items(&[(Kind::Command, "bundle"), (Kind::Command, "ping")])
+        );
+    }
 
     #[test]
     fn a_category_named_twice_is_a_problem() {

@@ -6,8 +6,8 @@
 //! 38.2).
 //!
 //! It waits in one poll on its presenter's connection, a wake from the UI
-//! thread and the next window's due time. poll counts whole milliseconds,
-//! so the thread wakes up to a millisecond early and sleeps the rest.
+//! thread and the next window's due time, which the poll counts to the
+//! nanosecond.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -22,9 +22,6 @@ use super::Report;
 use super::handover::{Frame, Handover, Note};
 use super::timeline::{Record, Timeline};
 use super::window::Window;
-
-/// How early poll may wake the thread, since it counts whole milliseconds.
-const POLL_STEP: u64 = 1_000_000;
 
 /// Each window's timeline, which the render thread writes as it draws
 /// and the UI thread reads.
@@ -142,7 +139,7 @@ fn run(
                 tell(Report::Failed(Some(id), error.to_string()));
             }
         }
-        if let Err(error) = wait(&mut event_loop, &mut *presenter, &windows, handover) {
+        if let Err(error) = wait(&mut event_loop, &mut *presenter, &windows) {
             tell(if matches!(error, PlatformError::Gone) {
                 Report::Gone
             } else {
@@ -232,7 +229,6 @@ fn wait(
     event_loop: &mut EventLoop,
     presenter: &mut dyn Presenter,
     windows: &BTreeMap<WindowId, Window>,
-    handover: &Handover,
 ) -> Result<(), PlatformError> {
     let interest = presenter.prepare()?;
     if interest == Interest::Nothing {
@@ -240,9 +236,7 @@ fn wait(
     }
     let now = sysapi::time::monotonic_ns();
     let due = windows.values().filter_map(|window| window.due(now)).min();
-    let until = due.map(|due| {
-        Instant::now() + Duration::from_nanos(due.saturating_sub(now).saturating_sub(POLL_STEP))
-    });
+    let until = due.map(|due| Instant::now() + Duration::from_nanos(due.saturating_sub(now)));
     let (readable, writable) = {
         let mut sources: Vec<Source<'_>> = presenter
             .fd()
@@ -259,16 +253,5 @@ fn wait(
         sources.first().map_or((false, false), |source| (source.readable(), source.writable()))
     };
     presenter.ready(readable, writable)?;
-    // Woken for nothing new, within a millisecond of the due time that
-    // poll cannot wait to: the rest is slept.
-    if let Some(due) = due
-        && !readable
-        && !handover.waiting()
-    {
-        let now = sysapi::time::monotonic_ns();
-        if due > now && due - now <= POLL_STEP {
-            std::thread::sleep(Duration::from_nanos(due - now));
-        }
-    }
     Ok(())
 }

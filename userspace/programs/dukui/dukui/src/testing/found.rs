@@ -1,0 +1,814 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Finding and reading a test app's elements as the screen reader finds
+//! and reads them (section 23.2 of the design).
+//!
+//! The tree searched is the one the platform's screen reader keeps for
+//! the window: what the window described, carried as windowd carries it.
+//! Nothing here reads a widget, so a test sees only what a person using
+//! the screen reader would. A search that finds nothing, or more than
+//! one, fails with the part of the tree it searched printed, so the
+//! failure shows what was there instead.
+//!
+//! Text is compared as a person reads it: without the marks Fluent puts
+//! around each argument to keep its direction, and with formatting's
+//! no-break spaces as plain spaces.
+
+use std::collections::HashSet;
+use std::fmt::{self, Write as _};
+use std::hash::Hash;
+
+use reading::tree::{Action as Offered, Node, Role as Reader, State, Tree};
+use window_protocols::accessibility::Action as Asked;
+
+use super::TestApp;
+use crate::access::{Action, Role};
+use crate::element::Node as ViewNode;
+use crate::key::ElementKey;
+use crate::reconcile::Retained;
+
+/// The most lines of the tree a failed search prints.
+const OUTLINE_MOST: usize = 60;
+
+/// Each of DukUI's roles, and the role the screen reader reads it as: what
+/// the adapter's AccessKit role and the platform's reading of it make of
+/// it. No two of DukUI's roles read the same.
+const ROLES: [(Role, Reader); 57] = [
+    (Role::Window, Reader::Window),
+    (Role::Dialog, Reader::Dialog),
+    (Role::AlertDialog, Reader::AlertDialog),
+    (Role::Pane, Reader::Pane),
+    (Role::Toolbar, Reader::Toolbar),
+    (Role::MenuBar, Reader::MenuBar),
+    (Role::StatusBar, Reader::StatusBar),
+    (Role::Navigation, Reader::Navigation),
+    (Role::Menu, Reader::Menu),
+    (Role::MenuItem, Reader::MenuItem),
+    (Role::CheckMenuItem, Reader::CheckMenuItem),
+    (Role::RadioMenuItem, Reader::RadioMenuItem),
+    (Role::Group, Reader::Group),
+    (Role::Heading, Reader::Heading),
+    (Role::Label, Reader::Label),
+    (Role::Link, Reader::Link),
+    (Role::Image, Reader::Image),
+    (Role::Button, Reader::Button),
+    (Role::ToggleButton, Reader::ToggleButton),
+    (Role::PopupButton, Reader::PopupButton),
+    (Role::CheckBox, Reader::Check),
+    (Role::Switch, Reader::Switch),
+    (Role::RadioGroup, Reader::RadioGroup),
+    (Role::RadioButton, Reader::Radio),
+    (Role::ComboBox, Reader::ComboBox),
+    (Role::Slider, Reader::Slider),
+    (Role::SpinButton, Reader::SpinButton),
+    (Role::ProgressBar, Reader::Progress),
+    (Role::Meter, Reader::Meter),
+    (Role::TextField, Reader::Field),
+    (Role::SearchField, Reader::SearchField),
+    (Role::PasswordField, Reader::PasswordField),
+    (Role::DateField, Reader::DateField),
+    (Role::TimeField, Reader::TimeField),
+    (Role::Document, Reader::Document),
+    (Role::List, Reader::List),
+    (Role::ListItem, Reader::Item),
+    (Role::Grid, Reader::Grid),
+    (Role::GridCell, Reader::GridCell),
+    (Role::Table, Reader::Table),
+    (Role::Row, Reader::Row),
+    (Role::Cell, Reader::Cell),
+    (Role::ColumnHeader, Reader::ColumnHeader),
+    (Role::RowHeader, Reader::RowHeader),
+    (Role::Tree, Reader::Tree),
+    (Role::TreeItem, Reader::TreeItem),
+    (Role::TabList, Reader::Tabs),
+    (Role::Tab, Reader::Tab),
+    (Role::TabPanel, Reader::TabPanel),
+    (Role::Chart, Reader::Chart),
+    (Role::Video, Reader::Video),
+    (Role::WebView, Reader::WebView),
+    (Role::Alert, Reader::Alert),
+    (Role::Status, Reader::Status),
+    (Role::Tooltip, Reader::Tooltip),
+    (Role::Canvas, Reader::Canvas),
+    (Role::GpuView, Reader::GpuView),
+];
+
+/// The role the screen reader reads `role` as.
+pub(super) fn reader_role(role: Role) -> Reader {
+    ROLES.iter().find(|(ours, _)| *ours == role).map_or(Reader::Unknown, |(_, read)| *read)
+}
+
+/// How a failure names the role the screen reader read: as DukUI's role
+/// it comes from, or as the reader's own when no role of DukUI's reads so.
+pub(super) fn role_name(read: Reader) -> String {
+    match ROLES.iter().find(|(_, theirs)| *theirs == read) {
+        Some((role, _)) => format!("Role::{role:?}"),
+        None => format!("a node read as {read:?}"),
+    }
+}
+
+/// `text` as a person reads it: without Fluent's direction marks around
+/// arguments (U+2068 and U+2069), and with the no-break spaces of
+/// formatting (U+00A0 and U+202F) as plain spaces.
+pub(super) fn as_read(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
+        .map(|c| if matches!(c, '\u{a0}' | '\u{202f}') { ' ' } else { c })
+        .collect()
+}
+
+/// How a search matches a name.
+#[derive(Clone, Copy)]
+enum Match<'t> {
+    /// The whole name.
+    Whole(&'t str),
+    /// A part of it.
+    Containing(&'t str),
+}
+
+impl Match<'_> {
+    fn takes(self, name: &str) -> bool {
+        let name = as_read(name);
+        match self {
+            Match::Whole(wanted) => name == as_read(wanted),
+            Match::Containing(part) => name.contains(&as_read(part)),
+        }
+    }
+}
+
+/// A search: the role and the name looked for.
+#[derive(Clone, Copy)]
+struct Search<'t> {
+    role: Role,
+    name: Match<'t>,
+}
+
+impl fmt::Display for Search<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.name {
+            Match::Whole(name) => write!(f, "Role::{:?} named {name:?}", self.role),
+            Match::Containing(part) => write!(f, "Role::{:?} whose name holds {part:?}", self.role),
+        }
+    }
+}
+
+/// Where a search looks: the whole window, or inside one element.
+#[derive(Clone, Copy)]
+struct Scope<'n> {
+    /// The node searched below.
+    node: u32,
+    /// Whether the node itself may be found, as the window may.
+    itself: bool,
+    /// How a failure names the scope.
+    named: &'n str,
+}
+
+/// The nodes under `scope` that `search` finds, in the reader's order.
+fn search_in(tree: &Tree, scope: Scope<'_>, search: Search<'_>) -> Vec<u32> {
+    let role = reader_role(search.role);
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let mut walk = vec![scope.node];
+    while let Some(id) = walk.pop() {
+        let Some(node) = tree.node(id).filter(|_| seen.insert(id)) else { continue };
+        if (id != scope.node || scope.itself) && node.role == role && search.name.takes(&node.name)
+        {
+            found.push(id);
+        }
+        walk.extend(node.children.iter().rev());
+    }
+    found
+}
+
+/// The tree below `top`, one node a line, indented by depth, for a
+/// failure: each node's role and name, and its value when it has one.
+fn outline(tree: &Tree, top: u32) -> String {
+    let mut out = String::new();
+    let mut lines = 0;
+    let mut left = 0;
+    let mut seen = HashSet::new();
+    let mut walk = vec![(top, 0_usize)];
+    while let Some((id, depth)) = walk.pop() {
+        let Some(node) = tree.node(id).filter(|_| seen.insert(id)) else { continue };
+        if lines == OUTLINE_MOST {
+            left += 1;
+        } else {
+            lines += 1;
+            let _ = write!(out, "\n{:indent$}{}", "", described(node), indent = 2 + depth * 2);
+        }
+        walk.extend(node.children.iter().rev().map(|child| (*child, depth + 1)));
+    }
+    if left > 0 {
+        let _ = write!(out, "\n  and {left} more");
+    }
+    out
+}
+
+/// A node as a failure names it: its role, its name, and its value or
+/// place when it has one.
+pub(super) fn described(node: &Node) -> String {
+    let mut out = role_name(node.role);
+    let name = as_read(&node.name);
+    if !name.is_empty() {
+        let _ = write!(out, " {name:?}");
+    }
+    if !node.value.is_empty() {
+        let _ = write!(out, ", value {:?}", as_read(&node.value));
+    }
+    if node.is(State::Disabled) {
+        out.push_str(", disabled");
+    }
+    out
+}
+
+impl TestApp {
+    /// The screen reader's tree of the window, once the window shows all
+    /// it has been told.
+    pub(super) fn reader(&mut self) -> &Tree {
+        self.show();
+        self.tree()
+    }
+
+    /// The screen reader's tree of the window, as it is.
+    pub(super) fn tree(&self) -> &Tree {
+        let engine = self.engine();
+        engine.host.platform().tree(engine.window).expect("the app's window is open")
+    }
+
+    /// The window's node, which a search of the whole window starts from.
+    fn window_node(&mut self) -> u32 {
+        let tree = self.reader();
+        tree.root().map(|root| root.id).expect("the screen reader has the window's tree")
+    }
+
+    /// The one element `search` finds in `scope`.
+    fn one(&mut self, scope: Scope<'_>, search: Search<'_>) -> Found<'_> {
+        self.show();
+        let tree = self.tree();
+        match search_in(tree, scope, search).as_slice() {
+            [id] => {
+                let id = *id;
+                Found { app: self, id, what: search.to_string() }
+            }
+            [] => panic!("no {search} {}; it holds:{}", scope.named, outline(tree, scope.node)),
+            many => panic!(
+                "{} of {search} {}, where one is wanted; it holds:{}",
+                many.len(),
+                scope.named,
+                outline(tree, scope.node)
+            ),
+        }
+    }
+
+    /// Fails unless `search` finds nothing in `scope`.
+    fn none(&mut self, scope: Scope<'_>, search: Search<'_>) {
+        self.show();
+        let tree = self.tree();
+        let found = search_in(tree, scope, search);
+        assert!(
+            found.is_empty(),
+            "{} of {search} {}, where none is wanted; it holds:{}",
+            found.len(),
+            scope.named,
+            outline(tree, scope.node)
+        );
+    }
+
+    /// The one element of `role` whose whole name is `name`.
+    ///
+    /// # Panics
+    ///
+    /// When the window has none, or more than one: the message prints
+    /// what the window holds.
+    pub fn find(&mut self, role: Role, name: &str) -> Found<'_> {
+        let node = self.window_node();
+        let scope = Scope { node, itself: true, named: "in the window" };
+        self.one(scope, Search { role, name: Match::Whole(name) })
+    }
+
+    /// The one element of `role` whose name holds `text`.
+    ///
+    /// # Panics
+    ///
+    /// When the window has none, or more than one.
+    pub fn find_containing(&mut self, role: Role, text: &str) -> Found<'_> {
+        let node = self.window_node();
+        let scope = Scope { node, itself: true, named: "in the window" };
+        self.one(scope, Search { role, name: Match::Containing(text) })
+    }
+
+    /// Passes when the window has exactly one element of `role` named
+    /// `name`.
+    ///
+    /// # Panics
+    ///
+    /// When it has none, or more than one.
+    pub fn expect(&mut self, role: Role, name: &str) {
+        self.find(role, name);
+    }
+
+    /// Passes only when the window has no element of `role` named `name`.
+    ///
+    /// # Panics
+    ///
+    /// When it has one or more.
+    pub fn expect_none(&mut self, role: Role, name: &str) {
+        let node = self.window_node();
+        let scope = Scope { node, itself: true, named: "in the window" };
+        self.none(scope, Search { role, name: Match::Whole(name) });
+    }
+
+    /// The one element of `role` named `name`, whose `find`, `expect` and
+    /// the rest search only inside it.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::find`].
+    pub fn within(&mut self, role: Role, name: &str) -> Found<'_> {
+        self.find(role, name)
+    }
+
+    /// The element the app gave the ID `id` with `.id(..)`: the element
+    /// itself when the screen reader reads it, or else the first inside
+    /// it that the reader reads.
+    ///
+    /// # Panics
+    ///
+    /// When no element of the window's view, or more than one, has the
+    /// ID, or the screen reader reads nothing of it.
+    pub fn find_id<N: Hash + Eq + fmt::Debug + 'static>(&mut self, id: N) -> Found<'_> {
+        self.show();
+        let key = ElementKey::new(id);
+        let engine = self.engine();
+        let mut paths = Vec::new();
+        if let Some(view) = engine.host.view() {
+            named_paths(view, &key, &mut Vec::new(), &mut paths);
+        }
+        let path = match paths.as_slice() {
+            [path] => path,
+            [] => panic!("no element of the window has the ID {key:?}"),
+            many => panic!(
+                "{} elements of the window have the ID {key:?}, where one is wanted",
+                many.len()
+            ),
+        };
+        let read = engine.host.tree().node(path).and_then(first_read);
+        let tree = self.tree();
+        let Some(node) = read.and_then(|id| tree.node(id)) else {
+            panic!("the screen reader reads nothing of the element with the ID {key:?}")
+        };
+        let (id, what) = (node.id, format!("the element with the ID {key:?}"));
+        Found { app: self, id, what }
+    }
+
+    /// The element that has the keyboard's focus, if one in the window
+    /// has it.
+    pub fn focused(&mut self) -> Option<Found<'_>> {
+        let node = focus_of(self.reader())?;
+        let (id, what) = (node.id, described(node));
+        Some(Found { app: self, id, what })
+    }
+
+    /// Has the screen reader ask `action` of the node `id`, described as
+    /// `what`, and runs what follows.
+    fn ask(&mut self, id: u32, what: &str, action: Action) {
+        let node = self.tree().node(id).unwrap_or_else(|| panic!("{what} is gone from the window"));
+        let (asked, offered, argument) = match action {
+            Action::Default => (Asked::Press, Some(Offered::Press), String::new()),
+            Action::Increment => (Asked::Increment, Some(Offered::Increment), String::new()),
+            Action::Decrement => (Asked::Decrement, Some(Offered::Decrement), String::new()),
+            Action::Focus => (Asked::Focus, None, String::new()),
+            Action::ScrollIntoView => (Asked::Show, None, String::new()),
+            Action::SetValue(value) => {
+                (Asked::SetValue, Some(Offered::SetValue), value.to_string())
+            }
+            Action::SetSelection(bytes) => {
+                let Some(argument) = selection(&node.lines, bytes.clone()) else {
+                    panic!("{what} has no text at bytes {bytes:?} to select");
+                };
+                (Asked::SetSelection, Some(Offered::SetSelection), argument)
+            }
+            Action::ShowMenu => (Asked::ShowMenu, Some(Offered::ShowMenu), String::new()),
+            Action::Expand => (Asked::Expand, Some(Offered::Expand), String::new()),
+            Action::Collapse => (Asked::Collapse, Some(Offered::Collapse), String::new()),
+        };
+        // The screen reader offers the focus and showing for every node,
+        // and the rest only where the node says it takes them.
+        if let Some(offered) = offered {
+            assert!(
+                node.actions.contains(&offered),
+                "{what} does not take {offered:?}: the screen reader offers it only {:?}",
+                node.actions
+            );
+        }
+        let engine = self.engine_mut();
+        let window = engine.window;
+        assert!(
+            engine.host.platform_mut().ask(window, id, asked, &argument),
+            "the screen reader could not ask {asked:?} of {what}"
+        );
+        self.show();
+    }
+}
+
+/// The node of `tree` that has the keyboard's focus, unless the window
+/// itself has it.
+fn focus_of(tree: &Tree) -> Option<&Node> {
+    let root = tree.root().map(|root| root.id);
+    tree.focus().filter(|node| Some(node.id) != root)
+}
+
+/// The paths in `node`'s view, at `path`, of the elements named `key`.
+fn named_paths(
+    node: &ViewNode,
+    key: &ElementKey,
+    path: &mut Vec<usize>,
+    found: &mut Vec<Vec<usize>>,
+) {
+    if node.name.as_ref() == Some(key) {
+        found.push(path.clone());
+    }
+    for (index, child) in node.children.iter().enumerate() {
+        path.push(index);
+        named_paths(child, key, path, found);
+        path.pop();
+    }
+}
+
+/// The screen reader's node of `node`, or of the first widget inside it
+/// that has one.
+fn first_read(node: &Retained) -> Option<u32> {
+    node.access_id.or_else(|| node.children.iter().find_map(first_read))
+}
+
+/// The four numbers the screen reader names a selection by, for `bytes`
+/// of the text whose rows are `rows`: the row and the character of its
+/// start, then of its end. The rows run on from one to the next, so a
+/// byte past a row's end is in the next row.
+fn selection(rows: &[String], bytes: std::ops::Range<usize>) -> Option<String> {
+    let place = |byte: usize| {
+        let mut before = 0;
+        for (row, text) in rows.iter().enumerate() {
+            let last = row + 1 == rows.len();
+            if byte < before + text.len() || (last && byte == before + text.len()) {
+                let within = text.get(..byte - before)?;
+                return Some((row, within.chars().count()));
+            }
+            before += text.len();
+        }
+        None
+    };
+    let (row, at) = place(bytes.start)?;
+    let (end_row, end) = place(bytes.end)?;
+    Some(format!("{row} {at} {end_row} {end}"))
+}
+
+/// The names of the rows of `node` in `tree`, in order: its items, rows
+/// and tree items, and those of what holds them, but not those inside a
+/// row.
+fn items_of(tree: &Tree, node: &Node) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut seen = HashSet::new();
+    let mut walk: Vec<u32> = node.children.iter().rev().copied().collect();
+    while let Some(id) = walk.pop() {
+        let Some(node) = tree.node(id).filter(|_| seen.insert(id)) else { continue };
+        if matches!(node.role, Reader::Item | Reader::Row | Reader::TreeItem) {
+            names.push(as_read(&node.name));
+        } else {
+            walk.extend(node.children.iter().rev());
+        }
+    }
+    names
+}
+
+/// The text of `node` as it is drawn: its name, or the rows of its text
+/// when it has no name.
+fn raw_text_of(node: &Node) -> String {
+    if node.name.is_empty() { node.lines.concat() } else { node.name.clone() }
+}
+
+/// The value of `node` as a person reads it: its value's words, or the
+/// number of its range when it has no words for it.
+fn value_of(node: &Node) -> String {
+    match &node.range {
+        Some(range) if node.value.is_empty() => {
+            range.now.map_or_else(String::new, |now| now.to_string())
+        }
+        _ => as_read(&node.value),
+    }
+}
+
+/// Whether a person can use `node` now.
+fn is_enabled(node: &Node) -> bool {
+    !node.is(State::Disabled)
+}
+
+/// Whether `node` is checked, on or pressed.
+fn is_checked(node: &Node) -> bool {
+    node.is(State::Checked) || node.is(State::Pressed)
+}
+
+/// An element a test found, read and acted on as the screen reader does.
+/// Its own `find` and the rest search inside it.
+pub struct Found<'a> {
+    app: &'a mut TestApp,
+    id: u32,
+    /// How a failure names it.
+    what: String,
+}
+
+impl fmt::Debug for Found<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Found").field("what", &self.what).field("node", &self.id).finish()
+    }
+}
+
+impl<'a> Found<'a> {
+    /// Its node in the screen reader's tree.
+    fn node(&self) -> &Node {
+        self.app
+            .tree()
+            .node(self.id)
+            .unwrap_or_else(|| panic!("{} is gone from the window", self.what))
+    }
+
+    /// Its scope for a search inside it.
+    fn scope(&self) -> (u32, String) {
+        (self.id, format!("inside {}", self.what))
+    }
+
+    /// The test app it is in.
+    pub(super) fn app(&mut self) -> &mut TestApp {
+        self.app
+    }
+
+    /// Its node's number in the screen reader's tree.
+    pub(super) fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// How a failure names it.
+    pub(super) fn what(&self) -> &str {
+        &self.what
+    }
+
+    /// The one element inside it of `role` whose whole name is `name`.
+    ///
+    /// # Panics
+    ///
+    /// When it holds none, or more than one.
+    pub fn find(&mut self, role: Role, name: &str) -> Found<'_> {
+        let (node, named) = self.scope();
+        let scope = Scope { node, itself: false, named: &named };
+        self.app.one(scope, Search { role, name: Match::Whole(name) })
+    }
+
+    /// The one element inside it of `role` whose name holds `text`.
+    ///
+    /// # Panics
+    ///
+    /// When it holds none, or more than one.
+    pub fn find_containing(&mut self, role: Role, text: &str) -> Found<'_> {
+        let (node, named) = self.scope();
+        let scope = Scope { node, itself: false, named: &named };
+        self.app.one(scope, Search { role, name: Match::Containing(text) })
+    }
+
+    /// Passes when it holds exactly one element of `role` named `name`.
+    ///
+    /// # Panics
+    ///
+    /// When it holds none, or more than one.
+    pub fn expect(&mut self, role: Role, name: &str) {
+        self.find(role, name);
+    }
+
+    /// Passes only when it holds no element of `role` named `name`.
+    ///
+    /// # Panics
+    ///
+    /// When it holds one or more.
+    pub fn expect_none(&mut self, role: Role, name: &str) {
+        let (node, named) = self.scope();
+        let scope = Scope { node, itself: false, named: &named };
+        self.app.none(scope, Search { role, name: Match::Whole(name) });
+    }
+
+    /// The names of its rows in order, as the screen reader reaches them:
+    /// a list's items, a table's rows, or the items of a group, without
+    /// those of a list inside a row.
+    #[must_use]
+    pub fn items(&self) -> Vec<String> {
+        items_of(self.app.tree(), self.node())
+    }
+
+    /// The text the screen reader gets for it, as a person reads it: its
+    /// name, or the rows of its text when it has no name.
+    #[must_use]
+    pub fn text(&self) -> String {
+        as_read(&raw_text_of(self.node()))
+    }
+
+    /// Its text exactly as it is drawn, with Fluent's direction marks and
+    /// the no-break spaces of formatting.
+    #[must_use]
+    pub fn raw_text(&self) -> String {
+        raw_text_of(self.node())
+    }
+
+    /// Its value as the screen reader says it, as a person reads it: a
+    /// field's text, or a slider's or a progress bar's value.
+    #[must_use]
+    pub fn value(&self) -> String {
+        value_of(self.node())
+    }
+
+    /// Whether a person can use it now.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        is_enabled(self.node())
+    }
+
+    /// Whether it is checked, on or pressed: a check box, a switch, a
+    /// radio button or a toggle button.
+    #[must_use]
+    pub fn is_checked(&self) -> bool {
+        is_checked(self.node())
+    }
+
+    /// What the screen reader says to describe it, after its name, as a
+    /// person reads it.
+    #[must_use]
+    pub fn description(&self) -> String {
+        as_read(&self.node().description)
+    }
+
+    /// Asks `action` of it as the screen reader sends it, and runs what
+    /// follows.
+    ///
+    /// # Panics
+    ///
+    /// When it does not take the action, as the screen reader would not
+    /// offer it.
+    pub fn perform(&mut self, action: Action) {
+        let what = self.what.clone();
+        self.app.ask(self.id, &what, action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reading::tree::{Range, Update};
+
+    use super::*;
+
+    /// A reader's tree of `nodes`, the first its root and its focus.
+    fn tree_of(nodes: Vec<Node>) -> Tree {
+        let mut tree = Tree::default();
+        let root = nodes.first().map(|node| node.id);
+        tree.apply(Update { root, focus: root, nodes, ..Update::default() });
+        tree
+    }
+
+    fn node(id: u32, role: Reader, name: &str, children: &[u32]) -> Node {
+        Node { id, role, name: name.to_owned(), children: children.to_vec(), ..Node::default() }
+    }
+
+    /// A window with a group "Today" of two items and a button, and an
+    /// item "Rent" outside the group.
+    fn window() -> Tree {
+        tree_of(vec![
+            node(1, Reader::Window, "Tasks", &[2, 5, 6]),
+            node(2, Reader::Group, "Today", &[3, 4]),
+            node(3, Reader::Item, "Pay \u{2068}rent\u{2069}", &[]),
+            node(4, Reader::Button, "Add", &[]),
+            node(5, Reader::Item, "Rent", &[]),
+            node(6, Reader::Button, "Add\u{a0}more", &[]),
+        ])
+    }
+
+    fn whole(role: Role, name: &str) -> Search<'_> {
+        Search { role, name: Match::Whole(name) }
+    }
+
+    const WINDOW: Scope<'static> = Scope { node: 1, itself: true, named: "in the window" };
+
+    #[test]
+    fn every_role_reads_as_a_role_of_its_own() {
+        let distinct: HashSet<String> = ROLES.iter().map(|(_, read)| format!("{read:?}")).collect();
+        assert_eq!(distinct.len(), ROLES.len());
+        assert_eq!(reader_role(Role::CheckBox), Reader::Check);
+        assert_eq!(reader_role(Role::ListItem), Reader::Item);
+        assert_eq!(role_name(Reader::Item), "Role::ListItem");
+        assert_eq!(role_name(Reader::Terminal), "a node read as Terminal");
+    }
+
+    #[test]
+    fn text_is_compared_as_a_person_reads_it() {
+        assert_eq!(as_read("Pin \u{2068}Plans\u{2069}"), "Pin Plans");
+        assert_eq!(as_read("9:58\u{202f}PM\u{a0}today"), "9:58 PM today");
+        assert!(Match::Whole("Pay rent").takes("Pay \u{2068}rent\u{2069}"));
+        assert!(!Match::Whole("Pay").takes("Pay rent"));
+        assert!(Match::Containing("ay r").takes("Pay \u{2068}rent\u{2069}"));
+    }
+
+    #[test]
+    fn a_search_finds_by_role_and_whole_name_in_its_scope() {
+        let tree = window();
+        assert_eq!(search_in(&tree, WINDOW, whole(Role::ListItem, "Rent")), [5]);
+        assert_eq!(search_in(&tree, WINDOW, whole(Role::ListItem, "Pay rent")), [3]);
+        assert_eq!(search_in(&tree, WINDOW, whole(Role::Button, "Add more")), [6]);
+        assert!(search_in(&tree, WINDOW, whole(Role::Button, "Rent")).is_empty());
+        let containing = Search { role: Role::ListItem, name: Match::Containing("ent") };
+        assert_eq!(search_in(&tree, WINDOW, containing), [3, 5]);
+        let today = Scope { node: 2, itself: false, named: "inside the group" };
+        assert!(search_in(&tree, today, whole(Role::ListItem, "Rent")).is_empty());
+        assert_eq!(search_in(&tree, today, whole(Role::Button, "Add")), [4]);
+        assert!(search_in(&tree, today, whole(Role::Group, "Today")).is_empty());
+        assert_eq!(search_in(&tree, WINDOW, whole(Role::Window, "Tasks")), [1]);
+    }
+
+    #[test]
+    fn the_focus_is_a_node_inside_the_window() {
+        assert_eq!(focus_of(&window()), None, "the window itself has it");
+        let mut tree = window();
+        tree.apply(Update { focus: Some(4), ..Update::default() });
+        assert_eq!(focus_of(&tree).map(|node| node.name.as_str()), Some("Add"));
+    }
+
+    #[test]
+    fn a_failed_search_prints_the_tree_it_searched() {
+        let printed = outline(&window(), 2);
+        assert_eq!(
+            printed,
+            "\n  Role::Group \"Today\"\n    Role::ListItem \"Pay rent\"\n    Role::Button \"Add\""
+        );
+    }
+
+    #[test]
+    fn a_long_tree_is_printed_in_part() {
+        let mut nodes = vec![node(1, Reader::Window, "Rows", &(2..=101).collect::<Vec<_>>())];
+        nodes.extend((2..=101).map(|id| node(id, Reader::Item, "Row", &[])));
+        let printed = outline(&tree_of(nodes), 1);
+        assert_eq!(printed.lines().count(), 1 + OUTLINE_MOST + 1);
+        assert!(printed.ends_with("and 41 more"), "{printed}");
+    }
+
+    #[test]
+    fn a_node_is_described_by_role_name_value_and_state() {
+        let mut slider = node(7, Reader::Slider, "Volume", &[]);
+        slider.value = "40\u{a0}%".to_owned();
+        slider.states = vec![State::Disabled];
+        assert!(!is_enabled(&slider));
+        assert_eq!(described(&slider), "Role::Slider \"Volume\", value \"40 %\", disabled");
+    }
+
+    #[test]
+    fn items_are_the_rows_in_order_without_those_of_a_row() {
+        let tree = tree_of(vec![
+            node(1, Reader::List, "Notes", &[2, 3, 5]),
+            node(2, Reader::Item, "Groceries", &[]),
+            node(3, Reader::Group, "Pinned", &[4]),
+            node(4, Reader::Item, "Plans", &[6]),
+            node(5, Reader::Item, "Recipes", &[]),
+            node(6, Reader::Item, "Inside plans", &[]),
+        ]);
+        let list = tree.node(1).expect("the list");
+        assert_eq!(items_of(&tree, list), ["Groceries", "Plans", "Recipes"]);
+    }
+
+    #[test]
+    fn reads_follow_the_screen_readers_node() {
+        let mut label = node(1, Reader::Label, "", &[]);
+        label.lines = vec!["Two ".to_owned(), "rows".to_owned()];
+        assert_eq!(raw_text_of(&label), "Two rows");
+        let named = node(2, Reader::Heading, "Count: \u{2068}1\u{2069}", &[]);
+        assert_eq!(raw_text_of(&named), "Count: \u{2068}1\u{2069}");
+        let mut bar = node(3, Reader::Progress, "Copying", &[]);
+        bar.range = Some(Range { min: 0.0, max: 1.0, step: None, now: Some(0.5) });
+        assert_eq!(value_of(&bar), "0.5");
+        bar.value = "50\u{a0}%".to_owned();
+        assert_eq!(value_of(&bar), "50 %");
+        let mut check = node(4, Reader::Check, "Done", &[]);
+        assert!(is_enabled(&check));
+        assert!(!is_checked(&check));
+        check.states = vec![State::Checked];
+        assert!(is_checked(&check));
+        let mut toggle = node(5, Reader::ToggleButton, "Bold", &[]);
+        toggle.states = vec![State::Pressed];
+        assert!(is_checked(&toggle));
+    }
+
+    #[test]
+    fn a_selection_is_named_by_row_and_character() {
+        let rows = ["Héllo ".to_owned(), "wörld".to_owned()];
+        assert_eq!(selection(&rows, 0..3).as_deref(), Some("0 0 0 2"));
+        // "é" and "ö" are two bytes each, and the second row starts at
+        // byte 7.
+        assert_eq!(selection(&rows, 3..10).as_deref(), Some("0 2 1 2"));
+        assert_eq!(selection(&rows, 7..13).as_deref(), Some("1 0 1 5"));
+        assert_eq!(selection(&rows, 2..3), None);
+        assert_eq!(selection(&rows, 0..14), None);
+    }
+}

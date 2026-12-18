@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gPcb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3FA060"/><stop offset="1" stop-color="#1E6A38"/></linearGradient>
+<linearGradient id="gDarkGlass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4A5562"/><stop offset="1" stop-color="#151B22"/></linearGradient>
+<linearGradient id="gGold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFE9A8"/><stop offset="1" stop-color="#C9952C"/></linearGradient>
+</defs>
+<rect x="3" y="18" width="42" height="12" rx="1.5" fill="url(#gPcb)" stroke="#124A26" stroke-width=".8"/><rect x="8" y="20" width="10" height="8" rx=".8" fill="url(#gDarkGlass)"/><rect x="20" y="20" width="10" height="8" rx=".8" fill="url(#gDarkGlass)"/><rect x="32" y="21" width="5" height="6" rx=".6" fill="url(#gDarkGlass)"/><path d="M41 19.5v9" stroke="url(#gGold)" stroke-width="3" stroke-dasharray="1 .6"/><circle cx="5.5" cy="24" r="1.4" fill="#F4F7FA"/>
+</svg>

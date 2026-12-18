@@ -85,3 +85,12 @@ tests = [
     "storage/swap",
     "storage/trim-and-scrub",
 ]
+
+# The nightly speed report: reports, and never fails for being slow. A
+# schedule runs it on the office desktop and the reference laptop, with
+# the schedule's own `machines`.
+[[preset]]
+name = "dukui-speed"
+title = "DukUI speed report"
+about = "The nightly report of DukUI's speed rows that have a test, without a budget: resizing a stand-in for Mail's window at 1920 by 1080 and at 3840 by 2160 at scale 2, on the machine's own screen"
+tests = ["dukui/speed"]

@@ -27,6 +27,13 @@ impl Transform {
         Self { coefficients: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }
     }
 
+    /// The transform of six numbers: a point `(x, y)` goes to
+    /// `(a·x + c·y + e, b·x + d·y + f)`.
+    #[must_use]
+    pub const fn new(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> Self {
+        Self { coefficients: [a, b, c, d, e, f] }
+    }
+
     /// A move by `by`.
     #[must_use]
     pub const fn translate(by: Vector) -> Self {

@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A text laid out: its size and lines, the glyph runs the renderer
+//! draws, and where each cluster went, for marks, the caret and the
+//! accessibility tree. Every length is in logical pixels, from the text's
+//! top left.
+
+use std::mem::size_of;
+use std::ops::Range;
+use std::sync::Arc;
+
+use dukui_render::color::Color;
+use dukui_render::geometry::{Point, Rect, Size, Transform, Vector};
+use dukui_render::glyph::{Antialias, Glyph, GlyphRun};
+use dukui_render::painter::Painter;
+use icu_segmenter::options::WordBreakInvariantOptions;
+use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
+
+/// A text laid out for a width, as [`crate::Shaper::layout`] gives it.
+#[derive(Debug)]
+pub struct Laid {
+    text: Arc<str>,
+    pub(crate) size: Size,
+    pub(crate) first_baseline: f64,
+    pub(crate) truncated: bool,
+    pub(crate) runs: Vec<(GlyphRun, Point)>,
+    pub(crate) lines: Vec<Line>,
+    /// Each cluster drawn, line by line, left to right.
+    pub(crate) cells: Vec<Cell>,
+    /// How many glyphs the runs hold, which `GlyphRun` keeps to itself.
+    pub(crate) glyphs: usize,
+    /// Each run's family, which tests check fallback by.
+    #[cfg(test)]
+    pub(crate) families: Vec<Arc<str>>,
+}
+
+/// A line of a laid-out text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    /// The bytes of the text the line holds, those trimmed away included.
+    pub range: Range<usize>,
+    /// Its top, from the text's.
+    pub top: f64,
+    /// Its baseline, from the text's top.
+    pub baseline: f64,
+    /// Its height.
+    pub height: f64,
+}
+
+/// Where a cluster was drawn.
+#[derive(Clone, Debug)]
+pub(crate) struct Cell {
+    pub(crate) range: Range<usize>,
+    /// Its line, in `Laid::lines`.
+    pub(crate) line: usize,
+    /// Its left edge.
+    pub(crate) x: f64,
+    pub(crate) width: f64,
+}
+
+impl Laid {
+    pub(crate) fn new(text: Arc<str>) -> Laid {
+        Laid {
+            text,
+            size: Size::default(),
+            first_baseline: 0.0,
+            truncated: false,
+            runs: Vec::new(),
+            lines: Vec::new(),
+            cells: Vec::new(),
+            glyphs: 0,
+            #[cfg(test)]
+            families: Vec::new(),
+        }
+    }
+
+    /// The width of its widest line, without the spaces that end a line,
+    /// and the height of its lines.
+    #[must_use]
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// The first line's baseline, from the top, for aligning text by its
+    /// baseline.
+    #[must_use]
+    pub fn first_baseline(&self) -> f64 {
+        self.first_baseline
+    }
+
+    /// Whether the text was trimmed, and an ellipsis drawn.
+    #[must_use]
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// The glyph runs, each with its origin: its left edge on its
+    /// baseline. A run's glyphs are placed from its origin.
+    #[must_use]
+    pub fn runs(&self) -> &[(GlyphRun, Point)] {
+        &self.runs
+    }
+
+    /// The lines, top to bottom.
+    #[must_use]
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    /// Draws the text with its top left at `origin`, in `color`, smoothed
+    /// by `antialias`: gray by default, LCD where the window's look asks
+    /// for it and the painter can draw it right (section 36.2).
+    pub fn paint(
+        &self,
+        painter: &mut Painter<'_>,
+        origin: Point,
+        color: Color,
+        antialias: Antialias,
+    ) {
+        for (run, at) in &self.runs {
+            let by = Vector::new(origin.x + at.x, origin.y + at.y);
+            painter.transform(Transform::translate(by), |painter| {
+                painter.glyphs(run, color, antialias);
+            });
+        }
+    }
+
+    /// The rectangles that cover the clusters of `range`, a byte range of
+    /// the text, one for each stretch of neighboring clusters on a line:
+    /// right-to-left text inside left-to-right text gives several. Bytes
+    /// trimmed away have none.
+    #[must_use]
+    pub fn range_rects(&self, range: Range<usize>) -> Vec<Rect> {
+        let mut rects: Vec<(usize, Rect)> = Vec::new();
+        for cell in &self.cells {
+            if cell.range.start >= range.end || range.start >= cell.range.end {
+                continue;
+            }
+            // Cells meet where the one before ends, give or take the
+            // rounding of `f32` pens.
+            if let Some((line, rect)) = rects.last_mut()
+                && *line == cell.line
+                && (rect.origin.x + rect.size.width - cell.x).abs() < 1e-3
+            {
+                rect.size.width += cell.width;
+                continue;
+            }
+            let line = &self.lines[cell.line];
+            let rect = Rect::new(Point::new(cell.x, line.top), Size::new(cell.width, line.height));
+            rects.push((cell.line, rect));
+        }
+        rects.into_iter().map(|(_, rect)| rect).collect()
+    }
+
+    /// Where each character, as a person sees one (a grapheme cluster),
+    /// ends: byte offsets of the whole text, in order.
+    #[must_use]
+    pub fn character_ends(&self) -> Vec<usize> {
+        GraphemeClusterSegmenter::new().segment_str(&self.text).skip(1).collect()
+    }
+
+    /// Where each word starts, by Unicode's word boundaries (UAX 29): byte
+    /// offsets of the whole text at the start of each run of letters or
+    /// digits.
+    #[must_use]
+    pub fn word_starts(&self) -> Vec<usize> {
+        let words =
+            WordSegmenter::new_for_non_complex_scripts(WordBreakInvariantOptions::default());
+        let mut starts = Vec::new();
+        let mut start = 0;
+        for (end, kind) in words.segment_str(&self.text).iter_with_word_type().skip(1) {
+            if kind.is_word_like() {
+                starts.push(start);
+            }
+            start = end;
+        }
+        starts
+    }
+
+    /// About how many bytes the layout holds, for the cache's budget.
+    pub(crate) fn bytes(&self) -> usize {
+        size_of::<Laid>()
+            + self.text.len()
+            + self.glyphs * size_of::<Glyph>()
+            + self.runs.len() * size_of::<(GlyphRun, Point)>()
+            + self.lines.len() * size_of::<Line>()
+            + self.cells.len() * size_of::<Cell>()
+    }
+}

@@ -1093,6 +1093,12 @@ where
         Some(rows.collect())
     }
 
+    /// How many requests of the tests for a window's tree wait for it.
+    #[cfg(all(test, feature = "test-input"))]
+    pub fn trees_held(&self) -> usize {
+        self.shell.test_input.trees_held()
+    }
+
     /// The title of the window the person works in.
     #[cfg(test)]
     pub fn active_title(&self) -> Option<String> {

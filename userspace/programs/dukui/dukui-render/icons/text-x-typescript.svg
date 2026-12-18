@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gPaper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E4EBF2"/></linearGradient>
+</defs>
+<path d="M11 4h18l9 9v31H11z" fill="url(#gPaper)" stroke="#8C99A8" stroke-width=".9"/><path d="M29 4v9h9" fill="#DCE4EC" stroke="#8C99A8" stroke-width=".9" stroke-linejoin="round"/><path d="M16 16h9" stroke="#3178C6" stroke-width="1.6" stroke-linecap="round"/><path d="M19 20h12" stroke="#3178C6" stroke-width="1.6" stroke-linecap="round"/><path d="M19 24h8" stroke="#3178C6" stroke-width="1.6" stroke-linecap="round"/><rect x="7" y="29" width="16.5" height="10" rx="1.5" fill="#3178C6"/><rect x="7" y="29" width="16.5" height="4" rx="1.5" fill="#FFFFFF" opacity=".22"/><path d="M13.91 36.6H12.84V32.49H11.48V31.6H15.26V32.49H13.91ZM18.97 35.21Q18.97 35.88 18.49 36.27Q18.01 36.67 17.13 36.67Q16.34 36.67 15.71 36.37V35.38Q16.07 35.54 16.45 35.67Q16.83 35.8 17.21 35.8Q17.6 35.8 17.77 35.64Q17.93 35.49 17.93 35.26Q17.93 35.07 17.8 34.94Q17.67 34.81 17.46 34.69Q17.24 34.58 16.96 34.44Q16.78 34.36 16.58 34.24Q16.38 34.13 16.19 33.96Q16.01 33.79 15.89 33.54Q15.77 33.3 15.77 32.95Q15.77 32.28 16.22 31.91Q16.68 31.53 17.46 31.53Q17.86 31.53 18.21 31.62Q18.56 31.71 18.95 31.88L18.6 32.71Q18.26 32.57 17.99 32.49Q17.71 32.41 17.43 32.41Q17.13 32.41 16.97 32.55Q16.8 32.69 16.8 32.92Q16.8 33.18 17.04 33.34Q17.28 33.49 17.75 33.72Q18.14 33.9 18.4 34.09Q18.67 34.29 18.82 34.56Q18.97 34.82 18.97 35.21Z" fill="#FFFFFF"/>
+</svg>

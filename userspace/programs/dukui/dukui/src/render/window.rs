@@ -402,6 +402,13 @@ impl Window {
         let mut damage = sampled.damage;
         let configure = frame.as_ref().and_then(|frame| frame.configure);
         let committed = !damage.is_empty() || configure.is_some();
+        // A frame the UI thread built is recorded though it commits
+        // nothing, as one that never shows: the UI thread plans its next
+        // frame after this one has shown or never will (`Planner::heard`).
+        let recorded = committed || frame.is_some();
+        if recorded {
+            self.number += 1;
+        }
         if committed {
             // Rows the frame draws across the whole width need no copy; other
             // rows it touches are drawn only in the tiles it damages.
@@ -427,7 +434,6 @@ impl Window {
             } else {
                 damage.rects().iter().copied().map(platform_rect).collect()
             };
-            self.number += 1;
             let commit = Commit { number: self.number, damage: &rects, configure, scale };
             presenter.commit(self.id, &commit)?;
         }
@@ -435,7 +441,7 @@ impl Window {
         self.pacing.rendered(took);
         let made = presenter.held(self.id).buffers.saturating_sub(held);
         let pixels: u64 = damage.rects().iter().map(PixelRect::area).sum();
-        let record = committed.then(|| Record {
+        let record = recorded.then(|| Record {
             number: self.number,
             input: frame.as_ref().and_then(|frame| frame.input),
             build: frame.as_ref().map(|frame| frame.built),
@@ -443,7 +449,7 @@ impl Window {
             commit: now + took,
             predicted: shows,
             presented: None,
-            discarded: false,
+            discarded: !committed,
             damage: pixels,
             made: u32::try_from(made).unwrap_or(u32::MAX),
             layers: u32::try_from(composer.made()).unwrap_or(u32::MAX),

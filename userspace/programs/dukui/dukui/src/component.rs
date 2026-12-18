@@ -168,6 +168,9 @@ pub(crate) trait AnyComponent: 'static {
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
     fn subscriptions(&self) -> Vec<ErasedSubscription>;
     fn start(&self, core: CxCore) -> CxCore;
+    /// The type of its command group, which a test's `run` is sent by.
+    #[cfg(feature = "testing")]
+    fn group(&self) -> std::any::TypeId;
 }
 
 impl<T: Component> AnyComponent for T {
@@ -206,5 +209,10 @@ impl<T: Component> AnyComponent for T {
         let mut cx = Cx::new(core);
         Component::start(self, &mut cx);
         cx.into_core()
+    }
+
+    #[cfg(feature = "testing")]
+    fn group(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<T::Command>()
     }
 }

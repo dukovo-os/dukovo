@@ -843,7 +843,7 @@ fn write_rescue_entry(ctx: &Ctx, esp: &Path) -> Result<()> {
 }
 
 /// Copies the files of the tree at `from` into `to`, folders and all.
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     process::create_dir(to)?;
     let entries = std::fs::read_dir(from).context(|| format!("reading {}", from.display()))?;
     for entry in entries {
@@ -1014,6 +1014,26 @@ fn new_disk(path: &Path, sectors: u64) -> Result<disk::Device> {
         .and_then(|file| file.set_len(bytes).map(|()| file))
         .context(|| format!("making {}", path.display()))?;
     Ok(disk::Device::whole(file, bytes, SECTOR as u32))
+}
+
+/// Makes the file `path` a FAT32 disk of `kib` KiB labelled `label`,
+/// with the tree `from` in it, dated `time` (seconds since 1970), as
+/// Radix's FAT crate writes one: a disk of files a machine in QEMU reads
+/// (`ob app`). The same files and time make the same disk.
+pub fn make_fat_disk(path: &Path, kib: u64, label: &str, from: &Path, time: u64) -> Result<()> {
+    let ids = Ids::new(VERSION, time, "fat-disk");
+    let shown = path.display().to_string();
+    let device = new_disk(path, kib * 1024 / SECTOR as u64)?;
+    let options = disk::fat::Options {
+        bits: Some(32),
+        label: Some(label.into()),
+        now: Some(time),
+        volume_id: Some(ids.serial("fat-serial:disk")),
+        ..disk::fat::Options::default()
+    };
+    disk::fat::format(&device, &options, &mut ids.rng("fat-unused"))
+        .map_err(|why| Error::new(format!("{shown}: making its filesystem: {why}")))?;
+    fill_fat(device, from, time, &shown)
 }
 
 /// Writes the tree `from` into the FAT on `device` with the kernel's FAT

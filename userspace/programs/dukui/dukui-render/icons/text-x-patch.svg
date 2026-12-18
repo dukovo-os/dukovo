@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gPaper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E4EBF2"/></linearGradient>
+</defs>
+<path d="M11 4h18l9 9v31H11z" fill="url(#gPaper)" stroke="#8C99A8" stroke-width=".9"/><path d="M29 4v9h9" fill="#DCE4EC" stroke="#8C99A8" stroke-width=".9" stroke-linejoin="round"/><path d="M16 16h9" stroke="#41535B" stroke-width="1.6" stroke-linecap="round"/><path d="M19 20h12" stroke="#41535B" stroke-width="1.6" stroke-linecap="round"/><path d="M19 24h8" stroke="#41535B" stroke-width="1.6" stroke-linecap="round"/><rect x="7" y="29" width="23.3" height="10" rx="1.5" fill="#41535B"/><rect x="7" y="29" width="23.3" height="4" rx="1.5" fill="#FFFFFF" opacity=".22"/><path d="M16.11 34.39Q16.11 35.12 15.84 35.62Q15.56 36.11 15.05 36.35Q14.55 36.6 13.86 36.6H12.55V32.32H13.97Q14.98 32.32 15.54 32.85Q16.11 33.38 16.11 34.39ZM15.15 34.42Q15.15 33.73 14.84 33.4Q14.54 33.07 13.95 33.07H13.47V35.84H13.85Q15.15 35.84 15.15 34.42ZM18.58 36.6H16.63V36.08L17.15 35.84V33.07L16.63 32.83V32.32H18.58V32.83L18.05 33.07V35.84L18.58 36.08ZM20.2 36.6H19.31V32.32H21.76V33.06H20.2V34.16H21.65V34.91H20.2ZM23.5 36.6H22.6V32.32H25.06V33.06H23.5V34.16H24.95V34.91H23.5Z" fill="#FFFFFF"/>
+</svg>

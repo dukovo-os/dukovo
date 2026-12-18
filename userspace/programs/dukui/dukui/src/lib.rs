@@ -15,18 +15,23 @@
 //! ([`Text`], [`Reason`]), whether a command can run ([`CommandState`]),
 //! a selection's keys ([`Keys`]), a task's result that cannot be cloned
 //! ([`Carried`]), and the instant a command ran at ([`DateTime`]).
+//!
+//! An [`App`] names the app, makes its window's component and launches
+//! it; `main` returns the [`Error`] that stopped it, if one did.
 
 #![forbid(unsafe_code)]
-// Until PR 2e's `launch` runs an app, only the runtime's tests drive it.
+// Until PR 2e's widgets and accessibility use them, only the runtime's
+// tests drive parts of it.
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "the runtime runs an app from PR 2e's launch on")
+    expect(dead_code, reason = "PR 2e's widgets and accessibility use the rest")
 )]
 
 // The derives name DukUI's items as `::dukui::..`, as they are named in
 // an app, so DukUI's own tests can use them too.
 extern crate self as dukui;
 
+pub mod access;
 mod app;
 mod arg;
 mod carried;
@@ -35,12 +40,17 @@ mod changed;
 pub mod command;
 mod component;
 mod context;
+mod controls;
 mod cx;
 mod element;
+mod error;
 #[doc(hidden)]
 pub mod folder;
 pub mod gates;
 pub mod gpu;
+mod host;
+pub mod i18n;
+pub mod icon;
 mod ids;
 pub mod image;
 mod key;
@@ -48,6 +58,7 @@ mod keys;
 pub mod layout;
 mod log;
 mod model;
+mod modifiers;
 mod origin;
 pub mod outbound;
 pub mod par;
@@ -70,19 +81,22 @@ pub mod testing;
 mod text;
 mod time;
 mod url;
+pub mod widget;
+mod window_tree;
 
 /// What the macros' expansions name, which no app names itself.
 #[doc(hidden)]
 pub mod __private {
     pub use crate::command::{
-        CommandField, Number, Route, clone_field, debug_field, eq_field, fill_value, no_value_field,
+        CommandField, Number, Route, clone_field, debug_field, eq_field, fill_value, in_range,
+        no_value_field,
     };
     pub use crate::folder;
     pub use crate::query::{
         Declared, DocumentPrompts, DocumentQueries, Prompts, Queries, component_declared,
         model_declared,
     };
-    pub use crate::text::TextArg;
+    pub use crate::text::{Probe, Readable, TextArg, Unreadable};
 }
 
 pub use app::App;
@@ -91,9 +105,16 @@ pub use carried::Carried;
 pub use changed::Changed;
 pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, SetsValue, Uses};
 pub use component::{Component, Declare};
+pub use controls::{
+    Bar, Button, Mark, Picture, Swatch, Toggle, Words, button, image, progress, swatch, text,
+    toggle,
+};
 pub use cx::{Cx, ModelCx, Recipient, Sending};
 pub use dukui_macros::{CommandArg, Commands, QueryValue, Reason, library, prompts, queries, t};
+pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};
+pub use error::{Error, Result};
+pub use icon::icon;
 pub use keys::Keys;
 pub use layout::wrap;
 pub use model::{Model, Read, Shared};

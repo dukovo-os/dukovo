@@ -1,0 +1,4 @@
+-app = Notes
+m = { -app } has { DATETIME($n) } and { $missing } { NUMBER($count) }
+    .a = { m }
+n=i9223372036854775807count=finf

@@ -23,12 +23,17 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     Only a window server built for test images offers this global. A
     window server of a release image has no code for it (ADR 1039).
 
+    Version 2 adds the window's accessibility tree: a test asks for it
+    by the window's number and is sent what the window's program last
+    said of it, so that it can find controls by role and name as the
+    kit's own tests do.
+
     Each window is known by a number the window server gives it for as
     long as it lives. The numbers are the test input's own: they say
     nothing to any other protocol.
   </description>
 
-  <interface name="dukovo_test_input_v1" version="1">
+  <interface name="dukovo_test_input_v1" version="2">
     <description summary="input and windows, for a test">
       The global a test program binds. A program that binds it more than
       once has each object told of the windows and sends input of its
@@ -112,6 +117,24 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="clicks" type="int"/>
     </request>
 
+    <request name="tree" since="2">
+      <description summary="ask for a window's accessibility tree">
+        The window server sends the tree of the window of the number, as
+        its program last described it (dukovo-accessibility(7)): the
+        events tree_part, as many as the tree needs, then the event
+        tree. The tree is whole: the window server has put the updates
+        the program sent, the first with the whole tree and those after
+        it with what changed, together. A window of no such number, and
+        one whose program does not describe it, has no tree: the event
+        tree says so, with no part before it. While the window's program
+        is asked for its tree and has yet to send it, as it is just
+        after a test binds, the answer waits until the tree comes, or
+        is none if the window goes or its program stops describing it
+        first.
+      </description>
+      <arg name="number" type="uint"/>
+    </request>
+
     <event name="window">
       <description summary="a window is there">
         A toplevel window maps, or its app ID or its title changed.
@@ -146,6 +169,34 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         bound, lists every toplevel that is mapped. A later batch
         follows each change of the windows.
       </description>
+    </event>
+
+    <event name="tree_part" since="2">
+      <description summary="a piece of a window's tree">
+        A piece of the tree a request tree asked for. The pieces, joined
+        in the order they come, are one JSON object in UTF-8, of the
+        keys root, focus and nodes of an update, each of the nodes
+        reached from the root once. Each piece is of at most 2048 bytes
+        and ends at the end of a character.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="text" type="string"/>
+    </event>
+
+    <event name="tree" since="2">
+      <description summary="a window's tree is whole">
+        Ends the answer to a request tree. The found is 1 if the pieces
+        before it are the window's tree, and 0 if the window has none.
+        The x and y are where the top left corner of the window's
+        geometry is on the desktop, in logical pixels from the top left
+        corner of the first screen: the tree's places (the key at of a
+        node) are from that corner, and the pointer's from the
+        desktop's. They are 0 for a window that has no tree.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="found" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
     </event>
   </interface>
 </protocol>

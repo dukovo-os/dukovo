@@ -1,0 +1,389 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the controls share when they draw: the face of a button, the
+//! corner and line sizes of the scheme, a data color brought to 3:1 with
+//! its ground, and where a part sits in a right-to-left region.
+
+use dukui_platform::{Button, Key, Named};
+use dukui_render::color::Color;
+use dukui_render::geometry::{Point, Rect, RoundedRect, Size, Vector};
+use dukui_render::gradient::Gradient;
+use dukui_render::painter::Shadow;
+use dukui_render::stroke::StrokeStyle;
+use dukui_tokens::Resolved;
+
+use crate::access::Action;
+use crate::command::AnyCommand;
+use crate::element::Act;
+use crate::render::Painter;
+use crate::style::{ControlSize, Scheme, token_size};
+use crate::widget::{Event, LayoutCx, PaintCx, PointerEvent, PointerPhase};
+use crate::window_tree::env::{Direction, Env};
+
+/// How a button's face looks: the spec's four looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Face {
+    /// At rest.
+    Rest,
+    /// Under the pointer.
+    Hover,
+    /// Pressed, or a toggle button that is on: a held button.
+    Pressed,
+}
+
+impl Face {
+    fn tokens(self) -> ([&'static str; 4], &'static str) {
+        match self {
+            Face::Rest => (
+                ["button.fill.1", "button.fill.2", "button.fill.3", "button.fill.4"],
+                "button.border",
+            ),
+            Face::Hover => (
+                ["button.hover.1", "button.hover.2", "button.hover.3", "button.hover.4"],
+                "button.hover.border",
+            ),
+            Face::Pressed => (
+                ["button.pressed.1", "button.pressed.2", "button.pressed.3", "button.pressed.4"],
+                "button.pressed.border",
+            ),
+        }
+    }
+}
+
+/// The height of a standard control at `size`: the theme's, and a sixth
+/// less or a quarter more for `Small` and `Large`.
+pub(crate) fn control_height(tokens: &Resolved, size: ControlSize) -> f64 {
+    let height = token_size(tokens, "control-size.height");
+    match size {
+        ControlSize::Small => (height * 5.0 / 6.0).round(),
+        ControlSize::Regular => height,
+        ControlSize::Large => (height * 1.25).round(),
+    }
+}
+
+impl LayoutCx<'_> {
+    /// The size token `name`, in logical pixels.
+    pub(crate) fn token_size(&self, name: &str) -> f64 {
+        token_size(self.inherited.tokens, name)
+    }
+}
+
+impl PaintCx<'_> {
+    /// The size token `name`, in logical pixels.
+    pub(crate) fn token_size(&self, name: &str) -> f64 {
+        token_size(self.inherited.tokens, name)
+    }
+
+    /// Whether the scheme draws controls with a line and no gradient.
+    pub(crate) fn high_contrast(&self) -> bool {
+        self.inherited.scheme == Scheme::HighContrast
+    }
+
+    /// The scheme the control is drawn in.
+    pub(crate) fn scheme(&self) -> Scheme {
+        self.inherited.scheme
+    }
+}
+
+/// A vertical gradient over `rect` through the four stops of a button's
+/// fill: the light top half and the darker bottom half meet at the middle.
+pub(crate) fn four_stops(rect: &Rect, colors: [Color; 4]) -> Gradient {
+    Gradient::linear(
+        Point::new(0.0, rect.top()),
+        Point::new(0.0, rect.bottom()),
+        [(0.0, colors[0]), (0.49, colors[1]), (0.5, colors[2]), (1.0, colors[3])],
+    )
+}
+
+/// A vertical gradient over `rect` from `top` to `bottom`.
+pub(crate) fn two_stops(rect: &Rect, top: Color, bottom: Color) -> Gradient {
+    Gradient::linear(
+        Point::new(0.0, rect.top()),
+        Point::new(0.0, rect.bottom()),
+        [(0.0, top), (1.0, bottom)],
+    )
+}
+
+/// Draws a button's face in `rect`: its fill, its border, the light along
+/// its inner edge and, when it is held, the shade inside its top.
+/// `primary` is the default button, whose border is the hover blue with a
+/// glow around it. In high contrast the fill is one color and the border a
+/// line.
+pub(crate) fn button_face(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    face: Face,
+    primary: bool,
+) {
+    let radius = cx.token_size("corner.button");
+    let (fills, border) = face.tokens();
+    let outline = RoundedRect::new(rect, radius);
+    if primary {
+        let glow = cx.color(dukui_tokens::Token::Accent).with_alpha(0.45);
+        painter.shadow(&outline, &Shadow::new(Vector::new(0.0, 0.0), 4.0, glow));
+    }
+    if cx.high_contrast() {
+        painter.fill(&outline, cx.color_named(fills[0]));
+    } else {
+        let colors = fills.map(|name| cx.color_named(name));
+        painter.fill(&outline, four_stops(&rect, colors));
+        painter.clip(&outline, |painter| {
+            if face == Face::Pressed {
+                let shade = Rect::new(rect.origin, Size::new(rect.width(), 2.0));
+                painter.fill(&shade, Color::rgb8(0, 0, 0).with_alpha(0.25));
+            } else {
+                let light = if cx.scheme() == Scheme::Light { 0.55 } else { 0.08 };
+                let edge = RoundedRect::new(rect.inset(1.5), (radius - 1.0).max(0.0));
+                painter.stroke(
+                    &edge,
+                    Color::rgb8(255, 255, 255).with_alpha(light),
+                    &StrokeStyle::new(1.0),
+                );
+            }
+        });
+    }
+    let line = 1.0 + f64::from(cx.high_contrast());
+    let edge = RoundedRect::new(rect.inset(line / 2.0), radius);
+    let border = if primary { "button.hover.border" } else { border };
+    painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(line));
+}
+
+/// Where a part of `width` that is `start` from the start edge of `bounds`
+/// sits, as its left edge: from the right in a region that reads right to
+/// left.
+pub(crate) fn from_start(bounds: Rect, direction: Direction, start: f64, width: f64) -> f64 {
+    match direction {
+        Direction::LeftToRight => bounds.left() + start,
+        Direction::RightToLeft => bounds.right() - start - width,
+    }
+}
+
+/// What the control a command sends is told by the window: whether it can
+/// run now and why not.
+pub(crate) struct Shown {
+    pub(crate) available: bool,
+    pub(crate) reason: Option<crate::Text>,
+}
+
+impl Shown {
+    /// What `env` says of `act`'s command.
+    pub(crate) fn of(env: &Env, act: &Act) -> Shown {
+        let state = env.command_state(&*act.command);
+        Shown { available: state.is_available(), reason: state.reason().cloned() }
+    }
+}
+
+/// `color`, a color from the person's data, with its lightness changed as
+/// far as 3:1 contrast with `ground` needs and its hue kept (section 15.3):
+/// lighter on a dark ground, darker on a light one.
+pub(crate) fn data_color(color: Color, ground: Color) -> Color {
+    const LEAST: f64 = 3.0;
+    let darker_ground = luminance(ground) < 0.18;
+    let towards = if darker_ground { Color::rgb8(255, 255, 255) } else { Color::rgb8(0, 0, 0) };
+    let mut share = 0.0_f32;
+    let mut shifted = color;
+    while contrast(shifted, ground) < LEAST && share < 1.0 {
+        share += 0.04;
+        shifted = Color::mix(color, towards, share);
+    }
+    shifted.with_alpha(color.alpha())
+}
+
+fn luminance(color: Color) -> f64 {
+    let [red, green, blue] = color.srgb_channels().map(f64::from);
+    let linear = |channel: f64| {
+        if channel <= 0.04045 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+}
+
+/// WCAG 2.2's contrast ratio of two colors.
+pub(crate) fn contrast(one: Color, other: Color) -> f64 {
+    let (one, other) = (luminance(one), luminance(other));
+    let (lighter, darker) = if one > other { (one, other) } else { (other, one) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+/// Whether two held commands are the same command going the same way.
+pub(crate) fn same_act(one: &Act, other: &Act) -> bool {
+    one.route == other.route && one.command.same(&*other.command)
+}
+
+/// What the pointer and the keys are doing to a control that is pressed:
+/// whether it is under the pointer, whether a press began on it, and
+/// whether an event ended it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Touch {
+    pub(crate) hovered: bool,
+    pub(crate) pressed: bool,
+}
+
+/// What an event did to a control's [`Touch`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Touched {
+    /// Its look changed.
+    pub(crate) changed: bool,
+    /// The control was pressed and let go on itself, or the screen reader
+    /// or a key asked for the same: it acts.
+    pub(crate) activated: bool,
+}
+
+impl Touch {
+    /// What `event` does, or `None` when it is no business of a control
+    /// that is pressed: a key other than Space and Enter, and a press of a
+    /// button other than the primary, which goes on to what holds the
+    /// control (its context menu). `size` is the control's, for where a
+    /// pointer is.
+    pub(crate) fn event(&mut self, event: &Event, size: Size) -> Option<Touched> {
+        match event {
+            Event::Pointer(pointer)
+                if pointer.button().is_some_and(|button| button != Button::Primary) =>
+            {
+                None
+            }
+            Event::Pointer(pointer) => Some(self.pointer(pointer, size)),
+            Event::Key(key) => {
+                let activates = key.pressed
+                    && !key.repeat
+                    && matches!(key.key, Key::Named(Named::Space | Named::Enter));
+                activates.then_some(Touched { changed: false, activated: true })
+            }
+            Event::Action(Action::Default) => Some(Touched { changed: false, activated: true }),
+            _ => None,
+        }
+    }
+
+    fn pointer(&mut self, pointer: &PointerEvent, size: Size) -> Touched {
+        let at = pointer.position();
+        let inside = (0.0..size.width).contains(&at.x) && (0.0..size.height).contains(&at.y);
+        let before = *self;
+        let mut activated = false;
+        match pointer.phase() {
+            PointerPhase::Enter | PointerPhase::Move => self.hovered = inside,
+            PointerPhase::Leave => *self = Touch::default(),
+            PointerPhase::Down => {
+                self.hovered = inside;
+                self.pressed = inside;
+            }
+            PointerPhase::Up => {
+                activated = self.pressed && inside;
+                self.pressed = false;
+                self.hovered = inside;
+            }
+        }
+        Touched {
+            changed: before.hovered != self.hovered || before.pressed != self.pressed,
+            activated,
+        }
+    }
+
+    /// The face a button shows: held while the pointer that pressed it is
+    /// still on it.
+    pub(crate) fn face(self) -> Face {
+        match (self.pressed && self.hovered, self.hovered) {
+            (true, _) => Face::Pressed,
+            (false, true) => Face::Hover,
+            (false, false) => Face::Rest,
+        }
+    }
+}
+
+/// The first of `command`'s shortcuts as the screen reader says it after
+/// a control's role ("Increment, button, Control+Up", section 5).
+pub(crate) fn spoken_shortcut(command: &dyn AnyCommand) -> Option<String> {
+    command.attributes().shortcuts.first().and_then(|keys| spoken(keys))
+}
+
+/// `shortcut`, as `#[command(shortcut = ..)]` writes it (`Ctrl+Up`,
+/// `Ctrl++`), with each modifier by its whole name and a letter in
+/// capitals; none for a shortcut that names no key, or a modifier there is
+/// not.
+fn spoken(shortcut: &str) -> Option<String> {
+    let shortcut = shortcut.replace(' ', "");
+    // `Ctrl++` presses the `+` key.
+    let (modifiers, key) = match shortcut.strip_suffix("++") {
+        Some(modifiers) => (modifiers, "+"),
+        None => shortcut.rsplit_once('+').unwrap_or(("", shortcut.as_str())),
+    };
+    let mut words = Vec::new();
+    for modifier in modifiers.split('+').filter(|modifier| !modifier.is_empty()) {
+        words.push(match modifier.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "Control".to_owned(),
+            "alt" => "Alt".to_owned(),
+            "shift" => "Shift".to_owned(),
+            "super" | "meta" => "Super".to_owned(),
+            _ => return None,
+        });
+    }
+    let mut letters = key.chars();
+    let first = letters.next()?;
+    words.push(first.to_uppercase().chain(letters).collect());
+    Some(words.join("+"))
+}
+
+/// How `dukui_text` names the way a region reads.
+pub(crate) fn text_direction(reading: Direction) -> dukui_text::Direction {
+    match reading {
+        Direction::LeftToRight => dukui_text::Direction::LeftToRight,
+        Direction::RightToLeft => dukui_text::Direction::RightToLeft,
+    }
+}
+
+/// `options` for text in a region that reads `reading`, in the person's
+/// first language when they name none: shaping, line breaks and the face
+/// a Chinese character takes follow the language (Japanese and Chinese
+/// write some of the same characters differently).
+pub(crate) fn text_options(
+    env: &Env,
+    reading: Direction,
+    options: &dukui_text::Options,
+) -> dukui_text::Options {
+    dukui_text::Options {
+        direction: text_direction(reading),
+        language: options.language.clone().or_else(|| env.language()),
+        ..options.clone()
+    }
+}
+
+impl LayoutCx<'_> {
+    /// `words` on one line in `style`, cut with an ellipsis at `width`
+    /// when it has one, laid out for this region's direction.
+    pub(crate) fn line(
+        &self,
+        words: &str,
+        style: &dukui_text::TextStyle,
+        width: Option<f64>,
+    ) -> std::sync::Arc<dukui_text::Laid> {
+        let one_line = dukui_text::Options { max_lines: Some(1), ..dukui_text::Options::default() };
+        let options = text_options(self.env(), self.inherited.direction, &one_line);
+        let scale = self.scale();
+        let first = self.shaper().layout(words, style, &options, width, scale);
+        // A line is laid out again at its own width: within a wider room a
+        // right-to-left line would sit at the room's far end, outside its box.
+        match width {
+            Some(_) => {
+                let own = (first.size().width * scale).ceil() / scale;
+                self.shaper().layout(words, style, &options, Some(own), scale)
+            }
+            None => first,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spoken;
+
+    #[test]
+    fn a_shortcut_is_said_with_whole_modifier_names_and_a_capital_letter() {
+        assert_eq!(spoken("Ctrl+Up").as_deref(), Some("Control+Up"));
+        assert_eq!(spoken("Ctrl + Shift + z").as_deref(), Some("Control+Shift+Z"));
+        assert_eq!(spoken("Meta+Alt+Left").as_deref(), Some("Super+Alt+Left"));
+        assert_eq!(spoken("Ctrl++").as_deref(), Some("Control++"));
+        assert_eq!(spoken("F5").as_deref(), Some("F5"));
+        assert_eq!(spoken("Hyper+A"), None);
+        assert_eq!(spoken(""), None);
+    }
+}

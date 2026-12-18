@@ -1,0 +1,352 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `text(t)`: words on screen in one of the type roles (section 14.4).
+//!
+//! The text is laid out by the window's shaper at the room it is given:
+//! wrapped to the width by default, one line with `.single_line()`, cut
+//! with an ellipsis where `.max_lines(n)` ends it. A text that fits on one
+//! line is as wide as the line, or as the least its room allows, and is
+//! laid out again at that width, so it aligns, and a right-to-left line
+//! sits at its start edge, within the box it is drawn in; one that wraps
+//! takes the whole width its lines align in. Text that names no language
+//! is set in the person's first, so a Chinese character takes the face
+//! their language writes it in. The screen reader moves through the text
+//! line by line, a run each.
+
+use std::any::Any;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use dukui_render::geometry::{Line, Point, Rect, Size};
+use dukui_render::glyph::Antialias;
+use dukui_render::stroke::StrokeStyle;
+use dukui_text::{Laid, Options, TextAlign, TextStyle, Truncate};
+use dukui_tokens::Token;
+
+use super::look::text_options;
+use crate::Text;
+use crate::access::{self, Role, TextRun};
+use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::i18n::Translations;
+use crate::render::Painter;
+use crate::widget::{
+    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+};
+use crate::window_tree::env::Env;
+
+/// How a range of a text from the person's data is marked (section 14.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Heavier: a mention, a name.
+    Strong,
+    /// Slanted: a title, a word of another language.
+    Emphasis,
+    /// On the find ground: the letters that matched a search.
+    Highlight,
+    /// With a line through it: what was taken out.
+    Struck,
+    /// As code: on a sunken ground.
+    Code,
+}
+
+/// Which text token a role draws in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Body,
+    Instruction,
+    Category,
+    Caption,
+}
+
+impl Tone {
+    fn token(self) -> Token {
+        match self {
+            Tone::Body => Token::Text,
+            Tone::Instruction => Token::Instruction,
+            Tone::Category => Token::Category,
+            Tone::Caption => Token::Muted,
+        }
+    }
+}
+
+/// What a text is, as the view describes it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WordsKind {
+    text: Text,
+    style: TextStyle,
+    tone: Tone,
+    level: Option<u8>,
+    options: Options,
+    marks: Vec<(Range<usize>, Mark)>,
+}
+
+/// A text, as `text(t)` makes it: set its role and how it is cut with the
+/// methods, then use it as an element.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Words(WordsKind);
+
+/// Words on screen: body text, until a method says another role.
+pub fn text(words: impl Into<Text>) -> Words {
+    Words(WordsKind {
+        text: words.into(),
+        style: TextStyle::body(),
+        tone: Tone::Body,
+        level: None,
+        options: Options::default(),
+        marks: Vec::new(),
+    })
+}
+
+impl Words {
+    fn role(mut self, style: TextStyle, tone: Tone, level: Option<u8>) -> Words {
+        self.0.style = style;
+        self.0.tone = tone;
+        self.0.level = level;
+        self
+    }
+
+    /// The spec's main instruction (16/22), a heading of level 1 for the
+    /// screen reader.
+    #[must_use]
+    pub fn heading(self) -> Words {
+        self.role(TextStyle::heading(), Tone::Instruction, Some(1))
+    }
+
+    /// The main instruction as a heading of `level`, from 1, for the
+    /// deeper headings of long pages.
+    #[must_use]
+    pub fn heading_level(self, level: u8) -> Words {
+        self.role(TextStyle::heading(), Tone::Instruction, Some(level.max(1)))
+    }
+
+    /// A group header (15/20).
+    #[must_use]
+    pub fn group_header(self) -> Words {
+        self.role(TextStyle::group_header(), Tone::Instruction, None)
+    }
+
+    /// A category heading (15/20 semibold).
+    #[must_use]
+    pub fn category(self) -> Words {
+        self.role(TextStyle::category(), Tone::Category, None)
+    }
+
+    /// A caption (12/16) in the muted color.
+    #[must_use]
+    pub fn caption(self) -> Words {
+        self.role(TextStyle::caption(), Tone::Caption, None)
+    }
+
+    /// Code and fixed-width text (12/18 in the mono family).
+    #[must_use]
+    pub fn mono(self) -> Words {
+        self.role(TextStyle::mono(), Tone::Body, None)
+    }
+
+    /// A large number on its own (32/40 light).
+    #[must_use]
+    pub fn display(self) -> Words {
+        self.role(TextStyle::display(), Tone::Body, None)
+    }
+
+    /// A style of the app's own, for its own content.
+    #[must_use]
+    pub fn style(self, style: TextStyle) -> Words {
+        self.role(style, Tone::Body, None)
+    }
+
+    /// Ends a long line with an ellipsis instead of wrapping it.
+    #[must_use]
+    pub fn single_line(self) -> Words {
+        self.max_lines(1)
+    }
+
+    /// Ends the `n`th line with an ellipsis; the lines after it are cut.
+    #[must_use]
+    pub fn max_lines(mut self, n: u32) -> Words {
+        self.0.options.max_lines = Some(n);
+        self
+    }
+
+    /// Where the ellipsis takes characters from.
+    #[must_use]
+    pub fn truncate(mut self, truncate: Truncate) -> Words {
+        self.0.options.truncate = truncate;
+        self
+    }
+
+    /// Where lines sit within the text's width.
+    #[must_use]
+    pub fn text_align(mut self, align: TextAlign) -> Words {
+        self.0.options.align = align;
+        self
+    }
+
+    /// Says the text is in another language than the app's, by its BCP 47
+    /// tag (`"fr"`, `"ja-JP"`): shaping and line breaking follow it, and
+    /// the screen reader speaks it so.
+    #[must_use]
+    pub fn language(mut self, tag: impl Into<String>) -> Words {
+        self.0.options.language = Some(tag.into());
+        self
+    }
+
+    /// Marks byte ranges of the text, as `text::find` gives them.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, when a range does not begin and end on a
+    /// character boundary of the text shown.
+    #[must_use]
+    pub fn marked(mut self, ranges: impl IntoIterator<Item = Range<usize>>, mark: Mark) -> Words {
+        self.0.marks.extend(ranges.into_iter().map(|range| (range, mark)));
+        self
+    }
+}
+
+impl<C> IntoElement<C> for Words {
+    fn into_element(self) -> Element<C> {
+        Element::new(Kind::Widget(Rc::new(self.0)), Vec::new(), false)
+    }
+}
+
+impl ElementKind for WordsKind {
+    fn name(&self) -> &'static str {
+        "text"
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+        Box::new(WordsWidget::new(self.clone(), cx.env))
+    }
+}
+
+/// A text kept between views, with its last layout.
+struct WordsWidget {
+    kind: WordsKind,
+    string: String,
+    /// The translations `string` was formatted in.
+    translations: Rc<Translations>,
+    laid: Option<Arc<Laid>>,
+}
+
+impl WordsWidget {
+    fn new(kind: WordsKind, env: &Env) -> WordsWidget {
+        let string = env.text(&kind.text);
+        check_marks(&string, &kind.marks);
+        WordsWidget { kind, string, translations: Rc::clone(&env.translations), laid: None }
+    }
+}
+
+/// Refuses a mark that cuts a character.
+fn check_marks(string: &str, marks: &[(Range<usize>, Mark)]) {
+    for (range, _) in marks {
+        debug_assert!(
+            string.is_char_boundary(range.start) && string.is_char_boundary(range.end),
+            "the mark {range:?} cuts a character of {string:?}: marks take the byte ranges \
+             that `text::find` gives"
+        );
+    }
+}
+
+impl Widget for WordsWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<WordsKind>() else { return };
+        if *kind == self.kind && Rc::ptr_eq(&self.translations, &cx.env.translations) {
+            return;
+        }
+        self.string = cx.env.text(&kind.text);
+        self.translations = Rc::clone(&cx.env.translations);
+        check_marks(&self.string, &kind.marks);
+        self.kind = kind.clone();
+        cx.relayout();
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let options = text_options(cx.env(), cx.inherited.direction, &self.kind.options);
+        let width = room.max.width.is_finite().then_some(room.max.width);
+        let scale = cx.scale();
+        let first = cx.shaper().layout(&self.string, &self.kind.style, &options, width, scale);
+        let one_line = first.lines().len() <= 1;
+        let own = (first.size().width * scale).ceil() / scale;
+        let boxed = own.max(room.min.width);
+        let laid = if one_line && (width.is_some() || boxed > own) {
+            // A line that fits is laid out again at the width of the box it
+            // is drawn in, which aligns it in that box.
+            cx.shaper().layout(&self.string, &self.kind.style, &options, Some(boxed), scale)
+        } else {
+            first
+        };
+        let size = match width {
+            Some(width) if !one_line => Size::new(width, laid.size().height),
+            _ => laid.size(),
+        };
+        self.laid = Some(laid);
+        room.fit(size)
+    }
+
+    fn baseline(&self) -> Option<f64> {
+        self.laid.as_ref().map(|laid| laid.first_baseline())
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let Some(laid) = &self.laid else { return };
+        let origin = cx.bounds().origin;
+        paint_marks(cx, painter, laid, origin, &self.kind.marks);
+        laid.paint(painter, origin, cx.color(self.kind.tone.token()), Antialias::Gray);
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, cx: &AccessCx, node: &mut access::Node) {
+        match self.kind.level {
+            Some(level) => node.set_heading_level(level),
+            None => node.set_role(Role::Label),
+        }
+        node.set_name(self.kind.text.clone());
+        if let Some(laid) = &self.laid {
+            for run in TextRun::lines(&self.string, laid, cx.bounds().origin) {
+                node.add_text_run(run);
+            }
+        }
+    }
+}
+
+/// Draws what the marks put behind or through the text.
+fn paint_marks(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    laid: &Laid,
+    origin: Point,
+    marks: &[(Range<usize>, Mark)],
+) {
+    for (range, mark) in marks {
+        for rect in laid.range_rects(range.clone()) {
+            let rect =
+                Rect::new(Point::new(origin.x + rect.left(), origin.y + rect.top()), rect.size);
+            match mark {
+                Mark::Highlight => painter.fill(&rect, cx.color(Token::WarnSoft)),
+                Mark::Code => painter.fill(&rect, cx.color(Token::Sunken)),
+                Mark::Struck => {
+                    let middle = rect.top() + rect.height() * 0.55;
+                    let line = Line::new(
+                        Point::new(rect.left(), middle),
+                        Point::new(rect.right(), middle),
+                    );
+                    painter.stroke(&line, cx.color(Token::Text), &StrokeStyle::new(1.0));
+                }
+                Mark::Strong | Mark::Emphasis => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn laid(widget: &dyn Widget) -> Option<Arc<Laid>> {
+    let widget: &dyn Any = widget;
+    widget.downcast_ref::<WordsWidget>().and_then(|words| words.laid.clone())
+}

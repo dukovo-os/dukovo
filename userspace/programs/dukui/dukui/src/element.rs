@@ -5,9 +5,13 @@
 //!
 //! An element is a cheap description, made again in every view: a node of
 //! some kind (a control, a layout, a part), with its key, its name, the
-//! commands it offers and its children. DukUI compares each view's
-//! elements with the last ones (`reconcile`) to keep the state widgets
-//! hold where the person left it.
+//! commands it offers, its modifiers and its children. DukUI compares each
+//! view's elements with the last ones (`reconcile`) to keep the state
+//! widgets hold where the person left it.
+//!
+//! The modifiers are `IntoElement`'s methods (sections 11, 15 and 17):
+//! each sets a field of the node's one shared `Modifiers`, which the window
+//! tree reads as it lays out, paints and describes the node.
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -21,9 +25,13 @@ use crate::command::{AnyCommand, Route};
 use crate::context;
 use crate::ids::ModelId;
 use crate::key::ElementKey;
+use crate::layout::{Align, Anchor, Gap, Length, OverlayKind, Point, Transform, Vector};
 use crate::model::{Model, Shared};
+use crate::modifiers::{LayoutData, Modifiers};
 use crate::part::PartNode;
-use crate::{Commands, Uses};
+use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
+use crate::widget::{BuildCx, Widget};
+use crate::{Commands, Text, Uses};
 
 /// A description of part of the screen, for a component whose commands are
 /// `C`. Controls, layouts and modifiers make or wrap one; it hides the type
@@ -42,6 +50,7 @@ pub(crate) struct Node {
     pub(crate) offers: Vec<Act>,
     /// The models `.model(&handle)` names for the commands in this subtree.
     pub(crate) models: Vec<ModelRoute>,
+    pub(crate) modifiers: Rc<Modifiers>,
     pub(crate) children: Vec<Rc<Node>>,
     /// Whether the children came from an iterator, so their number may
     /// change and each needs a key.
@@ -71,6 +80,15 @@ pub(crate) trait ElementKind: Any {
     fn target(&self) -> Option<u64> {
         None
     }
+
+    /// The command a control holds and sends when pressed, which a key of
+    /// the command's shortcut runs while the control shows (section 9.8).
+    fn command(&self) -> Option<&Act> {
+        None
+    }
+
+    /// Makes the widget the first time an element of this kind shows.
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget>;
 }
 
 /// A command held in a view, with where it goes.
@@ -105,6 +123,7 @@ impl<C> Element<C> {
             name: None,
             offers: Vec::new(),
             models: Vec::new(),
+            modifiers: Rc::default(),
             children: children.into_iter().map(|child| child.node).collect(),
             from_iterator,
         })
@@ -120,6 +139,12 @@ impl<C> Element<C> {
         // An element is changed only while it is being built, when it is
         // the only handle to its node; a memo's shared node is copied.
         Rc::make_mut(&mut self.node)
+    }
+
+    /// The element with `change` made to its modifiers.
+    pub(crate) fn modified(mut self, change: impl FnOnce(&mut Modifiers)) -> Element<C> {
+        change(Rc::make_mut(&mut self.node_mut().modifiers));
+        self
     }
 }
 
@@ -209,6 +234,243 @@ pub trait IntoElement<C>: Sized {
         element.node_mut().models.push(ModelRoute { model: TypeId::of::<M>(), id: handle.id() });
         element
     }
+
+    /// Room inside the element's edge, around its content: a [`Space`]
+    /// token, such as `Space::Margin` around a page, or logical pixels.
+    ///
+    /// [`Space`]: crate::layout::Space
+    fn padding(self, padding: impl Into<Gap>) -> Element<C> {
+        let padding = padding.into();
+        self.into_element().modified(|m| m.padding = Some(padding))
+    }
+
+    /// The gap between a stack's, a grid's or a wrap's children. Stacks
+    /// and wraps leave `Space::Related` when it is not set.
+    fn spacing(self, spacing: impl Into<Gap>) -> Element<C> {
+        let spacing = spacing.into();
+        self.into_element().modified(|m| m.spacing = Some(spacing))
+    }
+
+    /// The gap between a wrap's lines, or a grid's rows; `Space::Related`
+    /// when it is not set.
+    fn line_spacing(self, spacing: impl Into<Gap>) -> Element<C> {
+        let spacing = spacing.into();
+        self.into_element().modified(|m| m.line_spacing = Some(spacing))
+    }
+
+    /// How wide the element is (section 11.2): `Length::Shrink`, the
+    /// default, `Fill`, `Share(n)` or `Fixed(px)`.
+    fn width(self, width: Length) -> Element<C> {
+        self.into_element().modified(|m| m.width = width)
+    }
+
+    /// How tall the element is.
+    fn height(self, height: Length) -> Element<C> {
+        self.into_element().modified(|m| m.height = height)
+    }
+
+    /// The narrowest the element may be, within what its parent allows.
+    fn min_width(self, px: f64) -> Element<C> {
+        self.into_element().modified(|m| m.min_width = Some(px))
+    }
+
+    /// The widest the element may be.
+    fn max_width(self, px: f64) -> Element<C> {
+        self.into_element().modified(|m| m.max_width = Some(px))
+    }
+
+    /// The shortest the element may be.
+    fn min_height(self, px: f64) -> Element<C> {
+        self.into_element().modified(|m| m.min_height = Some(px))
+    }
+
+    /// The tallest the element may be.
+    fn max_height(self, px: f64) -> Element<C> {
+        self.into_element().modified(|m| m.max_height = Some(px))
+    }
+
+    /// Keeps the element's width over its height at `ratio`, as a video's
+    /// frame or an avatar needs: it takes the largest size of that shape
+    /// that its parent allows.
+    fn aspect_ratio(self, ratio: f64) -> Element<C> {
+        self.into_element().modified(|m| m.aspect_ratio = Some(ratio))
+    }
+
+    /// When a row or a column has too little room, a child with a higher
+    /// number keeps its size longer (section 11.2); the default is 0.
+    fn shrink_priority(self, priority: i32) -> Element<C> {
+        self.into_element().modified(|m| m.shrink_priority = priority)
+    }
+
+    /// Where a stack places its children across it.
+    fn align(self, align: Align) -> Element<C> {
+        self.into_element().modified(|m| m.align = Some(align))
+    }
+
+    /// Where the element sits in the room its parent gives it.
+    fn align_self(self, align: Align) -> Element<C> {
+        self.into_element().modified(|m| m.align_self = Some(align))
+    }
+
+    /// Centers the element both ways in the room its parent gives it.
+    fn center(self) -> Element<C> {
+        self.align_self(Align::Center)
+    }
+
+    /// Makes a grid's cell cover `columns` columns and `rows` rows.
+    fn span(self, columns: usize, rows: usize) -> Element<C> {
+        self.into_element().modified(|m| m.span = Some((columns.max(1), rows.max(1))))
+    }
+
+    /// Sits a grid's cell at the start, the middle or the end of its cell
+    /// rather than filling it.
+    fn cell_align(self, align: Align) -> Element<C> {
+        self.into_element().modified(|m| m.cell_align = Some(align))
+    }
+
+    /// Pins `over`, a small element such as a badge, to a corner or an
+    /// edge of this one, without changing this one's size.
+    fn overlay(self, over: impl IntoElement<C>, anchor: Anchor) -> Element<C> {
+        let children = vec![self.into_element(), over.into_element()];
+        Element::new(Kind::Widget(Rc::new(OverlayKind { anchor })), children, false)
+    }
+
+    /// Moves the element from the place the layout gave it, without
+    /// moving anything around it (section 11.5).
+    fn offset(self, by: Vector) -> Element<C> {
+        self.into_element().modified(|m| m.offset = by)
+    }
+
+    /// Moves the element across.
+    fn offset_x(self, px: f64) -> Element<C> {
+        self.into_element().modified(|m| m.offset.x = px)
+    }
+
+    /// Moves the element down.
+    fn offset_y(self, px: f64) -> Element<C> {
+        self.into_element().modified(|m| m.offset.y = px)
+    }
+
+    /// Sizes the element by `factor` about its center, without changing
+    /// its layout.
+    fn scale(self, factor: f64) -> Element<C> {
+        self.into_element().modified(|m| m.scale = Some(factor))
+    }
+
+    /// Turns the element `degrees` clockwise about its center, without
+    /// changing its layout.
+    fn rotate(self, degrees: f64) -> Element<C> {
+        self.into_element().modified(|m| m.rotate = degrees)
+    }
+
+    /// The point, in the element from its top-left corner, that `.scale`,
+    /// `.rotate` and `.transform` size and turn about instead of its
+    /// center.
+    fn anchor_point(self, point: Point) -> Element<C> {
+        self.into_element().modified(|m| m.anchor_point = Some(point))
+    }
+
+    /// Draws the element and everything in it at `fraction` of its
+    /// opacity, from 0 (not drawn, though still laid out and read) to 1.
+    fn opacity(self, fraction: f64) -> Element<C> {
+        self.into_element().modified(|m| m.opacity = Some(fraction.clamp(0.0, 1.0)))
+    }
+
+    /// Moves, sizes and turns the element by `transform`, after its
+    /// `.scale` and `.rotate`.
+    fn transform(self, transform: Transform) -> Element<C> {
+        self.into_element().modified(|m| m.transform = transform)
+    }
+
+    /// Turns the element `turns` quarters clockwise (counterclockwise when
+    /// negative) before it is laid out, so a portrait photo turned once is
+    /// given a landscape box.
+    fn quarter_turns(self, turns: i32) -> Element<C> {
+        self.into_element().modified(|m| m.quarter_turns = turns)
+    }
+
+    /// Clips the element and everything in it to `outline`, for drawing
+    /// and for the pointer alike.
+    fn clip(self, outline: Outline) -> Element<C> {
+        self.into_element().modified(|m| m.clip = Some(outline))
+    }
+
+    /// Draws a border token around the element, following its clip.
+    fn border(self, border: Border) -> Element<C> {
+        self.into_element().modified(|m| m.border = Some(border))
+    }
+
+    /// Draws the theme's shadow for `elevation` under the element,
+    /// following its clip.
+    fn shadow(self, elevation: Elevation) -> Element<C> {
+        self.into_element().modified(|m| m.shadow = Some(elevation))
+    }
+
+    /// Resolves every token in the element in `scheme`, whatever the
+    /// person's; in the high-contrast scheme it stays high contrast.
+    fn scheme(self, scheme: Scheme) -> Element<C> {
+        self.into_element().modified(|m| m.scheme = Some(scheme))
+    }
+
+    /// Draws the standard controls in the element at `size`.
+    fn control_size(self, size: ControlSize) -> Element<C> {
+        self.into_element().modified(|m| m.control_size = Some(size))
+    }
+
+    /// Keeps the element's content left to right in a right-to-left
+    /// language, for content with a direction of its own: a timeline, a
+    /// chart's time axis, a map.
+    fn keep_direction(self) -> Element<C> {
+        self.into_element().modified(|m| m.keep_direction = true)
+    }
+
+    /// Gives an app's own layout a value for this child, which it reads
+    /// with `children.data::<T>(index)`.
+    fn layout_data<T: 'static>(self, value: T) -> Element<C> {
+        let data = LayoutData(Rc::new(value));
+        self.into_element().modified(|m| m.layout_data = Some(data))
+    }
+
+    /// The name the screen reader reads, when a label alone does not say
+    /// enough or the element has none.
+    fn accessible_name(self, name: impl Into<Text>) -> Element<C> {
+        let name = name.into();
+        self.into_element().modified(|m| m.accessible_name = Some(name))
+    }
+
+    /// What the screen reader reads after the name.
+    fn description(self, description: impl Into<Text>) -> Element<C> {
+        let description = description.into();
+        self.into_element().modified(|m| m.description = Some(description))
+    }
+
+    /// Reads a group whose parts mean one thing together as one node, its
+    /// parts' names joined.
+    fn read_as_one(self) -> Element<C> {
+        self.into_element().modified(|m| m.read_as_one = true)
+    }
+
+    /// Makes the element a heading of `level`, from 1, for long pages.
+    fn heading_level(self, level: u8) -> Element<C> {
+        self.into_element().modified(|m| m.heading_level = Some(level.max(1)))
+    }
+
+    /// Marks a row or a list item with a color from the person's data, a
+    /// [`NamedColor`](crate::style::NamedColor) or any color, drawn as a
+    /// bar along its start edge.
+    fn marker(self, color: impl Into<DataColor>) -> Element<C> {
+        let color = color.into();
+        self.into_element().modified(|m| m.marker = Some(color))
+    }
+
+    /// Asks for an icon in a color from the person's data, a
+    /// [`NamedColor`](crate::style::NamedColor) or any color. The icon is
+    /// drawn in its own colors while the painter has no one-color draw
+    /// (docs/deferred.md).
+    fn tint(self, color: impl Into<DataColor>) -> Element<C> {
+        let color = color.into();
+        self.into_element().modified(|m| m.tint = Some(color))
+    }
 }
 
 impl<C> IntoElement<C> for Element<C> {
@@ -273,6 +535,8 @@ pub(crate) mod test_kind {
     use std::rc::Rc;
 
     use super::{Element, ElementKind, Kind};
+    use crate::layout::Layers;
+    use crate::widget::{BuildCx, Widget};
 
     pub(crate) struct Boxed {
         pub(crate) name: &'static str,
@@ -281,6 +545,10 @@ pub(crate) mod test_kind {
     impl ElementKind for Boxed {
         fn name(&self) -> &'static str {
             self.name
+        }
+
+        fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+            Box::new(Layers)
         }
     }
 
@@ -295,6 +563,10 @@ pub(crate) mod test_kind {
 
         fn target(&self) -> Option<u64> {
             Some(self.target)
+        }
+
+        fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+            Box::new(Layers)
         }
     }
 

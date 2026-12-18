@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gPaper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E4EBF2"/></linearGradient>
+<linearGradient id="gBlueBody" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5DA8EE"/><stop offset="1" stop-color="#174F9A"/></linearGradient>
+<linearGradient id="gSilver" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F4F7FA"/><stop offset=".5" stop-color="#C9D2DC"/><stop offset="1" stop-color="#9AA6B3"/></linearGradient>
+</defs>
+<rect x="5" y="8" width="38" height="32" rx="2.5" fill="url(#gPaper)" stroke="#6E7A88" stroke-width=".9"/><path d="M5 10.5A2.5 2.5 0 0 1 7.5 8h33a2.5 2.5 0 0 1 2.5 2.5V15H5z" fill="url(#gBlueBody)"/><circle cx="24" cy="27.5" r="7" fill="none" stroke="#6E7A88" stroke-width="3.85" stroke-dasharray="2.75 2.75"/><circle cx="24" cy="27.5" r="5.60" fill="url(#gSilver)" stroke="#6E7A88" stroke-width=".7"/><circle cx="24" cy="27.5" r="2.24" fill="#F4F7FA" stroke="#6E7A88" stroke-width=".6"/>
+</svg>

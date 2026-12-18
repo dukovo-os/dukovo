@@ -1,0 +1,6 @@
+m = { $count ->
+    [one] { $count } file by { $name }
+   *[other] { $count } files by { $name }
+}
+    .a = { NUMBER($n, minimumFractionDigits: 2) } of { $user }
+count=i1name=tAdan=f1.5user=tLin

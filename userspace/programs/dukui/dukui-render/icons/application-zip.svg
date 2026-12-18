@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gPaper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E4EBF2"/></linearGradient>
+<linearGradient id="gSilver" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F4F7FA"/><stop offset=".5" stop-color="#C9D2DC"/><stop offset="1" stop-color="#9AA6B3"/></linearGradient>
+</defs>
+<path d="M11 4h18l9 9v31H11z" fill="url(#gPaper)" stroke="#8C99A8" stroke-width=".9"/><path d="M29 4v9h9" fill="#DCE4EC" stroke="#8C99A8" stroke-width=".9" stroke-linejoin="round"/><path d="M22.5 4h3v24h-3z" fill="#C9D2DC"/><rect x="22" y="5.0" width="2" height="1.6" fill="#6E7A88"/><rect x="24" y="7.6" width="2" height="1.6" fill="#6E7A88"/><rect x="22" y="10.2" width="2" height="1.6" fill="#6E7A88"/><rect x="24" y="12.8" width="2" height="1.6" fill="#6E7A88"/><rect x="22" y="15.4" width="2" height="1.6" fill="#6E7A88"/><rect x="24" y="18.0" width="2" height="1.6" fill="#6E7A88"/><rect x="22" y="20.6" width="2" height="1.6" fill="#6E7A88"/><rect x="24" y="23.2" width="2" height="1.6" fill="#6E7A88"/><rect x="21" y="25" width="6" height="7" rx="1" fill="url(#gSilver)" stroke="#5C6977" stroke-width=".7"/><rect x="22.8" y="27" width="2.4" height="3" rx=".6" fill="#5C6977"/><rect x="7" y="33" width="21.3" height="10" rx="1.5" fill="#8A6230"/><rect x="7" y="33" width="21.3" height="4" rx="1.5" fill="#FFFFFF" opacity=".22"/><path d="M15.92 40.6H12.21V39.91L14.6 36.48H12.27V35.6H15.86V36.29L13.47 39.73H15.92ZM18.59 40.6H16.32V40L16.92 39.72V36.48L16.32 36.2V35.6H18.59V36.2L17.98 36.48V39.72L18.59 40ZM20.98 35.6Q21.94 35.6 22.41 36Q22.87 36.41 22.87 37.14Q22.87 37.58 22.69 37.97Q22.5 38.35 22.08 38.59Q21.66 38.83 20.94 38.83H20.48V40.6H19.41V35.6ZM20.94 36.48H20.48V37.95H20.84Q21.28 37.95 21.53 37.77Q21.79 37.6 21.79 37.18Q21.79 36.84 21.58 36.66Q21.38 36.48 20.94 36.48Z" fill="#FFFFFF"/>
+</svg>

@@ -1017,10 +1017,13 @@ mod tests {
     /// The host draws the desktop's words as windowd does only with
     /// the same versions of what finds, shapes and draws the glyphs:
     /// the tool's lock file and the programs' pin the same ones.
-    /// Versions the programs pin for dukui-render's glyph cache alone,
-    /// which reads outlines with a skrifa of its own and draws no word the
-    /// host tool compares.
-    const DUKUI_RENDER_ONLY: &[(&str, &str)] = &[("skrifa", "0.50.0"), ("read-fonts", "0.47.0")];
+    /// Versions the programs pin for DukUI alone, which draws no word the
+    /// host tool compares: dukui-render's glyph cache reads outlines with a
+    /// skrifa of its own, the host tool links the same read-fonts for the
+    /// font index (`font-index`), and Parley shapes DukUI's text with a
+    /// harfrust of its own.
+    const DUKUI_ONLY: &[(&str, &str)] =
+        &[("skrifa", "0.50.0"), ("read-fonts", "0.47.0"), ("harfrust", "0.16.2")];
 
     #[test]
     fn the_host_and_the_desktop_draw_words_with_the_same_crates() {
@@ -1051,10 +1054,11 @@ mod tests {
             "unicode-script",
             "unicode-segmentation",
         ] {
-            let pinned = versions(host, name);
+            let mut pinned = versions(host, name);
+            pinned.retain(|version| !DUKUI_ONLY.contains(&(name, version.as_str())));
             assert!(!pinned.is_empty(), "{name} is not in the tool's lock file");
             let mut drawing = versions(desktop, name);
-            drawing.retain(|version| !DUKUI_RENDER_ONLY.contains(&(name, version.as_str())));
+            drawing.retain(|version| !DUKUI_ONLY.contains(&(name, version.as_str())));
             assert_eq!(pinned, drawing, "{name}");
         }
     }

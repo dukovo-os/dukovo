@@ -54,6 +54,7 @@ fn a_group_writes_each_command_s_id_attributes_and_owner() {
             #[command(standard = Delete)]
             Delete { notes: Keys<NoteId> },
             /// Pins a note, or unpins it.
+            #[command(shortcut = ["Ctrl+P", "Ctrl+Shift+P"])]
             SetPinned { note: NoteId, #[value] pinned: bool },
             /// Puts deleted notes back.
             #[command(internal)]
@@ -68,6 +69,7 @@ fn a_group_writes_each_command_s_id_attributes_and_owner() {
         r#"NoteCommand::SetPinned{note:_,pinned:_}=>"note.set-pinned""#,
         ".returns::<NoteId>()",
         r#".standard("edit.delete")"#,
+        r#".shortcuts(&["Ctrl+P","Ctrl+Shift+P"])"#,
         "::dukui::Attributes::new().internal()",
         "impl::dukui::ModelCommandsforNoteCommand{typeModel=Library;}",
         "impl::dukui::__private::folder::OwnerPrefixforLibrary{constPREFIX:&'staticstr=\"note\";}",
@@ -141,6 +143,46 @@ fn a_standard_command_keeps_the_system_s_icon() {
 }
 
 #[test]
+fn a_command_s_icon_is_one_of_the_system_set() {
+    let tokens = derive(&parse_quote! {
+        enum NoteCommand {
+            /// Saves the note.
+            #[command(icon = "document-save")]
+            Save,
+        }
+    })
+    .unwrap()
+    .to_string()
+    .replace(' ', "");
+    assert!(tokens.contains(r#"Some("document-save".to_owned())"#), "{tokens}");
+}
+
+#[test]
+fn an_icon_the_system_set_lacks_is_refused_with_the_names_that_contain_it() {
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Deletes a note.
+            #[command(icon = "delete")]
+            Remove,
+        }
+    });
+    assert_eq!(
+        error,
+        "`delete` is not an icon of the system set, which \
+         userspace/programs/dukui/dukui-render/icons/index.toml lists. \
+         Did you mean `edit-delete`?"
+    );
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Pins a note.
+            #[command(icon = "thumbtack")]
+            Pin,
+        }
+    });
+    assert!(error.ends_with("index.toml lists."), "no names to offer: {error}");
+}
+
+#[test]
 fn an_unknown_standard_command_is_refused() {
     let error = refusal(&parse_quote! {
         enum NoteCommand {
@@ -199,6 +241,31 @@ fn a_bind_needs_a_value_to_fix() {
         "`NoteCommand::Save` sets no value, so `bind` has nothing to act on. Mark the field it \
          sets with `#[value]`, or remove `bind`."
     );
+}
+
+#[test]
+fn a_range_holds_its_command_s_value_and_no_other_command() {
+    let ranged = |range: Option<syn::ExprRange>| {
+        let attribute = range.map(|range| quote::quote!(#[command(range = #range)]));
+        derive(&parse_quote! {
+            #[commands(prefix = "note", model = Library)]
+            enum NoteCommand {
+                /// Zooms a note in or out.
+                #attribute
+                Zoom { note: NoteId, #[value] scale: f64 },
+                /// Saves the notes.
+                Save,
+            }
+        })
+        .unwrap()
+        .to_string()
+        .replace(' ', "")
+    };
+    let tokens = ranged(Some(parse_quote!(0.5..=4.0)));
+    let expected = "fnin_range(&self)->bool{matchself{NoteCommand::Zoom{note:_,scale:field_scale}\
+                    =>::dukui::__private::in_range(field_scale,0.5..=4.0),_=>true,}}";
+    assert!(tokens.contains(expected), "no `{expected}` in {tokens}");
+    assert!(!ranged(None).contains("fnin_range"), "a group with no range keeps the default");
 }
 
 #[test]
@@ -564,6 +631,60 @@ fn shortcuts_clash_whatever_order_their_modifiers_are_in_and_with_binds() {
 }
 
 #[test]
+fn a_shortcut_that_does_not_read_is_refused_when_the_app_is_compiled() {
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Saves.
+            #[command(shortcut = "Ctrl+Sve")]
+            Save,
+        }
+    });
+    assert_eq!(
+        error,
+        "Shortcut `Ctrl+Sve` names no key: `Sve` is neither a key's name, such as `Up` or \
+         `F5`, nor one character."
+    );
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Zooms.
+            #[command(bind("Hyper+1", 1.0))]
+            Zoom(f64),
+        }
+    });
+    assert!(error.contains("`Hyper`, which is no modifier"), "{error}");
+}
+
+#[test]
+fn a_shortcut_of_a_character_with_no_case_clashes_with_or_without_shift() {
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Zooms in.
+            #[command(shortcut = "Ctrl++")]
+            Zoom,
+            /// Saves.
+            #[command(shortcut = "Ctrl+Shift++")]
+            Save,
+        }
+    });
+    assert_eq!(
+        error,
+        "Shortcut `Ctrl+Shift++` is used by both `NoteCommand::Zoom` and `NoteCommand::Save`."
+    );
+    // A letter's Shift is a part of its shortcut.
+    derive(&parse_quote! {
+        enum NoteCommand {
+            /// Saves.
+            #[command(shortcut = "Ctrl+S")]
+            Save,
+            /// Replies.
+            #[command(shortcut = "Ctrl+Shift+S")]
+            Reply,
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_name_that_is_not_ascii_needs_an_id() {
     let error = refusal(&parse_quote! {
         enum NoteCommand {
@@ -661,4 +782,37 @@ fn the_generated_code_names_nothing_an_app_could_shadow() {
     assert!(!tokens.contains("=>Some(") && !tokens.contains("(None"), "{tokens}");
     let empty = derive(&parse_quote! { enum NoteCommand {} }).unwrap().to_string().replace(' ', "");
     assert_eq!(empty.matches("match*self{}").count(), 5, "{empty}");
+}
+
+#[test]
+fn a_command_carries_its_message_with_the_english_entry_and_its_arguments() {
+    let english = "note-open-recent = Open { $name }\n    .title = Open Recent\nnote-new = New\n";
+    let tokens = expand(
+        &parse_quote! {
+            enum NoteCommand {
+                /// Opens a note.
+                OpenRecent { name: String },
+                /// Makes a note.
+                New,
+                /// Only the app sends it.
+                #[command(internal)]
+                Loaded,
+            }
+        },
+        &Context::for_tests(english, None),
+    )
+    .unwrap()
+    .to_string();
+    assert!(tokens.contains("fn message (& self)"), "{tokens}");
+    assert!(
+        tokens.contains(
+            ":: dukui :: Text :: message_in (\"note-open-recent\" , \"note-open-recent = Open { $name }\\n    .title = Open Recent\\n\")"
+        ),
+        "{tokens}"
+    );
+    assert!(tokens.contains(":: dukui :: __private :: Probe (field_name)"), "{tokens}");
+    assert!(
+        tokens.contains("_ => :: core :: option :: Option :: None"),
+        "a command with no message answers none: {tokens}"
+    );
 }

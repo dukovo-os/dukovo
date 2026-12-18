@@ -2,14 +2,28 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Waiting for descriptors, as poll(2) does: for any of several to be
-//! ready, or for one to be readable within a time.
+//! ready, or for one to be readable within a time. [`poll_until`] waits to
+//! a deadline to the nanosecond, as ppoll(2) does, for a loop whose timers
+//! must not wake up to a millisecond late.
 
 use std::io;
 use std::marker::PhantomData;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-use std::time::Duration;
+use std::ptr;
+use std::time::{Duration, Instant};
 
 use crate::checked;
+
+// SAFETY: this is the C library's function as poll.h declares it, in
+// glibc and in mlibc alike; the libc crate names it only for Linux.
+unsafe extern "C" {
+    fn ppoll(
+        fds: *mut libc::pollfd,
+        count: libc::nfds_t,
+        timeout: *const libc::timespec,
+        mask: *const libc::sigset_t,
+    ) -> libc::c_int;
+}
 
 /// A descriptor to wait for, and what it is waited for: `libc::pollfd`,
 /// holding a borrow of the descriptor so that it stays open while it is
@@ -70,6 +84,36 @@ pub fn poll(fds: &mut [PollFd<'_>], timeout: Option<Duration>) -> io::Result<usi
     Ok(ready as usize)
 }
 
+/// Waits until any of `fds` is ready or `deadline` passes on the monotonic
+/// clock (none waits for as long as it takes), and returns how many are
+/// ready, as [`poll`] does. The time left is counted to the nanosecond,
+/// which the kernel keeps, so a timer at the deadline is neither early nor
+/// a millisecond late; a deadline that has passed only looks at what is
+/// ready.
+///
+/// # Errors
+///
+/// As [`poll`].
+pub fn poll_until(fds: &mut [PollFd<'_>], deadline: Option<Instant>) -> io::Result<usize> {
+    let timeout = deadline.map(|deadline| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        libc::timespec {
+            tv_sec: libc::time_t::try_from(left.as_secs()).unwrap_or(libc::time_t::MAX),
+            tv_nsec: i64::from(left.subsec_nanos()),
+        }
+    });
+    let count = libc::nfds_t::try_from(fds.len())
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let timeout = timeout.as_ref().map_or(ptr::null(), ptr::from_ref);
+    // SAFETY: PollFd is a transparent pollfd, so the slice is `count`
+    // pollfds, whose `revents` ppoll writes; each descriptor is borrowed
+    // for the slice's life, so it is open. The timeout lives until the
+    // call returns, and no mask leaves the thread's own in place.
+    let ready = checked(unsafe { ppoll(fds.as_mut_ptr().cast(), count, timeout, ptr::null()) })?;
+    // The count of a call that did not fail is never negative.
+    Ok(ready as usize)
+}
+
 /// Whether `fd` has something to read, or its other end closed, within
 /// `timeout`. A signal that interrupts the wait does not end it early.
 ///
@@ -94,7 +138,7 @@ mod tests {
     use std::os::fd::AsFd;
     use std::time::{Duration, Instant};
 
-    use super::{PollFd, poll, wait_readable};
+    use super::{PollFd, poll, poll_until, wait_readable};
     use crate::fd;
 
     #[test]
@@ -124,5 +168,32 @@ mod tests {
         assert_eq!(fds[0].revents(), 0);
         assert_eq!(fds[1].revents(), 0, "an entry with no descriptor is passed over");
         assert_ne!(fds[2].revents() & libc::POLLHUP, 0, "the write end is closed");
+    }
+
+    #[test]
+    fn a_wait_until_a_deadline_ends_at_it_to_less_than_a_millisecond() {
+        let (quiet, _quiet_to) = fd::pipe().unwrap();
+        let started = Instant::now();
+        // Fifty waits of 50 microseconds each: counted in whole
+        // milliseconds they would take at least 50 ms.
+        for _ in 0..50 {
+            let deadline = Instant::now() + Duration::from_micros(50);
+            let mut fds = [PollFd::new(quiet.as_fd(), libc::POLLIN)];
+            assert_eq!(poll_until(&mut fds, Some(deadline)).unwrap(), 0);
+            assert!(Instant::now() >= deadline, "a wait never ends before its deadline");
+        }
+        assert!(started.elapsed() < Duration::from_millis(40), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_deadline_that_passed_only_looks() {
+        let (from, to) = fd::pipe().unwrap();
+        let mut fds = [PollFd::new(from.as_fd(), libc::POLLIN)];
+        assert_eq!(poll_until(&mut fds, Some(Instant::now())).unwrap(), 0);
+        fd::write(&to, b"x").unwrap();
+        let mut fds = [PollFd::new(from.as_fd(), libc::POLLIN)];
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(1));
+        assert_eq!(poll_until(&mut fds, long_ago).unwrap(), 1);
+        assert_ne!(fds[0].revents() & libc::POLLIN, 0);
     }
 }

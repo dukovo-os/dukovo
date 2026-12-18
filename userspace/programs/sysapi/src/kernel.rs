@@ -176,13 +176,53 @@ pub fn io_error(status: Status) -> io::Error {
     io::Error::from_raw_os_error(errno)
 }
 
+/// Writes `text` to the kernel log at `priority` (syslog(3)'s facility
+/// times 8 plus its level), through the kernel log capability every
+/// program starts with (radix-kernel-log(2)), which marks the record with
+/// the program's process and thread. It needs no file: a program whose
+/// view has no `/devices/kmsg`, as an app's sandbox, writes it too. Text
+/// longer than the kernel keeps of one record goes as several.
+///
+/// # Errors
+///
+/// The kernel's status, as [`io_error`] gives it; built for another
+/// system, always.
+pub fn log(priority: u8, text: &str) -> io::Result<()> {
+    for record in records(priority, text) {
+        radix_abi::syscalls::debug_log(&SYS, startup::SLOT_LOG, record.as_bytes())
+            .map_err(io_error)?;
+    }
+    Ok(())
+}
+
+/// The records [`log`] writes `text` as: each `<priority>` and as much of
+/// the text as fits the kernel's most, cut between characters.
+fn records(priority: u8, text: &str) -> Vec<String> {
+    let mark = format!("<{priority}>");
+    let room = usize::try_from(radix_abi::kernel_log::WRITE_MAX).unwrap_or(usize::MAX) - mark.len();
+    let mut records = Vec::new();
+    let mut rest = text;
+    loop {
+        let mut end = rest.len().min(room);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (piece, after) = rest.split_at(end);
+        records.push(format!("{mark}{piece}"));
+        rest = after;
+        if rest.is_empty() {
+            return records;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::fd::AsRawFd;
 
     use radix_abi::errors::Kernel;
 
-    use super::{in_null_slot, slot_of};
+    use super::{in_null_slot, records, slot_of};
 
     #[test]
     fn the_number_stays_taken_while_the_call_runs_and_after() {
@@ -238,5 +278,20 @@ mod tests {
         let file = std::fs::File::open("/dev/null").unwrap();
         let number = std::os::fd::AsRawFd::as_raw_fd(&file).unsigned_abs();
         assert_eq!(slot_of(&file), radix_abi::startup::SLOT_FD_BASE + number);
+    }
+
+    /// A record holds at most what the kernel keeps of one, so a long
+    /// line goes as several, each at its priority, never cutting a
+    /// character in two.
+    #[test]
+    fn a_long_line_goes_to_the_kernel_log_as_records_the_kernel_keeps_whole() {
+        let most = usize::try_from(radix_abi::kernel_log::WRITE_MAX).unwrap();
+        assert_eq!(records(11, "app: cannot start"), ["<11>app: cannot start"]);
+        let long = "\u{e9}".repeat(most);
+        let written = records(11, &long);
+        assert!(written.iter().all(|r| r.len() <= most && r.starts_with("<11>")));
+        let joined: String = written.iter().map(|r| &r["<11>".len()..]).collect();
+        assert_eq!(joined, long);
+        assert_eq!(records(6, ""), ["<6>"]);
     }
 }

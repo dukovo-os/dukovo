@@ -47,6 +47,30 @@
 //!   says whether F is 30 or more;
 //! - `failed NAME WHY`: the render thread could not draw the window.
 //!
+//! `dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]` opens the
+//! stand-in for Mail's window (a column of rows beside a pane of wrapped
+//! text and buttons, made of DukUI's widgets) at half of the screen's
+//! size on each side, and resizes it through a fixed sequence: 16 steps
+//! outward to the screen's size, which is 1920 by 1080 points unless
+//! `--screen` gives another (from 64 to 8192 on each side), and 16 back.
+//! Each size is asked of the window server once the frame of the size
+//! before was committed. The window has the same title and app ID as
+//! the other modes', and says these lines, with the `closed` line and
+//! the `timeline` lines of the `frames` mode:
+//!
+//! - `shown NAME WIDTHxHEIGHT`: the first frame was committed, with that
+//!   many pixels;
+//! - `step NAME N of M WIDTHxHEIGHT us U`: step N of M was configured to
+//!   that many pixels, and U microseconds passed from the configure to
+//!   the commit of the frame that answers it;
+//! - `resized NAME steps N median_us A p99_us B worst_us C scale S`: the
+//!   steps are over, and what they took; the window then closes;
+//! - `failed NAME WHY`: the render thread could not draw the window.
+//!
+//! The program ends with status 1 when the window server does not take
+//! a request for a size, or gives no configure for one within 5 seconds.
+//! The same socket as the other modes' takes `timeline` and `quit`.
+//!
 //! The window server going away ends the program with status 1. A
 //! window that is not visible has no frame drawn, and the timeline is
 //! read on a timer of its own only while a `shown`, `color` or `reshown`
@@ -73,6 +97,7 @@
 #![forbid(unsafe_code)]
 
 mod frames;
+mod resize;
 mod socket;
 mod told;
 mod window;
@@ -84,7 +109,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,20 +118,49 @@ enum Mode {
     Window,
     /// A base and a moving layer, through the render thread.
     Frames,
+    /// The stand-in for Mail's window, resized through a fixed sequence
+    /// of sizes up to the screen's, in points.
+    Resize((u32, u32)),
 }
 
 /// What the command line asks for: the mode and the window's name.
 fn command_of(words: &[String]) -> Result<(Mode, String), String> {
-    let mode = match words.first().map(String::as_str) {
+    let mut mode = match words.first().map(String::as_str) {
         Some("window") => Mode::Window,
         Some("frames") => Mode::Frames,
+        Some("resize") => Mode::Resize(resize::SCREEN),
         _ => return Err(USAGE.to_owned()),
     };
-    match &words[1..] {
-        [] => Ok((mode, "test".to_owned())),
-        [option, name] if option == "--name" => Ok((mode, name.clone())),
-        _ => Err(USAGE.to_owned()),
+    let mut name = None;
+    let mut screen = None;
+    let mut rest = &words[1..];
+    while let [option, value, tail @ ..] = rest {
+        match option.as_str() {
+            "--name" if name.is_none() => name = Some(value.clone()),
+            "--screen" if screen.is_none() && matches!(mode, Mode::Resize(_)) => {
+                screen = Some(screen_of(value)?);
+            }
+            _ => return Err(USAGE.to_owned()),
+        }
+        rest = tail;
     }
+    if !rest.is_empty() {
+        return Err(USAGE.to_owned());
+    }
+    if let (Mode::Resize(size), Some(given)) = (&mut mode, screen) {
+        *size = given;
+    }
+    Ok((mode, name.unwrap_or_else(|| "test".to_owned())))
+}
+
+/// The size in points that `WIDTHxHEIGHT` writes: from 64 to 8,192 on
+/// each side, so that the window's half is a window and its pixels fit a
+/// frame.
+fn screen_of(word: &str) -> Result<(u32, u32), String> {
+    let side = |digits: &str| digits.parse::<u32>().ok().filter(|side| (64..=8_192).contains(side));
+    word.split_once('x').and_then(|(width, height)| Some((side(width)?, side(height)?))).ok_or_else(
+        || format!("`{word}` is not a screen size: WIDTHxHEIGHT in points, each from 64 to 8192"),
+    )
 }
 
 /// Opens the window `name` of the `window` mode and runs until it closes.
@@ -141,6 +195,7 @@ fn main() -> ExitCode {
     let ran = command_of(&words).and_then(|(mode, name)| match mode {
         Mode::Window => run(&name),
         Mode::Frames => frames::run(&name),
+        Mode::Resize(screen) => resize::run(&name, screen),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -165,6 +220,43 @@ mod tests {
         assert_eq!(command_of(&words("window --name one")), Ok((Mode::Window, "one".to_owned())));
         assert_eq!(command_of(&words("frames")), Ok((Mode::Frames, "test".to_owned())));
         assert_eq!(command_of(&words("frames --name f3")), Ok((Mode::Frames, "f3".to_owned())));
+    }
+
+    #[test]
+    fn the_resize_mode_takes_the_screen_s_size_in_points_or_the_default() {
+        let default = Mode::Resize(resize::SCREEN);
+        assert_eq!(command_of(&words("resize")), Ok((default, "test".to_owned())));
+        assert_eq!(
+            command_of(&words("resize --screen 3840x2160 --name r")),
+            Ok((Mode::Resize((3840, 2160)), "r".to_owned()))
+        );
+        assert_eq!(
+            command_of(&words("resize --name r --screen 640x480")),
+            Ok((Mode::Resize((640, 480)), "r".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_screen_that_is_not_a_size_in_range_is_named() {
+        for line in ["1920", "1920x", "x1080", "1920x1080x2", "63x1080", "1920x8193", "-1x5", "ax1"]
+        {
+            let refused = command_of(&words(&format!("resize --screen {line}"))).unwrap_err();
+            assert!(refused.starts_with(&format!("`{line}` is not a screen size")), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_option_is_given_once_and_the_screen_only_to_resize() {
+        for line in [
+            "resize --name a --name b",
+            "resize --screen 640x480 --screen 800x600",
+            "frames --screen 640x480",
+            "window --screen 640x480",
+            "resize --screen",
+            "resize 640x480",
+        ] {
+            assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
+        }
     }
 
     #[test]

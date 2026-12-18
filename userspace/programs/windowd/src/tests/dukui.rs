@@ -365,6 +365,24 @@ fn a_window_that_is_maximized_or_snapped_to_a_side_is_configured_so() {
 }
 
 #[test]
+fn a_window_that_names_a_size_as_its_least_and_greatest_is_configured_to_it() {
+    let (mut world, app, window) = with_window();
+    for wanted in [Size { width: 400, height: 260 }, Size { width: 300, height: 180 }] {
+        let told = ask(&mut world, &app, move |pump| {
+            pump.platform.resize(window, wanted).unwrap();
+            pump.send();
+            pump.until(|event| {
+                matches!(event, Event::Configure { size: Some(size), .. } if *size == wanted)
+            })
+        });
+        let Some(Event::Configure { window: configured, .. }) = told.last() else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*configured, window);
+    }
+}
+
+#[test]
 fn a_click_is_told_as_the_pointer_coming_onto_the_window_moving_and_pressing() {
     let (mut world, app, window) = with_window();
     let (left, top) = middle((SIZE.width, SIZE.height));

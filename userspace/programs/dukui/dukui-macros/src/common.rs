@@ -5,7 +5,7 @@
 //! and its library name), the names DukUI keeps for itself, the twelve
 //! identifiers a `uses` may name, and the rules for prefixes and IDs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -347,6 +347,49 @@ pub(crate) fn reserved() -> &'static Reserved {
     })
 }
 
+/// The names of the system's icons, from the set's index, which the build
+/// reads as it reads `interface/reserved.toml`.
+pub(crate) fn icon_names() -> &'static BTreeSet<String> {
+    #[derive(Deserialize)]
+    struct Index {
+        icon: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        name: String,
+    }
+    static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let index: Index = toml::from_str(include_str!("../../dukui-render/icons/index.toml"))
+            .expect("the icon index is read by a unit test, so it parses");
+        index.icon.into_iter().map(|entry| entry.name).collect()
+    })
+}
+
+/// Refuses an icon name that the system's set does not have, and offers the
+/// names that contain it, if any do.
+pub(crate) fn refuse_unknown_icon(name: &syn::LitStr) -> syn::Result<()> {
+    let wanted = name.value();
+    if icon_names().contains(&wanted) {
+        return Ok(());
+    }
+    let near: Vec<String> = icon_names()
+        .iter()
+        .filter(|known| !wanted.is_empty() && known.contains(&wanted))
+        .take(3)
+        .map(|known| format!("`{known}`"))
+        .collect();
+    let offer =
+        if near.is_empty() { String::new() } else { format!(" Did you mean {}?", near.join(", ")) };
+    Err(syn::Error::new(
+        name.span(),
+        format!(
+            "`{wanted}` is not an icon of the system set, which \
+             userspace/programs/dukui/dukui-render/icons/index.toml lists.{offer}"
+        ),
+    ))
+}
+
 /// The name a crate's root gives itself with `dukui::library!("..")`, if it
 /// does. A macro sees only the item it is on, so it reads the root file;
 /// `library!` itself checks that it is called there.
@@ -365,8 +408,15 @@ fn library_name(root: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Context, doc_text, is_kebab, kebab, reserved};
+    use super::{Context, doc_text, icon_names, is_kebab, kebab, reserved};
     use proc_macro2::Span;
+
+    #[test]
+    fn the_icon_index_parses_and_names_the_set() {
+        assert_eq!(icon_names().len(), 188);
+        assert!(icon_names().contains("go-previous"));
+        assert!(icon_names().iter().all(|name| is_kebab(name) || name.contains('+')));
+    }
 
     #[test]
     fn names_read_in_kebab_case() {

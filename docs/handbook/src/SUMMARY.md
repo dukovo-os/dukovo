@@ -69,6 +69,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 - [Lab tests](lab.md)
 - [Manual pages](man-pages.md)
 - [For developers](developers.md)
+  - [Your first DukUI app](first-dukui-app.md)
 - [The release train and the security bots](release-train.md)
 - [Keys and incidents](keys-and-incidents.md)
   - [A lost or stolen YubiKey](incident-yubikey.md)
