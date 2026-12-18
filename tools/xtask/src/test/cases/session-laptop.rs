@@ -72,13 +72,13 @@ pub const CASE: Case = Case {
 
 /// `method.sh NAME`: runs the SSDT's test method `NAME`, as
 /// acpi-power's `run_method` does.
-const METHOD_LINES: &[&str] = &["printf '%s\\n' \"\\_SB.TEST.$1\" > /kernel/test/acpi-method"];
+const METHOD_LINES: &[&str] = &["printf \"%s\\n\" \"\\_SB.TEST.$1\" > /kernel/test/acpi-method"];
 
 /// `later.sh NAME...`: once alice's desktop is in front, and 3 seconds
 /// more for the host to take its picture, runs each method named, 10
 /// seconds apart.
 const LATER_LINES: &[&str] = &[
-    "until session list | grep -q ' alice front'; do sleep 0.5; done",
+    "until session list | grep -q \" alice front\"; do sleep 0.5; done",
     "sleep 3",
     "for name in \"$@\"; do sh /users/alice/method.sh $name; sleep 10; done",
 ];
