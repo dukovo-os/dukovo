@@ -1,0 +1,204 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Builds tig without iconv, which the C library does not have: no
+<iconv.h> and no iconv(). configure stops there with "iconv() not
+found"; it goes on instead, with HAVE_ICONV left undefined, which
+config.h.in already provides for.
+
+Without HAVE_ICONV no iconv type, field or call is compiled.
+encoding_open opens no encoding, which its callers take to mean that
+nothing is converted, so a view shows the bytes git gives it as they
+are. A locale whose character set is not UTF-8 gets UTF-8 drawn as it
+is, not converted to that set.
+
+Only the generated configure script changes, not tools/iconv.m4 that it
+is made from: a newer m4 file would have make run autogen.sh, and so
+Autoconf, which the build machine need not have.
+
+diff --git a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -5942,11 +5942,6 @@ printf '%s\n' "${ac_t:-
+ 
+ printf '%s\n' "#define ICONV_CONST $am_cv_proto_iconv_arg1" >>confdefs.h
+ 
+-  else
+-    { { printf '%s\n' "$as_me:${as_lineno-$LINENO}: error: in '$ac_pwd':" >&5
+-printf '%s\n' "$as_me: error: in '$ac_pwd':" >&2;}
+-as_fn_error 1 "iconv() not found. Please install libiconv and use --with-libiconv=/path/to/dir.
+-See 'config.log' for more details" "$LINENO" 5; }
+   fi
+   if test "$am_cv_lib_iconv" = yes; then
+     LIBS="$LIBS -liconv"
+diff --git a/include/tig/io.h b/include/tig/io.h
+--- a/include/tig/io.h
++++ b/include/tig/io.h
+@@ -31,7 +31,9 @@ struct encoding;
+ 
+ struct encoding *encoding_open(const char *fromcode);
+ bool encoding_convert(struct encoding *encoding, struct buffer *buf);
++#ifdef HAVE_ICONV
+ const char *encoding_iconv(iconv_t iconv_out, const char *string, size_t length);
++#endif
+ struct encoding *get_path_encoding(const char *path, struct encoding *default_encoding);
+ 
+ extern char encoding_arg[];
+diff --git a/include/tig/options.h b/include/tig/options.h
+--- a/include/tig/options.h
++++ b/include/tig/options.h
+@@ -186,7 +186,9 @@ union view_column_options {
+  * Global state variables.
+  */
+ 
++#ifdef HAVE_ICONV
+ extern iconv_t opt_iconv_out;
++#endif
+ extern char opt_editor[SIZEOF_STR];
+ extern const char **opt_cmdline_args;
+ extern bool opt_log_follow;
+diff --git a/include/tig/tig.h b/include/tig/tig.h
+--- a/include/tig/tig.h
++++ b/include/tig/tig.h
+@@ -83,7 +83,9 @@
+ 
+ #include <locale.h>
+ #include <langinfo.h>
++#ifdef HAVE_ICONV
+ #include <iconv.h>
++#endif
+ 
+ #ifdef HAVE_EXECINFO_H
+ #include <execinfo.h>
+@@ -156,11 +158,13 @@
+ /* This color name can be used to refer to the default term colors. */
+ #define COLOR_DEFAULT	(-1)
+ 
++#ifdef HAVE_ICONV
+ #define ICONV_NONE	((iconv_t) -1)
+ #ifndef ICONV_CONST
+ #define ICONV_CONST	/* nothing */
+ #endif
+ #define ICONV_TRANSLIT	"//TRANSLIT"
++#endif
+ 
+ #define MIN_VIEW_HEIGHT 4
+ #define MIN_VIEW_WIDTH  4
+diff --git a/src/draw.c b/src/draw.c
+--- a/src/draw.c
++++ b/src/draw.c
+@@ -69,12 +69,14 @@ draw_chars(struct view *view, enum line_type type, const char *string, int lengt
+ 	if (length == -1)
+ 		length = strlen(string);
+ 
++#ifdef HAVE_ICONV
+ 	if (opt_iconv_out != ICONV_NONE) {
+ 		string = encoding_iconv(opt_iconv_out, string, length);
+ 		if (!string)
+ 			return VIEW_MAX_LEN(view) <= 0;
+ 		length = strlen(string);
+ 	}
++#endif
+ 
+ 	len = utf8_length(&string, length, skip, &col, max_width, &trimmed, use_tilde, opt_tab_size);
+ 
+diff --git a/src/io.c b/src/io.c
+--- a/src/io.c
++++ b/src/io.c
+@@ -24,14 +24,18 @@
+ 
+ #define CHARSET_SEP	"; charset="
+ 
++#ifdef HAVE_ICONV
+ struct encoding {
+ 	struct encoding *next;
+ 	iconv_t cd;
+ 	char fromcode[1];
+ };
++#endif
+ 
+ char encoding_arg[] = ENCODING_ARG;
+ struct encoding *default_encoding;
++
++#ifdef HAVE_ICONV
+ static struct encoding *encodings;
+ 
+ struct encoding *
+@@ -126,6 +130,25 @@ encoding_iconv(iconv_t iconv_cd, const char *string, size_t length)
+ 	return ret == instr ? string : ret;
+ }
+ 
++#else
++
++/*
++ * Without iconv no encoding can be opened. The callers take NULL to mean
++ * that nothing is converted, so encoding_convert is never reached.
++ */
++struct encoding *
++encoding_open(const char *fromcode)
++{
++	return NULL;
++}
++
++bool
++encoding_convert(struct encoding *encoding, struct buffer *buf)
++{
++	return false;
++}
++#endif
++
+ struct encoding *
+ get_path_encoding(const char *path, struct encoding *default_encoding)
+ {
+diff --git a/src/options.c b/src/options.c
+--- a/src/options.c
++++ b/src/options.c
+@@ -119,7 +119,9 @@ find_column_option_info(enum view_column_type type, union view_column_options *o
+  * State variables.
+  */
+ 
++#ifdef HAVE_ICONV
+ iconv_t opt_iconv_out		= ICONV_NONE;
++#endif
+ char opt_editor[SIZEOF_STR]	= "";
+ const char **opt_cmdline_args	= NULL;
+ bool opt_log_follow		= false;
+diff --git a/src/tig.c b/src/tig.c
+--- a/src/tig.c
++++ b/src/tig.c
+@@ -813,7 +813,9 @@ handle_git_prefix(void)
+ int
+ main(int argc, const char *argv[])
+ {
++#ifdef HAVE_ICONV
+ 	const char *codeset = ENCODING_UTF8;
++#endif
+ 	bool pager_mode = !isatty(STDIN_FILENO);
+ 	enum request request = parse_options(argc, argv, pager_mode);
+ 	struct view *view;
+@@ -830,7 +832,9 @@ main(int argc, const char *argv[])
+ #endif
+ 
+ 	if (setlocale(LC_ALL, "")) {
++#ifdef HAVE_ICONV
+ 		codeset = nl_langinfo(CODESET);
++#endif
+ 	}
+ 
+ 	die_if_failed(handle_git_prefix(), "Failed to handle GIT_PREFIX");
+@@ -849,6 +853,7 @@ main(int argc, const char *argv[])
+ 	if (!repo.git_dir[0] && request != REQ_VIEW_PAGER)
+ 		die("Not a git repository");
+ 
++#ifdef HAVE_ICONV
+ 	if (codeset && strcmp(codeset, ENCODING_UTF8)) {
+ 		char translit[SIZEOF_STR];
+ 
+@@ -859,6 +864,7 @@ main(int argc, const char *argv[])
+ 		if (opt_iconv_out == ICONV_NONE)
+ 			die("Failed to initialize character set conversion");
+ 	}
++#endif
+ 
+ 	die_if_failed(load_refs(false), "Failed to load refs.");
+ 

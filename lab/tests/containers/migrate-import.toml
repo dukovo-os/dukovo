@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # The second half of a container moved between machines (ADR 0959): the file
-# containers/migrate-export left in the lab PC's cache is copied onto this
-# machine and restored with podman container restore --import, and every item
+# containers/migrate-export left in the lab PC's cache, with the pre-dump it
+# was taken after, is copied onto this machine and restored with podman
+# container restore --import-previous and --import, and every item
 # of the probe passes after it, with the real clock showing the time since the
 # export. The Lenovo M75q imports the first OptiPlex's file (10.77.0.2). The
 # R740's file (10.77.0.7) holds programs that use AVX-512, and a machine
@@ -25,7 +26,6 @@ expect = "copied: checkpoint-probe and checkpoint.sh"
 [[step]]
 host = "sh {here}/put-export.sh {machine} {machine-port:22} 10.77.0.2 10.77.0.7"
 expect = "copied: export-10.77.0.2.tar"
-or_skip = "no export of the first OptiPlex: run containers/migrate-export on it first"
 
 # The machines the test is for, and no other.
 [[step]]

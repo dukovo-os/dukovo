@@ -42,8 +42,7 @@ async function addAccount(t, page, { name, full, admin, password }) {
   await t.see(dialog);
   await dialog.getByLabel("Name", { exact: true }).fill(name);
   await dialog.getByLabel("Full name", { exact: true }).fill(full);
-  const administrator = dialog.getByRole("switch", { name: "Administrator", exact: true });
-  if (admin) await administrator.check();
+  if (admin) await dialog.getByRole("radio", { name: /^Administrator/ }).check();
   else {
     await dialog.getByRole("switch", { name: "Can sign in to this console", exact: true }).check();
   }

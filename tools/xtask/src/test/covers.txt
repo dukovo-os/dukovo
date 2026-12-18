@@ -351,7 +351,7 @@ card-reader kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kerne
 card-reader userspace/programs/systools/src/eject.rs userspace/programs/systools/src/mkfs.rs
 card-reader userspace/programs/systools/src/volumed.rs
 card-reader kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs
-catalog-bundles ports/bat/ ports/ripgrep/ tools/xtask/src/bundles.rs tools/xtask/src/catalog.rs
+catalog-bundles ports/bat/ ports/ripgrep/ ports/tig/ tools/xtask/src/bundles.rs tools/xtask/src/catalog.rs
 catalog-bundles userspace/programs/catalog-repo/ userspace/programs/dkv/
 catalog-bundles userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
 catalog-bundles userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
