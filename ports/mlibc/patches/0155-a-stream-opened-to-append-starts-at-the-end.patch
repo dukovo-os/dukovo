@@ -1,0 +1,30 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+A stream opened only to append, with fopen's "a", starts at the end of
+the file, as glibc's and the BSDs' do, so that ftell says where its
+first write goes. mlibc left it at 0 until the first write. libedit
+writes its history file's "_HiStOrY_V2_" header when ftell gives 0, so
+each append_history wrote another header into the middle of the file,
+and reading the file back took it for an entry: Python's readline tests
+test_write_read_append and test_append_limited_history failed on it.
+"a+" keeps reading from the start, as glibc's does. freopen already
+seeks to the end. Meant for upstream.
+
+--- a/options/ansi/generic/file-io.cpp
++++ b/options/ansi/generic/file-io.cpp
+@@ -754,6 +754,14 @@
+ 		return nullptr;
+ 	}
+ 	file->set_access(flags);
++	// A stream opened only to append starts at the end of the file, as
++	// glibc's does, so that ftell says where its first write goes: libedit
++	// writes its history file's header when ftell gives 0. A pipe or a
++	// terminal has no end to seek to, and appends all the same.
++	if((flags & O_APPEND) && (flags & O_ACCMODE) == O_WRONLY) {
++		off_t end;
++		(void)mlibc::sysdep<Seek>(fd, 0, SEEK_END, &end);
++	}
+ 	return file;
+ }
+ 
