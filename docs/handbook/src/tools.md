@@ -214,6 +214,27 @@ has no display server for it to share one with. A file another program
 changes while micro has it open is not noticed: open it again with
 `reopen` in the command bar.
 
+<!-- guide: io.github.pkgconf.pkgconf -->
+
+## pkgconf
+
+pkgconf tells a build the compiler and linker flags a library needs, from
+the library's `.pc` file; it is what build systems run as pkg-config. It
+looks in /system/libraries/pkgconfig and /system/resources/pkgconfig, and
+PKG_CONFIG_PATH adds folders. Its command is pkgconf alone; a build that
+runs pkg-config finds it with PKG_CONFIG=pkgconf set, which autoconf,
+Meson and CMake all read.
+
+```
+$ bundle install io.github.pkgconf.pkgconf
+$ pkgconf --cflags --libs zlib
+$ pkgconf --modversion zlib
+$ pkgconf --variable pc_path pkg-config
+$ PKG_CONFIG_PATH=~/lib/pkgconfig pkgconf --libs mylib
+```
+
+`man pkgconf` lists the rest.
+
 <!-- guide: io.github.burntsushi.ripgrep -->
 
 ## ripgrep

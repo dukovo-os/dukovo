@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# pkgconf from the catalog: the bundle installs from nothing and its
+# program starts on the lab machine's C library, as the version it prints
+# says. It runs by its path, so that no question is asked. The default
+# search path is Dukovo's.
+about = "pkgconf from the catalog installs and runs: its program prints its version and Dukovo's search path for .pc files"
+time = "2m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh io.github.pkgconf.pkgconf {machine} {machine-port:22}"
+expect = "copied: io.github.pkgconf.pkgconf"
+# From nothing: a run before may have left it installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.pkgconf.pkgconf > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.github.pkgconf.pkgconf.dkv | tail -1'"
+root = true
+expect = "installed io.github.pkgconf.pkgconf"
+[[step]]
+run = "/applications/pkgconf/bin/pkgconf --version"
+expect = "3.0.11"
+[[step]]
+run = "/applications/pkgconf/bin/pkgconf --variable pc_path pkg-config"
+expect = "/system/libraries/pkgconfig:/system/resources/pkgconfig"
+[[step]]
+run = "bundle remove --for-everyone --purge io.github.pkgconf.pkgconf"
+root = true
+expect = "removed io.github.pkgconf.pkgconf"
