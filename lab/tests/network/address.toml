@@ -6,16 +6,16 @@ time = "2m"
 
 [[step]]
 run = "ip -br addr"
-expect = ["lo", "127.0.0.1", "net0", "UP"]
+expect = ["lo", "127.0.0.1", "{net}", "UP"]
 [[step]]
-run = "ip -4 addr show net0"
+run = "ip -4 addr show {net}"
 expect = "inet "
 [[step]]
-run = "ip -6 addr show net0"
+run = "ip -6 addr show {net}"
 expect = ["inet6 ", "scope link"]
 [[step]]
 run = "ip route"
-expect = "dev net0"
+expect = "dev {net}"
 [[step]]
 run = "nic"
-expect = ["net0", "yes"]
+expect = ["{net}", "yes"]
