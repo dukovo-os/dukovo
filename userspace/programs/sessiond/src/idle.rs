@@ -23,6 +23,11 @@ const SECOND: u64 = 1_000_000_000;
 /// How long before the screens turn off the backlight dims, in seconds.
 pub const DIM_BEFORE: u32 = 15;
 
+/// How often sessiond reads the time of the last input while a session's
+/// screens are dimmed, in nanoseconds: it hears none of the session's
+/// input, and the person who is back must not wait for the dim to go.
+pub const DIMMED_WATCH: u64 = 500_000_000;
+
 /// What the machine sets (session.toml(5)), in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Machine {
@@ -85,8 +90,8 @@ pub struct Screens {
     pub off: bool,
     /// There is a backlight to dim.
     pub backlight: bool,
-    /// Idle dimmed it.
-    pub dimmed: bool,
+    /// Idle dimmed it, when the last input was the one at this time.
+    pub dimmed: Option<u64>,
     /// The machine runs on its battery.
     pub on_battery: bool,
 }
@@ -122,7 +127,7 @@ pub fn next(
             return;
         }
         steps.push((after(last, seconds), Step::ScreensOff));
-        if screens.backlight && !screens.dimmed && seconds > DIM_BEFORE {
+        if screens.backlight && screens.dimmed.is_none() && seconds > DIM_BEFORE {
             steps.push((after(last, seconds - DIM_BEFORE), Step::Dim));
         }
     };
@@ -155,8 +160,12 @@ pub fn next(
             }
         }
     }
-    // A dim whose screens off no longer comes is undone at once.
-    if screens.dimmed && !screens.off && !steps.iter().any(|&(_, step)| step == Step::ScreensOff) {
+    // A dim is undone at once when the person came back since, or when
+    // the screens off it warned of no longer comes.
+    if let Some(dimmed) = screens.dimmed
+        && !screens.off
+        && (last > dimmed || !steps.iter().any(|&(_, step)| step == Step::ScreensOff))
+    {
         steps.push((last, Step::Undim));
     }
     // A lock before the screens off at the same moment: the screens then
@@ -171,7 +180,7 @@ mod tests {
     const S: u64 = SECOND;
 
     /// Screens on and off, with no backlight, on mains.
-    const ON: Screens = Screens { off: false, backlight: false, dimmed: false, on_battery: false };
+    const ON: Screens = Screens { off: false, backlight: false, dimmed: None, on_battery: false };
     const OFF: Screens = Screens { off: true, ..ON };
 
     fn front(lock_after: u32, inhibited: bool) -> Showing {
@@ -238,7 +247,7 @@ mod tests {
         let machine = Machine::default();
         let lit = Screens { backlight: true, ..ON };
         assert_eq!(next(&machine, front(0, false), 0, lit), Some((585 * S, Step::Dim)));
-        let dimmed = Screens { dimmed: true, ..lit };
+        let dimmed = Screens { dimmed: Some(0), ..lit };
         assert_eq!(next(&machine, front(0, false), 0, dimmed), Some((600 * S, Step::ScreensOff)));
         let battery = Screens { on_battery: true, ..lit };
         assert_eq!(next(&machine, front(0, false), 0, battery), Some((285 * S, Step::Dim)));
@@ -253,11 +262,24 @@ mod tests {
     #[test]
     fn a_dim_whose_screens_off_no_longer_comes_is_undone() {
         let machine = Machine::default();
-        let dimmed = Screens { backlight: true, dimmed: true, ..ON };
+        let dimmed = Screens { backlight: true, dimmed: Some(7 * S), ..ON };
         assert_eq!(next(&machine, front(0, true), 7 * S, dimmed), Some((7 * S, Step::Undim)));
         // A lock still to come is no reason to keep it.
         assert_eq!(next(&machine, front(300, true), 7 * S, dimmed), Some((7 * S, Step::Undim)));
         assert_eq!(next(&machine, front(0, true), 7 * S, Screens { off: true, ..dimmed }), None);
+    }
+
+    #[test]
+    fn a_dim_is_undone_by_input_that_came_after_it() {
+        // Dimmed at 585 s for input at 0; the screens go off at 600 s.
+        let machine = Machine::default();
+        let dimmed = Screens { backlight: true, dimmed: Some(0), ..ON };
+        assert_eq!(next(&machine, front(0, false), 0, dimmed), Some((600 * S, Step::ScreensOff)));
+        // The person typed at 590 s, which sessiond reads when it next
+        // wakes: the dim goes at once, before the new screens off.
+        assert_eq!(next(&machine, front(0, false), 590 * S, dimmed), Some((590 * S, Step::Undim)));
+        let undone = Screens { dimmed: None, ..dimmed };
+        assert_eq!(next(&machine, front(0, false), 590 * S, undone), Some((1175 * S, Step::Dim)));
     }
 
     #[test]

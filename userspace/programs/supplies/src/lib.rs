@@ -35,3 +35,11 @@ pub const POWER_SUPPLY: &str = "/kernel/class/power_supply";
 /// battery coming or going. A read gives the count, and `poll` says
 /// readable once it has moved past what this open file last read.
 pub const CHANGES: &str = "/kernel/supply_changes";
+
+/// The charge, in percent, at which a battery that runs down is low: the
+/// person is warned (sessiond(8)).
+pub const LOW: u8 = 10;
+
+/// The charge, in percent, at which a battery that runs down is very
+/// low: the person is warned again, urgently.
+pub const VERY_LOW: u8 = 5;

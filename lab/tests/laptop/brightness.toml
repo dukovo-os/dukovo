@@ -5,7 +5,8 @@
 # the level read, set to 100% and then 30%, which the backlight's own
 # actual_brightness file shows as a lower level, and moved up and down
 # a step. The level read first is put back at the end, so the next test
-# shares the boot with the panel as it was. The test is skipped on a
+# shares the boot with the panel as it was, and sessiond keeps it in its
+# state for the next boot. The test is skipped on a
 # virtual machine, on a machine with no backlight and where sessiond does
 # not run, as on a Server install. Whether the panel really got darker is
 # a person's to see: hardware check screens asks that.
@@ -62,18 +63,22 @@ expect = "%"
 run = '''sh -c 'sleep 3; now=$(cat /kernel/class/backlight/{saved:backlight}/actual_brightness); echo "actual $now, was {saved:bright}"; if [ "$now" -lt {saved:bright} ]; then echo "the backlight got dimmer"; fi' '''
 expect = "the backlight got dimmer"
 
-# A step up and a step down, each answered with the level it came to.
+# A step up and a step down, each answered with the level it came to:
+# brighter, then dimmer again.
 [[step]]
-run = "brightness up"
+run = '''sh -c 'a=$(brightness | tr -d %); b=$(brightness up | tr -d %); c=$(brightness down | tr -d %); echo "$a then $b then $c"; if [ "$b" -gt "$a" ] && [ "$c" -lt "$b" ]; then echo "a step up and a step down"; fi' '''
 root = true
-expect = "%"
-[[step]]
-run = "brightness down"
-root = true
-expect = "%"
+expect = "a step up and a step down"
 
 # The level read first, put back.
 [[step]]
 run = "brightness {saved:first}"
 root = true
 expect = "{saved:first}"
+
+# sessiond keeps the level two seconds after the last change, for the
+# next boot.
+[[step]]
+run = '''sh -c 'sleep 3; cat /system/state/sessiond/backlight' '''
+root = true
+expect = "{saved:backlight} "

@@ -299,7 +299,8 @@ the screens off. Opening it, or a key or a click while it is closed,
 turns them on again, and the lock screen shows if the session locked.
 Every window server is told *lid closed* or *lid open*. The lid's state
 is read when *inputd* hands it over and again when its reports resume
-after a hold, so a change made meanwhile is acted on then. A machine
+after a hold, so a change made meanwhile, or while *inputd* started
+again, is acted on then. A machine
 started with its lid closed keeps its screens on until the lid opens and
 closes. Sleeping when the lid closes is not done.
 
@@ -367,8 +368,8 @@ From sessiond:
 	server asked for, or the charger plugged in or pulled.
 
 *battery* [_WORDS_]
-	The battery's words for the list of windows, as *75% on battery,
-	about 2 hours left*; none on a machine without one.
+	The battery's words for the list of windows, as *On battery, 75%,
+	about 2 h left*; none on a machine without one.
 
 *battery-low* _PERCENT_ _SECONDS_|*-*
 	Warn of a low battery, with the time left if it is known; at 5

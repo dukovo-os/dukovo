@@ -32,9 +32,10 @@ $ brightness 30%
 
 *brightness* _PERCENT_
 	Sets the level to _PERCENT_, 0 to 100, with or without a *%*, and says
-	the level it is at. The level is one of 16 steps on a curve that
-	looks even to the eye, as the brightness keys give it, so the level
-	said can differ from the one asked for. It is never below 1% of a
+	the level it is at. The level is on the curve the brightness keys
+	step along, which looks even to the eye, and the backlight has only
+	its own levels, so the level said can differ a little from the one
+	asked for. It is never below 1% of a
 	firmware backlight's range (*acpi_video0*), or 5% of a raw (PWM)
 	backlight's (*intel_backlight*), so that the panel is not set
 	black.

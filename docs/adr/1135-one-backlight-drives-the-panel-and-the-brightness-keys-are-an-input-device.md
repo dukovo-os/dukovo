@@ -118,8 +118,10 @@ a later change) and to hear the keys. It must not wait for the firmware:
   `/system/state/sessiond/backlight` and sets it again at its first start
   after boot; and it dims the panel to 30 percent of the level 15 seconds
   before idle turns the screens off, and back on input. The brightness
-  keys reach it whoever is in front: windowd asks it for a step on the
-  screen link, and `brightness` asks on its socket.
+  keys reach it while the graphical console is in front: windowd asks
+  it for a step on the screen link, and its own screens hear the keys
+  themselves; a text console's keys are consoled's. `brightness` asks
+  on its socket.
 - A PCH family whose controller works differently, or a machine whose
   firmware leaves the PWM off, has no native backlight and, without ACPI
   video that works, none at all; `backlight=video` or a graphics driver

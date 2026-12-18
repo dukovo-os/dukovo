@@ -191,8 +191,8 @@ where
     /// The buttons whose press was on a banner: their release reaches
     /// nothing either.
     on_banner: Vec<u16>,
-    /// What a chord asked for, until `main` takes it.
-    asked: Option<Chord>,
+    /// What chords asked for, in their order, until `main` takes them.
+    asked: Vec<Chord>,
     /// Whether it serves a screen session (ADR 1120), the only desktop
     /// Super+L locks: elsewhere the key goes to the focused program. A
     /// screen session ends by signing out, never by Ctrl+Alt+Backspace,
@@ -344,7 +344,7 @@ where
             help: None,
             locked: false,
             on_banner: Vec::new(),
-            asked: None,
+            asked: Vec::new(),
             locks: false,
             spoiled: 0,
             reader_key: ReaderKey::default(),
@@ -1548,7 +1548,7 @@ where
         let tapped = !pressed && keys::is_super(code) && self.super_alone;
         self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
         match what {
-            Some(Kept::Chord(chord)) => self.asked = self.asked.or(Some(chord)),
+            Some(Kept::Chord(chord)) => self.asked.push(chord),
             Some(Kept::Ask(ask)) => self.ask(ask, at),
             Some(Kept::Aid(aid)) => self.aid(time_ns, aid),
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
@@ -2186,8 +2186,9 @@ where
         (side, self.renderer.map_texture(&copy).unwrap().to_vec())
     }
 
-    /// What a chord asked of windowd since this was last asked.
-    pub fn asked(&mut self) -> Option<Chord> {
-        self.asked.take()
+    /// What chords asked of windowd since this was last asked, in
+    /// their order.
+    pub fn asked(&mut self) -> Vec<Chord> {
+        std::mem::take(&mut self.asked)
     }
 }

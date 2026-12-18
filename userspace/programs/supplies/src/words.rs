@@ -103,7 +103,7 @@ pub struct Warning {
 /// (without an estimate `Plug in soon.`).
 #[must_use]
 pub fn warning(percent: u8, seconds: Option<u64>) -> Warning {
-    if percent <= 5 {
+    if percent <= crate::VERY_LOW {
         return Warning {
             title: format!("Battery very low: {percent}%"),
             body: "Plug in now and save your work.".to_string(),

@@ -17,8 +17,8 @@
 //! the pointer's place and the lid. inputd hands sessiond each switch
 //! device untied, so the lid is heard whoever is in front (ADR 1134);
 //! its state is read when it is handed over and again when its reports
-//! resume after a pause or a loss, and a change missed meanwhile is told
-//! then. Nothing here talks to a program, so unlike windowd's, a key
+//! resume after a pause or a loss, and a change missed meanwhile, as
+//! while inputd started again, is told then. Nothing here talks to a program, so unlike windowd's, a key
 //! that is held repeats in what is heard: the kernel's repeats of
 //! characters, Backspace and the arrows are passed on. The reading of
 //! keys ([`Keys`]), of the pointer ([`Pointer`]) and of a device's
@@ -511,6 +511,14 @@ fn lid_closed<C: Control>(device: &Device<C>) -> bool {
     device.state(EV_SW).is_ok_and(|state| kind::has(&state, SW_LID))
 }
 
+/// What a lid handed over as `closed` says, when it was `known` before:
+/// a move made while no inputd handed it out. The first lid handed over
+/// since sessiond started says nothing, whatever its state: a machine may
+/// start with its lid closed and another screen on.
+fn moved(known: Option<bool>, closed: bool) -> Option<Heard> {
+    known.filter(|&known| known != closed).map(|_| Heard::Lid(closed))
+}
+
 /// Follows a lid that was `closed` through `event`, which the lid's file
 /// said next. After a pause (another program held the input) or a loss
 /// (a full queue) its reports did not come, so the kernel's state is read
@@ -552,6 +560,10 @@ pub struct Input {
     /// Whether the inputd there is one that was asked again and has
     /// said nothing yet.
     again: bool,
+    /// Whether the lid was closed when last heard of, once a lid was
+    /// handed over: a lid handed over again by an inputd that started
+    /// again is told if it moved meanwhile.
+    lid: Option<bool>,
 }
 
 impl Input {
@@ -576,6 +588,7 @@ impl Input {
             handed: Vec::new(),
             retry: Retry::none(),
             again: false,
+            lid: None,
         }
     }
 
@@ -667,7 +680,13 @@ impl Input {
         }
         self.handed.retain(|handed| !went.contains(&handed.number));
         if first == 1 && ready.contains(&0) {
-            self.inputd_wrote(now_ns);
+            self.inputd_wrote(now_ns, &mut out);
+        }
+        if let Some(closed) = out.iter().rev().find_map(|heard| match heard {
+            Heard::Lid(closed) => Some(*closed),
+            _ => None,
+        }) {
+            self.lid = Some(closed);
         }
         out.dedup_by(|next, last| *next == Heard::Woke && *last == Heard::Woke);
         out
@@ -708,7 +727,7 @@ impl Input {
     /// went. When an inputd asked again first speaks, the devices of the
     /// one before are let go, and so is every key held: none of them is
     /// heard to be released.
-    fn inputd_wrote(&mut self, now_ns: u64) {
+    fn inputd_wrote(&mut self, now_ns: u64, out: &mut Vec<Heard>) {
         let Some(inputd) = &self.inputd else { return };
         let mut bytes = [0u8; 4 * Record::SIZE];
         let mut files = Vec::new();
@@ -731,7 +750,11 @@ impl Input {
             match (record.what, file) {
                 (DEVICE, Some(file)) if self.handed.len() < DEVICES_MAX => {
                     match Handed::of(record, file) {
-                        Ok(handed) => self.handed.push(handed),
+                        Ok(handed) => {
+                            out.extend(handed.lid.and_then(|closed| moved(self.lid, closed)));
+                            self.lid = handed.lid.or(self.lid);
+                            self.handed.push(handed);
+                        }
                         Err(error) => {
                             eprintln!("sessiond: input device {}: {error}", record.number);
                         }
@@ -1031,6 +1054,14 @@ mod tests {
     }
 
     const END: InputEvent = InputEvent { time_ns: 7, kind: EV_SYN, code: SYN_REPORT, value: 0 };
+
+    #[test]
+    fn a_lid_handed_over_again_is_told_if_it_moved_and_the_first_is_not() {
+        assert_eq!(moved(None, true), None);
+        assert_eq!(moved(Some(false), true), Some(Heard::Lid(true)));
+        assert_eq!(moved(Some(true), false), Some(Heard::Lid(false)));
+        assert_eq!(moved(Some(true), true), None);
+    }
 
     #[test]
     fn a_lid_that_moved_while_another_held_the_input_is_told_when_it_resumes() {

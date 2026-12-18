@@ -23,17 +23,11 @@ use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 
-use supplies::{Charge, Estimate, State, words};
+use supplies::{Charge, Estimate, LOW, State, VERY_LOW, words};
 
 /// How often the batteries are read while one charges or discharges, in
 /// nanoseconds.
 pub const READ_EVERY: u64 = 60_000_000_000;
-
-/// The charge at which the person is warned, in percent.
-const LOW: u8 = 10;
-
-/// The charge at which the person is warned again, urgently.
-const VERY_LOW: u8 = 5;
 
 /// The warnings given since the battery last charged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -163,6 +157,13 @@ impl Battery {
         self.charge.map_or_else(String::new, |charge| words::level(&charge, self.seconds(now)))
     }
 
+    /// The percent the person is to be warned of while the battery runs
+    /// low, as a window server that comes up is told: none while it has
+    /// charge enough or charges.
+    pub fn warning(&self) -> Option<u8> {
+        self.charge.filter(|charge| due(charge) != Warned::None).map(|charge| charge.percent)
+    }
+
     /// The battery in the corner of sessiond's screens at `now`.
     pub fn corner(&self, now: u64) -> Option<session_screens::view::Battery> {
         let charge = self.charge?;
@@ -181,21 +182,28 @@ fn compare(before: Option<&Charge>, after: Option<&Charge>, warned: Warned) -> (
         (Some(before), Some(after)) if before.on_mains != after.on_mains => Some(after.on_mains),
         _ => None,
     };
-    let Some(after) = after.filter(|after| !after.on_mains && after.state == State::Discharging)
-    else {
+    // Only the mains starts the warnings afresh: a percent that bounces
+    // back over 10, or firmware that says for a moment that the battery
+    // does nothing, is warned of no more.
+    let Some(after) = after.filter(|after| !after.on_mains) else {
         return (Changed { plugged, warn: None }, Warned::None);
     };
-    let due = if after.percent <= VERY_LOW {
+    let due = due(after);
+    let warn = (due > warned).then_some(after.percent);
+    (Changed { plugged, warn }, warned.max(due))
+}
+
+/// The warning the charge `charge` calls for.
+fn due(charge: &Charge) -> Warned {
+    if charge.on_mains || charge.state != State::Discharging {
+        Warned::None
+    } else if charge.percent <= VERY_LOW {
         Warned::VeryLow
-    } else if after.percent <= LOW {
+    } else if charge.percent <= LOW {
         Warned::Low
     } else {
         Warned::None
-    };
-    let warn = (due > warned).then_some(after.percent);
-    // A battery that charged past the warnings is warned again.
-    let warned = if due == Warned::None { Warned::None } else { warned.max(due) };
-    (Changed { plugged, warn }, warned)
+    }
 }
 
 #[cfg(test)]
@@ -257,6 +265,26 @@ mod tests {
         // A battery that holds its charge on the mains is warned of nothing.
         let held = charge(8, State::NotCharging, true);
         assert_eq!(compare(None, Some(&held), Warned::None).0.warn, None);
+    }
+
+    #[test]
+    fn a_charge_that_bounces_back_over_10_percent_is_not_warned_again() {
+        let mut warned = Warned::None;
+        let mut warnings = Vec::new();
+        let mut before = discharging(11);
+        let readings = [
+            discharging(10),
+            discharging(11),
+            charge(11, State::NotCharging, false),
+            discharging(10),
+            discharging(9),
+        ];
+        for after in readings {
+            let (changed, now) = compare(Some(&before), Some(&after), warned);
+            warnings.extend(changed.warn);
+            (before, warned) = (after, now);
+        }
+        assert_eq!(warnings, [10]);
     }
 
     #[test]

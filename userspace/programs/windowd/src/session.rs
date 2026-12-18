@@ -290,13 +290,14 @@ impl Session {
             }
             self.keep_choices();
             self.read_out();
-            match self.desktop.asked() {
-                Some(Chord::End) => return Ok(Ended::ByPerson),
-                Some(Chord::Console(console)) => self.leave_for(console)?,
-                Some(Chord::Lock) => self.ask_to_lock(),
-                Some(Chord::Terminal) => self.start_terminal(),
-                Some(Chord::Brightness(step)) => self.ask_brightness(step),
-                None => {}
+            for chord in self.desktop.asked() {
+                match chord {
+                    Chord::End => return Ok(Ended::ByPerson),
+                    Chord::Console(console) => self.leave_for(console)?,
+                    Chord::Lock => self.ask_to_lock(),
+                    Chord::Terminal => self.start_terminal(),
+                    Chord::Brightness(step) => self.ask_brightness(step),
+                }
             }
             let now = time::monotonic_ns();
             self.pass_on(now);

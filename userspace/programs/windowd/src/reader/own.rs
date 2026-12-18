@@ -17,7 +17,7 @@ use smithay::utils::{Logical, Rectangle};
 use window_frame::panel::Mark;
 
 use crate::banners::Banners;
-use crate::manager::Showing;
+use crate::manager::{Showing, window_of};
 use crate::panel::{Panel, Row};
 use crate::windows::{Framed, Windows, elevated};
 
@@ -133,7 +133,7 @@ impl Own {
             if *mark == Mark::Tick {
                 states.push(State::Checked);
             }
-            let window = place.checked_sub(first).and_then(|at| listed.get(at));
+            let window = window_of(listed, first, place);
             let framed = window.and_then(|window| windows.framed(window));
             if framed.is_some_and(Framed::minimized) {
                 states.push(State::Minimized);

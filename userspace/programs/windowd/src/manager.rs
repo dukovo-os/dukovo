@@ -1054,7 +1054,7 @@ fn row_of(framed: &Framed) -> Row {
 
 /// The window of the row `row` of a list whose windows `listed` start
 /// at its row `first`.
-fn window_of(listed: &[Window], first: usize, row: usize) -> Option<&Window> {
+pub(crate) fn window_of(listed: &[Window], first: usize, row: usize) -> Option<&Window> {
     row.checked_sub(first).and_then(|at| listed.get(at))
 }
 

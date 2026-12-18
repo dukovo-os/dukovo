@@ -1466,6 +1466,14 @@ impl Theme {
             ("level.bar-height", self.level.bar_height, 2, 32),
             ("level.bar-radius", self.level.bar_radius, 0, 16),
             ("level.shadow-rows", self.level.shadow_rows, 0, 32),
+            ("level.padding", self.level.padding.0.min(self.level.padding.1), 0, 64),
+            ("level.padding", self.level.padding.0.max(self.level.padding.1), 0, 64),
+            ("level.gap", self.level.gap, 0, 64),
+            ("level.percent-width", self.level.percent_width, 16, 256),
+            ("level.lift", self.level.lift, 0, 1024),
+            // The bar keeps at least 16 pixels between the icon and the
+            // percent.
+            ("level.width", self.level.width, self.level_least_width(), 2048),
             ("text.notice-title-weight", i32::from(self.text.notice_title_weight), 100, 900),
             ("text.word-weight", i32::from(self.text.word_weight), 100, 900),
             ("text.level-weight", i32::from(self.text.level_weight), 100, 900),
@@ -1513,6 +1521,15 @@ impl Theme {
             }
             None => Ok(()),
         }
+    }
+
+    /// The least width of the level's box that leaves its bar 16 pixels
+    /// between the icon and the percent.
+    fn level_least_width(&self) -> i32 {
+        let level = &self.level;
+        let sides = 2 * (self.hairline + level.padding.0.clamp(0, 64));
+        let gaps = 2 * level.gap.clamp(0, 64);
+        sides + level.icon_side.clamp(8, 128) + gaps + level.percent_width.clamp(16, 256) + 16
     }
 
     /// The tone of a window's frame: that of the window the person
@@ -1905,6 +1922,18 @@ mod tests {
         assert_eq!(refused.len(), 1);
         assert!(refused[0].key.is_empty());
     }
+    #[test]
+    fn a_level_too_narrow_for_its_icon_bar_and_percent_is_refused() {
+        let (source, refused) =
+            Source::built_in().laid_over("[level]\nwidth = 120\nicon-side = 128\n");
+        let keys: Vec<&str> = refused.iter().map(|refusal| refusal.key.as_str()).collect();
+        assert_eq!(keys, ["level.width"], "{refused:?}");
+        assert!(refused[0].why.contains("262 to 2048"), "{}", refused[0].why);
+        // The icon is taken, in the box as wide as it was.
+        let level = source.theme(source.first()).level;
+        assert_eq!((level.width, level.icon_side), (Theme::basic().level.width, 128));
+    }
+
     #[test]
     fn the_glass_tables_are_laid_over_a_scheme_for_frames_of_glass_alone() {
         let source = Source::built_in();

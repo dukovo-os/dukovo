@@ -46,7 +46,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 #[derive(Debug, PartialEq, Eq)]
 struct Backlight {
     name: String,
-    /// The level set last, or at boot.
+    /// The level the panel has, as the hardware says, else the level
+    /// set last.
     level: u64,
     /// The highest level.
     most: u64,
@@ -61,7 +62,9 @@ fn find(root: &Path) -> Option<Backlight> {
     let number = |file: &str| fs::read_to_string(dir.join(file)).ok()?.trim().parse::<u64>().ok();
     Some(Backlight {
         name: dir.file_name()?.to_string_lossy().into_owned(),
-        level: number("brightness")?,
+        // What the hardware has, which the firmware may have changed
+        // behind the kernel's back, else the level last set.
+        level: number("actual_brightness").or_else(|| number("brightness"))?,
         most: number("max_brightness")?,
     })
 }
@@ -155,8 +158,10 @@ fn check_in(class: &Path, devices: &Path, interactive: bool) -> Option<Check> {
         backlight.name, backlight.most
     );
     let class = class.join(&backlight.name);
+    // The kernel refusing a level its own class offers is a fault of the
+    // backlight it chose, as a panel that does not change is.
     if let Err(why) = dim_and_restore(&file, &class, backlight.level, dim) {
-        return skipped(why);
+        return Some(Check::failed(Area::Screens, &name, Problem::ScreenBacklight, why));
     }
     let seen = prompt::confirm("Did the panel get darker and then brighter again?");
     Some(of_answer(&backlight.name, backlight.level, dim, seen))

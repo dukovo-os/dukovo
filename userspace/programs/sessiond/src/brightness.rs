@@ -148,7 +148,9 @@ impl Curve {
             Step::Up => levels.clone().find(|&next| next > level).unwrap_or(self.max),
             Step::Cycle if level >= self.max => self.least,
             Step::Cycle => self.stepped(level, Step::Up),
-            Step::Down => levels.rev().find(|&next| next < level).unwrap_or(self.least),
+            // Below the least, as the firmware may leave it, down leaves
+            // the level: it is dark enough.
+            Step::Down => levels.rev().find(|&next| next < level).unwrap_or(level.min(self.least)),
             Step::Least => self.least,
         }
     }
@@ -240,9 +242,15 @@ impl Backlight {
         self.kind
     }
 
-    /// How bright the panel looks, in percent.
+    /// The level the panel is set to: while idle dims it, the level the
+    /// dim comes back to.
+    pub fn level(&self) -> u32 {
+        self.undimmed.unwrap_or(self.level)
+    }
+
+    /// How bright the panel is set, in percent ([`Backlight::level`]).
     pub fn percent(&self) -> u8 {
-        self.curve.percent(self.level)
+        self.curve.percent(self.level())
     }
 
     /// Reads at `now` the level the hardware has, or the one last set
@@ -267,7 +275,10 @@ impl Backlight {
     /// What BACKLIGHT_SET fails with.
     pub fn step(&mut self, step: Step, now: u64) -> io::Result<u8> {
         self.read_level(now);
-        self.set(self.curve.stepped(self.level, step), now)?;
+        // A step while dimmed is from the level the person set, and ends
+        // the dim.
+        let from = self.undimmed.unwrap_or(self.level);
+        self.set(self.curve.stepped(from, step), now)?;
         Ok(self.percent())
     }
 
@@ -282,7 +293,7 @@ impl Backlight {
         Ok(self.percent())
     }
 
-    /// How bright the panel looks at `now`, as the hardware says.
+    /// How bright the panel is set at `now`, as the hardware says.
     pub fn read_percent(&mut self, now: u64) -> u8 {
         self.read_level(now);
         self.percent()
@@ -362,6 +373,11 @@ impl Backlight {
         self.save_at
     }
 
+    /// Keeps a level not kept yet in `state` at once, as sessiond ends.
+    pub fn save_pending(&mut self, state: &Path) {
+        self.save_if_due(state, u64::MAX);
+    }
+
     /// Keeps the level in `state` if it is due at `now`, whole or not at
     /// all.
     pub fn save_if_due(&mut self, state: &Path, now: u64) {
@@ -439,8 +455,10 @@ mod tests {
         let between = raw.level_of_step(8) + 10;
         assert_eq!(raw.stepped(between, Step::Up), raw.level_of_step(9));
         assert_eq!(raw.stepped(between, Step::Down), raw.level_of_step(8));
-        // Below the least, as the firmware may leave it, down is the least.
-        assert_eq!(raw.stepped(10, Step::Down), 375);
+        // Below the least, as the firmware may leave it, down brightens
+        // nothing; up goes to the least.
+        assert_eq!(raw.stepped(10, Step::Down), 10);
+        assert_eq!(raw.stepped(10, Step::Up), 375);
     }
 
     #[test]

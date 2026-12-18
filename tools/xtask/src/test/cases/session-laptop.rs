@@ -9,25 +9,31 @@
 //!
 //! The first boot sets sessiond up as session-sign-in does, with nothing
 //! that locks or turns the screens off on its own time, and writes alice
-//! two scripts: one that runs a method, and one that runs methods a
-//! moment later, from the background, so that they come while her
-//! desktop is in front. In the second boot alice signs in at the sign-in
+//! two scripts: one that runs a method, and one that runs methods from
+//! the background once her desktop is in front, so that they come while
+//! it shows. In the second boot alice signs in at the sign-in
 //! screen, and at console 1 plugs the adapter in, which sessiond says
 //! (`Charging, 75%`). Back at her desktop, the lid closes: sessiond
 //! locks her session and turns the screens off, a key turns them on to
 //! the lock screen, and the lid opening is said. The brightness key
 //! that comes next reaches her window server, which asks sessiond for
-//! the step: the backlight goes a step up, as its class file says, and
-//! `brightness` says how bright that looks. Pulling the adapter is
+//! the step: the backlight goes a step up, as its class file says, her
+//! desktop shows the level pixel for pixel as window-frame draws it,
+//! and `brightness` says how bright that looks. Pulling the adapter is
 //! said (`On battery, 75%`), and `battery` says so.
 //!
-//! Not checked here: the on-screen level and the battery in the
-//! sign-in screens' corner, which only pixels show; windowd's and
-//! session-screens' host tests compare them pixel for pixel.
+//! Not checked here: the battery in the sign-in screens' corner, which
+//! session-screens' host tests compare pixel for pixel.
+
+use window_frame::level::{self, Icon, Level, Shows};
+use window_frame::letters::{Fixed, Fonts, Letters};
+use window_frame::theme::Source;
+use window_frame::{Canvas, Theme};
 
 use super::super::*;
 use super::session_sign_in::{ALICE_PASSWORD, DISKS, opened, prepare, write_script};
 use super::session_switching::alice_at_console;
+use crate::screen::Image;
 
 /// The machine's graphics card and its tablet, as session-sign-in's,
 /// and the test's SSDT.
@@ -68,15 +74,14 @@ pub const CASE: Case = Case {
 /// acpi-power's `run_method` does.
 const METHOD_LINES: &[&str] = &["echo -E \"\\_SB.TEST.$1\" > /kernel/test/acpi-method"];
 
-/// `later.sh NAME...`: after [`LATER`], runs each method named, 10
+/// `later.sh NAME...`: once alice's desktop is in front, and 3 seconds
+/// more for the host to take its picture, runs each method named, 10
 /// seconds apart.
 const LATER_LINES: &[&str] = &[
-    "sleep 6",
+    "until session list | grep -q ' alice front'; do sleep 0.5; done",
+    "sleep 3",
     "for name in \"$@\"; do sh /users/alice/method.sh $name; sleep 10; done",
 ];
-
-/// How long `later.sh` waits before its first method.
-const LATER: Duration = Duration::from_secs(6);
 
 /// The backlight of the SSDT's video bus, as the kernel names it.
 const BACKLIGHT: &str = "/sys/class/backlight/acpi_video0";
@@ -143,6 +148,8 @@ fn lid(vm: &mut Vm, alice: u64) -> Result<(), String> {
     later(vm, alice, "LIDC LIDO")?;
     vm.expect("sessiond: the lid closed")?;
     vm.expect(&format!("sessiond: the lid locks session {alice}"))?;
+    vm.expect(&format!("sessiond: session {alice} is locked"))?;
+    vm.expect(&format!("sessiond: took the front back from session {alice}"))?;
     vm.expect("sessiond: the lid turns the screens off")?;
     vm.press(&["esc"])?;
     vm.expect("sessiond: input turns the screens on")?;
@@ -155,16 +162,18 @@ fn lid(vm: &mut Vm, alice: u64) -> Result<(), String> {
 
 /// The brightness key comes with alice's desktop in front: from the
 /// firmware's level 4 of 6 the backlight goes to 5, which looks 89%
-/// bright on sessiond's curve.
+/// bright on sessiond's curve, and her desktop shows that level.
 fn brightness(vm: &mut Vm, alice: u64) -> Result<(), String> {
     vm.press(&["ctrl-alt-f1"])?;
     alice_at_console(vm)?;
     answer_prompt(vm, "$", &format!("clear; echo \"level was $(cat {BACKLIGHT}/brightness)\""))?;
     vm.expect_screen(&["level was 4"])?;
     later(vm, alice, "BRUP")?;
-    // No line says the step: the console shows the level once the
-    // key has come.
-    std::thread::sleep(LATER + Duration::from_secs(4));
+    // Her desktop as it is drawn, before the key comes.
+    std::thread::sleep(Duration::from_secs(1));
+    let before = vm.screenshot()?;
+    vm.expect("sessiond: the brightness of acpi_video0 is 5 (89%)")?;
+    level_shows(vm, &before, 89)?;
     vm.press(&["ctrl-alt-f1"])?;
     alice_at_console(vm)?;
     unlock(vm)?;
@@ -178,4 +187,52 @@ fn brightness(vm: &mut Vm, alice: u64) -> Result<(), String> {
         ),
     )?;
     vm.expect_screen(&["level is 5", "89%"])
+}
+
+/// Waits for the screen to show the brightness level at `percent` over
+/// `before`, the picture of the desktop just before, pixel for pixel as
+/// windowd draws it with window-frame in the built-in theme: for up to 3
+/// seconds, as the level shows for a second and a half.
+fn level_shows(vm: &mut Vm, before: &Image, percent: u8) -> Result<(), String> {
+    let theme = Theme::basic();
+    // The image's fonts, or the consoles' letters where it has not the
+    // theme's family, as windowd chooses.
+    let letters: Box<dyn Letters> = match Fonts::load(vm.fonts(), &Source::built_in().fonts()) {
+        Ok(fonts) => Box::new(fonts),
+        Err(_) => Box::new(Fixed::new()),
+    };
+    let shown = Level { icon: Icon::Brightness, shows: Shows::Percent(percent) };
+    let screen = window_frame::Rect::new(0, 0, before.width as i32, before.height as i32);
+    let corner = level::place(&theme, level::size(&theme, letters.as_ref()), screen);
+    let bounds = level::bounds(&theme, letters.as_ref());
+    let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
+    level::draw(&theme, letters.as_ref(), &shown, &mut Canvas::over(bounds, &mut drawn));
+    let (left, top) = (corner.0 + bounds.x, corner.1 + bounds.y);
+    let wanted: Vec<((usize, usize), [u8; 3])> = drawn
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(index, pixel)| {
+            let x = usize::try_from(left + index as i32 % bounds.w).ok()?;
+            let y = usize::try_from(top + index as i32 / bounds.w).ok()?;
+            (x < before.width && y < before.height)
+                .then(|| ((x, y), window_frame::shown_over(*pixel, before.pixel(x, y))))
+        })
+        .collect();
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let image = vm.screenshot()?;
+        let wrong = wanted.iter().filter(|&&((x, y), pixel)| image.pixel(x, y) != pixel).count();
+        if wrong == 0 {
+            return Ok(());
+        }
+        if Instant::now() >= until {
+            return Err(format!(
+                "the brightness level is not as drawn: {wrong} of its {} pixels differ",
+                wanted.len()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

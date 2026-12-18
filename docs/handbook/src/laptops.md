@@ -69,3 +69,21 @@ ten; `screen-off-on-battery` in `/system/settings/session.toml` sets it
 
 What the laptop does at a critical battery, sleep and hibernation come
 with power management in a later release.
+
+## Troubleshooting
+
+- **The brightness keys do nothing.** `brightness` says *this machine has
+  no backlight Dukovo can set* when the kernel found none:
+  `ls /kernel/class/backlight` is empty, and the `Backlight:` line of
+  `dmesg` says why. The boot setting `backlight=video` or
+  `backlight=native` tries the other kind. sessiond writes which
+  backlight it took in the log (`sessiond: the brightness is ...`).
+- **The level moves but the screen does not change.** Run `elevate
+  hardware check screens`: it dims the panel and asks whether you saw it
+  (HW-185).
+- **Closing the lid does nothing.** `hardware inputs` should list a
+  `Lid Switch`; without it the firmware names no lid. Check
+  `lock_on_lid` in `~/.config/windowd.json` if the screens turn off but
+  the desktop does not lock.
+- **No battery shows.** `hardware power` lists what the firmware says of
+  the batteries and the charger; `battery` reads the same files.

@@ -574,8 +574,8 @@ percent it is told. A desktop started from a console has no one to ask
 and does nothing with them.
 
 *The battery.* On a machine with a battery, the first line of the list
-of windows says the charge and what the battery is doing, as *75% on
-battery, about 2 hours left*. It is no window: the keys and the pointer
+of windows says what the battery is doing and its charge, as *On
+battery, 75%, about 2 h left*. It is no window: the keys and the pointer
 pass over it, and a screen reader reads it with the list. Plugging the
 charger in or pulling it shows the level, *Charging* or *On battery*,
 with the charge. At 10 percent a notification from *System* says

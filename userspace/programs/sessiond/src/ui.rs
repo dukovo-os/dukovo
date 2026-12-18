@@ -699,9 +699,12 @@ impl Ui {
         changed
     }
 
-    /// The battery in the corner is now `battery`.
-    pub fn set_battery(&mut self, battery: Option<Battery>) {
+    /// The battery in the corner is now `battery`; whether that changed
+    /// it.
+    pub fn set_battery(&mut self, battery: Option<Battery>) -> bool {
+        let changed = self.battery != battery;
         self.battery = battery;
+        changed
     }
 
     /// Shows `level` from `now` for [`LEVEL_FOR`], in place of one that

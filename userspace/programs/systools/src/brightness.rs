@@ -90,7 +90,8 @@ impl Level {
         else {
             return Err(malformed());
         };
-        let percent = percent.parse::<u8>().ok().filter(|percent| *percent <= 100);
+        let digits = !percent.is_empty() && percent.bytes().all(|byte| byte.is_ascii_digit());
+        let percent = percent.parse::<u8>().ok().filter(|percent| digits && *percent <= 100);
         Ok(Level {
             format: 1,
             percent: percent.ok_or_else(malformed)?,
@@ -171,9 +172,16 @@ mod tests {
             serde_json::to_string(&level).unwrap(),
             r#"{"format":1,"percent":60,"backlight":"acpi_video0","type":"firmware"}"#
         );
-        for wrong in
-            ["", "60", "60 acpi_video0", "101 a raw", "x a raw", "60 a raw more", "-1 a raw"]
-        {
+        for wrong in [
+            "",
+            "60",
+            "60 acpi_video0",
+            "101 a raw",
+            "x a raw",
+            "60 a raw more",
+            "-1 a raw",
+            "+5 a raw",
+        ] {
             assert!(Level::parse(wrong).is_err(), "{wrong:?}");
         }
     }

@@ -97,7 +97,9 @@ const BATTERY_NUB: (f32, f32, f32, f32) = (30.0, 5.0, 3.0, 6.0);
 const BATTERY_CHARGE: (f32, f32, f32, f32) = (3.0, 3.0, 24.0, 10.0);
 
 /// The percent at or under which the charge is a warning, and the
-/// percent at or under which it is wrong.
+/// percent at or under which it is wrong: `supplies::LOW` and
+/// `supplies::VERY_LOW`, at which sessiond warns, which this drawing
+/// crate does not depend on.
 const LOW: (u8, u8) = (10, 5);
 
 /// The corners of the bolt, which is cut into the triangles it is
@@ -427,9 +429,9 @@ mod tests {
         Level { icon: Icon::Brightness, shows: Shows::Percent(percent) }
     }
 
-    /// How many pixels of row `y` of `from` to `to` are `colour`.
-    fn count(pixels: &[u8], rect: Rect, y: i32, (from, to): (i32, i32), colour: u32) -> usize {
-        (from..to).filter(|&x| pixel(pixels, rect, x, y) == rgb(colour)).count()
+    /// How many pixels of row `y` of `from` to `to` are `color`.
+    fn count(pixels: &[u8], rect: Rect, y: i32, (from, to): (i32, i32), color: u32) -> usize {
+        (from..to).filter(|&x| pixel(pixels, rect, x, y) == rgb(color)).count()
     }
 
     #[test]
@@ -453,8 +455,8 @@ mod tests {
         assert_eq!(at(width / 2, height - 9)[3], 255);
         // The icon is in its box, at the left, and the percent's words
         // in their column at the right, which is 44 wide.
-        let lit = |from: i32, to: i32, colour: u32| {
-            (from..to).any(|x| (17..45).any(|y| at(x, y) == rgb(colour)))
+        let lit = |from: i32, to: i32, color: u32| {
+            (from..to).any(|x| (17..45).any(|y| at(x, y) == rgb(color)))
         };
         assert!(lit(20, 48, 0xff_d166));
         let named = |from: i32, to: i32| lit(from, to, 0xe8_f0fa);
@@ -489,8 +491,8 @@ mod tests {
         let level = Level { icon: Icon::Touchpad { on: false }, shows: Shows::Word("Off") };
         let (pixels, rect) = drawn(&theme, &level);
         let at = |x, y| pixel(&pixels, rect, x, y);
-        let lit = |from: i32, to: i32, colour: u32| {
-            (from..to).any(|x| (17..45).any(|y| at(x, y) == rgb(colour)))
+        let lit = |from: i32, to: i32, color: u32| {
+            (from..to).any(|x| (17..45).any(|y| at(x, y) == rgb(color)))
         };
         // The word starts where the bar would, and no track is drawn.
         assert!(lit(64, 64 + 3 * 8 + 1, 0xe8_f0fa));
@@ -514,9 +516,9 @@ mod tests {
         };
         // The battery is 34 wide, centered in the icon's box at 20.
         let row = 31;
-        for (percent, colour) in [(72, 0x57_c96b), (10, 0xf2_a33a), (5, 0xe2_6848)] {
+        for (percent, color) in [(72, 0x57_c96b), (10, 0xf2_a33a), (5, 0xe2_6848)] {
             let (pixels, rect) = charge(percent, false);
-            let wide = count(&pixels, rect, row, (17, 57), colour);
+            let wide = count(&pixels, rect, row, (17, 57), color);
             assert_eq!(
                 wide as i32,
                 (24.0 * f32::from(percent) / 100.0).round() as i32,

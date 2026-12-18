@@ -29,7 +29,9 @@
 //! it says nothing private, and sessiond locks the session in front and
 //! turns the screens off when the lid closes (ADR 1134). sessiond is the
 //! program whose end of the socket the kernel says acts for its account,
-//! `session`; the window servers are never handed a switch.
+//! `session`; the window servers are never handed a switch-only device.
+//! A device with keys as well as switches is a keyboard, tied and handed
+//! to every holder as keyboards are.
 //!
 //! inputd waits on the devices that come and go and on its socket, and
 //! on nothing else: while no device is plugged in or pulled out and no
@@ -576,24 +578,38 @@ impl Inputd {
     }
 }
 
+/// Whom the program at the other end of `stream` acts for. sessiond's
+/// account is looked up each time, since authd makes it at its start,
+/// which may come after inputd's. What cannot be told is said in the log:
+/// that program is handed no switch, and a lid it is sessiond's would
+/// go unheard.
+fn acting(stream: &UnixStream) -> Acting {
+    let peer = match file::socket_peer(&kernel::SYS, kernel::slot_of(stream)) {
+        Ok(peer) => peer,
+        Err(err) => {
+            let err = kernel::io_error(err);
+            eprintln!("inputd: cannot tell whom a program acts for: {err}; it is handed no switch");
+            return Acting::Other;
+        }
+    };
+    match users::user_by_name(accounts::SESSION) {
+        Ok(Some(sessiond)) if sessiond.uid == peer.user => Acting::Sessiond,
+        Ok(_) => Acting::Other,
+        Err(err) => {
+            eprintln!(
+                "inputd: cannot read the account {}: {err}; no program is handed a switch",
+                accounts::SESSION
+            );
+            Acting::Other
+        }
+    }
+}
+
 /// A socket listening at `path`, which any program may connect to
 /// (ADR 0713): a desktop runs as the person it is for. Only root opens
 /// the display layer's files, so a holder of the screens, which is what
 /// a program is handed the devices for, is one root or consoled(8) gave
 /// it.
-/// Whom the program at the other end of `stream` acts for. sessiond's
-/// account is looked up each time, since authd makes it at its start,
-/// which may come after inputd's.
-fn acting(stream: &UnixStream) -> Acting {
-    let Ok(peer) = file::socket_peer(&kernel::SYS, kernel::slot_of(stream)) else {
-        return Acting::Other;
-    };
-    match users::user_by_name(accounts::SESSION) {
-        Ok(Some(sessiond)) if sessiond.uid == peer.user => Acting::Sessiond,
-        _ => Acting::Other,
-    }
-}
-
 fn listen(path: &str) -> io::Result<UnixListener> {
     if let Some(dir) = Path::new(path).parent() {
         std::fs::create_dir_all(dir)?;

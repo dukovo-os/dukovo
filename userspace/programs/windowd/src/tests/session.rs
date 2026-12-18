@@ -60,9 +60,9 @@ fn ctrl_alt_t_asks_for_a_terminal_and_reaches_no_program() {
     let (mut world, program) = with_a_window("Notes");
     world.key(KEY_LEFTCTRL, true);
     world.key(KEY_LEFTALT, true);
-    assert_eq!(world.desktop.asked(), None);
+    assert_eq!(world.desktop.asked(), []);
     world.tap(KEY_T);
-    assert_eq!(world.desktop.asked(), Some(Chord::Terminal));
+    assert_eq!(world.desktop.asked(), [Chord::Terminal]);
     world.key(KEY_LEFTALT, false);
     world.key(KEY_LEFTCTRL, false);
     world.tap(KEY_A);
