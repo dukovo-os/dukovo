@@ -82,7 +82,9 @@ pub(crate) struct Sim {
     /// The parameters set, in order, with their data.
     pub lan_sets: Vec<(u8, Vec<u8>)>,
     pub refuse_lan_parameter: Option<u8>,
-    pub no_commit_write: bool,
+    /// The completion code a "commit write" is refused with, by a BMC
+    /// that has none: 0x80, or 0xCC as an iDRAC 9 answers.
+    pub commit_write_refused: Option<u8>,
     /// The data of each Chassis Identify.
     pub identifies: Vec<Vec<u8>>,
     pub identify_refused: bool,
@@ -207,7 +209,7 @@ impl Sim {
             lan,
             lan_sets: Vec::new(),
             refuse_lan_parameter: None,
-            no_commit_write: false,
+            commit_write_refused: None,
             identifies: Vec::new(),
             identify_refused: false,
             chassis_status: Some(vec![0x01, 0x00, 0x40]),
@@ -615,8 +617,13 @@ impl Sim {
         if self.refuse_boot_parameter == Some(number) {
             return vec![0xCC];
         }
-        if !self.boot.contains_key(&number) || (number == 0 && value == [2] && self.no_commit_write)
+        if number == 0
+            && value == [2]
+            && let Some(code) = self.commit_write_refused
         {
+            return vec![code];
+        }
+        if !self.boot.contains_key(&number) {
             return vec![0x80];
         }
         // The flags are five bytes, the other parameters one.
@@ -732,8 +739,11 @@ impl Sim {
                 if self.refuse_lan_parameter == Some(*number) {
                     return vec![0xCC];
                 }
-                if *number == 0 && value == [2] && self.no_commit_write {
-                    return vec![0x80];
+                if *number == 0
+                    && value == [2]
+                    && let Some(code) = self.commit_write_refused
+                {
+                    return vec![code];
                 }
                 self.lan_sets.push((*number, value.to_vec()));
                 self.lan.insert(*number, value.to_vec());

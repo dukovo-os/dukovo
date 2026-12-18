@@ -8,7 +8,7 @@
 
 use std::net::Ipv4Addr;
 
-use super::{Error, NETFN_APP, NETFN_TRANSPORT, Result, Transport, command};
+use super::{Error, NETFN_APP, NETFN_TRANSPORT, Result, Transport, command, committed};
 
 /// Get Channel Info.
 const GET_CHANNEL_INFO: u8 = 0x42;
@@ -184,14 +184,8 @@ fn in_progress(
         ));
     }
     set_parameter(link, channel, SET_IN_PROGRESS, &[SET_STARTED])?;
-    let changed = change(link).and_then(|()| {
-        // Commit write is optional: a BMC that has no use for it refuses
-        // with 0x80 or 0xC9, and the change stands.
-        match set_parameter(link, channel, SET_IN_PROGRESS, &[COMMIT_WRITE]) {
-            Err(Error::Completion(0x80 | 0xC9)) => Ok(()),
-            other => other,
-        }
-    });
+    let changed = change(link)
+        .and_then(|()| committed(set_parameter(link, channel, SET_IN_PROGRESS, &[COMMIT_WRITE])));
     // The state goes back to complete whether the change worked or not, so
     // that a failed change does not leave the settings locked; the
     // change's own error is the one to report.
@@ -363,10 +357,15 @@ mod tests {
 
     #[test]
     fn a_bmc_that_has_no_commit_write_keeps_the_change() {
-        let mut bmc = Sim::new();
-        bmc.no_commit_write = true;
-        set_dhcp(&mut bmc, 1).unwrap();
-        assert_eq!(read_lan(&mut bmc, 1).unwrap().source, IpSource::Dhcp);
+        // As a parameter it does not support, or, as an iDRAC 9 refuses
+        // it, an invalid data field.
+        for code in [0x80, 0xCC] {
+            let mut bmc = Sim::new();
+            bmc.commit_write_refused = Some(code);
+            set_dhcp(&mut bmc, 1).unwrap();
+            assert_eq!(read_lan(&mut bmc, 1).unwrap().source, IpSource::Dhcp);
+            assert_eq!(bmc.lan_sets.last(), Some(&(0, vec![0])), "0x{code:02X}");
+        }
     }
 
     #[test]

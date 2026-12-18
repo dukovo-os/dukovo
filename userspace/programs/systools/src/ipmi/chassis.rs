@@ -7,7 +7,7 @@
 //! Get and Set System Boot Options, which tell the next start where to
 //! boot from.
 
-use super::{Error, NETFN_CHASSIS, Result, Transport, command};
+use super::{Error, NETFN_CHASSIS, Result, Transport, command, committed};
 
 /// Get Chassis Status.
 const GET_CHASSIS_STATUS: u8 = 0x01;
@@ -273,12 +273,8 @@ pub(crate) fn set_boot_next(link: &mut dyn Transport, device: BootDevice) -> Res
         ));
     }
     set_boot_parameter(link, BOOT_SET_IN_PROGRESS, &[SET_STARTED])?;
-    let changed = write_boot_flags(link, flags).and_then(|()| {
-        match set_boot_parameter(link, BOOT_SET_IN_PROGRESS, &[COMMIT_WRITE]) {
-            Err(Error::Completion(0x80 | 0xC9)) => Ok(()),
-            other => other,
-        }
-    });
+    let changed = write_boot_flags(link, flags)
+        .and_then(|()| committed(set_boot_parameter(link, BOOT_SET_IN_PROGRESS, &[COMMIT_WRITE])));
     // The state goes back to complete whether the change worked or not,
     // so that a failed change does not leave the options locked.
     let finished = set_boot_parameter(link, BOOT_SET_IN_PROGRESS, &[SET_COMPLETE]);
@@ -465,9 +461,16 @@ mod tests {
 
     #[test]
     fn a_bmc_that_has_no_commit_write_keeps_the_boot_change() {
-        let mut bmc = Sim::new();
-        bmc.no_commit_write = true;
-        set_boot_next(&mut bmc, BootDevice::Cd).unwrap();
-        assert_eq!(read_boot(&mut bmc).unwrap().device, BootDevice::Cd);
+        // As a parameter it does not support, or, as an iDRAC 9 refuses
+        // it, an invalid data field; the change is then marked complete.
+        for code in [0x80, 0xCC] {
+            let mut bmc = Sim::new();
+            bmc.commit_write_refused = Some(code);
+            set_boot_next(&mut bmc, BootDevice::Setup).unwrap();
+            assert_eq!(read_boot(&mut bmc).unwrap().device, BootDevice::Setup, "0x{code:02X}");
+            assert_eq!(bmc.boot_sets.last(), Some(&(0, vec![0])), "0x{code:02X}");
+            set_boot_next(&mut bmc, BootDevice::None).unwrap();
+            assert!(!read_boot(&mut bmc).unwrap().valid, "0x{code:02X}");
+        }
     }
 }

@@ -231,6 +231,9 @@ struct SimEndpoint {
 struct SimSlot {
     port: u8,
     addressed: bool,
+    /// Set up at the default address by Address Device with BSR (the
+    /// Default state).
+    default: bool,
     route: u32,
     speed_id: u8,
     max_packet: u16,
@@ -322,6 +325,8 @@ struct State {
     resets: u32,
     commands: Vec<(u32, u8)>,
     requests: Vec<(u8, Setup)>,
+    /// The requests sent while the device was at the default address.
+    at_default: Vec<(u8, Setup)>,
     port_writes: Vec<(u8, u32)>,
     /// Each TD's TRBs' TD Size fields, with its endpoint.
     td_sizes: Vec<(u8, Vec<u32>)>,
@@ -392,6 +397,7 @@ impl State {
             resets: 0,
             commands: Vec::new(),
             requests: Vec::new(),
+            at_default: Vec::new(),
             port_writes: Vec::new(),
             td_sizes: Vec::new(),
             links_in_tds: Vec::new(),
@@ -628,6 +634,7 @@ impl State {
                     SimSlot {
                         port: 0,
                         addressed: false,
+                        default: false,
                         route: 0,
                         speed_id: 0,
                         max_packet: 0,
@@ -660,6 +667,12 @@ impl State {
                 if add != 3 || (ep0 >> 3) & 7 != 4 || dequeue & 1 == 0 || slot_ctx >> 27 != 1 {
                     return (code::PARAMETER, slot);
                 }
+                // Address Device sets up a slot in the Enabled state, and
+                // addresses one in the Default state (4.6.5).
+                let block = control & control::BSR != 0;
+                if entry.addressed || (block && entry.default) {
+                    return (code::CONTEXT_STATE, slot);
+                }
                 if !present {
                     return (code::TRANSACTION, slot);
                 }
@@ -675,7 +688,8 @@ impl State {
                     state: EpState::Running,
                     pending: None,
                 };
-                entry.addressed = control & control::BSR == 0;
+                entry.addressed = !block;
+                entry.default = block;
                 // The output slot context: the address, and the addressed
                 // state.
                 let output = State::read64(self.dcbaap + 8 * u64::from(slot));
@@ -846,6 +860,7 @@ impl State {
                 }
                 // The default state: endpoint 0 alone, no address.
                 entry.addressed = false;
+                entry.default = true;
                 entry.endpoints.clear();
                 entry.entries = 1;
                 let output = State::read64(self.dcbaap + 8 * u64::from(slot));
@@ -918,6 +933,9 @@ impl State {
                 length: (setup >> 48) as u16,
             };
             self.requests.push((slot, setup));
+            if !self.slots[&slot].addressed {
+                self.at_default.push((slot, setup));
+            }
             let data = trbs.iter().find(|t| (t.3 >> 10) & 0x3f == kind::DATA_STAGE).copied();
             let status_trb = *trbs.last().unwrap();
             let answer: Option<Vec<u8>> =
@@ -1479,27 +1497,13 @@ fn start(sim: &Arc<Sim>) -> (Xhci, TestHost) {
 /// first eight bytes of its descriptor and gives the controller its
 /// packet size.
 fn attach(xhci: &mut Xhci, host: &mut TestHost, port: u8) -> Result<Device, Error> {
-    let status = xhci.port_status(port);
-    xhci.acknowledge_port(port, status);
-    if !status.enabled() {
-        xhci.reset_port(port, false);
-        let mut status = xhci.port_status(port);
-        while !status.reset_changed() {
-            host.wait(1000);
-            status = xhci.port_status(port);
-        }
-        xhci.acknowledge_port(port, status);
-    }
-    let status = xhci.port_status(port);
-    assert!(status.enabled());
-    let speed = xhci.port_speed(port, status).unwrap();
-    let place = Place::root(port, speed, status.speed_id());
+    let place = enable(xhci, host, port);
     let mut below = Vec::new();
-    let mut device = Device::address(xhci, host, &mut alloc(&mut below), place)?;
+    let mut device = Device::address(xhci, host, &mut alloc(&mut below), place, Addressing::Now)?;
     let mut first = [0u8; 8];
     let setup = Setup::get_descriptor(descriptor::DEVICE, 0, 0, 8);
     device.control_in(xhci, host, setup, &mut first)?;
-    let max = DeviceDescriptor::parse(&first).and_then(|d| d.max_packet0(speed)).unwrap();
+    let max = DeviceDescriptor::parse(&first).and_then(|d| d.max_packet0(place.speed)).unwrap();
     device.set_max_packet(xhci, host, max)?;
     Ok(device)
 }
@@ -1700,6 +1704,39 @@ fn a_device_on_a_usb2_port_is_reset_addressed_and_read() {
 }
 
 #[test]
+fn a_device_given_its_address_later_is_read_at_the_default_address_first() {
+    let mut state = State::new();
+    state.devices[5] = Some(keyboard(3, 64));
+    let sim = Sim::new(state);
+    let (mut xhci, mut host) = start(&sim);
+    let place = enable(&mut xhci, &mut host, 6);
+    let mut below = Vec::new();
+    let mut device =
+        Device::address(&mut xhci, &mut host, &mut alloc(&mut below), place, Addressing::Later)
+            .unwrap();
+    let slot = device.slot();
+    assert!(!sim.state().slots[&slot].addressed);
+    // As Windows asks: a packet's worth of its descriptor, at the default
+    // address.
+    let mut first = [0u8; 64];
+    let setup = Setup::get_descriptor(descriptor::DEVICE, 0, 0, 64);
+    assert_eq!(device.control_in(&mut xhci, &mut host, setup, &mut first), Ok(18));
+    device.give_address(&mut xhci, &mut host).unwrap();
+    assert!(sim.state().slots[&slot].addressed);
+    assert_eq!(device.usb_address(), slot);
+    // Its ring went on where it was, at its address now.
+    let mut bytes = [0u8; 18];
+    let whole = Setup::get_descriptor(descriptor::DEVICE, 0, 0, 18);
+    assert_eq!(device.control_in(&mut xhci, &mut host, whole, &mut bytes), Ok(18));
+    assert_eq!(sim.state().at_default, [(slot, setup)]);
+    // An address is given once.
+    assert_eq!(
+        device.give_address(&mut xhci, &mut host),
+        Err(Error::Completion(code::CONTEXT_STATE))
+    );
+}
+
+#[test]
 fn a_usb3_device_needs_no_reset() {
     let mut state = State::new();
     let mut disk = keyboard(4, 9);
@@ -1832,12 +1869,32 @@ fn a_device_pulled_out_during_a_transfer_it_never_answered_fails_it_at_once() {
     assert!(sim.state().slots.is_empty());
 }
 
+/// Resets root port `port` if it is USB 2 and waits for it; returns
+/// where its device is.
+fn enable(xhci: &mut Xhci, host: &mut TestHost, port: u8) -> Place {
+    let status = xhci.port_status(port);
+    xhci.acknowledge_port(port, status);
+    if !status.enabled() {
+        xhci.reset_port(port, false);
+        let mut status = xhci.port_status(port);
+        while !status.reset_changed() {
+            host.wait(1000);
+            status = xhci.port_status(port);
+        }
+        xhci.acknowledge_port(port, status);
+    }
+    let status = xhci.port_status(port);
+    assert!(status.enabled());
+    let speed = xhci.port_speed(port, status).unwrap();
+    Place::root(port, speed, status.speed_id())
+}
+
 /// Addresses a device on `port` whatever its status says, for a port with
 /// nothing on it.
 fn attach_error(xhci: &mut Xhci, host: &mut TestHost, port: u8) -> Option<Error> {
     let place = Place::root(port, Speed::High, 3);
     let mut below = Vec::new();
-    Device::address(xhci, host, &mut alloc(&mut below), place).err()
+    Device::address(xhci, host, &mut alloc(&mut below), place, Addressing::Now).err()
 }
 
 #[test]
@@ -2377,7 +2434,9 @@ fn a_device_behind_a_hub_is_reached_by_its_route_through_the_hubs_translator() {
     let place =
         Place { root_port: 6, route: 0x3, speed: Speed::Full, speed_id: 1, tt_slot: 1, tt_port: 3 };
     let mut below = Vec::new();
-    let mut device = Device::address(&mut xhci, &mut host, &mut alloc(&mut below), place).unwrap();
+    let mut device =
+        Device::address(&mut xhci, &mut host, &mut alloc(&mut below), place, Addressing::Now)
+            .unwrap();
     {
         let s = sim.state();
         let slot = &s.slots[&device.slot()];
@@ -2389,7 +2448,8 @@ fn a_device_behind_a_hub_is_reached_by_its_route_through_the_hubs_translator() {
     // Nothing on port 4.
     let elsewhere = Place { route: 0x4, ..place };
     assert_eq!(
-        Device::address(&mut xhci, &mut host, &mut alloc(&mut below), elsewhere).err(),
+        Device::address(&mut xhci, &mut host, &mut alloc(&mut below), elsewhere, Addressing::Now)
+            .err(),
         Some(Error::Completion(code::TRANSACTION))
     );
 }

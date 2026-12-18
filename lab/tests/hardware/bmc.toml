@@ -3,12 +3,13 @@
 
 # bmc(8) on any lab machine. On one with a BMC that Dukovo reaches (the
 # R740's iDRAC), it names the BMC, lists its sensors with readings, reads
-# its event log without changing it, shows its network port and blinks the
-# identify light for a few seconds. On one with none (the OptiPlexes, and
+# its event log without changing it, shows its network port, blinks the
+# identify light for a few seconds, and sets the next start to the
+# firmware's setup and back to none, with no restart. On one with none (the OptiPlexes, and
 # QEMU without an IPMI device), it says so in one line and fails, as its
 # page says. Each answer is checked where the machine gives it, so the
 # test passes only when every command a machine can run did what it says.
-about = "bmc names the BMC, lists its sensors, event log and network port and blinks the identify light where there is a BMC, and says in one line where there is none"
+about = "bmc names the BMC, lists its sensors, event log and network port, blinks the identify light and sets the next start and back where there is a BMC, and says in one line where there is none"
 time = "3m"
 
 # A user who is no administrator is refused, or told there is no BMC.
@@ -60,3 +61,34 @@ fi
 rm -f /tmp/bmc-summary /tmp/bmc-sensors /tmp/bmc-events /tmp/bmc-events-again /tmp/bmc-lan
 '''
 expect = "events-kept"
+
+# The next start is set to the firmware's setup and back to none, with no
+# restart between, where none is set already, so that nothing the machine's
+# owner set is lost. A BMC with no "commit write" for the boot flags, as an
+# iDRAC 9, takes the change as one that has it does.
+[[step]]
+run = "sh"
+root = true
+input = '''
+verdict=good
+if [ -e /devices/ipmi0 ]; then
+  case "$(bmc boot --json)" in
+    *'"next":"none"'*)
+      bmc boot next setup > /dev/null || verdict="bmc boot next setup failed"
+      case "$(bmc boot --json)" in
+        *'"next":"setup"'*) ;;
+        *) verdict="the next start was not the setup" ;;
+      esac
+      bmc boot next none > /dev/null || verdict="bmc boot next none failed"
+      case "$(bmc boot --json)" in
+        *'"next":"none"'*) ;;
+        *) verdict="the next start was left set" ;;
+      esac
+      ;;
+    *'"next":'*) verdict="good, left as the owner set it" ;;
+    *) verdict="bmc boot failed" ;;
+  esac
+fi
+echo "next start: $verdict"
+'''
+expect = "next start: good"
