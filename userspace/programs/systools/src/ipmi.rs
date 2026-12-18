@@ -146,6 +146,18 @@ impl From<io::Error> for Error {
 /// What a command of the BMC gives, or why it did not.
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
+/// The result of a "commit write" (parameter 0, "set in progress", set to
+/// 2), which the specification makes optional, with a BMC that has none
+/// taken as done: it took each write as it came. Such a BMC refuses it as
+/// a parameter it does not support (0x80) or out of range (0xC9), or, as
+/// an iDRAC 9 does, as an invalid data field (0xCC).
+fn committed(result: Result<()>) -> Result<()> {
+    match result {
+        Err(Error::Completion(0x80 | 0xC9 | 0xCC)) => Ok(()),
+        other => other,
+    }
+}
+
 /// The words of a completion code, from table 5-2 of the specification.
 /// Codes 0x80 to 0xBE belong to the command that gave them.
 fn completion_text(code: u8) -> &'static str {
