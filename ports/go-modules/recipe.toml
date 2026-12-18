@@ -233,3 +233,75 @@ path = "go.podman.io/image/v5"
 version = "v5.42.1"
 sha256 = "636e51a2c0b600b119851996e06c364aaf31510a9560cc31f53e31c0f15a88ff"
 license = "Apache-2.0"
+
+[[module]]
+path = "charm.land/bubbletea/v2"
+version = "v2.2.0"
+sha256 = "964c0e2343389437426ed82c1ed9bca62ea1e1150377638b9c826f7f2d08bf85"
+license = "MIT"
+
+[[module]]
+path = "charm.land/bubbletea/v2"
+version = "v2.3.0"
+sha256 = "9c4475d7cc014362aac5cb4e5d2cb5896e209a85b590b172d7d4d99d02d62864"
+license = "MIT"
+
+[[module]]
+path = "github.com/AlecAivazis/survey/v2"
+version = "v2.3.7"
+sha256 = "613a49c86cab69b67fbc8fb0f0b183c23bfdc2700122330c6b53020e01ebad60"
+license = "MIT"
+
+[[module]]
+path = "github.com/charmbracelet/ultraviolet"
+version = "v0.0.0-20261204153200-39a299002c94"
+sha256 = "f23b104df7ee3a7e267fb50edd2326b12ada4ed055c962d1aa803c018cbd9234"
+license = "MIT"
+
+[[module]]
+path = "github.com/charmbracelet/x/term"
+version = "v0.2.2"
+sha256 = "0452a430f7e6882393f81ba19a70a63709960acb9743e1199a7b04d908e6b506"
+license = "MIT"
+
+[[module]]
+path = "github.com/charmbracelet/x/termios"
+version = "v0.1.1"
+sha256 = "3dd9823ed5db08d398c276e216e4150560d3a6894814c4404251b4210b22abed"
+license = "MIT"
+
+[[module]]
+path = "github.com/denisbrodbeck/machineid"
+version = "v1.0.1"
+sha256 = "7dc9917b05181a5f775bb73ef4031969bee6c2eb467b0b6a846ec52a033260da"
+license = "MIT"
+
+[[module]]
+path = "github.com/gdamore/tcell/v2"
+version = "v2.13.10"
+sha256 = "7664c451b58bb5fe7469e3dbda3711ac1d24206c13fff62f045e9e62ed1f2217"
+license = "Apache-2.0"
+
+[[module]]
+path = "github.com/gosuri/uilive"
+version = "v0.0.4"
+sha256 = "02f2bc38190a011f987af28d4dfb8cd25950197f63dd532beafc4177cca6e964"
+license = "MIT"
+
+[[module]]
+path = "github.com/olekukonko/ts"
+version = "v0.0.0-20171002115256-78ecb04241c0"
+sha256 = "b04eba3c4d1780c5c48d4ad47a6d5db2db5ee6f963e5a26f8d18dbbe70e74262"
+license = "MIT"
+
+[[module]]
+path = "github.com/sirupsen/logrus"
+version = "v1.9.3"
+sha256 = "4501f4e6b858bfdd997671fcdd2f647a3178b29b6b4d1344caa7c07517121dd0"
+license = "MIT"
+
+[[module]]
+path = "github.com/sirupsen/logrus"
+version = "v1.9.4"
+sha256 = "3847d00c5ee6948f1ff0d0120bc343c55ce852becb7720f8f08f53eecfe9e437"
+license = "MIT"

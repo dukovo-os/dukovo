@@ -1,0 +1,25 @@
+SPDX-FileCopyrightText: 2019 GitHub Inc.
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+Telemetry off until it is turned on
+
+gh sends GitHub a record of the commands it runs unless told not to.
+Dukovo's build sends nothing until its user turns it on, with `gh config
+set telemetry enabled` or GH_TELEMETRY=enabled: the default of the
+telemetry setting is disabled. GH_TELEMETRY and DO_NOT_TRACK work as
+before.
+
+diff --git a/internal/config/config.go b/internal/config/config.go
+index 2a524f6..939964f 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -1043,7 +1043,7 @@ var Options = []ConfigOption{
+ 	{
+ 		Key:           telemetryKey,
+ 		Description:   "whether telemetry is enabled, disabled, or logging",
+-		DefaultValue:  "enabled",
++		DefaultValue:  "disabled",
+ 		AllowedValues: []string{"enabled", "disabled", "log"},
+ 		CurrentValue: func(c gh.Config, hostname string) string {
+ 			return c.Telemetry().Value

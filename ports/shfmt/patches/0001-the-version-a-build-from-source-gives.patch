@@ -1,0 +1,48 @@
+SPDX-FileCopyrightText: 2016 Daniel Martí
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: BSD-3-Clause
+
+The version a build from source gives
+
+shfmt -version prints the version of its module, which a build from a
+release's source, as the catalog's, does not have: it prints (devel).
+The build gives it with -ldflags "-X main.version=v3.15.0" instead, and
+shfmt prints that when it is given.
+
+diff --git a/cmd/shfmt/main.go b/cmd/shfmt/main.go
+index 41d68c2..c87005f 100644
+--- a/cmd/shfmt/main.go
++++ b/cmd/shfmt/main.go
+@@ -120,6 +120,10 @@ var (
+ 	copyBuf = make([]byte, 32*1024)
+ )
+ 
++// version is the version a build from source gives with -ldflags "-X
++// main.version=v3.15.0": such a build has no module version to read.
++var version string
++
+ func main() {
+ 	flag.Usage = func() {
+ 		fmt.Fprint(os.Stderr, `usage: shfmt [flags] [path ...]
+@@ -171,13 +175,15 @@ For more information and to report bugs, see https://github.com/mvdan/sh.
+ 	flag.Parse()
+ 
+ 	if versionFlag.val {
+-		version := "(unknown)"
+-		if info, ok := debug.ReadBuildInfo(); ok {
+-			mod := &info.Main
+-			if mod.Replace != nil {
+-				mod = mod.Replace
++		if version == "" {
++			version = "(unknown)"
++			if info, ok := debug.ReadBuildInfo(); ok {
++				mod := &info.Main
++				if mod.Replace != nil {
++					mod = mod.Replace
++				}
++				version = mod.Version
+ 			}
+-			version = mod.Version
+ 		}
+ 		fmt.Println(version)
+ 		return

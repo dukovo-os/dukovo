@@ -1,0 +1,23 @@
+SPDX-FileCopyrightText: 2017 Denis Brodbeck
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+Dukovo keeps no machine ID: on Radix, ID and ProtectedID return an
+error, as they do where no file holds one, and a program falls back on
+what it does then.
+
+diff -ruN a/github.com_denisbrodbeck_machineid@v1.0.1/id_radix.go b/github.com_denisbrodbeck_machineid@v1.0.1/id_radix.go
+--- a/github.com_denisbrodbeck_machineid@v1.0.1/id_radix.go
++++ b/github.com_denisbrodbeck_machineid@v1.0.1/id_radix.go
+@@ -0,0 +1,11 @@
++// +build radix
++
++package machineid
++
++import "errors"
++
++// machineID returns an error: Dukovo keeps no machine ID, in a file or
++// elsewhere.
++func machineID() (string, error) {
++	return "", errors.New("Dukovo keeps no machine ID")
++}

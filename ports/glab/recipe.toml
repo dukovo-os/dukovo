@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GitLab CLI (glab), which works with GitLab's merge requests, issues,
+# pipelines, releases and repositories from the command line: a bundle of
+# the Dukovo catalog, not of the image (ADR 0370), built with Go for Radix
+# (ADR 0600). It runs the system's git (ports/git). Its manual pages, one
+# for each command, are made by its own generator, built for the build
+# machine. Patch 0001 keeps its telemetry off until its user turns it on,
+# and patch 0002 its daily check for updates, which the catalog brings.
+# Dukovo has no keyring it can reach, so glab keeps its token in its own
+# settings file, and it prints the address of a page to open instead of
+# opening it. Its command runs with the access of whoever runs it, as
+# command-line tools do.
+name = "glab"
+version = "1.140.0"
+summary = "GitLab on the command line"
+license = "MIT"
+homepage = "https://gitlab.com/gitlab-org/cli"
+depends = ["go", "go-modules"]
+
+[source]
+git = "https://gitlab.com/gitlab-org/cli.git"
+commit = "4f7fcdcd05f877a586ed541e6e19a3395c7d5c1c"
+tag = "v1.140.0"
+
+[bundle]
+id = "com.gitlab.cli.glab"
+name = "GitLab CLI"
+commands = ["glab"]
+
+# The licenses of linked modules that their files do not state in words ob
+# reads (ob(1), PORTS), each with where it is stated.
+[go-licenses]
+# coder/websocket's LICENSE.txt holds the ISC license in OpenBSD's words,
+# "copy, modify, and distribute" for "copy, modify, and/or distribute".
+"github.com/coder/websocket" = "ISC"
+# d2lang/util-go's LICENSE holds the ISC license in OpenBSD's words too.
+"github.com/d2lang/util-go" = "ISC"

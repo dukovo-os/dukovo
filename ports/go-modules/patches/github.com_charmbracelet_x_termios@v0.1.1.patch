@@ -1,0 +1,66 @@
+SPDX-FileCopyrightText: 2023 Charmbracelet, Inc
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+A terminal on Radix is Linux's to x/termios: TCGETS, TCSETS and the
+window size ioctls through golang.org/x/sys/unix. Linux's extra flags
+come from golang.org/x/sys/unix too, as Radix's syscall package lacks
+three of them.
+
+diff -ruN a/github.com_charmbracelet_x_termios@v0.1.1/syscalls_radix.go b/github.com_charmbracelet_x_termios@v0.1.1/syscalls_radix.go
+--- a/github.com_charmbracelet_x_termios@v0.1.1/syscalls_radix.go
++++ b/github.com_charmbracelet_x_termios@v0.1.1/syscalls_radix.go
+@@ -0,0 +1,14 @@
++//go:build radix
++// +build radix
++
++package termios
++
++import "golang.org/x/sys/unix"
++
++func init() {
++	allCcOpts[SWTCH] = unix.VSWTC
++	allInputOpts[IUCLC] = unix.IUCLC
++	allLineOpts[IUTF8] = unix.IUTF8
++	allLineOpts[XCASE] = unix.XCASE
++	allOutputOpts[OLCUC] = unix.OLCUC
++}
+diff -ruN a/github.com_charmbracelet_x_termios@v0.1.1/termios.go b/github.com_charmbracelet_x_termios@v0.1.1/termios.go
+--- a/github.com_charmbracelet_x_termios@v0.1.1/termios.go
++++ b/github.com_charmbracelet_x_termios@v0.1.1/termios.go
+@@ -1,5 +1,5 @@
+-//go:build darwin || netbsd || freebsd || openbsd || linux || dragonfly || solaris
+-// +build darwin netbsd freebsd openbsd linux dragonfly solaris
++//go:build darwin || netbsd || freebsd || openbsd || linux || dragonfly || solaris || radix
++// +build darwin netbsd freebsd openbsd linux dragonfly solaris radix
+ 
+ package termios
+ 
+diff -ruN a/github.com_charmbracelet_x_termios@v0.1.1/termios_other.go b/github.com_charmbracelet_x_termios@v0.1.1/termios_other.go
+--- a/github.com_charmbracelet_x_termios@v0.1.1/termios_other.go
++++ b/github.com_charmbracelet_x_termios@v0.1.1/termios_other.go
+@@ -1,5 +1,5 @@
+-//go:build darwin || netbsd || freebsd || openbsd || linux || dragonfly
+-// +build darwin netbsd freebsd openbsd linux dragonfly
++//go:build darwin || netbsd || freebsd || openbsd || linux || dragonfly || radix
++// +build darwin netbsd freebsd openbsd linux dragonfly radix
+ 
+ package termios
+ 
+diff -ruN a/github.com_charmbracelet_x_termios@v0.1.1/termios_radix.go b/github.com_charmbracelet_x_termios@v0.1.1/termios_radix.go
+--- a/github.com_charmbracelet_x_termios@v0.1.1/termios_radix.go
++++ b/github.com_charmbracelet_x_termios@v0.1.1/termios_radix.go
+@@ -0,0 +1,13 @@
++//go:build radix
++// +build radix
++
++package termios
++
++import "golang.org/x/sys/unix"
++
++const (
++	ioctlGets       = unix.TCGETS
++	ioctlSets       = unix.TCSETS
++	ioctlGetWinSize = unix.TIOCGWINSZ
++	ioctlSetWinSize = unix.TIOCSWINSZ
++)

@@ -594,6 +594,10 @@ desktop-windows kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ 
 desktop-windows kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
 desktop-windows tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
 desktop-windows userspace/programs/systools/src/signals.rs
+developer-tools ports/shfmt/ ports/git-lfs/ ports/gh/ ports/glab/ ports/go/ ports/go-modules/
+developer-tools ports/git/ tools/xtask/src/ports.rs tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs
+developer-tools userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/rdisk.rs
+developer-tools userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
 dhcp kernel/net/ userspace/posix/dhcp.c userspace/programs/systools/src/dhcp.rs
 dhcp userspace/programs/systools/src/dhcp6.rs userspace/programs/systools/src/ip.rs
 dhcp userspace/programs/systools/src/netd.rs userspace/spark/tests/services/dhcp/

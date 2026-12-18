@@ -1,0 +1,132 @@
+SPDX-FileCopyrightText: 2018 Alec Aivazis
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The terminal's settings through golang.org/x/sys/unix on Radix, whose
+programs reach the kernel through its C library: syscall.Syscall has no
+ioctl there. The three ioctl calls move into getTermios and setTermios,
+which keep them as they were on the other systems.
+
+diff -ruN a/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_ioctl.go b/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_ioctl.go
+--- a/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_ioctl.go
++++ b/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_ioctl.go
+@@ -0,0 +1,31 @@
++//go:build !windows && !radix
++// +build !windows,!radix
++
++// The terminal mode manipulation code is derived heavily from:
++// https://github.com/golang/crypto/blob/master/ssh/terminal/util.go:
++// Copyright 2011 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package terminal
++
++import (
++	"syscall"
++	"unsafe"
++)
++
++// getTermios reads the terminal's settings into term.
++func getTermios(fd uintptr, term *syscall.Termios) error {
++	if _, _, err := syscall.Syscall6(syscall.SYS_IOCTL, fd, ioctlReadTermios, uintptr(unsafe.Pointer(term)), 0, 0, 0); err != 0 {
++		return err
++	}
++	return nil
++}
++
++// setTermios gives the terminal the settings in term.
++func setTermios(fd uintptr, term *syscall.Termios) error {
++	if _, _, err := syscall.Syscall6(syscall.SYS_IOCTL, fd, ioctlWriteTermios, uintptr(unsafe.Pointer(term)), 0, 0, 0); err != 0 {
++		return err
++	}
++	return nil
++}
+diff -ruN a/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_posix.go b/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_posix.go
+--- a/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_posix.go
++++ b/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_posix.go
+@@ -14,7 +14,6 @@
+ 	"bytes"
+ 	"fmt"
+ 	"syscall"
+-	"unsafe"
+ )
+ 
+ const (
+@@ -45,7 +44,7 @@
+ 
+ // For reading runes we just want to disable echo.
+ func (rr *RuneReader) SetTermMode() error {
+-	if _, _, err := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(rr.stdio.In.Fd()), ioctlReadTermios, uintptr(unsafe.Pointer(&rr.state.term)), 0, 0, 0); err != 0 {
++	if err := getTermios(rr.stdio.In.Fd(), &rr.state.term); err != nil {
+ 		return err
+ 	}
+ 
+@@ -57,7 +56,7 @@
+ 	newState.Cc[syscall.VMIN] = 1
+ 	newState.Cc[syscall.VTIME] = 0
+ 
+-	if _, _, err := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(rr.stdio.In.Fd()), ioctlWriteTermios, uintptr(unsafe.Pointer(&newState)), 0, 0, 0); err != 0 {
++	if err := setTermios(rr.stdio.In.Fd(), &newState); err != nil {
+ 		return err
+ 	}
+ 
+@@ -65,7 +64,7 @@
+ }
+ 
+ func (rr *RuneReader) RestoreTermMode() error {
+-	if _, _, err := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(rr.stdio.In.Fd()), ioctlWriteTermios, uintptr(unsafe.Pointer(&rr.state.term)), 0, 0, 0); err != 0 {
++	if err := setTermios(rr.stdio.In.Fd(), &rr.state.term); err != nil {
+ 		return err
+ 	}
+ 	return nil
+diff -ruN a/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_radix.go b/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_radix.go
+--- a/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_radix.go
++++ b/github.com_AlecAivazis_survey_v2@v2.3.7/terminal/runereader_radix.go
+@@ -0,0 +1,46 @@
++//go:build radix
++// +build radix
++
++package terminal
++
++import (
++	"syscall"
++
++	"golang.org/x/sys/unix"
++)
++
++// getTermios reads the terminal's settings into term. Radix's programs
++// reach the kernel through its C library, where syscall.Syscall has no
++// ioctl, so the settings go through golang.org/x/sys/unix, whose Termios
++// names the speeds as the C library does.
++func getTermios(fd uintptr, term *syscall.Termios) error {
++	got, err := unix.IoctlGetTermios(int(fd), unix.TCGETS)
++	if err != nil {
++		return err
++	}
++	*term = syscall.Termios{
++		Iflag: got.Iflag,
++		Oflag: got.Oflag,
++		Cflag: got.Cflag,
++		Lflag: got.Lflag,
++		Line:  got.Line,
++		Cc:    got.Cc,
++		Ibaud: got.Ispeed,
++		Obaud: got.Ospeed,
++	}
++	return nil
++}
++
++// setTermios gives the terminal the settings in term.
++func setTermios(fd uintptr, term *syscall.Termios) error {
++	return unix.IoctlSetTermios(int(fd), unix.TCSETS, &unix.Termios{
++		Iflag:  term.Iflag,
++		Oflag:  term.Oflag,
++		Cflag:  term.Cflag,
++		Lflag:  term.Lflag,
++		Line:   term.Line,
++		Cc:     term.Cc,
++		Ispeed: term.Ibaud,
++		Ospeed: term.Obaud,
++	})
++}

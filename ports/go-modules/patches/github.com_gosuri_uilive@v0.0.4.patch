@@ -1,0 +1,56 @@
+SPDX-FileCopyrightText: 2015 Greg Osuri
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The terminal's width through golang.org/x/sys/unix on Radix, whose
+programs reach the kernel through its C library: syscall.Syscall has no
+ioctl there. go.mod names golang.org/x/sys, at a version below any a
+program selects, so that it changes no program's build list.
+
+diff -ruN a/github.com_gosuri_uilive@v0.0.4/go.mod b/github.com_gosuri_uilive@v0.0.4/go.mod
+--- a/github.com_gosuri_uilive@v0.0.4/go.mod
++++ b/github.com_gosuri_uilive@v0.0.4/go.mod
+@@ -1,3 +1,5 @@
+ module github.com/gosuri/uilive
+ 
+ go 1.10
++
++require golang.org/x/sys v0.1.0
+diff -ruN a/github.com_gosuri_uilive@v0.0.4/terminal_size.go b/github.com_gosuri_uilive@v0.0.4/terminal_size.go
+--- a/github.com_gosuri_uilive@v0.0.4/terminal_size.go
++++ b/github.com_gosuri_uilive@v0.0.4/terminal_size.go
+@@ -1,4 +1,4 @@
+-// +build !windows
++// +build !windows,!radix
+ 
+ package uilive
+ 
+diff -ruN a/github.com_gosuri_uilive@v0.0.4/terminal_size_radix.go b/github.com_gosuri_uilive@v0.0.4/terminal_size_radix.go
+--- a/github.com_gosuri_uilive@v0.0.4/terminal_size_radix.go
++++ b/github.com_gosuri_uilive@v0.0.4/terminal_size_radix.go
+@@ -0,0 +1,25 @@
++// +build radix
++
++package uilive
++
++import (
++	"os"
++
++	"golang.org/x/sys/unix"
++)
++
++// getTermSize asks the terminal for its size through golang.org/x/sys/unix:
++// Radix's programs reach the kernel through its C library, where
++// syscall.Syscall has no ioctl.
++func getTermSize() (int, int) {
++	tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
++	if err != nil {
++		return 0, 0
++	}
++	defer tty.Close()
++	size, err := unix.IoctlGetWinsize(int(tty.Fd()), unix.TIOCGWINSZ)
++	if err != nil {
++		return 0, 0
++	}
++	return int(size.Col), int(size.Row)
++}

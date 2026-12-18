@@ -1,0 +1,176 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The catalog's developer tools built with Go run on Dukovo (ADR 0600):
+//! shfmt, Git LFS, GitHub CLI and GitLab CLI. Dukovo's root is on a disk
+//! with room after it, and a second disk holds the `.dkv` files `ob ports`
+//! packed for them. Alice grows the root over the room, then installs each
+//! for herself, in her own applications folder; each command's first run
+//! asks, with a warning, whether it may run with her access, is allowed
+//! always, and says its version. shfmt rewrites a script of hers with its
+//! spaces wrong as a formatted one. In a new git repository, Git LFS
+//! tracks a kind of file; git commits one through its filter, which keeps
+//! the file in the repository's own store and commits a pointer naming its
+//! hash, and gives the file back from that store when it is checked out
+//! again. GitHub CLI says its telemetry is disabled and that she is not
+//! signed in to any host; GitLab CLI says its telemetry and its daily
+//! check for updates are off, as Dukovo builds them. The power button ends
+//! it.
+
+use super::super::*;
+use super::go_commands::shows_within;
+use super::go_toolchain::succeeds;
+
+/// The disk of bundles' label.
+const LABEL: &str = "TOOLS";
+
+/// Where Spark mounts it: the second virtio disk's name.
+const VOLUME: &str = "/volumes/vdb";
+
+/// The start of the names of the four tools' bundle files: they are on
+/// this test's disk alone ([`DEV_TOOLS_FILES`]), about 80 MiB together, so
+/// that the disks of the others stay small.
+pub(in crate::test) const BUNDLE_PREFIXES: [&str; 4] = [
+    "io.github.mvdan.shfmt-",
+    "com.git-lfs.git-lfs-",
+    "com.github.cli.gh-",
+    "com.gitlab.cli.glab-",
+];
+
+/// The bundle files, and what each command's first run prints of its
+/// version.
+const BUNDLES: &[(&str, &str, &str)] = &[
+    ("io.github.mvdan.shfmt-3.15.0.dkv", "shfmt --version", "v3.15.0"),
+    (
+        "com.git-lfs.git-lfs-3.8.1.dkv",
+        "git lfs version",
+        "git-lfs/3.8.1 (Dukovo; radix amd64; go 1.27.4; git a662a6db)",
+    ),
+    ("com.github.cli.gh-2.108.0.dkv", "gh --version", "gh version 2.108.0 (2026-01-01)"),
+    ("com.gitlab.cli.glab-1.140.0.dkv", "glab --version", "glab 1.140.0 (4f7fcdcd)"),
+];
+
+/// How long a step may take under emulation: a bundle of up to 90 MiB
+/// unpacked, or a program of that size read in at its first run.
+const SECONDS: u64 = 300;
+
+/// The hash of the file Git LFS keeps, `large file` and a newline.
+const BLOB_OID: &str = "429f3467c4c4e8362adacbf3e0bf9d5e1210cb876293612ed0af8bafe0e67541";
+
+/// Dukovo's root on a copy of the test image with 512 MiB of room after
+/// it, which the four tools, about 180 MiB unpacked, take a third of; and
+/// the bundles.
+const DISKS: &[Disk] = &[
+    Disk {
+        label: image::ROOT_LABEL,
+        kib: 512 * 1024,
+        ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+    },
+    Disk { fat: DEV_TOOLS_FILES, ..bundle_files_disk(128 * 1024, LABEL) },
+];
+
+/// The test.
+pub const CASE: Case = Case {
+    name: "developer-tools",
+    about: "the catalog's developer tools built with Go run (ADR 0600): shfmt, Git LFS, GitHub CLI and GitLab CLI, installed for one person from their .dkv files on a root grown to 1 GiB, each asking at its first run whether it may run with her access; shfmt formats a script; in a new repository Git LFS tracks *.bin, git commits a file through its filter as a pointer naming its hash, and checking it out again gives the file back from Git LFS's store; gh says its telemetry is disabled and that she is signed in to no host; glab says its telemetry and its update check are off",
+    firmware: Firmware::Uefi,
+    media: Media::Usb,
+    // As a normal boot: Spark starts the services, bundled among them.
+    cmdline: "lockdep",
+    cpus: 2,
+    memory: "1G",
+    reboot: false,
+    image: TestImage::Plain,
+    cpu_model: None,
+    qemu: &[],
+    script: developer_tools,
+    disks: DISKS,
+    second: None,
+};
+
+/// Makes the disk of bundles: the four tools' `.dkv` files.
+pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
+    make_bundle_disk(ctx, disk, path, |name| {
+        BUNDLE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+    })
+}
+
+fn developer_tools(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    owner_signs_in(vm, case)?;
+    vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
+    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
+    // The root grows over the disk's room, in use: its partition, then its
+    // Btrfs, named by a folder on it.
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
+
+    // For herself, in ~/applications; each command runs with her access,
+    // so its first run asks, with a warning, and is allowed always: git
+    // runs git-lfs for `git lfs`, as it does later for its filter.
+    for (n, &(file, version, says)) in BUNDLES.iter().enumerate() {
+        let name = format!("install{n}");
+        succeeds(vm, &name, &format!("bundle install --yes {VOLUME}/{file}"), SECONDS)?;
+        run_answering_until(vm, &format!("clear; {version}"), says, SECONDS)?;
+    }
+
+    // shfmt: a script with its spaces wrong, rewritten in place with
+    // indents of two spaces; tr shows its lines on one.
+    answer_prompt(
+        vm,
+        "$",
+        "clear; printf 'if true;then\\necho  hi\\nfi\\n' > tidy.sh; shfmt -i 2 -w tidy.sh && echo \
+         \"tidy: $(tr '\\n' '|' < tidy.sh)\"",
+    )?;
+    shows_within(vm, &["tidy: if true; then|  echo hi|fi|"], SECONDS)?;
+
+    // Git LFS: its filter set up for her, then a new repository whose .bin
+    // files it keeps. The commit holds a pointer to the file, which Git LFS
+    // keeps in .git/lfs; a checkout gives the file back from there.
+    answer_prompt(
+        vm,
+        "$",
+        "clear; git lfs install; mkdir lfs; cd lfs; git init -q; git lfs track '*.bin'",
+    )?;
+    shows_within(vm, &["Git LFS initialized.", "Tracking \"*.bin\""], SECONDS)?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; printf 'large file\\n' > blob.bin; git add .gitattributes blob.bin; git -c \
+         user.name=A -c user.email=a@a commit -q -m blob; git lfs ls-files",
+    )?;
+    shows_within(vm, &[&format!("{} * blob.bin", &BLOB_OID[..10])], SECONDS)?;
+    answer_prompt(vm, "$", "clear; git show HEAD:blob.bin")?;
+    vm.expect_screen(&[
+        "version https://git-lfs.github.com/spec/v1",
+        &format!("oid sha256:{BLOB_OID}"),
+        "size 11",
+    ])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; rm blob.bin; git checkout -q blob.bin; echo \"back: $(cat blob.bin)\"; cd",
+    )?;
+    shows_within(vm, &["back: large file"], SECONDS)?;
+
+    // GitHub CLI: telemetry is off until she turns it on, and with no
+    // token it says she is signed in nowhere, and fails.
+    answer_prompt(vm, "$", "clear; gh config get telemetry; gh auth status; echo \"gh $?\"")?;
+    shows_within(vm, &["disabled", "You are not logged into any GitHub hosts.", "gh 1"], SECONDS)?;
+
+    // GitLab CLI: telemetry and the daily check for updates, which the
+    // catalog's updates stand in for, are off until she turns them on.
+    answer_prompt(
+        vm,
+        "$",
+        "clear; echo \"glab $(glab config get telemetry) $(glab config get check_update)\"",
+    )?;
+    shows_within(vm, &["glab false false"], SECONDS)?;
+
+    vm.press_power_button()?;
+    vm.expect("spark: every service has stopped")?;
+    vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
+    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
