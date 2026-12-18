@@ -84,7 +84,7 @@ const LATER_LINES: &[&str] = &[
 ];
 
 /// The backlight of the SSDT's video bus, as the kernel names it.
-const BACKLIGHT: &str = "/sys/class/backlight/acpi_video0";
+const BACKLIGHT: &str = "/kernel/class/backlight/acpi_video0";
 
 fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Zero is never, for lock_after and for both screens' times.
@@ -151,11 +151,11 @@ fn lid(vm: &mut Vm, alice: u64) -> Result<(), String> {
     vm.expect("sessiond: the lid closed")?;
     vm.expect(&format!("sessiond: the lid locks session {alice}"))?;
     vm.expect(&format!("sessiond: session {alice} is locked"))?;
+    vm.expect(&format!("sessiond: the screens show the lock of session {alice}"))?;
     vm.expect(&format!("sessiond: took the front back from session {alice}"))?;
     vm.expect("sessiond: the lid turns the screens off")?;
     vm.press(&["esc"])?;
     vm.expect("sessiond: input turns the screens on")?;
-    vm.expect(&format!("sessiond: the screens show the lock of session {alice}"))?;
     vm.expect("sessiond: the lid opened")?;
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
     vm.expect(&format!("sessiond: session {alice} is unlocked"))?;
@@ -183,9 +183,9 @@ fn brightness(vm: &mut Vm, alice: u64) -> Result<(), String> {
         vm,
         "$",
         &format!(
-            "clear; timeout 20 sh -c 'until [ \"$(cat {BACKLIGHT}/actual_brightness)\" = 5 ]; \
-             do sleep 0.5; done'; echo \"level is $(cat {BACKLIGHT}/actual_brightness)\"; \
-             elevate brightness"
+            "clear; sh -c 'n=0; until [ \"$(cat {BACKLIGHT}/actual_brightness)\" = 5 ] || \
+             [ $n = 40 ]; do sleep 0.5; n=$((n + 1)); done'; \
+             echo \"level is $(cat {BACKLIGHT}/actual_brightness)\"; elevate brightness"
         ),
     )?;
     vm.expect_screen(&["level is 5", "89%"])
