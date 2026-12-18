@@ -41,10 +41,13 @@ a later change) and to hear the keys. It must not wait for the firmware:
   `max_brightness`, `brightness` (the level last set) and
   `actual_brightness` (what the hardware says; the read fails when it
   does not say).
-- **The device file** `/devices/backlight/NAME` is root's, mode 0600,
-  and takes the `control` request BACKLIGHT_SET (`abi/backlight.ridl`)
-  from a caller that holds it with the write right: root, and a service
-  whose service file grants the path. The request returns at once. It
+- **The device file** `/devices/backlight/NAME` is root's and the
+  display group's, mode 0660 (amended 2026-12-18: it was root's alone,
+  mode 0600; the group's one member is sessiond's account, as for the
+  display's control file, ADR 1120), and takes the `control` request
+  BACKLIGHT_SET (`abi/backlight.ridl`) from a caller that holds it with
+  the write right: root, and a service whose service file grants the
+  path. The request returns at once. It
   stores the level in one word, so that a later request replaces one not
   yet written, and wakes the ACPI notify thread, which writes it after
   its round of uACPI's work. Writes are one at a time, no lock is held
@@ -105,6 +108,18 @@ a later change) and to hear the keys. It must not wait for the firmware:
 - Whatever changes the level behind the kernel's back (the firmware on a
   key) shows in `actual_brightness` and not in `brightness`, so the
   service that sets the level reads `actual_brightness` first.
+- sessiond owns the brightness (amended 2026-12-18, Phase 22a's step
+  L2b). It takes the one backlight in the class, steps it in 16 steps on
+  a square curve, so that the steps look even, never below 1 percent of
+  `max_brightness` for a firmware backlight and 5 percent for a raw one,
+  which may turn the panel off; it trusts the level it set for a second
+  before it reads `actual_brightness` again, since the kernel writes it
+  later; it saves the level two seconds after the last change in
+  `/system/state/sessiond/backlight` and sets it again at its first start
+  after boot; and it dims the panel to 30 percent of the level 15 seconds
+  before idle turns the screens off, and back on input. The brightness
+  keys reach it whoever is in front: windowd asks it for a step on the
+  screen link, and `brightness` asks on its socket.
 - A PCH family whose controller works differently, or a machine whose
   firmware leaves the PWM off, has no native backlight and, without ACPI
   video that works, none at all; `backlight=video` or a graphics driver

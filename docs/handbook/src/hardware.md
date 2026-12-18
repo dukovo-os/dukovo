@@ -125,7 +125,10 @@ the exact chips.
 | Built-in PS/2 keyboards | Works | i8042 |
 | PS/2 mice, with a wheel and five buttons | Works | i8042 |
 | A virtual machine's virtio keyboard, mouse and tablet | Works | virtio |
-| Touchpads and touchscreens: I2C-HID, Synaptics, Elantech and ALPS, TrackPoints | Planned | |
+| Touchpads on I2C-HID (Precision Touchpads): taps, two-finger scrolling, gestures, palm and typing rejection | Works | i2c-hid |
+| Synaptics and Elantech touchpads and TrackPoints on PS/2 | Works | i8042 |
+| ALPS touchpads and touchscreens | Planned | |
+| A laptop's lid and brightness keys | Works | acpi |
 | Fingerprint readers and the Fingerprint app | Planned | |
 
 ### Graphics and displays
@@ -137,6 +140,7 @@ the exact chips.
 | AMD Radeon, every GCN and RDNA card and APU, with Vulkan | Planned | |
 | Intel graphics from Haswell, with Vulkan and OpenGL | Planned | |
 | NVIDIA RTX 20 series and later, and older cards through NVK | Planned | |
+| A laptop panel's brightness, through the firmware (ACPI video) or Intel's panel PWM on 100 to 300 series chipsets | Works | acpi, intel-backlight |
 | Several monitors and HDR | Planned | |
 
 ### Audio
@@ -153,7 +157,8 @@ the exact chips.
 | --- | --- | --- |
 | Printers and scanners: driverless IPP Everywhere, AirPrint and eSCL, and drivers for older models | Planned | |
 | UPSes on USB (the HID power device class of APC, CyberPower, Eaton and Tripp Lite): charge, run time, and a clean shutdown when the battery is low | Works | usb-hid |
-| Hibernation, battery health and charge limits | Planned | |
+| Laptop batteries and chargers: the charge, the time left, and warnings when it runs low | Works | acpi |
+| Sleep, hibernation, battery health and charge limits | Planned | |
 
 ### Platform
 
@@ -266,7 +271,7 @@ service tag, with the two SSDs it has now in place of the factory disks.
 | Second SSD | 512 GB TEAM T253, 2.5" SATA (in place of the factory 1 TB hard disk) | AHCI driver; kept for `/shared` |
 | USB | Intel xHCI | xHCI driver |
 | Keyboard | Built-in, PS/2 (i8042) | i8042 driver |
-| Touchpad | I2C-HID (Intel Serial IO) | Planned; a USB mouse works until then |
+| Touchpad | I2C-HID (Intel Serial IO) | I2C-HID driver: taps, scrolling and gestures |
 | Wired network | Realtek RTL810xE Fast Ethernet (PCI ID `10ec:8136`) | Realtek driver |
 | Wi-Fi and Bluetooth | Qualcomm QCA9377 (Dell Wireless 1810) | After 1.0; needs closed firmware |
 | Audio | Realtek ALC3246 | HDA driver in 1.0 |

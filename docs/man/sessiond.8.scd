@@ -283,8 +283,55 @@ sets. At a text console *consoled* is in front and sessiond keeps only
 each session's lock clock: it runs from when console 7 left the front,
 and only input while console 7 is in front renews it.
 
-Dimming, the lid, the battery and the brightness keys are not done yet.
-Setting *screen-off-on-battery* has no effect.
+On battery the screens turn off after *screen-off-on-battery* (300
+seconds) instead of *screen-off*. With a backlight, the panel dims to 30
+percent of its level 15 seconds before the screens turn off, never
+brighter than it was, and the next input brings the level back.
+
+# THE LID
+
+The lid of a laptop is an input device that *inputd*(8) hands sessiond
+alone, untied, so that it is heard whoever is in front (ADR 1134). When
+it closes, sessiond says *sessiond: the lid closed* in the log, locks
+the session in front if its person's *session.lock_on_lid* is on
+(*windowd.json*(5); *sessiond: the lid locks session* _N_), and turns
+the screens off. Opening it, or a key or a click while it is closed,
+turns them on again, and the lock screen shows if the session locked.
+Every window server is told *lid closed* or *lid open*. The lid's state
+is read when *inputd* hands it over and again when its reports resume
+after a hold, so a change made meanwhile is acted on then. A machine
+started with its lid closed keeps its screens on until the lid opens and
+closes. Sleeping when the lid closes is not done.
+
+# BRIGHTNESS
+
+sessiond owns the brightness of the panel's one backlight (ADR 1135),
+_/devices/backlight/_*name*, and says which it took in the log: *sessiond:
+the brightness is* _NAME_*'s, a* _TYPE_ *backlight*. The level moves in
+16 steps on a square curve, so that the steps look even, and never below
+1 percent of the most for a *firmware* backlight or 5 percent for a
+*raw* one, which may turn the panel off. The brightness keys step it up
+and down, the cycle key steps it up and from the brightest goes back to
+the dimmest, and the zero key goes to the dimmest: at sessiond's own screens it hears the keys
+itself and shows the level near the bottom of the screen; in a session
+the window server asks (*brightness* on the link) and shows the level it
+is told. A session behind is not heard. The level is kept two seconds
+after the last change in _/system/state/sessiond/backlight_ and set
+again when sessiond first starts after a boot.
+
+# THE BATTERY
+
+sessiond reads the batteries and adapters through the library
+*hardware power* uses, when _/kernel/supply_changes_ moves and every
+minute while a battery charges or discharges (ADR 1136). The charge
+shows at the bottom right of the sign-in, lock and secure screens, and
+each window server is told it for the first line of its list of windows.
+Plugging the charger in or pulling it shows the level, *Charging* or *On
+battery*, on the screen in front, and says the words in the log
+(*sessiond: Charging, 75%*). At 10 percent the person is warned once,
+and at 5 percent again, urgently; the warnings come again only after the
+battery has charged. What to do at a critical battery is not decided
+here.
 
 # THE LINK
 
@@ -312,6 +359,21 @@ From sessiond:
 *access* _AID_ *on*|*off*
 	What was turned on at sign-in.
 
+*lid closed*, *lid open*
+	The lid moved.
+
+*level brightness*|*charging*|*battery* _PERCENT_
+	Show the on-screen level: the brightness after a step the window
+	server asked for, or the charger plugged in or pulled.
+
+*battery* [_WORDS_]
+	The battery's words for the list of windows, as *75% on battery,
+	about 2 hours left*; none on a machine without one.
+
+*battery-low* _PERCENT_ _SECONDS_|*-*
+	Warn of a low battery, with the time left if it is known; at 5
+	percent or less, urgently.
+
 From the window server:
 
 *up*
@@ -334,6 +396,10 @@ From the window server:
 
 *inhibit* _ID_ _WORDS_, *uninhibit* _ID_
 	Hold idle off, or stop holding it.
+
+*brightness up*|*down*|*cycle*|*least*
+	A brightness key was pressed. sessiond steps the level if the
+	session is in front and answers *level brightness* _PERCENT_.
 
 *sign-out ready*, *sign-out canceled*
 	The answer to *sign-out*.
@@ -385,7 +451,14 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	only that the asker is in a console login session, not that its
 	console is the one in front.
 
-*session*(1) is the command for these, and *bundled*(8) sends *updated*.
+*brightness*, *brightness up*|*down*, *brightness* _PERCENT_
+	Root, or a program in the session in front. Reads the brightness,
+	steps it, or sets it to _PERCENT_, from 0 to 100, which the least
+	level bounds. The answer is _PERCENT_ _NAME_ _TYPE_, or *no this
+	machine has no backlight Dukovo can set*.
+
+*session*(1) is the command for these, *brightness*(1) for
+*brightness*, and *bundled*(8) sends *updated*.
 
 # AFTER SESSIOND STARTS AGAIN
 
@@ -437,6 +510,15 @@ _/system/live/sessiond/screens_
 _/system/state/sessiond/access_
 	The accessibility switches of the sign-in screens.
 
+_/system/state/sessiond/backlight_
+	The backlight's name and its level, as *acpi_video0 4*.
+
+_/devices/backlight/_*name*, _/kernel/class/backlight/_*name*
+	The backlight that sessiond sets, and its levels (*radix-sysfs*(5)).
+
+_/kernel/supply_changes_, _/kernel/class/power_supply_
+	The count of the supplies' changes, and the batteries and adapters.
+
 _/system/live/consoled/display_
 	Where sessiond asks *consoled* for console 7.
 
@@ -449,6 +531,6 @@ _/system/state/pictures/_number
 
 # SEE ALSO
 
-*session*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
+*session*(1), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
 *windowd*(1), *desktop*(1), *consoled*(8), *authd*(8), *login*(1),
 *radix-display*(2), *radix-input*(2), SES-101, SES-102, SES-104

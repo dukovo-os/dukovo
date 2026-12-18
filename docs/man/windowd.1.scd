@@ -542,7 +542,8 @@ maker. With *strict* there are no taps for 500 milliseconds after typing.
 
 *The touchpad key.* KEY_TOUCHPAD_TOGGLE, F21, or Super+Ctrl+F24, as
 Windows touchpad drivers send it, turns the touchpads off, or on again,
-and shows the notice *Touchpad off* or *Touchpad on*. A mouse that comes
+and shows the level with the touchpad's icon and *Off* or *On* (*LAPTOPS*),
+which a screen reader says as *Touchpad off* or *Touchpad on*. A mouse that comes
 or goes, or a new setting, undoes what the key did. Turning the
 touchpads off lets go of any button they hold. A machine with no
 touchpad ignores the key.
@@ -555,6 +556,38 @@ push is a middle click.
 When events were lost (*SYN_DROPPED*) windowd ends what the fingers were
 doing, lets go of every key and button, and reads the fingers again from
 the device.
+
+# LAPTOPS
+
+*The level.* A small box near the bottom of the screen the pointer is
+on shows for a moment and a half: an icon, a bar and the percent, or a
+word in the bar's place. A new one takes the place of one that shows,
+and a screen reader says it. Its look is the theme's *[level]*
+(*windowd-theme*(5)).
+
+*Brightness.* The brightness keys (KEY_BRIGHTNESSUP, KEY_BRIGHTNESSDOWN,
+KEY_BRIGHTNESS_CYCLE and KEY_BRIGHTNESS_ZERO) work whatever else is
+held, and no program is given them. In a screen session windowd asks
+*sessiond*(8), which owns the brightness, for the step (*brightness up*,
+*down*, *cycle* or *least* on the link), and shows the level with the
+percent it is told. A desktop started from a console has no one to ask
+and does nothing with them.
+
+*The battery.* On a machine with a battery, the first line of the list
+of windows says the charge and what the battery is doing, as *75% on
+battery, about 2 hours left*. It is no window: the keys and the pointer
+pass over it, and a screen reader reads it with the list. Plugging the
+charger in or pulling it shows the level, *Charging* or *On battery*,
+with the charge. At 10 percent a notification from *System* says
+*Battery low:* _P_*%* and the time left; at 5 percent a critical one
+says *Battery very low:* _P_*%* and stays until it is taken away.
+sessiond decides when; windowd shows what it is told.
+
+*The lid.* sessiond locks the session and turns the screens off when
+the lid closes. windowd is told *lid closed* or *lid open* and writes
+*desktop: the lid closed* or *desktop: the lid opened* in its log; it
+does nothing more with it until a display driver can tell the built-in
+panel from other screens.
 
 # THE HELP LINE
 
@@ -857,6 +890,10 @@ screens, and it says *up* on the link, not on a pipe. It speaks to
   shows from its program's buffer. It shows a notice while *sessiond*
   says *prompt waiting*, and takes it away on *prompt none*. It passes
   *updated* on to the programs.
+- It asks *sessiond* for a brightness step when a brightness key is
+  pressed, and shows what *sessiond* says of the brightness, the
+  charger, the battery and a low battery (*level*, *battery*,
+  *battery-low*), and hears *lid closed* and *lid open* (*LAPTOPS*).
 - It asks for the screen to lock with Super+L, and for a text console
   with Ctrl+Alt+F1 to F6. *sessiond* shows the console and gives the screens
   back. Ctrl+Alt+Backspace does not end a screen session, whose person

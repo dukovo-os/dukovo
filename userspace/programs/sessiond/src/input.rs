@@ -15,7 +15,10 @@
 //! What the devices say comes out as [`Heard`]: keys as the keyboard's
 //! layout reads them, the few chords sessiond has, the brightness keys,
 //! the pointer's place and the lid. inputd hands sessiond each switch
-//! device untied, so the lid is heard whoever is in front (ADR 1134). Nothing here talks to a program, so unlike windowd's, a key
+//! device untied, so the lid is heard whoever is in front (ADR 1134);
+//! its state is read when it is handed over and again when its reports
+//! resume after a pause or a loss, and a change missed meanwhile is told
+//! then. Nothing here talks to a program, so unlike windowd's, a key
 //! that is held repeats in what is heard: the kernel's repeats of
 //! characters, Backspace and the arrows are passed on. The reading of
 //! keys ([`Keys`]), of the pointer ([`Pointer`]) and of a device's
@@ -37,7 +40,7 @@ use input::abi::{
     SYN_DROPPED, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
 };
 use input::service::{DEVICE, GONE, Inbox, REFUSED, REFUSED_FULL, Record, SOCKET};
-use input::{Control, Device};
+use input::{Control, Device, kind};
 use keymap::{Dead, Keymap, Sym};
 use radix_abi::capability::Rights;
 use screen_loan::Retry;
@@ -477,6 +480,8 @@ struct Handed {
     /// Whether an inputd that is gone handed it out. It is heard until
     /// the inputd asked in its place first speaks.
     before: bool,
+    /// Whether its lid is closed, if it is a lid.
+    lid: Option<bool>,
 }
 
 impl Handed {
@@ -486,14 +491,43 @@ impl Handed {
         // A device with no such axis, as a mouse, has no span.
         let span = |code| device.axis(code).ok().map(|axis| (axis.min, axis.max));
         let spans = [span(ABS_X), span(ABS_Y)];
+        let is_lid = device.bits(EV_SW).is_ok_and(|bits| kind::has(&bits, SW_LID));
+        let lid = is_lid.then(|| lid_closed(&device));
         Ok(Handed {
             number: record.number,
             device,
             motion: Motion::default(),
             spans,
             before: false,
+            lid,
         })
     }
+}
+
+/// Whether the lid `device` is closed, as the kernel has its switch now
+/// (INPUT_STATE). A lid whose state cannot be read is taken to be open,
+/// as the kernel takes one whose firmware does not say.
+fn lid_closed<C: Control>(device: &Device<C>) -> bool {
+    device.state(EV_SW).is_ok_and(|state| kind::has(&state, SW_LID))
+}
+
+/// Follows a lid that was `closed` through `event`, which the lid's file
+/// said next. After a pause (another program held the input) or a loss
+/// (a full queue) its reports did not come, so the kernel's state is read
+/// again with `read`; a change found so is what this returns, as the
+/// report that was not heard.
+fn missed_lid(closed: &mut bool, event: &InputEvent, read: impl FnOnce() -> bool) -> Option<Heard> {
+    match (event.kind, event.code) {
+        (EV_SW, SW_LID) => *closed = event.value != 0,
+        (EV_SYN, SYN_RESUMED | SYN_DROPPED) => {
+            let now = read();
+            if now != std::mem::replace(closed, now) {
+                return Some(Heard::Lid(now));
+            }
+        }
+        _ => {}
+    }
+    None
 }
 
 /// A copy of the description `holder` of sessiond's holder of the
@@ -742,6 +776,9 @@ impl Hearing {
         };
         for event in input::wire::events(&bytes[..read]) {
             self.event(&event, &mut handed.motion, &handed.spans, out);
+            if let Some(closed) = &mut handed.lid {
+                out.extend(missed_lid(closed, &event, || lid_closed(&handed.device)));
+            }
         }
         true
     }
@@ -994,6 +1031,24 @@ mod tests {
     }
 
     const END: InputEvent = InputEvent { time_ns: 7, kind: EV_SYN, code: SYN_REPORT, value: 0 };
+
+    #[test]
+    fn a_lid_that_moved_while_another_held_the_input_is_told_when_it_resumes() {
+        let mut closed = false;
+        let resumed = event(EV_SYN, SYN_RESUMED, 0);
+        // Its own report keeps the state and is told by the hearing.
+        assert_eq!(missed_lid(&mut closed, &event(EV_SW, SW_LID, 1), || false), None);
+        assert!(closed);
+        // Opened during a pause: told once, when it resumes.
+        assert_eq!(missed_lid(&mut closed, &resumed, || false), Some(Heard::Lid(false)));
+        assert_eq!(missed_lid(&mut closed, &resumed, || false), None);
+        // Closed while reports were lost.
+        let dropped = event(EV_SYN, SYN_DROPPED, 0);
+        assert_eq!(missed_lid(&mut closed, &dropped, || true), Some(Heard::Lid(true)));
+        // Nothing else reads the state again.
+        assert_eq!(missed_lid(&mut closed, &END, || panic!("read")), None);
+        assert!(closed);
+    }
 
     #[test]
     fn the_lid_is_told_and_another_switch_is_not_the_person() {

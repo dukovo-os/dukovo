@@ -766,9 +766,10 @@ _/kernel/class/backlight/_*name*_/type_, _max_brightness_, _brightness_, _actual
 	with _\_BQC_ or from the PWM's register, which differs when the
 	firmware changed it; it fails to read (EIO) when the hardware does not
 	say. The files are read-only, as the whole tree is: a level is set
-	through _/devices/backlight/_*name* (*radix-files*(7)), with the
-	request *BACKLIGHT_SET*, which returns at once and is written soon
-	after on the ACPI notify thread.
+	through _/devices/backlight/_*name* (*radix-files*(7)), root's and
+	the *display* group's, mode 0660, with the request *BACKLIGHT_SET*,
+	which returns at once and is written soon after on the ACPI notify
+	thread. *sessiond*(8) owns the level.
 
 _/kernel/class/typec/port_*n*_/data_role_, _power_role_, _port_type_, _power_operation_mode_
 	For each USB-C port the firmware's UCSI device (_USBC000_, through
