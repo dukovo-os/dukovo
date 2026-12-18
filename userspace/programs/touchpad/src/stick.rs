@@ -126,12 +126,13 @@ impl Stick {
     /// The button of Linux code `code` went down, or up, at `time_ns`:
     /// what it comes to is added to `acts`.
     pub fn button(&mut self, time_ns: u64, code: u16, pressed: bool, acts: &mut Vec<StickAct>) {
-        if code == BTN_MIDDLE && self.settings.middle_scroll {
-            if pressed {
+        if code == BTN_MIDDLE {
+            if pressed && self.settings.middle_scroll {
                 self.held = Some(Held { since_ns: time_ns, pushed: 0, scrolling: false });
                 return;
             }
-            if let Some(held) = self.held.take() {
+            // Held when the setting changed, it ends as it began.
+            if !pressed && let Some(held) = self.held.take() {
                 Stick::release_middle(held, time_ns, acts);
                 return;
             }
@@ -186,6 +187,18 @@ mod tests {
         let mut stick = Stick::new(Settings::default());
         assert_eq!(press(&mut stick, 0, BTN_MIDDLE, true), []);
         assert_eq!(press(&mut stick, 199 * MS, BTN_MIDDLE, false), click());
+    }
+
+    #[test]
+    fn a_middle_held_as_its_scrolling_is_turned_off_ends_as_it_began() {
+        let mut stick = Stick::new(Settings::default());
+        press(&mut stick, 0, BTN_MIDDLE, true);
+        stick.set(Settings { middle_scroll: false, ..Settings::default() });
+        assert_eq!(press(&mut stick, 100 * MS, BTN_MIDDLE, false), click());
+        assert_eq!(push(&mut stick, 5, 5), [StickAct::Move { dx: 5, dy: 5 }]);
+        // From then on the middle is a plain button.
+        assert_eq!(press(&mut stick, 200 * MS, BTN_MIDDLE, true), [click()[0]]);
+        assert_eq!(push(&mut stick, 5, 5), [StickAct::Move { dx: 5, dy: 5 }]);
     }
 
     #[test]

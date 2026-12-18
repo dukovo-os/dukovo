@@ -313,7 +313,7 @@ pub(crate) fn read() {
                     if left_out > 0 {
                         warn!(
                             "Machine check: CPU {cpu} bank {bank}: {left_out} more corrected \
-                             errors in the last {over} were left out of the log \
+                             errors in {over} were left out of the log \
                              (/kernel/ras/errors has them)"
                         );
                     }

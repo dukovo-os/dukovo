@@ -93,25 +93,46 @@ fn a_pinch_is_ctrl_with_the_wheel_and_a_ctrl_that_is_held_stays_the_person_s() {
     assert_eq!(world.told(&program), [ctrl(true), wheel(-120)]);
     world.key(KEY_LEFTCTRL, false);
     assert_eq!(world.told(&program), [ctrl(false)]);
+    // Ctrl pressed in a pinch is down already, and from then it is the
+    // person's: it goes up as they let go of it, not as the pinch ends.
+    let now = world.now();
+    world.desktop.pinch_began(now);
+    world.key(KEY_LEFTCTRL, true);
+    world.desktop.pinch_ended(now);
+    assert_eq!(world.told(&program), [ctrl(true)]);
+    world.key(KEY_LEFTCTRL, false);
+    assert_eq!(world.told(&program), [ctrl(false)]);
+    // Let go of in a pinch, it zooms no more.
+    world.key(KEY_LEFTCTRL, true);
+    let now = world.now();
+    world.desktop.pinch_began(now);
+    world.key(KEY_LEFTCTRL, false);
+    world.desktop.zoomed(now, 1);
+    world.desktop.pinch_ended(now);
+    assert_eq!(world.told(&program), [ctrl(true), ctrl(false)]);
 }
 
 #[test]
 fn three_fingers_sideways_switch_windows_and_coming_back_switches_none() {
     let mut world = World::one_screen();
-    let (first, second) = (world.program(), world.program());
+    let (first, second, third) = (world.program(), world.program(), world.program());
     shown(&mut world, &first, 3);
     shown(&mut world, &second, 4);
+    shown(&mut world, &third, 7);
     world.told(&first);
+    world.told(&second);
     // Shown, then taken back.
     swipe(&mut world, Toward::Right, &[Phase::Armed, Phase::Step { back: false }]);
     swipe(&mut world, Toward::Right, &[Phase::Step { back: true }, Phase::Canceled]);
     assert!(!world.told(&first).contains(&Heard::Active(true)));
-    // Lifted while armed, the window used before is chosen; and fast
-    // enough, it is chosen at once.
+    assert!(!world.told(&second).contains(&Heard::Active(true)));
+    // Lifted while armed, the window used before is chosen.
     swipe(&mut world, Toward::Right, &[Phase::Armed, Phase::Done]);
-    world.heard(&first, |heard| *heard == Heard::Active(true));
-    swipe(&mut world, Toward::Left, &[Phase::Done]);
     world.heard(&second, |heard| *heard == Heard::Active(true));
+    // Toward the left is the other way, to the window used longest ago;
+    // and fast enough, it is chosen at once.
+    swipe(&mut world, Toward::Left, &[Phase::Done]);
+    world.heard(&first, |heard| *heard == Heard::Active(true));
 }
 
 #[test]
@@ -125,6 +146,8 @@ fn three_fingers_down_show_the_desktop_and_up_bring_the_windows_back() {
     swipe(&mut world, Toward::Down, &[Phase::Armed, Phase::Done]);
     assert_eq!(world.colour(x, y), crate::screens::BACKGROUND);
     world.heard(&second, |heard| *heard == Heard::Active(false));
+    // Down again, with the desktop shown, keeps what is to come back.
+    swipe(&mut world, Toward::Down, &[Phase::Done]);
     // Up brings them back, the one used last in front.
     swipe(&mut world, Toward::Up, &[Phase::Done]);
     assert_ne!(world.colour(x, y), crate::screens::BACKGROUND);

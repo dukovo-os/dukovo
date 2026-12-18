@@ -21,7 +21,7 @@ person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
 neither has is as built. Neither file has to be there.
 
-Each is one JSON object of eleven groups, and in the person's own file a
+Each is one JSON object of thirteen groups, and in the person's own file a
 command (*AT SIGN-IN*):
 
 ```
@@ -53,6 +53,22 @@ command (*AT SIGN-IN*):
     "set": "dukovo",
     "size": 32,
     "color": "white"
+  },
+  "touchpad": {
+    "enabled": "on",
+    "speed": 0,
+    "tap": true,
+    "three_finger_tap": "middle",
+    "tap_drag_lock": false,
+    "click": "both",
+    "scroll_speed": 0,
+    "natural_scroll": false,
+    "palm": "normal",
+    "gestures": true
+  },
+  "trackpoint": {
+    "speed": 0,
+    "middle_scroll": true
   },
   "keyboard": {
     "repeat_delay_ms": 250,
@@ -91,7 +107,7 @@ command (*AT SIGN-IN*):
 }
 ```
 
-The example names every key of the last nine groups with the value
+The example names every key of the last eleven groups with the value
 it has as built, but for the one application in *full* and for the
 three keys of *keyboard* that follow the consoles' settings unless
 they are written (*KEYBOARD*). As built no screen has an entry and
@@ -322,6 +338,73 @@ units (*dukovo-look*(7)).
 
 A program's own picture of the pointer is shown as the program gives
 it, whatever these three say.
+
+# TOUCHPAD
+
+These keys are for the touchpads of a laptop (*windowd*(1), *TOUCHPADS*).
+The numbers a person feels are in millimeters and milliseconds, so every
+touchpad feels the same, whatever its resolution.
+
+*touchpad.enabled*
+	*"on"*, *"off"*, or *"off-with-mouse"*, which leaves the touchpads
+	off while a USB or Bluetooth mouse is plugged in. A pointing stick
+	and another pointer of the machine's own are no such mouse. *"on"*
+	as built. The touchpad key turns them the other way until a mouse
+	comes or goes or a setting changes.
+
+*touchpad.speed*
+	How fast the pointer moves under a finger, from -1 to 1: every
+	motion is 2 to this power times as far as built. 0 as built. A
+	fraction is allowed.
+
+*touchpad.tap*
+	*true*, a quick touch is a click; *false*, it is not. *true* as
+	built.
+
+*touchpad.three_finger_tap*
+	What a tap of three fingers is: *"middle"*, a middle click, or
+	*"off"*, nothing. *"middle"* as built. A tap of one finger is a left
+	click and of two a right click; four or more are nothing.
+
+*touchpad.tap_drag_lock*
+	*true*, a tap and a touch that moves holds the button until the next
+	tap; *false*, until the finger lifts. *false* as built.
+
+*touchpad.click*
+	What presses a touchpad whose whole surface is a button:
+	*"fingers"*, one finger is the left button, two the right and three
+	the middle; *"areas"*, the bottom of the surface is the buttons,
+	the right two fifths the right and the rest the left; or *"both"*,
+	two or more fingers by their number and one by its area. *"both"*
+	as built.
+
+*touchpad.scroll_speed*
+	How far two fingers scroll, from -1 to 1: 2 to this power times as
+	far as built. 0 as built. A fraction is allowed.
+
+*touchpad.natural_scroll*
+	*true* turns the direction of scrolling around, so the page
+	follows the fingers as on a phone. *false* as built.
+
+*touchpad.palm*
+	Which touches are not fingers: *"off"*, only those the touchpad
+	calls a palm; *"normal"*, those that land at the edges, while
+	typing and as a thumb; or *"strict"*, wider edges and no taps for
+	half a second after typing. *"normal"* as built.
+
+*touchpad.gestures*
+	*true*, three and four fingers swipe; *false*, they do not. *true*
+	as built.
+
+# TRACKPOINT
+
+*trackpoint.speed*
+	How fast the pointer moves under a pointing stick, from -1 to 1: 2
+	to this power times as far as built. 0 as built.
+
+*trackpoint.middle_scroll*
+	*true*, the middle button held while the stick is pushed scrolls;
+	*false*, the middle button is only a button. *true* as built.
 
 # KEYBOARD
 

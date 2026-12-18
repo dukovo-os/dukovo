@@ -62,6 +62,9 @@ pub const MS: u64 = 1_000_000;
 /// INPUT_SLOTS_MAX.
 pub const SLOTS: usize = radix_abi::input::INPUT_SLOTS_MAX as usize;
 
+// The slots of a frame's touches are kept as the bits of a u16.
+const _: () = assert!(SLOTS <= 16);
+
 /// One axis of a touchpad's surface, in the device's own units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Axis {
@@ -429,6 +432,9 @@ pub struct Engine {
     /// The button each of a clickpad's or a pad's buttons went down as,
     /// by the same bits, while it is down.
     pressed_as: [Option<Act>; 3],
+    /// Whether no frame came since the engine let go: the fingers down
+    /// in the first were not seen to land.
+    afresh: bool,
     /// Scrolling that goes on by itself.
     coast: Option<Coast>,
     /// How fast the last scroll went when its fingers lifted, in
@@ -452,6 +458,7 @@ impl Engine {
             driver: None,
             buttons: 0,
             pressed_as: [None; 3],
+            afresh: false,
             coast: None,
             flung: None,
         }
@@ -474,6 +481,12 @@ impl Engine {
     /// `time_ns`: a touch that lands just after is a hand that typed.
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
         self.palms.key(time_ns, code, pressed);
+    }
+
+    /// The laptop's own keyboard let go of its keys without saying so
+    /// key by key: events were lost, or the desktop went to the back.
+    pub fn keys_let_go(&mut self) {
+        self.palms.keys_let_go();
     }
 
     /// When [`Engine::tick`] is next due, on the monotonic clock: a
@@ -508,7 +521,7 @@ impl Engine {
     pub fn let_go(&mut self) {
         // What was typed still counts for a touch that lands next.
         let palms = std::mem::replace(&mut self.palms, Palms::new(self.settings.palm));
-        *self = Engine { palms, ..Engine::new(self.surface, self.settings) };
+        *self = Engine { palms, afresh: true, ..Engine::new(self.surface, self.settings) };
     }
 
     /// The touchpad is heard no more from `time_ns`: it was turned off.
@@ -528,12 +541,20 @@ impl Engine {
         let time_ns = frame.time_ns;
         self.taps.tick(time_ns, acts);
         self.touches.take(frame, &self.surface);
+        // Fingers down when the engine let go were not seen to land:
+        // they are no tap.
+        let unseen = std::mem::take(&mut self.afresh) && !frame.contacts.is_empty();
+        if unseen {
+            self.taps.down_unseen();
+        }
         // A finger that lands stops the view, as on a phone; the last
         // finger of the scroll lifting a frame late does not.
         if self.touches.all().iter().any(|touch| touch.fresh) {
             (self.coast, self.flung) = (None, None);
         }
+        let fingers_before = self.slots_of(Role::Finger, false);
         self.palms.classify(self.touches.all_mut(), &self.surface, time_ns);
+        let dropped = fingers_before & !self.slots_of(Role::Finger, true) != 0;
         let counted = self.touches.count(Role::Finger) + self.extra(frame);
         let pressed = frame.buttons & !self.buttons;
         let released = self.buttons & !frame.buttons;
@@ -545,13 +566,26 @@ impl Engine {
         }
         self.release(released, acts);
         self.press(pressed, frame, acts);
-        let may_tap = self.settings.tap && self.palms.taps_allowed(time_ns);
+        // A finger that lands as the pad is pressed is the click's.
+        let may_tap = self.settings.tap
+            && self.palms.taps_allowed(time_ns)
+            && frame.buttons == 0
+            && released == 0;
         let fingers = Fingers {
             count: counted,
-            all_new: counted > 0 && self.touches.count_old() == 0,
+            all_new: counted > 0 && self.touches.count_old() == 0 && !unseen,
             moved: self.touches.moved_far(tap::MOVE_MM),
+            dropped,
         };
         self.taps.take(time_ns, fingers, may_tap, &self.settings, acts);
+    }
+
+    /// The slots of the touches taken for `role`, by bit: with those
+    /// that landed in this frame if `fresh`, else without them.
+    fn slots_of(&self, role: Role, fresh: bool) -> u16 {
+        let touches = self.touches.all().iter();
+        let of = touches.filter(|touch| touch.role == role && (fresh || !touch.fresh));
+        of.fold(0, |slots, touch| slots | 1 << touch.slot)
     }
 
     /// Fingers the touchpad counts beyond those its slots hold: they
@@ -642,6 +676,9 @@ impl Engine {
     /// `counted`: what they did ends, and what they do now begins.
     fn recount(&mut self, time_ns: u64, counted: usize, acts: &mut Vec<Act>) {
         let fewer = counted < self.counted;
+        // The finger left after two moves the pointer from where it is
+        // now, not by all it moved while two were down.
+        self.motion.restart();
         let gestured = matches!(self.mode, Mode::Scrolling(_) | Mode::Pinching(_) | Mode::Spent)
             || matches!(&self.mode, Mode::Swiping(swipe) if swipe.recognized());
         self.end_mode(time_ns, fewer, acts);
@@ -667,9 +704,11 @@ impl Engine {
     /// or as others landed or a button went down.
     fn end_mode(&mut self, time_ns: u64, lifted: bool, acts: &mut Vec<Act>) {
         match std::mem::replace(&mut self.mode, Mode::Idle) {
+            // Only fingers that lifted fling the view: one that landed,
+            // or a press, ends the scroll where it is.
             Mode::Scrolling(mut scroll) => {
                 scroll.stopped(time_ns, acts);
-                self.flung = Some((time_ns, scroll.velocity()));
+                self.flung = lifted.then(|| (time_ns, scroll.velocity()));
             }
             Mode::Pinching(_) => acts.push(Act::PinchEnd),
             Mode::Swiping(mut swipe) if lifted => swipe.lifted(acts),

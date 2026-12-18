@@ -8,8 +8,8 @@
 //! [`Act::Scroll`]s, keeps to one axis until the fingers clearly leave
 //! it, and measures how fast the fingers went when they lifted.
 //! [`Coast`] is what the engine runs from that speed for programs that
-//! make no momentum of their own; any touch ends it, which the engine
-//! handles.
+//! make no momentum of their own; a finger that lands ends it, which
+//! the engine sees to.
 
 use std::collections::VecDeque;
 
@@ -182,7 +182,6 @@ impl Coast {
             return true;
         }
         // Nanoseconds of a coast are far below f64's exact range.
-        #[allow(clippy::cast_precision_loss)]
         let seconds = (now_ns - self.last_ns) as f64 / 1e9;
         let slower = (-seconds / COAST_TIME).exp();
         self.velocity = (self.velocity.0 * slower, self.velocity.1 * slower);

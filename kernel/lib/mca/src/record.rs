@@ -295,15 +295,16 @@ pub enum Log {
     Skip,
 }
 
-/// A number of minutes, which says itself as "minute" or "N minutes",
-/// for "in the last ...".
+/// The length of a window, in minutes, which says itself as "a minute"
+/// or "N minutes": the errors a line says were left out came within
+/// one, which may have ended a while before the line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Minutes(pub u32);
 
 impl fmt::Display for Minutes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            1 => f.write_str("minute"),
+            1 => f.write_str("a minute"),
             minutes => write!(f, "{minutes} minutes"),
         }
     }
@@ -589,7 +590,7 @@ mod tests {
         // A minute after the first error, the window starts again.
         assert_eq!(limit.check(7, 60 * s), Log::Line { left_out: 25, over: Minutes(1) });
         assert_eq!(limit.check(7, 61 * s), LINE);
-        assert_eq!(std::format!("{} and {}", Minutes(1), Minutes(64)), "minute and 64 minutes");
+        assert_eq!(std::format!("{} and {}", Minutes(1), Minutes(64)), "a minute and 64 minutes");
     }
 
     #[test]

@@ -1407,6 +1407,11 @@ where
     /// windowd's, a key of the window manager's, or the key of the
     /// program that has the keyboard.
     fn keyed(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        if pressed && code == KEY_LEFTCTRL && std::mem::take(&mut self.pinch_ctrl) {
+            // The left Ctrl is down already, for a pinch: from now it is
+            // this key's, and goes up as it does.
+            return;
+        }
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
         if pressed {
             self.manager.hush(&mut self.shell);
@@ -1788,9 +1793,14 @@ where
 
     /// A pinch went `steps` steps of a tenth of its size further apart,
     /// or closer for fewer than none: each is a notch of the wheel,
-    /// away from the person for further apart, with Ctrl held.
+    /// away from the person for further apart, with Ctrl held. Once
+    /// Ctrl is let go of the pinch zooms no more, as a wheel without it
+    /// scrolls.
     pub fn zoomed(&mut self, time_ns: u64, steps: i32) {
-        self.wheel(time_ns, steps.saturating_mul(120), 0);
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        if keyboard.modifier_state().ctrl {
+            self.wheel(time_ns, steps.saturating_mul(120), 0);
+        }
     }
 
     /// The pinch ended at `time_ns`: Ctrl goes up if it went down for
@@ -1864,11 +1874,15 @@ where
     }
 
     /// Takes every window that shows off the screens, to bring back
-    /// ([`Desktop::bring_back`]).
+    /// ([`Desktop::bring_back`]). Where none shows, the desktop shows
+    /// already, and what is to be brought back stays so.
     fn show_desktop(&mut self) {
         let windows = &self.shell.windows;
         let showing = windows.listed().into_iter().map(|framed| framed.window.clone());
         let showing: Vec<Window> = showing.filter(|window| windows.showing(window)).collect();
+        if showing.is_empty() {
+            return;
+        }
         for window in &showing {
             self.shell.minimize(window);
         }

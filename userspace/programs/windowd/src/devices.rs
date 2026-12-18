@@ -38,7 +38,7 @@ use input::abi::{
     INPUT_PROP_SEMI_MT, INPUT_PROP_TOPBUTTONPAD, InputEvent, SYN_DROPPED, SYN_PAUSED, SYN_RESUMED,
 };
 use input::kind::Kinds;
-use input::service::{DEVICE, GONE, Inbox, REFUSED, REFUSED_FULL, Record, SOCKET};
+use input::service::{DEVICE, GONE, Inbox, READY, REFUSED, REFUSED_FULL, Record, SOCKET};
 use input::{Control, Device};
 use radix_abi::capability::Rights;
 use screen_loan::Retry;
@@ -115,6 +115,13 @@ struct Out {
     /// The buttons a touchpad's top strip pressed or let go, and when,
     /// which are the pointing stick's.
     stick_buttons: Vec<(u64, u16, bool)>,
+    /// Whether a keyboard let go of its keys without saying so key by
+    /// key: events were lost, or the desktop went to the back.
+    keys_let_go: bool,
+    /// Whether a touchpad's events were lost, and the pointing sticks
+    /// are to forget their held middle buttons: the desktop lets go of
+    /// every button itself.
+    sticks_let_go: bool,
 }
 
 /// One device inputd handed out.
@@ -180,9 +187,12 @@ impl Handed {
     /// plugged in where that is set: a pointer of USB or Bluetooth that
     /// is not a touchpad or a pointing stick.
     fn is_mouse(&self) -> bool {
-        self.kinds.is(Kinds::POINTER)
-            && matches!(self.feel, Feel::Plain)
-            && matches!(self.bus, BUS_USB | BUS_BLUETOOTH)
+        is_a_mouse(self.kinds, matches!(self.feel, Feel::Plain), self.bus)
+    }
+
+    /// Whether it is a touchpad.
+    fn is_pad(&self) -> bool {
+        matches!(self.feel, Feel::Touchpad(_))
     }
 
     /// Its touchpad's events and rules, if it is one.
@@ -215,6 +225,8 @@ impl Handed {
                 (EV_SYN, code @ (SYN_PAUSED | SYN_DROPPED)) => {
                     pad.engine.stop(time_ns, &mut out.acts);
                     pad.act(desktop, time_ns, out);
+                    out.stick_buttons.clear();
+                    out.sticks_let_go = true;
                     desktop.let_go(time_ns);
                     if code == SYN_DROPPED {
                         pad.frames.resync(&held(&self.device));
@@ -249,8 +261,10 @@ impl Handed {
             Feel::Plain => {
                 self.report.take(event, heard);
                 for heard in heard.drain(..) {
-                    if let Heard::Key { code, pressed } = heard {
-                        out.typed.push((time_ns, code, pressed));
+                    match heard {
+                        Heard::Key { code, pressed } => out.typed.push((time_ns, code, pressed)),
+                        Heard::LetGo => out.keys_let_go = true,
+                        _ => {}
                     }
                     tell(desktop, &self.spans, time_ns, heard);
                 }
@@ -309,15 +323,14 @@ pub struct Devices {
     /// Whether the inputd there is one that was asked again and has
     /// said nothing yet.
     again: bool,
+    /// Whether every device the inputd there had when it was asked is
+    /// handed out: it said READY. Until then the mice are not all
+    /// known, and the touchpads stay as they were.
+    settled: bool,
     /// What is set of the touchpads and the pointing sticks.
     pads: Pads,
-    /// Whether the touchpads are heard as set, with the mice that are
-    /// plugged in, when that was last looked at.
-    pads_as_set: bool,
-    /// Whether the touchpads' key turned them the other way since.
-    pads_flipped: bool,
     /// Whether the touchpads are heard.
-    pads_heard: bool,
+    pads_on: PadsOn,
 }
 
 impl Devices {
@@ -345,10 +358,9 @@ impl Devices {
             socket: socket.to_owned(),
             retry: Retry::none(),
             again: false,
+            settled: false,
             pads: Pads::default(),
-            pads_as_set: true,
-            pads_flipped: false,
-            pads_heard: true,
+            pads_on: PadsOn::new(),
         }
     }
 
@@ -409,32 +421,33 @@ impl Devices {
 
     /// Whether any touchpad is handed out.
     fn has_pads(&self) -> bool {
-        self.handed.iter().any(|handed| matches!(handed.feel, Feel::Touchpad(_)))
+        self.handed.iter().any(Handed::is_pad)
     }
 
-    /// Looks again at `now_ns` at whether the touchpads are heard: as
-    /// set, with the mice that are plugged in, unless their key turned
-    /// them the other way since. A mouse that comes or goes, or a new
-    /// setting, that changes what is set undoes what the key did.
-    /// Touchpads that are heard no more let go of what they hold.
+    /// Looks again at `now_ns` at whether the touchpads are heard, as
+    /// set and with the mice that are plugged in, once inputd has
+    /// handed out all it had. Touchpads that are heard no more let go of
+    /// what they hold.
     fn hear_pads<L: Link>(&mut self, now_ns: u64, desktop: &mut Desktop<L>)
     where
         PixmanRenderer: Bind<L::Pixels>,
     {
-        let as_set = match self.pads.heard {
-            PadsHeard::On => true,
-            PadsHeard::Off => false,
-            PadsHeard::OffWithMouse => !self.handed.iter().any(Handed::is_mouse),
-        };
-        if as_set != self.pads_as_set {
-            (self.pads_as_set, self.pads_flipped) = (as_set, false);
-        }
-        let heard = as_set != self.pads_flipped;
-        if heard == self.pads_heard {
+        if !self.settled {
             return;
         }
-        self.pads_heard = heard;
-        if !heard {
+        let mouse = self.handed.iter().any(Handed::is_mouse);
+        if let Some(on) = self.pads_on.set(as_set(self.pads.heard, mouse)) {
+            self.switch_pads(on, now_ns, desktop);
+        }
+    }
+
+    /// The touchpads are heard from `now_ns` if `on`, and otherwise no
+    /// more: they let go of what they hold.
+    fn switch_pads<L: Link>(&mut self, on: bool, now_ns: u64, desktop: &mut Desktop<L>)
+    where
+        PixmanRenderer: Bind<L::Pixels>,
+    {
+        if !on {
             let mut out = Out::default();
             for pad in self.handed.iter_mut().filter_map(Handed::pad) {
                 pad.engine.stop(now_ns, &mut out.acts);
@@ -443,7 +456,7 @@ impl Devices {
             self.stick_buttons(desktop, &mut out);
         }
         if self.has_pads() {
-            let now = if heard { "heard" } else { "not heard" };
+            let now = if on { "heard" } else { "not heard" };
             eprintln!("desktop: the touchpads are {now}");
         }
     }
@@ -458,9 +471,32 @@ impl Devices {
         if !self.has_pads() {
             return;
         }
-        self.pads_flipped = !self.pads_flipped;
-        self.hear_pads(now_ns, desktop);
-        desktop.pads_turned(now_ns, self.pads_heard);
+        if let Some(on) = self.pads_on.flip() {
+            self.switch_pads(on, now_ns, desktop);
+        }
+        desktop.pads_turned(now_ns, self.pads_on.on);
+    }
+
+    /// Lets go at `now_ns` of the devices `goes` picks, which are gone:
+    /// what a touchpad's fingers were doing ends and the buttons it holds
+    /// go up, as if it were turned off.
+    fn let_go_of<L: Link>(
+        &mut self,
+        now_ns: u64,
+        desktop: &mut Desktop<L>,
+        goes: impl Fn(&Handed) -> bool,
+    ) where
+        PixmanRenderer: Bind<L::Pixels>,
+    {
+        let mut out = Out::default();
+        for handed in self.handed.iter_mut().filter(|handed| goes(handed)) {
+            if let Some(pad) = handed.pad() {
+                pad.engine.stop(now_ns, &mut out.acts);
+                pad.act(desktop, now_ns, &mut out);
+            }
+        }
+        self.handed.retain(|handed| !goes(handed));
+        self.stick_buttons(desktop, &mut out);
     }
 
     /// Tells the pointing stick's rules of the buttons in `out` that a
@@ -491,13 +527,9 @@ impl Devices {
     /// touchpad is and by the same maker.
     fn built_in(&self, at: usize) -> bool {
         let Some(keyboard) = self.handed.get(at) else { return false };
-        let beside = |pad: &Handed| {
-            matches!(pad.feel, Feel::Touchpad(_))
-                && (pad.bus, pad.vendor) == (keyboard.bus, keyboard.vendor)
-                && pad.vendor != 0
-        };
+        let pads = self.handed.iter().filter(|pad| matches!(pad.feel, Feel::Touchpad(_)));
         keyboard.kinds.is(Kinds::KEYBOARD)
-            && (keyboard.bus == BUS_I8042 || self.handed.iter().any(beside))
+            && is_built_in((keyboard.bus, keyboard.vendor), pads.map(|pad| (pad.bus, pad.vendor)))
     }
 
     /// Asks inputd for the devices again, if that is due at `now_ns`.
@@ -574,8 +606,9 @@ impl Devices {
                 );
             }
             if self.handed.iter().any(|handed| handed.before) {
+                self.let_go_of(now_ns, desktop, |handed| handed.before);
                 desktop.let_go(now_ns);
-                self.handed.retain(|handed| !handed.before);
+                self.settled = false;
             }
             match (record.what, file) {
                 (DEVICE, Some(file)) if self.handed.len() < DEVICES_MAX => {
@@ -586,9 +619,12 @@ impl Devices {
                         }
                     }
                 }
-                (GONE, _) => self.handed.retain(|handed| handed.number != record.number),
-                // READY, a device beyond the most, and whatever a later
-                // inputd says.
+                (GONE, _) => {
+                    self.let_go_of(now_ns, desktop, |handed| handed.number == record.number);
+                }
+                (READY, _) => self.settled = true,
+                // A device beyond the most, and whatever a later inputd
+                // says.
                 _ => {}
             }
         }
@@ -626,6 +662,10 @@ impl Devices {
         let mut heard = Vec::new();
         let mut went = Vec::new();
         let mut out = Out::default();
+        // The keyboards first: a key that comes in the same wait as a
+        // touch is known when the touch is judged.
+        let mut wrote: Vec<usize> = wrote.into_iter().collect();
+        wrote.sort_by_key(|&at| self.handed.get(at).is_some_and(Handed::is_pad));
         for at in wrote {
             let built_in = self.built_in(at);
             let Some(handed) = self.handed.get_mut(at) else { continue };
@@ -641,16 +681,32 @@ impl Devices {
                 }
             };
             for event in input::wire::events(&bytes[..read]) {
-                handed.take(&event, self.pads_heard, desktop, &mut heard, &mut out);
+                handed.take(&event, self.pads_on.on, desktop, &mut heard, &mut out);
             }
-            for (time_ns, code, pressed) in out.typed.drain(..).filter(|_| built_in) {
-                for pad in self.handed.iter_mut().filter_map(Handed::pad) {
+            let keys_let_go = std::mem::take(&mut out.keys_let_go);
+            for pad in self.handed.iter_mut().filter_map(Handed::pad).filter(|_| built_in) {
+                for &(time_ns, code, pressed) in &out.typed {
                     pad.engine.key(time_ns, code, pressed);
+                }
+                if keys_let_go {
+                    pad.engine.keys_let_go();
+                }
+            }
+            out.typed.clear();
+            if std::mem::take(&mut out.sticks_let_go) {
+                for handed in &mut self.handed {
+                    if let Feel::Stick(stick) = &mut handed.feel {
+                        stick.let_go();
+                    }
                 }
             }
             self.stick_buttons(desktop, &mut out);
         }
-        self.handed.retain(|handed| !went.contains(&handed.number));
+        if !went.is_empty() {
+            self.let_go_of(monotonic_ns(), desktop, |handed| went.contains(&handed.number));
+            // A mouse may have gone.
+            self.hear_pads(monotonic_ns(), desktop);
+        }
         if desktop.take_pads_turned() {
             self.turn_pads(monotonic_ns(), desktop);
         }
@@ -760,5 +816,131 @@ fn held(device: &Device<Reached>) -> Held {
         tools: slots(ABS_MT_TOOL_TYPE),
         slot: device.axis(ABS_MT_SLOT).map_or(0, |axis| axis.value),
         keys: device.state(EV_KEY).unwrap_or_default(),
+    }
+}
+
+/// Whether the touchpads are heard as `heard` sets, with a mouse
+/// plugged in if `mouse`.
+fn as_set(heard: PadsHeard, mouse: bool) -> bool {
+    match heard {
+        PadsHeard::On => true,
+        PadsHeard::Off => false,
+        PadsHeard::OffWithMouse => !mouse,
+    }
+}
+
+/// Whether a device of `kinds` on `bus` is a mouse that turns the
+/// touchpads off where that is set: a pointer of USB or Bluetooth, read
+/// `plain`ly, as no touchpad or pointing stick is.
+fn is_a_mouse(kinds: Kinds, plain: bool, bus: u16) -> bool {
+    kinds.is(Kinds::POINTER) && plain && matches!(bus, BUS_USB | BUS_BLUETOOTH)
+}
+
+/// Whether a keyboard on `bus` by `vendor` is the machine's own, beside
+/// touchpads on the buses and by the vendors `pads` names: one of the
+/// PS/2 controller, or one connected as a touchpad is and by its maker.
+fn is_built_in((bus, vendor): (u16, u16), mut pads: impl Iterator<Item = (u16, u16)>) -> bool {
+    bus == BUS_I8042 || (vendor != 0 && pads.any(|pad| pad == (bus, vendor)))
+}
+
+/// Whether the touchpads are heard: as set, unless their key turned
+/// them the other way since what is set last changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PadsOn {
+    /// Whether they are heard as set, with the mice there are.
+    as_set: bool,
+    /// Whether the key turned them the other way since.
+    flipped: bool,
+    /// Whether they are heard.
+    on: bool,
+}
+
+impl PadsOn {
+    /// Heard, as is built.
+    const fn new() -> PadsOn {
+        PadsOn { as_set: true, flipped: false, on: true }
+    }
+
+    /// What is set, with the mice there are, comes to `as_set`: a
+    /// change undoes what the key did. Returns whether the touchpads are
+    /// heard, if that changed.
+    fn set(&mut self, as_set: bool) -> Option<bool> {
+        if as_set != self.as_set {
+            (self.as_set, self.flipped) = (as_set, false);
+        }
+        self.look()
+    }
+
+    /// The key was pressed: the other way. Returns whether the
+    /// touchpads are heard, as that changed.
+    fn flip(&mut self) -> Option<bool> {
+        self.flipped = !self.flipped;
+        self.look()
+    }
+
+    /// Whether the touchpads are heard, if that changed.
+    fn look(&mut self) -> Option<bool> {
+        let on = self.as_set != self.flipped;
+        (on != self.on).then(|| {
+            self.on = on;
+            on
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use input::abi::BUS_I2C;
+
+    use super::*;
+
+    #[test]
+    fn a_mouse_that_turns_the_touchpads_off_is_a_plain_pointer_of_usb_or_bluetooth() {
+        assert!(is_a_mouse(Kinds::POINTER, true, BUS_USB));
+        assert!(is_a_mouse(Kinds::POINTER, true, BUS_BLUETOOTH));
+        // A pointer of the machine's own, a pointing stick, a touchpad
+        // read as one, and a keyboard.
+        assert!(!is_a_mouse(Kinds::POINTER, true, BUS_I8042));
+        assert!(!is_a_mouse(Kinds::POINTER, false, BUS_USB));
+        assert!(!is_a_mouse(Kinds::KEYBOARD, true, BUS_USB));
+    }
+
+    #[test]
+    fn the_machine_s_own_keyboard_is_the_ps2_one_or_one_beside_its_touchpad() {
+        assert!(is_built_in((BUS_I8042, 0), [].into_iter()));
+        assert!(is_built_in((BUS_I2C, 0x044e), [(BUS_I2C, 0x044e)].into_iter()));
+        assert!(!is_built_in((BUS_USB, 0x046d), [(BUS_I2C, 0x044e)].into_iter()));
+        assert!(!is_built_in((BUS_USB, 0), [(BUS_USB, 0)].into_iter()));
+    }
+
+    #[test]
+    fn the_touchpads_are_heard_as_set_until_the_key_and_a_change_undoes_the_key() {
+        assert!(as_set(PadsHeard::On, true));
+        assert!(!as_set(PadsHeard::Off, false));
+        assert!(as_set(PadsHeard::OffWithMouse, false));
+        assert!(!as_set(PadsHeard::OffWithMouse, true));
+        let mut pads = PadsOn::new();
+        assert_eq!(pads.set(true), None);
+        assert_eq!(pads.flip(), Some(false));
+        assert_eq!(pads.set(true), None, "the same setting keeps what the key did");
+        assert_eq!(pads.flip(), Some(true));
+        assert_eq!(pads.flip(), Some(false));
+        // A mouse comes: off as set, and the key's turn is undone.
+        assert_eq!(pads.set(false), None);
+        assert_eq!(pads.flip(), Some(true));
+        // It goes: on as set.
+        assert_eq!(pads.set(true), None);
+        assert_eq!(pads.flip(), Some(false));
+        assert_eq!(pads.set(false), None);
+        assert_eq!(pads.set(true), Some(true));
+    }
+
+    #[test]
+    fn a_bit_of_the_bits_is_its_code_s() {
+        let bits = [0b0000_0100, 0b0010_0000];
+        assert!(has(&bits, 2));
+        assert!(has(&bits, 13));
+        assert!(!has(&bits, 3));
+        assert!(!has(&bits, 40));
     }
 }

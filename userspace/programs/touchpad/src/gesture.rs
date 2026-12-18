@@ -122,7 +122,7 @@ impl Pinch {
 
     /// The fingers are at `at`: the zoom they have gone on to is added
     /// to `acts`.
-    #[allow(clippy::cast_possible_truncation)] // A ratio of two distances on a touchpad is far inside i32's range.
+    // A ratio of two distances on a touchpad is far inside i32's range.
     pub fn moved(&mut self, at: [Place; 2], acts: &mut Vec<Act>) {
         let steps = ((distance(at) / self.began).ln() / ZOOM_NOTCH.ln()).trunc() as i32;
         if steps != self.sent {
@@ -238,7 +238,7 @@ impl Swipe {
 
     /// The armed swipe, which has gone `steps` whole [`SWIPE_ARM_MM`]
     /// past its first, is `along` millimeters along.
-    #[allow(clippy::cast_possible_truncation)] // A touchpad is a few hundred millimeters across.
+    // A touchpad is a few hundred millimeters across.
     fn step(&mut self, steps: i32, along: f64, acts: &mut Vec<Act>) {
         let now = ((along / SWIPE_ARM_MM).floor() as i32 - 1).max(0);
         for _ in steps..now {
@@ -256,7 +256,6 @@ impl Swipe {
         let Some(&(since_ns, from)) = self.recent.front() else { return Place::default() };
         let elapsed_ns = time_ns.saturating_sub(since_ns).max(SHORTEST_TIME_NS);
         // Nanoseconds of a frame's span are far below f64's exact range.
-        #[allow(clippy::cast_precision_loss)]
         let seconds = elapsed_ns as f64 / 1e9;
         let moved = middle.minus(from);
         Place { x: moved.x / seconds, y: moved.y / seconds }

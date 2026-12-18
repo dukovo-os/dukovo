@@ -102,9 +102,10 @@ impl Frames {
                 // go to the last one, which they cannot harm more.
                 self.slot = usize::try_from(value).map_or(0, |slot| slot.min(SLOTS - 1));
             }
-            (EV_ABS, ABS_MT_TRACKING_ID) => {
-                *slot = if value < 0 { EMPTY } else { Slot { id: value, ..*slot } };
-            }
+            // A slot keeps its place and tool when its finger lifts, as
+            // the device does: it says again only what changes, so the
+            // next finger in the slot may land where the last lifted.
+            (EV_ABS, ABS_MT_TRACKING_ID) => slot.id = value.max(-1),
             (EV_ABS, ABS_MT_POSITION_X) => slot.x = value,
             (EV_ABS, ABS_MT_POSITION_Y) => slot.y = value,
             (EV_ABS, ABS_MT_TOOL_TYPE) => slot.palm = value == MT_TOOL_PALM,

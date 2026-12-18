@@ -129,11 +129,18 @@ impl Palms {
         self.last_key_ns = Some(time_ns);
     }
 
+    /// The keyboard's keys were let go without being heard to go up:
+    /// events were lost, or the desktop went to the back. No modifier
+    /// is held any more.
+    pub fn keys_let_go(&mut self) {
+        self.held = [false; MODIFIERS.len()];
+    }
+
     /// Whether a tap may click at `time_ns`: with the strict rule not
     /// just after a key.
     #[must_use]
     pub fn taps_allowed(&self, time_ns: u64) -> bool {
-        let typed = self.last_key_ns.is_some_and(|last| time_ns.saturating_sub(last) <= NO_TAP_NS);
+        let typed = self.since_key(time_ns).is_some_and(|since| since <= NO_TAP_NS);
         !(self.rule == PalmRule::Strict && typed)
     }
 
@@ -186,7 +193,14 @@ impl Palms {
     /// Whether a touch that lands at `time_ns` is just after a key.
     fn typed_before(&self, time_ns: u64) -> bool {
         let window = if self.in_a_run { TYPING_RUN_NS } else { TYPING_NS };
-        self.last_key_ns.is_some_and(|last| time_ns.saturating_sub(last) <= window)
+        self.since_key(time_ns).is_some_and(|since| since <= window)
+    }
+
+    /// How long before `time_ns` the last key that counted went down;
+    /// none for a key after it, which windowd may read from another
+    /// device first.
+    fn since_key(&self, time_ns: u64) -> Option<u64> {
+        time_ns.checked_sub(self.last_key_ns?)
     }
 
     /// How wide each side's band is, in millimeters, if the rule has
@@ -357,6 +371,31 @@ mod tests {
         palms.classify(&mut touches, &surface, 1_100 * MS);
         typing = Touch { fresh: false, ..touches[0] };
         assert_eq!(role_of(&mut palms, typing, &surface, 5_000 * MS), Role::Typing);
+    }
+
+    #[test]
+    fn a_key_read_after_a_touch_that_landed_before_it_is_no_typing() {
+        let mut palms = Palms::new(PalmRule::Strict);
+        palms.key(1_000 * MS, KEY_A, true);
+        let surface = surface(false, false);
+        let landed_before = landed(0, 990 * MS, place(50.0, 30.0));
+        assert_eq!(role_of(&mut palms, landed_before, &surface, 990 * MS), Role::Finger);
+        assert!(palms.taps_allowed(990 * MS));
+        assert!(!palms.taps_allowed(1_400 * MS));
+    }
+
+    #[test]
+    fn a_modifier_the_keyboard_let_go_of_unheard_holds_no_more() {
+        let mut palms = Palms::new(PalmRule::Normal);
+        let surface = surface(false, false);
+        palms.key(0, KEY_LEFTCTRL, true);
+        palms.key(1_000 * MS, KEY_A, true);
+        let after = landed(0, 1_100 * MS, place(50.0, 30.0));
+        assert_eq!(role_of(&mut palms, after, &surface, 1_100 * MS), Role::Finger);
+        palms.keys_let_go();
+        palms.key(2_000 * MS, KEY_A, true);
+        let after = landed(1, 2_100 * MS, place(50.0, 30.0));
+        assert_eq!(role_of(&mut palms, after, &surface, 2_100 * MS), Role::Typing);
     }
 
     #[test]

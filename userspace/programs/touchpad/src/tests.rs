@@ -26,7 +26,6 @@ fn dell() -> Surface {
 /// A finger in `slot`, numbered `id`, at (`x`, `y`) millimeters.
 fn finger(slot: usize, id: i32, x: f64, y: f64) -> Contact {
     // Places on a 12-units-a-millimeter pad are whole units.
-    #[allow(clippy::cast_possible_truncation)]
     let unit = |mm: f64| (mm * 12.0).round() as i32;
     Contact { slot, id, x: unit(x), y: unit(y), palm: false }
 }
@@ -448,17 +447,27 @@ fn a_palm_never_counts_and_a_touch_at_the_side_that_comes_in_moves_late() {
     pad.frame(120, &[], false);
     pad.wait_until(1000 * MS);
     assert!(pad.take().is_empty());
-    // Landing 3 mm from the left edge and coming in slowly: nothing for
-    // 200 ms, then the pointer moves; no tap ever.
-    for frame in 0..=40u32 {
-        let x = 3.0 + f64::from(frame) * 0.5;
-        pad.frame(2000 + 8 * u64::from(frame), &[finger(0, 2, x, 40.0)], false);
+    // Landing 3 mm from the left edge and coming in too slowly to be a
+    // finger, 2.5 mm in 200 ms: nothing while it is in the side's 6 mm,
+    // then the pointer moves; no tap ever.
+    let at = |frame: u32| finger(0, 2, 3.0 + f64::from(frame) * 0.1, 40.0);
+    for frame in 0..=30u32 {
+        pad.frame(2000 + 8 * u64::from(frame), &[at(frame)], false);
     }
-    pad.frame(2400, &[], false);
+    assert_eq!(pad.take(), []);
+    for frame in 31..=60u32 {
+        pad.frame(2000 + 8 * u64::from(frame), &[at(frame)], false);
+    }
+    pad.frame(2500, &[], false);
     let acts = pad.take();
-    let first = acts.iter().position(|act| matches!(act, Act::Move { .. }));
-    assert!(first.is_some(), "{acts:?}");
+    assert!(acts.iter().any(|act| matches!(act, Act::Move { .. })), "{acts:?}");
     assert!(!acts.iter().any(|act| matches!(act, Act::Button { .. })));
+    // One that comes in fast enough, 5 mm in 80 ms, is a finger then.
+    for frame in 0..=20u32 {
+        let x = 3.0 + f64::from(frame) * 0.5;
+        pad.frame(3000 + 8 * u64::from(frame), &[finger(0, 3, x, 40.0)], false);
+    }
+    assert!(pad.take().iter().any(|act| matches!(act, Act::Move { .. })));
 }
 
 /// A PS/2 pad of `slots` slots, as Synaptics' and Elantech's are: 70
@@ -476,7 +485,7 @@ fn ps2(slots: usize, semi_mt: bool, top_buttons: bool) -> Surface {
 
 /// A finger on a PS/2 pad of 40 units a millimeter.
 fn at40(slot: usize, id: i32, x: f64, y: f64) -> Contact {
-    #[allow(clippy::cast_possible_truncation)] // A few thousand units.
+    // A few thousand units.
     let unit = |mm: f64| (mm * 40.0).round() as i32;
     Contact { slot, id, x: unit(x), y: unit(y), palm: false }
 }
@@ -762,8 +771,11 @@ fn the_dell_s_swipes_act_each_way() {
         (4, Toward::Right),
         (3, Toward::Up),
         (3, Toward::Down),
+        // The take holds one more three-finger swipe left after the six
+        // asked for, and a three-finger flick up too short to act.
+        (3, Toward::Left),
     ];
-    assert_eq!(said[..expected.len()], expected, "{said:?}");
+    assert_eq!(said, expected, "{said:?}");
     assert!(!acts.iter().any(|act| matches!(act, Act::Button { .. })));
 }
 
@@ -788,9 +800,13 @@ fn the_dell_s_slow_finger_moves_the_pointer_less_a_millimeter_than_its_fast_one(
 }
 
 #[test]
-fn the_dell_s_resting_thumb_and_a_tapping_finger_are_never_a_right_click() {
+fn the_dell_s_thumb_resting_above_the_thumb_zone_counts_and_its_finger_taps_nothing() {
+    // The thumb rested about 61 mm down the 77 mm pad, above its bottom
+    // 15%, so it is a finger that was down first: the other finger's
+    // taps are no taps, and nothing is a right click. The thumb rule is
+    // `a_thumb_presses_while_a_finger_drags_and_does_not_count`'s.
     let acts = played(include_str!("../recordings/thumb-click.events"), Settings::default());
-    assert!(!buttons_of(&acts).contains(&(BTN_RIGHT, true)), "{acts:?}");
+    assert_eq!(buttons_of(&acts), [], "{acts:?}");
 }
 
 #[test]
@@ -828,4 +844,122 @@ fn a_touchpad_turned_off_lets_go_of_what_it_holds() {
     assert_eq!(pad.take(), [Act::ScrollStop]);
     pad.engine.coast(2090 * MS);
     assert_eq!(pad.engine.due(), None);
+}
+
+#[test]
+fn a_finger_in_the_slot_of_one_that_lifted_lands_where_it_lands() {
+    use radix_abi::input::{
+        ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID, EV_ABS, EV_SYN, SYN_REPORT,
+    };
+    let mut frames = Frames::default();
+    let mut feed = |events: &[(u16, i32)]| {
+        let mut made = None;
+        for &(code, value) in events {
+            made = frames.take(5, EV_ABS, code, value).cloned();
+        }
+        made.or_else(|| frames.take(5, EV_SYN, SYN_REPORT, 0).cloned())
+    };
+    feed(&[(ABS_MT_TRACKING_ID, 1), (ABS_MT_POSITION_X, 100), (ABS_MT_POSITION_Y, 200)]);
+    assert_eq!(feed(&[(ABS_MT_TRACKING_ID, -1)]).unwrap().contacts, []);
+    // The device does not say again the X it holds.
+    let next = feed(&[(ABS_MT_TRACKING_ID, 2), (ABS_MT_POSITION_Y, 260)]).unwrap();
+    assert_eq!(next.contacts, [Contact { slot: 0, id: 2, x: 100, y: 260, palm: false }]);
+}
+
+#[test]
+fn a_finger_the_device_calls_a_palm_after_it_landed_taps_nothing() {
+    let mut pad = Pad::dell();
+    let touch = finger(0, 1, 50.0, 40.0);
+    pad.frame(0, &[touch], false);
+    pad.frame(8, &[Contact { palm: true, ..touch }], false);
+    pad.frame(50, &[], false);
+    pad.wait_until(500 * MS);
+    assert_eq!(pad.buttons(), []);
+    // A second tap's finger that turns out a palm ends the first.
+    tap(&mut pad, 1000, 1, 50);
+    let again = finger(0, 9, 50.0, 40.0);
+    pad.frame(1100, &[again], false);
+    pad.frame(1108, &[Contact { palm: true, ..again }], false);
+    pad.frame(1150, &[], false);
+    pad.wait_until(2000 * MS);
+    assert_eq!(pad.buttons(), [LEFT, LEFT_UP]);
+}
+
+#[test]
+fn a_tap_beside_a_thumb_that_says_nothing_for_long_still_clicks() {
+    let mut pad = Pad::dell();
+    // The thumb rests in the bottom 15% and the pad sends no frame for
+    // it while it is still.
+    let thumb = finger(1, 5, 35.0, 72.0);
+    pad.frame(0, &[thumb], false);
+    pad.frame(300, &[thumb, finger(0, 6, 40.0, 30.0)], false);
+    pad.frame(380, &[thumb], false);
+    pad.wait_until(700 * MS);
+    assert_eq!(pad.buttons(), [LEFT, LEFT_UP]);
+}
+
+#[test]
+fn a_finger_that_lands_as_the_pad_is_pressed_clicks_once() {
+    let mut pad = Pad::dell();
+    let touch = finger(0, 1, 30.0, 40.0);
+    pad.frame(0, &[touch], true);
+    pad.frame(60, &[touch], false);
+    pad.frame(100, &[], false);
+    pad.wait_until(500 * MS);
+    assert_eq!(pad.buttons(), [LEFT, LEFT_UP]);
+}
+
+#[test]
+fn a_finger_that_lands_on_a_scroll_ends_it_where_it_is() {
+    let mut pad = Pad::dell();
+    for frame in 0..=10_u32 {
+        let y = 30.0 + 2.0 * f64::from(frame);
+        let at = [finger(0, 1, 30.0, y), finger(1, 2, 42.0, y)];
+        pad.frame(8 * u64::from(frame), &at, false);
+    }
+    let y = 50.0;
+    let three = [finger(0, 1, 30.0, y), finger(1, 2, 42.0, y), finger(2, 3, 54.0, y)];
+    pad.frame(88, &three, false);
+    assert!(pad.take().contains(&Act::ScrollStop));
+    pad.engine.coast(88 * MS);
+    assert_eq!(pad.engine.due(), None);
+}
+
+#[test]
+fn the_finger_left_after_two_moves_the_pointer_from_where_it_is() {
+    let mut pad = Pad::dell();
+    let rest = finger(1, 2, 60.0, 40.0);
+    // One finger moves 6 mm while another rests: neither a scroll nor a
+    // pinch, and the pointer stays.
+    for frame in 0..=12_u32 {
+        let at = [finger(0, 1, 30.0 + 0.5 * f64::from(frame), 40.0), rest];
+        pad.frame(8 * u64::from(frame), &at, false);
+    }
+    assert_eq!(pad.take(), []);
+    // The resting one lifts; the other moves on by 0.5 mm a frame.
+    for frame in 13..=16_u32 {
+        pad.frame(
+            8 * u64::from(frame),
+            &[finger(0, 1, 30.0 + 0.5 * f64::from(frame), 40.0)],
+            false,
+        );
+    }
+    let most = pad.take().iter().fold(0.0_f64, |most, act| match act {
+        Act::Move { dx, .. } => most.max(dx.abs()),
+        _ => most,
+    });
+    assert!(most < 20.0, "a move of {most} px");
+}
+
+#[test]
+fn fingers_down_when_events_were_lost_tap_nothing() {
+    let mut pad = Pad::dell();
+    pad.frame(1000, &[finger(0, 2, 30.0, 40.0)], false);
+    pad.engine.let_go();
+    pad.frame(1010, &[finger(0, 2, 30.0, 40.0)], false);
+    pad.frame(1050, &[], false);
+    pad.wait_until(1500 * MS);
+    assert_eq!(pad.buttons(), []);
+    tap(&mut pad, 2000, 1, 50);
+    assert_eq!(pad.buttons(), [LEFT]);
 }

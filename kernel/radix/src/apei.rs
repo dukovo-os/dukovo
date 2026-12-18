@@ -818,7 +818,7 @@ fn log_line(origin: Origin, severity: Severity, log: Log, part: &Part<'_>, what:
     let Log::Line { left_out, over } = log else { return };
     if left_out > 0 {
         warn!(
-            "Hardware error: {left_out} more errors of {part} in the last {over} were left out \
+            "Hardware error: {left_out} more errors of {part} in {over} were left out \
              of the log (/kernel/ras/errors has them)"
         );
     }

@@ -369,6 +369,46 @@ Every other shape stays the built-in set's. `hot` is the point of the
 drawing that points. windowd-pointers(5) says how a drawing takes the
 pointer's color and lists every shape.
 
+## The touchpad
+
+A laptop's touchpad works as it does on other laptops. One finger moves
+the pointer. A quick tap is a click: one finger the left button, two the
+right, three the middle. Two fingers moving together scroll. Two fingers
+pulled apart or together zoom the window under the pointer. Three
+fingers sideways go through the windows, three up show the list of
+windows, three down show the desktop, and four sideways go to another
+desktop. A palm at the edge of the pad, or a hand that rests while you
+type, does not move the pointer. A TrackPoint moves the pointer, and
+scrolls while its middle button is held.
+
+A laptop's touchpad key turns the touchpad off and on again, and says so.
+Plugging in or unplugging a mouse, or changing a setting, undoes what the
+key did.
+
+To change how the touchpad feels, write its keys in
+`~/.config/windowd.json`. This one is a little faster, scrolls the other
+way, needs two fingers to tell a right click from a left one, turns the
+touchpad off while a USB mouse is plugged in, and keeps the three-finger
+gestures off:
+
+```
+{
+  "touchpad": {
+    "speed": 0.25,
+    "natural_scroll": true,
+    "click": "fingers",
+    "enabled": "off-with-mouse",
+    "gestures": false
+  },
+  "trackpoint": { "speed": -0.5 }
+}
+```
+
+`speed` and `scroll_speed` go from -1 to 1. `tap` and `tap_drag_lock`
+are true or false, and `palm` is `"off"`, `"normal"` or `"strict"`.
+Tell a running desktop with `pkill -USR1 desktop`. windowd.json(5) lists
+every key, and windowd(1) says what each gesture does.
+
 ## Screens
 
 The desktop is on every screen that has a monitor. Until you say

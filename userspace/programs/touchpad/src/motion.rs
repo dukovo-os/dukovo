@@ -136,7 +136,6 @@ impl Motion {
         let Some(&(since_ns, from)) = self.recent.front() else { return 0.0 };
         let elapsed_ns = time_ns.saturating_sub(since_ns).max(SHORTEST_TIME_NS);
         // Nanoseconds of a frame's span are far below f64's exact range.
-        #[allow(clippy::cast_precision_loss)]
         let seconds = elapsed_ns as f64 / 1e9;
         at.minus(from).length() / seconds
     }

@@ -120,6 +120,14 @@ impl Taps {
         self.state = State::Dead;
     }
 
+    /// Fingers are down that were not seen to land, as after events
+    /// were lost: they are no tap.
+    pub fn down_unseen(&mut self) {
+        if self.held().is_none() {
+            self.state = State::Dead;
+        }
+    }
+
     /// The button a tap holds down, if one does.
     fn held(&self) -> Option<u16> {
         match self.state {
@@ -145,8 +153,15 @@ impl Taps {
         settings: &Settings,
         acts: &mut Vec<Act>,
     ) {
-        let Fingers { count, all_new, moved } = fingers;
+        let Fingers { count, all_new, moved, dropped } = fingers;
         let lifted = count == 0;
+        // A tap's time runs out while nothing moves too: a finger that
+        // lands after a still thumb's long quiet may start the next.
+        if let State::Touching { began_ns, .. } = self.state
+            && time_ns.saturating_sub(began_ns) > TAP_NS
+        {
+            self.state = State::Dead;
+        }
         self.state = match self.state {
             State::Idle | State::Dead if all_new => {
                 if may_tap {
@@ -155,11 +170,9 @@ impl Taps {
                     State::Dead
                 }
             }
-            State::Touching { began_ns, .. }
-                if moved || time_ns.saturating_sub(began_ns) > TAP_NS =>
-            {
-                State::Dead
-            }
+            // A finger that stops counting without lifting, as one the
+            // device calls a palm only after it landed, is no tap.
+            State::Touching { .. } if moved || dropped => State::Dead,
             State::Touching { .. } if lifted => self.tapped(time_ns, settings, acts),
             State::Touching { began_ns, most } => {
                 State::Touching { began_ns, most: most.max(count) }
@@ -173,11 +186,16 @@ impl Taps {
                 acts.push(Act::Button { code, pressed: false });
                 State::Touching { began_ns: time_ns, most: count }
             }
+            State::Again { code, .. } if dropped => {
+                acts.push(Act::Button { code, pressed: false });
+                State::Dead
+            }
             State::Again { code, began_ns } => {
                 again(code, began_ns, time_ns, fingers, settings, acts)
             }
             State::Dragging { code } if lifted => drag_lifted(code, settings, acts),
             State::Locked { code } if all_new => State::Unlocking { code, began_ns: time_ns },
+            State::Unlocking { code, .. } if dropped => State::Locked { code },
             State::Unlocking { code, began_ns } => {
                 if moved || time_ns.saturating_sub(began_ns) > TAP_NS {
                     State::Dragging { code }
@@ -218,6 +236,9 @@ pub struct Fingers {
     pub all_new: bool,
     /// Whether one has moved more than [`MOVE_MM`] since it landed.
     pub moved: bool,
+    /// Whether a touch that counted at the frame before counts no
+    /// more, though it did not lift.
+    pub dropped: bool,
 }
 
 /// A frame of `time_ns` with a finger down that landed at `began_ns`,
