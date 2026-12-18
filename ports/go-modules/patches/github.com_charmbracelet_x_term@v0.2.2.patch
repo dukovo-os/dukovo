@@ -1,0 +1,40 @@
+SPDX-FileCopyrightText: 2023 Charmbracelet, Inc
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+A terminal on Radix is Linux's to x/term: its state, raw mode and size
+through TCGETS, TCSETS and TIOCGWINSZ in golang.org/x/sys/unix.
+
+diff -ruN a/github.com_charmbracelet_x_term@v0.2.2/term_other.go b/github.com_charmbracelet_x_term@v0.2.2/term_other.go
+--- a/github.com_charmbracelet_x_term@v0.2.2/term_other.go
++++ b/github.com_charmbracelet_x_term@v0.2.2/term_other.go
+@@ -1,5 +1,5 @@
+-//go:build !aix && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !zos && !windows && !solaris && !plan9
+-// +build !aix,!darwin,!dragonfly,!freebsd,!linux,!netbsd,!openbsd,!zos,!windows,!solaris,!plan9
++//go:build !aix && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !zos && !windows && !solaris && !plan9 && !radix
++// +build !aix,!darwin,!dragonfly,!freebsd,!linux,!netbsd,!openbsd,!zos,!windows,!solaris,!plan9,!radix
+ 
+ package term
+ 
+diff -ruN a/github.com_charmbracelet_x_term@v0.2.2/term_unix.go b/github.com_charmbracelet_x_term@v0.2.2/term_unix.go
+--- a/github.com_charmbracelet_x_term@v0.2.2/term_unix.go
++++ b/github.com_charmbracelet_x_term@v0.2.2/term_unix.go
+@@ -1,5 +1,5 @@
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
+-// +build aix darwin dragonfly freebsd linux netbsd openbsd solaris zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || radix
++// +build aix darwin dragonfly freebsd linux netbsd openbsd solaris zos radix
+ 
+ package term
+ 
+diff -ruN a/github.com_charmbracelet_x_term@v0.2.2/term_unix_other.go b/github.com_charmbracelet_x_term@v0.2.2/term_unix_other.go
+--- a/github.com_charmbracelet_x_term@v0.2.2/term_unix_other.go
++++ b/github.com_charmbracelet_x_term@v0.2.2/term_unix_other.go
+@@ -1,5 +1,5 @@
+-//go:build aix || linux || solaris || zos
+-// +build aix linux solaris zos
++//go:build aix || linux || solaris || zos || radix
++// +build aix linux solaris zos radix
+ 
+ package term
+ 

@@ -630,6 +630,11 @@ const DUKUI_FILES: u8 = 65;
 /// test ([`cases::dukui_frames::make_disk`]).
 const DUKUI_FRAMES_FILES: u8 = 66;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
+/// catalog's developer tools built with Go, for the `developer-tools` test
+/// ([`cases::developer_tools::make_disk`]).
+const DEV_TOOLS_FILES: u8 = 67;
+
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
@@ -2185,6 +2190,7 @@ fn needs_packing(case: &Case) -> bool {
             BUNDLE_FILES
                 | CADDY_FILES
                 | CATALOG_SITE
+                | DEV_TOOLS_FILES
                 | GAMES_FILES
                 | GO_APPS_FILES
                 | GO_SUITE_FILES
@@ -6054,6 +6060,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == DEV_TOOLS_FILES {
+            cases::developer_tools::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == CADDY_FILES {
             cases::caddy::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6836,7 +6847,8 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 /// Linux bundles and Python's older line's, copied in with mtools. Go's
 /// bundle, about 72 MiB, is on the disks of the two runs that install it
 /// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
-/// ([`GO_APPS_FILES`]), the games' on theirs ([`GAMES_FILES`],
+/// ([`GO_APPS_FILES`]), the developer tools' on theirs
+/// ([`DEV_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`],
 /// [`MORE_GAMES_FILES`]), Ollama's, Hollama's and Open WebUI's on their
 /// tests' ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
 /// Linux base's and Node.js's on the disks of the tests that run Linux
@@ -6856,6 +6868,9 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
             && !name.starts_with(cases::hollama::BUNDLE_PREFIX)
             && !name.starts_with(cases::open_webui::BUNDLE_PREFIX)
             && !cases::containers_podman::BUNDLE_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            && !cases::developer_tools::BUNDLE_PREFIXES
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)

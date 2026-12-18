@@ -75,10 +75,10 @@ admin-move run, and the browser tests web-console/snapshots and
 web-console/move use. The four that read what any machine has are run:
 snapshots.list, backups.list, backups.ssh-key and move.find.
 
-The same goes for the Accounts' and Your account's actions but the four
-reads of what any machine has, accounts.list, accounts.list-all,
-accounts.last and account.show: the others name the account lab-made, which only their own
-tests make, take a password, which a task reads from a variable of the
+The same goes for the Accounts' and Your account's actions but the reads
+of what any machine has, such as accounts.list, accounts.list-all,
+accounts.last and account.show: the others, the read accounts.rules among
+them, name the account lab-made, which only their own tests make, take a password, which a task reads from a variable of the
 playbook that this test does not give, or change the keys, the name and
 the password of the account this test signs in with. Their tasks are the
 commands the console shows, which the boot test admin-accounts runs, and
@@ -238,11 +238,11 @@ UNDER = {"ssh.on", "ssh.off"}
 # backups.list, backups.ssh-key and move.find read what any machine has, and
 # are run.
 # The examples of the Accounts' actions name the account lab-made, which
-# accounts.add makes; those that take a password need the variable that
-# holds it; and those of Your account would change the name, the password
-# and the keys of the account that Ansible signs in with. accounts.list,
-# accounts.list-all, accounts.last and account.show read what any machine
-# has, and are run.
+# accounts.add makes, accounts.rules's too, though it only reads; those that
+# take a password need the variable that holds it; and those of Your account
+# would change the name, the password and the keys of the account that
+# Ansible signs in with. accounts.list, accounts.list-all, accounts.last and
+# account.show read what any machine has, and are run.
 # security.unblock needs an address that is blocked; private.add and
 # private.remove a device lab-phone, which private.add's undo removes first.
 # updates.apply, updates.unstage and updates.undo need a release on an update
@@ -290,7 +290,8 @@ SET_UP = {
     "move.plan", "move.stage", "move.cancel",
     "accounts.show", "accounts.add", "accounts.set", "accounts.password", "accounts.disable", "accounts.enable",
     "accounts.remove", "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset",
-    "accounts.end", "accounts.screen-end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set",
+    "accounts.end", "accounts.screen-end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules",
+    "accounts.rules-set",
     "accounts.answer", "accounts.group-add", "accounts.group-remove", "accounts.group-rename", "accounts.group-members",
     "accounts.password-policy-set",
     "account.name", "account.password", "account.key-add", "account.key-remove",

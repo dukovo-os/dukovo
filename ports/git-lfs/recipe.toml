@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Git LFS, git's extension that keeps large files on a server of their
+# own and commits pointers to them: a bundle of the Dukovo catalog, not of
+# the image (ADR 0370), built with Go for Radix (ADR 0600). git runs
+# git-lfs as a filter and as hooks (ports/git). The manual of each command,
+# which `git lfs help` prints, is built into the program by its own
+# generator, built for the build machine; its manual page is ours
+# (git-lfs.1.scd), as its own are AsciiDoc, which Dukovo has no tool for.
+# Its translations are not built in. Its command runs with the access of
+# whoever runs it, as command-line tools do.
+name = "git-lfs"
+version = "3.8.1"
+summary = "large files in git, kept on a server of their own"
+license = "MIT"
+homepage = "https://git-lfs.com"
+depends = ["go", "go-modules"]
+
+[source]
+git = "https://github.com/git-lfs/git-lfs.git"
+commit = "a662a6dbfedf706cfa9fc7a5b7bcc7ba2e2c8a65"
+tag = "v3.8.1"
+
+[bundle]
+id = "com.git-lfs.git-lfs"
+name = "Git LFS"
+commands = ["git-lfs"]

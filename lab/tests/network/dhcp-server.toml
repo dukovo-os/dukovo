@@ -22,7 +22,7 @@ host_needs = ["dhcpcd", "ip"]
 # Only a real machine on the lab network has a network a second DHCP
 # server may share: a QEMU guest's is the emulator's own.
 [[step]]
-run = "ip -4 -br addr show net0"
+run = "ip -4 -br addr show {net}"
 expect = "10.77.0."
 or_skip = "needs a real machine on the lab network"
 
@@ -36,13 +36,13 @@ ready = "dhcp lab ready"
 # The machine gives addresses from the address it has: its own network
 # file for the test, with the old one kept.
 [[step]]
-run = '''sh -c 'set -- $(ip -4 -br addr show net0); mine=$3; cp /system/settings/network /users/lab/lab-network && printf "[net0]\ndhcp = no\naddress = %s\ndhcp-server = 10.77.0.200-10.77.0.209\ndhcp-server-lease = 1m\ndhcp-server-router = none\ndhcp-server-dns = {peer}\ndhcp-server-domain = lab.test\ndhcp-server-time = {peer}\nreserve = 02:d1:ab:00:00:01 10.77.0.240 labclient\n" "$mine" > /system/settings/network && service netd reload && echo serving' '''
+run = '''sh -c 'set -- $(ip -4 -br addr show {net}); mine=$3; cp /system/settings/network /users/lab/lab-network && printf "[{net}]\ndhcp = no\naddress = %s\ndhcp-server = 10.77.0.200-10.77.0.209\ndhcp-server-lease = 1m\ndhcp-server-router = none\ndhcp-server-dns = {peer}\ndhcp-server-domain = lab.test\ndhcp-server-time = {peer}\nreserve = 02:d1:ab:00:00:01 10.77.0.240 labclient\n" "$mine" > /system/settings/network && service netd reload && echo serving' '''
 root = true
 expect = "serving"
 [[step]]
 run = "sh -c 'for i in $(seq 1 30); do log -s netd | grep -q \"giving addresses 10.77.0.200-10.77.0.209\" && break; sleep 1; done; log -s netd | grep \"giving addresses\" | tail -1'"
 root = true
-expect = "netd: net0: giving addresses 10.77.0.200-10.77.0.209 by DHCP, for 1 minute each"
+expect = "netd: {net}: giving addresses 10.77.0.200-10.77.0.209 by DHCP, for 1 minute each"
 
 # Client 1 has the address reserved for it, with what is set.
 [[step]]
@@ -79,8 +79,8 @@ expect = [
 run = "log -s netd"
 root = true
 expect = [
-    "netd: net0: gave 10.77.0.240 to 02:d1:ab:00:00:01 (labclient)",
-    "netd: net0: gave 10.77.0.200 to 02:d1:ab:00:00:02",
+    "netd: {net}: gave 10.77.0.240 to 02:d1:ab:00:00:01 (labclient)",
+    "netd: {net}: gave 10.77.0.200 to 02:d1:ab:00:00:02",
 ]
 
 # The machine's own file back, and its address with it.
@@ -91,5 +91,5 @@ expect = "put-back"
 [[step]]
 wait = "20s"
 [[step]]
-run = "ip -4 -br addr show net0"
+run = "ip -4 -br addr show {net}"
 expect = "10.77.0."

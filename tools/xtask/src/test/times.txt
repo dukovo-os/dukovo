@@ -107,6 +107,7 @@ crash-dump 105
 crash-log-bios 37
 crash-log-uefi 37
 crontab 480
+developer-tools 240
 dhcp 25
 dirty-limit 68
 disc-burn 134
