@@ -305,6 +305,7 @@ impl Session {
             }
             self.notices.tick(now);
             self.ask_again(now);
+            self.devices.tick(now, &mut self.desktop);
             if self.look_after_reader(now) {
                 continue;
             }
@@ -349,6 +350,7 @@ impl Session {
         if let Some(screen) = &mut self.screen {
             screen.tell(settings.session, look_of(&settings.look));
         }
+        self.devices.set(settings.pads, time::monotonic_ns(), &mut self.desktop);
         self.desktop.set(&settings).map_err(|err| err.to_string())
     }
 

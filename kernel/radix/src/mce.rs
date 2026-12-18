@@ -309,11 +309,11 @@ pub(crate) fn read() {
         if corrected {
             FOUND_CORRECTED.store(true, Ordering::Relaxed);
             match limit {
-                Log::Line { left_out } => {
+                Log::Line { left_out, over } => {
                     if left_out > 0 {
                         warn!(
                             "Machine check: CPU {cpu} bank {bank}: {left_out} more corrected \
-                             errors in the last minute were left out of the log \
+                             errors in the last {over} were left out of the log \
                              (/kernel/ras/errors has them)"
                         );
                     }

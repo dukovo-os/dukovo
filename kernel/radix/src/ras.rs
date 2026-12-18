@@ -11,8 +11,10 @@
 //! [`radix_mca::record::LOGGED_PER_WINDOW`] lines a minute for each part
 //! (a memory device where the error names one, else what the reporter
 //! keys it by): a failing DIMM that corrects thousands of errors a minute
-//! fills the record, not the log, and the first line after a quiet
-//! minute says how many were left out.
+//! fills the record, not the log, and the first line of the next minute
+//! says how many were left out. A part that floods minute after minute,
+//! as a PCIe link that corrects errors by the hundred for as long as it
+//! is up, is limited over ever longer windows, up to an hour.
 //!
 //! The lock is a spin lock with interrupts off: machine checks are read
 //! in the fault handler of a program that met bad memory, before
@@ -24,8 +26,8 @@
 use core::fmt::{self, Write};
 
 use radix_mca::record::{
-    Counts, Dimms, Entry, Kind, Log, PART_BYTES, RateLimit, Ring, Severity, Source, Text, Totals,
-    write_entry,
+    Counts, Dimms, Entry, Kind, Log, Minutes, PART_BYTES, RateLimit, Ring, Severity, Source, Text,
+    Totals, write_entry,
 };
 use radix_sync::SpinLock;
 use radix_vfs::Text as FileText;
@@ -124,7 +126,7 @@ pub fn record(report: &Report<'_>) -> Log {
         text,
     });
     let log = record.limit.check(key, now);
-    if report.severity.corrected() { log } else { Log::Line { left_out: 0 } }
+    if report.severity.corrected() { log } else { Log::Line { left_out: 0, over: Minutes(1) } }
 }
 
 /// The memory errors reported by anything but the machine-check banks:

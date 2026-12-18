@@ -750,6 +750,19 @@ impl Manager {
         }
     }
 
+    /// Whether the list of windows shows.
+    pub fn lists(&self) -> bool {
+        matches!(self.hold, Hold::List { .. })
+    }
+
+    /// The list of windows that is held, as Alt holds it, goes with
+    /// none chosen: the swipe that showed it came back.
+    pub fn put_away(&mut self, shell: &mut Shell) {
+        if let Hold::List { held: true, .. } = &self.hold {
+            self.let_go(shell);
+        }
+    }
+
     /// A key of windowd's asked `ask`, with the pointer at `at`.
     pub fn ask(&mut self, shell: &mut Shell, ask: Ask, at: Point<f64, Logical>) {
         let dress = shell.windows.dress().clone();

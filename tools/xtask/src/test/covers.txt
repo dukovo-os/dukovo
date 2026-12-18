@@ -525,6 +525,7 @@ desktop-games userspace/programs/audio/ userspace/programs/systools/src/reader.r
 desktop-games userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 desktop-keys userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-keys userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-keys userspace/programs/touchpad/
 desktop-keys kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
 desktop-keys kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
 desktop-keys tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
@@ -590,6 +591,7 @@ desktop-window kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xk
 desktop-window tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
 desktop-windows userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-windows userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-windows userspace/programs/touchpad/
 desktop-windows kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
 desktop-windows kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
 desktop-windows tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/

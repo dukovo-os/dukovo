@@ -24,6 +24,7 @@ mod locked;
 mod managed;
 mod notices;
 mod paced;
+mod pads;
 mod pointers;
 mod reader;
 mod rig;
