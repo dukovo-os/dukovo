@@ -94,7 +94,9 @@ all outside the system's slot that a release is made from:
 - an administrator's account, `lab`, that signs in over SSH with the
   lab's key, and whose password, which elevate asks for, is the lab
   password (ADR 0408);
-- sshd turned on;
+- sshd turned on, and the sign-in on serial ports off: the lab reads a
+  server's Serial-over-LAN as its log, which a sign-in on the port would
+  keep off it (ADR 1161);
 - a sign-in banner that says it is a test image;
 - netlog's settings naming the lab computer, `10.77.0.1`, as its target
   (netlog(5)), so that a real machine with no serial port sends its log

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "The first serial port, COM1, is the terminal /devices/ttyS0 at 115200 baud, the speed the boot manager and the kernel log run: stty reads its speed and sets another, and serial-console, the console a computer with no screen uses, stays stopped when the kernel has no console= flag and the firmware names no console port. Needs a machine with COM1 that is not its console"
+about = "The first serial port, COM1, is the terminal /devices/ttyS0 at 115200 baud, the speed the boot manager and the kernel log run: stty reads its speed and sets another, and serial-console, the console a computer with no screen uses, has nothing to do when the kernel has no console= flag and the firmware names no console port. Needs a machine with COM1 that is not its console, and no console port the firmware names"
 time = "2m"
 
 # A machine with no first serial port (the M75q has none) has no
@@ -11,12 +11,19 @@ run = "ls /devices/ttyS0"
 root = true
 or_skip = "the machine has no first serial port, /devices/ttyS0"
 
-# A machine whose console is COM1 (the lab's real machines, started
-# with console=ttyS0) runs serial-console on it instead: not this test.
+# A machine whose console is COM1 (started with console=ttyS0) runs
+# serial-console on it instead: not this test.
 [[step]]
 run = "cat /kernel/cmdline"
 expect_not = "console=ttyS0"
 or_skip = "the kernel was started with console=ttyS0, so COM1 is the serial console"
+# Nor one whose firmware names a console port (ACPI SPCR, ADR 0481), as a
+# server does its BMC's Serial-over-LAN: serial-console run by hand would
+# keep a sign-in there.
+[[step]]
+run = '''sh -c 'found=none; for p in /kernel/class/tty/ttyS*; do [ -e $p/firmware_console ] && found=$(basename $p); done; echo "firm""ware console: $found"' '''
+expect = "firmware console: none"
+or_skip = "the firmware names a console port (SPCR), where serial-console keeps a sign-in"
 # The kernel made the terminal when it found COM1, at the log's speed.
 [[step]]
 run = "sh -c 'dmesg | grep -q \"is the terminal /devices/ttyS0, at 115200 baud\" && echo \"ma\"\"de: yes\"'"
@@ -38,8 +45,9 @@ root = true
 expect = "speed 115200 baud"
 
 # With no console= flag and no port the firmware sends its console to
-# (ACPI SPCR, ADR 0481), the serial console has nothing to do: Spark
-# started it, it ended with 0, and it stays stopped.
+# (ACPI SPCR, ADR 0481), the serial console has nothing to do: it says so
+# and ends with 0. A lab image turns the service off (ADR 1161), so that
+# a server's console carries its whole log, and Spark leaves it stopped.
 [[step]]
 run = "serial-console"
 expect = "no console= flag and no firmware console port: no serial console"
@@ -47,4 +55,4 @@ expect = "no console= flag and no firmware console port: no serial console"
 run = "service serial-console status"
 root = true
 exit = 3
-expect = ["serial-console - Serial console", "Active: inactive (dead)", "Last: exited with code 0x0"]
+expect = ["serial-console - Serial console", "Active: inactive (disabled)"]
