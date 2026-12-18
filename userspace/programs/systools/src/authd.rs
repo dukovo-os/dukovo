@@ -754,35 +754,15 @@ impl Authd {
                 continue;
             }
             let peer = Peer::of(&stream);
-            // A connection that waits for the end of what it started is
-            // not one of its program's requests at once: timerd keeps one
-            // open for each job that runs.
             let held = self
                 .clients
                 .iter()
-                .filter(|c| c.peer.process == peer.process && c.session.is_none())
+                .filter(|c| c.peer.process == peer.process && c.is_one_at_once())
                 .count();
             // admind, one process, holds a connection for each elevated
             // command of the web console's that runs (ADR 0514).
             let most = if peer.is_root() { CLIENTS_MAX / 2 } else { CLIENTS_PER_PROCESS };
-            let mut client = Client {
-                stream,
-                peer,
-                request: Vec::new(),
-                ended: false,
-                deadline: now + REQUEST_TIME,
-                waiting: None,
-                answer: None,
-                descriptors: Vec::new(),
-                session: None,
-                relay: None,
-                prompter: None,
-                asked: None,
-                help: None,
-                answer_fds: Vec::new(),
-                screen_events: false,
-                done: false,
-            };
+            let mut client = Client::new(stream, peer, now);
             if held >= most {
                 let why = format!("more than {most} requests at once from one program");
                 client.ended = true;
@@ -4074,6 +4054,38 @@ fn add_socket_group(files: Files, name: &str, whose: &str, peer: Peer) -> Answer
 }
 
 impl Client {
+    /// A connection just taken, from `peer`, that has sent nothing yet.
+    fn new(stream: UnixStream, peer: Peer, now: Instant) -> Client {
+        Client {
+            stream,
+            peer,
+            request: Vec::new(),
+            ended: false,
+            deadline: now + REQUEST_TIME,
+            waiting: None,
+            answer: None,
+            descriptors: Vec::new(),
+            session: None,
+            relay: None,
+            prompter: None,
+            asked: None,
+            help: None,
+            answer_fds: Vec::new(),
+            screen_events: false,
+            done: false,
+        }
+    }
+
+    /// Whether it counts as one of its program's requests at once. One
+    /// that waits for the end of what it started does not: timerd keeps
+    /// one open for each job that runs. Nor do the connections a
+    /// program keeps open to be told things, of which it has one of
+    /// each: consoled's and sessiond's `prompts`, and sessiond's
+    /// `screen-events`.
+    fn is_one_at_once(&self) -> bool {
+        self.session.is_none() && self.prompter.is_none() && !self.screen_events
+    }
+
     /// Has it get `line` after what it is to get already, as soon as it
     /// can.
     fn tell(&mut self, line: &[u8], now: Instant) {
@@ -4464,6 +4476,22 @@ mod tests {
             sharing: accounts::passwords(""),
             lifecycle: Lifecycle::default(),
         }
+    }
+
+    #[test]
+    fn connections_kept_open_to_be_told_things_are_not_requests_at_once() {
+        let (stream, _other) = UnixStream::pair().unwrap();
+        let peer = Peer { process: 7, user: 100, login: 0 };
+        let mut client = Client::new(stream, peer, Instant::now());
+        assert!(client.is_one_at_once());
+        client.screen_events = true;
+        assert!(!client.is_one_at_once());
+        client.screen_events = false;
+        client.prompter = Some(Prompter::Screen);
+        assert!(!client.is_one_at_once());
+        client.prompter = None;
+        client.session = Some(40);
+        assert!(!client.is_one_at_once());
     }
 
     #[test]

@@ -94,6 +94,8 @@ body = 135
 tip = 130
 word = 120
 word-weight = 600
+level = 160
+level-weight = 500
 
 # The frame of the window a person works in.
 [active]
@@ -276,6 +278,36 @@ room = [11, 4]
 below = 6
 shadow-rows = 3
 shadow = "#0000004D"
+
+# The level: the box shown near the bottom of a screen for a moment
+# when the brightness changes, the touchpad is switched or the charger
+# is plugged in or pulled.
+[level]
+width = 300
+padding = [20, 16]
+radius = 10
+gap = 16
+icon-side = 28
+bar-height = 8
+bar-radius = 4
+percent-width = 44
+lift = 90
+fill = { top = "#18263AEB", bottom = "#18263AEB" }
+line = "#4E6E96"
+words = "#E8F0FA"
+track = "#0B121D"
+track-line = "#33496A"
+bar = ["#4C9BEA", "#8CC4FF"]
+sun = "#FFD166"
+icon-line = "#E3EBF5"
+icon-back = "#00000059"
+good = "#57C96B"
+warn = "#F2A33A"
+wrong = "#E26848"
+bolt = ["#FFFFFF", "#00000099"]
+off = "#E26848"
+shadow-rows = 8
+shadow = "#00000054"
 
 # What DukUI draws every app with (appendix B of its design): the spec's
 # colors for the dark scheme, whose keys are token names written as paths,
@@ -676,6 +708,22 @@ outline = "#5F7391"
 words = "#1B1F24"
 shadow = "#00000029"
 
+[light.level]
+fill = { top = "#FFFFFFEB", bottom = "#F5F8FCEB" }
+line = "#5F7391"
+words = "#1B1F24"
+track = "#E3EBF5"
+track-line = "#7F93AE"
+bar = ["#3D85D6", "#6CB2FF"]
+sun = "#D99A00"
+icon-line = "#4E5966"
+icon-back = "#1B1F2414"
+good = "#2E9F4A"
+warn = "#C77A00"
+wrong = "#B0281F"
+off = "#B0281F"
+shadow = "#00000029"
+
 # The light scheme's frames of glass.
 [light.glass]
 content-ring = "#7896C438"
@@ -914,3 +962,20 @@ line = "#FFFFFF"
 outline = "#000000"
 words = "#FFFFFF"
 shadow-rows = 0
+
+[high-contrast.level]
+fill = { top = "#000000", bottom = "#000000" }
+line = "#FFFFFF"
+words = "#FFFFFF"
+track = "#000000"
+track-line = "#FFFFFF"
+bar = ["#FFD166", "#FFD166"]
+icon-line = "#FFFFFF"
+icon-back = "#000000"
+good = "#7CFF9B"
+warn = "#FFD166"
+wrong = "#FF8C8C"
+bolt = ["#FFFFFF", "#000000"]
+off = "#FF8C8C"
+shadow-rows = 0
+shadow = "#00000000"

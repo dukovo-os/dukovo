@@ -136,7 +136,7 @@ pub const SESSION: &str = "session";
 pub const DISPLAY: &str = "display";
 
 /// The [`DISPLAY`] group's number, which the kernel gives the two control
-/// files.
+/// files and the backlights' files.
 pub const DISPLAY_GROUP: u32 = 13;
 /// The folders a new home has, as the security design names them: each
 /// of the user's own, with `applications` for their bundles and

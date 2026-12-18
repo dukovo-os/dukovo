@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A laptop panel's brightness as brightness(1) sets it through sessiond:
+# the level read, set to 100% and then 30%, which the backlight's own
+# actual_brightness file shows as a lower level, and moved up and down
+# a step. The level read first is put back at the end, so the next test
+# shares the boot with the panel as it was, and sessiond keeps it in its
+# state for the next boot. The test is skipped on a
+# virtual machine, on a machine with no backlight and where sessiond does
+# not run, as on a Server install. Whether the panel really got darker is
+# a person's to see: hardware check screens asks that.
+about = "A laptop panel's brightness: brightness says the level, sets 30% and sees the backlight's actual level fall, moves a step up and down, and puts the first level back"
+time = "5m"
+
+# Not a virtual machine: the DMI names of QEMU, VMware, VirtualBox,
+# Hyper-V and Azure say so.
+[[step]]
+run = '''sh -c 'if cat /kernel/class/dmi/id/sys_vendor /kernel/class/dmi/id/product_name | grep -q -i -E "[q]emu|[v]irtual|[v]mware|[b]ochs|[h]yper-v"; then exit 1; fi; echo "a real machine"' '''
+expect = "a real machine"
+or_skip = "needs a real laptop: a virtual machine has no backlight"
+
+# The backlight the kernel shows, if there is one.
+[[step]]
+run = '''sh -c 'for dir in /kernel/class/backlight/*; do if [ -r $dir/actual_brightness ]; then basename $dir; exit 0; fi; done; exit 1' '''
+or_skip = "needs a laptop with a backlight in /kernel/class/backlight"
+save = "backlight"
+
+# sessiond keeps the brightness, so it has to be there.
+[[step]]
+run = '''sh -c 'test -S /system/live/sessiond/socket && echo "sessiond is there"' '''
+expect = "sessiond is there"
+or_skip = "needs sessiond, the graphical sign-in, which a Server install does not run"
+
+# The level now, in percent, kept to put back at the end; and as JSON,
+# with the backlight's name and type.
+[[step]]
+run = "brightness"
+root = true
+expect = "%"
+save = "first"
+[[step]]
+run = "brightness --json"
+root = true
+expect = ['"format":1', '"percent":', '"backlight":"{saved:backlight}"', '"type":"']
+
+# The brightest the panel goes, as the backlight says it after the
+# kernel's ACPI thread has written it (a second or two at most).
+[[step]]
+run = "brightness 100%"
+root = true
+expect = "100%"
+[[step]]
+run = '''sh -c 'sleep 3; cat /kernel/class/backlight/{saved:backlight}/actual_brightness' '''
+save = "bright"
+
+# 30%, and the level the backlight says after it is a lower one.
+[[step]]
+run = "brightness 30%"
+root = true
+expect = "%"
+[[step]]
+run = '''sh -c 'sleep 3; now=$(cat /kernel/class/backlight/{saved:backlight}/actual_brightness); echo "actual $now, was {saved:bright}"; if [ "$now" -lt {saved:bright} ]; then echo "the backlight got dimmer"; fi' '''
+expect = "the backlight got dimmer"
+
+# A step up and a step down, each answered with the level it came to:
+# brighter, then dimmer again.
+[[step]]
+run = '''sh -c 'a=$(brightness | tr -d %); b=$(brightness up | tr -d %); c=$(brightness down | tr -d %); echo "$a then $b then $c"; if [ "$b" -gt "$a" ] && [ "$c" -lt "$b" ]; then echo "a step up and a step down"; fi' '''
+root = true
+expect = "a step up and a step down"
+
+# The level read first, put back.
+[[step]]
+run = "brightness {saved:first}"
+root = true
+expect = "{saved:first}"
+
+# sessiond keeps the level two seconds after the last change, for the
+# next boot.
+[[step]]
+run = '''sh -c 'sleep 3; cat /system/state/sessiond/backlight' '''
+root = true
+expect = "{saved:backlight} "

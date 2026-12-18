@@ -24,6 +24,15 @@
 //! holder is not in front, and for as long as the secure key's hold
 //! lasts (ADR 0708).
 //!
+//! A device that is a switch and nothing else, a laptop's lid, goes to
+//! sessiond(8) alone, untied, so that it is heard whoever is in front:
+//! it says nothing private, and sessiond locks the session in front and
+//! turns the screens off when the lid closes (ADR 1134). sessiond is the
+//! program whose end of the socket the kernel says acts for its account,
+//! `session`; the window servers are never handed a switch-only device.
+//! A device with keys as well as switches is a keyboard, tied and handed
+//! to every holder as keyboards are.
+//!
 //! inputd waits on the devices that come and go and on its socket, and
 //! on nothing else: while no device is plugged in or pulled out and no
 //! program connects, it does not run. The consoles do not depend on it:
@@ -56,9 +65,10 @@ use input::service::{
     self, HOLDER, REFUSED_FULL, REFUSED_NOT_A_HOLDER, REFUSED_VERSION, Record, VERSION,
 };
 use input::{Control, Device};
+use radix_abi::file;
 use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
-use sysapi::{kernel, net};
+use sysapi::{kernel, net, users};
 
 #[cfg(test)]
 mod tests;
@@ -109,6 +119,17 @@ pub(crate) trait Devices {
     fn holds(&self, holder: &Self::Holder) -> io::Result<bool>;
 }
 
+/// Whom a program acts for, as the kernel says of its end of the
+/// socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Acting {
+    /// sessiond's account ([`accounts::SESSION`]), which is handed the
+    /// switches, untied.
+    Sessiond,
+    /// Any other, which is handed no switch.
+    Other,
+}
+
 /// A program inputd hands devices to: how a record reaches it.
 pub(crate) trait Peer<F> {
     /// Sends `record`, and `file` with it if there is one.
@@ -124,6 +145,7 @@ struct Client<P, H> {
     id: u64,
     peer: P,
     holder: H,
+    acting: Acting,
     /// The devices it was sent and not told have gone.
     has: BTreeSet<u32>,
 }
@@ -167,16 +189,17 @@ impl<D: Devices, P: Peer<D::File>> Broker<D, P> {
         self.clients.iter().map(|client| (client.id, &client.peer))
     }
 
-    /// A program said `first`, with `holder` if a descriptor came with
-    /// it. If it is a holder of the screens it is handed every device
-    /// there is and told that is all, and from then on served; the
-    /// answer is what it is known by. Otherwise it is told why not, and
-    /// the answer is `None`. The log says which.
+    /// A program acting for `acting` said `first`, with `holder` if a
+    /// descriptor came with it. If it is a holder of the screens it is
+    /// handed every device there is for it and told that is all, and
+    /// from then on served; the answer is what it is known by. Otherwise
+    /// it is told why not, and the answer is `None`. The log says which.
     pub(crate) fn join(
         &mut self,
         mut peer: P,
         first: Record,
         holder: Option<D::Holder>,
+        acting: Acting,
     ) -> Option<u64> {
         let refusal = if first.what != HOLDER || first.number != VERSION {
             Some(REFUSED_VERSION)
@@ -197,7 +220,7 @@ impl<D: Devices, P: Peer<D::File>> Broker<D, P> {
         };
         let id = self.next;
         self.next += 1;
-        let mut client = Client { id, peer, holder, has: BTreeSet::new() };
+        let mut client = Client { id, peer, holder, acting, has: BTreeSet::new() };
         let listed = self.devices.list().unwrap_or_else(|err| {
             eprintln!("inputd: cannot list the input devices: {err}");
             Vec::new()
@@ -222,13 +245,17 @@ impl<D: Devices, P: Peer<D::File>> Broker<D, P> {
     }
 
     /// Hands `client` the device `number`: its file, opened for this
-    /// program and tied to its holder. A device that went meanwhile, or
-    /// cannot be opened or tied, is passed over, with a line in the log
-    /// unless it is simply gone.
+    /// program and tied to its holder, or for a switch untied and to
+    /// sessiond alone. A device that went meanwhile, or cannot be opened
+    /// or tied, is passed over, with a line in the log unless it is
+    /// simply gone.
     fn hand(devices: &D, client: &mut Client<P, D::Holder>, number: u32) -> Result<(), Left> {
-        let tied = devices.open(number).and_then(|file| {
-            devices.tie(&file, &client.holder)?;
-            Ok((devices.kinds(&file)?, file))
+        let opened = devices.open(number).and_then(|file| Ok((devices.kinds(&file)?, file)));
+        let tied = opened.and_then(|(kinds, file)| {
+            if kinds != Kinds::SWITCH {
+                devices.tie(&file, &client.holder)?;
+            }
+            Ok((kinds, file))
         });
         let (kinds, file) = match tied {
             Ok(tied) => tied,
@@ -238,6 +265,9 @@ impl<D: Devices, P: Peer<D::File>> Broker<D, P> {
                 return Ok(());
             }
         };
+        if kinds == Kinds::SWITCH && client.acting != Acting::Sessiond {
+            return Ok(());
+        }
         client.peer.send(Record::device(number, kinds), Some(&file)).map_err(|_| Left)?;
         client.has.insert(number);
         Ok(())
@@ -466,8 +496,9 @@ impl Inputd {
             }
         };
         let waiting = self.waiting.swap_remove(at);
+        let acting = acting(&waiting.stream);
         // The broker's log says whether it is served, or why not.
-        let _ = self.broker.join(Wire(waiting.stream), first, waiting.holder);
+        let _ = self.broker.join(Wire(waiting.stream), first, waiting.holder, acting);
         false
     }
 
@@ -544,6 +575,33 @@ impl Inputd {
             }
         }
         Ok(())
+    }
+}
+
+/// Whom the program at the other end of `stream` acts for. sessiond's
+/// account is looked up each time, since authd makes it at its start,
+/// which may come after inputd's. What cannot be told is said in the log:
+/// that program is handed no switch, and a lid it is sessiond's would
+/// go unheard.
+fn acting(stream: &UnixStream) -> Acting {
+    let peer = match file::socket_peer(&kernel::SYS, kernel::slot_of(stream)) {
+        Ok(peer) => peer,
+        Err(err) => {
+            let err = kernel::io_error(err);
+            eprintln!("inputd: cannot tell whom a program acts for: {err}; it is handed no switch");
+            return Acting::Other;
+        }
+    };
+    match users::user_by_name(accounts::SESSION) {
+        Ok(Some(sessiond)) if sessiond.uid == peer.user => Acting::Sessiond,
+        Ok(_) => Acting::Other,
+        Err(err) => {
+            eprintln!(
+                "inputd: cannot read the account {}: {err}; no program is handed a switch",
+                accounts::SESSION
+            );
+            Acting::Other
+        }
     }
 }
 

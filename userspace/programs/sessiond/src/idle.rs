@@ -11,13 +11,22 @@
 //! Nothing polls. While a text console is in front, a session's clock
 //! runs from the moment the graphical console left the front, and input
 //! there renews nothing: working at a console never keeps a desktop
-//! unlocked. The dimming before the screens turn off comes with the
-//! backlights (L2b).
+//! unlocked. A panel with a backlight dims [`DIM_BEFORE`] before the
+//! screens turn off, and on battery they turn off sooner. The lid, a
+//! switch, is no input.
 
 use crate::sessions::Number;
 
 /// A second, in nanoseconds.
 const SECOND: u64 = 1_000_000_000;
+
+/// How long before the screens turn off the backlight dims, in seconds.
+pub const DIM_BEFORE: u32 = 15;
+
+/// How often sessiond reads the time of the last input while a session's
+/// screens are dimmed, in nanoseconds: it hears none of the session's
+/// input, and the person who is back must not wait for the dim to go.
+pub const DIMMED_WATCH: u64 = 500_000_000;
 
 /// What the machine sets (session.toml(5)), in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +36,8 @@ pub struct Machine {
     pub lock_after_most: Option<u32>,
     /// Screens off without input while a session is in front; 0 never.
     pub screen_off: u32,
+    /// The same on battery.
+    pub screen_off_on_battery: u32,
     /// Screens off without input at the sign-in and lock screens; 0
     /// never.
     pub sign_in_screen_off: u32,
@@ -34,7 +45,12 @@ pub struct Machine {
 
 impl Default for Machine {
     fn default() -> Machine {
-        Machine { lock_after_most: None, screen_off: 600, sign_in_screen_off: 60 }
+        Machine {
+            lock_after_most: None,
+            screen_off: 600,
+            screen_off_on_battery: 300,
+            sign_in_screen_off: 60,
+        }
     }
 }
 
@@ -67,31 +83,59 @@ pub enum Showing {
     Nothing,
 }
 
-/// A step idle takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The screens and the power, as idle sees them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Screens {
+    /// The screens are off.
+    pub off: bool,
+    /// There is a backlight to dim.
+    pub backlight: bool,
+    /// Idle dimmed it, when the last input was the one at this time.
+    pub dimmed: Option<u64>,
+    /// The machine runs on its battery.
+    pub on_battery: bool,
+}
+
+/// A step idle takes. At one moment a lock comes before a dim, and a dim
+/// before the screens off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
     /// The session locks.
     Lock(Number),
+    /// The backlight dims: the screens turn off soon.
+    Dim,
+    /// The dim is undone: the screens no longer turn off soon, as a
+    /// window now holds idle off.
+    Undim,
     /// The screens turn off.
     ScreensOff,
 }
 
-/// The next step for what shows, given the last input at `last`, and
-/// when it is due, on the monotonic clock. With the screens off, only a
-/// lock is left to come.
+/// The next step for what shows, given the last input at `last` and the
+/// `screens`, and when it is due, on the monotonic clock. With the
+/// screens off, only a lock is left to come.
 pub fn next(
     machine: &Machine,
     showing: Showing,
     last: u64,
-    screens_off: bool,
+    screens: Screens,
 ) -> Option<(u64, Step)> {
     let after = |base: u64, seconds: u32| base.saturating_add(u64::from(seconds) * SECOND);
     let mut steps: Vec<(u64, Step)> = Vec::new();
-    match showing {
-        Showing::Own if !screens_off && machine.sign_in_screen_off > 0 => {
-            steps.push((after(last, machine.sign_in_screen_off), Step::ScreensOff));
+    let off = |seconds: u32, steps: &mut Vec<(u64, Step)>| {
+        if screens.off || seconds == 0 {
+            return;
         }
-        Showing::Own | Showing::Nothing => {}
+        steps.push((after(last, seconds), Step::ScreensOff));
+        if screens.backlight && screens.dimmed.is_none() && seconds > DIM_BEFORE {
+            steps.push((after(last, seconds - DIM_BEFORE), Step::Dim));
+        }
+    };
+    let screen_off =
+        if screens.on_battery { machine.screen_off_on_battery } else { machine.screen_off };
+    match showing {
+        Showing::Own => off(machine.sign_in_screen_off, &mut steps),
+        Showing::Nothing => {}
         Showing::Session { number, lock_after, inhibited } => {
             // An inhibit holds the person's own time and the screens,
             // but not the machine's most.
@@ -101,8 +145,8 @@ pub fn next(
             if let Some(most) = machine.lock_after_most {
                 steps.push((after(last, most), Step::Lock(number)));
             }
-            if !inhibited && !screens_off && machine.screen_off > 0 {
-                steps.push((after(last, machine.screen_off), Step::ScreensOff));
+            if !inhibited {
+                off(screen_off, &mut steps);
             }
         }
         Showing::Console { number, lock_after, since } => {
@@ -116,9 +160,17 @@ pub fn next(
             }
         }
     }
+    // A dim is undone at once when the person came back since, or when
+    // the screens off it warned of no longer comes.
+    if let Some(dimmed) = screens.dimmed
+        && !screens.off
+        && (last > dimmed || !steps.iter().any(|&(_, step)| step == Step::ScreensOff))
+    {
+        steps.push((last, Step::Undim));
+    }
     // A lock before the screens off at the same moment: the screens then
     // turn on to the lock screen.
-    steps.into_iter().min_by_key(|&(at, step)| (at, step == Step::ScreensOff))
+    steps.into_iter().min_by_key(|&(at, step)| (at, step))
 }
 
 #[cfg(test)]
@@ -127,6 +179,10 @@ mod tests {
 
     const S: u64 = SECOND;
 
+    /// Screens on and off, with no backlight, on mains.
+    const ON: Screens = Screens { off: false, backlight: false, dimmed: None, on_battery: false };
+    const OFF: Screens = Screens { off: true, ..ON };
+
     fn front(lock_after: u32, inhibited: bool) -> Showing {
         Showing::Session { number: 40, lock_after, inhibited }
     }
@@ -134,50 +190,44 @@ mod tests {
     #[test]
     fn the_session_in_front_locks_after_its_time_and_the_screens_go_off_after_theirs() {
         let machine = Machine::default();
-        assert_eq!(
-            next(&machine, front(300, false), 10 * S, false),
-            Some((310 * S, Step::Lock(40)))
-        );
+        assert_eq!(next(&machine, front(300, false), 10 * S, ON), Some((310 * S, Step::Lock(40))));
         // With the lock later than the screens, the screens go first.
         assert_eq!(
-            next(&machine, front(900, false), 10 * S, false),
+            next(&machine, front(900, false), 10 * S, ON),
             Some((610 * S, Step::ScreensOff))
         );
         // Screens off already: the lock is still to come.
-        assert_eq!(
-            next(&machine, front(900, false), 10 * S, true),
-            Some((910 * S, Step::Lock(40)))
-        );
+        assert_eq!(next(&machine, front(900, false), 10 * S, OFF), Some((910 * S, Step::Lock(40))));
         // Never locking: only the screens.
-        assert_eq!(next(&machine, front(0, false), 0, false), Some((600 * S, Step::ScreensOff)));
-        assert_eq!(next(&machine, front(0, false), 0, true), None);
+        assert_eq!(next(&machine, front(0, false), 0, ON), Some((600 * S, Step::ScreensOff)));
+        assert_eq!(next(&machine, front(0, false), 0, OFF), None);
     }
 
     #[test]
     fn an_inhibit_holds_idle_but_not_the_machine_s_most() {
         let mut machine = Machine::default();
-        assert_eq!(next(&machine, front(300, true), 0, false), None);
+        assert_eq!(next(&machine, front(300, true), 0, ON), None);
         machine.lock_after_most = Some(1800);
-        assert_eq!(next(&machine, front(300, true), 0, false), Some((1800 * S, Step::Lock(40))));
+        assert_eq!(next(&machine, front(300, true), 0, ON), Some((1800 * S, Step::Lock(40))));
         // The most is below the person's time.
-        assert_eq!(next(&machine, front(3600, false), 0, true), Some((1800 * S, Step::Lock(40))));
+        assert_eq!(next(&machine, front(3600, false), 0, OFF), Some((1800 * S, Step::Lock(40))));
     }
 
     #[test]
     fn the_sign_in_screen_turns_off_after_a_minute() {
         let machine = Machine::default();
-        assert_eq!(next(&machine, Showing::Own, 5 * S, false), Some((65 * S, Step::ScreensOff)));
-        assert_eq!(next(&machine, Showing::Own, 5 * S, true), None);
-        assert_eq!(next(&machine, Showing::Nothing, 5 * S, false), None);
+        assert_eq!(next(&machine, Showing::Own, 5 * S, ON), Some((65 * S, Step::ScreensOff)));
+        assert_eq!(next(&machine, Showing::Own, 5 * S, OFF), None);
+        assert_eq!(next(&machine, Showing::Nothing, 5 * S, ON), None);
     }
 
     #[test]
     fn screens_set_to_0_never_turn_off() {
         let machine = Machine { screen_off: 0, sign_in_screen_off: 0, ..Machine::default() };
-        assert_eq!(next(&machine, Showing::Own, 5 * S, false), None);
-        assert_eq!(next(&machine, front(0, false), 0, false), None);
+        assert_eq!(next(&machine, Showing::Own, 5 * S, ON), None);
+        assert_eq!(next(&machine, front(0, false), 0, ON), None);
         // The lock still comes on the person's time.
-        assert_eq!(next(&machine, front(300, false), 0, false), Some((300 * S, Step::Lock(40))));
+        assert_eq!(next(&machine, front(300, false), 0, ON), Some((300 * S, Step::Lock(40))));
     }
 
     #[test]
@@ -185,16 +235,56 @@ mod tests {
         let mut machine = Machine::default();
         let away = |lock_after| Showing::Console { number: 40, lock_after, since: 100 * S };
         // Input at the console, at 1000 s, renews nothing.
-        assert_eq!(next(&machine, away(300), 1000 * S, false), Some((400 * S, Step::Lock(40))));
-        assert_eq!(next(&machine, away(0), 1000 * S, false), None);
+        assert_eq!(next(&machine, away(300), 1000 * S, ON), Some((400 * S, Step::Lock(40))));
+        assert_eq!(next(&machine, away(0), 1000 * S, ON), None);
         machine.lock_after_most = Some(120);
-        assert_eq!(next(&machine, away(300), 1000 * S, false), Some((220 * S, Step::Lock(40))));
-        assert_eq!(next(&machine, away(0), 1000 * S, false), Some((220 * S, Step::Lock(40))));
+        assert_eq!(next(&machine, away(300), 1000 * S, ON), Some((220 * S, Step::Lock(40))));
+        assert_eq!(next(&machine, away(0), 1000 * S, ON), Some((220 * S, Step::Lock(40))));
+    }
+
+    #[test]
+    fn a_backlight_dims_before_the_screens_go_off_and_battery_is_sooner() {
+        let machine = Machine::default();
+        let lit = Screens { backlight: true, ..ON };
+        assert_eq!(next(&machine, front(0, false), 0, lit), Some((585 * S, Step::Dim)));
+        let dimmed = Screens { dimmed: Some(0), ..lit };
+        assert_eq!(next(&machine, front(0, false), 0, dimmed), Some((600 * S, Step::ScreensOff)));
+        let battery = Screens { on_battery: true, ..lit };
+        assert_eq!(next(&machine, front(0, false), 0, battery), Some((285 * S, Step::Dim)));
+        assert_eq!(next(&machine, Showing::Own, 0, lit), Some((45 * S, Step::Dim)));
+        // A lock at the dim's moment comes first.
+        assert_eq!(next(&machine, front(585, false), 0, lit), Some((585 * S, Step::Lock(40))));
+        // No time to dim in.
+        let short = Machine { sign_in_screen_off: DIM_BEFORE, ..machine };
+        assert_eq!(next(&short, Showing::Own, 0, lit), Some((15 * S, Step::ScreensOff)));
+    }
+
+    #[test]
+    fn a_dim_whose_screens_off_no_longer_comes_is_undone() {
+        let machine = Machine::default();
+        let dimmed = Screens { backlight: true, dimmed: Some(7 * S), ..ON };
+        assert_eq!(next(&machine, front(0, true), 7 * S, dimmed), Some((7 * S, Step::Undim)));
+        // A lock still to come is no reason to keep it.
+        assert_eq!(next(&machine, front(300, true), 7 * S, dimmed), Some((7 * S, Step::Undim)));
+        assert_eq!(next(&machine, front(0, true), 7 * S, Screens { off: true, ..dimmed }), None);
+    }
+
+    #[test]
+    fn a_dim_is_undone_by_input_that_came_after_it() {
+        // Dimmed at 585 s for input at 0; the screens go off at 600 s.
+        let machine = Machine::default();
+        let dimmed = Screens { backlight: true, dimmed: Some(0), ..ON };
+        assert_eq!(next(&machine, front(0, false), 0, dimmed), Some((600 * S, Step::ScreensOff)));
+        // The person typed at 590 s, which sessiond reads when it next
+        // wakes: the dim goes at once, before the new screens off.
+        assert_eq!(next(&machine, front(0, false), 590 * S, dimmed), Some((590 * S, Step::Undim)));
+        let undone = Screens { dimmed: None, ..dimmed };
+        assert_eq!(next(&machine, front(0, false), 590 * S, undone), Some((1175 * S, Step::Dim)));
     }
 
     #[test]
     fn a_lock_and_the_screens_off_at_once_lock_first() {
         let machine = Machine { screen_off: 300, ..Machine::default() };
-        assert_eq!(next(&machine, front(300, false), 0, false), Some((300 * S, Step::Lock(40))));
+        assert_eq!(next(&machine, front(300, false), 0, ON), Some((300 * S, Step::Lock(40))));
     }
 }

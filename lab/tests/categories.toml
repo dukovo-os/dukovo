@@ -33,7 +33,7 @@ about = "The devices found and working: controllers, disks, USB, CPUs and memory
 [[category]]
 name = "laptop"
 title = "Laptops"
-about = "A laptop's own hardware: its touchpad and the firmware's tables, saved for the input code, and what answers on the PS/2 port a touchpad may be on"
+about = "A laptop's own hardware: its touchpad and the firmware's tables, saved for the input code, what answers on the PS/2 port a touchpad may be on, its battery and the brightness of its panel"
 
 [[category]]
 name = "sound"

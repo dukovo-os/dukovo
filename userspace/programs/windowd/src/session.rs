@@ -61,7 +61,7 @@ use crate::look::Places;
 use crate::notices::{Notice, Notices};
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
-use crate::screen_link::{Said, Says, ScreenLink};
+use crate::screen_link::{Said, Says, ScreenLink, Step};
 use crate::settings::{self, Locking, Looks, Settings, SignIn};
 use crate::socket::Listening;
 use crate::terminal;
@@ -290,12 +290,14 @@ impl Session {
             }
             self.keep_choices();
             self.read_out();
-            match self.desktop.asked() {
-                Some(Chord::End) => return Ok(Ended::ByPerson),
-                Some(Chord::Console(console)) => self.leave_for(console)?,
-                Some(Chord::Lock) => self.ask_to_lock(),
-                Some(Chord::Terminal) => self.start_terminal(),
-                None => {}
+            for chord in self.desktop.asked() {
+                match chord {
+                    Chord::End => return Ok(Ended::ByPerson),
+                    Chord::Console(console) => self.leave_for(console)?,
+                    Chord::Lock => self.ask_to_lock(),
+                    Chord::Terminal => self.start_terminal(),
+                    Chord::Brightness(step) => self.ask_brightness(step),
+                }
             }
             let now = time::monotonic_ns();
             self.pass_on(now);
@@ -508,6 +510,14 @@ impl Session {
         }
     }
 
+    /// Asks sessiond, which owns the brightness, for `step`; it answers
+    /// the level to show. A desktop with no sessiond has no brightness.
+    fn ask_brightness(&mut self, step: Step) {
+        if let Some(screen) = &mut self.screen {
+            screen.link.say(&Says::Brightness(step));
+        }
+    }
+
     /// Has `console` show. A screen session asks sessiond, which has
     /// the front returned and shows the console; sessiond lends the
     /// text consoles 1 to 6, and a key for another asks for nothing.
@@ -618,6 +628,19 @@ impl Session {
                 }
                 Said::Updated { app, version } => self.desktop.updated(&app, &version),
                 Said::Picture { width, height } => self.draw_picture(width, height),
+                Said::Level { kind, percent } => {
+                    self.desktop.level_said(time::monotonic_ns(), kind, percent);
+                }
+                Said::Battery(words) => self.desktop.battery(words),
+                Said::BatteryLow { percent, seconds } => {
+                    self.desktop.battery_low(time::monotonic_ns(), percent, seconds);
+                }
+                // Only the built-in panel dark while another screen
+                // shows waits on a display driver that knows which is
+                // the panel (section 4.19).
+                Said::Lid { closed } => {
+                    eprintln!("desktop: the lid {}", if closed { "closed" } else { "opened" });
+                }
                 // The layer says when the front is here.
                 Said::Front | Said::ConsoleDone => {}
             }

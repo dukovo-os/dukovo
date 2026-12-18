@@ -57,6 +57,7 @@ mod manager;
 mod mouse_keys;
 mod near;
 mod notices;
+mod osd;
 mod panel;
 mod picker;
 mod picture;

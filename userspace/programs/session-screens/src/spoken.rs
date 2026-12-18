@@ -119,6 +119,10 @@ pub fn control(view: &View, control: Control) -> String {
             format!("{}, {}, switch", aid.words(), if on { "on" } else { "off" })
         }
         Control::Layout => format!("Keyboard layout {}, button", view.corners.layout),
+        Control::Battery => match &view.corners.battery {
+            Some(battery) => battery.words.clone(),
+            None => "Battery".to_owned(),
+        },
         Control::Power => "Power, button".to_owned(),
         Control::PowerItem(item) => format!("{}, menu item", item.words()),
     }
@@ -128,7 +132,12 @@ pub fn control(view: &View, control: Control) -> String {
 fn on_the_page(control: Control) -> bool {
     !matches!(
         control,
-        Control::Aids | Control::Aid(_) | Control::Layout | Control::Power | Control::PowerItem(_)
+        Control::Aids
+            | Control::Aid(_)
+            | Control::Layout
+            | Control::Battery
+            | Control::Power
+            | Control::PowerItem(_)
     )
 }
 
@@ -217,9 +226,10 @@ mod tests {
             time: "9:41".into(),
             date: "Friday, December 11".into(),
             page,
-            corners: Corners { layout: "EN".into(), aids: None, power_menu: false },
+            corners: Corners { layout: "EN".into(), aids: None, power_menu: false, battery: None },
             focus: None,
             notice: None,
+            level: None,
         }
     }
 
@@ -281,6 +291,12 @@ mod tests {
         assert_eq!(control(&screen, Control::Aid(Aid::ScreenReader)), "Screen reader, off, switch");
         assert_eq!(control(&screen, Control::Aid(Aid::Magnifier)), "Magnifier, on, switch");
         assert_eq!(control(&screen, Control::Layout), "Keyboard layout EN, button");
+        screen.corners.battery = Some(crate::view::Battery {
+            percent: 72,
+            charging: false,
+            words: "72%, about 3 h 10 min left".into(),
+        });
+        assert_eq!(control(&screen, Control::Battery), "72%, about 3 h 10 min left");
         assert_eq!(control(&screen, Control::PowerItem(PowerItem::Restart)), "Restart, menu item");
         assert_eq!(control(&screen, Control::Button(Button::Back)), "Back, button");
         assert!(

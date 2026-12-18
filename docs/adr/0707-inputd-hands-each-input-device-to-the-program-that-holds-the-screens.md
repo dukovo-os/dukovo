@@ -48,7 +48,11 @@ them, and pass them on.
   and sends it with a record of its number and what it is. The
   program reads the device only while its holder is in front, and
   nothing inputd or the program does later can change that: a tie is
-  made once.
+  made once. A device that is a switch and nothing else, a laptop's lid,
+  is the exception (amended 2026-12-18, ADR 1134): it goes untied to
+  sessiond alone, known by the account its end of the socket acts for
+  (`session`), so that the lid is heard whoever is in front, and no
+  window server is handed it.
 - **A device that comes or goes is told.** inputd reads
   `/devices/input/control`, sends each new device to every connected
   program as above, and a record for each that went.

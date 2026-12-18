@@ -11,12 +11,16 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The name of sessiond's account, to which the switches go.
+accounts = { path = "../accounts" }
 # radix-input(2)'s requests on a device's file, what kind of device each
 # is, and the exchange with the programs the devices are handed to.
 input = { path = "../input" }
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070).
 libc = "0.2.191"
+# Who is at the other end of a program's connection (socket_peer).
+radix-abi = { path = "../../../kernel/abi" }
 # The poll loop, the signal that stops it, and descriptors sent over a
 # socket, behind safe calls (ADR 0730).
 sysapi = { path = "../sysapi" }

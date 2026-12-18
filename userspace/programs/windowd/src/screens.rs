@@ -635,6 +635,7 @@ where
             help: None,
             preview: None,
             banners: &banners,
+            level: None,
             mark: None,
         };
         self.first_frames(renderer, &scene)?;

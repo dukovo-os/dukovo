@@ -20,6 +20,7 @@ mod hinted;
 mod inputd;
 mod kept;
 mod laid;
+mod levels;
 mod locked;
 mod managed;
 mod notices;
@@ -660,9 +661,9 @@ fn keys_reach_the_window_with_the_keyboard_and_windowd_s_chords_reach_none() {
     let now = world.now();
     world.desktop.key(now, KEY_LEFTCTRL, true);
     world.desktop.key(now, KEY_LEFTALT, true);
-    assert_eq!(world.desktop.asked(), None);
+    assert_eq!(world.desktop.asked(), []);
     world.tap(KEY_F2);
-    assert_eq!(world.desktop.asked(), Some(Chord::Console(2)));
+    assert_eq!(world.desktop.asked(), [Chord::Console(2)]);
     world.desktop.key(now, KEY_LEFTALT, false);
     world.desktop.key(now, KEY_LEFTCTRL, false);
     let last = Heard::Key { code: u32::from(KEY_LEFTCTRL), pressed: false };
@@ -710,7 +711,7 @@ fn the_secure_key_reaches_no_program_even_where_the_kernel_did_not_keep_it() {
             world.key(code, false);
             expected.push(key(code, false));
         }
-        assert_eq!(world.desktop.asked(), None);
+        assert_eq!(world.desktop.asked(), []);
     }
     // Delete with Ctrl or Alt alone is the program's, as Delete is.
     for held in [KEY_LEFTCTRL, KEY_LEFTALT] {
@@ -777,7 +778,7 @@ fn a_program_that_asks_is_told_each_event_s_time_to_the_nanosecond_before_the_ev
     world.desktop.key(at + 7, KEY_F2, true);
     let told = world.told(&asked);
     assert!(!told.contains(&Heard::At(at + 7)), "{told:?}");
-    assert_eq!(world.desktop.asked(), Some(Chord::Console(2)));
+    assert_eq!(world.desktop.asked(), [Chord::Console(2)]);
 }
 
 #[test]

@@ -63,12 +63,13 @@ use crate::magnify::{self, PERCENT_LEAST};
 use crate::manager::Manager;
 use crate::mouse_keys::{Button, Does, MouseKeys, Pace};
 use crate::notices::Notice;
+use crate::osd::OnScreen;
 use crate::picture::On;
 use crate::places::Places;
 use crate::pointer::{Pointers, Shape, Shown};
 use crate::reader::{self, own::Own};
 use crate::scene::{Mark, MarkParts, Scene};
-use crate::screen_link::Says;
+use crate::screen_link::{LevelKind, Says};
 use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::session_protocol::{self, Step};
 use crate::settings::screens::ScreensSet;
@@ -79,6 +80,7 @@ use crate::test_input;
 use crate::tips::{self, Help};
 use crate::windows::Under;
 use window_frame::filter::{self, Filter};
+use window_frame::level::{self, Icon, Level, Shows};
 
 /// How far one notch of a wheel scrolls, as the programs reckon it.
 const NOTCH: f64 = 15.0;
@@ -189,8 +191,8 @@ where
     /// The buttons whose press was on a banner: their release reaches
     /// nothing either.
     on_banner: Vec<u16>,
-    /// What a chord asked for, until `main` takes it.
-    asked: Option<Chord>,
+    /// What chords asked for, in their order, until `main` takes them.
+    asked: Vec<Chord>,
     /// Whether it serves a screen session (ADR 1120), the only desktop
     /// Super+L locks: elsewhere the key goes to the focused program. A
     /// screen session ends by signing out, never by Ctrl+Alt+Backspace,
@@ -251,6 +253,8 @@ where
     /// Whether the touchpads' key was pressed since the devices last
     /// asked ([`Desktop::take_pads_turned`]).
     pads_turned: bool,
+    /// The on-screen level, while it shows.
+    level: Option<OnScreen>,
 }
 
 /// A notice of the desktop's own, with the title `title` over `body`.
@@ -340,7 +344,7 @@ where
             help: None,
             locked: false,
             on_banner: Vec::new(),
-            asked: None,
+            asked: Vec::new(),
             locks: false,
             spoiled: 0,
             reader_key: ReaderKey::default(),
@@ -364,6 +368,7 @@ where
             pinch_ctrl: false,
             put_back: Vec::new(),
             pads_turned: false,
+            level: None,
         };
         desktop.centre();
         Ok(desktop)
@@ -757,12 +762,67 @@ where
     }
 
     /// The touchpads' key turned them off, or on for `on`, at
-    /// `now_ns`: a notice says so.
+    /// `now_ns`: the on-screen level says so.
     pub fn pads_turned(&mut self, now_ns: u64, on: bool) {
-        let notice = if on {
-            own_notice("Touchpad on", "The touchpad key turns it off.")
+        let shows = Shows::Word(if on { "On" } else { "Off" });
+        let level = Level { icon: Icon::Touchpad { on }, shows };
+        self.show_level(now_ns, level, &level::spoken(&level));
+    }
+
+    /// Shows `level` from `now_ns` on the screen the pointer is on, in
+    /// place of one that shows, and has a screen reader that listens
+    /// say `spoken`.
+    pub fn show_level(&mut self, now_ns: u64, level: Level, spoken: &str) {
+        let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        self.level = Some(OnScreen::new(&dress, level, screen, now_ns));
+        self.shell.reader.did(spoken);
+        self.shell.changed.windows = true;
+        self.settle();
+    }
+
+    /// sessiond says at `now_ns` that the level of `kind` is now
+    /// `percent`: it shows, and a screen reader that listens says it,
+    /// a battery's with what the battery is doing.
+    pub fn level_said(&mut self, now_ns: u64, kind: LevelKind, percent: u8) {
+        let icon = match kind {
+            LevelKind::Brightness => Icon::Brightness,
+            LevelKind::Charging => Icon::Battery { charging: true },
+            LevelKind::OnBattery => Icon::Battery { charging: false },
+        };
+        let level = Level { icon, shows: Shows::Percent(percent) };
+        let battery = self.manager.battery();
+        let spoken = if kind == LevelKind::Brightness || battery.is_empty() {
+            level::spoken(&level)
         } else {
-            own_notice("Touchpad off", "The touchpad key turns it on.")
+            battery.to_owned()
+        };
+        self.show_level(now_ns, level, &spoken);
+    }
+
+    /// The level that shows, if one does.
+    #[cfg(test)]
+    pub fn level(&self) -> Option<Level> {
+        self.level.as_ref().map(OnScreen::level)
+    }
+
+    /// sessiond says what the battery is doing, in `words` (`On
+    /// battery, 72%, about 3 h 10 min left`), empty for no battery: the
+    /// list of windows shows them in its first line.
+    pub fn battery(&mut self, words: String) {
+        self.manager.set_battery(words);
+    }
+
+    /// The battery ran down at `now_ns` to `percent`, with `seconds`
+    /// left if sessiond knows: a notification warns the person, one
+    /// that stays at 5% or less.
+    pub fn battery_low(&mut self, now_ns: u64, percent: u8, seconds: Option<u32>) {
+        let warning = supplies::words::warning(percent, seconds.map(u64::from));
+        let notice = Notice {
+            from: "System".to_owned(),
+            title: warning.title,
+            body: warning.body,
+            critical: warning.urgent,
+            seconds: None,
         };
         self.notified(now_ns, notice);
     }
@@ -1488,7 +1548,7 @@ where
         let tapped = !pressed && keys::is_super(code) && self.super_alone;
         self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
         match what {
-            Some(Kept::Chord(chord)) => self.asked = self.asked.or(Some(chord)),
+            Some(Kept::Chord(chord)) => self.asked.push(chord),
             Some(Kept::Ask(ask)) => self.ask(ask, at),
             Some(Kept::Aid(aid)) => self.aid(time_ns, aid),
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
@@ -1978,6 +2038,7 @@ where
             self.shell.places.due(now_ns),
             self.shell.places.awaited_until(),
             self.banners.due(),
+            self.level.as_ref().map(OnScreen::until),
             self.turn_due(now_ns),
             self.aids.deadline().map(|at| self.ns_of(at)),
             self.mouse.as_ref().and_then(MouseKeys::due),
@@ -2023,6 +2084,10 @@ where
             self.shell.changed.windows = true;
             self.settle();
         }
+        if self.level.as_ref().is_some_and(|level| level.until() <= now_ns) {
+            self.level = None;
+            self.shell.changed.windows = true;
+        }
         self.shell.places.tick(now_ns);
         if self.shell.places.due(now_ns).is_some_and(|due| due <= now_ns) {
             self.write_places();
@@ -2057,6 +2122,7 @@ where
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
+            level: self.level.as_ref().map(OnScreen::over),
             mark: marked.map(|area| Mark { area, parts: &self.mark }),
         };
         let drawn = glazed.map_err(Failed::from).and_then(|_| {
@@ -2120,8 +2186,9 @@ where
         (side, self.renderer.map_texture(&copy).unwrap().to_vec())
     }
 
-    /// What a chord asked of windowd since this was last asked.
-    pub fn asked(&mut self) -> Option<Chord> {
-        self.asked.take()
+    /// What chords asked of windowd since this was last asked, in
+    /// their order.
+    pub fn asked(&mut self) -> Vec<Chord> {
+        std::mem::take(&mut self.asked)
     }
 }
