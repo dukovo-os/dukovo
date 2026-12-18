@@ -78,7 +78,7 @@ const METHOD_LINES: &[&str] = &["printf \"%s\\n\" \"\\_SB.TEST.$1\" > /kernel/te
 /// more for the host to take its picture, runs each method named, 10
 /// seconds apart.
 const LATER_LINES: &[&str] = &[
-    "until session list | grep -q \" alice front\"; do sleep 0.5; done",
+    "until session list | grep -q \" alice .*front\"; do sleep 0.5; done",
     "sleep 3",
     "for name in \"$@\"; do sh /users/alice/method.sh $name; sleep 10; done",
 ];
