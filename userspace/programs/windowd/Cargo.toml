@@ -42,6 +42,9 @@ smithay = { version = "0.7.0", default-features = false, features = ["desktop", 
 reading = { path = "../reading" }
 screen-loan = { path = "../screen-loan" }
 sysapi = { path = "../sysapi" }
+# How a touchpad's fingers and a pointing stick become the pointer's
+# motion, clicks, scrolling and gestures (ADR 1132).
+touchpad = { path = "../touchpad" }
 # The frame around every window: its sizes and colours, where its parts
 # are, and its pixels (ADR 0719).
 window-frame = { path = "../window-frame" }

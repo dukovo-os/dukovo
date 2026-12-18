@@ -45,6 +45,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Display, Resource};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
+use touchpad::{Phase, Toward};
 use window_frame::Zoom;
 use window_protocols::accessibility::Spot;
 
@@ -236,6 +237,20 @@ where
     /// number pad whose press was theirs: the release is too.
     mouse: Option<MouseKeys>,
     pad: Vec<u16>,
+    /// The curve a pointing stick's motion goes through: the mouse's,
+    /// at the stick's own speed (`trackpoint.speed`).
+    stick_curve: Curve,
+    /// The axes, horizontal and vertical, that fingers or a pointing
+    /// stick scrolled since they last stopped.
+    scrolling: [bool; 2],
+    /// Whether Ctrl went down for a pinch, to go up when it ends.
+    pinch_ctrl: bool,
+    /// The windows a swipe took off the screens to show the desktop,
+    /// the one used last first, which the swipe back brings back.
+    put_back: Vec<Window>,
+    /// Whether the touchpads' key was pressed since the devices last
+    /// asked ([`Desktop::take_pads_turned`]).
+    pads_turned: bool,
 }
 
 /// A notice of the desktop's own, with the title `title` over `body`.
@@ -344,6 +359,11 @@ where
             repeat_delay_ms: as_built.repeat_delay_ms,
             mouse: None,
             pad: Vec::new(),
+            stick_curve: Curve::default(),
+            scrolling: [false; 2],
+            pinch_ctrl: false,
+            put_back: Vec::new(),
+            pads_turned: false,
         };
         desktop.centre();
         Ok(desktop)
@@ -358,6 +378,7 @@ where
     /// What showing on the screens as they are set fails with.
     pub fn set(&mut self, settings: &Settings) -> Result<(), Failed> {
         self.curve.set_speed(settings.pointer_speed);
+        self.stick_curve.set_speed(settings.pads.stick.speed);
         self.manager.double_click_ns = u64::from(settings.double_click_ms) * 1_000_000;
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             // The ranges a setting is held to fit both.
@@ -725,7 +746,25 @@ where
             // held: a reader that listens says them.
             Aid::Notices { close: false } => self.shell.reader.key(KEY_N, false),
             Aid::Notices { close: true } => self.close_notices(now_ns),
+            Aid::Touchpads => self.pads_turned = true,
         }
+    }
+
+    /// Whether the touchpads' key was pressed since this was last
+    /// asked: the devices turn the touchpads off, or on again.
+    pub fn take_pads_turned(&mut self) -> bool {
+        std::mem::take(&mut self.pads_turned)
+    }
+
+    /// The touchpads' key turned them off, or on for `on`, at
+    /// `now_ns`: a notice says so.
+    pub fn pads_turned(&mut self, now_ns: u64, on: bool) {
+        let notice = if on {
+            own_notice("Touchpad on", "The touchpad key turns it off.")
+        } else {
+            own_notice("Touchpad off", "The touchpad key turns it on.")
+        };
+        self.notified(now_ns, notice);
     }
 
     /// Takes away the notifications that show, at `now_ns`, as a
@@ -1368,6 +1407,11 @@ where
     /// windowd's, a key of the window manager's, or the key of the
     /// program that has the keyboard.
     fn keyed(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        if pressed && code == KEY_LEFTCTRL && std::mem::take(&mut self.pinch_ctrl) {
+            // The left Ctrl is down already, for a pinch: from now it is
+            // this key's, and goes up as it does.
+            return;
+        }
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
         if pressed {
             self.manager.hush(&mut self.shell);
@@ -1658,6 +1702,211 @@ where
         self.settle();
     }
 
+    /// A touchpad's finger moved the pointer `dx` logical pixels right
+    /// and `dy` down, after the touchpad's curve; `raw` is the same
+    /// motion before it, in the counts of a mouse.
+    pub fn pad_moved(&mut self, time_ns: u64, dx: f64, dy: f64, raw: (f64, f64)) {
+        self.carry(time_ns, (dx, dy).into(), raw);
+    }
+
+    /// A pointing stick moved (`dx`, `dy`) counts right and down: on
+    /// the mouse's curve, at the stick's own speed.
+    pub fn stick_moved(&mut self, time_ns: u64, dx: i32, dy: i32) {
+        let by: Point<f64, Logical> = self.stick_curve.moved(time_ns, dx, dy).into();
+        self.carry(time_ns, by, (f64::from(dx), f64::from(dy)));
+    }
+
+    /// A pointing stick scrolled (`dx`, `dy`) counts right and down,
+    /// with its middle button held: as far as it would have moved the
+    /// pointer.
+    pub fn stick_scrolled(&mut self, time_ns: u64, dx: i32, dy: i32) {
+        let (dx, dy) = self.stick_curve.moved(time_ns, dx, dy);
+        self.scrolled(time_ns, AxisSource::Continuous, dx, dy);
+    }
+
+    /// Fingers, or a pointing stick as `source` says, scrolled the view
+    /// under the pointer `dx` logical pixels right and `dy` down. No
+    /// notches are counted, which would have a program scroll in steps.
+    pub fn scrolled(&mut self, time_ns: u64, source: AxisSource, dx: f64, dy: f64) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let mut frame = AxisFrame::new(ms(time_ns)).source(source);
+        for (at, (axis, by)) in
+            [(Axis::Horizontal, dx), (Axis::Vertical, dy)].into_iter().enumerate()
+        {
+            if by != 0.0 {
+                frame = frame.value(axis, by);
+                self.scrolling[at] = true;
+            }
+        }
+        self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
+        pointer.axis(&mut self.shell, frame);
+        pointer.frame(&mut self.shell);
+        self.settle();
+    }
+
+    /// The fingers, or the stick's button, that scrolled let go at
+    /// `time_ns`: the program under the pointer hears that each axis
+    /// that scrolled stopped, and may go on scrolling by itself.
+    /// Returns whether windowd is to go on for it: it scrolled, and
+    /// its program bound no `wl_pointer` of version 5 or later, which
+    /// alone hears of a stop.
+    pub fn scroll_stopped(&mut self, time_ns: u64, source: AxisSource) -> bool {
+        let scrolled = std::mem::take(&mut self.scrolling);
+        let Some(pointer) = self.shell.seat.get_pointer() else { return false };
+        if scrolled == [false; 2] {
+            return false;
+        }
+        let mut frame = AxisFrame::new(ms(time_ns)).source(source);
+        for (axis, scrolled) in [Axis::Horizontal, Axis::Vertical].into_iter().zip(scrolled) {
+            if scrolled {
+                frame = frame.stop(axis);
+            }
+        }
+        pointer.axis(&mut self.shell, frame);
+        pointer.frame(&mut self.shell);
+        self.settle();
+        let client = pointer.current_focus().and_then(|surface| surface.client());
+        client.is_some_and(|client| {
+            !pointer.client_pointers(&client).any(|bound| bound.version() >= 5)
+        })
+    }
+
+    /// Two fingers began to pinch at `time_ns`. The window under the
+    /// pointer is given the keyboard, as a click would give it, since
+    /// only that program hears the keyboard's modifiers; and Ctrl goes
+    /// down for it unless it is held, so that each step of the pinch is
+    /// Ctrl with the wheel ([`Desktop::zoomed`]).
+    pub fn pinch_began(&mut self, time_ns: u64) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        if let Under::Surface { window, .. } | Under::Part { window, .. } =
+            self.under_at(pointer.current_location())
+        {
+            self.shell.focus(Some(&window));
+        }
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        if !keyboard.modifier_state().ctrl {
+            self.pinch_ctrl = true;
+            self.ctrl(time_ns, KeyState::Pressed);
+        }
+        self.settle();
+    }
+
+    /// A pinch went `steps` steps of a tenth of its size further apart,
+    /// or closer for fewer than none: each is a notch of the wheel,
+    /// away from the person for further apart, with Ctrl held. Once
+    /// Ctrl is let go of the pinch zooms no more, as a wheel without it
+    /// scrolls.
+    pub fn zoomed(&mut self, time_ns: u64, steps: i32) {
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        if keyboard.modifier_state().ctrl {
+            self.wheel(time_ns, steps.saturating_mul(120), 0);
+        }
+    }
+
+    /// The pinch ended at `time_ns`: Ctrl goes up if it went down for
+    /// it.
+    pub fn pinch_ended(&mut self, time_ns: u64) {
+        if std::mem::take(&mut self.pinch_ctrl) {
+            self.ctrl(time_ns, KeyState::Released);
+            self.settle();
+        }
+    }
+
+    /// The left Ctrl goes down or up, as `state` says, for the program
+    /// that has the keyboard, at `time_ns`; none of windowd's keys is
+    /// asked of.
+    fn ctrl(&mut self, time_ns: u64, state: KeyState) {
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
+        let (serial, time) = (SERIAL_COUNTER.next_serial(), ms(time_ns));
+        let ctrl = (u32::from(KEY_LEFTCTRL) + 8).into();
+        keyboard.input(&mut self.shell, ctrl, state, serial, time, |_, _, _| {
+            FilterResult::<()>::Forward
+        });
+    }
+
+    /// `fingers` fingers swiped `toward` a side, and the swipe is at
+    /// `phase` (windowd(1)): three sideways go through the windows as
+    /// Alt with Tab does, resting holds the choice and lifting takes
+    /// it; three up show the list of windows, or bring back what three
+    /// down took off the screens to show the desktop; four sideways go
+    /// to the desktop on that side.
+    pub fn swiped(&mut self, time_ns: u64, fingers: usize, toward: Toward, phase: Phase) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let at = pointer.current_location();
+        let sideways = matches!(toward, Toward::Left | Toward::Right);
+        match (fingers, phase) {
+            (3, phase) if sideways => {
+                let (on, back) = match toward {
+                    Toward::Right => (Ask::Next, Ask::Previous),
+                    _ => (Ask::Previous, Ask::Next),
+                };
+                match phase {
+                    Phase::Armed | Phase::Step { back: false } => self.ask(on, at),
+                    Phase::Step { back: true } => self.ask(back, at),
+                    Phase::Done => {
+                        // A swipe fast enough acts without having shown
+                        // the list.
+                        if !self.manager.lists() {
+                            self.ask(on, at);
+                        }
+                        self.manager.alt_let_go(&mut self.shell);
+                    }
+                    Phase::Canceled => self.manager.put_away(&mut self.shell),
+                }
+            }
+            (3, Phase::Done) if toward == Toward::Up => {
+                if !self.bring_back() {
+                    self.ask(Ask::List, at);
+                }
+            }
+            (3, Phase::Done) if self.manager.lists() => self.ask(Ask::List, at),
+            (3, Phase::Done) => self.show_desktop(),
+            (4, Phase::Done) if sideways => {
+                let back = toward == Toward::Right;
+                self.ask(Ask::DeskStep { back, along: false }, at);
+            }
+            _ => return,
+        }
+        self.manager.hint(&self.shell, time_ns);
+        self.shell.changed.windows = true;
+        self.settle();
+    }
+
+    /// Takes every window that shows off the screens, to bring back
+    /// ([`Desktop::bring_back`]). Where none shows, the desktop shows
+    /// already, and what is to be brought back stays so.
+    fn show_desktop(&mut self) {
+        let windows = &self.shell.windows;
+        let showing = windows.listed().into_iter().map(|framed| framed.window.clone());
+        let showing: Vec<Window> = showing.filter(|window| windows.showing(window)).collect();
+        if showing.is_empty() {
+            return;
+        }
+        for window in &showing {
+            self.shell.minimize(window);
+        }
+        self.put_back = showing;
+    }
+
+    /// Brings back the windows that showing the desktop took off the
+    /// screens and that are off them still, the one used last in front
+    /// with the keyboard. Returns whether there was one.
+    fn bring_back(&mut self) -> bool {
+        let put_back = std::mem::take(&mut self.put_back);
+        let listed = self.shell.windows.listed();
+        let off = |window: &Window| {
+            listed.iter().any(|framed| framed.window == *window && framed.minimized())
+        };
+        let back: Vec<Window> = put_back.into_iter().filter(|window| off(window)).collect();
+        for window in back.iter().rev() {
+            self.shell.windows.unminimize(window);
+        }
+        let Some(last) = back.first() else { return false };
+        self.shell.focus(Some(last));
+        true
+    }
+
     /// Every key and button that is held counts as let go: the desktop
     /// went to the back, or a device's events were lost.
     pub fn let_go(&mut self, time_ns: u64) {
@@ -1673,6 +1922,7 @@ where
         }
         self.kept.clear();
         self.on_banner.clear();
+        (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);
         // Nothing waits for slow keys or is held by sticky keys, and
         // mouse keys hold no key; the button they held goes up with
         // the others.

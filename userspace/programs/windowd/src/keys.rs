@@ -41,15 +41,20 @@
 
 use input::abi::{
     KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC, KEY_F1,
-    KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_L, KEY_LEFT,
-    KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK,
-    KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK,
-    KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
+    KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_L,
+    KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N,
+    KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT,
+    KEY_SCROLLLOCK, KEY_SPACE, KEY_T, KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP,
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
 
 use crate::windows::zones::Arrow;
+
+/// The key F21, Linux's code: what most laptops' touchpad key sends,
+/// which Linux's keymaps take as the touchpad's key. Kept here, as
+/// windowd alone has a use for it.
+const KEY_F21: u16 = 191;
 
 /// The XKB layout and variant of the consoles' layout `name`.
 pub fn xkb_names(name: &str) -> (&str, &str) {
@@ -145,6 +150,8 @@ pub enum Aid {
         /// Whether they are to go.
         close: bool,
     },
+    /// The touchpads are to be heard no more, or again.
+    Touchpads,
 }
 
 /// What pressing the key of Linux code `code` asks of the desktop's
@@ -164,6 +171,10 @@ pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
         KEY_MINUS | KEY_KPMINUS if super_only && !held.shift => Some(Aid::Magnify { out: true }),
         KEY_ESC if super_only && !held.shift => Some(Aid::MagnifyOff),
         KEY_N if super_only => Some(Aid::Notices { close: held.shift }),
+        // A laptop's touchpad key, as Linux's keymaps and Windows'
+        // touchpad drivers have it sent.
+        KEY_TOUCHPAD_TOGGLE | KEY_F21 => Some(Aid::Touchpads),
+        KEY_F24 if super_ctrl => Some(Aid::Touchpads),
         _ => None,
     }
 }
@@ -436,6 +447,17 @@ mod tests {
         assert_eq!(aid(&held(false, true), KEY_N), None);
         let more = ModifiersState { ctrl: true, ..held(true, false) };
         assert_eq!(aid(&more, KEY_N), None);
+    }
+
+    #[test]
+    fn the_touchpad_key_is_its_own_f21_or_super_ctrl_and_f24() {
+        let none = ModifiersState::default();
+        let super_ctrl = ModifiersState { logo: true, ctrl: true, ..none };
+        assert_eq!(aid(&none, KEY_TOUCHPAD_TOGGLE), Some(Aid::Touchpads));
+        assert_eq!(aid(&none, KEY_F21), Some(Aid::Touchpads));
+        assert_eq!(aid(&super_ctrl, KEY_F24), Some(Aid::Touchpads));
+        assert_eq!(aid(&none, KEY_F24), None);
+        assert_eq!(aid(&ModifiersState { shift: true, ..super_ctrl }, KEY_F24), None);
     }
 
     #[test]

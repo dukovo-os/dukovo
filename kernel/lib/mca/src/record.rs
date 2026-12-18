@@ -37,6 +37,13 @@ pub const LOGGED_PER_WINDOW: u32 = 10;
 /// The window the limit counts in: a minute.
 pub const WINDOW_NS: u64 = 60_000_000_000;
 
+/// The longest window: a part each of whose windows left errors out
+/// counts in a window twice as long as the one before, up to this, so
+/// that a flood that goes on, as a link that corrects errors by the
+/// hundred a minute for as long as it is up, has a few lines an hour in
+/// the log and not a few a minute.
+pub const LONGEST_WINDOW_NS: u64 = 64 * WINDOW_NS;
+
 /// How many parts are limited apart; errors from more are never limited,
 /// as a table that is full cannot say more is wrong.
 pub const LIMITED_PARTS: usize = 32;
@@ -276,24 +283,51 @@ impl Ring {
 /// What the log does with an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Log {
-    /// Log it; `left_out` errors of the part's last window were not.
+    /// Log it; `left_out` errors of the part's last window, which was
+    /// `over` long, were not.
     Line {
         /// How many errors of the part's last window were left out.
         left_out: u32,
+        /// How long that window was.
+        over: Minutes,
     },
     /// Do not.
     Skip,
 }
 
+/// The length of a window, in minutes, which says itself as "a minute"
+/// or "N minutes": the errors a line says were left out came within
+/// one, which may have ended a while before the line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Minutes(pub u32);
+
+impl fmt::Display for Minutes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            1 => f.write_str("a minute"),
+            minutes => write!(f, "{minutes} minutes"),
+        }
+    }
+}
+
+/// A line to log with nothing left out before it.
+const LINE: Log = Log::Line { left_out: 0, over: Minutes(1) };
+
 #[derive(Clone, Copy)]
 struct Window {
     part: u64,
     start_ns: u64,
+    length_ns: u64,
     logged: u32,
     left_out: u32,
 }
 
-/// How many log lines each part may have per [`WINDOW_NS`].
+/// A window of no part's yet.
+const NO_WINDOW: Window =
+    Window { part: 0, start_ns: 0, length_ns: WINDOW_NS, logged: 0, left_out: 0 };
+
+/// How many log lines each part may have per [`WINDOW_NS`], or per a
+/// longer window while it floods ([`LONGEST_WINDOW_NS`]).
 pub struct RateLimit {
     windows: [Window; LIMITED_PARTS],
     len: usize,
@@ -302,34 +336,39 @@ pub struct RateLimit {
 impl RateLimit {
     /// No part has logged.
     pub const fn new() -> RateLimit {
-        RateLimit {
-            windows: [Window { part: 0, start_ns: 0, logged: 0, left_out: 0 }; LIMITED_PARTS],
-            len: 0,
-        }
+        RateLimit { windows: [NO_WINDOW; LIMITED_PARTS], len: 0 }
     }
 
     /// Whether an error of `part` at `now_ns` is logged. The first
     /// [`LOGGED_PER_WINDOW`] errors of a window are; the rest are counted,
-    /// and the first of the next window is told how many.
+    /// and the first of the next window is told how many. A window that
+    /// left errors out is followed by one twice as long, up to
+    /// [`LONGEST_WINDOW_NS`], unless the part was quiet for as long as
+    /// the window after it ended; then the next is a minute again.
     pub fn check(&mut self, part: u64, now_ns: u64) -> Log {
         let index = match self.windows[..self.len].iter().position(|w| w.part == part) {
             Some(index) => index,
             None if self.len < LIMITED_PARTS => {
-                self.windows[self.len] = Window { part, start_ns: now_ns, logged: 0, left_out: 0 };
+                self.windows[self.len] = Window { part, start_ns: now_ns, ..NO_WINDOW };
                 self.len += 1;
                 self.len - 1
             }
-            None => return Log::Line { left_out: 0 },
+            None => return LINE,
         };
         let window = &mut self.windows[index];
-        let mut left_out = 0;
-        if now_ns.saturating_sub(window.start_ns) >= WINDOW_NS {
-            left_out = window.left_out;
-            *window = Window { part, start_ns: now_ns, logged: 0, left_out: 0 };
+        let mut line = LINE;
+        let since = now_ns.saturating_sub(window.start_ns);
+        if since >= window.length_ns {
+            let floods = window.left_out > 0 && since < window.length_ns.saturating_mul(2);
+            let length_ns =
+                if floods { (window.length_ns * 2).min(LONGEST_WINDOW_NS) } else { WINDOW_NS };
+            let over = Minutes(u32::try_from(window.length_ns / WINDOW_NS).unwrap_or(u32::MAX));
+            line = Log::Line { left_out: window.left_out, over };
+            *window = Window { part, start_ns: now_ns, length_ns, logged: 0, left_out: 0 };
         }
         if window.logged < LOGGED_PER_WINDOW {
             window.logged += 1;
-            Log::Line { left_out }
+            line
         } else {
             window.left_out = window.left_out.saturating_add(1);
             Log::Skip
@@ -541,26 +580,56 @@ mod tests {
         let mut limit = RateLimit::new();
         let s = 1_000_000_000;
         for i in 0..LOGGED_PER_WINDOW {
-            assert_eq!(limit.check(7, u64::from(i) * s), Log::Line { left_out: 0 });
+            assert_eq!(limit.check(7, u64::from(i) * s), LINE);
         }
         for i in 0..25 {
             assert_eq!(limit.check(7, 20 * s + i), Log::Skip);
         }
         // Another part has its own window.
-        assert_eq!(limit.check(8, 21 * s), Log::Line { left_out: 0 });
+        assert_eq!(limit.check(8, 21 * s), LINE);
         // A minute after the first error, the window starts again.
-        assert_eq!(limit.check(7, 60 * s), Log::Line { left_out: 25 });
-        assert_eq!(limit.check(7, 61 * s), Log::Line { left_out: 0 });
+        assert_eq!(limit.check(7, 60 * s), Log::Line { left_out: 25, over: Minutes(1) });
+        assert_eq!(limit.check(7, 61 * s), LINE);
+        assert_eq!(std::format!("{} and {}", Minutes(1), Minutes(64)), "a minute and 64 minutes");
+    }
+
+    #[test]
+    fn a_flood_that_goes_on_is_logged_in_ever_longer_windows_until_it_is_quiet() {
+        let mut limit = RateLimit::new();
+        let s = 1_000_000_000;
+        // An error a second for 200 minutes.
+        let mut lines = 0;
+        let mut summaries = std::vec::Vec::new();
+        for second in 0..12_000 {
+            if let Log::Line { left_out, over } = limit.check(3, second * s) {
+                lines += 1;
+                if left_out > 0 {
+                    summaries.push((left_out, over.0));
+                }
+            }
+        }
+        // Windows of 1, 2, 4 ... and at most 64 minutes, each with its
+        // ten lines and what it left out.
+        let windows: std::vec::Vec<u32> = summaries.iter().map(|(_, over)| *over).collect();
+        assert_eq!(windows, [1, 2, 4, 8, 16, 32, 64, 64]);
+        assert_eq!(summaries[0].0, 50);
+        assert_eq!(summaries[6].0, 64 * 60 - 10);
+        assert_eq!(lines, 9 * 10);
+        // Quiet for twice as long as its window, it counts by the minute
+        // again.
+        let later = 20_000 * s;
+        assert_eq!(limit.check(3, later), Log::Line { left_out: 530, over: Minutes(64) });
+        assert_eq!(limit.check(3, later + WINDOW_NS), LINE);
     }
 
     #[test]
     fn a_full_table_never_limits() {
         let mut limit = RateLimit::new();
         for part in 0..LIMITED_PARTS as u64 {
-            assert_eq!(limit.check(part, 0), Log::Line { left_out: 0 });
+            assert_eq!(limit.check(part, 0), LINE);
         }
         for _ in 0..50 {
-            assert_eq!(limit.check(1000, 0), Log::Line { left_out: 0 });
+            assert_eq!(limit.check(1000, 0), LINE);
         }
     }
 

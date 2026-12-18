@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "touchpad"
+description = "How a laptop's touchpad and pointing stick feel on the desktop: pointer motion, tapping, clicking, scrolling, palms and gestures, from what the devices report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The codes of input events and devices (radix-input(2)).
+radix-abi = { path = "../../../kernel/abi" }
+
+[lints]
+workspace = true

@@ -38,8 +38,11 @@ logged and counted by bank; nothing kept the last errors, by part, for
   (radix-mca's `record`, kernel/radix/src/ras.rs). Every error is
   recorded; the log has at most ten lines of corrected errors a minute
   for each part, and then says how many it left out, so a failing DIMM
-  fills the record, not the log. Errors that were not corrected always
-  have a line.
+  fills the record, not the log. A part that floods minute after minute
+  is limited over windows twice as long each time, up to 64 minutes,
+  and over a minute again once it is quiet (since Phase 22, when a
+  laptop's network card was found correcting errors by the hundred a
+  minute). Errors that were not corrected always have a line.
 - **The firmware is told.** With uACPI running, `_OSC` on `\_SB` asks for
   WHEA (ED855E0C-6C90-47BF-A62A-26DE0FC5AD5C) as Linux asks, and the
   platform-wide `_OSC`'s APEI bit is taken when the firmware grants it:

@@ -1640,13 +1640,13 @@ mod tests {
             "Hardware error before this boot: fatal, processor 2: internal error",
             "Hardware error: the page at 0x3f2a1c000 is out of use for good",
             "Machine check: CPU 12 bank 7: corrected memory error ×3",
-            "Machine check: CPU 3 bank 1: 4 more corrected errors in the last minute were left out",
+            "Machine check: CPU 3 bank 1: 4 more corrected errors in a minute were left out",
             "Machine check: the page at 0x1000 leaves use for good once freed",
             "Machine check: a storm of corrected errors (more than 64 interrupts in a second)",
             "Machine check: the storm of corrected errors is over",
             "PCIe: 0000:3b:00.0 (15b3:1015) corrected error: receiver error; via 0000:3a:00.0",
             "PCIe: 0000:3a:00.0 contained an error below it (fatal, from 0000:3b:00.0): link down",
-            "PCIe: 12 more errors of 0000:3b:00.0 in the last minute were left out of the log",
+            "PCIe: 12 more errors of 0000:3b:00.0 in 64 minutes were left out of the log",
         ] {
             assert!(choice.wants(&kernel(text)), "{text}");
         }

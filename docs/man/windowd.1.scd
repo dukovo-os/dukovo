@@ -468,6 +468,94 @@ its own and with the null device as its standard input, output and
 error. windowd logs *desktop: Ctrl+Alt+T starts a terminal*, or why it
 could not.
 
+# TOUCHPADS
+
+Every device that *inputd*(8) marks as a touchpad, a Precision Touchpad
+(*radix-input*(2)) or a Synaptics or Elantech pad on PS/2, is read by
+its fingers, in millimeters and milliseconds, by the rules of ADR 1132
+(*windowd.json*(5), *TOUCHPAD*). A pointing stick is read by its own
+rules. windowd logs *desktop: the touchpads are heard* or *not heard*
+when that changes.
+
+*Pointer.* One finger moves the pointer on a curve of its speed: about
+10 pixels for each millimeter between 7 and 130 millimeters a second,
+less below 7 for fine work, and up to 5 times as far from 520 on. The
+pointer stays put for a tremor of 0.2 millimeter.
+
+*Taps.* A finger that goes down and up within 180 milliseconds and
+moves less than 2 millimeters is a click: one finger the left button,
+two the right, three the middle. The press is sent at the lift. A finger
+that lands again within 180 milliseconds holds the button while it
+moves (a drag), and lifting releases it. A second quick tap that does not
+move is a double click.
+
+*Clicks.* On a touchpad whose surface is the button, one finger in the
+bottom 15 percent presses the left button, or the right in its right 40
+percent. Two fingers press the right button and three the middle. A
+thumb at rest is not counted. A pad with the TrackPoint's buttons in its
+top 10 millimeters has them there: left, middle and right in 40, 20 and
+40 percent of its width. They go through the pointing stick's rules.
+
+*Scrolling.* Two fingers that move together, within 30 degrees, more
+than 1.5 millimeters, scroll: one way until the other has moved 5
+millimeters. A program is sent *wl_pointer* axis events of source
+*finger*, with no *value120*, and an axis stop for each axis that scrolled
+when the fingers lift. A program whose *wl_pointer* objects are all
+below version 5 hears no stop, so windowd goes on scrolling for it,
+slowing to a stop within 2 seconds. A touch ends that. A pad that
+reports two corners of a box scrolls by the box's middle and does not
+pinch.
+
+*Pinch.* Two fingers whose distance changes by 8 millimeters before
+they move 5 together zoom. windowd gives the keyboard to the window under
+the pointer, presses Ctrl for it unless Ctrl is held, sends one wheel
+notch for each 10 percent of size, fingers apart away from the person
+as zoom in, and lets its Ctrl go at the end. A Ctrl pressed during the
+pinch is the person's from then on, and once Ctrl is up the pinch zooms
+no more.
+
+*Swipes.* Three or more fingers that move more than 8 millimeters, within
+30 degrees of an axis, swipe. A swipe is armed after 25 millimeters and
+acts when the fingers lift, or at once above 150 millimeters a second.
+Coming back under 20 millimeters cancels it.
+
+- Three fingers right or left choose a window as Alt+Tab does, right
+  the next: the list shows when the swipe is armed, each further 25
+  millimeters steps it, resting holds it, lifting chooses it, and coming
+  back puts it away.
+- Three fingers up show the list of windows, or bring back what three
+  down took away. Three down show the desktop: every window that shows is
+  minimized, and up again brings them back with the one used last in
+  front.
+- Four fingers left go to the next desktop, and right to the previous.
+- Four fingers up and a tap of four fingers do nothing.
+
+*Palms.* A touch the pad calls a palm is never a finger. A touch that
+lands in the 6 percent at either edge (10 with *strict*) and does not
+move 5 millimeters inward within 200 milliseconds neither taps nor
+scrolls, and moves the pointer once it comes in. A touch that lands
+within 300 milliseconds of a key of the machine's own keyboard, 500
+when keys come fast, is a palm; Shift, Ctrl, Alt and Super, and keys
+pressed with one held, do not count. The machine's own keyboard is one on
+the PS/2 controller, or one on the touchpad's bus with the touchpad's
+maker. With *strict* there are no taps for 500 milliseconds after typing.
+
+*The touchpad key.* KEY_TOUCHPAD_TOGGLE, F21, or Super+Ctrl+F24, as
+Windows touchpad drivers send it, turns the touchpads off, or on again,
+and shows the notice *Touchpad off* or *Touchpad on*. A mouse that comes
+or goes, or a new setting, undoes what the key did. Turning the
+touchpads off lets go of any button they hold. A machine with no
+touchpad ignores the key.
+
+*Pointing sticks.* A device with INPUT_PROP_POINTING_STICK moves the
+pointer on the mouse's curve. The middle button held while the stick is
+pushed scrolls; a middle press let go within 200 milliseconds with no
+push is a middle click.
+
+When events were lost (*SYN_DROPPED*) windowd ends what the fingers were
+doing, lets go of every key and button, and reads the fingers again from
+the device.
+
 # THE HELP LINE
 
 While no window is open on a desktop that is not locked, windowd draws one

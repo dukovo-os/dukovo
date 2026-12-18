@@ -577,11 +577,9 @@ pub(super) fn record(
         what,
         key,
     });
-    let Log::Line { left_out } = log else { return false };
+    let Log::Line { left_out, over } = log else { return false };
     if left_out > 0 {
-        warn!(
-            "PCIe: {left_out} more errors of {address} in the last minute were left out of the log"
-        );
+        warn!("PCIe: {left_out} more errors of {address} in {over} were left out of the log");
     }
     true
 }

@@ -117,6 +117,20 @@ pub enum Heard {
         /// How far.
         turned: i32,
     },
+    /// Fingers or a pointing stick scrolled this far, in the surface's
+    /// pixels, down or right. A wheel's scrolling is [`Heard::Wheel`].
+    Scroll {
+        /// Whether along the horizontal axis.
+        horizontal: bool,
+        /// How far.
+        by: f64,
+    },
+    /// The scrolling of fingers or a pointing stick stopped along an
+    /// axis.
+    ScrollStop {
+        /// Whether the horizontal axis.
+        horizontal: bool,
+    },
     /// A frame with the window's last commit was shown, at this time in
     /// milliseconds.
     Frame(u32),
@@ -328,6 +342,9 @@ struct Told {
     active: bool,
     /// The serial of the pointer's last coming onto the window.
     entered: Option<u32>,
+    /// Whether the pointer's frame under way scrolls without notches:
+    /// fingers' or a pointing stick's.
+    smooth: bool,
     /// The surface the program has the pointer show over the window. A
     /// pointer shows what it was given until it leaves, so the program
     /// gives it again each time the pointer comes onto the window.
@@ -1875,6 +1892,23 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
             wl_pointer::Event::AxisValue120 { axis, value120 } => {
                 let horizontal = axis == WEnum::Value(wl_pointer::Axis::HorizontalScroll);
                 Heard::Wheel { horizontal, turned: value120 }
+            }
+            wl_pointer::Event::AxisSource { axis_source } => {
+                use wl_pointer::AxisSource::{Continuous, Finger};
+                told.smooth = matches!(axis_source, WEnum::Value(Finger | Continuous));
+                return;
+            }
+            wl_pointer::Event::Axis { axis, value, .. } if told.smooth => {
+                let horizontal = axis == WEnum::Value(wl_pointer::Axis::HorizontalScroll);
+                Heard::Scroll { horizontal, by: value }
+            }
+            wl_pointer::Event::AxisStop { axis, .. } => {
+                let horizontal = axis == WEnum::Value(wl_pointer::Axis::HorizontalScroll);
+                Heard::ScrollStop { horizontal }
+            }
+            wl_pointer::Event::Frame => {
+                told.smooth = false;
+                return;
             }
             _ => return,
         };

@@ -692,6 +692,7 @@ pub const HOST_TESTED: &[&str] = &[
     "system-release",
     "systools",
     "terminal",
+    "touchpad",
     "tuf",
     "window-frame",
     "window-protocols",

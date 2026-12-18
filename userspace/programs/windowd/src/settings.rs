@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use aids::settings::Access;
 use serde_json::{Map, Value};
+use touchpad::{ClickMethod, PalmRule, ThreeFingerTap};
 use window_frame::theme::{self, Chosen, Scheme};
 use window_pointers::Colour;
 use window_protocols::look::{Measurement, Temperature};
@@ -530,6 +531,32 @@ fn names_a_theme(name: &str) -> bool {
 /// The most seconds a screen may stay unused before it locks: a day.
 const LOCK_AFTER_SECONDS: RangeInclusive<u32> = 0..=86400;
 
+/// When the touchpads are heard (`touchpad.enabled`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PadsHeard {
+    /// Always.
+    #[default]
+    On,
+    /// Never: the pointer is a mouse's, or a pointing stick's.
+    Off,
+    /// While no mouse of USB or Bluetooth is plugged in. A pointing
+    /// stick, and another pointer of the machine's own, is no such
+    /// mouse.
+    OffWithMouse,
+}
+
+/// What is set of the touchpads and the pointing sticks
+/// (`touchpad.*`, `trackpoint.*`, ADR 1132).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pads {
+    /// When the touchpads are heard.
+    pub heard: PadsHeard,
+    /// How a touchpad feels.
+    pub touchpad: touchpad::Settings,
+    /// How a pointing stick feels.
+    pub stick: touchpad::stick::Settings,
+}
+
 /// What is set of when a screen session locks, which sessiond acts on
 /// (`session.*`). A window server of a screen session sends it on the
 /// link to sessiond; any other has no use for it.
@@ -584,6 +611,8 @@ pub struct Settings {
     pub keys: Keys,
     /// What is set of when the screen locks.
     pub session: Locking,
+    /// What is set of the touchpads and the pointing sticks.
+    pub pads: Pads,
 }
 
 impl Default for Settings {
@@ -604,6 +633,7 @@ impl Default for Settings {
             magnifier: Magnifying::default(),
             keys: Keys::default(),
             session: Locking::default(),
+            pads: Pads::default(),
         }
     }
 }
@@ -884,6 +914,76 @@ impl Settings {
                     "session.lock_on_lid" => {
                         let locks = reading.flag(&key, value);
                         self.session.lock_on_lid = locks.unwrap_or(self.session.lock_on_lid);
+                    }
+                    "touchpad.enabled" => {
+                        let words = [
+                            ("on", PadsHeard::On),
+                            ("off", PadsHeard::Off),
+                            ("off-with-mouse", PadsHeard::OffWithMouse),
+                        ];
+                        let heard = reading.word(&key, value, &words);
+                        self.pads.heard = heard.unwrap_or(self.pads.heard);
+                    }
+                    "touchpad.speed" => {
+                        let speed = reading.number(&key, value, &SPEED);
+                        self.pads.touchpad.speed = speed.unwrap_or(self.pads.touchpad.speed);
+                    }
+                    "touchpad.tap" => {
+                        let tap = reading.flag(&key, value);
+                        self.pads.touchpad.tap = tap.unwrap_or(self.pads.touchpad.tap);
+                    }
+                    "touchpad.three_finger_tap" => {
+                        let words =
+                            [("middle", ThreeFingerTap::Middle), ("off", ThreeFingerTap::Off)];
+                        let three = reading.word(&key, value, &words);
+                        let set = &mut self.pads.touchpad.three_finger_tap;
+                        *set = three.unwrap_or(*set);
+                    }
+                    "touchpad.tap_drag_lock" => {
+                        let lock = reading.flag(&key, value);
+                        let set = &mut self.pads.touchpad.tap_drag_lock;
+                        *set = lock.unwrap_or(*set);
+                    }
+                    "touchpad.click" => {
+                        let words = [
+                            ("fingers", ClickMethod::Fingers),
+                            ("areas", ClickMethod::Areas),
+                            ("both", ClickMethod::Both),
+                        ];
+                        let click = reading.word(&key, value, &words);
+                        self.pads.touchpad.click = click.unwrap_or(self.pads.touchpad.click);
+                    }
+                    "touchpad.scroll_speed" => {
+                        let speed = reading.number(&key, value, &SPEED);
+                        let set = &mut self.pads.touchpad.scroll_speed;
+                        *set = speed.unwrap_or(*set);
+                    }
+                    "touchpad.natural_scroll" => {
+                        let natural = reading.flag(&key, value);
+                        let set = &mut self.pads.touchpad.natural_scroll;
+                        *set = natural.unwrap_or(*set);
+                    }
+                    "touchpad.palm" => {
+                        let words = [
+                            ("off", PalmRule::Off),
+                            ("normal", PalmRule::Normal),
+                            ("strict", PalmRule::Strict),
+                        ];
+                        let palm = reading.word(&key, value, &words);
+                        self.pads.touchpad.palm = palm.unwrap_or(self.pads.touchpad.palm);
+                    }
+                    "touchpad.gestures" => {
+                        let on = reading.flag(&key, value);
+                        self.pads.touchpad.gestures = on.unwrap_or(self.pads.touchpad.gestures);
+                    }
+                    "trackpoint.speed" => {
+                        let speed = reading.number(&key, value, &SPEED);
+                        self.pads.stick.speed = speed.unwrap_or(self.pads.stick.speed);
+                    }
+                    "trackpoint.middle_scroll" => {
+                        let scrolls = reading.flag(&key, value);
+                        let set = &mut self.pads.stick.middle_scroll;
+                        *set = scrolls.unwrap_or(*set);
                     }
                     "keyboard.sticky_keys" => {
                         self.keys.sticky = reading.flag(&key, value).or(self.keys.sticky);
@@ -1918,6 +2018,40 @@ mod tests {
         let (settings, wrong) = laid(&["[1, 2]"]);
         assert_eq!(settings, Settings::default());
         assert_eq!(wrong, ["system: not a JSON object"]);
+    }
+
+    #[test]
+    fn touchpads_and_pointing_sticks_feel_as_set_and_a_wrong_value_changes_nothing() {
+        let system = r#"{
+            "touchpad": { "enabled": "off-with-mouse", "speed": 0.5, "tap": false,
+                "three_finger_tap": "off", "tap_drag_lock": true, "click": "areas",
+                "scroll_speed": -0.5, "natural_scroll": true, "palm": "strict",
+                "gestures": false },
+            "trackpoint": { "speed": -1, "middle_scroll": false } }"#;
+        let personal = r#"{ "touchpad": { "click": "corners", "speed": 2, "gestures": "on" } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        let touchpad = touchpad::Settings {
+            speed: 0.5,
+            tap: false,
+            three_finger_tap: ThreeFingerTap::Off,
+            tap_drag_lock: true,
+            click: ClickMethod::Areas,
+            scroll_speed: -0.5,
+            natural_scroll: true,
+            palm: PalmRule::Strict,
+            gestures: false,
+        };
+        let stick = touchpad::stick::Settings { speed: -1.0, middle_scroll: false };
+        assert_eq!(settings.pads, Pads { heard: PadsHeard::OffWithMouse, touchpad, stick });
+        assert_eq!(
+            wrong,
+            [
+                "personal: `touchpad.click` is \"corners\", not \"fingers\", \"areas\" or \"both\"",
+                "personal: `touchpad.gestures` is \"on\", not true or false",
+                "personal: `touchpad.speed` is 2, not a number from -1 to 1",
+            ]
+        );
+        assert_eq!(laid(&["{}"]).0.pads, Pads::default());
     }
 
     #[test]
