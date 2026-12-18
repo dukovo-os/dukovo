@@ -103,6 +103,10 @@ const FIRMWARE_ALLOW: &[&str] =
 /// tig builds in libiberty's hash table, under the LGPL 2.0 or later, and
 /// utf8proc, whose Unicode data is under Unicode's 2015 terms for data
 /// files.
+/// pkgconf is under a license of its own, ISC's permission with its own
+/// disclaimer, which SPDX names `pkgconf`, and builds in getopt_long under
+/// Todd C. Miller's ISC notice and the NetBSD Foundation's four-clause
+/// BSD license.
 const PORT_EXTRA_ALLOW: &[&str] = &[
     "CC0-1.0",
     "GPL-2.0-only",
@@ -148,6 +152,7 @@ const PORT_EXTRA_ALLOW: &[&str] = &[
     "FTL",
     "LGPL-2.0-or-later",
     "Unicode-DFS-2015",
+    "pkgconf",
 ];
 
 /// Crates from crates.io that compile another project's C code into what

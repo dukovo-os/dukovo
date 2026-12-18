@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# pkgconf, which tells a build the compiler and linker flags a library
+# needs from the library's .pc file: the tool build systems run as
+# pkg-config. It is a bundle of the Dukovo catalog, not of the image
+# (ADR 0370), with libpkgconf built into its command. Its command is
+# pkgconf alone: a bundle holds no links, so there is no pkg-config name.
+# pkgconf is under a license of its own, ISC's permission with its own
+# disclaimer, which SPDX names pkgconf; it builds in NetBSD's getopt_long,
+# under Todd C. Miller's ISC notice, the NetBSD Foundation's four-clause
+# BSD license and, for its header, the two-clause one. Its command runs
+# with the access of whoever runs it, as command-line tools do.
+name = "pkgconf"
+version = "3.0.11"
+summary = "a tool that finds the compiler and linker flags of libraries"
+license = "pkgconf AND ISC AND BSD-4-Clause AND BSD-2-Clause"
+homepage = "https://github.com/pkgconf/pkgconf"
+depends = ["mlibc"]
+notices = ["COPYING", "cli/getopt_long.c"]
+
+[source]
+url = "https://distfiles.ariadne.space/pkgconf/pkgconf-3.0.11.tar.xz"
+sha256 = "d0cd841bc8e55b9da888106c00dc256d05b7d1d8e5a46f4be4eb4c5125bd2dc4"
+
+[upstream]
+git = "https://github.com/pkgconf/pkgconf.git"
+tag = "pkgconf-3.0.11"
+
+[bundle]
+id = "io.github.pkgconf.pkgconf"
+name = "pkgconf"
+commands = ["pkgconf"]
+links = ["mlibc"]
