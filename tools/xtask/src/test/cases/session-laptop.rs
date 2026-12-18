@@ -72,7 +72,7 @@ pub const CASE: Case = Case {
 
 /// `method.sh NAME`: runs the SSDT's test method `NAME`, as
 /// acpi-power's `run_method` does.
-const METHOD_LINES: &[&str] = &["echo -E \"\\_SB.TEST.$1\" > /kernel/test/acpi-method"];
+const METHOD_LINES: &[&str] = &["printf '%s\\n' \"\\_SB.TEST.$1\" > /kernel/test/acpi-method"];
 
 /// `later.sh NAME...`: once alice's desktop is in front, and 3 seconds
 /// more for the host to take its picture, runs each method named, 10
@@ -129,12 +129,14 @@ fn laptop(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 /// Has root run the methods `names` from the background with
 /// `later.sh`, and shows alice's desktop meanwhile.
 fn later(vm: &mut Vm, alice: u64, names: &str) -> Result<(), String> {
+    // With its own descriptors elsewhere, elevate gives the command no
+    // terminal of its own, whose end would hang later.sh up (elevate(8)).
     answer_prompt(
         vm,
         "$",
         &format!(
-            "clear; elevate sh -c 'sh /users/alice/later.sh {names} > /dev/null 2>&1 &'; \
-             echo \"later $?\""
+            "clear; elevate sh -c 'sh /users/alice/later.sh {names} > /dev/null 2>&1 &' \
+             < /dev/null > /dev/null 2>&1; echo \"later $?\""
         ),
     )?;
     vm.expect_screen(&["later 0"])?;
