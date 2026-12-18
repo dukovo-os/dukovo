@@ -228,6 +228,18 @@ impl Place {
     }
 }
 
+/// When a device given a slot gets its USB address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Addressing {
+    /// At once: Address Device sends it SET_ADDRESS.
+    Now,
+    /// Later, with [`Device::give_address`]: Address Device sets the slot
+    /// up with the device left at the default address (Block Set Address
+    /// Request, 4.6.5), so that its descriptor can be read first, the
+    /// order Windows and Linux begin with for a USB 2 device.
+    Later,
+}
+
 /// A device the controller has a slot for.
 pub struct Device {
     slot: u8,
@@ -248,14 +260,15 @@ pub struct Device {
 }
 
 impl Device {
-    /// Gives the device at `place` a slot and its address, with memory from
-    /// `alloc`.
+    /// Gives the device at `place` a slot, with memory from `alloc`, and
+    /// its address when `addressing` says.
     #[inline(never)]
     pub fn address(
         xhci: &mut Xhci,
         host: &mut dyn Host,
         alloc: &mut dyn FnMut(usize, bool) -> Option<Dma>,
         place: Place,
+        addressing: Addressing,
     ) -> Result<Device, Error> {
         let slot_type = xhci.port_protocol(place.root_port).map_or(0, |p| p.slot_type);
         let slot = xhci.command(Command::EnableSlot { slot_type }, host)?.slot;
@@ -288,13 +301,27 @@ impl Device {
         device.write_slot_context();
         device.write_ep0_context();
         let input = device.memory.phys() + INPUT as u64;
-        match xhci.command(Command::AddressDevice { slot, input, block: false }, host) {
+        let block = addressing == Addressing::Later;
+        match xhci.command(Command::AddressDevice { slot, input, block }, host) {
             Ok(_) => Ok(device),
             Err(err) => {
                 let _ = device.disable(xhci, host);
                 Err(err)
             }
         }
+    }
+
+    /// Gives a device set up with [`Addressing::Later`] its address:
+    /// Address Device again, which sends SET_ADDRESS, with endpoint 0's
+    /// packet size as it is and its ring going on where it is.
+    pub fn give_address(&mut self, xhci: &mut Xhci, host: &mut dyn Host) -> Result<(), Error> {
+        self.clear_input();
+        self.memory.write32(INPUT + 4, ADD_SLOT | ADD_EP0);
+        self.write_slot_context();
+        self.write_ep0_context();
+        let input = self.memory.phys() + INPUT as u64;
+        let address = Command::AddressDevice { slot: self.slot, input, block: false };
+        xhci.command(address, host).map(|_| ())
     }
 
     /// Its slot.
