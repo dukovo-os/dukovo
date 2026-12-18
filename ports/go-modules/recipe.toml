@@ -305,3 +305,9 @@ path = "github.com/sirupsen/logrus"
 version = "v1.9.4"
 sha256 = "3847d00c5ee6948f1ff0d0120bc343c55ce852becb7720f8f08f53eecfe9e437"
 license = "MIT"
+
+[[module]]
+path = "github.com/muesli/cancelreader"
+version = "v0.2.2"
+sha256 = "f0654e7f8f8a49b02ff10a75ccaa0eb08a65aaacbc45f5ba93305276e2ac7f61"
+license = "MIT"

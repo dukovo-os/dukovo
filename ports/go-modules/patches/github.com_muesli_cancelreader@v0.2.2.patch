@@ -1,0 +1,42 @@
+SPDX-FileCopyrightText: 2022 Erik Geiser and Christian Muehlhaeuser
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+On Radix a read waits with select(2), as on Solaris, so that it can be
+canceled: the reader's fallback cannot be, and Bubble Tea's shutdown
+then waits on its read of the terminal for good, after Ctrl-C in glab's
+sign-in form.
+
+diff -ruN a/github.com_muesli_cancelreader@v0.2.2/cancelreader_default.go b/github.com_muesli_cancelreader@v0.2.2/cancelreader_default.go
+--- a/github.com_muesli_cancelreader@v0.2.2/cancelreader_default.go
++++ b/github.com_muesli_cancelreader@v0.2.2/cancelreader_default.go
+@@ -1,5 +1,5 @@
+-//go:build !darwin && !windows && !linux && !solaris && !freebsd && !netbsd && !openbsd && !dragonfly
+-// +build !darwin,!windows,!linux,!solaris,!freebsd,!netbsd,!openbsd,!dragonfly
++//go:build !darwin && !windows && !linux && !solaris && !freebsd && !netbsd && !openbsd && !dragonfly && !radix
++// +build !darwin,!windows,!linux,!solaris,!freebsd,!netbsd,!openbsd,!dragonfly,!radix
+ 
+ package cancelreader
+ 
+diff -ruN a/github.com_muesli_cancelreader@v0.2.2/cancelreader_select.go b/github.com_muesli_cancelreader@v0.2.2/cancelreader_select.go
+--- a/github.com_muesli_cancelreader@v0.2.2/cancelreader_select.go
++++ b/github.com_muesli_cancelreader@v0.2.2/cancelreader_select.go
+@@ -1,5 +1,5 @@
+-//go:build solaris || darwin || freebsd || netbsd || openbsd || dragonfly
+-// +build solaris darwin freebsd netbsd openbsd dragonfly
++//go:build solaris || darwin || freebsd || netbsd || openbsd || dragonfly || radix
++// +build solaris darwin freebsd netbsd openbsd dragonfly radix
+ 
+ package cancelreader
+ 
+diff -ruN a/github.com_muesli_cancelreader@v0.2.2/cancelreader_unix.go b/github.com_muesli_cancelreader@v0.2.2/cancelreader_unix.go
+--- a/github.com_muesli_cancelreader@v0.2.2/cancelreader_unix.go
++++ b/github.com_muesli_cancelreader@v0.2.2/cancelreader_unix.go
+@@ -1,5 +1,5 @@
+-//go:build solaris
+-// +build solaris
++//go:build solaris || radix
++// +build solaris radix
+ 
+ package cancelreader
+ 
