@@ -164,7 +164,8 @@ fn an_icon_with_letters_has_them_as_paths() {
 #[test]
 fn a_set_that_is_not_there_says_which_index_it_looked_for() {
     let why = IconSet::open("/nowhere/icons").unwrap_err().to_string();
-    assert!(why.starts_with("/nowhere/icons/index.toml: "), "{why}");
+    let index = FilePath::new("/nowhere/icons").join("index.toml");
+    assert!(why.starts_with(&format!("{}: ", index.display())), "{why}");
     assert_eq!(IconSet::empty("/nowhere/icons").get("folder").map(Icon::name), None);
     assert_eq!(IconSet::empty("/nowhere/icons").directory(), FilePath::new("/nowhere/icons"));
 }
