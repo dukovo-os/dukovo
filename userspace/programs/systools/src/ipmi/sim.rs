@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
+use std::time::Duration;
 
 use super::{
     NETFN_APP, NETFN_CHASSIS, NETFN_GROUP_EXTENSION, NETFN_SENSOR, NETFN_STORAGE, NETFN_TRANSPORT,
@@ -40,6 +41,11 @@ pub(crate) struct Sim {
     pub sdr_loops: bool,
     /// Cancels the SDR reservation at this Get SDR call.
     pub cancel_reservation_after: Option<usize>,
+    /// Cancels the SDR reservation at every this many Get SDR calls, as
+    /// a BMC that reserves the repository itself does.
+    pub cancel_reservation_every: Option<usize>,
+    /// How long the programs paused, in all ([`Transport::pause`]).
+    pub paused: Duration,
     pub reservations: usize,
     pub largest_sdr_read: usize,
     sdr_reservation: u16,
@@ -179,6 +185,8 @@ impl Sim {
             sdr_erased: 0,
             sdr_loops: false,
             cancel_reservation_after: None,
+            cancel_reservation_every: None,
+            paused: Duration::ZERO,
             reservations: 0,
             largest_sdr_read: 0,
             sdr_reservation: 0,
@@ -417,7 +425,11 @@ impl Sim {
     fn get_sdr(&mut self, data: &[u8]) -> Vec<u8> {
         let &[res_low, res_high, id_low, id_high, offset, count] = data else { return vec![0xC7] };
         self.sdr_calls += 1;
-        if self.cancel_reservation_after == Some(self.sdr_calls) {
+        if self.cancel_reservation_after == Some(self.sdr_calls)
+            || self
+                .cancel_reservation_every
+                .is_some_and(|every| self.sdr_calls.is_multiple_of(every))
+        {
             self.sdr_reservation = self.sdr_reservation.wrapping_add(1);
         }
         let (offset, count) = (usize::from(offset), usize::from(count));
@@ -759,6 +771,10 @@ impl Transport for Sim {
             NETFN_GROUP_EXTENSION => self.group_extension(cmd, data),
             _ => vec![0xC1],
         })
+    }
+
+    fn pause(&mut self, length: Duration) {
+        self.paused += length;
     }
 }
 

@@ -11,4 +11,4 @@ expect = "elevate dmesg"
 [[step]]
 run = "dmesg"
 root = true
-expect = ["Radix", "Firmware: UEFI", "Boot complete."]
+expect = ["Radix", "Firmware: UEFI", "kept for the boot", "Boot complete."]

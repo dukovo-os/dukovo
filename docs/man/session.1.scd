@@ -63,6 +63,9 @@ _/system/live/authd/socket_, which keeps the guest's account.
 	Root only. Prints a line for each session: the number, the
 	account's name, *front*, *locked* or *behind*, and the Unix time it
 	opened, or *-* where it is not known. With *--json* it prints them as JSON.
+	A machine whose graphical sign-in is turned off, as a Server
+	install's is (_sessiond.toml_ off), has none: without *sessiond* it
+	prints only the heading, or *[]*.
 
 *session end* _N_
 	Root only. Ends session _N_ and what it runs, as *user end* does for
@@ -126,9 +129,9 @@ _/system/live/authd/socket_, which keeps the guest's account.
 
 # EXIT STATUS
 
-0 when *sessiond*, or *authd* for *guest*, answered *ok*. Otherwise
-not 0, with its words, or that it is not running, on the standard
-error.
+0 when *sessiond*, or *authd* for *guest*, answered *ok*, and for
+*list* when *sessiond* is turned off and not running. Otherwise not 0,
+with its words, or that it is not running, on the standard error.
 
 # FILES
 

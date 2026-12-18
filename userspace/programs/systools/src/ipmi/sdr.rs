@@ -7,6 +7,7 @@
 //! 43-2).
 
 use std::collections::HashSet;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::sensor::{Analog, Factors, Format, Linearization, Sensor, Thresholds, Unit};
 use super::text::{self, Kind};
@@ -30,9 +31,15 @@ const PART: usize = 16;
 /// rest (table 43-?, section 43).
 const HEADER: usize = 5;
 
-/// A reservation lost to another reader is asked for again this many
-/// times for one record.
-const TRIES: usize = 3;
+/// The completion code of a reservation the BMC cancelled (table 5-2).
+const RESERVATION_CANCELLED: u8 = 0xC5;
+
+/// How many times in a row one part of a record is asked for again with
+/// a new reservation.
+const TRIES: u32 = 5;
+
+/// The pause before a new reservation, times the tries so far.
+const PAUSE: Duration = Duration::from_millis(50);
 
 /// The most records a walk follows, so that a BMC whose "next" ids loop
 /// does not hold the program for ever.
@@ -50,8 +57,8 @@ pub(super) struct Record {
 ///
 /// # Errors
 ///
-/// If the BMC has no repository, does not answer or loses the
-/// reservation three times in a row for one record.
+/// If the BMC has no repository, does not answer or cancels the
+/// reservation [`TRIES`] times in a row for one part of a record.
 pub(super) fn walk(link: &mut dyn Transport) -> Result<Vec<Record>> {
     let mut reservation = reserve(link)?;
     let mut records = Vec::new();
@@ -104,20 +111,8 @@ pub(crate) fn repository_changed(link: &mut dyn Transport) -> Result<Changed> {
     Ok(Changed { added: time(5)?, erased: time(9)? })
 }
 
-/// One record and the ID of the next, in parts of [`PART`] bytes. The
-/// reservation is asked for again when the BMC cancelled it (completion
-/// code 0xC5), as it does when another program reads the repository.
+/// One record and the ID of the next, in parts of [`PART`] bytes.
 fn read_record(link: &mut dyn Transport, reservation: &mut u16, id: u16) -> Result<(u16, Record)> {
-    for _ in 0..TRIES {
-        match read_parts(link, *reservation, id) {
-            Err(Error::Completion(0xC5)) => *reservation = reserve(link)?,
-            other => return other,
-        }
-    }
-    Err(Error::Completion(0xC5))
-}
-
-fn read_parts(link: &mut dyn Transport, reservation: u16, id: u16) -> Result<(u16, Record)> {
     let (next, mut bytes) = get_part(link, reservation, id, 0, HEADER)?;
     if bytes.len() < HEADER {
         return Err(Error::Malformed("an SDR record's header is cut short"));
@@ -131,9 +126,45 @@ fn read_parts(link: &mut dyn Transport, reservation: u16, id: u16) -> Result<(u1
     Ok((next, Record { kind: bytes[3], bytes }))
 }
 
+/// [`get_part_once`], asked for again with a new reservation when the BMC
+/// cancelled the one it was given (completion code 0xC5): another program
+/// reserved the repository, or the BMC itself did. Only the part is asked
+/// for again, not the record: a BMC that cancels reservations often
+/// still answers one command under each, as ipmitool's reads rely on. The
+/// pause before each new reservation grows, and differs from one program
+/// to the next, so that two programs reading the repository at once do
+/// not cancel each other's reservations in step.
+fn get_part(
+    link: &mut dyn Transport,
+    reservation: &mut u16,
+    id: u16,
+    offset: usize,
+    count: usize,
+) -> Result<(u16, Vec<u8>)> {
+    let mut tries = 0;
+    loop {
+        match get_part_once(link, *reservation, id, offset, count) {
+            Err(Error::Completion(RESERVATION_CANCELLED)) if tries < TRIES => {
+                tries += 1;
+                link.pause(PAUSE * tries + jitter());
+                *reservation = reserve(link)?;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Up to [`PAUSE`] more, from the clock's nanoseconds: different in each
+/// program that pauses.
+fn jitter() -> Duration {
+    let nanos =
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.subsec_nanos());
+    PAUSE.mul_f64(f64::from(nanos % 1000) / 1000.0)
+}
+
 /// Get SDR for `count` bytes at `offset` of record `id`: the next record's
 /// ID and the bytes.
-fn get_part(
+fn get_part_once(
     link: &mut dyn Transport,
     reservation: u16,
     id: u16,
@@ -389,6 +420,28 @@ mod tests {
         let records = walk(&mut bmc).unwrap();
         assert_eq!(records.len(), 2);
         assert!(bmc.reservations >= 2);
+        assert!(bmc.paused >= PAUSE && bmc.paused < 2 * PAUSE, "{:?}", bmc.paused);
+    }
+
+    #[test]
+    fn a_bmc_that_cancels_every_other_read_still_gives_every_record() {
+        let mut bmc = Sim::new();
+        bmc.sdr = vec![sim::full_record(1, 4, "Inlet Temp"), sim::full_record(2, 5, "Fan1")];
+        bmc.cancel_reservation_every = Some(2);
+        let records = walk(&mut bmc).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].bytes, bmc.sdr[0]);
+        assert_eq!(records[1].bytes, bmc.sdr[1]);
+    }
+
+    #[test]
+    fn a_bmc_that_cancels_every_read_is_given_up_on() {
+        let mut bmc = Sim::new();
+        bmc.sdr = vec![sim::full_record(1, 4, "Inlet Temp")];
+        bmc.cancel_reservation_every = Some(1);
+        assert!(matches!(walk(&mut bmc), Err(Error::Completion(RESERVATION_CANCELLED))));
+        // The first reservation and one for each try.
+        assert_eq!(bmc.reservations, 1 + TRIES as usize);
     }
 
     #[test]

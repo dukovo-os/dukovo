@@ -99,6 +99,11 @@ pub(crate) trait Transport {
     ///
     /// If the request cannot be sent or no response comes.
     fn request(&mut self, netfn: u8, cmd: u8, data: &[u8]) -> io::Result<Vec<u8>>;
+
+    /// Waits `length` before asking again what the BMC refused for now.
+    fn pause(&mut self, length: std::time::Duration) {
+        std::thread::sleep(length);
+    }
 }
 
 /// Why a command to the BMC failed.

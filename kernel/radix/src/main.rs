@@ -110,10 +110,11 @@ use radix_arch_riscv64::Arch;
 #[cfg(target_arch = "x86_64")]
 use radix_arch_x86_64::Arch;
 
+use alloc::vec::Vec;
 use radix_hal::cmdline::CommandLine;
 use radix_hal::{BootParams, Cpu, InterruptController, Ipi, PageTable, Platform, Smp, Timer};
 use radix_klog::{Level, error, info, warn};
-use radix_mm::{Corruption, ExplicitOnly, HEAP};
+use radix_mm::{Corruption, ExplicitOnly, Flags, HEAP};
 use radix_sync::Once;
 
 /// The global allocator refuses every request: allocations go through
@@ -272,6 +273,7 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     Arch::init(&params);
     console::progress(100);
     report::frames();
+    grow_log(&params);
     dmi::init();
     domains::init();
     sched::init(settings.lockdep);
@@ -393,6 +395,31 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
 /// scheduler CPU, its start-up code its idle thread.
 fn ap_main(index: usize) -> ! {
     sched::run_cpu(index)
+}
+
+/// Gives the kernel's log a ring sized to the machine (ADR 1160): a byte
+/// for every 2,048 of usable memory, rounded up to a power of two, from
+/// 512 KiB up to 4 MiB, the largest block the heap gives, which more than
+/// 4 GiB reaches: about 18,000 records, the first quarter of them kept
+/// for the boot. Without the memory the log
+/// keeps the ring of 512 records it started with.
+fn grow_log(params: &BootParams) {
+    let bytes =
+        (report::usable_memory(params) / 2048).clamp(512 << 10, 4 << 20).next_power_of_two();
+    let records = usize::try_from(bytes).unwrap_or(usize::MAX) / size_of::<radix_klog::Record>();
+    let mut ring = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+    if ring.try_reserve_exact(records).is_err() {
+        warn!(
+            "Kernel log: no memory for a ring of {records} records; it keeps {}",
+            radix_klog::EARLY_RECORDS
+        );
+        return;
+    }
+    for _ in 0..records {
+        let _ = ring.push_within_capacity(radix_klog::Record::EMPTY);
+    }
+    radix_klog::grow(ring.leak());
+    info!("Kernel log: {records} records, the first {} kept for the boot", records / 4);
 }
 
 /// The heap found damage it could not explain: the kernel cannot trust its

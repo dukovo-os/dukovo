@@ -80,6 +80,7 @@ test.test_socket.RecvmsgRFC3542AncillaryUDP6Test.testSingleCmsgTruncLen0Minus1
 # File names must be valid UTF-8 on Dukovo (radix-files(7)): names
 # with undecodable bytes, which these tests make, are refused (EINVAL).
 test.test_cmd_line_script.CmdLineTest.test_non_ascii
+test.test_import.ImportTracebackTests.test_unencodable_filename
 test.test_ntpath.NtCommonTest.test_nonascii_abspath
 test.test_os.test_os.Pep383Tests.test_listdir
 test.test_os.test_os.Pep383Tests.test_open

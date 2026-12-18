@@ -20,8 +20,8 @@ Everything goes to the kernel log (*radix-kernel-log*(2)): the kernel's
 own records, the lines programs write to it through _/devices/kmsg_ or
 the kernel log capability, and the lines the services write to their
 standard output and error, which Spark copies there after each
-service's name (*spark*(8)). The kernel keeps only the newest records,
-in a ring. logd reads each record from _/devices/kmsg_ as it comes and
+service's name (*spark*(8)). The kernel keeps only the first records
+of the boot and the newest ones, in a ring (*dmesg*(1)). logd reads each record from _/devices/kmsg_ as it comes and
 appends it to the log, a line of JSON in the file of its day, in UTC:
 
 ```

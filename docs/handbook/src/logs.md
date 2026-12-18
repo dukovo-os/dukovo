@@ -19,9 +19,10 @@ own state, and its early warnings, are in
 Everything that says something on Dukovo says it to the kernel log:
 the kernel itself, the services, whose output Spark copies there line
 by line, and programs that write to `/devices/kmsg`. The kernel keeps
-only its newest 512 records, so the logd service keeps every record for
-good, as it comes, in `/system/state/log`: one file a day, each record a
-line of JSON.
+only the first records of the boot and the newest ones, a few thousand
+to 18,000 by the machine's memory, so the logd service keeps every
+record for good, as it comes, in `/system/state/log`: one file a day,
+each record a line of JSON.
 
 Each record says when it was made, in which boot, how urgent it is
 (error, warning, info or debug), and who wrote it: the kernel, a service

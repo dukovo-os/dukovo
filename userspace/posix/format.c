@@ -290,6 +290,14 @@ static void characters(void) {
 	char bytes[8];
 	CHECK(wcrtomb(bytes, 0x6c34, &state) == 3 && !memcmp(bytes, "\xe6\xb0\xb4", 3));
 	CHECK(mbstowcs(NULL, "z\xc3\x9f\xe6\xb0\xb4\xf0\x9f\x8d\x8c", 0) == 4);
+	// Into no room nothing is converted, and that is no error (Python's
+	// readline module on libedit asks for it).
+	wchar_t room[2] = {L'x', L'y'};
+	const char *from = "z\xc3\x9f";
+	CHECK(mbstowcs(room, from, 0) == 0 && room[0] == L'x');
+	memset(&state, 0, sizeof(state));
+	CHECK(mbsrtowcs(room, &from, 0, &state) == 0 && from[0] == 'z');
+	CHECK(mbsnrtowcs(room, &from, 3, 0, &state) == 0 && from[0] == 'z' && room[0] == L'x');
 	CHECK(iswalpha(0xe9) && iswupper(0xc9) && towupper(0xe9) == 0xc9);
 	CHECK(iswalpha(0x4e00) && !iswalpha(0x2603) && iswspace(0x3000));
 	CHECK(towlower(0x0394) == 0x03b4 && towupper(0x0434) == 0x0414);
