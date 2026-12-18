@@ -42,8 +42,10 @@ root = true
 run = "service nginx start"
 root = true
 expect = "ready"
+# nginx starts a worker for each CPU and logs a line for each after
+# Spark's ready line: 200 lines reach back to it on the R740's 88.
 [[step]]
-run = "service nginx status -n 20"
+run = "service nginx status -n 200"
 root = true
 expect = ["Active: active (running)", "Holds: its own view, acting for ", "listens on 80 (open)", "Processes: ", "spark: nginx is ready (listening)"]
 [[step]]

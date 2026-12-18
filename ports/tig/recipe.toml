@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# tig, a text-mode interface to git: a bundle of the Dukovo catalog, not
+# of the image (ADR 0370). It runs the system's git (ports/git). The
+# release archive holds the generated configure script and the manual
+# pages, so that neither Autoconf nor AsciiDoc is needed to build it. It
+# is built without readline and PCRE, which Dukovo has no port of, and
+# without iconv, which the C library lacks (patch 0001). tig's own files
+# are under the GPL 2.0 or later; it builds in libiberty's hash table
+# (LGPL 2.0 or later) and utf8proc, an MIT library whose Unicode data is
+# under Unicode's terms for data files. Its command runs with the access
+# of whoever runs it, as command-line tools do.
+name = "tig"
+version = "2.6.1"
+summary = "a text-mode interface to git"
+license = "GPL-2.0-or-later AND LGPL-2.0-or-later AND MIT AND Unicode-DFS-2015"
+homepage = "https://jonas.github.io/tig/"
+depends = ["mlibc", "ncurses"]
+notices = ["COPYING", "compat/utf8proc.license.md"]
+
+[source]
+url = "https://github.com/jonas/tig/releases/download/tig-2.6.1/tig-2.6.1.tar.gz"
+sha256 = "5adeabdcd93aa0423d618da8b878b53482bef6e0e9e1fe224acc0f18031fe91e"
+
+[upstream]
+git = "https://github.com/jonas/tig.git"
+tag = "tig-2.6.1"
+
+[bundle]
+id = "io.github.jonas.tig"
+name = "tig"
+commands = ["tig"]
+links = ["mlibc", "ncurses"]

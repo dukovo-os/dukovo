@@ -100,6 +100,9 @@ const FIRMWARE_ALLOW: &[&str] =
 /// beside BSD-3-Clause and zlib's, and FreeType under its own, `FTL`, or
 /// the GPL: both permissive, asking for credit in the documentation
 /// (ADR 0915: Python packages link them).
+/// tig builds in libiberty's hash table, under the LGPL 2.0 or later, and
+/// utf8proc, whose Unicode data is under Unicode's 2015 terms for data
+/// files.
 const PORT_EXTRA_ALLOW: &[&str] = &[
     "CC0-1.0",
     "GPL-2.0-only",
@@ -143,6 +146,8 @@ const PORT_EXTRA_ALLOW: &[&str] = &[
     "OFL-1.1",
     "IJG",
     "FTL",
+    "LGPL-2.0-or-later",
+    "Unicode-DFS-2015",
 ];
 
 /// Crates from crates.io that compile another project's C code into what

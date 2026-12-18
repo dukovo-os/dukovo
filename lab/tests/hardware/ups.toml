@@ -12,8 +12,10 @@ about = "A UPS plugged in by USB is found and read: /kernel/class/power_supply/u
 time = "3m"
 
 # The kernel found it, and says the machine shuts down on its low battery.
+# The kernel's log is for administrators.
 [[step]]
 run = "sh -c 'dmesg | grep \"UPS: ups0 is\"'"
+root = true
 expect = ["UPS: ups0 is", "shuts down cleanly when its battery is low"]
 # Its files, read within a few seconds of the boot: on the mains, a charge,
 # and a run time.

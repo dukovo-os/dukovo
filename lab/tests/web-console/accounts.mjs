@@ -351,7 +351,7 @@ async function groups(t, page, who) {
   await field.fill("admins");
   const kept = await confirm(page, made, "Make the group", pathOf(ROUTES.groupAdd));
   ensure(kept.status() === 422, `a group called admins was answered ${kept.status()}: ${await kept.text()}`);
-  await t.see(made.getByText(/ACC-111/));
+  await t.see(made.getByText("ACC-111", { exact: true }));
   await field.fill(name);
   await made.getByLabel(who.admin, { exact: true }).check();
   await made.getByLabel(who.reader, { exact: true }).check();
@@ -382,7 +382,7 @@ async function groups(t, page, who) {
   await next.fill("console");
   const refused = await confirm(page, rename, "Rename", pathOf(ROUTES.groupRename, name));
   ensure(refused.status() === 422, `renaming ${name} to console was answered ${refused.status()}: ${await refused.text()}`);
-  await t.see(rename.getByText(/ACC-111/));
+  await t.see(rename.getByText("ACC-111", { exact: true }));
   await next.fill(renamed);
   await mustSucceed(await confirm(page, rename, "Rename", pathOf(ROUTES.groupRename, name)), ROUTES.groupRename);
   await t.gone(rename);

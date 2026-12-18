@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # The lab PC's side of containers/migrate-export: it copies the checkpoint
-# the machine exported to the lab PC's cache, named for the machine's
-# address, where containers/migrate-import finds it. The lab's runner has no
+# the machine exported, and the pre-dump it was taken after, to the lab PC's
+# cache, named for the machine's address, where containers/migrate-import
+# finds them. The lab's runner has no
 # test that spans two machines, so the PC carries the file between the two
 # tests, which run one after the other.
 #
@@ -24,4 +25,6 @@ key="${XDG_CONFIG_HOME:-$HOME/.config}/dukovo-lab/lab_ed25519"
 options="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes"
 # shellcheck disable=SC2086
 scp -q -P "$port" -i "$key" $options "lab@$machine:ck-export.tar" "$folder/export-$machine.tar"
+# shellcheck disable=SC2086
+scp -q -P "$port" -i "$key" $options "lab@$machine:ck-export-pre.tar" "$folder/export-$machine-pre.tar"
 echo "fetched: export-$machine.tar $(wc -c < "$folder/export-$machine.tar") bytes"
