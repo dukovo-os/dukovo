@@ -304,3 +304,33 @@ fn coordinates_and_resolution_come_from_their_queries() {
     // 0xb0 << 5 | 0xa << 1, and 0x2a << 5 | 0xa << 1; 0x55 units a mm.
     assert_eq!((x.min, x.max, x.resolution), (1364, 5652, 0x55));
 }
+
+#[test]
+fn capabilities_without_the_magic_byte_count_from_firmware_7_5() {
+    // A firmware 8.1 pad's capabilities, whose middle byte is a submodel.
+    let said = 0xd0_0123;
+    let at = |identity| Answers { identity, ..Answers::default() }.capabilities_of(said);
+    assert_eq!(at(0x01_4708), said);
+    assert_eq!(at(0x05_4707), said);
+    assert_eq!(at(0x04_4707), 0);
+}
+
+#[test]
+fn an_edge_the_pad_does_not_say_is_the_nominal_one() {
+    // The largest coordinates, without the smallest: queries 5 and 6.
+    let answers = Answers { largest: 0xb0_4ae2, ..answers(IMAGE_SENSOR | HAS_LARGEST) };
+    let about = pad(&answers).about("ps2-aux");
+    let axis = |code| about.axes.iter().flatten().find(|axis| axis.code == code).copied();
+    let (x, y) = (axis(ABS_MT_POSITION_X).expect("an X"), axis(ABS_MT_POSITION_Y).expect("a Y"));
+    assert_eq!((x.min, x.max), (1472, 5652));
+    assert_eq!(y.min, 1408);
+}
+
+#[test]
+fn a_fresh_pad_names_the_slot_of_its_first_finger() {
+    // A pad probed again keeps its device, whose last frames may have
+    // chosen another slot.
+    let mut pad = pad(&answers(IMAGE_SENSOR));
+    let (said, _) = feed(&mut pad, &[packet(3000, 2000, 40, 6, 0, false)]);
+    assert_eq!(said.first(), Some(&Said::at(ABS_MT_SLOT, 0)));
+}

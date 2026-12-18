@@ -209,8 +209,9 @@ pub struct Reporter {
     landed: [u32; SLOTS],
     landings: u32,
     next_tracking: i32,
-    /// The slot the last ABS_MT_SLOT named.
-    selected: usize,
+    /// The slot the last ABS_MT_SLOT named; none at first, as a device
+    /// that a pad probed again keeps has the slot its last frames chose.
+    selected: Option<usize>,
     /// ABS_X, ABS_Y and ABS_PRESSURE as last said.
     pointer: [i32; 3],
 }
@@ -228,7 +229,7 @@ impl Reporter {
             landed: [0; SLOTS],
             landings: 0,
             next_tracking: 0,
-            selected: 0,
+            selected: None,
             pointer: [0; 3],
         }
     }
@@ -264,8 +265,8 @@ impl Reporter {
     /// Names `slot` for the ABS_MT_* events after it, if the last
     /// ABS_MT_SLOT named another.
     fn select(&mut self, slot: usize, out: &mut Saids) {
-        if self.selected != slot {
-            self.selected = slot;
+        if self.selected != Some(slot) {
+            self.selected = Some(slot);
             // At most SLOTS.
             out.push(Said::at(ABS_MT_SLOT, slot as i32));
         }

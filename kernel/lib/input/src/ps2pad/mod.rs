@@ -301,15 +301,17 @@ pub enum Framed {
 /// they cannot, the first is dropped and the rest are looked at again
 /// from the start, a byte at a time, until they can. A packet whose next
 /// byte is more than [`PACKET_GAP_NS`] late is dropped, and 0xAA 0x00
-/// where a packet starts is a pad that reset itself.
+/// where a packet starts is a pad that reset itself, as Linux's psmouse
+/// reads it: 0xAA as the last byte of a packet is not.
 #[derive(Clone, Debug, Default)]
 pub struct Framer {
     bytes: [u8; PACKET_LEN],
     have: usize,
     /// When the last byte came.
     last_ns: u64,
-    /// The byte before this one.
-    previous: u8,
+    /// Whether the last byte was 0xAA where a packet starts, which the
+    /// protocol's checks may have dropped: a 0x00 next is a reset.
+    reset_started: bool,
     drops: Drops,
 }
 
@@ -317,16 +319,18 @@ impl Framer {
     /// The pad sent `byte` at `now_ns`; `fits` says whether bytes can
     /// start a packet, given as many as there are so far.
     pub fn feed(&mut self, byte: u8, now_ns: u64, fits: &dyn Fn(&[u8]) -> bool) -> Framed {
-        let previous = core::mem::replace(&mut self.previous, byte);
         let late = self.have > 0 && now_ns.saturating_sub(self.last_ns) > PACKET_GAP_NS;
         self.last_ns = now_ns;
         if late {
             self.have = 0;
             if self.drops.note(now_ns) {
+                self.reset_started = false;
                 return Framed::Lost(Feed::Garbled);
             }
         }
-        if self.have == 0 && byte == MOUSE_ID && previous == SELF_TEST_PASSED {
+        let reset_started =
+            core::mem::replace(&mut self.reset_started, self.have == 0 && byte == SELF_TEST_PASSED);
+        if self.have == 0 && byte == MOUSE_ID && reset_started {
             return self.reset();
         }
         self.bytes[self.have] = byte;

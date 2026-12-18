@@ -68,7 +68,7 @@ fn v3(fingers: u8, tail: bool, x: u16, y: u16) -> [u8; 6] {
 fn trackpoint(dx: i32, up: i32, buttons: u8) -> [u8; 6] {
     let (x_negative, y_negative) = (u8::from(dx < 0), u8::from(up < 0));
     [
-        (x_negative << 5) | (y_negative << 4) | buttons,
+        (y_negative << 5) | (x_negative << 4) | buttons,
         (1 - x_negative) << 7,
         (1 - y_negative) << 7,
         ((1 - y_negative) << 5) | ((1 - x_negative) << 4) | 0x06,
@@ -218,6 +218,27 @@ fn trackpoint_packets_are_the_sticks_and_one_out_of_range_is_dropped() {
         assert_eq!(stick, expected, "firmware {firmware:#x}");
         let (_, stick) = feed(&mut pad, &[trackpoint(200, 0, 0b001)]);
         assert!(stick.is_empty(), "firmware {firmware:#x}");
+    }
+}
+
+#[test]
+fn trackpoint_packets_take_the_four_sign_patterns_linux_checks() {
+    // `elantech_report_trackpoint`'s patterns of bytes 0 to 3, each with
+    // a move its signs allow, and the move read.
+    let patterns = [
+        ([0x30, 0x00, 0x00, 0x06], [0xff, 0xff], (-1, 1)),
+        ([0x20, 0x80, 0x00, 0x16], [0x05, 0xfe], (5, 2)),
+        ([0x10, 0x00, 0x80, 0x26], [0xfd, 0x04], (-3, -4)),
+        ([0x00, 0x80, 0x80, 0x36], [0x06, 0x07], (6, -7)),
+    ];
+    for firmware in [V4, V4_CRC, V3] {
+        let mut pad = pad(firmware);
+        for ([b0, b1, b2, b3], [b4, b5], (dx, dy)) in patterns {
+            let (said, stick) = feed(&mut pad, &[[b0, b1, b2, b3, b4, b5]]);
+            assert!(said.is_empty());
+            let expected = [Said::moved(REL_X, dx), Said::moved(REL_Y, dy)];
+            assert_eq!(stick, expected, "firmware {firmware:#x}, byte 0 {b0:#04x}");
+        }
     }
 }
 

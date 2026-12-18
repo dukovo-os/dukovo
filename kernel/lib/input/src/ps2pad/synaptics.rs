@@ -92,6 +92,9 @@ const STICK_BUTTONS: u32 = 1 << 16;
 /// The firmware from which the modes query is answered, as
 /// major × 0x100 + minor.
 const MODES_FIRMWARE: u32 = 0x0705;
+/// The firmware from which capabilities' middle byte is a submodel, not
+/// the magic byte (Linux's `synaptics_query_hardware`).
+const SUBMODEL_FIRMWARE: u32 = 0x0705;
 /// Firmware 8.1 answers [`SMALLEST_COORDINATES`] though its count of
 /// queries is short, and it and 8.2 send the extra buttons only in the
 /// packets that mark them (Linux's driver found both).
@@ -190,11 +193,7 @@ impl Answers {
     pub fn ask(port: &mut dyn Port, identity: u32) -> Result<Answers, Failure> {
         let mut answers = Answers { identity, ..Answers::default() };
         let mut ask = |query| command::synaptics_query(port, query);
-        answers.capabilities = ask(CAPABILITIES)?;
-        // Capabilities without the magic byte are no capabilities.
-        if (answers.capabilities >> 8) & 0xff != SYNAPTICS_MAGIC {
-            answers.capabilities = 0;
-        }
+        answers.capabilities = answers.capabilities_of(ask(CAPABILITIES)?);
         answers.model = ask(MODEL_ID)?;
         let queries = answers.queries();
         if queries >= 1 {
@@ -206,15 +205,26 @@ impl Answers {
         if answers.firmware() >= MODES_FIRMWARE && ask(MODES)? & HAS_BUTTONS_QUERY != 0 {
             answers.buttons = ask(BUTTONS_QUERY)?;
         }
-        answers.resolution = ask(RESOLUTION)?;
+        // A pad that fails one of the last three gave no answer to it,
+        // as Linux takes it: its size is then guessed.
+        answers.resolution = ask(RESOLUTION).unwrap_or(0);
         if queries >= 5 && answers.continued & HAS_LARGEST != 0 {
-            answers.largest = ask(LARGEST_COORDINATES)?;
+            answers.largest = ask(LARGEST_COORDINATES).unwrap_or(0);
         }
         let smallest_answered = queries >= 7 || answers.firmware() == FIRMWARE_8_1;
         if smallest_answered && answers.continued & HAS_SMALLEST != 0 {
-            answers.smallest = ask(SMALLEST_COORDINATES)?;
+            answers.smallest = ask(SMALLEST_COORDINATES).unwrap_or(0);
         }
         Ok(answers)
+    }
+
+    /// The capabilities a pad of this identity answered `said` means.
+    /// Firmware before 7.5 says the magic byte in the middle byte, where
+    /// later firmware says a submodel: an older pad without it says
+    /// nothing this speaks to, as Linux finds.
+    fn capabilities_of(&self, said: u32) -> u32 {
+        let magic = (said >> 8) & 0xff == SYNAPTICS_MAGIC;
+        if self.firmware() < SUBMODEL_FIRMWARE && !magic { 0 } else { said }
     }
 
     fn major(&self) -> u32 {
@@ -350,14 +360,13 @@ impl Synaptics {
         let clickpad = answers.continued & CLICKPAD != 0;
         let stick_buttons = answers.buttons & STICK_BUTTONS != 0;
         let extra = if stick_buttons { 0 } else { answers.extra_buttons() };
-        let x = match answers.largest {
-            0 => NOMINAL_X,
-            largest => (Answers::coordinates(answers.smallest).0, Answers::coordinates(largest).0),
-        };
-        let y = match answers.largest {
-            0 => NOMINAL_Y,
-            largest => (Answers::coordinates(answers.smallest).1, Answers::coordinates(largest).1),
-        };
+        // Each edge the pad does not say is the nominal one, as Linux
+        // takes it (`set_abs_position_params`).
+        let given = |said: i32, nominal: i32| if said == 0 { nominal } else { said };
+        let (smallest, largest) =
+            (Answers::coordinates(answers.smallest), Answers::coordinates(answers.largest));
+        let x = (given(smallest.0, NOMINAL_X.0), given(largest.0, NOMINAL_X.1));
+        let y = (given(smallest.1, NOMINAL_Y.0), given(largest.1, NOMINAL_Y.1));
         let guessed = ((x.1 - x.0) / GUESSED_MM.0, (y.1 - y.0) / GUESSED_MM.1);
         let resolution = answers.units_per_mm();
         let mut buttons = if clickpad { LEFT } else { LEFT | RIGHT };
@@ -436,8 +445,8 @@ impl Synaptics {
         super::fingers::about(self.name(), place, &self.shape)
     }
 
-    /// Whether it has a TrackPoint, behind its pass-through port or with
-    /// its buttons wired to the pad.
+    /// Whether it has a TrackPoint: one answered behind its pass-through
+    /// port, whose buttons may be wired to the pad.
     pub fn has_stick(&self) -> bool {
         self.stick.is_some()
     }
@@ -540,6 +549,7 @@ impl Synaptics {
             let mask = (1 << extra_bits) - 1;
             let (across, down) = (u32::from(packet[4]) & mask, u32::from(packet[5]) & mask);
             self.extra_down = across | (down << extra_bits);
+            // At most 15: four bits.
             (x, y) = (x & !(mask as i32), y & !(mask as i32));
         } else if !matches!(self.answers.firmware(), FIRMWARE_8_1 | FIRMWARE_8_2) {
             self.extra_down = 0;

@@ -17,7 +17,7 @@
 //! here: the bytes the host sent are the place to look, and the sim keeps
 //! none of them; the port a test or the boot test gives it does.
 
-use crate::ps2::{ACK, ERROR, MOUSE_ID, RESEND, RESET, SELF_TEST_PASSED};
+use crate::ps2::{ACK, ERROR, GET_ID, MOUSE_ID, RESEND, RESET, SELF_TEST_PASSED};
 
 use super::PACKET_LEN;
 use super::command::{DISABLE, ELANTECH_CUSTOM, SET_SCALING_1_1, STATUS_REQUEST};
@@ -288,6 +288,8 @@ impl SimulatedPad {
                 *self = SimulatedPad { resend: self.resend, ..SimulatedPad::new(self.kind) };
                 return Answer::of(&[ACK, SELF_TEST_PASSED, MOUSE_ID]);
             }
+            // Pads answer as a plain mouse does.
+            GET_ID => return Answer::of(&[ACK, MOUSE_ID]),
             SET_RESOLUTION => self.argument = Argument::Resolution,
             SET_RATE => self.argument = Argument::Rate,
             ELANTECH_CUSTOM => self.argument = Argument::Custom,
@@ -504,12 +506,13 @@ const fn motion(finger: u8, right: u8, up: u8) -> [u8; PACKET_LEN] {
 }
 
 /// A TrackPoint's packet: byte 4 and 5 are its move, a negative one
-/// has its sign in byte 0 and the opposite in bytes 1 and 2 and byte 3
-/// (`elantech.rst`).
+/// has its sign in byte 0 (X in bit 4, Y in bit 5) and the opposite in
+/// bytes 1 and 2 and byte 3, as Linux's `elantech_report_trackpoint`
+/// checks.
 const fn stick(buttons: u8, right: i8, up: i8) -> [u8; PACKET_LEN] {
     let (left, down) = (right < 0, up < 0);
     [
-        buttons | if left { 0x20 } else { 0 } | if down { 0x10 } else { 0 },
+        buttons | if left { 0x10 } else { 0 } | if down { 0x20 } else { 0 },
         if left { 0 } else { 0x80 },
         if down { 0 } else { 0x80 },
         0x06 | if left { 0 } else { 0x10 } | if down { 0 } else { 0x20 },
@@ -525,7 +528,8 @@ static VERSION_4_TWO_FINGERS: [u8; 5 * PACKET_LEN] = join(&[
     motion(1, 3, 2),
     fingers_down(0),
 ]);
-static VERSION_4_STICK: [u8; 2 * PACKET_LEN] = join(&[stick(0, 10, 4), stick(1, 0, 0)]);
+static VERSION_4_STICK: [u8; 4 * PACKET_LEN] =
+    join(&[stick(0, 10, 4), stick(0, 7, -2), stick(0, -3, 5), stick(1, 0, 0)]);
 static VERSION_4_RESET: [u8; PACKET_LEN + 2] = reset_after(head(1, 3, 60, 1000, 800));
 
 /// What a version 3 packet says of pressure, in the high nibble of byte 1

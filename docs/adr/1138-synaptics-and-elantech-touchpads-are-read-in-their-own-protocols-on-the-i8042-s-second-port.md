@@ -68,22 +68,25 @@ pad, so the path needs simulated pads to run in a boot test.
   INPUT_PROP_POINTING_STICK at `ps2-aux/trackpoint`: REL_X, REL_Y and the
   three buttons. Its packets come inside the pad's (a Synaptics pad
   wraps them in packets whose W is 3; an Elantech pad's have 0x6 in the
-  low nibble of byte 3), and the kernel sends the stick Set Defaults and
-  Enable through the pad. Without that, turning the pad's protocol on
-  would silence the stick. A move out of range, which some firmware sends,
+  low nibble of byte 3). Through a Synaptics pad's pass-through port the
+  kernel sends the stick Set Defaults and Enable; without that, turning
+  the pad's protocol on would silence the stick. An Elantech pad's stick
+  reports with the pad and is sent nothing. A move out of range, which some firmware sends,
   is dropped. On a ThinkPad whose TrackPoint buttons are wired to the
   pad, the buttons are reported on the TrackPoint's device.
 - **Bytes become packets in one place** (`ps2pad::Framer`). Packets are
   six bytes. Each protocol says by its fixed bits whether the bytes so
   far can start a packet; a byte that cannot is dropped, one at a time,
   until the next packet fits. A packet whose bytes are more than half a
-  second apart is dropped. 0xAA 0x00 where a packet starts is a pad that
-  reset itself, and ten drops within a second are a stream that
+  second apart is dropped. 0xAA 0x00 where a packet starts (not an 0xAA
+  that ends one) is a pad that reset itself, as Linux's psmouse reads it, and ten drops within a second are a stream that
   cannot be followed; each ends the stream: the fingers and buttons the
   hub holds are let go, and the driver probes the pad again from the
   start, as ADR 1133 does for a mouse. A pad that comes back as it was
   keeps its device numbers, and the log says so (`the ... came back as it
-  was`); a pad that resets itself more than eight times is left alone.
+  was`). A pad lost more than eight times within a minute is read as a
+  mouse from then on, as its own protocol may be what fails; a mouse
+  lost that often is left alone.
 - **The pad is set back to mouse mode at shutdown and restart**: a
   Synaptics pad's reporting off and its mode byte 0, an Elantech pad reset,
   so that firmware and the next system find it as they expect. Sleep and

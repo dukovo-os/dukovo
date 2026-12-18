@@ -17,8 +17,10 @@
 //!   sends the stream, as its packets would come;
 //! - `device`: the port is the device's again, and it is probed.
 //!
-//! A write ends once the thread has done it: the probe has ended, or the
-//! stream has been read. It fails with not_found for a kind or stream
+//! A write ends once the thread has done it: a simulated pad's probe has
+//! ended (its answers come at once), its stream has been read, or the
+//! device has been asked its first question again, whose answers come
+//! later. It fails with not_found for a kind or stream
 //! that has no such name, with invalid_argument for `play` before a
 //! simulated pad stands in, with not_supported when no thread reads the
 //! port, and with an I/O error when the thread does not answer in

@@ -457,6 +457,16 @@ fn a_self_test_byte_and_a_zero_between_packets_is_a_reset() {
 }
 
 #[test]
+fn a_self_test_byte_that_ends_a_packet_and_a_zero_are_no_reset() {
+    let mut framer = Framer::default();
+    let mut stream = alloc::vec![0x84, 1, 2, 0xc4, 3, 0xaa, 0x00];
+    stream.extend(PACKET);
+    let framed = frame(&mut framer, &stream, 0);
+    assert!(!framed.iter().any(|framed| matches!(framed, Framed::Lost(_))));
+    assert_eq!(framed.last(), Some(&Framed::Packet(PACKET)));
+}
+
+#[test]
 fn a_reset_is_not_a_garbled_stream_however_many_drops_came_before() {
     let mut framer = Framer::default();
     for step in 0..9 {

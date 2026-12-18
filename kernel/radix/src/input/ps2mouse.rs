@@ -211,9 +211,17 @@ fn send(simulated: &mut Option<SimulatedPad>, byte: u8) -> bool {
     let Some(pad) = simulated else { return Arch::mouse_send(byte) };
     let answer = pad.answer(byte);
     let now = sched::now_ns();
-    let mut queue = QUEUE.lock_irq();
-    for &answered in answer.as_slice() {
-        queue.push(now, answered);
+    {
+        let mut queue = QUEUE.lock_irq();
+        for &answered in answer.as_slice() {
+            queue.push(now, answered);
+        }
+    }
+    // The thread is the sender: woken, its next block returns at once, as
+    // after the interrupt, so that answers queued after it last read the
+    // queue are read.
+    if let Some(thread) = THREAD.get() {
+        sched::wake(thread);
     }
     true
 }
@@ -362,8 +370,10 @@ const _: () = assert!(MOUSE_IDS.len() <= radix_uacpi::FIND_IDS_MAX);
 /// device, then reads it.
 fn run(_: usize) {
     let Some(&settings) = SETTINGS.get() else { return };
+    // ACPI is asked with `i8042.aux=on` too, for the `_HID` that marks a
+    // few touchpads.
     let mut hid = None;
-    let acpi = settings.aux == Setting::Auto && acpi_names_a_mouse(&mut hid);
+    let acpi = acpi_names_a_mouse(&mut hid);
     if !aux_wanted(settings.aux, acpi) {
         info!("Mouse: ACPI names no PS/2 mouse, so the second PS/2 port stays off");
         return;
@@ -639,8 +649,10 @@ impl Reading {
     }
 
     /// The device reset itself or sent what cannot be followed: lets go
-    /// of the buttons and fingers it held and probes it again, unless it
-    /// has done so too often within [`REPROBES_WINDOW_NS`].
+    /// of the buttons and fingers it held and probes it again. One that
+    /// has done so too often within [`REPROBES_WINDOW_NS`] is read as a
+    /// mouse from then on if it is a touchpad, as its own protocol may be
+    /// what fails, and left alone if it is a mouse.
     fn probe_again(&mut self, how: Feed, time_ns: u64) {
         if self.reprobes == 0 || time_ns.saturating_sub(self.window_ns) > REPROBES_WINDOW_NS {
             self.window_ns = time_ns;
@@ -652,8 +664,20 @@ impl Reading {
             _ => "PS/2 mouse",
         };
         if self.reprobes > REPROBES_MAX {
-            warn!("Mouse: the {device} keeps resetting itself; it is left alone");
-            self.read_nothing();
+            if matches!(self.reads, Reads::Pad(_)) {
+                warn!(
+                    "Mouse: the {device} was lost {REPROBES_MAX} times within a minute; it is read as a mouse from now on"
+                );
+                self.touchpads = false;
+                self.reprobes = 0;
+                self.release(time_ns);
+                self.probe();
+            } else {
+                warn!(
+                    "Mouse: the {device} was lost {REPROBES_MAX} times within a minute; it is left alone"
+                );
+                self.read_nothing();
+            }
             return;
         }
         match how {
@@ -669,7 +693,10 @@ impl Reading {
         match ask {
             Ask::Simulate(kind) => {
                 info!("Mouse: a simulated device stands in for the one on the second PS/2 port");
+                // Another device stands in: what the hub had of the one
+                // before goes, however alike the new one is.
                 self.release(sched::now_ns());
+                self.remove();
                 SIMULATING.store(true, Ordering::Release);
                 self.simulated = Some(SimulatedPad::new(kind));
                 self.reprobe_at_once();
@@ -688,6 +715,7 @@ impl Reading {
                 if self.simulated.is_some() {
                     info!("Mouse: the second PS/2 port is the device's again");
                     self.release(sched::now_ns());
+                    self.remove();
                     self.simulated = None;
                     SIMULATING.store(false, Ordering::Release);
                     self.reprobe_at_once();

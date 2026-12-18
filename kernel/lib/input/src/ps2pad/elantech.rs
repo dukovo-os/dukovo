@@ -88,8 +88,8 @@ const CRC_MACHINES: [(&[u8], &[u8]); 9] = [
     (b"FUJITSU", b"LIFEBOOK E556"),
     (b"FUJITSU", b"LIFEBOOK E557"),
     (b"FUJITSU", b"LIFEBOOK U745"),
-    (b"FUJITSU", b"LIFEBOOK H730"),
-    (b"FUJITSU", b"LIFEBOOK H760"),
+    (b"FUJITSU", b"CELSIUS H730"),
+    (b"FUJITSU", b"CELSIUS H760"),
 ];
 /// Machines whose version 3 pad misreports with the hardware's own
 /// resolution.
@@ -194,7 +194,9 @@ impl Answers {
             capabilities: ask(CAPABILITIES)?,
             sample: ask(SAMPLE)?,
             firmware_id: ask(FIRMWARE_ID)?,
-            resolution: if version == 4 { ask(RESOLUTION)? } else { 0 },
+            // A pad that fails it gave none, which reads as 31 units a
+            // millimeter, as Linux takes it.
+            resolution: if version == 4 { ask(RESOLUTION).unwrap_or(0) } else { 0 },
         })
     }
 
@@ -469,6 +471,7 @@ impl Elantech {
         }
         self.frame.buttons = self.buttons(packet[0]);
         if framing.version == 4 {
+            // At most SLOTS.
             self.frame.fingers = self.frame.touches.iter().flatten().count() as u8;
         }
         self.reporter.write(&self.frame, &mut out.pad);
@@ -568,13 +571,13 @@ impl Elantech {
     }
 
     /// A TrackPoint packet: a nine-bit signed move each way, its top bit
-    /// in byte 0 (X bit 5, Y bit 4) and its low eight in bytes 4 and 5;
+    /// in byte 0 (X bit 4, Y bit 5) and its low eight in bytes 4 and 5;
     /// its buttons in byte 0's low bits.
     fn stick_packet(&mut self, packet: [u8; PACKET_LEN], out: &mut Out) {
         let Some(stick) = &mut self.stick else { return };
         let signed = |low: u8, negative: bool| i32::from(low) - if negative { 256 } else { 0 };
-        let dx = signed(packet[4], packet[0] & 0x20 != 0);
-        let up = signed(packet[5], packet[0] & 0x10 != 0);
+        let dx = signed(packet[4], packet[0] & 0x10 != 0);
+        let up = signed(packet[5], packet[0] & 0x20 != 0);
         if dx.abs() > STICK_MOVE_MAX || up.abs() > STICK_MOVE_MAX {
             return;
         }
@@ -590,11 +593,14 @@ fn finger(named: u8) -> Option<usize> {
 }
 
 /// Whether a packet whose byte 3 says it is a TrackPoint's has the fixed
-/// bits `elantech.rst` gives: bytes 1 and 2 hold only the X and Y signs
-/// turned over, and byte 3 both again, Y's in bit 5 and X's in bit 4.
+/// bits Linux checks (`elantech_report_trackpoint`'s four patterns):
+/// byte 0 holds the X sign in bit 4 and the Y sign in bit 5, bytes 1 and
+/// 2 hold only the X and Y signs turned over, and byte 3 both again, Y's
+/// in bit 5 and X's in bit 4. `elantech.rst` gives byte 0's two the other
+/// way round; Linux's patterns, which real TrackPoints pass, win.
 fn is_stick_packet(packet: [u8; PACKET_LEN]) -> bool {
     let [first, x_sign, y_sign, fourth, _, _] = packet;
-    let (x_negative, y_negative) = (first & 0x20 != 0, first & 0x10 != 0);
+    let (x_negative, y_negative) = (first & 0x10 != 0, first & 0x20 != 0);
     first & 0xc8 == 0
         && x_sign & 0x7f == 0
         && y_sign & 0x7f == 0
