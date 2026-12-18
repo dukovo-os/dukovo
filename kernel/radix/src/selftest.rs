@@ -47,6 +47,10 @@
 //! - `acpi-method` checks nothing: it gives the kernel the root's file
 //!   `/kernel/test/acpi-method`, which runs the AML method whose path is
 //!   written to it, for the `acpi-power` boot test (`acpi::hook`).
+//! - `ps2-pad` checks nothing: it gives the kernel the root's file
+//!   `/kernel/test/ps2-pad`, which puts a simulated touchpad behind the
+//!   second PS/2 port, for the `input-ps2-pads` boot test
+//!   (`input::ps2hook`).
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -97,6 +101,12 @@ pub fn run(name: &str) {
             crate::acpi::hook::allow();
             info!(
                 "selftest acpi-method: /kernel/test/acpi-method runs the AML method written to it"
+            );
+        }
+        "ps2-pad" => {
+            crate::input::allow_ps2_pad_hook();
+            info!(
+                "selftest ps2-pad: /kernel/test/ps2-pad puts a simulated touchpad behind the port"
             );
         }
         _ => warn!("selftest: no test called `{name}`; the tests are {SELFTESTS:?}"),

@@ -857,6 +857,13 @@ boots.
 	runs the method whose path is written to it in the thread
 	_acpi-notify_. Logs *selftest acpi-method*.
 
+*ps2-pad*
+	Checks nothing. Gives the kernel the root's file
+	_/kernel/test/ps2-pad_ (*radix-sysfs*(5)), which puts a simulated
+	Synaptics or Elantech touchpad behind the PS/2 controller's second
+	port in place of the device there, for the *input-ps2-pads* case of
+	*ob test*. Logs *selftest ps2-pad*.
+
 # TRACE POINTS
 
 A trace point is a named place in the kernel code that records an event

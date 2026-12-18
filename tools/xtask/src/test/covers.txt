@@ -751,6 +751,8 @@ input-devices kernel/lib/input/ kernel/radix/src/input/ kernel/drivers/virtio/ u
 input-devices userspace/programs/display-test/ userspace/programs/systools/src/hardware/
 input-ps2 kernel/lib/input/ kernel/radix/src/input/ kernel/arch/x86_64/src/i8042.rs kernel/radix/src/usb/ kernel/radix/src/acpi/
 input-ps2 userspace/programs/display-test/ userspace/programs/systools/src/hardware/ userspace/programs/input/
+input-ps2-pads kernel/lib/input/src/ps2pad/ kernel/radix/src/input/ps2mouse.rs kernel/radix/src/input/ps2hook.rs
+input-ps2-pads kernel/arch/x86_64/src/i8042.rs kernel/radix/src/acpi/ userspace/programs/systools/src/hardware/inputs.rs
 input-follow kernel/lib/input/ kernel/radix/src/input/ kernel/lib/display/ kernel/radix/src/display/ kernel/lib/hid/
 input-follow userspace/programs/input/ userspace/programs/display/ userspace/programs/display-test/ userspace/programs/consoled/
 inputd kernel/lib/input/ kernel/radix/src/input/ userspace/programs/input/ userspace/programs/display-test/

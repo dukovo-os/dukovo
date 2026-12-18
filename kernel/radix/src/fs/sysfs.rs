@@ -25,6 +25,11 @@
 //!   is run ([`crate::acpi::hook`]). Such a kernel's sysfs is not
 //!   read-only, which would refuse the write; its other files and its
 //!   directories refuse changes themselves;
+//! - `/kernel/test/ps2-pad`, the root's, in a kernel started with
+//!   `selftest=ps2-pad` only: a simulated touchpad's kind written to it
+//!   is put behind the second PS/2 port and probed, `play` and a stream's
+//!   name has it send the stream, and `device` gives the port back
+//!   ([`crate::input::ps2hook`]);
 //! - `/kernel/settings/<name>`: each of the kernel's settings' value
 //!   ([`crate::settings`], ADR 0476);
 //! - `/kernel/block/<name>/size` (in 512-byte sectors) and `ro` (0 or 1),
@@ -262,10 +267,17 @@ pub fn make() -> Result<FsRef> {
     security.add("lockdown", Generated::from_fn(next_id(), lockdown_levels)?)?;
     root.add("device_changes", super::device_changes::ChangesFile::make(next_id(), false)?)?;
     root.add("supply_changes", super::device_changes::ChangesFile::make(next_id(), true)?)?;
-    // Only a kernel started with `selftest=acpi-method` has it, for the
-    // `acpi-power` boot test.
-    if crate::acpi::hook::allowed() {
-        root.add_dir("test", next_id())?.add("acpi-method", crate::acpi::hook::node()?)?;
+    // Only a kernel started with `selftest=acpi-method` or
+    // `selftest=ps2-pad` has them, for the `acpi-power` and
+    // `input-ps2-pads` boot tests.
+    if test_hooks() {
+        let test = root.add_dir("test", next_id())?;
+        if crate::acpi::hook::allowed() {
+            test.add("acpi-method", crate::acpi::hook::node()?)?;
+        }
+        if crate::input::ps2_pad_hook_allowed() {
+            test.add("ps2-pad", crate::input::ps2_pad_hook_node()?)?;
+        }
     }
     let boot = root.add_dir("boot", next_id())?;
     boot.add("times", Generated::from_fn(next_id(), boot_times)?)?;
@@ -361,11 +373,16 @@ pub fn make() -> Result<FsRef> {
 /// The filesystem of the tree at `root`: read-only, but in a kernel with
 /// a test hook, which is written to.
 fn filesystem(root: NodeRef) -> Result<FsRef> {
-    if crate::acpi::hook::allowed() {
+    if test_hooks() {
         SyntheticFs::written(FsKind::Sys, root)
     } else {
         SyntheticFs::make(FsKind::Sys, root)
     }
+}
+
+/// Whether the kernel has a test hook: `/kernel/test` and its files.
+fn test_hooks() -> bool {
+    crate::acpi::hook::allowed() || crate::input::ps2_pad_hook_allowed()
 }
 
 /// `/kernel/bus/i2c/devices`: the SMBus adapter, and the memory modules'
