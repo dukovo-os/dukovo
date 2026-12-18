@@ -39,7 +39,8 @@ boot back from `dmesg` failed on every machine after a long run.
   ring of 512 records and, once its heap is up, moves the log to a ring
   of a byte for every 2,048 of usable memory, rounded up to a power of
   two, from 512 KiB to 4 MiB, the largest block the heap gives: about
-  2,200 records on a machine of 1 GiB and 18,000 from 8 GiB.
+  2,200 records on a machine of 1 GiB and 18,000 on one of more than
+  4 GiB.
 - **The first quarter of the ring keeps the first records of the boot**
   for good; the rest keeps the newest, reused oldest first. A reader of
   `/devices/kmsg` that reaches the records lost between them is told so

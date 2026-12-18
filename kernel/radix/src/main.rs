@@ -398,9 +398,10 @@ fn ap_main(index: usize) -> ! {
 }
 
 /// Gives the kernel's log a ring sized to the machine (ADR 1160): a byte
-/// for every 2,048 of usable memory, from 512 KiB up to 4 MiB, the largest
-/// block the heap gives, which 8 GiB reaches: about 18,000 records, the
-/// first quarter of them kept for the boot. Without the memory the log
+/// for every 2,048 of usable memory, rounded up to a power of two, from
+/// 512 KiB up to 4 MiB, the largest block the heap gives, which more than
+/// 4 GiB reaches: about 18,000 records, the first quarter of them kept
+/// for the boot. Without the memory the log
 /// keeps the ring of 512 records it started with.
 fn grow_log(params: &BootParams) {
     let bytes =
