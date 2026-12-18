@@ -14,8 +14,10 @@
 //! hash, and gives the file back from that store when it is checked out
 //! again. GitHub CLI says its telemetry is disabled and that she is not
 //! signed in to any host; GitLab CLI says its telemetry and its daily
-//! check for updates are off, as Dukovo builds them. The power button ends
-//! it.
+//! check for updates are off, as Dukovo builds them. Each asks its first
+//! question of signing in on the terminal, a list whose answer Down moves
+//! to, and Ctrl-C leaves it: survey's prompt for gh, Bubble Tea's for
+//! glab, each with the terminal in raw mode. The power button ends it.
 
 use super::super::*;
 use super::go_commands::shows_within;
@@ -72,7 +74,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "developer-tools",
-    about: "the catalog's developer tools built with Go run (ADR 0600): shfmt, Git LFS, GitHub CLI and GitLab CLI, installed for one person from their .dkv files on a root grown to 1 GiB, each asking at its first run whether it may run with her access; shfmt formats a script; in a new repository Git LFS tracks *.bin, git commits a file through its filter as a pointer naming its hash, and checking it out again gives the file back from Git LFS's store; gh says its telemetry is disabled and that she is signed in to no host; glab says its telemetry and its update check are off",
+    about: "the catalog's developer tools built with Go run (ADR 0600): shfmt, Git LFS, GitHub CLI and GitLab CLI, installed for one person from their .dkv files on a root grown to 1 GiB, each asking at its first run whether it may run with her access; shfmt formats a script; in a new repository Git LFS tracks *.bin, git commits a file through its filter as a pointer naming its hash, and checking it out again gives the file back from Git LFS's store; gh says its telemetry is disabled and that she is signed in to no host; glab says its telemetry and its update check are off; gh's and glab's sign-in each ask on the terminal in raw mode, Down picks the next answer and Ctrl-C leaves",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -159,6 +161,14 @@ fn developer_tools(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // token it says she is signed in nowhere, and fails.
     answer_prompt(vm, "$", "clear; gh config get telemetry; gh auth status; echo \"gh $?\"")?;
     shows_within(vm, &["disabled", "You are not logged into any GitHub hosts.", "gh 1"], SECONDS)?;
+    // Its sign-in asks on the terminal, in raw mode: Down moves to the
+    // next answer, and Ctrl-C leaves, which gh counts as cancelled.
+    answer_prompt(vm, "$", "clear; gh auth login; echo \"login $?\"")?;
+    shows_within(vm, &["Where do you use GitHub?", "> GitHub.com"], SECONDS)?;
+    vm.press(&["down"])?;
+    vm.expect_screen(&["> Other"])?;
+    vm.press(&["ctrl-c"])?;
+    vm.expect_screen(&["login 2"])?;
 
     // GitLab CLI: telemetry and the daily check for updates, which the
     // catalog's updates stand in for, are off until she turns them on.
@@ -168,6 +178,22 @@ fn developer_tools(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "clear; echo \"glab $(glab config get telemetry) $(glab config get check_update)\"",
     )?;
     shows_within(vm, &["glab false false"], SECONDS)?;
+    // Its sign-in says where the token will be kept, with no keyring to
+    // reach, and asks in Bubble Tea's form, in raw mode.
+    answer_prompt(vm, "$", "clear; glab auth login; echo \"login $?\"")?;
+    shows_within(
+        vm,
+        &[
+            "Storing credentials as plaintext in the configuration file.",
+            "What GitLab instance do you want to sign in to?",
+            "> gitlab.com",
+        ],
+        SECONDS,
+    )?;
+    vm.press(&["down"])?;
+    vm.expect_screen(&["> GitLab Self-Managed or GitLab Dedicated instance"])?;
+    vm.press(&["ctrl-c"])?;
+    vm.expect_screen(&["Cancelled.", "login 1"])?;
 
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
