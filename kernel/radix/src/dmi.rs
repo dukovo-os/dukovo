@@ -210,6 +210,12 @@ pub fn sys_vendor() -> Option<&'static [u8]> {
     IDS.get().and_then(|ids| ids.sys_vendor).map(|name| name.0)
 }
 
+/// The machine's name, as the tables name it (`product_name`), if they
+/// do.
+pub fn product_name() -> Option<&'static [u8]> {
+    IDS.get().and_then(|ids| ids.product_name).map(|name| name.0)
+}
+
 /// Whether there are tables, so `/kernel/class/dmi` has files.
 pub fn found() -> bool {
     IDS.get().is_some()

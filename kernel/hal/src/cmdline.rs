@@ -270,6 +270,13 @@ pub const FLAGS: &[Flag] = &[
         locked: Locked::Allowed,
     },
     Flag {
+        name: "i8042.touchpad",
+        value: Some("mouse"),
+        summary: "read a Synaptics or Elantech touchpad on the PS/2 controller's second port as a \
+                  mouse, not in its own protocol",
+        locked: Locked::Allowed,
+    },
+    Flag {
         name: "ups",
         value: Some("show"),
         summary: "show the UPSes plugged in by USB, but do not shut the machine down when one's \
@@ -408,7 +415,7 @@ pub const FLAGS: &[Flag] = &[
         summary: "run a self-test at the end of boot: page-fault, crash-reboot, breakpoint, \
                   mm-stress, stack-overflow, smep, smap, tlb, msr, copy, caps, fpu, sched-fair, \
                   sched-rt, sched-pi, sched-balance, lockdep, rcu, oom, user, ipc, fuzz, bench, \
-                  iommu, net, gpio, i2c or acpi-method",
+                  iommu, net, gpio, i2c, acpi-method or ps2-pad",
         locked: Locked::Refused,
     },
     Flag {
@@ -637,6 +644,7 @@ pub const SELFTESTS: &[&str] = &[
     "gpio",
     "i2c",
     "acpi-method",
+    "ps2-pad",
 ];
 
 /// Why a `memreserve=` value is refused.

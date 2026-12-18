@@ -249,6 +249,49 @@ pub enum Feed {
     Garbled,
 }
 
+/// When the last [`DROPS_MAX`] packets were dropped, which tells a stream
+/// that lost a byte from one that cannot be followed.
+#[derive(Clone, Debug)]
+pub struct Drops {
+    /// The times, as a ring: `next` is where the oldest is.
+    at: [u64; DROPS_MAX],
+    next: usize,
+    count: usize,
+}
+
+impl Drops {
+    /// No drops yet.
+    pub const fn new() -> Drops {
+        Drops { at: [0; DROPS_MAX], next: 0, count: 0 }
+    }
+
+    /// Notes a drop at `now_ns`. Returns true when it is the
+    /// [`DROPS_MAX`]th within [`DROPS_WITHIN_NS`], and starts counting
+    /// again.
+    pub fn note(&mut self, now_ns: u64) -> bool {
+        self.at[self.next] = now_ns;
+        self.next = (self.next + 1) % DROPS_MAX;
+        self.count = (self.count + 1).min(DROPS_MAX);
+        let oldest = self.at[self.next];
+        if self.count == DROPS_MAX && now_ns.saturating_sub(oldest) <= DROPS_WITHIN_NS {
+            self.count = 0;
+            return true;
+        }
+        false
+    }
+
+    /// Forgets the drops: the device started over.
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+}
+
+impl Default for Drops {
+    fn default() -> Drops {
+        Drops::new()
+    }
+}
+
 /// Turns what a mouse that reports sends into [`Packet`]s.
 ///
 /// A packet's first byte always has bit 3 set, which is how a reader
@@ -265,25 +308,13 @@ pub struct Decoder {
     last_ns: u64,
     /// The byte before this one.
     previous: u8,
-    /// When the last [`DROPS_MAX`] drops were, as a ring.
-    drops: [u64; DROPS_MAX],
-    next_drop: usize,
-    dropped: usize,
+    drops: Drops,
 }
 
 impl Decoder {
     /// A decoder for a mouse of `protocol`, at the start of a packet.
     pub const fn new(protocol: Protocol) -> Decoder {
-        Decoder {
-            protocol,
-            bytes: [0; 4],
-            have: 0,
-            last_ns: 0,
-            previous: 0,
-            drops: [0; DROPS_MAX],
-            next_drop: 0,
-            dropped: 0,
-        }
+        Decoder { protocol, bytes: [0; 4], have: 0, last_ns: 0, previous: 0, drops: Drops::new() }
     }
 
     /// The mouse sent `byte` at `now_ns`.
@@ -323,20 +354,14 @@ impl Decoder {
     /// The device reset itself: the stream starts over.
     fn reset(&mut self) -> Feed {
         self.have = 0;
-        self.dropped = 0;
+        self.drops.clear();
         Feed::Reset
     }
 
     /// Notes a drop at `now_ns`.
     fn drop_one(&mut self, now_ns: u64) -> Feed {
-        self.drops[self.next_drop] = now_ns;
-        self.next_drop = (self.next_drop + 1) % DROPS_MAX;
-        self.dropped = (self.dropped + 1).min(DROPS_MAX);
-        // `next_drop` is where the oldest of the last ten is.
-        let oldest = self.drops[self.next_drop];
-        if self.dropped == DROPS_MAX && now_ns.saturating_sub(oldest) <= DROPS_WITHIN_NS {
+        if self.drops.note(now_ns) {
             self.have = 0;
-            self.dropped = 0;
             return Feed::Garbled;
         }
         Feed::Dropped
@@ -386,7 +411,7 @@ pub enum Failure {
 /// The reply bytes of a command.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Reply {
-    bytes: [u8; 2],
+    bytes: [u8; 3],
     len: usize,
 }
 
@@ -441,7 +466,7 @@ impl Command {
             waiting: Waiting::Ack,
             resends: 0,
             deadline_ns: 0,
-            reply: Reply { bytes: [0; 2], len: 0 },
+            reply: Reply { bytes: [0; 3], len: 0 },
         }
     }
 
@@ -451,7 +476,7 @@ impl Command {
     }
 
     /// A byte the device acknowledges and then answers with `replies` (at
-    /// most two) bytes.
+    /// most three) bytes: a status request's three are the most.
     pub const fn ask(byte: u8, replies: usize) -> Command {
         Command::with(byte, replies, ACK_NS, REPLY_NS)
     }
@@ -673,7 +698,10 @@ impl Probe {
         }
         let after = match (self.stage, reply.bytes()) {
             (Stage::Reset, &[SELF_TEST_PASSED, MOUSE_ID]) => Stage::Wheel,
-            (Stage::Reset, _) => return Action::Failed(Failed::NotAMouse(reply.bytes)),
+            (Stage::Reset, _) => {
+                let [passed, id, _] = reply.bytes;
+                return Action::Failed(Failed::NotAMouse([passed, id]));
+            }
             (Stage::Wheel, &[WHEEL_ID]) => {
                 self.protocol = Protocol::Wheel;
                 Stage::Explorer

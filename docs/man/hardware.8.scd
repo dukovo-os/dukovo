@@ -832,7 +832,7 @@ the document, _format_ 1, and the input devices, _devices_, the one with
 the lowest number first. What a device does not say is _null_.
 
 ```
-{"format":1,"held":false,"readers":3,"devices":[{"number":0,"name":"PS/2 keyboard","kinds":["keyboard"],"bus":"ps2","ids":null,"where":"ps2","rate_hz":null,"readers":1,"keys":104,"buttons":0,"wheel":false,"sideways_wheel":false,"lights":["num-lock","caps-lock","scroll-lock"],"fingers":0,"clickpad":false,"size_mm":null},{"number":2,"name":"Example Optical Mouse","kinds":["pointer"],"bus":"usb","ids":"1234:abcd","where":"usb-1-2/0","rate_hz":125,"readers":0,"keys":0,"buttons":3,"wheel":true,"sideways_wheel":false,"lights":[],"fingers":0,"clickpad":false,"size_mm":null}]}
+{"format":1,"held":false,"readers":3,"devices":[{"number":0,"name":"PS/2 keyboard","kinds":["keyboard"],"bus":"ps2","ids":null,"where":"ps2","rate_hz":null,"readers":1,"keys":104,"buttons":0,"wheel":false,"sideways_wheel":false,"lights":["num-lock","caps-lock","scroll-lock"],"fingers":0,"clickpad":false,"pointing_stick":false,"size_mm":null},{"number":2,"name":"Example Optical Mouse","kinds":["pointer"],"bus":"usb","ids":"1234:abcd","where":"usb-1-2/0","rate_hz":125,"readers":0,"keys":0,"buttons":3,"wheel":true,"sideways_wheel":false,"lights":[],"fingers":0,"clickpad":false,"pointing_stick":false,"size_mm":null}]}
 ```
 
 *held*
@@ -880,15 +880,24 @@ the lowest number first. What a device does not say is _null_.
 	*num-lock*, *caps-lock* and *scroll-lock*.
 
 *fingers*, *clickpad*, *size_mm*
-	For a touchpad, how many fingers it follows at once, whether its
-	buttons are under its surface, and the width and height of its
-	surface in whole millimeters, or _null_ where it does not say. A
-	device that has no fingers has 0 and _false_.
+	For a touchpad, how many fingers it follows at once (as many as
+	its slots, or as many as its highest finger-count key says, whichever
+	is more: a pad that cannot place every finger it counts has two
+	slots and counts three or more), whether its buttons are under its
+	surface, and the width and height of its surface in whole
+	millimeters, or _null_ where it does not say. A device that has no
+	fingers has 0 and _false_.
+
+*pointing_stick*
+	Whether the device is a pointing stick, the TrackPoint between a
+	laptop's keys, which is also a *pointer* in *kinds*. The text calls
+	it a *pointing stick*.
 
 The text says the same of each device under its name: what it is, how
 it is connected, what it has, and its file. A touchpad is what it is
 with its fingers, its buttons and its size: *touchpad, 5 fingers,
-clickpad, 102 x 68 mm*. A machine with no input device says so.
+clickpad, 102 x 68 mm*; a TrackPoint is a *pointing stick*. A machine
+with no input device says so.
 
 *hardware inputs --hid* prints text only. A HID device is a keyboard, a
 mouse, a touchpad or another device that describes its reports to the

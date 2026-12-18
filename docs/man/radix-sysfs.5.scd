@@ -96,6 +96,22 @@ _/kernel/test/acpi-method_
 	*EIO* for one that fails, or that does not end in five seconds. Radix's
 	own, for the *acpi-power* test of *ob*(1).
 
+_/kernel/test/ps2-pad_
+	Only in a kernel started with *selftest=ps2-pad* (*radix-debug*(7)),
+	which only boot tests do: a file of the root's, mode 200. What is
+	written to it is a kind of simulated PS/2 device, as _synaptics-image_
+	or _elantech-4_, which stands in for the device on the controller's
+	second port and is probed as a real one would be; _play_ and the name
+	of a stream of that device, as _play two-fingers_, which the device
+	sends as its packets would come; or _device_, which gives the port
+	back to the device that is really there and probes it. A write ends
+	once the probe has ended or the stream has been read. It fails with
+	*ENOENT* for a kind or stream that has no such name, with *EINVAL*
+	for _play_ before a simulated device stands in, with *ENOTSUP* when
+	no thread reads the port (the second port is off), and with *EIO*
+	when the thread does not answer in five seconds. Radix's own, for the
+	*input-ps2-pads* test of *ob*(1).
+
 _/kernel/boot/times_
 	How long starting took before Spark (ADR 0474), in nanoseconds, a line
 	each, where it is known: *firmware_ns* and *loader_ns*, from the

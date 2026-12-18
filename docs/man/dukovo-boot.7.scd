@@ -932,6 +932,15 @@ them to *init*, and the kernel does not read them.
 	firmware names no mouse, and *off* leaves it alone. The kernel's
 	log lines that begin with _Mouse:_ say what it found.
 
+*i8042.touchpad*=mouse
+	Read every device on the PS/2 controller's second port as a mouse,
+	and skip the questions that ask whether it is a Synaptics or an
+	Elantech touchpad, for a pad that misbehaves in its own protocol:
+	it then moves the pointer and clicks, and reports no fingers. By
+	default the kernel asks, and a pad it can read in its own protocol
+	is a touchpad (*hardware*(8)). The log says _a touchpad on the
+	second PS/2 port is read as a mouse_ when the setting is in force.
+
 *ups*=show
 	Show the UPSes plugged in by USB in _/kernel/class/power_supply_
 	(*radix-sysfs*(5)), but do not shut the machine down when one runs
@@ -1031,7 +1040,7 @@ them to *init*, and the kernel does not read them.
 	*breakpoint*, *mm-stress*, *stack-overflow*, *smep*, *smap*, *tlb*,
 	*msr*, *caps*, *fpu*, *sched-fair*, *sched-rt*, *sched-pi*, *sched-balance*,
 	*sched-hand-on*, *lockdep*, *rcu*, *oom*, *user*, *ipc*, *fuzz*, *iommu*,
-	*net* or *bench*.
+	*net*, *bench* or *ps2-pad*.
 	See *radix-debug*(7). *ob test* uses these. The first program does
 	not start after a self-test, unless *init-after-selftest* is given.
 	Refused under Secure Boot (see *LOCKDOWN*).
