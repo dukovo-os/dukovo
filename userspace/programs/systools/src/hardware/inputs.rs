@@ -31,6 +31,11 @@
 //! byte as two hexadecimal digits, the trailing zero bytes left out),
 //! `slots=N` and `size=WxH` in whole millimeters, empty if unknown; they
 //! come before ` name=`, and a line of a kernel without them still reads.
+//! A touchpad follows as many fingers as it has slots or as many as the
+//! highest BTN_TOOL_* key it has counts, whichever is more: a PS/2 pad
+//! that reports the extent of a hand has two slots and counts three or
+//! more fingers. A device with INPUT_PROP_POINTING_STICK is a pointing
+//! stick, the TrackPoint of a laptop, not a mouse.
 //!
 //! `--record NAME SECONDS` (root's) writes the events of one input device
 //! for that many seconds to a file of _/system/state/hardware_, a line
@@ -51,8 +56,9 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use input::abi::{
-    EV_ABS, INPUT_PROP_BUTTONPAD, InputAxis, LED_CAPSL, LED_NUML, LED_SCROLLL, REL_HWHEEL_HI_RES,
-    REL_WHEEL_HI_RES,
+    BTN_TOOL_DOUBLETAP, BTN_TOOL_QUADTAP, BTN_TOOL_QUINTTAP, BTN_TOOL_TRIPLETAP, EV_ABS,
+    INPUT_PROP_BUTTONPAD, INPUT_PROP_POINTING_STICK, InputAxis, LED_CAPSL, LED_NUML, LED_SCROLLL,
+    REL_HWHEEL_HI_RES, REL_WHEEL_HI_RES,
 };
 use input::kind::{self, Has};
 use input::{Control, wire};
@@ -137,6 +143,9 @@ struct Device {
     fingers: u32,
     /// Whether its buttons are under its surface.
     clickpad: bool,
+    /// Whether it is a pointing stick, the TrackPoint between a laptop's
+    /// keys.
+    pointing_stick: bool,
     /// The width and height of its surface in whole millimeters; null
     /// where the device does not say.
     size_mm: Option<[u32; 2]>,
@@ -191,10 +200,25 @@ fn device_of(number: u32, words: &Words<'_>) -> Device {
             .filter(|(code, _)| kind::has(&lights, *code))
             .map(|light| light.1)
             .collect(),
-        fingers: words.number("slots"),
+        fingers: words.number("slots").max(counted_fingers(&has.keys)),
         clickpad: kind::has(&has.props, INPUT_PROP_BUTTONPAD),
+        pointing_stick: kind::has(&has.props, INPUT_PROP_POINTING_STICK),
         size_mm: words.text("size").and_then(size_of),
     }
+}
+
+/// How many fingers the highest of the BTN_TOOL_* keys in `keys` counts:
+/// 0 for a device with none of them.
+fn counted_fingers(keys: &[u8]) -> u32 {
+    [
+        (BTN_TOOL_QUINTTAP, 5),
+        (BTN_TOOL_QUADTAP, 4),
+        (BTN_TOOL_TRIPLETAP, 3),
+        (BTN_TOOL_DOUBLETAP, 2),
+    ]
+    .into_iter()
+    .find(|&(code, _)| kind::has(keys, code))
+    .map_or(0, |(_, fingers)| fingers)
 }
 
 /// The width and height of a surface from the kernel's `WxH`, in whole
@@ -593,11 +617,19 @@ impl Device {
         let _ = writeln!(text, "  File:      /devices/input/{}, {open}", self.number);
     }
 
-    /// What it is, and for a touchpad how many fingers it follows, whether
+    /// What it is, with a pointing stick named so rather than as a pointer,
+    /// and for a touchpad how many fingers it follows, whether
     /// its buttons are under its surface and how large the surface is:
     /// `touchpad, 5 fingers, clickpad, 102 x 68 mm`.
     fn is(&self) -> String {
-        let mut parts: Vec<String> = self.kinds.iter().map(|kind| (*kind).to_string()).collect();
+        let mut parts: Vec<String> = self
+            .kinds
+            .iter()
+            .map(|&kind| {
+                let stick = self.pointing_stick && kind == "pointer";
+                if stick { "pointing stick" } else { kind }.to_string()
+            })
+            .collect();
         if self.kinds.contains(&"touchpad") {
             if self.fingers > 0 {
                 parts.push(of(self.fingers, "finger"));
@@ -661,8 +693,8 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     use input::abi::{
-        ABS_MT_POSITION_X, ABS_X, ABS_Y, BTN_LEFT, BTN_TOOL_FINGER, BTN_TOOL_PEN, BTN_TOUCH, REL_X,
-        REL_Y,
+        ABS_MT_POSITION_X, ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_TOOL_DOUBLETAP,
+        BTN_TOOL_FINGER, BTN_TOOL_PEN, BTN_TOOL_TRIPLETAP, BTN_TOUCH, REL_X, REL_Y,
     };
     use serde_json::{Value, json};
 
@@ -761,7 +793,7 @@ A device that does not say what it is
                 "number": 2, "name": "USB Optical Mouse", "kinds": ["pointer"], "bus": "usb",
                 "ids": "046d:c077", "where": "usb-1-2/0", "rate_hz": 125, "readers": 0,
                 "keys": 0, "buttons": 3, "wheel": true, "sideways_wheel": true, "lights": [],
-                "fingers": 0, "clickpad": false, "size_mm": null,
+                "fingers": 0, "clickpad": false, "pointing_stick": false, "size_mm": null,
             })
         );
         assert_eq!(read["devices"][2]["name"], Value::Null);
@@ -912,6 +944,44 @@ Report descriptor, 2 bytes:
             assert_eq!(size_of(text), None, "{text:?}");
         }
         assert_eq!(size_of("102x68"), Some([102, 68]));
+    }
+
+    #[test]
+    fn a_touchpad_counts_as_many_fingers_as_its_slots_or_its_highest_tool_key() {
+        // A profile sensor: two slots, and a key that counts three.
+        let keys =
+            hex([BTN_LEFT, BTN_TOUCH, BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP, BTN_TOOL_TRIPLETAP]);
+        let line = touchpad_line().replace(&hex([BTN_LEFT, BTN_TOUCH, BTN_TOOL_FINGER]), &keys);
+        let line = line.replace("slots=5", "slots=2");
+        let found = parse(&format!("hub readers=1 hold=0\n{line}"));
+        assert_eq!(found.devices[0].fingers, 3);
+        assert_eq!(found.devices[0].is(), "touchpad, 3 fingers, clickpad, 102 x 68 mm");
+        // More slots than the keys count: the slots.
+        let line = line.replace("slots=2", "slots=5");
+        assert_eq!(parse(&format!("hub readers=1 hold=0\n{line}")).devices[0].fingers, 5);
+        // A key that counts two and no slot.
+        let two = hex([BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP]);
+        let line = touchpad_line().replace(&hex([BTN_LEFT, BTN_TOUCH, BTN_TOOL_FINGER]), &two);
+        let line = line.replace("slots=5", "slots=0");
+        assert_eq!(parse(&format!("hub readers=1 hold=0\n{line}")).devices[0].fingers, 2);
+    }
+
+    #[test]
+    fn a_pointing_stick_is_named_so_and_a_mouse_is_not() {
+        let keys = hex([BTN_LEFT, BTN_RIGHT, BTN_MIDDLE]);
+        let moves = hex([REL_X, REL_Y]);
+        let line = format!(
+            "device 3 bus=i8042 vendor=0002 product=000a version=0000 rate=0 readers=0 place=ps2-aux/trackpoint key={keys} rel={moves} abs= sw= led= prop=21 name=TrackPoint\n"
+        );
+        let found = parse(&format!("hub readers=0 hold=0\n{line}"));
+        let [stick] = &found.devices[..] else { panic!("{:?}", found.devices) };
+        assert!(stick.pointing_stick);
+        assert_eq!(stick.kinds, ["pointer"]);
+        assert_eq!(stick.is(), "pointing stick");
+        assert!(found.text().contains("  Is:        pointing stick\n"));
+        assert!(found.text().contains("  Has:       3 buttons\n"));
+        let mouse = parse(&format!("hub readers=0 hold=0\n{}", line.replace("prop=21", "prop=01")));
+        assert_eq!(mouse.devices[0].is(), "pointer");
     }
 
     #[test]

@@ -118,6 +118,21 @@ alone. The `Mouse:` lines of `dmesg` say what the kernel found. A mouse
 that resets itself in the middle of its packets is probed again, and keeps
 its place in the list if it comes back as the same kind of mouse.
 
+## PS/2 touchpads
+
+Most laptops from about 2005 to 2016 have a Synaptics or an Elantech
+touchpad on the same second port. The kernel asks the device whether it
+is one of these before it reads it as a mouse, and a pad of a kind it
+speaks is read in its own protocol: it reports where each finger is, so
+that tapping, two-finger scrolling and palm rules work, and `hardware
+inputs` lists it as a `touchpad` with its fingers, whether its buttons
+are under its surface and its size. The TrackPoint of a laptop that has
+one is a device of its own, a `pointing stick`. Older pads, ALPS pads
+and the other makers' pads work as mice. The `Mouse:` lines of `dmesg`
+say which a pad was read as, and why when it was read as a mouse. For a
+pad that misbehaves in its own protocol, the boot setting
+`i8042.touchpad=mouse` reads every device on the port as a mouse.
+
 ## Input devices on a virtual machine
 
 A virtual machine's PS/2 keyboard and mouse and USB keyboard, mouse and
@@ -143,6 +158,10 @@ Tablet` and `QEMU Virtio Mouse`, connected as `virtual`.
   `PS/2 mouse` when the kernel found it. If it is missing, `dmesg | grep
   Mouse` says whether ACPI named no PS/2 mouse, and `i8042.aux=on` on
   the kernel's command line probes the second port anyway.
+- **A touchpad that does not scroll or tap.** `hardware inputs` says
+  whether the kernel reads it as a `touchpad` or as a `PS/2 mouse`.
+  If it is a mouse, `dmesg | grep Mouse` says why, and `i8042.touchpad=mouse`
+  on the command line makes a pad that misbehaves one on purpose.
 - **Nothing reaches a program that draws the screens.** `service
   inputd status` says whether inputd runs, which hands such a program
   its devices.

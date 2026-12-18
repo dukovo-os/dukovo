@@ -260,6 +260,7 @@ fn wind_down() {
     }
     crate::fs::disk::shutdown();
     crate::usb::shutdown();
+    crate::input::shutdown_mouse();
     // The screens are the log's again, whatever program held them, so the
     // last lines show.
     crate::display::shutdown();

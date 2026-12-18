@@ -38,6 +38,7 @@
 //! gone ([`frame`]).
 
 mod keyboard;
+mod ps2hook;
 mod ps2mouse;
 mod requests;
 pub mod virtio;
@@ -60,7 +61,10 @@ use radix_vfs::synthetic::FixedDir;
 use radix_vfs::{Access, In, KArc, Kind, Node, NodeRef, Out, Stat, Text, mem, next_id};
 
 pub use self::keyboard::{lights, set1_byte, start};
-pub use self::ps2mouse::start as start_mouse;
+pub use self::ps2hook::{
+    allow as allow_ps2_pad_hook, allowed as ps2_pad_hook_allowed, node as ps2_pad_hook_node,
+};
+pub use self::ps2mouse::{shutdown as shutdown_mouse, start as start_mouse};
 pub use self::requests::{Call, control};
 use crate::fs::FileObject;
 use crate::sched::{self, wait::WaitCount};

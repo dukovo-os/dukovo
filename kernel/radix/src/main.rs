@@ -320,7 +320,7 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     fs::kmsg::start();
     input::start();
     // Its own thread waits for ACPI and for the USB controllers' handoff.
-    input::start_mouse(flags.value("i8042.aux"));
+    input::start_mouse(flags.value("i8042.aux"), flags.value("i8042.touchpad"));
     // After the PCI scan, which the AML's PCI regions reach through, and
     // before the power button.
     acpi::start(flags.value("aml") == Some("off"));
