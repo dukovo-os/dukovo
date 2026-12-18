@@ -373,6 +373,39 @@ rests on it:
 *shadow-rows*, *shadow*
 	The shadow under it.
 
+# THE LEVEL
+
+*[level]* is the box shown near the bottom of a screen for a moment when
+the brightness changes, the touchpads are turned off or on, or the
+charger is plugged in or pulled (*windowd*(1), *LAPTOPS*):
+
+*width*, *padding*, *radius*, *gap*, *lift*
+	How wide the box is, the room inside it (at the sides, then above
+	and below), how round, the room between the icon, the bar and the
+	percent, and how far above the screen's bottom it shows.
+
+*icon-side*, *bar-height*, *bar-radius*, *percent-width*
+	The icon's size, the bar's height and roundness, and the column
+	the percent is written in.
+
+*fill*, *line*, *words*, *shadow-rows*, *shadow*
+	The box, its line, the color of the percent and of a word that
+	takes the bar's place, and the shadow under it.
+
+*track*, *track-line*, *bar*
+	The bar's track and its line, and the bar's two colors, from its
+	left end to its right.
+
+*sun*, *icon-line*, *icon-back*, *off*
+	The brightness's sun, the outline of the battery and of the
+	touchpad, the fill of the battery's body, and the stroke through a
+	touchpad that is off.
+
+*good*, *warn*, *wrong*, *bolt*
+	The battery's charge when there is plenty, at 10 percent or less
+	and at 5 percent or less, and the bolt of one that charges: its
+	fill and its edge.
+
 # APP TOKENS
 
 *[app]* holds the tokens of the programs' own windows, which windowd
@@ -478,9 +511,10 @@ a theme leaves out has the built-in theme's value.
 	The sizes of the letters, in 10ths of a pixel, from 60 to 960:
 	*title*, a window's title; *menu*, a row of a menu or a list;
 	*from*, *notice-title* and *body*, a banner's three kinds of words;
-	*tip*; and *word*, the word ADMINISTRATOR. *notice-title-weight*
-	and *word-weight* are the weights of the two that are heavier,
-	where 400 is plain and 700 bold.
+	*tip*; *word*, the word ADMINISTRATOR; and *level*, the percent and
+	the words of the level. *notice-title-weight*, *word-weight* and
+	*level-weight* are the weights of the three that are heavier, where
+	400 is plain and 700 bold.
 
 Both tables are one for all three schemes.
 

@@ -29,6 +29,9 @@
 //!   that a password is asked for.
 //! - [`picker`] is the picker of layouts a window snaps to.
 //! - [`tip`] is the name of a button, shown under it.
+//! - [`level`] is the box shown for a moment when the brightness
+//!   changes, the touchpad is switched or the charger is plugged in or
+//!   pulled.
 //! - [`filter`] is a color filter over everything a screen shows (ADR
 //!   0887), which windowd runs over what it drew and the host over the
 //!   screen it expects.
@@ -47,6 +50,7 @@ pub mod draw;
 pub mod filter;
 pub mod layout;
 pub mod letters;
+pub mod level;
 pub mod panel;
 pub mod picker;
 pub mod theme;

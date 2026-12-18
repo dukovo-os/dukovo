@@ -143,9 +143,10 @@ enum Hold {
     Split { split: Split, edge: Edge, code: u16, pressed: Point<f64, Logical> },
     /// The window menu shows: `items` is what each row does.
     Menu { window: Window, panel: Panel, items: Vec<Option<Item>> },
-    /// The list of windows shows: `listed` is the window of each row.
-    /// With `held`, letting Alt go chooses.
-    List { panel: Panel, listed: Vec<Window>, held: bool },
+    /// The list of windows shows: `listed` is the window of each row
+    /// from the row `first` on; the rows before are the battery's. With
+    /// `held`, letting Alt go chooses.
+    List { panel: Panel, listed: Vec<Window>, first: usize, held: bool },
     /// The windows that are not snapped are offered for `zone` of the
     /// screen the place `at` is on, as a list in it: `listed` is the
     /// window of each row.
@@ -168,8 +169,9 @@ enum Hold {
 pub enum Showing<'a> {
     /// The window menu.
     Menu(&'a Panel),
-    /// The list of windows, with the window of each row.
-    List(&'a Panel, &'a [Window]),
+    /// The list of windows, with the window of each row from the row
+    /// of the number on.
+    List(&'a Panel, &'a [Window], usize),
     /// The windows offered for a zone, with the window of each row.
     Offer(&'a Panel, &'a [Window], Zone),
     /// The sign-out sheet.
@@ -200,6 +202,9 @@ pub struct Manager {
     tip: Option<Tip>,
     /// What the hidden windows were told of a show to come.
     hints: Hints,
+    /// What the battery is doing, as sessiond says it, for the list's
+    /// first line; empty without a battery.
+    battery: String,
 }
 
 /// A stay of the pointer on a button of a frame.
@@ -232,6 +237,7 @@ impl Default for Manager {
             rest: None,
             tip: None,
             hints: Hints::default(),
+            battery: String::new(),
         }
     }
 }
@@ -259,6 +265,18 @@ impl Manager {
         keys || self.offers()
     }
 
+    /// The battery is doing what `words` say, empty for no battery: the
+    /// list of windows shows them in its first line from when it next
+    /// opens.
+    pub fn set_battery(&mut self, words: String) {
+        self.battery = words;
+    }
+
+    /// What the battery is doing, as sessiond last said it.
+    pub fn battery(&self) -> &str {
+        &self.battery
+    }
+
     /// Whether the windows are offered for a zone now. A key of the
     /// window manager's own asks what it does at any time then, and the
     /// offer goes for it.
@@ -270,7 +288,7 @@ impl Manager {
     pub fn showing(&self) -> Option<Showing<'_>> {
         match &self.hold {
             Hold::Menu { panel, .. } => Some(Showing::Menu(panel)),
-            Hold::List { panel, listed, .. } => Some(Showing::List(panel, listed)),
+            Hold::List { panel, listed, first, .. } => Some(Showing::List(panel, listed, *first)),
             Hold::Offer { panel, listed, zone, .. } => Some(Showing::Offer(panel, listed, *zone)),
             Hold::SignOut { panel, .. } => Some(Showing::SignOut(panel)),
             _ => None,
@@ -350,10 +368,10 @@ impl Manager {
     /// or moved its selection: the windows it hints are told, as are
     /// those whose hint is due. Returns whether a program was told.
     pub fn hint(&mut self, shell: &Shell, now_ns: u64) -> bool {
-        let Hold::List { panel, listed, .. } = &self.hold else {
+        let Hold::List { panel, listed, first, .. } = &self.hold else {
             return self.hints.closed(shell, None);
         };
-        let selected = panel.chosen().and_then(|row| listed.get(row));
+        let selected = panel.chosen().and_then(|row| window_of(listed, *first, row));
         let canceled = self.hints.selecting(shell, selected, now_ns);
         self.hints.tick(shell, now_ns) || canceled
     }
@@ -949,7 +967,14 @@ impl Manager {
         if all.is_empty() {
             return;
         }
-        let rows: Vec<Row> = all.iter().map(|framed| row_of(framed)).collect();
+        // The battery, until a taskbar shows it (section 4.21).
+        let mut rows = Vec::new();
+        if !self.battery.is_empty() {
+            let words = self.battery.clone();
+            rows.extend([Row::Line { words, key: "", mark: Mark::None, off: true }, Row::Gap]);
+        }
+        let first = rows.len();
+        rows.extend(all.iter().map(|framed| row_of(framed)));
         let listed: Vec<Window> = all.iter().map(|framed| framed.window.clone()).collect();
         let chosen = match back {
             Some(true) => listed.len() - 1,
@@ -959,17 +984,18 @@ impl Manager {
         let dress = shell.windows.dress();
         let screen = shell.windows.on_at(at);
         let width = dress.theme.panel.list_width;
-        let panel = Panel::in_the_middle(dress, width, rows, Some(chosen), screen);
-        self.hold = Hold::List { panel, listed, held: back.is_some() };
+        let panel = Panel::in_the_middle(dress, width, rows, Some(first + chosen), screen);
+        self.hold = Hold::List { panel, listed, first, held: back.is_some() };
         shell.changed.windows = true;
     }
 
     /// The person chose the row `row` of the panel that shows.
     fn choose(&mut self, shell: &mut Shell, row: usize) {
         match core::mem::replace(&mut self.hold, Hold::None) {
-            Hold::List { listed, .. } => {
-                self.hints.closed(shell, listed.get(row));
-                shell.focus(listed.get(row));
+            Hold::List { listed, first, .. } => {
+                let window = window_of(&listed, first, row);
+                self.hints.closed(shell, window);
+                shell.focus(window);
             }
             Hold::Offer { listed, zone, at, .. } => {
                 let Some(window) = listed.get(row) else { return };
@@ -1024,6 +1050,12 @@ fn row_of(framed: &Framed) -> Row {
     let title = if framed.title().is_empty() { UNTITLED } else { framed.title() };
     let mark = if elevated(&framed.window) { Mark::Shield } else { Mark::Icon };
     Row::Line { words: title.to_owned(), key: "", mark, off: false }
+}
+
+/// The window of the row `row` of a list whose windows `listed` start
+/// at its row `first`.
+pub(crate) fn window_of(listed: &[Window], first: usize, row: usize) -> Option<&Window> {
+    row.checked_sub(first).and_then(|at| listed.get(at))
 }
 
 /// Maximizes `window`, or restores it if it is maximized.

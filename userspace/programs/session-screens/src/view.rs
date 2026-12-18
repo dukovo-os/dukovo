@@ -31,6 +31,9 @@ pub struct View {
     /// A line shown for a moment under the page: "This is the system's
     /// own screen." when the secure key is pressed at the sign-in.
     pub notice: Option<String>,
+    /// The level shown for a moment over the screen, near its bottom:
+    /// the brightness, the touchpad or the charger changed.
+    pub level: Option<window_frame::level::Level>,
 }
 
 /// The page in the middle of the screen.
@@ -354,6 +357,20 @@ pub struct Corners {
     pub aids: Option<[bool; 5]>,
     /// Whether the power menu is open.
     pub power_menu: bool,
+    /// The battery, on a machine that has one.
+    pub battery: Option<Battery>,
+}
+
+/// The battery in the corner, left of the power button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Battery {
+    /// How full it is, in percent.
+    pub percent: u8,
+    /// Whether the charger is plugged in.
+    pub charging: bool,
+    /// What the screen reader says, and the corner shows while the
+    /// battery has the focus: `72%, about 3 h 10 min left`.
+    pub words: String,
 }
 
 /// Something on a screen the person can choose.
@@ -377,6 +394,9 @@ pub enum Control {
     Aid(Aid),
     /// The keyboard's layout, beside it.
     Layout,
+    /// The battery, left of the power button. It does nothing when it
+    /// is chosen: what that means is the caller's to decide.
+    Battery,
     /// The power button, bottom right.
     Power,
     /// An item of the open power menu.
@@ -602,6 +622,9 @@ impl View {
             controls.extend(Aid::ALL.map(Control::Aid));
         }
         controls.push(Control::Layout);
+        if self.corners.battery.is_some() {
+            controls.push(Control::Battery);
+        }
         controls.push(Control::Power);
         if self.corners.power_menu {
             controls.extend([PowerItem::ShutDown, PowerItem::Restart].map(Control::PowerItem));
@@ -720,7 +743,7 @@ mod tests {
     use super::*;
 
     fn corners() -> Corners {
-        Corners { layout: "EN".into(), aids: None, power_menu: false }
+        Corners { layout: "EN".into(), aids: None, power_menu: false, battery: None }
     }
 
     fn view(page: Page) -> View {
@@ -731,6 +754,7 @@ mod tests {
             corners: corners(),
             focus: None,
             notice: None,
+            level: None,
         }
     }
 
@@ -814,6 +838,20 @@ mod tests {
         // A tile that scrolled away has the focus no more: Tab starts
         // again at the first.
         assert_eq!(people.next_control(Some(Control::Tile(0)), false), Some(Control::TilesBefore));
+    }
+
+    #[test]
+    fn the_battery_comes_after_the_layout_and_before_the_power_button_when_there_is_one() {
+        let mut screen = view(tiles(1, 0));
+        let without = [Control::Tile(0), Control::Aids, Control::Layout, Control::Power];
+        assert_eq!(screen.controls(), without);
+        screen.corners.battery =
+            Some(Battery { percent: 72, charging: false, words: "72%".into() });
+        let with =
+            [Control::Tile(0), Control::Aids, Control::Layout, Control::Battery, Control::Power];
+        assert_eq!(screen.controls(), with);
+        assert_eq!(screen.next_control(Some(Control::Layout), false), Some(Control::Battery));
+        assert_eq!(screen.next_control(Some(Control::Power), true), Some(Control::Battery));
     }
 
     #[test]

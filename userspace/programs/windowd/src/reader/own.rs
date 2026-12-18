@@ -17,7 +17,7 @@ use smithay::utils::{Logical, Rectangle};
 use window_frame::panel::Mark;
 
 use crate::banners::Banners;
-use crate::manager::Showing;
+use crate::manager::{Showing, window_of};
 use crate::panel::{Panel, Row};
 use crate::windows::{Framed, Windows, elevated};
 
@@ -108,13 +108,17 @@ impl Own {
     /// Adds the panel `showing` and its rows, with the keys on the row
     /// that is chosen, or on the panel while none is.
     fn panel(&mut self, showing: Showing<'_>, windows: &Windows) {
-        let (panel, role, name, listed): (&Panel, Role, String, &[_]) = match showing {
-            Showing::Menu(panel) => (panel, Role::Menu, "Window menu".to_owned(), &[]),
-            Showing::List(panel, listed) => (panel, Role::List, "Windows".to_owned(), listed),
-            Showing::Offer(panel, listed, zone) => {
-                (panel, Role::List, format!("Windows for the {}", zone_name(zone)), listed)
+        // The window of each row from the row `first` on.
+        let (panel, role, name, listed, first): (&Panel, Role, String, &[_], usize) = match showing
+        {
+            Showing::Menu(panel) => (panel, Role::Menu, "Window menu".to_owned(), &[], 0),
+            Showing::List(panel, listed, first) => {
+                (panel, Role::List, "Windows".to_owned(), listed, first)
             }
-            Showing::SignOut(panel) => (panel, Role::Dialog, SIGN_OUT.to_owned(), &[]),
+            Showing::Offer(panel, listed, zone) => {
+                (panel, Role::List, format!("Windows for the {}", zone_name(zone)), listed, 0)
+            }
+            Showing::SignOut(panel) => (panel, Role::Dialog, SIGN_OUT.to_owned(), &[], 0),
         };
         let mut children = Vec::new();
         self.focus = PANEL;
@@ -129,11 +133,12 @@ impl Own {
             if *mark == Mark::Tick {
                 states.push(State::Checked);
             }
-            let framed = listed.get(place).and_then(|window| windows.framed(window));
+            let window = window_of(listed, first, place);
+            let framed = window.and_then(|window| windows.framed(window));
             if framed.is_some_and(Framed::minimized) {
                 states.push(State::Minimized);
             }
-            if listed.get(place).is_some_and(elevated) {
+            if window.is_some_and(elevated) {
                 states.push(State::Elevated);
             }
             let role = match role {

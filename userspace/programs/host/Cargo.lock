@@ -3130,8 +3130,10 @@ dependencies = [
 name = "inputd"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
  "input",
  "libc",
+ "radix-abi",
  "sysapi",
 ]
 
@@ -5946,6 +5948,7 @@ dependencies = [
  "screen-loan",
  "serde_json",
  "session-screens",
+ "supplies",
  "sysapi",
  "toml 0.9.12+spec-1.1.0",
  "window-frame",
@@ -6482,6 +6485,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "supplies"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "svgtypes"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6645,6 +6656,7 @@ dependencies = [
  "spark-api",
  "ssh-key",
  "startup-image",
+ "supplies",
  "sysapi",
  "system-release",
  "time",
@@ -7551,6 +7563,7 @@ dependencies = [
  "screen-loan",
  "serde_json",
  "smithay",
+ "supplies",
  "sysapi",
  "touchpad",
  "window-frame",

@@ -59,10 +59,15 @@ waits until it moves past what that description last read.
 
 - A service reads `/kernel/supply_changes`, reads the supplies in
   `/kernel/class/power_supply`, and polls the file: a change made at any
-  moment after the read leaves the file readable. The session service
-  doing so, the places the charge shows (the sign-in, lock and secure
-  screens, the on-screen level, the list of windows) and the warnings at
-  10 and 5 percent come with the later parts of Phase 22a.
+  moment after the read leaves the file readable. sessiond does so
+  through the `supplies` library, which `hardware power` and `battery`
+  share (amended 2026-12-18, Phase 22a's step L2b): the charge shows in
+  the corner of the sign-in, lock and secure screens and on the first
+  line of the desktop's list of windows; plugging the charger in or
+  pulling it shows the on-screen level; and the person is warned once at
+  10 percent and once, urgently, at 5, until the battery charges again.
+  While a battery charges or discharges sessiond also reads it every
+  minute, so that the time left follows the power drawn.
 - A machine at rest with a full battery on the mains has no timer and no
   wake-up for the battery. One that runs on its battery wakes the thread
   every minute, which reads the embedded controller on a laptop: a few

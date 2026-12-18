@@ -151,7 +151,7 @@ fn a_shortcut_of_the_desktop_is_the_desktop_s_and_no_program_hears_it() {
         }
     })
     .unwrap();
-    assert_eq!(world.desktop.asked(), Some(Chord::Console(2)));
+    assert_eq!(world.desktop.asked(), [Chord::Console(2)]);
     // The window is told of no key but the modifiers, which come
     // before the chord is known, and the key after.
     send(&mut world, &tester, |driver| {

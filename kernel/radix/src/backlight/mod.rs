@@ -18,7 +18,8 @@
 //! `max_brightness`, `brightness` (the level last set) and
 //! `actual_brightness` (what the hardware says). The tree is read-only,
 //! so it is set through _/devices/backlight/NAME_, a device file of
-//! root's whose `control` request BACKLIGHT_SET (abi/backlight.ridl)
+//! root's and the display group's (sessiond(8)'s account) whose
+//! `control` request BACKLIGHT_SET (abi/backlight.ridl)
 //! anyone holding the file with the write right may make. The request
 //! keeps the level and returns at once: the ACPI notify thread, which
 //! `acpi::run` has call [`apply`] after each round of its work, writes
@@ -247,9 +248,12 @@ pub fn dir() -> radix_vfs::Result<KArc<FixedDir>> {
 struct DeviceFile(u64);
 
 impl Node for DeviceFile {
-    // Root's alone: a service is given the file by its service file.
+    // Root's and the display group's, whose one member is sessiond's
+    // account, which owns the brightness: a service that runs as an
+    // account opens what that account may, and is given the file by its
+    // service file.
     fn access(&self) -> Access {
-        Access { owner: 0, group: 0, mode: 0o600 }
+        Access { owner: 0, group: crate::display::GROUP, mode: 0o660 }
     }
 
     fn stat(&self) -> Stat {

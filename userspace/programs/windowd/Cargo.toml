@@ -41,6 +41,8 @@ smithay = { version = "0.7.0", default-features = false, features = ["desktop", 
 # as a tree of nodes, and the reader key (ADRs 0883 and 0884).
 reading = { path = "../reading" }
 screen-loan = { path = "../screen-loan" }
+# The words of a low battery's warning (ADR 1136).
+supplies = { path = "../supplies" }
 sysapi = { path = "../sysapi" }
 # How a touchpad's fingers and a pointing stick become the pointer's
 # motion, clicks, scrolling and gestures (ADR 1132).

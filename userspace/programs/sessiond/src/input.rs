@@ -13,8 +13,12 @@
 //! connection went and then ever more slowly ([`Retry`]).
 //!
 //! What the devices say comes out as [`Heard`]: keys as the keyboard's
-//! layout reads them, the few chords sessiond has, and the pointer's
-//! place. Nothing here talks to a program, so unlike windowd's, a key
+//! layout reads them, the few chords sessiond has, the brightness keys,
+//! the pointer's place and the lid. inputd hands sessiond each switch
+//! device untied, so the lid is heard whoever is in front (ADR 1134);
+//! its state is read when it is handed over and again when its reports
+//! resume after a pause or a loss, and a change missed meanwhile, as
+//! while inputd started again, is told then. Nothing here talks to a program, so unlike windowd's, a key
 //! that is held repeats in what is heard: the kernel's repeats of
 //! characters, Backspace and the arrows are passed on. The reading of
 //! keys ([`Keys`]), of the pointer ([`Pointer`]) and of a device's
@@ -26,16 +30,17 @@ use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
+use ::display::screen_link::Step;
 use aids::{Modifier, Sticky};
 use input::abi::{
-    ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_REL, EV_SYN, InputEvent, KEY_BACKSPACE,
+    ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_REL, EV_SW, EV_SYN, InputEvent, KEY_BACKSPACE,
     KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_F12, KEY_KPENTER, KEY_LEFT,
     KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL,
-    KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_S, KEY_TAB, KEY_UP, REL_X, REL_Y, REPEATED, SYN_DROPPED,
-    SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
+    KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_S, KEY_TAB, KEY_UP, REL_X, REL_Y, REPEATED, SW_LID,
+    SYN_DROPPED, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
 };
 use input::service::{DEVICE, GONE, Inbox, REFUSED, REFUSED_FULL, Record, SOCKET};
-use input::{Control, Device};
+use input::{Control, Device, kind};
 use keymap::{Dead, Keymap, Sym};
 use radix_abi::capability::Rights;
 use screen_loan::Retry;
@@ -73,6 +78,11 @@ pub enum Heard {
     Reader,
     /// Caps Lock changed: it is on for `true`.
     CapsLock(bool),
+    /// A brightness key went down, or repeats.
+    Brightness(Step),
+    /// The lid closed, for `true`, or opened. The kernel tells only a
+    /// change.
+    Lid(bool),
     /// The pointer is now here, in the area [`Input::set_area`] gave.
     Pointer {
         /// From the left edge.
@@ -173,6 +183,12 @@ impl Keys {
     /// The key of Linux code `code` changed as `edge` says: what it
     /// came to is added to `out`.
     fn key(&mut self, code: u16, edge: Edge, out: &mut Vec<Heard>) {
+        // Whatever is held: a brightness key is no chord and types
+        // nothing, so it leaves sticky keys alone.
+        if let Some(step) = Step::of_key(code) {
+            out.push(if edge == Edge::Up { Heard::Woke } else { Heard::Brightness(step) });
+            return;
+        }
         if code == KEY_CAPSLOCK {
             match edge {
                 Edge::Down => {
@@ -416,6 +432,10 @@ impl Hearing {
             (EV_REL, REL_Y) => motion.dy = motion.dy.saturating_add(event.value),
             (EV_ABS, ABS_X) => motion.x = Some(event.value),
             (EV_ABS, ABS_Y) => motion.y = Some(event.value),
+            (EV_SW, SW_LID) => out.push(Heard::Lid(event.value != 0)),
+            // Another switch, as a tablet's mode, is no sign of the
+            // person.
+            (EV_SW, _) => {}
             // A wheel, a touch and what a later kernel adds are a sign
             // of the person.
             _ => out.push(Heard::Woke),
@@ -460,6 +480,8 @@ struct Handed {
     /// Whether an inputd that is gone handed it out. It is heard until
     /// the inputd asked in its place first speaks.
     before: bool,
+    /// Whether its lid is closed, if it is a lid.
+    lid: Option<bool>,
 }
 
 impl Handed {
@@ -469,14 +491,51 @@ impl Handed {
         // A device with no such axis, as a mouse, has no span.
         let span = |code| device.axis(code).ok().map(|axis| (axis.min, axis.max));
         let spans = [span(ABS_X), span(ABS_Y)];
+        let is_lid = device.bits(EV_SW).is_ok_and(|bits| kind::has(&bits, SW_LID));
+        let lid = is_lid.then(|| lid_closed(&device));
         Ok(Handed {
             number: record.number,
             device,
             motion: Motion::default(),
             spans,
             before: false,
+            lid,
         })
     }
+}
+
+/// Whether the lid `device` is closed, as the kernel has its switch now
+/// (INPUT_STATE). A lid whose state cannot be read is taken to be open,
+/// as the kernel takes one whose firmware does not say.
+fn lid_closed<C: Control>(device: &Device<C>) -> bool {
+    device.state(EV_SW).is_ok_and(|state| kind::has(&state, SW_LID))
+}
+
+/// What a lid handed over as `closed` says, when it was `known` before:
+/// a move made while no inputd handed it out. The first lid handed over
+/// since sessiond started says nothing, whatever its state: a machine may
+/// start with its lid closed and another screen on.
+fn moved(known: Option<bool>, closed: bool) -> Option<Heard> {
+    known.filter(|&known| known != closed).map(|_| Heard::Lid(closed))
+}
+
+/// Follows a lid that was `closed` through `event`, which the lid's file
+/// said next. After a pause (another program held the input) or a loss
+/// (a full queue) its reports did not come, so the kernel's state is read
+/// again with `read`; a change found so is what this returns, as the
+/// report that was not heard.
+fn missed_lid(closed: &mut bool, event: &InputEvent, read: impl FnOnce() -> bool) -> Option<Heard> {
+    match (event.kind, event.code) {
+        (EV_SW, SW_LID) => *closed = event.value != 0,
+        (EV_SYN, SYN_RESUMED | SYN_DROPPED) => {
+            let now = read();
+            if now != std::mem::replace(closed, now) {
+                return Some(Heard::Lid(now));
+            }
+        }
+        _ => {}
+    }
+    None
 }
 
 /// A copy of the description `holder` of sessiond's holder of the
@@ -501,6 +560,10 @@ pub struct Input {
     /// Whether the inputd there is one that was asked again and has
     /// said nothing yet.
     again: bool,
+    /// Whether the lid was closed when last heard of, once a lid was
+    /// handed over: a lid handed over again by an inputd that started
+    /// again is told if it moved meanwhile.
+    lid: Option<bool>,
 }
 
 impl Input {
@@ -525,6 +588,7 @@ impl Input {
             handed: Vec::new(),
             retry: Retry::none(),
             again: false,
+            lid: None,
         }
     }
 
@@ -616,7 +680,13 @@ impl Input {
         }
         self.handed.retain(|handed| !went.contains(&handed.number));
         if first == 1 && ready.contains(&0) {
-            self.inputd_wrote(now_ns);
+            self.inputd_wrote(now_ns, &mut out);
+        }
+        if let Some(closed) = out.iter().rev().find_map(|heard| match heard {
+            Heard::Lid(closed) => Some(*closed),
+            _ => None,
+        }) {
+            self.lid = Some(closed);
         }
         out.dedup_by(|next, last| *next == Heard::Woke && *last == Heard::Woke);
         out
@@ -657,7 +727,7 @@ impl Input {
     /// went. When an inputd asked again first speaks, the devices of the
     /// one before are let go, and so is every key held: none of them is
     /// heard to be released.
-    fn inputd_wrote(&mut self, now_ns: u64) {
+    fn inputd_wrote(&mut self, now_ns: u64, out: &mut Vec<Heard>) {
         let Some(inputd) = &self.inputd else { return };
         let mut bytes = [0u8; 4 * Record::SIZE];
         let mut files = Vec::new();
@@ -680,7 +750,11 @@ impl Input {
             match (record.what, file) {
                 (DEVICE, Some(file)) if self.handed.len() < DEVICES_MAX => {
                     match Handed::of(record, file) {
-                        Ok(handed) => self.handed.push(handed),
+                        Ok(handed) => {
+                            out.extend(handed.lid.and_then(|closed| moved(self.lid, closed)));
+                            self.lid = handed.lid.or(self.lid);
+                            self.handed.push(handed);
+                        }
                         Err(error) => {
                             eprintln!("sessiond: input device {}: {error}", record.number);
                         }
@@ -725,6 +799,9 @@ impl Hearing {
         };
         for event in input::wire::events(&bytes[..read]) {
             self.event(&event, &mut handed.motion, &handed.spans, out);
+            if let Some(closed) = &mut handed.lid {
+                out.extend(missed_lid(closed, &event, || lid_closed(&handed.device)));
+            }
         }
         true
     }
@@ -768,7 +845,10 @@ fn short(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use input::abi::{BTN_RIGHT, KEY_A, KEY_F2, KEY_F6, KEY_F7, PRESSED, RELEASED};
+    use input::abi::{
+        BTN_RIGHT, KEY_A, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP, KEY_F2, KEY_F6, KEY_F7, PRESSED,
+        RELEASED,
+    };
 
     use super::*;
 
@@ -912,6 +992,24 @@ mod tests {
     }
 
     #[test]
+    fn a_brightness_key_steps_with_anything_held_and_leaves_sticky_keys_alone() {
+        let mut keys = keys("us");
+        keys.set_sticky(true);
+        tap(&mut keys, KEY_LEFTSHIFT);
+        let up = Heard::Brightness(Step::Up);
+        assert_eq!(hear(&mut keys, &[(KEY_BRIGHTNESSUP, Edge::Down)]), [up]);
+        assert_eq!(hear(&mut keys, &[(KEY_BRIGHTNESSUP, Edge::Repeat)]), [up]);
+        assert_eq!(hear(&mut keys, &[(KEY_BRIGHTNESSUP, Edge::Up)]), [Heard::Woke]);
+        // The sticky Shift still waits for a letter.
+        assert_eq!(hear(&mut keys, &[(KEY_A, Edge::Down)]), [CAPITAL_A]);
+        hear(&mut keys, &[(KEY_LEFTCTRL, Edge::Down)]);
+        assert_eq!(
+            hear(&mut keys, &[(KEY_BRIGHTNESSDOWN, Edge::Down)]),
+            [Heard::Brightness(Step::Down)]
+        );
+    }
+
+    #[test]
     fn the_pointer_is_kept_inside_the_area_and_starts_in_its_middle() {
         let mut pointer = Pointer::default();
         pointer.set_area(1920, 1080);
@@ -956,6 +1054,42 @@ mod tests {
     }
 
     const END: InputEvent = InputEvent { time_ns: 7, kind: EV_SYN, code: SYN_REPORT, value: 0 };
+
+    #[test]
+    fn a_lid_handed_over_again_is_told_if_it_moved_and_the_first_is_not() {
+        assert_eq!(moved(None, true), None);
+        assert_eq!(moved(Some(false), true), Some(Heard::Lid(true)));
+        assert_eq!(moved(Some(true), false), Some(Heard::Lid(false)));
+        assert_eq!(moved(Some(true), true), None);
+    }
+
+    #[test]
+    fn a_lid_that_moved_while_another_held_the_input_is_told_when_it_resumes() {
+        let mut closed = false;
+        let resumed = event(EV_SYN, SYN_RESUMED, 0);
+        // Its own report keeps the state and is told by the hearing.
+        assert_eq!(missed_lid(&mut closed, &event(EV_SW, SW_LID, 1), || false), None);
+        assert!(closed);
+        // Opened during a pause: told once, when it resumes.
+        assert_eq!(missed_lid(&mut closed, &resumed, || false), Some(Heard::Lid(false)));
+        assert_eq!(missed_lid(&mut closed, &resumed, || false), None);
+        // Closed while reports were lost.
+        let dropped = event(EV_SYN, SYN_DROPPED, 0);
+        assert_eq!(missed_lid(&mut closed, &dropped, || true), Some(Heard::Lid(true)));
+        // Nothing else reads the state again.
+        assert_eq!(missed_lid(&mut closed, &END, || panic!("read")), None);
+        assert!(closed);
+    }
+
+    #[test]
+    fn the_lid_is_told_and_another_switch_is_not_the_person() {
+        // Switch 1 is Linux's SW_TABLET_MODE.
+        let said = hearing(
+            &[event(EV_SW, SW_LID, 1), END, event(EV_SW, 1, 1), END, event(EV_SW, SW_LID, 0), END],
+            [None, None],
+        );
+        assert_eq!(said, [Heard::Lid(true), Heard::Lid(false)]);
+    }
 
     #[test]
     fn a_report_s_motion_is_told_once_and_a_click_lands_where_it_moved_to() {

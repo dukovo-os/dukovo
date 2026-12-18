@@ -82,6 +82,8 @@ error that starts with the tool's name.
 :  list, play and rip the music CD in an optical drive
 |  *authd*(8)
 :  keep the accounts and check passwords
+|  *battery*(1)
+:  how full the batteries are, what they are doing and how long they last
 |  *blkid*(8)
 :  what each disk and partition holds: filesystems, labels and UUIDs
 |  *bmc*(8)
@@ -90,6 +92,8 @@ error that starts with the tool's name.
 :  make, check, sign and pack bundles; install, list, remove and run them
 |  *bundled*(8)
 :  install, seal and remove bundles
+|  *brightness*(1)
+:  the laptop panel's brightness, which sessiond keeps
 |  *burn*(1)
 :  write a CD, DVD or Blu-ray disc, of files or of music
 |  *cert*(8)

@@ -64,7 +64,9 @@
 //! health check keeps of each (ADR 0500).
 //! `hardware` checks the memory, the disks, the processors, the sensors,
 //! the battery and the network cards for faults, and keeps what it found
-//! (ADR 0488).
+//! (ADR 0488). `battery` says how full the batteries are and how long they
+//! last, and `brightness` the laptop panel's brightness, which sessiond(8)
+//! keeps.
 //! `bmc` shows a server's baseboard management controller, its sensors,
 //! event log, inventory and network settings, through the kernel's IPMI
 //! interface, and blinks its identify light.
@@ -123,11 +125,13 @@ mod authd;
 mod backup;
 mod backup_errors;
 mod balance;
+mod battery;
 mod blkid;
 mod blockdev;
 mod bmc;
 mod boot_setup;
 mod braille;
+mod brightness;
 mod btrfs;
 mod bundled;
 mod bundles;
@@ -333,10 +337,12 @@ const TOOLS: &[(&str, Tool)] = &[
     ("backup", backup::main),
     ("balance", balance::main),
     ("batch", at::batch),
+    ("battery", battery::main),
     ("blkid", blkid::main),
     ("bmc", bmc::main),
     ("braille", braille::main),
     ("brailled", braille::daemon),
+    ("brightness", brightness::main),
     ("btrfsck", btrfs::fsck_btrfs),
     ("bundle", bundles::main),
     ("bundled", bundled::main),

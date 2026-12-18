@@ -123,7 +123,7 @@ impl Peer<Opened> for Program {
 fn served(holder: u32) -> (Broker<Fake, Program>, Program) {
     let mut broker = Broker::new(Fake::machine());
     let program = Program::default();
-    assert!(broker.join(program.clone(), Record::holder(), Some(holder)).is_some());
+    assert!(broker.join(program.clone(), Record::holder(), Some(holder), Acting::Other).is_some());
     (broker, program)
 }
 
@@ -145,7 +145,7 @@ fn a_holder_of_the_screens_is_handed_every_device_tied_to_it_and_told_that_is_al
 fn each_program_gets_descriptions_of_its_own_tied_to_its_own_holder() {
     let (mut broker, first) = served(7);
     let second = Program::default();
-    assert!(broker.join(second.clone(), Record::holder(), Some(8)).is_some());
+    assert!(broker.join(second.clone(), Record::holder(), Some(8), Acting::Other).is_some());
     let files = |program: &Program| -> Vec<Opened> {
         program.took().into_iter().filter_map(|(_, file)| file).collect()
     };
@@ -159,7 +159,7 @@ fn a_program_that_holds_no_screen_is_refused_and_handed_nothing() {
     let mut broker = Broker::new(Fake::machine());
     for holder in [None, Some(3)] {
         let program = Program::default();
-        assert_eq!(broker.join(program.clone(), Record::holder(), holder), None);
+        assert_eq!(broker.join(program.clone(), Record::holder(), holder, Acting::Other), None);
         assert_eq!(program.took(), [(Record::refused(REFUSED_NOT_A_HOLDER), None)]);
     }
     assert_eq!(broker.devices().opened.get(), 0, "no device's file was opened for them");
@@ -172,7 +172,7 @@ fn a_first_record_that_is_not_a_holder_of_this_version_is_refused() {
     let later = Record { number: VERSION + 1, ..Record::holder() };
     for first in [Record::ready(0), Record::gone(0), later, Record::default()] {
         let program = Program::default();
-        assert_eq!(broker.join(program.clone(), first, Some(7)), None);
+        assert_eq!(broker.join(program.clone(), first, Some(7), Acting::Other), None);
         assert_eq!(program.heard(), [Record::refused(REFUSED_VERSION)]);
     }
 }
@@ -181,7 +181,7 @@ fn a_first_record_that_is_not_a_holder_of_this_version_is_refused() {
 fn a_device_that_comes_is_handed_to_every_program_and_one_that_goes_is_told() {
     let (mut broker, first) = served(7);
     let second = Program::default();
-    broker.join(second.clone(), Record::holder(), Some(8));
+    broker.join(second.clone(), Record::holder(), Some(8), Acting::Other);
     first.took();
     second.took();
 
@@ -229,13 +229,13 @@ fn after_changes_were_lost_only_what_differs_is_sent() {
     program.took();
     broker.devices().pull(0);
     broker.devices().plug(2, Kinds::KEYS);
-    broker.devices().plug(3, Kinds::SWITCH);
+    broker.devices().plug(3, Kinds::TABLET);
     broker.relist();
     let heard = program.heard();
     assert_eq!(heard.iter().filter(|record| record.what == GONE).count(), 1);
     assert_eq!(
         heard,
-        [Record::gone(0), Record::device(2, Kinds::KEYS), Record::device(3, Kinds::SWITCH)]
+        [Record::gone(0), Record::device(2, Kinds::KEYS), Record::device(3, Kinds::TABLET)]
     );
     broker.relist();
     assert_eq!(program.took(), [], "nothing changed since");
@@ -245,7 +245,7 @@ fn after_changes_were_lost_only_what_differs_is_sent() {
 fn a_program_that_does_not_take_what_it_is_sent_is_dropped_and_the_others_go_on() {
     let (mut broker, slow) = served(7);
     let other = Program::default();
-    let id = broker.join(other.clone(), Record::holder(), Some(8));
+    let id = broker.join(other.clone(), Record::holder(), Some(8), Acting::Other);
     slow.took();
     other.took();
 
@@ -276,7 +276,7 @@ fn a_program_that_takes_nothing_from_the_start_is_not_served() {
     let mut broker = Broker::new(Fake::machine());
     let program = Program::default();
     program.full.set(true);
-    assert_eq!(broker.join(program, Record::holder(), Some(7)), None);
+    assert_eq!(broker.join(program, Record::holder(), Some(7), Acting::Other), None);
     assert_eq!(broker.peers().count(), 0);
 }
 
@@ -286,7 +286,7 @@ fn a_device_that_went_before_its_file_was_opened_is_passed_over() {
     fake.went.borrow_mut().insert(0);
     let mut broker = Broker::new(fake);
     let program = Program::default();
-    assert!(broker.join(program.clone(), Record::holder(), Some(7)).is_some());
+    assert!(broker.join(program.clone(), Record::holder(), Some(7), Acting::Other).is_some());
     assert_eq!(program.heard(), [Record::device(1, Kinds::POINTER), Record::ready(1)]);
     // Its going is told to nobody: nobody had it.
     broker.removed(0);
@@ -299,7 +299,7 @@ fn a_device_whose_file_cannot_be_tied_is_not_handed_out() {
     fake.stuck.borrow_mut().insert(1);
     let mut broker = Broker::new(fake);
     let program = Program::default();
-    assert!(broker.join(program.clone(), Record::holder(), Some(7)).is_some());
+    assert!(broker.join(program.clone(), Record::holder(), Some(7), Acting::Other).is_some());
     let took = program.took();
     assert_eq!(took.len(), 2);
     assert_eq!(took[0].0, Record::device(0, Kinds::KEYBOARD));
@@ -312,10 +312,10 @@ fn a_machine_with_no_input_device_answers_all_the_same() {
     let fake = Fake { holders: BTreeSet::from([7]), ..Fake::default() };
     let mut broker = Broker::new(fake);
     let program = Program::default();
-    assert!(broker.join(program.clone(), Record::holder(), Some(7)).is_some());
+    assert!(broker.join(program.clone(), Record::holder(), Some(7), Acting::Other).is_some());
     assert_eq!(program.heard(), [Record::ready(0)]);
     let stranger = Program::default();
-    assert_eq!(broker.join(stranger.clone(), Record::holder(), Some(1)), None);
+    assert_eq!(broker.join(stranger.clone(), Record::holder(), Some(1), Acting::Other), None);
     assert_eq!(stranger.heard(), [Record::refused(REFUSED_NOT_A_HOLDER)]);
 }
 
@@ -323,10 +323,12 @@ fn a_machine_with_no_input_device_answers_all_the_same() {
 fn no_more_programs_are_served_than_the_most() {
     let mut broker = Broker::new(Fake::machine());
     for _ in 0..CLIENTS_MAX {
-        assert!(broker.join(Program::default(), Record::holder(), Some(7)).is_some());
+        assert!(
+            broker.join(Program::default(), Record::holder(), Some(7), Acting::Other).is_some()
+        );
     }
     let late = Program::default();
-    assert_eq!(broker.join(late.clone(), Record::holder(), Some(7)), None);
+    assert_eq!(broker.join(late.clone(), Record::holder(), Some(7), Acting::Other), None);
     assert_eq!(late.heard(), [Record::refused(REFUSED_FULL)]);
     let opened = broker.devices().opened.get();
     assert_eq!(opened, 2 * CLIENTS_MAX as u32, "no file was opened for the one refused");
@@ -338,7 +340,11 @@ fn a_program_that_left_is_sent_nothing_more_and_makes_room() {
     let programs: Vec<Program> = (0..CLIENTS_MAX).map(|_| Program::default()).collect();
     let ids: Vec<u64> = programs
         .iter()
-        .map(|program| broker.join(program.clone(), Record::holder(), Some(8)).expect("is served"))
+        .map(|program| {
+            broker
+                .join(program.clone(), Record::holder(), Some(8), Acting::Other)
+                .expect("is served")
+        })
         .collect();
     programs[3].took();
     broker.leave(ids[3]);
@@ -346,6 +352,34 @@ fn a_program_that_left_is_sent_nothing_more_and_makes_room() {
     broker.added(9);
     assert_eq!(programs[3].took(), []);
     assert_eq!(broker.peers().count(), CLIENTS_MAX - 1);
-    let next = broker.join(Program::default(), Record::holder(), Some(7)).expect("there is room");
+    let next = broker
+        .join(Program::default(), Record::holder(), Some(7), Acting::Other)
+        .expect("there is room");
     assert!(!ids.contains(&next), "a program is never known by a number another was");
+}
+
+#[test]
+fn a_switch_goes_to_sessiond_alone_and_untied() {
+    let fake = Fake::machine();
+    fake.plug(2, Kinds::SWITCH);
+    let mut broker: Broker<Fake, Program> = Broker::new(fake);
+    let (desktop, sessiond) = (Program::default(), Program::default());
+    assert!(broker.join(desktop.clone(), Record::holder(), Some(7), Acting::Other).is_some());
+    assert!(broker.join(sessiond.clone(), Record::holder(), Some(8), Acting::Sessiond).is_some());
+    let numbers = |program: &Program| -> Vec<u32> {
+        program.heard().iter().filter(|r| r.what == DEVICE).map(|r| r.number).collect()
+    };
+    assert_eq!(numbers(&desktop), [0, 1]);
+    assert_eq!(numbers(&sessiond), [0, 1, 2]);
+    // The lid is heard whoever is in front: its file is tied to no one.
+    let tied: Vec<u32> = broker.devices().ties.borrow().iter().map(|((n, _), _)| *n).collect();
+    assert_eq!(tied, [0, 1, 0, 1]);
+    // A switch that comes later goes the same way; a switch that is also
+    // keys is any other device.
+    broker.devices().plug(3, Kinds::SWITCH);
+    broker.added(3);
+    broker.devices().plug(4, Kinds::from_bits(Kinds::SWITCH.bits() | Kinds::KEYS.bits()));
+    broker.added(4);
+    assert_eq!(numbers(&desktop), [4]);
+    assert_eq!(numbers(&sessiond), [3, 4]);
 }

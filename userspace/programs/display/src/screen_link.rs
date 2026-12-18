@@ -24,6 +24,10 @@
 
 use std::fmt;
 
+use radix_abi::input::{
+    KEY_BRIGHTNESS_CYCLE, KEY_BRIGHTNESS_ZERO, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP,
+};
+
 /// The longest line, with its newline.
 pub const LINE_MAX: usize = 512;
 
@@ -173,12 +177,79 @@ pub enum Said {
         /// How tall.
         height: u32,
     },
+    /// The lid closed or opened (ADR 1134): sessiond locks and turns
+    /// the screens off itself, so this is for the window server to know.
+    Lid {
+        /// Whether it is closed.
+        closed: bool,
+    },
+    /// The on-screen level is to show `kind` at `percent` (section 4.22
+    /// of the design).
+    Level {
+        /// What changed.
+        kind: LevelKind,
+        /// Its level, from 0 to 100.
+        percent: u8,
+    },
+    /// How the battery stands, in words for the window list and the
+    /// screen reader (`On battery, 72%, about 3 h 10 min left`, ADR
+    /// 1136); empty on a machine with no battery. At most
+    /// [`WORDS_MAX`] bytes.
+    Battery(String),
+    /// The battery is low, at `percent`, with about `seconds` left if
+    /// that is known: the window server warns the person.
+    BatteryLow {
+        /// Its charge.
+        percent: u8,
+        /// How long it lasts at the power drawn now.
+        seconds: Option<u32>,
+    },
+}
+
+/// What the on-screen level shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LevelKind {
+    /// The panel's brightness.
+    Brightness,
+    /// The charger was plugged in: the battery charges.
+    Charging,
+    /// The charger was pulled: the machine runs on its battery.
+    OnBattery,
+}
+
+impl LevelKind {
+    const ALL: [LevelKind; 3] = [LevelKind::Brightness, LevelKind::Charging, LevelKind::OnBattery];
+
+    /// Its word on the link.
+    pub fn word(self) -> &'static str {
+        match self {
+            LevelKind::Brightness => "brightness",
+            LevelKind::Charging => "charging",
+            LevelKind::OnBattery => "battery",
+        }
+    }
+
+    fn of(word: &str) -> Option<LevelKind> {
+        LevelKind::ALL.into_iter().find(|kind| kind.word() == word)
+    }
 }
 
 impl Said {
     /// What `line`, which has no newline, says; nothing for a line not
     /// known.
     pub fn parse(line: &str) -> Option<Said> {
+        // The battery's words are the rest of the line, spaces and all.
+        if let Some(text) = line.strip_prefix("battery").filter(|rest| !rest.starts_with('-')) {
+            let text = match text.strip_prefix(' ') {
+                Some(text) => text,
+                None if text.is_empty() => text,
+                None => return None,
+            };
+            if text.len() > WORDS_MAX || text.contains(char::is_control) {
+                return None;
+            }
+            return Some(Said::Battery(text.to_owned()));
+        }
         let mut words = line.split(' ');
         let said = match (words.next()?, words.next(), words.next()) {
             ("front", None, _) => Said::Front,
@@ -211,6 +282,14 @@ impl Said {
                     number_of(side).filter(|side| (1..=PICTURE_SIDE_MOST).contains(side))
                 };
                 Said::Picture { width: side(width)?, height: side(height)? }
+            }
+            ("lid", Some(state), None) => Said::Lid { closed: yes_or_no(state, "closed", "open")? },
+            ("level", Some(kind), Some(percent)) if words.next().is_none() => {
+                Said::Level { kind: LevelKind::of(kind)?, percent: percent_of(percent)? }
+            }
+            ("battery-low", Some(percent), Some(seconds)) if words.next().is_none() => {
+                let seconds = if seconds == "-" { None } else { Some(number_of(seconds)?) };
+                Said::BatteryLow { percent: percent_of(percent)?, seconds }
             }
             _ => return None,
         };
@@ -246,6 +325,14 @@ impl fmt::Display for Said {
             }
             Said::Updated { app, version } => write!(f, "updated {app} {version}"),
             Said::Picture { width, height } => write!(f, "picture {width} {height}"),
+            Said::Lid { closed } => f.write_str(if *closed { "lid closed" } else { "lid open" }),
+            Said::Level { kind, percent } => write!(f, "level {} {percent}", kind.word()),
+            Said::Battery(text) if text.is_empty() => f.write_str("battery"),
+            Said::Battery(text) => write!(f, "battery {}", plain(text, WORDS_MAX, ' ')),
+            Said::BatteryLow { percent, seconds: Some(seconds) } => {
+                write!(f, "battery-low {percent} {seconds}")
+            }
+            Said::BatteryLow { percent, seconds: None } => write!(f, "battery-low {percent} -"),
         }
     }
 }
@@ -324,6 +411,55 @@ pub enum Says {
     /// The person pressed Ctrl+Alt+T: authd is to start a terminal in
     /// the session, in the person's own domain.
     Terminal,
+    /// The person pressed a brightness key: sessiond, which owns the
+    /// backlight, steps it and answers with [`Said::Level`].
+    Brightness(Step),
+}
+
+/// What a brightness key asks (ADR 1135).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A step brighter (KEY_BRIGHTNESSUP).
+    Up,
+    /// A step darker (KEY_BRIGHTNESSDOWN).
+    Down,
+    /// A step brighter, and from the brightest to the darkest
+    /// (KEY_BRIGHTNESS_CYCLE).
+    Cycle,
+    /// The darkest step, which is never black (KEY_BRIGHTNESS_ZERO).
+    Least,
+}
+
+impl Step {
+    const ALL: [Step; 4] = [Step::Up, Step::Down, Step::Cycle, Step::Least];
+
+    /// Its word on the link and in a request to sessiond.
+    pub fn word(self) -> &'static str {
+        match self {
+            Step::Up => "up",
+            Step::Down => "down",
+            Step::Cycle => "cycle",
+            Step::Least => "least",
+        }
+    }
+
+    /// The step of `word`.
+    pub fn of(word: &str) -> Option<Step> {
+        Step::ALL.into_iter().find(|step| step.word() == word)
+    }
+
+    /// The step the key of Linux code `code` asks for, if it is a
+    /// brightness key. KEY_DISPLAY_OFF is none: the screens' dark is
+    /// idle's step, not brightness.
+    pub fn of_key(code: u16) -> Option<Step> {
+        match code {
+            KEY_BRIGHTNESSUP => Some(Step::Up),
+            KEY_BRIGHTNESSDOWN => Some(Step::Down),
+            KEY_BRIGHTNESS_CYCLE => Some(Step::Cycle),
+            KEY_BRIGHTNESS_ZERO => Some(Step::Least),
+            _ => None,
+        }
+    }
 }
 
 impl Says {
@@ -355,6 +491,7 @@ impl Says {
             ("sign-out", "canceled") => Says::SignOutCanceled,
             ("picture", "") => Says::Picture,
             ("terminal", "") => Says::Terminal,
+            ("brightness", step) => Says::Brightness(Step::of(step)?),
             ("verify", rest) => verify_of(rest)?,
             _ => return None,
         };
@@ -394,6 +531,7 @@ impl fmt::Display for Says {
             Says::SignOutCanceled => f.write_str("sign-out canceled"),
             Says::Picture => f.write_str("picture"),
             Says::Terminal => f.write_str("terminal"),
+            Says::Brightness(step) => write!(f, "brightness {}", step.word()),
             Says::Verify { id, bundle, within_ms, app, words } => {
                 let bundle = bundle.as_deref().unwrap_or("-");
                 let within = (*within_ms).min(WITHIN_MOST_MS);
@@ -458,6 +596,11 @@ fn number_of(text: &str) -> Option<u32> {
         return None;
     }
     text.parse().ok()
+}
+
+/// A percent: a number from 0 to 100.
+fn percent_of(text: &str) -> Option<u8> {
+    number_of(text).filter(|percent| *percent <= 100).and_then(|percent| u8::try_from(percent).ok())
 }
 
 fn yes_or_no(word: &str, yes: &str, no: &str) -> Option<bool> {
@@ -572,8 +715,16 @@ mod tests {
             Said::Updated { app: "org.dukovo.notes".into(), version: "1.2.0_3".into() },
             Said::Picture { width: 640, height: 360 },
             Said::Picture { width: 1, height: 1 },
+            Said::Lid { closed: true },
+            Said::Lid { closed: false },
+            Said::Battery("On battery, 72%, about 3 h 10 min left".into()),
+            Said::Battery(String::new()),
+            Said::BatteryLow { percent: 10, seconds: Some(1500) },
+            Said::BatteryLow { percent: 5, seconds: None },
         ];
         said.extend(Why::ALL.map(Said::GiveBack));
+        said.extend(LevelKind::ALL.map(|kind| Said::Level { kind, percent: 60 }));
+        said.push(Said::Level { kind: LevelKind::Brightness, percent: 100 });
         for one in said {
             let line = one.line();
             assert!(line.len() <= LINE_MAX);
@@ -581,14 +732,31 @@ mod tests {
         }
         assert_eq!(Said::GiveBack(Why::Console).line(), "give-back console\n");
         assert_eq!(Said::SignOut { forced: true }.line(), "sign-out forced\n");
+        assert_eq!(
+            Said::Level { kind: LevelKind::OnBattery, percent: 72 }.line(),
+            "level battery 72\n"
+        );
+        assert_eq!(Said::Battery(String::new()).line(), "battery\n");
+        // A control character in the battery's words never splits the line.
+        let said = Said::Battery("72%\nfront".into()).line();
+        assert_eq!(said, "battery 72% front\n");
     }
 
     #[test]
     fn lines_sessiond_does_not_say_are_passed_over() {
         for unknown in [
             "",
-            "lid closed",
+            "lid",
+            "lid shut",
             "brightness 40",
+            "level brightness 101",
+            "level volume 40",
+            "level brightness",
+            "level brightness 40 more",
+            "battery-low 10",
+            "battery-low 101 -",
+            "battery-low 10 soon",
+            "batteryx",
             "give-back",
             "give-back soon",
             "give-back lock now",
@@ -638,6 +806,10 @@ mod tests {
             Says::SignOutCanceled,
             Says::Picture,
             Says::Terminal,
+            Says::Brightness(Step::Up),
+            Says::Brightness(Step::Down),
+            Says::Brightness(Step::Cycle),
+            Says::Brightness(Step::Least),
             Says::Verify {
                 id: 9,
                 bundle: Some("org.dukovo.settings".into()),
@@ -701,6 +873,9 @@ mod tests {
     #[test]
     fn lines_the_window_server_does_not_say_are_passed_over() {
         for unknown in [
+            "brightness",
+            "brightness 60",
+            "brightness up now",
             "",
             "up now",
             "console",
@@ -756,5 +931,16 @@ mod tests {
         assert_eq!(lines.push(&[b'z'; 2 * LINE_MAX]), Vec::<String>::new());
         assert!(lines.part.is_empty());
         assert_eq!(lines.push(b"zz\nlocked\n"), ["locked"]);
+    }
+
+    #[test]
+    fn the_brightness_keys_are_steps_and_display_off_is_none() {
+        use radix_abi::input::{KEY_A, KEY_DISPLAY_OFF};
+        assert_eq!(Step::of_key(KEY_BRIGHTNESSUP), Some(Step::Up));
+        assert_eq!(Step::of_key(KEY_BRIGHTNESSDOWN), Some(Step::Down));
+        assert_eq!(Step::of_key(KEY_BRIGHTNESS_CYCLE), Some(Step::Cycle));
+        assert_eq!(Step::of_key(KEY_BRIGHTNESS_ZERO), Some(Step::Least));
+        assert_eq!(Step::of_key(KEY_DISPLAY_OFF), None);
+        assert_eq!(Step::of_key(KEY_A), None);
     }
 }

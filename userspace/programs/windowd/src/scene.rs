@@ -405,8 +405,12 @@ pub struct Scene<'a> {
     pub help: Option<Over<'a>>,
     /// The preview under one of them.
     pub preview: Option<Preview<'a>>,
-    /// The banners, which are over everything but the reading mark.
+    /// The banners, which are over everything but the level and the
+    /// reading mark.
     pub banners: &'a Banners,
+    /// The on-screen level ([`crate::osd`]), over everything but the
+    /// reading mark.
+    pub level: Option<Over<'a>>,
     /// The box around what the screen reader reads, in front of all.
     pub mark: Option<Mark<'a>>,
 }
@@ -477,7 +481,9 @@ impl Scene<'_> {
         if let Some(mark) = self.mark {
             mark.pieces(theme, onto, &mut pieces);
         }
-        for over in self.banners.overs().chain(self.over).chain(self.help) {
+        for over in
+            self.level.into_iter().chain(self.banners.overs()).chain(self.over).chain(self.help)
+        {
             pieces.push(onto.own(renderer, over)?);
         }
         for framed in self.windows.stacked() {

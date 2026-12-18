@@ -1054,7 +1054,7 @@ Dukovo 1.0 ships when every item below passes, automated in QEMU where possible 
 
 After 1.0.0, work is planned as phases that continue the pre-1.0 numbering: Phases 20 to 50, each split into lettered sub-phases (20a, 20b, 20c). A phase number names a piece of work, not a place in line; the order lives in the build order below and can change without renaming anything. OS versions are cut separately, on the monthly release train described under Version numbers, and carry whatever phases have finished; the first-party apps follow their own app track beside it. Release numbers used before 2026-12-07 map one to one: release 1.N is Phase 19+N, and its patch versions .0, .1 and .2 are sub-phases a, b and c.
 
-**Build order:** the default desktop first. Sub-phase 21a, signed boot, is done except its TPM step. Next come 22a (graphical sign-in, lock screen, fast user switching and laptop input), 23a to 23c (DukUI, commands and app MCP, and the speed gate), then 25a, the default desktop. After the desktop: 22b laptop power, 21a's TPM step with 21b, then 21c, Phase 24 (SDK preview), and Phases 26 to 50 in number order. 21b may start beside the desktop work when there is room.
+**Build order:** the default desktop first. Sub-phase 21a, signed boot, is done except its TPM step, and 22a (graphical sign-in, lock screen, fast user switching and laptop input) is done. Next come 23a to 23c (DukUI, commands and app MCP, and the speed gate), then 25a, the default desktop. After the desktop: 22b laptop power, 21a's TPM step with 21b, then 21c, Phase 24 (SDK preview), and Phases 26 to 50 in number order. 21b may start beside the desktop work when there is room.
 
 ### Version numbers
 

@@ -237,7 +237,7 @@ fn json(entries: &[Entry]) -> Result<String, Fail> {
 }
 
 /// Asks sessiond `request` and gives the text of its `ok`.
-fn ask(request: &str) -> Result<String, Fail> {
+pub(crate) fn ask(request: &str) -> Result<String, Fail> {
     let mut reader = send(request)?;
     answer_of(&mut reader)
 }

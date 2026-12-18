@@ -567,6 +567,53 @@ fn alt_tab_goes_through_the_windows_by_last_use_and_shows_one_that_was_minimized
 }
 
 #[test]
+fn the_battery_is_the_list_s_first_line_and_the_keys_go_past_it() {
+    let mut world = World::one_screen();
+    let programs = [world.program(), world.program()];
+    for (program, (seed, title)) in programs.iter().zip([(7, "One"), (8, "Two")]) {
+        world.show(program, SIZE, seed);
+        world.ask(program, move |client| client.title(title)).unwrap();
+    }
+    world.desktop.battery("On battery, 72%, about 3 h 10 min left".to_owned());
+    world.settle();
+    let window = |words| Entry::Line { words, key: "", mark: Mark::Icon, off: false };
+    let entries = [
+        Entry::Line {
+            words: "On battery, 72%, about 3 h 10 min left",
+            key: "",
+            mark: Mark::None,
+            off: true,
+        },
+        Entry::Gap,
+        window("Two"),
+        window("One"),
+    ];
+    let (width, height) = window_frame::panel::place(&Theme::basic(), LIST_WIDTH, &entries).size;
+    let corner = ((1024 - width) / 2, (768 - height) / 2);
+    // The window used before this one is chosen, and Tab goes round
+    // the windows alone.
+    world.key(KEY_LEFTALT, true);
+    world.tap(KEY_TAB);
+    world.settle();
+    world.shows_panel(LIST_WIDTH, &entries, Some(3), corner);
+    world.tap(KEY_TAB);
+    world.settle();
+    world.shows_panel(LIST_WIDTH, &entries, Some(2), corner);
+    world.chord(KEY_LEFTSHIFT, KEY_TAB);
+    world.settle();
+    world.shows_panel(LIST_WIDTH, &entries, Some(3), corner);
+    world.key(KEY_LEFTALT, false);
+    world.settle();
+    assert_eq!(world.front(), 7);
+    // Without a battery the list is the windows'.
+    world.desktop.battery(String::new());
+    let (entries, corner) = list(&["One", "Two"]);
+    world.tap(KEY_LEFTMETA);
+    world.settle();
+    world.shows_panel(LIST_WIDTH, &entries, Some(0), corner);
+}
+
+#[test]
 fn the_super_key_alone_shows_the_list_for_the_keys_or_the_pointer_to_choose_from() {
     let mut world = World::one_screen();
     let (first, second) = (world.program(), world.program());

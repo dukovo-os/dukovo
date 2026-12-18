@@ -1286,6 +1286,8 @@ services-at-rest userspace/programs/systools/src/admind.rs userspace/programs/sy
 services-at-rest userspace/defaults/spark/services/
 services userspace/defaults/spark/ userspace/posix/servicetest.c userspace/programs/manifest/
 services userspace/programs/systools/src/servicefiles.rs
+session-laptop userspace/programs/sessiond/ userspace/programs/windowd/ userspace/programs/supplies/ userspace/programs/inputd/ userspace/programs/display/src/screen_link.rs
+session-laptop userspace/programs/systools/src/battery.rs userspace/programs/systools/src/brightness.rs kernel/radix/src/backlight/ kernel/radix/src/acpi/ userspace/defaults/spark/services/sessiond.toml
 session-sign-in userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/systools/src/session.rs
 session-sign-in userspace/programs/consoled/ userspace/programs/windowd/ userspace/programs/display/ userspace/programs/installer/src/features.rs
 session-sign-in userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml

@@ -43,9 +43,13 @@ it on an open lid.
   the same. The log line (`Lid: LID0 closed`) and the file
   `/processes/acpi/button/lid/*/state` stay as they are.
 - **The device is read where every input device is**, through
-  `/devices/input/N`. Handing switch devices to the session service,
-  untied from the screen in front because a lid carries nothing private
-  and must be heard whoever has the screen, comes with that service.
+  `/devices/input/N`. inputd hands each device that has switches and no
+  keys or axes to the session service, untied from the screen in front,
+  because a lid carries nothing private and must be heard whoever has
+  the screen (amended 2026-12-18: done in Phase 22a's step L2b, which
+  amends ADR 0707 the same way). The session service reads the switch's
+  state (INPUT_STATE) when the device is handed to it and again when its
+  reports resume after a pause or a loss, and acts on a change it missed.
 
 ## Consequences
 
@@ -59,4 +63,8 @@ it on an open lid.
   nothing.
 - Closing the lid does nothing in the kernel itself: locking and turning
   the screens off belong to the session service, and sleeping on closing
-  comes with sleep (Phase 22b).
+  comes with sleep (Phase 22b). sessiond locks the session in front when
+  its person's `session.lock_on_lid` is on, and turns the screens off;
+  opening the lid, or a key or a click while it is closed, turns them on
+  (amended 2026-12-18). The `session-laptop` boot test closes and opens
+  QEMU's test lid with a person signed in.

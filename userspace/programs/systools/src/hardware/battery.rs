@@ -14,10 +14,7 @@ use std::fs;
 use std::path::Path;
 
 use super::check::{Area, Check, Problem};
-use super::power::{self, Supply};
-
-/// Where the kernel shows the power supplies.
-pub(crate) const POWER_SUPPLY: &str = "/kernel/class/power_supply";
+use supplies::Supply;
 
 /// Under this share of its design capacity a battery is worn out.
 const WORN_PERCENT: u64 = 80;
@@ -117,7 +114,7 @@ pub(crate) fn check_ups(ups: &Supply) -> Check {
 pub(crate) fn run(root: &Path) -> Vec<Check> {
     let found = batteries(root);
     let upses: Vec<Supply> =
-        power::gather(root).supplies.into_iter().filter(|s| s.kind == "ups").collect();
+        supplies::gather(root).supplies.into_iter().filter(|s| s.kind == "ups").collect();
     if found.is_empty() && upses.is_empty() {
         return vec![Check::skipped(
             Area::Battery,

@@ -144,7 +144,7 @@ pub(crate) fn execute(plan: &Plan, stop: &AtomicBool, sink: &Sink) {
     let sensors =
         if plan.has(Area::Sensors) { monitors::run(Path::new(HWMON)) } else { Vec::new() };
     let battery = if plan.has(Area::Battery) {
-        battery::run(Path::new(battery::POWER_SUPPLY))
+        battery::run(Path::new(supplies::POWER_SUPPLY))
     } else {
         Vec::new()
     };

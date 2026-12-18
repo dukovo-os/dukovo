@@ -49,8 +49,7 @@ a person unlocks theirs with their password.
 	in front. 600 as built. 0 never.
 
 *screen-off-on-battery =* _seconds_
-	The same on battery. 300 as built. Read from release step L2b on
-	and ignored now.
+	The same on battery. 300 as built. 0 never.
 
 *sign-in-screen-off =* _seconds_
 	How long without input before the screens turn off at the sign-in
