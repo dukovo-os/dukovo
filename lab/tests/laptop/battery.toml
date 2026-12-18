@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A laptop's battery as battery(1) and hardware power say it: how full it
+# is, what it is doing and how long it lasts, and the kernel's count of
+# changes of the power supplies, which the desktop's battery level waits
+# on. What the kernel's files say is saved in the log first, so that a
+# laptop whose battery the commands read wrongly still gives its files.
+# Nothing is asked of a person and nothing is changed, so the next test
+# shares the boot. The test is skipped on a virtual machine and on a
+# machine with no battery.
+about = "A laptop's battery: battery says its charge and state, in words and as JSON, the kernel's count of power supply changes reads, and hardware power lists the battery"
+time = "5m"
+
+# Not a virtual machine: the DMI names of QEMU, VMware, VirtualBox,
+# Hyper-V and Azure say so.
+[[step]]
+run = '''sh -c 'if cat /kernel/class/dmi/id/sys_vendor /kernel/class/dmi/id/product_name | grep -q -i -E "[q]emu|[v]irtual|[v]mware|[b]ochs|[h]yper-v"; then exit 1; fi; echo "a real machine"' '''
+expect = "a real machine"
+or_skip = "needs a real laptop: a virtual machine has no battery"
+
+# A battery that is present: its name is kept for the steps after.
+[[step]]
+run = '''sh -c 'for dir in /kernel/class/power_supply/*; do if [ "$(cat $dir/type)" = Battery ] && [ "$(cat $dir/present 2>/dev/null || echo 1)" != 0 ]; then basename $dir; exit 0; fi; done; exit 1' '''
+or_skip = "needs a laptop with a battery in it"
+save = "bat"
+
+# Which machine this is, and every file of its supplies, as the kernel
+# says them.
+[[step]]
+run = "sh -c 'cat /kernel/class/dmi/id/sys_vendor /kernel/class/dmi/id/product_name /kernel/class/dmi/id/bios_version'"
+[[step]]
+run = '''sh -c 'for file in /kernel/class/power_supply/*/*; do echo "$file: $(cat $file 2>/dev/null)"; done' '''
+expect = "/kernel/class/power_supply/{saved:bat}/type: Battery"
+
+# battery's line: the percent, then what the battery does.
+[[step]]
+run = "battery"
+expect = "%"
+
+# The same as one line of JSON, with its format and the fields a script
+# reads.
+[[step]]
+run = "battery --json"
+expect = ['"format":1', '"percent":', '"state":"', '"on_mains":', '"seconds_left":', '"seconds_to_full":']
+
+# The count a program reads, then polls for the next change: a number.
+[[step]]
+run = "cat /kernel/supply_changes"
+[[step]]
+run = '''sh -c 'grep -q "^[0-9][0-9]*$" /kernel/supply_changes && echo "the count is a number"' '''
+expect = "the count is a number"
+
+# hardware power lists the battery by the kernel's name for it.
+[[step]]
+run = "hardware power"
+expect = "{saved:bat}: battery"
+[[step]]
+run = "hardware power --json"
+expect = ['"format":1', '"kind":"battery"']

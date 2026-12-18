@@ -45,9 +45,15 @@ memory = "256M"
 # The display's control file, through which it takes the front, lends
 # it and gives it back, and opens each session's holder of the screens;
 # its live folder, where session(1) and the window servers reach it on
-# its sockets; and its state, where it keeps which aids of the
-# accessibility menu are on.
-files.read-write = ["/devices/display/control", "/system/live/sessiond", "/system/state/sessiond"]
+# its sockets; its state, where it keeps which aids of the accessibility
+# menu are on and the panel's brightness; and the backlights' device
+# files, through which it sets the brightness (ADR 1135).
+files.read-write = [
+    "/devices/display/control",
+    "/devices/backlight",
+    "/system/live/sessiond",
+    "/system/state/sessiond",
+]
 # The input layer's control file, for the time of the last input (inputd
 # hands it the keyboards and pointers themselves); every process, to tell
 # whose a session is; the sockets of inputd, consoled and authd, which it

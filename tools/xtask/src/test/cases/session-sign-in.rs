@@ -112,7 +112,7 @@ const GRAPHICAL_LINES: &[&str] = &[
 /// Types a script of `lines` into `file`, as the shell's `printf`, one
 /// line at a time so that no typed command is long, and waits until the
 /// file has them all.
-fn write_script(vm: &mut Vm, file: &str, lines: &[&str]) -> Result<(), String> {
+pub(super) fn write_script(vm: &mut Vm, file: &str, lines: &[&str]) -> Result<(), String> {
     answer_prompt(vm, "$", &format!("clear; rm -f {file}"))?;
     for line in lines {
         answer_prompt(vm, "$", &format!("printf '%s\\n' '{line}' >> {file}"))?;

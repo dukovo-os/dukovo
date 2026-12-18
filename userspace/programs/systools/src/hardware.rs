@@ -27,7 +27,7 @@
 //! desktop and makes a check of each answer (ADR 0890).
 //!
 //! Where to look: `check` holds a check's result and its exit status,
-//! and the IDs of what it finds (HW-101 to HW-184, each with a page in
+//! and the IDs of what it finds (HW-101 to HW-185, each with a page in
 //! docs/errors); `plan` what a run does and how long it takes; `run` the
 //! order it does it in; `saved` the result kept in
 //! `/system/state/hardware/last.json`; `history` the line of each kept
@@ -39,6 +39,7 @@
 //! person sees them);
 //! and `drivetest` and `scan` for a disk's self-test and read scan.
 
+mod backlight;
 mod battery;
 pub(crate) mod check;
 mod cpu;
@@ -54,7 +55,6 @@ pub(crate) mod memtest;
 mod monitors;
 mod network;
 mod plan;
-mod power;
 mod raid;
 pub(crate) mod ras;
 mod run;
@@ -368,7 +368,7 @@ fn devices_command(args: &mut Args) -> Result<i32, Fail> {
 /// shuts the machine down.
 fn power_command(args: &mut Args) -> Result<i32, Fail> {
     let json = json_only(args)?;
-    let found = power::system();
+    let found = supplies::system();
     let mut out = io::stdout().lock();
     if json {
         let text = found.json().map_err(|error| fail(format!("cannot write JSON: {error}")))?;

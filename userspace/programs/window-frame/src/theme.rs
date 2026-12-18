@@ -383,6 +383,68 @@ pub struct Tip {
     pub shadow: Colour,
 }
 
+/// The sizes and colors of the level, a small box shown near the
+/// bottom of a screen for a moment when the brightness changes, the
+/// touchpad is switched or the charger is plugged in or pulled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Level {
+    /// The box's width.
+    pub width: i32,
+    /// The room between the box's line and what it holds: at the
+    /// sides, then above and below.
+    pub padding: (i32, i32),
+    /// The radius of the box's corners.
+    pub radius: i32,
+    /// The room between the icon, the bar and the percent.
+    pub gap: i32,
+    /// The side of the icon's box.
+    pub icon_side: i32,
+    /// How tall the bar is.
+    pub bar_height: i32,
+    /// The radius of the bar's corners.
+    pub bar_radius: i32,
+    /// The width of the column the percent is written at the right
+    /// of.
+    pub percent_width: i32,
+    /// How far above the screen's bottom the box's bottom is.
+    pub lift: i32,
+    /// The box's fill.
+    pub fill: Fill,
+    /// The line around the box.
+    pub line: Colour,
+    /// The percent, and the word that takes the bar's place.
+    pub words: Colour,
+    /// The bar's track, and the line around it.
+    pub track: Colour,
+    /// See [`Level::track`].
+    pub track_line: Colour,
+    /// The color of the bar's filled part at its left end and at its
+    /// right end.
+    pub bar: [Colour; 2],
+    /// The sun of the brightness's icon.
+    pub sun: Colour,
+    /// The outline of the battery and of the touchpad.
+    pub icon_line: Colour,
+    /// The fill of the battery's body.
+    pub icon_back: Colour,
+    /// The battery's charge: when it is plenty, when it is 10 percent
+    /// or less and when it is 5 percent or less.
+    pub good: Colour,
+    /// See [`Level::good`].
+    pub warn: Colour,
+    /// See [`Level::good`].
+    pub wrong: Colour,
+    /// The bolt of a battery that charges: its fill and its edge.
+    pub bolt: [Colour; 2],
+    /// The stroke through the touchpad that is off.
+    pub off: Colour,
+    /// How many rows under the box its shadow shows.
+    pub shadow_rows: i32,
+    /// The shadow.
+    pub shadow: Colour,
+}
+
 /// The sizes of the letters of windowd's words, in 10ths of a pixel,
 /// and the weights of those that are heavier than the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -406,6 +468,10 @@ pub struct Text {
     pub word: i32,
     /// How heavy that word is.
     pub word_weight: u16,
+    /// The percent and the words of the level.
+    pub level: i32,
+    /// How heavy they are.
+    pub level_weight: u16,
 }
 
 impl Text {
@@ -448,6 +514,11 @@ impl Text {
     /// How the word that marks an elevated window is set.
     pub const fn word_face(&self) -> Face {
         Face::of(self.word, self.word_weight)
+    }
+
+    /// How the percent and the words of the level are set.
+    pub const fn level_face(&self) -> Face {
+        Face::of(self.level, self.level_weight)
     }
 }
 
@@ -657,6 +728,8 @@ pub struct Theme {
     pub banner: Banner,
     /// The tips.
     pub tip: Tip,
+    /// The level.
+    pub level: Level,
     /// The sizes of letters.
     pub text: Text,
     /// How wide the thinnest line is: one in a theme as its file has
@@ -1191,6 +1264,26 @@ impl Panel {
     }
 }
 
+impl Level {
+    /// The level with its lengths made larger by `by`.
+    const fn scaled(self, by: By) -> Level {
+        Level {
+            width: by.of(self.width),
+            padding: by.size(self.padding),
+            radius: by.of(self.radius),
+            gap: by.of(self.gap),
+            icon_side: by.of(self.icon_side),
+            bar_height: by.of(self.bar_height),
+            bar_radius: by.of(self.bar_radius),
+            percent_width: by.of(self.percent_width),
+            lift: by.of(self.lift),
+            fill: self.fill.scaled(by),
+            shadow_rows: by.of(self.shadow_rows),
+            ..self
+        }
+    }
+}
+
 impl Banner {
     /// The banners with their lengths made larger by `by`.
     const fn scaled(self, by: By) -> Banner {
@@ -1291,6 +1384,7 @@ impl Theme {
                 shadow_rows: larger(self.tip.shadow_rows),
                 ..self.tip
             },
+            level: self.level.scaled(by),
             text: Text {
                 title: larger(self.text.title),
                 menu: larger(self.text.menu),
@@ -1299,6 +1393,7 @@ impl Theme {
                 body: larger(self.text.body),
                 tip: larger(self.text.tip),
                 word: larger(self.text.word),
+                level: larger(self.text.level),
                 ..self.text
             },
             hairline: larger(self.hairline),
@@ -1365,8 +1460,15 @@ impl Theme {
             ("tip.radius", self.tip.radius, 0, 32),
             ("tip.below", self.tip.below, 0, 64),
             ("tip.shadow-rows", self.tip.shadow_rows, 0, 32),
+            ("level.width", self.level.width, 120, 2048),
+            ("level.radius", self.level.radius, 0, 32),
+            ("level.icon-side", self.level.icon_side, 8, 128),
+            ("level.bar-height", self.level.bar_height, 2, 32),
+            ("level.bar-radius", self.level.bar_radius, 0, 16),
+            ("level.shadow-rows", self.level.shadow_rows, 0, 32),
             ("text.notice-title-weight", i32::from(self.text.notice_title_weight), 100, 900),
             ("text.word-weight", i32::from(self.text.word_weight), 100, 900),
+            ("text.level-weight", i32::from(self.text.level_weight), 100, 900),
         ];
         for width in self.button_widths {
             sizes.push(("button-widths", width, 8, 256));
@@ -1399,7 +1501,9 @@ impl Theme {
             sizes.push(("shadow-rows", tone.shadow_rows, 0, 32));
         }
         let text = self.text;
-        for size in [text.title, text.menu, text.from, text.notice_title, text.body, text.tip] {
+        for size in
+            [text.title, text.menu, text.from, text.notice_title, text.body, text.tip, text.level]
+        {
             sizes.push(("text", size, 60, 960));
         }
         sizes.push(("text.word", text.word, 60, 960));

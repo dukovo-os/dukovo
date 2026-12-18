@@ -129,12 +129,13 @@ pub(crate) enum Problem {
     ScreenLines,
     ScreenUneven,
     ScreenCut,
+    ScreenBacklight,
 }
 
 impl Problem {
     /// Every problem, for the tests that check each one's ID and advice.
     #[cfg(test)]
-    pub(crate) const ALL: [Problem; 29] = [
+    pub(crate) const ALL: [Problem; 30] = [
         Problem::MemoryCorrected,
         Problem::MemoryUncorrected,
         Problem::MemoryTest,
@@ -164,6 +165,7 @@ impl Problem {
         Problem::ScreenLines,
         Problem::ScreenUneven,
         Problem::ScreenCut,
+        Problem::ScreenBacklight,
     ];
 
     pub(crate) fn id(self) -> &'static str {
@@ -197,6 +199,7 @@ impl Problem {
             Problem::ScreenLines => "HW-182",
             Problem::ScreenUneven => "HW-183",
             Problem::ScreenCut => "HW-184",
+            Problem::ScreenBacklight => "HW-185",
         }
     }
 
@@ -295,6 +298,11 @@ impl Problem {
             Problem::ScreenCut => {
                 "Turn off overscan in the screen's own menu, or set its picture size to fit, so \
                  that the white line shows at every edge."
+            }
+            Problem::ScreenBacklight => {
+                "Set the brightness with `brightness` and the keyboard's keys; if the panel does \
+                 not follow, start with the other backlight, backlight=video or backlight=native, \
+                 and tell the project if neither dims it."
             }
         }
     }

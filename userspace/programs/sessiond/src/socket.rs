@@ -22,7 +22,7 @@ use std::io::{ErrorKind, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 
-use ::display::screen_link::is_id;
+use ::display::screen_link::{Step, is_id};
 use accounts::request::Answer;
 use radix_abi::file;
 use radix_abi::process::LoginKind;
@@ -123,6 +123,19 @@ pub enum Request {
         /// Its new version.
         version: String,
     },
+    /// Read the brightness of the panel's backlight, or change it (the
+    /// person in front, root): `brightness`, `brightness up`, `brightness
+    /// down`, `brightness 60`.
+    Brightness(Option<Brighten>),
+}
+
+/// How a `brightness` request changes the brightness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brighten {
+    /// A step of the keys', up or down.
+    Step(Step),
+    /// To this percent, 0 to 100.
+    To(u8),
 }
 
 impl Request {
@@ -160,6 +173,20 @@ impl Request {
                 }
                 _ => return Err("updated needs a bundle's ID and its version".to_owned()),
             },
+            ("brightness", "") => Request::Brightness(None),
+            ("brightness", "up") => Request::Brightness(Some(Brighten::Step(Step::Up))),
+            ("brightness", "down") => Request::Brightness(Some(Brighten::Step(Step::Down))),
+            ("brightness", percent)
+                if (1..=3).contains(&percent.len())
+                    && percent.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                match percent.parse() {
+                    Ok(percent) if percent <= 100 => {
+                        Request::Brightness(Some(Brighten::To(percent)))
+                    }
+                    _ => return Err("brightness takes a percent from 0 to 100".to_owned()),
+                }
+            }
             ("end", number) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => {
                 Request::End(number.parse().map_err(|_| "no such session".to_owned())?)
             }
@@ -411,6 +438,12 @@ mod tests {
                 "updated org.dukovo.notes 1.2.0_3",
                 Request::Updated { app: "org.dukovo.notes".into(), version: "1.2.0_3".into() },
             ),
+            ("brightness", Request::Brightness(None)),
+            ("brightness up", Request::Brightness(Some(Brighten::Step(Step::Up)))),
+            ("brightness down", Request::Brightness(Some(Brighten::Step(Step::Down)))),
+            ("brightness 0", Request::Brightness(Some(Brighten::To(0)))),
+            ("brightness 060", Request::Brightness(Some(Brighten::To(60)))),
+            ("brightness 100", Request::Brightness(Some(Brighten::To(100)))),
         ] {
             assert_eq!(Request::parse(line), Ok(request));
         }
@@ -430,6 +463,12 @@ mod tests {
             "updated org.dukovo.notes",
             "updated org.dukovo.notes 1.2 more",
             "updated org/notes 1.2",
+            "brightness 101",
+            "brightness 1000",
+            "brightness +5",
+            "brightness 60%",
+            "brightness cycle",
+            "brightness up now",
         ] {
             assert!(Request::parse(wrong).is_err(), "{wrong:?}");
         }

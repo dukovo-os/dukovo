@@ -11,7 +11,9 @@
 //! The parts decide alone, and are tested on the host: who is lent the
 //! front ([`sessions`]), what the screens show and what the person asks
 //! ([`ui`]), when idle locks or turns the screens off ([`idle`]), what
-//! shutting down asks first ([`power`]) and the settings ([`settings`]).
+//! shutting down asks first ([`power`]), the settings ([`settings`]),
+//! the panel's brightness ([`brightness`]) and the battery
+//! ([`battery`]).
 //! This file waits on every descriptor, hands each part what came, and
 //! takes the steps the parts answer.
 //!
@@ -23,6 +25,8 @@
 
 mod access;
 mod authd;
+mod battery;
+mod brightness;
 mod decode;
 mod display;
 mod follow;
@@ -51,7 +55,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::display::loan::reader::{Screen, Speech};
 use ::display::loan::{Ask, Power, Told};
-use ::display::screen_link::{Look, PICTURE_SIDE_MOST, Said, Says, Verdict, WITHIN_MOST_MS, Why};
+use ::display::screen_link::{
+    self, LevelKind, Look, PICTURE_SIDE_MOST, Said, Says, Verdict, WITHIN_MOST_MS, Why,
+};
 use accounts::request::{Answer, Prompted, Request};
 use accounts::screens::{Ended, ScreenEvent, ScreenRefusal, Tile};
 use radix_abi::process::LoginKind;
@@ -65,12 +71,15 @@ use sysapi::{fd, time};
 use window_frame::Zoom;
 use window_frame::canvas::Rect;
 use window_frame::letters::{Fixed, Fonts, Letters};
+use window_frame::level::{Icon, Level, Shows};
 use window_frame::theme::{Scheme, Size, Source, Theme};
 
 use crate::authd::{Authd, For};
+use crate::battery::Battery;
+use crate::brightness::Backlight;
 use crate::display::Display;
 use crate::follow::Followers;
-use crate::idle::{Showing, Step};
+use crate::idle::{Screens, Showing, Step};
 use crate::input::{Heard as Input, Input as Devices};
 use crate::link::Link;
 use crate::pictures::Pictures;
@@ -78,7 +87,7 @@ use crate::power::{Asked, Open};
 use crate::prompts::{Asked as Prompt, Key, Prompts, What};
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
 use crate::settings::Settings;
-use crate::socket::{Arrived, Listening, Peer, Request as Asking};
+use crate::socket::{Arrived, Brighten, Listening, Peer, Request as Asking};
 use crate::ui::{Answer as Given, Checking, Intent, Password, Speak, Ui};
 
 /// A second, in nanoseconds.
@@ -239,6 +248,8 @@ struct Ready {
     authd: bool,
     requests: bool,
     screens: bool,
+    /// The count of the supplies' changes moved.
+    battery: bool,
     /// The sessions whose links are ready.
     links: Vec<Number>,
     /// The places of the ready ones among the devices' descriptors.
@@ -311,6 +322,11 @@ struct Sessiond {
     pictures: Pictures,
     /// The services that follow the sessions.
     followers: Followers,
+    /// The panel's backlight, on a machine that has one.
+    backlight: Option<Backlight>,
+    battery: Battery,
+    /// The battery's words the window servers were last told.
+    battery_told: String,
 }
 
 impl Sessiond {
@@ -380,6 +396,13 @@ impl Sessiond {
             kept: None,
             pictures: Pictures::new(),
             followers: Followers::default(),
+            backlight: backlight(),
+            battery: Battery::open(
+                Path::new(supplies::POWER_SUPPLY),
+                Path::new(supplies::CHANGES),
+                time::monotonic_ns(),
+            ),
+            battery_told: String::new(),
         }
     }
 
@@ -393,9 +416,16 @@ impl Sessiond {
             self.turn(aid, true, false);
         }
         self.devices.connect(self.display.waited_on(), now);
+        self.ui.set_battery(self.battery.corner(now));
+        self.battery_told = self.battery.words(now);
         // consoled lends the front when the graphical console shows,
         // which the layer says (EVENT_FRONT).
-        self.sign_in_by_itself(now);
+        if first_since_boot() {
+            if let Some(backlight) = &mut self.backlight {
+                backlight.restore(Path::new(brightness::STATE), now);
+            }
+            self.sign_in_by_itself(now);
+        }
     }
 
     /// Serves until sessiond is asked to end, with the signals' pipe
@@ -429,6 +459,9 @@ impl Sessiond {
             if ready.screens || self.screens.due().is_some_and(|at| at <= now) {
                 self.heard_screens(now);
             }
+            if ready.battery || self.battery.due().is_some_and(|at| at <= now) {
+                self.heard_battery(now);
+            }
             for number in ready.links {
                 self.heard_link(number, now);
             }
@@ -459,6 +492,8 @@ impl Sessiond {
             self.requests.due(),
             self.screens.due(),
             self.devices.due(),
+            self.battery.due(),
+            self.backlight.as_ref().and_then(Backlight::due),
             self.borrowed.due(),
             self.ui.due(),
             self.idle(now).map(|(at, _)| at),
@@ -484,6 +519,7 @@ impl Sessiond {
         let authd = added(&mut fds, reading(self.authd.waited_on()));
         let requests = added(&mut fds, reading(self.requests.waited_on()));
         let screens = added(&mut fds, reading(self.screens.waited_on()));
+        let battery = added(&mut fds, reading(self.battery.waited_on().into_iter().collect()));
         let numbers: Vec<Number> = self.links.keys().copied().collect();
         let links = added(
             &mut fds,
@@ -506,6 +542,7 @@ impl Sessiond {
             authd: any(authd),
             requests: any(requests),
             screens: any(screens),
+            battery: any(battery),
             links: links.zip(numbers).filter(|&(at, _)| hit(at)).map(|(_, n)| n).collect(),
             input: input.clone().filter(|&at| hit(at)).map(|at| at - input.start).collect(),
         })
@@ -1114,6 +1151,12 @@ impl Sessiond {
                 self.perform(done, now);
                 Answer::Done(String::new())
             }
+            Asking::Brightness(_)
+                if !peer.is_root() && (own.is_none() || own != self.sessions.front()) =>
+            {
+                refused("only root and the person in front may ask that")
+            }
+            Asking::Brightness(change) => self.brightness(change, now),
             Asking::List
             | Asking::End(_)
             | Asking::Start { .. }
@@ -1264,16 +1307,30 @@ impl Sessiond {
         for says in heard {
             match says {
                 Says::Picture => self.picture_drawn(number),
+                Says::Brightness(step) => self.brighten(number, step, now),
                 Says::Verify { id, bundle, within_ms, app, words } => {
                     let what = What::Verify { name: String::new(), app, words, bundle, within_ms };
                     self.verify(number, id, what, now);
                 }
-                says => match self.sessions.said(number, says, now) {
-                    Ok(done) => self.perform(done, now),
-                    Err(why) => {
-                        eprintln!("sessiond: session {number} said a line out of turn: {}", why.0);
+                says => {
+                    // A window server that is up (again) is told the
+                    // battery, for its list of windows.
+                    if says == Says::Up && !self.battery_told.is_empty() {
+                        let said = Said::Battery(self.battery_told.clone());
+                        if let Some(link) = self.links.get_mut(&number) {
+                            link.say(&said);
+                        }
                     }
-                },
+                    match self.sessions.said(number, says, now) {
+                        Ok(done) => self.perform(done, now),
+                        Err(why) => {
+                            eprintln!(
+                                "sessiond: session {number} said a line out of turn: {}",
+                                why.0
+                            );
+                        }
+                    }
+                }
             }
         }
         if gone {
@@ -1284,8 +1341,16 @@ impl Sessiond {
         self.dirty = true;
     }
 
-    /// What the keyboards and pointers said, at `now`.
+    /// What the keyboards, the pointers and the lid said, at `now`.
     fn heard_input(&mut self, heard: Vec<Input>, now: u64) {
+        // The lid is a switch, no input of the person's (section 4.5).
+        let (lids, heard): (Vec<Input>, Vec<Input>) =
+            heard.into_iter().partition(|input| matches!(input, Input::Lid(_)));
+        for lid in lids {
+            if let Input::Lid(closed) = lid {
+                self.lid(closed, now);
+            }
+        }
         if heard.is_empty() {
             return;
         }
@@ -1293,14 +1358,10 @@ impl Sessiond {
         if self.sessions.dark() {
             // The input that wakes the screens does nothing else.
             eprintln!("sessiond: input turns the screens on");
-            let done = self.sessions.set_dark(false, now);
-            if let Err(why) = self.display.on() {
-                eprintln!("sessiond: cannot turn the screens on: {why}");
-            }
-            self.perform(done, now);
-            self.dirty = true;
+            self.screens_on(now);
             return;
         }
+        self.undim(now);
         for input in heard {
             let intents = match input {
                 Input::Press(press) => self.ui.press(press, now),
@@ -1318,6 +1379,17 @@ impl Sessiond {
                     self.ui.set_caps_lock(on);
                     Vec::new()
                 }
+                // sessiond hears the brightness keys while its own
+                // screens are in front; a window server, while its
+                // session is.
+                Input::Brightness(step) => {
+                    if let Some(percent) = self.step_backlight(step, now) {
+                        let level =
+                            Level { icon: Icon::Brightness, shows: Shows::Percent(percent) };
+                        self.show_level(level, window_frame::level::spoken(&level), now);
+                    }
+                    Vec::new()
+                }
                 Input::Pointer { x, y } => {
                     if self.sessions.shows_own() {
                         self.display.point((x, y), &self.pointer);
@@ -1327,7 +1399,7 @@ impl Sessiond {
                     }
                     continue;
                 }
-                Input::Console(_) | Input::Woke => continue,
+                Input::Console(_) | Input::Woke | Input::Lid(_) => continue,
             };
             for intent in intents {
                 self.intent(intent, now);
@@ -1692,19 +1764,10 @@ impl Sessiond {
         }
     }
 
-    /// The first start since the boot opens the session that
-    /// session.toml's `auto-sign-in` names, if it does; a start after
-    /// sessiond ended does not, as the person may have signed out since.
+    /// Opens the session that session.toml's `auto-sign-in` names, if it
+    /// does: at the first start since the boot alone, as the person may
+    /// have signed out since.
     fn sign_in_by_itself(&mut self, now: u64) {
-        // sessiond's live folder is new at each boot.
-        match File::options().write(true).create_new(true).open(BOOTED) {
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return,
-            Err(err) => {
-                eprintln!("sessiond: {BOOTED}: {err}");
-                return;
-            }
-        }
         let Some(name) = self.settings.auto_sign_in.clone() else { return };
         eprintln!("sessiond: signs {name} in by itself");
         if let Some(Answer::Refused(why)) = self.start_session(name.clone(), Vec::new(), None, now)
@@ -1894,13 +1957,11 @@ impl Sessiond {
                     let done = self.sessions.lock(number, Locks::AtOnce, now);
                     self.perform(done, now);
                 }
+                Step::Dim => self.dim(now),
+                Step::Undim => self.undim(now),
                 Step::ScreensOff => {
                     eprintln!("sessiond: idle turns the screens off");
-                    let done = self.sessions.set_dark(true, now);
-                    self.perform(done, now);
-                    if let Err(why) = self.display.off() {
-                        eprintln!("sessiond: cannot turn the screens off: {why}");
-                    }
+                    self.screens_off(now);
                 }
             }
         }
@@ -1909,6 +1970,9 @@ impl Sessiond {
         {
             self.going = None;
             self.power(going.item, None, now);
+        }
+        if let Some(backlight) = &mut self.backlight {
+            backlight.save_if_due(Path::new(brightness::STATE), now);
         }
         let Sessiond { borrowed, display, devices, .. } = self;
         borrowed.stand_again(now, || display.lendable());
@@ -1921,7 +1985,180 @@ impl Sessiond {
 
     /// The next step of idle, and when it is due.
     fn idle(&self, now: u64) -> Option<(u64, Step)> {
-        idle::next(&self.settings.idle, self.showing(now), self.last_input, self.sessions.dark())
+        let screens = Screens {
+            off: self.sessions.dark(),
+            backlight: self.backlight.is_some(),
+            dimmed: self.backlight.as_ref().is_some_and(Backlight::is_dimmed),
+            on_battery: self.battery.on_battery(),
+        };
+        idle::next(&self.settings.idle, self.showing(now), self.last_input, screens)
+    }
+
+    /// Turns the screens off at `now`, as idle and the lid do.
+    fn screens_off(&mut self, now: u64) {
+        let done = self.sessions.set_dark(true, now);
+        self.perform(done, now);
+        if let Err(why) = self.display.off() {
+            eprintln!("sessiond: cannot turn the screens off: {why}");
+        }
+    }
+
+    /// Turns the screens on at `now`, with the backlight's level from
+    /// before a dim: the lock screen shows if the lock time has passed.
+    fn screens_on(&mut self, now: u64) {
+        let done = self.sessions.set_dark(false, now);
+        if let Err(why) = self.display.on() {
+            eprintln!("sessiond: cannot turn the screens on: {why}");
+        }
+        self.perform(done, now);
+        self.undim(now);
+        self.dirty = true;
+    }
+
+    /// Dims the backlight at `now`: the screens turn off soon.
+    fn dim(&mut self, now: u64) {
+        let Some(backlight) = &mut self.backlight else { return };
+        match backlight.dim(now) {
+            Ok(()) => eprintln!("sessiond: idle dims the screens"),
+            Err(why) => eprintln!("sessiond: cannot dim {}: {why}", backlight.name()),
+        }
+    }
+
+    /// Brings the backlight back at `now` from a dim, if it is dimmed.
+    fn undim(&mut self, now: u64) {
+        let Some(backlight) = &mut self.backlight else { return };
+        if let Err(why) = backlight.undim(now) {
+            eprintln!("sessiond: cannot set the brightness of {}: {why}", backlight.name());
+        }
+    }
+
+    /// The lid closed, for `closed`, or opened, at `now` (section 4.19).
+    /// Closing it locks the session the person works in if they asked
+    /// for that, and turns the screens off; opening it turns them on.
+    /// The window servers hear it too.
+    fn lid(&mut self, closed: bool, now: u64) {
+        let said = Said::Lid { closed };
+        for link in self.links.values_mut() {
+            link.say(&said);
+        }
+        if !closed {
+            eprintln!("sessiond: the lid opened");
+            // The person is back: idle counts from here.
+            self.last_input = self.last_input.max(now);
+            if self.sessions.dark() {
+                self.screens_on(now);
+            }
+            return;
+        }
+        eprintln!("sessiond: the lid closed");
+        let working =
+            self.sessions.chosen().and_then(|number| self.sessions.get(number)).filter(|session| {
+                session.locking.lock_on_lid
+                    && !session.locked
+                    && !session.signing_out
+                    && session.phase != Phase::Ending
+            });
+        if let Some(number) = working.map(|session| session.number) {
+            eprintln!("sessiond: the lid locks session {number}");
+            let done = self.sessions.lock(number, Locks::AtOnce, now);
+            self.perform(done, now);
+        }
+        if !self.sessions.dark() {
+            eprintln!("sessiond: the lid turns the screens off");
+            self.screens_off(now);
+        }
+    }
+
+    /// Takes `step` on the backlight at `now`: how bright the panel then
+    /// looks, if there is a backlight and it took the level.
+    fn step_backlight(&mut self, step: screen_link::Step, now: u64) -> Option<u8> {
+        let backlight = self.backlight.as_mut()?;
+        backlight
+            .step(step, now)
+            .inspect_err(|why| {
+                eprintln!("sessiond: cannot set the brightness of {}: {why}", backlight.name());
+            })
+            .ok()
+    }
+
+    /// Session `number`'s window server heard a brightness key at `now`:
+    /// the panel steps while that session is in front, and the window
+    /// server is told the level to show.
+    fn brighten(&mut self, number: Number, step: screen_link::Step, now: u64) {
+        if self.sessions.front() != Some(number) {
+            eprintln!("sessiond: session {number} asked for a brightness step while behind");
+            return;
+        }
+        let Some(percent) = self.step_backlight(step, now) else { return };
+        if let Some(link) = self.links.get_mut(&number) {
+            link.say(&Said::Level { kind: LevelKind::Brightness, percent });
+        }
+    }
+
+    /// Answers a `brightness` request at `now`, changing the brightness
+    /// as `change` asks: `PERCENT NAME TYPE`.
+    fn brightness(&mut self, change: Option<Brighten>, now: u64) -> Answer {
+        let Some(backlight) = &mut self.backlight else {
+            return Answer::Refused("this machine has no backlight Dukovo can set".to_owned());
+        };
+        let percent = match change {
+            None => Ok(backlight.read_percent(now)),
+            Some(Brighten::Step(step)) => backlight.step(step, now),
+            Some(Brighten::To(percent)) => backlight.set_percent(percent, now),
+        };
+        match percent {
+            Ok(percent) => {
+                Answer::Done(format!("{percent} {} {}", backlight.name(), backlight.kind().word()))
+            }
+            Err(why) => Answer::Refused(format!("{} refused the level: {why}", backlight.name())),
+        }
+    }
+
+    /// The count of the supplies' changes moved, or the battery's timer
+    /// came, at `now`: the corner, the window servers' lists and the
+    /// level show the battery as it is, and the person is warned when it
+    /// runs low (section 4.21).
+    fn heard_battery(&mut self, now: u64) {
+        let changed = self.battery.read(now);
+        self.ui.set_battery(self.battery.corner(now));
+        self.dirty = true;
+        let words = self.battery.words(now);
+        if words != self.battery_told {
+            for link in self.links.values_mut() {
+                link.say(&Said::Battery(words.clone()));
+            }
+            self.battery_told.clone_from(&words);
+        }
+        if let (Some(plugged), Some(charge)) = (changed.plugged, self.battery.charge()) {
+            eprintln!("sessiond: {words}");
+            let (kind, charging) =
+                if plugged { (LevelKind::Charging, true) } else { (LevelKind::OnBattery, false) };
+            let percent = charge.percent;
+            if self.sessions.shows_own() {
+                let level =
+                    Level { icon: Icon::Battery { charging }, shows: Shows::Percent(percent) };
+                self.show_level(level, words.clone(), now);
+            } else if let Some(link) = self.sessions.front().and_then(|n| self.links.get_mut(&n)) {
+                link.say(&Said::Level { kind, percent });
+            }
+        }
+        if let Some(percent) = changed.warn {
+            eprintln!("sessiond: the battery is low: {percent}%");
+            let seconds = self.battery.seconds(now).map(|s| u32::try_from(s).unwrap_or(u32::MAX));
+            for link in self.links.values_mut() {
+                link.say(&Said::BatteryLow { percent, seconds });
+            }
+        }
+    }
+
+    /// Shows `level` on sessiond's own screens from `now`, and has the
+    /// screen reader say `spoken` if it is on.
+    fn show_level(&mut self, level: Level, spoken: String, now: u64) {
+        self.ui.show_level(level, now);
+        if self.aids[Aid::ScreenReader.index()] {
+            self.borrowed.say(Speech::Now(spoken));
+        }
+        self.dirty = true;
     }
 
     /// Reads when the person last used an input device, as the kernel
@@ -2068,6 +2305,35 @@ fn added<'a>(
 /// `all`, each waited on until it can be read.
 fn reading(all: Vec<BorrowedFd<'_>>) -> impl Iterator<Item = PollFd<'_>> {
     all.into_iter().map(|fd| PollFd::new(fd, libc::POLLIN))
+}
+
+/// Whether this is sessiond's first start since the boot, which it then
+/// marks: its live folder is new at each boot.
+fn first_since_boot() -> bool {
+    match File::options().write(true).create_new(true).open(BOOTED) {
+        Ok(_) => true,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(err) => {
+            eprintln!("sessiond: {BOOTED}: {err}");
+            false
+        }
+    }
+}
+
+/// The panel's backlight, on a machine that has one the kernel drives.
+fn backlight() -> Option<Backlight> {
+    match Backlight::find() {
+        Ok(Some(backlight)) => {
+            let (name, kind) = (backlight.name(), backlight.kind().word());
+            eprintln!("sessiond: the brightness is {name}'s, a {kind} backlight");
+            Some(backlight)
+        }
+        Ok(None) => None,
+        Err(why) => {
+            eprintln!("sessiond: {why}; the brightness keys do nothing");
+            None
+        }
+    }
 }
 
 /// The theme of `look`, with high contrast and larger text if `aids`

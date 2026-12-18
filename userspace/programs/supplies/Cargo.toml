@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "supplies"
+description = "The machine's power supplies as the kernel shows them, and the words said of its batteries: hardware power, battery(1) and sessiond(8)'s sign-in screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What `hardware power --json` and `battery --json` say.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+
+[lints]
+workspace = true

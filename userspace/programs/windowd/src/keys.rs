@@ -49,6 +49,7 @@ use input::abi::{
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
 
+use crate::screen_link::Step;
 use crate::windows::zones::Arrow;
 
 /// The key F21, Linux's code: what most laptops' touchpad key sends,
@@ -99,11 +100,17 @@ pub enum Chord {
     Lock,
     /// A terminal is to start in the desktop (Ctrl+Alt+T).
     Terminal,
+    /// A brightness key: sessiond is asked for the step (ADR 1135).
+    Brightness(Step),
 }
 
 /// What pressing the key of Linux code `code` asks of windowd while the
 /// modifiers are `held`, if it is a chord.
 pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
+    // Whatever is held.
+    if let Some(step) = Step::of_key(code) {
+        return Some(Chord::Brightness(step));
+    }
     if code == KEY_L && held.logo && !held.ctrl && !held.alt && !held.shift {
         return Some(Chord::Lock);
     }
@@ -366,6 +373,12 @@ mod tests {
         assert_eq!(chord(&held(true, false, false), KEY_F1), None);
         assert_eq!(chord(&held(false, true, false), KEY_F1), None);
         assert_eq!(chord(&held(true, true, true), KEY_F1), None);
+        // A brightness key asks for its step whatever is held.
+        let up = Some(Chord::Brightness(Step::Up));
+        assert_eq!(chord(&held(false, false, false), input::abi::KEY_BRIGHTNESSUP), up);
+        assert_eq!(chord(&held(true, true, true), input::abi::KEY_BRIGHTNESSUP), up);
+        let least = Some(Chord::Brightness(Step::Least));
+        assert_eq!(chord(&held(false, false, false), input::abi::KEY_BRIGHTNESS_ZERO), least);
     }
 
     #[test]

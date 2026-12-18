@@ -20,6 +20,7 @@ mod hinted;
 mod inputd;
 mod kept;
 mod laid;
+mod levels;
 mod locked;
 mod managed;
 mod notices;

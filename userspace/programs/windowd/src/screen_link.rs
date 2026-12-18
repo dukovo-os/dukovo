@@ -19,14 +19,19 @@
 //! notice that a prompt waits for the secure key, `verified` and
 //! `updated`, which are passed on to the programs, `picture W H`, which
 //! comes with a memory file that the window server draws a scaled copy
-//! of its first screen in, and `console-done`, which this server acts on
-//! none of. A line it does not know is passed over, so that a later
+//! of its first screen in, `level KIND PERCENT`, the brightness or the
+//! battery to show on the screen for a moment (`crate::osd`), `battery
+//! TEXT`, what the battery is doing, for the list of windows,
+//! `battery-low PERCENT SECONDS`, which a notification warns of, and
+//! `lid closed`, `lid open` and `console-done`, which this server acts
+//! on none of. A line it does not know is passed over, so that a later
 //! sessiond may say more than this window server hears.
 //!
 //! The window server says `up` once it serves, `settings` and `look`
 //! when what the person set of locking, or how their desktop looks, is
 //! known or changes, `lock` and `console N` when the person asks for
-//! one, `verify` when a program asks to confirm the person, `picture`
+//! one, `brightness up`, `down`, `cycle` or `least` for a brightness key,
+//! `verify` when a program asks to confirm the person, `picture`
 //! once the picture is drawn, and `sign-out ready` and `sign-out
 //! canceled` as the sign-out goes. No line is longer than
 //! [`LINE_MAX`](display::screen_link::LINE_MAX) bytes with its newline: a longer one that arrives is
@@ -41,7 +46,7 @@
 use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
 
-pub use display::screen_link::{Said, Says};
+pub use display::screen_link::{LevelKind, Said, Says, Step};
 use screen_loan::LineLink;
 
 /// The window server's end of the link.
@@ -114,8 +119,11 @@ mod tests {
     fn what_sessiond_says_is_heard_and_the_unknown_passed_over() {
         let (ours, mut sessiond) = UnixStream::pair().unwrap();
         let mut link = ScreenLink::new(OwnedFd::from(ours)).unwrap();
-        sessiond.write_all(b"front\nlocked\nlid closed\ngive-back console\n").unwrap();
-        assert_eq!(link.hear(), [Said::Front, Said::Locked, Said::GiveBack(Why::Console)]);
+        sessiond.write_all(b"front\nlocked\nlid closed\nshine on\ngive-back console\n").unwrap();
+        assert_eq!(
+            link.hear(),
+            [Said::Front, Said::Locked, Said::Lid { closed: true }, Said::GiveBack(Why::Console)]
+        );
         link.say(&Says::Up);
         link.say(&Says::Settings { lock_after: 60, lock_on_lid: false });
         let mut got = [0u8; 128];

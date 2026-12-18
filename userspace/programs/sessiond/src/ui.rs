@@ -16,10 +16,12 @@ use accounts::request::{Choice, Question};
 use accounts::screens::{ScreenRefusal, Tile};
 use session_screens::Secret;
 use session_screens::view::{
-    Aid, Button, ChangePassword, Command, Control, Corners, Entry, Field, FieldText, FieldView,
-    GuestState, Line, Mark, NewPassword, Note, Page as PageView, Panel, People, Person, PowerCheck,
-    PowerItem, Prompt, Purpose, Secure, TILES_SHOWN, TileView, View,
+    Aid, Battery, Button, ChangePassword, Command, Control, Corners, Entry, Field, FieldText,
+    FieldView, GuestState, Line, Mark, NewPassword, Note, Page as PageView, Panel, People, Person,
+    PowerCheck, PowerItem, Prompt, Purpose, Secure, TILES_SHOWN, TileView, View,
 };
+
+use window_frame::level::Level;
 
 use crate::prompts::{Asked, Key, What};
 use crate::sessions::Number;
@@ -30,6 +32,9 @@ const COMMAND_LINE_MOST: usize = 44;
 
 /// How long the notice of the secure key shows, in nanoseconds.
 const NOTICE_FOR: u64 = 3_000_000_000;
+
+/// How long the on-screen level shows, in nanoseconds (section 4.22).
+const LEVEL_FOR: u64 = 1_500_000_000;
 
 /// The most characters of a typed name.
 const NAME_MOST: usize = 32;
@@ -302,6 +307,10 @@ pub struct Ui {
     spoken: Vec<Speak>,
     /// Whether the last guest's session is being erased (SES-103).
     guest_busy: bool,
+    /// The battery in the corner, on a machine that has one.
+    battery: Option<Battery>,
+    /// The on-screen level, until it goes.
+    level: Option<(Level, u64)>,
 }
 
 impl Ui {
@@ -324,6 +333,8 @@ impl Ui {
             secure_key_pressed: false,
             spoken: Vec::new(),
             guest_busy: false,
+            battery: None,
+            level: None,
         };
         ui.people_screen();
         ui
@@ -663,7 +674,8 @@ impl Ui {
             _ => None,
         };
         let notice = self.notice.as_ref().map(|(_, until)| *until).filter(|&u| u != u64::MAX);
-        wait.into_iter().chain(notice).min()
+        let level = self.level.map(|(_, until)| until);
+        wait.into_iter().chain(notice).chain(level).min()
     }
 
     /// Ends at `now` the wait and the notice that are over. Returns
@@ -680,7 +692,22 @@ impl Ui {
             self.notice = None;
             changed = true;
         }
+        if self.level.is_some_and(|(_, until)| until <= now) {
+            self.level = None;
+            changed = true;
+        }
         changed
+    }
+
+    /// The battery in the corner is now `battery`.
+    pub fn set_battery(&mut self, battery: Option<Battery>) {
+        self.battery = battery;
+    }
+
+    /// Shows `level` from `now` for [`LEVEL_FOR`], in place of one that
+    /// shows.
+    pub fn show_level(&mut self, level: Level, now: u64) {
+        self.level = Some((level, now.saturating_add(LEVEL_FOR)));
     }
 
     /// The control the pointer clicked.
@@ -728,6 +755,7 @@ impl Ui {
             layout: self.layout.clone(),
             aids: self.aids_open.then_some(self.aids),
             power_menu: self.power_open,
+            battery: self.battery.clone(),
         };
         View {
             time: time.to_owned(),
@@ -736,6 +764,7 @@ impl Ui {
             corners,
             focus: self.focus,
             notice,
+            level: self.level.map(|(level, _)| level),
         }
     }
 
@@ -1292,7 +1321,8 @@ impl Ui {
                 self.aids[aid.index()] = on;
                 vec![Intent::Aid(aid, on)]
             }
-            Control::Layout => Vec::new(),
+            // The corner says the battery's words while it has the focus.
+            Control::Layout | Control::Battery => Vec::new(),
             Control::Power => {
                 (self.power_open, self.aids_open) = (!self.power_open, false);
                 Vec::new()

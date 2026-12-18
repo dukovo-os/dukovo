@@ -13,8 +13,9 @@
 //! connection went and then ever more slowly ([`Retry`]).
 //!
 //! What the devices say comes out as [`Heard`]: keys as the keyboard's
-//! layout reads them, the few chords sessiond has, and the pointer's
-//! place. Nothing here talks to a program, so unlike windowd's, a key
+//! layout reads them, the few chords sessiond has, the brightness keys,
+//! the pointer's place and the lid. inputd hands sessiond each switch
+//! device untied, so the lid is heard whoever is in front (ADR 1134). Nothing here talks to a program, so unlike windowd's, a key
 //! that is held repeats in what is heard: the kernel's repeats of
 //! characters, Backspace and the arrows are passed on. The reading of
 //! keys ([`Keys`]), of the pointer ([`Pointer`]) and of a device's
@@ -26,13 +27,14 @@ use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
+use ::display::screen_link::Step;
 use aids::{Modifier, Sticky};
 use input::abi::{
-    ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_REL, EV_SYN, InputEvent, KEY_BACKSPACE,
+    ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_REL, EV_SW, EV_SYN, InputEvent, KEY_BACKSPACE,
     KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_F12, KEY_KPENTER, KEY_LEFT,
     KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL,
-    KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_S, KEY_TAB, KEY_UP, REL_X, REL_Y, REPEATED, SYN_DROPPED,
-    SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
+    KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_S, KEY_TAB, KEY_UP, REL_X, REL_Y, REPEATED, SW_LID,
+    SYN_DROPPED, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
 };
 use input::service::{DEVICE, GONE, Inbox, REFUSED, REFUSED_FULL, Record, SOCKET};
 use input::{Control, Device};
@@ -73,6 +75,11 @@ pub enum Heard {
     Reader,
     /// Caps Lock changed: it is on for `true`.
     CapsLock(bool),
+    /// A brightness key went down, or repeats.
+    Brightness(Step),
+    /// The lid closed, for `true`, or opened. The kernel tells only a
+    /// change.
+    Lid(bool),
     /// The pointer is now here, in the area [`Input::set_area`] gave.
     Pointer {
         /// From the left edge.
@@ -173,6 +180,12 @@ impl Keys {
     /// The key of Linux code `code` changed as `edge` says: what it
     /// came to is added to `out`.
     fn key(&mut self, code: u16, edge: Edge, out: &mut Vec<Heard>) {
+        // Whatever is held: a brightness key is no chord and types
+        // nothing, so it leaves sticky keys alone.
+        if let Some(step) = Step::of_key(code) {
+            out.push(if edge == Edge::Up { Heard::Woke } else { Heard::Brightness(step) });
+            return;
+        }
         if code == KEY_CAPSLOCK {
             match edge {
                 Edge::Down => {
@@ -416,6 +429,10 @@ impl Hearing {
             (EV_REL, REL_Y) => motion.dy = motion.dy.saturating_add(event.value),
             (EV_ABS, ABS_X) => motion.x = Some(event.value),
             (EV_ABS, ABS_Y) => motion.y = Some(event.value),
+            (EV_SW, SW_LID) => out.push(Heard::Lid(event.value != 0)),
+            // Another switch, as a tablet's mode, is no sign of the
+            // person.
+            (EV_SW, _) => {}
             // A wheel, a touch and what a later kernel adds are a sign
             // of the person.
             _ => out.push(Heard::Woke),
@@ -768,7 +785,10 @@ fn short(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use input::abi::{BTN_RIGHT, KEY_A, KEY_F2, KEY_F6, KEY_F7, PRESSED, RELEASED};
+    use input::abi::{
+        BTN_RIGHT, KEY_A, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP, KEY_F2, KEY_F6, KEY_F7, PRESSED,
+        RELEASED,
+    };
 
     use super::*;
 
@@ -912,6 +932,24 @@ mod tests {
     }
 
     #[test]
+    fn a_brightness_key_steps_with_anything_held_and_leaves_sticky_keys_alone() {
+        let mut keys = keys("us");
+        keys.set_sticky(true);
+        tap(&mut keys, KEY_LEFTSHIFT);
+        let up = Heard::Brightness(Step::Up);
+        assert_eq!(hear(&mut keys, &[(KEY_BRIGHTNESSUP, Edge::Down)]), [up]);
+        assert_eq!(hear(&mut keys, &[(KEY_BRIGHTNESSUP, Edge::Repeat)]), [up]);
+        assert_eq!(hear(&mut keys, &[(KEY_BRIGHTNESSUP, Edge::Up)]), [Heard::Woke]);
+        // The sticky Shift still waits for a letter.
+        assert_eq!(hear(&mut keys, &[(KEY_A, Edge::Down)]), [CAPITAL_A]);
+        hear(&mut keys, &[(KEY_LEFTCTRL, Edge::Down)]);
+        assert_eq!(
+            hear(&mut keys, &[(KEY_BRIGHTNESSDOWN, Edge::Down)]),
+            [Heard::Brightness(Step::Down)]
+        );
+    }
+
+    #[test]
     fn the_pointer_is_kept_inside_the_area_and_starts_in_its_middle() {
         let mut pointer = Pointer::default();
         pointer.set_area(1920, 1080);
@@ -956,6 +994,16 @@ mod tests {
     }
 
     const END: InputEvent = InputEvent { time_ns: 7, kind: EV_SYN, code: SYN_REPORT, value: 0 };
+
+    #[test]
+    fn the_lid_is_told_and_another_switch_is_not_the_person() {
+        // Switch 1 is Linux's SW_TABLET_MODE.
+        let said = hearing(
+            &[event(EV_SW, SW_LID, 1), END, event(EV_SW, 1, 1), END, event(EV_SW, SW_LID, 0), END],
+            [None, None],
+        );
+        assert_eq!(said, [Heard::Lid(true), Heard::Lid(false)]);
+    }
 
     #[test]
     fn a_report_s_motion_is_told_once_and_a_click_lands_where_it_moved_to() {

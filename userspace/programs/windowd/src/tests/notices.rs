@@ -135,6 +135,35 @@ fn a_notification_shows_at_the_top_right_pixel_for_pixel_and_goes_after_five_sec
 }
 
 #[test]
+fn a_low_battery_is_warned_of_and_a_very_low_one_stays() {
+    let mut world = World::one_screen();
+    let now = world.now();
+    world.desktop.battery_low(now, 10, Some(25 * 60));
+    world.settle();
+    let low = Notice {
+        from: "System".into(),
+        title: "Battery low: 10%".into(),
+        body: "About 25 minutes left. Plug in soon.".into(),
+        critical: false,
+        seconds: None,
+    };
+    shows_notice(&mut world, &low, TOP_RIGHT);
+    pass(&mut world, 5 * SECOND);
+    assert!(bare(&mut world, TOP_RIGHT));
+    let now = world.now();
+    world.desktop.battery_low(now, 5, None);
+    world.settle();
+    let very_low = Notice {
+        title: "Battery very low: 5%".into(),
+        body: "Plug in now and save your work.".into(),
+        critical: true,
+        ..low
+    };
+    shows_notice(&mut world, &very_low, TOP_RIGHT);
+    assert_eq!(world.desktop.due(world.now()), None);
+}
+
+#[test]
 fn a_sender_s_own_time_is_kept_and_a_critical_one_stays_until_it_is_pressed_on() {
     let mut world = World::one_screen();
     notify(&mut world, Notice { seconds: Some(20), ..notice("Twenty seconds") });

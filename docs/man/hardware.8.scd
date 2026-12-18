@@ -342,6 +342,20 @@ person to look at them. Name one or more to check only those: *memory*,
 	start a desktop. With the screen reader on, each picture is said by
 	its name.
 
+	On a laptop whose kernel shows a backlight in
+	_/kernel/class/backlight_, one step more follows the pictures: the
+	check sets the backlight to about half its level through
+	_/devices/backlight/_*name* (*BACKLIGHT_SET*), waits until
+	_actual_brightness_ says it (3 seconds at most), keeps the panel
+	dim for 2 seconds, puts the first level back, and asks at the
+	terminal whether the panel got darker and then brighter again. A
+	no is a failure (HW-185): the backlight did not change the panel.
+	The step is skipped, with its reason, when the check does not run
+	at a terminal a person types at, when the backlight is at level 0,
+	or when the device file cannot be opened, as it cannot by anyone
+	but root: run the check with *elevate*. A machine with no
+	backlight has no such step.
+
 # OPTIONS
 
 *--full*

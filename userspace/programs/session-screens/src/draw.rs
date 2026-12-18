@@ -19,15 +19,16 @@
 //! screen looks wrong, draw the view on the host with the built-in
 //! theme and compare it with the mockups of plan 22a.
 
-use window_frame::canvas::{Canvas, Colour, Line, Rect, all_round};
+use window_frame::canvas::{Canvas, Colour, Line, PIXEL, Rect, all_round, shown_over};
 use window_frame::letters::{Face, Letters, fitted, middle};
+use window_frame::level::{self, BATTERY_BOX, BatteryColors};
 use window_frame::{Theme, Zoom};
 
 use crate::backdrop::Backdrop;
 use crate::view::{
-    Aid, Button, ChangePassword, Command, Control, Entry, FieldText, FieldView, Line as Words,
-    Mark, NewPassword, Note, PERSON_PICTURE, Page, Panel, People, Person, PowerCheck, PowerItem,
-    Prompt, Purpose, Secure, TILE_PICTURE, TILES_SHOWN, View,
+    Aid, Battery, Button, ChangePassword, Command, Control, Entry, FieldText, FieldView,
+    Line as Words, Mark, NewPassword, Note, PERSON_PICTURE, Page, Panel, People, Person,
+    PowerCheck, PowerItem, Prompt, Purpose, Secure, TILE_PICTURE, TILES_SHOWN, View,
 };
 
 /// What the password panel says where the secure key has to be pressed
@@ -105,8 +106,30 @@ pub fn draw(view: &View, look: &Look<'_>, size: (u32, u32), panel_here: bool) ->
         }
     }
     scene.focus_ring();
+    // The level is over everything, the focus ring too.
+    let level = view.level.filter(|_| panel_here).map(|level| scene.level(&level));
     let controls = scene.controls;
+    if let Some((rect, over)) = level {
+        lay_over(&mut pixels, size, rect, &over);
+    }
     Drawn { pixels, controls }
+}
+
+/// Puts `over`, the premultiplied pixels of `rect`, over the opaque
+/// pixels of a screen of `size`.
+fn lay_over(pixels: &mut [u8], size: (u32, u32), rect: Rect, over: &[u8]) {
+    let screen = Rect::new(0, 0, size.0 as i32, size.1 as i32);
+    let seen = rect.shared(&screen);
+    for y in seen.y..seen.bottom() {
+        for x in seen.x..seen.right() {
+            let own = (((y - rect.y) * rect.w + (x - rect.x)) as usize) * PIXEL;
+            let at = (y as usize * size.0 as usize + x as usize) * PIXEL;
+            let pixel: [u8; PIXEL] = over[own..own + PIXEL].try_into().expect("a whole pixel");
+            let [red, green, blue] =
+                shown_over(pixel, [pixels[at + 2], pixels[at + 1], pixels[at]]);
+            pixels[at..at + PIXEL].copy_from_slice(&[blue, green, red, 255]);
+        }
+    }
 }
 
 /// How a button looks.
@@ -1342,12 +1365,77 @@ impl<'a> Scene<'a> {
             self.p(44),
         );
         self.power_button(power);
+        if let Some(battery) = &view.corners.battery {
+            self.battery(battery, power);
+        }
         if view.corners.aids.is_some() {
             self.aids_menu(aids);
         }
         if view.corners.power_menu {
             self.power_menu(power);
         }
+    }
+
+    /// The battery left of the power button: its picture and its
+    /// percent, or while it has the focus the words the screen reader
+    /// says. The words grow leftwards, so that they never cover the
+    /// power button.
+    fn battery(&mut self, battery: &Battery, power: Rect) {
+        let face = self.face(16, 400);
+        let words = if self.focus == Some(Control::Battery) {
+            battery.words.clone()
+        } else {
+            format!("{}%", battery.percent)
+        };
+        let icon = (self.p(BATTERY_BOX.0), self.p(BATTERY_BOX.1));
+        let (gap, room) = (self.p(8), self.p(6));
+        let row = power.y + power.h / 2;
+        let width = icon.0 + gap + self.width(face, &words);
+        let right = power.x - self.p(18);
+        let left = right - width;
+        let colors = self.battery_colors();
+        let scale = self.zoom.number() as f32;
+        level::battery(
+            &mut self.canvas,
+            (left, row - icon.1 / 2),
+            scale,
+            battery.percent,
+            battery.charging,
+            &colors,
+        );
+        let top = row - self.rows(face) / 2;
+        self.put((left + icon.0 + gap, top), face, &words, self.palette.text);
+        let height = icon.1.max(self.rows(face));
+        let rect = Rect::new(left, row - height / 2, width, height).grown(room);
+        self.register(Control::Battery, rect, self.p(4));
+    }
+
+    /// The battery's colors: the theme's for its outline, its fill and
+    /// its bolt, and the screen's own for the charge, which the words
+    /// beside it share.
+    fn battery_colors(&self) -> BatteryColors {
+        let sizes = &self.theme.level;
+        BatteryColors {
+            outline: sizes.icon_line,
+            back: sizes.icon_back,
+            good: self.palette.good,
+            warn: self.palette.warn,
+            wrong: self.palette.wrong,
+            bolt: sizes.bolt,
+        }
+    }
+
+    /// The level drawn on a canvas of its own, which [`lay_over`] puts
+    /// over the screen: the rectangle it covers on the screen and its
+    /// pixels.
+    fn level(&self, level: &level::Level) -> (Rect, Vec<u8>) {
+        let (theme, letters) = (&self.theme, self.letters);
+        let size = level::size(theme, letters);
+        let (x, y) = level::place(theme, size, self.canvas.rect());
+        let bounds = level::bounds(theme, letters);
+        let mut pixels = vec![0; Canvas::bytes_of(&bounds)];
+        level::draw(theme, letters, level, &mut Canvas::over(bounds, &mut pixels));
+        (bounds.moved(x, y), pixels)
     }
 
     /// The accessibility button: a figure in a round button.
@@ -1533,6 +1621,7 @@ mod tests {
     use crate::view::{Command, Corners, Field, TileView};
     use std::sync::Arc;
     use window_frame::letters::Fixed;
+    use window_frame::level::{Icon, Level, Shows};
     use window_frame::theme::{Chosen, Scheme, Source};
 
     fn person() -> Person {
@@ -1548,10 +1637,15 @@ mod tests {
             time: "9:41".into(),
             date: "Friday, December 11".into(),
             page,
-            corners: Corners { layout: "EN".into(), aids: None, power_menu: false },
+            corners: Corners { layout: "EN".into(), aids: None, power_menu: false, battery: None },
             focus: None,
             notice: None,
+            level: None,
         }
+    }
+
+    fn battery(percent: u8, charging: bool) -> Battery {
+        Battery { percent, charging, words: format!("{percent}%, about 3 h 10 min left") }
     }
 
     fn lines() -> Vec<Words> {
@@ -1719,6 +1813,7 @@ mod tests {
                 screen.corners.aids = Some([true, false, false, true, false]);
                 screen.corners.power_menu = true;
                 screen.notice = Some("This is the system's own screen.".into());
+                screen.corners.battery = Some(battery(72, true));
                 screen
             })
             .collect()
@@ -1865,6 +1960,118 @@ mod tests {
                     assert!(ring_differs, "{name}: no ring around {control:?}");
                 }
             }
+        });
+    }
+
+    /// The first screen's view with a battery of `percent`, drawn at
+    /// zoom 1 on 1280 by 800 pixels in the dark scheme, and where its
+    /// controls lie.
+    fn with_battery(percent: u8, charging: bool, focus: bool) -> (Drawn, Rect, Rect) {
+        let source = Source::built_in();
+        let letters = Fixed::new();
+        let theme = source.theme(Chosen { scheme: Scheme::ALL[0], ..source.first() });
+        let look =
+            Look { theme: &theme, letters: &letters, zoom: Zoom::of(1.0).unwrap(), backdrop: None };
+        let mut screen = view(Page::Note(Note { words: "x".into(), button: None }));
+        screen.corners.battery = Some(battery(percent, charging));
+        screen.focus = focus.then_some(Control::Battery);
+        let drawn = draw(&screen, &look, (1280, 800), true);
+        let found = |wanted| drawn.controls.iter().find(|c| c.0 == wanted).unwrap().1;
+        let (battery, power) = (found(Control::Battery), found(Control::Power));
+        (drawn, battery, power)
+    }
+
+    #[test]
+    fn the_battery_is_left_of_the_power_button_with_its_charge_in_proportion() {
+        // The charge is the palette's good color: 24 of 34 columns of
+        // the icon at 100 percent.
+        let good = [0xa8, 0xd8, 0x9b, 255];
+        let charge = |percent: u8| {
+            let (drawn, battery, power) = with_battery(percent, false, false);
+            assert!(battery.right() <= power.x && battery.y < power.bottom(), "{battery:?}");
+            let row = power.y + power.h / 2;
+            let (from, to) = (battery.x, battery.x + 40);
+            (from..to).filter(|&x| pixel(&drawn, (1280, 800), x, row) == good).count()
+        };
+        assert_eq!((charge(100), charge(72), charge(36), charge(0)), (24, 17, 9, 0));
+    }
+
+    #[test]
+    fn the_battery_says_its_percent_and_while_it_has_the_focus_its_words_growing_leftwards() {
+        let (plain, short, power) = with_battery(72, false, false);
+        let (focused, long, same) = with_battery(72, false, true);
+        assert_eq!(power, same);
+        // The words are as wide as the screen reader's: 3 letters and
+        // then 26 of 8 columns, so the right edge stays.
+        assert_eq!(short.right(), long.right());
+        assert_eq!(long.w - short.w, (26 - 3) * 8);
+        assert!(long.right() <= power.x);
+        // Something is written in the part the words grew into.
+        let row = power.y + power.h / 2;
+        let written = (long.x..short.x).any(|x| {
+            (row - 8..row + 8)
+                .any(|y| pixel(&focused, (1280, 800), x, y) != pixel(&plain, (1280, 800), x, y))
+        });
+        assert!(written);
+    }
+
+    #[test]
+    fn a_charging_battery_has_a_bolt_over_its_charge() {
+        let (idle, battery, _) = with_battery(72, false, false);
+        let (charging, _, _) = with_battery(72, true, false);
+        let white = |drawn: &Drawn| {
+            (battery.x..battery.x + 40)
+                .flat_map(|x| (battery.y..battery.bottom()).map(move |y| (x, y)))
+                .filter(|&(x, y)| pixel(drawn, (1280, 800), x, y) == [255, 255, 255, 255])
+                .count()
+        };
+        assert_eq!(white(&idle), 0);
+        assert!(white(&charging) > 2);
+    }
+
+    #[test]
+    fn a_level_is_drawn_over_the_screen_centered_near_its_bottom() {
+        each_look(|look, size, name| {
+            let mut screen = view(Page::Note(Note { words: "x".into(), button: None }));
+            let plain = draw(&screen, look, size, true);
+            screen.level = Some(Level { icon: Icon::Brightness, shows: Shows::Percent(60) });
+            let with = draw(&screen, look, size, true);
+            let theme = look.theme.zoomed(look.zoom);
+            let (width, height) = level::size(&theme, look.letters);
+            let boxed = Rect::new(
+                (size.0 as i32 - width) / 2,
+                size.1 as i32 - theme.level.lift - (height - theme.level.shadow_rows),
+                width,
+                height - theme.level.shadow_rows,
+            );
+            assert_eq!(
+                pixel(&with, size, boxed.x + width / 2, boxed.y),
+                [theme.level.line.blue, theme.level.line.green, theme.level.line.red, 255],
+                "{name}"
+            );
+            assert!(with.pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255), "{name}");
+            // The corners of the screen and the row above the box are
+            // as they were; the box's inside is not.
+            for (x, y) in [(0, 0), (size.0 as i32 - 1, 0), (boxed.x + width / 2, boxed.y - 1)] {
+                assert_eq!(pixel(&with, size, x, y), pixel(&plain, size, x, y), "{name} {x} {y}");
+            }
+            let drawn_inside = (boxed.x..boxed.right()).any(|x| {
+                (boxed.y..boxed.bottom())
+                    .any(|y| pixel(&with, size, x, y) != pixel(&plain, size, x, y))
+            });
+            assert!(drawn_inside, "{name}");
+            // A screen with no panel shows no level.
+            assert_eq!(
+                draw(&screen, look, size, false).pixels,
+                draw(
+                    &view(Page::Note(Note { words: "x".into(), button: None })),
+                    look,
+                    size,
+                    false
+                )
+                .pixels,
+                "{name}"
+            );
         });
     }
 

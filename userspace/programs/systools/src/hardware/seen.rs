@@ -22,6 +22,7 @@
 use std::io;
 use std::process::{Command, Stdio};
 
+use super::backlight;
 use super::check::{Area, Check, Problem};
 use crate::util;
 
@@ -104,8 +105,16 @@ fn asked() -> io::Result<String> {
 }
 
 /// Has the person look at each screen, and gives a check for each
-/// answer.
+/// answer, and one for the laptop panel's backlight where there is one.
 pub(crate) fn run() -> Vec<Check> {
+    let mut checks = pictures();
+    checks.extend(backlight::run());
+    checks
+}
+
+/// The checks of the screens' pictures, which a person answers in the
+/// desktop.
+fn pictures() -> Vec<Check> {
     if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty()) {
         return none(NO_DESKTOP.to_string());
     }

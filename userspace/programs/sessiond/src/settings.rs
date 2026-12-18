@@ -136,8 +136,11 @@ impl Settings {
                     }
                     _ => problems.push(format!("{SESSION}: auto-sign-in: not an account's name")),
                 },
-                // Read by the battery (L2b): known, and not sessiond's here.
-                "screen-off-on-battery" => {}
+                "screen-off-on-battery" => {
+                    if let Some(s) = seconds(key, value, 0, problems) {
+                        self.idle.screen_off_on_battery = s;
+                    }
+                }
                 other => problems.push(format!("{SESSION}: {other}: no such key")),
             }
         }
@@ -206,6 +209,7 @@ mod tests {
         assert!(defaults.show_people);
         assert_eq!(defaults.idle.screen_off, 600);
         assert_eq!(defaults.idle.sign_in_screen_off, 60);
+        assert_eq!(defaults.idle.screen_off_on_battery, 300);
         assert_eq!(defaults.idle.lock_after_most, None);
     }
 
@@ -213,13 +217,14 @@ mod tests {
     fn each_key_is_read_and_a_mistake_costs_that_key_alone() {
         let session = "show-people = false\npower-at-sign-in = \"administrators\"\n\
                        lock-after-most = 0\nscreen-off = 0\nsign-in-screen-off = 30\n\
-                       screen-off-on-battery = 300\nwallpaper = \"x\"\n";
+                       screen-off-on-battery = 240\nwallpaper = \"x\"\n";
         let (settings, problems) = Settings::of(session, "secure-key = \"required\"\n", "");
         assert!(!settings.show_people);
         assert_eq!(settings.power_at_sign_in, AtSignIn::Administrators);
         assert_eq!(settings.idle.lock_after_most, None);
         assert_eq!(settings.idle.screen_off, 0);
         assert_eq!(settings.idle.sign_in_screen_off, 30);
+        assert_eq!(settings.idle.screen_off_on_battery, 240);
         assert!(settings.secure_key_required);
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("lock-after-most: not seconds from 1"), "{problems:?}");

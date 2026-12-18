@@ -6205,6 +6205,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "supplies"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "svgtypes"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6368,6 +6376,7 @@ dependencies = [
  "spark-api",
  "ssh-key",
  "startup-image",
+ "supplies",
  "sysapi",
  "system-release",
  "time",

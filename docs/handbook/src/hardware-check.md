@@ -235,6 +235,13 @@ screens  HDMI-A-1 dots          warning  dots that stay dark or lit were seen
 1 passed, 1 warning, 0 FAILED, 0 skipped
 ```
 
+A laptop's panel has one more step, which follows the pictures: its
+backlight is set to about half for two seconds and put back, and the
+terminal asks *Did the panel get darker and then brighter again?* A no
+is a failure (HW-185). It needs the device file of the backlight, which
+only root opens, and a person at the terminal; without either it is
+skipped, with the reason on its line.
+
 A picture is drawn pixel for pixel whatever scale the screen is set to.
 Turn a color filter and the magnifier off first, since they change what
 every picture shows. With the screen reader on, each picture is said by
@@ -349,6 +356,7 @@ waits.
 | HW-182 | A person saw lines or bands on a screen | Reseat or replace the cable; try another port |
 | HW-183 | A person saw uneven color or brightness | Reset the screen's own picture settings |
 | HW-184 | A person saw a picture cut off at an edge | Turn off overscan in the screen's own menu |
+| HW-185 | The panel did not get darker and brighter when the backlight was set | Try the other backlight, `backlight=video` or `backlight=native` |
 
 Most of these say the same first thing: **back up what is on the disk, now**.
 A disk that is failing may be readable today and not tomorrow, and a

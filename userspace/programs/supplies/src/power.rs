@@ -15,62 +15,63 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::battery::POWER_SUPPLY;
-
 /// What `hardware power --json` says. With no supply the list is empty.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct Power {
+pub struct Power {
     /// The version of this document: 1.
     format: u32,
-    pub(crate) supplies: Vec<Supply>,
+    /// Each supply, the UPSes first.
+    pub supplies: Vec<Supply>,
 }
 
 /// A power supply.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct Supply {
+pub struct Supply {
     /// As the kernel names it: `BAT0`, `AC`, `ups0`.
-    pub(crate) name: String,
+    pub name: String,
     /// `ups`, `battery`, `mains` or `usb`.
-    pub(crate) kind: &'static str,
-    /// Its model and maker, as it says them.
-    pub(crate) model: Option<String>,
-    pub(crate) maker: Option<String>,
+    pub kind: &'static str,
+    /// Its model, as it says.
+    pub model: Option<String>,
+    /// Who made it, as it says.
+    pub maker: Option<String>,
     /// For a UPS or an adapter, whether the mains is there; for a USB-C
     /// port, whether a supply powers the machine through it.
-    pub(crate) online: Option<bool>,
+    pub online: Option<bool>,
     /// A battery's or UPS's `Charging`, `Discharging`, `Full` or `Not
     /// charging`.
-    pub(crate) status: Option<String>,
+    pub status: Option<String>,
     /// Its charge, in percent.
-    pub(crate) percent: Option<u64>,
+    pub percent: Option<u64>,
     /// How long the charge lasts at the load now, in seconds.
-    pub(crate) seconds_left: Option<u64>,
+    pub seconds_left: Option<u64>,
     /// What the load draws, in percent of what the UPS gives.
-    pub(crate) load: Option<u64>,
-    /// The charge and run time at which the UPS's battery is low.
-    pub(crate) low_percent: Option<u64>,
-    pub(crate) low_seconds: Option<u64>,
+    pub load: Option<u64>,
+    /// The charge, in percent, at which the UPS's battery is low.
+    pub low_percent: Option<u64>,
+    /// The run time, in seconds, at which the UPS's battery is low.
+    pub low_seconds: Option<u64>,
     /// Whether the machine shuts down when the UPS's battery is low: not
     /// when the kernel was started with `ups=show`.
-    pub(crate) shuts_down: Option<bool>,
+    pub shuts_down: Option<bool>,
     /// Whether the battery should be replaced.
-    pub(crate) replace: Option<bool>,
+    pub replace: Option<bool>,
 }
 
-fn text(dir: &Path, file: &str) -> Option<String> {
+pub(crate) fn text(dir: &Path, file: &str) -> Option<String> {
     Some(fs::read_to_string(dir.join(file)).ok()?.trim().to_string())
 }
 
-fn number(dir: &Path, file: &str) -> Option<u64> {
+pub(crate) fn number(dir: &Path, file: &str) -> Option<u64> {
     text(dir, file)?.parse().ok()
 }
 
-fn flag(dir: &Path, file: &str) -> Option<bool> {
+pub(crate) fn flag(dir: &Path, file: &str) -> Option<bool> {
     number(dir, file).map(|n| n != 0)
 }
 
 /// The supplies in `root`, by name, the UPSes first.
-pub(crate) fn gather(root: &Path) -> Power {
+pub fn gather(root: &Path) -> Power {
     let mut dirs: Vec<_> = fs::read_dir(root)
         .map_or_else(|_| Vec::new(), |entries| entries.flatten().map(|e| e.path()).collect());
     dirs.sort();
@@ -80,8 +81,8 @@ pub(crate) fn gather(root: &Path) -> Power {
 }
 
 /// Where the kernel shows the power supplies.
-pub(crate) fn system() -> Power {
-    gather(Path::new(POWER_SUPPLY))
+pub fn system() -> Power {
+    gather(Path::new(crate::POWER_SUPPLY))
 }
 
 /// The supply in `dir`, if the kernel says what kind it is.
@@ -112,7 +113,7 @@ fn supply(dir: &Path) -> Option<Supply> {
 }
 
 /// `90 s`, `25 min`, `1 h 05 min`.
-pub(crate) fn duration(seconds: u64) -> String {
+pub fn duration(seconds: u64) -> String {
     match seconds {
         0..120 => format!("{seconds} s"),
         120..3600 => format!("{} min", seconds / 60),
@@ -121,12 +122,16 @@ pub(crate) fn duration(seconds: u64) -> String {
 }
 
 impl Power {
-    pub(crate) fn json(&self) -> serde_json::Result<String> {
+    /// The one line `hardware power --json` prints.
+    ///
+    /// # Errors
+    /// Fails only when serde cannot write the document.
+    pub fn json(&self) -> serde_json::Result<String> {
         serde_json::to_string(self)
     }
 
-    /// A paragraph for each supply.
-    pub(crate) fn text(&self) -> String {
+    /// A paragraph for each supply, or a line saying there is none.
+    pub fn text(&self) -> String {
         let mut out = String::new();
         if self.supplies.is_empty() {
             out.push_str("No battery, adapter or UPS.\n");

@@ -254,6 +254,7 @@ service-update 147
 services 23
 services-at-rest 80
 session-guest 260
+session-laptop 240
 session-prompts 320
 session-sign-in 200
 session-switching 330
