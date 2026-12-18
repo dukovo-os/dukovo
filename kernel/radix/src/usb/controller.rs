@@ -15,17 +15,22 @@
 //! Capability carries the console ([`super::dbc`]) is looked at every
 //! 10 ms, since the capability raises no interrupt.
 //!
-//! Setting up a device: a USB 2 port is reset, which enables it (a USB 3
-//! port enables itself once its link is up, or after a warm reset); after
-//! the 10 ms the device has to recover, the device gets a slot and its
-//! address; the first eight bytes of its descriptor give endpoint 0's
-//! packet size, then the whole descriptor, its strings (in the first
-//! language it lists) and its first configuration say what it is, which
-//! the log says. The controller is given the endpoints of the
-//! configuration's interfaces, and the device is put in it. A device that
-//! cannot be set up is tried once more, with another port reset, and then
-//! left alone until it is plugged in again. Events that come while the
-//! thread waits for a command or a transfer are kept, and handled after.
+//! Setting up a device, as Linux does it: a USB 2 port is reset, which
+//! enables it (a USB 3 port enables itself once its link is up, or after
+//! a warm reset), and the device is given 50 ms to recover. A USB 2
+//! device then gets a slot at the default address, a packet's worth of
+//! its descriptor is read, which gives endpoint 0's packet size, its port
+//! is reset again and it gets its address: the order Windows uses, which
+//! some devices need. A USB 3 device, and a USB 2 one on its later tries,
+//! gets its slot and its address at once, and the first eight bytes of its
+//! descriptor give the packet size. Then the whole descriptor, its strings
+//! (in the first language it lists) and its first configuration say what
+//! it is, which the log says. The controller is given the endpoints of
+//! the configuration's interfaces, and the device is put in it. A device
+//! is tried four times, each with a port reset, and then left alone until
+//! it is plugged in again; a failed try is logged with the step it failed
+//! at. Events that come while the thread waits for a command or a
+//! transfer are kept, and handled after.
 //!
 //! A hub is set up the same way, then driven from [`super::hub`]: the
 //! ports it reports changed are queued, and the thread looks at each in
@@ -49,7 +54,9 @@ use radix_usb::{
     Configuration, DeviceDescriptor, EndpointDescriptor, Setup, Speed, TransferType, class,
     class_name, descriptor, hub,
 };
-use radix_xhci::{BUFFER_SIZE, Device, Event, Handoff, Host, MAX_ENDPOINTS, Place, Xhci, code};
+use radix_xhci::{
+    Addressing, BUFFER_SIZE, Device, Event, Handoff, Host, MAX_ENDPOINTS, Place, Xhci, code,
+};
 
 use super::STARTS;
 use super::audio::{self, Sound};
@@ -72,9 +79,19 @@ const MISSED_MAX: u32 = 3;
 /// How long a port reset may take: USB 2.0 asks 10 to 20 ms of a hub's
 /// port (7.1.7.5); Linux allows 500.
 pub(super) const RESET_US: u64 = 500_000;
-/// How long a device has to recover after its port's reset (TRSTRCY,
-/// USB 2.0 7.1.7.5).
-pub(super) const RECOVERY_NS: u64 = 10_000_000;
+/// How long a device has to recover after its port's reset: TRSTRCY
+/// (10 ms, USB 2.0 7.1.7.5) and the 40 ms more Linux gives, which some
+/// devices need.
+pub(super) const RECOVERY_NS: u64 = 50_000_000;
+/// How long a device has after SET_ADDRESS before it is asked anything:
+/// USB 2.0 gives it 2 ms (9.2.6.3); Linux waits 10, which some devices
+/// need.
+const ADDRESS_NS: u64 = 10_000_000;
+/// How many times a device is tried before it is left alone, as Linux
+/// tries (PORT_INIT_TRIES).
+pub(super) const TRIES: usize = 4;
+/// The pause before a device is tried again.
+pub(super) const RETRY_NS: u64 = 100_000_000;
 /// Events kept while the thread waits for another.
 const KEPT: usize = 256;
 /// Hub ports waiting to be looked at.
@@ -199,6 +216,79 @@ pub(super) struct Controller {
     /// When the events being read came ([`super::came_at`]): the time
     /// an input device's reports carry.
     pub(super) came_ns: u64,
+}
+
+/// The order a device is given its address and first read in.
+#[derive(Clone, Copy)]
+pub(super) enum Order {
+    /// Its address, then the first eight bytes of its descriptor.
+    AddressFirst,
+    /// A packet's worth of its descriptor at the default address, the
+    /// port it is on reset again, then its address: the order Windows
+    /// uses, which Linux begins a USB 2 device with too.
+    DescriptorFirst(Port),
+}
+
+impl Order {
+    /// The order of try `attempt`, from 0, of a device talking at `speed`
+    /// on `port`: as Linux, descriptor first for the first half of a
+    /// USB 2 device's tries, address first for the rest, and always for
+    /// USB 3, which takes no requests at the default address.
+    pub(super) fn of_try(attempt: usize, speed: Speed, port: Port) -> Order {
+        if !speed.is_super() && attempt < TRIES / 2 {
+            Order::DescriptorFirst(port)
+        } else {
+            Order::AddressFirst
+        }
+    }
+}
+
+/// The port a device being set up is on.
+#[derive(Clone, Copy)]
+pub(super) enum Port {
+    /// A root port.
+    Root(u8),
+    /// Port `port` of the hub in slot `slot`, a USB 3 hub if `usb3`.
+    Hub { slot: u8, port: u8, usb3: bool },
+}
+
+/// A step of setting a device up, which a failed try names.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Step {
+    #[default]
+    Reset,
+    Slot,
+    Address,
+    First,
+    ResetAgain,
+    Read,
+    Configure,
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Step::Reset => "resetting its port",
+            Step::Slot => "giving it a slot",
+            Step::Address => "giving it an address",
+            Step::First => "reading the start of its descriptor",
+            Step::ResetAgain => "resetting its port again",
+            Step::Read => "reading what it is",
+            Step::Configure => "configuring it",
+        })
+    }
+}
+
+/// What a try at setting a device up came to, for the log.
+#[derive(Default)]
+pub(super) struct Tried {
+    /// Its name, once the log has it, so that a device that fails after
+    /// is said to be unplugged if it was.
+    pub(super) name: TextBuf<64>,
+    /// The speed its port's reset found.
+    pub(super) speed: Option<Speed>,
+    /// The step it was at.
+    pub(super) step: Step,
 }
 
 /// Why a device could not be set up.
@@ -651,22 +741,51 @@ impl Controller {
         }
     }
 
-    /// Sets up the device on root port `port`, trying twice.
+    /// Sets up the device on root port `port`, in up to [`TRIES`] tries.
     fn attach(&mut self, port: u8) {
         let path = Path { root_port: port, route: 0 };
-        for attempt in 0..2 {
-            let mut name = TextBuf::<64>::new();
-            let Err(why) = self.try_attach(port, attempt > 0, &mut name) else { return };
+        for attempt in 0..TRIES {
+            if attempt > 0 {
+                sched::sleep_ns(RETRY_NS);
+            }
+            let mut tried = Tried::default();
+            let Err(why) = self.try_attach(port, attempt, &mut tried) else { return };
             if !self.xhci.port_status(port).connected() {
-                self.pulled_out(path, &name);
+                self.pulled_out(path, &tried.name);
                 return;
             }
-            if attempt == 1 {
-                warn!("USB: {}: the device could not be set up: {why}", Name(self.bus, path));
+            if self.failed_try(path, attempt, &tried, &why) {
                 self.set_failed(port, true);
                 return;
             }
         }
+    }
+
+    /// Logs try `attempt`, from 0, at setting up the device at `path`,
+    /// which came to `tried` and failed with `why`: at info, or, for the
+    /// last, as a warning that says it is left alone. Returns whether it
+    /// was the last. The warning names the speed the port's reset found,
+    /// once it found one: a low- or full-speed device behind a high-speed
+    /// hub is reached through that hub's Transaction Translator, and a
+    /// high-speed one is not.
+    pub(super) fn failed_try(&self, path: Path, attempt: usize, tried: &Tried, why: &Why) -> bool {
+        let device = Name(self.bus, path);
+        let step = tried.step;
+        if attempt + 1 < TRIES {
+            info!("USB: {device}: try {} of {TRIES} failed while {step}: {why}", attempt + 1);
+            return false;
+        }
+        match tried.speed {
+            Some(speed) => warn!(
+                "USB: {device}: the device could not be set up at {speed}: the last of \
+                 {TRIES} tries failed while {step}: {why}"
+            ),
+            None => warn!(
+                "USB: {device}: the device could not be set up: the last of {TRIES} tries \
+                 failed while {step}: {why}"
+            ),
+        }
+        true
     }
 
     /// The device at `path` was pulled out while it was set up: says so,
@@ -697,9 +816,10 @@ impl Controller {
         }
     }
 
-    fn try_attach(&mut self, port: u8, again: bool, name: &mut TextBuf<64>) -> Result<(), Why> {
+    /// Try `attempt`, from 0, of [`Controller::attach`].
+    fn try_attach(&mut self, port: u8, attempt: usize, tried: &mut Tried) -> Result<(), Why> {
         let usb3 = self.xhci.port_protocol(port).is_some_and(|p| p.major == 3);
-        if again || !self.xhci.port_status(port).enabled() {
+        if attempt > 0 || !self.xhci.port_status(port).enabled() {
             self.reset_port(port, usb3)?;
             sched::sleep_ns(RECOVERY_NS);
         }
@@ -711,15 +831,42 @@ impl Controller {
             .xhci
             .port_speed(port, status)
             .ok_or(Why::Device("its port says a speed it does not name"))?;
-        self.set_up(Place::root(port, speed, status.speed_id()), name)
+        tried.speed = Some(speed);
+        let order = Order::of_try(attempt, speed, Port::Root(port));
+        self.set_up(Place::root(port, speed, status.speed_id()), order, tried)
+    }
+
+    /// Resets `port` again, as [`Order::DescriptorFirst`] does, and gives
+    /// the device time to recover; it must come back at `speed`.
+    fn reset_again(&mut self, port: Port, speed: Speed) -> Result<(), Why> {
+        let now = match port {
+            Port::Root(port) => {
+                self.reset_port(port, false)?;
+                let status = self.xhci.port_status(port);
+                if !status.enabled() {
+                    return Err(Why::Device("its port would not enable"));
+                }
+                self.xhci.port_speed(port, status)
+            }
+            Port::Hub { slot, port, usb3 } => Some(self.hub_reset(slot, port, usb3)?.speed()),
+        };
+        sched::sleep_ns(RECOVERY_NS);
+        if now != Some(speed) {
+            return Err(Why::Device("its speed changed when its port was reset"));
+        }
+        Ok(())
     }
 
     /// Gives the device at `place`, its port reset, a slot and an
-    /// address, reads what it is, and configures it; a hub is then
-    /// started. Its name goes in `name` once the log has it, so that a
-    /// device that fails after is said to be unplugged if it was.
+    /// address, in `order`, reads what it is, and configures it; a hub is
+    /// then started. What the try came to goes in `tried`.
     #[inline(never)]
-    pub(super) fn set_up(&mut self, place: Place, name: &mut TextBuf<64>) -> Result<(), Why> {
+    pub(super) fn set_up(
+        &mut self,
+        place: Place,
+        order: Order,
+        tried: &mut Tried,
+    ) -> Result<(), Why> {
         let path = Path { root_port: place.root_port, route: place.route };
         // The memory first, so that a device given a slot always has a
         // home, and a place in the list.
@@ -727,11 +874,23 @@ impl Controller {
         let (Ok(home), Ok(())) = (Box::try_new_uninit_in(heap), self.devices.try_reserve(1)) else {
             return Err(Why::Device("out of memory"));
         };
-        let mut device = self.address(home, place)?;
+        let addressing = match order {
+            Order::AddressFirst => {
+                tried.step = Step::Address;
+                Addressing::Now
+            }
+            Order::DescriptorFirst(_) => {
+                tried.step = Step::Slot;
+                Addressing::Later
+            }
+        };
+        let mut device = self.address(home, place, addressing)?;
         let mut shown = None;
-        let result =
-            self.identify(&mut device, path, name, &mut shown).inspect_err(|_| name.clear());
+        let result = self
+            .identify(&mut device, path, order, tried, &mut shown)
+            .inspect_err(|_| tried.name.clear());
         let result = result.and_then(|plan| {
+            tried.step = Step::Configure;
             let endpoints = &plan.endpoints[..plan.count];
             let mut alloc = alloc(self.source);
             device.configure(&mut self.xhci, &mut self.host, &mut alloc, plan.value, endpoints)?;
@@ -748,7 +907,7 @@ impl Controller {
         let attached = Attached {
             path,
             device,
-            name: name.clone(),
+            name: tried.name.clone(),
             hub: None,
             hids: hid::none(),
             storage: None,
@@ -847,42 +1006,74 @@ impl Controller {
         }
     }
 
-    /// Gives the device at `place` a slot and its address, in `home`. Kept
-    /// out of [`Controller::set_up`]'s frame, which the device would not
-    /// fit in with the rest.
+    /// Gives the device at `place` a slot, and its address when
+    /// `addressing` says, in `home`. Kept out of [`Controller::set_up`]'s
+    /// frame, which the device would not fit in with the rest.
     #[inline(never)]
     fn address(
         &mut self,
         home: Box<MaybeUninit<Device>, Kmalloc>,
         place: Place,
+        addressing: Addressing,
     ) -> Result<Box<Device, Kmalloc>, Why> {
         let mut alloc = alloc(self.source);
-        let device = Device::address(&mut self.xhci, &mut self.host, &mut alloc, place)?;
+        let device =
+            Device::address(&mut self.xhci, &mut self.host, &mut alloc, place, addressing)?;
         Ok(Box::write(home, device))
     }
 
-    /// Reads what the device is, gives the controller its packet size, and
-    /// logs it; its name goes in `name`, and what the sysfs shows of it in
-    /// `shown`. Returns what its first configuration holds.
+    /// Gives the device, which has its slot, its address if `order` left
+    /// it for later, reads what it is, gives the controller its packet
+    /// size, and logs it; its name and the step it is at go in `tried`,
+    /// and what the sysfs shows of it in `shown`. Returns what its first
+    /// configuration holds.
     #[inline(never)]
     fn identify(
         &mut self,
         device: &mut Device,
         path: Path,
-        name: &mut TextBuf<64>,
+        order: Order,
+        tried: &mut Tried,
         shown: &mut Option<Shown>,
     ) -> Result<Plan, Why> {
         let speed = device.place().speed;
+        let max = match order {
+            Order::AddressFirst => {
+                sched::sleep_ns(ADDRESS_NS);
+                tried.step = Step::First;
+                self.max_packet0(device, 8)?
+            }
+            Order::DescriptorFirst(port) => {
+                tried.step = Step::First;
+                // As Windows asks: 64 bytes at high speed.
+                let max = self.max_packet0(device, speed.default_max_packet())?;
+                tried.step = Step::ResetAgain;
+                self.reset_again(port, speed)?;
+                tried.step = Step::Address;
+                device.give_address(&mut self.xhci, &mut self.host)?;
+                sched::sleep_ns(ADDRESS_NS);
+                max
+            }
+        };
+        tried.step = Step::Read;
         let Controller { xhci, host, buffer, bus, .. } = self;
-        let mut bytes = [0u8; 8];
-        let first = Setup::get_descriptor(descriptor::DEVICE, 0, 0, 8);
-        device.control_in(xhci, host, first, &mut bytes)?;
-        let max = DeviceDescriptor::parse(&bytes)
-            .and_then(|d| d.max_packet0(speed))
-            .ok_or(Why::Device("it says a packet size its speed does not allow"))?;
         device.set_max_packet(xhci, host, max)?;
         let mut control = |setup, out: &mut [u8]| Ok(device.control_in(xhci, host, setup, out)?);
-        read_device(&mut control, buffer, (*bus, path, speed), name, shown)
+        read_device(&mut control, buffer, (*bus, path, speed), &mut tried.name, shown)
+    }
+
+    /// Reads the start of the device's descriptor, `length` bytes at most
+    /// (64 at most), and returns endpoint 0's packet size from it.
+    fn max_packet0(&mut self, device: &mut Device, length: u16) -> Result<u16, Why> {
+        let speed = device.place().speed;
+        let mut bytes = [0u8; 64];
+        let length = length.min(64);
+        let out = &mut bytes[..usize::from(length)];
+        let first = Setup::get_descriptor(descriptor::DEVICE, 0, 0, length);
+        let came = device.control_in(&mut self.xhci, &mut self.host, first, out)?;
+        DeviceDescriptor::parse(&out[..came])
+            .and_then(|d| d.max_packet0(speed))
+            .ok_or(Why::Device("it says a packet size its speed does not allow"))
     }
 }
 

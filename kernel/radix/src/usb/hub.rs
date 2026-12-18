@@ -20,12 +20,15 @@
 //! the port, and, at low or full speed behind a high-speed hub, that
 //! hub's slot and port, whose Transaction Translator talks to it.
 
-use radix_klog::{TextBuf, info, warn};
+use radix_klog::{info, warn};
 use radix_usb::hub::{HubDescriptor, PortStatus, feature};
 use radix_usb::{EndpointDescriptor, Setup, Speed};
 use radix_xhci::{Host, HubSlot, Place, code, endpoint_index};
 
-use super::controller::{Controller, Name, Path, RECOVERY_NS, RESET_US, Why, translated};
+use super::controller::{
+    Controller, Name, Order, Path, Port, RECOVERY_NS, RESET_US, RETRY_NS, TRIES, Tried, Why,
+    translated,
+};
 use crate::sched;
 
 /// How long a hub port's connection is left to settle before its reset
@@ -264,52 +267,44 @@ impl Controller {
     }
 
     /// Sets up the device on port `port` of the hub in slot `slot`, at
-    /// `path`, trying twice. When both tries fail, the warning names the
-    /// speed the port's reset found, once it found one: a low- or
-    /// full-speed device behind a high-speed hub is reached through that
-    /// hub's Transaction Translator, and a high-speed one is not.
+    /// `path`, in up to [`TRIES`] tries.
     fn attach_behind(&mut self, slot: u8, port: u8, path: Path, usb3: bool) {
         sched::sleep_ns(DEBOUNCE_NS);
-        for attempt in 0..2 {
-            let mut name = TextBuf::<64>::new();
-            let mut speed = None;
-            let Err(why) = self.try_attach_behind(slot, port, path, usb3, &mut name, &mut speed)
+        for attempt in 0..TRIES {
+            if attempt > 0 {
+                sched::sleep_ns(RETRY_NS);
+            }
+            let mut tried = Tried::default();
+            let Err(why) = self.try_attach_behind(slot, port, path, usb3, attempt, &mut tried)
             else {
                 return;
             };
             if !self.port_status(slot, port, usb3).is_ok_and(|s| s.connected()) {
-                self.pulled_out(path, &name);
+                self.pulled_out(path, &tried.name);
                 return;
             }
-            if attempt == 1 {
-                let device = Name(self.bus, path);
-                match speed {
-                    Some(speed) => {
-                        warn!("USB: {device}: the device could not be set up at {speed}: {why}");
-                    }
-                    None => warn!("USB: {device}: the device could not be set up: {why}"),
-                }
+            if self.failed_try(path, attempt, &tried, &why) {
                 self.set_hub_failed(slot, port, true);
                 return;
             }
         }
     }
 
-    /// One try of [`Controller::attach_behind`]; the speed the port's
-    /// reset found goes in `found`.
+    /// Try `attempt`, from 0, of [`Controller::attach_behind`]; what it
+    /// came to goes in `tried`.
     fn try_attach_behind(
         &mut self,
         slot: u8,
         port: u8,
         path: Path,
         usb3: bool,
-        name: &mut TextBuf<64>,
-        found: &mut Option<Speed>,
+        attempt: usize,
+        tried: &mut Tried,
     ) -> Result<(), Why> {
         let status = self.hub_reset(slot, port, usb3)?;
         sched::sleep_ns(RECOVERY_NS);
         let speed = status.speed();
-        *found = Some(speed);
+        tried.speed = Some(speed);
         let at = self.find(slot).ok_or(Why::Device("its hub is gone"))?;
         let parent = self.devices[at].device.place();
         // A slow device behind a high-speed hub is reached through that
@@ -331,7 +326,8 @@ impl Controller {
             tt_slot,
             tt_port,
         };
-        self.set_up(place, name)
+        let order = Order::of_try(attempt, speed, Port::Hub { slot, port, usb3 });
+        self.set_up(place, order, tried)
     }
 
     /// Resets port `port` of the hub in slot `slot` and waits for it;
