@@ -67,7 +67,11 @@ pub const CASE: Case = Case {
 
 /// Waits up to `seconds` for the screen to show each of `needles`: a
 /// full-screen program draws a while after it starts under emulation.
-fn shows_within(vm: &mut Vm, needles: &[&str], seconds: u64) -> Result<(), String> {
+pub(in crate::test) fn shows_within(
+    vm: &mut Vm,
+    needles: &[&str],
+    seconds: u64,
+) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
         let screen = vm.screen()?;

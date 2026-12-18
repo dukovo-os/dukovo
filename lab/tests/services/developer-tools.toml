@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The catalog's developer tools built with Go (ADR 0600), each installed
+# for everyone: shfmt, Git LFS, GitHub CLI and GitLab CLI. Each runs by its
+# path, as a script runs it, so no question is asked, and says its
+# version. Each also does one thing that needs no server: shfmt formats a
+# script on its standard input, Git LFS makes the pointer a commit holds
+# for a file, and GitHub CLI and GitLab CLI say that their telemetry, and
+# GitLab CLI's check for updates, are off until turned on. What they do in
+# a repository and on a terminal, the boot test developer-tools checks.
+about = "The catalog's developer tools built with Go run: shfmt, Git LFS, GitHub CLI and GitLab CLI say their versions, and shfmt formats a script, Git LFS makes a file's pointer, gh says its telemetry is disabled and glab says its update check is off (ADR 0600)"
+time = "6m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh io.github.mvdan.shfmt {machine} {machine-port:22}"
+expect = "copied: io.github.mvdan.shfmt"
+[[step]]
+host = "sh {here}/copy-bundle.sh com.git-lfs.git-lfs {machine} {machine-port:22}"
+expect = "copied: com.git-lfs.git-lfs"
+[[step]]
+host = "sh {here}/copy-bundle.sh com.github.cli.gh {machine} {machine-port:22}"
+expect = "copied: com.github.cli.gh"
+[[step]]
+host = "sh {here}/copy-bundle.sh com.gitlab.cli.glab {machine} {machine-port:22}"
+expect = "copied: com.gitlab.cli.glab"
+# From nothing: a run before may have left any of them installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.mvdan.shfmt > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.github.mvdan.shfmt.dkv | tail -1'"
+root = true
+expect = "installed io.github.mvdan.shfmt"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge com.git-lfs.git-lfs > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/com.git-lfs.git-lfs.dkv | tail -1'"
+root = true
+expect = "installed com.git-lfs.git-lfs"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge com.github.cli.gh > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/com.github.cli.gh.dkv | tail -1'"
+root = true
+expect = "installed com.github.cli.gh"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge com.gitlab.cli.glab > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/com.gitlab.cli.glab.dkv | tail -1'"
+root = true
+expect = "installed com.gitlab.cli.glab"
+[[step]]
+run = "/applications/shfmt/bin/shfmt --version"
+expect = "v3.15.0"
+# A script with its spaces wrong, formatted with indents of two spaces.
+[[step]]
+run = '''sh -c "printf 'if true;then\necho  hi\nfi\n' | /applications/shfmt/bin/shfmt -i 2"'''
+expect = "if true; then"
+[[step]]
+run = "/applications/git-lfs/bin/git-lfs version"
+expect = "git-lfs/3.8.1 (Dukovo; radix amd64; go 1.27.4; git a662a6db)"
+# The pointer a commit holds for a file Git LFS keeps: its hash and size.
+[[step]]
+run = '''sh -c "printf 'large file\n' > /tmp/lfs-blob; /applications/git-lfs/bin/git-lfs pointer --file=/tmp/lfs-blob; rm /tmp/lfs-blob"'''
+expect = "oid sha256:429f3467c4c4e8362adacbf3e0bf9d5e1210cb876293612ed0af8bafe0e67541"
+[[step]]
+run = "/applications/gh/bin/gh --version"
+expect = "gh version 2.108.0 (2026-01-01)"
+[[step]]
+run = "/applications/gh/bin/gh config get telemetry"
+expect = "disabled"
+[[step]]
+run = "/applications/glab/bin/glab --version"
+expect = "glab 1.140.0 (4f7fcdcd)"
+[[step]]
+run = "/applications/glab/bin/glab config get check_update"
+expect = "false"
+[[step]]
+run = "bundle remove --for-everyone --purge io.github.mvdan.shfmt"
+root = true
+expect = "removed io.github.mvdan.shfmt"
+[[step]]
+run = "bundle remove --for-everyone --purge com.git-lfs.git-lfs"
+root = true
+expect = "removed com.git-lfs.git-lfs"
+[[step]]
+run = "bundle remove --for-everyone --purge com.github.cli.gh"
+root = true
+expect = "removed com.github.cli.gh"
+[[step]]
+run = "bundle remove --for-everyone --purge com.gitlab.cli.glab"
+root = true
+expect = "removed com.gitlab.cli.glab"

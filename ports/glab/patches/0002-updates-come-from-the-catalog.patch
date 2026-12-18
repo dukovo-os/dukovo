@@ -1,0 +1,42 @@
+SPDX-FileCopyrightText: 2022 GitLab Inc.
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+Updates come from the catalog
+
+glab asks gitlab.com once a day whether a newer glab is out, and says
+where to get it. On Dukovo the catalog brings glab's updates, so its
+build asks nothing until its user turns the check on, with `glab config
+set check_update true` or GLAB_CHECK_UPDATE=true: the setting a new
+settings file starts with is false, and so is the answer when no setting
+or variable says.
+
+diff --git a/cmd/glab/main.go b/cmd/glab/main.go
+index 41d6c17..59394a8 100644
+--- a/cmd/glab/main.go
++++ b/cmd/glab/main.go
+@@ -273,10 +273,8 @@ func isUpdateCheckEnabled(f cmdutils.Factory) bool {
+ 	}
+ 
+ 	val, err := f.Config().Get("", "check_update")
+-	// WARN: I return true here since I think we should always check for updates
+-	// and an error likely indicates that the value wasn't found in the config.
+ 	if err != nil || val == "" {
+-		return true
++		return false
+ 	}
+ 
+ 	checkUpdate, err := strconv.ParseBool(val)
+diff --git a/internal/config/schema.go b/internal/config/schema.go
+index c285f10..a7890bc 100644
+--- a/internal/config/schema.go
++++ b/internal/config/schema.go
+@@ -198,7 +198,7 @@ var KeySchema = []KeyDef{
+ 	},
+ 	{
+ 		Name: "check_update", Scope: ScopeGlobal, Type: TypeBool,
+-		Default: "true", UserSettable: true,
++		Default: "false", UserSettable: true,
+ 		EnvVars:     []string{"GLAB_CHECK_UPDATE", "CHECK_UPDATE"},
+ 		Description: "Allow glab to automatically check for updates and notify you when there are new updates.\nSetting the environment variable to true also forces a check, bypassing the once-a-day interval.",
+ 	},

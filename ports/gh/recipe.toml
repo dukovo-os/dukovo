@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GitHub CLI (gh), which works with GitHub's pull requests, issues,
+# releases, Actions runs and repositories from the command line: a bundle
+# of the Dukovo catalog, not of the image (ADR 0370), built with Go for
+# Radix (ADR 0600). It runs the system's git (ports/git). Its manual pages,
+# one for each command, are made by its own generator, built for the build
+# machine. Patch 0001 keeps its telemetry off until its user turns it on.
+# Dukovo has no keyring it can reach, so `gh auth login` keeps the token
+# in gh's own settings file, as gh does on any such system, and it prints
+# the address of a page to open instead of opening it. Its command runs
+# with the access of whoever runs it, as command-line tools do.
+name = "gh"
+version = "2.108.0"
+summary = "GitHub on the command line"
+license = "MIT"
+homepage = "https://cli.github.com"
+depends = ["go", "go-modules"]
+
+[source]
+git = "https://github.com/cli/cli.git"
+commit = "2f28d66fec4786d7e0fe6e549407932b73435b81"
+tag = "v2.108.0"
+
+[bundle]
+id = "com.github.cli.gh"
+name = "GitHub CLI"
+commands = ["gh"]
+
+# The licenses of linked modules that their files do not state in words ob
+# reads (ob(1), PORTS), each with where it is stated.
+[go-licenses]
+# go-digest's code is under the Apache License 2.0 (LICENSE); its
+# LICENSE.docs puts its documentation, which no program links, under
+# CC BY-SA 4.0.
+"github.com/opencontainers/go-digest" = "Apache-2.0"

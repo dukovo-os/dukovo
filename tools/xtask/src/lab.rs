@@ -14,8 +14,10 @@
 //!   that run as root, or without one a password no one knows;
 //! - its home, the account's, holding the lab's public key in
 //!   `~/.ssh/authorized_keys`;
-//! - sshd turned on, through an override file, and a sign-in banner that
-//!   says the image is a test image;
+//! - sshd turned on and serial-console turned off, through override
+//!   files, and a sign-in banner that says the image is a test image: the
+//!   lab reads a serial console as the machine's log, which a sign-in on
+//!   the port would keep off it (ADR 1161);
 //! - netlog's settings naming the lab PC on the lab network ([`NETLOG`]),
 //!   so a real machine with no serial port sends its log to the lab, which
 //!   reads it as the machine's console;
@@ -273,8 +275,8 @@ impl Key {
     }
 }
 
-/// Adds the lab's account, home, key, sshd, banner, netlog settings and
-/// Dukovo's catalog turned off to a root being staged in `staging`, whose
+/// Adds the lab's account, home, key, sshd, serial-console turned off,
+/// banner, netlog settings and Dukovo's catalog turned off to a root being staged in `staging`, whose
 /// subvolumes are named as `ob image` names them; `system` is its staged
 /// system slot, which is not changed. Gives the home, which must be the
 /// account's.
@@ -305,6 +307,14 @@ pub fn stage(staging: &Path, system: &Path, access: &Access) -> Result<Owned> {
     write(
         &overrides.join("sshd.toml"),
         "# The lab image: the lab signs in over SSH (ADR 0401).\nenabled = true\n",
+        0o644,
+    )?;
+    // serial-console keeps a sign-in on the port a server's firmware names,
+    // which keeps the kernel log off the port the lab reads (ADR 1161).
+    write(
+        &overrides.join("serial-console.toml"),
+        "# The lab image: the lab reads the serial console as the machine's log, which a\n\
+         # sign-in on the port would keep off it (ADR 1161).\nenabled = false\n",
         0o644,
     )?;
 
@@ -1611,7 +1621,7 @@ mod tests {
     }
 
     #[test]
-    fn stages_the_account_home_key_sshd_banner_netlog_and_catalog_beside_the_system() {
+    fn stages_the_account_home_key_services_banner_netlog_and_catalog_beside_the_system() {
         let staging = std::env::temp_dir().join(format!("ob-lab-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&staging);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1643,6 +1653,8 @@ mod tests {
         assert!(
             read("@settings/spark/services/settings.d/sshd.toml").contains("\nenabled = true\n")
         );
+        let serial_console = read("@settings/spark/services/settings.d/serial-console.toml");
+        assert!(serial_console.ends_with("\nenabled = false\n"), "{serial_console}");
         assert!(read("@settings/issue").ends_with(&format!("{BANNER}\n")));
         assert!(read("@settings/netlog").lines().any(|line| line == "target = 10.77.0.1:6666"));
         assert_eq!(read("@settings/catalogs/dukovo/off"), "", "Dukovo's own catalog is off");

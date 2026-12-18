@@ -17,13 +17,13 @@ host_needs = ["chronyc", "chronyd", "ip"]
 # Only a real machine on the lab network can be reached from a namespace
 # on the lab card: a QEMU guest's network is the emulator's own.
 [[step]]
-run = "ip -4 -br addr show net0"
+run = "ip -4 -br addr show {net}"
 expect = "10.77.0."
 or_skip = "needs a real machine on the lab network"
 
 # The machine's certificate for its address, and timed serving with it.
 [[step]]
-run = '''sh -c 'set -- $(ip -4 -br addr show net0); address=${3%/*}; mkdir -p /system/settings/ssl && cp /system/settings/timed /users/lab/lab-timed-nts && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -keyout /system/settings/ssl/nts-lab.key -out /system/settings/ssl/nts-lab.pem -days 2 -subj /CN=nts-lab -addext "subjectAltName=IP:$address" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,digitalSignature" -addext "extendedKeyUsage=serverAuth" && cp /system/settings/ssl/nts-lab.pem /users/lab/nts-lab.pem && chmod 644 /users/lab/nts-lab.pem && printf "serve = nts\nserve-certificate = /system/settings/ssl/nts-lab.pem\nserve-key = /system/settings/ssl/nts-lab.key\nserve-unsynced = yes\n" >> /system/settings/timed && service timed restart && echo serving' '''
+run = '''sh -c 'set -- $(ip -4 -br addr show {net}); address=${3%/*}; mkdir -p /system/settings/ssl && cp /system/settings/timed /users/lab/lab-timed-nts && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -keyout /system/settings/ssl/nts-lab.key -out /system/settings/ssl/nts-lab.pem -days 2 -subj /CN=nts-lab -addext "subjectAltName=IP:$address" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,digitalSignature" -addext "extendedKeyUsage=serverAuth" && cp /system/settings/ssl/nts-lab.pem /users/lab/nts-lab.pem && chmod 644 /users/lab/nts-lab.pem && printf "serve = nts\nserve-certificate = /system/settings/ssl/nts-lab.pem\nserve-key = /system/settings/ssl/nts-lab.key\nserve-unsynced = yes\n" >> /system/settings/timed && service timed restart && echo serving' '''
 root = true
 expect = "serving"
 [[step]]

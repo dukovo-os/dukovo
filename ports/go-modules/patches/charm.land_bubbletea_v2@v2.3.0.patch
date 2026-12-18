@@ -1,0 +1,44 @@
+SPDX-FileCopyrightText: 2020-2026 Charmbracelet, Inc
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+A terminal program on Radix opens its terminal, hears SIGWINCH and reads
+its terminal's tab and backspace settings as on Linux, through
+golang.org/x/sys/unix.
+
+diff -ruN a/charm.land_bubbletea_v2@v2.3.0/signals_unix.go b/charm.land_bubbletea_v2@v2.3.0/signals_unix.go
+--- a/charm.land_bubbletea_v2@v2.3.0/signals_unix.go
++++ b/charm.land_bubbletea_v2@v2.3.0/signals_unix.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || zos
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || zos || radix
+ 
+ package tea
+ 
+diff -ruN a/charm.land_bubbletea_v2@v2.3.0/termios_other.go b/charm.land_bubbletea_v2@v2.3.0/termios_other.go
+--- a/charm.land_bubbletea_v2@v2.3.0/termios_other.go
++++ b/charm.land_bubbletea_v2@v2.3.0/termios_other.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !darwin && !dragonfly && !freebsd && !linux && !solaris && !aix
++//go:build !windows && !darwin && !dragonfly && !freebsd && !linux && !solaris && !aix && !radix
+ 
+ package tea
+ 
+diff -ruN a/charm.land_bubbletea_v2@v2.3.0/termios_unix.go b/charm.land_bubbletea_v2@v2.3.0/termios_unix.go
+--- a/charm.land_bubbletea_v2@v2.3.0/termios_unix.go
++++ b/charm.land_bubbletea_v2@v2.3.0/termios_unix.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || linux || solaris || aix
++//go:build darwin || linux || solaris || aix || radix
+ 
+ package tea
+ 
+diff -ruN a/charm.land_bubbletea_v2@v2.3.0/tty_unix.go b/charm.land_bubbletea_v2@v2.3.0/tty_unix.go
+--- a/charm.land_bubbletea_v2@v2.3.0/tty_unix.go
++++ b/charm.land_bubbletea_v2@v2.3.0/tty_unix.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || zos
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || zos || radix
+ 
+ package tea
+ 

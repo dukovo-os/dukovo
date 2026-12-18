@@ -1964,6 +1964,32 @@ static void stream_modes(void) {
 	CHECK(unlink("/tmp/files-modes") == 0);
 }
 
+// A stream opened only to append ("a") starts at the end of the file, so
+// that ftell says where its first write goes, as glibc's does: libedit
+// writes its history file's header only when ftell gives 0. One opened to
+// read and append ("a+") starts at the beginning, for reading.
+static void appending_streams(void) {
+	int fd = open("/tmp/files-append", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	CHECK(fd >= 0);
+	CHECK(write(fd, "hello", 5) == 5);
+	close(fd);
+	FILE *append = fopen("/tmp/files-append", "a");
+	CHECK(append != NULL);
+	if(append) {
+		CHECK(ftell(append) == 5);
+		CHECK(fputs("!", append) >= 0 && ftell(append) == 6);
+		fclose(append);
+	}
+	FILE *both = fopen("/tmp/files-append", "a+");
+	CHECK(both != NULL);
+	if(both) {
+		CHECK(ftell(both) == 0);
+		CHECK(fgetc(both) == 'h');
+		fclose(both);
+	}
+	CHECK(unlink("/tmp/files-append") == 0);
+}
+
 // close_range: closes the descriptors from one number to another, or
 // sets close-on-exec on them, whatever RLIMIT_NOFILE says, as a child
 // between fork and exec needs to when its parent lowered the limit
@@ -2095,6 +2121,7 @@ int main(void) {
 	RUN(trailing_slashes);
 	RUN(owners);
 	RUN(stream_modes);
+	RUN(appending_streams);
 	RUN(closing_ranges);
 	return check_end();
 }

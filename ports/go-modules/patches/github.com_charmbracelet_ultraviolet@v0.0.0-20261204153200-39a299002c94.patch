@@ -1,0 +1,119 @@
+SPDX-FileCopyrightText: 2025 Charmbracelet, Inc
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+A terminal on Radix is Linux's to Ultraviolet: it opens its terminal,
+hears SIGWINCH and reads the tab and backspace settings through
+golang.org/x/sys/unix. Input is read by the reader of the systems
+without a poller of their own, as before.
+
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_bsdly.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_bsdly.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_bsdly.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_bsdly.go
+@@ -1,5 +1,5 @@
+-//go:build darwin || linux || aix
+-// +build darwin linux aix
++//go:build darwin || linux || aix || radix
++// +build darwin linux aix radix
+ 
+ package uv
+ 
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_bsdly_other.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_bsdly_other.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_bsdly_other.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_bsdly_other.go
+@@ -1,5 +1,5 @@
+-//go:build !darwin && !linux && !aix && !windows
+-// +build !darwin,!linux,!aix,!windows
++//go:build !darwin && !linux && !aix && !windows && !radix
++// +build !darwin,!linux,!aix,!windows,!radix
+ 
+ package uv
+ 
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_other.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_other.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_other.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_other.go
+@@ -1,5 +1,5 @@
+-//go:build !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris && !aix && !windows
+-// +build !darwin,!dragonfly,!freebsd,!linux,!netbsd,!openbsd,!solaris,!aix,!windows
++//go:build !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris && !aix && !windows && !radix
++// +build !darwin,!dragonfly,!freebsd,!linux,!netbsd,!openbsd,!solaris,!aix,!windows,!radix
+ 
+ package uv
+ 
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_tabdly.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_tabdly.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_tabdly.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_tabdly.go
+@@ -1,5 +1,5 @@
+-//go:build darwin || linux || freebsd || solaris || aix
+-// +build darwin linux freebsd solaris aix
++//go:build darwin || linux || freebsd || solaris || aix || radix
++// +build darwin linux freebsd solaris aix radix
+ 
+ package uv
+ 
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_tabdly_other.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_tabdly_other.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_tabdly_other.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_tabdly_other.go
+@@ -1,5 +1,5 @@
+-//go:build !darwin && !linux && !freebsd && !solaris && !aix && !windows
+-// +build !darwin,!linux,!freebsd,!solaris,!aix,!windows
++//go:build !darwin && !linux && !freebsd && !solaris && !aix && !windows && !radix
++// +build !darwin,!linux,!freebsd,!solaris,!aix,!windows,!radix
+ 
+ package uv
+ 
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_unix.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_unix.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_unix.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/terminal_unix.go
+@@ -1,5 +1,5 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix
+-// +build darwin dragonfly freebsd linux netbsd openbsd solaris aix
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || radix
++// +build darwin dragonfly freebsd linux netbsd openbsd solaris aix radix
+ 
+ package uv
+ 
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/tty_other.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/tty_other.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/tty_other.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/tty_other.go
+@@ -1,5 +1,5 @@
+-//go:build !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris && !aix && !windows
+-// +build !darwin,!dragonfly,!freebsd,!linux,!netbsd,!openbsd,!solaris,!aix,!windows
++//go:build !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris && !aix && !windows && !radix
++// +build !darwin,!dragonfly,!freebsd,!linux,!netbsd,!openbsd,!solaris,!aix,!windows,!radix
+ 
+ package uv
+ 
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/tty_unix.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/tty_unix.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/tty_unix.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/tty_unix.go
+@@ -1,5 +1,5 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix
+-// +build darwin dragonfly freebsd linux netbsd openbsd solaris aix
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || radix
++// +build darwin dragonfly freebsd linux netbsd openbsd solaris aix radix
+ 
+ package uv
+ 
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/winch_other.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/winch_other.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/winch_other.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/winch_other.go
+@@ -1,5 +1,5 @@
+-//go:build !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris
+-// +build !darwin,!dragonfly,!freebsd,!linux,!netbsd,!openbsd,!solaris
++//go:build !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris && !radix
++// +build !darwin,!dragonfly,!freebsd,!linux,!netbsd,!openbsd,!solaris,!radix
+ 
+ package uv
+ 
+diff -ruN a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/winch_unix.go b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/winch_unix.go
+--- a/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/winch_unix.go
++++ b/github.com_charmbracelet_ultraviolet@v0.0.0-20261204153200-39a299002c94/winch_unix.go
+@@ -1,5 +1,5 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
+-// +build darwin dragonfly freebsd linux netbsd openbsd solaris zos
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || radix
++// +build darwin dragonfly freebsd linux netbsd openbsd solaris zos radix
+ 
+ package uv
+ 

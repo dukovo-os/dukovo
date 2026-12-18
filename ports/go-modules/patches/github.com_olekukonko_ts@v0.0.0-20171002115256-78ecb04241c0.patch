@@ -1,0 +1,59 @@
+SPDX-FileCopyrightText: 2014 Oleku Konko
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The terminal's size through golang.org/x/sys/unix on Radix, whose
+programs reach the kernel through its C library: syscall.Syscall has no
+ioctl there. The module had no go.mod; this one names golang.org/x/sys,
+at a version below any a program selects, so that it changes no
+program's build list.
+
+diff -ruN a/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/go.mod b/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/go.mod
+--- a/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/go.mod
++++ b/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/go.mod
+@@ -0,0 +1,3 @@
++module github.com/olekukonko/ts
++
++require golang.org/x/sys v0.1.0
+diff -ruN a/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_other.go b/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_other.go
+--- a/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_other.go
++++ b/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_other.go
+@@ -1,4 +1,4 @@
+-// +build !windows,!darwin,!freebsd,!netbsd,!openbsd,!linux,!solaris
++// +build !windows,!darwin,!freebsd,!netbsd,!openbsd,!linux,!solaris,!radix
+ 
+ // Copyright 2014 Oleku Konko All rights reserved.
+ // Use of this source code is governed by a MIT
+diff -ruN a/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_radix.go b/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_radix.go
+--- a/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_radix.go
++++ b/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_radix.go
+@@ -0,0 +1,20 @@
++// +build radix
++
++package ts
++
++import "golang.org/x/sys/unix"
++
++const (
++	TIOCGWINSZ = unix.TIOCGWINSZ
++)
++
++// Get Windows Size: Radix's programs reach the kernel through its C
++// library, where syscall.Syscall has no ioctl, so the size is asked for
++// through golang.org/x/sys/unix.
++func GetSize() (ws Size, err error) {
++	size, err := unix.IoctlGetWinsize(unix.Stdout, TIOCGWINSZ)
++	if err != nil {
++		return ws, err
++	}
++	return Size{row: size.Row, col: size.Col, posX: size.Xpixel, posY: size.Ypixel}, nil
++}
+diff -ruN a/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_x.go b/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_x.go
+--- a/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_x.go
++++ b/github.com_olekukonko_ts@v0.0.0-20171002115256-78ecb04241c0/ts_x.go
+@@ -1,4 +1,4 @@
+-// +build !windows,!solaris
++// +build !windows,!solaris,!radix
+ 
+ // Copyright 2014 Oleku Konko All rights reserved.
+ // Use of this source code is governed by a MIT

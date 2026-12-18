@@ -264,12 +264,17 @@ impl Controller {
     }
 
     /// Sets up the device on port `port` of the hub in slot `slot`, at
-    /// `path`, trying twice.
+    /// `path`, trying twice. When both tries fail, the warning names the
+    /// speed the port's reset found, once it found one: a low- or
+    /// full-speed device behind a high-speed hub is reached through that
+    /// hub's Transaction Translator, and a high-speed one is not.
     fn attach_behind(&mut self, slot: u8, port: u8, path: Path, usb3: bool) {
         sched::sleep_ns(DEBOUNCE_NS);
         for attempt in 0..2 {
             let mut name = TextBuf::<64>::new();
-            let Err(why) = self.try_attach_behind(slot, port, path, usb3, &mut name) else {
+            let mut speed = None;
+            let Err(why) = self.try_attach_behind(slot, port, path, usb3, &mut name, &mut speed)
+            else {
                 return;
             };
             if !self.port_status(slot, port, usb3).is_ok_and(|s| s.connected()) {
@@ -277,13 +282,21 @@ impl Controller {
                 return;
             }
             if attempt == 1 {
-                warn!("USB: {}: the device could not be set up: {why}", Name(self.bus, path));
+                let device = Name(self.bus, path);
+                match speed {
+                    Some(speed) => {
+                        warn!("USB: {device}: the device could not be set up at {speed}: {why}");
+                    }
+                    None => warn!("USB: {device}: the device could not be set up: {why}"),
+                }
                 self.set_hub_failed(slot, port, true);
                 return;
             }
         }
     }
 
+    /// One try of [`Controller::attach_behind`]; the speed the port's
+    /// reset found goes in `found`.
     fn try_attach_behind(
         &mut self,
         slot: u8,
@@ -291,10 +304,12 @@ impl Controller {
         path: Path,
         usb3: bool,
         name: &mut TextBuf<64>,
+        found: &mut Option<Speed>,
     ) -> Result<(), Why> {
         let status = self.hub_reset(slot, port, usb3)?;
         sched::sleep_ns(RECOVERY_NS);
         let speed = status.speed();
+        *found = Some(speed);
         let at = self.find(slot).ok_or(Why::Device("its hub is gone"))?;
         let parent = self.devices[at].device.place();
         // A slow device behind a high-speed hub is reached through that

@@ -6,9 +6,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 # Command-line tools from the catalog
 
 The catalog has command-line tools that many people add to a server:
-a pager with syntax highlighting, a disk table, a picker, a git
-interface, an editor, a search tool and SQLite's shell. Each is a
-bundle. Install one for yourself, or, as an administrator, for
+a pager with syntax highlighting, a disk table, a picker, git
+interfaces, an editor, a search tool and SQLite's shell; and tools for
+developers: Git LFS for large files, GitHub's and GitLab's command lines
+and a formatter of shell scripts. Each is a bundle. Install one for yourself, or, as an administrator, for
 everyone:
 
 ```
@@ -88,6 +89,90 @@ $ fzf --preview 'bat --color=always {}'
 beside the list. fzf's key bindings and completion for bash, zsh and fish,
 and `fzf-tmux`, are left out: Dukovo's shell is Nukesh.
 
+<!-- guide: com.git-lfs.git-lfs -->
+
+## Git LFS
+
+Git LFS keeps large files, such as images, recordings and data sets, out
+of a git repository's history: git commits a small pointer for each, and
+the files themselves go to a store of their own, which GitHub, GitLab and
+other git hosts keep beside the repository. Set it up once for yourself,
+then name the kinds of file it keeps in each repository:
+
+```
+$ bundle install com.git-lfs.git-lfs
+$ git lfs install
+$ cd ~/projects/site
+$ git lfs track '*.psd'
+$ git add .gitattributes
+```
+
+`git lfs install` adds Git LFS's filter to your `~/.gitconfig`: git then
+runs it whenever it adds or checks out a file it tracks, which
+`.gitattributes` lists. `git lfs ls-files` lists the files it keeps,
+`git push` sends them to the host's store with the commits, and `git
+clone` and `git pull` fetch the ones a checkout needs. `git lfs help`
+lists its commands and `git lfs help track` explains one; `man git-lfs`
+says the same in brief. Its messages are in English.
+
+<!-- guide: com.github.cli.gh -->
+
+## GitHub CLI
+
+GitHub CLI, `gh`, works with GitHub from the command line: pull
+requests, issues, releases, Actions runs and repositories. Sign in once,
+then run it in a repository that is on GitHub:
+
+```
+$ bundle install com.github.cli.gh
+$ gh auth login
+$ cd ~/projects/site
+$ gh pr list
+$ gh pr create
+$ gh run watch
+```
+
+`gh auth login` asks how to sign in: with a web browser, it prints a
+one-time code and the address of the page to enter it on, from any
+device; or paste a token. Dukovo has no keyring gh can reach, so gh
+keeps the token in its own settings, `~/.config/gh/hosts.yml`, which
+only you can read; `GH_TOKEN` gives one for a single command or a script
+instead. gh runs the system's `git`. `gh help` lists its commands, and
+each has a manual page: `man gh-pr-create`.
+
+gh sends GitHub no telemetry until you turn it on, with `gh config set
+telemetry enabled`.
+
+<!-- guide: com.gitlab.cli.glab -->
+
+## GitLab CLI
+
+GitLab CLI, `glab`, works with GitLab from the command line, on
+GitLab.com or your own instance: merge requests, issues, pipelines,
+releases and repositories. Sign in once, then run it in a repository
+that is on GitLab:
+
+```
+$ bundle install com.gitlab.cli.glab
+$ glab auth login
+$ cd ~/projects/site
+$ glab mr list
+$ glab mr create
+$ glab ci status
+```
+
+`glab auth login` asks which instance to sign in to and how: paste a
+personal access token, made on the instance's Access tokens page. glab
+keeps it in its own settings, `~/.config/glab-cli/config.yml`, which only
+you can read, as Dukovo has no keyring it can reach; `GITLAB_TOKEN` gives
+one for a single command or a script instead. glab runs the system's `git`. `glab
+help` lists its commands, and each has a manual page: `man glab-mr-create`.
+
+glab sends no telemetry, and does not ask GitLab.com each day whether a
+newer glab is out, until you turn them on: `glab config set telemetry
+true` and `glab config set check_update true`. `bundle update` brings
+its new versions.
+
 <!-- guide: io.github.jesseduffield.lazygit -->
 
 ## lazygit
@@ -150,6 +235,28 @@ $ rg --files | rg config
 of the lines, `-w` matches whole words, and `-F` takes the pattern as
 plain text. `-uu` searches the hidden and ignored files too. Searching a
 folder that is not yours, such as a service's, takes `elevate`.
+
+<!-- guide: io.github.mvdan.shfmt -->
+
+## shfmt
+
+shfmt formats shell scripts, POSIX shell, Bash and mksh, as `gofmt`
+formats Go: one way to indent and space them, and a syntax error named
+by its line:
+
+```
+$ bundle install io.github.mvdan.shfmt
+$ shfmt -d deploy.sh
+$ shfmt -w deploy.sh
+$ shfmt -l -w .
+$ shfmt -i 2 -ci deploy.sh
+```
+
+`-d` shows what it would change as a diff, `-w` writes the change to the
+file, and `-l` lists the files that need it; given a folder, it formats
+the shell scripts in it and its folders. It indents with tabs unless `-i
+N` asks for N spaces; given no such choices, it reads them from an
+`.editorconfig` file. `man shfmt` lists the rest.
 
 <!-- guide: org.sqlite.sqlite -->
 
