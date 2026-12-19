@@ -73,6 +73,11 @@ pub(crate) struct Runtime {
     /// which run once a view shows them.
     unshown: HashMap<InstanceId, Vec<Queued>>,
     history: Vec<UndoStep>,
+    /// The steps undone, the last undone last, which redo runs.
+    redo: Vec<UndoStep>,
+    /// The windows' roots, the one the person used last last: a closing
+    /// window's model steps join the last one's history.
+    used: Vec<InstanceId>,
     ui: Vec<(InstanceId, UiCall)>,
     /// The `cx.focus` calls that named an element, by the root of the
     /// window they are for, which its host takes after the views show.
@@ -191,6 +196,46 @@ pub(crate) struct Queued {
     /// The undo step it records into, a task's result's: the step of the
     /// command that spawned the task.
     joins: Option<StepId>,
+    /// Whether a value control sent it as the person edited, so that its
+    /// step may merge with the last (section 9.10).
+    by_control: bool,
+    /// On the first command of an undo or a redo: what its inverses
+    /// record.
+    replay: Option<Replay>,
+}
+
+/// A step's inverses, each with where it goes.
+type Inverses = Vec<(Address, Box<dyn AnyCommand>)>;
+
+/// What an undo or a redo records: its commands' own inverses, the other
+/// way's step, named as the step it ran.
+struct Replay {
+    redo: bool,
+    lead: Option<Box<dyn AnyCommand>>,
+}
+
+/// What [`Runtime::undo`] and [`Runtime::redo`] did.
+pub(crate) enum Undone {
+    /// The window's history holds no step that way.
+    Nothing,
+    /// The step's inverses are on their way.
+    Ran,
+    /// An inverse can no longer run, as what it names is gone: the step
+    /// is dropped, and the person is told why.
+    Gone { lead: Option<Box<dyn AnyCommand>>, reason: Text },
+    /// An inverse cannot run now; the step stays.
+    Refused(CommandState),
+}
+
+/// The pause that ends a run of a value control's steps.
+const RUN_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The run of edits a step of a value control's keeps merging: where its
+/// commands go, the last of them, and when it came.
+struct Run {
+    to: Address,
+    last: Box<dyn AnyCommand>,
+    at: DateTime,
 }
 
 impl Queued {
@@ -207,6 +252,8 @@ impl Queued {
             reports: false,
             priority: None,
             joins: None,
+            by_control: false,
+            replay: None,
         }
     }
 }
@@ -227,6 +274,18 @@ pub(crate) struct UndoStep {
     window: Option<InstanceId>,
     inverses: Vec<(Address, Box<dyn AnyCommand>)>,
     open: usize,
+    /// The command that began it, which names it.
+    lead: Option<Box<dyn AnyCommand>>,
+    /// The run of a value control's edits it holds, while it may merge.
+    run: Option<Run>,
+}
+
+impl UndoStep {
+    /// Whether it is in the history of the window whose root is `root`:
+    /// a step made while no window was open is in every window's.
+    fn in_window(&self, root: Option<InstanceId>) -> bool {
+        root.is_none() || self.window.is_none() || self.window == root
+    }
 }
 
 /// A command a view offers, with where it goes.
@@ -282,6 +341,8 @@ impl Runtime {
             held: HashMap::new(),
             unshown: HashMap::new(),
             history: Vec::new(),
+            redo: Vec::new(),
+            used: Vec::new(),
             ui: Vec::new(),
             focus_asks: Vec::new(),
             announcements: Vec::new(),
@@ -353,6 +414,15 @@ impl Runtime {
 
     /// Closes the window whose root is `root`: it and its parts end.
     pub(crate) fn close_root(&mut self, root: InstanceId) {
+        // Its model steps join the history of the window used last; its
+        // components' steps go with them.
+        self.used.retain(|used| *used != root);
+        let last = self.used.last().copied();
+        for step in self.history.iter_mut().filter(|step| step.window == Some(root)) {
+            if step.inverses.iter().all(|(to, _)| matches!(to, Address::Model(_))) {
+                step.window = last;
+            }
+        }
         drop(self.roots.remove(&root));
         self.end_instance(root);
         self.take_lives();
@@ -417,8 +487,29 @@ impl Runtime {
         act: &Act,
         origin: Origin,
     ) {
+        self.send_act_by(root, view, path, act, origin, false);
+    }
+
+    /// [`Runtime::send_act`], from a value control the person edits when
+    /// `by_control`, whose steps merge while the person keeps editing.
+    pub(crate) fn send_act_by(
+        &mut self,
+        root: InstanceId,
+        view: &Node,
+        path: &[usize],
+        act: &Act,
+        origin: Origin,
+        by_control: bool,
+    ) {
         let Some(to) = self.act_address(root, view, path, act) else { return };
-        self.queue_new_chain(to, act.command.clone_command(), origin, Some(root));
+        if origin == Origin::Person {
+            self.used.retain(|used| *used != root);
+            self.used.push(root);
+        }
+        let command = act.command.clone_command();
+        let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
+        let queued = Queued { window: Some(root), by_control, ..Queued::new(to, command, chain) };
+        self.input.push_back(vec![queued]);
     }
 
     /// What `command_state` answers now for `act`, held by the element at
@@ -571,17 +662,81 @@ impl Runtime {
         found
     }
 
-    /// Undoes the last step: its inverses run in the reverse of the order
-    /// recorded, as one step of the person's. The redo history is PR 3a's.
-    pub(crate) fn undo(&mut self) -> bool {
-        // A step that holds nothing yet, waiting on its tasks, is passed
-        // over, so a slow job never holds up the history.
-        let Some(at) = self.history.iter().rposition(|step| !step.inverses.is_empty()) else {
-            return false;
+    /// Undoes the last step of the window whose root is `root`, or of any
+    /// window when none: its inverses run in the reverse of the order
+    /// recorded, as one step of the person's, and what they record is the
+    /// redo step.
+    pub(crate) fn undo(&mut self, root: Option<InstanceId>) -> Undone {
+        self.replay(root, false)
+    }
+
+    /// Redoes the step undone last in the window whose root is `root`.
+    pub(crate) fn redo(&mut self, root: Option<InstanceId>) -> Undone {
+        self.replay(root, true)
+    }
+
+    /// The commands that began the window's steps, the next to undo (or
+    /// redo, when `redo`) first, which name them.
+    pub(crate) fn steps(&self, root: Option<InstanceId>, redo: bool) -> Vec<&dyn AnyCommand> {
+        let stack = if redo { &self.redo } else { &self.history };
+        stack
+            .iter()
+            .rev()
+            .filter(|step| !step.inverses.is_empty() && step.in_window(root))
+            .filter_map(|step| step.lead.as_deref())
+            .collect()
+    }
+
+    /// Whether the window's next undo (or redo) can run now: unavailable
+    /// with the reason when an inverse cannot run yet, or when there is
+    /// nothing to undo. An inverse refused as gone leaves it available,
+    /// since pressing it drops that step (section 9.10).
+    pub(crate) fn undo_state(&mut self, root: Option<InstanceId>, redo: bool) -> CommandState {
+        let Some((_, inverses)) = self.next_step(root, redo) else {
+            return CommandState::unavailable(crate::text::nothing_to_undo(redo));
         };
-        let step = self.history.remove(at);
-        let chain = Arc::new(Chain::new(Origin::Person, "undo", &Attributes::new()));
-        let group = step
+        let refused = inverses
+            .iter()
+            .filter_map(|(to, command)| self.state_at(*to, &**command))
+            .find(|state| !state.is_available() && !state.is_gone());
+        refused.unwrap_or_else(CommandState::available)
+    }
+
+    /// Where the window's next step to undo (or redo) is, with copies of
+    /// its inverses. A step that holds nothing yet, waiting on its tasks,
+    /// is passed over, so a slow job never holds up the history.
+    fn next_step(&self, root: Option<InstanceId>, redo: bool) -> Option<(usize, Inverses)> {
+        let stack = if redo { &self.redo } else { &self.history };
+        let at =
+            stack.iter().rposition(|step| !step.inverses.is_empty() && step.in_window(root))?;
+        let inverses =
+            stack[at].inverses.iter().map(|(to, command)| (*to, command.clone_command())).collect();
+        Some((at, inverses))
+    }
+
+    fn replay(&mut self, root: Option<InstanceId>, redo: bool) -> Undone {
+        let Some((at, inverses)) = self.next_step(root, redo) else { return Undone::Nothing };
+        let states: Vec<CommandState> = inverses
+            .iter()
+            .filter_map(|(to, command)| self.state_at(*to, &**command))
+            .filter(|state| !state.is_available())
+            .collect();
+        let stack = if redo { &mut self.redo } else { &mut self.history };
+        if let Some(gone) = states.iter().find(|state| state.is_gone()) {
+            let step = stack.remove(at);
+            let reason = gone.reason().cloned().unwrap_or_else(crate::text::no_answer);
+            return Undone::Gone { lead: step.lead, reason };
+        }
+        if let Some(refused) = states.into_iter().next() {
+            return Undone::Refused(refused);
+        }
+        let step = stack.remove(at);
+        let chain = Arc::new(Chain::new(
+            Origin::Person,
+            if redo { "redo" } else { "undo" },
+            &Attributes::new(),
+        ));
+        let mut group: Vec<Queued> = step
             .inverses
             .into_iter()
             .rev()
@@ -591,8 +746,19 @@ impl Runtime {
                 ..Queued::new(to, command, Arc::clone(&chain))
             })
             .collect();
+        if let Some(first) = group.first_mut() {
+            first.replay = Some(Replay { redo, lead: step.lead });
+        }
         self.input.push_back(group);
-        true
+        Undone::Ran
+    }
+
+    /// The focus moved in a window, which ends a run of edits (section
+    /// 9.10): the next edit is a step of its own.
+    pub(crate) fn end_run(&mut self) {
+        for step in &mut self.history {
+            step.run = None;
+        }
     }
 
     /// Runs one batch. Returns whether it ran a command: one sent, or a
@@ -604,9 +770,10 @@ impl Runtime {
         self.tasks.arrived(&mut arrived);
         self.deliver(arrived);
         let ran = !self.input.is_empty();
-        while let Some(group) = self.input.pop_front() {
-            let Some(first) = group.first() else { continue };
-            let (window, undo) = (first.window, first.undo);
+        while let Some(mut group) = self.input.pop_front() {
+            let Some(first) = group.first_mut() else { continue };
+            let (window, undo, by_control) = (first.window, first.undo, first.by_control);
+            let replay = first.replay.take();
             // A task's result leads a group of its own, which records into
             // the step of the command that spawned the task.
             let joins = first.joins;
@@ -629,7 +796,9 @@ impl Runtime {
                 }
                 None => {
                     if let Some(lead) = lead {
-                        self.record(window, step, &lead);
+                        self.record(window, step, lead, by_control);
+                    } else if let Some(replay) = replay {
+                        self.replayed(window, step, replay);
                     }
                 }
             }
@@ -737,11 +906,15 @@ impl Runtime {
         }
     }
 
+    /// Records the step `step` of the group that `lead` began, from a
+    /// value control the person edits when `by_control`: merged into the
+    /// last step while that one's run of edits goes on (section 9.10).
     fn record(
         &mut self,
         window: Option<InstanceId>,
         step: Vec<(Address, Box<dyn AnyCommand>)>,
-        lead: &(Address, Box<dyn AnyCommand>),
+        lead: (Address, Box<dyn AnyCommand>),
+        by_control: bool,
     ) {
         // A step whose inverse is the command that recorded it changes
         // nothing, as when a client sets a value to what it was. Tasks
@@ -750,9 +923,85 @@ impl Runtime {
         let opening = std::mem::take(&mut self.opening);
         let changes_nothing =
             matches!(step.as_slice(), [(to, inverse)] if *to == lead.0 && inverse.same(&*lead.1));
+        if step.is_empty() && opening == 0 {
+            // A command that records nothing never ends a run.
+            return;
+        }
+        let merges = by_control && opening == 0 && !lead.1.attributes().no_merge;
+        if merges && self.merge(window, &lead) {
+            return;
+        }
         let inverses = if changes_nothing { Vec::new() } else { step };
-        if !inverses.is_empty() || opening > 0 {
-            self.history.push(UndoStep { id: self.step, window, inverses, open: opening });
+        if inverses.is_empty() && opening == 0 {
+            return;
+        }
+        self.redo.clear();
+        let run = (merges && !inverses.is_empty()).then(|| Run {
+            to: lead.0,
+            last: lead.1.clone_command(),
+            at: self.now,
+        });
+        self.history.push(UndoStep {
+            id: self.step,
+            window,
+            inverses,
+            open: opening,
+            lead: Some(lead.1),
+            run,
+        });
+    }
+
+    /// Merges the step `lead` began into the last step, when that one's run
+    /// of edits goes on: the same command but for its value, to the same
+    /// place, within a second of the last. The merged step keeps its first
+    /// inverse, and goes when that inverse would set the value `lead` set.
+    /// Returns whether it merged.
+    fn merge(&mut self, window: Option<InstanceId>, lead: &(Address, Box<dyn AnyCommand>)) -> bool {
+        let now = self.now;
+        let Some(top) = self.history.last_mut() else { return false };
+        let Some(run) = &mut top.run else { return false };
+        let goes_on = top.window == window
+            && top.open == 0
+            && run.to == lead.0
+            && now.since(run.at) < RUN_PAUSE
+            && run.last.same_but_value(&*lead.1);
+        if !goes_on {
+            return false;
+        }
+        run.last = lead.1.clone_command();
+        run.at = now;
+        let back = matches!(top.inverses.as_slice(), [(to, first)] if *to == lead.0 && first.same(&*lead.1));
+        if back {
+            self.history.pop();
+        }
+        self.redo.clear();
+        true
+    }
+
+    /// Records what an undo or a redo's inverses recorded as the other
+    /// way's step, named as the step that ran.
+    fn replayed(
+        &mut self,
+        window: Option<InstanceId>,
+        step: Vec<(Address, Box<dyn AnyCommand>)>,
+        replay: Replay,
+    ) {
+        self.opening = 0;
+        if step.is_empty() {
+            return;
+        }
+        let made = UndoStep {
+            id: self.step,
+            window,
+            inverses: step,
+            open: 0,
+            lead: replay.lead,
+            run: None,
+        };
+        if replay.redo {
+            self.history.push(made);
+        } else {
+            self.redo.push(made);
         }
     }
 
@@ -1536,10 +1785,11 @@ impl Runtime {
     }
 
     fn purge(&mut self, gone: Address) {
-        for step in &mut self.history {
+        for step in self.history.iter_mut().chain(&mut self.redo) {
             step.inverses.retain(|(to, _)| *to != gone);
         }
         self.history.retain(|step| !step.inverses.is_empty() || step.open > 0);
+        self.redo.retain(|step| !step.inverses.is_empty());
     }
 
     // Step 3: views.

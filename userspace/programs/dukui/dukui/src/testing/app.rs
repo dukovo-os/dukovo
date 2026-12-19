@@ -228,6 +228,30 @@ impl TestApp {
         );
     }
 
+    /// The names of the window's undo steps, the next to undo first, as
+    /// the Undo item names them ("Undo Rename Note"), as a person reads
+    /// them.
+    pub fn undo_names(&mut self) -> Vec<String> {
+        self.start();
+        self.engine_mut()
+            .host
+            .undo_names(false)
+            .iter()
+            .map(|name| super::found::as_read(name))
+            .collect()
+    }
+
+    /// The names of the window's redo steps, the next to redo first.
+    pub fn redo_names(&mut self) -> Vec<String> {
+        self.start();
+        self.engine_mut()
+            .host
+            .undo_names(true)
+            .iter()
+            .map(|name| super::found::as_read(name))
+            .collect()
+    }
+
     /// Sets the test's clock to `when`, which `cx.now()` then gives.
     pub fn set_now(&mut self, when: DateTime) {
         self.clock.set(when);

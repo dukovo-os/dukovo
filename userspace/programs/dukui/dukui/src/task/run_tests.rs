@@ -12,7 +12,7 @@ use std::thread::{self, ThreadId};
 use crate::command::uses;
 use crate::ids::Address;
 use crate::outbound::{OutboundError, outbound};
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, Undone};
 use crate::test_gate::Gate;
 use crate::{
     App, Attributes, Commands, Component, Cx, Element, Model, ModelCommands, ModelCx, Origin,
@@ -301,7 +301,7 @@ fn a_task_s_result_records_into_the_step_of_the_command_that_spawned_it() {
     assert_eq!(runtime.history_len(), 1);
     runtime.settle();
     assert_eq!(runtime.history_len(), 1);
-    assert!(runtime.undo());
+    assert!(matches!(runtime.undo(None), Undone::Ran));
     runtime.run_until_idle();
     assert!(jobs.get().items.contains(&5));
 }

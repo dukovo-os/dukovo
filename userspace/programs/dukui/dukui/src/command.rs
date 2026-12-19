@@ -57,6 +57,16 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
         true
     }
 
+    /// Whether this command and `other` are one variant with a value
+    /// field and differ in nothing but that value, so that undo merges
+    /// their steps while the person keeps editing (section 9.10).
+    /// `#[derive(Commands)]` writes it.
+    #[doc(hidden)]
+    fn same_but_value(&self, other: &Self) -> bool {
+        let _ = other;
+        false
+    }
+
     /// The group's commands a key reaches with no control or offer to take
     /// their arguments from (section 9.9): each one without arguments
     /// that has keys, and each `bind`, whole when it fixes every field and
@@ -196,6 +206,7 @@ pub(crate) trait AnyCommand: Send + 'static {
     fn in_range(&self) -> bool;
     fn clone_command(&self) -> Box<dyn AnyCommand>;
     fn same(&self, other: &dyn AnyCommand) -> bool;
+    fn same_but_value(&self, other: &dyn AnyCommand) -> bool;
     fn as_any(&self) -> &dyn Any;
     fn into_any(self: Box<Self>) -> Box<dyn Any>;
     fn group_name(&self) -> &'static str;
@@ -225,6 +236,13 @@ impl<C: Commands> AnyCommand for C {
 
     fn same(&self, other: &dyn AnyCommand) -> bool {
         other.as_any().downcast_ref::<C>() == Some(self)
+    }
+
+    fn same_but_value(&self, other: &dyn AnyCommand) -> bool {
+        other
+            .as_any()
+            .downcast_ref::<C>()
+            .is_some_and(|other| Commands::same_but_value(self, other))
     }
 
     fn as_any(&self) -> &dyn Any {

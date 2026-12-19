@@ -314,8 +314,11 @@ mod tests {
         );
     }
 
+    /// A window holding `nodes`, each that no other holds as its child.
     fn window_of(nodes: Vec<Node>) -> Tree {
-        let ids: Vec<u32> = nodes.iter().map(|node| node.id).collect();
+        let held: Vec<u32> = nodes.iter().flat_map(|node| node.children.clone()).collect();
+        let ids: Vec<u32> =
+            nodes.iter().map(|node| node.id).filter(|id| !held.contains(id)).collect();
         let mut all = vec![node(1, Reader::Window, "Editor", [0, 0, 640, 480], &ids)];
         all.extend(nodes);
         let mut tree = Tree::default();

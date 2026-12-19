@@ -29,7 +29,7 @@ use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, PointerEvent
 
 use self::layer::Piece;
 use super::WindowHost;
-use super::keys::{Reachable, Reached};
+use super::keys::{Own, Reachable, Reached};
 use crate::command::{AnyCommand, label_message};
 use crate::element::Node;
 use crate::i18n::Translations;
@@ -490,10 +490,18 @@ impl<P: Platform> WindowHost<P> {
                 Reached::Keyed(to, command) if !command.attributes().internal => {
                     self.runtime.state_at(*to, &**command).unwrap_or_else(CommandState::available)
                 }
+                Reached::Own(Own::Undo) => self.runtime.undo_state(Some(self.root), false),
+                Reached::Own(Own::Redo) => self.runtime.undo_state(Some(self.root), true),
                 Reached::Keyed(..) | Reached::Own(_) => CommandState::available(),
             };
+            // Undo and Redo read as the step they would undo or redo.
+            let step = match own {
+                Some(Own::Undo) => self.undo_names(false).into_iter().next(),
+                Some(Own::Redo) => self.undo_names(true).into_iter().next(),
+                _ => None,
+            };
             let env = self.tree.env();
-            let label = env.label(command);
+            let label = step.unwrap_or_else(|| env.label(command));
             let message = label_message(command);
             let keywords = |translations: &Translations| {
                 command.message().and_then(|text| translations.attribute(&text, "keywords"))

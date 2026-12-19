@@ -99,12 +99,19 @@ impl<P: Platform> WindowHost<P> {
     /// Sends the commands widgets sent, each with the path of its widget,
     /// runs them in a batch, and shows the view they leave.
     pub(super) fn send(&mut self, sent: &[(Vec<usize>, Act)]) {
+        self.send_by(sent, true);
+    }
+
+    /// [`WindowHost::send`], of commands a control sent when `by_control`,
+    /// whose undo steps merge while the person keeps editing, or else of
+    /// commands a key, the palette or the reader reached.
+    pub(super) fn send_by(&mut self, sent: &[(Vec<usize>, Act)], by_control: bool) {
         let Some(view) = self.view.clone() else { return };
         if sent.is_empty() {
             return;
         }
         for (path, act) in sent {
-            self.runtime.send_act(self.root, &view, path, act, Origin::Person);
+            self.runtime.send_act_by(self.root, &view, path, act, Origin::Person, by_control);
         }
         let ran = self.runtime.run_batch();
         self.show_view(ran);

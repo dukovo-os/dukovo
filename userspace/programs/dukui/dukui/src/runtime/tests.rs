@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use super::Runtime;
+use super::{Runtime, Undone};
 use crate::command::uses;
 use crate::element::IntoElement;
 use crate::element::test_kind::boxed;
@@ -368,7 +368,7 @@ fn undo_runs_the_inverses_and_its_change_says_so() {
     runtime.run_until_idle();
     assert_eq!(runtime.history_len(), 1);
     take_trace();
-    assert!(runtime.undo());
+    assert!(matches!(runtime.undo(None), Undone::Ran));
     runtime.run_until_idle();
     let trace = take_trace();
     assert!(trace.contains(&"library note.remove from Person".to_owned()), "{trace:?}");
@@ -1114,7 +1114,7 @@ fn an_undo_s_forwarded_commands_say_they_are_an_undo() {
     runtime.send(Address::Instance(clearer), Box::new(WindowCommand::Add(4)), Origin::Person);
     runtime.run_until_idle();
     take_trace();
-    assert!(runtime.undo());
+    assert!(matches!(runtime.undo(None), Undone::Ran));
     runtime.run_until_idle();
     let trace = take_trace();
     assert!(

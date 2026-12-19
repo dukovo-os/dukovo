@@ -275,6 +275,15 @@ impl<P: Platform> WindowHost<P> {
 
     /// Handles one of the platform's events for the window.
     fn handle(&mut self, event: Event) {
+        let focus = self.tree.focus().map(<[usize]>::to_vec);
+        self.handle_event(event);
+        if self.tree.focus() != focus.as_deref() {
+            // A change of focus ends a run of edits (section 9.10).
+            self.runtime.end_run();
+        }
+    }
+
+    fn handle_event(&mut self, event: Event) {
         match event {
             Event::Look(look) => {
                 self.look = look;
@@ -313,7 +322,7 @@ impl<P: Platform> WindowHost<P> {
                 self.runtime.person_input();
                 self.lay_out();
                 let dispatched = self.tree.perform(&request);
-                self.send(&dispatched.sent);
+                self.send_by(&dispatched.sent, false);
             }
             Event::AboutToShow(_) => self.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => self.render.note(Note::ShowCanceled(self.id)),

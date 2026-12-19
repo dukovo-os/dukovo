@@ -235,13 +235,18 @@ fn the_shortcuts_window_lists_a_key_a_sequence_and_a_controller_button() {
     app.expect(Role::Heading, "Pad");
     let clear = app.find(Role::ListItem, "Clear");
     assert_eq!(clear.description(), "Controller: South");
-    let fold = app.find(Role::ListItem, "Fold");
-    assert!(fold.description().is_empty());
     let id = app.find(Role::ListItem, "Clear").id();
     assert_eq!(app.tree().node(id).expect("the entry is read").hint, "Ctrl+L");
+    // The list shows eight lines; the search brings Fold into them.
+    type_in(&mut app, "fold");
+    let fold = app.find(Role::ListItem, "Fold");
+    assert!(fold.description().is_empty());
     let id = app.find(Role::ListItem, "Fold").id();
     assert_eq!(app.tree().node(id).expect("the entry is read").hint, "Ctrl+K Ctrl+F");
     app.expect_none(Role::ListItem, "Note 1");
+    for _ in 0..4 {
+        app.press("Backspace");
+    }
     type_in(&mut app, "erase");
     app.expect(Role::ListItem, "Clear");
     app.expect_none(Role::ListItem, "Fold");

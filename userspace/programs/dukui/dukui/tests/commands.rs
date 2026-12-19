@@ -247,3 +247,14 @@ fn the_derived_clone_debug_and_equality_see_every_field() {
 fn a_value_of_the_wrong_type_is_a_bug() {
     let _ = CanvasCommand::SetZoom(1.0).with_value("two");
 }
+
+#[test]
+fn commands_that_differ_only_in_their_value_merge() {
+    let layer = |shape, layer| CanvasCommand::Layer { shape, layer };
+    assert!(layer(1, 2).same_but_value(&layer(1, 3)));
+    assert!(!layer(1, 2).same_but_value(&layer(2, 2)));
+    let grid = |shown| CanvasCommand::SetGrid { shown };
+    assert!(grid(true).same_but_value(&grid(false)));
+    assert!(!grid(true).same_but_value(&layer(1, 1)));
+    assert!(!CanvasCommand::Quit.same_but_value(&CanvasCommand::Quit));
+}

@@ -1153,6 +1153,7 @@ impl Group {
         };
         let in_range = self.write_in_range();
         let keyed = self.write_keyed();
+        let same_but_value = self.write_same_but_value();
         quote! {
             impl ::dukui::Commands for #name {
                 fn id(&self) -> &'static str {
@@ -1166,6 +1167,7 @@ impl Group {
                 #message
                 #in_range
                 #keyed
+                #same_but_value
             }
         }
     }
@@ -1266,6 +1268,40 @@ impl Group {
         quote! {
             fn in_range(&self) -> bool {
                 match self { #(#ranged,)* #rest }
+            }
+        }
+    }
+
+    /// `Commands::same_but_value`: two commands of one variant with a
+    /// value field, equal in every other field, which undo merges.
+    fn write_same_but_value(&self) -> TokenStream {
+        let arms: Vec<TokenStream> = self
+            .commands
+            .iter()
+            .filter_map(|command| {
+                let index = command.value?;
+                let one = self.pattern(command, |field| format_ident!("{}_one", field.binding()));
+                let other =
+                    self.pattern(command, |field| format_ident!("{}_other", field.binding()));
+                let equal = command.fields.iter().enumerate().filter(|(at, _)| *at != index).map(
+                    |(_, field)| {
+                        let (one, other) = (
+                            format_ident!("{}_one", field.binding()),
+                            format_ident!("{}_other", field.binding()),
+                        );
+                        quote!(#one == #other)
+                    },
+                );
+                Some(quote!((#one, #other) => true #(&& #equal)*))
+            })
+            .collect();
+        if arms.is_empty() {
+            return TokenStream::new();
+        }
+        quote! {
+            fn same_but_value(&self, other: &Self) -> bool {
+                #[allow(unused_variables)]
+                match (self, other) { #(#arms,)* _ => false }
             }
         }
     }

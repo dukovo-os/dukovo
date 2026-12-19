@@ -29,10 +29,11 @@ use crate::element::{Act, Kind, Node};
 use crate::ids::{Address, InstanceId};
 use crate::key::ElementKey;
 use crate::keymap::{self, Keymap, Shortcut};
+use crate::runtime::Undone;
 use crate::widget::{Event, KeyCode, KeyEvent, KeySet};
 use crate::window_tree::WindowTree;
 use crate::window_tree::focus::Step;
-use crate::{CommandState, Origin};
+use crate::{CommandState, Origin, Text};
 
 /// The keyboard as a window sees it.
 #[derive(Debug, Default)]
@@ -66,14 +67,16 @@ pub(super) enum Reached {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Own {
     Undo,
+    Redo,
     Palette,
     ShowShortcuts,
     Quit,
 }
 
 impl Own {
-    const ALL: [(Own, &'static str); 4] = [
+    const ALL: [(Own, &'static str); 5] = [
         (Own::Undo, "edit.undo"),
+        (Own::Redo, "edit.redo"),
         (Own::Palette, keymap::PALETTE),
         (Own::ShowShortcuts, "app.show-shortcuts"),
         (Own::Quit, "app.quit"),
@@ -292,7 +295,7 @@ impl<P: Platform> WindowHost<P> {
             Reached::Act(path, act) => {
                 let state = self.runtime.act_state(self.root, view, &path, &act);
                 if !self.refused(&state) {
-                    self.send(&[(path, act)]);
+                    self.send_by(&[(path, act)], false);
                 }
             }
             Reached::Keyed(to, command) => {
@@ -307,16 +310,52 @@ impl<P: Platform> WindowHost<P> {
                     self.show_view(ran);
                 }
             }
-            Reached::Own(Own::Undo) => {
-                if self.runtime.undo() {
-                    let ran = self.runtime.run_batch();
-                    self.show_view(ran);
-                }
-            }
+            Reached::Own(Own::Undo) => self.replay(false),
+            Reached::Own(Own::Redo) => self.replay(true),
             Reached::Own(Own::Palette) => self.open_palette(),
             Reached::Own(Own::ShowShortcuts) => self.show_shortcuts(),
             Reached::Own(Own::Quit) => self.close(),
         }
+    }
+
+    /// Undoes the window's last step, or redoes the last undone when
+    /// `redo`: a step whose inverse can no longer run is dropped, and the
+    /// person told so; one that cannot run yet stays, and the person is
+    /// told why (section 9.10).
+    pub(super) fn replay(&mut self, redo: bool) {
+        let root = Some(self.root);
+        let done = if redo { self.runtime.redo(root) } else { self.runtime.undo(root) };
+        match done {
+            Undone::Ran => {
+                let ran = self.runtime.run_batch();
+                self.show_view(ran);
+            }
+            Undone::Nothing => {
+                let words = self.tree.env().text(&crate::text::nothing_to_undo(redo));
+                self.tree.say(words, Politeness::Polite);
+            }
+            Undone::Refused(state) => {
+                self.refused(&state);
+            }
+            Undone::Gone { lead, reason } => {
+                let step = step_name(self.tree.env(), lead.as_deref());
+                let told = Text::message("dukui-undo-gone").arg("step", step).arg("reason", reason);
+                let words = self.tree.env().text(&told);
+                self.tree.say(words, Politeness::Polite);
+            }
+        }
+    }
+
+    /// The names of the window's undo steps, or of its redo steps when
+    /// `redo`, the next first, as the Undo and Redo items name them.
+    pub(crate) fn undo_names(&self, redo: bool) -> Vec<String> {
+        let env = self.tree.env();
+        let id = if redo { "dukui-redo-named" } else { "dukui-undo-named" };
+        self.runtime
+            .steps(Some(self.root), redo)
+            .into_iter()
+            .map(|lead| env.text(&Text::message(id).arg("step", step_name(env, Some(lead)))))
+            .collect()
     }
 
     /// Whether `state` keeps a command from running: the window then says
@@ -374,6 +413,17 @@ impl<P: Platform> WindowHost<P> {
             }
         }
     }
+}
+
+/// The name of the step that `lead` began (section 9.10): its message's
+/// `.undo` attribute, or else its label; "Undo" alone names a step with
+/// neither, as the menu shows it.
+pub(super) fn step_name(
+    env: &crate::window_tree::env::Env,
+    lead: Option<&dyn AnyCommand>,
+) -> String {
+    let Some(lead) = lead else { return String::new() };
+    env.command_attribute(lead, "undo").unwrap_or_else(|| env.label(lead))
 }
 
 /// Whether `key` only modifies others.
@@ -487,3 +537,5 @@ fn named_path(
 
 #[cfg(all(test, feature = "testing"))]
 mod tests;
+#[cfg(all(test, feature = "testing"))]
+mod undo_tests;
