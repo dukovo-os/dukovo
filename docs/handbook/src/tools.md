@@ -193,6 +193,24 @@ unstages a file, `c` commits what is staged, `P` pushes and `p` pulls,
 another program changes while lazygit runs shows when lazygit is next
 focused, or at once with `R`, which refreshes it.
 
+<!-- guide: org.gnu.m4 -->
+
+## m4
+
+GNU m4 is the macro processor Autoconf, Bison and flex run, and it fills
+in text templates too: it copies its input to its output, replacing each
+macro defined with `define` in its input, or with `-D` on its command
+line, by its text. `syscmd` runs a command through `/bin/sh`.
+
+```
+$ bundle install org.gnu.m4
+$ echo "Hello, NAME." | m4 -D NAME=Dukovo
+Hello, Dukovo.
+$ m4 -D VERSION=1.0 page.html.in > page.html
+```
+
+`man m4` lists the rest.
+
 <!-- guide: io.github.zyedidia.micro -->
 
 ## micro

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The catalog's developer tools run on Dukovo: shfmt, Git LFS, GitHub CLI
-//! and GitLab CLI, built with Go (ADR 0600), and pkgconf, built with
-//! configure. Dukovo's root is on a disk with room after it, and a second
+//! and GitLab CLI, built with Go (ADR 0600), and pkgconf and GNU m4, built
+//! with configure. Dukovo's root is on a disk with room after it, and a second
 //! disk holds the `.dkv` files `ob ports` packed for them. Alice grows the
 //! root over the room, then installs each for herself, in her own
 //! applications folder; each command's first run asks, with a warning,
@@ -30,15 +30,16 @@ const LABEL: &str = "TOOLS";
 /// Where Spark mounts it: the second virtio disk's name.
 const VOLUME: &str = "/volumes/vdb";
 
-/// The start of the names of the five tools' bundle files: they are on
+/// The start of the names of the six tools' bundle files: they are on
 /// this test's disk alone ([`DEV_TOOLS_FILES`]), about 80 MiB together, so
 /// that the disks of the others stay small.
-pub(in crate::test) const BUNDLE_PREFIXES: [&str; 5] = [
+pub(in crate::test) const BUNDLE_PREFIXES: [&str; 6] = [
     "io.github.mvdan.shfmt-",
     "com.git-lfs.git-lfs-",
     "com.github.cli.gh-",
     "com.gitlab.cli.glab-",
     "io.github.pkgconf.pkgconf-",
+    "org.gnu.m4-",
 ];
 
 /// The bundle files, and what each command's first run prints of its
@@ -53,6 +54,7 @@ const BUNDLES: &[(&str, &str, &str)] = &[
     ("com.github.cli.gh-2.108.0.dkv", "gh --version", "gh version 2.108.0 (2026-01-01)"),
     ("com.gitlab.cli.glab-1.140.0.dkv", "glab --version", "glab 1.140.0 (4f7fcdcd)"),
     ("io.github.pkgconf.pkgconf-3.0.11.dkv", "pkgconf --version", "3.0.11"),
+    ("org.gnu.m4-1.4.21.dkv", "m4 --version", "m4 (GNU M4) 1.4.21"),
 ];
 
 /// How long a step may take under emulation: a bundle of up to 90 MiB
@@ -63,7 +65,7 @@ const SECONDS: u64 = 300;
 const BLOB_OID: &str = "429f3467c4c4e8362adacbf3e0bf9d5e1210cb876293612ed0af8bafe0e67541";
 
 /// Dukovo's root on a copy of the test image with 512 MiB of room after
-/// it, which the four tools, about 180 MiB unpacked, take a third of; and
+/// it, which the six tools, about 180 MiB unpacked, take a third of; and
 /// the bundles.
 const DISKS: &[Disk] = &[
     Disk {
@@ -77,7 +79,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "developer-tools",
-    about: "the catalog's developer tools run: shfmt, Git LFS, GitHub CLI and GitLab CLI, built with Go (ADR 0600), and pkgconf, installed for one person from their .dkv files on a root grown to 1 GiB, each asking at its first run whether it may run with her access; shfmt formats a script; in a new repository Git LFS tracks *.bin, git commits a file through its filter as a pointer naming its hash, and checking it out again gives the file back from Git LFS's store; gh says its telemetry is disabled and that she is signed in to no host; glab says its telemetry and its update check are off; gh's and glab's sign-in each ask on the terminal in raw mode, Down picks the next answer and Ctrl-C leaves",
+    about: "the catalog's developer tools run: shfmt, Git LFS, GitHub CLI and GitLab CLI, built with Go (ADR 0600), and pkgconf and GNU m4, installed for one person from their .dkv files on a root grown to 1 GiB, each asking at its first run whether it may run with her access; shfmt formats a script; in a new repository Git LFS tracks *.bin, git commits a file through its filter as a pointer naming its hash, and checking it out again gives the file back from Git LFS's store; gh says its telemetry is disabled and that she is signed in to no host; glab says its telemetry and its update check are off; gh's and glab's sign-in each ask on the terminal in raw mode, Down picks the next answer and Ctrl-C leaves",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.

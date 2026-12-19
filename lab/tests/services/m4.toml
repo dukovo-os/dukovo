@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU m4 from the catalog: the bundle installs from nothing and its
+# program starts on the lab machine's C library, as the version it prints
+# says. It runs by its path, so that no question is asked. A macro
+# expands, and syscmd runs a command through the system's shell.
+about = "GNU m4 from the catalog installs and runs: its program prints its version, expands a macro and runs a command through the system's shell"
+time = "2m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.m4 {machine} {machine-port:22}"
+expect = "copied: org.gnu.m4"
+# From nothing: a run before may have left it installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.m4 > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.m4.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.m4"
+[[step]]
+run = "/applications/m4/bin/m4 --version"
+expect = "m4 (GNU M4) 1.4.21"
+[[step]]
+run = "sh -c 'printf \"x\\n\" | /applications/m4/bin/m4 -D x=expanded'"
+expect = "expanded"
+[[step]]
+run = "sh -c 'printf \"syscmd(echo from-sh)\\n\" | /applications/m4/bin/m4'"
+expect = "from-sh"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.m4"
+root = true
+expect = "removed org.gnu.m4"
