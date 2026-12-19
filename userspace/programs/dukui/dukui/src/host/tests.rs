@@ -21,6 +21,7 @@ use super::WindowHost;
 use crate::command::Route;
 use crate::element::{Act, Element};
 use crate::i18n::Catalog;
+use crate::render::Record;
 use crate::runtime::Runtime;
 use crate::widget::probe::Probe;
 use crate::widget::{Event as WidgetEvent, PointerPhase};
@@ -441,13 +442,22 @@ fn frames_come_at_once_after_input_when_idle_and_a_lead_before_the_latch_when_on
     at(106);
     click(&mut host, (10.0, 30.0));
     host.turn().unwrap();
-    // The waiting frame shows at the refresh after 100 ms; this one at
-    // the refresh after that, and starts its lead, the longest drawing
-    // and the margin before it.
+    // The waiting frame, built at 105 ms, shows at the refresh after
+    // 100 ms if it is drawn by that refresh's latch, as long as the
+    // first frame took, and else at the one after: a slow machine, as a
+    // busy test runner, draws longer. This one shows a refresh after it,
+    // and starts its lead, the longest drawing and the margin before it.
     let timeline = host.render.timeline(id);
-    let drawing = timeline.iter().map(|frame| frame.commit - frame.render).max().unwrap();
+    let took = |frame: &Record| frame.commit - frame.render;
+    let drawing = timeline.iter().map(took).max().unwrap();
     let spare = 500_000 + 260_000;
-    let start = 100 * MS + 2 * REFRESH - 2 * MS - drawing - spare;
+    let latch = 100 * MS + REFRESH - 2 * MS;
+    let waiting_shows = if 105 * MS + took(&timeline[0]) + spare <= latch {
+        100 * MS + REFRESH
+    } else {
+        100 * MS + 2 * REFRESH
+    };
+    let start = waiting_shows + REFRESH - 2 * MS - drawing - spare;
     assert!(start > clock(), "drawing 64 by 48 pixels took {drawing} ns");
     assert_eq!(host.due, Some(start));
     at(start / MS + 1);
