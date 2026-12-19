@@ -42,14 +42,20 @@ pub(super) struct Keys {
     down: KeySet,
     /// The first chord of a sequence the person began.
     pending: Option<Shortcut>,
+    /// The keys down that a sequence took, whose release no widget is
+    /// sent either, as none was sent their press.
+    taken: Vec<KeyCode>,
     /// When the last key went, which a key canceled when the window lost
     /// the keyboard is stamped with.
     last: Duration,
     /// Which keys reach which commands.
     pub(super) keymap: Keymap,
     /// The buttons' access keys: each with the path of the first button
-    /// of its command in the window's view.
+    /// of its command in the window's view that shows.
     access: Vec<(char, Vec<usize>)>,
+    /// The view or the languages changed, so the access keys are given
+    /// again once the view is laid out.
+    pub(super) access_due: bool,
 }
 
 /// What a key reaches.
@@ -113,10 +119,19 @@ impl<P: Platform> WindowHost<P> {
         if self.palette_key(key) {
             return;
         }
+        if !key.pressed
+            && let Some(at) = self.keys.taken.iter().position(|taken| *taken == code)
+        {
+            self.keys.taken.swap_remove(at);
+            return;
+        }
         let begins = key.pressed && !is_modifier(&key.key);
         if begins && self.keys.pending.is_some() {
             // The key after a sequence's first chord only finishes one.
             self.shortcut(key);
+            if !self.keys.taken.contains(&code) {
+                self.keys.taken.push(code);
+            }
             return;
         }
         let dispatched = self.tree.event(&Event::from_platform_key(key, self.keys.down.clone()));
@@ -135,6 +150,9 @@ impl<P: Platform> WindowHost<P> {
     /// presses. Two buttons of one command share the command's key.
     pub(super) fn assign_access_keys(&mut self, view: &Node) {
         let mut buttons = access_keys::buttons(view);
+        // A key never presses a button the person cannot see.
+        let tree = &self.tree;
+        buttons.retain(|(path, _)| (0..=path.len()).all(|depth| shown(tree, &path[..depth])));
         let mut seen = Vec::new();
         buttons.retain(|(_, act)| {
             let new = !seen.contains(&act.command.id());
@@ -201,6 +219,7 @@ impl<P: Platform> WindowHost<P> {
     /// widgets, which then act on none of them, and a sequence begun ends.
     pub(super) fn keyboard_left(&mut self) {
         self.keys.pending = None;
+        self.keys.taken.clear();
         let held: Vec<KeyCode> = self.keys.down.iter().collect();
         let mut sent = Vec::new();
         for code in held {
@@ -216,25 +235,46 @@ impl<P: Platform> WindowHost<P> {
     fn shortcut(&mut self, key: &PlatformKey) -> bool {
         let Some(view) = self.view.clone() else { return false };
         let reachable = self.reachable(&view);
-        let pending = self.keys.pending.take();
-        let finishes = |sequence: &[Shortcut]| match (pending, sequence) {
-            (None, [only]) => keymap::matches(only, key),
-            (Some(begun), [first, then]) => *first == begun && keymap::matches(then, key),
-            _ => false,
+        let Some(begun) = self.keys.pending.take() else {
+            // The nearest command the key runs, or whose sequence it
+            // begins, has it.
+            let nearest = reachable.into_iter().find_map(|found| {
+                found
+                    .keys
+                    .iter()
+                    .find_map(|sequence| match sequence.as_slice() {
+                        [only] if keymap::matches(only, key) => Some(Ok(())),
+                        [first, _] if keymap::matches(first, key) => Some(Err(*first)),
+                        _ => None,
+                    })
+                    .map(|took| (took, found.reached))
+            });
+            return match nearest {
+                Some((Ok(()), reached)) => {
+                    self.reach(&view, reached);
+                    true
+                }
+                Some((Err(first), _)) => {
+                    self.keys.pending = Some(first);
+                    true
+                }
+                None => false,
+            };
         };
-        let begun = pending.is_none().then(|| first_chord(&reachable, key)).flatten();
+        // The first chord held down repeats, and the sequence waits on.
+        if key.repeat && keymap::matches(&begun, key) {
+            self.keys.pending = Some(begun);
+            return true;
+        }
+        let finishes = |sequence: &[Shortcut]| matches!(sequence, [first, then] if *first == begun && keymap::matches(then, key));
         if let Some(found) =
             reachable.into_iter().find(|found| found.keys.iter().any(|keys| finishes(keys)))
         {
             self.reach(&view, found.reached);
-            return true;
-        }
-        if begun.is_some() {
-            self.keys.pending = begun;
         }
         // A sequence the person began takes the key that follows, whether
         // it finishes one or not.
-        begun.is_some() || pending.is_some()
+        true
     }
 
     /// The commands a key may reach now, the nearest first.
@@ -275,7 +315,7 @@ impl<P: Platform> WindowHost<P> {
                 ErasedMake::Rebind { id, rebind } => {
                     held.iter().find(|(_, act)| act.command.id() == id).and_then(|(path, act)| {
                         let command: Rc<dyn AnyCommand> = Rc::from(rebind(&*act.command)?);
-                        Some(Reached::Act(path.clone(), Act { command, route: act.route }))
+                        Some(Reached::Act(path.clone(), Act::new(command, act.route)))
                     })
                 }
             };
@@ -291,11 +331,12 @@ impl<P: Platform> WindowHost<P> {
 
     /// Runs `reached`, or says why it cannot run.
     pub(super) fn reach(&mut self, view: &Node, reached: Reached) {
+        self.runtime.window_used(self.root);
         match reached {
             Reached::Act(path, act) => {
                 let state = self.runtime.act_state(self.root, view, &path, &act);
                 if !self.refused(&state) {
-                    self.send_by(&[(path, act)], false);
+                    self.send(&[(path, act)]);
                 }
             }
             Reached::Keyed(to, command) => {
@@ -454,14 +495,6 @@ fn command_keys(
 /// not read.
 fn written(keys: &[&'static str]) -> Vec<Vec<Shortcut>> {
     keys.iter().filter_map(|written| keymap::written::parse_sequence(written).ok()).collect()
-}
-
-/// The first chord of a sequence of `reachable` that `key` begins.
-fn first_chord(reachable: &[Reachable], key: &PlatformKey) -> Option<Shortcut> {
-    reachable.iter().flat_map(|found| &found.keys).find_map(|sequence| match sequence.as_slice() {
-        [first, _] if keymap::matches(first, key) => Some(*first),
-        _ => None,
-    })
 }
 
 /// The commands `node`, at `path`, holds: a control's own, then those it

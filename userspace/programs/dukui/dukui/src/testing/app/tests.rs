@@ -585,7 +585,7 @@ fn an_unnamed_image_and_a_small_control_fail_the_rules() {
 
     let tiny = Probe {
         name: "Close",
-        act: Some(Act { command: Rc::new(TallyCommand::Reset), route: Route::Own }),
+        act: Some(Act::new(Rc::new(TallyCommand::Reset), Route::Own)),
         ..Probe::new(16.0, 16.0)
     };
     let mut app = TestApp::showing(Bad(tiny));

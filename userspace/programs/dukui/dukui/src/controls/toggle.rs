@@ -118,8 +118,8 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Toggle<C, G> {
         let route = C::route();
         let kind = ToggleKind {
             value: self.value,
-            shown: Act { command: Rc::new(self.command), route },
-            change: Act { command: Rc::new(self.other), route },
+            shown: Act::new(Rc::new(self.command), route),
+            change: Act::new(Rc::new(self.other), route),
             look: self.look,
         };
         let children = self.content.into_iter().map(Element::from_rc).collect();
@@ -286,7 +286,7 @@ impl Widget for ToggleWidget {
             cx.repaint();
         }
         if touched.activated && self.shown.available {
-            cx.send(self.kind.change.clone());
+            cx.send_edit(self.kind.change.clone());
         }
         Handled::Yes
     }

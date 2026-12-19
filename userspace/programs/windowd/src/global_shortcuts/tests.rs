@@ -9,8 +9,8 @@ use std::io::Read;
 use std::os::unix::net::UnixStream;
 
 use input::abi::{
-    KEY_A, KEY_DELETE, KEY_ESC, KEY_F13, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_M, KEY_N,
-    KEY_SPACE, KEY_T,
+    BTN_LEFT, BTN_RIGHT, KEY_A, KEY_DELETE, KEY_ESC, KEY_F13, KEY_LEFTALT, KEY_LEFTCTRL,
+    KEY_LEFTSHIFT, KEY_M, KEY_N, KEY_SPACE, KEY_T,
 };
 use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::backend::{DisconnectReason, ObjectId};
@@ -174,8 +174,8 @@ impl Rig {
     /// The person presses and lets go of the card's button `choice`.
     fn click(&mut self, choice: Choice) {
         let at = self.button(choice);
-        assert!(self.shortcuts.press(at));
-        assert!(self.shortcuts.release(&self.dress, at));
+        assert!(self.shortcuts.press(at, BTN_LEFT));
+        assert!(self.shortcuts.release(&self.dress, at, BTN_LEFT));
     }
 }
 
@@ -306,6 +306,21 @@ fn an_app_cannot_claim_the_choice_kept_for_another() {
     rig.settle();
     assert!(rig.shortcuts.over().is_some());
     assert_eq!(rig.shortcuts.kept, kept);
+}
+
+#[test]
+fn a_key_the_person_chose_for_an_app_not_running_is_taken_for_another() {
+    let (rig, _notes, _) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    // Notes has quit; another app proposes its key.
+    let kept = rig.shortcuts.kept.clone();
+    let mut again = Rig::new();
+    again.shortcuts.set_kept(&kept);
+    let (mut other, other_id) = again.app("org.example.other");
+    again.propose(&other_id, "jot", "Ctrl+Alt+N");
+    again.settle();
+    again.flush();
+    assert_eq!(other.heard(), vec![refused("jot", Reason::Taken)]);
+    assert!(again.shortcuts.over().is_none());
 }
 
 #[test]
@@ -649,12 +664,12 @@ fn the_card_shows_in_the_middle_of_the_top_of_the_screen_and_a_press_on_it_is_it
     assert!(area.loc.y > screen.loc.y && area.loc.y < screen.size.h / 4);
     let inside = (area.loc + Point::from((area.size.w / 2, 1))).to_f64();
     let outside = Point::from((1.0, 1.0));
-    assert!(!rig.shortcuts.press(outside));
-    assert!(!rig.shortcuts.release(&rig.dress, outside));
+    assert!(!rig.shortcuts.press(outside, BTN_LEFT));
+    assert!(!rig.shortcuts.release(&rig.dress, outside, BTN_LEFT));
     // A press on the card that is on no button is the card's, and
     // chooses nothing.
-    assert!(rig.shortcuts.press(inside));
-    assert!(rig.shortcuts.release(&rig.dress, inside));
+    assert!(rig.shortcuts.press(inside, BTN_LEFT));
+    assert!(rig.shortcuts.release(&rig.dress, inside, BTN_LEFT));
     assert_eq!(rig.shortcuts.asking.len(), 1);
 }
 
@@ -665,11 +680,34 @@ fn a_button_is_chosen_only_when_the_press_and_the_release_are_on_it() {
     rig.propose(&id, "quick", "Ctrl+Alt+N");
     rig.settle();
     let (allow, refuse) = (rig.button(Choice::Allow), rig.button(Choice::Refuse));
-    assert!(rig.shortcuts.press(allow));
-    assert!(rig.shortcuts.release(&rig.dress, refuse));
+    assert!(rig.shortcuts.press(allow, BTN_LEFT));
+    assert!(rig.shortcuts.release(&rig.dress, refuse, BTN_LEFT));
     rig.flush();
     assert_eq!(notes.heard(), vec![]);
     assert!(rig.shortcuts.over().is_some());
+}
+
+#[test]
+fn only_the_primary_button_chooses_and_a_second_press_stays_the_cards() {
+    let mut rig = Rig::new();
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    let allow = rig.button(Choice::Allow);
+    assert!(rig.shortcuts.press(allow, BTN_RIGHT));
+    // The left button, pressed off the card while the right is held,
+    // is the card's too, and neither chooses.
+    assert!(rig.shortcuts.press(Point::from((1.0, 1.0)), BTN_LEFT));
+    assert!(rig.shortcuts.release(&rig.dress, allow, BTN_LEFT));
+    assert!(rig.shortcuts.release(&rig.dress, allow, BTN_RIGHT));
+    rig.flush();
+    assert_eq!(notes.heard(), vec![]);
+    assert_eq!(rig.shortcuts.asking.len(), 1);
+}
+
+#[test]
+fn an_apps_words_that_would_turn_the_cards_text_show_as_spaces() {
+    assert_eq!(plain("Jot\u{202E}evil\u{200B}!\n"), "Jot evil ! ");
 }
 
 #[test]

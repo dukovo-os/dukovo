@@ -109,7 +109,7 @@ impl Component for Counter {
 /// A button of 40 by 20 that sends `command`, and asks for a hand.
 fn button(command: CountCommand) -> Probe {
     Probe {
-        act: Some(Act { command: Rc::new(command), route: Route::Own }),
+        act: Some(Act::new(Rc::new(command), Route::Own)),
         cursor: Some(CursorShape::Pointer),
         ..Probe::new(40.0, 20.0)
     }
@@ -383,6 +383,31 @@ fn a_press_keeps_its_widget_until_the_button_comes_up_elsewhere() {
         })
         .collect();
     assert_eq!(phases, [PointerPhase::Down, PointerPhase::Move, PointerPhase::Up]);
+}
+
+#[test]
+fn a_press_the_window_loses_is_cancelled_and_the_next_press_goes_where_the_pointer_is() {
+    let (mut host, add) = counter();
+    let primary = dukui_platform::Button::Primary;
+    let down = PointerKind::Button { button: primary, pressed: true };
+    for (kind, place) in
+        [(down, (10.0, 10.0)), (PointerKind::Leave, (10.0, 10.0)), (down, (300.0, 300.0))]
+    {
+        host.platform.push(pointer(&host, kind, place));
+    }
+    host.turn().unwrap();
+    let phases: Vec<PointerPhase> = add
+        .seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            WidgetEvent::Pointer(pointer) if pointer.phase() != PointerPhase::Leave => {
+                Some(pointer.phase())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(phases, [PointerPhase::Down, PointerPhase::Cancel]);
 }
 
 #[test]

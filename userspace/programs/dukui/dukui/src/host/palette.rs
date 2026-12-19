@@ -35,6 +35,7 @@ use crate::element::Node;
 use crate::i18n::Translations;
 use crate::keymap;
 use crate::layout::Point;
+use crate::log;
 use crate::{CommandState, Standard, StandardGroup, Text};
 
 /// Where the overlay sits among the stack's children.
@@ -384,7 +385,35 @@ impl<P: Platform> WindowHost<P> {
         self.palette.recent.insert(0, (id, label));
         self.close_overlay();
         let (Some(reached), Some(view)) = (reached, self.view.clone()) else { return };
-        self.reach(&view, reached);
+        // The view may have changed while the palette was open: the entry
+        // runs as the view offers its command now, or not at all.
+        match self.reached_again(&view, &reached) {
+            Some(now) => self.reach(&view, now),
+            None => log::debug(format_args!("{id} is no longer offered; it is not run")),
+        }
+    }
+
+    /// Where `was`, reached when the palette opened, is reached in `view`
+    /// now: at the same place if it is still offered there, or else at the
+    /// nearest place that offers the same command.
+    fn reached_again(&mut self, view: &Node, was: &Reached) -> Option<Reached> {
+        let same = |now: &Reached| match (was, now) {
+            (Reached::Act(_, then), Reached::Act(_, act)) => then.command.same(&*act.command),
+            (Reached::Keyed(at, then), Reached::Keyed(to, command)) => {
+                at == to && then.same(&**command)
+            }
+            (Reached::Own(then), Reached::Own(own)) => then == own,
+            _ => false,
+        };
+        let offered: Vec<Reached> = self
+            .reachable(view)
+            .into_iter()
+            .map(|reachable| reachable.reached)
+            .filter(|now| same(now))
+            .collect();
+        let here = |now: &&Reached| matches!((was, now), (Reached::Act(then, _), Reached::Act(path, _)) if then == path);
+        let at = offered.iter().position(|now| here(&now)).unwrap_or(0);
+        offered.into_iter().nth(at)
     }
 
     /// The overlay's elements for what `open` holds.

@@ -192,7 +192,7 @@ impl Line {
     }
 }
 
-/// How a line is coloured.
+/// How a line is colored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {
     Words,
@@ -243,17 +243,17 @@ pub fn draw(
     canvas.fill(rule, panel.rule);
     let mut row = rule.y + hairline + sizes.gap;
     for line in lines(theme, letters, &sizes, card) {
-        let colour = match line.look {
+        let color = match line.look {
             Look::Words => panel.words,
             Look::Key => panel.key,
             Look::Note => panel.words_off,
         };
-        words(canvas, letters, (sizes.edge, row), sizes.room, line.face, &line.words, colour, None);
+        words(canvas, letters, (sizes.edge, row), sizes.room, line.face, &line.words, color, None);
         row += sizes.line;
     }
     for (choice, rect) in &placed.buttons {
         let lit = hot == Some(*choice);
-        let (line, fill, colour) = if lit {
+        let (line, fill, color) = if lit {
             (panel.chosen_line, panel.chosen, panel.chosen_words)
         } else {
             (panel.target_line, panel.target, panel.words)
@@ -263,7 +263,7 @@ pub fn draw(
         let face = theme.text.body_face();
         let wide = letters.width(face, button(*choice));
         let at = (rect.x + (rect.w - wide) / 2, middle(letters, face, rect.y, rect.h));
-        words(canvas, letters, at, rect.w, face, button(*choice), colour, None);
+        words(canvas, letters, at, rect.w, face, button(*choice), color, None);
     }
 }
 

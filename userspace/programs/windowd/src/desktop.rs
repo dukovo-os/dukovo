@@ -1510,12 +1510,11 @@ where
                         None => FilterResult::Forward,
                     };
                 }
+                // The secure key, the desktop's chords (lock, switch
+                // console, end the session) and the aids act even while
+                // a card waits for a key.
                 let what = if secure {
                     Kept::Secure
-                } else if shell.shortcuts.takes_keys() && shell.shortcuts.key(&dress, held, code) {
-                    // The card asks for the key the person wants: it is
-                    // no program's.
-                    Kept::Shortcut
                 } else if let Some(chord) = keys::chord(held, code).filter(|chord| match chord {
                     Chord::Lock => locks,
                     Chord::End => !locks,
@@ -1526,6 +1525,10 @@ where
                     Kept::Aid(aid)
                 } else if keys::turns_mouse_keys(held, code, left_shift) {
                     Kept::Aid(Aid::MouseKeys)
+                } else if shell.shortcuts.takes_keys() && shell.shortcuts.key(&dress, held, code) {
+                    // The card asks for the key the person wants: it is
+                    // no program's.
+                    Kept::Shortcut
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
                 } else if takes && !(offers && keys::ask(held, code).is_some()) {
@@ -1665,9 +1668,9 @@ where
         self.super_alone = false;
         let dress = self.shell.windows.dress().clone();
         let card = if pressed {
-            self.shell.shortcuts.press(at)
+            self.shell.shortcuts.press(at, code)
         } else {
-            self.shell.shortcuts.release(&dress, at)
+            self.shell.shortcuts.release(&dress, at, code)
         };
         if card {
             // The card's press and release are no window's.

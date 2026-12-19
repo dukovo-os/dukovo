@@ -57,6 +57,10 @@ pub(crate) struct Calls {
     pub(crate) recent_input: bool,
     /// The command that runs is the standard Paste.
     pub(crate) standard_paste: bool,
+    /// The command that runs reports work already done, as a task's
+    /// result or an answer does, which the person did not ask for even in
+    /// a chain the person began.
+    pub(crate) reports: bool,
 }
 
 impl Calls {
@@ -67,11 +71,12 @@ impl Calls {
     }
 
     /// Records a copy of `data` by `command`, unless its chain's origin
-    /// may not copy: a client's or a page's never, and the app's own only
-    /// shortly after the person's input.
+    /// may not copy: a client's or a page's never, and the app's own, or a
+    /// task's result, only shortly after the person's input, as windowd
+    /// takes no copy later.
     pub(crate) fn copy(&mut self, origin: &Origin, command: &str, data: ClipboardData) {
         let allowed = match origin {
-            Origin::Person => true,
+            Origin::Person => !self.reports || self.recent_input,
             Origin::App => self.recent_input,
             _ => false,
         };
@@ -86,14 +91,19 @@ impl Calls {
     }
 
     /// Records a paste of `kinds` by `command`, and gives the receiver the
-    /// bytes arrive through, unless the person did not ask for it.
+    /// bytes arrive through, unless the person did not ask for it: only a
+    /// command the person's input started, or the standard Paste in the
+    /// app's own chain a moment after the person's input, pastes. A task's
+    /// result, a client's call and a page's never do (section 16.5).
     pub(crate) fn paste(
         &mut self,
         origin: &Origin,
         command: &str,
         kinds: &[DataKind],
     ) -> Option<Receiver<Result<Reading, PasteError>>> {
-        if !origin.is_person() && !self.standard_paste {
+        let standard = self.standard_paste && self.recent_input && *origin == Origin::App;
+        let asked = !self.reports && (origin.is_person() || standard);
+        if !asked {
             log::info(format_args!(
                 "{command} pasted in a chain begun by {origin:?}, which the person did not ask \
                  for; it is answered with NotAsked"
@@ -116,6 +126,10 @@ pub(crate) fn read(
     let mut bytes = Vec::new();
     let mut file = std::fs::File::from(pipe).take(READ_MOST + 1);
     file.read_to_end(&mut bytes).map_err(|_| PasteError::Unreadable)?;
+    // windowd answers a paste it refuses by closing the pipe unwritten.
+    if bytes.is_empty() {
+        return Err(PasteError::Unreadable);
+    }
     if u64::try_from(bytes.len()).is_ok_and(|length| length > READ_MOST) {
         return Err(PasteError::TooLarge);
     }

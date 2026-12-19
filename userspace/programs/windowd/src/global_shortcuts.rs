@@ -185,7 +185,39 @@ fn text(of: &str) -> Argument<ObjectId, RawFd> {
 /// `text` for a card: each control character is a space, so that no
 /// program draws a line break or a mark of its own.
 fn plain(text: &str) -> String {
-    text.chars().map(|character| if character.is_control() { ' ' } else { character }).collect()
+    text.chars().map(|character| if shown_as_is(character) { character } else { ' ' }).collect()
+}
+
+/// Whether `character` of an app's words shows on the card as it is: not
+/// a control, nor a character that formats, as the marks that turn the
+/// direction of text or join or part letters unseen do, which would let
+/// a label reorder or hide the card's own words.
+fn shown_as_is(character: char) -> bool {
+    // Unicode's characters of the general category Cf, Format.
+    let formats = matches!(
+        u32::from(character),
+        0xAD | 0x600..=0x605
+            | 0x61C
+            | 0x6DD
+            | 0x70F
+            | 0x890..=0x891
+            | 0x8E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    );
+    !character.is_control() && !formats
 }
 
 /// What the card says of a key that cannot be had.
@@ -307,14 +339,20 @@ impl Shortcuts {
 
     /// Why `chord` cannot be the key of `command` of the bundle
     /// `bundle`: [`Chord::refusal`], or another app or command holds
-    /// it.
+    /// it, or the person chose it for another, running or not.
     fn why_not(&self, bundle: &str, command: &str, chord: Chord) -> Option<Reason> {
         if let Some(reason) = chord.refusal() {
             return Some(reason);
         }
         let other = |entry: &&Entry| entry.bundle != bundle || entry.command != command;
         let held = self.entries.iter().filter(other).any(|entry| entry.key.chord.clashes(chord));
-        held.then_some(Reason::Taken)
+        let chosen = self.kept.iter().any(|(kept_for, commands)| {
+            commands.iter().any(|(kept_command, key)| {
+                (kept_for != bundle || kept_command != command)
+                    && self.layout.read(key).is_ok_and(|kept| kept.chord.clashes(chord))
+            })
+        });
+        (held || chosen).then_some(Reason::Taken)
     }
 
     /// The program of the object `id` proposes the key `key` for the
@@ -385,6 +423,12 @@ impl Shortcuts {
         }
         if let Some(reason) = self.why_not(bundle, command, proposed.chord) {
             return self.refuse(id, command, reason);
+        }
+        // An app's cards wait no deeper than the commands it may propose
+        // for, however many objects it binds: more is refused, and
+        // nothing is kept of it.
+        if self.asking.iter().filter(|asked| asked.bundle == bundle).count() >= COMMANDS_MOST {
+            return self.refuse(id, command, Reason::Declined);
         }
         self.asking.push_back(Asked {
             object: id.clone(),
@@ -531,15 +575,15 @@ impl Shortcuts {
 
     /// The pointer's button went down at `at`. Returns whether that is
     /// on the card, whose press and release no window is given.
-    pub fn press(&mut self, at: Point<f64, Logical>) -> bool {
-        self.showing.as_mut().is_some_and(|showing| showing.press(at))
+    pub fn press(&mut self, at: Point<f64, Logical>, code: u16) -> bool {
+        self.showing.as_mut().is_some_and(|showing| showing.press(at, code))
     }
 
     /// The pointer's button went up at `at`: a button the press was on
     /// is chosen. Returns whether the press was the card's.
-    pub fn release(&mut self, dress: &Dress, at: Point<f64, Logical>) -> bool {
+    pub fn release(&mut self, dress: &Dress, at: Point<f64, Logical>, code: u16) -> bool {
         let Some(showing) = &mut self.showing else { return false };
-        let (consumed, chosen) = showing.release(at);
+        let (consumed, chosen) = showing.release(at, code);
         if let Some(choice) = chosen {
             self.choose(dress, choice);
         }

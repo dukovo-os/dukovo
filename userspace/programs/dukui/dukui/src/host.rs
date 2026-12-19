@@ -333,7 +333,7 @@ impl<P: Platform> WindowHost<P> {
                 self.runtime.person_input();
                 self.lay_out();
                 let dispatched = self.tree.perform(&request);
-                self.send_by(&dispatched.sent, false);
+                self.send(&dispatched.sent);
             }
             Event::AboutToShow(_) => self.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => self.render.note(Note::ShowCanceled(self.id)),
@@ -393,9 +393,7 @@ impl<P: Platform> WindowHost<P> {
         self.tree.set_env(env);
         // The new environment has no access keys, and the labels they
         // come from may read differently in the person's languages.
-        if let Some(view) = self.view.clone() {
-            self.assign_access_keys(&view);
-        }
+        self.keys.access_due = true;
         self.retitle();
     }
 
@@ -453,7 +451,7 @@ impl<P: Platform> WindowHost<P> {
         self.tree.set_command_states(answers(&self.states));
         let view = self.frame(&app);
         self.tree.show(&view);
-        self.assign_access_keys(&view);
+        self.keys.access_due = true;
         let first = self.view.is_none();
         self.view = Some(view);
         self.focus_due = Some(self.focus_due.unwrap_or(false) || first);
@@ -475,7 +473,16 @@ impl<P: Platform> WindowHost<P> {
     fn lay_out(&mut self) {
         let text_size = self.tree.env().text_size;
         let logical = |points: u32| f64::from(points) / text_size;
+        let relaid = self.tree.needs_layout();
         self.tree.layout(geometry::Size::new(logical(self.size.width), logical(self.size.height)));
+        // What shows may have changed, and access keys go only to the
+        // buttons that show.
+        if (relaid || std::mem::take(&mut self.keys.access_due))
+            && let Some(view) = self.view.clone()
+        {
+            self.keys.access_due = false;
+            self.assign_access_keys(&view);
+        }
         if let Some(first) = self.focus_due.take() {
             self.place_focus(first);
         }

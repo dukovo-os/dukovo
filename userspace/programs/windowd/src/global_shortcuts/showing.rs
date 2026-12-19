@@ -9,6 +9,7 @@
 //! the pixels of the screen it shows on ([`crate::picture`]). It shows
 //! in the middle of the top of that screen.
 
+use input::abi::BTN_LEFT;
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::card::{self, Card, Choice, Placed};
 use window_frame::{Zoom, panel};
@@ -28,7 +29,7 @@ pub struct Showing {
     hot: Option<Choice>,
     /// A press that began on the card, and the button it began on: the
     /// release must be on that button for it to be chosen.
-    down: Option<Option<Choice>>,
+    down: Option<(u16, Option<Choice>)>,
 }
 
 impl Showing {
@@ -86,20 +87,33 @@ impl Showing {
         std::mem::replace(&mut self.hot, hot) != hot
     }
 
-    /// The pointer's button went down at `at`. Returns whether that is
-    /// on the card, whose press the window beneath is not given.
-    pub fn press(&mut self, at: Point<f64, Logical>) -> bool {
+    /// The pointer's button of Linux code `code` went down at `at`.
+    /// Returns whether the press is the card's, whose press the window
+    /// beneath is not given: one on the card, or any while a press that
+    /// began on it is held. Only the primary button chooses.
+    pub fn press(&mut self, at: Point<f64, Logical>, code: u16) -> bool {
+        if self.down.is_some() {
+            return true;
+        }
         let on_card = self.area().to_f64().contains(at);
-        self.down = on_card.then(|| self.button_at(at));
+        let choice = if code == BTN_LEFT { self.button_at(at) } else { None };
+        self.down = on_card.then_some((code, choice));
         on_card
     }
 
-    /// The pointer's button went up at `at`: the button the press began
-    /// on, if the pointer is on it still. Returns whether the press was
-    /// the card's, which the window beneath is not given the release
-    /// of.
-    pub fn release(&mut self, at: Point<f64, Logical>) -> (bool, Option<Choice>) {
-        let Some(down) = self.down.take() else { return (false, None) };
-        (true, down.filter(|down| self.button_at(at) == Some(*down)))
+    /// The pointer's button of Linux code `code` went up at `at`: the
+    /// button its press began on, if the pointer is on it still. Returns
+    /// whether the press was the card's, which the window beneath is not
+    /// given the release of.
+    pub fn release(&mut self, at: Point<f64, Logical>, code: u16) -> (bool, Option<Choice>) {
+        match self.down {
+            None => (false, None),
+            Some((pressed, choice)) if pressed == code => {
+                self.down = None;
+                (true, choice.filter(|down| self.button_at(at) == Some(*down)))
+            }
+            // Another button that went down while this one was held.
+            Some(_) => (true, None),
+        }
     }
 }

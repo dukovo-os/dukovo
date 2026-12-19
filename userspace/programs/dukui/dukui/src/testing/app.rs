@@ -460,6 +460,22 @@ impl TestApp {
         self.engine.as_ref().expect("the test app has started")
     }
 
+    /// Sends `command` to the window's component that answers it, in a
+    /// new chain of `origin`, as a timer, a task or a client would, and
+    /// settles.
+    #[cfg(test)]
+    pub(crate) fn send_as<C: crate::Commands>(&mut self, command: C, origin: crate::Origin) {
+        self.start();
+        let engine = self.engine_mut();
+        let root = engine.host.root();
+        let runtime = engine.host.runtime_mut();
+        let to = runtime
+            .owner_of(root, std::any::TypeId::of::<C>())
+            .expect("a component of the window answers the command");
+        runtime.send(to, Box::new(command), origin);
+        self.settle();
+    }
+
     /// The running app.
     pub(super) fn engine_mut(&mut self) -> &mut Engine {
         self.engine.as_mut().expect("the test app has started")

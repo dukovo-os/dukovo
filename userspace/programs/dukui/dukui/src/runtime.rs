@@ -427,14 +427,25 @@ impl Runtime {
         // components' steps go with them.
         self.used.retain(|used| *used != root);
         let last = self.used.last().copied();
-        for step in self.history.iter_mut().filter(|step| step.window == Some(root)) {
-            if step.inverses.iter().all(|(to, _)| matches!(to, Address::Model(_))) {
+        drop(self.roots.remove(&root));
+        // Ending its components purges their inverses first, so a step
+        // that changed a model and a component keeps the model's part.
+        self.end_instance(root);
+        self.take_lives();
+        for step in self.history.iter_mut().chain(&mut self.redo) {
+            if step.window == Some(root)
+                && step.inverses.iter().all(|(to, _)| matches!(to, Address::Model(_)))
+            {
                 step.window = last;
             }
         }
-        drop(self.roots.remove(&root));
-        self.end_instance(root);
-        self.take_lives();
+    }
+
+    /// The person used the window whose root is `root`, which a closed
+    /// window's model steps join next.
+    pub(crate) fn window_used(&mut self, root: InstanceId) {
+        self.used.retain(|used| *used != root);
+        self.used.push(root);
     }
 
     /// Hides or shows the window whose root is `root`. Shown again, its
@@ -512,8 +523,7 @@ impl Runtime {
     ) {
         let Some(to) = self.act_address(root, view, path, act) else { return };
         if origin == Origin::Person {
-            self.used.retain(|used| *used != root);
-            self.used.push(root);
+            self.window_used(root);
         }
         let command = act.command.clone_command();
         let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
@@ -745,6 +755,9 @@ impl Runtime {
             return Undone::Refused(refused);
         }
         let step = stack.remove(at);
+        // The history changed under any run of edits: the next edit is a
+        // step of its own.
+        self.end_run();
         let chain = Arc::new(Chain::new(
             Origin::Person,
             if redo { "redo" } else { "undo" },
@@ -859,7 +872,7 @@ impl Runtime {
     /// step in the history, or the step of the group running now, which
     /// is recorded when the group ends.
     fn hold_step(&mut self, step: StepId) {
-        if let Some(found) = self.history.iter_mut().find(|found| found.id == step) {
+        if let Some(found) = self.step_mut(step) {
             found.open += 1;
         } else if step == self.step {
             self.opening += 1;
@@ -869,15 +882,23 @@ impl Runtime {
     /// A task no longer holds `step`: a step left holding nothing is
     /// dropped.
     fn release_step(&mut self, step: StepId) {
-        if let Some(at) = self.history.iter().position(|found| found.id == step) {
-            let found = &mut self.history[at];
-            found.open = found.open.saturating_sub(1);
-            if found.open == 0 && found.inverses.is_empty() {
-                self.history.remove(at);
+        let Some(found) = self.step_mut(step) else {
+            if step == self.step {
+                self.opening = self.opening.saturating_sub(1);
             }
-        } else if step == self.step {
-            self.opening = self.opening.saturating_sub(1);
+            return;
+        };
+        found.open = found.open.saturating_sub(1);
+        if found.open == 0 && found.inverses.is_empty() {
+            self.history.retain(|kept| kept.id != step);
+            self.redo.retain(|kept| kept.id != step);
         }
+    }
+
+    /// The step `id` in the undo or the redo history: a task an undo or
+    /// a redo spawned records into the other way's step.
+    fn step_mut(&mut self, id: StepId) -> Option<&mut UndoStep> {
+        self.history.iter_mut().chain(self.redo.iter_mut()).find(|found| found.id == id)
     }
 
     /// Ends every task but `.latest` ones, which then run past the pools'
@@ -941,7 +962,10 @@ impl Runtime {
             // A command that records nothing never ends a run.
             return;
         }
-        let merges = by_control && opening == 0 && !lead.1.attributes().no_merge;
+        // Only an edit that changed the one place it was sent to merges, so
+        // that no other change leaves the history with it.
+        let one_place = matches!(step.as_slice(), [(to, _)] if *to == lead.0);
+        let merges = by_control && one_place && opening == 0 && !lead.1.attributes().no_merge;
         if merges && self.merge(window, &lead) {
             return;
         }
@@ -1000,15 +1024,17 @@ impl Runtime {
         step: Vec<(Address, Box<dyn AnyCommand>)>,
         replay: Replay,
     ) {
-        self.opening = 0;
-        if step.is_empty() {
+        // Tasks the inverses spawned keep the step, empty, for their
+        // results, as `record` does.
+        let opening = std::mem::take(&mut self.opening);
+        if step.is_empty() && opening == 0 {
             return;
         }
         let made = UndoStep {
             id: self.step,
             window,
             inverses: step,
-            open: 0,
+            open: opening,
             lead: replay.lead,
             run: None,
         };
@@ -1022,7 +1048,7 @@ impl Runtime {
     /// Records `inverses` into `step`, the step of the command that spawned
     /// the task whose result's group recorded them.
     fn join_step(&mut self, step: StepId, inverses: Vec<(Address, Box<dyn AnyCommand>)>) {
-        match self.history.iter_mut().find(|found| found.id == step) {
+        match self.step_mut(step) {
             Some(found) => found.inverses.extend(inverses),
             None if inverses.is_empty() => {}
             None => log::debug(format_args!(
@@ -1173,7 +1199,7 @@ impl Runtime {
         queue: &mut VecDeque<Queued>,
         step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
     ) {
-        let Queued { to, command, chain, window, undo, then, priority, .. } = item;
+        let Queued { to, command, chain, window, undo, then, priority, reports, .. } = item;
         // `view` commands record nothing (section 9.5), so their tasks
         // hold no step open either.
         let view = command.attributes().view;
@@ -1184,7 +1210,7 @@ impl Runtime {
             Address::Model(_) => None,
         };
         let heard = on_command.as_ref().map(|_| command.clone_command());
-        let Some((core, reads)) = self.call_run(to, id, command, &chain, priority) else {
+        let Some((core, reads)) = self.call_run(to, id, command, &chain, priority, reports) else {
             log::debug(format_args!(
                 "{id} is dropped: its part is no longer where its holder keeps it"
             ));
@@ -1244,8 +1270,9 @@ impl Runtime {
             ));
         }
         // Its tasks start after the frame; while their results are coming,
-        // they hold the step this command records into (section 9.10).
-        let holds = (!undo && !view).then_some(self.step);
+        // they hold the step this command records into (section 9.10):
+        // an undo's or a redo's, the other way's step.
+        let holds = (!view).then_some(self.step);
         self.take_tasks(to, &chain, task_priority, holds, tasks::in_order(tasks, cancels));
         if chain.is_outside() && failed.is_none() {
             self.mark(to, &chain, id, &touched, touched_all);
@@ -1293,9 +1320,11 @@ impl Runtime {
         command: Box<dyn AnyCommand>,
         chain: &Arc<Chain>,
         priority: Option<Priority>,
+        reports: bool,
     ) -> Option<(CxCore, Vec<ModelId>)> {
         let _named = NamedPanic { of: self.type_name(to), running: Some(id) };
-        let core = self.core(to, Arc::clone(chain), priority).running(&*command);
+        let mut core = self.core(to, Arc::clone(chain), priority).running(&*command);
+        core.clipboard.reports = reports;
         context::start_reads();
         let core = match to {
             Address::Instance(instance) => {

@@ -7,10 +7,11 @@
 //!
 //! The desktop notes each key and pointer button event it sends a
 //! program ([`Inputs::sent`]), with the serial the event carried and
-//! the time it was sent. A paste is served only if the window with the
-//! keyboard had a key or button press in the last [`PASTE_WINDOW`], and
-//! a copy is taken only with the serial of an event the program was
-//! sent in that time. Input a test asks for through
+//! the time it was sent. A paste is served only to the program whose
+//! window has the keyboard, and only if that program had a key or button
+//! press in the last [`PASTE_WINDOW`]; a copy is taken only with the
+//! serial of an event the program was sent in that time. Input is
+//! counted per program, not per window: a program's windows share it. Input a test asks for through
 //! `dukovo_test_input_v1` goes through the same calls as a device's, so
 //! it counts as real input in a test image.
 //!

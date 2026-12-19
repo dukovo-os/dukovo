@@ -377,6 +377,28 @@ fn undo_runs_the_inverses_and_its_change_says_so() {
 }
 
 #[test]
+fn a_closed_windows_model_steps_join_the_window_used_last() {
+    let (mut runtime, library) = notes_app();
+    let first = runtime.open_root(NotesWindow::new(library.clone()));
+    let second = runtime.open_root(NotesWindow::new(library.clone()));
+    let third = runtime.open_root(NotesWindow::new(library.clone()));
+    runtime.run_until_idle();
+    for used in [second, third, first] {
+        runtime.window_used(used);
+    }
+    runtime.send(Address::Instance(first), Box::new(WindowCommand::Add(4)), Origin::Person);
+    runtime.run_until_idle();
+    assert!(matches!(runtime.undo_state(Some(second), false), state if !state.is_available()));
+    runtime.close_root(first);
+    // The third window was used after the second.
+    assert!(!runtime.undo_state(Some(second), false).is_available());
+    assert!(runtime.undo_state(Some(third), false).is_available());
+    assert!(matches!(runtime.undo(Some(third)), Undone::Ran));
+    runtime.run_until_idle();
+    assert!(library.get().notes.is_empty());
+}
+
+#[test]
 fn a_step_whose_inverse_is_its_own_command_is_dropped() {
     let (mut runtime, library) = notes_app();
     runtime.send(to_model(&library), Box::new(NoteCommand::Add(1, "Plans".into())), Origin::Person);

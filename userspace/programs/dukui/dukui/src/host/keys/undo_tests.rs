@@ -21,6 +21,8 @@ enum Board {
     Add,
     Take,
     SetLit(bool),
+    /// Gives the board a rating of stars.
+    Rate(u8),
     /// Takes the last pin away, if there is one.
     Pull,
     /// Puts back a pin that `Pull` took, unless the board was cleared.
@@ -34,6 +36,7 @@ impl Commands for Board {
             Board::Add => "board.add",
             Board::Take => "board.take",
             Board::SetLit(_) => "board.set-lit",
+            Board::Rate(_) => "board.rate",
             Board::Pull => "board.pull",
             Board::Put => "board.put",
             Board::Clear => "board.clear",
@@ -49,6 +52,8 @@ impl Commands for Board {
             Board::Add => "Add Pin",
             Board::Take => "Take Pin",
             Board::SetLit(_) => "Light",
+            Board::Rate(1) => "One Star",
+            Board::Rate(_) => "Two Stars",
             Board::Pull => "Pull Pin",
             Board::Put => "Put Pin",
             Board::Clear => "Clear",
@@ -56,7 +61,10 @@ impl Commands for Board {
     }
 
     fn same_but_value(&self, other: &Board) -> bool {
-        matches!((self, other), (Board::SetLit(_), Board::SetLit(_)))
+        matches!(
+            (self, other),
+            (Board::SetLit(_), Board::SetLit(_)) | (Board::Rate(_), Board::Rate(_))
+        )
     }
 }
 
@@ -74,6 +82,7 @@ impl SetsValue<bool> for Board {
 struct Pins {
     pins: u32,
     lit: bool,
+    stars: u8,
     cleared: bool,
 }
 
@@ -86,6 +95,8 @@ impl Component for Pins {
             toggle(self.lit, Board::SetLit).switch(),
             button(Board::Pull),
             button(Board::Clear),
+            button(Board::Rate(1)),
+            button(Board::Rate(2)),
         ]
         .into_element()
     }
@@ -103,6 +114,10 @@ impl Component for Pins {
             Board::SetLit(lit) => {
                 let before = std::mem::replace(&mut self.lit, lit);
                 cx.undo(Board::SetLit(before));
+            }
+            Board::Rate(stars) => {
+                let before = std::mem::replace(&mut self.stars, stars);
+                cx.undo(Board::Rate(before));
             }
             Board::Pull => {
                 self.pins = self.pins.saturating_sub(1);
@@ -158,6 +173,15 @@ fn a_switch_turned_on_and_off_within_a_second_leaves_no_step() {
     app.advance(Duration::from_millis(300));
     app.click(Role::Switch, "Light");
     assert!(app.undo_names().is_empty());
+}
+
+#[test]
+fn buttons_whose_commands_differ_only_in_their_value_are_a_step_each() {
+    let mut app = TestApp::showing(Pins::default());
+    app.click(Role::Button, "Two Stars");
+    app.click(Role::Button, "One Star");
+    app.click(Role::Button, "Two Stars");
+    assert_eq!(app.undo_names(), ["Undo Two Stars", "Undo One Star", "Undo Two Stars"]);
 }
 
 #[test]

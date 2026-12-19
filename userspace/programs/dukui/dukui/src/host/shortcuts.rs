@@ -40,8 +40,10 @@ impl<P: Platform> WindowHost<P> {
             Shortcut::Released(command) => self.runtime.shortcuts.released(&command),
         };
         let Some((to, command)) = reached else { return };
-        // The window server tells only of keys the person pressed.
-        self.runtime.person_input();
+        // The window server tells only of keys the person pressed, but
+        // not to this window, which may be in the back: windowd holds a
+        // copy or a paste to the window with the keyboard, so the press
+        // is not counted as the window's input.
         let state = self.runtime.state_at(to, &*command);
         if state.is_some_and(|state| !state.is_available()) {
             return;

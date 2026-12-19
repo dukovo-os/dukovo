@@ -262,3 +262,67 @@ fn enter_in_the_shortcuts_window_runs_nothing() {
     app.expect(Role::Dialog, "Keyboard Shortcuts");
     assert!(ran().is_empty());
 }
+
+#[derive(Clone, Debug, PartialEq)]
+enum Shelf {
+    Drop,
+    Take,
+}
+
+impl Commands for Shelf {
+    fn id(&self) -> &'static str {
+        match self {
+            Shelf::Drop => "shelf.drop",
+            Shelf::Take => "shelf.take",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Shelf::Drop => "Drop",
+            Shelf::Take => "Take",
+        }))
+    }
+}
+
+/// A Take button while the shelf holds something, and a Drop button.
+struct ShelfView {
+    held: bool,
+    taken: u32,
+}
+
+impl Component for ShelfView {
+    type Command = Shelf;
+
+    fn view(&self) -> Element<Shelf> {
+        let taken = crate::text(format!("Taken: {}", self.taken)).heading();
+        if self.held {
+            col![taken, button(Shelf::Drop), button(Shelf::Take)].into_element()
+        } else {
+            col![taken, button(Shelf::Drop)].into_element()
+        }
+    }
+
+    fn run(&mut self, command: Shelf, _cx: &mut Cx<ShelfView>) {
+        match command {
+            Shelf::Drop => self.held = false,
+            Shelf::Take => self.taken += 1,
+        }
+    }
+}
+
+#[test]
+fn an_entry_whose_command_left_the_view_while_the_palette_was_open_runs_nothing() {
+    let mut app = TestApp::showing(ShelfView { held: true, taken: 0 });
+    open(&mut app);
+    type_in(&mut app, "take");
+    app.expect(Role::ListItem, "Take");
+    // The app drops the shelf's thing while the palette is open.
+    app.send_as(Shelf::Drop, Origin::App);
+    app.press("Enter");
+    app.expect(Role::Heading, "Taken: 0");
+}

@@ -50,6 +50,21 @@ pub(super) struct Pointer {
 }
 
 impl Pointer {
+    /// The widgets a press went to, and the cancel they are owed, when
+    /// the pointer left with a button down, as `left` tells. A pointer
+    /// leaves mid-press only when something took it (a window move, a
+    /// grab), so its release never comes: the press ends here, and the
+    /// next press goes where the pointer is (section 16.3).
+    fn cancel(&mut self, left: &Event) -> Option<(Vec<Vec<usize>>, Event)> {
+        let Event::Pointer(left) = left else { return None };
+        let chain = self.pressed.take()?;
+        self.held.clear();
+        let time = std::time::Duration::from_micros(left.time());
+        let cancel = Pointing::builder(left.kind(), PointerPhase::Cancel, left.position(), time)
+            .of_pointer(left.pointer());
+        Some((chain, Event::Pointer(cancel)))
+    }
+
     /// `event` with what the platform leaves out: every button held, and
     /// for a move, the place reported and the one the pointer will most
     /// likely be at when the frame shows (section 16.3).
@@ -129,7 +144,11 @@ impl<P: Platform> WindowHost<P> {
         let mut sent = Vec::new();
         let dispatched = match event.kind {
             PointerKind::Leave => {
-                sent = self.hover(Vec::new(), event);
+                sent =
+                    self.pointer.cancel(&widget_event).map_or_else(Vec::new, |(chain, cancel)| {
+                        self.tree.deliver(&chain, &cancel).sent
+                    });
+                sent.extend(self.hover(Vec::new(), event));
                 None
             }
             PointerKind::Scroll { .. } => {
@@ -221,19 +240,12 @@ impl<P: Platform> WindowHost<P> {
     /// Sends the commands widgets sent, each with the path of its widget,
     /// runs them in a batch, and shows the view they leave.
     pub(super) fn send(&mut self, sent: &[(Vec<usize>, Act)]) {
-        self.send_by(sent, true);
-    }
-
-    /// [`WindowHost::send`], of commands a control sent when `by_control`,
-    /// whose undo steps merge while the person keeps editing, or else of
-    /// commands a key, the palette or the reader reached.
-    pub(super) fn send_by(&mut self, sent: &[(Vec<usize>, Act)], by_control: bool) {
         let Some(view) = self.view.clone() else { return };
         if sent.is_empty() {
             return;
         }
         for (path, act) in sent {
-            self.runtime.send_act_by(self.root, &view, path, act, Origin::Person, by_control);
+            self.runtime.send_act_by(self.root, &view, path, act, Origin::Person, act.edit);
         }
         let ran = self.runtime.run_batch();
         self.show_view(ran);

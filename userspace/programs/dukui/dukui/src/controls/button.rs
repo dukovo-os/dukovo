@@ -106,7 +106,7 @@ impl<C, G: Commands> Button<C, G> {
 impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
     fn into_element(self) -> Element<C> {
         let kind = ButtonKind {
-            act: Act { command: Rc::new(self.command), route: C::route() },
+            act: Act::new(Rc::new(self.command), C::route()),
             primary: self.primary,
             icon_only: self.icon_only,
             badge: self.badge,
