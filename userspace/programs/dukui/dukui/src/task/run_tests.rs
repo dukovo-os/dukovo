@@ -336,6 +336,37 @@ fn the_undo_of_a_step_done_in_a_task_can_be_redone_and_undone_again() {
     assert!(jobs.get().items.contains(&5));
 }
 
+/// A window that shows nothing and does nothing.
+struct Still;
+
+impl Component for Still {
+    type Command = ViewerCommand;
+
+    fn view(&self) -> Element<ViewerCommand> {
+        Element::empty()
+    }
+
+    fn run(&mut self, _: ViewerCommand, _: &mut Cx<Still>) {}
+}
+
+#[test]
+fn a_redo_step_waiting_on_its_task_outlives_a_window_closing() {
+    let (mut runtime, jobs) = jobs();
+    let window = runtime.open_root(Still);
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
+    send(&mut runtime, &jobs, JobCommand::Delete(5));
+    runtime.settle();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    // The undo runs, and its task's result has yet to record the redo
+    // when the window closes.
+    runtime.run_batch();
+    runtime.close_root(window);
+    runtime.settle();
+    assert!(matches!(runtime.redo(None), Undone::Ran));
+    runtime.settle();
+    assert!(!jobs.get().items.contains(&5));
+}
+
 #[test]
 fn a_task_takes_its_chain_s_priority_or_the_one_it_asks() {
     let (mut runtime, jobs) = jobs();

@@ -386,13 +386,19 @@ fn a_closed_windows_model_steps_join_the_window_used_last() {
     for used in [second, third, first] {
         runtime.window_used(used);
     }
-    runtime.send(Address::Instance(first), Box::new(WindowCommand::Add(4)), Origin::Person);
+    for note in [4, 5] {
+        runtime.send(Address::Instance(first), Box::new(WindowCommand::Add(note)), Origin::Person);
+        runtime.run_until_idle();
+    }
+    assert!(matches!(runtime.undo(Some(first)), Undone::Ran));
     runtime.run_until_idle();
-    assert!(matches!(runtime.undo_state(Some(second), false), state if !state.is_available()));
-    runtime.close_root(first);
-    // The third window was used after the second.
     assert!(!runtime.undo_state(Some(second), false).is_available());
-    assert!(runtime.undo_state(Some(third), false).is_available());
+    runtime.close_root(first);
+    // The third window was used after the second, and takes both ways'
+    // steps.
+    assert!(!runtime.undo_state(Some(second), false).is_available());
+    assert!(!runtime.undo_state(Some(second), true).is_available());
+    assert!(runtime.undo_state(Some(third), true).is_available());
     assert!(matches!(runtime.undo(Some(third)), Undone::Ran));
     runtime.run_until_idle();
     assert!(library.get().notes.is_empty());

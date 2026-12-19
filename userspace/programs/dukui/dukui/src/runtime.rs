@@ -197,6 +197,12 @@ pub(crate) struct Queued {
     /// chain failed, since what they report happened; a chain that failed
     /// drops only the commands its commands asked for next.
     reports: bool,
+    /// Whether a command that reports sent it, or one such a command sent
+    /// on: the person asked for none of these, so like the report itself
+    /// it pastes nothing, and copies only a moment after the person's
+    /// input (section 16.5). Unlike `reports`, it does not keep the
+    /// command running after its chain failed.
+    after_report: bool,
     /// The priority it passes on to the tasks its `run` spawns: the one
     /// of the task whose work it continues, or else its chain's.
     priority: Option<Priority>,
@@ -257,6 +263,7 @@ impl Queued {
             undo: false,
             then: None,
             reports: false,
+            after_report: false,
             priority: None,
             joins: None,
             by_control: false,
@@ -1199,7 +1206,10 @@ impl Runtime {
         queue: &mut VecDeque<Queued>,
         step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
     ) {
-        let Queued { to, command, chain, window, undo, then, priority, reports, .. } = item;
+        let Queued {
+            to, command, chain, window, undo, then, priority, reports, after_report, ..
+        } = item;
+        let reported = reports || after_report;
         // `view` commands record nothing (section 9.5), so their tasks
         // hold no step open either.
         let view = command.attributes().view;
@@ -1210,7 +1220,7 @@ impl Runtime {
             Address::Model(_) => None,
         };
         let heard = on_command.as_ref().map(|_| command.clone_command());
-        let Some((core, reads)) = self.call_run(to, id, command, &chain, priority, reports) else {
+        let Some((core, reads)) = self.call_run(to, id, command, &chain, priority, reported) else {
             log::debug(format_args!(
                 "{id} is dropped: its part is no longer where its holder keeps it"
             ));
@@ -1282,6 +1292,7 @@ impl Runtime {
             window,
             // What an undo forwards is part of the undo.
             undo,
+            after_report: reported,
             priority,
             ..Queued::new(to, command, Arc::clone(&chain))
         };
@@ -1851,7 +1862,7 @@ impl Runtime {
             step.inverses.retain(|(to, _)| *to != gone);
         }
         self.history.retain(|step| !step.inverses.is_empty() || step.open > 0);
-        self.redo.retain(|step| !step.inverses.is_empty());
+        self.redo.retain(|step| !step.inverses.is_empty() || step.open > 0);
     }
 
     // Step 3: views.

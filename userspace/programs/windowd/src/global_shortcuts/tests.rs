@@ -698,8 +698,9 @@ fn only_the_primary_button_chooses_and_a_second_press_stays_the_cards() {
     // The left button, pressed off the card while the right is held,
     // is the card's too, and neither chooses.
     assert!(rig.shortcuts.press(Point::from((1.0, 1.0)), BTN_LEFT));
-    assert!(rig.shortcuts.release(&rig.dress, allow, BTN_LEFT));
     assert!(rig.shortcuts.release(&rig.dress, allow, BTN_RIGHT));
+    // The left button's release, after the right's, is the card's still.
+    assert!(rig.shortcuts.release(&rig.dress, allow, BTN_LEFT));
     rig.flush();
     assert_eq!(notes.heard(), vec![]);
     assert_eq!(rig.shortcuts.asking.len(), 1);

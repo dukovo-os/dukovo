@@ -116,20 +116,25 @@ impl<P: Platform> WindowHost<P> {
         let paths: Vec<Vec<usize>> =
             self.keys.access.iter().map(|(_, path)| path.clone()).collect();
         self.tree.show_access_keys(alt, &paths);
-        if self.palette_key(key) {
+        // A key a sequence took is its own until it comes up, the palette
+        // it may have opened notwithstanding: its repeats and its release
+        // go nowhere.
+        if let Some(at) = self.keys.taken.iter().position(|taken| *taken == code) {
+            if !key.pressed {
+                self.keys.taken.swap_remove(at);
+            }
             return;
         }
-        if !key.pressed
-            && let Some(at) = self.keys.taken.iter().position(|taken| *taken == code)
-        {
-            self.keys.taken.swap_remove(at);
+        if self.palette_key(key) {
             return;
         }
         let begins = key.pressed && !is_modifier(&key.key);
         if begins && self.keys.pending.is_some() {
-            // The key after a sequence's first chord only finishes one.
+            // The key after a sequence's first chord only finishes one. A
+            // repeat of the first chord, whose press the widgets were
+            // sent, is not taken.
             self.shortcut(key);
-            if !self.keys.taken.contains(&code) {
+            if !key.repeat {
                 self.keys.taken.push(code);
             }
             return;

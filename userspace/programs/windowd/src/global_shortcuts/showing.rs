@@ -30,6 +30,9 @@ pub struct Showing {
     /// A press that began on the card, and the button it began on: the
     /// release must be on that button for it to be chosen.
     down: Option<(u16, Option<Choice>)>,
+    /// The other buttons pressed while that press was held, which are
+    /// the card's until they come up.
+    also: Vec<u16>,
 }
 
 impl Showing {
@@ -43,6 +46,7 @@ impl Showing {
             picture: Picture::default(),
             hot: None,
             down: None,
+            also: Vec::new(),
         };
         showing.draw(dress, card);
         showing
@@ -93,6 +97,7 @@ impl Showing {
     /// began on it is held. Only the primary button chooses.
     pub fn press(&mut self, at: Point<f64, Logical>, code: u16) -> bool {
         if self.down.is_some() {
+            self.also.push(code);
             return true;
         }
         let on_card = self.area().to_f64().contains(at);
@@ -106,14 +111,16 @@ impl Showing {
     /// whether the press was the card's, which the window beneath is not
     /// given the release of.
     pub fn release(&mut self, at: Point<f64, Logical>, code: u16) -> (bool, Option<Choice>) {
+        if let Some(at) = self.also.iter().position(|also| *also == code) {
+            self.also.swap_remove(at);
+            return (true, None);
+        }
         match self.down {
-            None => (false, None),
             Some((pressed, choice)) if pressed == code => {
                 self.down = None;
                 (true, choice.filter(|down| self.button_at(at) == Some(*down)))
             }
-            // Another button that went down while this one was held.
-            Some(_) => (true, None),
+            _ => (false, None),
         }
     }
 }

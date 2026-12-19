@@ -181,3 +181,61 @@ fn cx_focus_moves_the_focus_to_the_named_element() {
     assert_eq!(ran(), [Pad::Clear]);
     assert_eq!(focused(&mut app).as_deref(), Some("Mark"));
 }
+
+#[derive(Clone, Debug, PartialEq)]
+enum Pair {
+    Begun,
+    Single,
+}
+
+impl Commands for Pair {
+    fn id(&self) -> &'static str {
+        match self {
+            Pair::Begun => "pair.begun",
+            Pair::Single => "pair.single",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            Pair::Begun => Attributes::new().shortcuts(&["Ctrl+J Ctrl+X"]),
+            Pair::Single => Attributes::new().shortcuts(&["Ctrl+J"]),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Pair::Begun => "Begun",
+            Pair::Single => "Single",
+        }))
+    }
+}
+
+/// A sequence's button, which has the focus, and further on a button
+/// whose one chord is the sequence's first.
+struct PairView {
+    ran: Vec<Pair>,
+}
+
+impl Component for PairView {
+    type Command = Pair;
+
+    fn view(&self) -> Element<Pair> {
+        let ran = format!("Ran: {:?}", self.ran);
+        col![button(Pair::Begun), button(Pair::Single), crate::text(ran).heading()].into_element()
+    }
+
+    fn run(&mut self, command: Pair, _: &mut Cx<PairView>) {
+        self.ran.push(command);
+    }
+}
+
+#[test]
+fn a_nearer_sequence_wins_over_a_farther_single_chord_that_begins_it() {
+    let mut app = TestApp::showing(PairView { ran: Vec::new() });
+    assert_eq!(focused(&mut app).as_deref(), Some("Begun"));
+    app.press("Ctrl+J");
+    app.expect(crate::access::Role::Heading, "Ran: []");
+    app.press("Ctrl+X");
+    app.expect(crate::access::Role::Heading, "Ran: [Begun]");
+}

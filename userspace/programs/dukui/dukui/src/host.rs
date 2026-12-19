@@ -473,8 +473,9 @@ impl<P: Platform> WindowHost<P> {
     fn lay_out(&mut self) {
         let text_size = self.tree.env().text_size;
         let logical = |points: u32| f64::from(points) / text_size;
-        let relaid = self.tree.needs_layout();
-        self.tree.layout(geometry::Size::new(logical(self.size.width), logical(self.size.height)));
+        let relaid = self
+            .tree
+            .layout(geometry::Size::new(logical(self.size.width), logical(self.size.height)));
         // What shows may have changed, and access keys go only to the
         // buttons that show.
         if (relaid || std::mem::take(&mut self.keys.access_due))

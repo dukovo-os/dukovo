@@ -425,8 +425,9 @@ impl Shortcuts {
             return self.refuse(id, command, reason);
         }
         // An app's cards wait no deeper than the commands it may propose
-        // for, however many objects it binds: more is refused, and
-        // nothing is kept of it.
+        // for, however many objects it binds: more is refused as the
+        // person's refusal, the one reason that says nothing of the key,
+        // and nothing is kept of it.
         if self.asking.iter().filter(|asked| asked.bundle == bundle).count() >= COMMANDS_MOST {
             return self.refuse(id, command, Reason::Declined);
         }

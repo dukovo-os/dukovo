@@ -38,6 +38,9 @@ enum NoteCommand {
     PasteNow,
     /// Pastes in the result of a task it spawns.
     PasteAfterWork,
+    /// Spawns a task whose result runs `PasteNow` next.
+    PasteWhenWorked,
+    Worked,
     Pasted(Pasted),
 }
 
@@ -53,6 +56,8 @@ impl Commands for NoteCommand {
             NoteCommand::PasteSoon => "note.paste-soon",
             NoteCommand::PasteNow => "note.paste-now",
             NoteCommand::PasteAfterWork => "note.paste-after-work",
+            NoteCommand::PasteWhenWorked => "note.paste-when-worked",
+            NoteCommand::Worked => "note.worked",
             NoteCommand::Pasted(_) => "note.pasted",
         }
     }
@@ -78,6 +83,8 @@ impl Commands for NoteCommand {
             NoteCommand::CopySoon => "Copy Soon",
             NoteCommand::PasteSoon => "Paste Soon",
             NoteCommand::PasteAfterWork => "Paste After Work",
+            NoteCommand::PasteWhenWorked => "Paste When Worked",
+            NoteCommand::Worked => "Worked",
             NoteCommand::CopyNow | NoteCommand::PasteNow | NoteCommand::Pasted(_) => return None,
         }))
     }
@@ -122,6 +129,7 @@ impl Component for Note {
             button(NoteCommand::CopySoon),
             button(NoteCommand::PasteSoon),
             button(NoteCommand::PasteAfterWork),
+            button(NoteCommand::PasteWhenWorked),
         ]
     }
 
@@ -145,6 +153,10 @@ impl Component for Note {
             NoteCommand::PasteAfterWork => {
                 cx.spawn_compute(|| (), |()| NoteCommand::PasteNow);
             }
+            NoteCommand::PasteWhenWorked => {
+                cx.spawn_compute(|| (), |()| NoteCommand::Worked);
+            }
+            NoteCommand::Worked => cx.run_next(NoteCommand::PasteNow),
             NoteCommand::Pasted(carried) => {
                 let ended =
                     carried.into_inner().map(|data| data.as_text().unwrap_or("").to_owned());
@@ -261,6 +273,25 @@ fn the_standard_paste_in_a_clients_chain_is_not_asked_for() {
     let mut app = app("mine");
     app.set_clipboard(&ClipboardData::text("someone else's"));
     send_as(&mut app, NoteCommand::Paste, Origin::client("Terminal"));
+    app.expect(Role::Heading, "Note: mine");
+    app.expect(Role::Heading, "Last: NotAsked");
+}
+
+#[test]
+fn a_paste_a_tasks_result_runs_next_is_not_asked_for() {
+    let mut app = app("mine");
+    app.set_clipboard(&ClipboardData::text("someone else's"));
+    app.click(Role::Button, "Paste When Worked");
+    app.settle();
+    app.expect(Role::Heading, "Note: mine");
+    app.expect(Role::Heading, "Last: NotAsked");
+}
+
+#[test]
+fn the_standard_paste_in_the_apps_own_chain_with_no_input_is_not_asked_for() {
+    let mut app = app("mine");
+    app.set_clipboard(&ClipboardData::text("someone else's"));
+    send_as(&mut app, NoteCommand::Paste, Origin::App);
     app.expect(Role::Heading, "Note: mine");
     app.expect(Role::Heading, "Last: NotAsked");
 }

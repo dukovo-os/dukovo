@@ -196,11 +196,13 @@ impl WindowTree {
         self.root.as_ref().is_some_and(|root| root.dirty.paint)
     }
 
-    /// Lays the window out at `size` logical pixels.
-    pub(crate) fn layout(&mut self, size: Size) {
-        let Some(root) = &mut self.root else { return };
+    /// Lays the window out at `size` logical pixels. Returns whether it
+    /// was laid out anew, as after a change or at another size, which may
+    /// show other nodes.
+    pub(crate) fn layout(&mut self, size: Size) -> bool {
+        let Some(root) = &mut self.root else { return false };
         if !root.dirty.layout && size == self.size {
-            return;
+            return false;
         }
         self.size = size;
         self.pass += 1;
@@ -212,6 +214,7 @@ impl WindowTree {
         root.laid.relative = place;
         root.laid.placed = true;
         pass::settle(root, place, self.env.device_scale(), self.env.direction);
+        true
     }
 
     /// Records the window, its ground and its widgets, into a scene at the
