@@ -10,7 +10,6 @@
 
 use std::cell::RefCell;
 
-use crate::access::Role;
 use crate::command::{Keyed, KeyedMake};
 use crate::element::{Element, IntoElement};
 use crate::testing::TestApp;
