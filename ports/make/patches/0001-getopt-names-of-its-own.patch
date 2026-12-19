@@ -1,0 +1,39 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Renames make's getopt on Radix to rpl_getopt, rpl_optind and the rest,
+as gnulib names the getopt it puts in place of a C library's. ob links
+programs with the C library statically, and the object files make takes
+from it for other functions define getopt, optind, optarg, opterr and
+optopt as well, so the link stops on symbols defined twice. make keeps
+its own getopt rather than the C library's: it asks for its arguments
+in order, with "-" at the start of its option string, so that a goal or
+a variable named before an option still counts, and the C library's
+getopt passes over them. Elsewhere nothing changes: with glibc, whose
+getopt hands arguments back in order, make's getopt.c and getopt1.c
+leave their code out.
+
+--- a/src/getopt.h
++++ b/src/getopt.h
+@@ -19,6 +19,21 @@
+ #ifndef _GETOPT_H
+ #define _GETOPT_H 1
+ 
++/* On Radix, gives make's getopt names of its own, as gnulib names the
++   getopt it puts in place of a C library's. mlibc has a getopt too,
++   under the same names, in object files make links in for other
++   functions. With glibc, getopt.c and getopt1.c leave their code out
++   and make uses glibc's.  */
++#ifdef __radix__
++#define optarg rpl_optarg
++#define optind rpl_optind
++#define opterr rpl_opterr
++#define optopt rpl_optopt
++#define getopt rpl_getopt
++#define getopt_long rpl_getopt_long
++#define getopt_long_only rpl_getopt_long_only
++#endif
++
+ #ifdef	__cplusplus
+ extern "C" {
+ #endif

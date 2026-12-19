@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Make (ADR 0086), which builds a program's files from the rules in
+# its Makefile: a bundle of the Dukovo catalog, not of the image (ADR
+# 0370). The release archive holds the generated configure script and
+# the manual page, so that neither Autoconf nor help2man is needed to
+# build it. Make is under the GPL 3 or later, and the files it builds in
+# from gnulib and the GNU C Library are under the LGPL or the GPL, which
+# that license covers.
+# Its command runs with the access of whoever runs it, as command-line
+# tools do.
+name = "make"
+version = "4.4.1"
+summary = "GNU Make, which builds files from the rules in a Makefile"
+license = "GPL-3.0-or-later"
+homepage = "https://www.gnu.org/software/make/"
+depends = ["mlibc"]
+notices = ["COPYING"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz"
+sha256 = "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3"
+mirrors = ["https://mirrors.kernel.org/gnu/make/make-4.4.1.tar.gz"]
+
+[upstream]
+git = "https://git.savannah.gnu.org/git/make.git"
+tag = "4.4.1"
+
+[bundle]
+id = "org.gnu.make"
+name = "make"
+commands = ["make"]
+links = ["mlibc"]

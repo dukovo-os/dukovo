@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Make from the catalog: the bundle installs from nothing and its
+# program starts on the lab machine's C library, as the version it prints
+# says. It runs by its path, so that no question is asked. A recipe runs
+# through the system's shell, and make makes the goal named before its
+# options, not the first rule, which fails, running the goal's two
+# prerequisites' recipes at once.
+about = "GNU Make from the catalog installs and runs: its program prints its version, runs a recipe through the system's shell, and makes the goal named before its options, running its two prerequisites' recipes at once"
+time = "2m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.make {machine} {machine-port:22}"
+expect = "copied: org.gnu.make"
+# From nothing: a run before may have left it installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.make > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.make.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.make"
+[[step]]
+run = "/applications/make/bin/make --version"
+expect = "GNU Make 4.4.1"
+[[step]]
+run = "sh -c '/applications/make/bin/make -f /dev/null --eval \"all: ; @echo made-by-make\"'"
+expect = "made-by-make"
+[[step]]
+run = "sh -c '/applications/make/bin/make -f /dev/null both -j2 --eval \"all: ; @false\" --eval \"both: one two\" --eval \"one: ; @echo made-one\" --eval \"two: ; @echo made-two\"'"
+expect = ["made-one", "made-two"]
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.make"
+root = true
+expect = "removed org.gnu.make"
