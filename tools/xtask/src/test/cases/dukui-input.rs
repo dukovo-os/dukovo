@@ -27,7 +27,7 @@
 //!
 //! A global shortcut is an app's, by its bundle ID, and these programs
 //! run from the disk, not as bundles: the window server's unit tests and
-//! `TestApp`'s hold shortcuts to their rules until apps start by
+//! those of `TestApp` hold shortcuts to their rules until apps start by
 //! activation (docs/deferred.md).
 
 use super::super::*;
