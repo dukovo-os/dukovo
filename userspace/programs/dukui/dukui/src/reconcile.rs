@@ -27,6 +27,9 @@ use crate::window_tree::pass::Laid;
 
 /// A widget as the last view left it, with where the last layout put it.
 pub(crate) struct Retained {
+    /// A number no other node of the app's windows has had, which the
+    /// node keeps while later views match it: what the focus follows.
+    pub(crate) serial: u64,
     identity: Identity,
     key: Option<ElementKey>,
     target: Option<u64>,
@@ -64,6 +67,7 @@ pub(crate) struct Retained {
 impl Retained {
     fn new(node: &Node) -> Retained {
         Retained {
+            serial: next_serial(),
             identity: identity(node),
             key: node.key.clone(),
             target: target(node),
@@ -92,6 +96,14 @@ impl fmt::Debug for Retained {
             .field("children", &self.children)
             .finish_non_exhaustive()
     }
+}
+
+/// A new node's serial.
+fn next_serial() -> u64 {
+    thread_local! {
+        static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    }
+    NEXT.with(|next| next.replace(next.get() + 1))
 }
 
 /// What a node must be to take an old node's place.

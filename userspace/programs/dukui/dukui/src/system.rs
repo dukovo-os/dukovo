@@ -13,6 +13,8 @@
 //! [`Feature::SeveralWindows`]. Once the launch PR tracks system values, a
 //! view that reads an answer is rebuilt when it changes.
 
+pub use crate::clipboard::current as clipboard;
+
 use std::collections::BTreeMap;
 use std::sync::{PoisonError, RwLock};
 

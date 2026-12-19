@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use fluent_syntax::ast;
 
+use super::keys;
 use super::write::{OtherFile, render};
 use super::{ArgSchema, FORMAT, GroupSchema, TypeRef};
 
@@ -99,6 +100,7 @@ fn verify(
         .collect();
     problems.extend(group.types.clashes().map(str::to_owned));
     problems.extend(shared_names(group));
+    problems.extend(key_problems(group));
     problems.extend(fluent_problems(manifest_dir, group));
     if !problems.is_empty() {
         return Err(problems.join("\n"));
@@ -135,6 +137,33 @@ fn shared_names(group: &GroupSchema) -> Vec<String> {
                  ID. Give one another name with `id = \"..\"`.",
                 group.prefix
             ));
+        }
+    }
+    problems
+}
+
+/// The shortcuts and controller buttons of `group`'s commands that the
+/// derive would refuse, for a group written by hand or by a language's
+/// own tool that never met the derive.
+fn key_problems(group: &GroupSchema) -> Vec<String> {
+    let mut problems = Vec::new();
+    for command in &group.commands {
+        let id = format!("{}.{}", group.prefix, command.name);
+        let ordinary = command.shortcuts.iter().chain(&command.binds);
+        for written in ordinary {
+            if let Err(why) = super::shortcut::parse_sequence(written) {
+                problems.push(format!("`{id}`: {why}"));
+            }
+        }
+        if let Some(written) = &command.global_shortcut
+            && let Err(why) = keys::global_shortcut(written)
+        {
+            problems.push(format!("`{id}`: {why}"));
+        }
+        for written in &command.gamepad {
+            if let Err(why) = keys::gamepad(written) {
+                problems.push(format!("`{id}`: {why}"));
+            }
         }
     }
     problems
@@ -571,6 +600,62 @@ mod tests {
             );
         }
         assert!(!dir.path().join("commands").exists());
+    }
+
+    fn refused_keys(command: CommandSchema) -> String {
+        let dir = Scratch::new("keys").with_messages();
+        let group = GroupSchema { commands: vec![command], ..note_group() };
+        let report = verify(dir.path(), &group, PLAIN).expect_err("the keys are refused");
+        assert!(!dir.path().join("commands").exists(), "nothing is written for a refusal");
+        report
+    }
+
+    #[test]
+    fn a_gamepad_name_outside_the_standard_layout_is_refused() {
+        let report =
+            refused_keys(CommandSchema { gamepad: vec!["Cross".into()], ..command("talk") });
+        assert!(
+            report.starts_with("`note.talk`: Gamepad binding `Cross` names `Cross`"),
+            "{report}"
+        );
+        assert!(report.contains("DpadUp"), "the names are listed: {report}");
+        let report =
+            refused_keys(CommandSchema { gamepad: vec!["South".into()], ..command("talk") });
+        assert!(report.contains("does the same in every app"), "{report}");
+    }
+
+    #[test]
+    fn a_global_shortcut_that_does_not_read_or_holds_no_modifier_is_refused() {
+        let global = |written: &str| {
+            refused_keys(CommandSchema { global_shortcut: Some(written.into()), ..command("talk") })
+        };
+        assert!(global("Ctrl+Sve").contains("`note.talk`: Shortcut `Ctrl+Sve` names no key"));
+        assert!(global("F9").contains("holds none of Ctrl, Alt or Super"));
+        assert!(global("Shift+F9").contains("taken from every app"));
+        assert!(global("Ctrl+Alt+A Ctrl+B").contains("is a sequence of two chords"));
+    }
+
+    #[test]
+    fn a_shortcut_of_three_chords_is_refused() {
+        let report = refused_keys(CommandSchema {
+            shortcuts: vec!["Ctrl+K Ctrl+C Ctrl+D".into()],
+            ..command("talk")
+        });
+        assert!(report.contains("presses 3 chords one after another"), "{report}");
+    }
+
+    #[test]
+    fn keys_that_read_pass_the_check() {
+        let dir = Scratch::new("keys-pass").with_messages();
+        let talk = CommandSchema {
+            shortcuts: vec!["Ctrl+K Ctrl+C".into()],
+            global_shortcut: Some("Super+Space".into()),
+            gamepad: vec!["RightTrigger+RightStick".into(), "Misc".into()],
+            binds: vec!["Ctrl+1".into()],
+            ..command("talk")
+        };
+        let group = GroupSchema { commands: vec![talk], ..note_group() };
+        verify(dir.path(), &group, PLAIN).expect("readable keys are recorded");
     }
 
     #[test]

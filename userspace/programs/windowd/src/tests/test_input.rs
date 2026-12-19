@@ -608,3 +608,22 @@ fn the_driver_finds_a_control_by_role_and_name_and_says_where_it_is() {
     world.settle();
     assert_eq!(world.desktop.pointer_at(), (x, y));
 }
+
+#[test]
+fn input_a_test_asked_for_lets_the_window_paste_and_copy() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, (320, 200), 7);
+    world.ask(&program, |client| client.use_clipboard().unwrap());
+    let tester = start(&mut world);
+    // The program copies with the serial of the key the test typed.
+    send(&mut world, &tester, |driver| driver.input().type_text("a").unwrap()).unwrap();
+    keys(&mut world, &program, KEY_A);
+    world.ask(&program, |client| client.copy("typed for").unwrap());
+    let kinds = |heard: &Heard| matches!(heard, Heard::Clipboard(Some(_))).then_some(());
+    world.ask(&program, move |client| client.wait(PATIENCE, kinds).unwrap());
+    // And pastes it within the second after another key.
+    send(&mut world, &tester, |driver| driver.input().type_text("a").unwrap()).unwrap();
+    keys(&mut world, &program, KEY_A);
+    assert_eq!(world.pastes_as_is(&program).as_deref(), Some("typed for"));
+}

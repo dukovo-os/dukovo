@@ -32,6 +32,7 @@ use window_frame::theme::{self, Chosen, Scheme};
 use window_pointers::Colour;
 use window_protocols::look::{Measurement, Temperature};
 
+use crate::global_shortcuts::{self, Kept};
 use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
 use crate::mouse_keys;
 use window_frame::filter::Kind;
@@ -613,6 +614,9 @@ pub struct Settings {
     pub session: Locking,
     /// What is set of the touchpads and the pointing sticks.
     pub pads: Pads,
+    /// The shortcuts that work from anywhere that the person allowed
+    /// or refused, by bundle ID and command ID.
+    pub global_shortcuts: Kept,
 }
 
 impl Default for Settings {
@@ -634,6 +638,7 @@ impl Default for Settings {
             keys: Keys::default(),
             session: Locking::default(),
             pads: Pads::default(),
+            global_shortcuts: Kept::new(),
         }
     }
 }
@@ -783,6 +788,35 @@ impl Reading<'_> {
         }
     }
 
+    /// `value`, which is to be an object of bundles' IDs and, for
+    /// each, an object of commands' IDs and the key the person chose
+    /// for the command, or no text for a shortcut they did not allow,
+    /// which is laid over `kept`.
+    fn lay_global_shortcuts(&mut self, value: &Value, kept: &mut Kept) {
+        let Some(bundles) = self.object(global_shortcuts::GROUP, value) else { return };
+        for (bundle, value) in bundles {
+            let key = format!("{}.{bundle}", global_shortcuts::GROUP);
+            let Some(commands) = self.object(&key, value) else { continue };
+            for (command, value) in commands {
+                let key = format!("{key}.{command}");
+                match value
+                    .as_str()
+                    .filter(|text| text.is_empty() || global_shortcuts::is_key(text))
+                {
+                    Some(text) => {
+                        kept.entry(bundle.clone())
+                            .or_default()
+                            .insert(command.clone(), text.to_owned());
+                    }
+                    None => self.complain(
+                        &key,
+                        format_args!("is {value}, not a key such as \"Ctrl+Alt+Space\" or \"\""),
+                    ),
+                }
+            }
+        }
+    }
+
     /// `value`, which is to be a list of applications' names.
     fn names(&mut self, key: &str, value: &Value) -> Vec<String> {
         let Some(list) = value.as_array() else {
@@ -821,6 +855,10 @@ impl Settings {
                 }
                 "layouts" => {
                     self.screens.lay_layouts(&mut reading, value);
+                    continue;
+                }
+                global_shortcuts::GROUP => {
+                    reading.lay_global_shortcuts(value, &mut self.global_shortcuts);
                     continue;
                 }
                 // `desktop --signed-in` reads it, from the person's
@@ -1297,8 +1335,9 @@ pub struct Choice {
     /// The entry of the group it is in, where a group is of entries:
     /// a screen's name in `screens`.
     pub entry: Option<String>,
-    /// Its key in the group or in the entry, as `on`.
-    pub key: &'static str,
+    /// Its key in the group or in the entry, as `on`; a command's ID in
+    /// the entries of `global_shortcuts`.
+    pub key: String,
     /// What it is now.
     pub value: Value,
 }
@@ -1306,7 +1345,7 @@ pub struct Choice {
 impl Choice {
     /// The setting `key` of `group` is `value` now.
     pub fn of(group: &'static str, key: &'static str, value: impl Into<Value>) -> Choice {
-        Choice { group, entry: None, key, value: value.into() }
+        Choice { group, entry: None, key: key.to_owned(), value: value.into() }
     }
 
     /// The setting's name, as a mistake in it is named.
@@ -1340,7 +1379,7 @@ pub fn with_choice(text: Option<&str>, choice: &Choice) -> Result<String, String
         let inner = within.entry(part).or_insert_with(|| Value::Object(Map::new()));
         within = inner.as_object_mut().ok_or_else(|| format!("`{named}` is not an object"))?;
     }
-    within.insert(choice.key.to_owned(), choice.value.clone());
+    within.insert(choice.key.clone(), choice.value.clone());
     let mut text = serde_json::to_string_pretty(&root).map_err(|err| err.to_string())?;
     text.push('\n');
     Ok(text)
@@ -1721,6 +1760,54 @@ mod tests {
         );
         let wrong = with_choice(Some(r#"{ "screens": { "DEL U2720Q": [] } }"#), &scale);
         assert_eq!(wrong.unwrap_err(), "`screens.DEL U2720Q` is not an object");
+    }
+
+    #[test]
+    fn the_shortcuts_the_person_allowed_or_refused_are_read_by_bundle_and_command() {
+        let text = r#"{ "global_shortcuts": {
+            "org.example.notes": { "quick": "Ctrl+Alt+N", "talk": "" },
+            "org.example.mail": { "compose": "ctrl+alt+m" } } }"#;
+        let (settings, wrong) = laid(&[text]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        let notes = &settings.global_shortcuts["org.example.notes"];
+        assert_eq!(notes["quick"], "Ctrl+Alt+N");
+        assert_eq!(notes["talk"], "");
+        assert_eq!(settings.global_shortcuts["org.example.mail"]["compose"], "ctrl+alt+m");
+    }
+
+    #[test]
+    fn a_shortcut_that_is_no_key_is_said_and_left_out_and_the_person_s_file_wins() {
+        let system =
+            r#"{ "global_shortcuts": { "a.b": { "one": "Ctrl+Alt+O", "two": "Ctrl+Alt+W" } } }"#;
+        let personal =
+            r#"{ "global_shortcuts": { "a.b": { "one": "Hyper+O", "two": "" }, "c.d": 3 } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert_eq!(
+            wrong,
+            [
+                "personal: `global_shortcuts.a.b.one` is \"Hyper+O\", not a key such as \
+                 \"Ctrl+Alt+Space\" or \"\"",
+                "personal: `global_shortcuts.c.d` is not an object",
+            ]
+        );
+        assert_eq!(settings.global_shortcuts["a.b"]["one"], "Ctrl+Alt+O");
+        assert_eq!(settings.global_shortcuts["a.b"]["two"], "");
+    }
+
+    #[test]
+    fn a_shortcut_the_person_chose_is_kept_in_its_bundle_s_entry_beside_what_else_it_has() {
+        let choice = Choice {
+            entry: Some("a.b".into()),
+            key: "quick".into(),
+            ..Choice::of("global_shortcuts", "", "Ctrl+Alt+N")
+        };
+        assert_eq!(choice.name(), "global_shortcuts.a.b.quick");
+        let before = r#"{ "global_shortcuts": { "a.b": { "talk": "F13" } } }"#;
+        let after = with_choice(Some(before), &choice).unwrap();
+        let (settings, wrong) = laid(&[&after]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        assert_eq!(settings.global_shortcuts["a.b"]["quick"], "Ctrl+Alt+N");
+        assert_eq!(settings.global_shortcuts["a.b"]["talk"], "F13");
     }
 
     #[test]

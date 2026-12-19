@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The runtime's side of copying and pasting: what `cx.copy` and
+//! `cx.paste` recorded, held to the person's input, and carried out on
+//! the platform's clipboard after `run` returns (section 16.5 of the
+//! design).
+//!
+//! A paste is asked of the platform on the UI thread, which gives back the
+//! read end of a pipe; the bytes are read from it on the blocking pool
+//! (`read`), since the program that holds the clipboard may be slow, and
+//! arrive as the command the paste's `make` builds.
+
+use std::io::Read;
+use std::os::fd::OwnedFd;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+use dukui_platform::Clipboard;
+use dukui_platform::clipboard::Lacking;
+
+use super::{ClipboardData, DataKind, PasteError, pick};
+use crate::log;
+use crate::{DateTime, Origin};
+
+/// How soon after the person's input an app's own work may copy, which
+/// is how soon windowd takes a copy after the window's input.
+const RECENT: Duration = Duration::from_secs(1);
+
+/// The most bytes a paste reads.
+const READ_MOST: u64 = 64 << 20;
+
+/// The IDs of the standard commands that paste.
+const PASTES: [&str; 2] = ["edit.paste", "edit.paste-as-text"];
+
+/// A paste's question, which the platform's answer goes back through.
+pub(crate) struct Ask {
+    kinds: Vec<DataKind>,
+    answer: Sender<Result<Reading, PasteError>>,
+}
+
+/// The kind the platform will give, and the pipe it comes through.
+pub(crate) struct Reading {
+    kind: DataKind,
+    mime: String,
+    pipe: OwnedFd,
+}
+
+/// What one `run` or `start` copied and asked to paste, and what holds
+/// them to the person's input.
+#[derive(Default)]
+pub(crate) struct Calls {
+    pub(crate) copies: Vec<ClipboardData>,
+    pub(crate) asks: Vec<Ask>,
+    /// The person's real input came in the last second.
+    pub(crate) recent_input: bool,
+    /// The command that runs is the standard Paste.
+    pub(crate) standard_paste: bool,
+    /// The command that runs reports work already done, as a task's
+    /// result or an answer does, which the person did not ask for even in
+    /// a chain the person began.
+    pub(crate) reports: bool,
+}
+
+impl Calls {
+    /// Notes whether the command running with `id` is the standard Paste,
+    /// which answers a paste whoever began its chain.
+    pub(crate) fn running(&mut self, standard: Option<&str>) {
+        self.standard_paste = standard.is_some_and(|id| PASTES.contains(&id));
+    }
+
+    /// Records a copy of `data` by `command`, unless its chain's origin
+    /// may not copy: a client's or a page's never, and the app's own, or a
+    /// task's result, only shortly after the person's input, as windowd
+    /// takes no copy later.
+    pub(crate) fn copy(&mut self, origin: &Origin, command: &str, data: ClipboardData) {
+        let allowed = match origin {
+            Origin::Person => !self.reports || self.recent_input,
+            Origin::App => self.recent_input,
+            _ => false,
+        };
+        if allowed {
+            self.copies.push(data);
+        } else {
+            log::info(format_args!(
+                "{command} copied in a chain begun by {origin:?} without the person's input a \
+                 moment before; nothing is copied"
+            ));
+        }
+    }
+
+    /// Records a paste of `kinds` by `command`, and gives the receiver the
+    /// bytes arrive through, unless the person did not ask for it: only a
+    /// command the person's input started, or the standard Paste in the
+    /// app's own chain a moment after the person's input, pastes. A task's
+    /// result, a client's call and a page's never do (section 16.5).
+    pub(crate) fn paste(
+        &mut self,
+        origin: &Origin,
+        command: &str,
+        kinds: &[DataKind],
+    ) -> Option<Receiver<Result<Reading, PasteError>>> {
+        let standard = self.standard_paste && self.recent_input && *origin == Origin::App;
+        let asked = !self.reports && (origin.is_person() || standard);
+        if !asked {
+            log::info(format_args!(
+                "{command} pasted in a chain begun by {origin:?}, which the person did not ask \
+                 for; it is answered with NotAsked"
+            ));
+            return None;
+        }
+        let (answer, receiver) = mpsc::channel();
+        self.asks.push(Ask { kinds: kinds.to_vec(), answer });
+        Some(receiver)
+    }
+}
+
+/// Reads what a paste's answer points at, to its end. It waits for the
+/// runtime's answer and then for the pipe, so it runs on the blocking pool.
+pub(crate) fn read(
+    answer: &Receiver<Result<Reading, PasteError>>,
+) -> Result<ClipboardData, PasteError> {
+    // A runtime that ended before it answered leaves nothing to read.
+    let Reading { kind, mime, pipe } = answer.recv().map_err(|_| PasteError::Unreadable)??;
+    let mut bytes = Vec::new();
+    let mut file = std::fs::File::from(pipe).take(READ_MOST + 1);
+    file.read_to_end(&mut bytes).map_err(|_| PasteError::Unreadable)?;
+    // windowd answers a paste it refuses by closing the pipe unwritten.
+    if bytes.is_empty() {
+        return Err(PasteError::Unreadable);
+    }
+    if u64::try_from(bytes.len()).is_ok_and(|length| length > READ_MOST) {
+        return Err(PasteError::TooLarge);
+    }
+    ClipboardData::read(kind, mime, bytes)
+}
+
+/// The platform's clipboard, and what the runtime knows of when the person
+/// last gave input and when its own copy expires.
+pub(crate) struct Exchange {
+    port: Arc<dyn Clipboard>,
+    last_input: Option<DateTime>,
+    expires_at: Option<DateTime>,
+}
+
+impl Exchange {
+    /// An exchange with `port`.
+    pub(crate) fn new(port: Arc<dyn Clipboard>) -> Exchange {
+        Exchange { port, last_input: None, expires_at: None }
+    }
+
+    /// An exchange with a platform that has no clipboard.
+    pub(crate) fn lacking() -> Exchange {
+        Exchange::new(Arc::new(Lacking))
+    }
+
+    /// Has the runtime use `port`.
+    pub(crate) fn attach(&mut self, port: Arc<dyn Clipboard>) {
+        self.port = port;
+    }
+
+    /// The person gave real input at `at`: a key, a button, the screen
+    /// reader's action.
+    pub(crate) fn person_input(&mut self, at: DateTime) {
+        self.last_input = Some(at);
+    }
+
+    /// Whether the person's input came within [`RECENT`] before `now`.
+    pub(crate) fn recent_input(&self, now: DateTime) -> bool {
+        self.last_input.is_some_and(|at| now.since(at) <= RECENT)
+    }
+
+    /// Carries out what a `run` copied and asked, at `now`: the last copy
+    /// is the one on the clipboard, and each paste asks for the kind of
+    /// the clipboard that its list prefers.
+    pub(crate) fn serve(&mut self, calls: Calls, now: DateTime) {
+        let Calls { copies, asks, .. } = calls;
+        if let Some(data) = copies.into_iter().next_back() {
+            match self.port.set(data.offer()) {
+                Ok(()) => self.expires_at = data.expiry().and_then(|after| now.checked_add(after)),
+                Err(error) => log::info(format_args!("the clipboard could not be set: {error}")),
+            }
+        }
+        for ask in asks {
+            let held = self.port.kinds();
+            let answer = match pick(&held, &ask.kinds) {
+                None => Err(PasteError::NothingFits),
+                Some((kind, mime)) => match self.port.receive(&mime) {
+                    Ok(pipe) => Ok(Reading { kind, mime, pipe }),
+                    Err(error) => {
+                        log::info(format_args!("the clipboard could not be read: {error}"));
+                        Err(PasteError::Unreadable)
+                    }
+                },
+            };
+            // A task that was canceled before it started has nothing to hear.
+            let _ = ask.answer.send(answer);
+        }
+    }
+
+    /// Takes the app's copy off the clipboard if it expired by `now`.
+    pub(crate) fn expire(&mut self, now: DateTime) {
+        if self.expires_at.is_some_and(|due| due <= now) {
+            self.expires_at = None;
+            self.port.clear();
+        }
+    }
+
+    /// How long from `now` until the app's copy expires, if one will.
+    pub(crate) fn expires_in(&self, now: DateTime) -> Option<Duration> {
+        self.expires_at.map(|due| due.since(now))
+    }
+}

@@ -32,8 +32,16 @@
 //! holds what is selected, for the middle button; and drags between
 //! windows, which are ended as they start, so that the program reads
 //! its drag as cancelled.
+//!
+//! A program that is not elevated pastes and copies only as the
+//! person's own input to its window asks it to ([`input`]): a paste is
+//! served within [`input::PASTE_WINDOW`] of a key or button press the program
+//! was sent, and a copy is taken with the serial of an event it was
+//! sent in that time. A program elevated, and one that watches, are
+//! the person's own and not held to it.
 
 pub mod control;
+pub mod input;
 
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::{Mutex, PoisonError};
@@ -50,7 +58,9 @@ use smithay::reexports::wayland_server::protocol::wl_data_source::{self, WlDataS
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
+use sysapi::time::monotonic_ns;
 
+use self::input::{Inputs, Refused, say_refused};
 use crate::clients::{Kind, Peer};
 use crate::shell::Shell;
 
@@ -186,6 +196,9 @@ pub struct Clipboard {
     /// The program with the keyboard, once it was told what the
     /// clipboard holds.
     front: Option<ClientId>,
+    /// The key and button events the programs were sent, which a paste
+    /// and a copy answer to.
+    pub inputs: Inputs,
     display: DisplayHandle,
     /// Kept for as long as programs may copy and paste, and watch.
     _offered: [GlobalId; 2],
@@ -201,6 +214,7 @@ impl Clipboard {
             devices: Vec::new(),
             watchers: Vec::new(),
             front: None,
+            inputs: Inputs::default(),
             display: display.clone(),
             _offered: [devices, control::offer(display)],
         }
@@ -303,6 +317,28 @@ impl Shell {
     fn has_keyboard(&self, program: &Client) -> bool {
         let with = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
         with.and_then(|surface| surface.client()).is_some_and(|its| its == *program)
+    }
+}
+
+impl Shell {
+    /// Why `program` may not paste or copy now, if it may not: no
+    /// window of it has the keyboard, or it was sent no key or button
+    /// press in the last [`input::PASTE_WINDOW`]. A copy is refused for the
+    /// serial too: `serial` is `Some` for it.
+    fn refused_for(&self, program: &Client, serial: Option<u32>) -> Option<Refused> {
+        if Peer::of(program).who.kind.elevated() {
+            return None;
+        }
+        let (id, now) = (program.id(), monotonic_ns());
+        if !self.has_keyboard(program) {
+            Some(Refused::NoKeyboard)
+        } else if !self.clipboard.inputs.pressed_lately(&id, now) {
+            Some(Refused::NoInput)
+        } else if serial.is_some_and(|serial| !self.clipboard.inputs.carries(&id, serial, now)) {
+            Some(Refused::WrongSerial)
+        } else {
+            None
+        }
     }
 }
 
@@ -409,17 +445,22 @@ impl Dispatch<WlDataDevice, ()> for Shell {
     ) {
         use wl_data_device::Request;
         match request {
-            Request::SetSelection { source, serial: _ } => {
+            Request::SetSelection { source, serial } => {
                 if source.as_ref().is_some_and(|source| !takes(device, source, true)) {
                     return;
                 }
                 // Copying takes the keyboard, as emptying the clipboard
                 // does: a program in the back changes nothing the
-                // person pastes.
-                if shell.has_keyboard(client) {
-                    shell.clipboard.copy(source.map(Source::Device));
-                } else if let Some(source) = source {
-                    source.cancelled();
+                // person pastes. It takes the person's input too, by
+                // the serial of an event the program was sent.
+                match shell.refused_for(client, Some(serial)) {
+                    None => shell.clipboard.copy(source.map(Source::Device)),
+                    Some(why) => {
+                        say_refused(client, "copy", &why);
+                        if let Some(source) = source {
+                            source.cancelled();
+                        }
+                    }
                 }
             }
             // No drag leaves its window (docs/deferred.md): the program
@@ -442,7 +483,7 @@ impl Dispatch<WlDataDevice, ()> for Shell {
 impl Dispatch<WlDataOffer, Source> for Shell {
     fn request(
         shell: &mut Shell,
-        _client: &Client,
+        client: &Client,
         offer: &WlDataOffer,
         request: wl_data_offer::Request,
         from: &Source,
@@ -451,7 +492,12 @@ impl Dispatch<WlDataOffer, Source> for Shell {
     ) {
         use wl_data_offer::Request;
         match request {
-            Request::Receive { mime_type, fd } => shell.clipboard.paste(from, mime_type, &fd),
+            // A paste refused is the same to the program as one the
+            // clipboard has nothing for: `fd` is closed unwritten.
+            Request::Receive { mime_type, fd } => match shell.refused_for(client, None) {
+                None => shell.clipboard.paste(from, mime_type, &fd),
+                Some(why) => say_refused(client, "paste", &why),
+            },
             Request::Finish => {
                 let why = "nothing was dropped: what is offered is the clipboard's";
                 offer.post_error(wl_data_offer::Error::InvalidFinish, why);

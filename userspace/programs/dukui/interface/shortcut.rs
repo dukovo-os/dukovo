@@ -139,6 +139,36 @@ impl Shortcut {
     }
 }
 
+/// Reads `written` as the chords pressed one after another: one chord
+/// (`Ctrl+S`), or a sequence of two whose chords are separated by a space
+/// (`Ctrl+K Ctrl+C`). Spaces beside a `+` belong to its chord.
+///
+/// # Errors
+///
+/// Why `written` is no shortcut, in words for the app's author.
+pub fn parse_sequence(written: &str) -> Result<Vec<Shortcut>, String> {
+    let mut chords: Vec<String> = Vec::new();
+    for word in written.split_whitespace() {
+        match chords.last_mut() {
+            Some(last) if last.ends_with('+') && !last.ends_with("++") || word.starts_with('+') => {
+                last.push_str(word);
+            }
+            _ => chords.push(word.to_owned()),
+        }
+    }
+    if chords.len() > 2 {
+        return Err(format!(
+            "Shortcut `{written}` presses {} chords one after another; a sequence has two.",
+            chords.len()
+        ));
+    }
+    let read = chords.iter().map(|chord| Shortcut::parse(chord)).collect::<Result<Vec<_>, _>>()?;
+    if read.is_empty() {
+        return Err("A shortcut names no key: it is empty.".to_owned());
+    }
+    Ok(read)
+}
+
 /// The named key `name` stands for, in either case.
 pub fn named(name: &str) -> Option<Named> {
     let lower = name.to_ascii_lowercase();

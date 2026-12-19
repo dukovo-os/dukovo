@@ -455,7 +455,11 @@ fn a_pointer_that_rests_on_minimize_or_close_is_shown_the_buttons_name() {
     assert!(!shows(&mut world, Button::Close));
     world.button(BTN_LEFT, false);
     assert!(world.told(&program).contains(&Heard::Close));
-    // At rest with a tip or without, no frame is due.
+    // At rest with a tip or without, no frame is due. The program may
+    // hear of its frame before the frame that shows its last pixels is
+    // drawn, when a slow machine has it write them after windowd drew
+    // the frame before, so that one is drawn first.
+    world.settle();
     assert_eq!(world.desktop.due(world.now()), None);
 }
 

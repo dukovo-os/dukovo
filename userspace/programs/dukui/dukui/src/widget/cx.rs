@@ -252,6 +252,13 @@ impl EventCx<'_> {
         self.sent.push(act);
     }
 
+    /// Sends `act`'s command as [`EventCx::send`] does, as the person's
+    /// edit of the value the widget shows, whose undo steps merge while
+    /// the person keeps editing.
+    pub(crate) fn send_edit(&mut self, act: Act) {
+        self.sent.push(Act { edit: true, ..act });
+    }
+
     /// The widget's size, from the top-left corner its event's positions
     /// are measured from.
     pub(crate) fn size(&self) -> Size {

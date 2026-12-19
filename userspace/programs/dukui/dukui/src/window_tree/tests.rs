@@ -24,7 +24,7 @@ use crate::layout::{
 };
 use crate::style::{Border, ControlSize, Elevation, Outline, Scheme};
 use crate::widget::probe::{Probe, probe, reading};
-use crate::widget::{Event, KeyEvent, PointerPhase, pointer, wheel};
+use crate::widget::{Event, KeyEvent, KeySet, PointerPhase, pointer, wheel};
 use crate::{Attributes, Commands, Text, col, row};
 
 type E = Element<()>;
@@ -300,10 +300,7 @@ fn hit_testing_follows_a_turned_scaled_and_scrolled_child() {
 
 #[test]
 fn a_press_reaches_the_widget_in_its_own_points_and_sends_its_command() {
-    let target = Probe {
-        act: Some(Act { command: Rc::new(Save), route: Route::Own }),
-        ..Probe::new(40.0, 20.0)
-    };
+    let target = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(40.0, 20.0) };
     let mut window = scrolled_and_turned(&target);
     let dispatched = window.event(&pointer(PointerPhase::Down, Point::new(20.0, 52.0)));
     assert!(dispatched.handled);
@@ -322,21 +319,23 @@ fn a_press_reaches_the_widget_in_its_own_points_and_sends_its_command() {
 
 #[test]
 fn keys_go_to_the_focus_and_up_and_actions_to_their_node() {
-    let target = Probe {
-        act: Some(Act { command: Rc::new(Save), route: Route::Own }),
-        ..Probe::new(40.0, 20.0)
-    };
+    let target = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(40.0, 20.0) };
     let mut window = shown(&col![probe(10.0, 10.0), target.element()], 100.0, 100.0);
     window.set_focus(Some(vec![1]));
-    let key = KeyEvent {
-        key: Key::Named(Named::Enter),
-        code: 28,
-        text: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers::default(),
-        time: Duration::ZERO,
-    };
+    let key = KeyEvent::new(
+        &dukui_platform::KeyEvent {
+            window: dukui_platform::WindowId(1),
+            key: Key::Named(Named::Enter),
+            code: 28,
+            text: None,
+            latin: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            time: Duration::ZERO,
+        },
+        KeySet::default(),
+    );
     assert!(!window.event(&Event::Key(key)).handled, "a probe leaves keys to the nodes above it");
     assert!(matches!(target.seen.borrow().last(), Some(Event::Key(_))));
     window.access("Notes");
@@ -383,10 +382,7 @@ fn access_nodes_skip_layouts_and_read_a_group_as_one() {
 
 #[test]
 fn a_press_on_the_padding_is_not_a_press_on_the_control() {
-    let target = Probe {
-        act: Some(Act { command: Rc::new(Save), route: Route::Own }),
-        ..Probe::new(20.0, 20.0)
-    };
+    let target = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(20.0, 20.0) };
     let mut window = shown(&col![target.element().padding(5.0)], 100.0, 100.0);
     let on_padding = window.event(&pointer(PointerPhase::Down, Point::new(2.0, 2.0)));
     assert!(on_padding.handled && on_padding.sent.is_empty());
@@ -488,10 +484,7 @@ fn after_the_whole_tree_only_what_changed_is_sent() {
 
 #[test]
 fn a_reader_s_asks_reach_the_widget_and_the_commands_its_element_offers() {
-    let target = Probe {
-        act: Some(Act { command: Rc::new(Save), route: Route::Own }),
-        ..Probe::new(40.0, 20.0)
-    };
+    let target = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(40.0, 20.0) };
     let view: Element<Save> = col![target.element::<Save>().offer(Save)];
     let mut window = WindowTree::new(Env::for_tests());
     window.show(&view.node);
@@ -529,10 +522,7 @@ fn a_reader_s_asks_reach_the_widget_and_the_commands_its_element_offers() {
 
 #[test]
 fn a_reader_s_ask_reaches_its_widget_after_a_view_moved_it_before_the_next_update() {
-    let saver = Probe {
-        act: Some(Act { command: Rc::new(Save), route: Route::Own }),
-        ..Probe::new(40.0, 20.0)
-    };
+    let saver = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(40.0, 20.0) };
     let view = |saver_first: bool| -> Element<Save> {
         let (still, saving) = (probe::<Save>(10.0, 10.0).key(1), saver.element::<Save>().key(2));
         if saver_first { col![saving, still] } else { col![still, saving.offer(Save)] }
@@ -558,7 +548,7 @@ fn a_reader_s_ask_reaches_its_widget_after_a_view_moved_it_before_the_next_updat
 #[test]
 fn a_group_read_as_one_offers_its_parts_commands_and_presses_its_controls() {
     let keep = Probe {
-        act: Some(Act { command: Rc::new(Save), route: Route::Own }),
+        act: Some(Act::new(Rc::new(Save), Route::Own)),
         name: "Keep",
         ..Probe::new(20.0, 10.0)
     };

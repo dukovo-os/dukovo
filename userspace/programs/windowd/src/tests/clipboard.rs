@@ -7,12 +7,14 @@
 //! alone (ADR 0843).
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use input::abi::{KEY_LEFTALT, KEY_TAB};
+use input::abi::{KEY_A, KEY_LEFTALT, KEY_TAB};
 use window_test::{Heard, KINDS};
 
 use super::{PATIENCE, Program, World};
 use crate::clients::{App, Kind};
+use crate::clipboard::input::PASTE_WINDOW;
 
 /// The size of the windows' own pixels.
 const SIZE: (u32, u32) = (320, 200);
@@ -68,16 +70,42 @@ impl World {
         })
     }
 
-    /// What `into` pastes, which `from`, another program, copied.
+    /// What `into` pastes, which `from`, another program, copied, after
+    /// the person pressed a key in `into`'s window.
     fn pastes(&mut self, from: &Program, into: &Program) -> Option<String> {
         serves(from);
         self.pastes_own(into)
     }
 
     /// What `program` pastes when the clipboard holds nothing for it,
-    /// or its own copy, which it writes itself while it waits.
+    /// or its own copy, which it writes itself while it waits, after
+    /// the person pressed a key in its window.
     fn pastes_own(&mut self, program: &Program) -> Option<String> {
+        self.types_into(program);
+        self.pastes_as_is(program)
+    }
+
+    /// What `program` pastes with no input of the person's before.
+    pub(super) fn pastes_as_is(&mut self, program: &Program) -> Option<String> {
         self.ask(program, |client| client.paste(PATIENCE).unwrap())
+    }
+
+    /// Has `program` copy `text`, after the person pressed a key in its
+    /// window, which the copy answers.
+    fn copies(&mut self, program: &Program, text: &'static str) {
+        self.types_into(program);
+        self.ask(program, move |client| client.copy(text).unwrap());
+    }
+
+    /// Presses a key of the window with the keyboard, and waits until
+    /// `program`, whose window it is, heard it: the serial of what it
+    /// hears is what a copy answers to.
+    fn types_into(&mut self, program: &Program) {
+        self.tap(KEY_A);
+        self.ask(program, |client| {
+            let typed = |heard: &Heard| matches!(heard, Heard::Key { pressed: false, .. });
+            client.wait(PATIENCE, |heard| typed(heard).then_some(())).unwrap();
+        });
     }
 
     /// Whether `program` hears that its copy is over.
@@ -100,7 +128,7 @@ fn what_one_window_copies_another_pastes() {
     let mut world = World::one_screen();
     let first = world.window_of(Kind::Own, 7);
     assert_eq!(world.clipboard_told(&first), None, "a new desktop's clipboard is empty");
-    world.ask(&first, |client| client.copy("tea at four").unwrap());
+    world.copies(&first, "tea at four");
     assert_eq!(world.clipboard_told(&first), text());
     // The second is told as it gets the keyboard, and pastes what the
     // first keeps.
@@ -108,7 +136,7 @@ fn what_one_window_copies_another_pastes() {
     assert_eq!(world.clipboard_told(&second), text());
     assert_eq!(world.pastes(&first, &second).as_deref(), Some("tea at four"));
     // A program pastes its own copy as any other's.
-    world.ask(&second, |client| client.copy("and cake").unwrap());
+    world.copies(&second, "and cake");
     world.copy_is_over(&first);
     assert_eq!(world.clipboard_told(&second), text());
     assert_eq!(world.pastes_own(&second).as_deref(), Some("and cake"));
@@ -130,7 +158,7 @@ fn copying_takes_the_keyboard() {
     world.copy_is_over(&behind);
     assert_eq!(world.pastes_own(&front), None);
     // The program in front copies as ever.
-    world.ask(&front, |client| client.copy("from the front").unwrap());
+    world.copies(&front, "from the front");
     assert_eq!(world.clipboard_told(&front), text());
     assert_eq!(world.pastes_own(&front).as_deref(), Some("from the front"));
 }
@@ -140,7 +168,7 @@ fn what_an_elevated_program_copies_is_an_elevated_program_s_alone() {
     let mut world = World::one_screen();
     let own = world.window_of(Kind::Own, 7);
     assert_eq!(world.clipboard_told(&own), None);
-    world.ask(&own, |client| client.copy("the person's").unwrap());
+    world.copies(&own, "the person's");
     assert_eq!(world.clipboard_told(&own), text());
     let watcher = world.program();
     world.ask(&watcher, |client| client.watch().unwrap());
@@ -173,7 +201,7 @@ fn what_an_elevated_program_copies_is_an_elevated_program_s_alone() {
     // The person's next copy is every program's again.
     world.switch();
     assert_eq!(world.clipboard_told(&own), None);
-    world.ask(&own, |client| client.copy("the person's again").unwrap());
+    world.copies(&own, "the person's again");
     world.copy_is_over(&elevated);
     assert_eq!(world.watcher_told(&watcher), text());
     assert_eq!(world.watcher_told(&other), text());
@@ -187,7 +215,7 @@ fn a_program_that_watches_is_told_of_each_copy_and_may_copy_with_no_window() {
     assert_eq!(world.watcher_told(&watcher), None);
     let front = world.window_of(Kind::Own, 7);
     assert_eq!(world.clipboard_told(&front), None);
-    world.ask(&front, |client| client.copy("one").unwrap());
+    world.copies(&front, "one");
     assert_eq!(world.watcher_told(&watcher), text());
     serves(&front);
     let pasted = world.ask(&watcher, |client| client.paste_watched(PATIENCE).unwrap());
@@ -223,7 +251,7 @@ fn the_clipboard_is_empty_once_the_program_that_copied_is_gone() {
     assert_eq!(world.watcher_told(&stays), None);
     let goes = world.window_of(Kind::Own, 8);
     assert_eq!(world.clipboard_told(&goes), None);
-    world.ask(&goes, |client| client.copy("gone with it").unwrap());
+    world.copies(&goes, "gone with it");
     assert_eq!(world.watcher_told(&stays), text());
     drop(goes);
     // Told as a watcher, and as the program that has the keyboard now.
@@ -240,7 +268,105 @@ fn a_drag_out_of_a_window_is_over_as_it_starts() {
     world.ask(&program, |client| client.drag("carried off").unwrap());
     world.copy_is_over(&program);
     // The clipboard holds nothing of it, and the program goes on.
-    world.ask(&program, |client| client.copy("copied instead").unwrap());
+    world.copies(&program, "copied instead");
     assert_eq!(world.clipboard_told(&program), text());
     assert_eq!(world.pastes_own(&program).as_deref(), Some("copied instead"));
+}
+
+/// A window that has the keyboard, with a text that a watcher copied
+/// for it to paste: the watcher copies with no window and no input.
+fn front_and_watcher(world: &mut World) -> (Program, Program) {
+    let front = world.window_of(Kind::Own, 7);
+    assert_eq!(world.clipboard_told(&front), None);
+    let watcher = world.program();
+    world.ask(&watcher, |client| client.watch().unwrap());
+    assert_eq!(world.watcher_told(&watcher), None);
+    world.ask(&watcher, |client| client.copy_watching("tea at four").unwrap());
+    assert_eq!(world.clipboard_told(&front), text());
+    (front, watcher)
+}
+
+#[test]
+fn a_paste_is_served_in_the_second_after_the_window_s_own_input_and_not_later() {
+    let mut world = World::one_screen();
+    let (front, watcher) = front_and_watcher(&mut world);
+    world.types_into(&front);
+    serves(&watcher);
+    assert_eq!(world.pastes_as_is(&front).as_deref(), Some("tea at four"));
+    // The descriptor is closed with nothing written: what the program
+    // reads is empty.
+    world.types_into(&front);
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(100));
+    assert_eq!(world.pastes_as_is(&front).as_deref(), Some(""));
+}
+
+#[test]
+fn a_paste_with_no_input_to_the_window_is_closed_unwritten() {
+    let mut world = World::one_screen();
+    let (front, _watcher) = front_and_watcher(&mut world);
+    assert_eq!(world.pastes_as_is(&front).as_deref(), Some(""));
+}
+
+#[test]
+fn a_window_without_the_keyboard_is_not_served_even_with_input() {
+    let mut world = World::one_screen();
+    let back = world.window_of(Kind::Own, 7);
+    let front = world.window_of(Kind::Own, 8);
+    assert_eq!(world.clipboard_told(&back), None);
+    assert_eq!(world.clipboard_told(&front), None);
+    let watcher = world.program();
+    world.ask(&watcher, |client| client.watch().unwrap());
+    assert_eq!(world.watcher_told(&watcher), None);
+    world.ask(&watcher, |client| client.copy_watching("tea at four").unwrap());
+    assert_eq!(world.clipboard_told(&front), text());
+    // The window in the back is told of the clipboard as it gets the
+    // keyboard, takes the person's key, and loses the keyboard again.
+    world.switch();
+    assert_eq!(world.clipboard_told(&back), text());
+    world.types_into(&back);
+    world.switch();
+    assert_eq!(world.pastes_as_is(&back).as_deref(), Some(""));
+    // The window that has the keyboard is served as ever, told again
+    // as it got the keyboard back.
+    assert_eq!(world.clipboard_told(&front), text());
+    world.types_into(&front);
+    serves(&watcher);
+    assert_eq!(world.pastes_as_is(&front).as_deref(), Some("tea at four"));
+}
+
+#[test]
+fn a_copy_is_taken_only_with_the_serial_of_an_event_the_program_was_sent_in_the_last_second() {
+    let mut world = World::one_screen();
+    let front = world.window_of(Kind::Own, 7);
+    assert_eq!(world.clipboard_told(&front), None);
+    // A serial that no event had.
+    world.types_into(&front);
+    world.ask(&front, |client| client.copy_answering("wrong", u32::MAX).unwrap());
+    world.copy_is_over(&front);
+    assert_eq!(world.pastes_own(&front), None);
+    // The serial of an event, too late.
+    world.types_into(&front);
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(100));
+    world.ask(&front, |client| client.copy("late").unwrap());
+    world.copy_is_over(&front);
+    assert_eq!(world.pastes_own(&front), None);
+    // No input at all: the program was sent no event with a serial.
+    let other = world.window_of(Kind::Own, 8);
+    assert_eq!(world.clipboard_told(&other), None);
+    world.ask(&other, |client| client.copy("none").unwrap());
+    world.copy_is_over(&other);
+    // With the serial of the key it was sent, a copy is taken.
+    world.copies(&other, "in time");
+    assert_eq!(world.clipboard_told(&other), text());
+    assert_eq!(world.pastes_own(&other).as_deref(), Some("in time"));
+}
+
+#[test]
+fn an_elevated_program_is_not_held_to_the_person_s_input() {
+    let mut world = World::one_screen();
+    let elevated = world.window_of(Kind::Elevated, 7);
+    assert_eq!(world.clipboard_told(&elevated), None);
+    world.ask(&elevated, |client| client.copy("root's").unwrap());
+    assert_eq!(world.clipboard_told(&elevated), text());
+    assert_eq!(world.pastes_as_is(&elevated).as_deref(), Some("root's"));
 }

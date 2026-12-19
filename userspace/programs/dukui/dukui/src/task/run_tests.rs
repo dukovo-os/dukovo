@@ -12,7 +12,7 @@ use std::thread::{self, ThreadId};
 use crate::command::uses;
 use crate::ids::Address;
 use crate::outbound::{OutboundError, outbound};
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, Undone};
 use crate::test_gate::Gate;
 use crate::{
     App, Attributes, Commands, Component, Cx, Element, Model, ModelCommands, ModelCx, Origin,
@@ -63,6 +63,9 @@ enum JobCommand {
     Delete(u64),
     Trashed(u64),
     PutBack(u64),
+    /// Puts an item in, recording nothing.
+    Stock(u64),
+    Restored(u64),
     Which(Option<Priority>),
     Ran(Priority),
     Panic,
@@ -91,6 +94,8 @@ impl Commands for JobCommand {
             JobCommand::Delete(_) => "jobs.delete",
             JobCommand::Trashed(_) => "jobs.trashed",
             JobCommand::PutBack(_) => "jobs.put-back",
+            JobCommand::Stock(_) => "jobs.stock",
+            JobCommand::Restored(_) => "jobs.restored",
             JobCommand::Which(_) => "jobs.which",
             JobCommand::Ran(_) => "jobs.ran",
             JobCommand::Panic => "jobs.panic",
@@ -168,7 +173,14 @@ impl Model for Jobs {
                 cx.spawn_compute(move || n, JobCommand::Trashed);
             }
             JobCommand::Trashed(n) => cx.undo(JobCommand::PutBack(n)),
+            // Putting back is done in a task too, whose result records
+            // the step's undo.
             JobCommand::PutBack(n) => {
+                self.items.insert(n);
+                cx.spawn_compute(move || n, JobCommand::Restored);
+            }
+            JobCommand::Restored(n) => cx.undo(JobCommand::Delete(n)),
+            JobCommand::Stock(n) => {
                 self.items.insert(n);
             }
             JobCommand::Which(asked) => {
@@ -293,7 +305,7 @@ fn progress_reaches_its_owner_before_the_result() {
 #[test]
 fn a_task_s_result_records_into_the_step_of_the_command_that_spawned_it() {
     let (mut runtime, jobs) = jobs();
-    send(&mut runtime, &jobs, JobCommand::PutBack(5));
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
     runtime.run_until_idle();
     send(&mut runtime, &jobs, JobCommand::Delete(5));
     runtime.run_until_idle();
@@ -301,9 +313,58 @@ fn a_task_s_result_records_into_the_step_of_the_command_that_spawned_it() {
     assert_eq!(runtime.history_len(), 1);
     runtime.settle();
     assert_eq!(runtime.history_len(), 1);
-    assert!(runtime.undo());
+    assert!(matches!(runtime.undo(None), Undone::Ran));
     runtime.run_until_idle();
     assert!(jobs.get().items.contains(&5));
+}
+
+#[test]
+fn the_undo_of_a_step_done_in_a_task_can_be_redone_and_undone_again() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
+    send(&mut runtime, &jobs, JobCommand::Delete(5));
+    runtime.settle();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    runtime.settle();
+    assert!(jobs.get().items.contains(&5));
+    // The undo's own task recorded the redo.
+    assert!(matches!(runtime.redo(None), Undone::Ran));
+    runtime.settle();
+    assert!(!jobs.get().items.contains(&5));
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    runtime.settle();
+    assert!(jobs.get().items.contains(&5));
+}
+
+/// A window that shows nothing and does nothing.
+struct Still;
+
+impl Component for Still {
+    type Command = ViewerCommand;
+
+    fn view(&self) -> Element<ViewerCommand> {
+        Element::empty()
+    }
+
+    fn run(&mut self, _: ViewerCommand, _: &mut Cx<Still>) {}
+}
+
+#[test]
+fn a_redo_step_waiting_on_its_task_outlives_a_window_closing() {
+    let (mut runtime, jobs) = jobs();
+    let window = runtime.open_root(Still);
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
+    send(&mut runtime, &jobs, JobCommand::Delete(5));
+    runtime.settle();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    // The undo runs, and its task's result has yet to record the redo
+    // when the window closes.
+    runtime.run_batch();
+    runtime.close_root(window);
+    runtime.settle();
+    assert!(matches!(runtime.redo(None), Undone::Ran));
+    runtime.settle();
+    assert!(!jobs.get().items.contains(&5));
 }
 
 #[test]

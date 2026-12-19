@@ -354,3 +354,20 @@ fn a_text_s_runs_are_the_lines_it_is_laid_in() {
     assert_eq!(words.first().map(|word| &word[..5]), Some("Hello"));
     assert!(words.iter().any(|word| word.starts_with("again")), "{words:?}");
 }
+
+#[test]
+fn what_is_said_is_a_live_node_as_urgent_as_asked() {
+    use crate::access::Politeness;
+
+    for (politeness, live) in [
+        (Politeness::Polite, accesskit::Live::Polite),
+        (Politeness::Assertive, accesskit::Live::Assertive),
+    ] {
+        let mut adapter = Adapter::new();
+        adapter.say("Disk full".to_owned(), politeness);
+        let update = adapter.update(&[], "Editor", None, &Env::for_tests()).unwrap();
+        let (_, said) = update.nodes.iter().find(|(id, _)| *id == super::SAID).unwrap();
+        assert_eq!(said.live(), Some(live));
+        assert_eq!(said.label(), Some("Disk full"));
+    }
+}

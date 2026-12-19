@@ -21,6 +21,7 @@ use super::WindowHost;
 use crate::command::Route;
 use crate::element::{Act, Element};
 use crate::i18n::Catalog;
+use crate::render::Record;
 use crate::runtime::Runtime;
 use crate::widget::probe::Probe;
 use crate::widget::{Event as WidgetEvent, PointerPhase};
@@ -109,7 +110,7 @@ impl Component for Counter {
 /// A button of 40 by 20 that sends `command`, and asks for a hand.
 fn button(command: CountCommand) -> Probe {
     Probe {
-        act: Some(Act { command: Rc::new(command), route: Route::Own }),
+        act: Some(Act::new(Rc::new(command), Route::Own)),
         cursor: Some(CursorShape::Pointer),
         ..Probe::new(40.0, 20.0)
     }
@@ -173,6 +174,7 @@ fn ctrl(host: &WindowHost<Headless>, named: Named) -> Event {
         key: Key::Named(named),
         code: 0,
         text: None,
+        latin: None,
         pressed: true,
         repeat: false,
         modifiers: Modifiers { control: true, ..Modifiers::default() },
@@ -202,12 +204,12 @@ fn soon(mut done: impl FnMut() -> bool) -> bool {
 #[test]
 fn a_click_sends_the_button_s_command_and_its_effect_shows() {
     let (mut host, _) = counter();
-    assert_eq!(host.tree.node(&[]).map(|column| column.children.len()), Some(1));
+    assert_eq!(host.tree.node(&[0]).map(|column| column.children.len()), Some(1));
     click(&mut host, (10.0, 10.0));
     host.turn().unwrap();
     assert_eq!(ran(), ["count.add"]);
     assert_eq!(
-        host.tree.node(&[]).map(|column| column.children.len()),
+        host.tree.node(&[0]).map(|column| column.children.len()),
         Some(2),
         "the take button shows once there is one to take"
     );
@@ -385,6 +387,31 @@ fn a_press_keeps_its_widget_until_the_button_comes_up_elsewhere() {
 }
 
 #[test]
+fn a_press_the_window_loses_is_cancelled_and_the_next_press_goes_where_the_pointer_is() {
+    let (mut host, add) = counter();
+    let primary = dukui_platform::Button::Primary;
+    let down = PointerKind::Button { button: primary, pressed: true };
+    for (kind, place) in
+        [(down, (10.0, 10.0)), (PointerKind::Leave, (10.0, 10.0)), (down, (300.0, 300.0))]
+    {
+        host.platform.push(pointer(&host, kind, place));
+    }
+    host.turn().unwrap();
+    let phases: Vec<PointerPhase> = add
+        .seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            WidgetEvent::Pointer(pointer) if pointer.phase() != PointerPhase::Leave => {
+                Some(pointer.phase())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(phases, [PointerPhase::Down, PointerPhase::Cancel]);
+}
+
+#[test]
 fn frames_come_at_once_after_input_when_idle_and_a_lead_before_the_latch_when_one_waits() {
     // A small window, whose frames draw in well under a refresh.
     let (mut host, _) = counter_of(Size { width: 64, height: 48 });
@@ -415,13 +442,22 @@ fn frames_come_at_once_after_input_when_idle_and_a_lead_before_the_latch_when_on
     at(106);
     click(&mut host, (10.0, 30.0));
     host.turn().unwrap();
-    // The waiting frame shows at the refresh after 100 ms; this one at
-    // the refresh after that, and starts its lead, the longest drawing
-    // and the margin before it.
+    // The waiting frame, built at 105 ms, shows at the refresh after
+    // 100 ms if it is drawn by that refresh's latch, as long as the
+    // first frame took, and else at the one after: a slow machine, as a
+    // busy test runner, draws longer. This one shows a refresh after it,
+    // and starts its lead, the longest drawing and the margin before it.
     let timeline = host.render.timeline(id);
-    let drawing = timeline.iter().map(|frame| frame.commit - frame.render).max().unwrap();
+    let took = |frame: &Record| frame.commit - frame.render;
+    let drawing = timeline.iter().map(took).max().unwrap();
     let spare = 500_000 + 260_000;
-    let start = 100 * MS + 2 * REFRESH - 2 * MS - drawing - spare;
+    let latch = 100 * MS + REFRESH - 2 * MS;
+    let waiting_shows = if 105 * MS + took(&timeline[0]) + spare <= latch {
+        100 * MS + REFRESH
+    } else {
+        100 * MS + 2 * REFRESH
+    };
+    let start = waiting_shows + REFRESH - 2 * MS - drawing - spare;
     assert!(start > clock(), "drawing 64 by 48 pixels took {drawing} ns");
     assert_eq!(host.due, Some(start));
     at(start / MS + 1);
@@ -443,4 +479,42 @@ fn a_closed_window_ends_its_components_and_draws_no_more() {
     host.turn().unwrap();
     assert!(ran().is_empty());
     assert_eq!(host.due, None);
+}
+
+#[test]
+fn a_press_keeps_its_widget_until_the_last_button_comes_up_and_names_every_button_held() {
+    let (mut host, add) = counter();
+    let (primary, secondary) = (dukui_platform::Button::Primary, dukui_platform::Button::Secondary);
+    let press = |button, pressed| PointerKind::Button { button, pressed };
+    for (kind, place) in [
+        (press(primary, true), (10.0, 10.0)),
+        (press(secondary, true), (300.0, 300.0)),
+        (press(primary, false), (300.0, 300.0)),
+        (PointerKind::Move, (310.0, 300.0)),
+        (press(secondary, false), (310.0, 300.0)),
+    ] {
+        host.platform.push(pointer(&host, kind, place));
+    }
+    host.turn().unwrap();
+    let seen: Vec<(PointerPhase, usize)> = add
+        .seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            WidgetEvent::Pointer(pointer) => {
+                Some((pointer.phase(), pointer.buttons().iter().count()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (PointerPhase::Down, 1),
+            (PointerPhase::Down, 2),
+            (PointerPhase::Up, 1),
+            (PointerPhase::Move, 1),
+            (PointerPhase::Up, 0),
+        ]
+    );
 }

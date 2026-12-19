@@ -22,7 +22,7 @@ use crate::image::{Alpha, Image};
 use crate::layout::{Arrangement, Length, Vector, arrange, scroll};
 use crate::testing::{Modifiers, Variants};
 use crate::widget::probe::Probe;
-use crate::widget::{Event as WidgetEvent, PointerPhase};
+use crate::widget::{Event as WidgetEvent, PointerButton, PointerPhase};
 use crate::{Attributes, CommandState, Cx, Text, button, button_row, col, image, text};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -243,8 +243,8 @@ fn the_pointers_buttons_and_keys_reach_the_widget_under_it() {
     assert_eq!(
         presses,
         [
-            (Some(dukui_platform::Button::Primary), true, true),
-            (Some(dukui_platform::Button::Secondary), false, false)
+            (Some(PointerButton::Primary), true, true),
+            (Some(PointerButton::Secondary), false, false)
         ]
     );
 }
@@ -334,9 +334,10 @@ fn perform_asks_as_the_screen_reader_does() {
     let mut app = TestApp::showing(Tally::default());
     app.find(Role::Button, "Add").perform(Action::Default);
     app.expect(Role::Heading, "Count: 1");
-    // Nothing in a window has the keyboard until the focus ring comes.
+    // The window's first stop has the keyboard, and the reader moves it.
+    assert_eq!(app.focused().map(|found| found.text()), Some("Add".to_owned()));
     app.find(Role::Button, "Reset").perform(Action::Focus);
-    assert!(app.focused().is_none());
+    assert_eq!(app.focused().map(|found| found.text()), Some("Reset".to_owned()));
     let message = panic_of(|| app.find(Role::Button, "Add").perform(Action::Increment));
     assert!(message.starts_with("Role::Button named \"Add\" does not take Increment"), "{message}");
 }
@@ -584,12 +585,12 @@ fn an_unnamed_image_and_a_small_control_fail_the_rules() {
 
     let tiny = Probe {
         name: "Close",
-        act: Some(Act { command: Rc::new(TallyCommand::Reset), route: Route::Own }),
+        act: Some(Act::new(Rc::new(TallyCommand::Reset), Route::Own)),
         ..Probe::new(16.0, 16.0)
     };
     let mut app = TestApp::showing(Bad(tiny));
     let message = panic_of(|| app.check_accessibility());
-    assert!(message.starts_with("the window breaks 2 of the screen reader's rules:"), "{message}");
+    assert!(message.starts_with("the window breaks 3 of the screen reader's rules:"), "{message}");
     assert!(
         message.contains("\n  Role::Button \"Close\" at 0,0 is 16 by 16 logical pixels"),
         "{message}"
@@ -599,6 +600,13 @@ fn an_unnamed_image_and_a_small_control_fail_the_rules() {
         "{message}"
     );
     assert!(message.contains(" has no description: describe it, or make it decorative"));
+    assert!(
+        message.contains(
+            "\n  Role::Button \"Close\" at 0,0 cannot be reached by keyboard: it takes no focus \
+             and has no shortcut"
+        ),
+        "{message}"
+    );
 }
 
 #[test]

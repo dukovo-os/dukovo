@@ -138,12 +138,22 @@ impl Client {
     ///
     /// When the window server offers no clipboard, or is gone.
     pub fn copy(&mut self, text: &str) -> Outcome {
+        // A copy answers to the last key or button event the program was
+        // sent; with none, the serial is one no event had.
+        self.copy_answering(text, self.told.input_serial.unwrap_or(0))
+    }
+
+    /// As [`Client::copy`], with the serial `serial` of the event it
+    /// answers.
+    ///
+    /// # Errors
+    ///
+    /// When the window server offers no clipboard, or is gone.
+    pub fn copy_answering(&mut self, text: &str, serial: u32) -> Outcome {
         self.use_clipboard()?;
         let source = self.source(text)?;
         let device = self.told.clipboard.device.as_ref().ok_or("no clipboard")?;
-        // windowd asks whether the program has the keyboard, and not
-        // for the event the copy answers.
-        device.set_selection(Some(&source), 0);
+        device.set_selection(Some(&source), serial);
         self.connection.flush().map_err(|err| err.to_string())
     }
 

@@ -8,7 +8,9 @@
 //! (`dukovo_accessibility_v1`, ADR 0880). The screen reader's side of
 //! its own protocol is here too (`dukovo_reader_v1`, ADR 0881), and so
 //! are hearing the person's look (`dukovo_look_v1`, ADR 1024) and when
-//! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078).
+//! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078),
+//! and proposing shortcuts that work from anywhere
+//! (`dukovo_global_shortcuts_v1`, ADR 1087).
 //! A test program's side of `dukovo_test_input_v1` (ADR 1039) is in
 //! `client/test_input.rs`.
 //!
@@ -36,8 +38,10 @@ use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, re
 use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
 
+mod global_shortcuts;
 mod test_input;
 
+pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use test_input::{TestInput, TreeSaid, WindowSaid, WindowsSaid};
 
 /// The number of `wl_registry.bind` among the registry's requests.

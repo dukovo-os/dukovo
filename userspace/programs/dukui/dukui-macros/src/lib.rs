@@ -25,6 +25,10 @@ mod reason;
 // file.
 #[path = "../../interface/shortcut.rs"]
 mod shortcut;
+// The rules for global shortcuts and controller buttons, which the
+// commands folder's check in `dukui` applies from the same file.
+#[path = "../../dukui/src/folder/keys.rs"]
+mod keys;
 mod text;
 
 use proc_macro::TokenStream;

@@ -14,6 +14,7 @@
 //! [`Env::command_state`], which the window's host answers from the
 //! component that holds it.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use dukui_render::icon::{IconSet, SYSTEM_ICONS};
@@ -22,6 +23,7 @@ use dukui_tokens::Resolved;
 
 use crate::CommandState;
 use crate::Text;
+use crate::access_keys::AccessKey;
 use crate::command::{AnyCommand, label_message};
 use crate::i18n::{Catalog, Translations};
 use crate::style::{ControlSize, Scheme};
@@ -132,6 +134,10 @@ pub(crate) struct Env {
     /// The icons `icon(..)` names.
     pub(crate) icons: Rc<IconSet>,
     states: Option<CommandStates>,
+    /// The access key of each button's command, by its ID.
+    access_keys: Rc<HashMap<&'static str, AccessKey>>,
+    /// Whether Alt is held, so buttons underline their access keys.
+    access_keys_shown: bool,
 }
 
 impl Env {
@@ -151,6 +157,8 @@ impl Env {
             translations: Rc::clone(&shared.translations),
             icons: Rc::clone(&shared.icons),
             states: None,
+            access_keys: Rc::new(HashMap::new()),
+            access_keys_shown: false,
         }
     }
 
@@ -165,6 +173,27 @@ impl Env {
     /// until then every command can run.
     pub(crate) fn set_command_states(&mut self, states: CommandStates) {
         self.states = Some(states);
+    }
+
+    /// Gives the buttons their access keys, by their commands' IDs.
+    pub(crate) fn set_access_keys(&mut self, keys: HashMap<&'static str, AccessKey>) {
+        self.access_keys = Rc::new(keys);
+    }
+
+    /// Whether Alt is held, so access keys show.
+    pub(crate) fn set_access_keys_shown(&mut self, shown: bool) {
+        self.access_keys_shown = shown;
+    }
+
+    /// Whether the access keys show.
+    pub(crate) fn access_keys_shown(&self) -> bool {
+        self.access_keys_shown
+    }
+
+    /// The access key of the button that sends the command `id`, while
+    /// they show.
+    pub(crate) fn shown_access_key(&self, id: &str) -> Option<&AccessKey> {
+        self.access_keys.get(id).filter(|_| self.access_keys_shown)
     }
 
     /// Whether `command` can run now, and why not.

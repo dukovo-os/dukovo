@@ -28,7 +28,11 @@ use std::any::Any;
 
 pub use constraints::{Constraints, Length};
 pub(crate) use cx::{AccessCx, BuildCx, Dirty, EventCx, LayoutCx, PaintCx, UpdateCx};
-pub use event::{Event, KeyEvent, PointerEvent, PointerPhase, ScrollDelta};
+pub use event::{
+    Event, KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture, PointerButton,
+    PointerButtons, PointerEvent, PointerId, PointerKind, PointerPhase, PointerSample, ScrollDelta,
+    ScrollPhase, Tilt, Tool,
+};
 #[cfg(test)]
 pub(crate) use event::{pointer, wheel};
 
@@ -36,6 +40,7 @@ use crate::access;
 use crate::element::ElementKind;
 use crate::layout::{Rect, Size};
 use crate::render::Painter;
+pub(crate) use crate::window_tree::focus::Focus;
 
 /// Whether a widget handled an event. One that did not passes it to its
 /// parent.
@@ -83,6 +88,12 @@ pub(crate) trait Widget: Any {
     /// Draws itself in `cx.bounds()`, and its children with
     /// `cx.paint_children`.
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>);
+
+    /// How it takes the keyboard's focus (section 16.1): a control that
+    /// can act now is a stop, and one that cannot is skipped.
+    fn focus(&self) -> Focus {
+        Focus::None
+    }
 
     /// Handles `event`, sending commands through `cx`.
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled;

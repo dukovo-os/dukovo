@@ -1,0 +1,593 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The command palette and the shortcuts window (sections 9.9 and 20.5).
+//!
+//! Both are one overlay over the window's view, drawn from `layer`'s
+//! pieces: the host shows the app's view in a stack, and the overlay is
+//! the stack's second child while it is open, so the app's widgets and
+//! their paths stay as they were. The entries are the commands
+//! `reachable()` lists, the nearest first, each reached by `reach()`, so
+//! choosing one runs exactly what its key would, and one that cannot run
+//! says why instead. The palette keeps its own query: while it is open it
+//! takes every key first (`palette_key`) and every press of the pointer
+//! (`palette_pointer`), and the focus, which it moves to its search field,
+//! goes back to where it was when it closes.
+//!
+//! The palette lists the most recently run entry first, then the rest as
+//! `reachable()` has them. The shortcuts window lists the commands that
+//! have a key or a controller binding, grouped as the menus group them:
+//! the standard groups, then the app's by the prefix of the command's ID.
+//! When an entry is missing, compare the query with the entry's words and
+//! keywords in the person's language and in English (`Entry::haystack`).
+
+mod layer;
+
+use std::rc::Rc;
+
+use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, PointerEvent, PointerKind};
+
+use self::layer::Piece;
+use super::WindowHost;
+use super::keys::{Own, Reachable, Reached};
+use crate::command::{AnyCommand, label_message};
+use crate::element::Node;
+use crate::i18n::Translations;
+use crate::keymap;
+use crate::layout::Point;
+use crate::log;
+use crate::{CommandState, Standard, StandardGroup, Text};
+
+/// Where the overlay sits among the stack's children.
+const OVERLAY: usize = 1;
+
+/// How many lines of the list show at once.
+const LINES: usize = 8;
+
+/// The standard groups in the order the menus list them.
+const GROUPS: [StandardGroup; 10] = [
+    StandardGroup::App,
+    StandardGroup::File,
+    StandardGroup::Edit,
+    StandardGroup::View,
+    StandardGroup::Navigate,
+    StandardGroup::Object,
+    StandardGroup::Window,
+    StandardGroup::Format,
+    StandardGroup::Code,
+    StandardGroup::Media,
+];
+
+/// Which of the two the overlay is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// The palette, whose Enter runs the choice.
+    Commands,
+    /// The shortcuts window, which only reads.
+    Shortcuts,
+}
+
+impl Mode {
+    /// The messages' prefix.
+    fn prefix(self) -> &'static str {
+        match self {
+            Mode::Commands => "dukui-palette",
+            Mode::Shortcuts => "dukui-shortcuts",
+        }
+    }
+}
+
+/// Where the menus put a command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Group {
+    /// One of the standard groups.
+    Standard(StandardGroup),
+    /// The app's, by the prefix of the command's ID.
+    App(String),
+}
+
+/// A command the overlay lists.
+struct Entry {
+    /// The command's ID.
+    id: &'static str,
+    label: String,
+    /// What the query is looked for in, lowercase: the label and the
+    /// keywords in the person's language and in English.
+    haystack: String,
+    /// The sequences that reach it, as people write them.
+    keys: Vec<String>,
+    /// The controller buttons that reach it.
+    gamepad: Vec<&'static str>,
+    available: bool,
+    /// Why it cannot run.
+    reason: Option<String>,
+    group: Group,
+    /// What `reach()` runs; none once it was taken.
+    reached: Option<Reached>,
+}
+
+/// One line of the list.
+#[derive(Clone, Copy)]
+enum Line {
+    /// The title of the group of the entry at this place in `shown`.
+    Group(usize),
+    /// The entry at this place in `shown`.
+    Entry(usize),
+}
+
+/// The overlay while it is open.
+struct Open {
+    mode: Mode,
+    query: String,
+    entries: Vec<Entry>,
+    /// The entries the query keeps, in the order the list shows them.
+    shown: Vec<usize>,
+    /// The choice, as a place in `shown`.
+    chosen: usize,
+    /// The first line of the list that shows.
+    top: usize,
+    /// The lines that show: the list's children.
+    visible: Vec<Line>,
+    /// The path of the widget that had the focus.
+    restore: Option<Vec<usize>>,
+}
+
+/// What a window keeps of its palette.
+#[derive(Default)]
+pub(super) struct Palette {
+    /// The commands the palette ran, each by ID and label, the latest
+    /// first.
+    recent: Vec<(&'static str, String)>,
+    open: Option<Open>,
+}
+
+impl Open {
+    /// Keeps the entries the query matches, the most recently run first in
+    /// the palette, and puts the choice on the first.
+    fn filter(&mut self, recent: &[(&'static str, String)]) {
+        let query = self.query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let entries = &self.entries;
+        self.shown = (0..entries.len())
+            .filter(|&index| words.iter().all(|word| entries[index].haystack.contains(word)))
+            .collect();
+        if self.mode == Mode::Commands {
+            let rank = |index: &usize| {
+                let entry = &entries[*index];
+                recent
+                    .iter()
+                    .position(|(id, label)| *id == entry.id && *label == entry.label)
+                    .unwrap_or(usize::MAX)
+            };
+            self.shown.sort_by_key(rank);
+        }
+        self.chosen = 0;
+        self.top = 0;
+        self.arrange();
+    }
+
+    /// Moves the choice by `by` places, stopping at either end.
+    fn step(&mut self, by: isize) {
+        let last = self.shown.len().saturating_sub(1);
+        self.chosen = self.chosen.saturating_add_signed(by).min(last);
+        self.arrange();
+    }
+
+    /// Makes the lines of the list and scrolls them so the choice shows.
+    fn arrange(&mut self) {
+        let mut lines = Vec::new();
+        let mut at_choice = 0;
+        let mut previous: Option<&Group> = None;
+        for (place, &index) in self.shown.iter().enumerate() {
+            let group = &self.entries[index].group;
+            if self.mode == Mode::Shortcuts && previous != Some(group) {
+                lines.push(Line::Group(place));
+            }
+            previous = Some(group);
+            if place == self.chosen {
+                at_choice = lines.len();
+            }
+            lines.push(Line::Entry(place));
+        }
+        // A group's title stays with the first entry that shows under it.
+        let mut least = at_choice;
+        if at_choice > 0 && matches!(lines[at_choice - 1], Line::Group(_)) {
+            least -= 1;
+        }
+        if least < self.top {
+            self.top = least;
+        } else if at_choice >= self.top + LINES {
+            self.top = at_choice + 1 - LINES;
+        }
+        self.top = self.top.min(lines.len().saturating_sub(LINES));
+        self.visible = lines.into_iter().skip(self.top).take(LINES).collect();
+    }
+}
+
+impl<P: Platform> WindowHost<P> {
+    /// Opens the command palette over the window.
+    pub(super) fn open_palette(&mut self) {
+        self.open_overlay(Mode::Commands);
+    }
+
+    /// Opens the window that lists the shortcuts.
+    pub(super) fn show_shortcuts(&mut self) {
+        self.open_overlay(Mode::Shortcuts);
+    }
+
+    /// The window's view in the stack the tree shows, with the overlay over
+    /// it while one is open.
+    pub(super) fn frame(&self, app: &Rc<Node>) -> Rc<Node> {
+        layer::framed(app, self.palette.open.as_ref().map(|open| self.overlay_node(open)))
+    }
+
+    /// The app's own view, which the stack holds first.
+    pub(super) fn app_view(&self) -> Option<Rc<Node>> {
+        self.view.as_ref()?.children.first().cloned()
+    }
+
+    /// Whether an overlay is open, which then takes the focus asks of the
+    /// app's components for the place the focus returns to.
+    pub(super) fn overlay_restores_focus(&mut self, path: Vec<usize>) -> bool {
+        match &mut self.palette.open {
+            Some(open) => {
+                open.restore = Some(path);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn open_overlay(&mut self, mode: Mode) {
+        if self.palette.open.is_some() {
+            return;
+        }
+        let Some(view) = self.view.clone() else { return };
+        let restore = self.tree.focus().map(<[usize]>::to_vec);
+        let entries = self.overlay_entries(&view, mode);
+        let mut open = Open {
+            mode,
+            query: String::new(),
+            entries,
+            shown: Vec::new(),
+            chosen: 0,
+            top: 0,
+            visible: Vec::new(),
+            restore,
+        };
+        open.filter(&self.palette.recent);
+        self.palette.open = Some(open);
+        self.reshow();
+        self.lay_out();
+        self.tree.focus_within(&[OVERLAY, 0, 0]);
+        self.tree.show_ring(true);
+    }
+
+    /// Shows the stack again, with the overlay as it is now.
+    fn reshow(&mut self) {
+        let Some(app) = self.app_view() else { return };
+        let view = self.frame(&app);
+        self.tree.show(&view);
+        self.view = Some(view);
+    }
+
+    /// Closes the overlay and gives the focus back to where it was.
+    fn close_overlay(&mut self) {
+        let Some(open) = self.palette.open.take() else { return };
+        self.reshow();
+        self.lay_out();
+        match open.restore {
+            Some(path) if self.tree.node(&path).is_some() => {
+                self.tree.set_focus(Some(path));
+            }
+            _ => {
+                self.tree.focus_first();
+            }
+        }
+    }
+
+    /// Takes `key` while an overlay is open. Returns whether it was taken.
+    pub(super) fn palette_key(&mut self, key: &PlatformKey) -> bool {
+        if self.palette.open.is_none() {
+            return false;
+        }
+        if !key.pressed {
+            return true;
+        }
+        let held = key.modifiers;
+        let commands = held.control || held.alt || held.logo;
+        let toggles = commands
+            && self
+                .keys
+                .keymap
+                .style_keys(keymap::PALETTE)
+                .iter()
+                .any(|keys| matches!(keys.as_slice(), [only] if keymap::matches(only, key)));
+        match &key.key {
+            _ if toggles => self.close_overlay(),
+            Key::Named(Named::Escape) => self.close_overlay(),
+            Key::Named(Named::Enter) => self.run_chosen(),
+            _ => self.edit_query(key, commands),
+        }
+        if self.palette.open.is_some() {
+            self.reshow();
+        }
+        true
+    }
+
+    /// Moves the choice or changes the query as `key` says.
+    fn edit_query(&mut self, key: &PlatformKey, commands: bool) {
+        let Palette { recent, open: Some(open) } = &mut self.palette else { return };
+        match &key.key {
+            Key::Named(Named::Up) => open.step(-1),
+            Key::Named(Named::Down) => open.step(1),
+            Key::Named(Named::Backspace) => {
+                if open.query.pop().is_some() {
+                    open.filter(recent);
+                }
+            }
+            _ => {
+                let typed = key.text.as_deref().filter(|_| !commands).unwrap_or_default();
+                let before = open.query.len();
+                open.query.extend(typed.chars().filter(|typed| !typed.is_control()));
+                if open.query.len() != before {
+                    open.filter(recent);
+                }
+            }
+        }
+    }
+
+    /// Takes the pointer's `event` while an overlay is open: a press on an
+    /// entry chooses it, and in the palette runs it; one outside the
+    /// dialog closes it. Returns whether the event was taken.
+    pub(super) fn palette_pointer(&mut self, event: &PointerEvent) -> bool {
+        if self.palette.open.is_none() {
+            return false;
+        }
+        let PointerKind::Button { pressed: true, .. } = event.kind else { return true };
+        self.lay_out();
+        let text_size = self.tree.env().text_size;
+        let chain = self.tree.hit(Point::new(event.x / text_size, event.y / text_size));
+        let inside = |path: &Vec<usize>| path.len() >= 2 && path[..2] == [OVERLAY, 0];
+        if !chain.iter().any(inside) {
+            self.close_overlay();
+            return true;
+        }
+        let line = chain.iter().find(|path| path.len() == 4 && path[..3] == [OVERLAY, 0, 1]);
+        let Some(open) = &mut self.palette.open else { return true };
+        let Some(Line::Entry(place)) = line.and_then(|path| open.visible.get(path[3]).copied())
+        else {
+            return true;
+        };
+        open.chosen = place;
+        open.arrange();
+        if open.mode == Mode::Commands {
+            self.run_chosen();
+        }
+        if self.palette.open.is_some() {
+            self.reshow();
+        }
+        true
+    }
+
+    /// Runs the entry the choice is on, as its control would, once the
+    /// palette is closed and the focus is back.
+    fn run_chosen(&mut self) {
+        let Some(open) = &mut self.palette.open else { return };
+        if open.mode != Mode::Commands {
+            return;
+        }
+        let Some(&index) = open.shown.get(open.chosen) else { return };
+        let entry = &mut open.entries[index];
+        let (id, label) = (entry.id, entry.label.clone());
+        let reached = entry.reached.take();
+        self.palette.recent.retain(|(kept, words)| !(*kept == id && *words == label));
+        self.palette.recent.insert(0, (id, label));
+        self.close_overlay();
+        let (Some(reached), Some(view)) = (reached, self.view.clone()) else { return };
+        // The view may have changed while the palette was open: the entry
+        // runs as the view offers its command now, or not at all.
+        match self.reached_again(&view, &reached) {
+            Some(now) => self.reach(&view, now),
+            None => log::debug(format_args!("{id} is no longer offered; it is not run")),
+        }
+    }
+
+    /// Where `was`, reached when the palette opened, is reached in `view`
+    /// now: at the same place if it is still offered there, or else at the
+    /// nearest place that offers the same command.
+    fn reached_again(&mut self, view: &Node, was: &Reached) -> Option<Reached> {
+        let same = |now: &Reached| match (was, now) {
+            (Reached::Act(_, then), Reached::Act(_, act)) => then.command.same(&*act.command),
+            (Reached::Keyed(at, then), Reached::Keyed(to, command)) => {
+                at == to && then.same(&**command)
+            }
+            (Reached::Own(then), Reached::Own(own)) => then == own,
+            _ => false,
+        };
+        let offered: Vec<Reached> = self
+            .reachable(view)
+            .into_iter()
+            .map(|reachable| reachable.reached)
+            .filter(|now| same(now))
+            .collect();
+        let here = |now: &&Reached| matches!((was, now), (Reached::Act(then, _), Reached::Act(path, _)) if then == path);
+        let at = offered.iter().position(|now| here(&now)).unwrap_or(0);
+        offered.into_iter().nth(at)
+    }
+
+    /// The overlay's elements for what `open` holds.
+    fn overlay_node(&self, open: &Open) -> Rc<Node> {
+        let env = self.tree.env();
+        let prefix = open.mode.prefix();
+        let message = |name: &str| env.text(&Text::message(format!("{prefix}-{name}")));
+        let field = Piece::Field {
+            name: message("search"),
+            query: open.query.clone(),
+            placeholder: message("placeholder"),
+        };
+        let mut rows: Vec<Piece> = open
+            .visible
+            .iter()
+            .map(|line| match *line {
+                Line::Group(place) => {
+                    Piece::Group(self.group_title(&open.entries[open.shown[place]].group))
+                }
+                Line::Entry(place) => {
+                    let entry = &open.entries[open.shown[place]];
+                    Piece::Entry(self.listed(open.mode, entry, place == open.chosen))
+                }
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(Piece::Empty(message("none")));
+        }
+        layer::overlay(message("title"), field, rows)
+    }
+
+    /// How `entry` reads in the list.
+    fn listed(&self, mode: Mode, entry: &Entry, chosen: bool) -> layer::Entry {
+        let env = self.tree.env();
+        let (keys, description) = match mode {
+            Mode::Commands => {
+                (entry.keys.first().cloned().unwrap_or_default(), entry.reason.clone())
+            }
+            Mode::Shortcuts => {
+                let buttons = entry.gamepad.join(", ");
+                let controller = (!buttons.is_empty()).then(|| {
+                    env.text(&Text::message("dukui-shortcuts-gamepad").arg("buttons", buttons))
+                });
+                (entry.keys.join(", "), entry.reason.clone().or(controller))
+            }
+        };
+        layer::Entry {
+            label: entry.label.clone(),
+            keys,
+            description,
+            chosen,
+            available: entry.available,
+        }
+    }
+
+    /// The title of `group`.
+    fn group_title(&self, group: &Group) -> String {
+        match group {
+            Group::Standard(standard) => {
+                let name = format!("{standard:?}").to_lowercase();
+                self.tree.env().text(&Text::message(format!("dukui-shortcuts-group-{name}")))
+            }
+            Group::App(prefix) => {
+                let mut letters = prefix.chars();
+                letters
+                    .next()
+                    .map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+            }
+        }
+    }
+
+    /// The commands the overlay lists, from what a key may reach now.
+    fn overlay_entries(&mut self, view: &Rc<Node>, mode: Mode) -> Vec<Entry> {
+        let english = Translations::new(&["en-US"], &self.shared.catalog);
+        let mut seen: Vec<Box<dyn AnyCommand>> = Vec::new();
+        let mut entries = Vec::new();
+        for Reachable { keys, reached } in self.reachable(view) {
+            let own = match &reached {
+                Reached::Own(own) => Some(*own),
+                Reached::Act(..) | Reached::Keyed(..) => None,
+            };
+            let standard = own.and_then(|own| Standard::from_id(own.id()));
+            let command: &dyn AnyCommand = match (&reached, &standard) {
+                (Reached::Act(_, act), _) => &*act.command,
+                (Reached::Keyed(_, command), _) => &**command,
+                (Reached::Own(_), Some(standard)) => standard,
+                (Reached::Own(_), None) => continue,
+            };
+            if command.attributes().internal || command.message().is_none() {
+                continue;
+            }
+            if seen.iter().any(|kept| kept.same(command)) {
+                continue;
+            }
+            seen.push(command.clone_command());
+            let keys: Vec<String> = keys.iter().map(|keys| keymap::spelled(keys)).collect();
+            let gamepad = command.attributes().gamepad.to_vec();
+            if mode == Mode::Shortcuts && keys.is_empty() && gamepad.is_empty() {
+                continue;
+            }
+            let state = match &reached {
+                Reached::Act(path, act) => self.runtime.act_state(self.root, view, path, act),
+                Reached::Keyed(to, command) if !command.attributes().internal => {
+                    self.runtime.state_at(*to, &**command).unwrap_or_else(CommandState::available)
+                }
+                Reached::Own(Own::Undo) => self.runtime.undo_state(Some(self.root), false),
+                Reached::Own(Own::Redo) => self.runtime.undo_state(Some(self.root), true),
+                Reached::Keyed(..) | Reached::Own(_) => CommandState::available(),
+            };
+            // Undo and Redo read as the step they would undo or redo.
+            let step = match own {
+                Some(Own::Undo) => self.undo_names(false).into_iter().next(),
+                Some(Own::Redo) => self.undo_names(true).into_iter().next(),
+                _ => None,
+            };
+            let env = self.tree.env();
+            let label = step.unwrap_or_else(|| env.label(command));
+            let message = label_message(command);
+            let keywords = |translations: &Translations| {
+                command.message().and_then(|text| translations.attribute(&text, "keywords"))
+            };
+            let haystack = [
+                Some(label.clone()),
+                keywords(&env.translations),
+                Some(english.format(&message)),
+                keywords(&english),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+            let reason = if state.is_available() {
+                None
+            } else {
+                let why = state.reason().cloned();
+                Some(env.text(&why.unwrap_or_else(|| Text::message("dukui-palette-unavailable"))))
+            };
+            let group = match Standard::from_id(command.id()) {
+                Some(standard) => Group::Standard(standard.group()),
+                None => Group::App(command.id().split('.').next().unwrap_or_default().to_owned()),
+            };
+            entries.push(Entry {
+                id: command.id(),
+                label,
+                haystack,
+                keys,
+                gamepad,
+                available: state.is_available(),
+                reason,
+                group,
+                reached: Some(reached),
+            });
+        }
+        if mode == Mode::Shortcuts {
+            let mut apps: Vec<Group> = Vec::new();
+            for entry in &entries {
+                if matches!(entry.group, Group::App(_)) && !apps.contains(&entry.group) {
+                    apps.push(entry.group.clone());
+                }
+            }
+            let rank = |group: &Group| match group {
+                Group::Standard(standard) => {
+                    GROUPS.iter().position(|kept| kept == standard).unwrap_or(0)
+                }
+                Group::App(_) => {
+                    GROUPS.len() + apps.iter().position(|kept| kept == group).unwrap_or(0)
+                }
+            };
+            entries.sort_by_key(|entry| rank(&entry.group));
+        }
+        entries
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests;

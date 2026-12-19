@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The keys of DukUI's standard commands in the Horizon desktop style
+# (sections 9.6 and 9.9 of the design, ADR 1031). An app cannot change a
+# standard command's keys; the person can, by the command's ID, in their
+# own bindings. Each entry is one shortcut or a list, written as
+# `#[command(shortcut = ..)]` writes them. A command left out has no key
+# of its own and is reached through its menu item, the palette or a
+# control. DukUI's unit tests check that no key here does two things.
+
+format = 1
+
+[keys]
+"app.quit" = "Ctrl+Q"
+"app.new-window" = "Ctrl+Shift+N"
+"app.close" = "Ctrl+W"
+"app.preferences" = "Ctrl+,"
+"app.help" = "F1"
+"app.show-shortcuts" = "Ctrl+?"
+
+"file.new" = "Ctrl+N"
+"file.open" = "Ctrl+O"
+"file.save" = "Ctrl+S"
+"file.save-as" = "Ctrl+Shift+S"
+"file.print" = "Ctrl+P"
+
+"edit.undo" = "Ctrl+Z"
+"edit.redo" = ["Ctrl+Shift+Z", "Ctrl+Y"]
+"edit.cut" = "Ctrl+X"
+"edit.copy" = "Ctrl+C"
+"edit.paste" = "Ctrl+V"
+"edit.paste-as-text" = "Ctrl+Shift+V"
+"edit.delete" = "Delete"
+"edit.duplicate" = "Ctrl+D"
+"edit.select-all" = "Ctrl+A"
+"edit.select-none" = "Ctrl+Shift+A"
+"edit.find" = "Ctrl+F"
+"edit.find-next" = ["F3", "Ctrl+G"]
+"edit.find-previous" = ["Shift+F3", "Ctrl+Shift+G"]
+"edit.replace" = "Ctrl+H"
+"edit.rename" = "F2"
+"edit.emoji-and-symbols" = "Ctrl+."
+
+"view.zoom-in" = ["Ctrl++", "Ctrl+="]
+"view.zoom-out" = "Ctrl+-"
+"view.zoom-reset" = "Ctrl+0"
+"view.refresh" = ["F5", "Ctrl+R"]
+"view.full-screen" = "F11"
+"view.toggle-sidebar" = "F9"
+
+"navigate.back" = "Alt+Left"
+"navigate.forward" = "Alt+Right"
+"navigate.up" = "Alt+Up"
+"navigate.home" = "Alt+Home"
+
+"object.properties" = "Alt+Enter"
+
+"window.new-tab" = "Ctrl+T"
+"window.close-all" = "Ctrl+Shift+W"
+"window.show-next-tab" = ["Ctrl+Tab", "Ctrl+PageDown"]
+"window.show-previous-tab" = ["Ctrl+Shift+Tab", "Ctrl+PageUp"]
+
+"format.bold" = "Ctrl+B"
+"format.italic" = "Ctrl+I"
+"format.underline" = "Ctrl+U"
+"format.strikethrough" = "Ctrl+Shift+X"
+"format.code" = "Ctrl+E"
+"format.link" = "Ctrl+K"
+"format.indent" = "Ctrl+]"
+"format.outdent" = "Ctrl+["
+"format.clear-formatting" = "Ctrl+\\"
+
+"code.go-to-line" = "Ctrl+L"
+"code.go-to-definition" = "F12"
+"code.show-completions" = "Ctrl+Space"
+"code.toggle-comment" = "Ctrl+/"
+"code.fold" = "Ctrl+Alt+["
+"code.unfold" = "Ctrl+Alt+]"
+"code.add-cursor-above" = "Ctrl+Alt+Up"
+"code.add-cursor-below" = "Ctrl+Alt+Down"
+
+
+# DukUI's own: the command palette (section 20.5).
+"dukui.palette" = "Ctrl+Shift+P"

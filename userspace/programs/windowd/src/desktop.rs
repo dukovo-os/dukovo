@@ -113,6 +113,9 @@ enum Kept {
     /// The secure key, where the kernel did not keep it: it asks
     /// nothing.
     Secure,
+    /// A key the global shortcut card took, or an app's global
+    /// shortcut, whose program was sent `pressed` (ADR 1087).
+    Shortcut,
 }
 
 /// A thing the magnifier's view is brought to: a rectangle of a
@@ -303,6 +306,7 @@ where
         let display = Display::new().map_err(|err| start("the Wayland display", &err))?;
         let mut shell = Shell::new(&display.handle());
         let typing = keys::typing(layout);
+        shell.shortcuts.set_layout(keys::typing(layout));
         let (layout, variant) = keys::xkb_names(layout);
         let named = XkbConfig { layout, variant, ..XkbConfig::default() };
         // As built, until the person's settings are laid
@@ -391,6 +395,7 @@ where
             keyboard.change_repeat_info(rate, delay);
         }
         self.shell.title_bars = settings.title_bars.clone();
+        self.shell.shortcuts.set_kept(&settings.global_shortcuts);
         self.shell.settle_bars();
         self.shell.windows.still = settings.look.still;
         self.shell.appearance.set(settings);
@@ -458,6 +463,7 @@ where
             return;
         }
         self.banners.dress_in(&dress);
+        self.shell.shortcuts.dress_in(&dress);
         self.shell.appearance.dressed(&dress);
         self.help = None;
         self.shell.windows.dress_in(dress);
@@ -1061,6 +1067,7 @@ where
             }
         }
         self.manager.check(&mut self.shell);
+        self.settle_shortcuts();
         #[cfg(feature = "test-input")]
         test_input::settle(&mut self.shell);
         let (listens, views) = (self.shell.reader.listens(), self.screens.views());
@@ -1492,15 +1499,20 @@ where
         let secure = keys::secure(code, |key| down.contains(&(u32::from(key) + 8).into()));
         let locks = self.locks;
         let left_shift = down.contains(&(u32::from(KEY_LEFTSHIFT) + 8).into());
+        let dress = self.shell.windows.dress().clone();
         let (what, modifiers_changed) =
-            keyboard.input_intercept(&mut self.shell, xkb, state, |_, held, _| {
+            keyboard.input_intercept(&mut self.shell, xkb, state, |shell, held, _| {
                 if !pressed {
+                    shell.shortcuts.released(code);
                     let was_kept = kept.iter().position(|other| *other == code);
                     return match was_kept.map(|at| kept.swap_remove(at)) {
                         Some(_) => FilterResult::Intercept(None),
                         None => FilterResult::Forward,
                     };
                 }
+                // The secure key, the desktop's chords (lock, switch
+                // console, end the session) and the aids act even while
+                // a card waits for a key.
                 let what = if secure {
                     Kept::Secure
                 } else if let Some(chord) = keys::chord(held, code).filter(|chord| match chord {
@@ -1513,12 +1525,20 @@ where
                     Kept::Aid(aid)
                 } else if keys::turns_mouse_keys(held, code, left_shift) {
                     Kept::Aid(Aid::MouseKeys)
+                } else if shell.shortcuts.takes_keys() && shell.shortcuts.key(&dress, held, code) {
+                    // The card asks for the key the person wants: it is
+                    // no program's.
+                    Kept::Shortcut
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
                 } else if takes && !(offers && keys::ask(held, code).is_some()) {
                     Kept::Key { ctrl: held.ctrl, shift: held.shift }
                 } else if let Some(ask) = keys::ask(held, code) {
                     Kept::Ask(ask)
+                } else if shell.shortcuts.fired(held, code).is_some() {
+                    // An app's global shortcut, which its program was
+                    // sent; the window with the keyboard hears nothing.
+                    Kept::Shortcut
                 } else {
                     return FilterResult::Forward;
                 };
@@ -1543,6 +1563,7 @@ where
                 if pressed {
                     self.pressed_for(keyboard.current_focus().as_ref());
                 }
+                self.sent_input(keyboard.current_focus().as_ref(), serial.into(), pressed);
                 let (shell, time) = (&mut self.shell, ms(time_ns));
                 keyboard.input_forward(shell, xkb, state, serial, time, modifiers_changed);
                 None
@@ -1559,6 +1580,7 @@ where
             Some(Kept::Aid(aid)) => self.aid(time_ns, aid),
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
             None if tapped => self.ask(Ask::List, at),
+            Some(Kept::Shortcut) => self.shell.changed.windows = true,
             Some(Kept::Secure) | None => {}
         }
         if !keyboard.modifier_state().alt {
@@ -1568,6 +1590,22 @@ where
         self.settle();
     }
 
+    /// Has the global shortcuts fire only while the session is unlocked
+    /// and in front, shows the next card they ask, and keeps what the
+    /// person chose on one.
+    fn settle_shortcuts(&mut self) {
+        let (locked, front) = (self.locked, self.screens.front());
+        let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        let shortcuts = &mut self.shell.shortcuts;
+        shortcuts.set_session(locked, front);
+        let before = shortcuts.area();
+        shortcuts.settle(monotonic_ns(), &dress, on);
+        let changed = shortcuts.area() != before;
+        let chose = shortcuts.take_chose();
+        self.chose.extend(chose);
+        self.shell.changed.windows |= changed;
+    }
+
     /// A key or a button of a real device went down, and is given to
     /// the program of `surface`: the program may ask to confirm the
     /// person for a moment. This is the one place that says so, and
@@ -1575,6 +1613,15 @@ where
     fn pressed_for(&mut self, surface: Option<&WlSurface>) {
         if let Some(client) = surface.and_then(Resource::client) {
             self.shell.sessions.input(&client.id(), monotonic_ns());
+        }
+    }
+
+    /// A key or button event with `serial` goes to the program of
+    /// `surface`: the clipboard answers to it when that program pastes
+    /// or copies (section 16.5).
+    fn sent_input(&mut self, surface: Option<&WlSurface>, serial: u32, pressed: bool) {
+        if let Some(client) = surface.and_then(Resource::client) {
+            self.shell.clipboard.inputs.sent(&client.id(), serial, pressed, monotonic_ns());
         }
     }
 
@@ -1619,6 +1666,18 @@ where
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
         self.super_alone = false;
+        let dress = self.shell.windows.dress().clone();
+        let card = if pressed {
+            self.shell.shortcuts.press(at, code)
+        } else {
+            self.shell.shortcuts.release(&dress, at, code)
+        };
+        if card {
+            // The card's press and release are no window's.
+            self.shell.changed.windows = true;
+            self.settle();
+            return;
+        }
         if self.banner_takes(time_ns, at, code, pressed) {
             return;
         }
@@ -1642,6 +1701,7 @@ where
         if pressed {
             self.pressed_for(pointer.current_focus().as_ref());
         }
+        self.sent_input(pointer.current_focus().as_ref(), serial.into(), pressed);
         pointer.button(&mut self.shell, &event);
         pointer.frame(&mut self.shell);
         self.shell.changed.windows = true;
@@ -1725,6 +1785,10 @@ where
     fn point(&mut self, time_ns: u64, at: Point<f64, Logical>) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = self.screens.within(at);
+        let dress = self.shell.windows.dress().clone();
+        if self.shell.shortcuts.point(&dress, at) {
+            self.shell.changed.windows = true;
+        }
         self.manager.motion(&mut self.shell, at);
         self.manager.hint(&self.shell, time_ns);
         self.under = self.under_at(at);
@@ -2041,6 +2105,7 @@ where
         let due = [
             self.screens.due(now_ns),
             self.manager.due(),
+            self.shell.shortcuts.due(),
             self.shell.places.due(now_ns),
             self.shell.places.awaited_until(),
             self.banners.due(),
@@ -2124,7 +2189,7 @@ where
         let marked = self.shell.reader.mark(&self.shell.windows).filter(|_| self.marks);
         let scene = Scene {
             windows: &self.shell.windows,
-            over: self.manager.over(),
+            over: self.shell.shortcuts.over().or_else(|| self.manager.over()),
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
