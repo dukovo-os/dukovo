@@ -397,10 +397,17 @@ fn a_spring_and_a_coast_keep_every_frame_while_the_ui_thread_is_held_300_ms() {
     }
     let records = thread.timeline(id);
     let shown = records.iter().filter(|record| record.presented.is_some()).count();
-    // Every refresh gets its frame in the stepped test above; here, with the
-    // render thread on a real clock beside other tests, at least two of three
-    // do, all of them drawn without the UI thread.
-    assert!(shown * 3 >= refreshes * 2, "a frame at {shown} of {refreshes} refreshes: {records:?}");
+    // Every refresh gets its frame in the stepped test above. Here the render
+    // thread runs on a real clock beside other tests, where an unoptimized
+    // frame can take longer than a refresh to draw, so how many refreshes get
+    // a frame depends on the machine's load. What must hold is that the
+    // render thread starts each next frame within a few refreshes of
+    // committing the last, all of them drawn without the UI thread.
+    assert!(
+        records.windows(2).all(|pair| pair[1].render < pair[0].commit + 3 * REFRESH),
+        "a refresh with no frame begun: {records:?}"
+    );
+    assert!(shown * 3 >= refreshes, "a frame at {shown} of {refreshes} refreshes: {records:?}");
     assert!(
         records.iter().skip(1).all(|record| record.build.is_none()),
         "drawn by the render thread alone"

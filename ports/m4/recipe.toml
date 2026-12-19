@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU m4, the macro processor that Autoconf, Bison and flex run: a bundle
+# of the Dukovo catalog, not of the image (ADR 0370). The release archive
+# holds the generated configure script and the manual page, so that
+# neither Autoconf nor help2man is needed to build it. m4 is under the
+# GPL 3 or later, and the gnulib modules it builds in are under the LGPL
+# and the GPL, which that license covers. Its command runs with the
+# access of whoever runs it, as command-line tools do.
+name = "m4"
+version = "1.4.21"
+summary = "GNU m4, a macro processor"
+license = "GPL-3.0-or-later"
+homepage = "https://www.gnu.org/software/m4/"
+depends = ["mlibc"]
+notices = ["COPYING"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz"
+sha256 = "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66"
+mirrors = ["https://archive.ubuntu.com/ubuntu/pool/main/m/m4/m4_1.4.21.orig.tar.xz"]
+
+[upstream]
+git = "https://git.savannah.gnu.org/git/m4.git"
+tag = "v1.4.21"
+
+[bundle]
+id = "org.gnu.m4"
+name = "m4"
+commands = ["m4"]
+links = ["mlibc"]

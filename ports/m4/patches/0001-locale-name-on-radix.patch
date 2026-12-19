@@ -1,0 +1,29 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Names a locale's categories on Radix as on musl: gnulib's
+getlocalename_l-unsafe.c knows each C library by its system's macro and
+stops the build on any it does not know. mlibc gives the name of a
+locale's category through nl_langinfo_l and NL_LOCALE_NAME, as musl
+does, so Radix takes musl's branch.
+
+--- a/lib/getlocalename_l-unsafe.c
++++ b/lib/getlocalename_l-unsafe.c
+@@ -34,7 +34,7 @@
+ #endif
+ #include "setlocale_null.h"
+ 
+-#if (__GLIBC__ >= 2 && !defined __UCLIBC__) || (defined __linux__ && HAVE_LANGINFO_H) || defined __CYGWIN__
++#if (__GLIBC__ >= 2 && !defined __UCLIBC__) || ((defined __linux__ || defined __radix__) && HAVE_LANGINFO_H) || defined __CYGWIN__
+ # include <langinfo.h>
+ #endif
+ #if defined __sun
+@@ -465,7 +465,7 @@
+            nl_langinfo_l (_NL_LOCALE_NAME (category), locale).  */
+         name = locale->__names[category];
+       return (struct string_with_storage) { name, STORAGE_OBJECT };
+-#elif defined __linux__ && HAVE_LANGINFO_H && defined NL_LOCALE_NAME
++#elif (defined __linux__ || defined __radix__) && HAVE_LANGINFO_H && defined NL_LOCALE_NAME
+       /* musl libc */
+       const char *name = nl_langinfo_l (NL_LOCALE_NAME (category), locale);
+       return (struct string_with_storage) { name, STORAGE_OBJECT };
