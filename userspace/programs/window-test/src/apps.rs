@@ -323,6 +323,11 @@ pub fn run() -> Outcome {
     let own = &mut person.window;
     own.client.use_clipboard()?;
     ensure(!own.told_of_clipboard()?, || "a new desktop's clipboard holds something".to_owned())?;
+    person.say(true);
+    person.window.step("own")?;
+    // The window server takes a copy only a moment after the program's
+    // own input: here the space bar that ended the step.
+    let own = &mut person.window;
     own.client.copy(PERSON_S)?;
     ensure(own.told_of_clipboard()?, || "the program was not told of its own copy".to_owned())?;
     own.client.watch()?;
@@ -331,8 +336,6 @@ pub fn run() -> Outcome {
         _ => None,
     };
     ensure(own.client.wait(PATIENCE, watched)?, || "watching, it was not told of it".to_owned())?;
-    person.say(true);
-    person.window.step("own")?;
 
     // Each command's window shows in front of the person's.
     person.say(false);
@@ -389,7 +392,11 @@ fn app_again() -> Outcome {
     ensure(window.told_of_clipboard()?, || {
         "with the keyboard, the bundle's program was not told of the person's copy".to_owned()
     })?;
-    // Its paste is what the person's program waits for.
+    // The window server serves a paste only a moment after the
+    // program's own input: the space bar that ends the step. Its paste
+    // is what the person's program waits for.
+    window.say(true);
+    window.step("app-again")?;
     window.pastes(PERSON_S)?;
     let mut window = window.again()?;
     say(&Said::Step("shown".to_owned()));
