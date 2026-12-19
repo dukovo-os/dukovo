@@ -182,6 +182,9 @@ pub(crate) trait AnyModel: 'static {
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
     fn subscriptions(&self) -> Vec<ErasedSubscription>;
     fn start(&self, core: CxCore) -> CxCore;
+    /// The type of its command group, which a test's `run` is sent by.
+    #[cfg(feature = "testing")]
+    fn group(&self) -> std::any::TypeId;
 }
 
 impl<T: Model> ModelCell<T> {
@@ -236,5 +239,10 @@ impl<T: Model> AnyModel for ModelCell<T> {
         let mut cx = ModelCx::new(core);
         self.state().start(&mut cx);
         cx.into_core()
+    }
+
+    #[cfg(feature = "testing")]
+    fn group(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<T::Command>()
     }
 }

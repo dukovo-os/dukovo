@@ -237,12 +237,6 @@ impl Handover {
         self.waker.wake();
     }
 
-    /// Whether anything waits to be taken.
-    pub(crate) fn waiting(&self) -> bool {
-        let waiting = self.lock();
-        waiting.ending || !waiting.frames.is_empty() || !waiting.notes.is_empty()
-    }
-
     /// Takes what waits.
     pub(crate) fn take(&self) -> Waiting {
         let mut waiting = self.lock();

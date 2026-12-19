@@ -23,6 +23,7 @@ use std::process::Command;
 use authenticode::esl::{self, CERT_SHA256, CERT_X509, Entry as ListEntry, Guid};
 use authenticode::key::KeyFile;
 use authenticode::{pe as signed_pe, pkcs7};
+use font_index::{Face, Index, Style};
 use moxcms::ColorProfile;
 use radix_bpf::seccomp::AUDIT_ARCH_X86_64;
 use serde_json::json;
@@ -47,6 +48,23 @@ const ADVISORY: &str = include_str!("../../../system-release/tests/fixtures/DKSA
 /// The allow list radix-bpf's tests run, as libseccomp compiled it.
 const ALLOW_LIST: &[u8] =
     include_bytes!("../../../../../kernel/lib/bpf/src/fixtures/allow-list.bpf");
+
+/// The fonts dukui-text's tests set text in, each with the path an index
+/// gives it.
+const TEST_FONTS: [(&str, &[u8]); 3] = [
+    (
+        "noto-sans/NotoSans-Ascii.ttf",
+        include_bytes!("../../../dukui/dukui-render/testdata/NotoSans-Ascii.ttf"),
+    ),
+    (
+        "noto-sans-arabic/NotoSansArabic-Subset.ttf",
+        include_bytes!("../../../dukui/dukui-text/testdata/NotoSansArabic-Subset.ttf"),
+    ),
+    (
+        "jetbrains-mono/JetBrainsMono-Subset.ttf",
+        include_bytes!("../../../dukui/dukui-text/testdata/JetBrainsMono-Subset.ttf"),
+    ),
+];
 
 fn put(target: &str, name: &str, bytes: &[u8]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus").join(target);
@@ -431,4 +449,53 @@ fn main() {
         &ColorProfile::new_adobe_rgb().encode().expect("the profile encodes"),
     );
     put("color-profile", "header-only", &p3[..128]);
+
+    put("font-index", "empty", &Index::default().write());
+    let faces = TEST_FONTS
+        .iter()
+        .flat_map(|(path, bytes)| {
+            font_index::describe(bytes, Path::new(path)).expect("the test font reads")
+        })
+        .collect();
+    put("font-index", "test-fonts", &Index::new(faces).write());
+    let face = |style, weight, file: &str, index| Face {
+        family: "Noto Sans CJK JP".into(),
+        style,
+        weight,
+        width: 5,
+        scripts: vec![*b"Hani", *b"Hira", *b"Kana", *b"Latn"],
+        file: PathBuf::from(file),
+        index,
+        monospace: false,
+    };
+    let collection = Index::new(vec![
+        face(Style::Normal, 400, "noto-cjk/NotoSansCJK-Regular.ttc", 0),
+        face(Style::Normal, 700, "noto-cjk/NotoSansCJK-Bold.ttc", 0),
+        face(Style::Italic, 400, "noto-cjk/NotoSansCJK-Regular.ttc", 1),
+    ]);
+    put("font-index", "collection", &collection.write());
+
+    // Each seed is a Fluent file, then the arguments of `m`, divided by
+    // the byte 0x1e.
+    let seed = |parts: &[&str]| parts.join("\x1e").into_bytes();
+    let plural = "m = { $count ->\n    [one] { $count } file by { $name }\n   *[other] { $count } files by { $name }\n}\n    .a = { NUMBER($n, minimumFractionDigits: 2) } of { $user }\n";
+    put("fluent-args", "plural", &seed(&[plural, "count=i1", "name=tAda", "n=f1.5", "user=tLin"]));
+    put("fluent-args", "plural-many", &seed(&[plural, "count=i2", "name=tAda", "n=fNaN"]));
+    put(
+        "fluent-args",
+        "isolation",
+        &seed(&[
+            "m = Saved { $name } to { $user }\n",
+            "name=t\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "user=t",
+        ]),
+    );
+    let functions = "-app = Notes\nm = { -app } has { DATETIME($n) } and { $missing } { NUMBER($count) }\n    .a = { m }\n";
+    put(
+        "fluent-args",
+        "terms-and-functions",
+        &seed(&[functions, "n=i9223372036854775807", "count=finf"]),
+    );
+    put("fluent-args", "broken-file", &seed(&["m = { $count -> [one] x\n  .a = {", "count=i2"]));
+    put("fluent-args", "no-arguments", b"m = Hello\n");
 }

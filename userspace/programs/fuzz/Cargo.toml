@@ -23,8 +23,10 @@ cargo-fuzz = true
 
 [dependencies]
 authenticode = { path = "../authenticode" }
+dukui = { path = "../dukui/dukui" }
 dukui-render = { path = "../dukui/dukui-render" }
 fatmap = { path = "../../../boot/fatmap" }
+font-index = { path = "../font-index" }
 libfuzzer-sys = "0.4.13"
 linuxd = { path = "../linuxd" }
 moxcms = { version = "0.9.3", default-features = false }
@@ -153,6 +155,20 @@ bench = false
 [[bin]]
 name = "color-profile"
 path = "fuzz_targets/color-profile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font-index"
+path = "fuzz_targets/font-index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fluent-args"
+path = "fuzz_targets/fluent-args.rs"
 test = false
 doc = false
 bench = false

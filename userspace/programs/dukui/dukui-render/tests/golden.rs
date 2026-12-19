@@ -11,24 +11,26 @@
 //! `DUKUI_BLESS=1 cargo test --test golden` writes the images again; a
 //! changed image is reviewed as any other change is. A failure leaves
 //! what was drawn in Cargo's temporary folder for tests, named in the
-//! message.
+//! message. The comparison is `dukui_render::golden`, which apps' own
+//! golden tests use too.
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dukui_render::color::{Color, ColorSpace};
 use dukui_render::geometry::{
     Circle, Line, Path, Point, Rect, RoundedRect, Size, Transform, Vector,
 };
 use dukui_render::glyph::{Antialias, Font, Glyph, GlyphRun, Subpixel};
+use dukui_render::golden::{self, Golden};
 use dukui_render::gradient::Gradient;
+use dukui_render::icon::IconSet;
 use dukui_render::image::{Alpha, Image};
 use dukui_render::painter::{Mask, Painter, Shadow};
 use dukui_render::scene::{BlendMode, Scene};
 use dukui_render::stroke::{Cap, Join, StrokeStyle};
-use dukui_render::tiles::{CallingThread, Pixels, Renderer, TileWorkers};
+use dukui_render::tiles::{CallingThread, Renderer};
 use skrifa::instance::{LocationRef, Size as FontSize};
 use skrifa::{FontRef, MetadataProvider as _};
 use vello_common::fearless_simd::Level;
@@ -36,30 +38,6 @@ use vello_common::fearless_simd::Level;
 /// The logical size every scene is drawn at.
 const WIDTH: f64 = 300.0;
 const HEIGHT: f64 = 200.0;
-
-/// `count` threads taking tiles in turn.
-struct Threads(usize);
-
-impl TileWorkers for Threads {
-    fn run(&self, pieces: usize, piece: &(dyn Fn(usize) + Sync)) {
-        let next = AtomicUsize::new(0);
-        let work = || {
-            loop {
-                let at = next.fetch_add(1, Ordering::Relaxed);
-                if at >= pieces {
-                    break;
-                }
-                piece(at);
-            }
-        };
-        std::thread::scope(|scope| {
-            for _ in 1..self.0 {
-                scope.spawn(work);
-            }
-            work();
-        });
-    }
-}
 
 static FONT_DATA: &[u8] = include_bytes!("../testdata/NotoSans-Ascii.ttf");
 
@@ -300,102 +278,97 @@ fn lcd(painter: &mut Painter<'_>) {
     painter.glyphs(&mono, Color::hex("#111111"), order);
 }
 
+/// A few icons of each drawn size and kind, in a row for each size, placed
+/// from the start of the window as a right-to-left window does when `rtl`,
+/// with the pointing ones mirrored. None has a rotated part, so every
+/// host's trigonometry gives the same bytes.
+fn icons(painter: &mut Painter<'_>, rtl: bool) {
+    static SET: std::sync::OnceLock<IconSet> = std::sync::OnceLock::new();
+    let set = SET.get_or_init(IconSet::for_tests);
+    painter.fill(&whole(), Color::hex("#f4f6f9"));
+    let rows: [(&[&str], f64, f64); 4] = [
+        (
+            &["folder", "text-x-javascript", "user-trash", "audio-headphones", "dialog-warning"],
+            48.0,
+            8.0,
+        ),
+        (&["go-previous", "go-next", "edit-undo", "edit-redo", "folder-copy"], 32.0, 68.0),
+        (
+            &["go-previous", "go-next", "edit-find", "list-add", "document-save", "lock"],
+            24.0,
+            112.0,
+        ),
+        (
+            &["go-previous", "go-next", "edit-find", "list-add", "document-save", "lock"],
+            16.0,
+            148.0,
+        ),
+    ];
+    for (names, side, top) in rows {
+        for (n, name) in names.iter().enumerate() {
+            let icon = set.get(name).expect("the set has the icon");
+            let step = side + 12.0;
+            let along = 12.0 + step * n as f64;
+            let left = if rtl { WIDTH - along - side } else { along };
+            let place = rect(left, top, side, side);
+            if rtl && icon.mirrors() {
+                painter.icon_mirrored(icon, place);
+            } else {
+                painter.icon(icon, place);
+            }
+        }
+    }
+}
+
+fn icons_left_to_right(painter: &mut Painter<'_>) {
+    icons(painter, false);
+}
+
+fn icons_right_to_left(painter: &mut Painter<'_>) {
+    icons(painter, true);
+}
+
 type Draw = fn(&mut Painter<'_>);
 
 /// Each scene, with the scales its golden images are taken at. LCD text
 /// becomes gray at 1.5, which the window already shows.
-const SCENES: [(&str, Draw, &[f64]); 3] = [
+const SCENES: [(&str, Draw, &[f64]); 5] = [
     ("window", window, &[1.0, 1.25, 1.5, 2.0]),
     ("paint", paint, &[1.0, 1.25, 1.5, 2.0]),
     ("lcd", lcd, &[1.0, 1.25]),
+    ("icons-ltr", icons_left_to_right, &[1.0, 2.0]),
+    ("icons-rtl", icons_right_to_left, &[1.0, 2.0]),
 ];
 
-/// The scene `draw` paints at `scale`, drawn by `renderer` on `workers`.
-fn drawn(
-    draw: Draw,
-    scale: f64,
-    renderer: &Renderer,
-    workers: &dyn TileWorkers,
-) -> (u16, u16, Vec<u8>) {
+/// The scene `draw` paints at `scale`.
+fn scene_of(draw: Draw, scale: f64) -> Scene {
     let mut scene = Scene::new(scale);
     draw(&mut Painter::new(&mut scene, whole()));
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a few hundred pixels"
-    )]
-    let (width, height) = ((WIDTH * scale).ceil() as u16, (HEIGHT * scale).ceil() as u16);
-    let mut data = vec![0; usize::from(width) * usize::from(height) * 4];
-    let mut pixels =
-        Pixels::new(&mut data, width, height, usize::from(width) * 4).expect("room for the pixels");
-    renderer.draw(&scene, &mut pixels, None, workers);
-    (width, height, data)
-}
-
-fn golden_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(format!("{name}.png"))
-}
-
-fn write_png(path: &std::path::Path, width: u16, height: u16, data: &[u8]) {
-    let file =
-        std::fs::File::create(path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width.into(), height.into());
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::High);
-    encoder
-        .write_header()
-        .and_then(|mut writer| writer.write_image_data(data))
-        .expect("the PNG is written");
-}
-
-fn read_png(path: &std::path::Path) -> Option<(u16, u16, Vec<u8>)> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().ok()?;
-    let mut data = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut data).ok()?;
-    assert_eq!((info.color_type, info.bit_depth), (png::ColorType::Rgba, png::BitDepth::Eight));
-    data.truncate(info.buffer_size());
-    Some((u16::try_from(info.width).ok()?, u16::try_from(info.height).ok()?, data))
+    scene
 }
 
 #[test]
 fn scenes_match_their_golden_images() {
-    let renderer = Renderer::with_level(Level::fallback());
-    let bless = std::env::var_os("DUKUI_BLESS").is_some_and(|value| value == "1");
-    let mut failures = Vec::new();
+    let mut golden = Golden::new(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden"),
+        env!("CARGO_TARGET_TMPDIR"),
+    );
     for (name, draw, scales) in SCENES {
         for &scale in scales {
             let name = format!("{name}@{scale}x");
-            let (width, height, one) = drawn(draw, scale, &renderer, &CallingThread);
-            let (_, _, eight) = drawn(draw, scale, &renderer, &Threads(8));
-            assert!(one == eight, "{name}: eight threads drew other bytes than one");
-            let path = golden_path(&name);
-            if bless {
-                write_png(&path, width, height, &one);
-                continue;
-            }
-            if read_png(&path) == Some((width, height, one.clone())) {
-                continue;
-            }
-            let kept = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.png"));
-            write_png(&kept, width, height, &one);
-            failures.push(format!(
-                "{name}: drawn as {}, not as {}",
-                kept.display(),
-                path.display()
-            ));
+            golden.check(&name, &scene_of(draw, scale), (WIDTH, HEIGHT), &[8]);
         }
     }
-    assert!(failures.is_empty(), "{}\nDUKUI_BLESS=1 writes the images again", failures.join("\n"));
+    golden.finish();
 }
 
 #[test]
 fn the_machines_simd_path_stays_within_a_step_of_the_scalar_path() {
     let (scalar, simd) = (Renderer::with_level(Level::fallback()), Renderer::new());
     for (name, draw, _) in SCENES {
-        let (_, _, expected) = drawn(draw, 1.25, &scalar, &CallingThread);
-        let (_, _, got) = drawn(draw, 1.25, &simd, &CallingThread);
+        let scene = scene_of(draw, 1.25);
+        let expected = golden::draw(&scene, WIDTH, HEIGHT, &scalar, &CallingThread).data;
+        let got = golden::draw(&scene, WIDTH, HEIGHT, &simd, &CallingThread).data;
         let worst = expected.iter().zip(&got).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
         assert!(worst <= 1, "{name}: a channel differs by {worst}");
     }

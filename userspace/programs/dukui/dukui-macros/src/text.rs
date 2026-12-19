@@ -109,12 +109,13 @@ fn expand_t(context: &Context, input: TokenStream) -> syn::Result<TokenStream> {
     }
 
     let tracking = messages.tracking();
+    let source = &message.source;
     let args = named.iter().map(|(variable, _, value)| {
         quote! { .arg(#variable, ::dukui::__private::TextArg::into_arg(#value)) }
     });
     Ok(quote! {{
         #tracking
-        ::dukui::Text::message(#id) #(#args)*
+        ::dukui::Text::message_in(#id, #source) #(#args)*
     }})
 }
 
@@ -172,9 +173,42 @@ mod tests {
     fn a_message_with_its_arguments_expands_to_a_text() {
         let context = Context::for_tests(ENGLISH, None);
         let tokens = expand_t(&context, quote!("notes-count", count = n)).unwrap().to_string();
-        assert!(tokens.contains(":: dukui :: Text :: message (\"notes-count\")"));
+        assert!(tokens.contains(":: dukui :: Text :: message_in (\"notes-count\" , \"notes-count"));
         assert!(
             tokens.contains(". arg (\"count\" , :: dukui :: __private :: TextArg :: into_arg (n))")
+        );
+    }
+
+    #[test]
+    fn the_english_entry_travels_with_the_id() {
+        let context = Context::for_tests(ENGLISH, None);
+        let tokens = expand_t(&context, quote!("notes-count", count = n)).unwrap().to_string();
+        assert!(tokens.contains("[one] One note"), "{tokens}");
+        assert!(tokens.contains("*[other] { $count } notes"), "{tokens}");
+    }
+
+    #[test]
+    fn the_english_brings_the_terms_and_messages_it_refers_to() {
+        let context = Context::for_tests(
+            "-app = Notes\nnote-failed = Could not save: { $reason }\n\
+             note-welcome = Welcome to { -app }. { note-failed }\n",
+            None,
+        );
+        let tokens =
+            expand_t(&context, quote!("note-welcome", reason = error)).unwrap().to_string();
+        assert!(tokens.contains("-app = Notes"), "{tokens}");
+        assert!(tokens.contains("note-failed = Could not save: { $reason }"), "{tokens}");
+        let missing = t_error(&context, quote!("note-welcome"));
+        assert!(missing.contains("is missing the argument `reason`"), "{missing}");
+    }
+
+    #[test]
+    fn a_reference_the_english_does_not_define_stops_the_build() {
+        let context = Context::for_tests("note-about = About { -app }\n", None);
+        assert_eq!(
+            t_error(&context, quote!("note-about")),
+            "i18n/en-US/main.ftl: `note-about` refers to `{ -app }`, which no English file \
+             defines. Define it in an English file, or take the reference out."
         );
     }
 

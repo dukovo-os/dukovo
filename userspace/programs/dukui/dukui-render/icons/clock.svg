@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gBlueBody" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5DA8EE"/><stop offset="1" stop-color="#174F9A"/></linearGradient>
+</defs>
+<circle cx="24" cy="24" r="19" fill="url(#gBlueBody)" stroke="#123F7A" stroke-width=".8"/><circle cx="24" cy="24" r="15.5" fill="#FFFFFF"/><path d="M24.0 10.5L24.0 12.5" stroke="#4A5562" stroke-width="1.4"/><path d="M30.8 12.3L29.8 14.0" stroke="#4A5562" stroke-width="1.4"/><path d="M35.7 17.2L34.0 18.2" stroke="#4A5562" stroke-width="1.4"/><path d="M37.5 24.0L35.5 24.0" stroke="#4A5562" stroke-width="1.4"/><path d="M35.7 30.7L34.0 29.7" stroke="#4A5562" stroke-width="1.4"/><path d="M30.8 35.7L29.8 34.0" stroke="#4A5562" stroke-width="1.4"/><path d="M24.0 37.5L24.0 35.5" stroke="#4A5562" stroke-width="1.4"/><path d="M17.3 35.7L18.3 34.0" stroke="#4A5562" stroke-width="1.4"/><path d="M12.3 30.8L14.0 29.8" stroke="#4A5562" stroke-width="1.4"/><path d="M10.5 24.0L12.5 24.0" stroke="#4A5562" stroke-width="1.4"/><path d="M12.3 17.2L14.0 18.2" stroke="#4A5562" stroke-width="1.4"/><path d="M17.2 12.3L18.2 14.0" stroke="#4A5562" stroke-width="1.4"/><path d="M24 24V14M24 24l7 4" stroke="#2A2F36" stroke-width="2.2" stroke-linecap="round"/><circle cx="24" cy="24" r="1.6" fill="#C8382B"/><ellipse cx="21" cy="12" rx="10" ry="4" fill="#FFFFFF" opacity="0.3"/>
+</svg>

@@ -15,6 +15,12 @@
 //! (`crate::ledger`), so a test counts the buffers a render thread makes
 //! and holds. The screen holds the buffer it shows until another frame
 //! shows at a tick, and lets go then.
+//!
+//! A screen reader listens to a window once a test says so
+//! ([`Headless::listen`]): the window's tree is then written as the
+//! Wayland platform writes it, read back as the reader reads it, and kept
+//! ([`Headless::tree`]); a test asks the reader's actions of its nodes
+//! with [`Headless::ask`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -23,11 +29,15 @@ use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use reading::tree::{Tree, Update};
+use window_protocols::accessibility::Action;
+
+use crate::access::{Listener, WHOLE_MOST};
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::{
-    CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, WindowId, WindowOptions,
-    WindowState,
+    CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, Size, WindowId,
+    WindowOptions, WindowState,
 };
 
 /// A frame the platform was handed, as the screen would have it.
@@ -53,6 +63,9 @@ pub struct Shown {
 struct Screenless {
     title: String,
     cursor: CursorShape,
+    listener: Listener,
+    /// The window's tree as a reader that listens keeps it.
+    tree: Tree,
 }
 
 /// A window's frames as the screen has them.
@@ -255,6 +268,36 @@ impl Headless {
         self.windows.get(&window).map(|screenless| screenless.cursor)
     }
 
+    /// Has a screen reader listen to the window's tree, or stop: the app
+    /// is told when that changes, and a reader that begins anew starts
+    /// from an empty tree, as on windowd.
+    pub fn listen(&mut self, window: WindowId, listening: bool) {
+        let Some(screenless) = self.windows.get_mut(&window) else { return };
+        if screenless.listener.listen(listening) {
+            screenless.tree = Tree::default();
+            self.events.push_back(Event::TreeWanted { window, wanted: listening });
+        }
+    }
+
+    /// The window's tree as a reader that listens keeps it, if the window
+    /// is open.
+    pub fn tree(&self, window: WindowId) -> Option<&Tree> {
+        self.windows.get(&window).map(|screenless| &screenless.tree)
+    }
+
+    /// Has the reader ask `action` of the window's node `node`, with
+    /// `argument`, as windowd's `act` and `act_on` do. Returns whether the
+    /// app is told: not when nobody listens, the tree holds no such node,
+    /// or the argument is not one the action takes.
+    pub fn ask(&mut self, window: WindowId, node: u32, action: Action, argument: &str) -> bool {
+        let Some(screenless) = self.windows.get(&window) else { return false };
+        let Some(request) = screenless.listener.request(node, action, argument) else {
+            return false;
+        };
+        self.events.push_back(Event::Act { window, request });
+        true
+    }
+
     fn window_mut(&mut self, window: WindowId) -> Result<&mut Screenless, PlatformError> {
         self.windows.get_mut(&window).ok_or(PlatformError::NoWindow(window))
     }
@@ -290,8 +333,12 @@ impl Platform for Headless {
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
         let window = WindowId(self.next_window);
         self.next_window += 1;
-        let screenless =
-            Screenless { title: options.title.clone(), cursor: CursorShape::default() };
+        let screenless = Screenless {
+            title: options.title.clone(),
+            cursor: CursorShape::default(),
+            listener: Listener::default(),
+            tree: Tree::default(),
+        };
         self.windows.insert(window, screenless);
         locked(&self.screen).windows.insert(window, Glass::default());
         let state = WindowState { active: true, ..WindowState::default() };
@@ -307,6 +354,20 @@ impl Platform for Headless {
 
     fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError> {
         title.clone_into(&mut self.window_mut(window)?.title);
+        Ok(())
+    }
+
+    fn resize(&mut self, window: WindowId, size: Size) -> Result<(), PlatformError> {
+        self.window_mut(window)?;
+        let state = WindowState { active: true, ..WindowState::default() };
+        let scale = self.scale;
+        self.events.push_back(Event::Configure {
+            window,
+            size: Some(size),
+            state,
+            scale,
+            serial: None,
+        });
         Ok(())
     }
 
@@ -337,6 +398,22 @@ impl Platform for Headless {
             screen.told.push_back(Event::Discarded { window, frame: number });
         }
         Ok(true)
+    }
+
+    fn access(
+        &mut self,
+        window: WindowId,
+        update: accesskit::TreeUpdate,
+    ) -> Result<(), PlatformError> {
+        let screenless = self.window_mut(window)?;
+        if let Some(bytes) = screenless.listener.take(update, WHOLE_MOST) {
+            // The reader reads what a window server would pass it, and
+            // drops what it cannot read, as the desktop's reader does.
+            if let Some(update) = Update::read(&bytes) {
+                screenless.tree.apply(update);
+            }
+        }
+        Ok(())
     }
 
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
@@ -562,7 +639,7 @@ impl Presenter for HeadlessPresenter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EventLoop, Size};
+    use crate::EventLoop;
 
     fn options() -> WindowOptions {
         WindowOptions {
@@ -575,6 +652,22 @@ mod tests {
 
     fn frame<'a>(number: u64, pixels: &'a [u32], damage: &'a [Rect]) -> Frame<'a> {
         Frame { number, width: 2, height: 2, pixels, damage }
+    }
+
+    #[test]
+    fn a_window_asked_to_be_another_size_is_configured_to_it() {
+        let mut platform = Headless::with_scale(2.0);
+        let window = platform.open(&options()).unwrap();
+        platform.events();
+        let size = Size { width: 640, height: 480 };
+        platform.resize(window, size).unwrap();
+        let state = WindowState { active: true, ..WindowState::default() };
+        assert_eq!(
+            platform.events(),
+            [Event::Configure { window, size: Some(size), state, scale: 2.0, serial: None }]
+        );
+        platform.close(window);
+        assert!(matches!(platform.resize(window, size), Err(PlatformError::NoWindow(_))));
     }
 
     #[test]
@@ -801,5 +894,56 @@ mod tests {
         assert_eq!(presenter.held(window), Held { buffers: 1, bytes: 4096, picture: false });
         presenter.configured(window, 7).unwrap();
         assert_eq!(platform.acknowledged(window), [7]);
+    }
+
+    #[test]
+    fn a_listening_reader_keeps_the_tree_and_asks_of_its_nodes() {
+        use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+
+        let mut platform = Headless::default();
+        let window = platform.open(&options()).unwrap();
+        platform.events();
+        let mut root = Node::new(Role::Window);
+        root.set_label("Notes");
+        root.set_children(vec![NodeId(2)]);
+        let mut save = Node::new(Role::Button);
+        save.set_label("Save");
+        save.add_action(accesskit::Action::Click);
+        let tree = TreeUpdate {
+            nodes: vec![(NodeId(1), root), (NodeId(2), save)],
+            tree: Some(TreeInfo::new(NodeId(1))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(2),
+        };
+        platform.access(window, tree.clone()).unwrap();
+        assert!(platform.tree(window).unwrap().root().is_none(), "nobody listens");
+        assert!(!platform.ask(window, 2, Action::Press, ""));
+
+        platform.listen(window, true);
+        assert_eq!(platform.events(), [Event::TreeWanted { window, wanted: true }]);
+        platform.access(window, tree).unwrap();
+        let kept = platform.tree(window).unwrap();
+        assert_eq!(kept.focus().map(|node| node.name.as_str()), Some("Save"));
+        assert!(platform.ask(window, 2, Action::Press, ""));
+        let [Event::Act { window: asked, request }] = &platform.events()[..] else {
+            panic!("the app is told what the reader asked");
+        };
+        assert_eq!(
+            (*asked, request.action, request.target_node),
+            (window, accesskit::Action::Click, NodeId(2))
+        );
+        assert!(
+            platform
+                .access(
+                    WindowId(9),
+                    TreeUpdate {
+                        nodes: Vec::new(),
+                        tree: None,
+                        tree_id: TreeId::ROOT,
+                        focus: NodeId(1)
+                    }
+                )
+                .is_err()
+        );
     }
 }

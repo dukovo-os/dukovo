@@ -1,0 +1,261 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Golden images of the six widgets (section 40.2 of the design): each
+//! widget in the 12 variants, three schemes, 100 and 200 percent text and
+//! both directions, at the scales 1, 1.25, 1.5 and 2, drawn by one thread,
+//! two and eight, which must draw the same bytes.
+//!
+//! A widget's images at one scale are one sheet in `tests/golden/`: its
+//! twelve variants in three columns, one for each scheme, and four rows,
+//! 100 percent left to right, 100 percent right to left, and the same at
+//! 200 percent. The sheets show the looks that need no pointer; the
+//! pointer's looks are held to their tokens in `tests`.
+//!
+//! `DUKUI_BLESS=1 cargo test -p dukui --features testing golden` writes
+//! the images again.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use dukui_render::color::Color;
+use dukui_render::golden::{self, Golden, Picture};
+use dukui_render::tiles::{CallingThread, TileWorkers};
+use dukui_text::{TextStyle, Truncate};
+use dukui_tokens::Resolved;
+use toml::Table;
+
+use super::tests::{Cmd, E, locked};
+use super::{Mark, button, image, progress, swatch, text, toggle};
+use crate::image::{Alpha, Image, ImageSource};
+use crate::layout::{Length, Size};
+use crate::style::{Corner, Outline, Scheme};
+use crate::window_tree::WindowTree;
+use crate::window_tree::env::{Direction, Env, Shared};
+use crate::{IntoElement, Text, col, row};
+
+const SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+
+/// The theme file that the tokens are read from.
+const THEME: &str = include_str!("../../../../window-frame/themes/dukovo.toml");
+
+/// The tokens of `scheme`: its app table laid over the dark one, as
+/// window-frame lays them.
+fn tokens(scheme: Scheme) -> Resolved {
+    fn lay(under: &mut Table, over: &Table) {
+        for (key, value) in over {
+            match (under.get_mut(key), value) {
+                (Some(toml::Value::Table(under)), toml::Value::Table(over)) => lay(under, over),
+                _ => {
+                    under.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+    let file: Table = THEME.parse().expect("the theme file is TOML");
+    let mut app = file["app"].as_table().expect("an app table").clone();
+    let over = match scheme {
+        Scheme::Light => Some("light"),
+        Scheme::HighContrast => Some("high-contrast"),
+        _ => None,
+    };
+    if let Some(over) = over {
+        lay(&mut app, file[over]["app"].as_table().expect("the scheme's app table"));
+    }
+    Resolved::from_table(&app).expect("the theme's tokens")
+}
+
+/// The environment of one variant at `scale`.
+fn env(scheme: Scheme, text_size: f64, direction: Direction, scale: f64) -> Env {
+    let mut env = Env::new(scheme, Rc::new(tokens(scheme)), &Shared::for_tests());
+    env.scale = scale;
+    env.text_size = text_size;
+    env.direction = direction;
+    locked(env)
+}
+
+/// The panel of `view` in one variant, `size` logical pixels across.
+fn panel(
+    view: &E,
+    size: Size,
+    variant: (Scheme, f64, Direction),
+    scale: f64,
+    workers: &dyn TileWorkers,
+) -> Picture {
+    let (scheme, text_size, direction) = variant;
+    let mut window = WindowTree::new(env(scheme, text_size, direction, scale));
+    window.show(&view.node);
+    window.layout(size);
+    let scene = window.paint();
+    golden::draw(&scene, size.width, size.height, &golden::scalar_renderer(), workers)
+}
+
+/// Every widget's sheet at every scale.
+fn sheets(name: &str, size: Size, view: &E) {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let mut goldens = Golden::new(folder, std::env::temp_dir().join("dukui-golden"));
+    let schemes = [Scheme::Dark, Scheme::Light, Scheme::HighContrast];
+    let rows = [
+        (1.0, Direction::LeftToRight),
+        (1.0, Direction::RightToLeft),
+        (2.0, Direction::LeftToRight),
+        (2.0, Direction::RightToLeft),
+    ];
+    for scale in SCALES {
+        goldens.check_with(&format!("{name}@{scale}x"), &[2, 8], |_, workers| {
+            let panels: Vec<Picture> = rows
+                .iter()
+                .flat_map(|&(text_size, direction)| {
+                    schemes.map(|scheme| (scheme, text_size, direction))
+                })
+                .map(|variant| panel(view, size, variant, scale, workers))
+                .collect();
+            Picture::sheet(&panels, schemes.len())
+        });
+    }
+    goldens.finish();
+}
+
+fn gradient_image(width: u16, height: u16) -> Image {
+    let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = (x * 255 / (width - 1), y * 255 / (height - 1));
+            let checker = (x / 4 + y / 4) % 2 == 0;
+            let shade = if checker { 255 } else { 205 };
+            pixels.extend_from_slice(&[u as u8, v as u8, shade, 255]);
+        }
+    }
+    Image::new(width, height, pixels, Alpha::Straight).expect("an image of its size")
+}
+
+#[test]
+fn text_in_its_variants() {
+    let words = |words: &'static str| Text::verbatim(words);
+    let view: E = col![
+        text(words("A main instruction")).heading(),
+        text(words("A group header")).group_header(),
+        text(words("A category")).category(),
+        text(words("The quick brown fox jumps over the lazy dog")),
+        text(words("A caption in the muted color")).caption(),
+        text(words("let total = 42;")).mono(),
+        text(words("10:42")).display(),
+        text(words("Quarterly report, draft 3, with notes.pdf"))
+            .single_line()
+            .truncate(Truncate::Middle),
+        text(words("Found: the matching letters")).marked(std::iter::once(7..10), Mark::Highlight),
+        text(words("Struck and code"))
+            .marked(std::iter::once(0..6), Mark::Struck)
+            .marked(std::iter::once(11..15), Mark::Code),
+        text(words("Larger")).style(TextStyle::body().size(18.0)),
+    ]
+    .padding(8.0)
+    .spacing(3.0);
+    sheets("text", Size::new(170.0, 330.0), &view);
+}
+
+#[test]
+fn images_in_their_variants() {
+    let held = ImageSource::held(gradient_image(40, 28));
+    let view: E = col![
+        image(held.clone(), Text::verbatim("A test card")),
+        row![
+            image(held.clone(), Text::verbatim("Smaller")).width(Length::Fixed(24.0)),
+            crate::image::decorative(held).width(Length::Fixed(16.0)).height(Length::Fixed(16.0)),
+        ]
+        .spacing(8.0),
+    ]
+    .padding(8.0)
+    .spacing(8.0);
+    sheets("image", Size::new(100.0, 90.0), &view);
+}
+
+#[test]
+fn buttons_in_their_variants() {
+    let view: E = col![
+        button(Cmd::Save),
+        button(Cmd::Save).primary(),
+        button(Cmd::Locked(false)),
+        row![button(Cmd::Save).icon_only(), button(Cmd::Save).badge(3)].spacing(7.0),
+        button(Cmd::Save).content(
+            row![text(Text::verbatim("Calendar")), text(Text::verbatim("10:42")).caption()]
+                .spacing(5.0)
+        ),
+    ]
+    .padding(8.0)
+    .spacing(7.0);
+    sheets("button", Size::new(220.0, 190.0), &view);
+}
+
+#[test]
+fn toggles_in_their_variants() {
+    let view: E = col![
+        toggle(false, Cmd::Pin),
+        toggle(true, Cmd::Pin),
+        toggle(false, Cmd::Locked),
+        toggle(false, Cmd::Pin).switch().width(Length::Fixed(190.0)),
+        toggle(true, Cmd::Pin).switch().width(Length::Fixed(190.0)),
+        toggle(true, Cmd::Locked).switch().width(Length::Fixed(190.0)),
+        row![toggle(false, Cmd::Pin).as_button(), toggle(true, Cmd::Pin).as_button()].spacing(7.0),
+        toggle(true, Cmd::Pin).as_button().content(text(Text::verbatim("Pinned")).caption()),
+    ]
+    .padding(8.0)
+    .spacing(7.0);
+    sheets("toggle", Size::new(210.0, 250.0), &view);
+}
+
+#[test]
+fn progress_in_its_variants() {
+    let wide = |bar: crate::Bar| bar.width(Length::Fixed(170.0));
+    let view: E = col![
+        wide(progress(0.0)),
+        wide(progress(0.4)),
+        wide(progress(1.0)),
+        wide(progress::busy()),
+        row![progress::ring(), text(Text::verbatim("Checking")).caption()].spacing(7.0),
+    ]
+    .padding(8.0)
+    .spacing(9.0);
+    sheets("progress", Size::new(190.0, 110.0), &view);
+}
+
+#[test]
+fn swatches_in_their_variants() {
+    const LABELS: [&str; 12] = [
+        "#E5484D", "#F08C2E", "#E9C53A", "#3FA34D", "#3CC4A8", "#2A9DB0", "#2C7FD4", "#5B5BD6",
+        "#9156C9", "#D6589F", "#9A6B4B", "#7A828C",
+    ];
+    let dots = |from: usize| {
+        let swatches: Vec<E> = LABELS[from..from + 6]
+            .iter()
+            .map(|hex| swatch(Color::hex(hex), Text::verbatim("A label")).into_element())
+            .collect();
+        crate::layout::wrap(swatches).spacing(6.0)
+    };
+    let view: E = col![
+        dots(0),
+        dots(6),
+        row![
+            swatch(Color::hex("#3FA34D"), Text::verbatim("Work"))
+                .shape(Outline::Rounded(Corner::Button)),
+            text(Text::verbatim("Work")),
+            swatch(Color::hex("#D6589F"), Text::verbatim("Family")),
+            text(Text::verbatim("Family")),
+        ]
+        .spacing(5.0),
+    ]
+    .padding(8.0)
+    .spacing(8.0);
+    sheets("swatch", Size::new(120.0, 90.0), &view);
+}
+
+#[test]
+fn the_calling_thread_draws_what_two_and_eight_do() {
+    let view: E = col![button(Cmd::Save).primary()].padding(8.0);
+    let variant = (Scheme::Dark, 1.0, Direction::LeftToRight);
+    let size = Size::new(120.0, 50.0);
+    let one = panel(&view, size, variant, 1.25, &CallingThread);
+    for count in [1, 2, 8] {
+        assert_eq!(panel(&view, size, variant, 1.25, &golden::Threads(count)), one);
+    }
+}

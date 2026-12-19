@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "font-index"
+description = "The index of the system's fonts (dukovo-font-index(5)): its format, a reader that refuses what it cannot trust, a writer that gives the same bytes every run, and the scan of a fonts folder that makes it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The tables the scan reads: `name`, `OS/2`, `post` and `cmap`.
+read-fonts = { version = "0.47.0", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

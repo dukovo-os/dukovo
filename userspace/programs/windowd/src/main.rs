@@ -81,6 +81,8 @@ mod terminal;
 mod test_input;
 mod tips;
 mod titlebar;
+#[cfg(feature = "test-input")]
+mod tree_kept;
 mod windows;
 
 #[cfg(test)]

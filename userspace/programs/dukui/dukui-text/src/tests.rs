@@ -1,0 +1,674 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use dukui_render::color::Color;
+use dukui_render::geometry::{Point, Rect, Size};
+use dukui_render::glyph::Antialias;
+use dukui_render::painter::Painter;
+use dukui_render::scene::Scene;
+use dukui_render::tiles::TileWorkers;
+
+use crate::cache::Key;
+use crate::{
+    Direction, Fonts, Laid, Numerals, Options, Request, Shaper, TextAlign, TextStyle, Truncate,
+};
+
+/// Lengths agree to a thousandth of a logical pixel: Parley's positions
+/// are `f32`.
+const CLOSE: f64 = 1e-3;
+
+/// "Bismillah ar-Rahman": marked letters, and the name of God, which Noto
+/// Sans Arabic draws as one glyph for six characters.
+const BASMALA: &str = "بِسْمِ \u{627}\u{644}\u{644}\u{651}\u{670}\u{647} الرَّحْمَنِ";
+
+/// The bytes of the name of God in [`BASMALA`].
+const LIGATURE: Range<usize> = 13..25;
+
+/// `count` threads taking pieces in turn: the calling one and the rest
+/// made for the call.
+struct Threads(usize);
+
+impl TileWorkers for Threads {
+    fn run(&self, pieces: usize, piece: &(dyn Fn(usize) + Sync)) {
+        let next = AtomicUsize::new(0);
+        let work = || {
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                if at >= pieces {
+                    break;
+                }
+                piece(at);
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..self.0 {
+                scope.spawn(work);
+            }
+            work();
+        });
+    }
+}
+
+fn shaper() -> Shaper {
+    Shaper::new(Fonts::for_tests())
+}
+
+fn lay(text: &str, style: &TextStyle, options: &Options, width: Option<f64>) -> Arc<Laid> {
+    shaper().layout(text, style, options, width, 1.0)
+}
+
+fn one_line(truncate: Truncate) -> Options {
+    Options { max_lines: Some(1), truncate, ..Options::default() }
+}
+
+fn assert_close(found: f64, wanted: f64) {
+    assert!((found - wanted).abs() < CLOSE, "{found} is not {wanted}");
+}
+
+/// The text of the clusters drawn, in the text's order.
+fn kept(text: &str, laid: &Laid) -> String {
+    let mut ranges: Vec<Range<usize>> = laid.cells.iter().map(|cell| cell.range.clone()).collect();
+    ranges.sort_by_key(|range| range.start);
+    ranges.into_iter().map(|range| &text[range]).collect()
+}
+
+/// The left edges of the bytes of `range`'s rectangles.
+fn left(laid: &Laid, range: Range<usize>) -> f64 {
+    laid.range_rects(range)[0].origin.x
+}
+
+/// Checks every cell drawn holds whole characters, lies inside `width`,
+/// and keeps the name of God in [`BASMALA`] whole or drops it whole.
+fn assert_whole(text: &str, laid: &Laid, width: f64) {
+    let mut ends = laid.character_ends();
+    ends.push(0);
+    let mut ligature = 0;
+    for cell in &laid.cells {
+        assert!(ends.contains(&cell.range.start), "{:?} starts inside a character", cell.range);
+        assert!(ends.contains(&cell.range.end), "{:?} ends inside a character", cell.range);
+        assert!(cell.x >= -CLOSE && cell.x + cell.width <= width + CLOSE, "{cell:?} is outside");
+        if text == BASMALA && cell.range.start < LIGATURE.end && LIGATURE.start < cell.range.end {
+            ligature += cell.range.len();
+        }
+    }
+    assert!(ligature == 0 || ligature == LIGATURE.len(), "the ligature was cut at {width}");
+}
+
+/// A layout's runs, lines, and cells, with the renderer's font numbers,
+/// which differ from one `Fonts` to the next, left out.
+fn picture(laid: &Laid) -> String {
+    let drawn = format!(
+        "{:?} {} {} {:?} {:?} {:?} {:?}",
+        laid.size,
+        laid.first_baseline,
+        laid.truncated,
+        laid.runs,
+        laid.lines,
+        laid.cells,
+        laid.families,
+    );
+    let mut picture = String::with_capacity(drawn.len());
+    let mut rest = drawn.as_str();
+    while let Some(at) = rest.find("Font { id: ") {
+        picture.push_str(&rest[..at]);
+        rest = rest[at + "Font { id: ".len()..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    picture.push_str(rest);
+    picture
+}
+
+#[test]
+fn body_text_has_its_size_and_baseline() {
+    let laid = lay("Hello", &TextStyle::body(), &Options::default(), None);
+    assert_close(laid.size().width, 31.538);
+    assert_close(laid.size().height, 19.0);
+    assert_close(laid.first_baseline(), 14.0);
+    assert_eq!(laid.lines().len(), 1);
+    assert!(!laid.truncated());
+    let again = lay("Hello", &TextStyle::body(), &Options::default(), None);
+    assert_eq!(picture(&laid), picture(&again));
+}
+
+#[test]
+fn each_role_is_as_tall_as_its_line_height() {
+    let roles = [
+        (TextStyle::body(), 19.0),
+        (TextStyle::heading(), 22.0),
+        (TextStyle::group_header(), 20.0),
+        (TextStyle::category(), 20.0),
+        (TextStyle::caption(), 16.0),
+        (TextStyle::mono(), 18.0),
+        (TextStyle::display(), 40.0),
+    ];
+    for (style, height) in roles {
+        assert_close(style.line_height().into(), height);
+        let laid = lay("Hello", &style, &Options::default(), None);
+        assert_close(laid.size().height, height);
+        assert!(laid.first_baseline() > 0.0 && laid.first_baseline() < height);
+    }
+}
+
+#[test]
+fn baselines_fall_on_device_pixels() {
+    let shaper = shaper();
+    for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+        let laid = shaper.layout("Hello", &TextStyle::body(), &Options::default(), None, scale);
+        let device = laid.first_baseline() * scale;
+        assert_close(device, device.round());
+        assert_close(laid.size().height, 19.0);
+        assert_close(laid.size().width, 31.538);
+    }
+}
+
+#[test]
+fn text_wraps_between_words() {
+    let laid = lay("The quick brown fox", &TextStyle::body(), &Options::default(), Some(80.0));
+    let ranges: Vec<_> = laid.lines().iter().map(|line| line.range.clone()).collect();
+    assert_eq!(ranges, [0..10, 10..19]);
+    assert_close(laid.lines()[1].top, 19.0);
+    assert_close(laid.lines()[1].baseline, 33.0);
+    assert_close(laid.size().height, 38.0);
+    assert!(laid.size().width <= 80.0);
+    assert_close(left(&laid, 10..11), 0.0);
+}
+
+#[test]
+fn a_word_wider_than_the_line_breaks_inside() {
+    let laid = lay("Supercalifragilistic", &TextStyle::body(), &Options::default(), Some(40.0));
+    assert!(laid.lines().len() > 1);
+    assert_whole("Supercalifragilistic", &laid, 40.0);
+    assert_eq!(kept("Supercalifragilistic", &laid), "Supercalifragilistic");
+}
+
+#[test]
+fn a_line_break_starts_a_line() {
+    let laid = lay("a\nb", &TextStyle::body(), &Options::default(), None);
+    let ranges: Vec<_> = laid.lines().iter().map(|line| line.range.clone()).collect();
+    assert_eq!(ranges, [0..2, 2..3]);
+}
+
+#[test]
+fn no_text_is_one_empty_line() {
+    let laid = lay("", &TextStyle::body(), &Options::default(), None);
+    assert_close(laid.size().width, 0.0);
+    assert_close(laid.size().height, 19.0);
+    assert!(laid.runs().is_empty());
+}
+
+#[test]
+fn text_with_no_line_limit_is_never_trimmed() {
+    let text = "The quick brown fox jumps over the lazy dog";
+    let laid = lay(text, &TextStyle::body(), &Options::default(), Some(50.0));
+    assert!(!laid.truncated());
+    assert_eq!(kept(text, &laid), text);
+}
+
+#[test]
+fn text_that_fits_is_not_trimmed() {
+    for truncate in [Truncate::End, Truncate::Middle, Truncate::Start] {
+        let laid = lay("Hello", &TextStyle::body(), &one_line(truncate), Some(80.0));
+        assert!(!laid.truncated());
+        assert_eq!(kept("Hello", &laid), "Hello");
+    }
+}
+
+#[test]
+fn trimming_the_end_keeps_the_start_and_an_ellipsis() {
+    let text = "Quarterly report draft";
+    let laid = lay(text, &TextStyle::body(), &one_line(Truncate::End), Some(80.0));
+    assert!(laid.truncated());
+    assert_eq!(kept(text, &laid), "Quarterly r");
+    // Noto Sans here has no ellipsis, so three full stops stand for it.
+    assert_eq!(laid.glyphs, 11 + 3);
+    assert_close(laid.size().width, 77.428);
+    // JetBrains Mono has one, and a space before it goes.
+    let laid = lay(text, &TextStyle::mono(), &one_line(Truncate::End), Some(80.0));
+    assert_eq!(kept(text, &laid), "Quarterly");
+    assert_eq!(laid.glyphs, 9 + 1);
+    assert_close(laid.size().width, 72.0);
+}
+
+#[test]
+fn trimming_the_start_keeps_the_end() {
+    let text = "/home/alice/notes.txt";
+    let laid = lay(text, &TextStyle::body(), &one_line(Truncate::Start), Some(60.0));
+    assert!(laid.truncated());
+    assert_eq!(kept(text, &laid), "otes.txt");
+    // The ellipsis comes first.
+    assert_close(left(&laid, 13..14), 3.0 * 3.484);
+}
+
+#[test]
+fn trimming_the_middle_keeps_both_ends() {
+    let text = "Quarterly report draft 3.pdf";
+    let laid = lay(text, &TextStyle::body(), &one_line(Truncate::Middle), Some(100.0));
+    assert!(laid.truncated());
+    assert_eq!(kept(text, &laid), "Quarteft 3.pdf");
+    let gap = left(&laid, 20..21) - (left(&laid, 5..6) + 7.332);
+    assert_close(gap, 3.0 * 3.484);
+}
+
+#[test]
+fn trimming_the_start_or_middle_sets_lines_as_one() {
+    let text = "first\nsecond\nthird";
+    for truncate in [Truncate::Middle, Truncate::Start] {
+        let laid = lay(text, &TextStyle::body(), &one_line(truncate), Some(60.0));
+        assert_eq!(laid.lines().len(), 1);
+        assert_eq!(laid.lines()[0].range, 0..text.len());
+        assert!(laid.truncated());
+        assert!(kept(text, &laid).ends_with("third"));
+    }
+    let laid = lay(text, &TextStyle::body(), &one_line(Truncate::Middle), Some(60.0));
+    assert!(kept(text, &laid).starts_with("fir"));
+}
+
+#[test]
+fn the_last_line_a_limit_allows_holds_the_rest() {
+    let text = "The quick brown fox jumps over the lazy dog";
+    let options = Options { max_lines: Some(2), ..Options::default() };
+    let laid = lay(text, &TextStyle::body(), &options, Some(80.0));
+    let ranges: Vec<_> = laid.lines().iter().map(|line| line.range.clone()).collect();
+    assert_eq!(ranges, [0..10, 10..43]);
+    assert!(laid.truncated());
+    assert_eq!(kept(text, &laid), "The quick brown fox j");
+    assert!(laid.size().width <= 80.0);
+}
+
+#[test]
+fn a_limit_of_no_lines_is_one() {
+    let text = "The quick brown fox";
+    let none = Options { max_lines: Some(0), ..Options::default() };
+    let one = Options { max_lines: Some(1), ..Options::default() };
+    let style = TextStyle::body();
+    assert_eq!(
+        picture(&lay(text, &style, &none, Some(50.0))),
+        picture(&lay(text, &style, &one, Some(50.0)))
+    );
+}
+
+#[test]
+fn trimming_keeps_marked_letters_whole() {
+    let text = "e\u{301}".repeat(12);
+    let shaper = shaper();
+    for truncate in [Truncate::End, Truncate::Middle, Truncate::Start] {
+        for tenth in 0..1000 {
+            let width = f64::from(tenth) / 10.0;
+            let laid =
+                shaper.layout(&text, &TextStyle::mono(), &one_line(truncate), Some(width), 1.0);
+            assert_whole(&text, &laid, width);
+            assert!(laid.cells.iter().all(|cell| cell.range.len() == 3));
+        }
+    }
+    let laid = shaper.layout(&text, &TextStyle::mono(), &one_line(Truncate::End), Some(40.0), 1.0);
+    assert_eq!(kept(&text, &laid), "e\u{301}".repeat(4));
+}
+
+#[test]
+fn trimming_keeps_arabic_letters_and_ligatures_whole() {
+    let shaper = shaper();
+    for direction in [Direction::RightToLeft, Direction::LeftToRight] {
+        for truncate in [Truncate::End, Truncate::Middle, Truncate::Start] {
+            for width in 0..120 {
+                let width = f64::from(width);
+                let options = Options { direction, ..one_line(truncate) };
+                let laid = shaper.layout(BASMALA, &TextStyle::body(), &options, Some(width), 1.0);
+                assert_whole(BASMALA, &laid, width);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_name_of_god_is_one_glyph() {
+    let laid = lay(&BASMALA[LIGATURE], &TextStyle::body(), &Options::default(), None);
+    assert_eq!(laid.glyphs, 1);
+    assert_eq!(laid.cells.len(), 4);
+}
+
+#[test]
+fn right_to_left_text_reads_from_the_right() {
+    let text = "مرحبا بالعالم";
+    let options = Options { direction: Direction::RightToLeft, ..Options::default() };
+    let laid = lay(text, &TextStyle::body(), &options, None);
+    assert!(left(&laid, 0..2) > left(&laid, 23..25));
+    // Start is the right edge, right to left.
+    let laid = lay("abc def", &TextStyle::body(), &options, Some(100.0));
+    let rect = laid.range_rects(0..7)[0];
+    assert_close(rect.origin.x + rect.size.width, 100.0);
+    assert!(left(&laid, 0..1) < left(&laid, 4..5));
+}
+
+#[test]
+fn arabic_inside_left_to_right_text_reads_from_the_right() {
+    let laid = lay("Read لا more", &TextStyle::body(), &Options::default(), None);
+    assert!(left(&laid, 0..1) < left(&laid, 5..7));
+    assert!(left(&laid, 5..7) > left(&laid, 7..9));
+    assert!(left(&laid, 7..9) < left(&laid, 10..11));
+    // "Read " and the lam, the alef between them on screen.
+    assert_eq!(laid.range_rects(0..7).len(), 2);
+}
+
+#[test]
+fn a_right_to_left_ellipsis_is_on_the_left() {
+    let text = "مرحبا بالعالم";
+    let options = Options { direction: Direction::RightToLeft, ..one_line(Truncate::End) };
+    let laid = lay(text, &TextStyle::body(), &options, Some(40.0));
+    assert_eq!(kept(text, &laid), "مرحبا");
+    let rects = laid.range_rects(0..text.len());
+    assert_close(rects[0].origin.x + rects[0].size.width, 40.0);
+    assert!(rects[0].origin.x > 3.0 * 3.0);
+}
+
+#[test]
+fn arabic_falls_back_to_the_arabic_face() {
+    let laid = lay("مرحبا", &TextStyle::body(), &Options::default(), None);
+    assert_eq!(laid.families, [Arc::from("Noto Sans Arabic")]);
+    let laid = lay("Read مرحبا", &TextStyle::body(), &Options::default(), None);
+    assert_eq!(laid.families, [Arc::from("Noto Sans"), Arc::from("Noto Sans Arabic")]);
+    let laid = lay("ls مرحبا", &TextStyle::mono(), &Options::default(), None);
+    assert_eq!(laid.families, [Arc::from("JetBrains Mono"), Arc::from("Noto Sans Arabic")]);
+}
+
+#[test]
+fn tabular_numerals_are_equally_wide() {
+    let digits = "٠١٠١";
+    let tabular =
+        lay(digits, &TextStyle::body().numerals(Numerals::Tabular), &Options::default(), None);
+    let widths: Vec<f64> = tabular.cells.iter().map(|cell| cell.width).collect();
+    assert_eq!(widths.len(), 4);
+    assert!(widths.iter().all(|width| (width - widths[0]).abs() < CLOSE), "{widths:?}");
+    let proportional = lay(digits, &TextStyle::body(), &Options::default(), None);
+    let widths: Vec<f64> = proportional.cells.iter().map(|cell| cell.width).collect();
+    assert!((widths[0] - widths[1]).abs() > 0.1, "{widths:?}");
+}
+
+#[test]
+fn alignment_places_lines_within_the_width() {
+    let center = Options { align: TextAlign::Center, ..Options::default() };
+    let laid = lay("ab", &TextStyle::body(), &center, Some(100.0));
+    assert_close(left(&laid, 0..1), (100.0 - 15.288) / 2.0);
+    let end = Options { align: TextAlign::End, ..Options::default() };
+    let laid = lay("ab", &TextStyle::body(), &end, Some(100.0));
+    assert_close(left(&laid, 0..1), 100.0 - 15.288);
+    let laid = lay("ab", &TextStyle::body(), &end, None);
+    assert_close(left(&laid, 0..1), 0.0);
+}
+
+#[test]
+fn range_rects_join_neighbors_on_a_line() {
+    let laid = lay("The quick brown fox", &TextStyle::body(), &Options::default(), Some(80.0));
+    let rects = laid.range_rects(0..3);
+    assert_eq!(rects.len(), 1);
+    assert_close(rects[0].size.width, 7.228 + 8.034 + 7.332);
+    assert_close(rects[0].size.height, 19.0);
+    let rects = laid.range_rects(4..13);
+    assert_eq!(rects.len(), 2);
+    assert_close(rects[1].origin.y, 19.0);
+    assert!(laid.range_rects(19..19).is_empty());
+}
+
+#[test]
+fn characters_and_words_have_their_ends_and_starts() {
+    let laid = lay("e\u{301}a, big world", &TextStyle::body(), &Options::default(), None);
+    let ends = laid.character_ends();
+    assert_eq!(&ends[..3], [3, 4, 5]);
+    assert_eq!(ends.last(), Some(&15));
+    assert_eq!(laid.word_starts(), [0, 6, 10]);
+}
+
+#[test]
+fn painting_draws_the_runs() {
+    let laid = lay("Hello", &TextStyle::body(), &Options::default(), None);
+    let mut scene = Scene::new(1.0);
+    let visible = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 40.0));
+    laid.paint(
+        &mut Painter::new(&mut scene, visible),
+        Point::new(4.0, 4.0),
+        Color::srgb(0.1, 0.1, 0.1),
+        Antialias::Gray,
+    );
+    assert!(!scene.is_empty());
+    let laid = lay("", &TextStyle::body(), &Options::default(), None);
+    let mut scene = Scene::new(1.0);
+    laid.paint(
+        &mut Painter::new(&mut scene, visible),
+        Point::new(4.0, 4.0),
+        Color::srgb(0.1, 0.1, 0.1),
+        Antialias::Gray,
+    );
+    assert!(scene.is_empty());
+}
+
+#[test]
+fn the_same_request_gives_the_kept_layout() {
+    let shaper = shaper();
+    let style = TextStyle::body();
+    let options = Options::default();
+    let first = shaper.layout("Hello", &style, &options, Some(80.0), 1.0);
+    assert!(Arc::ptr_eq(&first, &shaper.layout("Hello", &style, &options, Some(80.0), 1.0)));
+    assert!(!Arc::ptr_eq(&first, &shaper.layout("Hello", &style, &options, Some(81.0), 1.0)));
+    assert!(!Arc::ptr_eq(&first, &shaper.layout("Hello", &style, &options, Some(80.0), 2.0)));
+    // Widths that are no width are none.
+    let none = shaper.layout("Hello", &style, &options, None, 1.0);
+    assert!(Arc::ptr_eq(&none, &shaper.layout("Hello", &style, &options, Some(f64::NAN), 1.0)));
+    assert!(Arc::ptr_eq(
+        &none,
+        &shaper.layout("Hello", &style, &options, Some(f64::INFINITY), 1.0)
+    ));
+}
+
+#[test]
+fn the_cache_keeps_to_its_budget() {
+    const BUDGET: usize = 16 << 10;
+    let shaper = Shaper::with_cache_bytes(Fonts::for_tests(), BUDGET);
+    let style = TextStyle::body();
+    let options = Options::default();
+    let texts: Vec<String> = (0..200).map(|number| format!("Row {number} of the list")).collect();
+    let first = shaper.layout(&texts[0], &style, &options, None, 1.0);
+    let mut last = Arc::clone(&first);
+    for text in &texts[1..] {
+        last = shaper.layout(text, &style, &options, None, 1.0);
+        assert!(shaper.cached_bytes() <= BUDGET);
+    }
+    assert!(shaper.cached_bytes() > BUDGET / 2);
+    assert!(Arc::ptr_eq(&last, &shaper.layout(&texts[199], &style, &options, None, 1.0)));
+    assert!(!Arc::ptr_eq(&first, &shaper.layout(&texts[0], &style, &options, None, 1.0)));
+    // A layout larger than the whole budget is given but not kept.
+    let long = "word ".repeat(2000);
+    let laid = shaper.layout(&long, &style, &options, None, 1.0);
+    assert!(laid.bytes() > BUDGET);
+    assert!(shaper.cached_bytes() <= BUDGET);
+    assert!(!Arc::ptr_eq(&laid, &shaper.layout(&long, &style, &options, None, 1.0)));
+}
+
+#[test]
+fn the_least_recently_used_layout_goes_first() {
+    let shaper = shaper();
+    let style = TextStyle::body();
+    let options = Options::default();
+    let bytes = |text: &str| shaper.layout(text, &style, &options, None, 1.0).bytes() + text.len();
+    let budget = bytes("one") + bytes("two") + bytes("six");
+    let shaper = Shaper::with_cache_bytes(Fonts::for_tests(), budget);
+    let one = shaper.layout("one", &style, &options, None, 1.0);
+    let two = shaper.layout("two", &style, &options, None, 1.0);
+    // "one" is used again, so "two" is the least recently used.
+    assert!(Arc::ptr_eq(&one, &shaper.layout("one", &style, &options, None, 1.0)));
+    let _six = shaper.layout("six", &style, &options, None, 1.0);
+    let _ten = shaper.layout("ten", &style, &options, None, 1.0);
+    assert!(Arc::ptr_eq(&one, &shaper.layout("one", &style, &options, None, 1.0)));
+    assert!(!Arc::ptr_eq(&two, &shaper.layout("two", &style, &options, None, 1.0)));
+}
+
+#[test]
+fn adding_fonts_lays_out_again() {
+    let fonts = Fonts::for_tests();
+    let shaper = Shaper::new(fonts.clone());
+    let style = TextStyle::body();
+    let before = shaper.layout("Hello", &style, &Options::default(), None, 1.0);
+    let bytes: &[u8] = include_bytes!("../testdata/JetBrainsMono-Subset.ttf");
+    assert_eq!(fonts.add(Arc::from(bytes)), ["JetBrains Mono"]);
+    let after = shaper.layout("Hello", &style, &Options::default(), None, 1.0);
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert_eq!(picture(&before), picture(&after));
+}
+
+#[test]
+fn a_layout_set_before_fonts_were_added_is_not_kept_after() {
+    let fonts = Fonts::for_tests();
+    let shaper = Shaper::new(fonts.clone());
+    let style = TextStyle::body();
+    let options = Options::default();
+    // A thread lays the text out before the font arrives ...
+    let before = fonts.generation();
+    let stale = shaper.layout("Hello", &style, &options, None, 1.0);
+    let bytes: &[u8] = include_bytes!("../testdata/JetBrainsMono-Subset.ttf");
+    assert_eq!(fonts.add(Arc::from(bytes)), ["JetBrains Mono"]);
+    // ... another empties the cache for the new fonts ...
+    let _ = shaper.layout("Other", &style, &options, None, 1.0);
+    // ... and the first keeps its layout only after that.
+    shaper.keep(Key::new("Hello", &style, &options, None, 1.0), Arc::clone(&stale), before);
+    let fresh = shaper.layout("Hello", &style, &options, None, 1.0);
+    assert!(!Arc::ptr_eq(&stale, &fresh), "the layout from before the font is not kept");
+}
+
+/// Texts of every kind the shaper sets: wrapped, trimmed every way, right
+/// to left, mixed, in each role.
+fn requests() -> Vec<(String, TextStyle, Options, Option<f64>, f64)> {
+    let texts = [
+        "Hello",
+        "The quick brown fox jumps over the lazy dog",
+        "Quarterly report draft 3.pdf",
+        "مرحبا بالعالم",
+        BASMALA,
+        "Read لا more, then ٠١٢٣",
+        "e\u{301}e\u{301}e\u{301} done",
+        "",
+        "first\nsecond",
+    ];
+    let styles = [TextStyle::body(), TextStyle::mono(), TextStyle::display(), TextStyle::caption()];
+    let options = [
+        Options::default(),
+        one_line(Truncate::End),
+        one_line(Truncate::Middle),
+        one_line(Truncate::Start),
+        Options { direction: Direction::RightToLeft, max_lines: Some(2), ..Options::default() },
+        Options { align: TextAlign::Center, language: Some("ar".into()), ..Options::default() },
+    ];
+    let mut requests = Vec::new();
+    for (at, text) in texts.iter().enumerate() {
+        for style in &styles {
+            for (number, options) in options.iter().enumerate() {
+                let width = [None, Some(40.0), Some(90.0)][(at + number) % 3];
+                let scale = [1.0, 1.5, 2.0][number % 3];
+                requests.push(((*text).to_owned(), style.clone(), options.clone(), width, scale));
+            }
+        }
+    }
+    requests
+}
+
+#[test]
+fn any_number_of_workers_lay_out_alike() {
+    let requests = requests();
+    let pictures = |workers: &dyn TileWorkers| -> Vec<String> {
+        // Fonts of their own, so no worker count finds faces read by
+        // another.
+        let shaper = shaper();
+        let requests: Vec<Request<'_>> = requests
+            .iter()
+            .map(|(text, style, options, width, scale)| Request {
+                text,
+                style,
+                options,
+                width: *width,
+                scale: *scale,
+            })
+            .collect();
+        shaper.layout_many(&requests, workers).iter().map(|laid| picture(laid)).collect()
+    };
+    let one = pictures(&Threads(1));
+    assert_eq!(one.len(), requests.len());
+    assert_eq!(one, pictures(&Threads(2)));
+    assert_eq!(one, pictures(&Threads(8)));
+    // Laid out one at a time, in reverse, they are the same again.
+    let shaper = shaper();
+    let mut alone: Vec<String> = requests
+        .iter()
+        .rev()
+        .map(|(text, style, options, width, scale)| {
+            picture(&shaper.layout(text, style, options, *width, *scale))
+        })
+        .collect();
+    alone.reverse();
+    assert_eq!(one, alone);
+}
+
+#[test]
+fn many_at_once_use_and_fill_the_cache() {
+    let shaper = shaper();
+    let style = TextStyle::body();
+    let options = Options::default();
+    let kept = shaper.layout("Hello", &style, &options, None, 1.0);
+    let request =
+        |text| Request { text, style: &style, options: &options, width: None, scale: 1.0 };
+    let laid = shaper.layout_many(&[request("Hello"), request("World")], &Threads(2));
+    assert!(Arc::ptr_eq(&kept, &laid[0]));
+    assert!(Arc::ptr_eq(&laid[1], &shaper.layout("World", &style, &options, None, 1.0)));
+}
+
+/// Workers that run no piece at all.
+struct Idle;
+
+impl TileWorkers for Idle {
+    fn run(&self, _pieces: usize, _piece: &(dyn Fn(usize) + Sync)) {}
+}
+
+#[test]
+fn pieces_the_workers_leave_undone_are_laid_out_anyway() {
+    let style = TextStyle::body();
+    let options = Options::default();
+    let request =
+        |text| Request { text, style: &style, options: &options, width: None, scale: 1.0 };
+    let laid = shaper().layout_many(&[request("Hello"), request("World")], &Idle);
+    assert_eq!(laid.len(), 2);
+    assert_eq!(picture(&laid[0]), picture(&lay("Hello", &style, &options, None)));
+    assert_eq!(picture(&laid[1]), picture(&lay("World", &style, &options, None)));
+}
+
+#[test]
+fn a_size_scales_the_line_height() {
+    let style = TextStyle::body().size(26.0);
+    assert_close(style.line_height().into(), 38.0);
+    let laid = lay("Hello", &style, &Options::default(), None);
+    assert_close(laid.size().height, 38.0);
+    assert_close(laid.size().width, 2.0 * 31.538);
+    assert_eq!(TextStyle::body().size(f32::NAN), TextStyle::body());
+    assert_close(TextStyle::body().size(1e9).text_size().into(), 2048.0);
+    assert_ne!(TextStyle::body().size(13.5), TextStyle::body());
+}
+
+#[test]
+fn equal_styles_hash_alike() {
+    use std::hash::{BuildHasher, RandomState};
+    let state = RandomState::new();
+    let body = TextStyle::body();
+    assert_eq!(state.hash_one(&body), state.hash_one(TextStyle::body().size(13.0)));
+    assert_eq!(body, TextStyle::body().size(13.0));
+    assert_ne!(body, TextStyle::body().numerals(Numerals::Tabular));
+    assert_ne!(body, TextStyle::body().font("JetBrains Mono"));
+}
+
+#[test]
+fn fonts_shapers_and_layouts_are_shared_between_threads() {
+    fn shared<T: Send + Sync>() {}
+    fn cloned<T: Clone>() {}
+    shared::<Fonts>();
+    shared::<Shaper>();
+    shared::<Laid>();
+    cloned::<Fonts>();
+    cloned::<Shaper>();
+}

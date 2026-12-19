@@ -14,7 +14,7 @@ use sysapi::poll::wait_readable;
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
-use window_protocols::client::{Global, NotSent, TestInput, WindowsSaid};
+use window_protocols::client::{Global, NotSent, TestInput, TreeSaid, WindowsSaid};
 
 /// Why the driver cannot go on.
 #[derive(Debug)]
@@ -24,6 +24,11 @@ pub enum Error {
     /// The window server does not offer the test input: it is the one
     /// of a release image.
     NoTestInput,
+    /// The window server's test input is of version 1, which cannot
+    /// give a window's tree.
+    NoTrees,
+    /// The window server gave no answer in time.
+    Silent,
     /// The window server is gone.
     Gone,
     /// The window server ended the connection, with this reason.
@@ -43,6 +48,10 @@ impl fmt::Display for Error {
             Error::NoTestInput => f.write_str(
                 "the window server offers no test input: only the windowd of a test image does",
             ),
+            Error::NoTrees => f.write_str(
+                "the window server's test input is of version 1, which gives no window's tree",
+            ),
+            Error::Silent => f.write_str("the window server did not answer in time"),
             Error::Gone => f.write_str("the window server is gone"),
             Error::Refused(why) => write!(f, "the window server refused: {why}"),
             Error::Io(why) => why.fmt(f),
@@ -53,8 +62,11 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl From<NotSent> for Error {
-    fn from(_: NotSent) -> Error {
-        Error::Gone
+    fn from(why: NotSent) -> Error {
+        match why {
+            NotSent::Older => Error::NoTrees,
+            _ => Error::Gone,
+        }
     }
 }
 
@@ -178,6 +190,29 @@ impl Driver {
             self.queue.roundtrip(&mut self.offered).map_err(dispatching)?;
         }
         Ok(())
+    }
+
+    /// The tree of the window `number`, as its program last described
+    /// it, or none if the window has none. Waits for the answer for at
+    /// most `patience`.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone, refuses, speaks version 1 of the
+    /// test input or does not answer in time.
+    pub fn tree(&mut self, number: u32, patience: Duration) -> Result<Option<TreeSaid>, Error> {
+        self.input.ask_tree(number)?;
+        let until = Instant::now() + patience;
+        loop {
+            if let Some(answer) = self.input.take_tree(number) {
+                return Ok(answer);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::Silent);
+            }
+            self.listen(left)?;
+        }
     }
 
     /// Waits until `found` is given something of what the window server

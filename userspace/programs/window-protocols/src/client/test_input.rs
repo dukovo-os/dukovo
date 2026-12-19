@@ -4,14 +4,15 @@
 //! A test program's side of `dukovo_test_input_v1` (ADR 1039): the
 //! windows the window server told of, and the input it is asked for.
 
+use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
 
-use super::{Global, NotSent, bind_with, request, string, text};
-use crate::test_input::{Axis, TEST_INPUT, event, request as asks};
+use super::{Global, NotSent, bind_with, request, string, text, version};
+use crate::test_input::{Axis, TEST_INPUT, TREE_SINCE, event, request as asks};
 
 /// A window the window server told of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +38,17 @@ pub struct WindowsSaid {
     pub batches: u32,
 }
 
+/// A window's tree, as the window server sent it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeSaid {
+    /// The tree as JSON text: an update that holds all of it
+    /// (dukovo-accessibility(7)).
+    pub json: String,
+    /// Where the top left corner of the window's geometry is on the
+    /// desktop, in logical pixels.
+    pub at: (i32, i32),
+}
+
 /// One event of a batch, until the `done` that ends it.
 #[derive(Debug)]
 enum Change {
@@ -56,6 +68,11 @@ struct Sees(Mutex<Seen>);
 struct Seen {
     said: WindowsSaid,
     batch: Vec<Change>,
+    /// The pieces of each tree that is being sent.
+    parts: HashMap<u32, String>,
+    /// The trees that were sent whole, or none for a window that has
+    /// none, until the program takes them.
+    trees: HashMap<u32, Option<TreeSaid>>,
 }
 
 impl Seen {
@@ -99,6 +116,26 @@ impl ObjectData for Sees {
                 self.0.lock().unwrap_or_else(PoisonError::into_inner).settle();
                 return None;
             }
+            (event::TREE_PART, [Argument::Uint(number), Argument::Str(Some(piece))]) => {
+                let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                seen.parts.entry(*number).or_default().push_str(&string(piece));
+                return None;
+            }
+            (
+                event::TREE,
+                &[
+                    Argument::Uint(number),
+                    Argument::Uint(found),
+                    Argument::Int(x),
+                    Argument::Int(y),
+                ],
+            ) => {
+                let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                let tree = seen.parts.remove(&number);
+                let said = tree.filter(|_| found == 1).map(|json| TreeSaid { json, at: (x, y) });
+                seen.trees.insert(number, said);
+                return None;
+            }
             _ => return None,
         };
         self.0.lock().unwrap_or_else(PoisonError::into_inner).batch.push(change);
@@ -138,6 +175,28 @@ impl TestInput {
     /// it ended with `done`.
     pub fn said(&self) -> WindowsSaid {
         self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).said.clone()
+    }
+
+    /// Asks for the tree of the window `number`. The answer is taken
+    /// with [`TestInput::take_tree`] once the connection has been read.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone, or the window server speaks version 1,
+    /// which has no tree.
+    pub fn ask_tree(&self, number: u32) -> Result<(), NotSent> {
+        if version(&self.backend, &self.object) < TREE_SINCE {
+            return Err(NotSent::Older);
+        }
+        self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).trees.remove(&number);
+        self.ask(asks::TREE, [Argument::Uint(number)])
+    }
+
+    /// The answer to the last [`TestInput::ask_tree`] of the window
+    /// `number`, if it came: the window's tree, or none inside if the
+    /// window has none. An answer is given once.
+    pub fn take_tree(&self, number: u32) -> Option<Option<TreeSaid>> {
+        self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).trees.remove(&number)
     }
 
     /// Sends the request `opcode` with `args`.
@@ -290,6 +349,70 @@ mod tests {
         ]);
         let expected = WindowSaid { number: 1, app_id: "a".into(), title: "A, changed".into() };
         assert_eq!((said.windows, said.active, said.batches), (vec![expected], 0, 2));
+    }
+
+    fn tree_part(number: u32, piece: &str) -> Message<ObjectId, OwnedFd> {
+        let piece = Argument::Str(Some(Box::new(CString::new(piece).unwrap())));
+        Message {
+            sender_id: ObjectId::null(),
+            opcode: event::TREE_PART,
+            args: [Argument::Uint(number), piece].into_iter().collect(),
+        }
+    }
+
+    fn ended(number: u32, found: u32, at: (i32, i32)) -> Message<ObjectId, OwnedFd> {
+        let args = [number, found].map(Argument::Uint).into_iter();
+        Message {
+            sender_id: ObjectId::null(),
+            opcode: event::TREE,
+            args: args.chain([Argument::Int(at.0), Argument::Int(at.1)]).collect(),
+        }
+    }
+
+    /// What the object holds of trees after it heard `events`.
+    fn trees_heard(events: Vec<Message<ObjectId, OwnedFd>>) -> Arc<Sees> {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let backend = Backend::connect(ours).unwrap();
+        let sees = Arc::new(Sees::default());
+        for event in events {
+            assert!(sees.clone().event(&backend, event).is_none());
+        }
+        sees
+    }
+
+    fn taken(sees: &Sees, number: u32) -> Option<Option<TreeSaid>> {
+        sees.0.lock().unwrap().trees.remove(&number)
+    }
+
+    #[test]
+    fn the_parts_of_a_tree_are_joined_at_the_event_that_ends_it() {
+        let sees = trees_heard(vec![
+            tree_part(3, "{\"root\":"),
+            tree_part(4, "{}"),
+            tree_part(3, "1}"),
+            ended(3, 1, (40, -7)),
+        ]);
+        let tree = TreeSaid { json: "{\"root\":1}".to_owned(), at: (40, -7) };
+        assert_eq!(taken(&sees, 3), Some(Some(tree)));
+        // The other window's tree is not whole yet.
+        assert_eq!(taken(&sees, 4), None);
+        // An answer is given once.
+        assert_eq!(taken(&sees, 3), None);
+    }
+
+    #[test]
+    fn a_window_with_no_tree_is_answered_with_none() {
+        let sees = trees_heard(vec![ended(9, 0, (0, 0))]);
+        assert_eq!(taken(&sees, 9), Some(None));
+    }
+
+    #[test]
+    fn a_tree_of_a_server_of_version_one_cannot_be_asked_for() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let backend = Backend::connect(ours).unwrap();
+        let object = ObjectId::null();
+        let input = TestInput { backend, object, sees: Arc::new(Sees::default()) };
+        assert_eq!(input.ask_tree(1), Err(NotSent::Older));
     }
 
     #[test]

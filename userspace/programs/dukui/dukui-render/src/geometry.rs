@@ -192,6 +192,18 @@ impl Rect {
         self.origin.y + self.size.height
     }
 
+    /// How wide it is.
+    #[must_use]
+    pub const fn width(&self) -> f64 {
+        self.size.width
+    }
+
+    /// How tall it is.
+    #[must_use]
+    pub const fn height(&self) -> f64 {
+        self.size.height
+    }
+
     /// The point halfway between the corners.
     #[must_use]
     pub fn center(&self) -> Point {
@@ -271,6 +283,13 @@ mod tests {
         let b = Point::new(4.0, 7.0);
         assert_eq!(Rect::from_points(a, b), rect(4.0, 7.0, 6.0, 33.0));
         assert_eq!(Rect::from_points(b, a), Rect::from_points(a, b));
+    }
+
+    #[test]
+    fn a_rect_reads_its_width_and_height_from_its_size() {
+        let r = rect(3.0, 4.0, 20.0, 7.5);
+        assert_eq!((r.width(), r.height()), (20.0, 7.5));
+        assert_eq!((r.right(), r.bottom()), (23.0, 11.5));
     }
 
     #[test]

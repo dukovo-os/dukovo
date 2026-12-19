@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+<defs>
+<linearGradient id="gPaper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E4EBF2"/></linearGradient>
+</defs>
+<rect x="1.5" y="1.5" width="8.5" height="10" fill="url(#gPaper)" stroke="#6E7A88" stroke-width=".8"/><rect x="6" y="4.5" width="8.5" height="10" fill="url(#gPaper)" stroke="#6E7A88" stroke-width=".8"/><path d="M8 7.5h4.5M8 9.5h4.5M8 11.5h3" stroke="#5C8FC9" stroke-width=".9"/>
+</svg>

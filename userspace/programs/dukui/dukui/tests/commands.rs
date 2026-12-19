@@ -114,6 +114,17 @@ fn with_value_fills_the_value_field_and_leaves_the_rest() {
 }
 
 #[test]
+fn a_value_outside_its_range_or_nan_is_out_of_range() {
+    for (zoom, inside) in
+        [(0.1, true), (8.0, true), (1.0, true), (0.05, false), (8.5, false), (f64::NAN, false)]
+    {
+        assert_eq!(CanvasCommand::SetZoom(zoom).in_range(), inside, "{zoom}");
+    }
+    assert!(CanvasCommand::SetGrid { shown: true }.in_range(), "a command with no range");
+    assert!(CanvasCommand::Clear.in_range());
+}
+
+#[test]
 fn the_derived_clone_debug_and_equality_see_every_field() {
     let print = CanvasCommand::Print { copies: 2 };
     assert_eq!(print.clone(), print);

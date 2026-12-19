@@ -434,6 +434,13 @@ pub const THEMES_DIR: &str = "system/resources/themes";
 pub const POINTERS: &str = "userspace/programs/window-pointers/pointers";
 pub const POINTERS_DIR: &str = "system/resources/pointers";
 
+/// The system's icons (section 15.5 of the DukUI design), and where in the
+/// boot archive they go: where DukUI's programs read `index.toml` and the
+/// icons it lists. `extract-icons.py` beside the folder writes them from the
+/// design specification's sprite.
+pub const ICONS: &str = "userspace/programs/dukui/dukui-render/icons";
+pub const ICONS_DIR: &str = "system/resources/icons";
+
 /// The security team's key that `report --security` seals reports to
 /// (reportd(8), ADR 0531), and where in the boot archive it goes: where
 /// reportd looks for it when report.toml(5) names no other file.
@@ -534,10 +541,26 @@ pub fn cargo(ctx: &Ctx, subcommand: &str) -> std::process::Command {
 ///
 /// If a patched crate cannot be made.
 pub fn std_cargo(ctx: &Ctx, subcommand: &str, toolchain: &ports::Toolchain) -> Result<Command> {
+    std_cargo_at(ctx, subcommand, toolchain, Path::new(STD_MANIFEST))
+}
+
+/// [`std_cargo`] for the package whose manifest is `manifest`, which need
+/// not be in the programs' workspace: `ob app` builds an app's own folder.
+///
+/// # Errors
+///
+/// If a patched crate cannot be made.
+pub fn std_cargo_at(
+    ctx: &Ctx,
+    subcommand: &str,
+    toolchain: &ports::Toolchain,
+    manifest: &Path,
+) -> Result<Command> {
     patched::ensure(ctx, &patched::PROGRAMS)?;
     let mut cmd = Command::new(toolchain.cargo());
     cmd.current_dir(&ctx.root)
-        .args([subcommand, "--manifest-path", STD_MANIFEST])
+        .args([subcommand, "--manifest-path"])
+        .arg(manifest)
         .env("CARGO_TARGET_DIR", ctx.target.join("programs"))
         .envs(sqlite_env(&ctx.out.join("sysroot")))
         // A crate that records a time takes this one instead of the
@@ -635,12 +658,17 @@ fn std_sums(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<String> {
 /// The workspace of programs on Rust's standard library.
 pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 
+/// The lock of that workspace, which `ob app` gives an app that has none.
+pub const STD_LOCK: &str = "userspace/programs/Cargo.lock";
+
 /// Features that a release build leaves out, each with its package: the
 /// package's host tests and Clippy run again with the feature on, so
 /// that code no release image holds is checked all the same. windowd's
-/// test input exists only in test images (ADR 1039), and DukUI's
-/// `testing` module only in apps' tests.
-pub const TEST_FEATURES: &[(&str, &str)] = &[("dukui", "testing"), ("windowd", "test-input")];
+/// test input exists only in test images (ADR 1039), DukUI's `testing`
+/// module only in apps' tests, and dukui-text's test fonts only in
+/// DukUI's.
+pub const TEST_FEATURES: &[(&str, &str)] =
+    &[("dukui", "testing"), ("dukui-text", "testing"), ("windowd", "test-input")];
 
 /// The programs on Rust's standard library whose unit tests run on the
 /// host: what they test does not need Radix.
@@ -664,7 +692,10 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-platform",
     "dukui-render",
     "dukui-test",
+    "dukui-text",
     "dukui-tokens",
+    "dukui-tool",
+    "font-index",
     "game-kit",
     "git-https-test",
     "input",
@@ -893,6 +924,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, BUNDLED, BUNDLED_DIR, &[], &mut files)?;
     install_tree(ctx, THEMES, THEMES_DIR, &[], &mut files)?;
     install_tree(ctx, POINTERS, POINTERS_DIR, &[], &mut files)?;
+    install_tree(ctx, ICONS, ICONS_DIR, &[], &mut files)?;
     install_admin(ctx, &mut files)?;
     files.extend(dukovo_catalog(ctx)?);
     files.push(os_release(ctx)?);
@@ -903,6 +935,8 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     for port in &ports.ports {
         files.extend(ports::image_files(ctx, &port.recipe, &ctx.out.join("sysroot"))?);
     }
+    // After every port: the index lists the fonts the ports installed.
+    files.push(install_font_index(ctx, &files)?);
     files.extend(build_std(ctx, profile, &ports.toolchain, lab)?);
     step(&format!("Building the user programs ({profile})"));
     let mut cmd = cargo(ctx, "build");
@@ -1007,6 +1041,54 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
         archive.len() / 1024
     ));
     Ok(Programs { usertests: installed, bootfs, startup, ports })
+}
+
+/// Where the fonts of the image are in the boot archive, and the index of
+/// them beside them (`font_index::PATH`, dukovo-font-index(5)).
+const FONTS_DIR: &str = "system/resources/fonts";
+
+/// The font index of the fonts among `files`, which are the boot archive's
+/// files as (path in the image, file on the host) pairs: the faces of
+/// every `.ttf`, `.otf` and `.ttc` file below [`FONTS_DIR`], with their
+/// files named relative to it. Only the files the image holds are listed,
+/// not whatever else a port left in `out/sysroot`.
+///
+/// # Errors
+///
+/// If a font file cannot be read or is no font.
+fn font_index_bytes(files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
+    let mut faces = Vec::new();
+    for (path, host) in files {
+        let Some(relative) = path.strip_prefix(FONTS_DIR).and_then(|rest| rest.strip_prefix('/'))
+        else {
+            continue;
+        };
+        let is_font = Path::new(relative).extension().is_some_and(|extension| {
+            ["ttf", "otf", "ttc"].iter().any(|kind| extension.eq_ignore_ascii_case(kind))
+        });
+        if !is_font {
+            continue;
+        }
+        let bytes = std::fs::read(host).context(|| format!("reading {}", host.display()))?;
+        faces.extend(
+            font_index::describe(&bytes, Path::new(relative))
+                .map_err(|err| Error::new(format!("indexing the font {path}: {err}")))?,
+        );
+    }
+    Ok(font_index::Index::new(faces).write())
+}
+
+/// Writes the font index of `files` to `out/sysroot` and gives its place
+/// in the boot archive and file.
+fn install_font_index(ctx: &Ctx, files: &[(String, PathBuf)]) -> Result<(String, PathBuf)> {
+    let bytes = font_index_bytes(files)?;
+    let path = font_index::PATH.trim_start_matches('/');
+    let installed = ctx.out.join("sysroot").join(path);
+    if let Some(parent) = installed.parent() {
+        process::create_dir(parent)?;
+    }
+    std::fs::write(&installed, &bytes).context(|| format!("writing {}", installed.display()))?;
+    Ok((path.to_string(), installed))
 }
 
 /// Copies the files beneath `source`, a directory of the repository,
@@ -1558,6 +1640,68 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    /// The fonts DukUI's text tests use, as the image would hold them.
+    fn test_fonts() -> Vec<(String, PathBuf)> {
+        let testdata = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../userspace/programs/dukui/dukui-text/testdata");
+        [
+            ("jetbrains-mono/JetBrainsMono-Subset.ttf", "JetBrainsMono-Subset.ttf"),
+            ("noto-sans-arabic/NotoSansArabic-Subset.ttf", "NotoSansArabic-Subset.ttf"),
+        ]
+        .map(|(inside, file)| (format!("{FONTS_DIR}/{inside}"), testdata.join(file)))
+        .into()
+    }
+
+    #[test]
+    fn the_font_index_lists_the_image_s_fonts_and_the_reader_reads_it() {
+        let index = font_index::Index::read(&font_index_bytes(&test_fonts()).unwrap()).unwrap();
+        let faces: Vec<_> =
+            index.faces().iter().map(|face| (face.family.as_str(), &face.file)).collect();
+        assert_eq!(
+            faces,
+            [
+                ("JetBrains Mono", &PathBuf::from("jetbrains-mono/JetBrainsMono-Subset.ttf")),
+                ("Noto Sans Arabic", &PathBuf::from("noto-sans-arabic/NotoSansArabic-Subset.ttf")),
+            ]
+        );
+        assert!(index.faces()[0].monospace && !index.faces()[1].monospace);
+        assert!(index.faces()[1].scripts.contains(b"Arab"));
+    }
+
+    #[test]
+    fn the_font_index_leaves_out_what_the_image_does_not_hold_as_a_font() {
+        let mut files = test_fonts();
+        let notice = files[0].1.with_file_name("not-read.txt");
+        files.push((format!("{FONTS_DIR}/noto-sans/OFL.txt"), notice.clone()));
+        files.push((format!("{FONTS_DIR}/index"), notice.clone()));
+        files.push(("system/resources/icons/a.ttf".to_string(), notice));
+        let once = font_index_bytes(&test_fonts()).unwrap();
+        assert_eq!(font_index_bytes(&files).unwrap(), once, "the same fonts give the same bytes");
+    }
+
+    #[test]
+    fn the_font_index_refuses_a_font_that_is_no_font() {
+        let (ctx, _) = std_tree("font-index-damaged");
+        let broken = ctx.root.join("broken.ttf");
+        std::fs::create_dir_all(&ctx.root).unwrap();
+        std::fs::write(&broken, "not a font").unwrap();
+        let files = vec![(format!("{FONTS_DIR}/broken/broken.ttf"), broken)];
+        let said = font_index_bytes(&files).unwrap_err().to_string();
+        assert!(said.contains("broken/broken.ttf"), "{said}");
+        let _ = std::fs::remove_dir_all(&ctx.root);
+    }
+
+    #[test]
+    fn the_font_index_is_written_into_the_sysroot_beside_the_fonts() {
+        let (ctx, _) = std_tree("font-index-install");
+        let (path, installed) = install_font_index(&ctx, &test_fonts()).unwrap();
+        assert_eq!(format!("/{path}"), font_index::PATH);
+        assert_eq!(installed, ctx.out.join("sysroot/system/resources/fonts/index"));
+        let index = font_index::Index::read(&std::fs::read(&installed).unwrap()).unwrap();
+        assert_eq!(index.faces().len(), 2);
+        let _ = std::fs::remove_dir_all(&ctx.root);
+    }
 
     /// An empty checkout named for the test `name`, and its toolchain.
     fn std_tree(name: &str) -> (Ctx, ports::Toolchain) {

@@ -173,7 +173,7 @@ impl World {
 
     /// Starts a program of the person's own that shows a window with
     /// the pattern of `seed` and describes it.
-    fn describing(&mut self, seed: u32) -> Program {
+    pub(super) fn describing(&mut self, seed: u32) -> Program {
         let program = self.program();
         self.show(&program, SIZE, seed);
         self.ask(&program, |client| client.describe().unwrap());
@@ -181,7 +181,7 @@ impl World {
     }
 
     /// Whether `program` is told that updates of its tree are wanted.
-    fn wants_tree(&mut self, program: &Program) -> bool {
+    pub(super) fn wants_tree(&mut self, program: &Program) -> bool {
         self.settle();
         self.ask(program, |client| client.wants_tree().unwrap())
     }

@@ -29,6 +29,13 @@ path = "userspace/programs/**/commands/*.toml"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The files `dukui new` writes into a person's own project (section 5 of
+# DukUI's design), byte for byte: a header would be written into every app.
+[[annotations]]
+path = "userspace/programs/dukui/dukui-tool/template/*"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The fuzz targets' seed corpus (ADR 0536): inputs of the parsers, made from
 # the tests' fixtures by `cargo run --bin seeds`, byte for byte, so that a
 # header would change what they hold.
@@ -97,6 +104,25 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 [[annotations]]
 path = "userspace/programs/dukui/dukui-render/testdata/NotoSans-Ascii.ttf"
 SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/)"
+SPDX-License-Identifier = "OFL-1.1"
+
+# Noto Sans Arabic Regular 2.013, the hinted file of the project's
+# NotoSansArabic-v2.013 release, cut with fontTools' subsetter (hinting and
+# every layout feature kept) to the Arabic letters, harakat and digits, a
+# few marks of punctuation and the joiners: the face DukUI's text tests
+# set right-to-left words and their fallback in.
+[[annotations]]
+path = "userspace/programs/dukui/dukui-text/testdata/NotoSansArabic-Subset.ttf"
+SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/arabic)"
+SPDX-License-Identifier = "OFL-1.1"
+
+# JetBrains Mono Regular 2.304, from the project's v2.304 release, cut with
+# fontTools' subsetter (hinting kept) to the printable ASCII letters, é,
+# three combining marks and the ellipsis: the face of DukUI's text tests in
+# the mono role.
+[[annotations]]
+path = "userspace/programs/dukui/dukui-text/testdata/JetBrainsMono-Subset.ttf"
+SPDX-FileCopyrightText = "2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)"
 SPDX-License-Identifier = "OFL-1.1"
 
 # Spleen 2.1.0 by Frederic Cambus, https://github.com/fcambus/spleen, unmodified
@@ -496,6 +522,13 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # scenes (userspace/programs/dukui/dukui-render/tests/golden.rs).
 [[annotations]]
 path = "userspace/programs/dukui/dukui-render/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The pictures DukUI's controls are expected to draw at each scale
+# (userspace/programs/dukui/dukui/src/controls/golden.rs).
+[[annotations]]
+path = "userspace/programs/dukui/dukui/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

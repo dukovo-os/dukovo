@@ -158,3 +158,12 @@ fn a_profile_with_any_byte_spoiled_converts_or_leaves_the_picture_srgb() {
         }
     }
 }
+
+#[test]
+fn a_clone_is_the_same_picture_and_one_that_looks_alike_is_not() {
+    let one = picture(&[[1, 2, 3, 255]], Alpha::Straight);
+    let alike = picture(&[[1, 2, 3, 255]], Alpha::Straight);
+    assert!(one.is_clone_of(&one.clone()));
+    assert!(!one.is_clone_of(&alike));
+    assert!(!one.is_clone_of(&one.clone().with_profile(display_p3())));
+}

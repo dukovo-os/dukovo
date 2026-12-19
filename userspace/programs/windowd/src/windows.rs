@@ -498,6 +498,32 @@ impl Framed {
         })
     }
 
+    /// Asks the program for the size nearest to the one it drew that its
+    /// own least and greatest allow, if the window is a floating one
+    /// drawn outside them: a program that names a size gives it as both
+    /// limits and waits for the window server to configure it, as
+    /// xdg-shell has no other way to ask. Nothing is sent when the
+    /// program was asked for that size already.
+    fn keep_within_limits(&self) {
+        if self.resize.is_some() || !matches!(self.fills(), Fills::Nothing) {
+            return;
+        }
+        let Some(toplevel) = self.window.toplevel() else { return };
+        let (least, most) = self.limits();
+        let drawn = self.window.geometry().size;
+        let within = |drawn: i32, least: i32, most: i32| {
+            let capped = if most > 0 { drawn.min(most) } else { drawn };
+            capped.max(least)
+        };
+        let wanted =
+            Size::from((within(drawn.w, least.w, most.w), within(drawn.h, least.h, most.h)));
+        if wanted == drawn {
+            return;
+        }
+        toplevel.with_pending_state(|state| state.size = Some(wanted));
+        toplevel.send_pending_configure();
+    }
+
     /// The size nearest to `width` by `height`, which may be less than
     /// nothing, that the window's surface can have under a title bar
     /// that is `bar`'s.
@@ -1572,6 +1598,7 @@ impl Windows {
         self.tell(window);
         let framed = &mut self.framed[index];
         let Some(toplevel) = framed.window.toplevel().cloned() else { return false };
+        framed.keep_within_limits();
         let shape = Framed::drawn_shape(window);
         let before = framed.layout;
         framed.layout = Windows::layout_of(&theme, window, shape);

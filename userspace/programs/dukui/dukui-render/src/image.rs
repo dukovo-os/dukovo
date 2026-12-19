@@ -156,6 +156,16 @@ impl Image {
         self.height
     }
 
+    /// Whether `other` is this picture or a clone of it: the same pixels
+    /// in the same profile. Pictures that only look alike are not.
+    #[must_use]
+    pub fn is_clone_of(&self, other: &Image) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels)
+            && self.profile == other.profile
+            && self.alpha == other.alpha
+            && (self.width, self.height) == (other.width, other.height)
+    }
+
     /// The profile the picture is drawn with: the one it was given, or sRGB
     /// where that profile is unreadable or cannot be converted.
     #[must_use]

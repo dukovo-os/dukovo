@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gFolderBack" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#E7B04A"/><stop offset="1" stop-color="#C78A25"/></linearGradient>
+<linearGradient id="gPaper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E4EBF2"/></linearGradient>
+<linearGradient id="gFolderFront" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFE6A0"/><stop offset=".55" stop-color="#F5C95E"/><stop offset="1" stop-color="#E3A83C"/></linearGradient>
+</defs>
+<g><path d="M4 11a2 2 0 0 1 2-2h12l4 4h20a2 2 0 0 1 2 2v25a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" fill="url(#gFolderBack)" stroke="#A8721C" stroke-width=".8"/><rect x="8" y="14" width="32" height="20" rx="1" fill="url(#gPaper)" stroke="#B8C3CE" stroke-width=".6"/><path d="M3 21a2 2 0 0 1 2-2h38a2 2 0 0 1 2 2.3l-2.3 17.4A2 2 0 0 1 40.7 40H7.3a2 2 0 0 1-2-1.3z" fill="url(#gFolderFront)" stroke="#B9862A" stroke-width=".8"/><path d="M5.5 20.6h37" stroke="#FFF6D6" stroke-width="1.2" stroke-linecap="round" opacity=".9"/></g><path d="M30 26h10m-4-4l4 4-4 4" stroke="#1F7A34" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

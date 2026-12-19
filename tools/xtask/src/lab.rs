@@ -610,6 +610,27 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
                 Err(why) => eprintln!("    note: the service bundle tests will skip: {why}"),
             }
         }
+        // Test programs the image does not hold (ADR 1039), built for
+        // Dukovo from the same tree, which the tests that run one copy onto
+        // the machine from the lab PC. With an image given by hand, the
+        // programs this tree built already are used, if there are any.
+        let programs_dir = programs_dir(ctx);
+        if built_here || programs_dir.is_dir() {
+            let programs = if no_build || !built_here {
+                Ok(programs_dir)
+            } else {
+                step("Building the test programs, for the lab's tests that copy one");
+                lab_programs(ctx).map_err(|e| e.to_string())
+            };
+            match programs {
+                Ok(programs) => {
+                    lab.env(PROGRAMS_ENV, programs);
+                }
+                Err(why) => {
+                    eprintln!("    note: the tests that copy a test program will skip: {why}");
+                }
+            }
+        }
         // The images of the container tests, for a machine on the lab
         // network, which has no way to Docker Hub (ADR 0429).
         match container_images(ctx) {
@@ -685,6 +706,49 @@ const CATALOG_BUNDLES: [&str; 2] = ["org.nginx.nginx", "org.python.python"];
 /// steps that copy them onto the machine
 /// (`lab/tests/services/copy-port-file.sh`).
 const PORTS_ENV: &str = "DUKOVO_LAB_PORTS";
+
+/// The variable that names the folder of the test programs built for the
+/// lab, `out/lab/programs`, for the tests' host step that copies one onto
+/// the machine (`lab/tests/services/copy-program.sh`). The image holds no
+/// test program (ADR 1039).
+const PROGRAMS_ENV: &str = "DUKOVO_LAB_PROGRAMS";
+
+/// The test programs the lab's tests copy onto the machine.
+const LAB_PROGRAMS: [&str; 1] = ["dukui-test"];
+
+/// Where the lab's test programs are put.
+fn programs_dir(ctx: &Ctx) -> PathBuf {
+    ctx.out.join("lab/programs")
+}
+
+/// Builds [`LAB_PROGRAMS`] for Dukovo, optimized, as the service bundles'
+/// programs are, and puts each in [`programs_dir`] by its name.
+///
+/// # Errors
+///
+/// If a program does not build or cannot be copied.
+fn lab_programs(ctx: &Ctx) -> Result<PathBuf> {
+    let mut built = Vec::new();
+    for name in LAB_PROGRAMS {
+        built.push((name, crate::userspace::std_program(ctx, name)?));
+    }
+    let dir = programs_dir(ctx);
+    stage_programs(&dir, &built)?;
+    Ok(dir)
+}
+
+/// Puts each program of `built`, a name and the file Cargo made, in `dir`
+/// under its name, which is made afresh so that a program the lab no
+/// longer copies is not left in it.
+fn stage_programs(dir: &Path, built: &[(&str, PathBuf)]) -> Result<()> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
+    }
+    for (name, file) in built {
+        process::copy(file, &dir.join(name))?;
+    }
+    Ok(())
+}
 
 /// The variable that names the folder of the container tests' images,
 /// `out/lab/images`, as OCI archives named for the test fixture they are
@@ -1440,6 +1504,25 @@ mod tests {
         ] {
             assert!(Key::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_lab_programs_are_put_in_a_folder_made_afresh_under_their_names() {
+        let dir = std::env::temp_dir().join(format!("ob-lab-programs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let from = dir.join("built");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("dukui-test"), "program").unwrap();
+        let programs = dir.join("lab/programs");
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(programs.join("stale"), "old").unwrap();
+        stage_programs(&programs, &[("dukui-test", from.join("dukui-test"))]).unwrap();
+        assert_eq!(std::fs::read_to_string(programs.join("dukui-test")).unwrap(), "program");
+        assert!(!programs.join("stale").exists());
+        let why = stage_programs(&programs, &[("gone", from.join("gone"))]).unwrap_err();
+        assert!(why.to_string().contains("gone"), "{why}");
+        assert_eq!(LAB_PROGRAMS, ["dukui-test"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

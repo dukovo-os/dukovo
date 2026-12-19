@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gPaper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E4EBF2"/></linearGradient>
+</defs>
+<path d="M11 4h18l9 9v31H11z" fill="url(#gPaper)" stroke="#8C99A8" stroke-width=".9"/><path d="M29 4v9h9" fill="#DCE4EC" stroke="#8C99A8" stroke-width=".9" stroke-linejoin="round"/><path d="M16 16h17" stroke="#2B6CC4" stroke-width="1.6" stroke-linecap="round"/><path d="M16 20h17" stroke="#2B6CC4" stroke-width="1.6" stroke-linecap="round"/><path d="M16 24h12" stroke="#2B6CC4" stroke-width="1.6" stroke-linecap="round"/><rect x="7" y="29" width="21.3" height="10" rx="1.5" fill="#2B6CC4"/><rect x="7" y="29" width="21.3" height="4" rx="1.5" fill="#FFFFFF" opacity=".22"/><path d="M14.77 34.02Q14.77 34.88 14.45 35.45Q14.12 36.03 13.54 36.31Q12.95 36.6 12.14 36.6H10.62V31.6H12.27Q13.45 31.6 14.11 32.22Q14.77 32.84 14.77 34.02ZM13.65 34.06Q13.65 33.25 13.29 32.87Q12.93 32.48 12.24 32.48H11.69V35.72H12.14Q13.65 35.72 13.65 34.06ZM20.29 34.09Q20.29 34.87 20.04 35.45Q19.78 36.03 19.26 36.35Q18.73 36.67 17.91 36.67Q17.1 36.67 16.57 36.35Q16.04 36.03 15.79 35.45Q15.53 34.86 15.53 34.09Q15.53 33.32 15.79 32.74Q16.04 32.16 16.57 31.84Q17.1 31.53 17.92 31.53Q18.73 31.53 19.26 31.84Q19.79 32.16 20.04 32.74Q20.29 33.32 20.29 34.09ZM16.66 34.09Q16.66 34.88 16.96 35.32Q17.25 35.77 17.91 35.77Q18.58 35.77 18.87 35.32Q19.16 34.88 19.16 34.09Q19.16 33.31 18.87 32.86Q18.58 32.41 17.92 32.41Q17.25 32.41 16.96 32.86Q16.66 33.31 16.66 34.09ZM23.47 32.42Q22.87 32.42 22.52 32.87Q22.17 33.32 22.17 34.12Q22.17 34.91 22.51 35.34Q22.84 35.78 23.51 35.78Q23.84 35.78 24.14 35.7Q24.45 35.63 24.76 35.51V36.42Q24.16 36.67 23.39 36.67Q22.59 36.67 22.08 36.35Q21.57 36.03 21.32 35.46Q21.07 34.88 21.07 34.11Q21.07 33.35 21.35 32.77Q21.63 32.19 22.17 31.86Q22.71 31.53 23.48 31.53Q23.85 31.53 24.24 31.61Q24.62 31.69 24.96 31.86L24.61 32.72Q24.36 32.6 24.07 32.51Q23.79 32.42 23.47 32.42Z" fill="#FFFFFF"/>
+</svg>

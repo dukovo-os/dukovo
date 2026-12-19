@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gBrick" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#E8865A"/><stop offset="1" stop-color="#A8462A"/></linearGradient>
+<linearGradient id="gShield" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7CC0FF"/><stop offset="1" stop-color="#1550A0"/></linearGradient>
+</defs>
+<rect x="4" y="14" width="40" height="26" fill="url(#gBrick)" stroke="#7A2E18" stroke-width=".8"/><path d="M4 20.5h40M4 27h40M4 33.5h40M14 14v6.5M28 14v6.5M40 14v6.5M9 20.5V27M21 20.5V27M35 20.5V27M14 27v6.5M28 27v6.5M40 27v6.5M9 33.5V40M21 33.5V40M35 33.5V40" stroke="#F5D2C0" stroke-width=".9"/><path d="M28 8l11 4v7c0 7-5 12-11 15-6-3-11-8-11-15v-7z" fill="url(#gShield)" stroke="#0E3C7A" stroke-width=".9"/><path d="M23 19.5l3.5 3.5 6.5-7" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

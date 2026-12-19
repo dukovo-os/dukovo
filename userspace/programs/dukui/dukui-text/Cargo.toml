@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-text"
+description = "DukUI's text: fonts from the system's font index and an app's bundle, Parley's layout kept in a bounded cache, lines trimmed by whole clusters, and the glyph runs the renderer draws"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dukui-render = { path = "../dukui-render" }
+font-index = { path = "../../font-index" }
+# Shaping, bidirectional order and line breaking. Its ICU4X data is
+# compiled in; fonts come from the index alone, so the system scan of its
+# default features stays off.
+parley = { version = "0.14.0", default-features = false, features = ["std"] }
+fontique = { version = "0.14.0", default-features = false, features = ["std"] }
+# Each character's script, for choosing fallback fonts, from the data
+# Parley compiles in.
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# Characters and words for the accessibility tree, from the same data.
+icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+
+[features]
+# `Fonts::for_tests`, the fonts of DukUI's tests and apps' own.
+testing = []
+
+[lints]
+workspace = true

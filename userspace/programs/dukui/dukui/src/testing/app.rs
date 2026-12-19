@@ -1,0 +1,596 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `TestApp`: an app run headless, with the real layout, text, drawing and
+//! accessibility tree (section 23.2 of the design).
+//!
+//! A `TestApp` holds the app as `main` built it and starts it at the
+//! first call that needs it running, so what a test sets before then
+//! applies from the start. It runs the app's window through the window
+//! host on the platform with no screen, as `launch` runs it on windowd:
+//! the test's input goes in as the platform's events, and the host's
+//! `turn` handles them, runs the commands, shows the views and builds
+//! the frames. Nothing about the window is driven a second way.
+//!
+//! Two clocks run. The test's clock is what `cx.now()` reads; it stands
+//! still until [`TestApp::set_now`] or [`TestApp::advance`] moves it. The
+//! frames' clock is the monotonic clock, moved on by every wait a frame
+//! would have made: where the host plans a frame for later, `TestApp`
+//! moves the frames' clock to it rather than wait, so a test takes no
+//! longer than its work, and each frame's building is timed as it ran.
+//! [`TestApp::frames`] makes one that waits as a window on a screen does.
+//!
+//! When `settle` gives up, its message says what was still running: a
+//! task, commands that kept coming, or a frame.
+
+#[cfg(test)]
+mod tests;
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dukui_platform::{Event, Headless, Look, Size, WindowId, WindowOptions, WindowState};
+use dukui_render::scene::Scene;
+
+use crate::host::WindowHost;
+use crate::render::Record;
+use crate::rng::Rng;
+use crate::style::Scheme;
+use crate::system::Feature;
+use crate::window_tree::env::{self, Shared};
+use crate::{App, Commands, Component, DateTime};
+
+use super::{Direction, SEED, fixed_clock};
+
+/// The ID of the app [`TestApp::showing`] makes around a component.
+const SHOWING_ID: &str = "org.dukovo.test";
+
+/// The size a test's window asks for, in points, until the test sets one.
+const DEFAULT_SIZE: (u32, u32) = (640, 480);
+
+/// How long `settle` waits for the app's tasks before it gives up.
+const SETTLE_MOST: Duration = Duration::from_secs(10);
+
+/// The most batches `settle` runs: an app whose commands keep queueing
+/// more never settles.
+const BATCHES_MOST: usize = 10_000;
+
+/// The most turns a frame takes to be built: one to plan it, one to build
+/// it once its time comes, and room for the configures and looks that
+/// change it on the way.
+const TURNS_MOST: usize = 64;
+
+/// A refresh of the screen a [`TestApp::frames`] window is on: 60 Hz.
+pub(super) const REFRESH: u64 = 16_666_667;
+
+thread_local! {
+    /// How far the frames' clock of the `TestApp` that runs now is ahead of
+    /// the monotonic clock: the waits for frames it skipped. Each
+    /// `TestApp` keeps its own, and sets it here before its host runs.
+    static AHEAD: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The frames' clock: the monotonic clock and the waits skipped.
+fn frames_clock() -> u64 {
+    sysapi::time::monotonic_ns().saturating_add(AHEAD.with(Cell::get))
+}
+
+/// An app run headless for a test: found, read and driven as a person and
+/// the screen reader find, read and drive it.
+///
+/// ```no_run
+/// # use dukui::prelude::*;
+/// # use dukui::access::Role;
+/// # use dukui::testing::TestApp;
+/// # struct Counter;
+/// # #[derive(Clone, Debug, PartialEq)] enum CounterCommand {}
+/// # impl Commands for CounterCommand {
+/// #     fn id(&self) -> &'static str { "" }
+/// #     fn attributes(&self) -> dukui::Attributes { dukui::Attributes::new() }
+/// # }
+/// # impl Component for Counter {
+/// #     type Command = CounterCommand;
+/// #     fn view(&self) -> Element<CounterCommand> { Element::empty() }
+/// #     fn run(&mut self, _: CounterCommand, _: &mut Cx<Self>) {}
+/// # }
+/// let mut app = TestApp::showing(Counter);
+/// app.click(Role::Button, "Increment");
+/// app.press("Ctrl+Up");
+/// app.expect(Role::Heading, "Count: 2");
+/// ```
+pub struct TestApp {
+    /// The app, until it starts.
+    waiting: Option<App>,
+    pub(super) engine: Option<Engine>,
+    /// The test's clock, which `cx.now()` reads.
+    clock: Rc<Cell<DateTime>>,
+    /// The look the window is given: its scheme, text size and languages.
+    pub(super) look: Look,
+    /// The direction the test lays the window out in, over the one the
+    /// person's languages give.
+    pub(super) direction: Option<Direction>,
+    /// The window's size in points.
+    pub(super) size: (u32, u32),
+    workers: Option<usize>,
+    /// How long `settle` waits for the app's tasks.
+    settle_most: Duration,
+    /// The frames wait for their time and show at a 60 Hz screen's
+    /// refreshes, as on a display.
+    pub(super) real_frames: bool,
+}
+
+/// The running app.
+pub(super) struct Engine {
+    pub(super) host: WindowHost<Headless>,
+    pub(super) window: WindowId,
+    /// How far the frames' clock is ahead of the monotonic clock.
+    ahead: u64,
+    /// The scene of the last frame built, by which a new one is counted.
+    seen: Option<Arc<Scene>>,
+    /// The refresh at which the screen last showed what it was handed.
+    beat: u64,
+    /// While `frame_times` runs: when each frame built started and
+    /// finished being built, in order.
+    pub(super) builds: Option<Vec<(u64, u64)>>,
+    /// While `frame_times` runs: the frames the render thread recorded,
+    /// by number, kept as they come, since its timeline keeps the recent
+    /// ones only.
+    pub(super) recording: Option<BTreeMap<u64, Record>>,
+}
+
+impl TestApp {
+    /// A test of `app`, as `main` builds it, without `launch`. The app
+    /// starts at the first call that needs it running.
+    #[must_use]
+    pub fn new(app: App) -> TestApp {
+        TestApp {
+            waiting: Some(app),
+            engine: None,
+            clock: Rc::new(Cell::new(fixed_clock())),
+            look: Look { text_size: 100, ..Look::default() },
+            direction: None,
+            size: DEFAULT_SIZE,
+            workers: None,
+            settle_most: SETTLE_MOST,
+            real_frames: false,
+        }
+    }
+
+    /// A test of an app of one window, which shows `component`.
+    ///
+    /// # Panics
+    ///
+    /// When the app's window is made twice, which an app of one window
+    /// never asks.
+    #[must_use]
+    pub fn showing<C: Component>(component: C) -> TestApp {
+        let held = Cell::new(Some(component));
+        let app = App::new(SHOWING_ID).window(move || {
+            held.take().expect("an app made by `TestApp::showing` opens one window")
+        });
+        TestApp::new(app)
+    }
+
+    /// This test app with its frames drawn on the render thread and shown
+    /// at a 60 Hz screen's refreshes, each when its time comes, as on a
+    /// display, so [`TestApp::frame_times`] reports drawing and missed
+    /// refreshes as well as building.
+    #[must_use]
+    pub fn frames(mut self) -> TestApp {
+        self.real_frames = true;
+        self
+    }
+
+    /// Runs the app until nothing is left to do: the commands its input
+    /// and tasks send, the tasks those start, and the frames that show
+    /// what they changed. The test's clock does not move.
+    ///
+    /// # Panics
+    ///
+    /// When a task is still running after ten seconds, or the app's
+    /// commands keep queueing more: the message says which.
+    pub fn settle(&mut self) {
+        self.start();
+        let deadline = Instant::now() + self.settle_most;
+        for _ in 0..BATCHES_MOST {
+            self.show();
+            let engine = self.engine_mut();
+            if !engine.host.is_open() {
+                return;
+            }
+            let runtime = engine.host.runtime();
+            if runtime.has_input() {
+                continue;
+            }
+            let tasks = runtime.tasks_left();
+            if tasks == 0 {
+                self.show_on_screen(deadline);
+                return;
+            }
+            let now = Instant::now();
+            assert!(
+                now < deadline,
+                "the app did not settle: {tasks} of its tasks were still running after {:?}",
+                self.settle_most
+            );
+            let until = deadline.min(now + Duration::from_millis(10));
+            let engine = self.engine_mut();
+            if let Err(error) = engine.host.wait(until) {
+                panic!("the test's loop could not wait for the app's tasks: {error}");
+            }
+        }
+        panic!(
+            "the app did not settle: its commands kept coming after {BATCHES_MOST} batches; a \
+             command that sends or queues another without end never lets it"
+        );
+    }
+
+    /// Sets the test's clock to `when`, which `cx.now()` then gives.
+    pub fn set_now(&mut self, when: DateTime) {
+        self.clock.set(when);
+        self.settle_if_started();
+    }
+
+    /// Moves the test's clock on by `by`.
+    ///
+    /// # Panics
+    ///
+    /// When the clock would pass the last instant it can hold.
+    pub fn advance(&mut self, by: Duration) {
+        let later = self.clock.get().checked_add(by);
+        self.clock.set(later.expect("the test's clock moves on within the instants it holds"));
+        self.settle_if_started();
+    }
+
+    /// Shows the window in `scheme`.
+    pub fn set_scheme(&mut self, scheme: Scheme) {
+        self.look.scheme = scheme;
+        self.apply_look();
+    }
+
+    /// Sets the person's text size, in percent: 100, 125, 150 or 200.
+    pub fn set_text_size(&mut self, percent: u32) {
+        self.look.text_size = percent;
+        self.apply_look();
+    }
+
+    /// Lays the window out in `direction`, whatever the person's languages
+    /// read in.
+    pub fn set_direction(&mut self, direction: Direction) {
+        self.direction = Some(direction);
+        self.apply_look();
+    }
+
+    /// Has the window server make the window `width` by `height` points.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.size = (width, height);
+        self.apply_look();
+    }
+
+    /// Runs the app's work on a CPU pool of `workers`, so a test gives the
+    /// same result on a machine of any size (section 18.5).
+    pub fn set_workers(&mut self, workers: usize) {
+        self.workers = Some(workers.max(1));
+    }
+
+    /// Runs the app, from now on, on this thread, as an app built against
+    /// DukUI `version` (`"0.2"`), so a test shows the behavior before a
+    /// gated change (section 40.3).
+    ///
+    /// # Panics
+    ///
+    /// If `version` is not `major.minor`.
+    pub fn set_built_against(&mut self, version: &str) {
+        let version = version.parse().unwrap_or_else(|why| panic!("{why}"));
+        crate::gates::BUILT_AGAINST.with(|slot| slot.set(Some(version)));
+        self.settle_if_started();
+    }
+
+    /// Makes `system::supports(feature)` answer `value`, from now on, on
+    /// this thread, so a test shows both answers.
+    pub fn set_supports(&mut self, feature: Feature, value: bool) {
+        crate::system::TEST_ANSWERS.with(|answers| answers.borrow_mut().set(feature, value));
+        self.settle_if_started();
+    }
+
+    /// The app's window `n`, counting from 0 in the order the windows
+    /// opened.
+    ///
+    /// # Panics
+    ///
+    /// When the app has no such window: in this version an app has one.
+    pub fn window(&mut self, n: usize) -> TestWindow<'_> {
+        assert!(n == 0, "the app has 1 window, so there is no window {n}");
+        self.start();
+        self.show();
+        TestWindow { app: self }
+    }
+
+    /// Runs `command` as the person would send it, without the input that
+    /// sends it: to the window's component when it is of the component's
+    /// group, or else to the app's model of its group.
+    ///
+    /// # Panics
+    ///
+    /// When neither the window's component nor a model of the app takes
+    /// commands of the group, and when `command_state` refuses the
+    /// command, naming the reason, as no sender's command is run then.
+    pub fn run<C: Commands>(&mut self, command: C) {
+        self.start();
+        let engine = self.engine_mut();
+        let root = engine.host.root();
+        let runtime = engine.host.runtime_mut();
+        let Some(to) = runtime.owner_of(root, std::any::TypeId::of::<C>()) else {
+            panic!(
+                "{} has no owner here: neither the window's component nor a model of the app \
+                 runs commands of {}",
+                command.id(),
+                std::any::type_name::<C>()
+            );
+        };
+        let attributes = command.attributes();
+        if !attributes.internal {
+            let state =
+                runtime.state_at(to, &command).unwrap_or_else(crate::CommandState::available);
+            if !state.is_available() {
+                let reason = state.reason().map(|reason| engine.host.tree().env().text(reason));
+                panic!(
+                    "{} is refused by command_state, so it is not run: {}",
+                    command.id(),
+                    reason.as_deref().unwrap_or("it gave no reason")
+                );
+            }
+        }
+        engine.host.runtime_mut().send(to, Box::new(command), crate::Origin::Person);
+        self.show();
+    }
+
+    /// Whether the app runs: it stops when its window closes.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.engine.as_ref().is_none_or(|engine| engine.host.is_open())
+    }
+
+    /// Starts the app, if it has not started: its runtime, its window, the
+    /// look the test set, and the screen reader listening.
+    pub(super) fn start(&mut self) {
+        let Some(app) = self.waiting.take() else { return };
+        let clock = Rc::clone(&self.clock);
+        let (id, runtime, root) =
+            app.start_with_window(Box::new(move || clock.get()), Rng::seeded(SEED));
+        let Some(root) = root else {
+            panic!("{id} has no window to show: `App::window` names the function that makes it");
+        };
+        let (width, height) = self.size;
+        let options = WindowOptions {
+            title: id.clone(),
+            app_id: id,
+            size: Size { width, height },
+            ..WindowOptions::default()
+        };
+        AHEAD.set(0);
+        let mut host = WindowHost::open(
+            Headless::default(),
+            runtime,
+            root,
+            options,
+            Shared::for_tests(),
+            frames_clock,
+        )
+        .unwrap_or_else(|error| panic!("the test's window could not be opened: {error}"));
+        let window = host.window();
+        host.platform_mut().push(Event::Look(self.look.clone()));
+        host.platform_mut().listen(window, true);
+        if let Some(direction) = self.direction {
+            host.set_direction(Some(env_direction(direction)));
+        }
+        self.engine = Some(Engine {
+            host,
+            window,
+            ahead: 0,
+            seen: None,
+            beat: 0,
+            builds: None,
+            recording: None,
+        });
+        self.show();
+    }
+
+    /// The running app.
+    pub(super) fn engine(&self) -> &Engine {
+        self.engine.as_ref().expect("the test app has started")
+    }
+
+    /// The running app.
+    pub(super) fn engine_mut(&mut self) -> &mut Engine {
+        self.engine.as_mut().expect("the test app has started")
+    }
+
+    /// Turns the window's host until no frame is due: what the platform
+    /// told is handled, the commands it sent run, and the frames that
+    /// show them are built and described to the screen reader.
+    ///
+    /// # Panics
+    ///
+    /// When the window's frames never stop coming.
+    pub(super) fn show(&mut self) {
+        self.start();
+        for _ in 0..TURNS_MOST {
+            self.turn();
+            let real_frames = self.real_frames;
+            let engine = self.engine_mut();
+            let Some(due) = engine.host.due() else { return };
+            let now = engine.now();
+            if due <= now {
+                continue;
+            }
+            if real_frames {
+                engine.wait_on_screen(Some(due));
+            } else {
+                engine.ahead += due - now;
+            }
+        }
+        panic!("the window still wanted a frame after {TURNS_MOST} turns: its look never settles");
+    }
+
+    /// One turn of the window's host, on the test's CPU pool.
+    fn turn(&mut self) {
+        let workers = self.workers;
+        let engine = self.engine_mut();
+        AHEAD.set(engine.ahead);
+        let turned = match workers {
+            Some(workers) => crate::pool::with_workers(workers, || engine.host.turn()),
+            None => engine.host.turn(),
+        };
+        if let Err(error) = turned {
+            panic!("the test's window could not go on: {error}");
+        }
+        engine.heard_frames();
+    }
+
+    /// For a test app with real frames, waits until the screen has shown
+    /// the last frame built, as a display would at its refreshes.
+    fn show_on_screen(&mut self, deadline: Instant) {
+        if !self.real_frames {
+            return;
+        }
+        let most = self.settle_most;
+        loop {
+            self.turn();
+            let engine = self.engine_mut();
+            if engine.all_shown() {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the window's last frame had not shown after {most:?}"
+            );
+            engine.wait_on_screen(None);
+        }
+    }
+
+    fn settle_if_started(&mut self) {
+        if self.engine.is_some() {
+            self.settle();
+        }
+    }
+
+    /// Gives the running window the look, the direction and the size the
+    /// test set, as the system's change would, and settles.
+    pub(super) fn apply_look(&mut self) {
+        let look = self.look.clone();
+        let direction = self.direction.map(env_direction);
+        let (width, height) = self.size;
+        let Some(engine) = &mut self.engine else { return };
+        let window = engine.window;
+        engine.host.platform_mut().push(Event::Look(look));
+        engine.host.set_direction(direction);
+        let size = Size { width, height };
+        if engine.host.size() != size {
+            let state = WindowState { active: true, ..WindowState::default() };
+            let configure =
+                Event::Configure { window, size: Some(size), state, scale: 1.0, serial: None };
+            engine.host.platform_mut().push(configure);
+        }
+        self.settle();
+    }
+
+    /// How many points a logical pixel of the window takes: the person's
+    /// text size.
+    pub(super) fn text_size(&mut self) -> f64 {
+        self.start();
+        self.engine_mut().host.tree().env().text_size
+    }
+}
+
+impl Engine {
+    /// The frames' clock of this app now.
+    pub(super) fn now(&self) -> u64 {
+        sysapi::time::monotonic_ns().saturating_add(self.ahead)
+    }
+
+    /// Counts a frame the host built since the last look, and records
+    /// what was built and drawn while `frame_times` runs.
+    fn heard_frames(&mut self) {
+        let scene = self.host.scene();
+        let fresh = scene
+            .is_some_and(|scene| self.seen.as_ref().is_none_or(|seen| !Arc::ptr_eq(seen, scene)));
+        if fresh {
+            self.seen = scene.cloned();
+            if let (Some(builds), Some(built)) = (&mut self.builds, self.host.last_built()) {
+                builds.push(built);
+            }
+        }
+        if let Some(recording) = &mut self.recording {
+            for record in self.host.timeline() {
+                recording.insert(record.number, record);
+            }
+        }
+    }
+
+    /// Whether the screen has shown the last frame built, or passed over
+    /// it. The render thread joins a frame into one still waiting to be
+    /// drawn, so the last frame is the newest record built since it
+    /// started.
+    fn all_shown(&self) -> bool {
+        let Some((start, _)) = self.host.last_built() else { return true };
+        let timeline = self.host.timeline();
+        let last = timeline.iter().rev().find(|record| record.build.is_some());
+        last.is_some_and(|last| {
+            last.build.is_some_and(|(began, _)| began >= start)
+                && (last.presented.is_some() || last.discarded)
+        })
+    }
+
+    /// Waits, as a window on a 60 Hz screen does, until the frames' clock
+    /// reaches `until` or the next refresh, whichever is first; at a
+    /// refresh, the screen shows what it was handed.
+    fn wait_on_screen(&mut self, until: Option<u64>) {
+        let now = self.now();
+        let next_beat = (now / REFRESH + 1) * REFRESH;
+        let end = until.map_or(next_beat, |until| until.min(next_beat));
+        let left = Duration::from_nanos(end.saturating_sub(now));
+        if let Err(error) = self.host.wait(Instant::now() + left) {
+            panic!("the test's loop could not wait for the window's frame: {error}");
+        }
+        let now = self.now();
+        let beat = now - now % REFRESH;
+        if beat > self.beat {
+            self.beat = beat;
+            self.host.platform_mut().tick(Duration::from_nanos(beat));
+            self.host.wake_render();
+        }
+    }
+}
+
+/// The environment's direction for a test's.
+fn env_direction(direction: Direction) -> env::Direction {
+    match direction {
+        Direction::LeftToRight => env::Direction::LeftToRight,
+        Direction::RightToLeft => env::Direction::RightToLeft,
+    }
+}
+
+/// One of a test app's windows.
+pub struct TestWindow<'a> {
+    app: &'a mut TestApp,
+}
+
+impl TestWindow<'_> {
+    /// The title its title bar and taskbar button show.
+    #[must_use]
+    pub fn title(&self) -> String {
+        let engine = self.app.engine();
+        engine.host.platform().title(engine.window).unwrap_or_default().to_owned()
+    }
+
+    /// Its size in points, as the window server made it: width, height.
+    #[must_use]
+    pub fn size(&self) -> (u32, u32) {
+        let Size { width, height } = self.app.engine().host.size();
+        (width, height)
+    }
+}

@@ -811,6 +811,42 @@ its plane. A screen the magnifier is on shows no program's buffer from
 where it is (*FULL SCREEN*). A color filter changes what the magnifier
 shows as it does all else, once.
 
+# TEST INPUT
+
+The windowd of a test image, built with the feature *test-input*,
+offers one more global, *dukovo_test_input_v1* (ADR 1039). The windowd
+of a release image has no code for it and offers nothing of the kind.
+Only the person's own programs are offered it; a program in a bundle's
+sandbox is not. A test binds it to press and release keys by their evdev
+codes, type text with the person's layout, move the pointer, press
+buttons, turn the wheels, and hear which windows are mapped and which
+has the keyboard. The input goes through the calls a keyboard's and a
+mouse's do, so the desktop's chords and its rules for the pointer apply
+to it. The protocol's file is _dukovo-test-input-v1.xml_ of the window
+protocols; _dukui-driver_, a program a test carries, speaks it.
+
+Version 2 adds the window's accessibility tree. The request *tree* names
+a window by the number the test input gave it, and windowd answers with
+the events *tree_part*, which carry the tree as JSON in pieces of 2048
+bytes at the most, and then *tree*, which says whether the window has a
+tree and where the top left corner of its geometry is on the desktop.
+The tree is an update that holds all of it (*dukovo-accessibility*(7),
+*AN UPDATE*): windowd puts the updates the window's program sent
+together, the first with the whole tree and each later one with the
+nodes that changed, and drops a node that the root no longer reaches. It
+keeps at most 8192 nodes for a window, dropping those past it as the
+screen reader does, and at most 16 MiB of them, and none of a tree that
+comes to more. A window whose program does not describe it has no tree.
+
+While a test is bound, windowd asks the program of every window it
+describes for its tree, as it does while a reader listens, and stops
+when the last test is gone. The window's reader, if one runs, is passed
+the updates as before. A test that binds and asks for a tree at once,
+as each run of *dukui-driver find* does, asks before the program has
+answered: windowd holds such a request until the program's whole tree
+comes, and answers that there is none if the window goes or its program
+stops describing it first. A test that goes takes its requests with it.
+
 # THE WINDOW SERVER'S START
 
 *desktop*(1) starts the window server as

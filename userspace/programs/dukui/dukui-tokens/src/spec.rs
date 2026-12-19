@@ -60,7 +60,77 @@ pub enum Token {
     Border,
     /// The borders of controls.
     Control,
+    /// One of the twelve named colors the person chooses from. Each keeps
+    /// 3:1 with the grounds of every scheme.
+    Label(NamedColor),
 }
+
+/// One of the twelve colors a theme defines for the person to choose from,
+/// for a calendar, a tag or a contact (`Token::Label`), in the theme
+/// file's order: its keys number them `label.1` to `label.12`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NamedColor {
+    /// `label.1`.
+    Red,
+    /// `label.2`.
+    Orange,
+    /// `label.3`.
+    Yellow,
+    /// `label.4`.
+    Green,
+    /// `label.5`.
+    Mint,
+    /// `label.6`.
+    Teal,
+    /// `label.7`.
+    Blue,
+    /// `label.8`.
+    Indigo,
+    /// `label.9`.
+    Purple,
+    /// `label.10`.
+    Pink,
+    /// `label.11`.
+    Brown,
+    /// `label.12`.
+    Gray,
+}
+
+impl NamedColor {
+    /// The twelve, in the theme file's order.
+    pub const ALL: [NamedColor; 12] = [
+        NamedColor::Red,
+        NamedColor::Orange,
+        NamedColor::Yellow,
+        NamedColor::Green,
+        NamedColor::Mint,
+        NamedColor::Teal,
+        NamedColor::Blue,
+        NamedColor::Indigo,
+        NamedColor::Purple,
+        NamedColor::Pink,
+        NamedColor::Brown,
+        NamedColor::Gray,
+    ];
+
+    /// The color the theme file's key `label.{number}` holds, from 1 for
+    /// red to 12 for gray; none for another number.
+    #[must_use]
+    pub fn from_number(number: u8) -> Option<NamedColor> {
+        let place = usize::from(number).checked_sub(1)?;
+        NamedColor::ALL.get(place).copied()
+    }
+
+    /// Its number in the theme file's keys, from 1.
+    #[must_use]
+    pub fn number(self) -> u8 {
+        // Twelve variants, numbered from 0 in order.
+        self as u8 + 1
+    }
+}
+
+/// The place of `label.1` in [`SPECS`].
+const FIRST_LABEL: usize = 64;
 
 impl Token {
     /// Every public token, in the order of [`SPECS`], which begins with
@@ -93,7 +163,37 @@ impl Token {
 
     /// The token's name in a theme file and in the compact form.
     pub fn name(self) -> &'static str {
-        SPECS[self as usize].name
+        SPECS[self.place()].name
+    }
+
+    /// The token's place in [`SPECS`].
+    pub(crate) fn place(self) -> usize {
+        match self {
+            Token::Label(color) => FIRST_LABEL + usize::from(color.number()) - 1,
+            Token::Text => 0,
+            Token::Muted => 1,
+            Token::Instruction => 2,
+            Token::Category => 3,
+            Token::Link => 4,
+            Token::LinkHover => 5,
+            Token::Accent => 6,
+            Token::OnAccent => 7,
+            Token::Focus => 8,
+            Token::Ok => 9,
+            Token::Warn => 10,
+            Token::Bad => 11,
+            Token::OkSoft => 12,
+            Token::WarnSoft => 13,
+            Token::BadSoft => 14,
+            Token::Background => 15,
+            Token::Page => 16,
+            Token::Pane => 17,
+            Token::Area => 18,
+            Token::AreaBorder => 19,
+            Token::Sunken => 20,
+            Token::Border => 21,
+            Token::Control => 22,
+        }
     }
 }
 
@@ -119,7 +219,7 @@ const fn time(name: &'static str) -> Spec {
 }
 
 /// Every token, in the fixed order of the compact form.
-pub const SPECS: [Spec; 80] = [
+pub const SPECS: [Spec; 101] = [
     color("text"),
     color("muted"),
     color("instruction"),
@@ -175,6 +275,27 @@ pub const SPECS: [Spec; 80] = [
     color("progress.2"),
     color("progress.3"),
     color("progress.track"),
+    color("slider.fill.1"),
+    color("slider.fill.2"),
+    color("slider.thumb.1"),
+    color("slider.thumb.2"),
+    color("slider.thumb.border"),
+    color("placeholder"),
+    color("badge.fill"),
+    color("badge.text"),
+    color("selection"),
+    color("label.1"),
+    color("label.2"),
+    color("label.3"),
+    color("label.4"),
+    color("label.5"),
+    color("label.6"),
+    color("label.7"),
+    color("label.8"),
+    color("label.9"),
+    color("label.10"),
+    color("label.11"),
+    color("label.12"),
     Spec { name: "elevation.dialog", kind: Kind::Shadow },
     size("high-contrast.line"),
     size("space.tight"),

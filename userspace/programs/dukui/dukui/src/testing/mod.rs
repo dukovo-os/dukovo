@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Running a component's or a model's command alone, and reading what it
-//! asked for (section 23.1 of the design).
+//! Testing an app: a component's or a model's command run alone (section
+//! 23.1 of the design), and a whole app run headless and driven as a
+//! person and the screen reader drive it (sections 23.2 to 23.4).
 //!
 //! [`run`] gives the owner's `run` a `Cx` or `ModelCx` that records its
 //! calls instead of doing them, and returns them as [`Effects`]. Nothing
@@ -15,23 +16,57 @@
 //! give the same values in every run of a test. [`run_as`] sets the chain's
 //! origin, so a test reads what `cx.origin()` changes.
 //!
+//! [`TestApp`] runs an app's window on the platform with no screen
+//! (`app.rs`): elements are found in the tree the screen reader keeps
+//! (`found.rs`), input goes in as the platform's events (`input.rs`),
+//! the window is compared with golden images (`pictures.rs`), its frames
+//! are timed (`times.rs`), and `check_accessibility` holds the tree to
+//! the screen reader's rules (`check.rs`).
+//!
 //! When a test misbehaves, start with the panic message: a refused command
-//! names its ID and the reason `command_state` gave. A reply of another
-//! type than the one read, and a `Cx` call that DukUI itself refuses, are
-//! reported where the call is made and are not part of [`Effects`].
-//! `effects.rs` reads the recorded calls back by type, and `owner.rs` runs
-//! a component or a model.
+//! names its ID and the reason `command_state` gave, and a search names
+//! what it looked for and prints the tree where it looked. A reply of
+//! another type than the one read, and a `Cx` call that DukUI itself
+//! refuses, are reported where the call is made and are not part of
+//! [`Effects`]. `effects.rs` reads the recorded calls back by type, and
+//! `owner.rs` runs a component or a model. [`layout_of`] runs a layout of
+//! an app's own alone, over children of given sizes (section 11.10).
+//! `standin.rs` is the stand-in for Mail's window that the nightly speed
+//! report resizes.
 
+mod app;
+mod check;
 mod effects;
+mod found;
+// The test programs' own, which `dukui-test` draws through: no app's
+// test uses them, so an app's documentation does not list them.
+#[doc(hidden)]
 pub mod frames;
+mod input;
+mod layout;
 mod owner;
+mod pictures;
+#[doc(hidden)]
+pub mod standin;
 #[cfg(test)]
 mod tests;
+mod times;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub use app::{TestApp, TestWindow};
+pub use dukui_text::Direction;
 pub use effects::{Effects, SpawnedTask};
+pub use found::Found;
+pub use input::Modifiers;
+pub use layout::layout_of;
+pub use pictures::Variants;
+pub use times::{FrameTimes, budget};
+
+pub use crate::access::Role;
+#[doc(hidden)]
+pub use layout::{LaidNode, lay_out_in_window};
 use owner::{Owner, Recording};
 
 use crate::chain::Chain;
@@ -44,7 +79,8 @@ use crate::{Commands, DateTime, Origin};
 /// The instant `cx.now()` gives when a test sets none.
 const CLOCK: &str = "2026-12-12T12:00:00Z";
 
-/// The seed of the generator behind `cx.new_id()` and `cx.random()`.
+/// The seed of the generator behind `cx.new_id()` and `cx.random()`, in
+/// a command run alone and in a `TestApp`.
 const SEED: u64 = 0x6475_6b75_6921;
 
 /// Runs `command` in `owner`, a component or a model, as the person would
@@ -93,24 +129,6 @@ pub fn run_as<K, T: Owner<K>>(
 /// result on a machine of any size.
 pub fn with_workers<T>(workers: usize, work: impl FnOnce() -> T) -> T {
     crate::pool::with_workers(workers, work)
-}
-
-/// Runs the rest of this test, on this thread, as an app built against
-/// DukUI `version` (`"0.2"`) would run, so a test shows the behavior before
-/// a gated change (section 40.3).
-///
-/// # Panics
-///
-/// If `version` is not `major.minor`.
-pub fn set_built_against(version: &str) {
-    let version = version.parse().unwrap_or_else(|why| panic!("{why}"));
-    crate::gates::BUILT_AGAINST.with(|slot| slot.set(Some(version)));
-}
-
-/// Makes `system::supports(feature)` answer `value` for the rest of this
-/// test, on this thread, so a test shows both answers.
-pub fn set_supports(feature: crate::system::Feature, value: bool) {
-    crate::system::TEST_ANSWERS.with(|answers| answers.borrow_mut().set(feature, value));
 }
 
 fn fixed_clock() -> DateTime {

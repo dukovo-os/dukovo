@@ -11,22 +11,39 @@ use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc}
 /// that an event fits the 4096 bytes a Wayland message may have.
 pub const TEXT_MOST: usize = 512;
 
-/// A message of `signature` that makes and ends nothing.
-const fn message(name: &'static str, signature: &'static [ArgumentType]) -> MessageDesc {
+/// How many bytes of a tree one `tree_part` event carries at the most,
+/// so that an event fits the 4096 bytes a Wayland message may have.
+pub const PART_MOST: usize = 2048;
+
+/// The version that adds the window's tree.
+pub const TREE_SINCE: u32 = 2;
+
+/// A message of `signature` that makes and ends nothing, since the
+/// version `since`.
+const fn message_since(
+    name: &'static str,
+    since: u32,
+    signature: &'static [ArgumentType],
+) -> MessageDesc {
     MessageDesc {
         name,
         signature,
-        since: 1,
+        since,
         is_destructor: false,
         child_interface: None,
         arg_interfaces: &[],
     }
 }
 
+/// A message of version 1.
+const fn message(name: &'static str, signature: &'static [ArgumentType]) -> MessageDesc {
+    message_since(name, 1, signature)
+}
+
 /// `dukovo_test_input_v1`: the global a test program binds.
 pub static TEST_INPUT: Interface = Interface {
     name: "dukovo_test_input_v1",
-    version: 1,
+    version: TREE_SINCE,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -41,6 +58,7 @@ pub static TEST_INPUT: Interface = Interface {
         message("pointer_to", &[ArgumentType::Fixed, ArgumentType::Fixed]),
         message("button", &[ArgumentType::Uint, ArgumentType::Uint]),
         message("scroll", &[ArgumentType::Uint, ArgumentType::Int]),
+        message_since("tree", TREE_SINCE, &[ArgumentType::Uint]),
     ],
     events: &[
         message(
@@ -54,6 +72,16 @@ pub static TEST_INPUT: Interface = Interface {
         message("closed", &[ArgumentType::Uint]),
         message("active", &[ArgumentType::Uint]),
         message("done", &[]),
+        message_since(
+            "tree_part",
+            TREE_SINCE,
+            &[ArgumentType::Uint, ArgumentType::Str(AllowNull::No)],
+        ),
+        message_since(
+            "tree",
+            TREE_SINCE,
+            &[ArgumentType::Uint, ArgumentType::Uint, ArgumentType::Int, ArgumentType::Int],
+        ),
     ],
     c_ptr: None,
 };
@@ -72,6 +100,8 @@ pub mod request {
     pub const BUTTON: u16 = 4;
     /// The request `scroll`: the axis, then the clicks.
     pub const SCROLL: u16 = 5;
+    /// The request `tree`: the number of the window.
+    pub const TREE: u16 = 6;
     /// The error `untypable`.
     pub const UNTYPABLE: u32 = 0;
     /// The error `bad_axis`.
@@ -90,6 +120,12 @@ pub mod event {
     pub const ACTIVE: u16 = 2;
     /// The event `done`.
     pub const DONE: u16 = 3;
+    /// The event `tree_part`: the window's number, a piece of its tree.
+    pub const TREE_PART: u16 = 4;
+    /// The event `tree`: the window's number, 1 if its tree was sent in
+    /// the parts before or 0 if it has none, and the place of the
+    /// window's geometry on the desktop, x then y.
+    pub const TREE: u16 = 5;
 }
 
 /// Which wheel a `scroll` request turns.
@@ -140,6 +176,7 @@ mod tests {
             (request::POINTER_TO, "pointer_to"),
             (request::BUTTON, "button"),
             (request::SCROLL, "scroll"),
+            (request::TREE, "tree"),
         ];
         assert_eq!(TEST_INPUT.requests.len(), requests.len());
         for (number, name) in requests {
@@ -150,6 +187,8 @@ mod tests {
             (event::CLOSED, "closed"),
             (event::ACTIVE, "active"),
             (event::DONE, "done"),
+            (event::TREE_PART, "tree_part"),
+            (event::TREE, "tree"),
         ];
         assert_eq!(TEST_INPUT.events.len(), events.len());
         for (number, name) in events {
@@ -161,6 +200,21 @@ mod tests {
     fn the_xml_says_how_long_a_name_may_be() {
         let words = XML.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(words.contains(&format!("cut to {TEXT_MOST} bytes")));
+    }
+
+    #[test]
+    fn the_tree_is_of_version_two_and_the_rest_of_version_one() {
+        assert_eq!(TEST_INPUT.version, TREE_SINCE);
+        let since = |messages: &[MessageDesc]| messages.iter().map(|m| m.since).collect::<Vec<_>>();
+        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2]);
+        assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn a_part_of_a_tree_fits_a_message() {
+        // The event's header, the number and the string's length, its
+        // bytes and the zero that ends them, padded to four.
+        assert!(8 + 4 + 4 + (PART_MOST + 1).next_multiple_of(4) <= 4096);
     }
 
     #[test]

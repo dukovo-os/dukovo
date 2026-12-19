@@ -23,6 +23,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
 use window_protocols::client::FrameClock;
 
 use super::Told;
+use super::access::Access;
 use super::present::{Acks, Surfaces, WaylandPresenter};
 use crate::ledger::damaged_rows;
 use crate::present::{Commit, PIXEL, Presenter};
@@ -51,6 +52,8 @@ pub(super) struct Window {
     pub(super) heard: u32,
     pub(super) timed: u32,
     pub(super) hints: (u32, u32),
+    /// Its accessible object, where windowd asks what windows hold.
+    pub(super) access: Option<Access>,
     /// Which configures are acknowledged, which the presenter shares.
     acks: Arc<Mutex<Acks>>,
     /// What the toplevel said since the surface last configured.
@@ -76,6 +79,9 @@ impl Drop for Window {
         // request that finds it gone says nothing more.
         if let Some(clock) = self.clock.take() {
             let _ = clock.stop();
+        }
+        if let Some(access) = self.access.take() {
+            access.stop();
         }
         if let Some(fraction) = self.fraction.take() {
             fraction.destroy();
@@ -169,6 +175,7 @@ impl Told {
         let clock = self.registry.as_ref().zip(self.frame_clocks).and_then(|(registry, global)| {
             FrameClock::of(backend, &registry.id(), global, &surface.id()).ok()
         });
+        let access = self.describe_window(&toplevel, backend);
         // A commit with no buffer asks for the first configure.
         surface.commit();
         let acks = Arc::default();
@@ -189,6 +196,7 @@ impl Told {
             heard: 0,
             timed: 0,
             hints: (0, 0),
+            access,
             acks,
             wish: (None, WindowState::default()),
             configured: None,
@@ -209,6 +217,18 @@ impl Told {
     pub(super) fn retitle(&self, id: WindowId, title: &str) -> Result<(), PlatformError> {
         let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
         window.toplevel.set_title(title.to_owned());
+        Ok(())
+    }
+
+    /// Asks for the window `id` to be `size` points: xdg-shell has a
+    /// client name a size only as the least and the greatest its window
+    /// takes, so both are `size`, and the commit applies them.
+    pub(super) fn refit(&self, id: WindowId, size: Size) -> Result<(), PlatformError> {
+        let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
+        let (width, height) = (signed(size.width), signed(size.height));
+        window.toplevel.set_min_size(width, height);
+        window.toplevel.set_max_size(width, height);
+        window.surface.commit();
         Ok(())
     }
 

@@ -1,0 +1,341 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `button(command)`: a button that sends its command (section 12).
+//!
+//! The label, the name the screen reader reads and the shortcut it says
+//! after the role ("Increment, button, Control+Up") come from the command,
+//! and a badge's count is its description; `.content(element)` shows an
+//! element in the button
+//! in place of the label, and the screen reader then reads the content's
+//! texts as the button's value ("Calendar, button, 10:42 AM"). The face
+//! is the spec's: at rest, under the pointer and pressed; `.primary()` is
+//! the default button; a command that `command_state` refuses is drawn
+//! dim and does nothing, and its reason is on its node.
+
+use std::any::Any;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
+use dukui_render::glyph::Antialias;
+use dukui_text::{Laid, TextStyle, Weight};
+use dukui_tokens::Token;
+
+use super::look::{
+    Face, Shown, Touch, button_face, control_height, from_start, same_act, spoken_shortcut,
+};
+use crate::Text;
+use crate::access::{self, Action, Role};
+use crate::command::{AnyCommand, Commands, Uses, label_message};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::render::Painter;
+use crate::widget::{
+    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+};
+use crate::window_tree::env::{Direction, Env};
+
+/// Room between a button's edge and its label.
+const PADDING: f64 = 10.0;
+
+/// Room between a label and its badge.
+const BADGE_GAP: f64 = 5.0;
+
+/// How tall a badge is, and how much its text is smaller than the label's.
+const BADGE_HEIGHT: f64 = 16.0;
+
+/// A button, as `button(command)` makes it. `C` is the commands of the
+/// component whose view holds it, and `G` the group the command is of.
+pub struct Button<C, G> {
+    command: G,
+    primary: bool,
+    icon_only: bool,
+    badge: Option<u32>,
+    content: Option<Rc<Node>>,
+    _commands: PhantomData<fn() -> C>,
+}
+
+/// A button that sends `command` when it is pressed.
+pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
+    Button {
+        command,
+        primary: false,
+        icon_only: false,
+        badge: None,
+        content: None,
+        _commands: PhantomData,
+    }
+}
+
+impl<C, G: Commands> Button<C, G> {
+    /// The default button of its page or dialog: the spec draws it with
+    /// the hover blue around it.
+    #[must_use]
+    pub fn primary(mut self) -> Button<C, G> {
+        self.primary = true;
+        self
+    }
+
+    /// Shows the command's icon in place of its label, which is then its
+    /// name and its tooltip.
+    #[must_use]
+    pub fn icon_only(mut self) -> Button<C, G> {
+        self.icon_only = true;
+        self
+    }
+
+    /// Shows a count at the end of the label, as a folder's unread mail.
+    #[must_use]
+    pub fn badge(mut self, count: u32) -> Button<C, G> {
+        self.badge = Some(count);
+        self
+    }
+
+    /// Shows `element` in place of the label; the button's name is still
+    /// the command's label.
+    #[must_use]
+    pub fn content(mut self, element: impl IntoElement<C>) -> Button<C, G> {
+        self.content = Some(element.into_element().node);
+        self
+    }
+}
+
+impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
+    fn into_element(self) -> Element<C> {
+        let kind = ButtonKind {
+            act: Act { command: Rc::new(self.command), route: C::route() },
+            primary: self.primary,
+            icon_only: self.icon_only,
+            badge: self.badge,
+        };
+        let children = self.content.into_iter().map(Element::from_rc).collect();
+        Element::new(Kind::Widget(Rc::new(kind)), children, false)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ButtonKind {
+    act: Act,
+    primary: bool,
+    icon_only: bool,
+    badge: Option<u32>,
+}
+
+impl ElementKind for ButtonKind {
+    fn name(&self) -> &'static str {
+        "button"
+    }
+
+    fn command(&self) -> Option<&Act> {
+        Some(&self.act)
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+        Box::new(ButtonWidget::new(self.clone(), cx.env))
+    }
+}
+
+struct ButtonWidget {
+    kind: ButtonKind,
+    label: String,
+    /// The command's first shortcut, as the screen reader says it.
+    shortcut: Option<String>,
+    shown: Shown,
+    touch: Touch,
+    text: Option<Arc<Laid>>,
+    badge: Option<Arc<Laid>>,
+    has_content: bool,
+}
+
+impl ButtonWidget {
+    fn new(kind: ButtonKind, env: &Env) -> ButtonWidget {
+        let mut widget = ButtonWidget {
+            kind,
+            label: String::new(),
+            shortcut: None,
+            shown: Shown { available: true, reason: None },
+            touch: Touch::default(),
+            text: None,
+            badge: None,
+            has_content: false,
+        };
+        widget.read(env);
+        widget
+    }
+
+    /// What the window says of the command.
+    fn read(&mut self, env: &Env) {
+        self.label = env.label(&*self.kind.act.command);
+        self.shortcut = spoken_shortcut(&*self.kind.act.command);
+        self.shown = Shown::of(env, &self.kind.act);
+    }
+
+    fn face(&self) -> Face {
+        if self.shown.available { self.touch.face() } else { Face::Rest }
+    }
+}
+
+impl Widget for ButtonWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<ButtonKind>() else { return };
+        let (label, available, reason) =
+            (self.label.clone(), self.shown.available, self.shown.reason.clone());
+        let changed = !same_act(&kind.act, &self.kind.act)
+            || (kind.primary, kind.icon_only, kind.badge)
+                != (self.kind.primary, self.kind.icon_only, self.kind.badge);
+        self.kind = kind.clone();
+        self.read(cx.env);
+        if changed || label != self.label {
+            cx.relayout();
+        } else if available != self.shown.available || reason != self.shown.reason {
+            cx.repaint();
+            cx.accessibility_changed();
+        }
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let height = control_height(cx.inherited.tokens, cx.control_size());
+        let least = cx.token_size("control-size.button-width");
+        self.has_content = cx.len() > 0;
+        self.badge = self.kind.badge.map(|count| {
+            let style = TextStyle::body().size(10.5).weight(Weight::Bold);
+            cx.line(&count.to_string(), &style, None)
+        });
+        let badge = self.badge.as_ref().map_or(0.0, |laid| BADGE_GAP + badge_width(laid));
+        if self.has_content {
+            let inner = Size::new((room.max.width - 2.0 * PADDING).max(0.0), height);
+            let content = cx.measure(0, Constraints::loose(inner));
+            let size = room.fit(Size::new((content.width + 2.0 * PADDING).max(least), height));
+            let top = ((size.height - content.height) / 2.0).max(0.0);
+            let start = ((size.width - content.width) / 2.0).max(0.0);
+            cx.place(0, Point::new(start, top), content);
+            return size;
+        }
+        if self.kind.icon_only {
+            self.text = None;
+            return room.fit(Size::new(height, height));
+        }
+        let available =
+            (room.max.width.is_finite()).then(|| (room.max.width - 2.0 * PADDING - badge).max(0.0));
+        let laid = cx.line(&self.label, &TextStyle::body(), available);
+        let width = (laid.size().width + 2.0 * PADDING + badge).max(least);
+        self.text = Some(laid);
+        room.fit(Size::new(width, height))
+    }
+
+    fn baseline(&self) -> Option<f64> {
+        None
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let dim = if self.shown.available { 1.0 } else { 0.6 };
+        painter.opacity(dim, |painter| {
+            button_face(
+                cx,
+                painter,
+                bounds,
+                self.face(),
+                self.kind.primary && self.shown.available,
+            );
+            if self.has_content {
+                cx.paint_children(painter);
+                return;
+            }
+            if self.kind.icon_only {
+                paint_icon(cx, painter, &*self.kind.act.command, bounds);
+                return;
+            }
+            let Some(laid) = &self.text else { return };
+            let mut start = PADDING;
+            let width = laid.size().width;
+            let direction = cx.direction();
+            let x = from_start(bounds, direction, start, width);
+            let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
+            let color = if self.shown.available { Token::Text } else { Token::Muted };
+            laid.paint(painter, Point::new(x, top), cx.color(color), Antialias::Gray);
+            start += width + BADGE_GAP;
+            if let Some(count) = &self.badge {
+                paint_badge(
+                    cx,
+                    painter,
+                    count,
+                    from_start(bounds, direction, start, badge_width(count)),
+                    bounds,
+                );
+            }
+        });
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
+        if touched.changed {
+            cx.repaint();
+        }
+        if touched.activated && self.shown.available {
+            cx.send(self.kind.act.clone());
+        }
+        Handled::Yes
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(Role::Button);
+        node.set_name(label_message(&*self.kind.act.command));
+        if let Some(keys) = &self.shortcut {
+            node.set_shortcut(keys.clone());
+        }
+        if let Some(count) = self.kind.badge {
+            node.set_description(Text::data(&count.to_string()));
+        }
+        if self.has_content {
+            node.read_content_as_value();
+        }
+        match &self.shown.reason {
+            Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
+            _ => node.add_action(Action::Default),
+        }
+    }
+}
+
+/// Draws `command`'s icon at its own size in the middle of `bounds`,
+/// mirrored in a right-to-left window when it points; nothing when the
+/// command names none or the system's set lacks it.
+fn paint_icon(cx: &PaintCx<'_>, painter: &mut Painter<'_>, command: &dyn AnyCommand, bounds: Rect) {
+    let env = cx.walk.env;
+    let Some(icon) = command.attributes().icon.and_then(|name| env.icons.get(name)) else {
+        return;
+    };
+    let side = f64::from(icon.size());
+    let center = bounds.center();
+    let place = Rect::new(
+        Point::new((center.x - side / 2.0).round(), (center.y - side / 2.0).round()),
+        Size::new(side, side),
+    );
+    if cx.direction() == Direction::RightToLeft && icon.mirrors() {
+        painter.icon_mirrored(icon, place);
+    } else {
+        painter.icon(icon, place);
+    }
+}
+
+/// How wide a badge is: its count with room at each end, and never
+/// narrower than it is tall.
+fn badge_width(count: &Laid) -> f64 {
+    (count.size().width + 8.0).max(BADGE_HEIGHT)
+}
+
+/// Draws the badge of `count` with its left edge at `left`, in the middle
+/// of `bounds` from top to bottom.
+fn paint_badge(cx: &PaintCx<'_>, painter: &mut Painter<'_>, count: &Laid, left: f64, bounds: Rect) {
+    let width = badge_width(count);
+    let top = bounds.top() + ((bounds.height() - BADGE_HEIGHT) / 2.0).round();
+    let pill = Rect::new(Point::new(left, top), Size::new(width, BADGE_HEIGHT));
+    painter.fill(&RoundedRect::new(pill, BADGE_HEIGHT / 2.0), cx.color_named("badge.fill"));
+    let text_at = Point::new(
+        left + ((width - count.size().width) / 2.0).round(),
+        top + ((BADGE_HEIGHT - count.size().height) / 2.0).round(),
+    );
+    count.paint(painter, text_at, cx.color_named("badge.text"), Antialias::Gray);
+}

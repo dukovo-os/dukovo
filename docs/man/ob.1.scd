@@ -228,6 +228,21 @@ _target/userspace/_).
 	that runs Cargo on a workspace does this first; run it before Cargo
 	commands of your own, such as cargo-deny's, which CI runs after it.
 
+*app* _folder_ [*--no-open*]
+	Build the app in _folder_, one *dukui new* wrote (a Cargo package
+	and a _bundle.toml_ with the app's ID, name and an icon of the
+	system's set), for Dukovo, against the toolchain *ports* builds. The
+	app keeps its own _Cargo.lock_, and its build goes to
+	_target/apps/_. Its bundle, with the manifest *ob* writes from
+	_bundle.toml_, the program, the icon and the _i18n_ folder, is signed
+	with the build's key (see *PORTS*) and packed into _out/apps/_; the
+	command prints the file. Without *--no-open* it then boots the image
+	as *run* does, with a graphics card, a tablet and a disk that holds
+	the bundle and a script, and prints the command that starts the app
+	in the desktop: _desktop sh /volumes/\*/dukui-run.sh_, typed at the
+	system's console. *dukui run* runs this command, so that an app is
+	built as the tree builds its own programs.
+
 *wheels* [_project_]... | *--list* | *check* _file.whl_
 	Build the Python packages of _wheels/_ as wheels for Dukovo, from their
 	sources, and check them (see *WHEELS*, ADR 0915). Without a project,
@@ -666,8 +681,9 @@ _target/userspace/_).
 	*fuzz* runs the cargo-fuzz targets of the update path's parsers and
 	verifiers (ADR 0536), of the boot manager's readers (ADR 0960), of
 	Secure Boot's signatures (ADR 0966), of linuxd's netlink requests
-	(ADR 0621), of Hull's seccomp profiles (ADR 0637) and of DukUI's
-	pictures (ADR 1051), in
+	(ADR 0621), of Hull's seccomp profiles (ADR 0637), of DukUI's
+	pictures (ADR 1051), of the system's font index and of DukUI's message
+	formatting, in
 	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
@@ -676,8 +692,11 @@ _target/userspace/_).
 	*authenticode-parse* (a signed PE file's hash and signatures, a
 	certificate, and the signature lists of Secure Boot's key variables),
 	*linuxd-netlink* (linuxd's netlink request parser),
-	*seccomp-profile* (Hull's seccomp profile compiler) and
-	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB).
+	*seccomp-profile* (Hull's seccomp profile compiler),
+	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB),
+	*font-index* (the index of the system's fonts that text is set in)
+	and *fluent-args* (a Fluent file and the arguments a DukUI message is
+	formatted with).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads
@@ -1948,7 +1967,10 @@ _target/userspace/_).
 	nginx and Python ones, signed with throwaway keys, for the web
 	console's test of adding an app, and names its folder,
 	_out/lab-catalog_, in *DUKOVO_LAB_CATALOG*. A test that needs one
-	skips when the folder is not named, as with *--image*. It also makes
+	skips when the folder is not named, as with *--image*. It also builds
+	the test programs the image does not hold, as *dukui-test*, and names
+	their folder, _out/lab/programs_, in *DUKOVO_LAB_PROGRAMS*, for the
+	tests that copy one onto the machine. It also makes
 	the archives of the images the container tests pull, alpine, nginx
 	and postgres, from the boot tests' fixtures, and names their folder,
 	_out/lab/images_, in *DUKOVO_LAB_IMAGES*: a machine on the lab

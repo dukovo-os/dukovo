@@ -11,6 +11,7 @@
 
 mod account;
 mod ansible;
+mod app;
 mod baseline;
 mod bench;
 mod bench_containers;
@@ -118,6 +119,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "wheels",
         "Build Python packages for Dukovo as wheels, from their sources, and check what they link",
     ),
+    ("app", "Build an app's folder for Dukovo, pack its bundle and open it in QEMU (dukui run)"),
     ("image", "Build the bootable USB image, an ISO or an installed system's disk"),
     ("boot", "Record the boot menu's voice with eSpeak NG, or check the recordings"),
     ("run", "Boot the image in QEMU with the serial console on this terminal"),
@@ -177,6 +179,15 @@ aarch64-unknown-none target (CI checks the AArch64 HAL stubs) and the
 x86_64-unknown-uefi target (the boot manager and the stub), then runs
 `./ob doctor` and `./ob crates`, so that editors find the crates the kernel
 patches."
+        }
+        "app" => {
+            "Usage: ./ob app <folder> [--no-open]
+
+Builds the app in <folder>, one `dukui new` wrote, for Dukovo with the
+toolchain the ports build, packs its bundle into out/apps and prints the
+bundle's path. Without --no-open it then boots the image in QEMU, as
+`./ob run` does, with a disk that holds the bundle and a script, and prints
+the command that starts the app in the desktop. `dukui run` runs this."
         }
         "crates" => {
             "Usage: ./ob crates
@@ -1477,6 +1488,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             }
             .map(|_| ())
         }
+        "app" => app::command(&ctx, &mut args),
         "boot" => speech::command(&ctx, &mut args),
         "wheels" => wheels::run(&ctx, &mut args),
         "image" => {

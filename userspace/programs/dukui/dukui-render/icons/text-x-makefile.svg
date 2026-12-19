@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gPaper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E4EBF2"/></linearGradient>
+<linearGradient id="gSilver" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F4F7FA"/><stop offset=".5" stop-color="#C9D2DC"/><stop offset="1" stop-color="#9AA6B3"/></linearGradient>
+</defs>
+<path d="M11 4h18l9 9v31H11z" fill="url(#gPaper)" stroke="#8C99A8" stroke-width=".9"/><path d="M29 4v9h9" fill="#DCE4EC" stroke="#8C99A8" stroke-width=".9" stroke-linejoin="round"/><circle cx="24" cy="19" r="6" fill="none" stroke="#6E7A88" stroke-width="3.30" stroke-dasharray="2.36 2.36"/><circle cx="24" cy="19" r="4.80" fill="url(#gSilver)" stroke="#6E7A88" stroke-width=".7"/><circle cx="24" cy="19" r="1.92" fill="#F4F7FA" stroke="#6E7A88" stroke-width=".6"/><rect x="7" y="30" width="24.7" height="10" rx="1.5" fill="#4E5965"/><rect x="7" y="30" width="24.7" height="4" rx="1.5" fill="#FFFFFF" opacity=".22"/><path d="M12.88 33.89Q13.65 33.89 13.99 34.11Q14.34 34.34 14.34 34.81Q14.34 35.16 14.16 35.37Q13.97 35.57 13.71 35.63V35.66Q13.89 35.69 14.06 35.79Q14.23 35.88 14.33 36.06Q14.44 36.23 14.44 36.52Q14.44 37.03 14.07 37.32Q13.7 37.6 13.07 37.6H11.68V33.89ZM12.92 35.37Q13.26 35.37 13.39 35.25Q13.53 35.12 13.53 34.92Q13.53 34.71 13.37 34.61Q13.21 34.51 12.89 34.51H12.48V35.37ZM12.48 35.97V36.97H12.98Q13.33 36.97 13.47 36.83Q13.61 36.68 13.61 36.46Q13.61 36.26 13.47 36.12Q13.33 35.97 12.95 35.97ZM18.18 36.29Q18.18 36.67 18.02 36.98Q17.85 37.29 17.51 37.47Q17.17 37.65 16.65 37.65Q15.91 37.65 15.52 37.28Q15.14 36.9 15.14 36.28V33.89H15.92V36.16Q15.92 36.62 16.11 36.8Q16.3 36.99 16.67 36.99Q17.05 36.99 17.23 36.79Q17.4 36.59 17.4 36.15V33.89H18.18ZM20.48 37.6H18.79V37.15L19.25 36.94V34.54L18.79 34.33V33.89H20.48V34.33L20.03 34.54V36.94L20.48 37.15ZM21.09 37.6V33.89H21.89V36.94H23.39V37.6ZM27.08 35.68Q27.08 36.32 26.84 36.75Q26.6 37.17 26.17 37.39Q25.73 37.6 25.13 37.6H24V33.89H25.23Q26.1 33.89 26.59 34.35Q27.08 34.81 27.08 35.68ZM26.25 35.71Q26.25 35.11 25.98 34.83Q25.72 34.54 25.2 34.54H24.79V36.94H25.13Q26.25 36.94 26.25 35.71Z" fill="#FFFFFF"/>
+</svg>

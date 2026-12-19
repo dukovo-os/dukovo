@@ -130,7 +130,7 @@ fn rest(to_right: bool, width: u16) -> f64 {
 /// The lines that say a window's timeline: how many frames it holds and
 /// how many of them showed after the refresh they were drawn for, and
 /// whether it holds enough.
-fn timeline_lines(name: &str, records: &[Record]) -> Vec<String> {
+pub(crate) fn timeline_lines(name: &str, records: &[Record]) -> Vec<String> {
     let missed = records.iter().filter(|record| record.missed()).count();
     let kept = if records.len() >= KEPT { "kept" } else { "short" };
     vec![

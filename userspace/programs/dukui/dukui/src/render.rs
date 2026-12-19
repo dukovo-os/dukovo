@@ -7,7 +7,7 @@
 //! (sections 35.4 and 38.2).
 
 mod handover;
-mod pacing;
+pub(crate) mod pacing;
 mod thread;
 mod timeline;
 mod window;
@@ -19,9 +19,7 @@ pub use dukui_render::scene::BlendMode;
 pub use dukui_render::stroke::{Cap, Join, StrokeStyle};
 pub use timeline::Record;
 
-#[cfg(feature = "testing")]
 pub(crate) use handover::{Frame, Note};
-#[cfg(feature = "testing")]
 pub(crate) use thread::RenderThread;
 
 use dukui_platform::WindowId;

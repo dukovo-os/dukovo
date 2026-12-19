@@ -1,0 +1,489 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the screen reader reads (section 17 of the design): each widget's
+//! [`Node`] of the accessibility tree, with its [`Role`], its name and
+//! value, its [`State`]s and the [`Action`]s it offers.
+//!
+//! A widget fills its node in the pass that lays it out; DukUI adds what
+//! the element's modifiers say (`.accessible_name`, `.description`,
+//! `.heading_level`, `.read_as_one`) and the node's bounds on the screen,
+//! after every transform. The adapter maps the tree to AccessKit, and the
+//! Wayland platform maps AccessKit to version 2 of the reader's protocol.
+//! When a reader reads a control wrongly, compare the node this module's
+//! tests build with the tree `WindowTree::access_nodes` gives for the
+//! window.
+
+use std::ops::{Range, RangeInclusive};
+
+use dukui_text::Laid;
+
+use crate::Text;
+use crate::layout::{Point, Rect, Size, Vector};
+
+/// What an element is to the screen reader (section 17.8). Tests name
+/// roles to find elements; a role of a later version breaks no app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Role {
+    /// A window.
+    Window,
+    /// A dialog or a popover.
+    Dialog,
+    /// A task dialog.
+    AlertDialog,
+    /// A split's pane, or a navigation pane's region.
+    Pane,
+    /// A command bar or a format bar.
+    Toolbar,
+    /// The menu bar.
+    MenuBar,
+    /// A status bar.
+    StatusBar,
+    /// A breadcrumb.
+    Navigation,
+    /// A menu or a context menu.
+    Menu,
+    /// An item of a menu.
+    MenuItem,
+    /// An item of a menu that is checked or not.
+    CheckMenuItem,
+    /// One item of a menu's group of choices.
+    RadioMenuItem,
+    /// A section, a form row, a button row, a page, a group read as one,
+    /// several choices.
+    Group,
+    /// A heading.
+    Heading,
+    /// Text that is not a heading.
+    Label,
+    /// A link.
+    Link,
+    /// A picture, an icon or a swatch with a description.
+    Image,
+    /// A button.
+    Button,
+    /// A toggle shown as a button.
+    ToggleButton,
+    /// A button that opens a popover or a menu.
+    PopupButton,
+    /// A toggle.
+    CheckBox,
+    /// A toggle shown as a switch.
+    Switch,
+    /// The choices of a radio group.
+    RadioGroup,
+    /// One choice of a radio group.
+    RadioButton,
+    /// A combo box.
+    ComboBox,
+    /// A slider.
+    Slider,
+    /// A stepper or a number field.
+    SpinButton,
+    /// A progress bar.
+    ProgressBar,
+    /// A meter.
+    Meter,
+    /// A field for text.
+    TextField,
+    /// A search field.
+    SearchField,
+    /// A password field.
+    PasswordField,
+    /// A date field.
+    DateField,
+    /// A time field.
+    TimeField,
+    /// Rich text, or a read-only editor.
+    Document,
+    /// A list.
+    List,
+    /// A row of a list.
+    ListItem,
+    /// A grid list or a calendar.
+    Grid,
+    /// A cell of a grid list or a calendar.
+    GridCell,
+    /// A table.
+    Table,
+    /// A row of a table.
+    Row,
+    /// A cell of a table.
+    Cell,
+    /// A column's header.
+    ColumnHeader,
+    /// A row's header.
+    RowHeader,
+    /// A tree.
+    Tree,
+    /// An item of a tree.
+    TreeItem,
+    /// The tabs of a tab view.
+    TabList,
+    /// One tab.
+    Tab,
+    /// A tab's page.
+    TabPanel,
+    /// A chart.
+    Chart,
+    /// A video.
+    Video,
+    /// A web view.
+    WebView,
+    /// An info bar for an error.
+    Alert,
+    /// An info bar, the undo bar or a live status text.
+    Status,
+    /// A tooltip or a hover card.
+    Tooltip,
+    /// A canvas that is a picture.
+    Canvas,
+    /// A GPU view that is a picture.
+    GpuView,
+}
+
+/// What the screen reader may ask an element to do (section 22.3).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Action {
+    /// Its default action: a button's press.
+    Default,
+    /// One step up.
+    Increment,
+    /// One step down.
+    Decrement,
+    /// Take the focus.
+    Focus,
+    /// Scroll so that it shows.
+    ScrollIntoView,
+    /// Set its value.
+    SetValue(f64),
+    /// Select this range of its text, in bytes.
+    SetSelection(Range<usize>),
+    /// Open its context menu.
+    ShowMenu,
+    /// Open what it holds.
+    Expand,
+    /// Close what it holds.
+    Collapse,
+}
+
+/// A state an element is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum State {
+    /// It has the keyboard's focus.
+    Focused,
+    /// It is selected.
+    Selected,
+    /// It is checked.
+    Checked,
+    /// It is partly checked: some of what it stands for is.
+    Mixed,
+    /// What it holds shows.
+    Expanded,
+    /// What it holds is hidden.
+    Collapsed,
+    /// It cannot be used now.
+    Disabled,
+    /// Its value is refused.
+    Invalid,
+    /// It is busy.
+    Busy,
+}
+
+/// One line of laid-out text, which the reader moves through by
+/// character, word and line, as Parley gives no AccessKit text of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRun {
+    /// The line's text.
+    pub text: String,
+    /// Where it is, in the window before any transform, in logical pixels.
+    pub rect: Rect,
+    /// The byte offset in `text` where each character ends.
+    pub character_ends: Vec<usize>,
+    /// The byte offset in `text` where each word starts.
+    pub word_starts: Vec<usize>,
+}
+
+impl TextRun {
+    /// The lines of `text` as `laid` lays it out with its top left at
+    /// `origin`, a run each: a widget that draws text gives these with its
+    /// node, `origin` being where it draws the text (`AccessCx::bounds`,
+    /// or inside it). A line holds the bytes an ellipsis trimmed away too,
+    /// so the reader reads the whole text.
+    #[must_use]
+    pub fn lines(text: &str, laid: &Laid, origin: Point) -> Vec<TextRun> {
+        let ends = laid.character_ends();
+        let starts = laid.word_starts();
+        let moved = Vector::new(origin.x, origin.y);
+        laid.lines()
+            .iter()
+            .filter_map(|line| {
+                let range = line.range.clone();
+                let words = text.get(range.clone())?;
+                let drawn = laid
+                    .range_rects(range.clone())
+                    .into_iter()
+                    .reduce(|all, rect| all.union(&rect));
+                let rect = drawn.map_or(
+                    Rect::new(Point::new(0.0, line.top), Size::new(0.0, line.height)),
+                    |drawn| {
+                        Rect::new(
+                            Point::new(drawn.left(), line.top),
+                            Size::new(drawn.width(), line.height),
+                        )
+                    },
+                );
+                Some(TextRun {
+                    text: words.to_owned(),
+                    rect: Rect::new(rect.origin + moved, rect.size),
+                    character_ends: ends
+                        .iter()
+                        .filter(|end| **end > range.start && **end <= range.end)
+                        .map(|end| end - range.start)
+                        .collect(),
+                    word_starts: starts
+                        .iter()
+                        .filter(|start| range.contains(start))
+                        .map(|start| start - range.start)
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// One node of the accessibility tree, which a widget fills.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Node {
+    role: Option<Role>,
+    name: Option<Text>,
+    description: Option<Text>,
+    value_text: Option<Text>,
+    value: Option<(f64, RangeInclusive<f64>)>,
+    states: Vec<State>,
+    disabled_reason: Option<Text>,
+    actions: Vec<Action>,
+    commands: Vec<(String, Text)>,
+    heading_level: Option<u8>,
+    shortcut: Option<String>,
+    text_runs: Vec<TextRun>,
+    /// For a group read as one with no name of its own: its parts' names,
+    /// which the adapter joins in the person's language.
+    parts: Vec<Text>,
+    reads_content: bool,
+    value_parts: Vec<Text>,
+}
+
+impl Node {
+    /// Says what the element is.
+    pub fn set_role(&mut self, role: Role) {
+        self.role = Some(role);
+    }
+
+    /// What the element is; a node with none is not read by itself, and
+    /// the reader reads its children in its place.
+    #[must_use]
+    pub fn role(&self) -> Option<Role> {
+        self.role
+    }
+
+    /// Names the element: a control's command's label, or its text.
+    pub fn set_name(&mut self, name: impl Into<Text>) {
+        self.name = Some(name.into());
+    }
+
+    /// The element's name.
+    #[must_use]
+    pub fn name(&self) -> Option<&Text> {
+        self.name.as_ref()
+    }
+
+    /// Says more than the name: what a row's other texts say, a badge.
+    pub fn set_description(&mut self, description: impl Into<Text>) {
+        self.description = Some(description.into());
+    }
+
+    /// The element's description.
+    #[must_use]
+    pub fn description(&self) -> Option<&Text> {
+        self.description.as_ref()
+    }
+
+    /// Its value as words: a button's content, a field's text.
+    pub fn set_value_text(&mut self, value: impl Into<Text>) {
+        self.value_text = Some(value.into());
+    }
+
+    /// Its value as words.
+    #[must_use]
+    pub fn value_text(&self) -> Option<&Text> {
+        self.value_text.as_ref()
+    }
+
+    /// Its value as a number, within `range`: a slider's, a progress bar's.
+    pub fn set_value(&mut self, value: f64, range: RangeInclusive<f64>) {
+        self.value = Some((value, range));
+    }
+
+    /// Its value as a number, with its range.
+    #[must_use]
+    pub fn value(&self) -> Option<(f64, RangeInclusive<f64>)> {
+        self.value.clone()
+    }
+
+    /// Puts it in `state`.
+    pub fn set_state(&mut self, state: State) {
+        if !self.states.contains(&state) {
+            self.states.push(state);
+        }
+    }
+
+    /// Whether it is in `state`.
+    #[must_use]
+    pub fn has_state(&self, state: State) -> bool {
+        self.states.contains(&state)
+    }
+
+    /// Disables it, saying why, which the reader reads with it.
+    pub fn set_disabled(&mut self, reason: impl Into<Text>) {
+        self.set_state(State::Disabled);
+        self.disabled_reason = Some(reason.into());
+    }
+
+    /// Why it is disabled.
+    #[must_use]
+    pub fn disabled_reason(&self) -> Option<&Text> {
+        self.disabled_reason.as_ref()
+    }
+
+    /// Offers `action` to the reader.
+    pub fn add_action(&mut self, action: Action) {
+        if !self.actions.contains(&action) {
+            self.actions.push(action);
+        }
+    }
+
+    /// The actions it offers.
+    #[must_use]
+    pub fn actions(&self) -> &[Action] {
+        &self.actions
+    }
+
+    /// Offers the command `id`, labeled `label`, as a named action, once:
+    /// a group read as one offers its parts' commands and controls so.
+    pub(crate) fn add_command(&mut self, id: impl Into<String>, label: impl Into<Text>) {
+        let id = id.into();
+        if self.commands.iter().all(|(known, _)| *known != id) {
+            self.commands.push((id, label.into()));
+        }
+    }
+
+    /// The commands it offers by name, with their labels.
+    pub(crate) fn commands(&self) -> &[(String, Text)] {
+        &self.commands
+    }
+
+    /// Makes it a heading of `level`, from 1.
+    pub fn set_heading_level(&mut self, level: u8) {
+        self.role = Some(Role::Heading);
+        self.heading_level = Some(level);
+    }
+
+    /// Its level as a heading.
+    #[must_use]
+    pub fn heading_level(&self) -> Option<u8> {
+        self.heading_level
+    }
+
+    /// Gives the keys that run it, as the screen reader says them after
+    /// its role (`Control+Up`).
+    pub(crate) fn set_shortcut(&mut self, keys: String) {
+        self.shortcut = Some(keys);
+    }
+
+    /// The keys that run it.
+    pub(crate) fn shortcut(&self) -> Option<&str> {
+        self.shortcut.as_deref()
+    }
+
+    /// Adds a line of its text.
+    pub fn add_text_run(&mut self, run: TextRun) {
+        self.text_runs.push(run);
+    }
+
+    /// Its text, line by line.
+    #[must_use]
+    pub fn text_runs(&self) -> &[TextRun] {
+        &self.text_runs
+    }
+
+    /// Its text's lines, for the window to move them where the node's
+    /// transforms put them.
+    pub(crate) fn text_runs_mut(&mut self) -> &mut [TextRun] {
+        &mut self.text_runs
+    }
+
+    pub(crate) fn set_parts(&mut self, parts: Vec<Text>) {
+        self.parts = parts;
+    }
+
+    /// The names of the parts of a group read as one, which its name is.
+    pub(crate) fn parts(&self) -> &[Text] {
+        &self.parts
+    }
+
+    /// Asks that the texts of the node's content be read as its value, in
+    /// reading order, as a button's `.content(..)` is: the content's own
+    /// nodes are then left out of the tree.
+    pub(crate) fn read_content_as_value(&mut self) {
+        self.reads_content = true;
+    }
+
+    pub(crate) fn reads_content(&self) -> bool {
+        self.reads_content
+    }
+
+    pub(crate) fn set_value_parts(&mut self, parts: Vec<Text>) {
+        self.value_parts = parts;
+    }
+
+    /// The texts of the content that is read as the value; the adapter
+    /// joins them with commas once they are formatted.
+    pub(crate) fn value_parts(&self) -> &[Text] {
+        &self.value_parts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Node, Role, State};
+    use crate::Text;
+
+    #[test]
+    fn a_slider_node_holds_what_the_rating_example_writes() {
+        let mut node = Node::default();
+        node.set_role(Role::Slider);
+        node.set_name(Text::verbatim("Rating"));
+        node.set_value(3.0, 0.0..=5.0);
+        node.add_action(Action::Increment);
+        node.add_action(Action::Decrement);
+        node.add_action(Action::Increment);
+        assert_eq!(node.role(), Some(Role::Slider));
+        assert_eq!(node.name(), Some(&Text::verbatim("Rating")));
+        assert_eq!(node.value(), Some((3.0, 0.0..=5.0)));
+        assert_eq!(node.actions(), [Action::Increment, Action::Decrement]);
+    }
+
+    #[test]
+    fn a_disabled_node_keeps_its_reason_and_a_heading_its_level() {
+        let mut node = Node::default();
+        node.set_disabled(Text::verbatim("Nothing is selected"));
+        assert!(node.has_state(State::Disabled));
+        assert_eq!(node.disabled_reason(), Some(&Text::verbatim("Nothing is selected")));
+        node.set_heading_level(2);
+        assert_eq!((node.role(), node.heading_level()), (Some(Role::Heading), Some(2)));
+    }
+}

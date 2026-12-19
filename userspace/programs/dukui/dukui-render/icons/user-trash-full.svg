@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gBin" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#C6D7E6" stop-opacity=".9"/><stop offset=".5" stop-color="#F2F7FB" stop-opacity=".95"/><stop offset="1" stop-color="#9FB6CB" stop-opacity=".9"/></linearGradient>
+</defs>
+<g><path d="M10 12h28l-3 31H13z" fill="url(#gBin)" stroke="#6E8297" stroke-width=".9"/><ellipse cx="24" cy="12" rx="14" ry="3.5" fill="#E9F1F8" stroke="#6E8297" stroke-width=".9"/><path d="M17 17l1.5 22M24 17v22M31 17l-1.5 22" stroke="#8EA3B8" stroke-width="1" opacity=".8"/><path d="M14 19c1 8 1 14 2 20" stroke="#FFFFFF" stroke-width="1.6" opacity=".7"/></g><path d="M13 12c0-6 6-8 9-4 2-5 9-4 10 0 3-1 5 2 4 4z" fill="#FFF3C4" stroke="#B9862A" stroke-width=".8"/><path d="M18 11l5-4 4 3M28 9l4 2" fill="none" stroke="#5C8FC9" stroke-width=".9"/><path d="M20 10l3-3 3 2" fill="none" stroke="#B8C3CE" stroke-width=".7"/><ellipse cx="24" cy="12" rx="14" ry="3.5" fill="none" stroke="#6E8297" stroke-width=".9"/>
+</svg>

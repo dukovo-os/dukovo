@@ -443,6 +443,30 @@ written as a dotted key, with a value of the kind it has:
 *progress.1* to *progress.3*, *progress.track*
 	A progress bar and its track.
 
+*slider.fill.1*, *slider.fill.2*
+	The top and the bottom of the fill of a slider's filled part and of a
+	switch that is on.
+
+*slider.thumb.1*, *slider.thumb.2*, *slider.thumb.border*
+	The top and the bottom of the thumb of a slider or a switch, and its
+	border.
+
+*placeholder*
+	The soft bars and blocks that stand in for content while it loads.
+
+*badge.fill*, *badge.text*
+	The ground of a count's badge and its text.
+
+*selection*
+	The ground of selected text, which keeps the color of its text; the
+	high-contrast scheme draws black text on it.
+
+*label.1* to *label.12*
+	The twelve named colors the person chooses from for a calendar, a
+	tag or a label: red, orange, yellow, green, mint, teal, blue, indigo,
+	purple, pink, brown and gray. Each keeps a contrast of 3:1 with every
+	ground of its scheme, so a scheme gives its own lightness for each.
+
 *elevation.dialog*
 	The shadow of a dialog: a list of tables with *dx*, *dy*, *blur*,
 	*spread* and *color*, which is empty for a shadow it does not have.

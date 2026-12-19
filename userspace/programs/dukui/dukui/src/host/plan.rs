@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! When the UI thread builds a window's next frame (section 35.2 of the
+//! design): at once after input when no frame waits to show, and
+//! otherwise late enough to take the newest input and early enough that
+//! building, drawing and half a millisecond end a latch lead before the
+//! refresh after the waiting frame's. So the UI thread builds at most one
+//! frame ahead of the one being drawn.
+//!
+//! The refresh and the lead come with the window's `FrameTiming`; when a
+//! frame showed and how long the render thread took to draw come from its
+//! frame timeline, read each time a frame is planned. Times are
+//! nanoseconds on the monotonic clock.
+
+use dukui_platform::FrameTiming;
+
+use crate::render::Record;
+use crate::render::pacing::Pacing;
+
+/// A window's frame planning.
+#[derive(Debug, Default)]
+pub(crate) struct Planner {
+    pacing: Pacing,
+    /// The last frame handed over, while it has not shown: when it was
+    /// built, which the timeline's record of it gives back, and the
+    /// refresh it was planned for.
+    waiting: Option<((u64, u64), u64)>,
+    /// The number of the newest record whose drawing time was counted.
+    counted: u64,
+}
+
+impl Planner {
+    /// The window server told how the window's frames are timed.
+    pub(crate) fn timed(&mut self, timing: &FrameTiming) {
+        self.pacing.timed(timing);
+    }
+
+    /// Reads the window's recent frames, oldest first: how long each took
+    /// to draw, when the newest that showed did, and whether the waiting
+    /// frame has shown or never will.
+    pub(crate) fn heard(&mut self, records: &[Record]) {
+        let counted = self.counted;
+        for record in records.iter().filter(|record| record.number > counted) {
+            self.pacing.rendered(record.commit.saturating_sub(record.render));
+            self.counted = record.number;
+        }
+        if let Some(shown) = records.iter().rev().find_map(|record| record.presented) {
+            self.pacing.presented(shown, None);
+        }
+        if let Some((built, _)) = self.waiting
+            && records.iter().rev().any(|record| {
+                record.build == Some(built) && (record.presented.is_some() || record.discarded)
+            })
+        {
+            self.waiting = None;
+        }
+    }
+
+    /// When a frame asked for at `now` starts to be built.
+    pub(crate) fn start(&self, now: u64) -> u64 {
+        match self.waiting {
+            None => now,
+            Some((_, shows)) => self.pacing.build_frame(now, shows).0,
+        }
+    }
+
+    /// A frame was built from `start` to `end` and handed over.
+    pub(crate) fn built(&mut self, (start, end): (u64, u64)) {
+        self.pacing.built(end.saturating_sub(start));
+        let after = self.waiting.map_or(0, |(_, shows)| shows);
+        let (_, shows) = self.pacing.build_frame(start, after);
+        self.waiting = Some(((start, end), shows));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    const MS: u64 = 1_000_000;
+    const REFRESH: u64 = 16_666_667;
+    /// Half a millisecond to spare and an idle thread's late wake, as
+    /// pacing counts them.
+    const SPARE: u64 = 500_000 + 260_000;
+
+    fn sixty_with_a_two_ms_lead() -> Planner {
+        let mut planner = Planner::default();
+        planner.timed(&FrameTiming {
+            refresh: Some(Duration::from_nanos(REFRESH)),
+            lead: Duration::from_millis(2),
+            variable: false,
+            screen: None,
+        });
+        planner
+    }
+
+    fn shown(number: u64, build: (u64, u64), presented: u64) -> Record {
+        Record {
+            number,
+            build: Some(build),
+            render: build.1,
+            commit: build.1,
+            presented: Some(presented),
+            ..Record::default()
+        }
+    }
+
+    #[test]
+    fn input_with_no_frame_waiting_is_built_at_once() {
+        let mut planner = sixty_with_a_two_ms_lead();
+        planner.heard(&[shown(1, (90 * MS, 90 * MS), 100 * MS)]);
+        assert_eq!(planner.start(105 * MS), 105 * MS);
+    }
+
+    #[test]
+    fn input_while_a_frame_waits_is_built_for_the_next_refresh_a_lead_before_its_latch() {
+        let mut planner = sixty_with_a_two_ms_lead();
+        planner.heard(&[shown(1, (90 * MS, 90 * MS), 100 * MS)]);
+        planner.built((105 * MS, 105 * MS));
+        // The first frame aims at the refresh after the one at 100 ms;
+        // the next at the one after that, and starts the lead, the
+        // building and drawing it needs and the margin before it.
+        let next_refresh = 100 * MS + 2 * REFRESH;
+        assert_eq!(planner.start(106 * MS), next_refresh - 2 * MS - SPARE);
+    }
+
+    #[test]
+    fn once_the_waiting_frame_shows_the_next_input_is_built_at_once_again() {
+        let mut planner = sixty_with_a_two_ms_lead();
+        planner.heard(&[shown(1, (90 * MS, 90 * MS), 100 * MS)]);
+        planner.built((105 * MS, 106 * MS));
+        planner.heard(&[shown(2, (105 * MS, 106 * MS), 100 * MS + REFRESH)]);
+        assert_eq!(planner.start(120 * MS), 120 * MS);
+    }
+
+    #[test]
+    fn a_waiting_frame_that_never_shows_lets_the_next_input_be_built_at_once() {
+        let mut planner = sixty_with_a_two_ms_lead();
+        let first = shown(1, (90 * MS, 90 * MS), 100 * MS);
+        planner.heard(&[first]);
+        planner.built((105 * MS, 106 * MS));
+        // It drew no pixel and committed nothing, so it shows never.
+        let unchanged =
+            Record { number: 2, build: Some((105 * MS, 106 * MS)), discarded: true, ..first };
+        let unchanged = Record { presented: None, ..unchanged };
+        planner.heard(&[first, unchanged]);
+        assert_eq!(planner.start(110 * MS), 110 * MS);
+    }
+
+    #[test]
+    fn the_time_drawing_took_moves_the_start_earlier() {
+        let mut planner = sixty_with_a_two_ms_lead();
+        let mut slow = shown(1, (90 * MS, 90 * MS), 100 * MS);
+        slow.commit = slow.render + 3 * MS;
+        planner.heard(&[slow]);
+        planner.built((105 * MS, 105 * MS));
+        let next_refresh = 100 * MS + 2 * REFRESH;
+        assert_eq!(planner.start(106 * MS), next_refresh - 2 * MS - 3 * MS - SPARE);
+    }
+}

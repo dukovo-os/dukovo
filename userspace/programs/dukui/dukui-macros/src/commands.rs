@@ -22,9 +22,12 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Expr, Fields, Ident, LitStr, Path, Token, Type};
 
-use crate::common::{Context, SENDING, USES, doc_text, is_kebab, kebab, parse_uses, reserved};
+use crate::common::{
+    Context, SENDING, USES, doc_text, is_kebab, kebab, parse_uses, refuse_unknown_icon, reserved,
+};
 use crate::fluent::{Message, Messages};
 use crate::queries::choices_name;
+use crate::shortcut::{Key, Modifiers, Shortcut};
 
 pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
     expand(input, Context::of_crate())
@@ -34,7 +37,7 @@ fn expand(input: &syn::DeriveInput, context: &Context) -> syn::Result<TokenStrea
     let group = Group::read(input, context)?;
     group.check()?;
     let tracking = group.check_messages(context)?;
-    Ok(group.write(&tracking))
+    Ok(group.write(&tracking, context.messages.as_ref().ok()))
 }
 
 /// Who runs a group's commands, as `#[commands(..)]` names it.
@@ -303,8 +306,10 @@ impl Group {
                 .chain(&attrs.global_shortcut)
                 .chain(attrs.binds.iter().map(|(keys, _)| keys));
             for shortcut in keys {
+                let read = Shortcut::parse(&shortcut.value())
+                    .map_err(|why| error(shortcut.span(), why))?;
                 let keys = shortcut.value().replace(' ', "");
-                if let Some(earlier) = shortcuts.insert(same_keys(&keys), &command.variant) {
+                if let Some(earlier) = shortcuts.insert(spelled(&read), &command.variant) {
                     return Err(error(
                         shortcut.span(),
                         format!(
@@ -596,6 +601,9 @@ impl Command {
                 ),
             ));
         }
+        if let Some(name) = &attrs.icon {
+            refuse_unknown_icon(name)?;
+        }
         Ok(())
     }
 
@@ -642,24 +650,18 @@ fn refuse_pair(
     Ok(())
 }
 
-/// One spelling of a key combination, so that `Shift+Ctrl+S` and
-/// `ctrl+shift+s` are seen as the same keys: modifiers in a fixed order,
-/// case ignored.
-fn same_keys(keys: &str) -> String {
-    let keys = keys.to_lowercase();
-    // `Ctrl++` presses the `+` key.
-    let (modifiers, key) = match keys.strip_suffix("++") {
-        Some(modifiers) => (modifiers, "+"),
-        None => keys.rsplit_once('+').unwrap_or(("", keys.as_str())),
-    };
-    const ORDER: [&str; 6] = ["ctrl", "control", "alt", "shift", "super", "meta"];
-    let mut modifiers: Vec<&str> = modifiers.split('+').filter(|part| !part.is_empty()).collect();
-    modifiers.sort_by_key(|modifier| {
-        (ORDER.iter().position(|known| known == modifier).unwrap_or(ORDER.len()), *modifier)
+/// `shortcut` in one spelling, the same for any two shortcuts of the
+/// same keys: its modifiers in one order, then its key.
+fn spelled(shortcut: &Shortcut) -> String {
+    let Modifiers { control, alt, shift, logo } = shortcut.modifiers;
+    let held = [(control, "ctrl"), (alt, "alt"), (shift, "shift"), (logo, "super")];
+    let mut parts: Vec<String> =
+        held.iter().filter(|(holds, _)| *holds).map(|(_, name)| (*name).to_owned()).collect();
+    parts.push(match shortcut.key {
+        Key::Named(named) => format!("{named:?}"),
+        Key::Character(character) => character.to_string(),
     });
-    modifiers.dedup();
-    modifiers.push(key);
-    modifiers.join("+")
+    parts.join("+")
 }
 
 /// Whether a type is a list a message may count with `$<arg>-count`:
@@ -872,13 +874,13 @@ fn match_self(arms: &[TokenStream]) -> TokenStream {
 }
 
 impl Group {
-    fn write(&self, tracking: &TokenStream) -> TokenStream {
+    fn write(&self, tracking: &TokenStream, messages: Option<&Messages>) -> TokenStream {
         let name = &self.name;
         let prefix = &self.prefix;
         let clone = self.write_clone();
         let debug = self.write_debug();
         let partial_eq = self.write_partial_eq();
-        let commands = self.write_commands();
+        let commands = self.write_commands(messages);
         let sets_value = self.write_sets_value();
         let owner = self.write_owner();
         let uses = self.write_uses();
@@ -1011,7 +1013,57 @@ impl Group {
         }
     }
 
-    fn write_commands(&self) -> TokenStream {
+    /// The `message` method: each command's Fluent message with its
+    /// English entry and the arguments that can be shown as text, so a
+    /// label is formatted where it is read, in the person's language.
+    fn write_messages(&self, messages: Option<&Messages>) -> TokenStream {
+        let Some(messages) = messages else {
+            return TokenStream::new();
+        };
+        let arms: Vec<TokenStream> = self
+            .commands
+            .iter()
+            .filter_map(|command| {
+                let id = format!("{}-{}", self.prefix, kebab(&command.variant.to_string()));
+                let message = messages.get(&id)?;
+                let source = &message.source;
+                let pattern = self.pattern(command, Field::binding);
+                let args = command.fields.iter().map(|field| {
+                    let (binding, arg) = (field.binding(), &field.arg);
+                    quote! {
+                        {
+                            use ::dukui::__private::{Readable as _, Unreadable as _};
+                            if let ::core::option::Option::Some(value) =
+                                (&::dukui::__private::Probe(#binding)).probe()
+                            {
+                                text = text.arg(#arg, value);
+                            }
+                        }
+                    }
+                });
+                Some(quote! {
+                    #pattern => {
+                        let mut text = ::dukui::Text::message_in(#id, #source);
+                        #(#args)*
+                        ::core::option::Option::Some(text)
+                    }
+                })
+            })
+            .collect();
+        if arms.is_empty() {
+            return TokenStream::new();
+        }
+        let rest =
+            (arms.len() < self.commands.len()).then(|| quote!(_ => ::core::option::Option::None,));
+        quote! {
+            fn message(&self) -> ::core::option::Option<::dukui::Text> {
+                match self { #(#arms)* #rest }
+            }
+        }
+    }
+
+    fn write_commands(&self, messages: Option<&Messages>) -> TokenStream {
+        let message = self.write_messages(messages);
         let name = &self.name;
         let ids = self.commands.iter().map(|command| {
             let pattern = self.pattern(command, |_| format_ident!("_"));
@@ -1028,6 +1080,7 @@ impl Group {
         } else {
             (quote!(match self { #(#ids,)* }), quote!(match self { #(#attributes,)* }))
         };
+        let in_range = self.write_in_range();
         quote! {
             impl ::dukui::Commands for #name {
                 fn id(&self) -> &'static str {
@@ -1037,6 +1090,35 @@ impl Group {
                 fn attributes(&self) -> ::dukui::Attributes {
                     #attributes
                 }
+
+                #message
+                #in_range
+            }
+        }
+    }
+
+    /// `Commands::in_range` for a group with a `range`: each command with
+    /// one holds its value to it, and the others are always in range.
+    fn write_in_range(&self) -> TokenStream {
+        let ranged: Vec<TokenStream> = self
+            .commands
+            .iter()
+            .filter_map(|command| {
+                let (range, index) = (command.attrs.range.as_ref()?, command.value?);
+                let value = command.fields[index].binding();
+                let pattern = self.pattern(command, |field| {
+                    if field.binding() == value { value.clone() } else { format_ident!("_") }
+                });
+                Some(quote!(#pattern => ::dukui::__private::in_range(#value, #range)))
+            })
+            .collect();
+        if ranged.is_empty() {
+            return TokenStream::new();
+        }
+        let rest = (ranged.len() < self.commands.len()).then(|| quote!(_ => true,));
+        quote! {
+            fn in_range(&self) -> bool {
+                match self { #(#ranged,)* #rest }
             }
         }
     }
@@ -1305,6 +1387,13 @@ fn command_attribute_calls(command: &Command) -> Vec<TokenStream> {
     let uses = command.uses();
     if !uses.is_empty() {
         calls.push(quote!(.uses(&[#(#uses),*])));
+    }
+    if !attrs.shortcuts.is_empty() {
+        let shortcuts = &attrs.shortcuts;
+        calls.push(quote!(.shortcuts(&[#(#shortcuts),*])));
+    }
+    if let Some(icon) = &attrs.icon {
+        calls.push(quote!(.icon(#icon)));
     }
     if let Some(returns) = &attrs.returns {
         calls.push(quote!(.returns::<#returns>()));

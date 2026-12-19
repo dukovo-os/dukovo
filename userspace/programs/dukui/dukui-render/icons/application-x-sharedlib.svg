@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<defs>
+<linearGradient id="gPaper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E4EBF2"/></linearGradient>
+<linearGradient id="gSilver" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F4F7FA"/><stop offset=".5" stop-color="#C9D2DC"/><stop offset="1" stop-color="#9AA6B3"/></linearGradient>
+</defs>
+<path d="M11 4h18l9 9v31H11z" fill="url(#gPaper)" stroke="#8C99A8" stroke-width=".9"/><path d="M29 4v9h9" fill="#DCE4EC" stroke="#8C99A8" stroke-width=".9" stroke-linejoin="round"/><circle cx="24" cy="19" r="6" fill="none" stroke="#6E7A88" stroke-width="3.30" stroke-dasharray="2.36 2.36"/><circle cx="24" cy="19" r="4.80" fill="url(#gSilver)" stroke="#6E7A88" stroke-width=".7"/><circle cx="24" cy="19" r="1.92" fill="#F4F7FA" stroke="#6E7A88" stroke-width=".6"/><rect x="7" y="30" width="21.3" height="10" rx="1.5" fill="#5C6670"/><rect x="7" y="30" width="21.3" height="4" rx="1.5" fill="#FFFFFF" opacity=".22"/><path d="M12.55 37.6V32.6H13.62V36.72H15.64V37.6ZM18.37 37.6H16.09V37L16.7 36.72V33.48L16.09 33.2V32.6H18.37V33.2L17.76 33.48V36.72L18.37 37ZM20.8 32.6Q21.83 32.6 22.3 32.91Q22.77 33.21 22.77 33.85Q22.77 34.32 22.52 34.59Q22.27 34.87 21.92 34.95V34.98Q22.17 35.03 22.39 35.16Q22.62 35.28 22.76 35.52Q22.9 35.76 22.9 36.15Q22.9 36.84 22.4 37.22Q21.91 37.6 21.05 37.6H19.19V32.6ZM20.86 34.6Q21.31 34.6 21.49 34.44Q21.67 34.27 21.67 34Q21.67 33.71 21.46 33.57Q21.25 33.44 20.81 33.44H20.26V34.6ZM20.26 35.41V36.75H20.94Q21.41 36.75 21.6 36.56Q21.78 36.37 21.78 36.07Q21.78 35.79 21.59 35.6Q21.4 35.41 20.9 35.41Z" fill="#FFFFFF"/>
+</svg>

@@ -296,7 +296,11 @@ lab` packs from the same tree, and names to the lab in
 `DUKOVO_LAB_BUNDLES`. A host step copies one onto the machine over SSH
 (`lab/tests/services/copy-bundle.sh`), and the test installs it for
 everyone; nginx and Python come from the lab's catalog instead, as the
-next paragraph says. `services/nginx` has nginx serve the lab PC over HTTP and
+next paragraph says. A test program the image does not hold, such as
+`dukui-test`, is built for Dukovo by `./ob lab` into the folder named in
+`DUKOVO_LAB_PROGRAMS`, and a host step copies it into the lab account's
+home (`lab/tests/services/copy-program.sh`); without the folder the step
+exits with 77 and the test skips. `services/nginx` has nginx serve the lab PC over HTTP and
 HTTPS, and reload its settings while the lab PC keeps requests coming,
 `services/valkey` has the lab PC store 40,000 keys in Valkey, with
 a client of its own in Python, and find them all after a restart, and

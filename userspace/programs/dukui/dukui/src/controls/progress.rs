@@ -1,0 +1,258 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `progress(fraction)`, `progress::busy()` and `progress::ring()`: a bar
+//! that fills as work is done, a bar that sweeps while the end is not
+//! known, and a small ring for a row or a button (section 12).
+//!
+//! A busy bar's shine and a ring's arc are motions for the render thread
+//! (`Widget::loops`), meant to run when the person reduces motion too,
+//! since they show that work is going on. Nothing moves them yet
+//! (docs/deferred.md), so they are drawn at the start of their round,
+//! which is also what a golden image shows.
+
+use std::any::Any;
+use std::rc::Rc;
+use std::time::Duration;
+
+use dukui_render::color::Color;
+use dukui_render::geometry::{Circle, Path, Point, Rect, RoundedRect, Size, Vector};
+use dukui_render::gradient::Gradient;
+use dukui_render::layer::Property;
+use dukui_render::stroke::{Cap, StrokeStyle};
+use dukui_tokens::Token;
+
+use super::look::from_start;
+use crate::access::{self, Role, State};
+use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::render::Painter;
+use crate::widget::{
+    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, Loop, PaintCx, UpdateCx,
+    Widget,
+};
+
+/// How wide a bar is when its parent does not say: the spec's 150 px
+/// field width.
+const BAR_WIDTH: f64 = 150.0;
+
+/// How wide and tall the ring is: 1.2 em of the spec's 13 px text.
+const RING: f64 = 16.0;
+
+/// How long a round of a busy bar's sweep takes.
+const SWEEP: Duration = Duration::from_millis(1400);
+
+/// How long a turn of the ring takes.
+const TURN: Duration = Duration::from_millis(900);
+
+/// What a bar shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shows {
+    Fraction(f64),
+    Busy,
+    Ring,
+}
+
+/// A bar or a ring, as the functions of this module make it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar(Shows);
+
+/// A bar filled `fraction` of the way, from 0 to 1; a fraction outside
+/// that is held inside it, and one that is not a number is 0.
+#[must_use]
+pub fn progress(fraction: f64) -> Bar {
+    let fraction = if fraction.is_nan() { 0.0 } else { fraction.clamp(0.0, 1.0) };
+    Bar(Shows::Fraction(fraction))
+}
+
+/// A bar for work whose end is not known: a shine sweeps along it.
+#[must_use]
+pub fn busy() -> Bar {
+    Bar(Shows::Busy)
+}
+
+/// A small ring that turns, for a row or a button.
+#[must_use]
+pub fn ring() -> Bar {
+    Bar(Shows::Ring)
+}
+
+impl<C> IntoElement<C> for Bar {
+    fn into_element(self) -> Element<C> {
+        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false)
+    }
+}
+
+impl ElementKind for Bar {
+    fn name(&self) -> &'static str {
+        "progress"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+        Box::new(self.clone())
+    }
+}
+
+impl Widget for Bar {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(next) = element.downcast_ref::<Bar>() else { return };
+        if next.0 != self.0 {
+            cx.repaint();
+            cx.accessibility_changed();
+        }
+        *self = next.clone();
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        match self.0 {
+            Shows::Ring => room.fit(Size::new(RING, RING)),
+            Shows::Fraction(_) | Shows::Busy => {
+                room.fit(Size::new(BAR_WIDTH, cx.token_size("control-size.progress")))
+            }
+        }
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        match self.0 {
+            Shows::Ring => paint_ring(cx, painter, bounds),
+            Shows::Fraction(fraction) => {
+                paint_track(cx, painter, bounds);
+                let width = ((bounds.width() - 2.0) * fraction).round();
+                if width > 0.0 {
+                    let left = from_start(bounds, cx.direction(), 1.0, width);
+                    let fill = Rect::new(
+                        Point::new(left, bounds.top() + 1.0),
+                        Size::new(width, bounds.height() - 2.0),
+                    );
+                    paint_fill(cx, painter, fill);
+                }
+            }
+            Shows::Busy => {
+                paint_track(cx, painter, bounds);
+                let sweep = Bar::sweep(bounds);
+                painter.clip(&inside(cx, bounds), |painter| paint_shine(cx, painter, sweep));
+            }
+        }
+    }
+
+    fn loops(&self, bounds: Rect) -> Vec<Loop> {
+        match self.0 {
+            Shows::Fraction(_) => Vec::new(),
+            Shows::Busy => vec![Loop {
+                part: Bar::sweep(bounds),
+                property: Property::X,
+                from: bounds.left() - Bar::sweep(bounds).width(),
+                to: bounds.right(),
+                period: SWEEP,
+            }],
+            Shows::Ring => vec![Loop {
+                part: bounds,
+                property: Property::Rotation,
+                from: 0.0,
+                to: std::f64::consts::TAU,
+                period: TURN,
+            }],
+        }
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(Role::ProgressBar);
+        match self.0 {
+            Shows::Fraction(fraction) => node.set_value(fraction, 0.0..=1.0),
+            Shows::Busy | Shows::Ring => node.set_state(State::Busy),
+        }
+    }
+}
+
+impl Bar {
+    /// The shine of a busy bar at the start of its round: 28 percent of the
+    /// bar, from 30 percent of it.
+    fn sweep(bounds: Rect) -> Rect {
+        let width = (bounds.width() * 0.28).round();
+        Rect::new(
+            Point::new(bounds.left() + (bounds.width() * 0.3).round(), bounds.top() + 1.0),
+            Size::new(width, bounds.height() - 2.0),
+        )
+    }
+}
+
+/// The track's outline, inside its border.
+fn inside(cx: &PaintCx<'_>, bounds: Rect) -> RoundedRect {
+    RoundedRect::new(bounds.inset(1.0), cx.token_size("corner.field"))
+}
+
+/// The track: its ground, its inner shade and its border.
+fn paint_track(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+    let radius = cx.token_size("corner.field");
+    let outline = RoundedRect::new(bounds, radius);
+    painter.fill(&outline, cx.color_named("progress.track"));
+    if !cx.high_contrast() {
+        let shade = Rect::new(bounds.origin, Size::new(bounds.width(), 3.0));
+        painter.clip(&outline, |painter| {
+            painter.fill(&shade, Color::rgb8(0, 0, 0).with_alpha(0.3));
+        });
+    }
+    let edge = RoundedRect::new(bounds.inset(0.5), radius);
+    painter.stroke(&edge, cx.color_named("field.border"), &StrokeStyle::new(1.0));
+}
+
+/// The filled part: three greens, with a shine along its top.
+fn paint_fill(cx: &PaintCx<'_>, painter: &mut Painter<'_>, fill: Rect) {
+    let radius = (cx.token_size("corner.field") - 1.0).max(0.0);
+    let outline = RoundedRect::new(fill, radius);
+    if cx.high_contrast() {
+        painter.fill(&outline, cx.color_named("progress.1"));
+        return;
+    }
+    let colors = ["progress.1", "progress.2", "progress.3"].map(|name| cx.color_named(name));
+    let gradient = Gradient::linear(
+        Point::new(0.0, fill.top()),
+        Point::new(0.0, fill.bottom()),
+        [(0.0, colors[0]), (0.5, colors[1]), (1.0, colors[2])],
+    );
+    painter.fill(&outline, gradient);
+    painter.clip(&outline, |painter| {
+        let shine = Rect::new(fill.origin, Size::new(fill.width(), 1.0));
+        painter.fill(&shine, Color::rgb8(255, 255, 255).with_alpha(0.65));
+    });
+}
+
+/// The busy bar's sweeping shine.
+fn paint_shine(cx: &PaintCx<'_>, painter: &mut Painter<'_>, sweep: Rect) {
+    let (soft, edge) = (cx.color_named("progress.2"), cx.color_named("progress.3"));
+    if cx.high_contrast() {
+        painter.fill(&sweep, cx.color_named("progress.1"));
+        return;
+    }
+    let clear = soft.with_alpha(0.0);
+    let gradient = Gradient::linear(
+        Point::new(sweep.left(), 0.0),
+        Point::new(sweep.right(), 0.0),
+        [(0.0, clear), (0.35, soft), (0.5, edge), (0.65, soft), (1.0, clear)],
+    );
+    painter.fill(&sweep, gradient);
+}
+
+/// The ring: a faint circle and a quarter of it in the accent.
+fn paint_ring(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+    let width = 2.0;
+    let center = bounds.center();
+    let radius = bounds.width().min(bounds.height()) / 2.0 - width / 2.0;
+    let accent = cx.color(Token::Accent);
+    painter.stroke(&Circle::new(center, radius), accent.with_alpha(0.25), &StrokeStyle::new(width));
+    let mut arc = Path::new();
+    arc.move_to(Point::new(center.x, center.y - radius));
+    arc.arc_to(
+        Vector::new(radius, radius),
+        0.0,
+        false,
+        true,
+        Point::new(center.x + radius, center.y),
+    );
+    painter.stroke(&arc, accent, &StrokeStyle::new(width).cap(Cap::Round));
+}

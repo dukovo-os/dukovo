@@ -1,0 +1,2 @@
+m = { $count -> [one] x
+  .a = {count=i2

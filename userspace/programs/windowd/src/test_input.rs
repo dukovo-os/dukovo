@@ -19,6 +19,15 @@
 //! as the first batch, and of each change after that, each batch ending
 //! in `done`, when the desktop settles ([`TestInput::settle`]).
 //!
+//! Binding asks each program that describes a window for its tree, and
+//! a test asks for a tree at once after: a test program that binds for
+//! one look, as `dukui-driver find` does, would find no tree if it were
+//! answered before the program's. So a request for the tree of a window
+//! whose whole tree is still coming ([`Accessible::tree_coming`]) is
+//! held until it comes, the window goes or the program stops describing
+//! it, and answered when the desktop next settles; a test that gives up
+//! waiting and goes takes its requests with it.
+//!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
@@ -32,11 +41,12 @@ use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
-use window_protocols::test_input::{Axis, TEST_INPUT, TEXT_MOST, event, request};
+use window_protocols::test_input::{Axis, PART_MOST, TEST_INPUT, TEXT_MOST, event, request};
 
+use crate::access::Accessible;
 use crate::clients::{Kind, Peer};
 use crate::shell::{Shell, app_of};
-use crate::windows::Windows;
+use crate::windows::{Framed, Windows};
 
 /// What a test asked the desktop's input to do.
 #[derive(Debug, PartialEq)]
@@ -91,6 +101,9 @@ pub struct TestInput {
     /// What the tests asked for, in the order they asked, with the
     /// object each was asked of.
     asked: Vec<(ObjectId, Input)>,
+    /// The requests for a tree that wait for it: the object that asked,
+    /// and the window's number.
+    held: Vec<(ObjectId, u32)>,
 }
 
 /// `text` as an argument of an event, cut to [`TEXT_MOST`] bytes.
@@ -131,7 +144,76 @@ impl TestInput {
             last: 0,
             active: 0,
             asked: Vec::new(),
+            held: Vec::new(),
         }
+    }
+
+    /// Whether a test is bound, which has the programs asked for their
+    /// trees.
+    pub fn bound(&self) -> bool {
+        !self.objects.is_empty()
+    }
+
+    /// Sends `object` the tree of the window `number`, as its program
+    /// last described it: in parts, then the event that ends them, or
+    /// that alone for a window that has none.
+    fn send_tree(&self, windows: &Windows, object: &ObjectId, number: u32) {
+        let window =
+            self.known.iter().find(|known| known.number == number).map(|known| &known.window);
+        let whole = window.and_then(|window| Accessible::of(window).kept.whole());
+        let at = window.and_then(|window| windows.framed(window)).map(Framed::geometry_at);
+        let (Some(whole), Some(at)) = (whole, at) else {
+            let args = [number, 0].map(Argument::Uint).into_iter();
+            self.send(object, event::TREE, args.chain([Argument::Int(0), Argument::Int(0)]));
+            return;
+        };
+        let mut rest = whole.as_str();
+        while !rest.is_empty() {
+            let mut end = rest.len().min(PART_MOST);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            let (part, after) = rest.split_at(end);
+            let part = CString::new(part).unwrap_or_default();
+            let args = [Argument::Uint(number), Argument::Str(Some(Box::new(part)))];
+            self.send(object, event::TREE_PART, args);
+            rest = after;
+        }
+        let args = [number, 1].map(Argument::Uint).into_iter();
+        self.send(object, event::TREE, args.chain([Argument::Int(at.x), Argument::Int(at.y)]));
+    }
+
+    /// Answers `object`'s request for the tree of the window `number`,
+    /// or holds it while that tree is coming.
+    fn tree_asked(&mut self, windows: &Windows, object: ObjectId, number: u32) {
+        if self.coming(number) {
+            self.held.push((object, number));
+        } else {
+            self.send_tree(windows, &object, number);
+        }
+    }
+
+    /// Whether the whole tree of the window `number` is coming.
+    fn coming(&self, number: u32) -> bool {
+        let known = self.known.iter().find(|known| known.number == number);
+        known.is_some_and(|known| Accessible::of(&known.window).tree_coming())
+    }
+
+    /// Answers each request held for a tree that is no longer coming.
+    fn answer_held(&mut self, windows: &Windows) {
+        let held = core::mem::take(&mut self.held);
+        let (waiting, answered): (Vec<_>, Vec<_>) =
+            held.into_iter().partition(|(_, number)| self.coming(*number));
+        for (object, number) in answered {
+            self.send_tree(windows, &object, number);
+        }
+        self.held = waiting;
+    }
+
+    /// How many requests for a tree wait for it.
+    #[cfg(test)]
+    pub fn trees_held(&self) -> usize {
+        self.held.len()
     }
 
     /// What the tests asked for since this was last called.
@@ -232,10 +314,13 @@ impl TestInput {
         for bound in &mut self.objects {
             bound.told = true;
         }
+        if !self.held.is_empty() {
+            self.answer_held(windows);
+        }
     }
 
     /// Keeps what `request` of `handle`'s object asked for.
-    fn asked(&mut self, handle: &Handle, request: &Message<ObjectId, OwnedFd>) {
+    fn asked(&mut self, handle: &Handle, windows: &Windows, request: &Message<ObjectId, OwnedFd>) {
         let object = request.sender_id.clone();
         let input = match (request.opcode, &request.args[..]) {
             (request::KEY, &[Argument::Uint(code), Argument::Uint(pressed)]) => {
@@ -265,6 +350,10 @@ impl TestInput {
                     return;
                 };
                 Some(Input::Button { code, pressed })
+            }
+            (request::TREE, &[Argument::Uint(number)]) => {
+                self.tree_asked(windows, object, number);
+                return;
             }
             (request::SCROLL, &[Argument::Uint(axis), Argument::Int(clicks)]) => {
                 let Some(axis) = Axis::of(axis) else {
@@ -301,6 +390,19 @@ pub fn settle(shell: &mut Shell) {
     test_input.settle(windows, active.as_ref());
 }
 
+/// Asks the program of each window described for its tree while a test
+/// is bound, and stops asking when none is.
+fn want_trees(shell: &mut Shell) {
+    let Shell { test_input, windows, reader, .. } = shell;
+    let bound = test_input.bound();
+    for framed in windows.by_use() {
+        let listens = reader.listens_to(&framed.window);
+        let mut accessible = Accessible::of(&framed.window);
+        accessible.tests = bound;
+        accessible.want(&test_input.display, listens);
+    }
+}
+
 impl GlobalHandler<Shell> for Global {
     fn can_view(&self, _client: ClientId, data: &Arc<dyn ClientData>, _global: GlobalId) -> bool {
         // Only the person's own programs are tests. A bundle's program in
@@ -319,6 +421,7 @@ impl GlobalHandler<Shell> for Global {
         object: ObjectId,
     ) -> Arc<dyn ObjectData<Shell>> {
         shell.test_input.objects.push(Bound { object, told: false });
+        want_trees(shell);
         self
     }
 }
@@ -331,7 +434,8 @@ impl ObjectData<Shell> for Global {
         _client: ClientId,
         request: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData<Shell>>> {
-        shell.test_input.asked(handle, &request);
+        let Shell { test_input, windows, .. } = shell;
+        test_input.asked(handle, windows, &request);
         None
     }
 
@@ -342,6 +446,9 @@ impl ObjectData<Shell> for Global {
         _client: ClientId,
         object: ObjectId,
     ) {
-        shell.test_input.objects.retain(|bound| bound.object != object);
+        let test_input = &mut shell.test_input;
+        test_input.objects.retain(|bound| bound.object != object);
+        test_input.held.retain(|(asked, _)| *asked != object);
+        want_trees(shell);
     }
 }

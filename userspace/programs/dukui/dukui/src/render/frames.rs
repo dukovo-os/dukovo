@@ -227,6 +227,25 @@ fn a_window_shown_again_with_nothing_changed_commits_nothing() {
 }
 
 #[test]
+fn a_built_frame_that_changes_no_pixel_is_recorded_as_one_that_never_shows() {
+    let mut rig = Rig::new();
+    rig.window.frame(based((320, 200)));
+    rig.step(0);
+    rig.window.frame(Frame::new((320, 200), 1.0, (5, 6)));
+    rig.step(REFRESH);
+    let records = rig.records();
+    assert_eq!(records.len(), 2);
+    let (first, unchanged) = (records[0], records[1]);
+    assert_eq!(
+        (unchanged.build, unchanged.discarded, unchanged.presented, unchanged.damage),
+        (Some((5, 6)), true, None, 0)
+    );
+    assert!(unchanged.number > first.number, "a number of its own");
+    // Nothing was committed for it: the screen shows the first frame.
+    assert_eq!(rig.screen.shown(rig.id).unwrap().number, first.number);
+}
+
+#[test]
 fn at_a_hint_the_spare_holds_the_shown_frame_and_goes_if_the_show_does_not_come() {
     let mut rig = Rig::new();
     let mut first = based((320, 200));

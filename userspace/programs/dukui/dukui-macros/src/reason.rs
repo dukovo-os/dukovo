@@ -143,7 +143,14 @@ fn expand(context: &Context, input: &syn::DeriveInput) -> syn::Result<TokenStrea
         let arguments = case.arguments().iter().map(|Argument { binding, name, .. }| {
             quote! { .arg(#name, ::dukui::__private::TextArg::into_arg(#binding)) }
         });
-        quote! { #pattern => ::dukui::Text::message(#id) #(#arguments)* }
+        let source = context.messages.as_ref().ok().and_then(|messages| messages.get(id));
+        match source {
+            Some(message) => {
+                let source = &message.source;
+                quote! { #pattern => ::dukui::Text::message_in(#id, #source) #(#arguments)* }
+            }
+            None => quote! { #pattern => ::dukui::Text::message(#id) #(#arguments)* },
+        }
     });
     let displays = cases.iter().map(|case| {
         let pattern = case.pattern(true, true);
@@ -369,14 +376,14 @@ mod tests {
         };
         let tokens = reason(MESSAGES, None, &input).unwrap();
         assert!(
-            tokens.contains(r#"Self::DiskFull=>::dukui::Text::message("note-error-disk-full"),"#)
+            tokens.contains(r#"Self::DiskFull=>::dukui::Text::message_in("note-error-disk-full","note-error-disk-full=Thediskisfull.\n"),"#)
         );
         assert!(tokens.contains(
-            r#"Self::NoAccess{folder:field_folder,..}=>::dukui::Text::message("note-error-no-access").arg("folder",::dukui::__private::TextArg::into_arg(field_folder))"#
+            r#"Self::NoAccess{folder:field_folder,..}=>::dukui::Text::message_in("note-error-no-access","note-error-no-access=Notesisnotallowedtowriteto{$folder}.\n").arg("folder",::dukui::__private::TextArg::into_arg(field_folder))"#
         ));
         assert!(
             tokens.contains(
-                r#"Self::Unreadable(..)=>::dukui::Text::message("note-error-unreadable")"#
+                r#"Self::Unreadable(..)=>::dukui::Text::message_in("note-error-unreadable","note-error-unreadable=Thenote'sfileisdamaged.\n")"#
             )
         );
     }
@@ -425,7 +432,7 @@ mod tests {
         };
         let tokens = reason(MESSAGES, None, &input).unwrap();
         assert!(tokens.contains(
-            r#"Self{folder:field_folder,..}=>::dukui::Text::message("note-error-no-access")"#
+            r#"Self{folder:field_folder,..}=>::dukui::Text::message_in("note-error-no-access","note-error-no-access=Notesisnotallowedtowriteto{$folder}.\n")"#
         ));
     }
 
