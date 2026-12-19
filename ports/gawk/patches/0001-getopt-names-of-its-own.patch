@@ -1,0 +1,35 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Renames gawk's getopt on Radix to rpl_getopt, rpl_optind and the rest,
+as gnulib names the getopt it puts in place of a C library's. ob links
+programs with the C library statically, and the object files gawk takes
+from it for other functions define getopt, optind, optarg, opterr and
+optopt as well, so the link stops on symbols defined twice. gawk keeps
+its own getopt rather than the C library's: its option string asks for
+two of GNU getopt's extensions, "+" to stop at the first argument that
+is not an option and "W;" to read `-W name` as `--name`. Elsewhere
+nothing changes.
+
+--- a/support/getopt.h
++++ b/support/getopt.h
+@@ -44,6 +44,19 @@
+ # endif
+ #endif
+ 
++/* On Radix, gawk's getopt takes names of its own, as gnulib's does
++   where it replaces a C library's: the C library, linked statically,
++   defines the same names in object files gawk takes for other functions.  */
++#ifdef __radix__
++#define optarg rpl_optarg
++#define optind rpl_optind
++#define opterr rpl_opterr
++#define optopt rpl_optopt
++#define getopt rpl_getopt
++#define getopt_long rpl_getopt_long
++#define getopt_long_only rpl_getopt_long_only
++#endif
++
+ #ifdef	__cplusplus
+ extern "C" {
+ #endif

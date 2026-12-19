@@ -89,6 +89,25 @@ $ fzf --preview 'bat --color=always {}'
 beside the list. fzf's key bindings and completion for bash, zsh and fish,
 and `fzf-tmux`, are left out: Dukovo's shell is Nukesh.
 
+<!-- guide: org.gnu.gawk -->
+
+## gawk
+
+GNU Awk is the GNU project's awk: the POSIX language, with functions and
+options of its own. `--csv` splits each line into fields as a spreadsheet
+writes them, quotes and all, `gensub` replaces the Nth match of a regular
+expression, `asort` sorts an array, and `strftime` formats a time.
+
+```
+$ bundle install org.gnu.gawk
+$ gawk --csv '{ print $2 }' people.csv
+$ gawk 'BEGIN { print strftime("%Y-%m-%d %H:%M") }'
+```
+
+Its command is `gawk`; `awk` stays the system's own, the One True Awk, so
+a script that needs GNU Awk names `gawk`. It is built without extensions,
+so `-l` and `@load` find none. `man gawk` lists the rest.
+
 <!-- guide: com.git-lfs.git-lfs -->
 
 ## Git LFS
