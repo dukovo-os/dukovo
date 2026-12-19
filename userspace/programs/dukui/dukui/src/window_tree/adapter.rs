@@ -32,7 +32,7 @@ use accesskit::{
 
 use super::access::{AccessNode, Numbers};
 use super::env::Env;
-use crate::access::{Action, Role, State, TextRun};
+use crate::access::{Action, Politeness, Role, State, TextRun};
 
 #[cfg(test)]
 mod tests;
@@ -80,7 +80,7 @@ pub(crate) struct Adapter {
     /// What the window says, once it first said something: empty once
     /// sent, so that the same words said again are a change, which the
     /// reader speaks.
-    said: Option<String>,
+    said: Option<(String, Politeness)>,
 }
 
 impl Adapter {
@@ -119,10 +119,13 @@ impl Adapter {
         window.set_label(title);
         window.set_children(nodes.iter().map(|node| NodeId(node.id.into())).collect::<Vec<_>>());
         let mut said = None;
-        if let Some(words) = &mut self.said {
+        if let Some((words, politeness)) = &mut self.said {
             window.push_child(SAID);
             let mut node = accesskit::Node::new(Kit::Status);
-            node.set_live(accesskit::Live::Polite);
+            node.set_live(match politeness {
+                Politeness::Polite => accesskit::Live::Polite,
+                Politeness::Assertive => accesskit::Live::Assertive,
+            });
             node.set_label(std::mem::take(words));
             said = Some((SAID, node));
         }
@@ -160,9 +163,10 @@ impl Adapter {
         })
     }
 
-    /// Has the reader say `words`, polite, after what it is saying.
-    pub(crate) fn say(&mut self, words: String) {
-        self.said = Some(words);
+    /// Has the reader say `words`, after what it is saying or over it, as
+    /// `politeness` says.
+    pub(crate) fn say(&mut self, words: String, politeness: Politeness) {
+        self.said = Some((words, politeness));
     }
 
     /// Makes AccessKit's nodes of `node`, its text's runs and the nodes

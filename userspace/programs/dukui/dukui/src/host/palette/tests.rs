@@ -1,0 +1,259 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The palette and the shortcuts window, driven as a person drives them:
+//! Ctrl+Shift+P opens the palette over a pad of buttons, typing filters
+//! it, Up, Down and Enter run an entry as its control would, Escape
+//! closes it, and Ctrl+? lists the keys.
+
+use std::cell::RefCell;
+
+use crate::access::Role;
+use crate::command::{Keyed, KeyedMake};
+use crate::element::{Element, IntoElement};
+use crate::testing::TestApp;
+use crate::{Attributes, CommandState, Commands, Component, Cx, Origin, Text, button, col};
+
+thread_local! {
+    /// The commands the pad ran, each with its origin.
+    static RAN: RefCell<Vec<(Pad, Origin)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn ran() -> Vec<(Pad, Origin)> {
+    RAN.with_borrow_mut(std::mem::take)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Pad {
+    Clear,
+    Note(u8),
+    Fold,
+}
+
+impl Commands for Pad {
+    fn id(&self) -> &'static str {
+        match self {
+            Pad::Clear => "pad.clear",
+            Pad::Note(_) => "pad.note",
+            Pad::Fold => "pad.fold",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            Pad::Clear => Attributes::new().shortcuts(&["Ctrl+L"]).gamepad(&["South"]),
+            Pad::Note(_) => Attributes::new(),
+            Pad::Fold => Attributes::new().shortcuts(&["Ctrl+K Ctrl+F"]),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(match self {
+            Pad::Clear => {
+                Text::message_in("pad-clear", "pad-clear = Clear\n    .keywords = erase, wipe\n")
+            }
+            Pad::Note(1) => Text::verbatim("Note 1"),
+            Pad::Note(_) => Text::verbatim("Note 2"),
+            Pad::Fold => Text::verbatim("Fold"),
+        })
+    }
+
+    fn keyed() -> Vec<Keyed<Pad>> {
+        vec![Keyed { keys: &["Ctrl+K Ctrl+F"], make: KeyedMake::Whole(Pad::Fold) }]
+    }
+}
+
+/// Clear and Note 1 as buttons, and Note 2, which cannot run, offered.
+#[derive(Default)]
+struct PadView;
+
+impl Component for PadView {
+    type Command = Pad;
+
+    fn view(&self) -> Element<Pad> {
+        col![button(Pad::Clear), button(Pad::Note(1)).offer(Pad::Note(2))].into_element()
+    }
+
+    fn run(&mut self, command: Pad, cx: &mut Cx<PadView>) {
+        let origin = cx.origin().clone();
+        RAN.with_borrow_mut(|ran| ran.push((command, origin)));
+    }
+
+    fn command_state(&self, command: &Pad) -> CommandState {
+        match command {
+            Pad::Note(2) => CommandState::unavailable(Text::verbatim("Page 2 is locked.")),
+            _ => CommandState::available(),
+        }
+    }
+}
+
+fn focused(app: &mut TestApp) -> Option<String> {
+    app.focused().map(|found| found.text())
+}
+
+fn type_in(app: &mut TestApp, words: &str) {
+    for letter in words.chars() {
+        match letter {
+            ' ' => app.press("Space"),
+            _ => app.press(&letter.to_string()),
+        }
+    }
+}
+
+fn open(app: &mut TestApp) {
+    app.press("Ctrl+Shift+P");
+    app.expect(Role::Dialog, "Command Palette");
+}
+
+#[test]
+fn ctrl_shift_p_opens_the_palette_with_the_search_field_focused() {
+    let mut app = TestApp::showing(PadView);
+    app.expect_none(Role::Dialog, "Command Palette");
+    open(&mut app);
+    app.expect(Role::SearchField, "Search commands");
+    assert_eq!(focused(&mut app).as_deref(), Some("Search commands"));
+    for label in ["Clear", "Note 1", "Note 2", "Fold", "Undo", "Show Keyboard Shortcuts", "Quit"] {
+        app.expect(Role::ListItem, label);
+    }
+}
+
+#[test]
+fn typing_filters_by_label_and_by_keywords_in_english() {
+    let mut app = TestApp::showing(PadView);
+    open(&mut app);
+    type_in(&mut app, "note");
+    app.expect(Role::ListItem, "Note 1");
+    app.expect(Role::ListItem, "Note 2");
+    app.expect_none(Role::ListItem, "Clear");
+    assert_eq!(app.find(Role::SearchField, "Search commands").value(), "note");
+    app.press("Backspace");
+    app.press("Backspace");
+    app.press("Backspace");
+    app.press("Backspace");
+    app.expect(Role::ListItem, "Clear");
+    type_in(&mut app, "wipe");
+    app.expect(Role::ListItem, "Clear");
+    app.expect_none(Role::ListItem, "Note 1");
+    type_in(&mut app, "zzz");
+    app.expect_none(Role::ListItem, "Clear");
+    app.expect(Role::Label, "No command matches.");
+}
+
+#[test]
+fn enter_runs_the_choice_with_the_person_as_origin() {
+    let mut app = TestApp::showing(PadView);
+    open(&mut app);
+    assert!(app.find(Role::ListItem, "Clear").description().is_empty());
+    app.press("Down");
+    app.press("Enter");
+    app.expect_none(Role::Dialog, "Command Palette");
+    assert_eq!(ran(), [(Pad::Note(1), Origin::Person)]);
+}
+
+#[test]
+fn an_entry_with_no_offer_runs_through_the_command_that_answers_its_key() {
+    let mut app = TestApp::showing(PadView);
+    open(&mut app);
+    type_in(&mut app, "fold");
+    app.press("Enter");
+    assert_eq!(ran(), [(Pad::Fold, Origin::Person)]);
+}
+
+#[test]
+fn an_unavailable_command_is_dim_with_its_reason_and_runs_nothing() {
+    let mut app = TestApp::showing(PadView);
+    open(&mut app);
+    type_in(&mut app, "note 2");
+    let entry = app.find(Role::ListItem, "Note 2");
+    assert_eq!(entry.description(), "Page 2 is locked.");
+    assert!(!entry.is_enabled());
+    app.press("Enter");
+    assert!(ran().is_empty());
+    app.expect_none(Role::Dialog, "Command Palette");
+}
+
+#[test]
+fn escape_closes_the_palette_and_the_focus_goes_back() {
+    let mut app = TestApp::showing(PadView);
+    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Note 1"));
+    open(&mut app);
+    app.press("Escape");
+    app.expect_none(Role::Dialog, "Command Palette");
+    assert_eq!(focused(&mut app).as_deref(), Some("Note 1"));
+    assert!(ran().is_empty());
+}
+
+#[test]
+fn a_click_on_an_entry_runs_it_and_one_outside_the_dialog_only_closes_it() {
+    let mut app = TestApp::showing(PadView);
+    open(&mut app);
+    app.click(Role::SearchField, "Search commands");
+    app.expect(Role::Dialog, "Command Palette");
+    // The pad's buttons sit above the dialog, under the scrim.
+    app.click(Role::Button, "Clear");
+    app.expect_none(Role::Dialog, "Command Palette");
+    assert!(ran().is_empty());
+    open(&mut app);
+    app.click(Role::ListItem, "Note 1");
+    app.expect_none(Role::Dialog, "Command Palette");
+    assert_eq!(ran(), [(Pad::Note(1), Origin::Person)]);
+}
+
+#[test]
+fn the_palette_keeps_the_keys_the_window_would_have_run() {
+    let mut app = TestApp::showing(PadView);
+    open(&mut app);
+    app.press("Ctrl+L");
+    app.press("Tab");
+    assert!(ran().is_empty());
+    assert_eq!(focused(&mut app).as_deref(), Some("Search commands"));
+    app.press("Ctrl+Shift+P");
+    app.expect_none(Role::Dialog, "Command Palette");
+}
+
+#[test]
+fn the_command_run_last_comes_first() {
+    let mut app = TestApp::showing(PadView);
+    open(&mut app);
+    type_in(&mut app, "note 1");
+    app.press("Enter");
+    assert_eq!(ran().len(), 1);
+    open(&mut app);
+    assert_eq!(focused(&mut app).as_deref(), Some("Search commands"));
+    app.press("Enter");
+    assert_eq!(ran(), [(Pad::Note(1), Origin::Person)]);
+}
+
+#[test]
+fn the_shortcuts_window_lists_a_key_a_sequence_and_a_controller_button() {
+    let mut app = TestApp::showing(PadView);
+    app.press("Ctrl+?");
+    app.expect(Role::Dialog, "Keyboard Shortcuts");
+    app.expect(Role::SearchField, "Search shortcuts");
+    app.expect(Role::Heading, "App");
+    app.expect(Role::Heading, "Pad");
+    let clear = app.find(Role::ListItem, "Clear");
+    assert_eq!(clear.description(), "Controller: South");
+    let fold = app.find(Role::ListItem, "Fold");
+    assert!(fold.description().is_empty());
+    let id = app.find(Role::ListItem, "Clear").id();
+    assert_eq!(app.tree().node(id).expect("the entry is read").hint, "Ctrl+L");
+    let id = app.find(Role::ListItem, "Fold").id();
+    assert_eq!(app.tree().node(id).expect("the entry is read").hint, "Ctrl+K Ctrl+F");
+    app.expect_none(Role::ListItem, "Note 1");
+    type_in(&mut app, "erase");
+    app.expect(Role::ListItem, "Clear");
+    app.expect_none(Role::ListItem, "Fold");
+    app.press("Escape");
+    app.expect_none(Role::Dialog, "Keyboard Shortcuts");
+}
+
+#[test]
+fn enter_in_the_shortcuts_window_runs_nothing() {
+    let mut app = TestApp::showing(PadView);
+    app.press("Ctrl+?");
+    app.press("Enter");
+    app.expect(Role::Dialog, "Keyboard Shortcuts");
+    assert!(ran().is_empty());
+}

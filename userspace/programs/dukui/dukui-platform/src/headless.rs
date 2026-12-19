@@ -33,10 +33,11 @@ use reading::tree::{Tree, Update};
 use window_protocols::accessibility::Action;
 
 use crate::access::{Listener, WHOLE_MOST};
+use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::{
-    CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, Size, WindowId,
+    Clipboard, CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, Size, WindowId,
     WindowOptions, WindowState,
 };
 
@@ -198,6 +199,7 @@ pub struct Headless {
     taken: bool,
     scale: f64,
     next_window: u32,
+    clipboard: Arc<Memory>,
 }
 
 impl Default for Headless {
@@ -218,12 +220,19 @@ impl Headless {
             taken: false,
             scale,
             next_window: 1,
+            clipboard: Arc::default(),
         }
     }
 
     /// Has the app be told `event`, after what it was told already.
     pub fn push(&mut self, event: Event) {
         self.events.push_back(event);
+    }
+
+    /// The clipboard, which a test reads what the app copied from and
+    /// puts what another program copied into.
+    pub fn memory_clipboard(&self) -> &Memory {
+        &self.clipboard
     }
 
     /// The screen refreshes at `time` on the monotonic clock: each
@@ -308,6 +317,7 @@ impl Platform for Headless {
         if !self.taken {
             self.events.append(&mut locked(&self.screen).told);
         }
+        self.events.extend(self.clipboard.take_change().map(Event::Clipboard));
         Ok(if self.events.is_empty() { Interest::Read } else { Interest::Nothing })
     }
 
@@ -327,6 +337,7 @@ impl Platform for Headless {
         if !self.taken {
             self.events.append(&mut locked(&self.screen).told);
         }
+        self.events.extend(self.clipboard.take_change().map(Event::Clipboard));
         self.events.drain(..).collect()
     }
 
@@ -414,6 +425,10 @@ impl Platform for Headless {
             }
         }
         Ok(())
+    }
+
+    fn clipboard(&self) -> Arc<dyn Clipboard> {
+        Arc::clone(&self.clipboard) as Arc<dyn Clipboard>
     }
 
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
@@ -794,6 +809,21 @@ mod tests {
             platform.events(),
             [Event::Focus { window, focused: true }, Event::Close(window), Event::Free(window)]
         );
+    }
+
+    #[test]
+    fn a_copy_is_told_to_the_app_as_the_kinds_the_clipboard_holds_now() {
+        use crate::{Content, Offer};
+        let mut platform = Headless::default();
+        platform.events();
+        let clipboard = platform.clipboard();
+        let content = Content { mime: "text/plain".into(), bytes: b"a".to_vec() };
+        clipboard.set(Offer { contents: vec![content], sensitive: false }).unwrap();
+        assert_eq!(platform.events(), [Event::Clipboard(vec!["text/plain".to_owned()])]);
+        assert_eq!(platform.events(), []);
+        clipboard.clear();
+        assert_eq!(platform.events(), [Event::Clipboard(Vec::new())]);
+        assert_eq!(platform.memory_clipboard().contents(), None);
     }
 
     #[test]

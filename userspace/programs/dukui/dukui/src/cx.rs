@@ -22,6 +22,7 @@ use std::sync::atomic::AtomicBool;
 use futures_core::Stream;
 
 use crate::chain::Chain;
+use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::ids::Address;
@@ -63,6 +64,8 @@ pub(crate) struct CxCore {
     /// The sounds and haptics asked for, in order, which the runtime
     /// hands to the window host after the frame.
     pub(crate) feedback: Vec<Feedback>,
+    /// The copies and pastes asked for, which the runtime carries out.
+    pub(crate) clipboard: Calls,
 }
 
 /// What a `cx` needs for the tasks it spawns: the runtime's inbox, the
@@ -104,6 +107,7 @@ impl CxCore {
             cancels: Vec::new(),
             progress: Vec::new(),
             feedback: Vec::new(),
+            clipboard: Calls::default(),
         }
     }
 
@@ -115,8 +119,10 @@ impl CxCore {
 
     /// The core for running the command `command`.
     pub(crate) fn running(mut self, command: &dyn AnyCommand) -> CxCore {
+        let attributes = command.attributes();
         self.command = Some(command.id());
-        self.returns = command.attributes().returns;
+        self.returns = attributes.returns;
+        self.clipboard.running(attributes.standard);
         self
     }
 
@@ -175,15 +181,18 @@ pub(crate) enum UiCall {
     Focus(ElementKey),
     Reveal { list: ElementKey, key: ElementKey },
     EditRow { list: ElementKey, key: ElementKey },
+    Announce(Text),
 }
 
 impl UiCall {
-    /// The element name the call needs in the rebuilt view.
-    pub(crate) fn name(&self) -> &ElementKey {
+    /// The element name the call needs in the rebuilt view, if it needs
+    /// one.
+    pub(crate) fn name(&self) -> Option<&ElementKey> {
         match self {
             UiCall::Focus(name)
             | UiCall::Reveal { list: name, .. }
-            | UiCall::EditRow { list: name, .. } => name,
+            | UiCall::EditRow { list: name, .. } => Some(name),
+            UiCall::Announce(_) => None,
         }
     }
 }
@@ -339,6 +348,49 @@ macro_rules! shared_calls {
             /// after the frame that shows this command's change.
             pub fn haptic(&mut self, haptic: Haptic) {
                 self.core.feedback.push(Feedback::Haptic(haptic));
+            }
+
+            /// Puts `data` on the clipboard, after this command. It copies
+            /// only what the person asked: in a chain begun by a client or
+            /// a page it does nothing, and in the app's own only within a
+            /// second of the person's real input. The log names the command
+            /// when it does nothing.
+            pub fn copy(&mut self, data: ClipboardData) {
+                let what = self.core.what();
+                let origin = self.core.chain.origin().clone();
+                self.core.clipboard.copy(&origin, what, data);
+            }
+
+            /// Asks for the clipboard's data in the first of `kinds` it
+            /// holds, and sends it back as the command `make` builds from
+            /// it (from the `Result` itself, or from what it converts into,
+            /// as `cx.spawn` takes a task's output), since reading another
+            /// app's clipboard may take time.
+            /// It answers only because the person pasted: in a chain the
+            /// person's input began, or in the standard Paste. Anywhere
+            /// else `make` gets `Err(PasteError::NotAsked)` and the log
+            /// names the command.
+            pub fn paste<V>(
+                &mut self,
+                kinds: &[DataKind],
+                make: impl FnOnce(V) -> T::Command + 'static,
+            ) where
+                Result<ClipboardData, PasteError>: Into<V>,
+            {
+                let what = self.core.what();
+                let origin = self.core.chain.origin().clone();
+                match self.core.clipboard.paste(&origin, what, kinds) {
+                    Some(answer) => {
+                        let work = move || clipboard::read(&answer);
+                        self.core.spawn::<T::Command>(TaskRecord::closure(
+                            false,
+                            move |_| work(),
+                            make,
+                            false,
+                        ));
+                    }
+                    None => self.run_next(make(Err(PasteError::NotAsked).into())),
+                }
             }
 
             /// Who began the chain this command belongs to.
@@ -530,6 +582,13 @@ impl<T: Component> Cx<T> {
     /// in the rebuilt view.
     pub fn focus<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
         self.core.ui.push(UiCall::Focus(ElementKey::new(name)));
+    }
+
+    /// Has the screen reader say `text`, politely, once the batch is done:
+    /// something that is not on screen, such as "3 files moved"
+    /// (section 17.4).
+    pub fn announce(&mut self, text: impl Into<Text>) {
+        self.core.ui.push(UiCall::Announce(text.into()));
     }
 
     /// Scrolls the list named `list` to the row of `key`, in the rebuilt

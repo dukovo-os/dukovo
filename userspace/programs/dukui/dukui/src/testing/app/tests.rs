@@ -590,7 +590,7 @@ fn an_unnamed_image_and_a_small_control_fail_the_rules() {
     };
     let mut app = TestApp::showing(Bad(tiny));
     let message = panic_of(|| app.check_accessibility());
-    assert!(message.starts_with("the window breaks 2 of the screen reader's rules:"), "{message}");
+    assert!(message.starts_with("the window breaks 3 of the screen reader's rules:"), "{message}");
     assert!(
         message.contains("\n  Role::Button \"Close\" at 0,0 is 16 by 16 logical pixels"),
         "{message}"
@@ -600,6 +600,13 @@ fn an_unnamed_image_and_a_small_control_fail_the_rules() {
         "{message}"
     );
     assert!(message.contains(" has no description: describe it, or make it decorative"));
+    assert!(
+        message.contains(
+            "\n  Role::Button \"Close\" at 0,0 cannot be reached by keyboard: it takes no focus \
+             and has no shortcut"
+        ),
+        "{message}"
+    );
 }
 
 #[test]

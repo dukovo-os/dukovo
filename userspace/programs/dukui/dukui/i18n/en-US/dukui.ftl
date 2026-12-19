@@ -120,3 +120,31 @@ dukui-standard-media-remove-from-queue = Remove from Queue
 dukui-standard-media-play-item = Play Item
 dukui-standard-media-set-effect = Set Effect
 dukui-standard-media-choose-output = Choose Output
+
+# The command palette (section 20.5).
+
+dukui-palette-title = Command Palette
+dukui-palette-search = Search commands
+dukui-palette-placeholder = Type a command
+dukui-palette-none = No command matches.
+dukui-palette-unavailable = This command cannot run right now.
+
+# The window that lists every shortcut (section 9.6).
+
+dukui-shortcuts-title = Keyboard Shortcuts
+dukui-shortcuts-search = Search shortcuts
+dukui-shortcuts-placeholder = Type to search the shortcuts
+dukui-shortcuts-none = No shortcut matches.
+dukui-shortcuts-gamepad = Controller: { $buttons }
+dukui-shortcuts-group-app = App
+dukui-shortcuts-group-file = File
+dukui-shortcuts-group-edit = Edit
+dukui-shortcuts-group-view = View
+dukui-shortcuts-group-navigate = Navigate
+dukui-shortcuts-group-object = Object
+dukui-shortcuts-group-window = Window
+dukui-shortcuts-group-format = Format
+dukui-shortcuts-group-code = Code
+dukui-shortcuts-group-media = Media
+# The clipboard (section 16.5).
+dukui-clipboard-nothing-to-paste = There is nothing on the clipboard that can be pasted here.

@@ -1,0 +1,432 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The clipboard (section 16.5 of the design): what an app copies
+//! ([`ClipboardData`]), what it learns of the clipboard without reading it
+//! ([`system::clipboard`](crate::system::clipboard)), and why a paste
+//! fails ([`PasteError`]).
+//!
+//! `cx.copy` and `cx.paste` only record what they are asked: a copy is
+//! held to the person's own input by the chain's [`Origin`] and a paste
+//! likewise, and the runtime carries both out after `run` returns, through
+//! the platform's clipboard (`exchange`). A paste's bytes are read on the
+//! blocking pool and come back as a command, as a task's result does.
+//!
+//! When Paste is dimmed wrongly or a copy does not arrive, read the log:
+//! each refused copy and paste names the command that asked.
+
+mod exchange;
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::fmt::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use dukui_platform::{Content, Offer};
+
+pub(crate) use exchange::{Calls, Exchange, read};
+
+use crate::{CommandState, Text};
+
+/// The kinds of data a clipboard holds, each of which is read from
+/// several MIME types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DataKind {
+    /// Plain text.
+    Text,
+    /// Marked-up text, as HTML.
+    Rich,
+    /// A picture, as PNG.
+    Image,
+    /// Files, as a list of their paths.
+    Files,
+}
+
+impl DataKind {
+    /// Every kind.
+    const ALL: [DataKind; 4] = [DataKind::Text, DataKind::Rich, DataKind::Image, DataKind::Files];
+
+    /// The MIME types the kind is copied as and read from, the one that
+    /// is read first leading.
+    #[must_use]
+    pub fn mimes(self) -> &'static [&'static str] {
+        match self {
+            DataKind::Text => &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"],
+            DataKind::Rich => &["text/html"],
+            DataKind::Image => &["image/png"],
+            DataKind::Files => &["text/uri-list"],
+        }
+    }
+
+    /// Whether the data of this kind is text that must be valid UTF-8.
+    fn is_text(self) -> bool {
+        matches!(self, DataKind::Text | DataKind::Rich | DataKind::Files)
+    }
+}
+
+/// Whether two MIME types name the same kind: their case and the spaces
+/// between their parameters do not matter.
+fn same_mime(one: &str, other: &str) -> bool {
+    let mut one = one.chars().filter(|letter| !letter.is_whitespace());
+    let mut other = other.chars().filter(|letter| !letter.is_whitespace());
+    loop {
+        match (one.next(), other.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// How long `ClipboardData::secret` leaves what it copied on the
+/// clipboard.
+pub const SECRET_EXPIRY: Duration = Duration::from_secs(90);
+
+/// One kind of what is copied, in one MIME type.
+#[derive(Clone, PartialEq, Eq)]
+struct Part {
+    kind: DataKind,
+    mime: String,
+    bytes: Arc<[u8]>,
+}
+
+/// What `cx.copy` puts on the clipboard, and what `cx.paste` gets back:
+/// one or several kinds of the same thing, each readable by any app that
+/// reads its MIME types.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClipboardData {
+    parts: Vec<Part>,
+    sensitive: bool,
+    expires: Option<Duration>,
+}
+
+impl ClipboardData {
+    /// One kind, written as each of its MIME types.
+    fn of(kind: DataKind, bytes: Vec<u8>) -> ClipboardData {
+        let bytes: Arc<[u8]> = bytes.into();
+        let parts = kind
+            .mimes()
+            .iter()
+            .map(|mime| Part { kind, mime: (*mime).to_owned(), bytes: Arc::clone(&bytes) })
+            .collect();
+        ClipboardData { parts, sensitive: false, expires: None }
+    }
+
+    /// Plain text.
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> ClipboardData {
+        ClipboardData::of(DataKind::Text, text.into().into_bytes())
+    }
+
+    /// Marked-up text as `html`, with `plain`, the same without its
+    /// markup, for every app that reads no HTML.
+    #[must_use]
+    pub fn rich(html: impl Into<String>, plain: impl Into<String>) -> ClipboardData {
+        ClipboardData::of(DataKind::Rich, html.into().into_bytes()).and(ClipboardData::text(plain))
+    }
+
+    /// A picture, as the bytes of a PNG file.
+    #[must_use]
+    pub fn image(png: impl Into<Vec<u8>>) -> ClipboardData {
+        ClipboardData::of(DataKind::Image, png.into())
+    }
+
+    /// Files, by their paths.
+    #[must_use]
+    pub fn files<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> ClipboardData {
+        let mut list = Vec::new();
+        for path in paths {
+            list.extend_from_slice(b"file://");
+            list.extend_from_slice(escaped(path.as_ref().as_os_str().as_bytes()).as_bytes());
+            // RFC 2483: each URI ends its line with a carriage return and
+            // a line feed.
+            list.extend_from_slice(b"\r\n");
+        }
+        ClipboardData::of(DataKind::Files, list)
+    }
+
+    /// A secret, such as a password a password manager's Copy Password
+    /// copies: sensitive, and taken off the clipboard after
+    /// [`SECRET_EXPIRY`].
+    #[must_use]
+    pub fn secret(text: impl Into<String>) -> ClipboardData {
+        ClipboardData::text(text).sensitive().expires(SECRET_EXPIRY)
+    }
+
+    /// This and the kinds of `other`, copied together: an app that
+    /// reads one of them is given that one.
+    #[must_use]
+    pub fn and(mut self, other: ClipboardData) -> ClipboardData {
+        self.sensitive |= other.sensitive;
+        self.expires = match (self.expires, other.expires) {
+            (Some(one), Some(other)) => Some(one.min(other)),
+            (one, other) => one.or(other),
+        };
+        self.parts.extend(other.parts);
+        self
+    }
+
+    /// Marks what is copied as sensitive: it is left out of the
+    /// clipboard's history and of remote sessions.
+    #[must_use]
+    pub fn sensitive(mut self) -> ClipboardData {
+        self.sensitive = true;
+        self
+    }
+
+    /// Clears what is copied from the clipboard after `after`, unless
+    /// something else was copied since.
+    #[must_use]
+    pub fn expires(mut self, after: Duration) -> ClipboardData {
+        self.expires = Some(after);
+        self
+    }
+
+    /// Whether it is marked sensitive.
+    #[must_use]
+    pub fn is_sensitive(&self) -> bool {
+        self.sensitive
+    }
+
+    /// How long after the copy it is cleared, if it expires.
+    #[must_use]
+    pub fn expiry(&self) -> Option<Duration> {
+        self.expires
+    }
+
+    /// The kinds it holds, in the order they were put in.
+    #[must_use]
+    pub fn kinds(&self) -> Vec<DataKind> {
+        let mut kinds = Vec::new();
+        for part in &self.parts {
+            if !kinds.contains(&part.kind) {
+                kinds.push(part.kind);
+            }
+        }
+        kinds
+    }
+
+    /// Whether it holds the kind `kind`.
+    #[must_use]
+    pub fn has(&self, kind: DataKind) -> bool {
+        self.parts.iter().any(|part| part.kind == kind)
+    }
+
+    /// The bytes of the first part of `kind`.
+    fn bytes_of(&self, kind: DataKind) -> Option<&[u8]> {
+        self.parts.iter().find(|part| part.kind == kind).map(|part| &part.bytes[..])
+    }
+
+    /// The text of the first part of `kind`, which is text when it was
+    /// made or read as such.
+    fn words_of(&self, kind: DataKind) -> Option<&str> {
+        std::str::from_utf8(self.bytes_of(kind)?).ok()
+    }
+
+    /// The plain text, if it holds some.
+    #[must_use]
+    pub fn as_text(&self) -> Option<&str> {
+        self.words_of(DataKind::Text)
+    }
+
+    /// The marked-up text, as HTML, if it holds some.
+    #[must_use]
+    pub fn as_rich(&self) -> Option<&str> {
+        self.words_of(DataKind::Rich)
+    }
+
+    /// The bytes of the PNG, if it holds a picture.
+    #[must_use]
+    pub fn as_image(&self) -> Option<&[u8]> {
+        self.bytes_of(DataKind::Image)
+    }
+
+    /// The paths of the files, if it holds files: the `file://` ones of
+    /// its list, in order.
+    #[must_use]
+    pub fn as_files(&self) -> Option<Vec<PathBuf>> {
+        let list = self.words_of(DataKind::Files)?;
+        let uris = list.lines().filter(|line| !line.starts_with('#'));
+        Some(uris.filter_map(|line| unescaped(line.strip_prefix("file://")?)).collect())
+    }
+
+    /// What the platform offers: each part as its MIME type.
+    pub(crate) fn offer(&self) -> Offer {
+        let contents = self
+            .parts
+            .iter()
+            .map(|part| Content { mime: part.mime.clone(), bytes: part.bytes.to_vec() })
+            .collect();
+        Offer { contents, sensitive: self.sensitive }
+    }
+
+    /// What a platform's offer holds, in the kinds DukUI knows; the rest
+    /// of the offer's types are left out.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn from_offer(offer: &Offer) -> ClipboardData {
+        let mut parts = Vec::new();
+        for content in &offer.contents {
+            let kind = DataKind::ALL
+                .into_iter()
+                .find(|kind| kind.mimes().iter().any(|mime| same_mime(mime, &content.mime)));
+            if let Some(kind) = kind {
+                let bytes = Arc::from(content.bytes.as_slice());
+                parts.push(Part { kind, mime: content.mime.clone(), bytes });
+            }
+        }
+        ClipboardData { parts, sensitive: offer.sensitive, expires: None }
+    }
+
+    /// What a paste read: `bytes` of the kind `kind`, held in the MIME
+    /// type `mime`.
+    pub(crate) fn read(
+        kind: DataKind,
+        mime: String,
+        bytes: Vec<u8>,
+    ) -> Result<ClipboardData, PasteError> {
+        if kind.is_text() && std::str::from_utf8(&bytes).is_err() {
+            return Err(PasteError::Unreadable);
+        }
+        let part = Part { kind, mime, bytes: bytes.into() };
+        Ok(ClipboardData { parts: vec![part], sensitive: false, expires: None })
+    }
+}
+
+/// What it prints leaves out the bytes, which may be a password.
+impl fmt::Debug for ClipboardData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClipboardData")
+            .field("kinds", &self.kinds())
+            .field("sensitive", &self.sensitive)
+            .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Percent-encodes `path` as the path of a `file://` URI.
+fn escaped(path: &[u8]) -> String {
+    let mut encoded = String::new();
+    for byte in path {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(byte) {
+            encoded.push(char::from(*byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+/// The path a `file://` URI's path part names, or none when its escapes
+/// are not whole.
+fn unescaped(encoded: &str) -> Option<PathBuf> {
+    let bytes = encoded.as_bytes();
+    let mut path = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let pair = encoded.get(at + 1..at + 3)?;
+            path.push(u8::from_str_radix(pair, 16).ok()?);
+            at += 3;
+        } else {
+            path.push(bytes[at]);
+            at += 1;
+        }
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
+}
+
+/// Why `cx.paste` gave no data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PasteError {
+    /// The person did not ask: the chain was not begun by the person's
+    /// own input, and the command is not the standard Paste.
+    NotAsked,
+    /// The clipboard holds none of the kinds asked for.
+    NothingFits,
+    /// The data is larger than a paste takes.
+    TooLarge,
+    /// The clipboard could not be read, or what it gave is not what its
+    /// kind says.
+    Unreadable,
+}
+
+impl fmt::Display for PasteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            PasteError::NotAsked => "the person did not ask to paste",
+            PasteError::NothingFits => "the clipboard holds nothing of the kinds asked for",
+            PasteError::TooLarge => "the clipboard's data is larger than a paste takes",
+            PasteError::Unreadable => "the clipboard could not be read",
+        })
+    }
+}
+
+impl std::error::Error for PasteError {}
+
+thread_local! {
+    /// What the clipboard held when it was last told, as MIME types.
+    static HELD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Takes the MIME types the platform says the clipboard holds.
+pub(crate) fn hold(mimes: Vec<String>) {
+    HELD.with_borrow_mut(|held| *held = mimes);
+}
+
+/// The kind of the first MIME type of `held` that one of `asked` is read
+/// from, in the order of `asked`, with that type as `held` spells it.
+pub(crate) fn pick(held: &[String], asked: &[DataKind]) -> Option<(DataKind, String)> {
+    asked.iter().find_map(|kind| {
+        let mime = kind.mimes().iter().find_map(|mime| held.iter().find(|h| same_mime(h, mime)))?;
+        Some((*kind, mime.clone()))
+    })
+}
+
+/// What the clipboard holds, without its data, as a view or a
+/// `command_state` reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Clipboard {
+    kinds: Vec<DataKind>,
+}
+
+impl Clipboard {
+    /// Whether the clipboard holds something of `kind`.
+    #[must_use]
+    pub fn has(&self, kind: DataKind) -> bool {
+        self.kinds.contains(&kind)
+    }
+
+    /// The kinds the clipboard holds.
+    #[must_use]
+    pub fn kinds(&self) -> &[DataKind] {
+        &self.kinds
+    }
+
+    /// The state of a Paste that reads `kinds`: available when the
+    /// clipboard holds one of them, and else unavailable, for DukUI's
+    /// reason.
+    #[must_use]
+    pub fn paste_state(&self, kinds: &[DataKind]) -> CommandState {
+        if kinds.iter().any(|kind| self.has(*kind)) {
+            CommandState::available()
+        } else {
+            CommandState::unavailable(Text::message("dukui-clipboard-nothing-to-paste"))
+        }
+    }
+}
+
+/// What the clipboard holds now (`system::clipboard()`).
+#[must_use]
+pub fn current() -> Clipboard {
+    let kinds = HELD.with_borrow(|held| {
+        let asked: Vec<DataKind> = DataKind::ALL.to_vec();
+        asked.into_iter().filter(|kind| pick(held, &[*kind]).is_some()).collect()
+    });
+    Clipboard { kinds }
+}

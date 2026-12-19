@@ -250,7 +250,7 @@ impl TestApp {
     }
 
     /// When input comes, on the frames' clock, as the platform stamps it.
-    fn input_time(&mut self) -> Duration {
+    pub(super) fn input_time(&mut self) -> Duration {
         Duration::from_nanos(self.engine_mut().now())
     }
 }

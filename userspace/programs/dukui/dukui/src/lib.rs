@@ -32,11 +32,13 @@
 extern crate self as dukui;
 
 pub mod access;
+mod access_keys;
 mod app;
 mod arg;
 mod carried;
 mod chain;
 mod changed;
+pub mod clipboard;
 pub mod command;
 mod component;
 mod context;

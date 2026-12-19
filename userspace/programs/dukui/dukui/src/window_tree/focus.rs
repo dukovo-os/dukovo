@@ -374,7 +374,11 @@ fn find_serial(node: &Retained, serial: u64) -> Option<Vec<usize>> {
     None
 }
 
-fn walk(node: &Retained, path: &mut Vec<usize>, visit: &mut dyn FnMut(&Retained, &[usize])) {
+pub(super) fn walk(
+    node: &Retained,
+    path: &mut Vec<usize>,
+    visit: &mut dyn FnMut(&Retained, &[usize]),
+) {
     if !node.laid.placed {
         return;
     }

@@ -21,11 +21,12 @@
 //! The parts: `window` (a window's objects and scale), `present` (its
 //! buffers and commits, on the render thread's own event queue once the
 //! render thread takes them), `access` (its tree for the screen reader),
-//! `seat` (the keyboard) and `pointer`. When
+//! `seat` (the keyboard), `pointer` and `clipboard`. When
 //! a window shows nothing or the wrong thing, look at the protocol
 //! messages first: `WAYLAND_DEBUG=1` prints them.
 
 mod access;
+mod clipboard;
 mod pointer;
 mod present;
 mod seat;
@@ -62,8 +63,8 @@ use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
-    CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError, Presenter,
-    Scheme, Size, Subpixel, WindowId, WindowOptions,
+    Clipboard, CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError,
+    Presenter, Scheme, Size, Subpixel, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -102,6 +103,7 @@ struct Told {
     presentation_clock: Option<u32>,
     input_times: Option<zwp_input_timestamps_manager_v1::ZwpInputTimestampsManagerV1>,
     cursor_shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    data: clipboard::Data,
     /// The number and version of the globals of Dukovo's own that a
     /// window asks for its object of.
     frame_clocks: Option<Global>,
@@ -176,6 +178,7 @@ impl Wayland {
         let registry = connection.display().get_registry(&queue.handle(), ());
         let mut told = Told { registry: Some(registry), presenting: true, ..Told::default() };
         queue.roundtrip(&mut told).map_err(dispatching)?;
+        told.data.open(told.seat.as_ref(), &queue.handle());
         let (_, _, shm) = told.windowing()?;
         let shm = shm.clone();
         // The presentation's clock is said in answer to its binding.
@@ -414,6 +417,10 @@ impl Platform for Wayland {
         self.told.send_tree(window, update)
     }
 
+    fn clipboard(&self) -> Arc<dyn Clipboard> {
+        self.told.data.handle(&self.connection)
+    }
+
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
         let presenter = self.presenter.take().ok_or(PlatformError::PresenterTaken)?;
         self.told.presenting = false;
@@ -513,6 +520,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             }
             "wp_cursor_shape_manager_v1" => {
                 told.cursor_shapes = Some(registry.bind(name, 1, handle, ()));
+            }
+            "wl_data_device_manager" => {
+                let version = version.min(clipboard::MANAGER_VERSION);
+                told.data.manager = Some(registry.bind(name, version, handle, ()));
             }
             "dukovo_frame_clock_manager_v1" => told.frame_clocks = Some((name, version)),
             "dukovo_accessibility_manager_v1" => told.accessibility = Some((name, version)),

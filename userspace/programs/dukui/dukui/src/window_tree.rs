@@ -37,6 +37,7 @@ pub(crate) mod pass;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use accesskit::{Action as Asks, ActionData, ActionRequest, NodeId, TreeUpdate};
@@ -45,7 +46,8 @@ use dukui_render::geometry::{self, Point, Rect, Size};
 use dukui_render::scene::Scene;
 use dukui_tokens::Token;
 
-use crate::access::Action;
+use crate::access::{Action, Politeness};
+use crate::access_keys::AccessKey;
 use crate::element::{Act, Kind, Node};
 use crate::layout::Layers;
 use crate::modifiers::Modifiers;
@@ -77,6 +79,9 @@ pub(crate) struct WindowTree {
     /// The numbers its widgets' accessibility nodes take.
     numbers: Numbers,
     adapter: Adapter,
+    /// What the window had the reader say, which a test reads back.
+    #[cfg(feature = "testing")]
+    said: Vec<(String, Politeness)>,
     /// What changed of the window's pixels since its last paint.
     damage: Damage,
 }
@@ -113,6 +118,8 @@ impl WindowTree {
             hover: Vec::new(),
             numbers: Numbers::new(),
             adapter: Adapter::new(),
+            #[cfg(feature = "testing")]
+            said: Vec::new(),
             damage: Damage::All,
         }
     }
@@ -137,6 +144,28 @@ impl WindowTree {
     /// when the next view is shown.
     pub(crate) fn set_command_states(&mut self, states: CommandStates) {
         self.env.set_command_states(states);
+    }
+
+    /// Gives the buttons the access keys the window's buttons were
+    /// assigned, and paints again the buttons at `paths` when they show.
+    pub(crate) fn set_access_keys(
+        &mut self,
+        keys: HashMap<&'static str, AccessKey>,
+        paths: &[Vec<usize>],
+    ) {
+        self.env.set_access_keys(keys);
+        if self.env.access_keys_shown() {
+            paths.iter().for_each(|path| self.damage_path(path.clone()));
+        }
+    }
+
+    /// Shows the access keys, underlined in the buttons at `paths`, while
+    /// Alt is held.
+    pub(crate) fn show_access_keys(&mut self, shown: bool, paths: &[Vec<usize>]) {
+        if self.env.access_keys_shown() != shown {
+            self.env.set_access_keys_shown(shown);
+            paths.iter().for_each(|path| self.damage_path(path.clone()));
+        }
     }
 
     /// The environment the widgets read.
@@ -414,10 +443,19 @@ impl WindowTree {
         self.adapter.update(&nodes, title, focus, &self.env)
     }
 
-    /// Has the screen reader say `words`, as the window says why a key's
-    /// command cannot run.
-    pub(crate) fn say(&mut self, words: String) {
-        self.adapter.say(words);
+    /// Has the screen reader say `words`: why a key's command cannot run,
+    /// or what an app announced.
+    pub(crate) fn say(&mut self, words: String, politeness: Politeness) {
+        #[cfg(feature = "testing")]
+        self.said.push((words.clone(), politeness));
+        self.adapter.say(words, politeness);
+    }
+
+    /// Everything the window had the screen reader say, in order, with how
+    /// soon.
+    #[cfg(feature = "testing")]
+    pub(crate) fn said(&self) -> &[(String, Politeness)] {
+        &self.said
     }
 
     /// A screen reader begins to listen: the next update holds the whole
@@ -433,6 +471,51 @@ impl WindowTree {
             node = node.children.get(index)?;
         }
         Some(node)
+    }
+
+    /// The numbers the screen reader knows the widgets by that the
+    /// keyboard's focus can land on, in view order, which is the focus
+    /// order.
+    #[cfg(feature = "testing")]
+    pub(crate) fn focusable_numbers(&self) -> Vec<u32> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| {
+                if focus::focusable(node) != focus::Focus::None
+                    && let Some(id) = node.access_id
+                {
+                    found.push(id);
+                }
+            });
+        }
+        found
+    }
+
+    /// For each widget whose element carries `.accessible_name`: its
+    /// number, the name it was given, and the label its widget shows, as
+    /// the person reads them.
+    #[cfg(feature = "testing")]
+    pub(crate) fn given_names(&self) -> Vec<(u32, String, String)> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| {
+                let (Some(id), Some(given), Some(widget)) =
+                    (node.access_id, &node.modifiers.accessible_name, &node.state)
+                else {
+                    return;
+                };
+                let mut written = crate::access::Node::default();
+                widget
+                    .accessibility(&crate::widget::AccessCx { bounds: node.content }, &mut written);
+                if written.reads_content() {
+                    return;
+                }
+                if let Some(shown) = written.name() {
+                    found.push((id, self.env.text(given), self.env.text(shown)));
+                }
+            });
+        }
+        found
     }
 
     /// Sends `event` to the widgets of `chain` in turn, the first first,

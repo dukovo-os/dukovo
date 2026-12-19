@@ -36,6 +36,7 @@
 
 mod app;
 mod check;
+mod clipboard;
 mod effects;
 mod found;
 // The test programs' own, which `dukui-test` draws through: no app's
@@ -51,6 +52,7 @@ pub mod standin;
 #[cfg(test)]
 mod tests;
 mod times;
+mod voice;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -63,6 +65,7 @@ pub use input::Modifiers;
 pub use layout::layout_of;
 pub use pictures::Variants;
 pub use times::{FrameTimes, budget};
+pub use voice::{Announcement, ScanStop};
 
 pub use crate::access::Role;
 #[doc(hidden)]

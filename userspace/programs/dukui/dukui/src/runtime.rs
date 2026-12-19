@@ -35,8 +35,10 @@ use std::any::TypeId;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::chain::{self, Chain, ConsentRequest, Mark, Met, Refusal, add_mark};
+use crate::clipboard::{self, Exchange};
 use crate::command::{AnyCommand, ErasedKeyed, Returns, Route};
 use crate::component::AnyComponent;
 use crate::context;
@@ -75,6 +77,9 @@ pub(crate) struct Runtime {
     /// The `cx.focus` calls that named an element, by the root of the
     /// window they are for, which its host takes after the views show.
     focus_asks: Vec<(InstanceId, InstanceId, ElementKey)>,
+    /// The `cx.announce` calls, by the root of the window they are for,
+    /// which its host takes after the views show.
+    announcements: Vec<(InstanceId, Text)>,
     clock: Box<dyn FnMut() -> DateTime>,
     now: DateTime,
     rng: Rng,
@@ -84,6 +89,8 @@ pub(crate) struct Runtime {
     step: StepId,
     opening: usize,
     consent: Box<dyn FnMut(&ConsentRequest<'_>) -> bool>,
+    /// What copying and pasting reach: the platform's clipboard.
+    clipboard: Exchange,
 }
 
 /// A window's root component.
@@ -261,6 +268,7 @@ impl Runtime {
     /// random numbers come from `rng`.
     pub(crate) fn new(clock: Box<dyn FnMut() -> DateTime>, rng: Rng) -> Runtime {
         context::begin();
+        clipboard::hold(Vec::new());
         let mut clock = clock;
         let now = clock();
         Runtime {
@@ -276,6 +284,7 @@ impl Runtime {
             history: Vec::new(),
             ui: Vec::new(),
             focus_asks: Vec::new(),
+            announcements: Vec::new(),
             clock,
             now,
             rng,
@@ -283,7 +292,36 @@ impl Runtime {
             step: StepId::new(),
             opening: 0,
             consent: Box::new(chain::no_consent),
+            clipboard: Exchange::lacking(),
         }
+    }
+
+    /// Has copying and pasting go through `port`, the clipboard of the
+    /// platform the app's window is on.
+    pub(crate) fn attach_clipboard(&mut self, port: Arc<dyn dukui_platform::Clipboard>) {
+        self.clipboard.attach(port);
+    }
+
+    /// The person gave real input: a key or button pressed, or the screen
+    /// reader's action. Work of the app's own may copy for a second after.
+    pub(crate) fn person_input(&mut self) {
+        let at = (self.clock)();
+        self.clipboard.person_input(at);
+    }
+
+    /// The clipboard now holds the kinds `mimes`: every view is built
+    /// again, as one that reads `system::clipboard()` must be.
+    pub(crate) fn clipboard_changed(&mut self, mimes: Vec<String>) {
+        clipboard::hold(mimes);
+        for instance in self.instances.values_mut() {
+            instance.needs_view = true;
+        }
+    }
+
+    /// How long until the app's copy expires, if one will.
+    pub(crate) fn clipboard_expires_in(&mut self) -> Option<Duration> {
+        let now = (self.clock)();
+        self.clipboard.expires_in(now)
     }
 
     /// Has what tasks and senders hand back wake the UI thread's loop
@@ -480,6 +518,16 @@ impl Runtime {
         asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
     }
 
+    /// What `cx.announce` was given for the window whose root is `root`, in
+    /// order.
+    pub(crate) fn take_announcements(&mut self, root: InstanceId) -> Vec<Text> {
+        let (asked, kept) = std::mem::take(&mut self.announcements)
+            .into_iter()
+            .partition(|(window, _)| *window == root);
+        self.announcements = kept;
+        asked.into_iter().map(|(_, text)| text).collect()
+    }
+
     /// The commands a key reaches without an offer from the element at
     /// `path` of `view`, the window view of `root`, the nearest first:
     /// each component whose view holds the element, from the deepest out,
@@ -551,6 +599,7 @@ impl Runtime {
     /// task's result.
     pub(crate) fn run_batch(&mut self) -> bool {
         self.now = (self.clock)();
+        self.clipboard.expire(self.now);
         let mut arrived = Outcome::default();
         self.tasks.arrived(&mut arrived);
         self.deliver(arrived);
@@ -727,7 +776,9 @@ impl Runtime {
             inbox: Arc::clone(self.tasks.inbox()),
             life: self.tasks.life(me),
         };
-        CxCore::new(me, chain, self.now, self.rng.clone(), seam)
+        let mut core = CxCore::new(me, chain, self.now, self.rng.clone(), seam);
+        core.clipboard.recent_input = self.clipboard.recent_input(self.now);
+        core
     }
 
     fn window_of(&self, to: Address) -> Option<InstanceId> {
@@ -891,9 +942,11 @@ impl Runtime {
             tasks,
             cancels,
             progress,
+            clipboard: calls,
             ..
         } = core;
         self.rng = rng;
+        self.clipboard.serve(calls, self.now);
         for read in reads {
             chain.note_model(read);
         }
@@ -1667,7 +1720,12 @@ impl Runtime {
                 self.ui.push((instance, call));
                 continue;
             }
-            if found.names.contains(call.name()) {
+            if let UiCall::Announce(text) = call {
+                self.announcements.push((found.window, text));
+                continue;
+            }
+            let Some(name) = call.name() else { continue };
+            if found.names.contains(name) {
                 if let UiCall::Focus(name) = call {
                     self.focus_asks.push((found.window, instance, name));
                 }
@@ -1678,6 +1736,7 @@ impl Runtime {
                 UiCall::Focus(name) => format!("focus({name:?})"),
                 UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
+                UiCall::Announce(_) => continue,
             };
             log::debug(format_args!("cx.{what} in {} names nothing in its view", found.type_name));
         }

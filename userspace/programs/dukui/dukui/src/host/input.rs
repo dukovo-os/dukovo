@@ -35,6 +35,9 @@ pub(super) struct Pointer {
 impl<P: Platform> WindowHost<P> {
     /// Sends the pointer's `event` to the widgets it is for.
     pub(super) fn pointer(&mut self, event: &PointerEvent) {
+        if self.palette_pointer(event) {
+            return;
+        }
         self.lay_out();
         let text_size = self.tree.env().text_size;
         let widget_event = Event::from_platform(event, text_size);

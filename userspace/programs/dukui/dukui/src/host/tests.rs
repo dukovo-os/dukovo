@@ -203,12 +203,12 @@ fn soon(mut done: impl FnMut() -> bool) -> bool {
 #[test]
 fn a_click_sends_the_button_s_command_and_its_effect_shows() {
     let (mut host, _) = counter();
-    assert_eq!(host.tree.node(&[]).map(|column| column.children.len()), Some(1));
+    assert_eq!(host.tree.node(&[0]).map(|column| column.children.len()), Some(1));
     click(&mut host, (10.0, 10.0));
     host.turn().unwrap();
     assert_eq!(ran(), ["count.add"]);
     assert_eq!(
-        host.tree.node(&[]).map(|column| column.children.len()),
+        host.tree.node(&[0]).map(|column| column.children.len()),
         Some(2),
         "the take button shows once there is one to take"
     );

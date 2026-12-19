@@ -29,8 +29,8 @@
 
 mod input;
 mod keys;
-mod palette;
 mod look;
+mod palette;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -42,8 +42,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    CursorShape, Event, EventLoop, Look, Platform, PlatformError, Size, WindowId, WindowOptions,
-    WindowState,
+    CursorShape, Event, EventLoop, Look, Platform, PlatformError, PointerKind, Size, WindowId,
+    WindowOptions, WindowState,
 };
 use dukui_render::damage::Damage;
 use dukui_render::geometry::{self, Rect};
@@ -52,6 +52,7 @@ use dukui_render::scene::Scene;
 use dukui_render::tiles::PixelRect;
 
 use crate::CommandState;
+use crate::access::Politeness;
 use crate::app;
 use crate::element::{Act, Kind, Node};
 use crate::ids::InstanceId;
@@ -107,6 +108,8 @@ pub(crate) struct WindowHost<P: Platform> {
     reader: bool,
     pointer: input::Pointer,
     keys: keys::Keys,
+    /// The command palette and the shortcuts window, while one is open.
+    palette: palette::Palette,
     /// The focus is placed once the view next lays out: on the first stop
     /// when this is true, as the window first shows.
     focus_due: Option<bool>,
@@ -145,7 +148,7 @@ impl<P: Platform> WindowHost<P> {
     /// the render thread or the loop's pipe cannot be made.
     pub(crate) fn open(
         mut platform: P,
-        runtime: Runtime,
+        mut runtime: Runtime,
         root: InstanceId,
         options: WindowOptions,
         mut shared: Shared,
@@ -162,6 +165,7 @@ impl<P: Platform> WindowHost<P> {
             RenderThread::start(platform.presenter()?, Box::new(tell))?
         };
         runtime.wake_with(event_loop.waker());
+        runtime.attach_clipboard(platform.clipboard());
         let size = if options.size == Size::default() { DEFAULT_SIZE } else { options.size };
         let title = options.title.clone();
         let id = platform.open(&WindowOptions { size, ..options })?;
@@ -189,6 +193,7 @@ impl<P: Platform> WindowHost<P> {
             reader: false,
             pointer: input::Pointer::default(),
             keys: keys::Keys::default(),
+            palette: palette::Palette::default(),
             focus_due: None,
             render,
             reports,
@@ -216,10 +221,14 @@ impl<P: Platform> WindowHost<P> {
     pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
         while self.open {
             let now = (self.clock)();
-            let timer = self.due.map(|due| {
-                let left = Duration::from_nanos(due.saturating_sub(now));
-                self.event_loop.at(Instant::now() + left)
-            });
+            let frame = self.due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
+            // The loop wakes for the copy that expires, which is taken
+            // off the clipboard by the next batch.
+            let left = match (frame, self.runtime.clipboard_expires_in()) {
+                (Some(frame), Some(expiry)) => Some(frame.min(expiry)),
+                (one, other) => one.or(other),
+            };
+            let timer = left.map(|left| self.event_loop.at(Instant::now() + left));
             self.event_loop.wait_with(&mut self.platform, &mut [])?;
             if let Some(timer) = timer {
                 self.event_loop.cancel(timer);
@@ -277,12 +286,19 @@ impl<P: Platform> WindowHost<P> {
             Event::Close(_) => self.close(),
             Event::Key(key) => {
                 self.input.get_or_insert(nanos(key.time));
+                if key.pressed {
+                    self.runtime.person_input();
+                }
                 self.key(&key);
             }
             Event::Pointer(pointer) => {
                 self.input.get_or_insert(nanos(pointer.time));
+                if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }) {
+                    self.runtime.person_input();
+                }
                 self.pointer(&pointer);
             }
+            Event::Clipboard(mimes) => self.runtime.clipboard_changed(mimes),
             Event::Timing { timing, .. } => {
                 self.planner.timed(&timing);
                 self.render.note(Note::Timing(self.id, timing));
@@ -294,6 +310,7 @@ impl<P: Platform> WindowHost<P> {
                 }
             }
             Event::Act { request, .. } => {
+                self.runtime.person_input();
                 self.lay_out();
                 let dispatched = self.tree.perform(&request);
                 self.send(&dispatched.sent);
@@ -354,6 +371,11 @@ impl<P: Platform> WindowHost<P> {
         }
         env.set_command_states(answers(&self.states));
         self.tree.set_env(env);
+        // The new environment has no access keys, and the labels they
+        // come from may read differently in the person's languages.
+        if let Some(view) = self.view.clone() {
+            self.assign_access_keys(&view);
+        }
         self.retitle();
     }
 
@@ -386,18 +408,24 @@ impl<P: Platform> WindowHost<P> {
     /// The commands are asked only when a component was viewed or a
     /// batch `ran` something, as nothing else changes their answers.
     fn show_view(&mut self, ran: bool) {
+        for text in self.runtime.take_announcements(self.root) {
+            let words = self.tree.env().text(&text);
+            self.tree.say(words, Politeness::Polite);
+        }
         let taken = self.runtime.take_window_view(self.root);
         if taken.is_none() && !ran {
             return;
         }
-        let Some(view) = taken.clone().or_else(|| self.view.clone()) else { return };
-        let states = self.ask_states(&view);
+        let Some(app) = taken.clone().or_else(|| self.app_view()) else { return };
+        let states = self.ask_states(&app);
         if taken.is_none() && same_states(&states, &self.states) {
             return;
         }
         self.states = Rc::new(states);
         self.tree.set_command_states(answers(&self.states));
+        let view = self.frame(&app);
         self.tree.show(&view);
+        self.assign_access_keys(&view);
         let first = self.view.is_none();
         self.view = Some(view);
         self.focus_due = Some(self.focus_due.unwrap_or(false) || first);

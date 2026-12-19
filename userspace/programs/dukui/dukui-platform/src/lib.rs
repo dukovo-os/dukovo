@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+pub mod clipboard;
 pub mod event_loop;
 pub mod headless;
 pub mod keys;
@@ -39,9 +40,11 @@ pub mod wayland;
 use std::fmt;
 use std::io;
 use std::os::fd::BorrowedFd;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use access::{PIECE_MOST, WHOLE_MOST};
+pub use clipboard::{Clipboard, Content, Offer};
 pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
@@ -349,6 +352,10 @@ pub enum Event {
     },
     /// A pointer's event.
     Pointer(PointerEvent),
+    /// What is on the clipboard changed, or was first told: its kinds, as
+    /// MIME types, and none when it is empty. The bytes are asked for
+    /// only when the app pastes ([`Clipboard::receive`]).
+    Clipboard(Vec<String>),
     /// How the window's frames are timed changed, or was first told.
     Timing {
         /// The window.
@@ -557,6 +564,12 @@ pub trait Platform {
         window: WindowId,
         update: accesskit::TreeUpdate,
     ) -> Result<(), PlatformError>;
+
+    /// The handle the app copies to and pastes from the clipboard with.
+    /// A platform with no clipboard gives one that refuses every call.
+    fn clipboard(&self) -> Arc<dyn Clipboard> {
+        Arc::new(clipboard::Lacking)
+    }
 
     /// Gives the render thread the presenter, through which it draws and
     /// commits every window's frames from then on; the platform then
