@@ -44,6 +44,9 @@ mod curve;
 mod desktop;
 mod devices;
 mod frame_clock;
+// Desktop's key and pointer paths call the rest of this module's API.
+#[allow(dead_code, reason = "desktop.rs reaches the shortcut keeper once it is wired in")]
+mod global_shortcuts;
 mod handoff;
 mod hints;
 mod keeper;

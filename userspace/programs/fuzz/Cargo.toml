@@ -173,6 +173,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "shortcut-parse"
+path = "fuzz_targets/shortcut-parse.rs"
+test = false
+doc = false
+bench = false
+
 # Writes the seed corpus from the fixtures (`cargo run --bin seeds`).
 [[bin]]
 name = "seeds"

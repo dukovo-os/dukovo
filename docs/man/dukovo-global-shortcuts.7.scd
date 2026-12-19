@@ -1,0 +1,135 @@
+dukovo-global-shortcuts(7) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+dukovo-global-shortcuts - keys that run an app's command while another program is in front
+
+# DESCRIPTION
+
+Some commands are wanted wherever the person is: a quick-entry window,
+a call's microphone held open while a key is down, a screenshot. A
+program that reads the keys typed in other programs is a keylogger, so
+no program does. The window server, *windowd*(1), keeps these keys
+itself. The Wayland protocol *dukovo_global_shortcuts_v1* is how a
+program proposes a key for each such command, and how the window server
+tells it that the key went down and that it was let go (ADR 1087).
+
+A program that is a bundle's may bind the protocol. A program built with
+the UI kit has nothing to do: a command's *global_shortcut* is proposed
+by *cx.global_shortcut*, and a press arrives as the command, with the
+person as its origin. This page is for whoever writes a toolkit, and for
+the person who wants to know what an app may and may not be given.
+
+# THE PROTOCOL
+
+The protocol's file is _dukovo-global-shortcuts-v1.xml_ of the window
+protocols. The program binds *dukovo_global_shortcuts_v1*, version 1,
+and proposes with *propose*(command, label, key):
+
+*command*
+	The program's own ID of the command, at most 128 bytes. The window
+	server tells the program of a key by it.
+
+*label*
+	What the person reads for the command, in the person's language, at
+	most 200 bytes.
+
+*key*
+	One chord, as an app writes a shortcut: modifiers joined by plus
+	signs, then a key's name or the character it types, at most 64
+	bytes: _Ctrl+Alt+Space_, _Super+Shift+S_.
+
+An empty command or label, an overlong text and one that is not UTF-8
+are the error *bad_text*, and a proposal for more than 32 commands is
+the error *too_many*; each ends the program's connection, as a protocol
+error does. A key that names no chord is not an error: it is answered
+*refused*.
+
+The window server answers each proposal once, with one of these events,
+at once or when the person has chosen:
+
+*accepted*(command, key)
+	The command has the key it proposed, in the form the window server
+	keeps it.
+
+*changed*(command, key)
+	The command has the key the person chose in place of it.
+
+*refused*(command, reason)
+	The command has no key. The reason is a number:
+	*0* the key is not one chord that names a key;
+	*1* it has no Ctrl, Alt or Super, so it is typed with;
+	*2* the window server or the desktop keeps it;
+	*3* another program holds it;
+	*4* the person did not allow a key for the command;
+	*5* the program is no bundle's, so no answer can be kept for it.
+	A number of a later version means the same as *4*.
+
+*pressed*(command)
+	The key of the command went down.
+
+*released*(command)
+	The key, or one of its modifiers, was let go.
+
+A program is told of its own commands and of no key it did not propose.
+Its proposal of a command it has already proposed replaces the earlier
+one; one the person already answered gets that answer again. The
+object's *destroy* ends the program's shortcuts and leaves what the
+person answered as it is.
+
+# WHICH KEYS
+
+A key is given only if it has Ctrl, Alt or Super with it: any other key
+is typed with, and would take what the person types in every program.
+The window server refuses a key it keeps, as *refused* with reason 2:
+
+- every chord of its own: the keys that switch consoles, end the
+  session, lock the screen and start a terminal (Ctrl+Alt+F1 to
+  Ctrl+Alt+F12, Ctrl+Alt+Del, Super+L, Ctrl+Alt+T), the aids' and the
+  mouse keys' chords, and the secure key;
+- Super with no other modifier, and the other keys the window manager
+  takes (*desktop*(1));
+- Alt with the key above Tab, which switches among one app's windows;
+- the keys of the screen reader (*reader*(1)).
+
+A key that another app holds is refused with reason 3: the first app to
+have a key keeps it while its program is connected and proposes it.
+
+# THE PERSON'S ANSWER
+
+A proposal that can be had and was never answered is put to the person
+on a card at the top of the screen, one at a time, drawn like the
+card of a picker. It names the app, the label and the key. *Allow*
+keeps the key, *Change key* takes the next chord the person presses,
+and *Don't allow* keeps a refusal. A card nobody answers goes after a
+minute: the program is told *refused* with reason 4, and
+nothing is kept, so that it is asked again when it next proposes.
+
+A key the person chose may be one that cannot be had, such as one that
+another app holds. The card then says why and asks for another.
+
+The answers are kept for the bundle's ID, which the runner of the
+program's sandbox vouched for and which no program chooses, in the
+person's settings (*windowd.json*(5), *GLOBAL SHORTCUTS*). The person
+changes or removes one by editing that file, which the desktop reads
+again when it is sent SIGUSR1.
+
+# WHEN A KEY FIRES
+
+A key fires while the person's session is open and this desktop is in
+front, whichever window has the keyboard: not while the session is
+locked or the consoles are in front. The key goes to the program that
+proposed it and to no window. While a key is down and the session
+locks, or another desktop comes in front, the program is sent
+*released*.
+
+A key that is held down does not repeat: a program is sent one
+*pressed*, and one *released* when the key or a modifier of it is let
+go.
+
+# SEE ALSO
+
+*windowd*(1), *windowd.json*(5), *dukovo-look*(7), *dukovo-frame-clock*(7)

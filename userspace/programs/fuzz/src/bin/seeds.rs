@@ -498,4 +498,19 @@ fn main() {
     );
     put("fluent-args", "broken-file", &seed(&["m = { $count -> [one] x\n  .a = {", "count=i2"]));
     put("fluent-args", "no-arguments", b"m = Hello\n");
+
+    for (name, written) in [
+        ("chord", "Ctrl+Shift+Z"),
+        ("plus-key", "Ctrl++"),
+        ("sequence", "Ctrl+K Ctrl+C"),
+        ("spaced-sequence", "Ctrl + K Ctrl + C"),
+        ("function-key", "Alt+F24"),
+        ("three-chords", "Ctrl+A Ctrl+B Ctrl+C"),
+        ("unknown-modifier", "Hyper+Up"),
+        ("twice", "Ctrl+Ctrl+X"),
+        ("empty-between-plus", "Ctrl++X"),
+        ("cyrillic", "Ctrl+\u{44f}"),
+    ] {
+        put("shortcut-parse", name, written.as_bytes());
+    }
 }

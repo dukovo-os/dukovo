@@ -67,6 +67,13 @@
 //!   steps are over, and what they took; the window then closes;
 //! - `failed NAME WHY`: the render thread could not draw the window.
 //!
+//! `dukui-test input pad|copier` runs one of two whole DukUI apps, through
+//! `App::launch`, for the keys of the `dukui-input` test: the pad, whose
+//! window shows four buttons and takes a paste, and the copier, whose
+//! window copies a text. They are described in `input.rs`; each says a
+//! line on its standard output for what its commands did, and they take
+//! no socket.
+//!
 //! The program ends with status 1 when the window server does not take
 //! a request for a size, or gives no configure for one within 5 seconds.
 //! The same socket as the other modes' takes `timeline` and `quit`.
@@ -97,6 +104,7 @@
 #![forbid(unsafe_code)]
 
 mod frames;
+mod input;
 mod resize;
 mod socket;
 mod told;
@@ -109,7 +117,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,10 +129,21 @@ enum Mode {
     /// The stand-in for Mail's window, resized through a fixed sequence
     /// of sizes up to the screen's, in points.
     Resize((u32, u32)),
+    /// One of the two apps of the `dukui-input` test, run whole.
+    Input(input::Which),
 }
 
 /// What the command line asks for: the mode and the window's name.
 fn command_of(words: &[String]) -> Result<(Mode, String), String> {
+    if let [input, which] = words
+        && input == "input"
+    {
+        return match which.as_str() {
+            "pad" => Ok((Mode::Input(input::Which::Pad), which.clone())),
+            "copier" => Ok((Mode::Input(input::Which::Copier), which.clone())),
+            _ => Err(USAGE.to_owned()),
+        };
+    }
     let mut mode = match words.first().map(String::as_str) {
         Some("window") => Mode::Window,
         Some("frames") => Mode::Frames,
@@ -196,6 +215,7 @@ fn main() -> ExitCode {
         Mode::Window => run(&name),
         Mode::Frames => frames::run(&name),
         Mode::Resize(screen) => resize::run(&name, screen),
+        Mode::Input(which) => input::run(which),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -255,6 +275,21 @@ mod tests {
             "resize --screen",
             "resize 640x480",
         ] {
+            assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_input_mode_takes_the_pad_or_the_copier_and_names_the_window_for_it() {
+        assert_eq!(
+            command_of(&words("input pad")),
+            Ok((Mode::Input(input::Which::Pad), "pad".to_owned()))
+        );
+        assert_eq!(
+            command_of(&words("input copier")),
+            Ok((Mode::Input(input::Which::Copier), "copier".to_owned()))
+        );
+        for line in ["input", "input paste", "input pad --name p", "input pad copier"] {
             assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
         }
     }

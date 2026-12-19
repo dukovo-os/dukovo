@@ -51,6 +51,7 @@ pub mod feedback;
 pub mod folder;
 pub mod format;
 pub mod gates;
+mod global_shortcuts;
 pub mod gpu;
 mod host;
 pub mod i18n;

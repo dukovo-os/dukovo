@@ -44,6 +44,8 @@ use crate::component::AnyComponent;
 use crate::context;
 use crate::cx::{CxCore, TaskSeam, Then, UiCall};
 use crate::element::{Act, Kind, Memos, ModelRoute, Node};
+use crate::global_shortcuts::Shortcuts;
+use crate::feedback::Feedback;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
 use crate::key::{ElementKey, ModelKey};
 use crate::log;
@@ -85,6 +87,9 @@ pub(crate) struct Runtime {
     /// The `cx.announce` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     announcements: Vec<(InstanceId, Text)>,
+    /// The sounds and haptics the commands asked for, in order, which the
+    /// window host takes after the views show.
+    feedback: Vec<Feedback>,
     clock: Box<dyn FnMut() -> DateTime>,
     now: DateTime,
     rng: Rng,
@@ -96,6 +101,8 @@ pub(crate) struct Runtime {
     consent: Box<dyn FnMut(&ConsentRequest<'_>) -> bool>,
     /// What copying and pasting reach: the platform's clipboard.
     clipboard: Exchange,
+    /// The commands proposed as global shortcuts, and what became of them.
+    pub(crate) shortcuts: Shortcuts,
 }
 
 /// A window's root component.
@@ -346,6 +353,7 @@ impl Runtime {
             ui: Vec::new(),
             focus_asks: Vec::new(),
             announcements: Vec::new(),
+            feedback: Vec::new(),
             clock,
             now,
             rng,
@@ -354,6 +362,7 @@ impl Runtime {
             opening: 0,
             consent: Box::new(chain::no_consent),
             clipboard: Exchange::lacking(),
+            shortcuts: Shortcuts::default(),
         }
     }
 
@@ -607,6 +616,11 @@ impl Runtime {
             .partition(|(window, ..)| *window == root);
         self.focus_asks = kept;
         asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
+    }
+
+    /// The sounds and haptics asked for since the last call, in order.
+    pub(crate) fn take_feedback(&mut self) -> Vec<Feedback> {
+        std::mem::take(&mut self.feedback)
     }
 
     /// What `cx.announce` was given for the window whose root is `root`, in
@@ -1191,11 +1205,15 @@ impl Runtime {
             tasks,
             cancels,
             progress,
+            feedback,
             clipboard: calls,
+            shortcuts: proposals,
             ..
         } = core;
         self.rng = rng;
+        self.feedback.extend(feedback);
         self.clipboard.serve(calls, self.now);
+        self.shortcuts.propose(proposals);
         for read in reads {
             chain.note_model(read);
         }
@@ -1679,8 +1697,23 @@ impl Runtime {
     /// Takes what a `start` asked for: its commands run in a batch of their
     /// own, in its chain of the app's own.
     fn started(&mut self, me: Address, core: CxCore) {
-        let CxCore { rng, chain, priority, outgoing, apart, undo, ui, tasks, cancels, .. } = core;
+        let CxCore {
+            rng,
+            chain,
+            priority,
+            outgoing,
+            apart,
+            undo,
+            ui,
+            tasks,
+            cancels,
+            shortcuts,
+            feedback,
+            ..
+        } = core;
         self.rng = rng;
+        self.shortcuts.propose(shortcuts);
+        self.feedback.extend(feedback);
         // `start`'s tasks start at once, beside the first frame.
         let mut outcome = Outcome::default();
         for asked in tasks::in_order(tasks, cancels) {

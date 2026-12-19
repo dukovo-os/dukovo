@@ -67,6 +67,9 @@ pub enum Command {
         /// The name, whole.
         name: String,
     },
+    /// Say the role and the name of the node that has the keyboard focus
+    /// in the window that has the keyboard.
+    Focus,
     /// Move the pointer to the middle of the first node of a role and a
     /// name, and click it.
     ClickOn {
@@ -133,6 +136,7 @@ impl Command {
             ["find", role, name @ ..] => {
                 Ok(Command::Find { role: (*role).to_owned(), name: name.join(" ") })
             }
+            ["focus"] => Ok(Command::Focus),
             ["keys"] => Err("`keys` needs at least one key".to_owned()),
             ["keys", chords @ ..] => {
                 let chords = chords.iter().map(|chord| keys::chord(chord));
@@ -242,6 +246,10 @@ pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
             let lines = find_lines(&mut connect()?, &role, &name)?;
             lines.iter().try_for_each(|line| writeln!(out, "{line}")).map_err(|e| e.to_string())
         }
+        Command::Focus => {
+            let line = focus_line(&mut connect()?)?;
+            writeln!(out, "{line}").map_err(|e| e.to_string())
+        }
         Command::ClickOn { role, name } => click_on(&mut connect()?, &role, &name),
         Command::Keys(chords) => send(&mut connect()?, |input| {
             chords
@@ -279,6 +287,29 @@ pub fn find_lines(driver: &mut Driver, role: &str, name: &str) -> Result<Vec<Str
         return Err(none_found(role, name));
     }
     Ok(found.iter().map(|(_, node)| node.line()).collect())
+}
+
+/// The line `focus` says: `focus`, the role and the name of the node that
+/// has the keyboard focus in the tree of the window that has the keyboard.
+///
+/// # Errors
+///
+/// When no window has the keyboard or it has no tree, when the tree
+/// cannot be had, or when no node of it has the focus.
+pub fn focus_line(driver: &mut Driver) -> Result<String, String> {
+    let said = driver.said();
+    let Some(window) = said.windows.iter().find(|window| window.number == said.active) else {
+        return Err("no window has the keyboard".to_owned());
+    };
+    let tree = driver.tree(window.number, TREE_PATIENCE).map_err(|why| why.to_string())?;
+    let Some(tree) = tree else {
+        return Err(format!("the window {} has no tree", window.number));
+    };
+    let focused =
+        tree::focused(&tree.json).map_err(|why| format!("the window {}: {why}", window.number))?;
+    let (role, name) = focused
+        .ok_or_else(|| format!("no node of the window {}'s tree has the focus", window.number))?;
+    Ok(format!("focus {role} {name}"))
 }
 
 /// Moves the pointer to the middle of the first node of `role` and
@@ -436,6 +467,12 @@ mod tests {
         assert_eq!(parsed("click heading Notes").unwrap(), click);
         assert!(parsed("find button").unwrap_err().contains("a role and a name"));
         assert!(parsed("find").is_err());
+    }
+
+    #[test]
+    fn focus_takes_no_arguments() {
+        assert_eq!(parsed("focus").unwrap(), Command::Focus);
+        assert!(parsed("focus button").is_err());
     }
 
     #[test]

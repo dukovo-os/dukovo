@@ -536,6 +536,8 @@ fn named_path(
 }
 
 #[cfg(all(test, feature = "testing"))]
+mod mail_tests;
+#[cfg(all(test, feature = "testing"))]
 mod tests;
 #[cfg(all(test, feature = "testing"))]
 mod undo_tests;

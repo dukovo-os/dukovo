@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use dukui_platform::{Event, Headless, Look, Size, WindowId, WindowOptions, WindowState};
 use dukui_render::scene::Scene;
 
+use crate::feedback::{Feedback, Haptic, Sound};
 use crate::host::WindowHost;
 use crate::render::Record;
 use crate::rng::Rng;
@@ -43,7 +44,7 @@ use crate::system::Feature;
 use crate::window_tree::env::{self, Shared};
 use crate::{App, Commands, Component, DateTime};
 
-use super::{Direction, SEED, fixed_clock};
+use super::{Direction, Layout, SEED, fixed_clock};
 
 /// The ID of the app [`TestApp::showing`] makes around a component.
 const SHOWING_ID: &str = "org.dukovo.test";
@@ -120,6 +121,8 @@ pub struct TestApp {
     /// The frames wait for their time and show at a 60 Hz screen's
     /// refreshes, as on a display.
     pub(super) real_frames: bool,
+    /// The layout of the keyboard the test types on.
+    pub(super) layout: Layout,
 }
 
 /// The running app.
@@ -156,6 +159,7 @@ impl TestApp {
             workers: None,
             settle_most: SETTLE_MOST,
             real_frames: false,
+            layout: Layout::default(),
         }
     }
 
@@ -249,6 +253,34 @@ impl TestApp {
             .undo_names(true)
             .iter()
             .map(|name| super::found::as_read(name))
+            .collect()
+    }
+
+    /// The sounds the app played so far, in order: what `cx.play_sound`
+    /// was given, after the frame that showed the command's change.
+    pub fn sounds(&mut self) -> Vec<Sound> {
+        self.settle();
+        let feedback = self.engine().host.feedback();
+        feedback
+            .iter()
+            .filter_map(|given| match given {
+                Feedback::Sound(sound) => Some(sound.clone()),
+                Feedback::Haptic(_) => None,
+            })
+            .collect()
+    }
+
+    /// The haptic taps the app gave so far, in order: what `cx.haptic`
+    /// was given.
+    pub fn haptics(&mut self) -> Vec<Haptic> {
+        self.settle();
+        let feedback = self.engine().host.feedback();
+        feedback
+            .iter()
+            .filter_map(|given| match given {
+                Feedback::Haptic(haptic) => Some(*haptic),
+                Feedback::Sound(_) => None,
+            })
             .collect()
     }
 

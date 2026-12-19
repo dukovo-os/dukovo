@@ -28,6 +28,8 @@
 //! - [`banner`] is a notification as windowd shows it, and the notice
 //!   that a password is asked for.
 //! - [`picker`] is the picker of layouts a window snaps to.
+//! - [`card`] is the card where the person decides on a shortcut a
+//!   program proposes, which works from anywhere.
 //! - [`tip`] is the name of a button, shown under it.
 //! - [`level`] is the box shown for a moment when the brightness
 //!   changes, the touchpad is switched or the charger is plugged in or
@@ -45,6 +47,7 @@
 pub mod backdrop;
 pub mod banner;
 pub mod canvas;
+pub mod card;
 pub mod colour;
 pub mod draw;
 pub mod filter;

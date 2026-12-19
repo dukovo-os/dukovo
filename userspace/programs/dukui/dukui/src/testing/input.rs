@@ -13,9 +13,11 @@
 use std::ops::BitOr;
 use std::time::Duration;
 
+use dukui_platform::keys::us_latin;
 use dukui_platform::{Button, Event, Key, KeyEvent, Named, PointerEvent, PointerKind};
 
 use super::TestApp;
+use super::keyboard::{self, Layout};
 use crate::access::Role;
 use crate::keymap;
 use crate::layout::Vector;
@@ -109,6 +111,59 @@ pub(super) fn chord(keys: &str) -> Option<Chord> {
     Some(Chord { modifiers, key: Key::Character(typed), text })
 }
 
+/// A key as the keyboard reports it.
+struct Pressed {
+    key: Key,
+    text: Option<String>,
+    code: u32,
+    latin: Option<char>,
+}
+
+/// The key the person presses for `key` on `layout`: what it types
+/// there, its code, and the letter it types on the US layout.
+fn pressed(key: Key, text: Option<String>, layout: Layout) -> Pressed {
+    let (key, text, code) = match key {
+        Key::Named(named) => (Key::Named(named), text, keyboard::named_code(named)),
+        Key::Character(typed) => {
+            let character = typed.chars().next().unwrap_or_default();
+            let code = layout.code_for(character).unwrap_or(0);
+            let Some(letter) = layout.typed_at(code).filter(|_| character.is_alphabetic()) else {
+                return Pressed { key: Key::Character(typed), text, code, latin: us_latin(code) };
+            };
+            let letter: String = if character.is_uppercase() {
+                letter.to_uppercase().collect()
+            } else {
+                letter.to_string()
+            };
+            (Key::Character(letter.clone()), text.map(|_| letter), code)
+        }
+        Key::Other(_) => (key, text, 0),
+    };
+    Pressed { key, text, code, latin: us_latin(code) }
+}
+
+/// The chord of the character `character`, as the person types it.
+fn typed(character: char) -> Chord {
+    let no_modifiers = dukui_platform::Modifiers::default();
+    let named = match character {
+        ' ' => Some(Named::Space),
+        '\n' => Some(Named::Enter),
+        '\t' => Some(Named::Tab),
+        _ => None,
+    };
+    if let Some(named) = named {
+        let text = (named == Named::Space).then(|| " ".to_owned());
+        return Chord { modifiers: no_modifiers, key: Key::Named(named), text };
+    }
+    let shift = character.is_uppercase() || "~!@#$%^&*()_+{}|:\"<>?".contains(character);
+    let modifiers = dukui_platform::Modifiers { shift, ..no_modifiers };
+    Chord {
+        modifiers,
+        key: Key::Character(character.to_string()),
+        text: Some(character.to_string()),
+    }
+}
+
 impl TestApp {
     /// Clicks the element of `role` named `name` with the primary button.
     ///
@@ -179,41 +234,77 @@ impl TestApp {
         self.show();
     }
 
-    /// Presses the chord `keys` and lets it go, as the person does:
-    /// `"Delete"`, `"Ctrl+Z"`, `"Ctrl+Shift+Up"`, `"Ctrl++"`. The window
-    /// gives it to the element with the focus, then to the shortcuts of
-    /// the commands it shows.
+    /// Presses the chords `keys` and lets each go, as the person does:
+    /// `"Delete"`, `"Ctrl+Z"`, `"Ctrl+Shift+Up"`, `"Ctrl++"`, and a
+    /// sequence of chords written with a space, `"Ctrl+K Ctrl+C"`. The
+    /// window gives each to the element with the focus, then to the
+    /// shortcuts of the commands it shows. The key is the one that types
+    /// the character on the test's layout (`set_layout`), with its code
+    /// and its US letter as the keyboard reports them.
     ///
     /// # Panics
     ///
     /// When `keys` names no chord.
     pub fn press(&mut self, keys: &str) {
-        let Some(Chord { modifiers, key, text }) = chord(keys) else {
-            panic!(
-                "{keys:?} names no key: a chord is Ctrl, Alt, Shift or Super, each followed by \
-                 `+`, then one key's name or the character it types"
-            );
-        };
+        let spaced = keys.replace(" +", "+").replace("+ ", "+");
+        let mut chords = Vec::new();
+        for written in spaced.split_whitespace() {
+            let Some(chord) = chord(written) else {
+                panic!(
+                    "{written:?} names no key: a chord is Ctrl, Alt, Shift or Super, each \
+                     followed by `+`, then one key's name or the character it types; chords \
+                     one after another are written with a space between them"
+                );
+            };
+            chords.push(chord);
+        }
+        assert!(!chords.is_empty(), "{keys:?} names no key: it is empty");
+        for chord in chords {
+            self.send_chord(chord);
+        }
+        self.show();
+    }
+
+    /// Types `text` as the person does, one character after another: each
+    /// is the key that types it on the test's layout, with Shift held
+    /// for a capital letter or a mark above a digit, and the window
+    /// handles each before the next comes.
+    pub fn type_text(&mut self, text: &str) {
+        for character in text.chars() {
+            self.send_chord(typed(character));
+            self.show();
+        }
+    }
+
+    /// Sets the layout of the keyboard the test types on, over the US
+    /// layout's, so a test reaches `Ctrl+Z` by the key a Russian or a
+    /// French person presses (ADR 1033).
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+    }
+
+    /// Sends the key of `chord` down and up, with the modifiers held.
+    fn send_chord(&mut self, chord: Chord) {
         self.start();
         let time = self.input_time();
+        let layout = self.layout;
         let engine = self.engine_mut();
         let window = engine.window;
+        let Pressed { key, text, code, latin } = pressed(chord.key, chord.text, layout);
         for pressed in [true, false] {
-            let text = if pressed { text.clone() } else { None };
             let key = KeyEvent {
                 window,
                 key: key.clone(),
-                code: 0,
-                text,
-                latin: None,
+                code,
+                text: if pressed { text.clone() } else { None },
+                latin,
                 pressed,
                 repeat: false,
-                modifiers,
+                modifiers: chord.modifiers,
                 time,
             };
             engine.host.platform_mut().push(Event::Key(key));
         }
-        self.show();
     }
 
     /// The middle of the element of `role` named `name` on screen, in
@@ -301,6 +392,51 @@ mod tests {
         assert_eq!(chord("Hyper+A"), None);
         assert_eq!(chord("Ctrl+Plans"), None);
         assert_eq!(chord(""), None);
+    }
+
+    fn key_of(keys: &str, layout: Layout) -> Pressed {
+        let chord = chord(keys).expect("a chord");
+        pressed(chord.key, chord.text, layout)
+    }
+
+    #[test]
+    fn a_pressed_key_carries_its_evdev_code_and_its_us_letter() {
+        let undo = key_of("Ctrl+Z", Layout::Us);
+        assert_eq!((undo.code, undo.latin), (44, Some('z')));
+        assert_eq!(undo.key, Key::Character("z".to_owned()));
+        let enter = key_of("Enter", Layout::Us);
+        assert_eq!((enter.code, enter.latin), (28, None));
+        let five = key_of("5", Layout::Us);
+        assert_eq!((five.code, five.latin), (6, Some('5')));
+    }
+
+    #[test]
+    fn a_russian_z_is_the_cyrillic_the_key_types_with_the_us_letter_beside_it() {
+        let undo = key_of("Ctrl+Z", Layout::Russian);
+        assert_eq!(undo.key, Key::Character("я".to_owned()));
+        assert_eq!((undo.code, undo.latin, undo.text), (44, Some('z'), None));
+        let capital = key_of("Shift+Z", Layout::Russian);
+        assert_eq!(capital.key, Key::Character("Я".to_owned()));
+        assert_eq!(capital.text.as_deref(), Some("Я"));
+    }
+
+    #[test]
+    fn a_french_z_is_the_key_the_us_layout_calls_w() {
+        let undo = key_of("Ctrl+Z", Layout::French);
+        assert_eq!(undo.key, Key::Character("z".to_owned()));
+        assert_eq!((undo.code, undo.latin), (17, Some('w')));
+    }
+
+    #[test]
+    fn a_typed_character_holds_shift_for_a_capital_and_a_mark_above_a_digit() {
+        assert_eq!(typed('a').modifiers, held(false, false, false, false));
+        assert_eq!(typed('A').modifiers, held(false, true, false, false));
+        assert_eq!(typed('!').modifiers, held(false, true, false, false));
+        assert_eq!(typed('A').text.as_deref(), Some("A"));
+        assert_eq!(typed(' ').key, Key::Named(Named::Space));
+        assert_eq!(typed(' ').text.as_deref(), Some(" "));
+        assert_eq!(typed('\n').key, Key::Named(Named::Enter));
+        assert_eq!(typed('\n').text, None);
     }
 
     #[test]

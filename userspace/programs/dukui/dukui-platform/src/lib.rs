@@ -31,6 +31,7 @@
 mod access;
 pub mod clipboard;
 pub mod event_loop;
+pub mod global_shortcuts;
 pub mod headless;
 pub mod keys;
 mod ledger;
@@ -46,6 +47,7 @@ use std::time::{Duration, Instant};
 pub use access::{PIECE_MOST, WHOLE_MOST};
 pub use clipboard::{Clipboard, Content, Offer};
 pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
+pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
 pub use present::{Canvas, Commit, Held, Presenter};
@@ -356,6 +358,9 @@ pub enum Event {
     /// MIME types, and none when it is empty. The bytes are asked for
     /// only when the app pastes ([`Clipboard::receive`]).
     Clipboard(Vec<String>),
+    /// A command's global shortcut was decided, or its key was pressed
+    /// or let go, in whatever program has the keyboard.
+    Shortcut(Shortcut),
     /// How the window's frames are timed changed, or was first told.
     Timing {
         /// The window.
@@ -569,6 +574,24 @@ pub trait Platform {
     /// A platform with no clipboard gives one that refuses every call.
     fn clipboard(&self) -> Arc<dyn Clipboard> {
         Arc::new(clipboard::Lacking)
+    }
+
+    /// Proposes `key` as the global shortcut of the command `command`,
+    /// which `label` names to the person. The answer comes as
+    /// [`Event::Shortcut`]. A platform with no global shortcuts tells
+    /// nothing, and the command has no key.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    fn propose_shortcut(
+        &mut self,
+        command: &str,
+        label: &str,
+        key: &str,
+    ) -> Result<(), PlatformError> {
+        let _ = (command, label, key);
+        Ok(())
     }
 
     /// Gives the render thread the presenter, through which it draws and

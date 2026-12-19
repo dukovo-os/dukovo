@@ -32,6 +32,7 @@ mod keys;
 mod look;
 mod palette;
 mod plan;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 
@@ -55,6 +56,8 @@ use crate::CommandState;
 use crate::access::Politeness;
 use crate::app;
 use crate::element::{Act, Kind, Node};
+#[cfg(feature = "testing")]
+use crate::feedback::Feedback;
 use crate::ids::InstanceId;
 use crate::log;
 #[cfg(feature = "testing")]
@@ -133,6 +136,10 @@ pub(crate) struct WindowHost<P: Platform> {
     /// built, by which `TestApp` times it.
     #[cfg(feature = "testing")]
     last_frame: Option<(Arc<Scene>, (u64, u64))>,
+    /// The sounds and haptics the app asked for, in order, which
+    /// `TestApp` reads.
+    #[cfg(feature = "testing")]
+    feedback: Vec<Feedback>,
 }
 
 impl<P: Platform> WindowHost<P> {
@@ -206,6 +213,8 @@ impl<P: Platform> WindowHost<P> {
             direction: None,
             #[cfg(feature = "testing")]
             last_frame: None,
+            #[cfg(feature = "testing")]
+            feedback: Vec::new(),
         };
         let ran = host.runtime.run_batch();
         host.show_view(ran);
@@ -308,6 +317,7 @@ impl<P: Platform> WindowHost<P> {
                 self.pointer(&pointer);
             }
             Event::Clipboard(mimes) => self.runtime.clipboard_changed(mimes),
+            Event::Shortcut(told) => self.global_shortcut(told),
             Event::Timing { timing, .. } => {
                 self.planner.timed(&timing);
                 self.render.note(Note::Timing(self.id, timing));
@@ -417,6 +427,14 @@ impl<P: Platform> WindowHost<P> {
     /// The commands are asked only when a component was viewed or a
     /// batch `ran` something, as nothing else changes their answers.
     fn show_view(&mut self, ran: bool) {
+        self.propose_shortcuts();
+        // The speakers and the haptic actuators play these from Phases 32
+        // and 31; until then a test is the only one that reads them.
+        let feedback = self.runtime.take_feedback();
+        #[cfg(feature = "testing")]
+        self.feedback.extend(feedback);
+        #[cfg(not(feature = "testing"))]
+        drop(feedback);
         for text in self.runtime.take_announcements(self.root) {
             let words = self.tree.env().text(&text);
             self.tree.say(words, Politeness::Polite);
@@ -631,6 +649,12 @@ impl<P: Platform> WindowHost<P> {
     /// finished being built, on the frames' clock.
     pub(crate) fn last_built(&self) -> Option<(u64, u64)> {
         self.last_frame.as_ref().map(|(_, built)| *built)
+    }
+
+    /// The sounds and haptics the app asked for so far, in order.
+    #[cfg(feature = "testing")]
+    pub(crate) fn feedback(&self) -> &[Feedback] {
+        &self.feedback
     }
 
     /// Wakes the render thread to read its presenter: the platform with

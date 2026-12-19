@@ -18,7 +18,7 @@
 //!
 //! [`TestApp`] runs an app's window on the platform with no screen
 //! (`app.rs`): elements are found in the tree the screen reader keeps
-//! (`found.rs`), input goes in as the platform's events (`input.rs`),
+//! (`found.rs`), input goes in as the platform's events (`input.rs`, `keyboard.rs` for the layouts),
 //! the window is compared with golden images (`pictures.rs`), its frames
 //! are timed (`times.rs`), and `check_accessibility` holds the tree to
 //! the screen reader's rules (`check.rs`).
@@ -39,11 +39,15 @@ mod check;
 mod clipboard;
 mod effects;
 mod found;
+mod global_shortcuts;
 // The test programs' own, which `dukui-test` draws through: no app's
 // test uses them, so an app's documentation does not list them.
 #[doc(hidden)]
 pub mod frames;
 mod input;
+mod keyboard;
+#[cfg(test)]
+mod keys_tests;
 mod layout;
 mod owner;
 mod pictures;
@@ -62,6 +66,7 @@ pub use dukui_text::Direction;
 pub use effects::{Effects, SpawnedTask};
 pub use found::Found;
 pub use input::Modifiers;
+pub use keyboard::Layout;
 pub use layout::layout_of;
 pub use pictures::Variants;
 pub use times::{FrameTimes, budget};

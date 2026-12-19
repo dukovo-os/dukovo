@@ -54,8 +54,11 @@ use wayland_protocols::wp::presentation_time::client::wp_presentation;
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::xdg_wm_base;
-use window_protocols::client::{Global, Look as LookObject};
+use window_protocols::client::{
+    Global, GlobalShortcuts, Look as LookObject, NotSent, ShortcutTold,
+};
 use window_protocols::frame_clock::clock;
+use window_protocols::global_shortcuts::Reason;
 use window_protocols::look::{self, reduce};
 
 use self::pointer::Pointer;
@@ -64,7 +67,7 @@ use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
     Clipboard, CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError,
-    Presenter, Scheme, Size, Subpixel, WindowId, WindowOptions,
+    Presenter, Scheme, Shortcut, Size, Subpixel, Why, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -112,6 +115,8 @@ struct Told {
     /// of its batches were taken as events.
     look: Option<LookObject>,
     looked: u32,
+    /// The global shortcuts, bound when the window server offered them.
+    shortcuts: Option<GlobalShortcuts>,
     windows: BTreeMap<WindowId, Window>,
     /// Where the presenter finds the windows' surfaces.
     doors: Doors,
@@ -256,6 +261,9 @@ impl Wayland {
                 put_hint(&mut told.events, *window, hint(*window));
             }
         }
+        if let Some(object) = &told.shortcuts {
+            told.events.extend(object.told().into_iter().map(shortcut_of).map(Event::Shortcut));
+        }
         told.hear_readers();
         Ok(())
     }
@@ -289,6 +297,28 @@ fn tokens_or_built_in(read: io::Result<Option<Vec<u8>>>) -> Vec<u8> {
 
 /// The look as the app has it, with the table of tokens that came with
 /// it.
+/// What the window server told of a shortcut, as the app is told it.
+fn shortcut_of(told: ShortcutTold) -> Shortcut {
+    match told {
+        ShortcutTold::Accepted { command, key } | ShortcutTold::Changed { command, key } => {
+            Shortcut::Has { command, key }
+        }
+        ShortcutTold::Refused { command, reason } => {
+            let why = match reason {
+                Reason::InvalidKey => Why::InvalidKey,
+                Reason::Types => Why::Types,
+                Reason::Kept => Why::Kept,
+                Reason::Taken => Why::Taken,
+                Reason::Declined => Why::Declined,
+                Reason::NoApp => Why::Unavailable,
+            };
+            Shortcut::Lacks { command, why }
+        }
+        ShortcutTold::Pressed(command) => Shortcut::Pressed(command),
+        ShortcutTold::Released(command) => Shortcut::Released(command),
+    }
+}
+
 fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
     Look {
         tokens,
@@ -421,6 +451,31 @@ impl Platform for Wayland {
         self.told.data.handle(&self.connection)
     }
 
+    fn propose_shortcut(
+        &mut self,
+        command: &str,
+        label: &str,
+        key: &str,
+    ) -> Result<(), PlatformError> {
+        let told = &mut self.told;
+        let Some(object) = &told.shortcuts else {
+            let (command, why) = (command.to_owned(), Why::Unavailable);
+            told.events.push_back(Event::Shortcut(Shortcut::Lacks { command, why }));
+            return Ok(());
+        };
+        match object.propose(command, label, key) {
+            Ok(()) => Ok(()),
+            Err(NotSent::Gone) => Err(PlatformError::Gone),
+            // A text the protocol cannot carry is a shortcut that cannot
+            // be had.
+            Err(NotSent::TooLong | NotSent::ZeroByte | NotSent::Older) => {
+                let (command, why) = (command.to_owned(), Why::InvalidKey);
+                told.events.push_back(Event::Shortcut(Shortcut::Lacks { command, why }));
+                Ok(())
+            }
+        }
+    }
+
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
         let presenter = self.presenter.take().ok_or(PlatformError::PresenterTaken)?;
         self.told.presenting = false;
@@ -530,6 +585,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             // A connection that is gone is found when it is read: a
             // look that could not be asked for is not a failure of its
             // own.
+            "dukovo_global_shortcuts_v1" => {
+                let global = (name, version);
+                told.shortcuts =
+                    GlobalShortcuts::bind(&connection.backend(), &registry.id(), global).ok();
+            }
             "dukovo_look_v1" => {
                 let global = (name, version);
                 told.look = LookObject::bind(&connection.backend(), &registry.id(), global).ok();
@@ -614,6 +674,26 @@ mod tests {
     use super::*;
     use crate::WindowState;
     use wayland_client::backend::ObjectId;
+
+    #[test]
+    fn what_the_window_server_tells_of_a_shortcut_is_told_to_the_app() {
+        let key = || "Ctrl+Alt+M".to_owned();
+        let mute = || "mute".to_owned();
+        for told in [
+            ShortcutTold::Accepted { command: mute(), key: key() },
+            ShortcutTold::Changed { command: mute(), key: key() },
+        ] {
+            assert_eq!(shortcut_of(told), Shortcut::Has { command: mute(), key: key() });
+        }
+        let refused = |reason| shortcut_of(ShortcutTold::Refused { command: mute(), reason });
+        assert_eq!(refused(Reason::Taken), Shortcut::Lacks { command: mute(), why: Why::Taken });
+        assert_eq!(
+            refused(Reason::NoApp),
+            Shortcut::Lacks { command: mute(), why: Why::Unavailable }
+        );
+        assert_eq!(shortcut_of(ShortcutTold::Pressed(mute())), Shortcut::Pressed(mute()));
+        assert_eq!(shortcut_of(ShortcutTold::Released(mute())), Shortcut::Released(mute()));
+    }
 
     #[test]
     fn a_tokens_file_that_cannot_be_read_leaves_the_built_in_tokens() {

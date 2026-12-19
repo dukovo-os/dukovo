@@ -100,6 +100,8 @@ use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
 use crate::constraints::{self, Held};
 use crate::frame_clock;
+use crate::global_shortcuts::{self, Shortcuts};
+use crate::keys;
 use crate::manager::Asked;
 use crate::places::{self, Key, Places};
 use crate::reader::{self, Reader};
@@ -167,6 +169,7 @@ pub struct Shell {
     /// Kept for as long as programs may ask when their windows' frames
     /// must arrive.
     _frame_clocks: GlobalId,
+    _global_shortcuts: GlobalId,
     /// Kept for as long as tests may drive the desktop's input (ADR
     /// 1039).
     #[cfg(feature = "test-input")]
@@ -218,6 +221,9 @@ pub struct Shell {
     pub test_input: TestInput,
     /// The programs' session objects, and what is asked through them.
     pub sessions: Sessions,
+    /// The shortcuts that work from anywhere, and the card where the
+    /// person decides on them.
+    pub shortcuts: Shortcuts,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -259,6 +265,7 @@ impl Shell {
             _reader: reader::offer(display),
             _look: appearance::offer(display),
             _frame_clocks: frame_clock::offer(display),
+            _global_shortcuts: global_shortcuts::offer(display),
             #[cfg(feature = "test-input")]
             _test_input: test_input::offer(display),
             appearance: Appearance::new(display),
@@ -271,6 +278,7 @@ impl Shell {
             places: Places::default(),
             clipboard: Clipboard::offer(display),
             sessions: Sessions::new(display),
+            shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,

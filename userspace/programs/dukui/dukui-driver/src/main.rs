@@ -35,6 +35,11 @@
 //!   trees are those the windows' programs last described, which a test
 //!   windowd asks them for while a test program is bound. Ends with
 //!   status 1, and says so, if no node matches.
+//! - `focus`: says `focus`, the role and the name of the node that has
+//!   the keyboard focus in the tree of the window that has the keyboard,
+//!   as the screen reader says it when the keyboard comes to the node:
+//!   `focus button Save`. Ends with status 1, and says so, if no window
+//!   has the keyboard or no node of its tree has the focus.
 //! - `click ROLE NAME...`: moves the pointer to the middle of the first
 //!   node `find` would say, in the order of `windows`, and clicks it with
 //!   the left button. Ends with status 1 if no node matches. `click`
@@ -81,6 +86,7 @@ const USAGE: &str = "\
 usage: dukui-driver windows
        dukui-driver wait APP_ID [SECONDS]
        dukui-driver find ROLE NAME
+       dukui-driver focus
        dukui-driver click ROLE NAME
        dukui-driver keys KEY...
        dukui-driver type TEXT

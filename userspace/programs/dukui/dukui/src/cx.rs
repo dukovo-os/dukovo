@@ -25,6 +25,7 @@ use crate::chain::Chain;
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::feedback::{Feedback, Haptic, Sound};
+use crate::global_shortcuts::Proposal;
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
 use crate::log;
@@ -66,6 +67,8 @@ pub(crate) struct CxCore {
     pub(crate) feedback: Vec<Feedback>,
     /// The copies and pastes asked for, which the runtime carries out.
     pub(crate) clipboard: Calls,
+    /// The commands proposed as global shortcuts.
+    pub(crate) shortcuts: Vec<Proposal>,
 }
 
 /// What a `cx` needs for the tasks it spawns: the runtime's inbox, the
@@ -108,6 +111,7 @@ impl CxCore {
             progress: Vec::new(),
             feedback: Vec::new(),
             clipboard: Calls::default(),
+            shortcuts: Vec::new(),
         }
     }
 
@@ -391,6 +395,30 @@ macro_rules! shared_calls {
                     }
                     None => self.run_next(make(Err(PasteError::NotAsked).into())),
                 }
+            }
+
+            /// Proposes the key `command` names in its `global_shortcut`
+            /// (section 9.9) to work from anywhere, in any program. The
+            /// window server asks the person once, and the person may
+            /// choose another key or none. A press of the key sends
+            /// `command` here with the person as its origin. A command
+            /// that names no `global_shortcut` is not proposed, and the
+            /// log says so. Proposing it again proposes it again.
+            pub fn global_shortcut(&mut self, command: T::Command) {
+                let to = self.core.me;
+                let press = Box::new(command);
+                self.core.shortcuts.push(Proposal { to, press, release: None });
+            }
+
+            /// Proposes the key of a command that is held, as push to talk
+            /// is: `make(true)` is sent here when the key goes down, and
+            /// `make(false)` when it, or one of its modifiers, is let go.
+            /// `make(true)` names the `global_shortcut`, as
+            /// [`global_shortcut`](Self::global_shortcut) takes it.
+            pub fn global_shortcut_held(&mut self, make: impl Fn(bool) -> T::Command) {
+                let to = self.core.me;
+                let (press, release) = (Box::new(make(true)), Box::new(make(false)));
+                self.core.shortcuts.push(Proposal { to, press, release: Some(release) });
             }
 
             /// Who began the chain this command belongs to.

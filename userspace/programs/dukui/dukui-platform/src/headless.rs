@@ -37,8 +37,8 @@ use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::{
-    Clipboard, CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, Size, WindowId,
-    WindowOptions, WindowState,
+    Clipboard, CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, Shortcut, Size,
+    Why, WindowId, WindowOptions, WindowState,
 };
 
 /// A frame the platform was handed, as the screen would have it.
@@ -200,6 +200,15 @@ pub struct Headless {
     scale: f64,
     next_window: u32,
     clipboard: Arc<Memory>,
+    /// The keys the commands were given, by command ID.
+    shortcuts: BTreeMap<String, String>,
+    /// The proposals not yet answered: a window server answers when the
+    /// app next listens, so a test may keep a key first.
+    proposed: Vec<(String, String)>,
+    /// The labels the proposals named the commands by.
+    labels: BTreeMap<String, String>,
+    /// The keys that proposals are refused for.
+    kept_keys: Vec<String>,
 }
 
 impl Default for Headless {
@@ -221,6 +230,10 @@ impl Headless {
             scale,
             next_window: 1,
             clipboard: Arc::default(),
+            shortcuts: BTreeMap::new(),
+            proposed: Vec::new(),
+            labels: BTreeMap::new(),
+            kept_keys: Vec::new(),
         }
     }
 
@@ -233,6 +246,85 @@ impl Headless {
     /// puts what another program copied into.
     pub fn memory_clipboard(&self) -> &Memory {
         &self.clipboard
+    }
+
+    /// The window server keeps `key` for itself, as it keeps the keys of
+    /// the desktop: a proposal of it is refused, and a command that has it
+    /// already loses it, which the app is told.
+    pub fn keep_shortcut_key(&mut self, key: &str) {
+        self.answer_proposals();
+        self.kept_keys.push(key.to_owned());
+        let lost: Vec<String> = self
+            .shortcuts
+            .iter()
+            .filter(|(_, given)| given.eq_ignore_ascii_case(key))
+            .map(|(command, _)| command.clone())
+            .collect();
+        for command in lost {
+            self.shortcuts.remove(&command);
+            self.events.push_back(Event::Shortcut(Shortcut::Lacks { command, why: Why::Kept }));
+        }
+    }
+
+    /// The key the command `command` was given, if it was given one.
+    pub fn shortcut_key(&self, command: &str) -> Option<&str> {
+        self.shortcuts.get(command).map(String::as_str)
+    }
+
+    /// The label the last proposal of the command `command` gave it, which
+    /// the person reads on the window server's card.
+    pub fn shortcut_label(&self, command: &str) -> Option<&str> {
+        self.labels.get(command).map(String::as_str)
+    }
+
+    /// The person chose `key` for the command `command` in place of the
+    /// proposed one, and the app is told so. Another program may hold the
+    /// proposed key; nothing is checked.
+    pub fn choose_shortcut_key(&mut self, command: &str, key: &str) {
+        self.answer_proposals();
+        self.shortcuts.insert(command.to_owned(), key.to_owned());
+        let (command, key) = (command.to_owned(), key.to_owned());
+        self.events.push_back(Event::Shortcut(Shortcut::Has { command, key }));
+    }
+
+    /// The person presses `key`: the app is told of each command that
+    /// has it. Returns whether any did.
+    pub fn press_shortcut_key(&mut self, key: &str) -> bool {
+        self.tell_key(key, Shortcut::Pressed)
+    }
+
+    /// The person lets go of `key`, which the app is told as it is of a
+    /// press.
+    pub fn release_shortcut_key(&mut self, key: &str) -> bool {
+        self.tell_key(key, Shortcut::Released)
+    }
+
+    /// Answers the proposals made since the app last listened: the key as
+    /// proposed, or a refusal of a key that is kept.
+    fn answer_proposals(&mut self) {
+        for (command, key) in std::mem::take(&mut self.proposed) {
+            let told = if self.kept_keys.iter().any(|kept| kept.eq_ignore_ascii_case(&key)) {
+                self.shortcuts.remove(&command);
+                Shortcut::Lacks { command, why: Why::Kept }
+            } else {
+                self.shortcuts.insert(command.clone(), key.clone());
+                Shortcut::Has { command, key }
+            };
+            self.events.push_back(Event::Shortcut(told));
+        }
+    }
+
+    fn tell_key(&mut self, key: &str, told: fn(String) -> Shortcut) -> bool {
+        self.answer_proposals();
+        let commands: Vec<String> = self
+            .shortcuts
+            .iter()
+            .filter(|(_, given)| given.eq_ignore_ascii_case(key))
+            .map(|(command, _)| command.clone())
+            .collect();
+        let heard = !commands.is_empty();
+        self.events.extend(commands.into_iter().map(|command| Event::Shortcut(told(command))));
+        heard
     }
 
     /// The screen refreshes at `time` on the monotonic clock: each
@@ -318,6 +410,7 @@ impl Platform for Headless {
             self.events.append(&mut locked(&self.screen).told);
         }
         self.events.extend(self.clipboard.take_change().map(Event::Clipboard));
+        self.answer_proposals();
         Ok(if self.events.is_empty() { Interest::Read } else { Interest::Nothing })
     }
 
@@ -338,6 +431,7 @@ impl Platform for Headless {
             self.events.append(&mut locked(&self.screen).told);
         }
         self.events.extend(self.clipboard.take_change().map(Event::Clipboard));
+        self.answer_proposals();
         self.events.drain(..).collect()
     }
 
@@ -429,6 +523,17 @@ impl Platform for Headless {
 
     fn clipboard(&self) -> Arc<dyn Clipboard> {
         Arc::clone(&self.clipboard) as Arc<dyn Clipboard>
+    }
+
+    fn propose_shortcut(
+        &mut self,
+        command: &str,
+        label: &str,
+        key: &str,
+    ) -> Result<(), PlatformError> {
+        self.labels.insert(command.to_owned(), label.to_owned());
+        self.proposed.push((command.to_owned(), key.to_owned()));
+        Ok(())
     }
 
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
@@ -975,5 +1080,63 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_proposed_shortcut_is_given_and_a_kept_key_is_refused() {
+        let mut platform = Headless::default();
+        platform.keep_shortcut_key("Ctrl+Alt+Delete");
+        platform.propose_shortcut("mute", "Mute", "Ctrl+Alt+M").unwrap();
+        platform.propose_shortcut("end", "End", "ctrl+alt+delete").unwrap();
+        assert_eq!(
+            platform.events(),
+            [
+                Event::Shortcut(Shortcut::Has { command: "mute".into(), key: "Ctrl+Alt+M".into() }),
+                Event::Shortcut(Shortcut::Lacks { command: "end".into(), why: Why::Kept }),
+            ]
+        );
+        assert_eq!(platform.shortcut_key("mute"), Some("Ctrl+Alt+M"));
+        assert_eq!(platform.shortcut_label("mute"), Some("Mute"));
+        assert_eq!(platform.shortcut_key("end"), None);
+    }
+
+    #[test]
+    fn a_press_of_a_key_is_told_for_the_commands_that_have_it() {
+        let mut platform = Headless::default();
+        platform.propose_shortcut("mute", "Mute", "Ctrl+Alt+M").unwrap();
+        platform.events();
+        assert!(!platform.press_shortcut_key("Ctrl+Alt+N"));
+        assert!(platform.press_shortcut_key("Ctrl+Alt+M"));
+        assert!(platform.release_shortcut_key("ctrl+alt+m"));
+        assert_eq!(
+            platform.events(),
+            [
+                Event::Shortcut(Shortcut::Pressed("mute".into())),
+                Event::Shortcut(Shortcut::Released("mute".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_the_person_chose_replaces_the_proposed_one() {
+        let mut platform = Headless::default();
+        platform.propose_shortcut("mute", "Mute", "Ctrl+Alt+M").unwrap();
+        platform.choose_shortcut_key("mute", "Ctrl+Alt+K");
+        platform.events();
+        assert!(!platform.press_shortcut_key("Ctrl+Alt+M"));
+        assert!(platform.press_shortcut_key("Ctrl+Alt+K"));
+    }
+
+    #[test]
+    fn a_key_kept_after_it_was_given_is_taken_from_its_command() {
+        let mut platform = Headless::default();
+        platform.propose_shortcut("mute", "Mute", "Ctrl+Alt+M").unwrap();
+        platform.events();
+        platform.keep_shortcut_key("Ctrl+Alt+M");
+        assert_eq!(
+            platform.events(),
+            [Event::Shortcut(Shortcut::Lacks { command: "mute".into(), why: Why::Kept })]
+        );
+        assert!(!platform.press_shortcut_key("Ctrl+Alt+M"));
     }
 }
