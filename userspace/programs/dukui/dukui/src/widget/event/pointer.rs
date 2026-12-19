@@ -314,6 +314,12 @@ impl PointerEvent {
         self
     }
 
+    /// The event with `held` the buttons down as it came.
+    pub(crate) fn with_buttons(mut self, held: &[PointerButton]) -> PointerEvent {
+        self.buttons = PointerButtons::of(held);
+        self
+    }
+
     /// The event with the modifiers held.
     pub(crate) fn with_modifiers(mut self, modifiers: Modifiers) -> PointerEvent {
         self.modifiers = modifiers;

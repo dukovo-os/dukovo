@@ -58,6 +58,7 @@ use crate::widget::{BuildCx, Constraints, Dirty, Event, EventCx, Handled, Loop, 
 use access::{AccessNode, Numbers};
 use adapter::Adapter;
 use env::{CommandStates, Env, Inherited};
+use focus::Focus;
 use pass::Pass;
 
 /// A window's widgets.
@@ -262,6 +263,47 @@ impl WindowTree {
             hit::hit(&self.env, root, point, &mut Vec::new(), &mut found);
         }
         found
+    }
+
+    /// The widgets a touch at `point` is for, the deepest first: those
+    /// under it, unless a control's touch target holds the point, 40 by
+    /// 40 logical pixels around its center and never smaller than the
+    /// control, where a finger's touch lands (section 16.3); where two
+    /// targets meet, the control whose center is nearer wins. Returns them
+    /// with the place the touch lands on: the control's center when its
+    /// target took a touch beside it.
+    pub(crate) fn hit_touch(&self, point: Point) -> (Vec<Vec<usize>>, Point) {
+        let Some(root) = &self.root else { return (Vec::new(), point) };
+        let mut nearest: Option<(f64, Point)> = None;
+        focus::walk(root, &mut Vec::new(), &mut |node, path| {
+            if focus::focusable(node) != Focus::Stop {
+                return;
+            }
+            let Some(place) = window_place(root, path) else { return };
+            let center = place.center();
+            let half =
+                (place.width().max(TOUCH_TARGET) / 2.0, place.height().max(TOUCH_TARGET) / 2.0);
+            let (dx, dy) = ((point.x - center.x).abs(), (point.y - center.y).abs());
+            if dx > half.0 || dy > half.1 {
+                return;
+            }
+            let distance = dx.hypot(dy);
+            if nearest.is_none_or(|(kept, _)| distance < kept) {
+                nearest = Some((distance, center));
+            }
+        });
+        let under = self.hit(point);
+        match nearest {
+            // A touch on a control lands on it, as a click does.
+            Some(_) if under.iter().any(|path| self.takes_focus(path)) => (under, point),
+            Some((_, center)) => (self.hit(center), center),
+            None => (under, point),
+        }
+    }
+
+    /// Whether the widget at `path` takes the keyboard's focus.
+    fn takes_focus(&self, path: &[usize]) -> bool {
+        self.node(path).is_some_and(|node| focus::focusable(node) == Focus::Stop)
     }
 
     /// Sends `event` to the widget it is for and up through the widgets
@@ -719,6 +761,10 @@ fn same_offers(kept: &[Act], offered: &[Act]) -> bool {
     kept.len() == offered.len()
         && kept.iter().zip(offered).all(|(kept, offered)| kept.command.same(&*offered.command))
 }
+
+/// The least width and height of a control's touch target, in logical
+/// pixels (section 16.3).
+const TOUCH_TARGET: f64 = 40.0;
 
 /// How far past a widget's place a change of its look may draw, in logical
 /// pixels: the spec's 2 px focus ring and its gap, and antialiasing.

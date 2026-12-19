@@ -307,6 +307,29 @@ impl TestApp {
         }
     }
 
+    /// Has a finger tap the element of `role` named `name`, at its
+    /// middle.
+    ///
+    /// # Panics
+    ///
+    /// When no one element of `role` is named `name`.
+    pub fn tap(&mut self, role: Role, name: &str) {
+        let at = self.middle_of(role, name);
+        self.tap_at(at);
+    }
+
+    /// Has a finger tap the window at `at`, in points, as section 16.3's
+    /// touch targets take it: beside a small control, the tap is the
+    /// nearest control's.
+    pub fn tap_at(&mut self, at: (f64, f64)) {
+        self.start();
+        for down in [true, false] {
+            let time = self.input_time();
+            self.engine_mut().host.touch(at, down, time);
+        }
+        self.show();
+    }
+
     /// The middle of the element of `role` named `name` on screen, in
     /// points.
     fn middle_of(&mut self, role: Role, name: &str) -> (f64, f64) {

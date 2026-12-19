@@ -320,6 +320,7 @@ impl<P: Platform> WindowHost<P> {
             Event::Shortcut(told) => self.global_shortcut(told),
             Event::Timing { timing, .. } => {
                 self.planner.timed(&timing);
+                self.pointer.lead = timing.lead;
                 self.render.note(Note::Timing(self.id, timing));
             }
             Event::TreeWanted { wanted, .. } => {

@@ -24,6 +24,11 @@
 //!   within a second of the window's own input;
 //! - each window is closed with Alt+F4, and the desktop ends with the
 //!   script.
+//!
+//! A global shortcut is an app's, by its bundle ID, and these programs
+//! run from the disk, not as bundles: the window server's unit tests and
+//! `TestApp`'s hold shortcuts to their rules until apps start by
+//! activation (docs/deferred.md).
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
@@ -92,8 +97,6 @@ $D/dukui-driver keys tab tab tab >$L 2>&1
 stopped 'button Paste Later'
 $D/dukui-driver keys enter >$L 2>&1
 heard 'pasted pad none'
-# The global shortcut check goes here: it is the lead's, and runs after the
-# timer's paste with both windows still open.
 echo 'dukui-input: close' >$L
 $D/dukui-driver keys alt+f4 >$L 2>&1
 focused org.dukovo.DukuiInputCopier
@@ -168,9 +171,6 @@ fn dukui_input(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_anywhere("focus button Paste Later")?;
     vm.expect_anywhere("pasted pad none")?;
 
-    // The global shortcut check is the lead's: it comes here, before the
-    // windows close.
-
     // The windows are closed, and the desktop ends with the script.
     vm.expect_anywhere("dukui-input: close")?;
     vm.expect_anywhere("dukui-input: done")?;
@@ -233,7 +233,6 @@ mod tests {
             "heard 'pasted pad data text from the copier'",
             "keys tab tab tab",
             "heard 'pasted pad none'",
-            "The global shortcut check goes here",
             "echo 'dukui-input: close'",
             "echo 'dukui-input: done'",
         ];

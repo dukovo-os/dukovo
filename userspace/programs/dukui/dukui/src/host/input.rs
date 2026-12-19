@@ -18,18 +18,102 @@ use super::WindowHost;
 use crate::Origin;
 use crate::element::Act;
 use crate::layout::Point;
-use crate::widget::Event;
+use crate::widget::{
+    Event, PointerButton, PointerEvent as Pointing, PointerId, PointerKind as Device, PointerPhase,
+    PointerSample,
+};
+
+/// How many of the pointer's last places its next is foretold from: the
+/// last three give its speed and how that changes.
+const FORETOLD_FROM: usize = 3;
 
 /// What the pointer is over, and what took its press.
 #[derive(Debug, Default)]
 pub(super) struct Pointer {
     /// The paths of the widgets under it, the deepest first.
     hovered: Vec<Vec<usize>>,
-    /// The paths of the widgets its press went to, until its button comes
-    /// up.
+    /// The paths of the widgets its press went to, until the last of its
+    /// buttons comes up: they have the pointer, wherever it goes.
     pressed: Option<Vec<Vec<usize>>>,
+    /// The buttons down.
+    held: Vec<PointerButton>,
+    /// The widgets a finger's touch went to, and where it landed, until
+    /// it lifts.
+    touched: Option<(Vec<Vec<usize>>, Point)>,
+    /// Its last places as it moved, the newest last.
+    moves: Vec<PointerSample>,
+    /// How far ahead of the input the frame it changes shows: the latch
+    /// lead the window server told, which the foretold place is for.
+    pub(super) lead: std::time::Duration,
     /// The shape it shows.
     pub(super) cursor: CursorShape,
+}
+
+impl Pointer {
+    /// `event` with what the platform leaves out: every button held, and
+    /// for a move, the place reported and the one the pointer will most
+    /// likely be at when the frame shows (section 16.3).
+    fn complete(&mut self, event: Event) -> Event {
+        let Event::Pointer(pointer) = event else { return event };
+        let pointer = match (pointer.phase(), pointer.button()) {
+            (PointerPhase::Down, Some(button)) => {
+                if !self.held.contains(&button) {
+                    self.held.push(button);
+                }
+                pointer.of_button(button, &self.held)
+            }
+            (PointerPhase::Up, Some(button)) => {
+                self.held.retain(|held| *held != button);
+                pointer.of_button(button, &self.held)
+            }
+            (PointerPhase::Move, _) => {
+                let sample = PointerSample::new(pointer.position(), pointer.time());
+                self.moves.push(sample);
+                if self.moves.len() > FORETOLD_FROM {
+                    self.moves.remove(0);
+                }
+                let lead = u64::try_from(self.lead.as_micros()).unwrap_or(u64::MAX);
+                let predicted = foretold(&self.moves, lead).into_iter().collect();
+                pointer.with_buttons(&self.held).with_samples(vec![sample], predicted)
+            }
+            (PointerPhase::Leave, _) => {
+                self.moves.clear();
+                pointer.with_buttons(&self.held)
+            }
+            _ => pointer.with_buttons(&self.held),
+        };
+        Event::Pointer(pointer)
+    }
+}
+
+/// Where the pointer that went through `moves`, the newest last, will
+/// most likely be `lead` microseconds after the newest: on from it at its
+/// speed, as that speed was changing. None from fewer than two places, or
+/// two at one instant.
+fn foretold(moves: &[PointerSample], lead: u64) -> Option<PointerSample> {
+    let [.., before, last] = moves else { return None };
+    let seconds = |from: &PointerSample, to: &PointerSample| {
+        let micros = to.time().checked_sub(from.time()).filter(|micros| *micros > 0)?;
+        Some(micros as f64 / 1e6)
+    };
+    let speed = |from: &PointerSample, to: &PointerSample| {
+        let took = seconds(from, to)?;
+        let (from, to) = (from.position(), to.position());
+        Some(((to.x - from.x) / took, (to.y - from.y) / took))
+    };
+    let now = speed(before, last)?;
+    let change = match moves {
+        [.., first, before, last] => speed(first, before)
+            .zip(seconds(first, last))
+            .map(|(then, took)| ((now.0 - then.0) / (took / 2.0), (now.1 - then.1) / (took / 2.0))),
+        _ => None,
+    };
+    let (ax, ay) = change.unwrap_or((0.0, 0.0));
+    let ahead = lead as f64 / 1e6;
+    let at = last.position();
+    let x = at.x + now.0 * ahead + 0.5 * ax * ahead * ahead;
+    let y = at.y + now.1 * ahead + 0.5 * ay * ahead * ahead;
+    Some(PointerSample::new(Point::new(x, y), last.time().saturating_add(lead)))
 }
 
 impl<P: Platform> WindowHost<P> {
@@ -40,7 +124,7 @@ impl<P: Platform> WindowHost<P> {
         }
         self.lay_out();
         let text_size = self.tree.env().text_size;
-        let widget_event = Event::from_platform(event, text_size);
+        let widget_event = self.pointer.complete(Event::from_platform(event, text_size));
         let at = Point::new(event.x / text_size, event.y / text_size);
         let mut sent = Vec::new();
         let dispatched = match event.kind {
@@ -53,7 +137,8 @@ impl<P: Platform> WindowHost<P> {
                 Some(self.tree.deliver(&chain, &widget_event))
             }
             PointerKind::Button { pressed: true, .. } => {
-                let chain = self.tree.hit(at);
+                // A second button pressed goes where the first went.
+                let chain = self.pointer.pressed.clone().unwrap_or_else(|| self.tree.hit(at));
                 self.tree.show_ring(false);
                 self.tree.focus_pressed(&chain);
                 let dispatched = self.tree.deliver(&chain, &widget_event);
@@ -61,7 +146,14 @@ impl<P: Platform> WindowHost<P> {
                 Some(dispatched)
             }
             PointerKind::Button { pressed: false, .. } => {
-                let chain = self.pointer.pressed.take().unwrap_or_else(|| self.tree.hit(at));
+                // The widgets the press went to keep the pointer until
+                // its last button comes up.
+                let captured = if self.pointer.held.is_empty() {
+                    self.pointer.pressed.take()
+                } else {
+                    self.pointer.pressed.clone()
+                };
+                let chain = captured.unwrap_or_else(|| self.tree.hit(at));
                 let dispatched = self.tree.deliver(&chain, &widget_event);
                 sent = self.hover(self.tree.hit(at), event);
                 Some(dispatched)
@@ -81,6 +173,36 @@ impl<P: Platform> WindowHost<P> {
             sent.extend(dispatched.sent);
         }
         self.send(&sent);
+    }
+
+    /// A finger touched the window at `at`, in points, at `time`, or
+    /// lifted from it when not `down`. The touch lands on the control
+    /// whose touch target holds it, and the widgets it went to keep the
+    /// finger until it lifts. A touch hides the focus ring and gives no
+    /// focus: only text controls and lists take it from a touch, from PR
+    /// 3b (section 16.1).
+    pub(crate) fn touch(&mut self, (x, y): (f64, f64), down: bool, time: std::time::Duration) {
+        self.lay_out();
+        let text_size = self.tree.env().text_size;
+        let at = Point::new(x / text_size, y / text_size);
+        self.tree.show_ring(false);
+        let (chain, landed) = if down {
+            let touched = self.tree.hit_touch(at);
+            self.pointer.touched = Some(touched.clone());
+            touched
+        } else {
+            self.pointer.touched.take().unwrap_or_else(|| self.tree.hit_touch(at))
+        };
+        let (phase, held): (_, &[PointerButton]) = if down {
+            (PointerPhase::Down, &[PointerButton::Primary])
+        } else {
+            (PointerPhase::Up, &[])
+        };
+        let event = Pointing::builder(Device::Touch, phase, landed, time)
+            .of_pointer(PointerId::contact(1))
+            .of_button(PointerButton::Primary, held);
+        let dispatched = self.tree.deliver(&chain, &Event::Pointer(event));
+        self.send(&dispatched.sent);
     }
 
     /// The pointer moved over the widgets of `chain`: each it left is
@@ -115,5 +237,37 @@ impl<P: Platform> WindowHost<P> {
         }
         let ran = self.runtime.run_batch();
         self.show_view(ran);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(x: f64, y: f64, micros: u64) -> PointerSample {
+        PointerSample::new(Point::new(x, y), micros)
+    }
+
+    #[test]
+    fn a_steady_pointer_is_foretold_on_at_its_speed() {
+        let moves = [at(0.0, 0.0, 0), at(10.0, 5.0, 10_000), at(20.0, 10.0, 20_000)];
+        let next = foretold(&moves, 10_000).expect("two places or more foretell one");
+        assert!((next.position().x - 30.0).abs() < 1e-9, "{next:?}");
+        assert!((next.position().y - 15.0).abs() < 1e-9, "{next:?}");
+        assert_eq!(next.time(), 30_000);
+    }
+
+    #[test]
+    fn a_pointer_speeding_up_is_foretold_further() {
+        let moves = [at(0.0, 0.0, 0), at(10.0, 0.0, 10_000), at(30.0, 0.0, 20_000)];
+        let next = foretold(&moves, 10_000).expect("three places foretell one");
+        // 2,000 points a second, gaining 100,000 a second each second.
+        assert!(next.position().x > 50.0, "{next:?}");
+    }
+
+    #[test]
+    fn one_place_or_two_at_one_instant_foretell_nothing() {
+        assert!(foretold(&[at(0.0, 0.0, 0)], 10_000).is_none());
+        assert!(foretold(&[at(0.0, 0.0, 5), at(4.0, 0.0, 5)], 10_000).is_none());
     }
 }

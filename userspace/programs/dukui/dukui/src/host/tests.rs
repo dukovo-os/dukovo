@@ -445,3 +445,41 @@ fn a_closed_window_ends_its_components_and_draws_no_more() {
     assert!(ran().is_empty());
     assert_eq!(host.due, None);
 }
+
+#[test]
+fn a_press_keeps_its_widget_until_the_last_button_comes_up_and_names_every_button_held() {
+    let (mut host, add) = counter();
+    let (primary, secondary) = (dukui_platform::Button::Primary, dukui_platform::Button::Secondary);
+    let press = |button, pressed| PointerKind::Button { button, pressed };
+    for (kind, place) in [
+        (press(primary, true), (10.0, 10.0)),
+        (press(secondary, true), (300.0, 300.0)),
+        (press(primary, false), (300.0, 300.0)),
+        (PointerKind::Move, (310.0, 300.0)),
+        (press(secondary, false), (310.0, 300.0)),
+    ] {
+        host.platform.push(pointer(&host, kind, place));
+    }
+    host.turn().unwrap();
+    let seen: Vec<(PointerPhase, usize)> = add
+        .seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            WidgetEvent::Pointer(pointer) => {
+                Some((pointer.phase(), pointer.buttons().iter().count()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (PointerPhase::Down, 1),
+            (PointerPhase::Down, 2),
+            (PointerPhase::Up, 1),
+            (PointerPhase::Move, 1),
+            (PointerPhase::Up, 0),
+        ]
+    );
+}

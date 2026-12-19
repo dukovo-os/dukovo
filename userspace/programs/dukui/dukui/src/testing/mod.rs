@@ -56,6 +56,8 @@ pub mod standin;
 #[cfg(test)]
 mod tests;
 mod times;
+#[cfg(test)]
+mod touch_tests;
 mod voice;
 
 use std::sync::Arc;
