@@ -16,6 +16,7 @@ description = "Shows or hides the grid."
 args = [{ name = "shown", type = "bool" }]
 value = "shown"
 shortcut = ["Ctrl+'"]
+bind = ["Ctrl+G"]
 
 [commands.clear]
 flags = ["destructive", "confirm"]
@@ -32,6 +33,23 @@ flags = ["long"]
 description = "Sends the drawing to a printer."
 args = [{ name = "copies", type = "u8" }]
 uses = ["print"]
+
+[commands.quit]
+standard = "Quit"
+description = "Quits the drawing program."
+
+[commands.layer]
+description = "Puts a shape on a layer."
+args = [{ name = "shape", type = "u32" }, { name = "layer", type = "u8" }]
+value = "layer"
+bind = ["Ctrl+2", "Ctrl+3"]
+
+[commands.snapshot]
+flags = ["bridge"]
+description = "Takes a picture of the drawing, from any app."
+shortcut = ["Ctrl+K Ctrl+S"]
+global-shortcut = "Ctrl+Alt+S"
+gamepad = ["North", "LeftShoulder+West"]
 
 [internal.saved]
 args = [{ name = "value", type = "native" }]

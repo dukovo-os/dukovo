@@ -26,8 +26,9 @@ use crate::common::{
     Context, SENDING, USES, doc_text, is_kebab, kebab, parse_uses, refuse_unknown_icon, reserved,
 };
 use crate::fluent::{Message, Messages};
+use crate::keys;
 use crate::queries::choices_name;
-use crate::shortcut::{Key, Modifiers, Shortcut};
+use crate::shortcut::{Key, Modifiers, Shortcut, parse_sequence};
 
 pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
     expand(input, Context::of_crate())
@@ -286,7 +287,7 @@ impl Group {
     /// shortcuts clash.
     fn check(&self) -> syn::Result<()> {
         let mut names: BTreeMap<&str, &Ident> = BTreeMap::new();
-        let mut shortcuts: BTreeMap<String, &Ident> = BTreeMap::new();
+        let mut taken = Taken::default();
         for command in &self.commands {
             command.check(self)?;
             if let Some(earlier) = names.insert(&command.name, &command.variant) {
@@ -299,26 +300,96 @@ impl Group {
                     ),
                 ));
             }
-            let attrs = &command.attrs;
-            let keys = attrs
-                .shortcuts
-                .iter()
-                .chain(&attrs.global_shortcut)
-                .chain(attrs.binds.iter().map(|(keys, _)| keys));
-            for shortcut in keys {
-                let read = Shortcut::parse(&shortcut.value())
-                    .map_err(|why| error(shortcut.span(), why))?;
-                let keys = shortcut.value().replace(' ', "");
-                if let Some(earlier) = shortcuts.insert(spelled(&read), &command.variant) {
-                    return Err(error(
-                        shortcut.span(),
-                        format!(
-                            "Shortcut `{keys}` is used by both `{0}::{earlier}` and `{0}::{1}`.",
-                            self.name, command.variant
-                        ),
-                    ));
-                }
+            taken.add(&self.name, command)?;
+        }
+        Ok(())
+    }
+}
+
+/// The keys the commands of one enum have taken so far, to refuse a
+/// second command that wants the same.
+#[derive(Default)]
+struct Taken<'a> {
+    /// Each shortcut that is one chord, in one spelling.
+    chords: BTreeMap<String, &'a Ident>,
+    /// The first chord of each shortcut that is a sequence.
+    openings: BTreeMap<String, &'a Ident>,
+    /// Each controller binding, in one spelling.
+    buttons: BTreeMap<String, &'a Ident>,
+}
+
+impl<'a> Taken<'a> {
+    /// Reads `command`'s shortcuts and controller buttons, refuses one
+    /// that does not read, and one that clashes with an earlier command's.
+    fn add(&mut self, group: &Ident, command: &'a Command) -> syn::Result<()> {
+        let attrs = &command.attrs;
+        let ordinary = attrs.shortcuts.iter().chain(attrs.binds.iter().map(|(keys, _)| keys));
+        for written in ordinary {
+            let read =
+                parse_sequence(&written.value()).map_err(|why| error(written.span(), why))?;
+            self.add_shortcut(group, command, written, &read)?;
+        }
+        if let Some(written) = &attrs.global_shortcut {
+            let read = keys::global_shortcut(&written.value())
+                .map_err(|why| error(written.span(), why))?;
+            self.add_shortcut(group, command, written, &[read])?;
+        }
+        for written in &attrs.gamepad {
+            let read = keys::gamepad(&written.value()).map_err(|why| error(written.span(), why))?;
+            if let Some(earlier) = self.buttons.insert(read, &command.variant) {
+                return Err(error(
+                    written.span(),
+                    format!(
+                        "Gamepad binding `{}` is used by both `{group}::{earlier}` and \
+                         `{group}::{}`.",
+                        written.value(),
+                        command.variant
+                    ),
+                ));
             }
+        }
+        Ok(())
+    }
+
+    /// Takes `read`, which `written` spells, for `command`. A sequence
+    /// whose first chord is another command's whole shortcut is refused as
+    /// well as an equal one: the first chord would run that command before
+    /// the second could come.
+    fn add_shortcut(
+        &mut self,
+        group: &Ident,
+        command: &'a Command,
+        written: &LitStr,
+        read: &[Shortcut],
+    ) -> syn::Result<()> {
+        let variant = &command.variant;
+        let shortcut = written.value();
+        let opening = spelled(&read[0]);
+        let whole = read.iter().map(spelled).collect::<Vec<_>>().join(" ");
+        let refuse = |message: String| error(written.span(), message);
+        if let Some(earlier) = self.chords.insert(whole, variant) {
+            return Err(refuse(format!(
+                "Shortcut `{shortcut}` is used by both `{group}::{earlier}` and `{group}::{variant}`."
+            )));
+        }
+        if read.len() == 1 {
+            if let Some(earlier) = self.openings.get(&opening) {
+                return Err(refuse(format!(
+                    "Shortcut `{shortcut}` of `{group}::{variant}` is also the first chord of a \
+                     sequence of `{group}::{earlier}`, which could then never be pressed. Give one \
+                     of them another key."
+                )));
+            }
+        } else {
+            if let Some(earlier) = self.chords.get(&opening) {
+                return Err(refuse(format!(
+                    "Shortcut `{shortcut}` of `{group}::{variant}` begins with `{}`, which is the \
+                     whole shortcut of `{group}::{earlier}`: it would run before the second chord \
+                     was pressed. Give one of them another key.",
+                    shortcut.split_whitespace().next().unwrap_or_default()
+                )));
+            }
+            self.openings.insert(opening, variant);
         }
         Ok(())
     }
@@ -1081,6 +1152,7 @@ impl Group {
             (quote!(match self { #(#ids,)* }), quote!(match self { #(#attributes,)* }))
         };
         let in_range = self.write_in_range();
+        let keyed = self.write_keyed();
         quote! {
             impl ::dukui::Commands for #name {
                 fn id(&self) -> &'static str {
@@ -1093,6 +1165,81 @@ impl Group {
 
                 #message
                 #in_range
+                #keyed
+            }
+        }
+    }
+
+    /// `Commands::keyed`: each command a person's key can reach with
+    /// nothing to take its arguments from (section 9.9). A command with no
+    /// fields is whole when it has shortcuts or handles a standard command,
+    /// whose keys the keymap gives. A `bind` is whole when the value is
+    /// the command's only field, and otherwise changes the value of the
+    /// nearest offer of the command.
+    fn write_keyed(&self) -> TokenStream {
+        let name = &self.name;
+        let mut entries = Vec::new();
+        for command in self.commands.iter().filter(|command| !command.attrs.has("internal")) {
+            let attrs = &command.attrs;
+            if command.fields.is_empty()
+                && (!attrs.shortcuts.is_empty() || attrs.standard.is_some())
+            {
+                let keys = &attrs.shortcuts;
+                let whole = self.construct(command, &[]);
+                entries.push(quote! {
+                    ::dukui::__private::Keyed {
+                        keys: &[#(#keys),*],
+                        make: ::dukui::__private::KeyedMake::Whole(#whole),
+                    }
+                });
+            }
+            let id = format!("{}.{}", self.prefix, command.name);
+            for (keys, value) in &attrs.binds {
+                let make = match command.value {
+                    Some(0) if command.fields.len() == 1 => {
+                        let whole = self.construct(command, &[(0, value)]);
+                        quote!(::dukui::__private::KeyedMake::Whole(#whole))
+                    }
+                    _ => {
+                        // The value's type is the field's, so a bare `3` is a `u8` where the
+                        // field is one, and not the `i32` that `with_value` would see.
+                        let ty = command.value.map(|index| &command.fields[index].ty);
+                        quote! {
+                            ::dukui::__private::KeyedMake::Rebind {
+                                id: #id,
+                                rebind: |command: #name| {
+                                    let value: #ty = #value;
+                                    ::dukui::SetsValue::with_value(command, value)
+                                },
+                            }
+                        }
+                    }
+                };
+                entries.push(quote!(::dukui::__private::Keyed { keys: &[#keys], make: #make }));
+            }
+        }
+        if entries.is_empty() {
+            return TokenStream::new();
+        }
+        quote! {
+            fn keyed() -> ::std::vec::Vec<::dukui::__private::Keyed<#name>> {
+                ::std::vec![#(#entries),*]
+            }
+        }
+    }
+
+    /// The expression that makes `command` with `given` fields, by their
+    /// index; the command has no others.
+    fn construct(&self, command: &Command, given: &[(usize, &Expr)]) -> TokenStream {
+        let name = &self.name;
+        let variant = &command.variant;
+        let values = given.iter().map(|(_, value)| value);
+        match command.shape {
+            Shape::Unit => quote!(#name::#variant),
+            Shape::Tuple => quote!(#name::#variant(#(#values),*)),
+            Shape::Named => {
+                let members = given.iter().map(|(index, _)| &command.fields[*index].member);
+                quote!(#name::#variant { #(#members: #values),* })
             }
         }
     }
@@ -1391,6 +1538,13 @@ fn command_attribute_calls(command: &Command) -> Vec<TokenStream> {
     if !attrs.shortcuts.is_empty() {
         let shortcuts = &attrs.shortcuts;
         calls.push(quote!(.shortcuts(&[#(#shortcuts),*])));
+    }
+    if let Some(global) = &attrs.global_shortcut {
+        calls.push(quote!(.global_shortcut(#global)));
+    }
+    if !attrs.gamepad.is_empty() {
+        let buttons = &attrs.gamepad;
+        calls.push(quote!(.gamepad(&[#(#buttons),*])));
     }
     if let Some(icon) = &attrs.icon {
         calls.push(quote!(.icon(#icon)));

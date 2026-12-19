@@ -22,7 +22,7 @@ use crate::image::{Alpha, Image};
 use crate::layout::{Arrangement, Length, Vector, arrange, scroll};
 use crate::testing::{Modifiers, Variants};
 use crate::widget::probe::Probe;
-use crate::widget::{Event as WidgetEvent, PointerPhase};
+use crate::widget::{Event as WidgetEvent, PointerButton, PointerPhase};
 use crate::{Attributes, CommandState, Cx, Text, button, button_row, col, image, text};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -243,8 +243,8 @@ fn the_pointers_buttons_and_keys_reach_the_widget_under_it() {
     assert_eq!(
         presses,
         [
-            (Some(dukui_platform::Button::Primary), true, true),
-            (Some(dukui_platform::Button::Secondary), false, false)
+            (Some(PointerButton::Primary), true, true),
+            (Some(PointerButton::Secondary), false, false)
         ]
     );
 }

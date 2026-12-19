@@ -8,8 +8,8 @@
 //! runtime applies it after `run` returns, in the batch's order: the
 //! commands queued run before the views, the undo step is recorded, the
 //! views are rebuilt, focus and reveal apply to the rebuilt views, and the
-//! rest after the frame. `now`, `new_id`, `random`, `origin` and
-//! `sending_from` act at once.
+//! rest after the frame, sounds and haptics among them. `now`, `new_id`,
+//! `random`, `origin` and `sending_from` act at once.
 
 use std::any::{Any, TypeId};
 use std::fmt;
@@ -23,6 +23,7 @@ use futures_core::Stream;
 
 use crate::chain::Chain;
 use crate::command::{AnyCommand, Returns};
+use crate::feedback::{Feedback, Haptic, Sound};
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
 use crate::log;
@@ -59,6 +60,9 @@ pub(crate) struct CxCore {
     /// Each `cancel`, after how many of `tasks` it was asked.
     pub(crate) cancels: Vec<(usize, ElementKey, Option<Text>)>,
     pub(crate) progress: Vec<Report>,
+    /// The sounds and haptics asked for, in order, which the runtime
+    /// hands to the window host after the frame.
+    pub(crate) feedback: Vec<Feedback>,
 }
 
 /// What a `cx` needs for the tasks it spawns: the runtime's inbox, the
@@ -99,6 +103,7 @@ impl CxCore {
             tasks: Vec::new(),
             cancels: Vec::new(),
             progress: Vec::new(),
+            feedback: Vec::new(),
         }
     }
 
@@ -322,6 +327,18 @@ macro_rules! shared_calls {
             #[must_use]
             pub fn random(&mut self) -> u64 {
                 self.core.rng.next_u64()
+            }
+
+            /// Plays `sound` after the frame that shows this command's
+            /// change.
+            pub fn play_sound(&mut self, sound: Sound) {
+                self.core.feedback.push(Feedback::Sound(sound));
+            }
+
+            /// Gives the tap `haptic` on a touchpad or a pen that can,
+            /// after the frame that shows this command's change.
+            pub fn haptic(&mut self, haptic: Haptic) {
+                self.core.feedback.push(Feedback::Haptic(haptic));
             }
 
             /// Who began the chain this command belongs to.
@@ -559,3 +576,6 @@ impl<T: Model> ModelCx<T> {
         self.core.touched_all = true;
     }
 }
+
+#[cfg(test)]
+mod tests;

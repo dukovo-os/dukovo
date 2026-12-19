@@ -1,0 +1,224 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The person's input as the clipboard asks for it: what a program may
+//! paste and copy only in a moment after its own window had real input
+//! (section 16.5, section 45.4).
+//!
+//! The desktop notes each key and pointer button event it sends a
+//! program ([`Inputs::sent`]), with the serial the event carried and
+//! the time it was sent. A paste is served only if the window with the
+//! keyboard had a key or button press in the last [`PASTE_WINDOW`], and
+//! a copy is taken only with the serial of an event the program was
+//! sent in that time. Input a test asks for through
+//! `dukovo_test_input_v1` goes through the same calls as a device's, so
+//! it counts as real input in a test image.
+//!
+//! The clipboard's kinds are told as before, without their bytes.
+//! Watchers ([`super::control`]) and elevated programs are the
+//! person's own and are not held to this rule.
+//!
+//! A refused paste or copy is one line on the desktop's standard error
+//! and in the system's log, which names the program and why.
+
+use std::time::Duration;
+
+use smithay::reexports::wayland_server::Client;
+use smithay::reexports::wayland_server::backend::ClientId;
+
+use crate::clients::{Kind, Peer};
+
+/// How long after a program's window had real input the program may
+/// paste or copy. A paste that comes from a timer or from a script
+/// long after the person's key is how a program in the background
+/// reads what the person copied for another; a second is longer than
+/// any program takes to answer a key and shorter than the person's
+/// next thought (section 16.5).
+pub const PASTE_WINDOW: Duration = Duration::from_secs(1);
+
+/// [`PASTE_WINDOW`] in nanoseconds, as the monotonic clock counts.
+const PASTE_WINDOW_NS: u64 = PASTE_WINDOW.as_secs() * 1_000_000_000;
+
+/// What one program was sent.
+#[derive(Debug)]
+struct Sent {
+    program: ClientId,
+    /// When a key or a button went down for the program last.
+    pressed_at: Option<u64>,
+    /// The serials of the key and button events the program was sent in
+    /// the last [`PASTE_WINDOW`], with the time of each.
+    serials: Vec<(u32, u64)>,
+}
+
+/// The key and button events the programs were sent.
+#[derive(Debug, Default)]
+pub struct Inputs {
+    programs: Vec<Sent>,
+}
+
+impl Inputs {
+    /// A key or a button event with `serial` was sent to `program` at
+    /// `now_ns` on the monotonic clock. A press is real input; a
+    /// release only gives a serial a program may copy with.
+    pub fn sent(&mut self, program: &ClientId, serial: u32, pressed: bool, now_ns: u64) {
+        let at =
+            self.programs.iter().position(|sent| sent.program == *program).unwrap_or_else(|| {
+                let sent = Sent { program: program.clone(), pressed_at: None, serials: Vec::new() };
+                self.programs.push(sent);
+                self.programs.len() - 1
+            });
+        let sent = &mut self.programs[at];
+        if pressed {
+            sent.pressed_at = Some(now_ns);
+        }
+        sent.serials.retain(|(_, at)| within(*at, now_ns));
+        sent.serials.push((serial, now_ns));
+        // A program that has been quiet for longer than the window has
+        // nothing the record could say.
+        self.programs.retain(|other| {
+            other.serials.iter().any(|(_, at)| within(*at, now_ns))
+                || other.pressed_at.is_some_and(|at| within(at, now_ns))
+        });
+    }
+
+    /// Whether `program` was sent a key or button press in the last
+    /// [`PASTE_WINDOW`] before `now_ns`.
+    pub fn pressed_lately(&self, program: &ClientId, now_ns: u64) -> bool {
+        self.programs
+            .iter()
+            .find(|sent| sent.program == *program)
+            .and_then(|sent| sent.pressed_at)
+            .is_some_and(|at| within(at, now_ns))
+    }
+
+    /// Whether `serial` is that of a key or button event `program` was
+    /// sent in the last [`PASTE_WINDOW`] before `now_ns`.
+    pub fn carries(&self, program: &ClientId, serial: u32, now_ns: u64) -> bool {
+        let Some(sent) = self.programs.iter().find(|sent| sent.program == *program) else {
+            return false;
+        };
+        sent.serials.iter().any(|&(was, at)| was == serial && within(at, now_ns))
+    }
+}
+
+/// Whether `at` is no more than [`PASTE_WINDOW`] before `now_ns`.
+fn within(at: u64, now_ns: u64) -> bool {
+    now_ns.saturating_sub(at) <= PASTE_WINDOW_NS
+}
+
+/// Why a program may not paste or copy now.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// No window of the program has the keyboard.
+    NoKeyboard,
+    /// The program's window had no key or button press in the last
+    /// [`PASTE_WINDOW`].
+    NoInput,
+    /// The serial is not that of an event the program was sent in the
+    /// last [`PASTE_WINDOW`].
+    WrongSerial,
+}
+
+impl Refused {
+    /// The reason, as the log says it.
+    fn said(&self) -> &'static str {
+        match self {
+            Refused::NoKeyboard => "its window does not have the keyboard",
+            Refused::NoInput => "its window had no key or button press in the last second",
+            Refused::WrongSerial => {
+                "the serial is not that of an event sent to it in the last second"
+            }
+        }
+    }
+}
+
+/// Names `program` for the log.
+pub fn named(program: &Client) -> String {
+    let who = &Peer::of(program).who;
+    match &who.kind {
+        Kind::App(app) => format!("{} (process {})", app.id, who.process),
+        _ => format!("process {}", who.process),
+    }
+}
+
+/// Says that `program`'s `what` was refused, and why.
+pub fn say_refused(program: &Client, what: &str, why: &Refused) {
+    crate::log::say(&format!("clipboard: {} may not {what}: {}", named(program), why.said()));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+
+    use smithay::reexports::wayland_server::Display;
+    use smithay::reexports::wayland_server::backend::{ClientData, ClientId};
+
+    use super::{Inputs, PASTE_WINDOW_NS};
+
+    struct Nothing;
+
+    impl ClientData for Nothing {}
+
+    /// The IDs of two programs of one display.
+    fn two() -> (ClientId, ClientId) {
+        let display = Display::<()>::new().unwrap();
+        let program = || {
+            let (ours, _theirs) = UnixStream::pair().unwrap();
+            display.handle().insert_client(ours, Arc::new(Nothing)).unwrap().id()
+        };
+        (program(), program())
+    }
+
+    #[test]
+    fn a_press_counts_until_the_window_has_passed() {
+        let mut inputs = Inputs::default();
+        let program = two().0;
+        assert!(!inputs.pressed_lately(&program, 5));
+        inputs.sent(&program, 7, true, 1_000);
+        assert!(inputs.pressed_lately(&program, 1_000));
+        assert!(inputs.pressed_lately(&program, 1_000 + PASTE_WINDOW_NS));
+        assert!(!inputs.pressed_lately(&program, 1_001 + PASTE_WINDOW_NS));
+    }
+
+    #[test]
+    fn a_release_is_a_serial_to_copy_with_and_no_input_to_paste_with() {
+        let mut inputs = Inputs::default();
+        let program = two().0;
+        inputs.sent(&program, 7, false, 1_000);
+        assert!(!inputs.pressed_lately(&program, 1_000));
+        assert!(inputs.carries(&program, 7, 1_000));
+    }
+
+    #[test]
+    fn a_serial_is_the_one_sent_and_only_in_time() {
+        let mut inputs = Inputs::default();
+        let program = two().0;
+        inputs.sent(&program, 7, true, 1_000);
+        inputs.sent(&program, 9, false, 2_000);
+        assert!(inputs.carries(&program, 7, 2_000));
+        assert!(inputs.carries(&program, 9, 2_000));
+        assert!(!inputs.carries(&program, 8, 2_000));
+        assert!(inputs.carries(&program, 9, 2_000 + PASTE_WINDOW_NS));
+        assert!(!inputs.carries(&program, 7, 1_001 + PASTE_WINDOW_NS));
+    }
+
+    #[test]
+    fn one_program_s_input_is_not_another_s() {
+        let mut inputs = Inputs::default();
+        let (first, second) = two();
+        inputs.sent(&first, 7, true, 1_000);
+        assert!(!inputs.pressed_lately(&second, 1_000));
+        assert!(!inputs.carries(&second, 7, 1_000));
+    }
+
+    #[test]
+    fn serials_that_are_too_old_are_forgotten_as_the_next_arrives() {
+        let mut inputs = Inputs::default();
+        let program = two().0;
+        inputs.sent(&program, 7, true, 1_000);
+        inputs.sent(&program, 9, true, 2 * PASTE_WINDOW_NS);
+        assert!(!inputs.carries(&program, 7, 2 * PASTE_WINDOW_NS));
+        assert!(inputs.carries(&program, 9, 2 * PASTE_WINDOW_NS));
+    }
+}

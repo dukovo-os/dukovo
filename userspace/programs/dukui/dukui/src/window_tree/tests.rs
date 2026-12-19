@@ -24,7 +24,7 @@ use crate::layout::{
 };
 use crate::style::{Border, ControlSize, Elevation, Outline, Scheme};
 use crate::widget::probe::{Probe, probe, reading};
-use crate::widget::{Event, KeyEvent, PointerPhase, pointer, wheel};
+use crate::widget::{Event, KeyEvent, KeySet, PointerPhase, pointer, wheel};
 use crate::{Attributes, Commands, Text, col, row};
 
 type E = Element<()>;
@@ -328,15 +328,20 @@ fn keys_go_to_the_focus_and_up_and_actions_to_their_node() {
     };
     let mut window = shown(&col![probe(10.0, 10.0), target.element()], 100.0, 100.0);
     window.set_focus(Some(vec![1]));
-    let key = KeyEvent {
-        key: Key::Named(Named::Enter),
-        code: 28,
-        text: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers::default(),
-        time: Duration::ZERO,
-    };
+    let key = KeyEvent::new(
+        &dukui_platform::KeyEvent {
+            window: dukui_platform::WindowId(1),
+            key: Key::Named(Named::Enter),
+            code: 28,
+            text: None,
+            latin: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            time: Duration::ZERO,
+        },
+        KeySet::default(),
+    );
     assert!(!window.event(&Event::Key(key)).handled, "a probe leaves keys to the nodes above it");
     assert!(matches!(target.seen.borrow().last(), Some(Event::Key(_))));
     window.access("Notes");

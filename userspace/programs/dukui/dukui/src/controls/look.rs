@@ -5,7 +5,7 @@
 //! corner and line sizes of the scheme, a data color brought to 3:1 with
 //! its ground, and where a part sits in a right-to-left region.
 
-use dukui_platform::{Button, Key, Named};
+use dukui_platform::{Key, Named};
 use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, RoundedRect, Size, Vector};
 use dukui_render::gradient::Gradient;
@@ -18,7 +18,9 @@ use crate::command::AnyCommand;
 use crate::element::Act;
 use crate::render::Painter;
 use crate::style::{ControlSize, Scheme, token_size};
-use crate::widget::{Event, LayoutCx, PaintCx, PointerEvent, PointerPhase};
+use crate::widget::{
+    Event, KeyPhase, LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase,
+};
 use crate::window_tree::env::{Direction, Env};
 
 /// How a button's face looks: the spec's four looks.
@@ -239,15 +241,14 @@ impl Touch {
     pub(crate) fn event(&mut self, event: &Event, size: Size) -> Option<Touched> {
         match event {
             Event::Pointer(pointer)
-                if pointer.button().is_some_and(|button| button != Button::Primary) =>
+                if pointer.button().is_some_and(|button| button != PointerButton::Primary) =>
             {
                 None
             }
             Event::Pointer(pointer) => Some(self.pointer(pointer, size)),
             Event::Key(key) => {
-                let activates = key.pressed
-                    && !key.repeat
-                    && matches!(key.key, Key::Named(Named::Space | Named::Enter));
+                let activates = key.phase() == KeyPhase::Down
+                    && matches!(key.key(), Key::Named(Named::Space | Named::Enter));
                 activates.then_some(Touched { changed: false, activated: true })
             }
             Event::Action(Action::Default) => Some(Touched { changed: false, activated: true }),
@@ -262,7 +263,9 @@ impl Touch {
         let mut activated = false;
         match pointer.phase() {
             PointerPhase::Enter | PointerPhase::Move => self.hovered = inside,
-            PointerPhase::Leave => *self = Touch::default(),
+            // A contact the system took back presses nothing, however it
+            // ends.
+            PointerPhase::Leave | PointerPhase::Cancel => *self = Touch::default(),
             PointerPhase::Down => {
                 self.hovered = inside;
                 self.pressed = inside;
@@ -272,6 +275,7 @@ impl Touch {
                 self.pressed = false;
                 self.hovered = inside;
             }
+            PointerPhase::Scroll | PointerPhase::PenGesture => {}
         }
         Touched {
             changed: before.hovered != self.hovered || before.pressed != self.pressed,

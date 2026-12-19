@@ -249,6 +249,15 @@ clipboard:
 - A paste (*receive*) hands the descriptor to the source that is the
   clipboard's at that moment, if it offered that type. windowd reads
   and keeps none of the data.
+- A program that is not elevated pastes and copies only as the
+  person's own input asks it to. A paste is served when the program's
+  window has the keyboard and was sent a key press or a pointer button
+  press in the last second; otherwise the descriptor is closed with
+  nothing written. A *wl_data_device.set_selection* is taken only with
+  the serial of a key or button event windowd sent that program in
+  the last second, and is otherwise canceled. Each refusal is one line
+  in the log that names the program and the reason. Programs that
+  watch the clipboard and elevated programs are not held to this.
 
 When the source is destroyed or its program ends, the clipboard is
 empty and the devices are told. Of a source's types the first 128 are

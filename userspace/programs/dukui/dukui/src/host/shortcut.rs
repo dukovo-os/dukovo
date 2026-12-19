@@ -80,6 +80,7 @@ mod tests {
             key,
             code: 0,
             text: None,
+            latin: None,
             pressed: true,
             repeat: false,
             modifiers,

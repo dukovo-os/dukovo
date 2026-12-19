@@ -336,6 +336,9 @@ struct Told {
     asked: (i32, i32, bool),
     /// The serial of the last press of a button.
     pressed: Option<u32>,
+    /// The serial of the last key or button event, which a copy answers
+    /// to.
+    input_serial: Option<u32>,
     /// How many times the window server gave a buffer back
     /// (`wl_buffer.release`).
     given_back: u32,
@@ -1852,7 +1855,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
             wl_keyboard::Event::RepeatInfo { rate, delay } => told.repeat = Some((delay, rate)),
             wl_keyboard::Event::Enter { .. } => told.heard.push_back(Heard::Keyboard(true)),
             wl_keyboard::Event::Leave { .. } => told.heard.push_back(Heard::Keyboard(false)),
-            wl_keyboard::Event::Key { key, state, .. } => {
+            wl_keyboard::Event::Key { serial, key, state, .. } => {
+                told.input_serial = Some(serial);
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
                 told.heard.push_back(Heard::Key { code: key, pressed });
             }
@@ -1884,6 +1888,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
             }
             wl_pointer::Event::Button { serial, button, state, .. } => {
                 let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                told.input_serial = Some(serial);
                 if pressed {
                     told.pressed = Some(serial);
                 }

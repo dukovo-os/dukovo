@@ -19,7 +19,7 @@ use super::{WindowHost, shortcut};
 use crate::Origin;
 use crate::element::{Act, Kind, Node};
 use crate::layout::Point;
-use crate::widget::Event;
+use crate::widget::{Event, KeySet};
 use crate::window_tree::WindowTree;
 
 /// What the pointer is over, and what took its press.
@@ -97,7 +97,7 @@ impl<P: Platform> WindowHost<P> {
     /// shown in the window whose shortcut it is if none handled it.
     pub(super) fn key(&mut self, key: &KeyEvent) {
         self.lay_out();
-        let dispatched = self.tree.event(&Event::from_platform_key(key));
+        let dispatched = self.tree.event(&Event::from_platform_key(key, KeySet::default()));
         self.send(&dispatched.sent);
         if dispatched.handled || !key.pressed {
             return;

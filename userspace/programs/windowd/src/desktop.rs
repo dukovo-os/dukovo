@@ -1543,6 +1543,7 @@ where
                 if pressed {
                     self.pressed_for(keyboard.current_focus().as_ref());
                 }
+                self.sent_input(keyboard.current_focus().as_ref(), serial.into(), pressed);
                 let (shell, time) = (&mut self.shell, ms(time_ns));
                 keyboard.input_forward(shell, xkb, state, serial, time, modifiers_changed);
                 None
@@ -1575,6 +1576,15 @@ where
     fn pressed_for(&mut self, surface: Option<&WlSurface>) {
         if let Some(client) = surface.and_then(Resource::client) {
             self.shell.sessions.input(&client.id(), monotonic_ns());
+        }
+    }
+
+    /// A key or button event with `serial` goes to the program of
+    /// `surface`: the clipboard answers to it when that program pastes
+    /// or copies (section 16.5).
+    fn sent_input(&mut self, surface: Option<&WlSurface>, serial: u32, pressed: bool) {
+        if let Some(client) = surface.and_then(Resource::client) {
+            self.shell.clipboard.inputs.sent(&client.id(), serial, pressed, monotonic_ns());
         }
     }
 
@@ -1642,6 +1652,7 @@ where
         if pressed {
             self.pressed_for(pointer.current_focus().as_ref());
         }
+        self.sent_input(pointer.current_focus().as_ref(), serial.into(), pressed);
         pointer.button(&mut self.shell, &event);
         pointer.frame(&mut self.shell);
         self.shell.changed.windows = true;

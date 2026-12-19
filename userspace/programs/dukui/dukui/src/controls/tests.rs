@@ -558,20 +558,34 @@ fn only_the_primary_button_presses_a_control() {
 }
 
 #[test]
+fn a_press_the_system_takes_back_presses_nothing() {
+    let mut window = shown(&col![button(Cmd::Save)]);
+    let at = inside(&window, &[0]);
+    window.event(&pointer(PointerPhase::Move, at));
+    window.event(&pointer(PointerPhase::Down, at));
+    window.event(&pointer(PointerPhase::Cancel, at));
+    let up = window.event(&pointer(PointerPhase::Up, at));
+    assert!(up.sent.is_empty(), "a canceled press does not act when the button comes up");
+}
+
+#[test]
 fn space_and_enter_press_the_focused_button() {
     use dukui_platform::{Key, Modifiers, Named};
     let mut window = shown(&col![button(Cmd::Save)]);
     window.set_focus(Some(vec![0]));
     let key = |named| {
-        crate::widget::Event::Key(crate::widget::KeyEvent {
+        let press = dukui_platform::KeyEvent {
+            window: dukui_platform::WindowId(1),
             key: Key::Named(named),
             code: 57,
             text: None,
+            latin: None,
             pressed: true,
             repeat: false,
             modifiers: Modifiers::default(),
             time: std::time::Duration::ZERO,
-        })
+        };
+        crate::widget::Event::from_platform_key(&press, crate::widget::KeySet::default())
     };
     assert_eq!(window.event(&key(Named::Space)).sent.len(), 1);
     assert_eq!(window.event(&key(Named::Enter)).sent.len(), 1);

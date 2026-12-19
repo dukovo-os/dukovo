@@ -28,15 +28,19 @@ use std::any::Any;
 
 pub use constraints::{Constraints, Length};
 pub(crate) use cx::{AccessCx, BuildCx, Dirty, EventCx, LayoutCx, PaintCx, UpdateCx};
-pub use event::{Event, KeyEvent, PointerEvent, PointerPhase, ScrollDelta};
+pub use event::{
+    Event, KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture, PointerButton,
+    PointerButtons, PointerEvent, PointerId, PointerKind, PointerPhase, PointerSample, ScrollDelta,
+    ScrollPhase, Tilt, Tool,
+};
 #[cfg(test)]
 pub(crate) use event::{pointer, wheel};
 
 use crate::access;
 use crate::element::ElementKind;
 use crate::layout::{Rect, Size};
-pub(crate) use crate::window_tree::focus::Focus;
 use crate::render::Painter;
+pub(crate) use crate::window_tree::focus::Focus;
 
 /// Whether a widget handled an event. One that did not passes it to its
 /// parent.
