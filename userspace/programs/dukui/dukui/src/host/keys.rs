@@ -60,11 +60,18 @@ enum Reached {
 #[derive(Clone, Copy, Debug)]
 enum Own {
     Undo,
+    Palette,
+    ShowShortcuts,
     Quit,
 }
 
 impl Own {
-    const ALL: [(Own, &'static str); 2] = [(Own::Undo, "edit.undo"), (Own::Quit, "app.quit")];
+    const ALL: [(Own, &'static str); 4] = [
+        (Own::Undo, "edit.undo"),
+        (Own::Palette, keymap::PALETTE),
+        (Own::ShowShortcuts, "app.show-shortcuts"),
+        (Own::Quit, "app.quit"),
+    ];
 }
 
 /// A command a key may reach, with every sequence that reaches it.
@@ -220,6 +227,8 @@ impl<P: Platform> WindowHost<P> {
                     self.show_view(ran);
                 }
             }
+            Reached::Own(Own::Palette) => self.open_palette(),
+            Reached::Own(Own::ShowShortcuts) => self.show_shortcuts(),
             Reached::Own(Own::Quit) => self.close(),
         }
     }

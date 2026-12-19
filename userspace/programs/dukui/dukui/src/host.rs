@@ -29,6 +29,7 @@
 
 mod input;
 mod keys;
+mod palette;
 mod look;
 mod plan;
 #[cfg(test)]
