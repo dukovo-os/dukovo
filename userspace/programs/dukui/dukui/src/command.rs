@@ -19,6 +19,7 @@
 use std::any::{Any, TypeId};
 use std::fmt;
 use std::ops::RangeBounds;
+use std::rc::Rc;
 
 use crate::Text;
 
@@ -55,6 +56,47 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     fn in_range(&self) -> bool {
         true
     }
+
+    /// The group's commands a key reaches with no control or offer to take
+    /// their arguments from (section 9.9): each one without arguments
+    /// that has keys, and each `bind`, whole when it fixes every field and
+    /// otherwise as a change of the value of the nearest offer of its
+    /// command. `#[derive(Commands)]` writes it.
+    #[doc(hidden)]
+    fn keyed() -> Vec<Keyed<Self>>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+}
+
+/// A command a key reaches, as [`Commands::keyed`] gives it.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct Keyed<C> {
+    /// Its keys, as `#[command(shortcut = ..)]` or `bind` writes them; a
+    /// standard command's come from the desktop style's keymap and are
+    /// left empty here.
+    pub keys: &'static [&'static str],
+    /// The command it makes.
+    pub make: KeyedMake<C>,
+}
+
+/// How a [`Keyed`] command is made.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub enum KeyedMake<C> {
+    /// This command, as it is.
+    Whole(C),
+    /// The nearest offer of the command `id`, with its value field
+    /// changed by `rebind` (`bind` on a variant with other fields).
+    Rebind {
+        /// The command whose offer it changes.
+        id: &'static str,
+        /// Gives the offer the bound value.
+        rebind: fn(C) -> C,
+    },
 }
 
 /// Lets a component's views show the commands of the group `G`, which run
@@ -101,6 +143,41 @@ impl Route {
     pub fn model<G: ModelCommands>() -> Route {
         Route::Model { model: TypeId::of::<G::Model>(), name: std::any::type_name::<G::Model>() }
     }
+}
+
+/// [`Keyed`] with its group's type hidden, as a component or a model
+/// lists its group's keyed commands to the window.
+pub(crate) struct ErasedKeyed {
+    pub(crate) keys: &'static [&'static str],
+    pub(crate) make: ErasedMake,
+}
+
+/// [`KeyedMake`] with its group's type hidden.
+pub(crate) enum ErasedMake {
+    Whole(Rc<dyn AnyCommand>),
+    /// Changes an offer of the command `id` of the same group; none for
+    /// an offer of another group.
+    Rebind { id: &'static str, rebind: Rc<dyn Fn(&dyn AnyCommand) -> Option<Box<dyn AnyCommand>>> },
+}
+
+/// The keyed commands of the group `C`, with its type hidden.
+pub(crate) fn erased_keyed<C: Commands>() -> Vec<ErasedKeyed> {
+    C::keyed()
+        .into_iter()
+        .map(|keyed| ErasedKeyed {
+            keys: keyed.keys,
+            make: match keyed.make {
+                KeyedMake::Whole(command) => ErasedMake::Whole(Rc::new(command)),
+                KeyedMake::Rebind { id, rebind } => ErasedMake::Rebind {
+                    id,
+                    rebind: Rc::new(move |offered: &dyn AnyCommand| {
+                        let offered = offered.as_any().downcast_ref::<C>()?;
+                        Some(Box::new(rebind(offered.clone())) as Box<dyn AnyCommand>)
+                    }),
+                },
+            },
+        })
+        .collect()
 }
 
 /// A command whose group is not known where it is held: in the runtime's
@@ -357,6 +434,13 @@ pub struct Attributes {
     /// The name of its icon in the system's set (`pin`), which an
     /// `icon_only` button shows.
     pub icon: Option<&'static str>,
+    /// The key it proposes to reach it from anywhere, while another app is
+    /// in front (`#[command(global_shortcut = ..)]`, section 9.9): the
+    /// person accepts it, picks another or refuses it.
+    pub global_shortcut: Option<&'static str>,
+    /// Its game controller buttons (`#[command(gamepad = ..)]`, section
+    /// 16.8), as its shortcuts are its keyboard's.
+    pub gamepad: &'static [&'static str],
 }
 
 /// The type a command answers with, which `cx.reply` is checked against
@@ -421,6 +505,8 @@ impl Attributes {
             standard: None,
             shortcuts: &[],
             icon: None,
+            global_shortcut: None,
+            gamepad: &[],
         }
     }
 
@@ -520,6 +606,20 @@ impl Attributes {
     #[must_use]
     pub const fn shortcuts(mut self, keys: &'static [&'static str]) -> Attributes {
         self.shortcuts = keys;
+        self
+    }
+
+    /// `#[command(global_shortcut = ..)]`.
+    #[must_use]
+    pub const fn global_shortcut(mut self, key: &'static str) -> Attributes {
+        self.global_shortcut = Some(key);
+        self
+    }
+
+    /// `#[command(gamepad = ..)]`.
+    #[must_use]
+    pub const fn gamepad(mut self, buttons: &'static [&'static str]) -> Attributes {
+        self.gamepad = buttons;
         self
     }
 

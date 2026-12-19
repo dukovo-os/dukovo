@@ -173,6 +173,7 @@ fn ctrl(host: &WindowHost<Headless>, named: Named) -> Event {
         key: Key::Named(named),
         code: 0,
         text: None,
+        latin: None,
         pressed: true,
         repeat: false,
         modifiers: Modifiers { control: true, ..Modifiers::default() },

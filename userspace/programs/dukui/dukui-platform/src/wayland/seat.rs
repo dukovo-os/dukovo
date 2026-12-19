@@ -230,6 +230,7 @@ impl Keyboard {
             key: key_of(state.key_get_one_sym(key).raw()),
             code,
             text,
+            latin: crate::keys::us_latin(code),
             pressed,
             repeat,
             modifiers,

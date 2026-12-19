@@ -55,6 +55,8 @@ pub(crate) struct Modifiers {
     pub(crate) scheme: Option<Scheme>,
     pub(crate) control_size: Option<ControlSize>,
     pub(crate) keep_direction: bool,
+    /// Whether the element takes the focus when its window opens.
+    pub(crate) initial_focus: bool,
     pub(crate) layout_data: Option<LayoutData>,
     pub(crate) accessible_name: Option<Text>,
     pub(crate) description: Option<Text>,

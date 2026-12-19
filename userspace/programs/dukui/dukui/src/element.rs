@@ -450,6 +450,12 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.read_as_one = true)
     }
 
+    /// Gives the element the keyboard's focus when its window opens, in
+    /// place of the first control (section 16.1).
+    fn initial_focus(self) -> Element<C> {
+        self.into_element().modified(|m| m.initial_focus = true)
+    }
+
     /// Makes the element a heading of `level`, from 1, for long pages.
     fn heading_level(self, level: u8) -> Element<C> {
         self.into_element().modified(|m| m.heading_level = Some(level.max(1)))

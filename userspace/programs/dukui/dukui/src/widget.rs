@@ -35,6 +35,7 @@ pub(crate) use event::{pointer, wheel};
 use crate::access;
 use crate::element::ElementKind;
 use crate::layout::{Rect, Size};
+pub(crate) use crate::window_tree::focus::Focus;
 use crate::render::Painter;
 
 /// Whether a widget handled an event. One that did not passes it to its
@@ -83,6 +84,12 @@ pub(crate) trait Widget: Any {
     /// Draws itself in `cx.bounds()`, and its children with
     /// `cx.paint_children`.
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>);
+
+    /// How it takes the keyboard's focus (section 16.1): a control that
+    /// can act now is a stop, and one that cannot is skipped.
+    fn focus(&self) -> Focus {
+        Focus::None
+    }
 
     /// Handles `event`, sending commands through `cx`.
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled;

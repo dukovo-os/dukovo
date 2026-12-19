@@ -54,6 +54,7 @@ pub mod icon;
 mod ids;
 pub mod image;
 mod key;
+mod keymap;
 mod keys;
 pub mod layout;
 mod log;
@@ -88,8 +89,8 @@ mod window_tree;
 #[doc(hidden)]
 pub mod __private {
     pub use crate::command::{
-        CommandField, Number, Route, clone_field, debug_field, eq_field, fill_value, in_range,
-        no_value_field,
+        CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field, eq_field,
+        fill_value, in_range, no_value_field,
     };
     pub use crate::folder;
     pub use crate::query::{

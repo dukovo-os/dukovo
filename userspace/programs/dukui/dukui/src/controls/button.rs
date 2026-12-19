@@ -32,6 +32,7 @@ use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
 use crate::widget::{
+    Focus,
     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
 };
 use crate::window_tree::env::{Direction, Env};
@@ -267,6 +268,10 @@ impl Widget for ButtonWidget {
                 );
             }
         });
+    }
+
+    fn focus(&self) -> Focus {
+        if self.shown.available { Focus::Stop } else { Focus::None }
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {

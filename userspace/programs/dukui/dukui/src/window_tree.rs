@@ -30,6 +30,7 @@
 pub(crate) mod access;
 mod adapter;
 pub(crate) mod env;
+pub(crate) mod focus;
 mod hit;
 pub(crate) mod paint;
 pub(crate) mod pass;
@@ -68,8 +69,8 @@ pub(crate) struct WindowTree {
     size: Size,
     /// The number of the last layout pass.
     pass: u64,
-    /// The path of the widget with the keyboard's focus.
-    focus: Option<Vec<usize>>,
+    /// The keyboard's focus.
+    focus: focus::Held,
     /// The paths of the widgets the pointer was last over, the deepest
     /// first.
     hover: Vec<Vec<usize>>,
@@ -108,7 +109,7 @@ impl WindowTree {
             view: None,
             size: Size::default(),
             pass: 0,
-            focus: None,
+            focus: focus::Held::default(),
             hover: Vec::new(),
             numbers: Numbers::new(),
             adapter: Adapter::new(),
@@ -190,8 +191,14 @@ impl WindowTree {
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
         painter.fill(&window, paint::color(self.env.tokens().color(Token::Background)));
+        let ring = match (&self.root, self.focus()) {
+            (Some(root), Some(path)) if self.ring_shown() => {
+                focus::node_at(root, path).map(|node| node.serial)
+            }
+            _ => None,
+        };
         if let Some(root) = &mut self.root {
-            let walk = paint::PaintWalk { env: &self.env };
+            let walk = paint::PaintWalk { env: &self.env, ring };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
             clear(root, |dirty| dirty.paint = false);
         }
@@ -238,7 +245,7 @@ impl WindowTree {
     pub(crate) fn event(&mut self, event: &Event) -> Dispatched {
         let chain = match event.position() {
             Some(point) => self.hit(point),
-            None => self.focus.as_deref().map_or_else(Vec::new, above),
+            None => self.focus.path.as_deref().map_or_else(Vec::new, above),
         };
         let mut left = Dispatched::default();
         if matches!(event, Event::Pointer(_)) {
@@ -357,11 +364,6 @@ impl WindowTree {
         Dispatched { handled: offered.is_some(), sent: offered.into_iter().collect(), cursor: None }
     }
 
-    /// Gives the keyboard's focus to the widget at `path`.
-    pub(crate) fn set_focus(&mut self, path: Option<Vec<usize>>) {
-        self.focus = path;
-    }
-
     /// Each widget's accessibility node, with its bounds and children.
     /// Bounds and text runs are in the window's points, as
     /// dukovo-accessibility(7) and the test driver read them: logical
@@ -404,7 +406,7 @@ impl WindowTree {
     /// first time, and then what changed, or none when nothing did.
     pub(crate) fn access(&mut self, title: &str) -> Option<TreeUpdate> {
         let nodes = self.access_nodes();
-        let focus = self.focus.as_deref().and_then(|path| focused(&nodes, path));
+        let focus = self.focus.path.as_deref().and_then(|path| focused(&nodes, path));
         self.adapter.update(&nodes, title, focus, &self.env)
     }
 
@@ -478,6 +480,19 @@ impl WindowTree {
             paths.push(path.to_vec());
         }
         handled
+    }
+
+    /// Marks the widget at `path` to be painted again where it is, as when
+    /// the focus ring comes to it or leaves it.
+    pub(crate) fn damage_path(&mut self, path: Vec<usize>) {
+        let Some(root) = &mut self.root else { return };
+        if focus::node_at(root, &path).is_none() {
+            return;
+        }
+        mark_path(root, &path, Dirty { layout: false, paint: true, access: false });
+        if let Damage::Widgets(paths) = &mut self.damage {
+            paths.push(path);
+        }
     }
 
     /// `point`, in the window, from the top-left corner of the content of

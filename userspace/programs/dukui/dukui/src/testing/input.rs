@@ -205,6 +205,7 @@ impl TestApp {
                 key: key.clone(),
                 code: 0,
                 text,
+                latin: None,
                 pressed,
                 repeat: false,
                 modifiers,

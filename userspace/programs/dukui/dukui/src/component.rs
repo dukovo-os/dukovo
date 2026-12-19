@@ -168,6 +168,8 @@ pub(crate) trait AnyComponent: 'static {
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
     fn subscriptions(&self) -> Vec<ErasedSubscription>;
     fn start(&self, core: CxCore) -> CxCore;
+    /// The commands of its group a key reaches without an offer.
+    fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
     /// The type of its command group, which a test's `run` is sent by.
     #[cfg(feature = "testing")]
     fn group(&self) -> std::any::TypeId;
@@ -203,6 +205,10 @@ impl<T: Component> AnyComponent for T {
 
     fn subscriptions(&self) -> Vec<ErasedSubscription> {
         Component::subscriptions(self).erase(self.type_name())
+    }
+
+    fn keyed(&self) -> Vec<crate::command::ErasedKeyed> {
+        crate::command::erased_keyed::<T::Command>()
     }
 
     fn start(&self, core: CxCore) -> CxCore {
