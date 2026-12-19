@@ -271,6 +271,10 @@ impl WindowTree {
         let Some(path) = self.path_of(node).filter(|_| self.adapter.takes(node, &action)) else {
             return Dispatched::default();
         };
+        if action == Action::Focus {
+            // The reader's focus is the keyboard's (section 17.1).
+            self.focus_within(&path);
+        }
         let chain = above(&path);
         self.deliver(&chain, &Event::Action(action))
     }
@@ -408,6 +412,12 @@ impl WindowTree {
         let nodes = self.access_nodes();
         let focus = self.focus.path.as_deref().and_then(|path| focused(&nodes, path));
         self.adapter.update(&nodes, title, focus, &self.env)
+    }
+
+    /// Has the screen reader say `words`, as the window says why a key's
+    /// command cannot run.
+    pub(crate) fn say(&mut self, words: String) {
+        self.adapter.say(words);
     }
 
     /// A screen reader begins to listen: the next update holds the whole

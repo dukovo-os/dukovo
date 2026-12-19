@@ -28,9 +28,9 @@
 //! render thread's frame timeline beside `plan`.
 
 mod input;
+mod keys;
 mod look;
 mod plan;
-pub(crate) mod shortcut;
 #[cfg(test)]
 mod tests;
 
@@ -105,6 +105,10 @@ pub(crate) struct WindowHost<P: Platform> {
     /// Whether a screen reader listens to the window's tree.
     reader: bool,
     pointer: input::Pointer,
+    keys: keys::Keys,
+    /// The focus is placed once the view next lays out: on the first stop
+    /// when this is true, as the window first shows.
+    focus_due: Option<bool>,
     render: RenderThread,
     /// What the render thread reported, which the UI thread reads.
     reports: Arc<Mutex<Vec<Report>>>,
@@ -183,6 +187,8 @@ impl<P: Platform> WindowHost<P> {
             title,
             reader: false,
             pointer: input::Pointer::default(),
+            keys: keys::Keys::default(),
+            focus_due: None,
             render,
             reports,
             planner: Planner::default(),
@@ -293,11 +299,10 @@ impl<P: Platform> WindowHost<P> {
             }
             Event::AboutToShow(_) => self.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => self.render.note(Note::ShowCanceled(self.id)),
-            // The window's having the keyboard changes nothing it shows
-            // until the focus ring and `on_window_focus_change` (PR 3a);
-            // the frames' presentation and buffers go to the render
+            // The frames' presentation and buffers go to the render
             // thread, which took the presenter.
-            Event::Focus { .. }
+            Event::Focus { focused: false, .. } => self.keyboard_left(),
+            Event::Focus { focused: true, .. }
             | Event::Presented { .. }
             | Event::Discarded { .. }
             | Event::Free(_) => {}
@@ -392,7 +397,9 @@ impl<P: Platform> WindowHost<P> {
         self.states = Rc::new(states);
         self.tree.set_command_states(answers(&self.states));
         self.tree.show(&view);
+        let first = self.view.is_none();
         self.view = Some(view);
+        self.focus_due = Some(self.focus_due.unwrap_or(false) || first);
     }
 
     /// What `command_state` answers now for each command `view` holds.
@@ -412,6 +419,9 @@ impl<P: Platform> WindowHost<P> {
         let text_size = self.tree.env().text_size;
         let logical = |points: u32| f64::from(points) / text_size;
         self.tree.layout(geometry::Size::new(logical(self.size.width), logical(self.size.height)));
+        if let Some(first) = self.focus_due.take() {
+            self.place_focus(first);
+        }
     }
 
     /// The window's size in device pixels, if a frame of it can be drawn:

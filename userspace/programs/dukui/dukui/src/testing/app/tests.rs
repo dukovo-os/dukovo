@@ -334,9 +334,10 @@ fn perform_asks_as_the_screen_reader_does() {
     let mut app = TestApp::showing(Tally::default());
     app.find(Role::Button, "Add").perform(Action::Default);
     app.expect(Role::Heading, "Count: 1");
-    // Nothing in a window has the keyboard until the focus ring comes.
+    // The window's first stop has the keyboard, and the reader moves it.
+    assert_eq!(app.focused().map(|found| found.text()), Some("Add".to_owned()));
     app.find(Role::Button, "Reset").perform(Action::Focus);
-    assert!(app.focused().is_none());
+    assert_eq!(app.focused().map(|found| found.text()), Some("Reset".to_owned()));
     let message = panic_of(|| app.find(Role::Button, "Add").perform(Action::Increment));
     assert!(message.starts_with("Role::Button named \"Add\" does not take Increment"), "{message}");
 }

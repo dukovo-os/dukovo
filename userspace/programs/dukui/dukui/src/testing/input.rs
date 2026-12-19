@@ -17,7 +17,7 @@ use dukui_platform::{Button, Event, Key, KeyEvent, Named, PointerEvent, PointerK
 
 use super::TestApp;
 use crate::access::Role;
-use crate::host::shortcut;
+use crate::keymap;
 use crate::layout::Vector;
 
 /// Keys held down while the pointer acts: `Modifiers::CTRL | Modifiers::SHIFT`.
@@ -93,7 +93,7 @@ pub(super) fn chord(keys: &str) -> Option<Chord> {
         }
     }
     let commands = modifiers.control || modifiers.alt || modifiers.logo;
-    if let Some(named) = shortcut::named_key(key) {
+    if let Some(named) = keymap::named_key(key) {
         let text = (named == Named::Space && !commands).then(|| " ".to_owned());
         return Some(Chord { modifiers, key: Key::Named(named), text });
     }

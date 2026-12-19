@@ -120,9 +120,10 @@ impl WindowTree {
         let target = match step {
             Step::Next | Step::Previous => {
                 let stops = self.stops();
-                let at = self.focus.path.as_deref().and_then(|path| {
-                    stops.iter().position(|stop| path.starts_with(&stop.whole))
-                });
+                let at =
+                    self.focus.path.as_deref().and_then(|path| {
+                        stops.iter().position(|stop| path.starts_with(&stop.whole))
+                    });
                 let count = stops.len();
                 let next = match (at, step) {
                     (_, _) if count == 0 => return None,
@@ -153,8 +154,9 @@ impl WindowTree {
         let root = self.root.as_ref()?;
         let focused = self.focus.path.as_deref()?;
         let group = group_above(root, focused)?;
-        let mirrored =
-            across && node_at(root, &group).is_some_and(|node| node.laid.direction == Direction::RightToLeft);
+        let mirrored = across
+            && node_at(root, &group)
+                .is_some_and(|node| node.laid.direction == Direction::RightToLeft);
         let forward = toward_end_on_screen != mirrored;
         Some(if forward { Step::Forward } else { Step::Backward })
     }
@@ -195,7 +197,8 @@ impl WindowTree {
         }
         let target = taking_place(root, &old);
         self.repaint_focus();
-        self.focus.serial = target.as_deref().and_then(|path| self.retained(path)).map(|node| node.serial);
+        self.focus.serial =
+            target.as_deref().and_then(|path| self.retained(path)).map(|node| node.serial);
         self.focus.path.clone_from(&target);
         if let Some(path) = &target {
             self.remember(path);
@@ -233,6 +236,30 @@ impl WindowTree {
         }
     }
 
+    /// Gives the focus to the deepest widget of `chain`, the widgets under
+    /// a press with the deepest first, that takes it, as a press does: a
+    /// press on what takes no focus leaves the focus where it was.
+    pub(crate) fn focus_pressed(&mut self, chain: &[Vec<usize>]) -> Option<Moved> {
+        let path = chain
+            .iter()
+            .find(|path| self.retained(path).is_some_and(|node| focusable(node) == Focus::Stop))?;
+        self.set_focus(Some(path.clone()))
+    }
+
+    /// Gives the focus to the element at `path` if it takes it, or else to
+    /// the first stop within it, as `cx.focus` does: an element that holds
+    /// none leaves the focus where it was.
+    pub(crate) fn focus_within(&mut self, path: &[usize]) -> Option<Moved> {
+        let node = node_at(self.root.as_ref()?, path)?;
+        let mut found = None;
+        walk(node, &mut path.to_vec(), &mut |node, at| {
+            if found.is_none() && focusable(node) == Focus::Stop {
+                found = Some(at.to_vec());
+            }
+        });
+        self.set_focus(Some(found?))
+    }
+
     fn retained(&self, path: &[usize]) -> Option<&Retained> {
         node_at(self.root.as_ref()?, path)
     }
@@ -266,7 +293,8 @@ fn gather(
         Focus::Stop => stops.push(Stop { whole: path.clone(), landing: path.clone() }),
         Focus::Group => {
             let items = items_of(node, &[]);
-            let kept = remembered.get(&node.serial).filter(|relative| items.contains(relative)).cloned();
+            let kept =
+                remembered.get(&node.serial).filter(|relative| items.contains(relative)).cloned();
             if let Some(first) = kept.or_else(|| items.first().cloned()) {
                 let landing = path.iter().chain(&first).copied().collect();
                 stops.push(Stop { whole: path.clone(), landing });

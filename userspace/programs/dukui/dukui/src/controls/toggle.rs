@@ -33,8 +33,8 @@ use crate::command::{Commands, SetsValue, Uses, label_message};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::{Paint, Painter};
 use crate::widget::{
-    Focus,
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
+    Widget,
 };
 use crate::window_tree::env::Env;
 

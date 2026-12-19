@@ -152,12 +152,19 @@ pub(crate) struct ErasedKeyed {
     pub(crate) make: ErasedMake,
 }
 
+/// Changes an offered command of a group, with the group's type hidden:
+/// none for one of another group.
+pub(crate) type Rebinds = dyn Fn(&dyn AnyCommand) -> Option<Box<dyn AnyCommand>>;
+
 /// [`KeyedMake`] with its group's type hidden.
 pub(crate) enum ErasedMake {
     Whole(Rc<dyn AnyCommand>),
     /// Changes an offer of the command `id` of the same group; none for
     /// an offer of another group.
-    Rebind { id: &'static str, rebind: Rc<dyn Fn(&dyn AnyCommand) -> Option<Box<dyn AnyCommand>>> },
+    Rebind {
+        id: &'static str,
+        rebind: Rc<Rebinds>,
+    },
 }
 
 /// The keyed commands of the group `C`, with its type hidden.

@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The person's input to a window: the pointer hit-tested to its widgets,
-//! the wheel to the scroll areas under it, and keys to the widget with the
-//! focus and then to the shortcuts of the commands the window shows.
+//! and the wheel to the scroll areas under it; keys are `keys.rs`'s.
 //!
 //! A press goes to the widgets under the pointer, which then get the
 //! pointer's moves and its release wherever the pointer goes, as a
@@ -13,14 +12,13 @@
 //! it, and the deepest widget under the pointer that names a shape for
 //! the pointer has it shown.
 
-use dukui_platform::{CursorShape, KeyEvent, Platform, PointerEvent, PointerKind};
+use dukui_platform::{CursorShape, Platform, PointerEvent, PointerKind};
 
-use super::{WindowHost, shortcut};
+use super::WindowHost;
 use crate::Origin;
-use crate::element::{Act, Kind, Node};
+use crate::element::Act;
 use crate::layout::Point;
-use crate::widget::{Event, KeySet};
-use crate::window_tree::WindowTree;
+use crate::widget::Event;
 
 /// What the pointer is over, and what took its press.
 #[derive(Debug, Default)]
@@ -53,6 +51,8 @@ impl<P: Platform> WindowHost<P> {
             }
             PointerKind::Button { pressed: true, .. } => {
                 let chain = self.tree.hit(at);
+                self.tree.show_ring(false);
+                self.tree.focus_pressed(&chain);
                 let dispatched = self.tree.deliver(&chain, &widget_event);
                 self.pointer.pressed = Some(chain);
                 Some(dispatched)
@@ -93,21 +93,6 @@ impl<P: Platform> WindowHost<P> {
         sent
     }
 
-    /// Sends `key` to the widget with the focus, and runs the command
-    /// shown in the window whose shortcut it is if none handled it.
-    pub(super) fn key(&mut self, key: &KeyEvent) {
-        self.lay_out();
-        let dispatched = self.tree.event(&Event::from_platform_key(key, KeySet::default()));
-        self.send(&dispatched.sent);
-        if dispatched.handled || !key.pressed {
-            return;
-        }
-        let Some(view) = &self.view else { return };
-        if let Some(found) = shown_command(view, &self.tree, key, &mut Vec::new()) {
-            self.send(&[found]);
-        }
-    }
-
     /// Sends the commands widgets sent, each with the path of its widget,
     /// runs them in a batch, and shows the view they leave.
     pub(super) fn send(&mut self, sent: &[(Vec<usize>, Act)]) {
@@ -121,38 +106,4 @@ impl<P: Platform> WindowHost<P> {
         let ran = self.runtime.run_batch();
         self.show_view(ran);
     }
-}
-
-/// The first command in `node`'s subtree, at `path`, that is shown in the
-/// window and whose shortcut `key` is, in the order the view lists them,
-/// with the path of the element that holds it: a control's own command,
-/// or one an element offers.
-fn shown_command(
-    node: &Node,
-    tree: &WindowTree,
-    key: &KeyEvent,
-    path: &mut Vec<usize>,
-) -> Option<(Vec<usize>, Act)> {
-    if !tree.node(path).is_some_and(|shown| shown.laid.placed) {
-        return None;
-    }
-    let held = match &node.kind {
-        Kind::Widget(kind) => kind.command(),
-        Kind::Empty | Kind::Part(_) => None,
-    };
-    for act in node.offers.iter().chain(held) {
-        let shortcuts = act.command.attributes().shortcuts;
-        if shortcuts.iter().any(|shortcut| shortcut::matches(shortcut, key)) {
-            return Some((path.clone(), act.clone()));
-        }
-    }
-    for (index, child) in node.children.iter().enumerate() {
-        path.push(index);
-        let found = shown_command(child, tree, key, path);
-        path.pop();
-        if found.is_some() {
-            return found;
-        }
-    }
-    None
 }

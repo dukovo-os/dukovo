@@ -142,7 +142,7 @@ fn names(key: written::Key, pressed: &KeyEvent) -> bool {
             if typed.to_lowercase() == lower {
                 return true;
             }
-            let latin = typed.chars().all(|typed| typed.is_ascii());
+            let latin = typed.is_ascii();
             !latin && pressed.latin.is_some_and(|us| us.to_lowercase().collect::<String>() == lower)
         }
         _ => false,

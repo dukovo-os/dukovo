@@ -37,7 +37,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use crate::chain::{self, Chain, ConsentRequest, Mark, Met, Refusal, add_mark};
-use crate::command::{AnyCommand, Returns, Route};
+use crate::command::{AnyCommand, ErasedKeyed, Returns, Route};
 use crate::component::AnyComponent;
 use crate::context;
 use crate::cx::{CxCore, TaskSeam, Then, UiCall};
@@ -72,6 +72,9 @@ pub(crate) struct Runtime {
     unshown: HashMap<InstanceId, Vec<Queued>>,
     history: Vec<UndoStep>,
     ui: Vec<(InstanceId, UiCall)>,
+    /// The `cx.focus` calls that named an element, by the root of the
+    /// window they are for, which its host takes after the views show.
+    focus_asks: Vec<(InstanceId, InstanceId, ElementKey)>,
     clock: Box<dyn FnMut() -> DateTime>,
     now: DateTime,
     rng: Rng,
@@ -272,6 +275,7 @@ impl Runtime {
             unshown: HashMap::new(),
             history: Vec::new(),
             ui: Vec::new(),
+            focus_asks: Vec::new(),
             clock,
             now,
             rng,
@@ -464,6 +468,59 @@ impl Runtime {
     ) {
         let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
         self.input.push_back(vec![Queued { window, ..Queued::new(to, command, chain) }]);
+    }
+
+    /// The elements `cx.focus` named in the window whose root is `root`,
+    /// the last last: each by the component whose view names it.
+    pub(crate) fn take_focus_asks(&mut self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
+        let (asked, kept) = std::mem::take(&mut self.focus_asks)
+            .into_iter()
+            .partition(|(window, ..)| *window == root);
+        self.focus_asks = kept;
+        asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
+    }
+
+    /// The commands a key reaches without an offer from the element at
+    /// `path` of `view`, the window view of `root`, the nearest first:
+    /// each component whose view holds the element, from the deepest out,
+    /// then the models `.model(&handle)` names around it, the nearest
+    /// first, then the app's own models.
+    pub(crate) fn keyed_along(
+        &mut self,
+        root: InstanceId,
+        view: &Node,
+        path: &[usize],
+    ) -> Vec<(Address, ErasedKeyed)> {
+        let mut owners = vec![root];
+        let mut models: Vec<ModelId> = view.models.iter().map(|route| route.id).collect();
+        let mut node = view;
+        for &index in path {
+            if let Kind::Part(part) = &node.kind {
+                owners.push(part.id);
+            }
+            let Some(child) = node.children.get(index) else { break };
+            node = child;
+            models.extend(node.models.iter().map(|route| route.id));
+        }
+        let mut found = Vec::new();
+        for &owner in owners.iter().rev() {
+            let keyed =
+                reach(&mut self.roots, &self.instances, owner, |component| component.keyed());
+            found
+                .extend(keyed.into_iter().flatten().map(|keyed| (Address::Instance(owner), keyed)));
+        }
+        let app = self.app_models.iter().map(|model| model.id());
+        let mut seen = Vec::new();
+        for id in models.into_iter().rev().chain(app.collect::<Vec<_>>()) {
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            if let Some(model) = self.model(id) {
+                found.extend(model.keyed().into_iter().map(|keyed| (Address::Model(id), keyed)));
+            }
+        }
+        found
     }
 
     /// Undoes the last step: its inverses run in the reverse of the order
@@ -1610,18 +1667,19 @@ impl Runtime {
                 self.ui.push((instance, call));
                 continue;
             }
-            if !found.names.contains(call.name()) {
-                let what = match &call {
-                    UiCall::Focus(name) => format!("focus({name:?})"),
-                    UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
-                    UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
-                };
-                log::debug(format_args!(
-                    "cx.{what} in {} names nothing in its view",
-                    found.type_name
-                ));
+            if found.names.contains(call.name()) {
+                if let UiCall::Focus(name) = call {
+                    self.focus_asks.push((found.window, instance, name));
+                }
+                // PR 4a applies `reveal` and `edit_row` to the window's lists.
+                continue;
             }
-            // PRs 2e, 3a and 4a apply the call to the window's widgets here.
+            let what = match &call {
+                UiCall::Focus(name) => format!("focus({name:?})"),
+                UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
+                UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
+            };
+            log::debug(format_args!("cx.{what} in {} names nothing in its view", found.type_name));
         }
     }
 }
