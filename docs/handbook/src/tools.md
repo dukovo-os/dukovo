@@ -211,6 +211,24 @@ $ m4 -D VERSION=1.0 page.html.in > page.html
 
 `man m4` lists the rest.
 
+<!-- guide: org.gnu.make -->
+
+## make
+
+GNU Make is the build tool most C projects use: it reads a Makefile and
+runs the recipe of each target that is missing or older than one of its
+prerequisites, each line of a recipe through `/bin/sh`. `-j` runs
+several recipes at once, and `-n` prints the commands it would run
+without running them.
+
+```
+$ bundle install org.gnu.make
+$ make -j4
+$ make -n install
+```
+
+`man make` lists the rest.
+
 <!-- guide: io.github.zyedidia.micro -->
 
 ## micro
