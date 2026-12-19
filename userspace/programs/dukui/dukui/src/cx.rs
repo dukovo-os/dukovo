@@ -8,8 +8,8 @@
 //! runtime applies it after `run` returns, in the batch's order: the
 //! commands queued run before the views, the undo step is recorded, the
 //! views are rebuilt, focus and reveal apply to the rebuilt views, and the
-//! rest after the frame. `now`, `new_id`, `random`, `origin` and
-//! `sending_from` act at once.
+//! rest after the frame, sounds and haptics among them. `now`, `new_id`,
+//! `random`, `origin` and `sending_from` act at once.
 
 use std::any::{Any, TypeId};
 use std::fmt;
@@ -22,7 +22,10 @@ use std::sync::atomic::AtomicBool;
 use futures_core::Stream;
 
 use crate::chain::Chain;
+use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
+use crate::feedback::{Feedback, Haptic, Sound};
+use crate::global_shortcuts::Proposal;
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
 use crate::log;
@@ -59,6 +62,13 @@ pub(crate) struct CxCore {
     /// Each `cancel`, after how many of `tasks` it was asked.
     pub(crate) cancels: Vec<(usize, ElementKey, Option<Text>)>,
     pub(crate) progress: Vec<Report>,
+    /// The sounds and haptics asked for, in order, which the runtime
+    /// hands to the window host after the frame.
+    pub(crate) feedback: Vec<Feedback>,
+    /// The copies and pastes asked for, which the runtime carries out.
+    pub(crate) clipboard: Calls,
+    /// The commands proposed as global shortcuts.
+    pub(crate) shortcuts: Vec<Proposal>,
 }
 
 /// What a `cx` needs for the tasks it spawns: the runtime's inbox, the
@@ -99,6 +109,9 @@ impl CxCore {
             tasks: Vec::new(),
             cancels: Vec::new(),
             progress: Vec::new(),
+            feedback: Vec::new(),
+            clipboard: Calls::default(),
+            shortcuts: Vec::new(),
         }
     }
 
@@ -110,8 +123,10 @@ impl CxCore {
 
     /// The core for running the command `command`.
     pub(crate) fn running(mut self, command: &dyn AnyCommand) -> CxCore {
+        let attributes = command.attributes();
         self.command = Some(command.id());
-        self.returns = command.attributes().returns;
+        self.returns = attributes.returns;
+        self.clipboard.running(attributes.standard);
         self
     }
 
@@ -170,15 +185,18 @@ pub(crate) enum UiCall {
     Focus(ElementKey),
     Reveal { list: ElementKey, key: ElementKey },
     EditRow { list: ElementKey, key: ElementKey },
+    Announce(Text),
 }
 
 impl UiCall {
-    /// The element name the call needs in the rebuilt view.
-    pub(crate) fn name(&self) -> &ElementKey {
+    /// The element name the call needs in the rebuilt view, if it needs
+    /// one.
+    pub(crate) fn name(&self) -> Option<&ElementKey> {
         match self {
             UiCall::Focus(name)
             | UiCall::Reveal { list: name, .. }
-            | UiCall::EditRow { list: name, .. } => name,
+            | UiCall::EditRow { list: name, .. } => Some(name),
+            UiCall::Announce(_) => None,
         }
     }
 }
@@ -322,6 +340,85 @@ macro_rules! shared_calls {
             #[must_use]
             pub fn random(&mut self) -> u64 {
                 self.core.rng.next_u64()
+            }
+
+            /// Plays `sound` after the frame that shows this command's
+            /// change.
+            pub fn play_sound(&mut self, sound: Sound) {
+                self.core.feedback.push(Feedback::Sound(sound));
+            }
+
+            /// Gives the tap `haptic` on a touchpad or a pen that can,
+            /// after the frame that shows this command's change.
+            pub fn haptic(&mut self, haptic: Haptic) {
+                self.core.feedback.push(Feedback::Haptic(haptic));
+            }
+
+            /// Puts `data` on the clipboard, after this command. It copies
+            /// only what the person asked: in a chain begun by a client or
+            /// a page it does nothing, and in the app's own only within a
+            /// second of the person's real input. The log names the command
+            /// when it does nothing.
+            pub fn copy(&mut self, data: ClipboardData) {
+                let what = self.core.what();
+                let origin = self.core.chain.origin().clone();
+                self.core.clipboard.copy(&origin, what, data);
+            }
+
+            /// Asks for the clipboard's data in the first of `kinds` it
+            /// holds, and sends it back as the command `make` builds from
+            /// it (from the `Result` itself, or from what it converts into,
+            /// as `cx.spawn` takes a task's output), since reading another
+            /// app's clipboard may take time.
+            /// It answers only because the person pasted: in a chain the
+            /// person's input began, or in the standard Paste. Anywhere
+            /// else `make` gets `Err(PasteError::NotAsked)` and the log
+            /// names the command.
+            pub fn paste<V>(
+                &mut self,
+                kinds: &[DataKind],
+                make: impl FnOnce(V) -> T::Command + 'static,
+            ) where
+                Result<ClipboardData, PasteError>: Into<V>,
+            {
+                let what = self.core.what();
+                let origin = self.core.chain.origin().clone();
+                match self.core.clipboard.paste(&origin, what, kinds) {
+                    Some(answer) => {
+                        let work = move || clipboard::read(&answer);
+                        self.core.spawn::<T::Command>(TaskRecord::closure(
+                            false,
+                            move |_| work(),
+                            make,
+                            false,
+                        ));
+                    }
+                    None => self.run_next(make(Err(PasteError::NotAsked).into())),
+                }
+            }
+
+            /// Proposes the key `command` names in its `global_shortcut`
+            /// (section 9.9) to work from anywhere, in any program. The
+            /// window server asks the person once, and the person may
+            /// choose another key or none. A press of the key sends
+            /// `command` here with the person as its origin. A command
+            /// that names no `global_shortcut` is not proposed, and the
+            /// log says so. Proposing it again proposes it again.
+            pub fn global_shortcut(&mut self, command: T::Command) {
+                let to = self.core.me;
+                let press = Box::new(command);
+                self.core.shortcuts.push(Proposal { to, press, release: None });
+            }
+
+            /// Proposes the key of a command that is held, as push to talk
+            /// is: `make(true)` is sent here when the key goes down, and
+            /// `make(false)` when it, or one of its modifiers, is let go.
+            /// `make(true)` names the `global_shortcut`, as
+            /// [`global_shortcut`](Self::global_shortcut) takes it.
+            pub fn global_shortcut_held(&mut self, make: impl Fn(bool) -> T::Command) {
+                let to = self.core.me;
+                let (press, release) = (Box::new(make(true)), Box::new(make(false)));
+                self.core.shortcuts.push(Proposal { to, press, release: Some(release) });
             }
 
             /// Who began the chain this command belongs to.
@@ -515,6 +612,13 @@ impl<T: Component> Cx<T> {
         self.core.ui.push(UiCall::Focus(ElementKey::new(name)));
     }
 
+    /// Has the screen reader say `text`, politely, once the batch is done:
+    /// something that is not on screen, such as "3 files moved"
+    /// (section 17.4).
+    pub fn announce(&mut self, text: impl Into<Text>) {
+        self.core.ui.push(UiCall::Announce(text.into()));
+    }
+
     /// Scrolls the list named `list` to the row of `key`, in the rebuilt
     /// view.
     pub fn reveal<N, K>(&mut self, list: N, key: K)
@@ -559,3 +663,6 @@ impl<T: Model> ModelCx<T> {
         self.core.touched_all = true;
     }
 }
+
+#[cfg(test)]
+mod tests;

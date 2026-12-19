@@ -52,6 +52,26 @@ pub fn find(json: &str, role: &str, name: &str) -> Result<Vec<Found>, String> {
     Ok(nodes.iter().filter_map(|node| found(node, role, name)).collect())
 }
 
+/// The role and the name of the node the tree in `json` gives the
+/// keyboard focus, as a person reads them: what the screen reader says
+/// when the keyboard comes to it. None when the tree names no focus, or
+/// no node of the tree has its number.
+///
+/// # Errors
+///
+/// When `json` is no tree.
+pub fn focused(json: &str) -> Result<Option<(String, String)>, String> {
+    let tree: Value =
+        serde_json::from_str(json).map_err(|why| format!("a tree that is no JSON: {why}"))?;
+    let nodes = tree.get("nodes").and_then(Value::as_array).ok_or("a tree with no nodes")?;
+    let Some(focus) = tree.get("focus").and_then(Value::as_u64) else { return Ok(None) };
+    let node = nodes.iter().find(|node| node.get("id").and_then(Value::as_u64) == Some(focus));
+    Ok(node.and_then(|node| {
+        let role = node.get("role")?.as_str()?;
+        Some((role.to_owned(), as_read(node.get("name")?.as_str()?)))
+    }))
+}
+
 /// `text` as a person reads it.
 fn as_read(text: &str) -> String {
     text.chars()
@@ -127,6 +147,25 @@ mod tests {
     fn a_node_with_no_place_is_not_found() {
         // Node 5 is a button called Save too, and has no place.
         assert_eq!(find(TREE, "button", "Save").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_focus_is_the_node_the_tree_names_with_its_name_as_read() {
+        assert_eq!(focused(TREE).unwrap(), Some(("button".to_owned(), "Save".to_owned())));
+        let marked = "{\"focus\":7,\"nodes\":[{\"id\":7,\"role\":\"heading\",\
+                      \"name\":\"Count:\u{a0}\u{2068}1\u{2069}\"}]}";
+        assert_eq!(focused(marked).unwrap(), Some(("heading".to_owned(), "Count: 1".to_owned())));
+    }
+
+    #[test]
+    fn a_tree_with_no_focus_or_a_focus_on_no_node_has_none() {
+        assert_eq!(focused(r#"{"nodes":[{"id":1,"role":"window","name":"A"}]}"#).unwrap(), None);
+        assert_eq!(
+            focused(r#"{"focus":9,"nodes":[{"id":1,"role":"window","name":"A"}]}"#).unwrap(),
+            None
+        );
+        assert!(focused("nope").unwrap_err().contains("no JSON"));
+        assert!(focused("{}").unwrap_err().contains("no nodes"));
     }
 
     #[test]

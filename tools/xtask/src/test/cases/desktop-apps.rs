@@ -8,7 +8,9 @@
 //! show windows, the other for nothing. She starts the desktop with
 //! window-test in it (`window-test apps`), which is hers, says what the
 //! screen shows at each step and waits. The host compares the screen
-//! with that, pixel for pixel, the frames with it:
+//! with that, pixel for pixel, the frames with it, and presses the space
+//! bar to go on, which is the input a program's copy or paste follows,
+//! as the window server asks:
 //!
 //! - her program's window, which copies a text and watches the
 //!   clipboard;
@@ -131,7 +133,7 @@ fn desktop_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
     watch.step(vm, "own")?;
     point(vm, REST)?;
     screens::Watch::go_on(vm)?;
-    watch.steps(vm, &["app"])?;
+    watch.steps(vm, &["app", "app-again"])?;
 
     // The window server is started again. Each program says when its
     // window is back, in no fixed order, and waits for no key.

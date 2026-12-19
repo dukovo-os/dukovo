@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+use dukui::__private::KeyedMake;
 use dukui::{Carried, Commands, Declare, Model, ModelCx, SetsValue};
 
 /// A drawing whose shapes are numbered.
@@ -24,7 +25,7 @@ pub enum CanvasCommand {
     #[command(range = 0.1..=8.0, bind("Ctrl+0", 1.0), bind("Ctrl+1", 2.0), no_merge)]
     SetZoom(f64),
     /// Shows or hides the grid.
-    #[command(view, shortcut = "Ctrl+'")]
+    #[command(view, shortcut = "Ctrl+'", bind("Ctrl+G", true))]
     SetGrid {
         /// Whether the grid is shown.
         #[value]
@@ -45,6 +46,26 @@ pub enum CanvasCommand {
         /// How many copies to print.
         copies: u8,
     },
+    /// Quits the drawing program.
+    #[command(standard = Quit)]
+    Quit,
+    /// Puts a shape on a layer.
+    #[command(bind("Ctrl+2", 2), bind("Ctrl+3", 3))]
+    Layer {
+        /// The shape's number.
+        shape: u32,
+        /// The layer it goes on.
+        #[value]
+        layer: u8,
+    },
+    /// Takes a picture of the drawing, from any app.
+    #[command(
+        shortcut = "Ctrl+K Ctrl+S",
+        global_shortcut = "Ctrl+Alt+S",
+        gamepad = ["North", "LeftShoulder+West"],
+        bridge
+    )]
+    Snapshot,
     /// The drawing was saved, or could not be.
     #[command(internal)]
     Saved(Carried<Result<(), String>>),
@@ -62,6 +83,9 @@ impl Model for Canvas {
             CanvasCommand::Clear
             | CanvasCommand::Delete { .. }
             | CanvasCommand::Print { .. }
+            | CanvasCommand::Quit
+            | CanvasCommand::Layer { .. }
+            | CanvasCommand::Snapshot
             | CanvasCommand::Saved(_) => {}
         }
     }
@@ -75,6 +99,9 @@ fn each_command_has_its_prefixed_id_and_a_standard_one_keeps_its_own() {
         CanvasCommand::Clear.id(),
         CanvasCommand::Delete { shape: 3 }.id(),
         CanvasCommand::Print { copies: 1 }.id(),
+        CanvasCommand::Quit.id(),
+        CanvasCommand::Layer { shape: 1, layer: 1 }.id(),
+        CanvasCommand::Snapshot.id(),
         CanvasCommand::Saved(Ok(()).into()).id(),
     ];
     assert_eq!(
@@ -85,6 +112,9 @@ fn each_command_has_its_prefixed_id_and_a_standard_one_keeps_its_own() {
             "canvas.clear",
             "canvas.delete",
             "canvas.print",
+            "canvas.quit",
+            "canvas.layer",
+            "canvas.snapshot",
             "canvas.saved"
         ]
     );
@@ -102,6 +132,82 @@ fn each_command_answers_the_attributes_it_was_given() {
     assert!(print.long);
     assert_eq!(print.uses, ["print"]);
     assert!(CanvasCommand::Saved(Ok(()).into()).attributes().internal);
+}
+
+#[test]
+fn the_attributes_carry_a_global_shortcut_and_controller_buttons() {
+    let snapshot = CanvasCommand::Snapshot.attributes();
+    assert_eq!(snapshot.global_shortcut, Some("Ctrl+Alt+S"));
+    assert_eq!(snapshot.gamepad, ["North", "LeftShoulder+West"]);
+    assert_eq!(snapshot.shortcuts, ["Ctrl+K Ctrl+S"]);
+    assert!(snapshot.bridge);
+    let clear = CanvasCommand::Clear.attributes();
+    assert_eq!(clear.global_shortcut, None);
+    assert!(clear.gamepad.is_empty());
+}
+
+/// The keys of each keyed command, with what it makes: the command whole,
+/// or the ID of the offer whose value it changes.
+fn keyed() -> Vec<(Vec<&'static str>, Result<CanvasCommand, &'static str>)> {
+    CanvasCommand::keyed()
+        .into_iter()
+        .map(|keyed| {
+            let made = match keyed.make {
+                KeyedMake::Whole(command) => Ok(command),
+                KeyedMake::Rebind { id, .. } => Err(id),
+            };
+            (keyed.keys.to_vec(), made)
+        })
+        .collect()
+}
+
+#[test]
+fn keyed_lists_what_a_key_reaches_with_nothing_to_take_arguments_from() {
+    let keyed = keyed();
+    let find = |keys: &[&str]| {
+        keyed.iter().find(|(own, _)| own == keys).unwrap_or_else(|| panic!("no entry for {keys:?}"))
+    };
+    // A command with no fields and shortcuts is whole, with all of them.
+    assert_eq!(find(&["Ctrl+Shift+K", "Ctrl+Shift+Delete"]).1, Ok(CanvasCommand::Clear));
+    assert_eq!(find(&["Ctrl+K Ctrl+S"]).1, Ok(CanvasCommand::Snapshot));
+    // A standard command's keys are the keymap's, so it lists none.
+    assert_eq!(find(&[]).1, Ok(CanvasCommand::Quit));
+    // A bind on the one field is the command whole, with that value.
+    assert_eq!(find(&["Ctrl+0"]).1, Ok(CanvasCommand::SetZoom(1.0)));
+    assert_eq!(find(&["Ctrl+1"]).1, Ok(CanvasCommand::SetZoom(2.0)));
+    assert_eq!(find(&["Ctrl+G"]).1, Ok(CanvasCommand::SetGrid { shown: true }));
+    // A bind on a command with other fields changes the nearest offer's value.
+    assert_eq!(find(&["Ctrl+2"]).1, Err("canvas.layer"));
+    assert_eq!(find(&["Ctrl+3"]).1, Err("canvas.layer"));
+}
+
+#[test]
+fn keyed_leaves_out_a_command_with_fields_and_no_bind_and_an_internal_one() {
+    let keyed = keyed();
+    // Clear, Quit, Snapshot, two SetZoom binds, SetGrid's bind and two Layer binds.
+    assert_eq!(keyed.len(), 8, "{keyed:?}");
+    let made: Vec<_> = keyed.iter().filter_map(|(_, made)| made.as_ref().ok()).collect();
+    assert!(!made.iter().any(|command| matches!(
+        command,
+        CanvasCommand::Saved(_) | CanvasCommand::Print { .. } | CanvasCommand::Delete { .. }
+    )));
+    assert!(keyed.iter().all(|(keys, _)| !keys.contains(&"Ctrl+Alt+S")), "a global shortcut");
+}
+
+#[test]
+fn a_rebind_changes_the_value_of_the_command_it_is_given() {
+    let keyed = CanvasCommand::keyed();
+    let rebind = keyed
+        .iter()
+        .find_map(|keyed| match keyed.make {
+            KeyedMake::Rebind { rebind, .. } if keyed.keys == ["Ctrl+3"] => Some(rebind),
+            _ => None,
+        })
+        .expect("Ctrl+3 rebinds");
+    assert_eq!(
+        rebind(CanvasCommand::Layer { shape: 7, layer: 0 }),
+        CanvasCommand::Layer { shape: 7, layer: 3 }
+    );
 }
 
 #[test]
@@ -140,4 +246,15 @@ fn the_derived_clone_debug_and_equality_see_every_field() {
 #[should_panic(expected = "CanvasCommand::SetZoom takes `f64` as its value, and was given `&str`")]
 fn a_value_of_the_wrong_type_is_a_bug() {
     let _ = CanvasCommand::SetZoom(1.0).with_value("two");
+}
+
+#[test]
+fn commands_that_differ_only_in_their_value_merge() {
+    let layer = |shape, layer| CanvasCommand::Layer { shape, layer };
+    assert!(layer(1, 2).same_but_value(&layer(1, 3)));
+    assert!(!layer(1, 2).same_but_value(&layer(2, 2)));
+    let grid = |shown| CanvasCommand::SetGrid { shown };
+    assert!(grid(true).same_but_value(&grid(false)));
+    assert!(!grid(true).same_but_value(&layer(1, 1)));
+    assert!(!CanvasCommand::Quit.same_but_value(&CanvasCommand::Quit));
 }

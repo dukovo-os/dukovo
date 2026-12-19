@@ -96,6 +96,19 @@ pub(crate) trait ElementKind: Any {
 pub(crate) struct Act {
     pub(crate) command: Rc<dyn AnyCommand>,
     pub(crate) route: Route,
+    /// Sent by a value control (a switch, a slider, a field) as the
+    /// person changes its value: the undo steps of such sends merge while
+    /// the person keeps editing. A button's, a key's or the palette's
+    /// never do (section 9.10).
+    pub(crate) edit: bool,
+}
+
+impl Act {
+    /// `command`, going where `route` says, sent other than by editing a
+    /// value.
+    pub(crate) fn new(command: Rc<dyn AnyCommand>, route: Route) -> Act {
+        Act { command, route, edit: false }
+    }
 }
 
 /// A model instance that `.model(&handle)` names for the model commands in
@@ -222,7 +235,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let mut element = self.into_element();
-        element.node_mut().offers.push(Act { command: Rc::new(command), route: C::route() });
+        element.node_mut().offers.push(Act::new(Rc::new(command), C::route()));
         element
     }
 
@@ -448,6 +461,12 @@ pub trait IntoElement<C>: Sized {
     /// parts' names joined.
     fn read_as_one(self) -> Element<C> {
         self.into_element().modified(|m| m.read_as_one = true)
+    }
+
+    /// Gives the element the keyboard's focus when its window opens, in
+    /// place of the first control (section 16.1).
+    fn initial_focus(self) -> Element<C> {
+        self.into_element().modified(|m| m.initial_focus = true)
     }
 
     /// Makes the element a heading of `level`, from 1, for long pages.

@@ -32,7 +32,7 @@ use accesskit::{
 
 use super::access::{AccessNode, Numbers};
 use super::env::Env;
-use crate::access::{Action, Role, State, TextRun};
+use crate::access::{Action, Politeness, Role, State, TextRun};
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +43,11 @@ const RUN_CHARACTERS_MOST: usize = 255;
 
 /// The ID of the window's own node.
 pub(crate) const WINDOW: NodeId = NodeId(Numbers::WINDOW as u64);
+
+/// The ID of the node that says what the window tells the person, such as
+/// why a key's command cannot run: one of the window's own text runs'
+/// IDs, which it never has.
+const SAID: NodeId = NodeId((1 << 32) | Numbers::WINDOW as u64);
 
 /// The ID of the `index`th text run of the node numbered `owner`: above
 /// every widget's number, so no widget's node takes it.
@@ -72,12 +77,17 @@ pub(crate) struct Adapter {
     focus: NodeId,
     /// The next update holds the whole tree.
     whole: bool,
+    /// What the window says, once it first said something: empty once
+    /// sent, so that the same words said again are a change, which the
+    /// reader speaks.
+    said: Option<(String, Politeness)>,
 }
 
 impl Adapter {
     /// The adapter of a window whose reader was sent nothing yet.
     pub(crate) fn new() -> Adapter {
         Adapter {
+            said: None,
             sent: HashMap::new(),
             widgets: HashSet::new(),
             runs: HashMap::new(),
@@ -108,7 +118,18 @@ impl Adapter {
         let mut window = accesskit::Node::new(Kit::Window);
         window.set_label(title);
         window.set_children(nodes.iter().map(|node| NodeId(node.id.into())).collect::<Vec<_>>());
-        let mut built = vec![(WINDOW, window)];
+        let mut said = None;
+        if let Some((words, politeness)) = &mut self.said {
+            window.push_child(SAID);
+            let mut node = accesskit::Node::new(Kit::Status);
+            node.set_live(match politeness {
+                Politeness::Polite => accesskit::Live::Polite,
+                Politeness::Assertive => accesskit::Live::Assertive,
+            });
+            node.set_label(std::mem::take(words));
+            said = Some((SAID, node));
+        }
+        let mut built: Vec<_> = [(WINDOW, window)].into_iter().chain(said).collect();
         self.widgets.clear();
         self.runs.clear();
         for node in nodes {
@@ -128,7 +149,7 @@ impl Adapter {
             })
             .collect();
         let kept: HashSet<NodeId> =
-            self.widgets.iter().chain(self.runs.keys()).copied().chain([WINDOW]).collect();
+            self.widgets.iter().chain(self.runs.keys()).copied().chain([WINDOW, SAID]).collect();
         self.sent.retain(|id, _| kept.contains(id));
         if !whole && changed.is_empty() && focus == self.focus {
             return None;
@@ -140,6 +161,12 @@ impl Adapter {
             tree_id: TreeId::ROOT,
             focus,
         })
+    }
+
+    /// Has the reader say `words`, after what it is saying or over it, as
+    /// `politeness` says.
+    pub(crate) fn say(&mut self, words: String, politeness: Politeness) {
+        self.said = Some((words, politeness));
     }
 
     /// Makes AccessKit's nodes of `node`, its text's runs and the nodes

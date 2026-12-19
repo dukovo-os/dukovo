@@ -682,8 +682,8 @@ _target/userspace/_).
 	verifiers (ADR 0536), of the boot manager's readers (ADR 0960), of
 	Secure Boot's signatures (ADR 0966), of linuxd's netlink requests
 	(ADR 0621), of Hull's seccomp profiles (ADR 0637), of DukUI's
-	pictures (ADR 1051), of the system's font index and of DukUI's message
-	formatting, in
+	pictures (ADR 1051), of the system's font index, of DukUI's message
+	formatting and of its shortcuts, in
 	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
@@ -694,9 +694,10 @@ _target/userspace/_).
 	*linuxd-netlink* (linuxd's netlink request parser),
 	*seccomp-profile* (Hull's seccomp profile compiler),
 	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB),
-	*font-index* (the index of the system's fonts that text is set in)
-	and *fluent-args* (a Fluent file and the arguments a DukUI message is
-	formatted with).
+	*font-index* (the index of the system's fonts that text is set in),
+	*fluent-args* (a Fluent file and the arguments a DukUI message is
+	formatted with) and *shortcut-parse* (a command's shortcut or two-chord
+	sequence, as an app writes it).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads

@@ -30,12 +30,14 @@
 pub(crate) mod access;
 mod adapter;
 pub(crate) mod env;
+pub(crate) mod focus;
 mod hit;
 pub(crate) mod paint;
 pub(crate) mod pass;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use accesskit::{Action as Asks, ActionData, ActionRequest, NodeId, TreeUpdate};
@@ -44,7 +46,8 @@ use dukui_render::geometry::{self, Point, Rect, Size};
 use dukui_render::scene::Scene;
 use dukui_tokens::Token;
 
-use crate::access::Action;
+use crate::access::{Action, Politeness};
+use crate::access_keys::AccessKey;
 use crate::element::{Act, Kind, Node};
 use crate::layout::Layers;
 use crate::modifiers::Modifiers;
@@ -55,6 +58,7 @@ use crate::widget::{BuildCx, Constraints, Dirty, Event, EventCx, Handled, Loop, 
 use access::{AccessNode, Numbers};
 use adapter::Adapter;
 use env::{CommandStates, Env, Inherited};
+use focus::Focus;
 use pass::Pass;
 
 /// A window's widgets.
@@ -68,14 +72,17 @@ pub(crate) struct WindowTree {
     size: Size,
     /// The number of the last layout pass.
     pass: u64,
-    /// The path of the widget with the keyboard's focus.
-    focus: Option<Vec<usize>>,
+    /// The keyboard's focus.
+    focus: focus::Held,
     /// The paths of the widgets the pointer was last over, the deepest
     /// first.
     hover: Vec<Vec<usize>>,
     /// The numbers its widgets' accessibility nodes take.
     numbers: Numbers,
     adapter: Adapter,
+    /// What the window had the reader say, which a test reads back.
+    #[cfg(feature = "testing")]
+    said: Vec<(String, Politeness)>,
     /// What changed of the window's pixels since its last paint.
     damage: Damage,
 }
@@ -108,10 +115,12 @@ impl WindowTree {
             view: None,
             size: Size::default(),
             pass: 0,
-            focus: None,
+            focus: focus::Held::default(),
             hover: Vec::new(),
             numbers: Numbers::new(),
             adapter: Adapter::new(),
+            #[cfg(feature = "testing")]
+            said: Vec::new(),
             damage: Damage::All,
         }
     }
@@ -136,6 +145,28 @@ impl WindowTree {
     /// when the next view is shown.
     pub(crate) fn set_command_states(&mut self, states: CommandStates) {
         self.env.set_command_states(states);
+    }
+
+    /// Gives the buttons the access keys the window's buttons were
+    /// assigned, and paints again the buttons at `paths` when they show.
+    pub(crate) fn set_access_keys(
+        &mut self,
+        keys: HashMap<&'static str, AccessKey>,
+        paths: &[Vec<usize>],
+    ) {
+        self.env.set_access_keys(keys);
+        if self.env.access_keys_shown() {
+            paths.iter().for_each(|path| self.damage_path(path.clone()));
+        }
+    }
+
+    /// Shows the access keys, underlined in the buttons at `paths`, while
+    /// Alt is held.
+    pub(crate) fn show_access_keys(&mut self, shown: bool, paths: &[Vec<usize>]) {
+        if self.env.access_keys_shown() != shown {
+            self.env.set_access_keys_shown(shown);
+            paths.iter().for_each(|path| self.damage_path(path.clone()));
+        }
     }
 
     /// The environment the widgets read.
@@ -165,11 +196,13 @@ impl WindowTree {
         self.root.as_ref().is_some_and(|root| root.dirty.paint)
     }
 
-    /// Lays the window out at `size` logical pixels.
-    pub(crate) fn layout(&mut self, size: Size) {
-        let Some(root) = &mut self.root else { return };
+    /// Lays the window out at `size` logical pixels. Returns whether it
+    /// was laid out anew, as after a change or at another size, which may
+    /// show other nodes.
+    pub(crate) fn layout(&mut self, size: Size) -> bool {
+        let Some(root) = &mut self.root else { return false };
         if !root.dirty.layout && size == self.size {
-            return;
+            return false;
         }
         self.size = size;
         self.pass += 1;
@@ -181,6 +214,7 @@ impl WindowTree {
         root.laid.relative = place;
         root.laid.placed = true;
         pass::settle(root, place, self.env.device_scale(), self.env.direction);
+        true
     }
 
     /// Records the window, its ground and its widgets, into a scene at the
@@ -190,8 +224,14 @@ impl WindowTree {
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
         painter.fill(&window, paint::color(self.env.tokens().color(Token::Background)));
+        let ring = match (&self.root, self.focus()) {
+            (Some(root), Some(path)) if self.ring_shown() => {
+                focus::node_at(root, path).map(|node| node.serial)
+            }
+            _ => None,
+        };
         if let Some(root) = &mut self.root {
-            let walk = paint::PaintWalk { env: &self.env };
+            let walk = paint::PaintWalk { env: &self.env, ring };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
             clear(root, |dirty| dirty.paint = false);
         }
@@ -228,6 +268,47 @@ impl WindowTree {
         found
     }
 
+    /// The widgets a touch at `point` is for, the deepest first: those
+    /// under it, unless a control's touch target holds the point, 40 by
+    /// 40 logical pixels around its center and never smaller than the
+    /// control, where a finger's touch lands (section 16.3); where two
+    /// targets meet, the control whose center is nearer wins. Returns them
+    /// with the place the touch lands on: the control's center when its
+    /// target took a touch beside it.
+    pub(crate) fn hit_touch(&self, point: Point) -> (Vec<Vec<usize>>, Point) {
+        let Some(root) = &self.root else { return (Vec::new(), point) };
+        let mut nearest: Option<(f64, Point)> = None;
+        focus::walk(root, &mut Vec::new(), &mut |node, path| {
+            if focus::focusable(node) != Focus::Stop {
+                return;
+            }
+            let Some(place) = window_place(root, path) else { return };
+            let center = place.center();
+            let half =
+                (place.width().max(TOUCH_TARGET) / 2.0, place.height().max(TOUCH_TARGET) / 2.0);
+            let (dx, dy) = ((point.x - center.x).abs(), (point.y - center.y).abs());
+            if dx > half.0 || dy > half.1 {
+                return;
+            }
+            let distance = dx.hypot(dy);
+            if nearest.is_none_or(|(kept, _)| distance < kept) {
+                nearest = Some((distance, center));
+            }
+        });
+        let under = self.hit(point);
+        match nearest {
+            // A touch on a control lands on it, as a click does.
+            Some(_) if under.iter().any(|path| self.takes_focus(path)) => (under, point),
+            Some((_, center)) => (self.hit(center), center),
+            None => (under, point),
+        }
+    }
+
+    /// Whether the widget at `path` takes the keyboard's focus.
+    fn takes_focus(&self, path: &[usize]) -> bool {
+        self.node(path).is_some_and(|node| focus::focusable(node) == Focus::Stop)
+    }
+
     /// Sends `event` to the widget it is for and up through the widgets
     /// above it until one handles it: a pointer's and a scroll's to the
     /// widgets under the pointer, a key's and an action's to the focus.
@@ -238,7 +319,7 @@ impl WindowTree {
     pub(crate) fn event(&mut self, event: &Event) -> Dispatched {
         let chain = match event.position() {
             Some(point) => self.hit(point),
-            None => self.focus.as_deref().map_or_else(Vec::new, above),
+            None => self.focus.path.as_deref().map_or_else(Vec::new, above),
         };
         let mut left = Dispatched::default();
         if matches!(event, Event::Pointer(_)) {
@@ -264,6 +345,10 @@ impl WindowTree {
         let Some(path) = self.path_of(node).filter(|_| self.adapter.takes(node, &action)) else {
             return Dispatched::default();
         };
+        if action == Action::Focus {
+            // The reader's focus is the keyboard's (section 17.1).
+            self.focus_within(&path);
+        }
         let chain = above(&path);
         self.deliver(&chain, &Event::Action(action))
     }
@@ -357,11 +442,6 @@ impl WindowTree {
         Dispatched { handled: offered.is_some(), sent: offered.into_iter().collect(), cursor: None }
     }
 
-    /// Gives the keyboard's focus to the widget at `path`.
-    pub(crate) fn set_focus(&mut self, path: Option<Vec<usize>>) {
-        self.focus = path;
-    }
-
     /// Each widget's accessibility node, with its bounds and children.
     /// Bounds and text runs are in the window's points, as
     /// dukovo-accessibility(7) and the test driver read them: logical
@@ -404,8 +484,23 @@ impl WindowTree {
     /// first time, and then what changed, or none when nothing did.
     pub(crate) fn access(&mut self, title: &str) -> Option<TreeUpdate> {
         let nodes = self.access_nodes();
-        let focus = self.focus.as_deref().and_then(|path| focused(&nodes, path));
+        let focus = self.focus.path.as_deref().and_then(|path| focused(&nodes, path));
         self.adapter.update(&nodes, title, focus, &self.env)
+    }
+
+    /// Has the screen reader say `words`: why a key's command cannot run,
+    /// or what an app announced.
+    pub(crate) fn say(&mut self, words: String, politeness: Politeness) {
+        #[cfg(feature = "testing")]
+        self.said.push((words.clone(), politeness));
+        self.adapter.say(words, politeness);
+    }
+
+    /// Everything the window had the screen reader say, in order, with how
+    /// soon.
+    #[cfg(feature = "testing")]
+    pub(crate) fn said(&self) -> &[(String, Politeness)] {
+        &self.said
     }
 
     /// A screen reader begins to listen: the next update holds the whole
@@ -421,6 +516,51 @@ impl WindowTree {
             node = node.children.get(index)?;
         }
         Some(node)
+    }
+
+    /// The numbers the screen reader knows the widgets by that the
+    /// keyboard's focus can land on, in view order, which is the focus
+    /// order.
+    #[cfg(feature = "testing")]
+    pub(crate) fn focusable_numbers(&self) -> Vec<u32> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| {
+                if focus::focusable(node) != focus::Focus::None
+                    && let Some(id) = node.access_id
+                {
+                    found.push(id);
+                }
+            });
+        }
+        found
+    }
+
+    /// For each widget whose element carries `.accessible_name`: its
+    /// number, the name it was given, and the label its widget shows, as
+    /// the person reads them.
+    #[cfg(feature = "testing")]
+    pub(crate) fn given_names(&self) -> Vec<(u32, String, String)> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| {
+                let (Some(id), Some(given), Some(widget)) =
+                    (node.access_id, &node.modifiers.accessible_name, &node.state)
+                else {
+                    return;
+                };
+                let mut written = crate::access::Node::default();
+                widget
+                    .accessibility(&crate::widget::AccessCx { bounds: node.content }, &mut written);
+                if written.reads_content() {
+                    return;
+                }
+                if let Some(shown) = written.name() {
+                    found.push((id, self.env.text(given), self.env.text(shown)));
+                }
+            });
+        }
+        found
     }
 
     /// Sends `event` to the widgets of `chain` in turn, the first first,
@@ -478,6 +618,19 @@ impl WindowTree {
             paths.push(path.to_vec());
         }
         handled
+    }
+
+    /// Marks the widget at `path` to be painted again where it is, as when
+    /// the focus ring comes to it or leaves it.
+    pub(crate) fn damage_path(&mut self, path: Vec<usize>) {
+        let Some(root) = &mut self.root else { return };
+        if focus::node_at(root, &path).is_none() {
+            return;
+        }
+        mark_path(root, &path, Dirty { layout: false, paint: true, access: false });
+        if let Damage::Widgets(paths) = &mut self.damage {
+            paths.push(path);
+        }
     }
 
     /// `point`, in the window, from the top-left corner of the content of
@@ -611,6 +764,10 @@ fn same_offers(kept: &[Act], offered: &[Act]) -> bool {
     kept.len() == offered.len()
         && kept.iter().zip(offered).all(|(kept, offered)| kept.command.same(&*offered.command))
 }
+
+/// The least width and height of a control's touch target, in logical
+/// pixels (section 16.3).
+const TOUCH_TARGET: f64 = 40.0;
 
 /// How far past a widget's place a change of its look may draw, in logical
 /// pixels: the spec's 2 px focus ring and its gap, and antialiasing.

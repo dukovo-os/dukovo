@@ -143,6 +143,15 @@ pub enum Role {
     GpuView,
 }
 
+/// How soon the screen reader says what it is given (section 17.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Politeness {
+    /// After the reader finishes what it is saying.
+    Polite,
+    /// At once, over what it is saying: for errors.
+    Assertive,
+}
+
 /// What the screen reader may ask an element to do (section 22.3).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]

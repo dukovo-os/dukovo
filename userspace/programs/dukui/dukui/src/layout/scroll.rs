@@ -228,8 +228,8 @@ impl Widget for ScrollWidget {
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         let Event::Scroll(scroll) = event else { return Handled::No };
-        if scroll.steps() == self.touchpad {
-            self.touchpad = !scroll.steps();
+        if scroll.precise() != self.touchpad {
+            self.touchpad = scroll.precise();
             cx.relayout();
         }
         let mut delta = scroll.delta();

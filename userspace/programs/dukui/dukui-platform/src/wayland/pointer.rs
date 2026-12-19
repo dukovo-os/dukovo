@@ -186,8 +186,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
                 told.pointer.at = (surface_x, surface_y);
                 (PointerKind::Move, told.pointer.time_of(time))
             }
-            wl_pointer::Event::Button { time, button, state, .. } => {
+            wl_pointer::Event::Button { serial, time, button, state } => {
                 let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                if pressed {
+                    told.note_input(serial);
+                }
                 let kind = PointerKind::Button { button: button_of(button), pressed };
                 (kind, told.pointer.time_of(time))
             }

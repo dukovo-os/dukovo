@@ -545,6 +545,37 @@ fields = [{ name = "id", type = "note-id" }, { name = "title", type = "string" }
     }
 
     #[test]
+    fn the_keys_a_command_asks_for_and_its_bridge_flag_are_recorded() {
+        let mut group = note_group();
+        group.commands = vec![CommandSchema {
+            flags: vec!["bridge"],
+            shortcuts: vec!["Ctrl+K Ctrl+C".into()],
+            global_shortcut: Some("Ctrl+Alt+Space".into()),
+            gamepad: vec!["North".into(), "LeftShoulder+West".into()],
+            binds: vec!["Ctrl+1".into()],
+            ..command("talk")
+        }];
+        let text = render(&group, &[]);
+        let table: toml::Table = text.parse().expect("the file is TOML");
+        let talk = &table["commands"]["talk"];
+        assert_eq!(talk["flags"].as_array().map(Vec::len), Some(1));
+        assert_eq!(talk["flags"][0].as_str(), Some("bridge"));
+        assert_eq!(talk["shortcut"][0].as_str(), Some("Ctrl+K Ctrl+C"));
+        assert_eq!(talk["global-shortcut"].as_str(), Some("Ctrl+Alt+Space"));
+        assert_eq!(talk["gamepad"][1].as_str(), Some("LeftShoulder+West"));
+        assert_eq!(talk["bind"][0].as_str(), Some("Ctrl+1"));
+        let section =
+            text.split("[commands.talk]").nth(1).and_then(|rest| rest.split("\n\n").next());
+        let keys: Vec<&str> = section
+            .expect("the command has a table")
+            .lines()
+            .filter_map(|line| line.split_once(" = ").map(|(key, _)| key))
+            .filter(|key| ["flags", "shortcut", "global-shortcut", "gamepad", "bind"].contains(key))
+            .collect();
+        assert_eq!(keys, ["flags", "shortcut", "global-shortcut", "gamepad", "bind"]);
+    }
+
+    #[test]
     fn a_type_an_earlier_file_uses_is_left_out() {
         let mut group = note_group();
         group.prefix = "notes".into();

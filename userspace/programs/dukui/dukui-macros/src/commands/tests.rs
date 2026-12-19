@@ -32,6 +32,11 @@ note-save = Save
 note-reply = Reply
 note-zoom = Zoom
 note-redo = Redo
+note-comment = Comment
+note-uncomment = Uncomment
+note-record = Record
+note-sort = Sort
+note-open = Open
 ";
 
 fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
@@ -682,6 +687,238 @@ fn a_shortcut_of_a_character_with_no_case_clashes_with_or_without_shift() {
         }
     })
     .unwrap();
+}
+
+#[test]
+fn a_sequence_of_two_chords_reads_and_three_are_refused() {
+    derive(&parse_quote! {
+        enum NoteCommand {
+            /// Comments.
+            #[command(shortcut = "Ctrl+K Ctrl+C", bind("Ctrl+K Ctrl+0", 0.0))]
+            Zoom(f64),
+        }
+    })
+    .unwrap();
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Comments.
+            #[command(shortcut = "Ctrl+K Ctrl+C Ctrl+D")]
+            Save,
+        }
+    });
+    assert_eq!(
+        error,
+        "Shortcut `Ctrl+K Ctrl+C Ctrl+D` presses 3 chords one after another; a sequence has two."
+    );
+}
+
+#[test]
+fn a_sequence_clashes_with_an_equal_one_and_with_a_whole_shortcut_of_its_first_chord() {
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Saves.
+            #[command(shortcut = "Ctrl+K Ctrl+C")]
+            Save,
+            /// Replies.
+            #[command(shortcut = "ctrl+k ctrl+c")]
+            Reply,
+        }
+    });
+    assert_eq!(
+        error,
+        "Shortcut `ctrl+k ctrl+c` is used by both `NoteCommand::Save` and `NoteCommand::Reply`."
+    );
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Saves.
+            #[command(shortcut = "Ctrl+K")]
+            Save,
+            /// Replies.
+            #[command(shortcut = "Ctrl+K Ctrl+C")]
+            Reply,
+        }
+    });
+    assert!(
+        error.starts_with("Shortcut `Ctrl+K Ctrl+C` of `NoteCommand::Reply` begins with `Ctrl+K`")
+    );
+    assert!(error.contains("whole shortcut of `NoteCommand::Save`"), "{error}");
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Replies.
+            #[command(shortcut = "Ctrl+K Ctrl+C")]
+            Reply,
+            /// Saves.
+            #[command(shortcut = "Ctrl+K")]
+            Save,
+        }
+    });
+    assert!(error.contains("first chord of a sequence of `NoteCommand::Reply`"), "{error}");
+    // Two sequences may share a first chord.
+    derive(&parse_quote! {
+        enum NoteCommand {
+            /// Comments.
+            #[command(shortcut = "Ctrl+K Ctrl+C")]
+            Comment,
+            /// Uncomments.
+            #[command(shortcut = "Ctrl+K Ctrl+U")]
+            Uncomment,
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_global_shortcut_is_one_chord_with_a_modifier_that_the_system_does_not_take_for_every_app() {
+    let refused = |written: &str| {
+        refusal(&parse_quote! {
+            #[commands(model = Library)]
+            enum NoteCommand {
+                /// Records.
+                #[command(global_shortcut = #written)]
+                Record,
+            }
+        })
+    };
+    let error = refused("F9");
+    assert!(error.contains("holds none of Ctrl, Alt or Super"), "{error}");
+    assert!(error.contains("taken from every app"), "{error}");
+    assert!(refused("Shift+F9").contains("holds none of Ctrl, Alt or Super"));
+    assert!(refused("Ctrl+Alt+K Ctrl+C").contains("is a sequence of two chords"));
+    assert!(refused("Ctrl+Alt+Foo").contains("names no key"));
+    for written in ["Ctrl+Alt+Space", "Super+R", "Alt+F9"] {
+        derive(&parse_quote! {
+            #[commands(model = Library)]
+            enum NoteCommand {
+                /// Records.
+                #[command(global_shortcut = #written)]
+                Record,
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_gamepad_button_is_one_of_the_standard_layout_that_no_window_keeps() {
+    let refused = |written: &str| {
+        refusal(&parse_quote! {
+            enum NoteCommand {
+                /// Saves.
+                #[command(gamepad = #written)]
+                Save,
+            }
+        })
+    };
+    assert!(refused("Cross").contains("`Cross`, which is no button of the standard layout"));
+    assert!(refused("South").contains("does the same in every app"));
+    assert!(refused("DpadUp").contains("does the same in every app"));
+    assert!(refused("LeftShoulder").contains("a shoulder or a trigger alone"));
+    assert!(refused("South+West").contains("only a shoulder or a trigger can be held"));
+    assert!(refused("North+West").contains("only a shoulder or a trigger can be held"));
+    assert!(refused("LeftShoulder+South").contains("does the same in every app"));
+    assert!(refused("LeftShoulder+West+North").contains("more than two buttons"));
+    for written in ["North", "LeftShoulder+West", "RightTrigger+RightStick", "Misc", "Touchpad"] {
+        let accepted: syn::DeriveInput = parse_quote! {
+            enum NoteCommand {
+                /// Saves.
+                #[command(gamepad = #written)]
+                Save,
+            }
+        };
+        assert!(derive(&accepted).is_ok(), "{written}");
+    }
+}
+
+#[test]
+fn two_commands_cannot_share_a_gamepad_button() {
+    let error = refusal(&parse_quote! {
+        enum NoteCommand {
+            /// Saves.
+            #[command(gamepad = ["North", "West"])]
+            Save,
+            /// Replies.
+            #[command(gamepad = "LeftShoulder+West")]
+            Reply,
+            /// Zooms.
+            #[command(gamepad = "North")]
+            Zoom,
+        }
+    });
+    assert_eq!(
+        error,
+        "Gamepad binding `North` is used by both `NoteCommand::Save` and `NoteCommand::Zoom`."
+    );
+}
+
+#[test]
+fn the_generated_attributes_carry_the_global_shortcut_and_the_buttons() {
+    let tokens = derive(&parse_quote! {
+        #[commands(model = Library)]
+        enum NoteCommand {
+            /// Records.
+            #[command(global_shortcut = "Ctrl+Alt+R", gamepad = ["North", "LeftShoulder+West"])]
+            Record,
+        }
+    })
+    .unwrap()
+    .to_string()
+    .replace(' ', "");
+    for expected in
+        [r#".global_shortcut("Ctrl+Alt+R")"#, r#".gamepad(&["North","LeftShoulder+West"])"#]
+    {
+        assert!(tokens.contains(expected), "no `{expected}` in {tokens}");
+    }
+}
+
+#[test]
+fn keyed_is_written_for_the_commands_a_key_reaches_and_for_no_other() {
+    let tokens = derive(&parse_quote! {
+        enum NoteCommand {
+            /// Saves.
+            #[command(shortcut = "Ctrl+S")]
+            Save,
+            /// Deletes.
+            #[command(standard = Delete)]
+            Remove,
+            /// Zooms.
+            #[command(bind("Ctrl+0", 1.0))]
+            Zoom(f64),
+            /// Sorts, for a note.
+            #[command(bind("Ctrl+1", Order::Newest))]
+            Sort { note: u64, #[value] order: Order },
+            /// Opens.
+            Open(u64),
+            /// Restores.
+            #[command(internal)]
+            Restore(Vec<u8>),
+        }
+    })
+    .unwrap()
+    .to_string()
+    .replace(' ', "");
+    for expected in [
+        r#"keys:&["Ctrl+S"],make:::dukui::__private::KeyedMake::Whole(NoteCommand::Save)"#,
+        r"keys:&[],make:::dukui::__private::KeyedMake::Whole(NoteCommand::Remove)",
+        r#"keys:&["Ctrl+0"],make:::dukui::__private::KeyedMake::Whole(NoteCommand::Zoom(1.0))"#,
+        r#"::dukui::__private::KeyedMake::Rebind{id:"note.sort",rebind:|command:NoteCommand|"#,
+        "letvalue:Order=Order::Newest;::dukui::SetsValue::with_value(command,value)",
+    ] {
+        assert!(tokens.contains(expected), "no `{expected}` in {tokens}");
+    }
+    assert_eq!(tokens.matches("::dukui::__private::Keyed{").count(), 4, "{tokens}");
+}
+
+#[test]
+fn a_group_with_nothing_a_key_reaches_writes_no_keyed() {
+    let tokens = derive(&parse_quote! {
+        enum NoteCommand {
+            /// Opens.
+            Open(u64),
+        }
+    })
+    .unwrap()
+    .to_string();
+    assert!(!tokens.contains("fn keyed"), "{tokens}");
 }
 
 #[test]

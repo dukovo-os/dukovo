@@ -21,7 +21,7 @@ person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
 neither has is as built. Neither file has to be there.
 
-Each is one JSON object of thirteen groups, and in the person's own file a
+Each is one JSON object of fourteen groups, and in the person's own file a
 command (*AT SIGN-IN*):
 
 ```
@@ -585,6 +585,32 @@ A value that is not a whole number of seconds from 0 to 86400, or that is
 not *true* or *false*, is said as a mistake (*MISTAKES*) and the key is as
 it was before it.
 
+# GLOBAL SHORTCUTS
+
+What the person answered when an app proposed a key that works from
+anywhere (*windowd*(1), *GLOBAL SHORTCUTS*, *dukovo-global-shortcuts*(7)),
+kept for the app's bundle ID. It is not in the example above, as the
+desktop writes it when the person answers a card and a person seldom
+writes it:
+
+```
+"global_shortcuts": {
+  "org.example.chat": {"mute": "Ctrl+Alt+M", "quick-note": ""}
+}
+```
+
+*global_shortcuts.<bundle>.<command>*
+	The key the person allowed for the command whose ID the app
+	proposed it by, written as modifiers and a key (_Ctrl+Alt+M_), or
+	the empty string when the person did not allow a shortcut for it.
+	A command with no key here is asked of the person when its app
+	proposes it. The key the person chose in place of the proposed one
+	is written the same way, and the app is told of it as the answer.
+
+A value that is not a string, or that is not a key a shortcut can be
+(one chord with Ctrl, Alt or Super), is said as a mistake (*MISTAKES*)
+and the command is asked of the person again.
+
 # AT SIGN-IN
 
 *at_sign_in*
@@ -663,4 +689,5 @@ _~/.config/windowd/pointers/_, _/system/resources/pointers/_
 
 *desktop*(1), *windowd*(1), *windowd-theme*(5), *windowd-pointers*(5),
 *notify-send*(1), *reader*(1),
-*notifyd*(8), *desktop-reader*(8), *dukovo-look*(7)
+*notifyd*(8), *desktop-reader*(8), *dukovo-look*(7),
+*dukovo-global-shortcuts*(7)

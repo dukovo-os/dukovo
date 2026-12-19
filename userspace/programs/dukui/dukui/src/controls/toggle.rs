@@ -33,7 +33,8 @@ use crate::command::{Commands, SetsValue, Uses, label_message};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::{Paint, Painter};
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
+    Widget,
 };
 use crate::window_tree::env::Env;
 
@@ -117,8 +118,8 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Toggle<C, G> {
         let route = C::route();
         let kind = ToggleKind {
             value: self.value,
-            shown: Act { command: Rc::new(self.command), route },
-            change: Act { command: Rc::new(self.other), route },
+            shown: Act::new(Rc::new(self.command), route),
+            change: Act::new(Rc::new(self.other), route),
             look: self.look,
         };
         let children = self.content.into_iter().map(Element::from_rc).collect();
@@ -275,13 +276,17 @@ impl Widget for ToggleWidget {
         });
     }
 
+    fn focus(&self) -> Focus {
+        if self.shown.available { Focus::Stop } else { Focus::None }
+    }
+
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
         if touched.changed {
             cx.repaint();
         }
         if touched.activated && self.shown.available {
-            cx.send(self.kind.change.clone());
+            cx.send_edit(self.kind.change.clone());
         }
         Handled::Yes
     }

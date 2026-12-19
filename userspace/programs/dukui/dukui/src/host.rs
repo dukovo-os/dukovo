@@ -28,9 +28,11 @@
 //! render thread's frame timeline beside `plan`.
 
 mod input;
+mod keys;
 mod look;
+mod palette;
 mod plan;
-pub(crate) mod shortcut;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 
@@ -41,8 +43,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    CursorShape, Event, EventLoop, Look, Platform, PlatformError, Size, WindowId, WindowOptions,
-    WindowState,
+    CursorShape, Event, EventLoop, Look, Platform, PlatformError, PointerKind, Size, WindowId,
+    WindowOptions, WindowState,
 };
 use dukui_render::damage::Damage;
 use dukui_render::geometry::{self, Rect};
@@ -51,8 +53,11 @@ use dukui_render::scene::Scene;
 use dukui_render::tiles::PixelRect;
 
 use crate::CommandState;
+use crate::access::Politeness;
 use crate::app;
 use crate::element::{Act, Kind, Node};
+#[cfg(feature = "testing")]
+use crate::feedback::Feedback;
 use crate::ids::InstanceId;
 use crate::log;
 #[cfg(feature = "testing")]
@@ -105,6 +110,12 @@ pub(crate) struct WindowHost<P: Platform> {
     /// Whether a screen reader listens to the window's tree.
     reader: bool,
     pointer: input::Pointer,
+    keys: keys::Keys,
+    /// The command palette and the shortcuts window, while one is open.
+    palette: palette::Palette,
+    /// The focus is placed once the view next lays out: on the first stop
+    /// when this is true, as the window first shows.
+    focus_due: Option<bool>,
     render: RenderThread,
     /// What the render thread reported, which the UI thread reads.
     reports: Arc<Mutex<Vec<Report>>>,
@@ -125,6 +136,10 @@ pub(crate) struct WindowHost<P: Platform> {
     /// built, by which `TestApp` times it.
     #[cfg(feature = "testing")]
     last_frame: Option<(Arc<Scene>, (u64, u64))>,
+    /// The sounds and haptics the app asked for, in order, which
+    /// `TestApp` reads.
+    #[cfg(feature = "testing")]
+    feedback: Vec<Feedback>,
 }
 
 impl<P: Platform> WindowHost<P> {
@@ -140,7 +155,7 @@ impl<P: Platform> WindowHost<P> {
     /// the render thread or the loop's pipe cannot be made.
     pub(crate) fn open(
         mut platform: P,
-        runtime: Runtime,
+        mut runtime: Runtime,
         root: InstanceId,
         options: WindowOptions,
         mut shared: Shared,
@@ -157,6 +172,7 @@ impl<P: Platform> WindowHost<P> {
             RenderThread::start(platform.presenter()?, Box::new(tell))?
         };
         runtime.wake_with(event_loop.waker());
+        runtime.attach_clipboard(platform.clipboard());
         let size = if options.size == Size::default() { DEFAULT_SIZE } else { options.size };
         let title = options.title.clone();
         let id = platform.open(&WindowOptions { size, ..options })?;
@@ -183,6 +199,9 @@ impl<P: Platform> WindowHost<P> {
             title,
             reader: false,
             pointer: input::Pointer::default(),
+            keys: keys::Keys::default(),
+            palette: palette::Palette::default(),
+            focus_due: None,
             render,
             reports,
             planner: Planner::default(),
@@ -194,6 +213,8 @@ impl<P: Platform> WindowHost<P> {
             direction: None,
             #[cfg(feature = "testing")]
             last_frame: None,
+            #[cfg(feature = "testing")]
+            feedback: Vec::new(),
         };
         let ran = host.runtime.run_batch();
         host.show_view(ran);
@@ -209,10 +230,14 @@ impl<P: Platform> WindowHost<P> {
     pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
         while self.open {
             let now = (self.clock)();
-            let timer = self.due.map(|due| {
-                let left = Duration::from_nanos(due.saturating_sub(now));
-                self.event_loop.at(Instant::now() + left)
-            });
+            let frame = self.due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
+            // The loop wakes for the copy that expires, which is taken
+            // off the clipboard by the next batch.
+            let left = match (frame, self.runtime.clipboard_expires_in()) {
+                (Some(frame), Some(expiry)) => Some(frame.min(expiry)),
+                (one, other) => one.or(other),
+            };
+            let timer = left.map(|left| self.event_loop.at(Instant::now() + left));
             self.event_loop.wait_with(&mut self.platform, &mut [])?;
             if let Some(timer) = timer {
                 self.event_loop.cancel(timer);
@@ -259,6 +284,15 @@ impl<P: Platform> WindowHost<P> {
 
     /// Handles one of the platform's events for the window.
     fn handle(&mut self, event: Event) {
+        let focus = self.tree.focus().map(<[usize]>::to_vec);
+        self.handle_event(event);
+        if self.tree.focus() != focus.as_deref() {
+            // A change of focus ends a run of edits (section 9.10).
+            self.runtime.end_run();
+        }
+    }
+
+    fn handle_event(&mut self, event: Event) {
         match event {
             Event::Look(look) => {
                 self.look = look;
@@ -270,14 +304,23 @@ impl<P: Platform> WindowHost<P> {
             Event::Close(_) => self.close(),
             Event::Key(key) => {
                 self.input.get_or_insert(nanos(key.time));
+                if key.pressed {
+                    self.runtime.person_input();
+                }
                 self.key(&key);
             }
             Event::Pointer(pointer) => {
                 self.input.get_or_insert(nanos(pointer.time));
+                if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }) {
+                    self.runtime.person_input();
+                }
                 self.pointer(&pointer);
             }
+            Event::Clipboard(mimes) => self.runtime.clipboard_changed(mimes),
+            Event::Shortcut(told) => self.global_shortcut(told),
             Event::Timing { timing, .. } => {
                 self.planner.timed(&timing);
+                self.pointer.lead = timing.lead;
                 self.render.note(Note::Timing(self.id, timing));
             }
             Event::TreeWanted { wanted, .. } => {
@@ -287,17 +330,17 @@ impl<P: Platform> WindowHost<P> {
                 }
             }
             Event::Act { request, .. } => {
+                self.runtime.person_input();
                 self.lay_out();
                 let dispatched = self.tree.perform(&request);
                 self.send(&dispatched.sent);
             }
             Event::AboutToShow(_) => self.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => self.render.note(Note::ShowCanceled(self.id)),
-            // The window's having the keyboard changes nothing it shows
-            // until the focus ring and `on_window_focus_change` (PR 3a);
-            // the frames' presentation and buffers go to the render
+            // The frames' presentation and buffers go to the render
             // thread, which took the presenter.
-            Event::Focus { .. }
+            Event::Focus { focused: false, .. } => self.keyboard_left(),
+            Event::Focus { focused: true, .. }
             | Event::Presented { .. }
             | Event::Discarded { .. }
             | Event::Free(_) => {}
@@ -348,6 +391,9 @@ impl<P: Platform> WindowHost<P> {
         }
         env.set_command_states(answers(&self.states));
         self.tree.set_env(env);
+        // The new environment has no access keys, and the labels they
+        // come from may read differently in the person's languages.
+        self.keys.access_due = true;
         self.retitle();
     }
 
@@ -380,19 +426,35 @@ impl<P: Platform> WindowHost<P> {
     /// The commands are asked only when a component was viewed or a
     /// batch `ran` something, as nothing else changes their answers.
     fn show_view(&mut self, ran: bool) {
+        self.propose_shortcuts();
+        // The speakers and the haptic actuators play these from Phases 32
+        // and 31; until then a test is the only one that reads them.
+        let feedback = self.runtime.take_feedback();
+        #[cfg(feature = "testing")]
+        self.feedback.extend(feedback);
+        #[cfg(not(feature = "testing"))]
+        drop(feedback);
+        for text in self.runtime.take_announcements(self.root) {
+            let words = self.tree.env().text(&text);
+            self.tree.say(words, Politeness::Polite);
+        }
         let taken = self.runtime.take_window_view(self.root);
         if taken.is_none() && !ran {
             return;
         }
-        let Some(view) = taken.clone().or_else(|| self.view.clone()) else { return };
-        let states = self.ask_states(&view);
+        let Some(app) = taken.clone().or_else(|| self.app_view()) else { return };
+        let states = self.ask_states(&app);
         if taken.is_none() && same_states(&states, &self.states) {
             return;
         }
         self.states = Rc::new(states);
         self.tree.set_command_states(answers(&self.states));
+        let view = self.frame(&app);
         self.tree.show(&view);
+        self.keys.access_due = true;
+        let first = self.view.is_none();
         self.view = Some(view);
+        self.focus_due = Some(self.focus_due.unwrap_or(false) || first);
     }
 
     /// What `command_state` answers now for each command `view` holds.
@@ -411,7 +473,20 @@ impl<P: Platform> WindowHost<P> {
     fn lay_out(&mut self) {
         let text_size = self.tree.env().text_size;
         let logical = |points: u32| f64::from(points) / text_size;
-        self.tree.layout(geometry::Size::new(logical(self.size.width), logical(self.size.height)));
+        let relaid = self
+            .tree
+            .layout(geometry::Size::new(logical(self.size.width), logical(self.size.height)));
+        // What shows may have changed, and access keys go only to the
+        // buttons that show.
+        if (relaid || std::mem::take(&mut self.keys.access_due))
+            && let Some(view) = self.view.clone()
+        {
+            self.keys.access_due = false;
+            self.assign_access_keys(&view);
+        }
+        if let Some(first) = self.focus_due.take() {
+            self.place_focus(first);
+        }
     }
 
     /// The window's size in device pixels, if a frame of it can be drawn:
@@ -583,6 +658,12 @@ impl<P: Platform> WindowHost<P> {
     /// finished being built, on the frames' clock.
     pub(crate) fn last_built(&self) -> Option<(u64, u64)> {
         self.last_frame.as_ref().map(|(_, built)| *built)
+    }
+
+    /// The sounds and haptics the app asked for so far, in order.
+    #[cfg(feature = "testing")]
+    pub(crate) fn feedback(&self) -> &[Feedback] {
+        &self.feedback
     }
 
     /// Wakes the render thread to read its presenter: the platform with

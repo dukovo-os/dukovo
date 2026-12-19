@@ -1,0 +1,581 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Keys to a window (section 16.2). A key goes to the widgets on the
+//! focus path first, the focused one first; then to the shortcuts of the
+//! commands nearest the focus: those held on the focus path from the
+//! focused element out, then the rest of the window in view order, then
+//! the commands the components on the focus path and the models answer
+//! to with no offer; then to DukUI's own commands; then to the window,
+//! whose Tab and arrows move the focus.
+//!
+//! The nearest command a key reaches is the one it runs: when that one
+//! cannot run, the window says why, and the key goes no further, so a
+//! key never runs a command further from the focus than the person
+//! expects. The first chord of a sequence (`Ctrl+K Ctrl+C`) is kept until
+//! the next key, which only finishes a sequence.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform};
+
+use super::WindowHost;
+use crate::access::Politeness;
+use crate::access_keys;
+use crate::command::{AnyCommand, ErasedMake};
+use crate::element::{Act, Kind, Node};
+use crate::ids::{Address, InstanceId};
+use crate::key::ElementKey;
+use crate::keymap::{self, Keymap, Shortcut};
+use crate::runtime::Undone;
+use crate::widget::{Event, KeyCode, KeyEvent, KeySet};
+use crate::window_tree::WindowTree;
+use crate::window_tree::focus::Step;
+use crate::{CommandState, Origin, Text};
+
+/// The keyboard as a window sees it.
+#[derive(Debug, Default)]
+pub(super) struct Keys {
+    /// The keys held down.
+    down: KeySet,
+    /// The first chord of a sequence the person began.
+    pending: Option<Shortcut>,
+    /// The keys down that a sequence took, whose release no widget is
+    /// sent either, as none was sent their press.
+    taken: Vec<KeyCode>,
+    /// When the last key went, which a key canceled when the window lost
+    /// the keyboard is stamped with.
+    last: Duration,
+    /// Which keys reach which commands.
+    pub(super) keymap: Keymap,
+    /// The buttons' access keys: each with the path of the first button
+    /// of its command in the window's view that shows.
+    access: Vec<(char, Vec<usize>)>,
+    /// The view or the languages changed, so the access keys are given
+    /// again once the view is laid out.
+    pub(super) access_due: bool,
+}
+
+/// What a key reaches.
+pub(super) enum Reached {
+    /// A command held in the view, by the element at the path.
+    Act(Vec<usize>, Act),
+    /// A command a component or a model answers to with no offer, to it.
+    Keyed(Address, Box<dyn AnyCommand>),
+    /// One of DukUI's own.
+    Own(Own),
+}
+
+/// DukUI's own commands, which a key reaches when no command of the app
+/// takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Own {
+    Undo,
+    Redo,
+    Palette,
+    ShowShortcuts,
+    Quit,
+}
+
+impl Own {
+    const ALL: [(Own, &'static str); 5] = [
+        (Own::Undo, "edit.undo"),
+        (Own::Redo, "edit.redo"),
+        (Own::Palette, keymap::PALETTE),
+        (Own::ShowShortcuts, "app.show-shortcuts"),
+        (Own::Quit, "app.quit"),
+    ];
+
+    /// The ID of the command in the keymap.
+    pub(super) fn id(self) -> &'static str {
+        Own::ALL.iter().find(|(own, _)| *own == self).map_or("", |(_, id)| id)
+    }
+}
+
+/// A command a key may reach, with every sequence that reaches it.
+pub(super) struct Reachable {
+    pub(super) keys: Vec<Vec<Shortcut>>,
+    pub(super) reached: Reached,
+}
+
+impl<P: Platform> WindowHost<P> {
+    /// Sends `key` where section 16.2 says, and runs what it reaches.
+    pub(super) fn key(&mut self, key: &PlatformKey) {
+        self.lay_out();
+        self.keys.last = key.time;
+        let code = KeyCode::from_evdev(key.code);
+        if key.pressed {
+            self.keys.down.press(code);
+        } else {
+            self.keys.down.release(code);
+        }
+        let alt =
+            self.keys.down.contains(KeyCode::AltLeft) || self.keys.down.contains(KeyCode::AltRight);
+        let paths: Vec<Vec<usize>> =
+            self.keys.access.iter().map(|(_, path)| path.clone()).collect();
+        self.tree.show_access_keys(alt, &paths);
+        // A key a sequence took is its own until it comes up, the palette
+        // it may have opened notwithstanding: its repeats and its release
+        // go nowhere.
+        if let Some(at) = self.keys.taken.iter().position(|taken| *taken == code) {
+            if !key.pressed {
+                self.keys.taken.swap_remove(at);
+            }
+            return;
+        }
+        if self.palette_key(key) {
+            return;
+        }
+        let begins = key.pressed && !is_modifier(&key.key);
+        if begins && self.keys.pending.is_some() {
+            // The key after a sequence's first chord only finishes one. A
+            // repeat of the first chord, whose press the widgets were
+            // sent, is not taken.
+            self.shortcut(key);
+            if !key.repeat {
+                self.keys.taken.push(code);
+            }
+            return;
+        }
+        let dispatched = self.tree.event(&Event::from_platform_key(key, self.keys.down.clone()));
+        self.send(&dispatched.sent);
+        if dispatched.handled || !begins {
+            return;
+        }
+        self.tree.show_ring(true);
+        if !self.shortcut(key) && !self.access_key(key) {
+            self.window_key(key);
+        }
+    }
+
+    /// Gives each button of `view` the access key it shows, so no two
+    /// buttons of the window share one, and keeps which button each
+    /// presses. Two buttons of one command share the command's key.
+    pub(super) fn assign_access_keys(&mut self, view: &Node) {
+        let mut buttons = access_keys::buttons(view);
+        // A key never presses a button the person cannot see.
+        let tree = &self.tree;
+        buttons.retain(|(path, _)| (0..=path.len()).all(|depth| shown(tree, &path[..depth])));
+        let mut seen = Vec::new();
+        buttons.retain(|(_, act)| {
+            let new = !seen.contains(&act.command.id());
+            seen.push(act.command.id());
+            new
+        });
+        let env = self.tree.env();
+        let words: Vec<String> = buttons.iter().map(|(_, act)| env.label(&*act.command)).collect();
+        let written: Vec<Option<String>> = buttons
+            .iter()
+            .map(|(_, act)| env.command_attribute(&*act.command, "access-key"))
+            .collect();
+        let labels: Vec<access_keys::Label<'_>> = words
+            .iter()
+            .zip(&written)
+            .map(|(words, written)| access_keys::Label { words, written: written.as_deref() })
+            .collect();
+        let assigned = access_keys::assign(&labels);
+        let mut shown = HashMap::new();
+        self.keys.access.clear();
+        for ((path, act), key) in buttons.into_iter().zip(assigned) {
+            if let Some(key) = key {
+                self.keys.access.push((key.key, path));
+                shown.insert(act.command.id(), key);
+            }
+        }
+        let paths: Vec<Vec<usize>> =
+            self.keys.access.iter().map(|(_, path)| path.clone()).collect();
+        self.tree.set_access_keys(shown, &paths);
+    }
+
+    /// Presses the button whose access key `key` is, when Alt is held
+    /// with it alone, saying why when its command cannot run. Returns
+    /// whether the key was taken.
+    fn access_key(&mut self, key: &PlatformKey) -> bool {
+        let held = key.modifiers;
+        if !held.alt || held.control || held.logo || held.shift {
+            return false;
+        }
+        let typed = match &key.key {
+            Key::Character(typed) => typed.chars().next().or(key.latin),
+            _ => key.latin,
+        };
+        let Some(typed) = typed.map(|typed| typed.to_lowercase().next().unwrap_or(typed)) else {
+            return false;
+        };
+        let Some(path) =
+            self.keys.access.iter().find(|(key, _)| *key == typed).map(|(_, p)| p.clone())
+        else {
+            return false;
+        };
+        let Some(view) = self.view.clone() else { return false };
+        let Some(act) = node_at(&view, &path).and_then(|node| match &node.kind {
+            Kind::Widget(kind) => kind.command().cloned(),
+            Kind::Empty | Kind::Part(_) => None,
+        }) else {
+            return false;
+        };
+        self.reach(&view, Reached::Act(path, act));
+        true
+    }
+
+    /// The window lost the keyboard: each key held is canceled to the
+    /// widgets, which then act on none of them, and a sequence begun ends.
+    pub(super) fn keyboard_left(&mut self) {
+        self.keys.pending = None;
+        self.keys.taken.clear();
+        let held: Vec<KeyCode> = self.keys.down.iter().collect();
+        let mut sent = Vec::new();
+        for code in held {
+            self.keys.down.release(code);
+            let cancel = KeyEvent::cancel(code, self.keys.down.clone(), self.keys.last);
+            sent.extend(self.tree.event(&Event::Key(cancel)).sent);
+        }
+        self.send(&sent);
+    }
+
+    /// Runs the nearest command whose shortcut `key` is, or keeps `key` as
+    /// a sequence's first chord. Returns whether the key was taken.
+    fn shortcut(&mut self, key: &PlatformKey) -> bool {
+        let Some(view) = self.view.clone() else { return false };
+        let reachable = self.reachable(&view);
+        let Some(begun) = self.keys.pending.take() else {
+            // The nearest command the key runs, or whose sequence it
+            // begins, has it.
+            let nearest = reachable.into_iter().find_map(|found| {
+                found
+                    .keys
+                    .iter()
+                    .find_map(|sequence| match sequence.as_slice() {
+                        [only] if keymap::matches(only, key) => Some(Ok(())),
+                        [first, _] if keymap::matches(first, key) => Some(Err(*first)),
+                        _ => None,
+                    })
+                    .map(|took| (took, found.reached))
+            });
+            return match nearest {
+                Some((Ok(()), reached)) => {
+                    self.reach(&view, reached);
+                    true
+                }
+                Some((Err(first), _)) => {
+                    self.keys.pending = Some(first);
+                    true
+                }
+                None => false,
+            };
+        };
+        // The first chord held down repeats, and the sequence waits on.
+        if key.repeat && keymap::matches(&begun, key) {
+            self.keys.pending = Some(begun);
+            return true;
+        }
+        let finishes = |sequence: &[Shortcut]| matches!(sequence, [first, then] if *first == begun && keymap::matches(then, key));
+        if let Some(found) =
+            reachable.into_iter().find(|found| found.keys.iter().any(|keys| finishes(keys)))
+        {
+            self.reach(&view, found.reached);
+        }
+        // A sequence the person began takes the key that follows, whether
+        // it finishes one or not.
+        true
+    }
+
+    /// The commands a key may reach now, the nearest first.
+    pub(super) fn reachable(&mut self, view: &Node) -> Vec<Reachable> {
+        let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
+        let mut held = Vec::new();
+        for depth in (0..=focus.len()).rev() {
+            let path = &focus[..depth];
+            if let Some(node) = node_at(view, path)
+                && shown(&self.tree, path)
+            {
+                held_by(node, path, &mut held);
+            }
+        }
+        shown_rest(view, &self.tree, &focus, &mut Vec::new(), &mut held);
+        let keymap = &self.keys.keymap;
+        let mut reachable: Vec<Reachable> = held
+            .iter()
+            .map(|(path, act)| Reachable {
+                keys: command_keys(keymap, &*act.command, act.command.attributes().shortcuts),
+                reached: Reached::Act(path.clone(), act.clone()),
+            })
+            .collect();
+        for (to, keyed) in self.runtime.keyed_along(self.root, view, &focus) {
+            let reached = match keyed.make {
+                ErasedMake::Whole(command) => {
+                    let keys = if keyed.keys == command.attributes().shortcuts {
+                        command_keys(keymap, &*command, keyed.keys)
+                    } else {
+                        written(keyed.keys)
+                    };
+                    reachable.push(Reachable {
+                        keys,
+                        reached: Reached::Keyed(to, command.clone_command()),
+                    });
+                    continue;
+                }
+                ErasedMake::Rebind { id, rebind } => {
+                    held.iter().find(|(_, act)| act.command.id() == id).and_then(|(path, act)| {
+                        let command: Rc<dyn AnyCommand> = Rc::from(rebind(&*act.command)?);
+                        Some(Reached::Act(path.clone(), Act::new(command, act.route)))
+                    })
+                }
+            };
+            if let Some(reached) = reached {
+                reachable.push(Reachable { keys: written(keyed.keys), reached });
+            }
+        }
+        for (own, id) in Own::ALL {
+            reachable.push(Reachable { keys: keymap.style_keys(id), reached: Reached::Own(own) });
+        }
+        reachable
+    }
+
+    /// Runs `reached`, or says why it cannot run.
+    pub(super) fn reach(&mut self, view: &Node, reached: Reached) {
+        self.runtime.window_used(self.root);
+        match reached {
+            Reached::Act(path, act) => {
+                let state = self.runtime.act_state(self.root, view, &path, &act);
+                if !self.refused(&state) {
+                    self.send(&[(path, act)]);
+                }
+            }
+            Reached::Keyed(to, command) => {
+                let state = if command.attributes().internal {
+                    CommandState::available()
+                } else {
+                    self.runtime.state_at(to, &*command).unwrap_or_else(CommandState::available)
+                };
+                if !self.refused(&state) {
+                    self.runtime.send(to, command, Origin::Person);
+                    let ran = self.runtime.run_batch();
+                    self.show_view(ran);
+                }
+            }
+            Reached::Own(Own::Undo) => self.replay(false),
+            Reached::Own(Own::Redo) => self.replay(true),
+            Reached::Own(Own::Palette) => self.open_palette(),
+            Reached::Own(Own::ShowShortcuts) => self.show_shortcuts(),
+            Reached::Own(Own::Quit) => self.close(),
+        }
+    }
+
+    /// Undoes the window's last step, or redoes the last undone when
+    /// `redo`: a step whose inverse can no longer run is dropped, and the
+    /// person told so; one that cannot run yet stays, and the person is
+    /// told why (section 9.10).
+    pub(super) fn replay(&mut self, redo: bool) {
+        let root = Some(self.root);
+        let done = if redo { self.runtime.redo(root) } else { self.runtime.undo(root) };
+        match done {
+            Undone::Ran => {
+                let ran = self.runtime.run_batch();
+                self.show_view(ran);
+            }
+            Undone::Nothing => {
+                let words = self.tree.env().text(&crate::text::nothing_to_undo(redo));
+                self.tree.say(words, Politeness::Polite);
+            }
+            Undone::Refused(state) => {
+                self.refused(&state);
+            }
+            Undone::Gone { lead, reason } => {
+                let step = step_name(self.tree.env(), lead.as_deref());
+                let told = Text::message("dukui-undo-gone").arg("step", step).arg("reason", reason);
+                let words = self.tree.env().text(&told);
+                self.tree.say(words, Politeness::Polite);
+            }
+        }
+    }
+
+    /// The names of the window's undo steps, or of its redo steps when
+    /// `redo`, the next first, as the Undo and Redo items name them.
+    pub(crate) fn undo_names(&self, redo: bool) -> Vec<String> {
+        let env = self.tree.env();
+        let id = if redo { "dukui-redo-named" } else { "dukui-undo-named" };
+        self.runtime
+            .steps(Some(self.root), redo)
+            .into_iter()
+            .map(|lead| env.text(&Text::message(id).arg("step", step_name(env, Some(lead)))))
+            .collect()
+    }
+
+    /// Whether `state` keeps a command from running: the window then says
+    /// why, as the control showing it would.
+    fn refused(&mut self, state: &CommandState) -> bool {
+        if state.is_available() {
+            return false;
+        }
+        if let Some(reason) = state.reason() {
+            let words = self.tree.env().text(reason);
+            self.tree.say(words, Politeness::Polite);
+        }
+        true
+    }
+
+    /// The window's own keys: Tab and Shift+Tab move the focus from stop
+    /// to stop, and the arrows within the group around it.
+    fn window_key(&mut self, key: &PlatformKey) {
+        let held = key.modifiers;
+        if held.control || held.alt || held.logo {
+            return;
+        }
+        let step = match &key.key {
+            Key::Named(Named::Tab) => Some(if held.shift { Step::Previous } else { Step::Next }),
+            Key::Named(_) if held.shift => None,
+            Key::Named(Named::Right) => self.tree.arrow_step(true, true),
+            Key::Named(Named::Left) => self.tree.arrow_step(false, true),
+            Key::Named(Named::Down) => self.tree.arrow_step(true, false),
+            Key::Named(Named::Up) => self.tree.arrow_step(false, false),
+            _ => None,
+        };
+        if let Some(step) = step {
+            self.tree.move_focus(step);
+        }
+    }
+
+    /// Puts the focus where the window's view now wants it: on the first
+    /// stop when the window first shows, else where it was, followed to
+    /// the element that took the place of one that went; then on each
+    /// element `cx.focus` named, the last one asked winning.
+    pub(super) fn place_focus(&mut self, first: bool) {
+        if first {
+            self.tree.focus_first();
+        } else {
+            self.tree.refocus();
+        }
+        let Some(view) = self.view.clone() else { return };
+        for (instance, name) in self.runtime.take_focus_asks(self.root) {
+            match named_path(&view, self.root, instance, &name, &mut Vec::new()) {
+                Some(path) if self.overlay_restores_focus(path.clone()) => {}
+                Some(path) => {
+                    self.tree.focus_within(&path);
+                }
+                None => crate::log::debug(format_args!("cx.focus({name:?}) names nothing shown")),
+            }
+        }
+    }
+}
+
+/// The name of the step that `lead` began (section 9.10): its message's
+/// `.undo` attribute, or else its label; "Undo" alone names a step with
+/// neither, as the menu shows it.
+pub(super) fn step_name(
+    env: &crate::window_tree::env::Env,
+    lead: Option<&dyn AnyCommand>,
+) -> String {
+    let Some(lead) = lead else { return String::new() };
+    env.command_attribute(lead, "undo").unwrap_or_else(|| env.label(lead))
+}
+
+/// Whether `key` only modifies others.
+fn is_modifier(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            Named::Shift
+                | Named::Control
+                | Named::Alt
+                | Named::AltGraph
+                | Named::Super
+                | Named::CapsLock
+        )
+    )
+}
+
+/// The keys that reach `command`, whose own shortcuts are `own`.
+fn command_keys(
+    keymap: &Keymap,
+    command: &dyn AnyCommand,
+    own: &[&'static str],
+) -> Vec<Vec<Shortcut>> {
+    keymap.keys(command.id(), command.attributes().standard, own)
+}
+
+/// The sequences `keys` are written as; the derive refused any that does
+/// not read.
+fn written(keys: &[&'static str]) -> Vec<Vec<Shortcut>> {
+    keys.iter().filter_map(|written| keymap::written::parse_sequence(written).ok()).collect()
+}
+
+/// The commands `node`, at `path`, holds: a control's own, then those it
+/// offers.
+fn held_by(node: &Node, path: &[usize], into: &mut Vec<(Vec<usize>, Act)>) {
+    let own = match &node.kind {
+        Kind::Widget(kind) => kind.command(),
+        Kind::Empty | Kind::Part(_) => None,
+    };
+    for act in own.into_iter().chain(&node.offers) {
+        into.push((path.to_vec(), act.clone()));
+    }
+}
+
+/// The commands held in `node`'s subtree, at `path`, that is shown, in
+/// view order, but for those of the elements on the focus path `focus`.
+fn shown_rest(
+    node: &Node,
+    tree: &WindowTree,
+    focus: &[usize],
+    path: &mut Vec<usize>,
+    into: &mut Vec<(Vec<usize>, Act)>,
+) {
+    if !shown(tree, path) {
+        return;
+    }
+    if !focus.starts_with(path) {
+        held_by(node, path, into);
+    }
+    for (index, child) in node.children.iter().enumerate() {
+        path.push(index);
+        shown_rest(child, tree, focus, path, into);
+        path.pop();
+    }
+}
+
+/// Whether the element at `path` shows.
+fn shown(tree: &WindowTree, path: &[usize]) -> bool {
+    tree.node(path).is_some_and(|node| node.laid.placed)
+}
+
+/// The node at `path` under `node`.
+fn node_at<'a>(node: &'a Node, path: &[usize]) -> Option<&'a Node> {
+    path.iter().try_fold(node, |node, &index| node.children.get(index).map(|child| &**child))
+}
+
+/// The path, under `node` at `path`, of the element named `name` in the
+/// view of the component `instance`, where `owner` viewed `node`.
+fn named_path(
+    node: &Node,
+    owner: InstanceId,
+    instance: InstanceId,
+    name: &ElementKey,
+    path: &mut Vec<usize>,
+) -> Option<Vec<usize>> {
+    if owner == instance && node.name.as_ref() == Some(name) {
+        return Some(path.clone());
+    }
+    let owner = match &node.kind {
+        Kind::Part(part) => part.id,
+        Kind::Empty | Kind::Widget(_) => owner,
+    };
+    for (index, child) in node.children.iter().enumerate() {
+        path.push(index);
+        let found = named_path(child, owner, instance, name, path);
+        path.pop();
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod mail_tests;
+#[cfg(all(test, feature = "testing"))]
+mod tests;
+#[cfg(all(test, feature = "testing"))]
+mod undo_tests;

@@ -19,7 +19,11 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod check;
+mod keys;
 mod write;
+
+// The shortcut reader `keys` applies, as the derive's crate has it.
+use crate::keymap::written as shortcut;
 
 pub use check::{Environment, check_group};
 pub use write::{OtherFile, render};

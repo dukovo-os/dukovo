@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The clipboard on windowd: `wl_data_device_manager`, the seat's
+//! `wl_data_device`, the `wl_data_offer` that tells what is on the
+//! clipboard and the `wl_data_source` that offers what the app copied
+//! (section 16.5 of the design).
+//!
+//! The window server takes a selection only with the serial of a key or
+//! button press of the app's own, in the last second (section 45.4), so
+//! the keyboard and the pointer hand every such serial to
+//! [`Told::note_input`]. The handle the app copies and reads with
+//! ([`WaylandClipboard`]) shares what the objects heard with the queue's
+//! dispatching, through one lock that is never held while a message is
+//! waited for.
+//!
+//! Only the clipboard's selection is taken: a drag's offers are let go as
+//! they enter. When a copy does not reach other programs, look at
+//! `WAYLAND_DEBUG=1` for the `set_selection` and the serial it carried.
+
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use wayland_client::protocol::{wl_data_device, wl_data_device_manager, wl_data_offer};
+use wayland_client::protocol::{wl_data_source, wl_seat};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
+
+use super::{Told, gone};
+use crate::clipboard::{self, Clipboard, Offer};
+use crate::{Event, PlatformError};
+
+/// The version of `wl_data_device_manager` the app binds: the lowest that
+/// has everything used here is 1; 3 is what windowd's smithay offers.
+pub(super) const MANAGER_VERSION: u32 = 3;
+
+/// What the clipboard's objects heard, and what the handle needs to
+/// speak for them.
+#[derive(Debug, Default)]
+pub(super) struct Held {
+    manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+    device: Option<wl_data_device::WlDataDevice>,
+    queue: Option<QueueHandle<Told>>,
+    /// The offer that is the clipboard's selection, and its kinds.
+    selection: Option<wl_data_offer::WlDataOffer>,
+    kinds: Vec<String>,
+    /// What the app set last, and the source that offers it, while that
+    /// source is the one the window server has.
+    source: Option<(wl_data_source::WlDataSource, Arc<Offer>)>,
+    /// The serial of the last key or button press in the app's windows.
+    serial: Option<u32>,
+}
+
+/// The kinds a `wl_data_offer` has told so far, kept in the object.
+#[derive(Debug, Default)]
+pub(super) struct Kinds(Mutex<Vec<String>>);
+
+/// What the Wayland platform keeps of the clipboard.
+#[derive(Debug, Default)]
+pub(super) struct Data {
+    pub(super) manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+    shared: Arc<Mutex<Held>>,
+}
+
+fn locked(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
+    // Every change to what is held is a few assignments that leave it
+    // whole.
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Data {
+    /// The handle the app copies and reads the clipboard with.
+    pub(super) fn handle(&self, connection: &Connection) -> Arc<dyn Clipboard> {
+        Arc::new(WaylandClipboard {
+            held: Arc::clone(&self.shared),
+            connection: connection.clone(),
+        })
+    }
+
+    /// Makes the seat's data device, once the window server offered both.
+    pub(super) fn open(&mut self, seat: Option<&wl_seat::WlSeat>, queue: &QueueHandle<Told>) {
+        let (Some(manager), Some(seat)) = (&self.manager, seat) else { return };
+        let mut held = locked(&self.shared);
+        if held.device.is_some() {
+            return;
+        }
+        held.device = Some(manager.get_data_device(seat, queue, ()));
+        held.manager = Some(manager.clone());
+        held.queue = Some(queue.clone());
+    }
+}
+
+impl Told {
+    /// The app's windows had a key or a button pressed, with `serial`.
+    pub(super) fn note_input(&self, serial: u32) {
+        locked(&self.data.shared).serial = Some(serial);
+    }
+}
+
+/// The handle to the clipboard on the window server.
+#[derive(Debug)]
+struct WaylandClipboard {
+    held: Arc<Mutex<Held>>,
+    connection: Connection,
+}
+
+impl WaylandClipboard {
+    /// Sends what was asked of the window server; a connection that is
+    /// full sends the rest when the loop can write.
+    fn flush(&self) -> Result<(), PlatformError> {
+        use wayland_client::backend::WaylandError;
+        match self.connection.flush() {
+            Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            result => result.map_err(gone),
+        }
+    }
+}
+
+impl Clipboard for WaylandClipboard {
+    fn set(&self, offer: Offer) -> Result<(), PlatformError> {
+        let mut held = locked(&self.held);
+        let (Some(manager), Some(device), Some(queue)) =
+            (held.manager.clone(), held.device.clone(), held.queue.clone())
+        else {
+            return Err(PlatformError::Lacks("wl_data_device_manager"));
+        };
+        let serial = held.serial.ok_or_else(|| {
+            PlatformError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "no key or button was pressed in the app's windows to copy after",
+            ))
+        })?;
+        let source = manager.create_data_source(&queue, ());
+        for kind in offer.kinds() {
+            source.offer(kind);
+        }
+        device.set_selection(Some(&source), serial);
+        if let Some((before, _)) = held.source.replace((source, Arc::new(offer))) {
+            before.destroy();
+        }
+        drop(held);
+        self.flush()
+    }
+
+    fn clear(&self) {
+        let Some((source, _)) = locked(&self.held).source.take() else { return };
+        // A source that is no longer the selection leaves the one that is.
+        source.destroy();
+        // A connection that is gone is found by the loop's next read.
+        let _ = self.flush();
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        locked(&self.held).kinds.clone()
+    }
+
+    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError> {
+        let reader = {
+            let held = locked(&self.held);
+            let offer = held.selection.as_ref().filter(|_| held.kinds.iter().any(|k| k == mime));
+            let offer = offer.ok_or_else(|| {
+                PlatformError::Io(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("the clipboard holds no {mime}"),
+                ))
+            })?;
+            let (reader, writer) = io::pipe()?;
+            offer.receive(mime.to_owned(), writer.as_fd());
+            reader
+        };
+        self.flush()?;
+        Ok(reader.into())
+    }
+}
+
+impl Dispatch<wl_data_device_manager::WlDataDeviceManager, ()> for Told {
+    fn event(
+        _told: &mut Told,
+        _manager: &wl_data_device_manager::WlDataDeviceManager,
+        _event: wl_data_device_manager::Event,
+        (): &(),
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        // The manager has no events.
+    }
+}
+
+impl Dispatch<wl_data_device::WlDataDevice, ()> for Told {
+    fn event(
+        told: &mut Told,
+        _device: &wl_data_device::WlDataDevice,
+        event: wl_data_device::Event,
+        (): &(),
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        match event {
+            wl_data_device::Event::Selection { id } => {
+                let kinds = id.as_ref().map_or_default(kinds_of);
+                let mut held = locked(&told.data.shared);
+                if let Some(before) = std::mem::replace(&mut held.selection, id) {
+                    before.destroy();
+                }
+                held.kinds.clone_from(&kinds);
+                drop(held);
+                told.events.push_back(Event::Clipboard(kinds));
+            }
+            // The app takes no drops: a drag's offer is let go.
+            wl_data_device::Event::Enter { id: Some(offer), .. } => offer.destroy(),
+            _ => {}
+        }
+    }
+
+    event_created_child!(Told, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, Kinds::default()),
+    ]);
+}
+
+impl Dispatch<wl_data_offer::WlDataOffer, Kinds> for Told {
+    fn event(
+        _told: &mut Told,
+        _offer: &wl_data_offer::WlDataOffer,
+        event: wl_data_offer::Event,
+        kinds: &Kinds,
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        if let wl_data_offer::Event::Offer { mime_type } = event {
+            kinds.0.lock().unwrap_or_else(PoisonError::into_inner).push(mime_type);
+        }
+    }
+}
+
+impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
+    fn event(
+        told: &mut Told,
+        source: &wl_data_source::WlDataSource,
+        event: wl_data_source::Event,
+        (): &(),
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        let mut held = locked(&told.data.shared);
+        let ours = held.source.as_ref().filter(|(current, _)| current.id() == source.id());
+        match event {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                // A kind that is not held, or a source that is no longer
+                // the app's, is answered by closing the pipe, which is an
+                // empty read.
+                let bytes = ours.and_then(|(_, offer)| offer.bytes(&mime_type).map(Arc::from));
+                if let Some(bytes) = bytes {
+                    // A pipe that cannot be served is closed with `fd`.
+                    let _ = clipboard::serve(fd, bytes);
+                }
+            }
+            wl_data_source::Event::Cancelled => {
+                if ours.is_some() {
+                    held.source = None;
+                }
+                source.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The kinds a `wl_data_offer` told.
+fn kinds_of(offer: &wl_data_offer::WlDataOffer) -> Vec<String> {
+    let told = offer.data::<Kinds>();
+    told.map_or_default(|told| told.0.lock().unwrap_or_else(PoisonError::into_inner).clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    fn connection() -> Connection {
+        let (ours, _server) = UnixStream::pair().unwrap();
+        Connection::from_socket(ours).unwrap()
+    }
+
+    #[test]
+    fn a_window_server_with_no_data_device_manager_has_no_clipboard() {
+        let data = Data::default();
+        let clipboard = data.handle(&connection());
+        assert!(matches!(
+            clipboard.set(Offer::default()),
+            Err(PlatformError::Lacks("wl_data_device_manager"))
+        ));
+        assert!(clipboard.kinds().is_empty());
+        assert!(clipboard.receive("text/plain").is_err());
+        clipboard.clear();
+    }
+
+    #[test]
+    fn the_serial_of_the_last_input_is_kept_for_the_next_copy() {
+        let told = Told::default();
+        assert_eq!(locked(&told.data.shared).serial, None);
+        told.note_input(41);
+        told.note_input(42);
+        assert_eq!(locked(&told.data.shared).serial, Some(42));
+    }
+}

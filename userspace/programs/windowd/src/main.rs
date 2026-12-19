@@ -44,6 +44,7 @@ mod curve;
 mod desktop;
 mod devices;
 mod frame_clock;
+mod global_shortcuts;
 mod handoff;
 mod hints;
 mod keeper;

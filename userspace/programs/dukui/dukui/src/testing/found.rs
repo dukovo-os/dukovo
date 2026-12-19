@@ -34,7 +34,7 @@ const OUTLINE_MOST: usize = 60;
 /// Each of DukUI's roles, and the role the screen reader reads it as: what
 /// the adapter's AccessKit role and the platform's reading of it make of
 /// it. No two of DukUI's roles read the same.
-const ROLES: [(Role, Reader); 57] = [
+pub(super) const ROLES: [(Role, Reader); 57] = [
     (Role::Window, Reader::Window),
     (Role::Dialog, Reader::Dialog),
     (Role::AlertDialog, Reader::AlertDialog),
@@ -231,7 +231,7 @@ impl TestApp {
     }
 
     /// The screen reader's tree of the window, as it is.
-    pub(super) fn tree(&self) -> &Tree {
+    pub(crate) fn tree(&self) -> &Tree {
         let engine = self.engine();
         engine.host.platform().tree(engine.window).expect("the app's window is open")
     }
@@ -544,7 +544,7 @@ impl<'a> Found<'a> {
     }
 
     /// Its node's number in the screen reader's tree.
-    pub(super) fn id(&self) -> u32 {
+    pub(crate) fn id(&self) -> u32 {
         self.id
     }
 

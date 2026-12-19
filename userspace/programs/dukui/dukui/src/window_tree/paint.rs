@@ -35,7 +35,16 @@ pub(crate) const MARKER: f64 = 3.0;
 /// What one paint of the window reads.
 pub(crate) struct PaintWalk<'e> {
     pub(crate) env: &'e Env,
+    /// The serial of the node the focus ring is drawn around, while it
+    /// shows.
+    pub(crate) ring: Option<u64>,
 }
+
+/// The focus ring's width and its gap from the element's edge, in logical
+/// pixels, as the design spec draws it (`outline: 2px; outline-offset:
+/// 2px`).
+const RING: f64 = 2.0;
+const RING_GAP: f64 = 2.0;
 
 /// A token's color as the painter takes it.
 pub(crate) fn color(color: dukui_tokens::Color) -> Color {
@@ -111,6 +120,13 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
         let inset =
             modifiers.clip.unwrap_or_default().path(node.place.inset(width / 2.0), inside.tokens);
         painter.stroke(&inset, color_named(inside.tokens, token), &StrokeStyle::new(width));
+    }
+    if walk.ring == Some(node.serial) {
+        // The ring follows the element's outline, grown by its gap and half
+        // its width, so its inner edge stands RING_GAP off the element.
+        let ring = node.place.outset(RING_GAP + RING / 2.0);
+        let path = modifiers.clip.unwrap_or_default().path(ring, inside.tokens);
+        painter.stroke(&path, color_named(inside.tokens, "focus"), &StrokeStyle::new(RING));
     }
     if cfg!(debug_assertions)
         && let Some(wanted) = overflow(node)

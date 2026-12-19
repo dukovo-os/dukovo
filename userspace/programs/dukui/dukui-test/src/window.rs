@@ -257,6 +257,7 @@ mod tests {
             key,
             code: 30,
             text: None,
+            latin: None,
             pressed,
             repeat,
             modifiers: Modifiers::default(),

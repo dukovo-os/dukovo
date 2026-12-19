@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use dukui_platform::{Event, Headless, Look, Size, WindowId, WindowOptions, WindowState};
 use dukui_render::scene::Scene;
 
+use crate::feedback::{Feedback, Haptic, Sound};
 use crate::host::WindowHost;
 use crate::render::Record;
 use crate::rng::Rng;
@@ -43,7 +44,7 @@ use crate::system::Feature;
 use crate::window_tree::env::{self, Shared};
 use crate::{App, Commands, Component, DateTime};
 
-use super::{Direction, SEED, fixed_clock};
+use super::{Direction, Layout, SEED, fixed_clock};
 
 /// The ID of the app [`TestApp::showing`] makes around a component.
 const SHOWING_ID: &str = "org.dukovo.test";
@@ -120,6 +121,8 @@ pub struct TestApp {
     /// The frames wait for their time and show at a 60 Hz screen's
     /// refreshes, as on a display.
     pub(super) real_frames: bool,
+    /// The layout of the keyboard the test types on.
+    pub(super) layout: Layout,
 }
 
 /// The running app.
@@ -156,6 +159,7 @@ impl TestApp {
             workers: None,
             settle_most: SETTLE_MOST,
             real_frames: false,
+            layout: Layout::default(),
         }
     }
 
@@ -226,6 +230,58 @@ impl TestApp {
             "the app did not settle: its commands kept coming after {BATCHES_MOST} batches; a \
              command that sends or queues another without end never lets it"
         );
+    }
+
+    /// The names of the window's undo steps, the next to undo first, as
+    /// the Undo item names them ("Undo Rename Note"), as a person reads
+    /// them.
+    pub fn undo_names(&mut self) -> Vec<String> {
+        self.start();
+        self.engine_mut()
+            .host
+            .undo_names(false)
+            .iter()
+            .map(|name| super::found::as_read(name))
+            .collect()
+    }
+
+    /// The names of the window's redo steps, the next to redo first.
+    pub fn redo_names(&mut self) -> Vec<String> {
+        self.start();
+        self.engine_mut()
+            .host
+            .undo_names(true)
+            .iter()
+            .map(|name| super::found::as_read(name))
+            .collect()
+    }
+
+    /// The sounds the app played so far, in order: what `cx.play_sound`
+    /// was given, after the frame that showed the command's change.
+    pub fn sounds(&mut self) -> Vec<Sound> {
+        self.settle();
+        let feedback = self.engine().host.feedback();
+        feedback
+            .iter()
+            .filter_map(|given| match given {
+                Feedback::Sound(sound) => Some(sound.clone()),
+                Feedback::Haptic(_) => None,
+            })
+            .collect()
+    }
+
+    /// The haptic taps the app gave so far, in order: what `cx.haptic`
+    /// was given.
+    pub fn haptics(&mut self) -> Vec<Haptic> {
+        self.settle();
+        let feedback = self.engine().host.feedback();
+        feedback
+            .iter()
+            .filter_map(|given| match given {
+                Feedback::Haptic(haptic) => Some(*haptic),
+                Feedback::Sound(_) => None,
+            })
+            .collect()
     }
 
     /// Sets the test's clock to `when`, which `cx.now()` then gives.
@@ -402,6 +458,22 @@ impl TestApp {
     /// The running app.
     pub(super) fn engine(&self) -> &Engine {
         self.engine.as_ref().expect("the test app has started")
+    }
+
+    /// Sends `command` to the window's component that answers it, in a
+    /// new chain of `origin`, as a timer, a task or a client would, and
+    /// settles.
+    #[cfg(test)]
+    pub(crate) fn send_as<C: crate::Commands>(&mut self, command: C, origin: crate::Origin) {
+        self.start();
+        let engine = self.engine_mut();
+        let root = engine.host.root();
+        let runtime = engine.host.runtime_mut();
+        let to = runtime
+            .owner_of(root, std::any::TypeId::of::<C>())
+            .expect("a component of the window answers the command");
+        runtime.send(to, Box::new(command), origin);
+        self.settle();
     }
 
     /// The running app.

@@ -9,3 +9,5 @@ canvas-set-grid = Show grid
 canvas-clear = Clear drawing
     .confirm = Remove every shape?
 canvas-print = Print
+canvas-layer = Layer
+canvas-snapshot = Snapshot

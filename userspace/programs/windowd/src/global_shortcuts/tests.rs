@@ -1,0 +1,724 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The tests of [`Shortcuts`]: the answers, the clash between two apps,
+//! what is kept by bundle ID, the card's answers, and when a shortcut
+//! fires.
+
+use std::io::Read;
+use std::os::unix::net::UnixStream;
+
+use input::abi::{
+    BTN_LEFT, BTN_RIGHT, KEY_A, KEY_DELETE, KEY_ESC, KEY_F13, KEY_LEFTALT, KEY_LEFTCTRL,
+    KEY_LEFTSHIFT, KEY_M, KEY_N, KEY_SPACE, KEY_T,
+};
+use smithay::reexports::wayland_server::Display;
+use smithay::reexports::wayland_server::backend::{DisconnectReason, ObjectId};
+use window_frame::{Zoom, card};
+
+use super::*;
+
+/// The data of a program the tests make up.
+#[derive(Debug)]
+struct Made;
+
+impl ClientData for Made {
+    fn initialized(&self, _client: ClientId) {}
+
+    fn disconnected(&self, _client: ClientId, _reason: DisconnectReason) {}
+}
+
+/// What a program heard of its object.
+#[derive(Debug, PartialEq, Eq)]
+enum Heard {
+    Accepted(String, String),
+    Changed(String, String),
+    Refused(String, Reason),
+    Pressed(String),
+    Released(String),
+}
+
+fn accepted(command: &str, key: &str) -> Heard {
+    Heard::Accepted(command.to_owned(), key.to_owned())
+}
+
+fn changed(command: &str, key: &str) -> Heard {
+    Heard::Changed(command.to_owned(), key.to_owned())
+}
+
+fn refused(command: &str, reason: Reason) -> Heard {
+    Heard::Refused(command.to_owned(), reason)
+}
+
+fn pressed(command: &str) -> Heard {
+    Heard::Pressed(command.to_owned())
+}
+
+fn released(command: &str) -> Heard {
+    Heard::Released(command.to_owned())
+}
+
+/// A program the tests made up: the end of its connection it reads.
+struct Program {
+    client: ClientId,
+    wire: UnixStream,
+}
+
+impl Program {
+    /// What the program has been sent since this was last asked.
+    fn heard(&mut self) -> Vec<Heard> {
+        self.wire.set_nonblocking(true).unwrap();
+        let mut bytes = Vec::new();
+        let _ = self.wire.read_to_end(&mut bytes);
+        let mut heard = Vec::new();
+        let mut at = 0;
+        while at + 8 <= bytes.len() {
+            let head = u32::from_ne_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+            let (size, opcode) = ((head >> 16) as usize, (head & 0xffff) as u16);
+            let body = &bytes[at + 8..at + size];
+            at += size;
+            let number =
+                |place: usize| u32::from_ne_bytes(body[place..place + 4].try_into().unwrap());
+            // A string is its length with the zero byte, then the bytes,
+            // padded to four.
+            let string = |place: usize| {
+                let length = number(place) as usize;
+                let text = &body[place + 4..place + 4 + length.saturating_sub(1)];
+                (String::from_utf8(text.to_vec()).unwrap(), place + 4 + length.next_multiple_of(4))
+            };
+            let (command, next) = string(0);
+            heard.push(match opcode {
+                object::ACCEPTED => Heard::Accepted(command, string(next).0),
+                object::CHANGED => Heard::Changed(command, string(next).0),
+                object::REFUSED => Heard::Refused(command, Reason::of(number(next))),
+                object::PRESSED => Heard::Pressed(command),
+                object::RELEASED => Heard::Released(command),
+                other => panic!("an event of number {other} that the protocol has not"),
+            });
+        }
+        heard
+    }
+}
+
+/// Shortcuts on a display of their own, the programs the tests make
+/// up, and a screen to show the card on.
+struct Rig {
+    display: Display<Shell>,
+    shortcuts: Shortcuts,
+    dress: Dress,
+    on: On,
+    now: u64,
+}
+
+const SECOND: u64 = 1_000_000_000;
+
+impl Rig {
+    fn new() -> Rig {
+        let display = Display::<Shell>::new().unwrap();
+        let shortcuts = Shortcuts::new(&display.handle(), keys::typing("us"));
+        let screen = Rectangle::new((0, 0).into(), (1280, 800).into());
+        Rig { display, shortcuts, dress: Dress::default(), on: (screen, Zoom::ONE), now: SECOND }
+    }
+
+    fn program(&mut self) -> Program {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let client = self.display.handle().insert_client(ours, Arc::new(Made)).unwrap();
+        Program { client: client.id(), wire: theirs }
+    }
+
+    /// The object of `program` that is the app `bundle`, or no app's.
+    fn object(&mut self, program: &Program, bundle: Option<&str>) -> ObjectId {
+        let id = self
+            .display
+            .handle()
+            .backend_handle()
+            .create_object::<Shell>(program.client.clone(), &GLOBAL_SHORTCUTS, 1, Arc::new(Offer))
+            .unwrap();
+        let app =
+            bundle.map_or(String::new(), |bundle| bundle.rsplit('.').next().unwrap().to_owned());
+        self.shortcuts.bound(id.clone(), bundle.map(str::to_owned), &app);
+        id
+    }
+
+    /// An app of the bundle `bundle` with an object.
+    fn app(&mut self, bundle: &str) -> (Program, ObjectId) {
+        let program = self.program();
+        let id = self.object(&program, Some(bundle));
+        (program, id)
+    }
+
+    fn propose(&mut self, id: &ObjectId, command: &str, key: &str) {
+        let label = format!("Label of {command}");
+        self.shortcuts.propose(id, [command, &label, key]).unwrap();
+    }
+
+    fn flush(&mut self) {
+        self.display.flush_clients().unwrap();
+    }
+
+    /// Shows the card, if one waits and none shows.
+    fn settle(&mut self) {
+        self.shortcuts.settle(self.now, &self.dress, self.on);
+    }
+
+    /// The place of the middle of the card's button `choice`.
+    fn button(&self, choice: Choice) -> Point<f64, Logical> {
+        let asked = self.shortcuts.asking.front().expect("a card that waits");
+        let placed = card::place(&self.dress.theme, &*self.dress.letters, &asked.card());
+        let (_, rect) = placed.buttons.iter().find(|(is, _)| *is == choice).expect("a button");
+        let area = self.shortcuts.area().expect("a card that shows");
+        let middle = Point::from((rect.x + rect.w / 2, rect.y + rect.h / 2));
+        (area.loc + middle).to_f64()
+    }
+
+    /// The person presses and lets go of the card's button `choice`.
+    fn click(&mut self, choice: Choice) {
+        let at = self.button(choice);
+        assert!(self.shortcuts.press(at, BTN_LEFT));
+        assert!(self.shortcuts.release(&self.dress, at, BTN_LEFT));
+    }
+}
+
+fn held(ctrl: bool, alt: bool, shift: bool, logo: bool) -> ModifiersState {
+    ModifiersState { ctrl, alt, shift, logo, ..ModifiersState::default() }
+}
+
+fn ctrl_alt() -> ModifiersState {
+    held(true, true, false, false)
+}
+
+/// A rig with the app `bundle` whose proposal for `key` was allowed.
+fn allowed(bundle: &str, command: &str, key: &str) -> (Rig, Program, ObjectId) {
+    let mut rig = Rig::new();
+    rig.shortcuts.set_session(false, true);
+    let (mut program, id) = rig.app(bundle);
+    rig.propose(&id, command, key);
+    rig.settle();
+    rig.click(Choice::Allow);
+    rig.flush();
+    assert_eq!(program.heard(), vec![accepted(command, key)]);
+    (rig, program, id)
+}
+
+#[test]
+fn a_key_that_windowd_keeps_is_refused_at_once_and_nothing_is_kept() {
+    let mut rig = Rig::new();
+    let (mut program, id) = rig.app("org.example.notes");
+    let keys = [
+        ("ctrl-alt-del", "Ctrl+Alt+Delete"),
+        ("terminal", "Ctrl+Alt+T"),
+        ("lock", "Super+L"),
+        ("console", "Ctrl+Alt+F3"),
+        ("switch", "Alt+Tab"),
+        ("desktop", "Super+D"),
+        ("reader", "Ctrl+Insert"),
+    ];
+    for (command, key) in keys {
+        rig.propose(&id, command, key);
+    }
+    rig.flush();
+    let expected: Vec<Heard> =
+        keys.iter().map(|(command, _)| refused(command, Reason::Kept)).collect();
+    assert_eq!(program.heard(), expected);
+    rig.settle();
+    assert!(rig.shortcuts.over().is_none());
+    assert!(rig.shortcuts.take_chose().is_empty());
+}
+
+#[test]
+fn a_key_that_is_typed_with_or_is_no_key_is_refused_with_its_reason() {
+    let mut rig = Rig::new();
+    let (mut program, id) = rig.app("org.example.notes");
+    rig.propose(&id, "bare", "N");
+    rig.propose(&id, "shifted", "Shift+F1");
+    rig.propose(&id, "nothing", "Hyper+N");
+    rig.propose(&id, "two", "Ctrl+K Ctrl+C");
+    rig.flush();
+    assert_eq!(
+        program.heard(),
+        vec![
+            refused("bare", Reason::Types),
+            refused("shifted", Reason::Types),
+            refused("nothing", Reason::InvalidKey),
+            refused("two", Reason::InvalidKey),
+        ]
+    );
+}
+
+#[test]
+fn a_program_that_is_no_app_has_no_shortcut_and_nothing_is_asked() {
+    let mut rig = Rig::new();
+    let program = rig.program();
+    let id = rig.object(&program, None);
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    assert!(rig.shortcuts.over().is_none());
+    let mut program = program;
+    rig.flush();
+    assert_eq!(program.heard(), vec![refused("quick", Reason::NoApp)]);
+}
+
+#[test]
+fn a_key_that_is_held_by_another_app_is_refused() {
+    let (mut rig, _notes, _) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    let (mut mail, mail_id) = rig.app("org.example.mail");
+    rig.propose(&mail_id, "compose", "ctrl + alt + n");
+    rig.propose(&mail_id, "inbox", "Ctrl+Alt+M");
+    rig.flush();
+    assert_eq!(mail.heard(), vec![refused("compose", Reason::Taken)]);
+    // The other key is not held: the person is asked.
+    rig.settle();
+    assert!(rig.shortcuts.over().is_some());
+}
+
+#[test]
+fn two_apps_that_ask_for_one_key_are_asked_in_turn_and_the_second_to_be_allowed_loses() {
+    let mut rig = Rig::new();
+    let ((mut notes, notes_id), (mut mail, mail_id)) =
+        (rig.app("org.example.notes"), rig.app("org.example.mail"));
+    rig.propose(&notes_id, "quick", "Ctrl+Alt+N");
+    rig.propose(&mail_id, "compose", "Ctrl+Alt+N");
+    rig.settle();
+    // One card shows at a time: the first proposal's.
+    assert_eq!(rig.shortcuts.asking.len(), 2);
+    rig.click(Choice::Allow);
+    rig.settle();
+    // The second app's card is asked of the key the first now holds.
+    rig.click(Choice::Allow);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![accepted("quick", "Ctrl+Alt+N")]);
+    assert_eq!(mail.heard(), vec![]);
+    assert!(rig.shortcuts.takes_keys());
+    let note = rig.shortcuts.asking.front().and_then(|asked| asked.note.clone());
+    assert_eq!(note.as_deref(), Some("Ctrl+Alt+N is held by another program. Press another key."));
+}
+
+#[test]
+fn an_app_cannot_claim_the_choice_kept_for_another() {
+    let (mut rig, _notes, _) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    let kept = rig.shortcuts.kept.clone();
+    // A second app that proposes the same command ID for another key
+    // is asked, not answered from the first app's choice.
+    let (mut other, other_id) = rig.app("org.example.other");
+    rig.propose(&other_id, "quick", "Ctrl+Alt+M");
+    rig.flush();
+    assert_eq!(other.heard(), vec![]);
+    rig.settle();
+    assert!(rig.shortcuts.over().is_some());
+    assert_eq!(rig.shortcuts.kept, kept);
+}
+
+#[test]
+fn a_key_the_person_chose_for_an_app_not_running_is_taken_for_another() {
+    let (rig, _notes, _) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    // Notes has quit; another app proposes its key.
+    let kept = rig.shortcuts.kept.clone();
+    let mut again = Rig::new();
+    again.shortcuts.set_kept(&kept);
+    let (mut other, other_id) = again.app("org.example.other");
+    again.propose(&other_id, "jot", "Ctrl+Alt+N");
+    again.settle();
+    again.flush();
+    assert_eq!(other.heard(), vec![refused("jot", Reason::Taken)]);
+    assert!(again.shortcuts.over().is_none());
+}
+
+#[test]
+fn the_choice_is_kept_for_the_bundle_and_the_app_is_not_asked_again() {
+    let (mut rig, _notes, _) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    let chose = rig.shortcuts.take_chose();
+    let expected = settings::Choice {
+        group: GROUP,
+        entry: Some("org.example.notes".to_owned()),
+        key: "quick".to_owned(),
+        value: "Ctrl+Alt+N".into(),
+    };
+    assert_eq!(chose, vec![expected]);
+    // The app starts again: a new connection of the same bundle.
+    let kept = rig.shortcuts.kept.clone();
+    let mut again = Rig::new();
+    again.shortcuts.set_kept(&kept);
+    let (mut notes, id) = again.app("org.example.notes");
+    again.propose(&id, "quick", "Ctrl+Alt+N");
+    again.settle();
+    again.flush();
+    assert_eq!(notes.heard(), vec![accepted("quick", "Ctrl+Alt+N")]);
+    assert!(again.shortcuts.over().is_none());
+    assert!(again.shortcuts.take_chose().is_empty());
+}
+
+#[test]
+fn what_the_person_chose_in_place_of_the_proposal_is_told_as_changed() {
+    let mut rig = Rig::new();
+    let kept: Kept =
+        [("org.example.notes".to_owned(), [("quick".to_owned(), "Ctrl+Alt+M".to_owned())].into())]
+            .into();
+    rig.shortcuts.set_kept(&kept);
+    rig.shortcuts.set_session(false, true);
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.flush();
+    assert_eq!(notes.heard(), vec![changed("quick", "Ctrl+Alt+M")]);
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_M).is_some());
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+}
+
+#[test]
+fn a_shortcut_the_person_did_not_allow_is_refused_at_once_from_then_on() {
+    let mut rig = Rig::new();
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    rig.click(Choice::Refuse);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![refused("quick", Reason::Declined)]);
+    assert!(rig.shortcuts.over().is_none());
+    let chose = rig.shortcuts.take_chose();
+    assert_eq!(chose.len(), 1);
+    assert_eq!(chose[0].value, serde_json::json!(""));
+    // Asked again, the answer is the same and no card shows.
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    rig.flush();
+    assert_eq!(notes.heard(), vec![refused("quick", Reason::Declined)]);
+    assert!(rig.shortcuts.over().is_none());
+}
+
+#[test]
+fn change_key_takes_the_next_chord_the_person_presses_and_allow_then_tells_changed() {
+    let mut rig = Rig::new();
+    rig.shortcuts.set_session(false, true);
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    assert!(!rig.shortcuts.takes_keys());
+    rig.click(Choice::ChangeKey);
+    assert!(rig.shortcuts.takes_keys());
+    // A modifier alone is not the chord yet.
+    assert!(!rig.shortcuts.key(&rig.dress, &held(true, false, false, false), KEY_LEFTCTRL));
+    assert!(rig.shortcuts.key(&rig.dress, &ctrl_alt(), KEY_M));
+    assert!(!rig.shortcuts.takes_keys());
+    let key = rig.shortcuts.asking.front().map(|asked| asked.key.written.clone());
+    assert_eq!(key.as_deref(), Some("Ctrl+Alt+M"));
+    rig.click(Choice::Allow);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![changed("quick", "Ctrl+Alt+M")]);
+    let chose = rig.shortcuts.take_chose();
+    assert_eq!(chose[0].value, serde_json::json!("Ctrl+Alt+M"));
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_M).is_some());
+}
+
+#[test]
+fn a_key_that_cannot_be_had_is_said_on_the_card_and_another_is_waited_for() {
+    let (mut rig, _notes, _) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    let (_mail, mail_id) = rig.app("org.example.mail");
+    rig.propose(&mail_id, "compose", "Ctrl+Alt+M");
+    rig.settle();
+    rig.click(Choice::ChangeKey);
+    let says = |rig: &Rig| rig.shortcuts.asking.front().and_then(|asked| asked.note.clone());
+    // What windowd keeps, what another app holds, what types, and a
+    // key that is no character.
+    assert!(rig.shortcuts.key(&rig.dress, &ctrl_alt(), KEY_T));
+    assert_eq!(
+        says(&rig).as_deref(),
+        Some("Ctrl+Alt+T is kept by the desktop. Press another key.")
+    );
+    assert!(rig.shortcuts.key(&rig.dress, &ctrl_alt(), KEY_N));
+    assert_eq!(
+        says(&rig).as_deref(),
+        Some("Ctrl+Alt+N is held by another program. Press another key.")
+    );
+    assert!(rig.shortcuts.key(&rig.dress, &held(false, false, false, false), KEY_A));
+    assert_eq!(says(&rig).as_deref(), Some("A types. Hold Ctrl, Alt or Super with it."));
+    assert!(rig.shortcuts.takes_keys());
+    // Escape goes back to the first question, which keeps the proposal.
+    assert!(rig.shortcuts.key(&rig.dress, &held(false, false, false, false), KEY_ESC));
+    assert!(!rig.shortcuts.takes_keys());
+    let key = rig.shortcuts.asking.front().map(|asked| asked.key.written.clone());
+    assert_eq!(key.as_deref(), Some("Ctrl+Alt+M"));
+}
+
+#[test]
+fn a_key_is_the_cards_only_while_it_waits_for_one() {
+    let mut rig = Rig::new();
+    let (_notes, id) = rig.app("org.example.notes");
+    assert!(!rig.shortcuts.key(&rig.dress, &ctrl_alt(), KEY_M));
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    assert!(!rig.shortcuts.key(&rig.dress, &ctrl_alt(), KEY_M));
+}
+
+#[test]
+fn a_card_not_answered_in_a_minute_goes_and_the_app_is_told_without_anything_kept() {
+    let mut rig = Rig::new();
+    let (mut notes, id) = rig.app("org.example.notes");
+    let (mut mail, mail_id) = rig.app("org.example.mail");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.propose(&mail_id, "compose", "Ctrl+Alt+M");
+    rig.settle();
+    assert_eq!(rig.shortcuts.due(), Some(SECOND + ASK_WITHIN_NS));
+    rig.now += ASK_WITHIN_NS - 1;
+    rig.settle();
+    rig.flush();
+    assert_eq!(notes.heard(), vec![]);
+    rig.now += 1;
+    rig.settle();
+    rig.flush();
+    assert_eq!(notes.heard(), vec![refused("quick", Reason::Declined)]);
+    assert!(rig.shortcuts.take_chose().is_empty());
+    // The next card shows, with its own minute.
+    assert_eq!(mail.heard(), vec![]);
+    assert_eq!(rig.shortcuts.due(), Some(rig.now + ASK_WITHIN_NS));
+    rig.click(Choice::Allow);
+    rig.flush();
+    assert_eq!(mail.heard(), vec![accepted("compose", "Ctrl+Alt+M")]);
+}
+
+#[test]
+fn a_proposal_for_a_command_that_waits_replaces_the_first() {
+    let mut rig = Rig::new();
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    rig.propose(&id, "quick", "Ctrl+Alt+M");
+    assert_eq!(rig.shortcuts.asking.len(), 1);
+    rig.settle();
+    rig.click(Choice::Allow);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![accepted("quick", "Ctrl+Alt+M")]);
+}
+
+#[test]
+fn a_program_that_goes_takes_its_shortcuts_and_its_card_with_it() {
+    let (mut rig, _notes, id) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    let (_mail, mail_id) = rig.app("org.example.mail");
+    rig.propose(&mail_id, "compose", "Ctrl+Alt+M");
+    rig.settle();
+    assert!(rig.shortcuts.over().is_some());
+    rig.shortcuts.unbound(&mail_id);
+    assert!(rig.shortcuts.over().is_none());
+    assert!(rig.shortcuts.asking.is_empty());
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_some());
+    rig.shortcuts.unbound(&id);
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+}
+
+#[test]
+fn an_app_that_proposes_for_too_many_commands_or_with_bad_text_is_at_fault() {
+    let mut rig = Rig::new();
+    let (_notes, id) = rig.app("org.example.notes");
+    for number in 0..COMMANDS_MOST {
+        let command = format!("command-{number}");
+        assert_eq!(rig.shortcuts.propose(&id, [&command, "Label", "Ctrl+Alt+Q"]), Ok(()));
+    }
+    let more = rig.shortcuts.propose(&id, ["one-more", "Label", "Ctrl+Alt+Q"]);
+    assert_eq!(more, Err(Fault::TooMany));
+    // A command that is proposed again is no more.
+    assert_eq!(rig.shortcuts.propose(&id, ["command-0", "Label", "Ctrl+Alt+Q"]), Ok(()));
+    let long = "x".repeat(COMMAND_MOST + 1);
+    for texts in [["", "Label", "Ctrl+Alt+Q"], ["a", "", "Ctrl+Alt+Q"], [&long, "Label", "x"]] {
+        assert_eq!(rig.shortcuts.propose(&id, texts), Err(Fault::BadText), "{texts:?}");
+    }
+    let long = "x".repeat(KEY_MOST + 1);
+    assert_eq!(rig.shortcuts.propose(&id, ["a", "Label", &long]), Err(Fault::BadText));
+}
+
+#[test]
+fn the_texts_of_a_request_are_read_or_found_wrong() {
+    let word = |text: &[u8]| Argument::Str(Some(Box::new(CString::new(text).unwrap())));
+    let args = [word(b"quick"), word(b"Quick note"), word(b"Ctrl+Alt+N")];
+    assert_eq!(texts(&args), Some(Ok(["quick", "Quick note", "Ctrl+Alt+N"])));
+    let args = [word(b"quick"), word(b"Quick \xff"), word(b"Ctrl+Alt+N")];
+    assert_eq!(texts(&args), Some(Err(Fault::BadText)));
+    assert_eq!(texts(&[Argument::Uint(1)]), None);
+}
+
+#[test]
+fn an_accepted_shortcut_is_pressed_and_released_for_its_app_alone() {
+    let (mut rig, mut notes, _) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    let (mut mail, mail_id) = rig.app("org.example.mail");
+    rig.propose(&mail_id, "compose", "Ctrl+Alt+M");
+    rig.settle();
+    rig.click(Choice::Allow);
+    rig.flush();
+    mail.heard();
+    let fired = rig.shortcuts.fired(&ctrl_alt(), KEY_N);
+    let expected = Fired { bundle: "org.example.notes".to_owned(), command: "quick".to_owned() };
+    assert_eq!(fired, Some(expected));
+    // A press that comes again while it is down is no second press.
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_some());
+    rig.shortcuts.released(KEY_N);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![pressed("quick"), released("quick")]);
+    // Nobody else hears of the key.
+    assert_eq!(mail.heard(), vec![]);
+}
+
+#[test]
+fn a_key_that_is_no_accepted_shortcut_is_not_fired() {
+    let (mut rig, _notes, _) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_M).is_none());
+    assert!(rig.shortcuts.fired(&held(true, false, false, false), KEY_N).is_none());
+    assert!(rig.shortcuts.fired(&held(true, true, true, false), KEY_N).is_none());
+    assert!(rig.shortcuts.fired(&held(true, true, false, false), KEY_SPACE).is_none());
+}
+
+#[test]
+fn a_shortcut_that_waits_for_the_person_is_not_fired() {
+    let mut rig = Rig::new();
+    rig.shortcuts.set_session(false, true);
+    let (_notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+}
+
+#[test]
+fn a_held_shortcut_ends_when_the_key_or_a_modifier_of_it_is_let_go() {
+    let (mut rig, mut notes, _) = allowed("org.example.notes", "talk", "Ctrl+Alt+Space");
+    for (up, name) in [(KEY_SPACE, "the key"), (KEY_LEFTCTRL, "ctrl"), (KEY_LEFTALT, "alt")] {
+        assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_SPACE).is_some(), "{name}");
+        rig.shortcuts.released(up);
+        rig.flush();
+        assert_eq!(notes.heard(), vec![pressed("talk"), released("talk")], "{name}");
+    }
+    // A key the shortcut does not hold ends nothing.
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_SPACE).is_some());
+    rig.shortcuts.released(KEY_LEFTSHIFT);
+    rig.shortcuts.released(KEY_A);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![pressed("talk")]);
+}
+
+#[test]
+fn nothing_fires_while_the_session_is_locked_or_the_desktop_is_not_in_front() {
+    let (mut rig, mut notes, _) = allowed("org.example.notes", "talk", "Ctrl+Alt+Space");
+    rig.shortcuts.set_session(true, true);
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_SPACE).is_none());
+    rig.shortcuts.set_session(false, false);
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_SPACE).is_none());
+    rig.flush();
+    assert_eq!(notes.heard(), vec![]);
+    rig.shortcuts.set_session(false, true);
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_SPACE).is_some());
+}
+
+#[test]
+fn a_key_that_is_down_is_let_go_when_the_session_locks() {
+    let (mut rig, mut notes, _) = allowed("org.example.notes", "talk", "Ctrl+Alt+Space");
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_SPACE).is_some());
+    rig.shortcuts.set_session(true, true);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![pressed("talk"), released("talk")]);
+    // It is let go once: the release that follows is nobody's.
+    rig.shortcuts.released(KEY_SPACE);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![]);
+}
+
+#[test]
+fn the_secure_key_and_keys_windowd_keeps_are_never_a_shortcut_whatever_was_kept() {
+    // A file written by hand may name a kept key: it is refused when
+    // the app proposes.
+    let mut rig = Rig::new();
+    let kept: Kept = [(
+        "org.example.notes".to_owned(),
+        [("quick".to_owned(), "Ctrl+Alt+Delete".to_owned())].into(),
+    )]
+    .into();
+    rig.shortcuts.set_kept(&kept);
+    rig.shortcuts.set_session(false, true);
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.flush();
+    assert_eq!(notes.heard(), vec![refused("quick", Reason::Kept)]);
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_DELETE).is_none());
+}
+
+#[test]
+fn a_key_with_no_modifier_is_refused_even_beyond_f12_and_with_one_it_is_kept() {
+    let mut rig = Rig::new();
+    rig.shortcuts.set_session(false, true);
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "bare", "F13");
+    rig.flush();
+    assert_eq!(notes.heard(), vec![refused("bare", Reason::Types)]);
+    rig.propose(&id, "talk", "Alt+F13");
+    rig.settle();
+    rig.click(Choice::Allow);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![accepted("talk", "Alt+F13")]);
+    assert!(rig.shortcuts.fired(&held(false, true, false, false), KEY_F13).is_some());
+}
+
+#[test]
+fn the_card_shows_in_the_middle_of_the_top_of_the_screen_and_a_press_on_it_is_its_own() {
+    let mut rig = Rig::new();
+    let (_notes, id) = rig.app("org.example.notes");
+    assert!(rig.shortcuts.area().is_none());
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    let area = rig.shortcuts.area().unwrap();
+    let screen = rig.on.0;
+    assert_eq!(area.loc.x + area.size.w / 2, screen.loc.x + screen.size.w / 2);
+    assert!(area.loc.y > screen.loc.y && area.loc.y < screen.size.h / 4);
+    let inside = (area.loc + Point::from((area.size.w / 2, 1))).to_f64();
+    let outside = Point::from((1.0, 1.0));
+    assert!(!rig.shortcuts.press(outside, BTN_LEFT));
+    assert!(!rig.shortcuts.release(&rig.dress, outside, BTN_LEFT));
+    // A press on the card that is on no button is the card's, and
+    // chooses nothing.
+    assert!(rig.shortcuts.press(inside, BTN_LEFT));
+    assert!(rig.shortcuts.release(&rig.dress, inside, BTN_LEFT));
+    assert_eq!(rig.shortcuts.asking.len(), 1);
+}
+
+#[test]
+fn a_button_is_chosen_only_when_the_press_and_the_release_are_on_it() {
+    let mut rig = Rig::new();
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    let (allow, refuse) = (rig.button(Choice::Allow), rig.button(Choice::Refuse));
+    assert!(rig.shortcuts.press(allow, BTN_LEFT));
+    assert!(rig.shortcuts.release(&rig.dress, refuse, BTN_LEFT));
+    rig.flush();
+    assert_eq!(notes.heard(), vec![]);
+    assert!(rig.shortcuts.over().is_some());
+}
+
+#[test]
+fn only_the_primary_button_chooses_and_a_second_press_stays_the_cards() {
+    let mut rig = Rig::new();
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    let allow = rig.button(Choice::Allow);
+    assert!(rig.shortcuts.press(allow, BTN_RIGHT));
+    // The left button, pressed off the card while the right is held,
+    // is the card's too, and neither chooses.
+    assert!(rig.shortcuts.press(Point::from((1.0, 1.0)), BTN_LEFT));
+    assert!(rig.shortcuts.release(&rig.dress, allow, BTN_RIGHT));
+    // The left button's release, after the right's, is the card's still.
+    assert!(rig.shortcuts.release(&rig.dress, allow, BTN_LEFT));
+    rig.flush();
+    assert_eq!(notes.heard(), vec![]);
+    assert_eq!(rig.shortcuts.asking.len(), 1);
+}
+
+#[test]
+fn an_apps_words_that_would_turn_the_cards_text_show_as_spaces() {
+    assert_eq!(plain("Jot\u{202E}evil\u{200B}!\n"), "Jot evil ! ");
+}
+
+#[test]
+fn the_button_under_the_pointer_draws_lit_and_a_pointer_that_stays_changes_nothing() {
+    let mut rig = Rig::new();
+    let (_notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    let allow = rig.button(Choice::Allow);
+    assert!(rig.shortcuts.point(&rig.dress, allow));
+    assert!(!rig.shortcuts.point(&rig.dress, allow));
+    assert!(rig.shortcuts.point(&rig.dress, Point::from((1.0, 1.0))));
+}

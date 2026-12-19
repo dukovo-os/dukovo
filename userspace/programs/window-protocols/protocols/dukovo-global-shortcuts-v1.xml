@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_global_shortcuts_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="shortcuts that work while another program is in front">
+    A program may want a key that works wherever the person is: one that
+    opens a quick-entry window, holds a call's microphone open while it
+    is down, or takes a screenshot. A program that reads the keys the
+    person types in other programs is a keylogger, so no program does.
+    The window server keeps these keys itself.
+
+    The program proposes a shortcut for each of its commands: the
+    command's ID, the label the person reads, and the key. The window
+    server answers each proposal. It refuses a key it keeps for itself
+    or that another program holds. Otherwise it asks the person once,
+    on a card that names the program, the label and the key, where the
+    person allows the key, picks another or does not allow it, and it
+    keeps the answer for the program's bundle ID, so that the person
+    is not asked again. The person's own settings can change or turn off
+    a shortcut later.
+
+    When the key is pressed the window server sends the program
+    pressed, and released when it is let go, which a command that
+    is held down, such as push to talk, uses. It sends them whichever
+    window is in front, and sends nothing while the session is locked
+    or this desktop is not in front. A program hears of its own
+    commands and of no other program's keys, nor of any other key.
+
+    Only a bundle's program, which the window server knows by the
+    socket it came through, may propose; the bundle's ID is what the
+    person's answers are kept for, and no program can claim another's.
+  </description>
+
+  <interface name="dukovo_global_shortcuts_v1" version="1">
+    <description summary="a program's shortcuts that work from anywhere">
+      The global a program binds to propose its shortcuts. Each object
+      hears about its own program's commands alone.
+    </description>
+
+    <enum name="error">
+      <entry name="bad_text" value="0"
+             summary="a command, a label or a key is empty, too long or not UTF-8"/>
+      <entry name="too_many" value="1"
+             summary="the program proposed more commands than it may"/>
+    </enum>
+
+    <enum name="reason">
+      <description summary="why a shortcut is not given">
+        The reasons of the refused event, in the order the window
+        server looks for them.
+      </description>
+      <entry name="invalid_key" value="0"
+             summary="the key is not one chord that names a key"/>
+      <entry name="types" value="1"
+             summary="the key has no Ctrl, Alt or Super: it is typed with"/>
+      <entry name="kept" value="2"
+             summary="the window server or the desktop keeps the key"/>
+      <entry name="taken" value="3"
+             summary="another program holds the key"/>
+      <entry name="declined" value="4"
+             summary="the person did not allow a shortcut for the command"/>
+      <entry name="no_app" value="5"
+             summary="the program is not a bundle's, so no answer can be kept for it"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the object">
+        The program's shortcuts stop working, and what the person
+        answered stays kept.
+      </description>
+    </request>
+
+    <request name="propose">
+      <description summary="propose a shortcut for a command">
+        Proposes key for the command whose ID is command, which label
+        names to the person. The command is the program's own ID.
+        command has at most 128 bytes,
+        label at most 200 bytes,
+        and key at most 64 bytes.
+        An empty command or label, a text over its limit or one that
+        is not UTF-8 is the bad_text error. A program that proposes
+        for more than 32 commands is the too_many error.
+
+        key is one chord, as an app writes a shortcut: modifiers
+        joined by plus signs and a key's name or the character it
+        types, as Ctrl+Alt+Space or Super+Shift+S. The window server
+        answers with accepted, changed or refused, once for each
+        proposal, and may answer at once or when the person has chosen.
+
+        A proposal for a command that is waiting for the person's
+        answer replaces it. A proposal for a command that has a
+        shortcut gives the answer again for what the person chose
+        before; the person is not asked again.
+      </description>
+      <arg name="command" type="string"/>
+      <arg name="label" type="string"/>
+      <arg name="key" type="string"/>
+    </request>
+
+    <event name="accepted">
+      <description summary="the command has the proposed key">
+        The person allowed the key as proposed, or had before. From now
+        on pressed and released come for command while key is down.
+        key is the proposal, in the form the window server keeps.
+      </description>
+      <arg name="command" type="string"/>
+      <arg name="key" type="string"/>
+    </event>
+
+    <event name="changed">
+      <description summary="the command has another key">
+        The command has key, which the person chose in place of the
+        proposal.
+      </description>
+      <arg name="command" type="string"/>
+      <arg name="key" type="string"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the command has no shortcut">
+        The command has no shortcut, for the reason. A program that
+        shows a shortcut to the person shows none for command.
+      </description>
+      <arg name="command" type="string"/>
+      <arg name="reason" type="uint" enum="reason"/>
+    </event>
+
+    <event name="pressed">
+      <description summary="the command's key went down">
+        The key of command went down. A command that is held down is
+        on from here until released.
+      </description>
+      <arg name="command" type="string"/>
+    </event>
+
+    <event name="released">
+      <description summary="the command's key was let go">
+        The key of command, or one of its modifiers, was let go.
+      </description>
+      <arg name="command" type="string"/>
+    </event>
+  </interface>
+</protocol>

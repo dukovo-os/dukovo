@@ -32,11 +32,13 @@
 extern crate self as dukui;
 
 pub mod access;
+mod access_keys;
 mod app;
 mod arg;
 mod carried;
 mod chain;
 mod changed;
+pub mod clipboard;
 pub mod command;
 mod component;
 mod context;
@@ -44,9 +46,12 @@ mod controls;
 mod cx;
 mod element;
 mod error;
+pub mod feedback;
 #[doc(hidden)]
 pub mod folder;
+pub mod format;
 pub mod gates;
+mod global_shortcuts;
 pub mod gpu;
 mod host;
 pub mod i18n;
@@ -54,6 +59,7 @@ pub mod icon;
 mod ids;
 pub mod image;
 mod key;
+mod keymap;
 mod keys;
 pub mod layout;
 mod log;
@@ -70,6 +76,7 @@ mod reconcile;
 pub mod render;
 mod rng;
 mod runtime;
+mod standard;
 pub mod style;
 mod subscription;
 pub mod system;
@@ -88,8 +95,8 @@ mod window_tree;
 #[doc(hidden)]
 pub mod __private {
     pub use crate::command::{
-        CommandField, Number, Route, clone_field, debug_field, eq_field, fill_value, in_range,
-        no_value_field,
+        CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field, eq_field,
+        fill_value, in_range, no_value_field,
     };
     pub use crate::folder;
     pub use crate::query::{
@@ -121,6 +128,7 @@ pub use model::{Model, Read, Shared};
 pub use origin::{ClientName, Origin};
 pub use part::{Part, PartCollection, PartElement, PartField, part};
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use standard::{Standard, StandardGroup};
 pub use subscription::{Subscription, Subscriptions, changed_keys, changes};
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};
 pub use text::{Arg, Reason, Text};

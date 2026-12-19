@@ -107,6 +107,10 @@ windowd offers these Wayland globals:
 :  The person's look, for every program: the scheme, the tokens, the
    window color, the text size, the language and the units
    (*dukovo-look*(7)).
+|  *dukovo_global_shortcuts_v1*
+:  Keys that run an app's command while another program is in front,
+   which the person allowed (*GLOBAL SHORTCUTS*,
+   *dukovo-global-shortcuts*(7)).
 
 A window shows when its program has drawn it for the first time, at
 the size the program drew, in a frame windowd draws around it
@@ -249,6 +253,15 @@ clipboard:
 - A paste (*receive*) hands the descriptor to the source that is the
   clipboard's at that moment, if it offered that type. windowd reads
   and keeps none of the data.
+- A program that is not elevated pastes and copies only as the
+  person's own input asks it to. A paste is served when the program's
+  window has the keyboard and was sent a key press or a pointer button
+  press in the last second; otherwise the descriptor is closed with
+  nothing written. A *wl_data_device.set_selection* is taken only with
+  the serial of a key or button event windowd sent that program in
+  the last second, and is otherwise canceled. Each refusal is one line
+  in the log that names the program and the reason. Programs that
+  watch the clipboard and elevated programs are not held to this.
 
 When the source is destroyed or its program ends, the clipboard is
 empty and the devices are told. Of a source's types the first 128 are
@@ -467,6 +480,33 @@ the whole path of this desktop's socket and windowd's own
 its own and with the null device as its standard input, output and
 error. windowd logs *desktop: Ctrl+Alt+T starts a terminal*, or why it
 could not.
+
+# GLOBAL SHORTCUTS
+
+An app that is a bundle's may propose a key for a command that is to
+work wherever the person is (*dukovo-global-shortcuts*(7), ADR 1087).
+windowd keeps the key itself, so that no program reads what is typed
+in another, and sends the app *pressed* when the key goes down and
+*released* when it or a modifier of it is let go. An app is told of its
+own commands alone.
+
+A proposal is refused at once when its key has no Ctrl, Alt or Super
+with it, when it is a key windowd or the desktop keeps (every chord of
+this page's *KEYBOARD AND POINTER*, the mouse keys', the secure key,
+Super with no other modifier, Alt with the key above Tab, the screen
+reader's keys), and when another app holds it. Otherwise windowd asks
+the person once, on a card at the top of the screen, which names the
+app, the label and the key, with *Allow*, *Change key* and *Don't
+allow*. *Change key* takes the next chord the person presses. A card
+nobody answers in a minute goes, and the app is told that the command
+has no shortcut.
+
+The answer is kept for the app's bundle ID in the person's settings
+(*windowd.json*(5), *GLOBAL SHORTCUTS*), so that the person is not
+asked again. A shortcut fires while the session is open and this
+desktop is in front, whichever window has the keyboard, and the key
+reaches no window. When the session locks while a key is down, the app
+is sent *released*.
 
 # TOUCHPADS
 
@@ -1166,6 +1206,7 @@ _/system/resources/xkb_
 
 *desktop*(1), *windowd.json*(5), *windowd-theme*(5), *windowd-pointers*(5),
 *bundle*(1), *elevate*(8), *desktop-reader*(8), *dukovo-accessibility*(7),
-*dukovo-look*(7), *dukovo-frame-clock*(7), *consoled*(8), *authd*(8), *inputd*(8),
+*dukovo-look*(7), *dukovo-frame-clock*(7), *dukovo-global-shortcuts*(7),
+*consoled*(8), *authd*(8), *inputd*(8),
 *notifyd*(8), *keymap*(1), *reader*(1),
 *radix-display*(2), *radix-input*(2)

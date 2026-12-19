@@ -15,6 +15,7 @@
 
 use std::any::Any;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,7 +33,8 @@ use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
+    Widget,
 };
 use crate::window_tree::env::{Direction, Env};
 
@@ -104,7 +106,7 @@ impl<C, G: Commands> Button<C, G> {
 impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
     fn into_element(self) -> Element<C> {
         let kind = ButtonKind {
-            act: Act { command: Rc::new(self.command), route: C::route() },
+            act: Act::new(Rc::new(self.command), C::route()),
             primary: self.primary,
             icon_only: self.icon_only,
             badge: self.badge,
@@ -256,6 +258,9 @@ impl Widget for ButtonWidget {
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
             let color = if self.shown.available { Token::Text } else { Token::Muted };
             laid.paint(painter, Point::new(x, top), cx.color(color), Antialias::Gray);
+            if let Some(key) = cx.walk.env.shown_access_key(self.kind.act.command.id()) {
+                underline(cx, painter, laid, Point::new(x, top), key.underline.clone());
+            }
             start += width + BADGE_GAP;
             if let Some(count) = &self.badge {
                 paint_badge(
@@ -267,6 +272,10 @@ impl Widget for ButtonWidget {
                 );
             }
         });
+    }
+
+    fn focus(&self) -> Focus {
+        if self.shown.available { Focus::Stop } else { Focus::None }
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
@@ -296,6 +305,25 @@ impl Widget for ButtonWidget {
             Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
             _ => node.add_action(Action::Default),
         }
+    }
+}
+
+/// Draws a line under the part of `laid`, whose top left is at `origin`,
+/// that `range` names: the letter of an access key.
+fn underline(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    laid: &Laid,
+    origin: Point,
+    range: Option<Range<usize>>,
+) {
+    let Some(range) = range else { return };
+    for rect in laid.range_rects(range) {
+        let line = Rect::new(
+            Point::new(origin.x + rect.left(), origin.y + rect.bottom() - 1.0),
+            Size::new(rect.width(), 1.0),
+        );
+        painter.fill(&line, cx.color(Token::Text));
     }
 }
 

@@ -230,6 +230,7 @@ impl Keyboard {
             key: key_of(state.key_get_one_sym(key).raw()),
             code,
             text,
+            latin: crate::keys::us_latin(code),
             pressed,
             repeat,
             modifiers,
@@ -357,9 +358,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
                 }
             }
             wl_keyboard::Event::Leave { .. } => told.lose_keyboard(),
-            wl_keyboard::Event::Key { key, state, time, .. } => {
+            wl_keyboard::Event::Key { serial, key, state, time } => {
                 let time = told.keyboard.time.take().unwrap_or(Duration::from_millis(time.into()));
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
+                if pressed {
+                    told.note_input(serial);
+                }
                 if let Some(event) = told.keyboard.key(key, pressed, time, Instant::now()) {
                     told.events.push_back(Event::Key(event));
                 }

@@ -331,6 +331,11 @@ pub(crate) fn no_answer() -> Text {
     Text::message("dukui-no-answer")
 }
 
+/// Why Undo, or Redo when `redo`, cannot run: there is nothing to undo.
+pub(crate) fn nothing_to_undo(redo: bool) -> Text {
+    Text::message(if redo { "dukui-undo-nothing-to-redo" } else { "dukui-undo-nothing-to-undo" })
+}
+
 /// Says what went wrong, in the person's words: a whole sentence, with its
 /// capital and its full stop ("The disk is full."), which a view places
 /// after a sentence that says what failed. `#[derive(Reason)]` writes it

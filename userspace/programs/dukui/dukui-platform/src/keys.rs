@@ -112,6 +112,10 @@ pub struct KeyEvent {
     /// The text it types, if it types any: none for a key with Control
     /// or Alt held, or for a key that names no character.
     pub text: Option<String>,
+    /// The letter or digit the key types on the US layout, if it types
+    /// one there: what a shortcut matches on a layout without Latin
+    /// letters (ADR 1033).
+    pub latin: Option<char>,
     /// Whether it went down, or repeated; otherwise it went up.
     pub pressed: bool,
     /// Whether this is a repeat of a key held down.
@@ -121,4 +125,17 @@ pub struct KeyEvent {
     /// When it went, on the monotonic clock, as finely as the window
     /// server says.
     pub time: Duration,
+}
+
+/// The letter or digit the key of Linux code `code` types on the US
+/// layout. The codes of the letters and digits are where the US layout
+/// puts them on every keyboard, so no layout data is read.
+#[must_use]
+pub fn us_latin(code: u32) -> Option<char> {
+    const ROWS: [(u32, &str); 4] =
+        [(2, "1234567890"), (16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
+    ROWS.iter().find_map(|(first, row)| {
+        let at = usize::try_from(code.checked_sub(*first)?).ok()?;
+        row.chars().nth(at)
+    })
 }
