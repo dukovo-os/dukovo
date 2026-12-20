@@ -90,6 +90,32 @@ it. `--all` adds the filesystems that no disk is behind, and `--json`
 prints the table as JSON for a script. A
 network share appears as FUSE's, since Dukovo serves one through FUSE.
 
+<!-- guide: io.github.westes.flex -->
+
+## flex
+
+flex is the fast lexical analyzer generator: from a description of a
+scanner, in the notation lex reads, it writes the scanner in C or C++, a
+function that reads its input by the patterns given and runs the code
+given for each. With `-P` the scanner's names take another prefix than
+`yy`, so that one program can hold two scanners. A scanner it writes is
+under no license.
+
+```
+$ bundle install org.gnu.m4
+$ bundle install io.github.westes.flex
+$ flex -o scan.c scan.l
+$ flex -Pcalc --header-file=calc.h -o calc.c calc.l
+```
+
+flex runs GNU m4 by its name, so install it too; the first time flex
+runs it, m4 asks whether it may run with your access, as each of these
+tools does. The variable `M4` names another m4. There is no `lex` or
+`flex++` command: give a Makefile that runs lex `LEX=flex`, and use
+`flex -+` for a C++ scanner. There is no `-lfl` library either, so a
+scanner says `%option noyywrap` and has a main of its own. `man flex`
+lists the rest.
+
 <!-- guide: io.github.junegunn.fzf -->
 
 ## fzf

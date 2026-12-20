@@ -322,7 +322,10 @@ INT_MIN, which names no process group.
 *fopen*, *fdopen*, *freopen*, *fmemopen* and *fopencookie* fail with
 EINVAL, before they open or make anything, for a mode that does not
 start with *r*, *w* or *a*. Characters after the first that the C
-library does not know are left out, as glibc leaves them.
+library does not know are left out, as glibc leaves them. *freopen*
+keeps the stream's descriptor, as glibc's does: a program that reopens
+standard output onto a file gives a program it starts that file as its
+descriptor 1.
 
 # PIPES AND POLL
 

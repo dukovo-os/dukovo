@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# flex from the catalog, with GNU m4, which it runs: both bundles install
+# from nothing and flex starts on the lab machine's C library, as the
+# version it prints says. It runs by its path, and runs m4 by its path
+# through the variable M4, so that no question is asked. It writes a
+# scanner whose names take the prefix -P gives, and warns of a rule that
+# no input can reach.
+about = "flex from the catalog installs with GNU m4 and runs: its program prints its version, writes a scanner whose names take the prefix it is given, and warns of a rule that cannot be matched"
+time = "2m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.m4 {machine} {machine-port:22}"
+expect = "copied: org.gnu.m4"
+[[step]]
+host = "sh {here}/copy-bundle.sh io.github.westes.flex {machine} {machine-port:22}"
+expect = "copied: io.github.westes.flex"
+# From nothing: a run before may have left them installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.westes.flex > /dev/null 2>&1; bundle remove --for-everyone --purge org.gnu.m4 > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.m4.dkv | tail -1; bundle install --for-everyone --yes /users/lab/io.github.westes.flex.dkv | tail -1'"
+root = true
+expect = ["installed org.gnu.m4", "installed io.github.westes.flex"]
+[[step]]
+run = "/applications/flex/bin/flex --version"
+expect = "flex 2.7.24"
+[[step]]
+run = "sh -c 'cd /tmp && echo %option noyywrap > words.l && echo %% >> words.l && echo x >> words.l && M4=/applications/m4/bin/m4 /applications/flex/bin/flex -Pwords --header-file=words.h -o words.c words.l && grep wordslex words.h'"
+expect = "#define yylex wordslex"
+[[step]]
+run = "sh -c 'cd /tmp && echo %% > twice.l && echo x >> twice.l && echo x >> twice.l && M4=/applications/m4/bin/m4 /applications/flex/bin/flex -s -o twice.c twice.l 2>&1'"
+expect = ["twice.l:3: warning, rule cannot be matched", "-s option given but default rule can be matched"]
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.westes.flex | tail -1; bundle remove --for-everyone --purge org.gnu.m4 | tail -1'"
+root = true
+expect = ["removed io.github.westes.flex", "removed org.gnu.m4"]
