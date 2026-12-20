@@ -51,6 +51,7 @@ mod keeper;
 mod key_aids;
 mod keys;
 mod link;
+mod locator;
 mod log;
 mod look;
 mod magnify;
@@ -81,6 +82,7 @@ mod terminal;
 #[cfg(feature = "test-input")]
 mod test_input;
 mod text_input;
+mod tinting;
 mod tips;
 mod titlebar;
 #[cfg(feature = "test-input")]

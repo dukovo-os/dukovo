@@ -3,8 +3,9 @@
 
 //! `window-test seeing`: the program's part of the boot test of what
 //! the desktop does for a person who sees the screen otherwise: the
-//! color filters and the magnifier (windowd(1), COLOR FILTERS and
-//! MAGNIFIER; ADRs 0886 and 0887).
+//! color filters, the screen tint, the pointer locator and the magnifier
+//! (windowd(1), COLOR FILTERS and MAGNIFIER; windowd.json(5), TINT and
+//! `pointer.locate`; ADRs 0886, 0887, 1171 and 1172).
 //!
 //! The program shows one window and has the desktop take one color
 //! filter after another, as a person chooses one: it writes the filter
@@ -18,6 +19,11 @@
 //! | `shown` | shown its window | |
 //! | a filter's word, for each of the six | chosen that filter | |
 //! | `half` | chosen grayscale at half its strength | turns the filter off and on again with Super+Ctrl+C |
+//! | `warm` | chosen no filter and a tint of warmth 60 | |
+//! | `warm-half` | chosen grayscale at half its strength and the tint | |
+//! | `cool` | chosen no filter and the tint off, with its warmth left at 60 | |
+//! | `locate-off` | chosen that Ctrl tapped alone shows nothing | taps Ctrl and Ctrl+C, and sees the screen unchanged |
+//! | `locate-on` | chosen that Ctrl tapped alone shows rings about the pointer | taps Ctrl, sees the rings no further from the pointer's tip than they reach, and the screen as before a second later; Ctrl+C shows nothing |
 //! | `plain` | chosen no filter, and a magnifier that enlarges a program's pixels as squares | enlarges the screen with Super+Plus, takes the pointer to a corner, turns the magnifier off with Super+Esc, and makes everything larger with Ctrl+Alt+Plus |
 //! | `larger` | been told the screen's zoom of one and a quarter | makes everything smaller again with Ctrl+Alt+Minus |
 //! | `back` | been told the zoom of one | |
@@ -33,7 +39,7 @@
 
 use std::path::Path;
 
-use window_frame::filter::Kind;
+use screen_colors::filter::Kind;
 use window_test::{Client, Outcome};
 
 use crate::ensure;
@@ -73,13 +79,27 @@ fn settings_of(chosen: &str, rate: i32) -> String {
 }
 
 /// What the program has the desktop take, each with its step: the six
-/// filters, grayscale at half strength, and no filter with a magnifier
-/// that does not smooth.
+/// filters, grayscale at half strength, the tint alone, with grayscale
+/// and off, the pointer locator off and on, and no filter with a
+/// magnifier that does not smooth.
 fn choices() -> Vec<(&'static str, String)> {
     let filter = |kind: Kind| format!("\"colors\": {{\"filter\": \"{}\"}}", kind.word());
     let mut choices: Vec<_> =
         Kind::ALL.into_iter().skip(1).map(|kind| (kind.word(), filter(kind))).collect();
     choices.push(("half", "\"colors\": {\"filter\": \"grayscale\", \"strength\": 50}".to_owned()));
+    for (step, chosen) in [
+        ("warm", "\"tint\": {\"on\": true, \"warmth\": 60}"),
+        (
+            "warm-half",
+            "\"colors\": {\"filter\": \"grayscale\", \"strength\": 50}, \"tint\": {\"on\": \
+             true, \"warmth\": 60}",
+        ),
+        ("cool", "\"tint\": {\"on\": false, \"warmth\": 60}"),
+        ("locate-off", "\"pointer\": {\"locate\": false}"),
+        ("locate-on", "\"pointer\": {\"locate\": true}"),
+    ] {
+        choices.push((step, chosen.to_owned()));
+    }
     choices.push(("plain", "\"magnifier\": {\"smooth\": false}".to_owned()));
     choices
 }
@@ -140,6 +160,11 @@ mod tests {
                 "red-green-weak-red",
                 "blue-yellow",
                 "half",
+                "warm",
+                "warm-half",
+                "cool",
+                "locate-off",
+                "locate-on",
                 "plain"
             ]
         );

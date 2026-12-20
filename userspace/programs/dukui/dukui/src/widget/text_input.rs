@@ -205,19 +205,34 @@ impl TextInputState {
             latin: matches!(self.content, Content::Email | Content::Url | Content::Username),
             multiline: self.multiline,
         };
-        let points = |logical: f64| (logical * text_size).round().max(0.0) as u32;
         let (surrounding, cursor) = if secret {
             (String::new(), 0..0)
         } else {
             (self.surrounding.clone(), self.cursor.clone())
         };
-        let caret = dukui_platform::Rect {
-            x: points(origin.x + self.caret.left()),
-            y: points(origin.y + self.caret.top()),
-            width: points(self.caret.size.width).max(1),
-            height: points(self.caret.size.height).max(1),
-        };
+        let at = Point::new(origin.x + self.caret.left(), origin.y + self.caret.top());
+        let caret = caret_points(Rect::new(at, self.caret.size), text_size);
         dukui_platform::TextInputState { surrounding, cursor, purpose, hints, caret }
+    }
+}
+
+/// The text cursor `caret`, in logical pixels of the window, in the
+/// window's points, which the person's text size is in: at least a point
+/// wide and high, as a cursor is a line with no width. The text input's
+/// state and the magnifier's spot (`host/spots.rs`) both take it from
+/// here, so that they agree.
+pub(crate) fn caret_points(caret: Rect, text_size: f64) -> dukui_platform::Rect {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a place inside a window, which is no larger than a picture and not negative"
+    )]
+    let points = |logical: f64| (logical * text_size).round().max(0.0) as u32;
+    dukui_platform::Rect {
+        x: points(caret.left()),
+        y: points(caret.top()),
+        width: points(caret.width()).max(1),
+        height: points(caret.height()).max(1),
     }
 }
 

@@ -14,26 +14,53 @@
 //! windowd of version 1, which takes no pieces, an update is cut to one
 //! file (`crate::access`). When the reader reads nothing of a window,
 //! `WAYLAND_DEBUG=1` shows whether `wanted` came and the updates went.
+//!
+//! The same `wanted` asks for the window's spots while a magnifier follows
+//! the focus or the text cursor (ADR 1170): the app says where they are
+//! whenever they move, and they go to windowd only while it asks, the
+//! last said once more when it begins to.
 
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsFd;
 
 use wayland_client::Proxy;
+use window_protocols::accessibility::Spot;
 use window_protocols::client::{Accessible, NotSent};
 
 use super::Told;
 use crate::access::{Listener, PIECE_MOST, WHOLE_MOST, pieces};
-use crate::{Event, PlatformError, WindowId};
+use crate::{Event, PlatformError, Rect, Spots, WindowId};
 
 /// A window's accessible object, and what its reader was sent.
 #[derive(Debug)]
 pub(super) struct Access {
     object: Accessible,
     listener: Listener,
+    /// Where the app last said the focus and the text cursor are.
+    spots: Spots,
+    /// Whether windowd asked for the spots when last heard, and so has
+    /// been sent them since.
+    spots_wanted: bool,
 }
 
 impl Access {
+    /// Sends each spot that differs from `before`: all of them when
+    /// `before` is nowhere, since windowd forgets none when it stops
+    /// asking but may have moved its view since.
+    fn send_spots(&self, before: &Spots) -> Result<(), NotSent> {
+        let all = *before == Spots::default();
+        for (spot, now, then) in [
+            (Spot::Focus, self.spots.focus, before.focus),
+            (Spot::Caret, self.spots.caret, before.caret),
+        ] {
+            if all || now != then {
+                self.object.spot(spot, area(now))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Stops describing the window.
     pub(super) fn stop(self) {
         // A connection that is gone ends the object with it, so a request
@@ -61,6 +88,15 @@ fn filled(bytes: &[u8]) -> Result<File, PlatformError> {
     Ok(file)
 }
 
+/// The place of a spot as `spot` takes it: left, top, width and height,
+/// with nowhere as a place of no size. No place of a window's points
+/// reaches past what an `int` holds.
+fn area(place: Option<Rect>) -> (i32, i32, i32, i32) {
+    let Some(Rect { x, y, width, height }) = place else { return (0, 0, 0, 0) };
+    let int = |points: u32| i32::try_from(points).unwrap_or(i32::MAX);
+    (int(x), int(y), int(width), int(height))
+}
+
 /// `bytes`'s length as a request names it: no piece is longer than
 /// [`PIECE_MOST`], which fits.
 fn length(bytes: &[u8]) -> u32 {
@@ -79,7 +115,12 @@ impl Told {
         // A connection that is gone is found when it is read: an object
         // that could not be asked for is not a failure of its own.
         let object = Accessible::of(backend, &registry.id(), global, &toplevel.id()).ok()?;
-        Some(Access { object, listener: Listener::default() })
+        Some(Access {
+            object,
+            listener: Listener::default(),
+            spots: Spots::default(),
+            spots_wanted: false,
+        })
     }
 
     /// Tells the app whether a reader listens to each window, where that
@@ -92,6 +133,12 @@ impl Told {
             if access.listener.listen(wanted) {
                 self.events.push_back(Event::TreeWanted { window, wanted });
             }
+            let spots_wanted = access.object.wants_spot();
+            if spots_wanted && !access.spots_wanted {
+                // A gone connection is found when it is read.
+                let _ = access.send_spots(&Spots::default());
+            }
+            access.spots_wanted = spots_wanted;
             for asked in access.object.asked() {
                 // An ask of a node the tree does not hold, or with an
                 // argument the action does not take, is the reader's
@@ -102,6 +149,18 @@ impl Told {
                 }
             }
         }
+    }
+
+    /// Keeps where the focus and the text cursor of the window `id` are,
+    /// and sends what changed of them while windowd asks for them.
+    pub(super) fn set_spots(&mut self, id: WindowId, spots: &Spots) -> Result<(), PlatformError> {
+        let window = self.windows.get_mut(&id).ok_or(PlatformError::NoWindow(id))?;
+        let Some(access) = &mut window.access else { return Ok(()) };
+        let before = std::mem::replace(&mut access.spots, *spots);
+        if !access.spots_wanted {
+            return Ok(());
+        }
+        access.send_spots(&before).map_err(not_sent)
     }
 
     /// Sends what the reader of the window `id` is to be sent of `update`.

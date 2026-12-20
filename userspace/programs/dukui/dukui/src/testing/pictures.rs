@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use dukui_render::golden::{self, Golden, Picture};
 use dukui_render::scene::Scene;
+use screen_colors::filter::{Filter, Kind};
 
 use super::{Direction, Found, TestApp};
 use crate::style::Scheme;
@@ -37,19 +38,28 @@ const SCHEMES: [(Scheme, &str); 3] =
 /// The text sizes in a variant's number, in percent, in order.
 const TEXT_SIZES: [u32; 2] = [100, 200];
 
+/// The color filters in a variant's number, in order, with the word that
+/// ends the image's name. Each is taken at strength 100.
+const COLOR_FILTERS: [(Kind, &str); 4] = [
+    (Kind::Grayscale, "grayscale"),
+    (Kind::RedGreen, "red-green"),
+    (Kind::RedGreenWeakRed, "red-green-weak-red"),
+    (Kind::BlueYellow, "blue-yellow"),
+];
+
 /// The directions in a variant's number, in order.
 const DIRECTIONS: [(Direction, &str); 2] =
     [(Direction::LeftToRight, "ltr"), (Direction::RightToLeft, "rtl")];
 
 /// The looks a golden image is taken in: the three schemes crossed with
 /// 100 and 200 percent text and both directions, and the window at each
-/// size class, in any subset.
+/// size class, and the window through each of the screen's color filters,
+/// in any subset.
 ///
-/// The English pseudo-locale `en-XA` and windowd's color filters are not
-/// among them: the first waits on the pseudo-locale, and the second on
-/// windowd's filter matrices (`docs/deferred.md`).
+/// The English pseudo-locale `en-XA` is not among them: it waits on the
+/// pseudo-locale (`docs/deferred.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Variants(u16);
+pub struct Variants(u32);
 
 impl Variants {
     /// The default: dark, 100 percent text, left to right.
@@ -60,6 +70,11 @@ impl Variants {
     /// The window at a compact, a regular and an expanded width, in the
     /// default look.
     pub const SIZE_CLASSES: Variants = Variants(0x7000);
+    /// The window in the default look through the window server's
+    /// grayscale, red-green, red-green-weak-red and blue-yellow filters,
+    /// each at strength 100, with the matrices windowd applies
+    /// (`screen_colors`): four images.
+    pub const COLOR_FILTERS: Variants = Variants(0x78000);
 
     /// The one variant of `scheme`, `text_size` percent text and
     /// `direction`.
@@ -100,7 +115,7 @@ impl Variants {
 
     /// Each variant, in order.
     fn each(self) -> impl Iterator<Item = Variant> {
-        (0..15).filter(move |bit| self.0 & (1 << bit) != 0).map(Variant)
+        (0..VARIANTS).filter(move |bit| self.0 & (1 << bit) != 0).map(Variant)
     }
 }
 
@@ -112,29 +127,52 @@ impl BitOr for Variants {
     }
 }
 
+/// How many looks the variants take: three schemes, two text sizes and
+/// two directions.
+const LOOKS: u16 = 12;
+/// The number of the first variant of a color filter, after the size
+/// classes.
+const FIRST_FILTER: u16 = LOOKS + SIZE_CLASS_WIDTHS.len() as u16;
+/// How many variants there are.
+const VARIANTS: u16 = FIRST_FILTER + COLOR_FILTERS.len() as u16;
+
 /// One variant, by its number in [`Variants`]: the looks first, then the
-/// size classes.
+/// size classes, then the color filters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Variant(u16);
 
 impl Variant {
     /// Its scheme, text size and direction.
     fn look(self) -> (Scheme, u32, Direction) {
-        let look = usize::from(if self.0 < 12 { self.0 } else { 0 });
+        let look = usize::from(if self.0 < LOOKS { self.0 } else { 0 });
         (SCHEMES[look / 4].0, TEXT_SIZES[look / 2 % 2], DIRECTIONS[look % 2].0)
     }
 
     /// The window's width it takes, for a size class.
     fn width(self) -> Option<u32> {
-        let class = usize::from(self.0.checked_sub(12)?);
-        Some(SIZE_CLASS_WIDTHS[class].1)
+        let class = usize::from(self.0.checked_sub(LOOKS)?);
+        SIZE_CLASS_WIDTHS.get(class).map(|(_, width)| *width)
+    }
+
+    /// The window's size it takes, where the test's own is `own`.
+    fn size(self, own: (u32, u32)) -> (u32, u32) {
+        (self.width().unwrap_or(own.0), own.1)
+    }
+
+    /// The color filter it takes the picture through, if it is one of
+    /// the color filters.
+    fn filter(self) -> Option<(Kind, &'static str)> {
+        COLOR_FILTERS.get(usize::from(self.0.checked_sub(FIRST_FILTER)?)).copied()
     }
 
     /// The image's name for the test's `name`: `name` itself in the
-    /// default variant, and otherwise `name-light-200-rtl` or
-    /// `name-compact`.
+    /// default variant, and otherwise `name-light-200-rtl`,
+    /// `name-compact` or `name-grayscale`.
     fn name(self, name: &str) -> String {
-        if let Some(class) = self.0.checked_sub(12) {
+        if let Some((_, word)) = self.filter() {
+            return format!("{name}-{word}");
+        }
+        if let Some(class) = self.0.checked_sub(LOOKS) {
             return format!("{name}-{}", SIZE_CLASS_WIDTHS[usize::from(class)].0);
         }
         if self.0 == 0 {
@@ -152,7 +190,7 @@ impl Variant {
 
 /// The folder of the app's golden images: `tests/golden/` beside the
 /// `Cargo.toml` of the crate whose test runs, as Cargo names it.
-fn golden_folder() -> PathBuf {
+pub(super) fn golden_folder() -> PathBuf {
     let crate_folder =
         std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(PathBuf::new, PathBuf::from);
     crate_folder.join("tests/golden")
@@ -177,8 +215,9 @@ impl TestApp {
 
     /// Compares the window with an image for each of `variants`:
     /// `<name>.png` for the default, `<name>-light-200-rtl.png` and the
-    /// like for the others, and `<name>-compact.png` and the like for the
-    /// size classes.
+    /// like for the others, `<name>-compact.png` and the like for the
+    /// size classes, and `<name>-grayscale.png` and the like for the
+    /// color filters.
     ///
     /// # Panics
     ///
@@ -205,18 +244,23 @@ impl TestApp {
             self.look.scheme = scheme;
             self.look.text_size = text_size;
             self.direction = Some(direction);
-            if let Some(width) = variant.width() {
-                self.size.0 = width;
-            }
+            // Every setting from the variant and the test's own, so that
+            // none carries from one variant into the next.
+            self.size = variant.size(kept.3);
             self.apply_look();
+            let filter = variant.filter().and_then(|(kind, _)| Filter::of(kind, 100));
             let (scene, size) = self.scene();
             let crop = element.map(|id| self.pixels_of(id, &scene));
             golden.check_with(&variant.name(name), THREADS, |renderer, workers| {
                 let picture = golden::draw(&scene, size.0, size.1, renderer, workers);
-                match crop {
+                let mut picture = match crop {
                     Some(rect) => cropped(&picture, rect),
                     None => picture,
+                };
+                if let Some(filter) = &filter {
+                    filter.rgba(&mut picture.data);
                 }
+                picture
             });
         }
         (self.look.scheme, self.look.text_size, self.direction, self.size) = kept;
@@ -323,12 +367,38 @@ mod tests {
     }
 
     #[test]
+    fn color_filters_take_the_default_look_through_four_filters() {
+        assert_eq!(
+            names(Variants::COLOR_FILTERS),
+            ["row-grayscale", "row-red-green", "row-red-green-weak-red", "row-blue-yellow"]
+        );
+        assert_eq!(Variants::COLOR_FILTERS.count(), 4);
+        let kinds: Vec<_> = Variants::COLOR_FILTERS.each().filter_map(Variant::filter).collect();
+        let kinds: Vec<_> = kinds.into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(
+            kinds,
+            [Kind::Grayscale, Kind::RedGreen, Kind::RedGreenWeakRed, Kind::BlueYellow]
+        );
+        assert!(Variants::COLOR_FILTERS.each().all(|variant| variant.look() == Variant(0).look()));
+        assert!(Variants::COLOR_FILTERS.each().all(|variant| variant.width().is_none()));
+        // The others take no filter and nothing else takes a width.
+        let others = Variants::ALL | Variants::SIZE_CLASSES;
+        assert!(others.each().all(|variant| variant.filter().is_none()));
+        assert_eq!(
+            Variants::ALL.union(Variants::SIZE_CLASSES).union(Variants::COLOR_FILTERS).count(),
+            u32::from(VARIANTS)
+        );
+    }
+
+    #[test]
     fn variants_name_any_subset() {
         let two = Variants::DEFAULT | Variants::one(Scheme::Light, 200, Direction::RightToLeft);
         assert_eq!(names(two), ["row", "row-light-200-rtl"]);
         let union = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
             .union(Variants::SIZE_CLASSES);
         assert_eq!(union.count(), 4);
+        let both = Variants::DEFAULT | Variants::COLOR_FILTERS;
+        assert_eq!(names(both)[..2], ["row", "row-grayscale"]);
         assert_eq!(Variants::one(Scheme::Dark, 100, Direction::LeftToRight), Variants::DEFAULT);
     }
 

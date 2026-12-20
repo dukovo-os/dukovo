@@ -22,6 +22,9 @@ libc = "0.2.191"
 # What a window holds, as a program says it for a screen reader
 # (dukovo-accessibility(7)).
 reading = { path = "../reading" }
+# The color filters, so that a boot test names the kind the settings
+# ask for (ADR 0887).
+screen-colors = { path = "../screen-colors" }
 # A window's pixels, in a memory file the window server maps (ADR 0730).
 sysapi = { path = "../sysapi" }
 # The Wayland protocols, as a program speaks them.

@@ -32,8 +32,11 @@
 //! Super+Ctrl+C turns the chosen color filter on and off. Super+Plus
 //! turns the magnifier on and enlarges more, Super+Minus less, and
 //! Super+Esc turns it off; Super+Ctrl+M makes it a lens or the whole
-//! screen. Plus and Minus are the keys that type them unshifted in the
-//! layout *us*, and those of the number pad. Ctrl+Alt+Plus and
+//! screen. With `pointer.locate` on, Ctrl pressed and let go alone
+//! shows where the pointer is ([`crate::locator`]), which no program
+//! is kept from: the key reaches the program as ever. Plus and Minus
+//! are the keys that type them unshifted in the layout *us*, and those
+//! of the number pad. Ctrl+Alt+Plus and
 //! Ctrl+Alt+Minus make everything on a screen larger and smaller, and
 //! Alt+Left Shift+Num Lock gives the number pad to the pointer, or
 //! back. Super+N has the screen reader say the notifications that

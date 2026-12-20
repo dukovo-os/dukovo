@@ -100,6 +100,20 @@ pub struct Rect {
     pub height: u32,
 }
 
+/// Where in a window the control with the keyboard and the text cursor
+/// are, for the magnifier to follow (`dukovo_accessibility_v1`'s `spot`,
+/// ADR 1170). Places are in the window's points, as
+/// [`TextInputState::caret`] has them: the person's text size is in them,
+/// and the window's scale is not. None is nowhere: no control has the
+/// keyboard, or the one that has it takes no typed text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spots {
+    /// The control with the keyboard.
+    pub focus: Option<Rect>,
+    /// The text cursor of that control.
+    pub caret: Option<Rect>,
+}
+
 /// What an app asks of a window it opens.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowOptions {
@@ -637,6 +651,20 @@ pub trait Platform {
         state: Option<&TextInputState>,
     ) -> Result<(), PlatformError> {
         let _ = (window, state);
+        Ok(())
+    }
+
+    /// Tells the window server where the control with the keyboard and
+    /// the text cursor of `window` are, for a magnifier that follows them.
+    /// The platform sends them only while the window server asks for
+    /// them, and sends the last told again when it begins to. A platform
+    /// with no magnifier does nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open, or the window server is gone.
+    fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
+        let _ = (window, spots);
         Ok(())
     }
 

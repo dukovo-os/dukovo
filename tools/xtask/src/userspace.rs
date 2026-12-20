@@ -713,6 +713,7 @@ pub const HOST_TESTED: &[&str] = &[
     "reading",
     "rubble",
     "screen-check",
+    "screen-colors",
     "screen-loan",
     "session-screens",
     "sessiond",

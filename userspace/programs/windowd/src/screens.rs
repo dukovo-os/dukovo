@@ -70,8 +70,8 @@ use crate::pointer::{self, Pointers, SIDE, Shown};
 use crate::scene::{Onto, Piece, Scene};
 use crate::settings::screens::{ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
+use screen_colors::filter::{Filter, Part};
 use window_frame::Colour;
-use window_frame::filter::{Filter, Part};
 use window_protocols::frame_clock::Timing;
 
 use crate::tearing;
@@ -472,6 +472,19 @@ where
         Some((named.name.as_str(), Zoom::nearest(named.zoom.number() * view.times())))
     }
 
+    /// How many times the magnifier enlarges what is at `at` of the
+    /// desktop, and the width and the height of its lens in points if it
+    /// is a lens, which is about the pointer: one, and none, away from
+    /// what it enlarges.
+    pub fn magnified_at(&self, at: Point<f64, Logical>) -> (f64, Option<(f64, f64)>) {
+        let Some(magnifier) = self.magnifier else { return (1.0, None) };
+        match (magnifier.lens, self.view) {
+            (Some(lens), _) => (f64::from(magnifier.percent) / 100.0, Some(lens)),
+            (None, Some((of, view))) if self.on(at) == Some(of) => (view.times(), None),
+            _ => (1.0, None),
+        }
+    }
+
     /// Has the whole screen's view be of the screen the pointer is on,
     /// at `pointer` of the desktop, as large as the magnifier is set,
     /// and follow the pointer there. A screen whose view moved is due
@@ -637,6 +650,7 @@ where
             banners: &banners,
             level: None,
             mark: None,
+            locator: None,
         };
         self.first_frames(renderer, &scene)?;
         // The change above stopped showing them.

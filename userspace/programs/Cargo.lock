@@ -1719,6 +1719,7 @@ dependencies = [
  "manifest",
  "reading",
  "ropey",
+ "screen-colors",
  "serde",
  "serde_json",
  "sysapi",
@@ -5931,6 +5932,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "screen-colors"
+version = "1.0.0-alpha.1"
+
+[[package]]
 name = "screen-loan"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -7777,6 +7782,7 @@ dependencies = [
  "display-pattern",
  "libc",
  "reading",
+ "screen-colors",
  "sysapi",
  "wayland-client",
  "wayland-protocols",
@@ -7802,6 +7808,7 @@ dependencies = [
  "radix-display",
  "reading",
  "screen-check",
+ "screen-colors",
  "screen-loan",
  "serde_json",
  "smithay",

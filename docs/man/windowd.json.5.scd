@@ -347,6 +347,12 @@ it, whatever these three say.
 	settings are read again, with no restart, and turning it off drops
 	the selection that is held.
 
+*pointer.locate*
+	*true* or *false*: whether Ctrl pressed and let go alone shows
+	where the pointer is, with rings that close in on its tip
+	(*desktop*(1), *FINDING THE POINTER*). *false* as built, since a
+	tap of Ctrl is common in some programs.
+
 # TOUCHPAD
 
 These keys are for the touchpads of a laptop (*windowd*(1), *TOUCHPADS*).
@@ -522,6 +528,37 @@ pointer too, for a person who sees them better so (*desktop*(1),
 	built. *Super+Ctrl+C* turns the filter on and off, and the desktop
 	writes this key into the person's own file when it does, leaving
 	every other as it was.
+
+# TINT
+
+A tint makes the white of everything the desktop shows warmer, the
+pointer too, as the light of a lamp is, for a person whose eyes a
+screen at night wakes (ADR 1171). It is applied over the color filter,
+which is applied first, and costs no more than the filter does:
+
+*tint.on*
+	Whether the tint is on: *true* or *false*. *false* as built.
+
+*tint.warmth*
+	How warm the white is, from 0 to 100. 0 is the screen's own white,
+	6500 K, and changes nothing; 100 is 2000 K, the light of a candle.
+	Between, the warmth is spread evenly over the mired of the white
+	(a million over its temperature in kelvin). 50 as built.
+
+*tint.from*, *tint.to*
+	The hours the tint shows in, each as *"HH:MM"* on the 24-hour clock
+	in the system's time zone, such as *"21:30"* and *"06:00"*. The tint
+	shows from the first time, including it, to the second, not
+	including it, and the hours may cross midnight. Outside them the
+	screens show as they do with the tint off. Set both or neither: one
+	without the other is said to be wrong and is ignored, and the tint
+	shows all day. With the same time in both the tint never shows, which
+	is said too. The desktop works the hours out again at each time they
+	begin or end, so a change of the clock for daylight saving time
+	holds from then on, and when the settings are read and the session
+	is unlocked, and it wakes for nothing else.
+
+There is no key that turns the tint on; the Settings page does.
 
 # MAGNIFIER
 
