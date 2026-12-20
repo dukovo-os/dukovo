@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Awk from the catalog: the bundle installs from nothing and its
+# program starts on the lab machine's C library, as the version it prints
+# says. It runs by its path, so that no question is asked. Functions of
+# GNU Awk's own, which the One True Awk lacks, sort an array with asort
+# and format the start of 1970 in UTC with strftime; gensub replaces the
+# second match of a regular expression.
+about = "GNU Awk from the catalog installs and runs: its program prints its version, sorts an array with asort, formats the start of 1970 in UTC with strftime, and replaces only the second match of a regular expression with gensub"
+time = "2m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.gawk {machine} {machine-port:22}"
+expect = "copied: org.gnu.gawk"
+# From nothing: a run before may have left it installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.gawk > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.gawk.dkv | tail -1'"
+root = true
+expect = "installed org.gnu.gawk"
+[[step]]
+run = "/applications/gawk/bin/gawk --version"
+expect = "GNU Awk 5.4.2"
+[[step]]
+run = "sh -c '/applications/gawk/bin/gawk -v list=pear,apple,fig -v format=%Y-%m-%d \"BEGIN { n = split(list, fruit, /,/); asort(fruit); print fruit[1], fruit[2], fruit[3], strftime(format, 0, 1) }\"'"
+expect = "apple fig pear 1970-01-01"
+[[step]]
+run = "sh -c '/applications/gawk/bin/gawk -v word=abbbabb -v pattern=b+ -v with=c \"BEGIN { print gensub(pattern, with, 2, word) }\"'"
+expect = "abbbac"
+[[step]]
+run = "bundle remove --for-everyone --purge org.gnu.gawk"
+root = true
+expect = "removed org.gnu.gawk"

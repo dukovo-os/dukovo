@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Awk (ADR 0086), the GNU project's awk: the POSIX language with
+# functions and options of its own, such as gensub, asort, strftime and
+# --csv. A bundle of the Dukovo catalog, not of the image (ADR 0370),
+# whose one command is gawk: awk stays the image's One True Awk
+# (ports/onetrueawk), so a script that needs GNU Awk names gawk. The
+# release archive holds the generated configure script and the parsers
+# bison makes, so that neither Autoconf nor bison is needed to build it.
+# gawk is under the GPL 3 or later, and the files it builds in from
+# gnulib and the GNU C Library are under the LGPL, which that license
+# covers. Its regular expression matcher, support/minrx.c, is Michael J.
+# Haertel's under the BSD-2-Clause license, and support/random.c the
+# University of California's under the BSD-3-Clause license, as their
+# headers say.
+# Its command runs with the access of whoever runs it, as command-line
+# tools do.
+name = "gawk"
+version = "5.4.2"
+summary = "GNU Awk, the GNU project's pattern scanning and processing language"
+license = "GPL-3.0-or-later AND BSD-2-Clause AND BSD-3-Clause"
+homepage = "https://www.gnu.org/software/gawk/"
+depends = ["mlibc"]
+notices = ["COPYING", "support/minrx.c", "support/random.c"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/gawk/gawk-5.4.2.tar.xz"
+sha256 = "b95e4909533b5f988c6b5e5539b3b3ddf76e7d7df02ca2e5b5b7d6f62db78e6a"
+mirrors = ["https://mirrors.kernel.org/gnu/gawk/gawk-5.4.2.tar.xz"]
+
+[upstream]
+git = "https://git.savannah.gnu.org/git/gawk.git"
+tag = "gawk-5.4.2"
+
+[bundle]
+id = "org.gnu.gawk"
+name = "gawk"
+commands = ["gawk"]
+links = ["mlibc"]
