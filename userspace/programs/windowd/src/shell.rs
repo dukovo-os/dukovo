@@ -112,6 +112,7 @@ use crate::stamps::Stamps;
 use crate::tearing;
 #[cfg(feature = "test-input")]
 use crate::test_input::{self, TestInput};
+use crate::text_input::TextInput;
 use crate::titlebar::{self, TitleBar, Tone};
 use crate::windows::resize::answered;
 use crate::windows::{Desk, Known, Windows, elevated};
@@ -212,6 +213,8 @@ pub struct Shell {
     pub places: Places,
     /// What a program copied, for another to paste.
     pub clipboard: Clipboard,
+    /// The programs' text inputs, and the window they are entered for.
+    pub text_input: TextInput,
     /// What the desktop's screen reader is told, and asks for.
     pub reader: Reader,
     /// What every program is told of the person's look.
@@ -277,6 +280,7 @@ impl Shell {
             held: None,
             places: Places::default(),
             clipboard: Clipboard::offer(display),
+            text_input: TextInput::offer(display),
             sessions: Sessions::new(display),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             display: display.clone(),
@@ -656,7 +660,8 @@ impl Shell {
         // Smithay says when a surface gets the keyboard
         // (`focus_changed`) and not when none has it any more.
         let with = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
-        self.clipboard.keyboard_with(with.and_then(|surface| surface.client()).as_ref());
+        self.clipboard.keyboard_with(with.as_ref().and_then(Resource::client).as_ref());
+        self.text_input.focus_changed(with.as_ref());
     }
 
     /// Whether `surface` is the picture the pointer shows.
@@ -1057,6 +1062,7 @@ impl SeatHandler for Shell {
         // The keyboard is locked while this runs: it is not to be
         // asked who has it.
         self.clipboard.keyboard_with(with.and_then(Resource::client).as_ref());
+        self.text_input.focus_changed(with);
     }
 }
 

@@ -28,12 +28,18 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     said of it, so that it can find controls by role and name as the
     kit's own tests do.
 
+    Version 3 adds text input (Phase 23, ADR 1034): a test plays the part
+    of an input method for the window that has the keyboard, with the
+    requests compose, commit and delete_around, which reach only a text
+    input that window's program enabled, and learns whether it enabled
+    one from the event text_input_state.
+
     Each window is known by a number the window server gives it for as
     long as it lives. The numbers are the test input's own: they say
     nothing to any other protocol.
   </description>
 
-  <interface name="dukovo_test_input_v1" version="2">
+  <interface name="dukovo_test_input_v1" version="3">
     <description summary="input and windows, for a test">
       The global a test program binds. A program that binds it more than
       once has each object told of the windows and sends input of its
@@ -135,6 +141,44 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="number" type="uint"/>
     </request>
 
+    <request name="compose" since="3">
+      <description summary="show text that is being composed">
+        The window that has the keyboard is sent preedit_string and done
+        through each text input its program enabled, as an input method
+        sends the text it is composing: the text is shown in place and
+        is not yet the window's. The cursor_begin and cursor_end are
+        byte offsets into the text that mark where the cursor is, or
+        both are -1 for no cursor. Nothing is sent if no text input of
+        that window is enabled. (Since Phase 23, ADR 1034.)
+      </description>
+      <arg name="text" type="string"/>
+      <arg name="cursor_begin" type="int"/>
+      <arg name="cursor_end" type="int"/>
+    </request>
+
+    <request name="commit" since="3">
+      <description summary="insert text">
+        The window that has the keyboard is sent commit_string and done
+        through each text input its program enabled, as an input method
+        sends text the person finished composing: the text replaces what
+        was being composed. Nothing is sent if no text input of that
+        window is enabled. (Since Phase 23, ADR 1034.)
+      </description>
+      <arg name="text" type="string"/>
+    </request>
+
+    <request name="delete_around" since="3">
+      <description summary="delete text around the cursor">
+        The window that has the keyboard is sent delete_surrounding_text
+        and done through each text input its program enabled. The
+        lengths are in bytes of the text around the cursor, before it
+        and after it. Nothing is sent if no text input of that window is
+        enabled. (Since Phase 23, ADR 1034.)
+      </description>
+      <arg name="before" type="uint"/>
+      <arg name="after" type="uint"/>
+    </request>
+
     <event name="window">
       <description summary="a window is there">
         A toplevel window maps, or its app ID or its title changed.
@@ -197,6 +241,31 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="found" type="uint"/>
       <arg name="x" type="int"/>
       <arg name="y" type="int"/>
+    </event>
+
+    <event name="text_input_state" since="3">
+      <description summary="what the window's text input holds">
+        What the program of the window that has the keyboard last
+        committed of its text input: the enabled is 1 if it enabled one
+        and 0 if it did not, or if no window has the keyboard. The
+        purpose and the hints are the content purpose and the content
+        hints of text-input-unstable-v3, and the surrounding is the text
+        around the cursor cut to 512 bytes around the cursor, between
+        characters, with the cursor's place in it in bytes. The
+        surrounding is empty and the cursor 0 for a field whose hints
+        include hidden_text or sensitive_data. All of them are the
+        defaults of a text input that is not enabled, and the
+        surrounding is empty. The
+        event is sent when a test binds, and again whenever what it says
+        changes: when a program commits its text input, enables or
+        disables it, or the keyboard goes to another window. (Since
+        Phase 23, ADR 1034.)
+      </description>
+      <arg name="enabled" type="uint"/>
+      <arg name="purpose" type="uint"/>
+      <arg name="hints" type="uint"/>
+      <arg name="surrounding" type="string"/>
+      <arg name="cursor" type="int"/>
     </event>
   </interface>
 </protocol>

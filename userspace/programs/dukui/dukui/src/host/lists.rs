@@ -11,6 +11,10 @@
 //! a row sends its command where a control of the view would. After a
 //! layout, a list scrolled to rows it lacks is filled again from the items
 //! it holds, reusing the rows it has.
+//!
+//! The row of an item being renamed in place (`collection/rename.rs`) is
+//! described at each fill with a field in place of its first text, and
+//! the host carries out what the field asks when the person ends it.
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -20,7 +24,10 @@ use std::time::Instant;
 use dukui_platform::Platform;
 use dukui_render::layer::{LayerId, Property};
 
-use crate::collection::{Entry, EntryKey, Filled, Found, ListKind, ListWidget, RowKind};
+use crate::collection::{
+    Entry, EntryKey, Filled, Found, ListKind, ListWidget, RowKind, first_text, with_field,
+};
+use crate::controls::draft_field;
 use crate::element::{Act, Kind, Node};
 use crate::ids::InstanceId;
 use crate::key::ElementKey;
@@ -149,10 +156,13 @@ impl<P: Platform> WindowHost<P> {
                     entries: Vec::new(),
                     aids: None,
                     activations: Vec::new(),
+                    texts: Vec::new(),
                 }),
                 ..list.clone()
             })),
         };
+        // A row whose field opens, changes or closes is described anew.
+        let anew = widget.take_redescribe();
         widget.prepare(list, &snapshot);
         if let Some(aids) = &aids {
             widget.take_aids(aids);
@@ -161,7 +171,7 @@ impl<P: Platform> WindowHost<P> {
         let keys: Vec<Option<EntryKey>> =
             wanted.iter().map(|entry| widget.entry_key(*entry)).collect();
         let parts = if snapshot.len > 0 { widget.accessories(&translations) } else { Vec::new() };
-        let kept: HashMap<Entry, Rc<Node>> = match (&list.filled, fresh) {
+        let kept: HashMap<Entry, Rc<Node>> = match (&list.filled, fresh || anew) {
             (Some(filled), false) => filled
                 .entries
                 .iter()
@@ -171,21 +181,34 @@ impl<P: Platform> WindowHost<P> {
             _ => HashMap::new(),
         };
         let source = Rc::clone(&list.source);
+        let renamed = widget.renamed_key().cloned();
+        let refusal = widget.rename_refusal().cloned();
         let (described, activations) = self
             .runtime
             .with_component(owner, |component| {
                 let described = wanted
                     .iter()
                     .map(|entry| {
+                        // The name the field of the row being renamed
+                        // holds, read anew at each fill.
+                        let (name, draft) = match entry {
+                            Entry::Item(index) => {
+                                let key = renamed
+                                    .as_ref()
+                                    .filter(|renamed| **renamed == source.key(&snapshot, *index));
+                                let draft = key.and_then(|key| source.rename_text(component, key));
+                                (source.row_name(component, &snapshot, *index), draft)
+                            }
+                            Entry::Header(_) => (None, None),
+                        };
+                        // The row being renamed is described at each fill,
+                        // so its field is put in it again.
                         let row = kept
                             .get(entry)
+                            .filter(|_| draft.is_none())
                             .cloned()
                             .or_else(|| source.describe(component, &snapshot, *entry));
-                        let name = match entry {
-                            Entry::Item(index) => source.row_name(component, &snapshot, *index),
-                            Entry::Header(_) => None,
-                        };
-                        row.map(|row| (row, name))
+                        row.map(|row| (row, name, draft))
                     })
                     .collect::<Vec<_>>();
                 (described, source.activations(component, &snapshot, &wanted))
@@ -197,10 +220,35 @@ impl<P: Platform> WindowHost<P> {
             wanted.iter().map(|entry| widget.row_kind(*entry, &activated)).collect();
         let mut entries = Vec::with_capacity(wanted.len());
         let mut rows = Vec::with_capacity(wanted.len());
+        let mut texts = Vec::new();
+        let finds_texts = list.source.renames();
         for (((entry, kind), key), row) in wanted.iter().zip(kinds).zip(keys).zip(described) {
-            let (Some((row, name)), Some(key)) = (row, key) else { continue };
+            let (Some((row, name, draft)), Some(key)) = (row, key) else { continue };
+            if finds_texts {
+                let text = first_text(&row).map(|path| [&[0], path.as_slice()].concat());
+                texts.push(text);
+            }
+            let child = rows.len();
             entries.push(*entry);
-            rows.push(wrapped(row, kind, key, name));
+            let Some(draft) = draft else {
+                rows.push(wrapped(row, kind, key, name, false));
+                continue;
+            };
+            let field = draft_field(translations.format(&draft), refusal.clone());
+            match with_field(&row, field) {
+                Some((row, path)) => {
+                    widget.place_field([&[child, 0], path.as_slice()].concat());
+                    rows.push(wrapped(row, kind, key, Some(name.unwrap_or(draft)), true));
+                }
+                None => {
+                    log::debug(format_args!(
+                        "a row of a list of {} shows no text to rename",
+                        list.source.owner_type()
+                    ));
+                    widget.end_rename();
+                    rows.push(wrapped(row, kind, key, name, false));
+                }
+            }
         }
         rows.extend(parts);
         if snapshot.len == 0
@@ -210,7 +258,7 @@ impl<P: Platform> WindowHost<P> {
         }
         let children = self.fill_children(&rows, path, owner, fresh);
         let filled = ListKind {
-            filled: Some(Filled { snapshot, entries, aids, activations }),
+            filled: Some(Filled { snapshot, entries, aids, activations, texts }),
             ..list.clone()
         };
         Rc::new(Node {
@@ -265,6 +313,125 @@ impl<P: Platform> WindowHost<P> {
             widget.reveal_key(key);
             self.tree.relayout_at(&path);
         }
+    }
+
+    /// Starts renaming the row each `cx.edit_row` named, in the list it
+    /// named, at its next layout.
+    pub(super) fn edit_rows(&mut self) {
+        let asks = self.runtime.take_edit_asks(self.root);
+        let Some(view) = self.view.clone() else { return };
+        for (instance, list, key) in asks {
+            let Some(path) = named_path(&view, self.root, instance, &list, &mut Vec::new()) else {
+                log::debug(format_args!("cx.edit_row({list:?}, {key:?}) names nothing shown"));
+                continue;
+            };
+            let Some(widget) = self.tree.list_mut(&path) else {
+                log::debug(format_args!("cx.edit_row({list:?}, {key:?}) names no list"));
+                continue;
+            };
+            if !widget.rename_key(key.clone()) {
+                log::debug(format_args!(
+                    "cx.edit_row({list:?}, {key:?}) names a list without `.edit_row`, or a row \
+                     it lacks"
+                ));
+                continue;
+            }
+            self.tree.relayout_at(&path);
+        }
+    }
+
+    /// Gives the focus to the field of each row whose renaming began,
+    /// once the field shows.
+    pub(super) fn focus_fields(&mut self) {
+        let mut fields = Vec::new();
+        self.tree.each_list(|path, list| {
+            if let Some(field) = list.take_field_focus() {
+                fields.push([path, field.as_slice()].concat());
+            }
+        });
+        for field in fields {
+            self.tree.set_focus(Some(field));
+        }
+    }
+
+    /// Ends the renaming of the row whose field has the serial `serial`,
+    /// as the field asks. With `text`, the list's rename is sent, unless
+    /// the app's `command_state` refuses it, which keeps the field open
+    /// with the reason under it. Otherwise, and once it is sent, the field
+    /// closes and the focus it had goes back to the list.
+    pub(super) fn renamed(&mut self, serial: u64, text: Option<String>) {
+        let Some(field) = self.tree.path_of_serial(serial) else { return };
+        let Some(list) = self.renaming_list(&field) else { return };
+        let Some(view) = self.view.clone() else { return };
+        let Some(widget) = self.tree.list_mut(&list) else { return };
+        let act = text.and_then(|text| widget.rename_command(text));
+        let refusal = act
+            .as_ref()
+            .and_then(|act| self.runtime.act_state(self.root, &view, &list, act).reason().cloned());
+        if let Some(reason) = refusal {
+            widget.refuse_rename(reason);
+            self.tree.relayout_at(&list);
+            return;
+        }
+        widget.end_rename();
+        self.tree.relayout_at(&list);
+        if self.tree.focus() == Some(field.as_slice()) {
+            self.tree.set_focus(Some(list.clone()));
+        }
+        if let Some(act) = act {
+            self.runtime.send_act(self.root, &view, &list, &act, Origin::Person);
+            let ran = self.runtime.run_batch();
+            self.show_view(ran);
+        }
+    }
+
+    /// The path of the list whose row being renamed has its field at
+    /// `field`, if one does.
+    fn renaming_list(&mut self, field: &[usize]) -> Option<Vec<usize>> {
+        (0..field.len()).rev().find_map(|end| {
+            let widget = self.tree.list_mut(&field[..end])?;
+            (widget.rename_field() == Some(&field[end..])).then(|| field[..end].to_vec())
+        })
+    }
+
+    /// Ends the renaming of a row when a press that went to `chain` lands
+    /// outside its field, on nothing that takes the focus: the focus goes
+    /// back to the list, and the field, losing it, renames the row.
+    pub(super) fn pressed_outside_field(&mut self, chain: &[Vec<usize>]) {
+        let Some(focus) = self.tree.focus().map(<[usize]>::to_vec) else { return };
+        if chain.contains(&focus) {
+            return;
+        }
+        if let Some(list) = self.renaming_list(&focus) {
+            self.tree.set_focus(Some(list));
+        }
+    }
+
+    /// Starts renaming the row of each slow click that is due at `now`:
+    /// a press on the text of a selected row that no second press made a
+    /// double-click.
+    pub(super) fn rename_slow_clicks(&mut self, now: u64) {
+        let mut due = Vec::new();
+        self.tree.each_list(|path, list| {
+            if list.rename_slow_click(now) {
+                due.push(path.to_vec());
+            }
+        });
+        for path in due {
+            self.tree.relayout_at(&path);
+        }
+    }
+
+    /// When the first slow click the window's lists wait on is due, in
+    /// the host's clock's nanoseconds.
+    pub(super) fn slow_click_due(&mut self) -> Option<u64> {
+        let mut first: Option<u64> = None;
+        self.tree.each_list(|_, list| {
+            if let Some(due) = list.slow_click_due() {
+                first = Some(first.map_or(due, |first| first.min(due)));
+            }
+        });
+        first
     }
 
     /// Has each scroll and list `cx.scroll_to` named move to the edge it
@@ -396,10 +563,17 @@ impl<P: Platform> WindowHost<P> {
 /// its first text, and described by the rest of what it shows, or by the
 /// row's own `.description` (`window_tree/access.rs`), so what a row shows
 /// besides its name (a pin, a preview) reaches the reader; the cells of a
-/// table's row are read one by one.
-fn wrapped(row: Rc<Node>, kind: RowKind, key: EntryKey, name: Option<Text>) -> Rc<Node> {
+/// table's row are read one by one, and so is a row `renaming` in place,
+/// whose field the reader reaches.
+fn wrapped(
+    row: Rc<Node>,
+    kind: RowKind,
+    key: EntryKey,
+    name: Option<Text>,
+    renaming: bool,
+) -> Rc<Node> {
     let modifiers = Modifiers {
-        read_as_one: kind.reads_as_one(),
+        read_as_one: kind.reads_as_one() && !renaming,
         accessible_name: name,
         description: row.modifiers.description.clone(),
         ..Modifiers::default()

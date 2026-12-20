@@ -36,6 +36,16 @@ pub(crate) enum Focus {
     /// Its focusable widgets are items of one stop, which the arrows move
     /// among.
     Group,
+    /// A group whose arrows also choose the item they reach: a radio
+    /// group.
+    Chooser,
+}
+
+impl Focus {
+    /// Whether the widget holds items that make one stop.
+    fn is_group(self) -> bool {
+        matches!(self, Focus::Group | Focus::Chooser)
+    }
 }
 
 /// Where a key moves the focus.
@@ -59,6 +69,9 @@ pub(crate) struct Moved {
     pub(crate) from: Option<Vec<usize>>,
     /// The path it is on now; none when no widget has it.
     pub(crate) to: Option<Vec<usize>>,
+    /// An arrow took it to an item of a group that chooses, so the item
+    /// is chosen too.
+    pub(crate) chooses: bool,
 }
 
 /// The window's focus: where it is, the serial of its node, and the item
@@ -111,7 +124,7 @@ impl WindowTree {
             self.reveal(path);
         }
         self.repaint_focus();
-        Some(Moved { from, to: path })
+        Some(Moved { from, to: path, chooses: false })
     }
 
     /// Moves the focus one `step`. Tab and Shift+Tab go round the window's
@@ -119,6 +132,7 @@ impl WindowTree {
     /// and stops at either end. None when the focus did not move.
     pub(crate) fn move_focus(&mut self, step: Step) -> Option<Moved> {
         let root = self.root.as_ref()?;
+        let mut chooses = false;
         let target = match step {
             Step::Next | Step::Previous => {
                 let stops = self.stops();
@@ -141,6 +155,8 @@ impl WindowTree {
             Step::Forward | Step::Backward => {
                 let focused = self.focus.path.clone()?;
                 let group = group_above(root, &focused)?;
+                chooses =
+                    node_at(root, &group).is_some_and(|node| focusable(node) == Focus::Chooser);
                 let items = items_of(root, &group);
                 let at = items.iter().position(|item| *item == focused)?;
                 let forward = step == Step::Forward;
@@ -148,7 +164,7 @@ impl WindowTree {
                 items.get(next)?.clone()
             }
         };
-        self.set_focus(Some(target))
+        self.set_focus(Some(target)).map(|moved| Moved { chooses, ..moved })
     }
 
     /// The arrow `step` a key in the group around the focus stands for:
@@ -208,7 +224,7 @@ impl WindowTree {
             self.remember(path);
         }
         self.repaint_focus();
-        Some(Moved { from: Some(old), to: target })
+        Some(Moved { from: Some(old), to: target, chooses: false })
     }
 
     /// The window's stops in reading order: each focusable widget outside
@@ -225,7 +241,7 @@ impl WindowTree {
         let Some(root) = &self.root else { return };
         let mut node = root;
         for (depth, &index) in path.iter().enumerate() {
-            if focusable(node) == Focus::Group {
+            if focusable(node).is_group() {
                 self.focus.remembered.insert(node.serial, path[depth..].to_vec());
             }
             let Some(child) = node.children.get(index) else { return };
@@ -314,11 +330,19 @@ fn gather(
     }
     match focusable(node) {
         Focus::Stop => stops.push(Stop { whole: path.clone(), landing: path.clone() }),
-        Focus::Group => {
+        group @ (Focus::Group | Focus::Chooser) => {
             let items = items_of(node, &[]);
             let kept =
                 remembered.get(&node.serial).filter(|relative| items.contains(relative)).cloned();
-            if let Some(first) = kept.or_else(|| items.first().cloned()) {
+            let chosen = items.iter().find(|item| node_at(node, item).is_some_and(selected));
+            // Choosing by arrow keeps the chosen item the one last
+            // focused; elsewhere the chosen item is only where a group
+            // never focused begins.
+            let landing = match group {
+                Focus::Chooser => chosen.cloned().or(kept),
+                _ => kept.or_else(|| chosen.cloned()),
+            };
+            if let Some(first) = landing.or_else(|| items.first().cloned()) {
                 let landing = path.iter().chain(&first).copied().collect();
                 stops.push(Stop { whole: path.clone(), landing });
             }
@@ -331,6 +355,12 @@ fn gather(
         gather(child, path, remembered, stops);
         path.pop();
     }
+}
+
+/// Whether the widget of `node` says it is the chosen one of its group's
+/// items.
+fn selected(node: &Retained) -> bool {
+    node.state.as_ref().is_some_and(|widget| widget.selected())
 }
 
 /// The paths, from `root`, of the focusable items inside the group at
@@ -368,7 +398,7 @@ fn group_above(root: &Retained, path: &[usize]) -> Option<Vec<usize>> {
     let mut found = None;
     let mut node = root;
     for depth in 0..path.len() {
-        if focusable(node) == Focus::Group {
+        if focusable(node).is_group() {
             found = Some(path[..depth].to_vec());
         }
         node = node.children.get(path[depth])?;
@@ -384,6 +414,8 @@ pub(crate) fn node_at<'a>(root: &'a Retained, path: &[usize]) -> Option<&'a Reta
     Some(node)
 }
 
+/// The path under `node` of the node whose serial is `serial`, if it was
+/// placed by the last layout.
 pub(super) fn find_serial(node: &Retained, serial: u64) -> Option<Vec<usize>> {
     if node.serial == serial {
         return node.laid.placed.then(Vec::new);

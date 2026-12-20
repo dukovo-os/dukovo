@@ -52,7 +52,8 @@ command (*AT SIGN-IN*):
     "double_click_ms": 500,
     "set": "dukovo",
     "size": 32,
-    "color": "white"
+    "color": "white",
+    "middle_click_paste": false
   },
   "touchpad": {
     "enabled": "on",
@@ -338,6 +339,13 @@ units (*dukovo-look*(7)).
 
 A program's own picture of the pointer is shown as the program gives
 it, whatever these three say.
+
+*pointer.middle_click_paste*
+	*true* or *false*: whether a middle click pastes what was
+	selected last, through the primary selection (*windowd*(1),
+	*PRIMARY SELECTION*). *false* as built. It takes effect when the
+	settings are read again, with no restart, and turning it off drops
+	the selection that is held.
 
 # TOUCHPAD
 

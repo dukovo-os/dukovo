@@ -12,7 +12,7 @@ use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind_with, request, string, text, version};
-use crate::test_input::{Axis, TEST_INPUT, TREE_SINCE, event, request as asks};
+use crate::test_input::{Axis, TEST_INPUT, TEXT_INPUT_SINCE, TREE_SINCE, event, request as asks};
 
 /// A window the window server told of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +49,24 @@ pub struct TreeSaid {
     pub at: (i32, i32),
 }
 
+/// What the window server last said of the text input of the window
+/// that has the keyboard (`text_input_state`). A text input that is
+/// not enabled is the default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextInputSaid {
+    /// Whether the window's program enabled a text input.
+    pub enabled: bool,
+    /// The content purpose of text-input-unstable-v3, as a number.
+    pub purpose: u32,
+    /// The content hints, as the bits they are.
+    pub hints: u32,
+    /// The text around the cursor, as far around it as the window server
+    /// says it.
+    pub surrounding: String,
+    /// The cursor's place in [`TextInputSaid::surrounding`], in bytes.
+    pub cursor: i32,
+}
+
 /// One event of a batch, until the `done` that ends it.
 #[derive(Debug)]
 enum Change {
@@ -73,6 +91,7 @@ struct Seen {
     /// The trees that were sent whole, or none for a window that has
     /// none, until the program takes them.
     trees: HashMap<u32, Option<TreeSaid>>,
+    text_input: TextInputSaid,
 }
 
 impl Seen {
@@ -136,6 +155,26 @@ impl ObjectData for Sees {
                 seen.trees.insert(number, said);
                 return None;
             }
+            (
+                event::TEXT_INPUT_STATE,
+                [
+                    Argument::Uint(enabled),
+                    Argument::Uint(purpose),
+                    Argument::Uint(hints),
+                    Argument::Str(Some(surrounding)),
+                    Argument::Int(cursor),
+                ],
+            ) => {
+                let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                seen.text_input = TextInputSaid {
+                    enabled: *enabled == 1,
+                    purpose: *purpose,
+                    hints: *hints,
+                    surrounding: string(surrounding),
+                    cursor: *cursor,
+                };
+                return None;
+            }
             _ => return None,
         };
         self.0.lock().unwrap_or_else(PoisonError::into_inner).batch.push(change);
@@ -197,6 +236,56 @@ impl TestInput {
     /// window has none. An answer is given once.
     pub fn take_tree(&self, number: u32) -> Option<Option<TreeSaid>> {
         self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).trees.remove(&number)
+    }
+
+    /// What the window server last said of the text input of the window
+    /// that has the keyboard.
+    pub fn text_input(&self) -> TextInputSaid {
+        self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).text_input.clone()
+    }
+
+    /// Plays an input method that is composing `typed`: the window that
+    /// has the keyboard shows it in place, with the cursor from byte
+    /// `begin` to byte `end` of it (both -1 for none).
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone, or the window server speaks a version
+    /// before text input.
+    pub fn compose(&self, typed: &str, begin: i32, end: i32) -> Result<(), NotSent> {
+        self.ask_text(asks::COMPOSE, [text(typed), Argument::Int(begin), Argument::Int(end)])
+    }
+
+    /// Plays an input method that inserts `typed` where the window that
+    /// has the keyboard was composing.
+    ///
+    /// # Errors
+    ///
+    /// As [`TestInput::compose`].
+    pub fn commit(&self, typed: &str) -> Result<(), NotSent> {
+        self.ask_text(asks::COMMIT, [text(typed)])
+    }
+
+    /// Plays an input method that deletes `before` bytes before the
+    /// cursor and `after` bytes after it.
+    ///
+    /// # Errors
+    ///
+    /// As [`TestInput::compose`].
+    pub fn delete_around(&self, before: u32, after: u32) -> Result<(), NotSent> {
+        self.ask_text(asks::DELETE_AROUND, [Argument::Uint(before), Argument::Uint(after)])
+    }
+
+    /// Sends the request `opcode` of version 3 with `args`.
+    fn ask_text(
+        &self,
+        opcode: u16,
+        args: impl IntoIterator<Item = Argument<ObjectId, std::os::fd::RawFd>>,
+    ) -> Result<(), NotSent> {
+        if version(&self.backend, &self.object) < TEXT_INPUT_SINCE {
+            return Err(NotSent::Older);
+        }
+        self.ask(opcode, args)
     }
 
     /// Sends the request `opcode` with `args`.
@@ -413,6 +502,48 @@ mod tests {
         let object = ObjectId::null();
         let input = TestInput { backend, object, sees: Arc::new(Sees::default()) };
         assert_eq!(input.ask_tree(1), Err(NotSent::Older));
+    }
+
+    fn text_input_state(
+        enabled: u32,
+        surrounding: &str,
+        cursor: i32,
+    ) -> Message<ObjectId, OwnedFd> {
+        let surrounding = Argument::Str(Some(Box::new(CString::new(surrounding).unwrap())));
+        let args = [Argument::Uint(enabled), Argument::Uint(2), Argument::Uint(0x40)];
+        Message {
+            sender_id: ObjectId::null(),
+            opcode: event::TEXT_INPUT_STATE,
+            args: args.into_iter().chain([surrounding, Argument::Int(cursor)]).collect(),
+        }
+    }
+
+    #[test]
+    fn what_the_text_input_holds_is_what_the_last_event_said() {
+        let sees = trees_heard(vec![text_input_state(1, "tea at four", 3)]);
+        let said = sees.0.lock().unwrap().text_input.clone();
+        let expected = TextInputSaid {
+            enabled: true,
+            purpose: 2,
+            hints: 0x40,
+            surrounding: "tea at four".to_owned(),
+            cursor: 3,
+        };
+        assert_eq!(said, expected);
+        let sees = trees_heard(vec![text_input_state(1, "tea", 3), text_input_state(0, "", 0)]);
+        let said = sees.0.lock().unwrap().text_input.clone();
+        assert_eq!(said, TextInputSaid { purpose: 2, hints: 0x40, ..TextInputSaid::default() });
+    }
+
+    #[test]
+    fn a_text_input_of_a_server_of_version_two_cannot_be_played() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let backend = Backend::connect(ours).unwrap();
+        let object = ObjectId::null();
+        let input = TestInput { backend, object, sees: Arc::new(Sees::default()) };
+        assert_eq!(input.compose("e", 0, 1), Err(NotSent::Older));
+        assert_eq!(input.commit("é"), Err(NotSent::Older));
+        assert_eq!(input.delete_around(1, 0), Err(NotSent::Older));
     }
 
     #[test]

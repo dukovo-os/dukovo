@@ -17,6 +17,8 @@ mod appearance;
 mod clipboard;
 mod described;
 mod paced;
+mod primary;
+mod text_input;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -69,6 +71,7 @@ pub use appearance::{LookSaid, WindowColor};
 pub use clipboard::KINDS;
 pub use described::ReaderTold;
 pub use paced::{Paced, Timing};
+pub use text_input::{ContentHint, ContentPurpose, TextSent};
 pub use window_protocols::accessibility::{Action, Spot};
 pub use window_protocols::client::Asked;
 pub use window_protocols::client::{BarSaid, ToneSaid};
@@ -208,6 +211,18 @@ pub enum Heard {
     /// What the program copied is in the clipboard no longer, or never
     /// was; or what it dragged was not taken.
     CopyOver,
+    /// The program, whose window has the keyboard, was told what is
+    /// selected ([`Client::use_primary_selection`]): the kinds of data,
+    /// or `None` if nothing is.
+    Primary(Option<Vec<String>>),
+    /// What the program selected is not selected any longer, or never
+    /// was.
+    PrimaryOver,
+    /// The text input was entered for the program's window (`true`), or
+    /// left ([`Client::use_text_input`]).
+    TextInput(bool),
+    /// An input method sent the text input something.
+    Text(TextSent),
 }
 
 /// How a window is asked for.
@@ -354,6 +369,10 @@ struct Told {
     pointer_surface: Option<wl_surface::WlSurface>,
     /// The clipboard's objects, and what the program copied.
     clipboard: clipboard::Kept,
+    /// The primary selection's objects.
+    primary: primary::Kept,
+    /// The text input's object, and what it was sent.
+    text_input: text_input::Kept,
     /// The interface of each global the window server offers the
     /// program.
     offered: Vec<String>,
@@ -1613,6 +1632,12 @@ impl Client {
         Ok(self.told.heard.pop_front())
     }
 
+    /// The serial of the last key or button event the program was sent,
+    /// a press or a release, which a copy and a selection answer to.
+    pub fn input_serial(&self) -> Option<u32> {
+        self.told.input_serial
+    }
+
     /// Everything the window server has told the program and no test
     /// has asked about, in the order it came, without waiting for more.
     pub fn take_heard(&mut self) -> Vec<Heard> {
@@ -1741,6 +1766,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 }
                 "ext_data_control_manager_v1" => {
                     told.clipboard.watching = Some(registry.bind(name, 1, handle, ()));
+                }
+                "zwp_primary_selection_device_manager_v1" => {
+                    told.primary.manager = Some(registry.bind(name, 1, handle, ()));
+                }
+                "zwp_text_input_manager_v3" => {
+                    told.text_input.manager = Some(registry.bind(name, 1, handle, ()));
                 }
                 "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
                 "dukovo_session_manager_v1" => told.names = Some(name),

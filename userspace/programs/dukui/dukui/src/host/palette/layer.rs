@@ -111,6 +111,12 @@ fn node(piece: Piece, children: Vec<Element<()>>) -> Element<()> {
     Element::new(Kind::Widget(Rc::new(piece)), children, false)
 }
 
+/// A search field alone, which the emoji picker reads and draws as the
+/// palette does.
+pub(in crate::host) fn field(name: String, query: String, placeholder: String) -> Element<()> {
+    node(Piece::Field { name, query, placeholder }, Vec::new())
+}
+
 /// The whole overlay: a scrim holding a dialog of a field and a list. The
 /// field is the scrim's first child's first child, which the host gives the
 /// focus; the list's children are `rows`.

@@ -39,13 +39,16 @@ mod carried;
 mod chain;
 mod changed;
 pub mod clipboard;
+pub mod collate;
 mod collection;
 pub mod command;
 mod component;
 mod context;
 mod controls;
 mod cx;
+pub mod document;
 mod element;
+mod emoji;
 mod error;
 pub mod feedback;
 #[doc(hidden)]
@@ -66,6 +69,7 @@ pub mod layout;
 mod log;
 mod model;
 mod modifiers;
+mod number;
 mod origin;
 pub mod outbound;
 pub mod par;
@@ -77,6 +81,7 @@ mod reconcile;
 pub mod render;
 mod rng;
 mod runtime;
+mod secret;
 mod sorted;
 mod standard;
 pub mod style;
@@ -87,8 +92,8 @@ pub mod task;
 mod test_gate;
 #[cfg(feature = "testing")]
 pub mod testing;
-mod text;
-mod time;
+pub mod text;
+pub mod time;
 mod url;
 pub mod widget;
 mod window_tree;
@@ -98,8 +103,9 @@ mod window_tree;
 pub mod __private {
     pub use crate::command::{
         CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field, eq_field,
-        fill_value, in_range, no_value_field,
+        fill_value, float_range, in_range, no_value_field,
     };
+    pub use crate::controls::{form, section};
     pub use crate::folder;
     pub use crate::query::{
         Declared, DocumentPrompts, DocumentQueries, Prompts, Queries, component_declared,
@@ -109,7 +115,7 @@ pub mod __private {
 }
 
 pub use app::App;
-pub use arg::CommandArg;
+pub use arg::{Choices, CommandArg};
 pub use carried::Carried;
 pub use changed::Changed;
 pub use collection::{
@@ -121,10 +127,12 @@ pub use collection::{
 pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, SetsValue, Uses};
 pub use component::{Component, Declare};
 pub use controls::{
-    Bar, Button, Mark, Picture, Swatch, Toggle, Words, button, image, progress, swatch, text,
-    toggle,
+    Bar, Button, Choice, Editor, Field, Mark, NumberField, Picture, Several, Slider, SliderValue,
+    Swatch, Toggle, Words, button, choice, choices, image, number_field, password_field, progress,
+    search_field, slider, stepper, swatch, text, text_area, text_editor, text_field, toggle,
 };
 pub use cx::{Cx, ModelCx, Recipient, Sending};
+pub use document::{Edit, EditKind, TextDocument};
 pub use dukui_macros::{CommandArg, Commands, QueryValue, Reason, library, prompts, queries, t};
 pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};
@@ -133,9 +141,13 @@ pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
 pub use layout::wrap;
 pub use model::{Model, Read, Shared};
+pub use number::{
+    Currency, Decimal, Number, NumberError, NumberFormat, NumberStyle, ParseDecimalError,
+};
 pub use origin::{ClientName, Origin};
 pub use part::{Part, PartCollection, PartElement, PartField, part};
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use secret::Secret;
 pub use sorted::{Rebuilding, Sorted};
 pub use standard::{Standard, StandardGroup};
 pub use subscription::{Subscription, Subscriptions, changed_keys, changes};
@@ -143,3 +155,4 @@ pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};
 pub use text::{Arg, Reason, Text};
 pub use time::{DateTime, DateTimeError};
 pub use url::{Url, UrlError};
+pub use widget::{Capitalize, Content, SubmitLabel};

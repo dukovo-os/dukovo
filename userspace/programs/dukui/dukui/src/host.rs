@@ -8,11 +8,13 @@
 //! The host handles the platform's events one at a time (`input`): a
 //! pointer's goes to the widgets under it, or to those its press went to;
 //! a key goes to the widget with the focus, then to a command shown in
-//! the window whose shortcut it is. When an event's widgets send
+//! the window whose shortcut it is; the input method's text goes to the
+//! focused text control (`text_input`). When an event's widgets send
 //! commands, a batch of the runtime runs them before the next event is
 //! looked at, and the window's view is shown again, laid out before the
 //! next pointer event is hit-tested; so a second click lands on what the
-//! first left in place.
+//! first left in place. What a widget asked beyond its commands, such as
+//! a copy or a paste, is carried out after its event (`effects`).
 //!
 //! Then, once for everything that came, a frame is planned (`plan`): at
 //! once after input when no frame waits to show, else a latch lead before
@@ -27,6 +29,8 @@
 //! window tree's places with its view; when frames come late, read the
 //! render thread's frame timeline beside `plan`.
 
+mod effects;
+mod emoji;
 mod input;
 mod keys;
 #[cfg(test)]
@@ -35,11 +39,13 @@ mod lists;
 mod look;
 mod palette;
 mod plan;
+mod popup;
 #[cfg(test)]
 mod scroll_tests;
 mod shortcuts;
 #[cfg(test)]
 mod tests;
+mod text_input;
 
 use std::io;
 use std::mem;
@@ -57,7 +63,6 @@ use dukui_render::geometry::{self, Rect};
 use dukui_render::scene::Scene;
 use dukui_render::tiles::PixelRect;
 
-use crate::CommandState;
 use crate::access::Politeness;
 use crate::app;
 use crate::element::{Act, Kind, Node};
@@ -73,6 +78,7 @@ use crate::window_tree::WindowTree;
 #[cfg(feature = "testing")]
 use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
+use crate::{CommandState, DateTime};
 use plan::Planner;
 
 /// The size a window asks for when its app names none, in points.
@@ -126,6 +132,14 @@ pub(crate) struct WindowHost<P: Platform> {
     keys: keys::Keys,
     /// The command palette and the shortcuts window, while one is open.
     palette: palette::Palette,
+    /// The list a widget shows over the window, while one is open.
+    popup: Option<popup::Open>,
+    /// The emoji and symbols picker, while it is open.
+    emoji: emoji::Emoji,
+    /// What is typed into the focused control other than by its keys.
+    typing: text_input::Typing,
+    /// The pastes the widgets asked for that are still being read.
+    pastes: Vec<effects::Paste>,
     /// The focus is placed once the view next lays out: on the first stop
     /// when this is true, as the window first shows.
     focus_due: Option<bool>,
@@ -139,6 +153,9 @@ pub(crate) struct WindowHost<P: Platform> {
     input: Option<u64>,
     /// The monotonic clock, in nanoseconds.
     clock: fn() -> u64,
+    /// When the window opened, on the app's clock, from which the time a
+    /// widget's event carries is counted.
+    started: DateTime,
     open: bool,
     /// The reading direction a test sets over the one the person's first
     /// language gives.
@@ -190,6 +207,7 @@ impl<P: Platform> WindowHost<P> {
         };
         runtime.wake_with(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
+        let started = runtime.time();
         let size = if options.size == Size::default() { DEFAULT_SIZE } else { options.size };
         let title = options.title.clone();
         let id = platform.open(&WindowOptions { size, ..options })?;
@@ -221,6 +239,10 @@ impl<P: Platform> WindowHost<P> {
             pointer: input::Pointer::default(),
             keys: keys::Keys::default(),
             palette: palette::Palette::default(),
+            popup: None,
+            emoji: emoji::Emoji::default(),
+            typing: text_input::Typing::default(),
+            pastes: Vec::new(),
             focus_due: None,
             render,
             reports,
@@ -228,6 +250,7 @@ impl<P: Platform> WindowHost<P> {
             due: None,
             input: None,
             clock,
+            started,
             open: true,
             #[cfg(feature = "testing")]
             direction: None,
@@ -251,27 +274,36 @@ impl<P: Platform> WindowHost<P> {
     /// When the window server goes, or the render thread fails.
     pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
         while self.open {
-            let now = (self.clock)();
-            let frame = self.due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
-            // The loop wakes for the copy that expires, which is taken
-            // off the clipboard by the next batch.
-            let left = match (frame, self.runtime.clipboard_expires_in()) {
-                (Some(frame), Some(expiry)) => Some(frame.min(expiry)),
-                (one, other) => one.or(other),
-            };
-            let timer = left.map(|left| self.event_loop.at(Instant::now() + left));
+            let left = self.wake_in();
+            let timer = self.event_loop.at(Instant::now() + left);
             self.event_loop.wait_with(&mut self.platform, &mut [])?;
-            if let Some(timer) = timer {
-                self.event_loop.cancel(timer);
-            }
+            self.event_loop.cancel(timer);
             self.turn()?;
         }
         self.runtime.quit();
+        // The pastes still being read have no window to go to.
+        self.pastes.clear();
         while self.runtime.tasks_left() > 0 {
             self.event_loop.wait(&mut [], None)?;
             self.runtime.run_batch();
         }
         Ok(())
+    }
+
+    /// How long the loop may sleep: until the next frame is due, the copy
+    /// expires, a slow click renames a list's row, or the person's day
+    /// ends, which each need a batch to run with no event to bring one.
+    pub(crate) fn wake_in(&mut self) -> Duration {
+        let now = (self.clock)();
+        let until = |due: u64| Duration::from_nanos(due.saturating_sub(now));
+        let frame = self.due.map(until);
+        let slow_click = self.slow_click_due().map(until);
+        let mut left = self.runtime.midnight_in();
+        for sooner in frame.into_iter().chain(slow_click).chain(self.runtime.clipboard_expires_in())
+        {
+            left = left.min(sooner);
+        }
+        left
     }
 
     /// Handles everything that came, then builds the frame if it is due.
@@ -280,42 +312,58 @@ impl<P: Platform> WindowHost<P> {
     ///
     /// When the render thread found the window server gone, or failed.
     pub(crate) fn turn(&mut self) -> Result<(), PlatformError> {
+        self.tree.set_time(self.runtime.time().since(self.started));
         for event in self.platform.events() {
             self.handle(event);
         }
         self.read_reports()?;
         if self.open {
+            self.deliver_pastes();
             let ran = self.runtime.run_batch();
             self.show_view(ran);
+            // A widget given a new view may ask the reader to say something.
+            self.carry_out_effects();
         }
         let now = (self.clock)();
+        self.rename_slow_clicks(now);
         // A list or a scroll the render thread moves is followed at each
         // frame, which lays it out again where the motion has it.
         self.tree.follow_lists(now);
         self.tree.follow_scrolls(now);
-        if self.due.is_none() && self.wants_frame() {
-            self.planner.heard(&self.render.timeline(self.id));
-            self.due = Some(self.planner.start(now));
+        self.plan_frame(now);
+        if self.due.is_some_and(|due| due <= now) {
+            self.draw(now);
+            // Laying the frame out puts the focus where a new view asked,
+            // and what the focus leaving a widget ends may change the view
+            // again.
+            self.focus_moved();
+            self.plan_frame(now);
         }
         if self.due.is_none() {
             // Input that changed nothing is answered by no frame.
             self.input = None;
         }
-        if self.due.is_some_and(|due| due <= now) {
-            self.draw(now);
-        }
         self.describe();
+        self.tell_text_input();
         Ok(())
     }
 
-    /// Handles one of the platform's events for the window.
-    fn handle(&mut self, event: Event) {
-        let focus = self.tree.focus().map(<[usize]>::to_vec);
-        self.handle_event(event);
-        if self.tree.focus() != focus.as_deref() {
-            // A change of focus ends a run of edits (section 9.10).
-            self.runtime.end_run();
+    /// Plans the next frame, from `now`, if the window wants one and none
+    /// is planned.
+    fn plan_frame(&mut self, now: u64) {
+        if self.due.is_none() && self.wants_frame() {
+            self.planner.heard(&self.render.timeline(self.id));
+            self.due = Some(self.planner.start(now));
         }
+    }
+
+    /// Handles one of the platform's events for the window, then what its
+    /// widgets asked beyond their commands, and what the focus leaving a
+    /// widget ends.
+    fn handle(&mut self, event: Event) {
+        self.handle_event(event);
+        self.carry_out_effects();
+        self.focus_moved();
     }
 
     fn handle_event(&mut self, event: Event) {
@@ -360,6 +408,10 @@ impl<P: Platform> WindowHost<P> {
                 self.lay_out();
                 let dispatched = self.tree.perform(&request);
                 self.send(&dispatched.sent);
+            }
+            Event::TextInput { event, .. } => {
+                self.runtime.person_input();
+                self.text_input(event);
             }
             Event::AboutToShow(_) => self.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => self.render.note(Note::ShowCanceled(self.id)),
@@ -410,7 +462,12 @@ impl<P: Platform> WindowHost<P> {
 
     /// Gives the window tree the environment of the look and the scale.
     fn retheme(&mut self) {
+        let translations = Rc::clone(&self.shared.translations);
         let mut env = look::env(&self.look, self.scale, &mut self.shared);
+        if !Rc::ptr_eq(&translations, &self.shared.translations) {
+            // A view may have read `system::locale()`.
+            self.runtime.rebuild_every_view();
+        }
         #[cfg(feature = "testing")]
         {
             env.direction = self.direction.unwrap_or(env.direction);
@@ -454,7 +511,9 @@ impl<P: Platform> WindowHost<P> {
     fn show_view(&mut self, ran: bool) {
         self.show_rebuilt(ran);
         self.reveal_rows();
+        self.edit_rows();
         self.scroll_named();
+        self.open_emoji_asks();
     }
 
     /// Shows the views the batch rebuilt, if any, with what they ask
@@ -525,6 +584,12 @@ impl<P: Platform> WindowHost<P> {
             if !self.tree.needs_layout() {
                 break;
             }
+            relaid |= self.tree.layout(size);
+        }
+        // A row whose renaming began has its field once it is filled.
+        self.focus_fields();
+        // A list a widget opened is placed by where the widget is.
+        if self.sync_popup() {
             relaid |= self.tree.layout(size);
         }
         // What shows may have changed, and access keys go only to the
@@ -687,6 +752,12 @@ impl<P: Platform> WindowHost<P> {
     /// The app's runtime, which a test asks whether work is left.
     pub(crate) fn runtime(&self) -> &Runtime {
         &self.runtime
+    }
+
+    /// The work still going on off the UI thread that the window will
+    /// hear of: the app's tasks, and the pastes being read.
+    pub(crate) fn tasks_left(&self) -> usize {
+        self.runtime.tasks_left() + self.pastes_left()
     }
 
     /// The app's runtime, which a test's `run` sends a command through.

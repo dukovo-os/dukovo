@@ -18,6 +18,17 @@ publish.workspace = true
 testing = ["dukui-render/testing", "dukui-text/testing", "dep:reading", "dep:window-protocols"]
 
 [dependencies]
+# Numbers, dates, lists, sorting and case folding in the person's language
+# (section 14.3 of the design), with ICU4X's data compiled in.
+fixed_decimal = { version = "0.7.3", default-features = false, features = ["ryu"] }
+icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_collator = { version = "2.4.1", default-features = false, features = ["compiled_data"] }
+icu_datetime = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_decimal = { version = "2.4.0", default-features = false, features = ["alloc", "compiled_data"] }
+icu_list = { version = "2.4.0", default-features = false, features = ["alloc", "compiled_data"] }
+icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # The tree the screen reader reads, which the platform writes as version 2
 # of the reader's format (section 17.6 of the design).
 accesskit = "0.25.2"
@@ -25,10 +36,16 @@ dukui-macros = { path = "../dukui-macros" }
 # The app's English Fluent files, which the commands folder's check reads
 # for the messages of sensitive queries and prompts.
 fluent-syntax = "0.12.0"
+# The formatters a bundle keeps for its language, which `NUMBER` and
+# `DATETIME` read.
+intl-memoizer = "0.5.3"
 # Translations: Fluent messages, the fallback through the person's
 # languages, and the matching of those to the languages a bundle ships.
 fluent-bundle = "0.16.0"
 fluent-langneg = "0.13"
+# Legacy text encodings, which a file can still be saved in
+# (`TextDocument::decode` and `encode`).
+encoding_rs = "0.8.35"
 # A task's stream of results (`cx.stream`).
 futures-core = "0.3.34"
 # Parsing a URL's scheme, host and port; no type of it is in DukUI's API.
@@ -43,8 +60,13 @@ dukui-tokens = { path = "../dukui-tokens" }
 dukui-text = { path = "../dukui-text" }
 # The window server: the render thread's presenter, its buffers and frame timing (PR 2f).
 dukui-platform = { path = "../dukui-platform" }
+# The dead keys' accents and what each makes of the letter after it,
+# which a window composes for its focused text control (section 14.6).
+keymap = { path = "../../keymap" }
 # The instant a command runs at, read and printed as RFC 3339.
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+# The rope that holds a long document (`TextDocument`).
+ropey = "1.6.1"
 # The manifest of the bundle an app runs from, whose ID `launch` checks.
 manifest = { path = "../../manifest", features = ["bundle"] }
 sysapi = { path = "../../sysapi" }
@@ -54,6 +76,9 @@ toml = { version = "0.9", default-features = false, features = ["parse", "serde"
 # The async runtime `cx.spawn`'s futures run on, with every driver on, so
 # an app's tokio-based crates work in its tasks.
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "net"] }
+# Dates, times, zones, decimals and documents written as their text in
+# commands, files and queries.
+serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 # BCP 47 language identifiers, as the translations name languages.
 unic-langid = "0.9"
 # The tree the screen reader keeps of a window and what it asks of a
@@ -69,6 +94,8 @@ dukui-text = { path = "../dukui-text", features = ["testing"] }
 # nodes reach it as section 17.8 names them.
 reading = { path = "../../reading" }
 window-protocols = { path = "../../window-protocols" }
+# The JSON the time types are written to and read from in the tests.
+serde_json = "1.0.140"
 
 [[test]]
 name = "counter"

@@ -9,10 +9,12 @@
 //! input that only a test image's windowd offers
 //! (`dukovo_test_input_v1`), and does what its command line says: lists
 //! the windows, waits for one, finds controls in their trees, presses
-//! keys, types, moves and clicks the pointer, turns the wheel, and passes
-//! a line to a `dukui-test` window. Each command says what it did in one line a test can wait
-//! for. When a command fails, the driver says why on its standard error
-//! and ends with status 1.
+//! keys, types, plays an input method (composes, commits, deletes around
+//! the cursor) and says what a window's text input holds, moves and clicks
+//! the pointer, turns the wheel, and passes a line to a `dukui-test`
+//! window. Each command says what it did in one line a test can wait for.
+//! When a command fails, the driver says why on its standard error and
+//! ends with status 1.
 
 #![forbid(unsafe_code)]
 

@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use dukui_platform::{Content, Offer};
 
-pub(crate) use exchange::{Calls, Exchange, read};
+pub(crate) use exchange::{Calls, Exchange, Reading, ask, read, read_from};
 
 use crate::{CommandState, Text};
 

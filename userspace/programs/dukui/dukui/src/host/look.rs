@@ -24,6 +24,7 @@ use crate::window_tree::env::{Env, Shared};
 /// languages.
 pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
     shared.set_languages(&look.languages);
+    shared.set_formats(&look.formats);
     let mut env = Env::new(look.scheme, Rc::new(tokens(look)), shared);
     for scheme in [Scheme::Dark, Scheme::Light, Scheme::HighContrast] {
         if scheme != look.scheme {

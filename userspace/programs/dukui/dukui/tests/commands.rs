@@ -231,6 +231,13 @@ fn a_value_outside_its_range_or_nan_is_out_of_range() {
 }
 
 #[test]
+fn a_ranged_command_gives_its_bounds_and_the_others_none() {
+    assert_eq!(CanvasCommand::SetZoom(1.0).value_range(), Some(0.1..=8.0));
+    assert_eq!(CanvasCommand::SetGrid { shown: true }.value_range(), None);
+    assert_eq!(CanvasCommand::Clear.value_range(), None);
+}
+
+#[test]
 fn the_derived_clone_debug_and_equality_see_every_field() {
     let print = CanvasCommand::Print { copies: 2 };
     assert_eq!(print.clone(), print);

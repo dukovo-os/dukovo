@@ -14,12 +14,26 @@
 //! view that reads an answer is rebuilt when it changes.
 
 pub use crate::clipboard::current as clipboard;
+pub use crate::time::settings::{now, time_settings, today};
 
 use std::collections::BTreeMap;
 use std::sync::{PoisonError, RwLock};
 
+use unic_langid::LanguageIdentifier;
+
+use crate::i18n;
+
 #[cfg(any(test, feature = "testing"))]
 use std::cell::RefCell;
+
+/// The language the person reads this app in: their first, which is the
+/// one they chose for this app alone if they did, and American English
+/// where none was told. A view that reads it is built again when the
+/// languages change.
+#[must_use]
+pub fn locale() -> LanguageIdentifier {
+    i18n::locale()
+}
 
 /// A thing the machine may or may not offer, for [`supports`]. A feature
 /// added later is false on an older DukUI, so an app built against a newer

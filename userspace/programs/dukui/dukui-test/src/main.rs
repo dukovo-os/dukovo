@@ -74,6 +74,12 @@
 //! line on its standard output for what its commands did, and they take
 //! no socket.
 //!
+//! `dukui-test text` runs one whole DukUI app for the keys, the input
+//! method and the primary selection of the `dukui-text` test: a window
+//! with the text fields Name and Arabic and the text area Notes, which
+//! says each text it makes in one line, `name=TEXT`, `arabic=TEXT` or
+//! `notes=TEXT`. It is described in `text.rs`, and takes no socket.
+//!
 //! The program ends with status 1 when the window server does not take
 //! a request for a size, or gives no configure for one within 5 seconds.
 //! The same socket as the other modes' takes `timeline` and `quit`.
@@ -107,6 +113,7 @@ mod frames;
 mod input;
 mod resize;
 mod socket;
+mod text;
 mod told;
 mod window;
 
@@ -117,7 +124,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier\n       dukui-test text";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +138,8 @@ enum Mode {
     Resize((u32, u32)),
     /// One of the two apps of the `dukui-input` test, run whole.
     Input(input::Which),
+    /// The app of the `dukui-text` test, run whole.
+    Text,
 }
 
 /// What the command line asks for: the mode and the window's name.
@@ -143,6 +152,9 @@ fn command_of(words: &[String]) -> Result<(Mode, String), String> {
             "copier" => Ok((Mode::Input(input::Which::Copier), which.clone())),
             _ => Err(USAGE.to_owned()),
         };
+    }
+    if words == ["text"] {
+        return Ok((Mode::Text, "text".to_owned()));
     }
     let mut mode = match words.first().map(String::as_str) {
         Some("window") => Mode::Window,
@@ -216,6 +228,7 @@ fn main() -> ExitCode {
         Mode::Frames => frames::run(&name),
         Mode::Resize(screen) => resize::run(&name, screen),
         Mode::Input(which) => input::run(which),
+        Mode::Text => text::run(),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -290,6 +303,14 @@ mod tests {
             Ok((Mode::Input(input::Which::Copier), "copier".to_owned()))
         );
         for line in ["input", "input paste", "input pad --name p", "input pad copier"] {
+            assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_text_mode_takes_nothing_else_and_names_the_window_for_it() {
+        assert_eq!(command_of(&words("text")), Ok((Mode::Text, "text".to_owned())));
+        for line in ["text --name t", "text pad", "text text"] {
             assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
         }
     }

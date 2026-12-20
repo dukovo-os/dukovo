@@ -82,7 +82,7 @@ fn showing() -> TestApp {
 fn a_row_with_a_count_reads_it_after_its_name_as_unread_and_keeps_its_name() {
     let mut app = showing();
     assert_eq!(app.find(Role::ListItem, "Inbox").description(), "3 unread");
-    assert_eq!(app.find(Role::ListItem, "Archive").description(), "12345 unread");
+    assert_eq!(app.find(Role::ListItem, "Archive").description(), "12,345 unread");
 }
 
 #[test]

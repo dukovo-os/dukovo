@@ -17,6 +17,8 @@ mod full;
 mod glass;
 mod held;
 mod hinted;
+#[cfg(feature = "test-input")]
+mod input_method;
 mod inputd;
 mod kept;
 mod laid;
@@ -27,6 +29,7 @@ mod notices;
 mod paced;
 mod pads;
 mod pointers;
+mod primary;
 mod reader;
 mod rig;
 mod screens;
@@ -41,6 +44,7 @@ mod test_input;
 // windowd without the feature has none of.
 #[cfg(not(feature = "test-input"))]
 use dukui_driver as _;
+mod text_input;
 mod typing;
 mod who;
 mod zoomed;

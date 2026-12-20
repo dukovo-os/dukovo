@@ -141,8 +141,8 @@ fn a_key_with_no_name_is_refused_with_the_one_that_failed() {
 #[test]
 fn typed_text_goes_to_the_window_one_character_at_a_time() {
     let mut app = TestApp::showing(Reel);
-    // No control takes text before PR 3b's fields: letters reach no
-    // command, a Tab moves the focus, and a space presses a button.
+    // The window holds no text control: letters reach no command, a Tab
+    // moves the focus, and a space presses a button.
     app.type_text("Xyz\t");
     assert!(ran().is_empty());
     assert_eq!(app.focused().map(|found| found.text()).as_deref(), Some("Cut"));

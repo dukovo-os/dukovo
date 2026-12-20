@@ -513,4 +513,16 @@ fn main() {
     ] {
         put("shortcut-parse", name, written.as_bytes());
     }
+
+    // dukui-text-edit: a flags byte, a text of pieces, then intents, each
+    // a byte naming it and the bytes of its arguments (see the target).
+    for (name, seed) in [
+        ("typing", &[0, 6, 0, 1, 2, 3, 4, 13, 10, 0, 2, 0, 1, 10, 1, 2, 1, 5, 0][..]),
+        ("bidi-wrapped", &[3, 40, 8, 6, 7, 8, 9, 10, 11, 12, 10, 11, 1, 0, 10, 12, 0, 0, 10, 11, 2, 1][..]),
+        ("emoji-backspace", &[0, 5, 13, 14, 15, 16, 16, 0, 5, 0, 0, 5, 0, 0, 6, 1][..]),
+        ("composing", &[4, 2, 0, 0, 0, 4, 2, 21, 21, 0, 0, 3, 1, 21, 0, 4, 0, 0, 0][..]),
+        ("selecting", &[0, 8, 0, 2, 1, 17, 0, 18, 23, 22, 0, 13, 1, 3, 0, 14, 40, 5, 1, 0, 15, 1, 90, 30][..]),
+    ] {
+        put("dukui-text-edit", name, seed);
+    }
 }

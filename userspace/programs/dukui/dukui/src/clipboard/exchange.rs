@@ -122,7 +122,28 @@ pub(crate) fn read(
     answer: &Receiver<Result<Reading, PasteError>>,
 ) -> Result<ClipboardData, PasteError> {
     // A runtime that ended before it answered leaves nothing to read.
-    let Reading { kind, mime, pipe } = answer.recv().map_err(|_| PasteError::Unreadable)??;
+    read_from(answer.recv().map_err(|_| PasteError::Unreadable)??)
+}
+
+/// Asks `port`, the clipboard or the primary selection, for the kind of
+/// what it holds that `kinds` prefers, and gives the pipe it comes
+/// through.
+pub(crate) fn ask(port: &dyn Clipboard, kinds: &[DataKind]) -> Result<Reading, PasteError> {
+    let held = port.kinds();
+    let (kind, mime) = pick(&held, kinds).ok_or(PasteError::NothingFits)?;
+    match port.receive(&mime) {
+        Ok(pipe) => Ok(Reading { kind, mime, pipe }),
+        Err(error) => {
+            log::info(format_args!("the clipboard could not be read: {error}"));
+            Err(PasteError::Unreadable)
+        }
+    }
+}
+
+/// Reads `reading`'s pipe to its end. It waits for the program that holds
+/// the clipboard, so it runs on the blocking pool.
+pub(crate) fn read_from(reading: Reading) -> Result<ClipboardData, PasteError> {
+    let Reading { kind, mime, pipe } = reading;
     let mut bytes = Vec::new();
     let mut file = std::fs::File::from(pipe).take(READ_MOST + 1);
     file.read_to_end(&mut bytes).map_err(|_| PasteError::Unreadable)?;
@@ -182,21 +203,39 @@ impl Exchange {
                 Err(error) => log::info(format_args!("the clipboard could not be set: {error}")),
             }
         }
-        for ask in asks {
-            let held = self.port.kinds();
-            let answer = match pick(&held, &ask.kinds) {
-                None => Err(PasteError::NothingFits),
-                Some((kind, mime)) => match self.port.receive(&mime) {
-                    Ok(pipe) => Ok(Reading { kind, mime, pipe }),
-                    Err(error) => {
-                        log::info(format_args!("the clipboard could not be read: {error}"));
-                        Err(PasteError::Unreadable)
-                    }
-                },
-            };
+        for Ask { kinds, answer } in asks {
             // A task that was canceled before it started has nothing to hear.
-            let _ = ask.answer.send(answer);
+            let _ = answer.send(ask(&*self.port, &kinds));
         }
+    }
+
+    /// Asks the clipboard for its text, as a text control's paste does,
+    /// when the person's real input came a moment before `now`, as
+    /// windowd asks of every paste; the log says when it did not.
+    pub(crate) fn ask_text(&self, now: DateTime) -> Result<Reading, PasteError> {
+        if !self.recent_input(now) {
+            log::info(format_args!(
+                "a text control pasted without the person's input a moment before; it is not \
+                 answered"
+            ));
+            return Err(PasteError::NotAsked);
+        }
+        ask(&*self.port, &[DataKind::Text])
+    }
+
+    /// Puts `data` on the clipboard, as a text control's copy or cut does,
+    /// when the person's real input came a moment before `now`, as windowd
+    /// asks of every copy; the log says when it did not.
+    pub(crate) fn copy_text(&mut self, data: ClipboardData, now: DateTime) {
+        if !self.recent_input(now) {
+            log::info(format_args!(
+                "a text control copied without the person's input a moment before; nothing is \
+                 copied"
+            ));
+            return;
+        }
+        let calls = Calls { copies: vec![data], ..Calls::default() };
+        self.serve(calls, now);
     }
 
     /// Takes the app's copy off the clipboard if it expired by `now`.

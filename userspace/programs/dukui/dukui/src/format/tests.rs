@@ -120,3 +120,43 @@ fn a_translation_may_change_the_clock_s_separator() {
     let shown = duration(Duration::from_secs(134), DurationStyle::Clock);
     assert_eq!(translations.format(&shown).replace(['\u{2068}', '\u{2069}'], ""), "2.14");
 }
+
+/// `text` as a person who reads `language` sees the English messages.
+fn english_for(language: &str, text: &Text) -> String {
+    Translations::new(&[language], &Catalog::new())
+        .format(text)
+        .replace(['\u{2068}', '\u{2069}'], "")
+}
+
+#[test]
+fn english_words_take_englishs_plural_forms_for_a_person_who_reads_russian() {
+    // Russian's "one" is 21, 31, ...: English has "one" only for 1.
+    let minutes = duration(Duration::from_mins(21), DurationStyle::Spoken);
+    assert_eq!(english_for("ru", &minutes), "21 minutes");
+    assert_eq!(english_for("ru", &super::bytes(1)), "1 byte");
+    assert_eq!(english_for("ru", &super::bytes(21)), "21 bytes");
+}
+
+#[test]
+fn english_words_take_englishs_plural_forms_for_a_person_who_reads_french() {
+    // French counts 0 and 1 as "one": English counts only 1.
+    assert_eq!(english_for("fr", &super::bytes(0)), "0 bytes");
+    let seconds = duration(Duration::from_secs(0), DurationStyle::Spoken);
+    assert_eq!(english_for("fr", &seconds), "0 seconds");
+}
+
+#[test]
+fn numbers_in_english_words_are_still_written_the_way_the_person_writes_them() {
+    assert_eq!(english_for("de", &super::bytes(21)), "21 bytes");
+    assert_eq!(english_for("de", &super::number(1234.5)), "1.234,5");
+}
+
+#[test]
+fn a_clock_writes_every_part_in_the_digits_of_the_persons_formats() {
+    let shown = |seconds: u64| {
+        english_for("ar-EG", &duration(Duration::from_secs(seconds), DurationStyle::Clock))
+    };
+    assert_eq!(shown(5), "٠:٠٥");
+    assert_eq!(shown(134), "٢:١٤");
+    assert_eq!(shown(3600 + 2 * 60 + 3), "١:٠٢:٠٣");
+}

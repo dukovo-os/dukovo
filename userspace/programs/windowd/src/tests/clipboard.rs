@@ -21,7 +21,7 @@ const SIZE: (u32, u32) = (320, 200);
 
 /// A program of a bundle, which the person gave `clipboard.read` or
 /// did not.
-fn app(reads_clipboard: bool) -> Kind {
+pub(super) fn app(reads_clipboard: bool) -> Kind {
     Kind::App(Arc::new(App { id: "org.example.notes".to_owned(), reads_clipboard }))
 }
 
@@ -32,7 +32,7 @@ fn text() -> Option<Vec<String>> {
 
 /// Has `from`, which copied, write its text for the next program that
 /// pastes it, without waiting for that.
-fn serves(from: &Program) {
+pub(super) fn serves(from: &Program) {
     from.jobs.send(Box::new(|client| client.serve(PATIENCE).unwrap())).unwrap();
 }
 
@@ -40,7 +40,7 @@ impl World {
     /// Starts a program that is `kind` to the desktop and shows its
     /// window, which has the keyboard then; the program is told of the
     /// clipboard from then on.
-    fn window_of(&mut self, kind: Kind, seed: u32) -> Program {
+    pub(super) fn window_of(&mut self, kind: Kind, seed: u32) -> Program {
         let program = self.program_as(kind);
         self.show(&program, SIZE, seed);
         self.ask(&program, |client| client.use_clipboard().unwrap());
@@ -100,7 +100,7 @@ impl World {
     /// Presses a key of the window with the keyboard, and waits until
     /// `program`, whose window it is, heard it: the serial of what it
     /// hears is what a copy answers to.
-    fn types_into(&mut self, program: &Program) {
+    pub(super) fn types_into(&mut self, program: &Program) {
         self.tap(KEY_A);
         self.ask(program, |client| {
             let typed = |heard: &Heard| matches!(heard, Heard::Key { pressed: false, .. });
@@ -117,7 +117,7 @@ impl World {
 
     /// Gives the keyboard to the window used before the one that has
     /// it.
-    fn switch(&mut self) {
+    pub(super) fn switch(&mut self) {
         self.chord(KEY_LEFTALT, KEY_TAB);
         self.settle();
     }

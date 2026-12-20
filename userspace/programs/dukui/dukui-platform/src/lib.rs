@@ -25,6 +25,11 @@
 //! updates ([`Platform::access`]), which a platform writes as version 2
 //! of the reader's format while a reader listens; what the reader asks
 //! of a node comes back as AccessKit's requests ([`Event::Act`]).
+//!
+//! The field that has the focus is told to the input method with
+//! [`Platform::set_text_input`], and what the input method types comes
+//! back as [`Event::TextInput`]. The primary selection, which a middle
+//! click pastes, is a second [`Clipboard`] ([`Platform::primary_selection`]).
 
 #![forbid(unsafe_code)]
 
@@ -36,6 +41,7 @@ pub mod headless;
 pub mod keys;
 mod ledger;
 pub mod present;
+pub mod text_input;
 pub mod wayland;
 
 use std::fmt;
@@ -51,6 +57,9 @@ pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
 pub use present::{Canvas, Commit, Held, Presenter};
+pub use text_input::{
+    ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
+};
 pub use wayland::Wayland;
 
 /// A window of the app's, by the number its platform gave it, which is
@@ -378,6 +387,15 @@ pub enum Event {
     /// MIME types, and none when it is empty. The bytes are asked for
     /// only when the app pastes ([`Clipboard::receive`]).
     Clipboard(Vec<String>),
+    /// The input method asks something of the field that has the focus
+    /// in the window (`text-input-v3`'s `done`): its events of one `done`
+    /// come one after the other, in the order they apply.
+    TextInput {
+        /// The window.
+        window: WindowId,
+        /// What is asked.
+        event: TextInputEvent,
+    },
     /// A command's global shortcut was decided, or its key was pressed
     /// or let go, in whatever program has the keyboard.
     Shortcut(Shortcut),
@@ -594,6 +612,32 @@ pub trait Platform {
     /// A platform with no clipboard gives one that refuses every call.
     fn clipboard(&self) -> Arc<dyn Clipboard> {
         Arc::new(clipboard::Lacking)
+    }
+
+    /// The handle the app copies to and pastes from the primary selection
+    /// with, which a middle click pastes: none when the window server
+    /// offers no primary selection. windowd offers it whatever the
+    /// person's setting, and while middle-click paste is off cancels each
+    /// selection the app makes and says that nothing is selected.
+    fn primary_selection(&self) -> Option<Arc<dyn Clipboard>> {
+        None
+    }
+
+    /// Tells the input method of the field of `window` that has the focus,
+    /// or, with none, that no field has it. The state is sent when it
+    /// differs from the one sent before. A platform with no input method
+    /// does nothing, and the app types through its keys alone.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn set_text_input(
+        &mut self,
+        window: WindowId,
+        state: Option<&TextInputState>,
+    ) -> Result<(), PlatformError> {
+        let _ = (window, state);
+        Ok(())
     }
 
     /// Proposes `key` as the global shortcut of the command `command`,

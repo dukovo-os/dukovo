@@ -16,6 +16,15 @@
 //! and holds. The screen holds the buffer it shows until another frame
 //! shows at a tick, and lets go then.
 //!
+//! The input method is the test's too: the platform keeps the field state
+//! the app last handed it for each window ([`Headless::text_input`]), and
+//! what the input method types is pushed with
+//! [`Headless::push_text_input`]. The primary selection is a second
+//! in-memory clipboard ([`Headless::memory_primary_selection`]), which
+//! serves a paste at the next turn, as windowd has the app serve it, and
+//! refuses every selection while middle-click paste is off
+//! ([`Headless::set_middle_click_paste`]).
+//!
 //! A screen reader listens to a window once a test says so
 //! ([`Headless::listen`]): the window's tree is then written as the
 //! Wayland platform writes it, read back as the reader reads it, and kept
@@ -38,7 +47,7 @@ use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::{
     Clipboard, CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, Shortcut, Size,
-    Why, WindowId, WindowOptions, WindowState,
+    TextInputEvent, TextInputState, Why, WindowId, WindowOptions, WindowState,
 };
 
 /// A frame the platform was handed, as the screen would have it.
@@ -200,6 +209,10 @@ pub struct Headless {
     scale: f64,
     next_window: u32,
     clipboard: Arc<Memory>,
+    primary: Arc<Memory>,
+    /// What the app last told the input method of each window's focused
+    /// field, for the windows that have one.
+    text_inputs: BTreeMap<WindowId, TextInputState>,
     /// The keys the commands were given, by command ID.
     shortcuts: BTreeMap<String, String>,
     /// The proposals not yet answered: a window server answers when the
@@ -230,6 +243,8 @@ impl Headless {
             scale,
             next_window: 1,
             clipboard: Arc::default(),
+            primary: Arc::new(Memory::serving_later()),
+            text_inputs: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
             proposed: Vec::new(),
             labels: BTreeMap::new(),
@@ -246,6 +261,39 @@ impl Headless {
     /// puts what another program copied into.
     pub fn memory_clipboard(&self) -> &Memory {
         &self.clipboard
+    }
+
+    /// The primary selection, which a test reads what the app selected
+    /// from and puts what another program selected into.
+    pub fn memory_primary_selection(&self) -> &Memory {
+        &self.primary
+    }
+
+    /// Has the person's middle-click paste on, as it is at first, or off.
+    /// Off, the window server refuses the primary selection, as windowd
+    /// does: what is selected is dropped, what the app selects is
+    /// canceled, and nothing is selected for it to paste. The app has the
+    /// handle either way, as windowd always offers the global.
+    pub fn set_middle_click_paste(&mut self, on: bool) {
+        self.primary.set_refusing(!on);
+    }
+
+    /// What the app last told the input method of the field with the
+    /// focus in `window`: none while no field has it, or the window is not
+    /// open.
+    pub fn text_input(&self, window: WindowId) -> Option<&TextInputState> {
+        self.text_inputs.get(&window)
+    }
+
+    /// The input method asks `event` of the field with the focus in
+    /// `window`, and the app is told. Returns whether it is: an input
+    /// method asks nothing of a window with no field in focus.
+    pub fn push_text_input(&mut self, window: WindowId, event: TextInputEvent) -> bool {
+        if !self.text_inputs.contains_key(&window) {
+            return false;
+        }
+        self.events.push_back(Event::TextInput { window, event });
+        true
     }
 
     /// The window server keeps `key` for itself, as it keeps the keys of
@@ -410,6 +458,7 @@ impl Platform for Headless {
             self.events.append(&mut locked(&self.screen).told);
         }
         self.events.extend(self.clipboard.take_change().map(Event::Clipboard));
+        self.primary.serve_asked();
         self.answer_proposals();
         Ok(if self.events.is_empty() { Interest::Read } else { Interest::Nothing })
     }
@@ -431,6 +480,7 @@ impl Platform for Headless {
             self.events.append(&mut locked(&self.screen).told);
         }
         self.events.extend(self.clipboard.take_change().map(Event::Clipboard));
+        self.primary.serve_asked();
         self.answer_proposals();
         self.events.drain(..).collect()
     }
@@ -454,6 +504,7 @@ impl Platform for Headless {
 
     fn close(&mut self, window: WindowId) {
         self.windows.remove(&window);
+        self.text_inputs.remove(&window);
         locked(&self.screen).windows.remove(&window);
     }
 
@@ -523,6 +574,23 @@ impl Platform for Headless {
 
     fn clipboard(&self) -> Arc<dyn Clipboard> {
         Arc::clone(&self.clipboard) as Arc<dyn Clipboard>
+    }
+
+    fn primary_selection(&self) -> Option<Arc<dyn Clipboard>> {
+        Some(Arc::clone(&self.primary) as Arc<dyn Clipboard>)
+    }
+
+    fn set_text_input(
+        &mut self,
+        window: WindowId,
+        state: Option<&TextInputState>,
+    ) -> Result<(), PlatformError> {
+        self.window_mut(window)?;
+        match state {
+            Some(state) => self.text_inputs.insert(window, state.clone()),
+            None => self.text_inputs.remove(&window),
+        };
+        Ok(())
     }
 
     fn propose_shortcut(
@@ -959,6 +1027,106 @@ mod tests {
         clipboard.clear();
         assert_eq!(platform.events(), [Event::Clipboard(Vec::new())]);
         assert_eq!(platform.memory_clipboard().contents(), None);
+    }
+
+    fn field(surrounding: &str) -> TextInputState {
+        let end = surrounding.len();
+        TextInputState { surrounding: surrounding.into(), cursor: end..end, ..Default::default() }
+    }
+
+    #[test]
+    fn the_field_the_app_told_of_is_kept_for_its_window_until_it_tells_of_none() {
+        let mut platform = Headless::default();
+        let (first, second) =
+            (platform.open(&options()).unwrap(), platform.open(&options()).unwrap());
+        assert_eq!(platform.text_input(first), None);
+        platform.set_text_input(first, Some(&field("one"))).unwrap();
+        platform.set_text_input(second, Some(&field("two"))).unwrap();
+        platform.set_text_input(first, Some(&field("one more"))).unwrap();
+        assert_eq!(platform.text_input(first), Some(&field("one more")));
+        assert_eq!(platform.text_input(second), Some(&field("two")));
+        platform.set_text_input(first, None).unwrap();
+        assert_eq!(platform.text_input(first), None);
+        assert_eq!(platform.text_input(second), Some(&field("two")));
+        platform.close(second);
+        assert_eq!(platform.text_input(second), None);
+    }
+
+    #[test]
+    fn a_field_is_told_of_only_for_a_window_that_is_open() {
+        let mut platform = Headless::default();
+        assert!(matches!(
+            platform.set_text_input(WindowId(5), Some(&field("x"))),
+            Err(PlatformError::NoWindow(WindowId(5)))
+        ));
+        assert!(matches!(
+            platform.set_text_input(WindowId(5), None),
+            Err(PlatformError::NoWindow(WindowId(5)))
+        ));
+    }
+
+    #[test]
+    fn the_input_method_asks_in_order_of_a_window_with_a_field_in_focus_only() {
+        let mut platform = Headless::default();
+        let window = platform.open(&options()).unwrap();
+        platform.events();
+        let commit = TextInputEvent::Commit("é".into());
+        assert!(!platform.push_text_input(window, commit.clone()));
+        assert_eq!(platform.events(), []);
+        platform.set_text_input(window, Some(&field(""))).unwrap();
+        let delete = TextInputEvent::DeleteAround { before: 1, after: 0 };
+        assert!(platform.push_text_input(window, delete.clone()));
+        assert!(platform.push_text_input(window, commit.clone()));
+        assert_eq!(
+            platform.events(),
+            [
+                Event::TextInput { window, event: delete },
+                Event::TextInput { window, event: commit }
+            ]
+        );
+    }
+
+    #[test]
+    fn the_primary_selection_is_a_clipboard_of_its_own_that_tells_the_app_nothing() {
+        use crate::{Content, Offer};
+        let mut platform = Headless::default();
+        platform.events();
+        let primary = platform.primary_selection().expect("a window server that offers one");
+        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec() };
+        primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
+        assert_eq!(primary.kinds(), ["text/plain"]);
+        assert!(platform.memory_primary_selection().contents().is_some());
+        assert_eq!(platform.memory_clipboard().contents(), None);
+        assert_eq!(platform.clipboard().kinds(), Vec::<String>::new());
+        assert_eq!(platform.events(), []);
+    }
+
+    #[test]
+    fn with_middle_click_paste_off_the_app_has_a_primary_selection_that_refuses_all() {
+        use crate::{Content, Offer};
+        let mut platform = Headless::default();
+        platform.set_middle_click_paste(false);
+        let primary = platform.primary_selection().expect("windowd always offers one");
+        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec() };
+        primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
+        assert_eq!(primary.kinds(), Vec::<String>::new());
+        assert_eq!(platform.memory_primary_selection().contents(), None);
+    }
+
+    #[test]
+    fn a_paste_of_the_primary_selection_is_served_at_the_next_turn() {
+        use std::io::Read;
+
+        use crate::{Content, Offer};
+        let mut platform = Headless::default();
+        let primary = platform.primary_selection().expect("windowd always offers one");
+        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec() };
+        primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
+        let asked = primary.receive("text/plain").unwrap();
+        platform.events();
+        let mut read = Vec::new();
+        std::fs::File::from(asked).read_to_end(&mut read).unwrap();
+        assert_eq!(read, b"selected");
     }
 
     #[test]

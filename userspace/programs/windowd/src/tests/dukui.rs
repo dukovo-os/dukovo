@@ -12,10 +12,13 @@
 
 use std::collections::VecDeque;
 use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use display_pattern::pattern;
+use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
     Button, CursorShape, Event, EventLoop, Frame, Key, Platform, PointerKind, Rect, Scheme, Size,
     Wayland, WindowId, WindowOptions, WindowState,
@@ -25,12 +28,14 @@ use input::abi::{
     KEY_A, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_UP,
 };
 use window_frame::theme::Scheme as FrameScheme;
-use window_test::ReaderTold;
+use window_test::{KINDS, ReaderTold};
 
+use super::clipboard::app as reader_kind;
 use super::glass::dress;
 use super::screens::set;
 use super::{PATIENCE, PERSON, World, middle};
 use crate::clients::{Kind, Who};
+use crate::clipboard::input::PASTE_WINDOW;
 use crate::settings::Looks;
 
 /// The size of the windows' own pixels when they first show.
@@ -188,6 +193,48 @@ fn with_window() -> (World, App, WindowId) {
     });
     world.settle();
     (world, app, window)
+}
+
+/// What the app selects: `text`, in the kinds a test program reads.
+fn selected(text: &str) -> Offer {
+    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().to_vec() };
+    Offer { contents: KINDS.map(kind).to_vec(), sensitive: false }
+}
+
+/// Has the app select `text`, and sends what that asks.
+fn select(world: &mut World, app: &App, text: &'static str) {
+    ask(world, app, move |pump| {
+        let primary = pump.platform.primary_selection().expect("windowd offers one");
+        primary.set(selected(text)).unwrap();
+        pump.send();
+    });
+    world.settle();
+}
+
+/// Has the app turn its loop, and so serve what it selected, until the
+/// flag it returns is set.
+fn serving(app: &App) -> Arc<AtomicBool> {
+    let done = Arc::new(AtomicBool::new(false));
+    let until = Arc::clone(&done);
+    let job = move |pump: &mut Pump| {
+        while !until.load(Ordering::Relaxed) {
+            pump.turn(Duration::from_millis(20));
+        }
+    };
+    app.jobs.send(Box::new(job)).unwrap();
+    done
+}
+
+/// What a program that comes to the front pastes of the primary
+/// selection, which the app serves meanwhile.
+fn pasted_elsewhere(world: &mut World, app: &App) -> Option<String> {
+    let reader = world.selecting_window(reader_kind(false), 8);
+    assert_eq!(world.selection_told(&reader), Some(KINDS.map(str::to_owned).to_vec()));
+    let done = serving(app);
+    let pasted = world.pastes_own_selection(&reader);
+    done.store(true, Ordering::Relaxed);
+    ask(world, app, |_| ());
+    pasted
 }
 
 /// The keys, in the order they came, the app was told of up to the
@@ -606,4 +653,36 @@ fn the_frame_clock_tells_the_window_s_refresh_and_lead() {
     assert_eq!(timing.refresh, Some(Duration::from_nanos(16_666_667)), "{timing:?}");
     assert!(timing.lead >= Duration::from_micros(500), "{timing:?}");
     assert!(!timing.variable, "{timing:?}");
+}
+
+#[test]
+fn a_selection_the_desktop_refuses_leaves_the_one_it_took_selected() {
+    let (mut world, app, _) = with_window();
+    world.middle_click_paste(true);
+    world.tap(KEY_A);
+    keys_until_release(&mut world, &app, u32::from(KEY_A));
+    select(&mut world, &app, "first");
+    // The person's key is too long ago for the next selection.
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(200));
+    select(&mut world, &app, "second");
+    assert_eq!(pasted_elsewhere(&mut world, &app).as_deref(), Some("first"));
+}
+
+#[test]
+fn a_selection_made_while_a_key_is_held_is_taken_as_it_comes_up_however_long_after() {
+    let (mut world, app, _) = with_window();
+    world.middle_click_paste(true);
+    world.key(KEY_LEFTSHIFT, true);
+    let shift = u32::from(KEY_LEFTSHIFT);
+    ask(&mut world, &app, move |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if key.code == shift && key.pressed));
+    });
+    select(&mut world, &app, "s");
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(200));
+    select(&mut world, &app, "selected");
+    world.key(KEY_LEFTSHIFT, false);
+    keys_until_release(&mut world, &app, shift);
+    ask(&mut world, &app, Pump::send);
+    world.settle();
+    assert_eq!(pasted_elsewhere(&mut world, &app).as_deref(), Some("selected"));
 }

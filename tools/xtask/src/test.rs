@@ -634,6 +634,10 @@ const DUKUI_FRAMES_FILES: u8 = 66;
 /// test ([`cases::dukui_input::make_disk`]).
 const DUKUI_INPUT_FILES: u8 = 68;
 
+/// [`Disk::fat`] for the same programs with the script of the `dukui-text`
+/// test ([`cases::dukui_text::make_disk`]).
+const DUKUI_TEXT_FILES: u8 = 69;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -6186,6 +6190,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_INPUT_FILES {
             cases::dukui_input::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_TEXT_FILES {
+            cases::dukui_text::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

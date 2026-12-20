@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::CommandState;
 use crate::access;
 use crate::element::{Act, ElementKind};
 use crate::key::ElementKey;
@@ -23,6 +24,7 @@ use crate::layout::{
     Bar, Coasting, Edge, Point, Rect, ScrollOptions, ScrollPosition, Size, TRACK, Told, Vector,
 };
 use crate::render::Painter;
+use crate::standard::Standard;
 use crate::widget::{
     AccessCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
 };
@@ -32,6 +34,7 @@ use super::find::Find;
 use super::index::Index;
 use super::list::ListKind;
 use super::marks::Marks;
+use super::rename::{Renaming, SlowClick};
 use super::reveal::Revealing;
 use super::row::RowKind;
 use super::source::{Folds, ListSource, Snapshot};
@@ -111,6 +114,18 @@ pub(crate) struct ListWidget {
     /// The commands `.on_activate` made, with the component, for the items
     /// shown.
     pub(super) activations: Vec<(usize, Act)>,
+    /// Where the first text of each child's row is, from the child down,
+    /// in a list that renames its rows.
+    pub(super) texts: Vec<Option<Vec<usize>>>,
+    /// The row being renamed in place (`.edit_row`).
+    pub(super) renaming: Option<Renaming>,
+    /// The press on a selected row's text that renames it, once the time
+    /// of a double-click passes with no second press.
+    pub(super) slow_click: Option<SlowClick>,
+    /// Whether the host describes the rows anew at its next fill, rather
+    /// than keeping those it described, as a row's field opening or
+    /// closing needs.
+    pub(super) redescribe: bool,
 }
 
 impl ListWidget {
@@ -146,6 +161,10 @@ impl ListWidget {
             marks: Marks::default(),
             index: Index::default(),
             activations: Vec::new(),
+            texts: Vec::new(),
+            renaming: None,
+            slow_click: None,
+            redescribe: false,
         };
         widget.take(kind);
         widget.restate = widget.has_aids();
@@ -246,6 +265,7 @@ impl ListWidget {
             self.take_aids(aids);
         }
         self.activations.clone_from(&filled.activations);
+        self.texts.clone_from(&filled.texts);
     }
 
     /// Takes the items `snapshot` holds, keeping the row at the top and
@@ -275,6 +295,7 @@ impl ListWidget {
             self.offset = self.entries.top(at) + within;
         }
         self.cursor = cursor.and_then(|(was, key)| self.find_since(&key, was));
+        self.keep_renaming();
         let Some(snapshot) = &self.snapshot else { return };
         if self.near_end_at.is_some_and(|at| at < snapshot.len) {
             self.near_end_at = None;
@@ -402,7 +423,7 @@ impl ListWidget {
     /// Whether the last layout wants rows the list's children do not show,
     /// or the rows it shows are to be told to the reader anew.
     pub(crate) fn asks(&self) -> bool {
-        self.asks || self.restate || self.reread
+        self.asks || self.restate || self.reread || self.redescribe
     }
 
     /// Whether the host reads the items again with the component before it
@@ -780,6 +801,15 @@ impl Widget for ListWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         if let Some(role) = self.source.list_role() {
             node.set_role(role);
+        }
+    }
+
+    /// Rename, for the keyboard's row of a list that renames its rows.
+    fn standards(&self) -> Vec<(Standard, CommandState)> {
+        if self.renames_cursor() {
+            vec![(Standard::Rename, CommandState::available())]
+        } else {
+            Vec::new()
         }
     }
 }

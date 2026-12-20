@@ -17,3 +17,17 @@ test-failure = The test failed. { $why }
 
 # The choice of `SortOrder` in the prelude test.
 sort-order-title = Title
+
+# The choices of `Lid`, `Shade` and `Face` in the choice tests.
+lid-sleep = Sleep
+lid-dim = Turn off the screen
+lid-nothing = Do nothing
+shade-red = Red
+shade-orange = Orange
+shade-yellow = Yellow
+shade-green = Green
+shade-blue = Blue
+shade-violet = Violet
+face-bold = Bold
+face-italic = Italic
+face-underline = Underline

@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Text typed into a window's focused control that is not a key's own
+//! text (section 14.6): the input method's composition, commits and
+//! deletions, and a dead key's accent composed with the letter after it.
+//!
+//! The input method works on what the window last told the platform of
+//! the focused control (`tell_text_input`): its text around the caret
+//! and its selection, which the host hands over after each turn that
+//! changed them, and takes back when no text control has the focus. The
+//! input method counts what it deletes in bytes of that text, which the
+//! control is sent as characters.
+//!
+//! A dead key shows its accent at the caret as a composition. The next
+//! letter is committed with the accent on it, or after the accent when
+//! the two do not compose; the same dead key again commits the accent
+//! alone. Escape or Backspace takes the accent back, and any other key
+//! that types nothing takes it back and goes on as it would have. When
+//! the focus moves, the control that loses it ends its composition, is
+//! sent the cancel of each key it was sent the press of and is told it
+//! lost the focus, and the one that gains it is told so.
+
+use std::mem;
+
+use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, TextInputEvent};
+
+use super::WindowHost;
+use super::keys::is_modifier;
+use crate::log;
+use crate::widget::{Composition, Event};
+
+/// What a window keeps of what is typed into its focused control.
+#[derive(Debug, Default)]
+pub(super) struct Typing {
+    /// The accent of the dead key pressed last, waiting for its letter.
+    dead: Option<::keymap::Dead>,
+    /// Whether the focused control shows a composition, the input
+    /// method's or a dead key's.
+    composing: bool,
+    /// What the platform was last told of the focused control: none while
+    /// no text control has the focus.
+    told: Option<dukui_platform::TextInputState>,
+    /// The serial of the widget that had the focus when it was last
+    /// looked at.
+    focused: Option<u64>,
+}
+
+impl<P: Platform> WindowHost<P> {
+    /// Sends what the input method asks, `event`, to the focused control.
+    pub(super) fn text_input(&mut self, event: TextInputEvent) {
+        self.lay_out();
+        let event = match event {
+            TextInputEvent::Compose { text, cursor } => {
+                Event::Compose(Composition { text, cursor })
+            }
+            TextInputEvent::Commit(text) => Event::Commit(text),
+            TextInputEvent::DeleteAround { before, after } => {
+                let (before, after) = self.characters_around(before, after);
+                Event::DeleteAround(before, after)
+            }
+        };
+        self.send_focused(&event);
+    }
+
+    /// The characters of what the platform was last told that `before`
+    /// bytes before the selection and `after` bytes after it hold. A count
+    /// that ends inside a character takes the whole character in. A
+    /// secret field told the platform none of its text, and its own text,
+    /// as it shows, is counted in.
+    fn characters_around(&self, before: usize, after: usize) -> (usize, usize) {
+        let Some(told) = &self.typing.told else { return (0, 0) };
+        if told.hints.is_secret() {
+            let Some((own, _)) = self.tree.focused_text_input() else { return (0, 0) };
+            return count_around(&own.surrounding, &own.cursor, before, after);
+        }
+        count_around(&told.surrounding, &told.cursor, before, after)
+    }
+
+    /// Composes a dead key's accent with the key after it, for a focused
+    /// text control. Returns whether `key` was taken, which a dead key,
+    /// the letter after it and the Escape or Backspace that takes the
+    /// accent back are.
+    pub(super) fn dead_key(&mut self, key: &PlatformKey) -> bool {
+        if !key.pressed || is_modifier(&key.key) {
+            // A modifier on the way to a capital leaves the accent waiting.
+            return false;
+        }
+        let held = key.modifiers;
+        let plain = !(held.control || held.alt || held.logo);
+        if plain
+            && let Some(dead) = key.dead()
+            && self.tree.focused_text_input().is_some()
+        {
+            if self.typing.dead.take() == Some(dead) {
+                self.commit_typed(dead.spacing().to_string());
+            } else {
+                self.typing.dead = Some(dead);
+                let shown = Composition { text: dead.spacing().to_string(), cursor: None };
+                self.send_focused(&Event::Compose(shown));
+            }
+            return true;
+        }
+        let Some(dead) = self.typing.dead.take() else { return false };
+        let mut typed = key.text.as_deref().unwrap_or_default().chars();
+        if plain && let (Some(letter), None) = (typed.next(), typed.next()) {
+            let text = match ::keymap::compose(dead, letter) {
+                Some(composed) => composed.to_string(),
+                None => [dead.spacing(), letter].iter().collect(),
+            };
+            self.commit_typed(text);
+            return true;
+        }
+        self.end_composition();
+        matches!(key.key, Key::Named(Named::Escape | Named::Backspace))
+    }
+
+    /// Commits `text` to the focused control as typed, in place of its
+    /// composition.
+    fn commit_typed(&mut self, text: String) {
+        self.send_focused(&Event::Commit(text));
+    }
+
+    /// Ends the focused control's composition, if it shows one: a dead
+    /// key's accent waiting goes, and so does the input method's text.
+    pub(super) fn end_composition(&mut self) {
+        self.typing.dead = None;
+        if self.typing.composing {
+            self.send_focused(&Event::Compose(Composition::default()));
+        }
+    }
+
+    /// Sends `event` to the focused control alone, and keeps whether it
+    /// shows a composition after it.
+    fn send_focused(&mut self, event: &Event) {
+        match event {
+            Event::Compose(shown) => self.typing.composing = !shown.text.is_empty(),
+            Event::Commit(_) => self.typing.composing = false,
+            _ => {}
+        }
+        let dispatched = self.tree.deliver_focused(event);
+        self.send(&dispatched.sent);
+    }
+
+    /// Ends what the widget that had the focus was doing, if the focus
+    /// moved since this last looked: its composition, the keys held that
+    /// it was sent the press of, and the run of edits the undo history
+    /// keeps merging (section 9.10).
+    pub(super) fn focus_moved(&mut self) {
+        if !self.open {
+            return;
+        }
+        let now = self.tree.focused_serial();
+        let before = mem::replace(&mut self.typing.focused, now);
+        if before == now {
+            return;
+        }
+        self.runtime.end_run();
+        self.typing.dead = None;
+        let composing = mem::take(&mut self.typing.composing);
+        if let Some(left) = before {
+            if composing {
+                let ended = Event::Compose(Composition::default());
+                let dispatched = self.tree.deliver_to_serial(left, &ended);
+                self.send(&dispatched.sent);
+            }
+            self.cancel_keys_to(left);
+            let dispatched = self.tree.deliver_to_serial(left, &Event::Focus(false));
+            self.send(&dispatched.sent);
+        }
+        if let Some(entered) = now {
+            let dispatched = self.tree.deliver_to_serial(entered, &Event::Focus(true));
+            self.send(&dispatched.sent);
+        }
+    }
+
+    /// Tells the platform what the focused control holds for the input
+    /// method, when it changed since the platform was last told, or that
+    /// no text control has the focus. A window waiting for its layout is
+    /// told once it is laid out, as the caret's place comes from it.
+    pub(super) fn tell_text_input(&mut self) {
+        if !self.open || self.tree.needs_layout() {
+            return;
+        }
+        let text_size = self.tree.env().text_size;
+        let state =
+            self.tree.focused_text_input().map(|(state, origin)| state.platform(origin, text_size));
+        if state == self.typing.told {
+            return;
+        }
+        if let Err(error) = self.platform.set_text_input(self.id, state.as_ref()) {
+            log::info(format_args!("the input method could not be told of the field: {error}"));
+        }
+        self.typing.told = state;
+    }
+}
+
+/// The characters of `text` that `before` bytes before the selection
+/// `cursor` and `after` bytes after it hold, a count that ends inside a
+/// character taking the whole character in.
+fn count_around(
+    text: &str,
+    cursor: &std::ops::Range<usize>,
+    before: usize,
+    after: usize,
+) -> (usize, usize) {
+    let start = cursor.start.min(cursor.end).min(text.len());
+    let end = cursor.end.max(cursor.start).min(text.len());
+    let mut from = start.saturating_sub(before);
+    while !text.is_char_boundary(from) {
+        from -= 1;
+    }
+    let mut to = end.saturating_add(after).min(text.len());
+    while !text.is_char_boundary(to) {
+        to += 1;
+    }
+    (text[from..start].chars().count(), text[end..to].chars().count())
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests;

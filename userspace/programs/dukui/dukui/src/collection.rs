@@ -23,6 +23,7 @@ mod marks;
 mod moves;
 mod options;
 mod paint;
+mod rename;
 mod reveal;
 mod row;
 mod selection;
@@ -35,6 +36,8 @@ mod widget;
 #[cfg(all(test, feature = "testing"))]
 mod badge_tests;
 #[cfg(all(test, feature = "testing"))]
+mod rename_tests;
+#[cfg(all(test, feature = "testing"))]
 mod sorted_tests;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
@@ -46,6 +49,7 @@ pub(crate) use list::{Filled, ListKind};
 pub use list::{List, list};
 pub use marks::{MarkKind, ScrollMark};
 pub use moves::{Move, Place};
+pub(crate) use rename::{first_text, with_field};
 pub(crate) use row::RowKind;
 pub use selection::{Selection, SelectionChange};
 pub use source::{Activate, IntoItems, IntoSections, Items, ItemsMethod, SectionsMethod};

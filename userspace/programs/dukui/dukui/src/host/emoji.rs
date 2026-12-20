@@ -1,0 +1,380 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The emoji and symbols picker in a window (section 14.6 of the design):
+//! opened by the standard `EmojiAndSymbols` command a focused text control
+//! handles, from its key or the palette, or by `cx.pick_emoji`, and drawn
+//! over the window's view as the command palette is, beside the caret.
+//!
+//! While the picker is open it takes every key first (`emoji_key`) and
+//! every press of the pointer (`emoji_pointer`); the focus, which it moves
+//! to its search field, goes back to where it was when it closes. A pick
+//! ends it: the text is committed to the control that had the focus, or
+//! sent as the answer of `cx.pick_emoji`; closing it any other way answers
+//! `None`. What the person picked and their skin tone are kept by the
+//! runtime (`emoji::Remembered`). When the picker opens in the wrong
+//! place, compare its anchor with `WindowTree::focused_caret`.
+
+use std::rc::Rc;
+
+use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, PointerEvent, PointerKind};
+
+use super::WindowHost;
+use super::palette::layer::field;
+use crate::access::Politeness;
+use crate::element::Node;
+use crate::emoji::{
+    Cell, Glyph, LINES, ListLine, Move, Pick, Picker, Row, Section, Tone, data, overlay,
+};
+use crate::keymap;
+use crate::layout::{Point, Rect, Size};
+use crate::widget::Event;
+use crate::window_tree::env::Direction;
+use crate::{Origin, Text};
+
+/// Where the overlay sits among the stack's children, as the palette's.
+const OVERLAY: usize = 1;
+
+/// The ID of the standard command that opens the picker in the keymap,
+/// whose key closes it too.
+const COMMAND: &str = "edit.emoji-and-symbols";
+
+/// What a window keeps of its emoji picker.
+#[derive(Default)]
+pub(super) struct Emoji {
+    open: Option<Open>,
+}
+
+/// The picker while it is open.
+struct Open {
+    picker: Picker,
+    /// What the picker sits beside, in the window's logical pixels.
+    anchor: Rect,
+    /// What a pick does.
+    purpose: Purpose,
+    /// The serial of the widget that had the focus, which stays its own
+    /// when the view changes while the picker is open.
+    restore: Option<u64>,
+}
+
+/// What picking an emoji does.
+enum Purpose {
+    /// Commits it to the control that had the focus.
+    Commit,
+    /// Answers `cx.pick_emoji`.
+    Ask(Pick),
+}
+
+impl<P: Platform> WindowHost<P> {
+    /// The window's view in the stack, with the picker over it while it is
+    /// open.
+    pub(super) fn emoji_node(&self) -> Option<Rc<Node>> {
+        let open = self.emoji.open.as_ref()?;
+        let env = self.tree.env();
+        let message = |name: &str| env.text(&Text::message(format!("dukui-emoji-{name}")));
+        let picker = &open.picker;
+        let field = field(message("search"), picker.query().to_owned(), message("placeholder"));
+        let tones = Tone::ALL
+            .into_iter()
+            .map(|tone| Glyph {
+                text: data().waving_hand(tone).to_owned(),
+                name: message(&format!("tone-{}", tone.key())),
+                chosen: tone == picker.tone(),
+            })
+            .collect();
+        Some(overlay(
+            open.anchor,
+            (message("title"), message("tones")),
+            field,
+            tones,
+            self.lines(open),
+        ))
+    }
+
+    /// The lines of the list that show.
+    fn lines(&self, open: &Open) -> Vec<ListLine> {
+        let env = self.tree.env();
+        let rows = open.picker.visible();
+        if rows.is_empty() {
+            return vec![ListLine::Empty(env.text(&Text::message("dukui-emoji-none")))];
+        }
+        rows.into_iter()
+            .map(|row| match row {
+                Row::Title(Section::Recent) => {
+                    ListLine::Title(env.text(&Text::message("dukui-emoji-recent")))
+                }
+                Row::Title(Section::Group(group)) => ListLine::Title(
+                    env.text(&Text::message(format!("dukui-emoji-group-{}", group.key()))),
+                ),
+                Row::Cells(cells, first) => ListLine::Cells(
+                    cells
+                        .iter()
+                        .enumerate()
+                        .map(|(at, cell)| Glyph {
+                            text: cell.text.clone(),
+                            name: self.cell_name(cell),
+                            chosen: open.picker.chosen() == Some(first + at),
+                        })
+                        .collect(),
+                ),
+            })
+            .collect()
+    }
+
+    /// What the screen reader reads for `cell`: its name, and its skin tone
+    /// when it has one.
+    fn cell_name(&self, cell: &Cell) -> String {
+        let Some(entry) = cell.entry else { return cell.text.clone() };
+        let name = data().entries()[entry].name;
+        if cell.tone == Tone::Plain {
+            return name.to_owned();
+        }
+        let env = self.tree.env();
+        let tone = env.text(&Text::message(format!("dukui-emoji-tone-{}", cell.tone.key())));
+        env.text(&Text::message("dukui-emoji-toned").arg("name", name).arg("tone", tone))
+    }
+
+    /// Whether the picker is open, which then takes the focus asks of the
+    /// app's components for the place the focus returns to.
+    pub(super) fn emoji_restores_focus(&mut self, path: &[usize]) -> bool {
+        match &mut self.emoji.open {
+            Some(open) => {
+                open.restore = self.tree.serial_at(path);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Opens the picker beside the caret of the focused text control,
+    /// which the pick is committed to, as the control's `EmojiAndSymbols`
+    /// asks.
+    pub(super) fn open_emoji_to_type(&mut self) {
+        self.open_emoji(Purpose::Commit);
+    }
+
+    /// Whether `key` is a shortcut of `EmojiAndSymbols`.
+    fn emoji_style_keys(&self, key: &PlatformKey) -> bool {
+        self.keys
+            .keymap
+            .style_keys(COMMAND)
+            .iter()
+            .any(|keys| matches!(keys.as_slice(), [only] if keymap::matches(only, key)))
+    }
+
+    /// Opens the picker for the asks `cx.pick_emoji` made in the window
+    /// since the last call. One that comes while an overlay is open is
+    /// answered `None` at once, so the picker never opens under another.
+    pub(super) fn open_emoji_asks(&mut self) {
+        for ask in self.runtime.take_emoji_asks(self.root) {
+            if self.emoji.open.is_some() || self.palette_open() {
+                self.answer_ask(ask, None);
+            } else {
+                self.open_emoji(Purpose::Ask(ask));
+            }
+        }
+    }
+
+    fn open_emoji(&mut self, purpose: Purpose) {
+        let Some(view) = self.app_view() else {
+            if let Purpose::Ask(ask) = purpose {
+                self.answer_ask(ask, None);
+            }
+            return;
+        };
+        self.lay_out();
+        let anchor = self
+            .tree
+            .focused_caret()
+            .or_else(|| self.tree.focused_place())
+            .unwrap_or_else(|| self.middle());
+        let restore = self.tree.focused_serial();
+        let remembered = self.runtime.remembered_emoji();
+        let picker = Picker::new(remembered.recent().to_vec(), remembered.tone());
+        self.emoji.open = Some(Open { picker, anchor, purpose, restore });
+        let shown = self.frame(&view);
+        self.tree.show(&shown);
+        self.view = Some(shown);
+        self.lay_out();
+        self.tree.focus_within(&[OVERLAY, 0, 0]);
+        self.tree.show_ring(true);
+    }
+
+    /// A place in the upper middle of the window, for a picker with no
+    /// control to sit beside.
+    fn middle(&self) -> Rect {
+        let text_size = self.tree.env().text_size;
+        let width = f64::from(self.size.width) / text_size;
+        let height = f64::from(self.size.height) / text_size;
+        Rect::new(Point::new(width / 2.0, height / 3.0), Size::new(0.0, 0.0))
+    }
+
+    /// Shows the stack again, with the picker as it is now.
+    fn reshow_emoji(&mut self) {
+        let Some(app) = self.app_view() else { return };
+        let view = self.frame(&app);
+        self.tree.show(&view);
+        self.view = Some(view);
+    }
+
+    /// Takes `key` while the picker is open. Returns whether it was taken.
+    pub(super) fn emoji_key(&mut self, key: &PlatformKey) -> bool {
+        if self.emoji.open.is_none() {
+            return false;
+        }
+        if !key.pressed {
+            return true;
+        }
+        let held = key.modifiers;
+        let commands = held.control || held.alt || held.logo;
+        // The key that opened the picker, held, repeats into it: only a
+        // press of its own closes it.
+        let toggles = commands && !key.repeat && self.emoji_style_keys(key);
+        let reading_left = self.tree.env().direction == Direction::RightToLeft;
+        let Some(open) = &mut self.emoji.open else { return true };
+        let picker = &mut open.picker;
+        let (before, after) = if reading_left { (1, -1) } else { (-1, 1) };
+        let page = isize::try_from(LINES).unwrap_or(1) - 1;
+        let was = picker.chosen_cell().cloned();
+        match &key.key {
+            _ if toggles => return self.finish_emoji(None),
+            Key::Named(Named::Escape) => return self.finish_emoji(None),
+            Key::Named(Named::Enter) => {
+                let text = picker.chosen_cell().map(|cell| cell.text.clone());
+                return self.finish_emoji(text);
+            }
+            Key::Named(Named::Left) => picker.go(Move::Along(before)),
+            Key::Named(Named::Right) => picker.go(Move::Along(after)),
+            Key::Named(Named::Up) => picker.go(Move::Down(-1)),
+            Key::Named(Named::Down) => picker.go(Move::Down(1)),
+            Key::Named(Named::PageUp) => picker.go(Move::Down(-page)),
+            Key::Named(Named::PageDown) => picker.go(Move::Down(page)),
+            Key::Named(Named::Home) => picker.go(Move::First),
+            Key::Named(Named::End) => picker.go(Move::Last),
+            Key::Named(Named::Tab) => {
+                let tone = picker.tone_after(if held.shift { -1 } else { 1 });
+                self.set_emoji_tone(tone);
+            }
+            Key::Named(Named::Backspace) => picker.backspace(),
+            _ => picker.type_in(key.text.as_deref().filter(|_| !commands).unwrap_or_default()),
+        }
+        self.reshow_emoji();
+        self.say_chosen_emoji(was.as_ref());
+        true
+    }
+
+    /// Has the screen reader say the name of the emoji the choice is on
+    /// now, unless it is still `before`: the focus stays in the search
+    /// field, so the reader would not otherwise follow the choice.
+    fn say_chosen_emoji(&mut self, before: Option<&Cell>) {
+        let Some(open) = &self.emoji.open else { return };
+        let Some(cell) = open.picker.chosen_cell() else { return };
+        if before == Some(cell) {
+            return;
+        }
+        let words = self.cell_name(cell);
+        self.tree.say(words, Politeness::Polite);
+    }
+
+    /// Takes the pointer's `event` while the picker is open: a press on a
+    /// cell picks it, one on a skin tone shows the cells in it, and one
+    /// outside the panel closes the picker. Returns whether the event was
+    /// taken.
+    pub(super) fn emoji_pointer(&mut self, event: &PointerEvent) -> bool {
+        if self.emoji.open.is_none() {
+            return false;
+        }
+        let PointerKind::Button { pressed: true, .. } = event.kind else { return true };
+        self.lay_out();
+        let text_size = self.tree.env().text_size;
+        let chain = self.tree.hit(Point::new(event.x / text_size, event.y / text_size));
+        if !chain.iter().any(|path| path.len() >= 2 && path[..2] == [OVERLAY, 0]) {
+            return self.finish_emoji(None);
+        }
+        let under = |depth: usize, list: usize| {
+            chain.iter().find(|path| path.len() == depth && path[..3] == [OVERLAY, 0, list])
+        };
+        if let Some(path) = under(4, 1) {
+            self.set_emoji_tone(Tone::ALL[path[3]]);
+        } else if let Some(path) = under(5, 2) {
+            let Some(open) = &self.emoji.open else { return true };
+            let rows = open.picker.visible();
+            let Some(Row::Cells(cells, _)) = rows.get(path[3]) else { return true };
+            let Some(cell) = cells.get(path[4]) else { return true };
+            let text = cell.text.clone();
+            return self.finish_emoji(Some(text));
+        }
+        self.reshow_emoji();
+        true
+    }
+
+    /// Shows the cells in `tone` and keeps it as the person's choice.
+    fn set_emoji_tone(&mut self, tone: Tone) {
+        if let Some(open) = &mut self.emoji.open {
+            open.picker.set_tone(tone);
+        }
+        self.runtime.remembered_emoji().set_tone(tone);
+    }
+
+    /// Closes the picker, gives the focus back to where it was, and does
+    /// what its purpose says with `text`, the emoji picked or none.
+    /// Always returns true, so a key or a press that ends the picker is
+    /// taken.
+    fn finish_emoji(&mut self, text: Option<String>) -> bool {
+        let Some(open) = self.emoji.open.take() else { return true };
+        self.reshow_emoji();
+        self.lay_out();
+        let opener = open.restore.and_then(|serial| self.tree.path_of_serial(serial));
+        let restored = opener.is_some();
+        match opener {
+            Some(path) => {
+                self.tree.set_focus(Some(path));
+            }
+            None => {
+                self.tree.focus_first();
+            }
+        }
+        if let Some(text) = &text {
+            self.runtime.remembered_emoji().picked(text);
+        }
+        match (open.purpose, text) {
+            (Purpose::Ask(ask), text) => self.answer_ask(ask, text),
+            // The control the emoji was for is gone: the focus is on
+            // another one, which the person did not choose it for.
+            (Purpose::Commit, Some(_)) if !restored => {}
+            (Purpose::Commit, Some(text)) => {
+                let dispatched = self.tree.deliver_focused(&Event::Commit(text));
+                self.send(&dispatched.sent);
+            }
+            (Purpose::Commit, None) => {}
+        }
+        true
+    }
+
+    /// Sends the command `ask` builds from `text`, as the person's own.
+    fn answer_ask(&mut self, ask: Pick, text: Option<String>) {
+        let (to, command) = ask.answer(text);
+        self.runtime.send(to, command, Origin::Person);
+        let ran = self.runtime.run_batch();
+        self.show_view(ran);
+    }
+
+    /// Whether the picker is open.
+    pub(crate) fn emoji_is_open(&self) -> bool {
+        self.emoji.open.is_some()
+    }
+
+    /// Picks `text` in the open picker, as the person's Enter or click on
+    /// it would, or closes the picker when it is none. Returns false when
+    /// the picker is not open.
+    #[cfg(feature = "testing")]
+    pub(crate) fn answer_emoji(&mut self, text: Option<String>) -> bool {
+        if self.emoji.open.is_none() {
+            return false;
+        }
+        self.finish_emoji(text)
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests;

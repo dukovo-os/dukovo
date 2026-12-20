@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use crate::folder::{FolderType, TypeRef, Types};
 use crate::task::{Report, TaskEnd};
-use crate::{Changed, DateTime, Keys, Text, Url};
+use crate::time::{Date, HourCycle, Time, TimeZone, Weekday};
+use crate::{Changed, DateTime, Decimal, Keys, Text, Url};
 
 /// A value a person, a script or a client can give a command: a field of
 /// a command that is not internal. Its type in the commands folder comes
@@ -24,6 +25,24 @@ use crate::{Changed, DateTime, Keys, Text, Url};
             `CommandArg`"
 )]
 pub trait CommandArg: FolderType + Clone + fmt::Debug + PartialEq + Send + 'static {}
+
+/// A command argument that is an enum of plain variants, which a person
+/// picks from (section 9.4): `#[derive(CommandArg)]` writes this for every
+/// such enum, and a `choice` control lists its variants.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no choices to list",
+    note = "`#[derive(CommandArg)]` on an enum of plain variants gives it its choices; a value \
+            of another type takes `.of(..)` and `.label(..)` for the choices known when the app \
+            runs"
+)]
+pub trait Choices: CommandArg {
+    /// Every variant, in the order the enum declares them.
+    fn all() -> &'static [Self];
+
+    /// What the variant reads as: the message named by the enum's name
+    /// and the variant's, in kebab case (`note-order-title`).
+    fn label(&self) -> Text;
+}
 
 macro_rules! builtin {
     ($($kind:ty => $name:literal),* $(,)?) => {$(
@@ -46,6 +65,12 @@ builtin! {
     char => "char",
     Duration => "duration",
     DateTime => "date-time",
+    Date => "date",
+    Time => "time",
+    TimeZone => "time-zone",
+    Weekday => "weekday",
+    HourCycle => "hour-cycle",
+    Decimal => "decimal",
     Url => "url",
 }
 
@@ -177,12 +202,11 @@ mod tests {
 #[cfg(test)]
 mod derive_tests {
     use crate::folder::{Field, FolderType, Shape, TypeRef, Types, Variant};
-    use crate::{CommandArg, NewId, QueryValue, Reason, Text};
+    use crate::{Choices, CommandArg, NewId, QueryValue, Reason, Text};
     use std::error::Error as _;
 
     fn is_command_arg<T: CommandArg>() {}
 
-    #[expect(dead_code, reason = "the tests read only what the derive writes for it")]
     #[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
     enum ArgOrder {
         Title,
@@ -226,6 +250,13 @@ mod derive_tests {
             declared,
             [("arg-order", &Shape::Variants(vec![plain("title"), plain("date-changed")]))]
         );
+    }
+
+    #[test]
+    fn an_enum_lists_its_variants_in_order_and_labels_each_by_its_message() {
+        assert_eq!(ArgOrder::all(), [ArgOrder::Title, ArgOrder::DateChanged]);
+        assert_eq!(ArgOrder::Title.label(), Text::message("arg-order-title"));
+        assert_eq!(ArgOrder::DateChanged.label(), Text::message("arg-order-date-changed"));
     }
 
     #[test]

@@ -77,7 +77,7 @@ fn a_million_notes_list_and_scroll_within_a_frame_s_budget() {
         shown.len()
     );
     assert_eq!(shown.first().map(String::as_str), Some("Note 1000000"));
-    assert_eq!(app.find(Role::Heading, "Pinned").description(), "1000 items");
+    assert_eq!(app.find(Role::Heading, "Pinned").description(), "1,000 items");
 
     let rows = described();
     let times = app.frame_times(|app| {

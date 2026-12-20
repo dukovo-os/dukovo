@@ -28,10 +28,12 @@
 //! The clipboard is empty again when the program that copied goes, or
 //! lets go of what it copied with: nothing outlives its program here.
 //!
-//! Left out, each a row of docs/deferred.md: a second clipboard that
-//! holds what is selected, for the middle button; and drags between
-//! windows, which are ended as they start, so that the program reads
-//! its drag as cancelled.
+//! What is selected, for the middle button, is a second selection of
+//! its own ([`primary`]), off unless the person turns it on.
+//!
+//! Left out, a row of docs/deferred.md: drags between windows, which are
+//! ended as they start, so that the program reads its drag as
+//! cancelled.
 //!
 //! A program that is not elevated pastes and copies only as the
 //! person's own input to its window asks it to ([`input`]): a paste is
@@ -42,6 +44,7 @@
 
 pub mod control;
 pub mod input;
+pub mod primary;
 
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::{Mutex, PoisonError};
@@ -61,6 +64,7 @@ use smithay::reexports::wayland_server::{
 use sysapi::time::monotonic_ns;
 
 use self::input::{Inputs, Refused, say_refused};
+use self::primary::Primary;
 use crate::clients::{Kind, Peer};
 use crate::shell::Shell;
 
@@ -68,6 +72,12 @@ use crate::shell::Shell;
 /// beyond them is not kept. Each is sent to every program that is told
 /// of the copy.
 pub const KINDS_MAX: usize = 128;
+
+/// How long a kind of data may be, in bytes: a longer one is not kept.
+/// A kind is sent to other programs in `offer` events, and a message
+/// longer than a program's buffer ends that program's connection; a
+/// MIME type is at most 255 bytes (RFC 6838).
+pub const KIND_MOST: usize = 255;
 
 /// Whether a program of the kind `reader` is told of what a program of
 /// the kind `by` copied, and may read it: all but what an elevated
@@ -105,11 +115,18 @@ impl Said {
         what(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The program has data of the kind `kind` too. `false` when it
-    /// says so after it copied, which is too late.
+    /// The kinds of data the program has.
+    fn kinds(&self) -> Vec<String> {
+        self.with(|saying| saying.kinds.clone())
+    }
+
+    /// The program has data of the kind `kind` too, which is kept if it
+    /// is no longer than [`KIND_MOST`] and fewer than [`KINDS_MAX`] are.
+    /// `false` when it says so after it copied, which is too late.
     fn has(&self, kind: String) -> bool {
         self.with(|saying| {
-            if saying.kinds.len() < KINDS_MAX && !saying.kinds.contains(&kind) {
+            let room = saying.kinds.len() < KINDS_MAX && kind.len() <= KIND_MOST;
+            if room && !saying.kinds.contains(&kind) {
                 saying.kinds.push(kind);
             }
             !saying.used
@@ -147,7 +164,7 @@ impl Source {
 
     /// The kinds of data its program has.
     fn kinds(&self) -> Vec<String> {
-        self.said().map_or_else(Vec::new, |said| said.with(|saying| saying.kinds.clone()))
+        self.said().map_or_else(Vec::new, Said::kinds)
     }
 
     /// Its program, while it runs.
@@ -199,6 +216,8 @@ pub struct Clipboard {
     /// The key and button events the programs were sent, which a paste
     /// and a copy answer to.
     pub inputs: Inputs,
+    /// What the person selected, which a middle click pastes.
+    pub primary: Primary,
     display: DisplayHandle,
     /// Kept for as long as programs may copy and paste, and watch.
     _offered: [GlobalId; 2],
@@ -215,6 +234,7 @@ impl Clipboard {
             watchers: Vec::new(),
             front: None,
             inputs: Inputs::default(),
+            primary: Primary::offer(display),
             display: display.clone(),
             _offered: [devices, control::offer(display)],
         }
@@ -224,6 +244,7 @@ impl Clipboard {
     /// program's. A program that got it is told what the clipboard
     /// holds: what it was told before held until it lost the keyboard.
     pub fn keyboard_with(&mut self, program: Option<&Client>) {
+        self.primary.keyboard_with(program);
         let front = program.map(Client::id);
         if front == self.front {
             return;
@@ -506,5 +527,27 @@ impl Dispatch<WlDataOffer, Source> for Shell {
             // none; `destroy`.
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KIND_MOST, KINDS_MAX, Said};
+
+    #[test]
+    fn a_kind_longer_than_a_mime_type_may_be_is_not_kept() {
+        let said = Said::default();
+        said.has("a".repeat(KIND_MOST + 1));
+        said.has("a".repeat(KIND_MOST));
+        assert_eq!(said.kinds(), ["a".repeat(KIND_MOST)]);
+    }
+
+    #[test]
+    fn kinds_beyond_the_most_are_not_kept() {
+        let said = Said::default();
+        for kind in 0..=KINDS_MAX {
+            said.has(format!("text/x-{kind}"));
+        }
+        assert_eq!(said.kinds().len(), KINDS_MAX);
     }
 }

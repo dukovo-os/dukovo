@@ -16,7 +16,9 @@
 //! the list reorders. Left and Right fold and unfold a section from its
 //! header, and letters typed together find the item whose name starts
 //! with them. A tree's list also expands and collapses with Left, Right
-//! and `*` (`tree/input.rs`).
+//! and `*` (`tree/input.rs`). F2 and a click on the text of a selected
+//! row after a pause rename the row in a list that renames its rows
+//! (`rename.rs`).
 
 use std::ops::Range;
 use std::time::Duration;
@@ -26,6 +28,7 @@ use dukui_platform::{Key, Modifiers, Named};
 use crate::access::Action;
 use crate::element::Act;
 use crate::layout::{Snap, next_page};
+use crate::standard::Standard;
 use crate::widget::{
     Event, EventCx, Handled, KeyEvent, KeyPhase, PointerButton, PointerEvent, PointerPhase,
     ScrollDelta,
@@ -46,12 +49,27 @@ impl ListWidget {
         if self.index.zoom.out {
             return self.zoomed_event(cx, event);
         }
+        // The keys the field of a row being renamed leaves are the
+        // window's: the list's would move off the row, or find another
+        // as the person types.
+        if matches!(event, Event::Key(_)) && self.comes_from_field(cx.via_child()) {
+            return Handled::No;
+        }
         match event {
             Event::Scroll(scroll) => self.scrolled(cx, scroll),
             Event::Pointer(pointer) => self.pointed(cx, pointer),
             Event::Key(key) if key.phase() != KeyPhase::Up => self.keyed(cx, key),
             Event::Action(action) => self.acted(cx, action),
-            Event::Key(_) => Handled::No,
+            Event::Standard(Standard::Rename) => self.rename_cursor(cx),
+            Event::Key(_)
+            | Event::Text(_)
+            | Event::Commit(_)
+            | Event::Compose(_)
+            | Event::DeleteAround(..)
+            | Event::Pasted(_)
+            | Event::Standard(_)
+            | Event::Popup(_)
+            | Event::Focus(_) => Handled::No,
         }
     }
 
@@ -91,6 +109,7 @@ impl ListWidget {
             return Handled::No;
         }
         let nanos = pointer.time().saturating_mul(1_000);
+        self.slow_click = None;
         if let Some(here) = self.coasting.stop(nanos) {
             // A touch stops a coast where it is, and does nothing more.
             self.offset = here;
@@ -125,6 +144,10 @@ impl ListWidget {
             Modifiers { control: true, .. } => Gesture::Toggle(index),
             _ => Gesture::Only(index),
         };
+        if matches!(gesture, Gesture::Only(_)) {
+            let due = nanos.saturating_add(DOUBLE_CLICK.saturating_mul(1_000));
+            self.slow_click(index, due, cx.via());
+        }
         self.select(cx, gesture);
         Handled::Yes
     }
@@ -132,6 +155,7 @@ impl ListWidget {
     /// Moves, selects, activates, reorders, folds or finds as `key` says.
     fn keyed(&mut self, cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
         let held = key.modifiers();
+        self.slow_click = None;
         if let Some(handled) = self.move_cell(cx, key) {
             return handled;
         }

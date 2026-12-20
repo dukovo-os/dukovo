@@ -7,6 +7,9 @@
 
 use std::time::Duration;
 
+use keymap::Dead;
+use xkbcommon::xkb::keysyms as sym;
+
 use crate::WindowId;
 
 /// A key that names no character.
@@ -75,7 +78,7 @@ pub enum Key {
     /// It names no character.
     Named(Named),
     /// Neither: a key this version names nothing for, by the keysym
-    /// xkbcommon gives it.
+    /// xkbcommon gives it. A dead key is one ([`KeyEvent::dead`]).
     Other(u32),
 }
 
@@ -127,6 +130,42 @@ pub struct KeyEvent {
     pub time: Duration,
 }
 
+impl KeyEvent {
+    /// The accent the key puts on the next letter, if it is a dead key.
+    /// A dead key has no text of its own: composing it with the letter
+    /// that follows ([`keymap::compose`]) is the app's.
+    #[must_use]
+    pub fn dead(&self) -> Option<Dead> {
+        let Key::Other(keysym) = self.key else { return None };
+        dead_of(keysym)
+    }
+}
+
+/// The dead key the keysym `keysym` is, if it is one.
+fn dead_of(keysym: u32) -> Option<Dead> {
+    Some(match keysym {
+        sym::KEY_dead_grave => Dead::Grave,
+        sym::KEY_dead_acute => Dead::Acute,
+        sym::KEY_dead_circumflex => Dead::Circumflex,
+        sym::KEY_dead_tilde => Dead::Tilde,
+        sym::KEY_dead_macron => Dead::Macron,
+        sym::KEY_dead_breve => Dead::Breve,
+        sym::KEY_dead_abovedot => Dead::AboveDot,
+        sym::KEY_dead_diaeresis => Dead::Diaeresis,
+        sym::KEY_dead_hook => Dead::Hook,
+        sym::KEY_dead_abovering => Dead::AboveRing,
+        sym::KEY_dead_doubleacute => Dead::DoubleAcute,
+        sym::KEY_dead_caron => Dead::Caron,
+        sym::KEY_dead_horn => Dead::Horn,
+        sym::KEY_dead_belowdot => Dead::BelowDot,
+        sym::KEY_dead_belowcomma => Dead::BelowComma,
+        sym::KEY_dead_cedilla => Dead::Cedilla,
+        sym::KEY_dead_ogonek => Dead::Ogonek,
+        sym::KEY_dead_belowmacron => Dead::BelowMacron,
+        _ => return None,
+    })
+}
+
 /// The letter or digit the key of Linux code `code` types on the US
 /// layout. The codes of the letters and digits are where the US layout
 /// puts them on every keyboard, so no layout data is read.
@@ -138,4 +177,67 @@ pub fn us_latin(code: u32) -> Option<char> {
         let at = usize::try_from(code.checked_sub(*first)?).ok()?;
         row.chars().nth(at)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(key: Key) -> KeyEvent {
+        KeyEvent {
+            window: WindowId(1),
+            key,
+            code: 0,
+            text: None,
+            latin: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            time: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn every_dead_key_of_the_keymap_crate_has_its_keysym() {
+        let keysyms = [
+            (sym::KEY_dead_grave, Dead::Grave),
+            (sym::KEY_dead_acute, Dead::Acute),
+            (sym::KEY_dead_circumflex, Dead::Circumflex),
+            (sym::KEY_dead_tilde, Dead::Tilde),
+            (sym::KEY_dead_macron, Dead::Macron),
+            (sym::KEY_dead_breve, Dead::Breve),
+            (sym::KEY_dead_abovedot, Dead::AboveDot),
+            (sym::KEY_dead_diaeresis, Dead::Diaeresis),
+            (sym::KEY_dead_hook, Dead::Hook),
+            (sym::KEY_dead_abovering, Dead::AboveRing),
+            (sym::KEY_dead_doubleacute, Dead::DoubleAcute),
+            (sym::KEY_dead_caron, Dead::Caron),
+            (sym::KEY_dead_horn, Dead::Horn),
+            (sym::KEY_dead_belowdot, Dead::BelowDot),
+            (sym::KEY_dead_belowcomma, Dead::BelowComma),
+            (sym::KEY_dead_cedilla, Dead::Cedilla),
+            (sym::KEY_dead_ogonek, Dead::Ogonek),
+            (sym::KEY_dead_belowmacron, Dead::BelowMacron),
+        ];
+        for (keysym, dead) in keysyms {
+            assert_eq!(key(Key::Other(keysym)).dead(), Some(dead));
+        }
+        for dead in Dead::ALL {
+            assert!(keysyms.iter().any(|(_, named)| *named == dead), "{dead:?} has no keysym");
+        }
+    }
+
+    #[test]
+    fn a_key_that_is_not_dead_is_no_accent() {
+        assert_eq!(key(Key::Other(sym::KEY_XF86AudioMute)).dead(), None);
+        assert_eq!(key(Key::Other(sym::KEY_dead_greek)).dead(), None);
+        assert_eq!(key(Key::Character("´".into())).dead(), None);
+        assert_eq!(key(Key::Named(Named::Space)).dead(), None);
+    }
+
+    #[test]
+    fn a_dead_key_composes_with_the_letter_after_it_as_the_keymap_crate_has_it() {
+        let accent = key(Key::Other(sym::KEY_dead_acute)).dead().unwrap();
+        assert_eq!(keymap::compose(accent, 'e'), Some('é'));
+    }
 }

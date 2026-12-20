@@ -13,6 +13,8 @@ publish.workspace = true
 [dependencies]
 # What a window holds, as DukUI's adapter gives it for the screen reader.
 accesskit = "0.25.2"
+# The dead keys a key event can be.
+keymap = { path = "../../keymap" }
 libc = "0.2.191"
 # Version 2 of the screen reader's format, which the tree is written in
 # (dukovo-accessibility(7)).

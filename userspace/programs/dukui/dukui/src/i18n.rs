@@ -20,6 +20,8 @@
 //! English only, from `i18n/en-US/dukui.ftl`.
 
 mod check;
+mod locale;
+pub(crate) mod pseudo;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -30,15 +32,26 @@ use std::rc::Rc;
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
 use fluent_langneg::{NegotiationStrategy, negotiate_languages};
+use intl_memoizer::IntlLangMemoizer;
 use unic_langid::LanguageIdentifier;
 
 pub use check::{check, check_folder};
+pub(crate) use locale::{carry, languages_carried, locale, set_person};
 
 use crate::Text;
 use crate::text::{Arg, Parts};
 use crate::window_tree::env::Direction;
 
 type Bundle = FluentBundle<FluentResource>;
+
+/// A bundle and the locale its numbers, dates and lists are written in.
+/// The bundle's own locale is the language of its messages, which decides
+/// their plural forms: an English message says "1 minute" and "21 minutes"
+/// for a person who reads Russian.
+struct Written {
+    words: Bundle,
+    shown_in: LanguageIdentifier,
+}
 
 /// DukUI's own messages, in English.
 const DUKUI_ENGLISH: &str = include_str!("../i18n/en-US/dukui.ftl");
@@ -95,7 +108,7 @@ impl Catalog {
         }
     }
 
-    fn languages(&self) -> Vec<LanguageIdentifier> {
+    pub(crate) fn languages(&self) -> Vec<LanguageIdentifier> {
         let mut all: Vec<LanguageIdentifier> =
             self.app.keys().chain(self.libraries.keys()).cloned().collect();
         all.sort();
@@ -196,14 +209,17 @@ fn reads(tag: &str) -> Direction {
 pub struct Translations {
     /// The person's languages, in order.
     requested: Vec<LanguageIdentifier>,
+    /// The locale whose number and date formats the person chose, when it
+    /// is not their first language's.
+    formats: Option<LanguageIdentifier>,
     /// A bundle for each language the person lists that the catalog has,
     /// in the person's order.
-    bundles: Vec<Bundle>,
+    bundles: Vec<Written>,
     /// DukUI's own messages in English.
-    builtin: Bundle,
+    builtin: Written,
     /// The English entries that `t!` embedded, each as a bundle of its
     /// own, made when first read.
-    embedded: RefCell<HashMap<&'static str, Rc<Bundle>>>,
+    embedded: RefCell<HashMap<&'static str, Rc<Written>>>,
 }
 
 impl fmt::Debug for Translations {
@@ -217,6 +233,18 @@ impl Translations {
     /// `catalog`, falling back per message through them to English.
     #[must_use]
     pub fn new(languages: &[&str], catalog: &Catalog) -> Translations {
+        Translations::formatted_in(languages, None, catalog)
+    }
+
+    /// Translations as [`Translations::new`] makes them, with numbers,
+    /// dates and lists written in the locale `formats` names, as the person
+    /// chose in Settings, instead of the first language's.
+    #[must_use]
+    pub(crate) fn formatted_in(
+        languages: &[&str],
+        formats: Option<LanguageIdentifier>,
+        catalog: &Catalog,
+    ) -> Translations {
         let requested: Vec<LanguageIdentifier> =
             languages.iter().filter_map(|tag| tag.parse().ok()).collect();
         let available = catalog.languages();
@@ -231,13 +259,23 @@ impl Translations {
             .into_iter()
             .map(|language| {
                 let files = files(language).map(String::as_str);
-                bundle(language.clone(), std::iter::once(english_terms.as_str()).chain(files))
+                let shown_in = formatting_language(&requested, formats.as_ref(), language);
+                let words = bundle(
+                    language.clone(),
+                    &shown_in,
+                    std::iter::once(english_terms.as_str()).chain(files),
+                );
+                Written { words, shown_in }
             })
             .collect();
+        let first = requested.first().cloned().unwrap_or_else(english);
+        let shown_in = formats.clone().unwrap_or(first);
+        let builtin = Written { words: bundle(english(), &shown_in, [DUKUI_ENGLISH]), shown_in };
         Translations {
             requested,
+            formats,
             bundles,
-            builtin: bundle(english(), [DUKUI_ENGLISH]),
+            builtin,
             embedded: RefCell::new(HashMap::new()),
         }
     }
@@ -301,10 +339,11 @@ impl Translations {
         let candidates = self
             .bundles
             .iter()
-            .map(|bundle| (bundle, false))
-            .chain(embedded.as_deref().map(|bundle| (bundle, true)))
+            .map(|written| (written, false))
+            .chain(embedded.as_deref().map(|written| (written, true)))
             .chain(std::iter::once((&self.builtin, true)));
-        for (bundle, last) in candidates {
+        for (written, last) in candidates {
+            let bundle = &written.words;
             let Some(message) = bundle.get_message(id) else { continue };
             let pattern = match attribute {
                 None => message.value(),
@@ -312,7 +351,9 @@ impl Translations {
             };
             let Some(pattern) = pattern else { continue };
             let mut errors = Vec::new();
-            let words = bundle.format_pattern(pattern, Some(&values), &mut errors).into_owned();
+            let words = crate::format::written_in(&written.shown_in, || {
+                bundle.format_pattern(pattern, Some(&values), &mut errors).into_owned()
+            });
             // A translation that cannot be formatted with the arguments
             // the message has (a misspelled one) is passed over for the
             // next language; English is shown as it formats.
@@ -323,29 +364,76 @@ impl Translations {
         None
     }
 
-    fn embedded(&self, source: &'static str) -> Rc<Bundle> {
-        Rc::clone(
-            self.embedded
-                .borrow_mut()
-                .entry(source)
-                .or_insert_with(|| Rc::new(bundle(english(), [source]))),
-        )
+    /// The locale the English messages the program carries are formatted
+    /// in: the person's formats or their first language, so a number or a
+    /// date in an English fallback still reads as the person writes it.
+    fn formatting_language(&self) -> LanguageIdentifier {
+        self.formats.clone().or_else(|| self.requested.first().cloned()).unwrap_or_else(english)
     }
+
+    /// The locale the person chose the formats of, if they chose one.
+    pub(crate) fn formats(&self) -> Option<&LanguageIdentifier> {
+        self.formats.as_ref()
+    }
+
+    fn embedded(&self, source: &'static str) -> Rc<Written> {
+        Rc::clone(self.embedded.borrow_mut().entry(source).or_insert_with(|| {
+            let shown_in = self.formatting_language();
+            Rc::new(Written { words: bundle(english(), &shown_in, [source]), shown_in })
+        }))
+    }
+}
+
+/// The language a bundle formats numbers and dates in: the locale the
+/// person chose the formats of; else their own tag of the language the
+/// translation is in (`de-CH` for a person who asked for it, where the
+/// translation is `de`), so a region's separators and calendar are kept.
+fn formatting_language(
+    requested: &[LanguageIdentifier],
+    formats: Option<&LanguageIdentifier>,
+    translation: &LanguageIdentifier,
+) -> LanguageIdentifier {
+    formats
+        .or_else(|| requested.iter().find(|tag| tag.language == translation.language))
+        .unwrap_or(translation)
+        .clone()
 }
 
 fn english() -> LanguageIdentifier {
     "en-US".parse().expect("en-US is a language")
 }
 
-/// A bundle for `language` holding `files`, later files over earlier ones,
-/// with Fluent's built-in functions (`NUMBER`).
-fn bundle<'a>(language: LanguageIdentifier, files: impl IntoIterator<Item = &'a str>) -> Bundle {
+/// How a bundle prints a number: ICU4X's decimal formatter in the bundle's
+/// language, so `{ $count }` and `{ NUMBER($count) }` give the language's
+/// digits, grouping and separators.
+fn format_value(value: &FluentValue, intls: &IntlLangMemoizer) -> Option<String> {
+    match value {
+        FluentValue::Number(number) => crate::format::render_number(number, intls),
+        _ => None,
+    }
+}
+
+/// A bundle of messages in `language`, which picks their plural forms,
+/// holding `files`, later files over earlier ones, with Fluent's built-in
+/// functions (`NUMBER`). A test language `shown_in` changes the words.
+fn bundle<'a>(
+    language: LanguageIdentifier,
+    shown_in: &LanguageIdentifier,
+    files: impl IntoIterator<Item = &'a str>,
+) -> Bundle {
+    let transform = pseudo::transform(shown_in);
     let mut bundle = FluentBundle::new(vec![language]);
     // Arguments go between isolation marks, so a name in Arabic cannot
     // reorder an English sentence (section 43.5).
     bundle.set_use_isolating(true);
+    if transform.is_some() {
+        bundle.set_transform(transform);
+    }
     // A new bundle has no function yet, so no name can clash.
     let _ = bundle.add_builtins();
+    let _ = bundle.add_function("DATETIME", crate::format::DATETIME);
+    let _ = bundle.add_function("LIST", crate::format::LIST);
+    bundle.set_formatter(Some(format_value));
     for file in files {
         // A file with a syntax error keeps the messages that parsed;
         // `i18n::check` reports the error.

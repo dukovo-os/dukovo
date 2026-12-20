@@ -18,7 +18,8 @@
 //!
 //! [`TestApp`] runs an app's window on the platform with no screen
 //! (`app.rs`): elements are found in the tree the screen reader keeps
-//! (`found.rs`), input goes in as the platform's events (`input.rs`, `keyboard.rs` for the layouts),
+//! (`found.rs`), input goes in as the platform's events (`input.rs`, `keyboard.rs` for the layouts,
+//! `typing.rs` for the input method's text and the primary selection),
 //! the window is compared with golden images (`pictures.rs`), its frames
 //! are timed (`times.rs`), and `check_accessibility` holds the tree to
 //! the screen reader's rules (`check.rs`).
@@ -38,6 +39,7 @@ mod app;
 mod check;
 mod clipboard;
 mod effects;
+mod emoji;
 mod found;
 mod global_shortcuts;
 // The test programs' own, which `dukui-test` draws through: no app's
@@ -49,15 +51,20 @@ mod keyboard;
 #[cfg(test)]
 mod keys_tests;
 mod layout;
+#[cfg(test)]
+mod locale_tests;
 mod owner;
 mod pictures;
 #[doc(hidden)]
 pub mod standin;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_tests;
 mod times;
 #[cfg(test)]
 mod touch_tests;
+mod typing;
 mod voice;
 
 use std::sync::Arc;

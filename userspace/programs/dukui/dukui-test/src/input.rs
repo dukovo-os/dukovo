@@ -47,10 +47,10 @@ pub const COPIED: &str = "text from the copier";
 const LATER: Duration = Duration::from_secs(2);
 
 /// Where an app's lines go: the standard output, or a test's list.
-type Say = Rc<dyn Fn(&str)>;
+pub(crate) type Say = Rc<dyn Fn(&str)>;
 
 /// A `Say` that prints its line on the standard output.
-fn printing() -> Say {
+pub(crate) fn printing() -> Say {
     Rc::new(|line| println!("{line}"))
 }
 

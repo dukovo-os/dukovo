@@ -1,0 +1,830 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `choice` and `choices` driven as a person drives them: a form of
+//! buttons around one control, which the tests click, Tab through and type
+//! at, and read back through the screen reader's nodes. The combo box's
+//! list is the window's layer (`host::popup`), so its tests go through
+//! the host too.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use reading::tree::State;
+
+use super::{choice, choices};
+use crate::access::Role;
+use crate::command::SetsValue;
+use crate::controls::tests::{Cmd, shown_in};
+use crate::element::{Element, IntoElement};
+use crate::i18n::Catalog;
+use crate::layout::{Length, Size, Vector, spacer};
+use crate::style::Scheme;
+use crate::testing::TestApp;
+use crate::window_tree::WindowTree;
+use crate::window_tree::env::{Env, Shared};
+use crate::{Attributes, CommandArg, CommandState, Commands, Component, Cx, Text, button, col};
+use dukui_text::Direction;
+use dukui_tokens::Resolved;
+
+#[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
+enum Lid {
+    Sleep,
+    Dim,
+    Nothing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
+enum Shade {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Violet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
+enum Face {
+    Bold,
+    Italic,
+    Underline,
+}
+
+/// The choices a person picks a time zone from, known when the app runs.
+const ZONES: [&str; 12] = [
+    "Berlin", "Cairo", "Dhaka", "Dublin", "Lima", "Lisbon", "Nairobi", "Oslo", "Paris", "Quito",
+    "Rome", "Tokyo",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+enum Prefs {
+    Before,
+    After,
+    Lid(Lid),
+    Frozen(Lid),
+    Shade(Shade),
+    Zone(String),
+    Faces(Vec<Face>),
+}
+
+impl Commands for Prefs {
+    fn id(&self) -> &'static str {
+        match self {
+            Prefs::Before => "prefs.before",
+            Prefs::After => "prefs.after",
+            Prefs::Lid(_) => "prefs.lid",
+            Prefs::Frozen(_) => "prefs.frozen",
+            Prefs::Shade(_) => "prefs.shade",
+            Prefs::Zone(_) => "prefs.zone",
+            Prefs::Faces(_) => "prefs.faces",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(match self {
+            Prefs::Before => Text::verbatim("Before"),
+            Prefs::After => Text::verbatim("After"),
+            Prefs::Lid(_) => {
+                Text::message_in("prefs-lid", "prefs-lid = Lid\n    .title = When the lid closes\n")
+            }
+            Prefs::Frozen(_) => Text::message_in("prefs-frozen", "prefs-frozen = Frozen\n"),
+            Prefs::Shade(_) => Text::message_in("prefs-shade", "prefs-shade = Color\n"),
+            Prefs::Zone(_) => Text::message_in("prefs-zone", "prefs-zone = Time zone\n"),
+            Prefs::Faces(_) => Text::message_in("prefs-faces", "prefs-faces = Text style\n"),
+        })
+    }
+}
+
+impl SetsValue<Lid> for Prefs {
+    fn with_value(self, value: Lid) -> Prefs {
+        match self {
+            Prefs::Lid(_) => Prefs::Lid(value),
+            Prefs::Frozen(_) => Prefs::Frozen(value),
+            other => panic!("{other:?} has no lid"),
+        }
+    }
+}
+
+impl SetsValue<Shade> for Prefs {
+    fn with_value(self, value: Shade) -> Prefs {
+        match self {
+            Prefs::Shade(_) => Prefs::Shade(value),
+            other => panic!("{other:?} has no shade"),
+        }
+    }
+}
+
+impl SetsValue<String> for Prefs {
+    fn with_value(self, value: String) -> Prefs {
+        match self {
+            Prefs::Zone(_) => Prefs::Zone(value),
+            other => panic!("{other:?} has no zone"),
+        }
+    }
+}
+
+impl SetsValue<Vec<Face>> for Prefs {
+    fn with_value(self, value: Vec<Face>) -> Prefs {
+        match self {
+            Prefs::Faces(_) => Prefs::Faces(value),
+            other => panic!("{other:?} has no faces"),
+        }
+    }
+}
+
+thread_local! {
+    /// The commands the form ran, in order.
+    static RAN: RefCell<Vec<Prefs>> = const { RefCell::new(Vec::new()) };
+}
+
+fn ran() -> Vec<Prefs> {
+    RAN.with_borrow_mut(std::mem::take)
+}
+
+/// The control the form shows between two buttons.
+#[derive(Clone, Copy)]
+enum Show {
+    Lid,
+    LidStrip,
+    Frozen,
+    Shade,
+    ShadeRadios,
+    Zone,
+    ZoneLow,
+    Faces,
+    FaceStrip,
+    /// A group, a combo box and a set, each in a form.
+    InForm,
+}
+
+struct Form {
+    show: Show,
+    lid: Lid,
+    shade: Shade,
+    zone: String,
+    faces: Vec<Face>,
+}
+
+impl Form {
+    fn new(show: Show) -> Form {
+        Form {
+            show,
+            lid: Lid::Dim,
+            shade: Shade::Green,
+            zone: "Berlin".to_owned(),
+            faces: vec![Face::Bold],
+        }
+    }
+
+    fn control(&self) -> Element<Prefs> {
+        let zones = || ZONES.iter().map(|zone| (*zone).to_owned());
+        match self.show {
+            Show::Lid => choice(self.lid, Prefs::Lid).into_element(),
+            Show::LidStrip => choice(self.lid, Prefs::Lid).segmented().into_element(),
+            Show::Frozen => choice(self.lid, Prefs::Frozen).into_element(),
+            Show::Shade => choice(self.shade, Prefs::Shade).into_element(),
+            Show::ShadeRadios => choice(self.shade, Prefs::Shade).radio().into_element(),
+            Show::Zone | Show::ZoneLow => choice(self.zone.clone(), Prefs::Zone)
+                .of(zones())
+                .label(|zone| Text::data(zone))
+                .into_element(),
+            Show::Faces => choices(self.faces.clone(), Prefs::Faces).into_element(),
+            Show::InForm => crate::form![
+                choice(self.lid, Prefs::Lid),
+                choice(self.shade, Prefs::Shade),
+                choices(self.faces.clone(), Prefs::Faces),
+            ],
+            Show::FaceStrip => choices(self.faces.clone(), Prefs::Faces).segmented().into_element(),
+        }
+    }
+}
+
+impl Component for Form {
+    type Command = Prefs;
+
+    fn view(&self) -> Element<Prefs> {
+        let below = match self.show {
+            Show::ZoneLow => spacer().height(Length::Fixed(300.0)).into_element(),
+            _ => spacer().height(Length::Fixed(0.0)).into_element(),
+        };
+        col![button(Prefs::Before), below, self.control(), button(Prefs::After)].into_element()
+    }
+
+    fn run(&mut self, command: Prefs, _cx: &mut Cx<Form>) {
+        RAN.with_borrow_mut(|ran| ran.push(command.clone()));
+        match command {
+            Prefs::Lid(lid) | Prefs::Frozen(lid) => self.lid = lid,
+            Prefs::Shade(shade) => self.shade = shade,
+            Prefs::Zone(zone) => self.zone = zone,
+            Prefs::Faces(faces) => self.faces = faces,
+            Prefs::Before | Prefs::After => {}
+        }
+    }
+
+    fn command_state(&self, command: &Prefs) -> CommandState {
+        match command {
+            Prefs::Frozen(_) => CommandState::unavailable(Text::verbatim("The lid is locked")),
+            _ => CommandState::available(),
+        }
+    }
+}
+
+fn showing(show: Show) -> TestApp {
+    ran();
+    TestApp::showing(Form::new(show))
+}
+
+fn focused(app: &mut TestApp) -> String {
+    app.focused().map_or_else(String::new, |found| found.text())
+}
+
+/// Whether the screen reader's node of the element has `state`.
+fn has(app: &mut TestApp, role: Role, name: &str, state: State) -> bool {
+    let id = app.find(role, name).id();
+    app.tree().node(id).is_some_and(|node| node.is(state))
+}
+
+/// Where the screen reader puts the element, as x, y, width, height.
+fn at(app: &mut TestApp, role: Role, name: &str) -> [i32; 4] {
+    let id = app.find(role, name).id();
+    app.tree().node(id).and_then(|node| node.at).expect("the element has a place")
+}
+
+/// Tabs to the control: past the button before it.
+fn tab_to_control(app: &mut TestApp) {
+    app.press("Tab");
+}
+
+// Radio groups.
+
+#[test]
+fn up_to_five_variants_are_a_radio_group_in_the_enums_order() {
+    let mut app = showing(Show::Lid);
+    app.expect(Role::RadioGroup, "When the lid closes");
+    for label in ["lid-sleep", "lid-dim", "lid-nothing"] {
+        app.expect(Role::RadioButton, label);
+    }
+    assert!(app.find(Role::RadioButton, "lid-dim").is_checked());
+    assert!(!app.find(Role::RadioButton, "lid-sleep").is_checked());
+    assert!(!app.find(Role::RadioButton, "lid-nothing").is_checked());
+}
+
+#[test]
+fn clicking_a_radio_button_sends_the_command_with_its_variant() {
+    let mut app = showing(Show::Lid);
+    app.click(Role::RadioButton, "lid-nothing");
+    assert_eq!(ran(), [Prefs::Lid(Lid::Nothing)]);
+    assert!(app.find(Role::RadioButton, "lid-nothing").is_checked());
+    assert!(!app.find(Role::RadioButton, "lid-dim").is_checked());
+}
+
+#[test]
+fn clicking_the_chosen_radio_button_sends_nothing() {
+    let mut app = showing(Show::Lid);
+    app.click(Role::RadioButton, "lid-dim");
+    assert_eq!(ran(), []);
+}
+
+#[test]
+fn a_radio_group_is_one_stop_that_lands_on_the_chosen_item() {
+    let mut app = showing(Show::Lid);
+    tab_to_control(&mut app);
+    assert_eq!(focused(&mut app), "lid-dim");
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "After");
+    app.press("Shift+Tab");
+    assert_eq!(focused(&mut app), "lid-dim");
+    app.press("Shift+Tab");
+    assert_eq!(focused(&mut app), "Before");
+}
+
+#[test]
+fn the_arrows_move_within_a_radio_group_and_choose_the_item_they_reach() {
+    let mut app = showing(Show::Lid);
+    tab_to_control(&mut app);
+    app.press("Down");
+    assert_eq!(focused(&mut app), "lid-nothing");
+    assert_eq!(ran(), [Prefs::Lid(Lid::Nothing)]);
+    app.press("Down");
+    assert_eq!(focused(&mut app), "lid-nothing", "the group stops at its end");
+    assert_eq!(ran(), []);
+    app.press("Up");
+    app.press("Up");
+    assert_eq!(focused(&mut app), "lid-sleep");
+    assert_eq!(ran(), [Prefs::Lid(Lid::Dim), Prefs::Lid(Lid::Sleep)]);
+    assert!(app.find(Role::RadioButton, "lid-sleep").is_checked());
+}
+
+#[test]
+fn space_on_the_chosen_radio_button_sends_nothing() {
+    let mut app = showing(Show::Lid);
+    tab_to_control(&mut app);
+    assert_eq!(focused(&mut app), "lid-dim");
+    app.press("Space");
+    assert_eq!(ran(), [], "it is chosen already");
+}
+
+#[test]
+fn six_variants_are_a_combo_box_unless_radio_buttons_are_asked_for() {
+    let mut app = showing(Show::Shade);
+    app.expect(Role::ComboBox, "Color");
+    app.expect_none(Role::RadioGroup, "Color");
+    drop(app);
+    let mut app = showing(Show::ShadeRadios);
+    app.expect(Role::RadioGroup, "Color");
+    app.expect(Role::RadioButton, "shade-violet");
+}
+
+#[test]
+fn a_group_is_named_by_the_title_of_its_commands_label() {
+    let mut app = showing(Show::Lid);
+    app.expect(Role::RadioGroup, "When the lid closes");
+    drop(app);
+    let mut app = showing(Show::Shade);
+    assert_eq!(app.find(Role::ComboBox, "Color").value(), "shade-green");
+}
+
+#[test]
+fn a_form_labels_each_real_choice_and_the_reader_hears_the_label() {
+    let mut app = showing(Show::InForm);
+    for (role, name, label) in [
+        (Role::RadioGroup, "When the lid closes", "Lid"),
+        (Role::ComboBox, "Color", "Color"),
+        (Role::Group, "Text style", "Text style"),
+    ] {
+        let named = app.find(Role::Label, label).id();
+        let id = app.find(role, name).id();
+        let node = app.tree().node(id).expect("the control is in the tree");
+        assert_eq!(node.relations.labeled_by, [named], "{name}");
+    }
+}
+
+#[test]
+fn a_group_whose_command_cannot_run_is_disabled_and_skipped_by_tab() {
+    let mut app = showing(Show::Frozen);
+    let group = app.find(Role::RadioGroup, "Frozen");
+    assert!(!group.is_enabled());
+    assert!(!app.find(Role::RadioButton, "lid-sleep").is_enabled());
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "After");
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "Before");
+    app.click(Role::RadioButton, "lid-sleep");
+    assert_eq!(ran(), []);
+}
+
+#[test]
+#[should_panic(expected = "does more than place its argument")]
+fn a_make_that_does_more_than_place_the_value_is_refused_in_a_debug_build() {
+    let make = |lid| if lid == Lid::Sleep { Prefs::Lid(lid) } else { Prefs::Frozen(lid) };
+    let _ = choice::<Prefs, Prefs, Lid>(Lid::Dim, make).into_element();
+}
+
+#[test]
+#[should_panic(expected = "does more than place its argument")]
+fn a_make_of_choices_that_does_more_than_place_the_set_is_refused_in_a_debug_build() {
+    let make = |faces: Vec<Face>| {
+        if faces.is_empty() { Prefs::Faces(faces) } else { Prefs::Frozen(Lid::Sleep) }
+    };
+    let _ = choices::<Prefs, Prefs, Face>(Vec::new(), make).into_element();
+}
+
+// Segmented strips.
+
+#[test]
+fn a_strip_of_one_choice_reads_as_a_radio_group_of_radio_buttons() {
+    let mut app = showing(Show::LidStrip);
+    app.expect(Role::RadioGroup, "When the lid closes");
+    for label in ["lid-sleep", "lid-dim", "lid-nothing"] {
+        app.expect(Role::RadioButton, label);
+    }
+    assert!(app.find(Role::RadioButton, "lid-dim").is_checked());
+    app.click(Role::RadioButton, "lid-sleep");
+    assert_eq!(ran(), [Prefs::Lid(Lid::Sleep)]);
+}
+
+#[test]
+fn the_arrows_of_a_strip_move_the_focus_and_space_chooses() {
+    let mut app = showing(Show::LidStrip);
+    tab_to_control(&mut app);
+    assert_eq!(focused(&mut app), "lid-dim");
+    app.press("Right");
+    assert_eq!(focused(&mut app), "lid-nothing");
+    assert_eq!(ran(), [], "an arrow only moves the focus along a strip");
+    app.press("Space");
+    assert_eq!(ran(), [Prefs::Lid(Lid::Nothing)]);
+}
+
+#[test]
+fn a_strip_remembers_the_item_last_focused_when_the_focus_comes_back() {
+    let mut app = showing(Show::LidStrip);
+    tab_to_control(&mut app);
+    app.press("Left");
+    assert_eq!(focused(&mut app), "lid-sleep");
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "After");
+    app.press("Shift+Tab");
+    assert_eq!(focused(&mut app), "lid-sleep", "not the chosen item, which is one over");
+}
+
+#[test]
+fn the_arrows_of_a_strip_follow_the_way_it_reads() {
+    let mut app = showing(Show::LidStrip);
+    app.set_direction(Direction::RightToLeft);
+    tab_to_control(&mut app);
+    app.press("Right");
+    assert_eq!(
+        focused(&mut app),
+        "lid-sleep",
+        "Right goes back in a strip that reads from the right"
+    );
+    app.press("Left");
+    app.press("Left");
+    assert_eq!(focused(&mut app), "lid-nothing");
+}
+
+// Several choices.
+
+#[test]
+fn several_choices_are_check_boxes_checked_for_the_set() {
+    let mut app = showing(Show::Faces);
+    app.expect(Role::Group, "Text style");
+    for label in ["face-bold", "face-italic", "face-underline"] {
+        app.expect(Role::CheckBox, label);
+    }
+    assert!(app.find(Role::CheckBox, "face-bold").is_checked());
+    assert!(!app.find(Role::CheckBox, "face-italic").is_checked());
+}
+
+#[test]
+fn a_check_box_sends_the_set_with_its_variant_flipped_in_the_enums_order() {
+    let mut app = showing(Show::Faces);
+    app.click(Role::CheckBox, "face-underline");
+    app.click(Role::CheckBox, "face-italic");
+    app.click(Role::CheckBox, "face-bold");
+    assert_eq!(
+        ran(),
+        [
+            Prefs::Faces(vec![Face::Bold, Face::Underline]),
+            Prefs::Faces(vec![Face::Bold, Face::Italic, Face::Underline]),
+            Prefs::Faces(vec![Face::Italic, Face::Underline]),
+        ]
+    );
+}
+
+#[test]
+fn check_boxes_are_a_stop_each() {
+    let mut app = showing(Show::Faces);
+    tab_to_control(&mut app);
+    assert_eq!(focused(&mut app), "face-bold");
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "face-italic");
+    app.press("Space");
+    assert_eq!(ran(), [Prefs::Faces(vec![Face::Bold, Face::Italic])]);
+}
+
+#[test]
+fn toggle_buttons_in_a_strip_are_one_stop_that_toggles_with_space() {
+    let mut app = showing(Show::FaceStrip);
+    assert!(app.find(Role::ToggleButton, "face-bold").is_checked());
+    tab_to_control(&mut app);
+    assert_eq!(focused(&mut app), "face-bold");
+    app.press("Right");
+    app.press("Space");
+    assert_eq!(ran(), [Prefs::Faces(vec![Face::Bold, Face::Italic])]);
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "After");
+}
+
+#[test]
+fn a_press_on_an_item_of_a_strip_sets_the_item_the_group_remembers() {
+    let mut app = showing(Show::FaceStrip);
+    app.click(Role::ToggleButton, "face-underline");
+    ran();
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "After");
+    app.press("Shift+Tab");
+    assert_eq!(focused(&mut app), "face-underline", "where the press was, not the first one on");
+}
+
+// Values known when the app runs.
+
+#[test]
+fn values_given_to_of_are_listed_with_the_words_label_makes() {
+    let mut app = showing(Show::Zone);
+    assert_eq!(app.find(Role::ComboBox, "Time zone").value(), "Berlin");
+    app.click(Role::ComboBox, "Time zone");
+    app.expect(Role::ListItem, "Cairo");
+    app.click(Role::ListItem, "Cairo");
+    assert_eq!(ran(), [Prefs::Zone("Cairo".to_owned())]);
+    assert_eq!(app.find(Role::ComboBox, "Time zone").value(), "Cairo");
+}
+
+#[test]
+fn a_value_that_is_not_among_the_choices_shows_none() {
+    let mut form = Form::new(Show::Zone);
+    form.zone = "Atlantis".to_owned();
+    let mut app = TestApp::showing(form);
+    assert_eq!(app.find(Role::ComboBox, "Time zone").value(), "");
+}
+
+// The combo box and its list.
+
+#[test]
+fn a_combo_box_reads_with_its_value_and_whether_its_list_shows() {
+    let mut app = showing(Show::Zone);
+    assert!(!has(&mut app, Role::ComboBox, "Time zone", State::Expanded));
+    app.expect_none(Role::List, "Time zone");
+    tab_to_control(&mut app);
+    app.press("Enter");
+    assert!(has(&mut app, Role::ComboBox, "Time zone", State::Expanded));
+    assert_eq!(app.find(Role::List, "Time zone").description(), "12 choices");
+}
+
+#[test]
+fn the_list_shows_eight_choices_with_the_chosen_one_marked_and_lit() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Down");
+    for shown in &ZONES[..8] {
+        app.expect(Role::ListItem, shown);
+    }
+    for hidden in &ZONES[8..] {
+        app.expect_none(Role::ListItem, hidden);
+    }
+    assert!(has(&mut app, Role::ListItem, "Berlin", State::Selected));
+    assert_eq!(focused(&mut app), "Time zone", "the box keeps the focus");
+}
+
+#[test]
+fn up_and_down_move_the_light_and_enter_picks_the_lit_choice() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Enter");
+    app.press("Down");
+    app.press("Down");
+    assert!(has(&mut app, Role::ListItem, "Dhaka", State::Selected));
+    app.press("Up");
+    assert!(has(&mut app, Role::ListItem, "Cairo", State::Selected));
+    assert!(!has(&mut app, Role::ListItem, "Dhaka", State::Selected));
+    app.press("Enter");
+    assert_eq!(ran(), [Prefs::Zone("Cairo".to_owned())]);
+    app.expect_none(Role::List, "Time zone");
+    assert!(!has(&mut app, Role::ComboBox, "Time zone", State::Expanded));
+    assert_eq!(focused(&mut app), "Time zone");
+}
+
+#[test]
+fn the_reader_is_told_each_choice_the_light_moves_to() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Enter");
+    app.press("Down");
+    app.press("Down");
+    app.press("Up");
+    app.press("End");
+    let said: Vec<String> = app.announcements().into_iter().map(|said| said.text).collect();
+    assert_eq!(said, ["Cairo", "Dhaka", "Cairo", "Tokyo"]);
+}
+
+#[test]
+fn escape_closes_the_list_without_picking() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Space");
+    app.press("Down");
+    app.press("Escape");
+    app.expect_none(Role::List, "Time zone");
+    assert_eq!(ran(), []);
+    assert_eq!(app.find(Role::ComboBox, "Time zone").value(), "Berlin");
+}
+
+#[test]
+fn picking_the_choice_that_shows_sends_nothing() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Enter");
+    app.press("Enter");
+    assert_eq!(ran(), []);
+    app.expect_none(Role::List, "Time zone");
+}
+
+#[test]
+fn the_list_scrolls_to_keep_the_lit_choice_in_view() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Enter");
+    app.press("End");
+    app.expect(Role::ListItem, "Tokyo");
+    app.expect_none(Role::ListItem, "Berlin");
+    assert!(has(&mut app, Role::ListItem, "Tokyo", State::Selected));
+    app.press("Home");
+    app.expect(Role::ListItem, "Berlin");
+    app.press("PageDown");
+    assert!(has(&mut app, Role::ListItem, "Paris", State::Selected));
+    app.press("PageUp");
+    assert!(has(&mut app, Role::ListItem, "Berlin", State::Selected));
+}
+
+#[test]
+fn typing_lights_the_first_choice_that_starts_with_it_or_else_holds_it() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Enter");
+    app.type_text("lis");
+    assert!(has(&mut app, Role::ListItem, "Lisbon", State::Selected));
+    app.press("Backspace");
+    assert!(has(&mut app, Role::ListItem, "Lima", State::Selected));
+    app.press("Backspace");
+    app.press("Backspace");
+    app.type_text("kyo");
+    assert!(has(&mut app, Role::ListItem, "Tokyo", State::Selected), "held, not started with");
+    app.press("Enter");
+    assert_eq!(ran(), [Prefs::Zone("Tokyo".to_owned())]);
+}
+
+#[test]
+fn typing_starts_again_after_a_pause() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Enter");
+    app.type_text("p");
+    assert!(has(&mut app, Role::ListItem, "Paris", State::Selected));
+    // The pause is read from the key's own time, which the test's clock
+    // does not move.
+    std::thread::sleep(Duration::from_millis(1_100));
+    app.type_text("o");
+    assert!(has(&mut app, Role::ListItem, "Oslo", State::Selected), "not \"po\"");
+}
+
+#[test]
+fn a_space_picks_until_something_is_typed_and_then_is_typed() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Enter");
+    app.press("Down");
+    app.press("Space");
+    assert_eq!(ran(), [Prefs::Zone("Cairo".to_owned())]);
+}
+
+#[test]
+fn clicking_a_row_picks_it_and_closes_the_list() {
+    let mut app = showing(Show::Zone);
+    app.click(Role::ComboBox, "Time zone");
+    app.expect(Role::List, "Time zone");
+    app.click(Role::ListItem, "Oslo");
+    assert_eq!(ran(), [Prefs::Zone("Oslo".to_owned())]);
+    app.expect_none(Role::List, "Time zone");
+}
+
+#[test]
+fn the_pointer_over_a_row_lights_it() {
+    let mut app = showing(Show::Zone);
+    app.click(Role::ComboBox, "Time zone");
+    app.hover(Role::ListItem, "Lima");
+    assert!(has(&mut app, Role::ListItem, "Lima", State::Selected));
+    assert!(!has(&mut app, Role::ListItem, "Berlin", State::Selected));
+}
+
+#[test]
+fn a_press_outside_closes_the_list_and_reaches_nothing_beneath() {
+    let mut app = showing(Show::Zone);
+    app.click(Role::ComboBox, "Time zone");
+    app.click(Role::Button, "After");
+    app.expect_none(Role::List, "Time zone");
+    assert_eq!(ran(), [], "the press only closed the list");
+}
+
+#[test]
+fn a_press_on_the_box_while_its_list_shows_closes_it() {
+    let mut app = showing(Show::Zone);
+    app.click(Role::ComboBox, "Time zone");
+    app.expect(Role::List, "Time zone");
+    app.click(Role::ComboBox, "Time zone");
+    app.expect_none(Role::List, "Time zone");
+}
+
+#[test]
+fn tab_closes_the_list_and_moves_on() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Enter");
+    app.press("Tab");
+    app.expect_none(Role::List, "Time zone");
+    assert_eq!(focused(&mut app), "After");
+}
+
+#[test]
+fn the_wheel_scrolls_the_list_without_moving_the_light() {
+    let mut app = showing(Show::Zone);
+    app.click(Role::ComboBox, "Time zone");
+    app.scroll(Role::ListItem, "Cairo", Vector::new(0.0, 30.0));
+    app.expect_none(Role::ListItem, "Berlin");
+    app.expect(Role::ListItem, "Dublin");
+    assert!(!has(&mut app, Role::ListItem, "Dublin", State::Selected));
+    app.scroll(Role::ListItem, "Dublin", Vector::new(0.0, -30.0));
+    app.expect(Role::ListItem, "Berlin");
+}
+
+#[test]
+fn the_list_opens_under_the_box_at_least_as_wide_as_it() {
+    let mut app = showing(Show::Zone);
+    app.click(Role::ComboBox, "Time zone");
+    let [box_x, box_y, box_width, box_height] = at(&mut app, Role::ComboBox, "Time zone");
+    let [list_x, list_y, list_width, _] = at(&mut app, Role::List, "Time zone");
+    assert!(list_x >= box_x && list_x - box_x <= 4, "{list_x} against {box_x}");
+    assert!(list_width >= box_width);
+    assert!(list_y >= box_y + box_height, "under the box: {list_y} against {box_y} + {box_height}");
+}
+
+#[test]
+fn the_list_opens_over_the_box_when_the_window_has_more_room_there() {
+    let mut app = showing(Show::ZoneLow);
+    app.resize(320, 400);
+    app.click(Role::ComboBox, "Time zone");
+    let [_, box_y, _, _] = at(&mut app, Role::ComboBox, "Time zone");
+    let [_, list_y, _, list_height] = at(&mut app, Role::List, "Time zone");
+    assert!(list_y + list_height <= box_y, "over the box: {list_y} + {list_height} to {box_y}");
+    app.click(Role::ListItem, "Oslo");
+    assert_eq!(ran(), [Prefs::Zone("Oslo".to_owned())]);
+}
+
+#[test]
+fn a_derived_enums_combo_lists_its_variants_by_their_messages() {
+    let mut app = showing(Show::Shade);
+    app.click(Role::ComboBox, "Color");
+    for shade in
+        ["shade-red", "shade-orange", "shade-yellow", "shade-green", "shade-blue", "shade-violet"]
+    {
+        app.expect(Role::ListItem, shade);
+    }
+    assert!(has(&mut app, Role::ListItem, "shade-green", State::Selected));
+    app.click(Role::ListItem, "shade-violet");
+    assert_eq!(ran(), [Prefs::Shade(Shade::Violet)]);
+}
+
+#[test]
+fn a_combo_box_with_no_choices_says_so_and_picks_nothing() {
+    let mut app = TestApp::showing(EmptyForm);
+    ran();
+    app.click(Role::ComboBox, "Time zone");
+    app.expect(Role::ListItem, "No choices");
+    app.click(Role::ListItem, "No choices");
+    assert_eq!(ran(), []);
+    app.expect_none(Role::List, "Time zone");
+}
+
+/// A form whose combo box has nothing to list.
+struct EmptyForm;
+
+impl Component for EmptyForm {
+    type Command = Prefs;
+
+    fn view(&self) -> Element<Prefs> {
+        let none = std::iter::empty();
+        col![choice("None".to_owned(), Prefs::Zone).of(none).label(|zone| Text::data(zone)).combo()]
+            .into_element()
+    }
+
+    fn run(&mut self, command: Prefs, _cx: &mut Cx<EmptyForm>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+// Words in the person's language.
+
+impl SetsValue<Lid> for Cmd {
+    fn with_value(self, value: Lid) -> Cmd {
+        Cmd::Pin(value == Lid::Sleep)
+    }
+}
+
+#[test]
+fn a_change_of_language_reads_the_choices_again() {
+    let mut shared = Shared::for_tests();
+    let mut catalog = Catalog::new();
+    catalog.add(
+        "fr",
+        "lid-sleep = Mettre en veille\n\
+         lid-dim = \u{00C9}teindre l\u{2019}\u{00E9}cran compl\u{00E8}tement\n\
+         lid-nothing = Ne rien faire\n",
+    );
+    shared.catalog = Rc::new(catalog);
+    let tokens = Rc::new(Resolved::built_in().clone());
+    let view = col![choice(Lid::Dim, |lid| Cmd::Pin(lid == Lid::Sleep))];
+    let english = Env::new(Scheme::Dark, Rc::clone(&tokens), &shared);
+    let mut window = shown_in(english, &view, 600.0, 200.0);
+    let width = |window: &WindowTree| window.node(&[0, 0]).unwrap().place.width();
+    let before = width(&window);
+
+    shared.set_languages(&["fr".to_owned()]);
+    window.set_env(Env::new(Scheme::Dark, tokens, &shared));
+    window.layout(Size::new(600.0, 200.0));
+    assert!(width(&window) > before, "the group is as wide as the French labels");
+}
