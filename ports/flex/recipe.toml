@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# flex (ADR 0086), the fast lexical analyzer generator: from a description
+# of a scanner, in the notation lex reads (patterns, which are regular
+# expressions, each with C code to run when it matches), it writes the
+# scanner in C or C++. A bundle of the Dukovo catalog, not of the image
+# (ADR 0370), whose one command is flex: there is no flex++ name (flex -+
+# writes a C++ scanner), no lex name, and configure --disable-libfl leaves
+# out libfl, the library of main and yywrap that a scanner without its own
+# can link. The release archive holds the generated configure script, the
+# scanner and the parser flex builds itself from (src/scan.c and
+# src/parse.c) and the manual page, so that neither Autoconf, flex, bison
+# nor help2man is needed to build it.
+# flex passes the scanner it writes through GNU m4 (m4 -P). It runs m4 by
+# the name m4, found on PATH as a shell finds a command, so it runs the
+# m4 of the catalog's bundle org.gnu.m4 (ports/m4) wherever that is
+# installed; the variable M4 names another. Its skeletons are built into
+# the program, so it has no data folder to find.
+# flex is under the University of California's BSD license with a preface
+# from the Lawrence Berkeley Laboratory, which SPDX names
+# BSD-3-Clause-flex. The scanners it writes are under no license.
+# Its command runs with the access of whoever runs it, as command-line
+# tools do.
+name = "flex"
+version = "2.7.24"
+summary = "flex, the fast lexical analyzer generator"
+license = "BSD-3-Clause-flex"
+homepage = "https://github.com/westes/flex"
+depends = ["mlibc"]
+notices = ["COPYING"]
+
+[source]
+url = "https://github.com/westes/flex/releases/download/v2.7.24/flex-2.7.24.tar.gz"
+sha256 = "d680ebfea5d955693cc0a61076962cac547403d79c041208677c4a98ffee749b"
+
+[upstream]
+git = "https://github.com/westes/flex.git"
+tag = "v2.7.24"
+
+[bundle]
+id = "io.github.westes.flex"
+name = "flex"
+commands = ["flex"]
+links = ["mlibc"]

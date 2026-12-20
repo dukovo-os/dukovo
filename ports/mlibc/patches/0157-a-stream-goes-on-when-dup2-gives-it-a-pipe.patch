@@ -1,0 +1,125 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+A stream whose descriptor dup2 replaces with a pipe goes on working, as
+in glibc. mlibc kept what it had learned of the old file: a stream it
+had found seekable sought on every flush, even with nothing read ahead,
+and on a pipe that failed with ESPIPE, set the stream's error indicator
+and logged "hit io_seek() error 29"; a failed fseek set the error
+indicator too. flex puts its pipes in the place of standard output and
+standard input, flushes standard output and calls fseek on standard
+input, so each of its filters failed and flex never finished. A flush
+now seeks only to give back input read ahead; ESPIPE there or in fseek
+marks the stream a pipe, keeps that input, and is no error; a seek that
+works marks it a file again; and a write on a pipe after reading ahead
+fails with ESPIPE where it stopped the program. From mlibc's 7ab96c46,
+151413ab, f1551d52, 92e5d9d7 and 8b5acecb, as mlibc's main branch has
+these functions, which came after 7.0.0. To drop when mlibc's release
+has them.
+
+--- a/options/ansi/generic/file-io.cpp
++++ b/options/ansi/generic/file-io.cpp
+@@ -333,9 +333,11 @@
+ 			return e;
+ 	}
+ 
+-	if (int e = _save_pos(); e)
++	bool preserve_buffer;
++	if (int e = _save_pos(preserve_buffer); e)
+ 		return e;
+-	purge();
++	if(!preserve_buffer)
++		purge();
+ 	return post_flush();
+ }
+ 
+@@ -361,13 +363,18 @@
+ 	if(whence == SEEK_CUR) {
+ 		auto seek_offset = offset + (off_t(__offset) - off_t(__io_offset));
+ 		if(int e = io_seek(seek_offset, whence, &new_offset); e) {
+-			__status_bits |= __MLIBC_ERROR_BIT;
++			if(e == ESPIPE)
++				_type = stream_type::pipe_like;
++			// A failed seek is not a read/write error. In particular, ESPIPE
++			// on a pipe must not set the stream error indicator.
+ 			return e;
+ 		}
+ 	}else{
+ 		__ensure(whence == SEEK_SET || whence == SEEK_END);
+ 		if(int e = io_seek(offset, whence, &new_offset); e) {
+-			__status_bits |= __MLIBC_ERROR_BIT;
++			if(e == ESPIPE)
++				_type = stream_type::pipe_like;
++			// As above, a seek failure is not a read/write error.
+ 			return e;
+ 		}
+ 	}
+@@ -427,11 +434,8 @@
+ 	if(__dirty_begin == __dirty_end)
+ 		return 0;
+ 
+-	// For non-pipe streams, first do a seek to reset the
+-	// I/O position to zero, then do a write().
+ 	if(_type == stream_type::file_like) {
+ 		if(__io_offset != __dirty_begin) {
+-			__ensure(__dirty_begin - __io_offset > 0);
+ 			off_t new_offset;
+ 			if(int e = io_seek(off_t(__dirty_begin) - off_t(__io_offset), SEEK_CUR, &new_offset); e)
+ 				return e;
+@@ -439,7 +443,8 @@
+ 		}
+ 	}else{
+ 		__ensure(_type == stream_type::pipe_like);
+-		__ensure(__io_offset == __dirty_begin);
++		if(__io_offset != __dirty_begin)
++			return ESPIPE;
+ 	}
+ 
+ 	// Now, we are in the correct position to write-back everything.
+@@ -457,21 +462,33 @@
+ 	return 0;
+ }
+ 
+-int abstract_file::_save_pos() {
++int abstract_file::_save_pos(bool &preserve_buffer) {
++	preserve_buffer = false;
++
+ 	if (int e = _init_type(); e)
+ 		return e;
+ 	if (int e = _init_bufmode(); e)
+ 		return e;
+ 
+-	if (_type == stream_type::file_like && _bufmode != buffer_mode::no_buffer) {
++	if (_bufmode != buffer_mode::no_buffer && __offset != __io_offset) {
+ 		off_t new_offset;
+ 		auto seek_offset = (off_t(__offset) - off_t(__io_offset));
+ 		if (int e = io_seek(seek_offset, SEEK_CUR, &new_offset); e) {
++			if(e == ESPIPE) {
++				// dup2() can replace the descriptor behind a FILE* with a pipe.
++				// glibc keeps the stream usable, so resynchronize with that.
++				_type = stream_type::pipe_like;
++				// The descriptor no longer supports restoring the file position.
++				// Retain unread input rather than silently dropping it.
++				preserve_buffer = true;
++				return 0;
++			}
+ 			__status_bits |= __MLIBC_ERROR_BIT;
+ 			if(!mlibc::processIsExiting.load(std::memory_order_relaxed))
+ 				mlibc::infoLogger() << "hit io_seek() error " << e << frg::endlog;
+ 			return e;
+ 		}
++		_type = stream_type::file_like;
+ 		return 0;
+ 	}
+ 	return 0; // nothing to do for the rest
+--- a/options/ansi/include/mlibc/file-io.hpp
++++ b/options/ansi/include/mlibc/file-io.hpp
+@@ -103,7 +103,7 @@
+ 	int _init_bufmode();
+ 
+ 	int _write_back();
+-	int _save_pos();
++	int _save_pos(bool &preserve_buffer);
+ 
+ 	void _ensure_allocation();
+ 

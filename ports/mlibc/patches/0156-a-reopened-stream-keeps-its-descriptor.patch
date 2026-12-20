@@ -1,0 +1,73 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+freopen keeps the stream's descriptor, as glibc's and musl's do. mlibc
+opened the new file before it closed the old one, so the stream moved to
+the lowest free descriptor: after freopen of stdout onto a file, stdout
+wrote to descriptor 3 and descriptor 1 was closed, and a program started
+from there had no standard output. flex reopens stdout onto the scanner
+it writes and puts the pipe to m4 in the place of fileno(stdout); the
+filter it forks then copies descriptor 1 with dup, which failed with
+EBADF, and flex wrote no scanner. The new file now takes the old one's
+place with dup2, close-on-exec for a mode with "e", and the stream works
+out again whether its file is a pipe, a terminal or a file and how to
+buffer it, which it kept from the old file. From mlibc's 3a7a81d2
+("Preserve descriptor across freopen"), which came after 7.0.0. To drop
+when mlibc's release has it.
+
+--- a/options/ansi/generic/file-io.cpp
++++ b/options/ansi/generic/file-io.cpp
+@@ -403,6 +403,13 @@
+ 	return 0;
+ }
+ 
++// Forgets what the stream's file is and how it is buffered, for a stream
++// that now reads or writes another file.
++void abstract_file::_reset_type_and_bufmode() {
++	_type = stream_type::unknown;
++	_bufmode = buffer_mode::unknown;
++}
++
+ int abstract_file::_init_bufmode() {
+ 	if(_bufmode != buffer_mode::unknown)
+ 		return 0;
+@@ -543,15 +550,27 @@
+ 		return e;
+ 	}
+ 
+-	close();
++	// The stream keeps its descriptor, as glibc's and musl's do: a program
++	// that reopens stdout onto a file and then starts another gives it the
++	// file as its descriptor 1. dup2 puts the new file in the old one's
++	// place in one step, so that no other thread takes the number between.
++	if(fd != _fd) {
++		int e = sysdep<Dup2>(fd, mode_flags & O_CLOEXEC, _fd);
++		sysdep<Close>(fd);
++		if(e) {
++			close();
++			_fd = -1;
++			return e;
++		}
++	}
+ 	if (__buffer_ptr)
+ 		getAllocator().deallocate(__buffer_ptr - ungetBufferSize, __buffer_size + ungetBufferSize);
+ 
+ 	__buffer_ptr = nullptr;
+ 	__unget_ptr = nullptr;
+ 	__buffer_size = 4096;
++	_reset_type_and_bufmode();
+ 	_reset();
+-	_fd = fd;
+ 	_orientation = stream_orientation::none;
+ 	_mbstate = {};
+ 
+--- a/options/ansi/include/mlibc/file-io.hpp
++++ b/options/ansi/include/mlibc/file-io.hpp
+@@ -96,6 +96,7 @@
+ 	virtual int io_seek(off_t offset, int whence, off_t *new_offset) = 0;
+ 	virtual int post_flush();
+ 
++	void _reset_type_and_bufmode();
+ 	int _reset();
+ private:
+ 	int _init_type();

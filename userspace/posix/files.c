@@ -1990,6 +1990,87 @@ static void appending_streams(void) {
 	CHECK(unlink("/tmp/files-append") == 0);
 }
 
+// freopen keeps the stream's descriptor, as glibc's does: a program that
+// reopens stdout onto a file and then starts another gives it the file as
+// its descriptor 1, as flex gives m4. The descriptor the new file was
+// opened on is closed again, and a mode with "e" makes the kept one
+// close-on-exec. A stream that wrote to a pipe and now writes to a file
+// can seek in it.
+static void reopened_streams(void) {
+	FILE *stream = fopen("/tmp/files-reopen-a", "w");
+	CHECK(stream != NULL);
+	if(!stream)
+		return;
+	int fd = fileno(stream);
+	// The number the new file opens on, while the stream's is still open.
+	int opened = open("/devices/null", O_RDONLY);
+	CHECK(opened >= 0 && close(opened) == 0);
+	CHECK(freopen("/tmp/files-reopen-b", "w", stream) == stream);
+	CHECK(fileno(stream) == fd);
+	CHECK_ERROR(fcntl(opened, F_GETFD), EBADF);
+	CHECK(fputs("reopened", stream) >= 0 && fflush(stream) == 0);
+	struct stat st;
+	CHECK(stat("/tmp/files-reopen-a", &st) == 0 && st.st_size == 0);
+	CHECK(stat("/tmp/files-reopen-b", &st) == 0 && st.st_size == 8);
+	CHECK(freopen("/tmp/files-reopen-a", "we", stream) == stream);
+	CHECK(fileno(stream) == fd && (fcntl(fd, F_GETFD) & FD_CLOEXEC));
+	fclose(stream);
+
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	stream = fdopen(fds[1], "w");
+	CHECK(stream != NULL);
+	if(stream) {
+		CHECK(fputs("x", stream) >= 0 && fflush(stream) == 0);
+		CHECK(freopen("/tmp/files-reopen-b", "w+", stream) == stream);
+		CHECK(fileno(stream) == fds[1]);
+		CHECK(fputs("hello", stream) >= 0 && fseek(stream, 1, SEEK_SET) == 0);
+		CHECK(fputc('E', stream) == 'E' && fseek(stream, 0, SEEK_SET) == 0);
+		char text[8] = {0};
+		CHECK(fgets(text, sizeof text, stream) && strcmp(text, "hEllo") == 0);
+		fclose(stream);
+	}
+	close(fds[0]);
+	CHECK(unlink("/tmp/files-reopen-a") == 0 && unlink("/tmp/files-reopen-b") == 0);
+}
+
+// A stream whose descriptor dup2 replaces with a pipe goes on working, as
+// in glibc: flushing it and fseek's ESPIPE leave no error, and it writes to
+// and reads from the pipe. flex's filters put their pipes in the place of
+// standard input and output so.
+static void replaced_descriptors(void) {
+	FILE *out = fopen("/tmp/files-replaced", "w");
+	CHECK(out != NULL);
+	if(!out)
+		return;
+	CHECK(fputs("file", out) >= 0 && fflush(out) == 0);
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	CHECK(dup2(fds[1], fileno(out)) == fileno(out));
+	CHECK(fputs("pipe", out) >= 0 && fflush(out) == 0 && !ferror(out));
+	char text[8] = {0};
+	CHECK(read(fds[0], text, sizeof text) == 4 && strcmp(text, "pipe") == 0);
+	fclose(out);
+	close(fds[1]);
+
+	FILE *in = fopen("/tmp/files-replaced", "r");
+	CHECK(in != NULL);
+	if(in) {
+		CHECK(fgetc(in) == 'f' && fgets(text, sizeof text, in) && fgetc(in) == EOF);
+		int more[2];
+		CHECK(pipe(more) == 0);
+		CHECK(dup2(more[0], fileno(in)) == fileno(in));
+		CHECK(write(more[1], "lines\n", 6) == 6 && close(more[1]) == 0);
+		clearerr(in);
+		CHECK_ERROR(fseek(in, 0, SEEK_CUR), ESPIPE);
+		CHECK(!ferror(in));
+		CHECK(fgets(text, sizeof text, in) && strcmp(text, "lines\n") == 0 && !ferror(in));
+		fclose(in);
+		close(more[0]);
+	}
+	close(fds[0]);
+	CHECK(unlink("/tmp/files-replaced") == 0);
+}
 // close_range: closes the descriptors from one number to another, or
 // sets close-on-exec on them, whatever RLIMIT_NOFILE says, as a child
 // between fork and exec needs to when its parent lowered the limit
@@ -2122,6 +2203,8 @@ int main(void) {
 	RUN(owners);
 	RUN(stream_modes);
 	RUN(appending_streams);
+	RUN(reopened_streams);
+	RUN(replaced_descriptors);
 	RUN(closing_ranges);
 	return check_end();
 }

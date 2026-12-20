@@ -1,21 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! PHP, the catalog's PHP, runs (ADR 0499). Dukovo's root is on a disk, so
-//! that the bundle has room, and a second disk holds the `.dkv` files `ob
-//! ports` packed, PHP's among them. The bundle has a service, PHP-FPM
-//! (ADR 0520), so it installs only for everyone: Alice does it through
-//! elevate. `php` asks, with a warning, whether it may run with her access,
-//! then says it is PHP 8.5.12 and lists its extensions, each built in. Its
-//! php.ini is the one beside its program in /applications, and PHP_BINARY
-//! is its program's path there, which the kernel gave it, as the folder is
-//! not one a search of PATH finds. A script on the disk of bundles checks
-//! what PHP's extensions are for: XML, multibyte strings, JSON, hashes,
-//! OpenSSL, regular expressions, time zones, compression, files, processes
-//! forked and run, sockets, System V shared memory and semaphores, opcache,
-//! curl and the PostgreSQL extensions' functions that need no server.
-//! Tests of PHP's own suite, which the disk lists, check what the port
-//! changes in PHP.
+//! PHP, the catalog's PHP, runs (ADR 0499). Dukovo's root is on a disk with
+//! room after it, which the root grows over first, so that the bundle has
+//! room, and a second disk holds the `.dkv` files `ob ports` packed, PHP's
+//! among them. The bundle has a service, PHP-FPM (ADR 0520), so it installs
+//! only for everyone: Alice does it through elevate. `php` asks, with a
+//! warning, whether it may run with her access, then says it is PHP 8.5.12
+//! and lists its extensions, each built in. Its php.ini is the one beside
+//! its program in /applications, and PHP_BINARY is its program's path
+//! there, which the kernel gave it, as the folder is not one a search of
+//! PATH finds. A script on the disk of bundles checks what PHP's extensions
+//! are for: XML, multibyte strings, JSON, hashes, OpenSSL, regular
+//! expressions, time zones, compression, files, processes forked and run,
+//! sockets, System V shared memory and semaphores, opcache, curl and the
+//! PostgreSQL extensions' functions that need no server. Tests of PHP's own
+//! suite, which the disk lists, check what the port changes in PHP.
 
 use super::super::*;
 
@@ -84,17 +84,22 @@ const SUITE: &[&str] = &[
 /// Files beside [`SUITE`]'s tests that some of them include.
 const HELPERS: &[&str] = &["ext/sockets/tests/mcast_helpers.php.inc"];
 
-/// Dukovo's root on a copy of the test image, and the bundles, with the
-/// checks' script and the list of the suite's tests beside them.
+/// Dukovo's root on a copy of the test image with 512 MiB of room after it,
+/// and the bundles, with the checks' script and the list of the suite's
+/// tests beside them.
 const DISKS: &[Disk] = &[
-    Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
+    Disk {
+        label: image::ROOT_LABEL,
+        kib: 512 * 1024,
+        ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+    },
     Disk { fat: PHP_FILES, ..bundle_files_disk(128 * 1024, LABEL) },
 ];
 
 /// The test.
 pub const CASE: Case = Case {
     name: "php",
-    about: "PHP, the catalog's PHP, runs (ADR 0499): installed for everyone through elevate from its .dkv file, php asks whether it may run with her access and says it is 8.5.12; php -m lists its extensions, all built in; its php.ini and PHP_BINARY are in /applications, where the kernel's path to the program puts them; a script checks its XML, multibyte, JSON, hash, OpenSSL, regular expression, time zone, compression, file, process, socket, System V and shared memory, opcache, curl and PostgreSQL code",
+    about: "PHP, the catalog's PHP, runs (ADR 0499): installed for everyone through elevate from its .dkv file on a root grown over its disk, php asks whether it may run with her access and says it is 8.5.12; php -m lists its extensions, all built in; its php.ini and PHP_BINARY are in /applications, where the kernel's path to the program puts them; a script checks its XML, multibyte, JSON, hash, OpenSSL, regular expression, time zone, compression, file, process, socket, System V and shared memory, opcache, curl and PostgreSQL code",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -231,6 +236,13 @@ fn php(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
+    // The root grows over the disk's room, in use: its partition, then its
+    // Btrfs, named by a folder on it.
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
     // For everyone, through elevate, as the bundle has a service: it
     // installs for no one else. About twenty thousand files, most of them
     // its test suite.
@@ -241,7 +253,6 @@ fn php(vm: &mut Vm, case: &Case) -> Result<(), String> {
             "clear; cd {VOLUME}; elevate bundle install --for-everyone --yes {FILE} | tail -1; cd"
         ),
     )?;
-    answer_prompt(vm, &format!("{FILE}:"), "queen of hearts")?;
     answer_prompt_within(
         vm,
         "$",

@@ -107,6 +107,9 @@ const FIRMWARE_ALLOW: &[&str] =
 /// disclaimer, which SPDX names `pkgconf`, and builds in getopt_long under
 /// Todd C. Miller's ISC notice and the NetBSD Foundation's four-clause
 /// BSD license.
+/// flex is under the University of California's BSD license with a preface
+/// from the Lawrence Berkeley Laboratory, which SPDX names
+/// `BSD-3-Clause-flex`.
 const PORT_EXTRA_ALLOW: &[&str] = &[
     "CC0-1.0",
     "GPL-2.0-only",
@@ -153,6 +156,7 @@ const PORT_EXTRA_ALLOW: &[&str] = &[
     "LGPL-2.0-or-later",
     "Unicode-DFS-2015",
     "pkgconf",
+    "BSD-3-Clause-flex",
 ];
 
 /// Crates from crates.io that compile another project's C code into what
