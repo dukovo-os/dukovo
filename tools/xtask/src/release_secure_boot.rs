@@ -414,7 +414,6 @@ pub fn verify_build(ctx: &Ctx, version: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -466,8 +465,7 @@ mod tests {
     }
 
     fn script(path: &Path, body: &str) {
-        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::process::write_test_program(path, &format!("#!/bin/sh\n{body}"));
     }
 
     /// Whether openssl is here: the ceremony converts the CA with it. Off CI

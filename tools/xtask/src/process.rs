@@ -181,6 +181,20 @@ pub fn copy(from: &Path, to: &Path) -> Result<()> {
         .map_err(|err| Error::new(format!("copying {} to {}: {err}", from.display(), to.display())))
 }
 
+/// Writes `text` to `path` as an executable file for a test to run. A shell
+/// writes it rather than this process: a file this process held open to
+/// write is also open in any child another test forks meanwhile, until that
+/// child runs its program, and running the file then fails with ETXTBSY.
+#[cfg(test)]
+pub(crate) fn write_test_program(path: &Path, text: &str) {
+    let wrote = Command::new("sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(wrote.success(), "writing {}", path.display());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

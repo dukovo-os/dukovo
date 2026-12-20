@@ -372,11 +372,7 @@ done
         std::fs::create_dir_all(&volume).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
         let go = bin.join("go");
-        std::fs::write(&go, FAKE_GO).unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::process::write_test_program(&go, FAKE_GO);
         std::fs::write(volume.join(PACKAGES), "bad/one\nlost/three\nos\nos/exec\nstrings\n")
             .unwrap();
         std::fs::write(volume.join(SKIPS), "os ^TestA$|^TestB$\nos/exec ^TestC$\n").unwrap();

@@ -1176,11 +1176,7 @@ mod tests {
         let (volume, work, bin) = (dir.join("volume"), dir.join("work"), dir.join("bin"));
         std::fs::create_dir_all(volume.join(LTP_ON_DISK).join("testcases/bin")).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
-        let executable = |path: &Path, text: &str| {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::write(path, text).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
+        let executable = crate::process::write_test_program;
         // A linux that runs its program, and a runner and a differential
         // that say what they were given.
         executable(&bin.join("linux"), "#!/bin/sh\nshift; [ \"$1\" = -- ] && shift; exec \"$@\"\n");
