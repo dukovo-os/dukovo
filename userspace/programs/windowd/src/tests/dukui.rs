@@ -431,9 +431,10 @@ fn the_wheel_scrolls_in_points_and_in_steps() {
         })
     });
     let Some(Event::Pointer(scroll)) = told.last() else { panic!("{told:?}") };
-    let PointerKind::Scroll { x, y, steps } = scroll.kind else { panic!("{scroll:?}") };
-    // Away from the person is up, which is negative.
-    assert!(steps && x == 0.0 && y < 0.0, "{scroll:?}");
+    let PointerKind::Scroll { x, y, precise, .. } = scroll.kind else { panic!("{scroll:?}") };
+    // A wheel's click comes in notches, and away from the person is up,
+    // which is negative.
+    assert!(!precise && x == 0.0 && y < 0.0, "{scroll:?}");
 }
 
 #[test]

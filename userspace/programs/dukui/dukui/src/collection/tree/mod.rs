@@ -26,7 +26,7 @@
 //!   expansion in its snapshot unless `.expanded` gave it to the app.
 
 mod branches;
-mod build;
+mod builder;
 mod children;
 mod expansion;
 mod flatten;
@@ -38,5 +38,5 @@ mod source;
 mod tests;
 
 pub(crate) use branches::Branches;
-pub use build::{Tree, tree};
+pub use builder::{Tree, tree};
 pub use children::{ChildrenMethod, IntoTreeChildren, TreeAnswer, TreeChildren};
