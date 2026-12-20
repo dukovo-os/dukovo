@@ -195,8 +195,10 @@ fn desktop_seeing(vm: &mut Vm, case: &Case) -> Result<(), String> {
     boot_report(vm, case)?;
     vm.expect("Boot complete.")?;
     let mut watch = screens::Watch::of_desktop(vm);
-    point(vm, REST)?;
     watch.step(vm, "shown")?;
+    // The desktop reads the tablet once it shows: a place pointed at
+    // before that is lost, and the pointer stays in the screen's middle.
+    point(vm, REST)?;
     screens::Watch::go_on(vm)?;
 
     // Each filter, as its word in the settings names it.
