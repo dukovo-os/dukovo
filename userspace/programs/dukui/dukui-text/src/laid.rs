@@ -28,6 +28,11 @@ pub struct Laid {
     pub(crate) lines: Vec<Line>,
     /// Each cluster drawn, line by line, left to right.
     pub(crate) cells: Vec<Cell>,
+    /// Where each line's first cluster is drawn, which places the caret
+    /// on a line with none.
+    pub(crate) line_starts: Vec<f64>,
+    /// Whether its paragraphs go right to left.
+    pub(crate) right_to_left: bool,
     /// How many glyphs the runs hold, which `GlyphRun` keeps to itself.
     pub(crate) glyphs: usize,
     /// Each run's family, which tests check fallback by.
@@ -57,6 +62,9 @@ pub(crate) struct Cell {
     /// Its left edge.
     pub(crate) x: f64,
     pub(crate) width: f64,
+    /// Whether its run goes right to left, so its text starts at its
+    /// right edge.
+    pub(crate) rtl: bool,
 }
 
 impl Laid {
@@ -69,6 +77,8 @@ impl Laid {
             runs: Vec::new(),
             lines: Vec::new(),
             cells: Vec::new(),
+            line_starts: Vec::new(),
+            right_to_left: false,
             glyphs: 0,
             #[cfg(test)]
             families: Vec::new(),
@@ -106,6 +116,18 @@ impl Laid {
     #[must_use]
     pub fn lines(&self) -> &[Line] {
         &self.lines
+    }
+
+    /// The text laid out.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether its paragraphs go right to left, as its options said.
+    #[must_use]
+    pub fn right_to_left(&self) -> bool {
+        self.right_to_left
     }
 
     /// Draws the text with its top left at `origin`, in `color`, smoothed
@@ -186,5 +208,6 @@ impl Laid {
             + self.runs.len() * size_of::<(GlyphRun, Point)>()
             + self.lines.len() * size_of::<Line>()
             + self.cells.len() * size_of::<Cell>()
+            + self.line_starts.len() * size_of::<f64>()
     }
 }

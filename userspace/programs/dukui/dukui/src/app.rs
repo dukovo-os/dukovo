@@ -17,11 +17,12 @@ use std::any::TypeId;
 use std::path::{Path, PathBuf};
 
 use dukui_platform::{PlatformError, Wayland, WindowOptions};
+use unic_langid::LanguageIdentifier;
 
 use crate::component::Component;
 use crate::error::{Error, Result};
 use crate::host::WindowHost;
-use crate::i18n::{Catalog, Translations};
+use crate::i18n::{self, Catalog, Translations};
 use crate::ids::InstanceId;
 use crate::log;
 use crate::model::Model;
@@ -91,6 +92,16 @@ impl App {
     pub fn window<C: Component>(mut self, make: impl Fn() -> C + 'static) -> App {
         self.window = Some(Box::new(move |runtime: &mut Runtime| runtime.open_root(make())));
         self
+    }
+
+    /// The languages the app's bundle has messages in, American English
+    /// first: what the app's own preferences page may offer for the same
+    /// choice Settings gives, a language for this app alone. The choice
+    /// itself reaches the app as the first language the person's look
+    /// names, which `system::locale()` gives.
+    #[must_use]
+    pub fn languages() -> Vec<LanguageIdentifier> {
+        i18n::languages_carried()
     }
 
     /// Runs the app: connects to the desktop, opens the first window, and

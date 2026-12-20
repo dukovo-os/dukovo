@@ -18,7 +18,7 @@
 
 use std::any::{Any, TypeId};
 use std::fmt;
-use std::ops::RangeBounds;
+use std::ops::{Bound, RangeBounds, RangeInclusive};
 use std::rc::Rc;
 
 use crate::Text;
@@ -55,6 +55,17 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     #[doc(hidden)]
     fn in_range(&self) -> bool {
         true
+    }
+
+    /// The bounds of the value it carries, as its `#[command(range = ..)]`
+    /// gives them: what a slider spans when the view names no range. An
+    /// end the range leaves out is the last value inside it, and an open
+    /// end of an integer is the least or the greatest the type holds; an
+    /// open end of a float is infinite, which no slider spans.
+    /// `#[derive(Commands)]` writes it for a group with a range.
+    #[doc(hidden)]
+    fn value_range(&self) -> Option<RangeInclusive<f64>> {
+        None
     }
 
     /// Whether this command and `other` are one variant with a value
@@ -398,13 +409,84 @@ pub fn no_value_field(command: &str) {
     message = "`{Self}` is not a number, so `range` cannot bound it",
     note = "`range` goes on a command whose value is an integer or a float"
 )]
-pub trait Number {}
+pub trait Number {
+    /// The number as a float, rounded when it has more digits than a float
+    /// holds.
+    fn as_float(&self) -> f64;
 
-macro_rules! numbers {
-    ($($kind:ty),*) => {$(impl Number for $kind {})*};
+    /// The float of the value just below this one: one less for an
+    /// integer, the next float down for a float.
+    fn below(&self) -> f64;
+
+    /// The float of the value just above this one.
+    fn above(&self) -> f64;
+
+    /// The float of the least value the type holds, and of the greatest:
+    /// infinite for a float, which holds no end a slider could span.
+    const LEAST: f64;
+    /// See [`Number::LEAST`].
+    const MOST: f64;
 }
 
-numbers!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, f32, f64);
+macro_rules! whole_numbers {
+    ($($kind:ty),*) => {$(impl Number for $kind {
+        fn as_float(&self) -> f64 {
+            *self as f64
+        }
+
+        fn below(&self) -> f64 {
+            self.as_float() - 1.0
+        }
+
+        fn above(&self) -> f64 {
+            self.as_float() + 1.0
+        }
+
+        const LEAST: f64 = <$kind>::MIN as f64;
+        const MOST: f64 = <$kind>::MAX as f64;
+    })*};
+}
+
+macro_rules! float_numbers {
+    ($($kind:ty),*) => {$(impl Number for $kind {
+        fn as_float(&self) -> f64 {
+            f64::from(*self)
+        }
+
+        fn below(&self) -> f64 {
+            f64::from(self.next_down())
+        }
+
+        fn above(&self) -> f64 {
+            f64::from(self.next_up())
+        }
+
+        const LEAST: f64 = f64::NEG_INFINITY;
+        const MOST: f64 = f64::INFINITY;
+    })*};
+}
+
+whole_numbers!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128);
+float_numbers!(f32, f64);
+
+/// `range`, the command's `range`, as the floats a control spans, both
+/// ends included: an end the range leaves out is the value before it, and
+/// an open end is the least or the greatest value the type holds (infinite
+/// for a float).
+#[doc(hidden)]
+pub fn float_range<T: Number>(range: impl RangeBounds<T>) -> RangeInclusive<f64> {
+    let start = match range.start_bound() {
+        Bound::Included(value) => value.as_float(),
+        Bound::Excluded(value) => value.above(),
+        Bound::Unbounded => T::LEAST,
+    };
+    let end = match range.end_bound() {
+        Bound::Included(value) => value.as_float(),
+        Bound::Excluded(value) => value.below(),
+        Bound::Unbounded => T::MOST,
+    };
+    start..=end
+}
 
 /// Whether `value` lies within `range`, the command's `range`: a value
 /// that is not equal to itself is NaN, which no range holds.
@@ -815,7 +897,7 @@ impl NewId for u128 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Attributes, CommandState, NewId, uses};
+    use super::{Attributes, CommandState, NewId, float_range, uses};
     use crate::Text;
 
     #[test]
@@ -825,6 +907,19 @@ mod tests {
         assert_eq!(send.uses, [uses::MAIL_SEND]);
         assert_eq!(send.returns, None);
         assert_eq!(Attributes::default(), Attributes::new());
+    }
+
+    #[test]
+    fn a_range_is_the_floats_of_the_values_it_holds() {
+        assert_eq!(float_range(0.5..=4.0), 0.5..=4.0);
+        assert_eq!(float_range::<u8>(1..=10), 1.0..=10.0);
+        assert_eq!(float_range::<i32>(-3..4), -3.0..=3.0, "an end left out is not held");
+        assert_eq!(float_range::<i32>(0..10), 0.0..=9.0);
+        assert_eq!(float_range::<f64>(0.0..1.0), 0.0..=1.0_f64.next_down());
+        assert_eq!(float_range::<f32>(0.0..1.0), 0.0..=f64::from(1.0_f32.next_down()));
+        assert_eq!(float_range::<u16>(5..), 5.0..=f64::from(u16::MAX));
+        assert_eq!(float_range::<i8>(..=5), f64::from(i8::MIN)..=5.0);
+        assert_eq!(float_range::<f32>(..=2.5), f64::NEG_INFINITY..=2.5);
     }
 
     #[test]

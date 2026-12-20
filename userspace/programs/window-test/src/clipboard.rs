@@ -42,12 +42,12 @@ const TURN: Duration = Duration::from_millis(5);
 
 /// What the program was told is offered through one of its objects.
 #[derive(Debug)]
-struct Offers<O> {
+pub(crate) struct Offers<O> {
     /// Each thing offered and not yet said to be the clipboard's, with
     /// its kinds of data.
-    coming: Vec<(O, Vec<String>)>,
+    pub(crate) coming: Vec<(O, Vec<String>)>,
     /// What the clipboard holds, as the program was last told.
-    held: Option<O>,
+    pub(crate) held: Option<O>,
 }
 
 impl<O> Default for Offers<O> {
@@ -58,7 +58,7 @@ impl<O> Default for Offers<O> {
 
 impl<O: Proxy> Offers<O> {
     /// `offer` has data of the kind `kind`.
-    fn has(&mut self, offer: &O, kind: String) {
+    pub(crate) fn has(&mut self, offer: &O, kind: String) {
         if let Some((_, kinds)) =
             self.coming.iter_mut().find(|(coming, _)| coming.id() == offer.id())
         {
@@ -68,7 +68,7 @@ impl<O: Proxy> Offers<O> {
 
     /// The clipboard holds `offer` now, or nothing. Returns the kinds
     /// of data it has, and what it held before.
-    fn holds(&mut self, offer: Option<O>) -> (Option<Vec<String>>, Option<O>) {
+    pub(crate) fn holds(&mut self, offer: Option<O>) -> (Option<Vec<String>>, Option<O>) {
         let at = offer
             .as_ref()
             .and_then(|offer| self.coming.iter().position(|(coming, _)| coming.id() == offer.id()));
@@ -88,7 +88,7 @@ pub(crate) struct Kept {
     watched: Offers<ext_data_control_offer_v1::ExtDataControlOfferV1>,
     /// Each thing the program copied or dragged with that it still
     /// has, and its text.
-    texts: Vec<(ObjectId, String)>,
+    pub(crate) texts: Vec<(ObjectId, String)>,
     /// How many times the program wrote what it copied for one that
     /// pasted it.
     served: u32,
@@ -97,7 +97,7 @@ pub(crate) struct Kept {
 impl Kept {
     /// Writes the text copied with `source` into `pipe`, for whoever
     /// pastes it.
-    fn write(&mut self, source: &ObjectId, pipe: OwnedFd) {
+    pub(crate) fn write(&mut self, source: &ObjectId, pipe: OwnedFd) {
         if let Some((_, text)) = self.texts.iter().find(|(copied, _)| copied == source) {
             // A reader that went leaves nothing to tell.
             let _ = File::from(pipe).write_all(text.as_bytes());
@@ -105,7 +105,7 @@ impl Kept {
         self.served += 1;
     }
 
-    fn forget(&mut self, source: &ObjectId) {
+    pub(crate) fn forget(&mut self, source: &ObjectId) {
         self.texts.retain(|(copied, _)| copied != source);
     }
 }
@@ -284,7 +284,7 @@ impl Client {
     /// Reads `pipe` to its end, taking in what the window server sends
     /// meanwhile: the program that is asked for the text may be this
     /// one.
-    fn read(&mut self, pipe: OwnedFd, patience: Duration) -> Outcome<String> {
+    pub(crate) fn read(&mut self, pipe: OwnedFd, patience: Duration) -> Outcome<String> {
         let until = Instant::now() + patience;
         let mut pipe = File::from(pipe);
         let mut text = Vec::new();

@@ -25,6 +25,7 @@ cargo-fuzz = true
 authenticode = { path = "../authenticode" }
 dukui = { path = "../dukui/dukui" }
 dukui-render = { path = "../dukui/dukui-render" }
+dukui-text = { path = "../dukui/dukui-text", features = ["testing"] }
 fatmap = { path = "../../../boot/fatmap" }
 font-index = { path = "../font-index" }
 libfuzzer-sys = "0.4.13"
@@ -176,6 +177,13 @@ bench = false
 [[bin]]
 name = "shortcut-parse"
 path = "fuzz_targets/shortcut-parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dukui-text-edit"
+path = "fuzz_targets/dukui-text-edit.rs"
 test = false
 doc = false
 bench = false

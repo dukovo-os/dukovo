@@ -21,8 +21,10 @@ fontique = { version = "0.14.0", default-features = false, features = ["std"] }
 # Each character's script, for choosing fallback fonts, from the data
 # Parley compiles in.
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-# Characters and words for the accessibility tree, from the same data.
-icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# Characters and words for the accessibility tree and the editing core,
+# from the same data; `auto` segments Thai, Lao, Khmer, Burmese, Chinese
+# and Japanese into words.
+icu_segmenter = { version = "2.4.0", default-features = false, features = ["auto", "compiled_data"] }
 
 [features]
 # `Fonts::for_tests`, the fonts of DukUI's tests and apps' own.

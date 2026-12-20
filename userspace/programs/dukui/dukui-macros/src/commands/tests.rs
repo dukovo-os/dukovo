@@ -274,6 +274,33 @@ fn a_range_holds_its_command_s_value_and_no_other_command() {
 }
 
 #[test]
+fn a_ranged_command_answers_its_bounds_as_floats() {
+    let ranged = |range: Option<syn::ExprRange>| {
+        let attribute = range.map(|range| quote::quote!(#[command(range = #range)]));
+        derive(&parse_quote! {
+            #[commands(prefix = "note", model = Library)]
+            enum NoteCommand {
+                /// Zooms a note in or out.
+                #attribute
+                Zoom { note: NoteId, #[value] scale: f64 },
+                /// Saves the notes.
+                Save,
+            }
+        })
+        .unwrap()
+        .to_string()
+        .replace(' ', "")
+    };
+    let tokens = ranged(Some(parse_quote!(0.5..=4.0)));
+    let expected = "fnvalue_range(&self)->::core::option::Option<::core::ops::RangeInclusive<f64>>\
+                    {matchself{NoteCommand::Zoom{note:_,scale:_}=>::core::option::Option::Some(\
+                    ::dukui::__private::float_range::<f64>(0.5..=4.0)),\
+                    _=>::core::option::Option::None,}}";
+    assert!(tokens.contains(expected), "no `{expected}` in {tokens}");
+    assert!(!ranged(None).contains("fnvalue_range"), "a group with no range keeps the default");
+}
+
+#[test]
 fn a_range_is_a_range_expression_not_a_string() {
     let error = refusal(&parse_quote! {
         enum NoteCommand {

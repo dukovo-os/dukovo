@@ -11,13 +11,18 @@
 //! `PointerPhase::Leave`, so a hover shows only while the pointer is over
 //! it, and the deepest widget under the pointer that names a shape for
 //! the pointer has it shown.
+//!
+//! A press of the middle button on a text control pastes the primary
+//! selection at the place it put the caret, when windowd offers one, as
+//! it does while the person has middle-click paste on.
 
-use dukui_platform::{CursorShape, Platform, PointerEvent, PointerKind};
+use dukui_platform::{Button, CursorShape, Platform, PointerEvent, PointerKind};
 
 use super::WindowHost;
 use crate::Origin;
 use crate::element::Act;
 use crate::layout::Point;
+use crate::runtime::EditBy;
 use crate::widget::{
     Event, PointerButton, PointerEvent as Pointing, PointerId, PointerKind as Device, PointerPhase,
     PointerSample,
@@ -134,10 +139,13 @@ fn foretold(moves: &[PointerSample], lead: u64) -> Option<PointerSample> {
 impl<P: Platform> WindowHost<P> {
     /// Sends the pointer's `event` to the widgets it is for.
     pub(super) fn pointer(&mut self, event: &PointerEvent) {
-        if self.palette_pointer(event) {
+        if self.palette_pointer(event) || self.emoji_pointer(event) {
             return;
         }
         self.lay_out();
+        if self.popup_pointer(event) {
+            return;
+        }
         let text_size = self.tree.env().text_size;
         let widget_event = self.pointer.complete(Event::from_platform(event, text_size));
         let at = Point::new(event.x / text_size, event.y / text_size);
@@ -155,12 +163,16 @@ impl<P: Platform> WindowHost<P> {
                 let chain = self.tree.hit(at);
                 Some(self.tree.deliver(&chain, &widget_event))
             }
-            PointerKind::Button { pressed: true, .. } => {
+            PointerKind::Button { pressed: true, button } => {
                 // A second button pressed goes where the first went.
                 let chain = self.pointer.pressed.clone().unwrap_or_else(|| self.tree.hit(at));
                 self.tree.show_ring(false);
                 self.tree.focus_pressed(&chain);
+                self.pressed_outside_field(&chain);
                 let dispatched = self.tree.deliver(&chain, &widget_event);
+                if button == Button::Middle {
+                    self.paste_primary(&chain);
+                }
                 self.pointer.pressed = Some(chain);
                 Some(dispatched)
             }
@@ -245,7 +257,17 @@ impl<P: Platform> WindowHost<P> {
             return;
         }
         for (path, act) in sent {
-            self.runtime.send_act_by(self.root, &view, path, act, Origin::Person, act.edit);
+            let edit_by = match (&act.run, act.edit) {
+                // A text control's edits merge while it is the same
+                // control, which its widget's serial names.
+                (Some(mark), _) => self
+                    .tree
+                    .serial_at(path)
+                    .map(|control| EditBy::Text { control, mark: mark.clone() }),
+                (None, true) => Some(EditBy::Value),
+                (None, false) => None,
+            };
+            self.runtime.send_act_by(self.root, &view, path, act, Origin::Person, edit_by);
         }
         let ran = self.runtime.run_batch();
         self.show_view(ran);

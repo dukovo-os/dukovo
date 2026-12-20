@@ -155,6 +155,150 @@ dukui-undo-named = Undo { $step }
 dukui-redo-named = Redo { $step }
 dukui-undo-gone = { $step } can no longer be undone: { $reason }
 
+# Numbers, dates, lists and sizes (section 14.3). A language's translation
+# changes the words around a value; ICU4X gives the value its form.
+dukui-format-number = { NUMBER($value) }
+dukui-format-percent = { NUMBER($value, style: "percent") }
+dukui-format-size-byte = { $value ->
+    [one] { NUMBER($value) } byte
+   *[other] { NUMBER($value) } bytes
+}
+dukui-format-size-kilobyte = { NUMBER($value, maximumFractionDigits: 1) } kB
+dukui-format-size-megabyte = { NUMBER($value, maximumFractionDigits: 1) } MB
+dukui-format-size-gigabyte = { NUMBER($value, maximumFractionDigits: 1) } GB
+dukui-format-size-terabyte = { NUMBER($value, maximumFractionDigits: 1) } TB
+dukui-format-size-petabyte = { NUMBER($value, maximumFractionDigits: 1) } PB
+dukui-format-date-short = { DATETIME($when, dateStyle: "short", timeZone: "UTC") }
+dukui-format-date-medium = { DATETIME($when, dateStyle: "medium", timeZone: "UTC") }
+dukui-format-date-long = { DATETIME($when, dateStyle: "long", timeZone: "UTC") }
+dukui-format-date-full = { DATETIME($when, dateStyle: "full", timeZone: "UTC") }
+dukui-format-time = { DATETIME($when, timeStyle: "short", timeZone: "UTC") }
+dukui-format-weekday-short = { DATETIME($when, weekday: "short", timeZone: "UTC") }
+dukui-format-weekday-long = { DATETIME($when, weekday: "long", timeZone: "UTC") }
+dukui-format-month-year = { DATETIME($when, year: "numeric", month: "long", timeZone: "UTC") }
+dukui-format-list = { LIST($items) }
+
+# How long ago or from now an instant is (section 14.3).
+dukui-format-relative-now = now
+dukui-format-relative-minutes-ago = { $count ->
+    [one] { $count } minute ago
+   *[other] { $count } minutes ago
+}
+dukui-format-relative-minutes-in = { $count ->
+    [one] in { $count } minute
+   *[other] in { $count } minutes
+}
+dukui-format-relative-hours-ago = { $count ->
+    [one] { $count } hour ago
+   *[other] { $count } hours ago
+}
+dukui-format-relative-hours-in = { $count ->
+    [one] in { $count } hour
+   *[other] in { $count } hours
+}
+dukui-format-relative-days-ago = { $count ->
+    [one] { $count } day ago
+   *[other] { $count } days ago
+}
+dukui-format-relative-days-in = { $count ->
+    [one] in { $count } day
+   *[other] in { $count } days
+}
+dukui-format-relative-weeks-ago = { $count ->
+    [one] { $count } week ago
+   *[other] { $count } weeks ago
+}
+dukui-format-relative-weeks-in = { $count ->
+    [one] in { $count } week
+   *[other] in { $count } weeks
+}
+dukui-format-relative-months-ago = { $count ->
+    [one] { $count } month ago
+   *[other] { $count } months ago
+}
+dukui-format-relative-months-in = { $count ->
+    [one] in { $count } month
+   *[other] in { $count } months
+}
+dukui-format-relative-years-ago = { $count ->
+    [one] { $count } year ago
+   *[other] { $count } years ago
+}
+dukui-format-relative-years-in = { $count ->
+    [one] in { $count } year
+   *[other] in { $count } years
+}
+
+# Number fields (section 14.6).
+dukui-number-not-a-number = Enter a number.
+# A bound shows every digit it has, not the three NUMBER keeps by default.
+dukui-number-range = Enter a number from { NUMBER($min, maximumFractionDigits: 20) } to { NUMBER($max, maximumFractionDigits: 20) }.
+dukui-number-percent-range = Enter a percentage from { NUMBER($min, style: "percent", maximumFractionDigits: 18) } to { NUMBER($max, style: "percent", maximumFractionDigits: 18) }.
+
+# Saving a document in an encoding that cannot spell all of its text (section 14.6).
+dukui-document-unencodable = { $encoding } cannot spell the character { $character } on line { $line }.
+
+# Choices and the combo box's list (section 12).
+dukui-choice-none = No choices
+dukui-choice-count = { $count ->
+    [one] { $count } choice
+   *[other] { $count } choices
+}
+
+# The emoji and symbols picker (section 14.6).
+dukui-emoji-title = Emoji & Symbols
+dukui-emoji-search = Search emoji and symbols
+dukui-emoji-placeholder = Search by name
+dukui-emoji-none = No emoji or symbol matches.
+dukui-emoji-recent = Recent
+dukui-emoji-tones = Skin tone
+dukui-emoji-toned = { $name }: { $tone }
+dukui-emoji-tone-plain = default skin tone
+dukui-emoji-tone-light = light skin tone
+dukui-emoji-tone-medium-light = medium-light skin tone
+dukui-emoji-tone-medium = medium skin tone
+dukui-emoji-tone-medium-dark = medium-dark skin tone
+dukui-emoji-tone-dark = dark skin tone
+dukui-emoji-group-smileys = Smileys & Emotion
+dukui-emoji-group-people = People & Body
+dukui-emoji-group-animals = Animals & Nature
+dukui-emoji-group-food = Food & Drink
+dukui-emoji-group-travel = Travel & Places
+dukui-emoji-group-activities = Activities
+dukui-emoji-group-objects = Objects
+dukui-emoji-group-symbols = Symbols
+dukui-emoji-group-flags = Flags
+dukui-emoji-group-arrows = Arrows
+dukui-emoji-group-math = Math
+dukui-emoji-group-currency = Currency
+dukui-emoji-group-punctuation = Punctuation
+dukui-emoji-group-letters = Letters with Marks
+
+# The steps a text control's edits make, which Undo and Redo name by
+# the kind of edit that began them (section 9.10).
+dukui-undo-edit-typing = Typing
+dukui-undo-edit-delete = Delete
+dukui-undo-edit-paste = Paste
+dukui-undo-edit-cut = Cut
+dukui-undo-edit-drop = Drop
+dukui-undo-edit-formatting = Formatting
+dukui-undo-edit-replace = Replace
+dukui-undo-edit-completion = Completion
+dukui-undo-edit-check = Check
+dukui-undo-edit-input = Input
+
+# The text fields (section 10.2): what a field says when it holds back
+# what a person did, and why a command on its text is unavailable.
+dukui-field-length-limit =
+    { $count ->
+        [one] No more than { NUMBER($count) } character
+       *[other] No more than { NUMBER($count) } characters
+    }
+dukui-field-copied = Copied
+dukui-field-nothing-selected = Nothing is selected.
+dukui-field-secret-not-copied = A password is never copied.
+dukui-field-read-only = This text is read-only.
+dukui-field-caps-lock = Caps Lock is on.
 # A count at the end of a row (section 13.1): "Inbox, 3 unread".
 
 dukui-badge-count = { $count }

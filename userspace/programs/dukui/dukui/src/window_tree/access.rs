@@ -123,6 +123,7 @@ pub(crate) fn describe(
             path.pop();
         }
     }
+    link_labels(&mut children);
     if let Some(widget) = &node.state {
         let groups = widget.access_groups();
         if !groups.is_empty() {
@@ -145,6 +146,9 @@ pub(crate) fn describe(
     }
     if let Some(level) = modifiers.heading_level {
         written.set_heading_level(level);
+    }
+    if modifiers.labels_next {
+        written.set_labels_next();
     }
     if modifiers.read_as_one {
         if written.role().is_none() {
@@ -182,6 +186,17 @@ pub(crate) fn describe(
         sends: node.sends.clone(),
         children,
     });
+}
+
+/// Names each node that follows a label by the label's node: a form's
+/// control is read with the text before it as its name.
+fn link_labels(nodes: &mut [AccessNode]) {
+    for index in 1..nodes.len() {
+        if nodes[index - 1].node.labels_next() {
+            let label = nodes[index - 1].id;
+            nodes[index].node.set_labelled_by(label);
+        }
+    }
 }
 
 /// `children`, the nodes of the children of the node at `path`, with those

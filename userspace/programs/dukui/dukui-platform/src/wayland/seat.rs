@@ -27,6 +27,7 @@ use xkbcommon::xkb;
 use xkbcommon::xkb::keysyms as sym;
 
 use super::Told;
+use super::primary::Input;
 use crate::{Event, Key, KeyEvent, Modifiers, Named, WindowId};
 
 /// The most a layout's text is: xkeyboard-config's largest are a tenth
@@ -361,9 +362,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
             wl_keyboard::Event::Key { serial, key, state, time } => {
                 let time = told.keyboard.time.take().unwrap_or(Duration::from_millis(time.into()));
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
-                if pressed {
-                    told.note_input(serial);
-                }
+                told.note_input(serial, Input::Key(key), pressed);
                 if let Some(event) = told.keyboard.key(key, pressed, time, Instant::now()) {
                     told.events.push_back(Event::Key(event));
                 }
@@ -385,6 +384,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
 impl Told {
     /// The window that had the keyboard has it no more.
     pub(super) fn lose_keyboard(&mut self) {
+        self.primary.keyboard_left();
         if let Some(window) = self.keyboard.focus {
             self.events.push_back(Event::Focus { window, focused: false });
         }
@@ -545,6 +545,15 @@ mod tests {
             press(&mut international, 41, Instant::now()).key,
             Key::Other(sym::KEY_dead_grave)
         );
+    }
+
+    #[test]
+    fn a_dead_key_of_the_layout_is_told_as_its_accent_with_no_text() {
+        let mut international = keyboard("us", "intl");
+        let grave = press(&mut international, 41, Instant::now());
+        assert_eq!((grave.dead(), grave.text), (Some(keymap::Dead::Grave), None));
+        let letter = press(&mut international, KEY_A, Instant::now());
+        assert_eq!((letter.dead(), letter.text.as_deref()), (None, Some("a")));
     }
 
     #[test]

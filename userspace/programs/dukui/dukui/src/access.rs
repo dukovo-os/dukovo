@@ -200,6 +200,8 @@ pub enum State {
     Invalid,
     /// It is busy.
     Busy,
+    /// What it holds can be read and selected, and not changed.
+    ReadOnly,
 }
 
 /// One line of laid-out text, which the reader moves through by
@@ -224,8 +226,20 @@ impl TextRun {
     /// so the reader reads the whole text.
     #[must_use]
     pub fn lines(text: &str, laid: &Laid, origin: Point) -> Vec<TextRun> {
+        TextRun::lines_with_words(text, laid, origin, &laid.word_starts())
+    }
+
+    /// The lines of `text` as [`TextRun::lines`] gives them, with words
+    /// starting at `starts`, byte offsets of `text` in order: a text
+    /// control gives those its own Ctrl+arrows stop at.
+    #[must_use]
+    pub fn lines_with_words(
+        text: &str,
+        laid: &Laid,
+        origin: Point,
+        starts: &[usize],
+    ) -> Vec<TextRun> {
         let ends = laid.character_ends();
-        let starts = laid.word_starts();
         let moved = Vector::new(origin.x, origin.y);
         laid.lines()
             .iter()
@@ -285,6 +299,14 @@ pub struct Node {
     parts: Vec<Text>,
     reads_content: bool,
     value_parts: Vec<Text>,
+    /// Whether the node labels the one after it in its parent.
+    labels_next: bool,
+    /// The number of the node whose text names this one.
+    labelled_by: Option<u32>,
+    /// The selection in its text: its anchor and its head, in bytes.
+    text_selection: Option<(usize, usize)>,
+    /// Whether its text has several lines, as a text area's does.
+    multiline: bool,
     /// Its place among its siblings, from 1, and how many there are.
     position: Option<(usize, usize)>,
     /// The words of the count a badge shows, which a row it is in reads
@@ -469,6 +491,19 @@ impl Node {
         self.text_runs.push(run);
     }
 
+    /// Says that the text field holds several lines, as a text area and a
+    /// text editor do: the reader moves through it by line, and Enter
+    /// breaks a line in it rather than submits it.
+    pub fn set_multiline(&mut self) {
+        self.multiline = true;
+    }
+
+    /// Whether the text field holds several lines.
+    #[must_use]
+    pub fn is_multiline(&self) -> bool {
+        self.multiline
+    }
+
     /// Its text, line by line.
     #[must_use]
     pub fn text_runs(&self) -> &[TextRun] {
@@ -479,6 +514,20 @@ impl Node {
     /// transforms put them.
     pub(crate) fn text_runs_mut(&mut self) -> &mut [TextRun] {
         &mut self.text_runs
+    }
+
+    /// Says where the selection in its text is, as a text control's caret
+    /// and selection: from `anchor` to `head`, where the caret is, in bytes
+    /// of its text runs read one after another. The same two are the caret
+    /// alone.
+    pub(crate) fn set_text_selection(&mut self, anchor: usize, head: usize) {
+        self.text_selection = Some((anchor, head));
+    }
+
+    /// Where the selection in its text is: its anchor and its head, in
+    /// bytes of its text runs read one after another.
+    pub(crate) fn text_selection(&self) -> Option<(usize, usize)> {
+        self.text_selection
     }
 
     pub(crate) fn set_parts(&mut self, parts: Vec<Text>) {
@@ -521,6 +570,25 @@ impl Node {
 
     pub(crate) fn reads_content(&self) -> bool {
         self.reads_content
+    }
+
+    /// Says that the node is the label of the node after it, which the
+    /// window tree links once it has numbered both.
+    pub(crate) fn set_labels_next(&mut self) {
+        self.labels_next = true;
+    }
+
+    pub(crate) fn labels_next(&self) -> bool {
+        self.labels_next
+    }
+
+    pub(crate) fn set_labelled_by(&mut self, label: u32) {
+        self.labelled_by = Some(label);
+    }
+
+    /// The number of the node whose text names this one.
+    pub(crate) fn labelled_by(&self) -> Option<u32> {
+        self.labelled_by
     }
 
     pub(crate) fn set_value_parts(&mut self, parts: Vec<Text>) {

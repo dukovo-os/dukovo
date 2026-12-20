@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 mod cache;
+pub mod edit;
 mod fonts;
 mod laid;
 mod setting;

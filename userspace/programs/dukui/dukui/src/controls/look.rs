@@ -53,6 +53,13 @@ impl Face {
     }
 }
 
+impl Face {
+    /// The token of the face's border.
+    pub(crate) fn border(self) -> &'static str {
+        self.tokens().1
+    }
+}
+
 /// The height of a standard control at `size`: the theme's, and a sixth
 /// less or a quarter more for `Small` and `Large`.
 pub(crate) fn control_height(tokens: &Resolved, size: ControlSize) -> f64 {

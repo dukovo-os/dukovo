@@ -80,6 +80,7 @@ mod tearing;
 mod terminal;
 #[cfg(feature = "test-input")]
 mod test_input;
+mod text_input;
 mod tips;
 mod titlebar;
 #[cfg(feature = "test-input")]

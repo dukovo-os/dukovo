@@ -6,20 +6,40 @@
 //! shown, in the person's language as it is then, and a `Text` kept in
 //! state follows a change of language.
 //!
-//! [`duration`] is here; the rest of the family comes with the apps that
-//! need it. Its words are messages with the IDs `dukui-duration-*`, which
-//! a language's translation replaces to change the separators, the plural
-//! forms and the way the parts of a spoken duration are joined.
+//! Each formatter is a message of DukUI's own (`dukui-format-*`,
+//! `dukui-duration-*`), and numbers, dates and lists go through Fluent
+//! functions backed by ICU4X, so a language's translation can replace the
+//! words around a value and the language's data gives the value its form.
+
+mod date;
+mod list;
+mod locale;
+mod name;
+mod number;
+mod relative;
 
 use std::time::Duration;
 
 use crate::Text;
 
+pub(crate) use date::DATETIME;
+pub use date::{DateStyle, Width, date, month_year, time, weekday};
+pub(crate) use list::LIST;
+pub use list::list;
+pub(crate) use locale::{locale_of, written_in};
+pub use name::{NameStyle, PersonName, person_name};
+pub(crate) use number::render as render_number;
+pub use number::{bytes, number, percent};
+pub use relative::relative;
+
 const SECONDS_IN_MINUTE: u64 = 60;
 const SECONDS_IN_HOUR: u64 = 3600;
 
-const CLOCK_MINUTES: &str = "dukui-duration-clock-minutes = { $minutes }:{ $seconds }\n";
-const CLOCK_HOURS: &str = "dukui-duration-clock-hours = { $hours }:{ $minutes }:{ $seconds }\n";
+const CLOCK_MINUTES: &str = "dukui-duration-clock-minutes = \
+    { $minutes }:{ NUMBER($seconds, minimumIntegerDigits: 2) }\n";
+const CLOCK_HOURS: &str = "dukui-duration-clock-hours = \
+    { NUMBER($hours, useGrouping: \"false\") }:{ NUMBER($minutes, minimumIntegerDigits: 2) }:\
+    { NUMBER($seconds, minimumIntegerDigits: 2) }\n";
 const HOURS: &str = "dukui-duration-hours = { $count ->\n    [one] { $count } hour\n   \
     *[other] { $count } hours\n}\n";
 const MINUTES: &str = "dukui-duration-minutes = { $count ->\n    [one] { $count } minute\n   \
@@ -60,22 +80,16 @@ fn count(number: u64) -> i64 {
     i64::try_from(number).expect("the parts of a Duration fit an i64")
 }
 
-/// A clock's minutes or seconds after the first part: two digits, since
-/// Fluent's `NUMBER` has no minimum for the integer digits.
-fn two_digits(number: u64) -> String {
-    format!("{number:02}")
-}
-
 fn clock(hours: u64, minutes: u64, seconds: u64) -> Text {
     if hours == 0 {
         return Text::message_in("dukui-duration-clock-minutes", CLOCK_MINUTES)
             .arg("minutes", count(minutes))
-            .arg("seconds", two_digits(seconds));
+            .arg("seconds", count(seconds));
     }
     Text::message_in("dukui-duration-clock-hours", CLOCK_HOURS)
         .arg("hours", count(hours))
-        .arg("minutes", two_digits(minutes))
-        .arg("seconds", two_digits(seconds))
+        .arg("minutes", count(minutes))
+        .arg("seconds", count(seconds))
 }
 
 fn spoken(hours: u64, minutes: u64, seconds: u64) -> Text {
@@ -100,5 +114,7 @@ fn spoken(hours: u64, minutes: u64, seconds: u64) -> Text {
     })
 }
 
+#[cfg(test)]
+mod shown_tests;
 #[cfg(test)]
 mod tests;

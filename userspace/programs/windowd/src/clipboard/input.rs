@@ -9,9 +9,12 @@
 //! program ([`Inputs::sent`]), with the serial the event carried and
 //! the time it was sent. A paste is served only to the program whose
 //! window has the keyboard, and only if that program had a key or button
-//! press in the last [`PASTE_WINDOW`]; a copy is taken only with the
-//! serial of an event the program was sent in that time. Input is
-//! counted per program, not per window: a program's windows share it. Input a test asks for through
+//! press in the last [`PASTE_WINDOW`]; a copy is taken only after such a
+//! press, with the serial of an event the program was sent in that time.
+//! The primary selection is taken with the serial of a press or a
+//! release of that time alone, as a drag ends long after its press
+//! ([`super::primary`]). Input is counted per program, not per window: a
+//! program's windows share it. Input a test asks for through
 //! `dukovo_test_input_v1` goes through the same calls as a device's, so
 //! it counts as real input in a test image.
 //!

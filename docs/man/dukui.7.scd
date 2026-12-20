@@ -178,6 +178,102 @@ the labels so that no two buttons of a window share one. A translation
 may name the letter it wants. Menus and dialogs show their access keys
 once they are drawn by DukUI.
 
+# TEXT AND FORMS
+
+## FIELDS
+
+A text field, a search field, a password field, a text area and a text
+editor edit text in the same way, and a number field edits a number.
+
+- The caret moves by character, so a letter with accents or an emoji is
+  one step. _Ctrl_ with _Left_ or _Right_ moves by word, as the person's
+  language divides words, and _Home_ and _End_ go to the ends of the line,
+  _Ctrl+Home_ and _Ctrl+End_ to the ends of the text. _Shift_ with any
+  movement extends the selection, and _Ctrl+A_ selects everything. A
+  double-click selects a word and a triple-click a paragraph.
+- _Backspace_ and _Delete_ remove a character, and with _Ctrl_ a word.
+  In a text area and a text editor _Enter_ starts a new line and _Up_,
+  _Down_, _Page Up_ and _Page Down_ move between lines. In a one-line
+  field _Enter_ submits it and _Escape_ cancels.
+- In text that mixes directions, _Left_ and _Right_ move the way the
+  arrow points, unless the person chose to move in the order the text is
+  written.
+- _Ctrl+X_, _Ctrl+C_ and _Ctrl+V_ cut, copy and paste, and
+  _Ctrl+Shift+V_ pastes as plain text. A password is never copied, and
+  the screen reader does not read it letter by letter.
+- A text editor opens and edits a document of many megabytes as it does a
+  short one. It reads a file in the encoding and with the line endings the
+  file had, and writes it back the same way.
+- A field may limit its length, and says so when the limit stops the
+  person.
+
+## INPUT METHODS AND DEAD KEYS
+
+Text that an input method is composing shows underlined at the caret, and
+becomes part of the text when the person commits it. If the focus moves
+away first, the composition is dropped. An input method may also delete
+the text around the caret, and a field tells it the text there so that it
+can correct a word. The on-screen keyboard and a password manager reach a
+field the same way, and a field tells them what it holds (an e-mail
+address, a code, a password) so that they offer the right layout or fill.
+
+A dead key shows its accent at the caret. The next letter takes it, as
+_Dead acute_ then _e_ gives an e with an acute; if the two do not
+combine, both are typed. The same dead key again types the accent alone,
+and _Escape_ or _Backspace_ takes it back.
+
+_Ctrl+._ opens the emoji and symbols picker beside the caret. Typing
+searches by name, the arrow keys move among the results, _Enter_ picks,
+_Escape_ closes it, and _Tab_ changes the skin tone of the emoji that
+have one. The
+picker keeps the last choices and the tone while the app runs. What the
+person picks is typed into the field.
+
+## UNDO IN TEXT
+
+Typing is one step of undo until the caret is moved, the person starts
+deleting, a line is ended, or a word is finished and the person pauses
+for half a second. A paste, a cut, a drop, a replace and a taken
+completion are each a step. The step is named by what it did, as in
+_Undo Typing_ and _Undo Paste_, and an undo puts the caret where the text
+came back and selects it.
+
+## NUMBER FIELDS
+
+A number field shows its number in the person's language, with their
+decimal separator and digits, and reads what they type in the same way.
+While the text is not a number, or is out of range, the field shows why
+and sends nothing; when the focus leaves it goes back to the last value.
+_Up_ and _Down_ step the value. A field for money keeps its amount
+exactly, with no rounding error.
+
+## CHOICES, SLIDERS AND FORMS
+
+- A choice of a few is a group of radio buttons, a segmented strip or a
+  box that opens a list of the others. In a radio group the arrow keys
+  choose the item they reach; in a segmented strip they only move, and
+  the item in focus is chosen as a button is. The group is one stop of
+  _Tab_.
+- A set of choices at once is a column of check boxes, or a strip of
+  toggle buttons.
+- A slider moves with the arrow keys by a hundredth of its range, with
+  _Page Up_ and _Page Down_ by a tenth, and with _Home_ and _End_ to its
+  ends; the screen reader reads its value in the person's formats and may
+  set it.
+- A form puts each control's label in a column before it, and puts the
+  label above the control when the window is too narrow for both. The
+  screen reader is told which label names which control.
+
+## DATES, TIMES AND NAMES
+
+An app shows dates, times, numbers, lists and people's names in the
+person's language, calendar, hour cycle and first day of the week, in
+the time zone the person is in. A view that shows today's date follows
+midnight, and one that shows the time follows a change of zone or hour
+cycle, with no work of the app's. A name is written in the order of its
+language: family name first for Japanese, Chinese and Korean in an
+interface of the same culture, and given name first elsewhere.
+
 # LISTS AND SCROLLING
 
 A list, a grid of icons, a table and a tree take the keyboard, the
@@ -204,6 +300,14 @@ million items opens and scrolls as a list of fifty does.
 - A row can show a count at its end, such as the unread messages of a
   folder. The screen reader says it after the row's name, as in "Inbox,
   3 unread". A count of 0 shows nothing.
+
+In a list that lets the person rename its rows, _F2_, Rename in the
+command palette, or a click on the name of a selected row after a pause
+opens a field over the name, with all of it selected, and the screen
+reader says "Rename" and the name. _Enter_, a click outside the field or
+the focus leaving it renames the row, and _Escape_ keeps the name. While
+the app refuses the name given, the field stays open and says why. An app
+opens the field itself with *cx.edit_row*(name, key), as after New.
 
 ## SECTIONS
 

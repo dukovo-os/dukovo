@@ -34,13 +34,13 @@ type Job = Box<dyn FnOnce(&mut Driver) + Send>;
 type Ask = fn(&Driver);
 
 /// A test program that drives the desktop: a thread with the driver.
-struct Tester {
+pub(super) struct Tester {
     jobs: Sender<Job>,
 }
 
 /// A driver on a connection the desktop took in, started while the
 /// desktop runs: binding the global takes turns of both.
-fn start(world: &mut World) -> Tester {
+pub(super) fn start(world: &mut World) -> Tester {
     let (ours, theirs) = UnixStream::pair().unwrap();
     world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind: Kind::Own }).unwrap();
     let (jobs, todo) = mpsc::channel::<Job>();
@@ -68,7 +68,7 @@ fn wait_for<T>(world: &mut World, answered: &mpsc::Receiver<T>) -> T {
 }
 
 /// Has the driver do `job`, and runs the desktop until it has.
-fn drive<T: Send + 'static>(
+pub(super) fn drive<T: Send + 'static>(
     world: &mut World,
     tester: &Tester,
     job: impl FnOnce(&mut Driver) -> T + Send + 'static,
@@ -84,7 +84,7 @@ fn drive<T: Send + 'static>(
 
 /// Has the driver do what `send` asks of the test input, and wait for
 /// the window server to take it: the result of that.
-fn send(
+pub(super) fn send(
     world: &mut World,
     tester: &Tester,
     send: impl FnOnce(&Driver) + Send + 'static,
@@ -106,7 +106,7 @@ fn keys(world: &mut World, program: &Program, last: u16) -> Vec<Heard> {
 }
 
 /// A desktop with a window that has the keyboard, and a driver.
-fn with_window() -> (World, Program, Tester) {
+pub(super) fn with_window() -> (World, Program, Tester) {
     let mut world = World::one_screen();
     let program = world.program();
     world.show(&program, (320, 200), 7);
@@ -602,7 +602,8 @@ fn the_driver_finds_a_control_by_role_and_name_and_says_where_it_is() {
     assert_eq!(said, ["button Save 10 20 60 24"]);
     // Clicking it moves the pointer to its middle on the desktop.
     drive(&mut world, &tester, |driver| {
-        dukui_driver::command::click_on(driver, "button", "Save").unwrap();
+        let left = dukui_driver::command::Button::Left;
+        dukui_driver::command::click_on(driver, left, "button", "Save").unwrap();
     });
     let (x, y) = (f64::from(left) + 40.0, f64::from(top) + 32.0);
     world.settle();

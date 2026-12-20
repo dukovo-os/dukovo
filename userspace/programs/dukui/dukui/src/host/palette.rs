@@ -21,15 +21,15 @@
 //! When an entry is missing, compare the query with the entry's words and
 //! keywords in the person's language and in English (`Entry::haystack`).
 
-mod layer;
+pub(in crate::host) mod layer;
 
 use std::rc::Rc;
 
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, PointerEvent, PointerKind};
 
 use self::layer::Piece;
-use super::WindowHost;
 use super::keys::{Own, Reachable, Reached};
+use super::{WindowHost, popup};
 use crate::command::{AnyCommand, label_message};
 use crate::element::Node;
 use crate::i18n::Translations;
@@ -218,7 +218,16 @@ impl<P: Platform> WindowHost<P> {
     /// The window's view in the stack the tree shows, with the overlay over
     /// it while one is open.
     pub(super) fn frame(&self, app: &Rc<Node>) -> Rc<Node> {
-        layer::framed(app, self.palette.open.as_ref().map(|open| self.overlay_node(open)))
+        let overlay = match &self.palette.open {
+            Some(open) => Some(self.overlay_node(open)),
+            None => self.popup.as_ref().map(popup::Open::layer).or_else(|| self.emoji_node()),
+        };
+        layer::framed(app, overlay)
+    }
+
+    /// Whether the palette or the shortcuts window is open.
+    pub(super) fn palette_open(&self) -> bool {
+        self.palette.open.is_some()
     }
 
     /// Whether an overlay is open over the app's view.
@@ -239,12 +248,12 @@ impl<P: Platform> WindowHost<P> {
                 open.restore = Some(path);
                 true
             }
-            None => false,
+            None => self.emoji_restores_focus(&path),
         }
     }
 
     fn open_overlay(&mut self, mode: Mode) {
-        if self.palette.open.is_some() {
+        if self.palette.open.is_some() || self.emoji_is_open() {
             return;
         }
         let Some(view) = self.view.clone() else { return };
@@ -269,7 +278,7 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// Shows the stack again, with the overlay as it is now.
-    fn reshow(&mut self) {
+    pub(super) fn reshow(&mut self) {
         let Some(app) = self.app_view() else { return };
         let view = self.frame(&app);
         self.tree.show(&view);
@@ -408,6 +417,7 @@ impl<P: Platform> WindowHost<P> {
                 at == to && then.same(&**command)
             }
             (Reached::Own(then), Reached::Own(own)) => then == own,
+            (Reached::Standard(then, _), Reached::Standard(standard, _)) => then == standard,
             _ => false,
         };
         let offered: Vec<Reached> = self
@@ -498,10 +508,11 @@ impl<P: Platform> WindowHost<P> {
         for Reachable { keys, reached } in self.reachable(view) {
             let own = match &reached {
                 Reached::Own(own) => Some(*own),
-                Reached::Act(..) | Reached::Keyed(..) => None,
+                Reached::Standard(..) | Reached::Act(..) | Reached::Keyed(..) => None,
             };
             let standard = own.and_then(|own| Standard::from_id(own.id()));
             let command: &dyn AnyCommand = match (&reached, &standard) {
+                (Reached::Standard(edit, _), _) => edit,
                 (Reached::Act(_, act), _) => &*act.command,
                 (Reached::Keyed(_, command), _) => &**command,
                 (Reached::Own(_), Some(standard)) => standard,
@@ -520,6 +531,7 @@ impl<P: Platform> WindowHost<P> {
                 continue;
             }
             let state = match &reached {
+                Reached::Standard(_, state) => state.clone(),
                 Reached::Act(path, act) => self.runtime.act_state(self.root, view, path, act),
                 Reached::Keyed(to, command) if !command.attributes().internal => {
                     self.runtime.state_at(*to, &**command).unwrap_or_else(CommandState::available)

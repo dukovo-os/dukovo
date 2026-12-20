@@ -25,7 +25,7 @@ use crate::CommandState;
 use crate::Text;
 use crate::access_keys::AccessKey;
 use crate::command::{AnyCommand, label_message};
-use crate::i18n::{Catalog, Translations};
+use crate::i18n::{self, Catalog, Translations};
 use crate::style::{ControlSize, Scheme};
 
 /// Answers whether a command can run now, as the component holding it
@@ -51,6 +51,7 @@ impl Shared {
     /// set draws none, and a debug build says so at the first icon a view
     /// names.
     pub(crate) fn new(shaper: Shaper, catalog: Catalog) -> Shared {
+        i18n::carry(&catalog);
         let icons = IconSet::system().unwrap_or_else(|_| IconSet::empty(SYSTEM_ICONS));
         Shared {
             shaper,
@@ -77,9 +78,33 @@ impl Shared {
         let wanted: Vec<unic_langid::LanguageIdentifier> =
             languages.iter().filter_map(|tag| tag.parse().ok()).collect();
         if wanted != self.translations.languages() {
-            let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
-            self.translations = Rc::new(Translations::new(&tags, &self.catalog));
+            self.translate(languages, self.translations.formats().cloned());
         }
+    }
+
+    /// Writes numbers and dates in the locale `formats` names, the person's
+    /// choice in Settings; an empty or unreadable tag leaves them to the
+    /// first language.
+    pub(crate) fn set_formats(&mut self, formats: &str) {
+        let wanted = formats.parse().ok();
+        if wanted.as_ref() != self.translations.formats() {
+            let languages: Vec<String> =
+                self.translations.languages().iter().map(ToString::to_string).collect();
+            self.translate(&languages, wanted);
+        }
+    }
+
+    /// Makes the translations of `languages` with numbers and dates in
+    /// `formats`, and tells the system values that read them.
+    fn translate(
+        &mut self,
+        languages: &[String],
+        formats: Option<unic_langid::LanguageIdentifier>,
+    ) {
+        let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
+        let translations = Translations::formatted_in(&tags, formats, &self.catalog);
+        i18n::set_person(translations.languages());
+        self.translations = Rc::new(translations);
     }
 }
 

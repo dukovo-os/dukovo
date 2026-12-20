@@ -696,8 +696,9 @@ _target/userspace/_).
 	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB),
 	*font-index* (the index of the system's fonts that text is set in),
 	*fluent-args* (a Fluent file and the arguments a DukUI message is
-	formatted with) and *shortcut-parse* (a command's shortcut or two-chord
-	sequence, as an app writes it).
+	formatted with), *shortcut-parse* (a command's shortcut or two-chord
+	sequence, as an app writes it) and *dukui-text-edit* (DukUI's editing
+	core: keys, clicks and input method events on a text in every script).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads

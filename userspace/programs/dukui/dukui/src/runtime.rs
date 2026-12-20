@@ -43,7 +43,9 @@ use crate::command::{AnyCommand, ErasedKeyed, Returns, Route};
 use crate::component::AnyComponent;
 use crate::context;
 use crate::cx::{CxCore, TaskSeam, Then, UiCall};
-use crate::element::{Act, Kind, Memos, ModelRoute, Node};
+use crate::document::EditKind;
+use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
+use crate::emoji::{Pick, Remembered};
 use crate::feedback::Feedback;
 use crate::global_shortcuts::Shortcuts;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
@@ -57,6 +59,7 @@ use crate::rng::Rng;
 use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity};
 use crate::task::KeyMode;
 use crate::task::tasks::{self, Asked, Outcome, Tasks};
+use crate::time;
 use crate::{Attributes, CommandState, Component, DateTime, Origin, Priority, Text};
 
 /// The UI thread's runtime: every component and model of a running app,
@@ -90,6 +93,10 @@ pub(crate) struct Runtime {
     /// they are for, with the list's name and the row's key, which its
     /// host takes after the views show.
     reveal_asks: Vec<(InstanceId, InstanceId, ElementKey, ElementKey)>,
+    /// The `cx.edit_row` calls, by the root of the window they are for,
+    /// with the list's name and the row's key, which its host takes after
+    /// the views show.
+    edit_asks: Vec<(InstanceId, InstanceId, ElementKey, ElementKey)>,
     /// The `cx.scroll_to` calls, by the root of the window they are for,
     /// with the scroll's name and the edge, which its host takes after the
     /// views show.
@@ -97,6 +104,12 @@ pub(crate) struct Runtime {
     /// The `cx.announce` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     announcements: Vec<(InstanceId, Text)>,
+    /// The `cx.pick_emoji` calls, by the root of the window they are for,
+    /// which its host takes after the views show.
+    emoji_asks: Vec<(InstanceId, Pick)>,
+    /// The emoji the person picked lately and their skin tone, for every
+    /// window of the app.
+    emoji: Remembered,
     /// The sounds and haptics the commands asked for, in order, which the
     /// window host takes after the views show.
     feedback: Vec<Feedback>,
@@ -219,9 +232,9 @@ pub(crate) struct Queued {
     /// The undo step it records into, a task's result's: the step of the
     /// command that spawned the task.
     joins: Option<StepId>,
-    /// Whether a value control sent it as the person edited, so that its
-    /// step may merge with the last (section 9.10).
-    by_control: bool,
+    /// Which control sent it as the person's edit, so that its step may
+    /// merge with the last (section 9.10).
+    edit_by: Option<EditBy>,
     /// On the first command of an undo or a redo: what its inverses
     /// record.
     replay: Option<Replay>,
@@ -235,6 +248,27 @@ type Inverses = Vec<(Address, Box<dyn AnyCommand>)>;
 struct Replay {
     redo: bool,
     lead: Option<Box<dyn AnyCommand>>,
+    edit: Option<EditKind>,
+}
+
+/// The control a command came from as the person edited its value, whose
+/// steps merge while the person keeps editing (section 9.10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EditBy {
+    /// A value control, whose steps merge while its commands differ only
+    /// in their value.
+    Value,
+    /// The text control numbered `control` in its window, whose editing
+    /// core says where a run of typing ends and what kind of edit it is.
+    Text { control: u64, mark: RunMark },
+}
+
+/// What names an undo step: the command that began it, and the kind of
+/// the text edit it began with, when a text control sent it.
+#[derive(Clone, Copy)]
+pub(crate) struct StepName<'a> {
+    pub(crate) lead: &'a dyn AnyCommand,
+    pub(crate) edit: Option<EditKind>,
 }
 
 /// What [`Runtime::undo`] and [`Runtime::redo`] did.
@@ -245,20 +279,30 @@ pub(crate) enum Undone {
     Ran,
     /// An inverse can no longer run, as what it names is gone: the step
     /// is dropped, and the person is told why.
-    Gone { lead: Option<Box<dyn AnyCommand>>, reason: Text },
+    Gone { lead: Option<Box<dyn AnyCommand>>, edit: Option<EditKind>, reason: Text },
     /// An inverse cannot run now; the step stays.
     Refused(CommandState),
 }
 
-/// The pause that ends a run of a value control's steps.
+/// The pause that ends a run of a control's steps.
 const RUN_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The run of edits a step of a value control's keeps merging: where its
-/// commands go, the last of them, and when it came.
+/// The run of edits a step of a control's keeps merging: where its
+/// commands go, what a later edit must match to go on with it, and when
+/// the last came.
 struct Run {
     to: Address,
-    last: Box<dyn AnyCommand>,
+    of: RunOf,
     at: DateTime,
+}
+
+/// Whose run of edits a step holds.
+enum RunOf {
+    /// A value control's: its last command, which a later one equals but
+    /// for its value.
+    Value(Box<dyn AnyCommand>),
+    /// The text control with this number's.
+    Text(u64),
 }
 
 impl Queued {
@@ -276,7 +320,7 @@ impl Queued {
             after_report: false,
             priority: None,
             joins: None,
-            by_control: false,
+            edit_by: None,
             replay: None,
         }
     }
@@ -300,7 +344,10 @@ pub(crate) struct UndoStep {
     open: usize,
     /// The command that began it, which names it.
     lead: Option<Box<dyn AnyCommand>>,
-    /// The run of a value control's edits it holds, while it may merge.
+    /// The kind of the text edit that began it, which names it when its
+    /// command is internal, as an editor's is.
+    edit: Option<EditKind>,
+    /// The run of a control's edits it holds, while it may merge.
     run: Option<Run>,
 }
 
@@ -351,6 +398,7 @@ impl Runtime {
     /// random numbers come from `rng`.
     pub(crate) fn new(clock: Box<dyn FnMut() -> DateTime>, rng: Rng) -> Runtime {
         context::begin();
+        time::settings::forget_batches();
         clipboard::hold(Vec::new());
         let mut clock = clock;
         let now = clock();
@@ -370,8 +418,11 @@ impl Runtime {
             ui: Vec::new(),
             focus_asks: Vec::new(),
             reveal_asks: Vec::new(),
+            edit_asks: Vec::new(),
             scroll_asks: Vec::new(),
             announcements: Vec::new(),
+            emoji_asks: Vec::new(),
+            emoji: Remembered::default(),
             feedback: Vec::new(),
             clock,
             now,
@@ -402,6 +453,12 @@ impl Runtime {
     /// again, as one that reads `system::clipboard()` must be.
     pub(crate) fn clipboard_changed(&mut self, mimes: Vec<String>) {
         clipboard::hold(mimes);
+        self.rebuild_every_view();
+    }
+
+    /// Every view is built again at the next frame, as a change of a system
+    /// value a view may have read requires.
+    pub(crate) fn rebuild_every_view(&mut self) {
         for instance in self.instances.values_mut() {
             instance.needs_view = true;
         }
@@ -411,6 +468,35 @@ impl Runtime {
     pub(crate) fn clipboard_expires_in(&mut self) -> Option<Duration> {
         let now = (self.clock)();
         self.clipboard.expires_in(now)
+    }
+
+    /// How long until the person's local day ends, when a view that reads
+    /// `system::today()` is built again.
+    pub(crate) fn midnight_in(&mut self) -> Duration {
+        time::settings::until_midnight((self.clock)())
+    }
+
+    /// Puts `data` on the clipboard for a text control's copy or cut,
+    /// which the person's input a moment before must have asked for.
+    pub(crate) fn copy_for_control(&mut self, data: clipboard::ClipboardData) {
+        let now = (self.clock)();
+        self.clipboard.copy_text(data, now);
+    }
+
+    /// Asks the clipboard for its text for a text control's paste, which
+    /// the person's input a moment before must have asked for; the answer
+    /// is read from its pipe off this thread.
+    pub(crate) fn paste_for_control(
+        &mut self,
+    ) -> Result<clipboard::Reading, clipboard::PasteError> {
+        let now = (self.clock)();
+        self.clipboard.ask_text(now)
+    }
+
+    /// The app's clock, which the time a widget's event carries is read
+    /// from.
+    pub(crate) fn time(&mut self) -> DateTime {
+        (self.clock)()
     }
 
     /// Has what tasks and senders hand back wake the UI thread's loop
@@ -526,11 +612,11 @@ impl Runtime {
         act: &Act,
         origin: Origin,
     ) {
-        self.send_act_by(root, view, path, act, origin, false);
+        self.send_act_by(root, view, path, act, origin, None);
     }
 
-    /// [`Runtime::send_act`], from a value control the person edits when
-    /// `by_control`, whose steps merge while the person keeps editing.
+    /// [`Runtime::send_act`], from the control `edit_by` names as the
+    /// person edits it, whose steps merge while the person keeps editing.
     pub(crate) fn send_act_by(
         &mut self,
         root: InstanceId,
@@ -538,7 +624,7 @@ impl Runtime {
         path: &[usize],
         act: &Act,
         origin: Origin,
-        by_control: bool,
+        edit_by: Option<EditBy>,
     ) {
         let Some(to) = self.act_address(root, view, path, act) else { return };
         if origin == Origin::Person {
@@ -546,7 +632,7 @@ impl Runtime {
         }
         let command = act.command.clone_command();
         let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
-        let queued = Queued { window: Some(root), by_control, ..Queued::new(to, command, chain) };
+        let queued = Queued { window: Some(root), edit_by, ..Queued::new(to, command, chain) };
         self.input.push_back(vec![queued]);
     }
 
@@ -675,6 +761,22 @@ impl Runtime {
         asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
     }
 
+    /// The `cx.pick_emoji` calls made for the window whose root is `root`,
+    /// in order.
+    pub(crate) fn take_emoji_asks(&mut self, root: InstanceId) -> Vec<Pick> {
+        let (asked, kept) = std::mem::take(&mut self.emoji_asks)
+            .into_iter()
+            .partition(|(window, _)| *window == root);
+        self.emoji_asks = kept;
+        asked.into_iter().map(|(_, pick)| pick).collect()
+    }
+
+    /// What the person picked lately in the emoji picker, and their skin
+    /// tone.
+    pub(crate) fn remembered_emoji(&mut self) -> &mut Remembered {
+        &mut self.emoji
+    }
+
     /// The lists `cx.reveal` named in the window whose root is `root`,
     /// each with the key of the row to scroll to, the last ask last: each
     /// by the component whose view names it.
@@ -686,6 +788,20 @@ impl Runtime {
             .into_iter()
             .partition(|(window, ..)| *window == root);
         self.reveal_asks = kept;
+        asked.into_iter().map(|(_, instance, list, key)| (instance, list, key)).collect()
+    }
+
+    /// The lists `cx.edit_row` named in the window whose root is `root`,
+    /// each with the key of the row to rename, the last ask last: each by
+    /// the component whose view names it.
+    pub(crate) fn take_edit_asks(
+        &mut self,
+        root: InstanceId,
+    ) -> Vec<(InstanceId, ElementKey, ElementKey)> {
+        let (asked, kept) = std::mem::take(&mut self.edit_asks)
+            .into_iter()
+            .partition(|(window, ..)| *window == root);
+        self.edit_asks = kept;
         asked.into_iter().map(|(_, instance, list, key)| (instance, list, key)).collect()
     }
 
@@ -774,15 +890,15 @@ impl Runtime {
         self.replay(root, true)
     }
 
-    /// The commands that began the window's steps, the next to undo (or
-    /// redo, when `redo`) first, which name them.
-    pub(crate) fn steps(&self, root: Option<InstanceId>, redo: bool) -> Vec<&dyn AnyCommand> {
+    /// What names each of the window's steps, the next to undo (or redo,
+    /// when `redo`) first.
+    pub(crate) fn steps(&self, root: Option<InstanceId>, redo: bool) -> Vec<StepName<'_>> {
         let stack = if redo { &self.redo } else { &self.history };
         stack
             .iter()
             .rev()
             .filter(|step| !step.inverses.is_empty() && step.in_window(root))
-            .filter_map(|step| step.lead.as_deref())
+            .filter_map(|step| Some(StepName { lead: step.lead.as_deref()?, edit: step.edit }))
             .collect()
     }
 
@@ -824,7 +940,7 @@ impl Runtime {
         if let Some(gone) = states.iter().find(|state| state.is_gone()) {
             let step = stack.remove(at);
             let reason = gone.reason().cloned().unwrap_or_else(crate::text::no_answer);
-            return Undone::Gone { lead: step.lead, reason };
+            return Undone::Gone { lead: step.lead, edit: step.edit, reason };
         }
         if let Some(refused) = states.into_iter().next() {
             return Undone::Refused(refused);
@@ -849,7 +965,7 @@ impl Runtime {
             })
             .collect();
         if let Some(first) = group.first_mut() {
-            first.replay = Some(Replay { redo, lead: step.lead });
+            first.replay = Some(Replay { redo, lead: step.lead, edit: step.edit });
         }
         self.input.push_back(group);
         Undone::Ran
@@ -867,6 +983,9 @@ impl Runtime {
     /// task's result.
     pub(crate) fn run_batch(&mut self) -> bool {
         self.now = (self.clock)();
+        if time::settings::begin_batch(self.now) {
+            self.rebuild_every_view();
+        }
         self.clipboard.expire(self.now);
         let mut arrived = Outcome::default();
         self.tasks.arrived(&mut arrived);
@@ -874,7 +993,7 @@ impl Runtime {
         let ran = !self.input.is_empty();
         while let Some(mut group) = self.input.pop_front() {
             let Some(first) = group.first_mut() else { continue };
-            let (window, undo, by_control) = (first.window, first.undo, first.by_control);
+            let (window, undo, edit_by) = (first.window, first.undo, first.edit_by.take());
             let replay = first.replay.take();
             // A task's result leads a group of its own, which records into
             // the step of the command that spawned the task.
@@ -898,7 +1017,7 @@ impl Runtime {
                 }
                 None => {
                     if let Some(lead) = lead {
-                        self.record(window, step, lead, by_control);
+                        self.record(window, step, lead, edit_by);
                     } else if let Some(replay) = replay {
                         self.replayed(window, step, replay);
                     }
@@ -1021,15 +1140,15 @@ impl Runtime {
         }
     }
 
-    /// Records the step `step` of the group that `lead` began, from a
-    /// value control the person edits when `by_control`: merged into the
+    /// Records the step `step` of the group that `lead` began, sent by the
+    /// control `edit_by` names as the person edited it: merged into the
     /// last step while that one's run of edits goes on (section 9.10).
     fn record(
         &mut self,
         window: Option<InstanceId>,
-        step: Vec<(Address, Box<dyn AnyCommand>)>,
+        mut step: Vec<(Address, Box<dyn AnyCommand>)>,
         lead: (Address, Box<dyn AnyCommand>),
-        by_control: bool,
+        edit_by: Option<EditBy>,
     ) {
         // A step whose inverse is the command that recorded it changes
         // nothing, as when a client sets a value to what it was. Tasks
@@ -1045,8 +1164,17 @@ impl Runtime {
         // Only an edit that changed the one place it was sent to merges, so
         // that no other change leaves the history with it.
         let one_place = matches!(step.as_slice(), [(to, _)] if *to == lead.0);
-        let merges = by_control && one_place && opening == 0 && !lead.1.attributes().no_merge;
-        if merges && self.merge(window, &lead) {
+        let merges =
+            edit_by.is_some() && one_place && opening == 0 && !lead.1.attributes().no_merge;
+        let merged = merges
+            && match &edit_by {
+                Some(EditBy::Text { control, mark }) => {
+                    !mark.starts_new_step
+                        && self.merge_text(window, &lead, (*control, mark.whole), &mut step)
+                }
+                _ => self.merge(window, &lead),
+            };
+        if merged {
             return;
         }
         let inverses = if changes_nothing { Vec::new() } else { step };
@@ -1054,43 +1182,88 @@ impl Runtime {
             return;
         }
         self.redo.clear();
-        let run = (merges && !inverses.is_empty()).then(|| Run {
-            to: lead.0,
-            last: lead.1.clone_command(),
-            at: self.now,
-        });
+        let (of, edit) = match edit_by {
+            Some(EditBy::Text { control, mark }) => (RunOf::Text(control), Some(mark.kind)),
+            _ => (RunOf::Value(lead.1.clone_command()), None),
+        };
+        let run = (merges && !inverses.is_empty()).then(|| Run { to: lead.0, of, at: self.now });
         self.history.push(UndoStep {
             id: self.step,
             window,
             inverses,
             open: opening,
             lead: Some(lead.1),
+            edit,
             run,
         });
     }
 
-    /// Merges the step `lead` began into the last step, when that one's run
-    /// of edits goes on: the same command but for its value, to the same
-    /// place, within a second of the last. The merged step keeps its first
-    /// inverse, and goes when that inverse would set the value `lead` set.
-    /// Returns whether it merged.
+    /// The last step, when its run of edits may go on with a command sent
+    /// to `to` from `window` now: one no task holds open, whose run went
+    /// to the same place within a second.
+    fn run_going_on(&mut self, window: Option<InstanceId>, to: Address) -> Option<&mut UndoStep> {
+        let now = self.now;
+        let top = self.history.last_mut()?;
+        let run = top.run.as_ref()?;
+        let goes_on =
+            top.window == window && top.open == 0 && run.to == to && now.since(run.at) < RUN_PAUSE;
+        goes_on.then_some(top)
+    }
+
+    /// Merges the step `lead` began into the last step, when that one's
+    /// value control's run of edits goes on: the same command but for its
+    /// value. The merged step keeps its first inverse, and goes when that
+    /// inverse would set the value `lead` set. Returns whether it merged.
     fn merge(&mut self, window: Option<InstanceId>, lead: &(Address, Box<dyn AnyCommand>)) -> bool {
         let now = self.now;
-        let Some(top) = self.history.last_mut() else { return false };
-        let Some(run) = &mut top.run else { return false };
-        let goes_on = top.window == window
-            && top.open == 0
-            && run.to == lead.0
-            && now.since(run.at) < RUN_PAUSE
-            && run.last.same_but_value(&*lead.1);
-        if !goes_on {
+        let Some(top) = self.run_going_on(window, lead.0) else { return false };
+        let Some(Run { of: RunOf::Value(last), at, .. }) = &mut top.run else { return false };
+        if !last.same_but_value(&*lead.1) {
             return false;
         }
-        run.last = lead.1.clone_command();
-        run.at = now;
+        *last = lead.1.clone_command();
+        *at = now;
         let back = matches!(top.inverses.as_slice(), [(to, first)] if *to == lead.0 && first.same(&*lead.1));
         if back {
             self.history.pop();
+        }
+        self.redo.clear();
+        true
+    }
+
+    /// Merges `step`, the inverses of an edit the text control `control`
+    /// sent as `lead`, into the last step, when that one holds the same
+    /// control's run of typing. A control that sends its whole value, as a
+    /// field does, keeps the run's first inverse alone, which undoes all
+    /// of it, and the step goes when that inverse would set the value
+    /// `lead` set (section 9.10). An editor's inverses each undo their own
+    /// splice of the text, so every one is kept, in order, and undo runs
+    /// them last first. Returns whether it merged.
+    fn merge_text(
+        &mut self,
+        window: Option<InstanceId>,
+        lead: &(Address, Box<dyn AnyCommand>),
+        (control, whole): (u64, bool),
+        step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
+    ) -> bool {
+        let now = self.now;
+        let to = lead.0;
+        let Some(top) = self.run_going_on(window, to) else { return false };
+        let Some(run) = &mut top.run else { return false };
+        if !matches!(run.of, RunOf::Text(sent) if sent == control) {
+            return false;
+        }
+        run.at = now;
+        if whole {
+            let back = matches!(
+                top.inverses.as_slice(),
+                [(at, first)] if *at == to && first.same(&*lead.1)
+            );
+            if back {
+                self.history.pop();
+            }
+        } else {
+            top.inverses.append(step);
         }
         self.redo.clear();
         true
@@ -1116,6 +1289,7 @@ impl Runtime {
             inverses: step,
             open: opening,
             lead: replay.lead,
+            edit: replay.edit,
             run: None,
         };
         if replay.redo {
@@ -2111,6 +2285,30 @@ impl Runtime {
 
     // Step 4: what applies to the rebuilt views.
 
+    /// Holds `pick` for the host of `window` to open, unless its chain is
+    /// the app's own and met a mark of a client or a page: the picker is
+    /// the person's, so it opens under no one else's request (section 9.6),
+    /// and the answer, `None`, comes at once.
+    fn take_pick(&mut self, window: InstanceId, pick: Pick) {
+        let mut asked_from_outside = false;
+        if *pick.chain().origin() == Origin::App {
+            let met = pick.chain().met();
+            self.visit_marks(&met, &mut |mark| {
+                asked_from_outside |= matches!(mark.origin, Origin::Client(_) | Origin::Page(_));
+            });
+        }
+        if asked_from_outside {
+            log::info(format_args!(
+                "cx.pick_emoji in a chain of the app's own that met a mark of a client or a \
+                 page does not open the picker; it is answered with None"
+            ));
+            let (to, command) = pick.answer(None);
+            self.send(to, command, Origin::App);
+        } else {
+            self.emoji_asks.push((window, pick));
+        }
+    }
+
     fn apply_ui(&mut self) {
         let calls = std::mem::take(&mut self.ui);
         for (instance, call) in calls {
@@ -2124,6 +2322,11 @@ impl Runtime {
                 self.announcements.push((found.window, text));
                 continue;
             }
+            if let UiCall::PickEmoji(pick) = call {
+                let window = found.window;
+                self.take_pick(window, pick);
+                continue;
+            }
             let Some(name) = call.name() else { continue };
             if found.names.contains(name) {
                 match call {
@@ -2134,13 +2337,10 @@ impl Runtime {
                     UiCall::ScrollTo { name, edge } => {
                         self.scroll_asks.push((found.window, instance, name, edge));
                     }
-                    // Renaming in place needs a row editor, which the
-                    // crate's text field brings.
-                    UiCall::EditRow { list, key } => log::debug(format_args!(
-                        "cx.edit_row({list:?}, {key:?}) in {} finds no row editor",
-                        found.type_name
-                    )),
-                    UiCall::Announce(_) => {}
+                    UiCall::EditRow { list, key } => {
+                        self.edit_asks.push((found.window, instance, list, key));
+                    }
+                    UiCall::Announce(_) | UiCall::PickEmoji(_) => {}
                 }
                 continue;
             }
@@ -2149,7 +2349,7 @@ impl Runtime {
                 UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
                 UiCall::ScrollTo { name, edge } => format!("scroll_to({name:?}, {edge:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
-                UiCall::Announce(_) => continue,
+                UiCall::Announce(_) | UiCall::PickEmoji(_) => continue,
             };
             log::debug(format_args!("cx.{what} in {} names nothing in its view", found.type_name));
         }
@@ -2161,6 +2361,7 @@ impl Drop for Runtime {
         // The context goes first, so the parts and models dropped with the
         // runtime tell no one.
         context::end();
+        time::settings::forget_batches();
     }
 }
 

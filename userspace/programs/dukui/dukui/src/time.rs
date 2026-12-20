@@ -1,100 +1,94 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The instant a command runs at (section 8.4's `cx.now()`).
+//! Dates, times of day, instants and time zones (section 14.3 of the
+//! design), on `jiff` with nothing of it in the API.
 //!
-//! It is an instant and no more: dates, zones and formatting for people
-//! come with the controls that show them.
+//! A [`DateTime`] is an instant, the same everywhere; a [`Date`] and a
+//! [`Time`] are what a clock on a wall shows. `date.at(time)` joins them
+//! in the person's zone, which [`system::time_settings`] gives. A view that
+//! reads the date or the settings is built again when the day or a setting
+//! changes: [`settings::begin_batch`] tells the runtime at the start of each
+//! batch.
+//!
+//! Every type is written as ISO 8601 and read back from it, so commands,
+//! files and queries carry the same text a person sees in a log. When a
+//! time zone does not load, check that `/system/resources/zoneinfo` holds
+//! its file.
+//!
+//! [`system::time_settings`]: crate::system::time_settings
 
 use std::fmt;
-use std::str::FromStr;
-use std::time::Duration;
 
-use jiff::Timestamp;
+/// Has `$kind`, which is `Display` and `FromStr`, serialize as its text
+/// and deserialize from it, so a value reads the same in JSON and in a
+/// log. `$expected` says what a text should have been when it is not.
+macro_rules! as_text {
+    ($kind:ty, $expected:literal) => {
+        impl ::serde::Serialize for $kind {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
 
-/// An instant in UTC, to the nanosecond: what `cx.now()` gives, the same
-/// for every command of one batch, and fixed in a test by
-/// `testing::run_at`. It reads and prints as RFC 3339
-/// (`2026-12-12T11:32:00Z`).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DateTime(Timestamp);
+        impl<'de> ::serde::Deserialize<'de> for $kind {
+            fn deserialize<D: ::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<$kind, D::Error> {
+                struct Text;
 
-/// Why a text is not a [`DateTime`].
-#[derive(Clone, Debug)]
-pub struct DateTimeError(jiff::Error);
+                impl ::serde::de::Visitor<'_> for Text {
+                    type Value = $kind;
 
-impl DateTime {
-    /// The instant now, by the system's clock.
-    pub(crate) fn now() -> DateTime {
-        DateTime(Timestamp::now())
-    }
+                    fn expecting(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                        f.write_str($expected)
+                    }
 
-    /// How long after `earlier` this is: zero when it is not after it.
-    #[must_use]
-    pub fn since(self, earlier: DateTime) -> Duration {
-        Duration::try_from(self.0.duration_since(earlier.0)).unwrap_or_default()
-    }
+                    fn visit_str<E: ::serde::de::Error>(self, text: &str) -> Result<$kind, E> {
+                        text.parse().map_err(E::custom)
+                    }
+                }
 
-    /// The instant `duration` after this one, unless it is after the
-    /// year 9999.
-    #[must_use]
-    pub fn checked_add(self, duration: Duration) -> Option<DateTime> {
-        self.0.checked_add(duration).ok().map(DateTime)
+                deserializer.deserialize_str(Text)
+            }
+        }
+    };
+}
+
+mod date;
+mod instant;
+mod of_day;
+pub(crate) mod settings;
+mod zone;
+
+pub use date::{Date, Weekday};
+pub use instant::{DateTime, DateTimeError};
+pub use of_day::Time;
+pub use settings::{HourCycle, Measurement, Temperature, TimeSettings};
+pub use zone::TimeZone;
+
+/// Why a text is not a [`Date`], a [`Time`], a [`TimeZone`], a [`Weekday`]
+/// or an [`HourCycle`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseError {
+    /// What the text should have been, as "a date (2026-12-09)".
+    expected: &'static str,
+    text: String,
+}
+
+impl ParseError {
+    fn new(expected: &'static str, text: &str) -> ParseError {
+        ParseError { expected, text: text.to_owned() }
     }
 }
 
-impl fmt::Debug for DateTime {
+impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DateTime({})", self.0)
+        write!(f, "`{}` is not {}", self.text.escape_debug(), self.expected)
     }
 }
 
-impl fmt::Display for DateTime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
-    }
-}
-
-impl FromStr for DateTime {
-    type Err = DateTimeError;
-
-    fn from_str(text: &str) -> Result<DateTime, DateTimeError> {
-        text.parse().map(DateTime).map_err(DateTimeError)
-    }
-}
-
-impl fmt::Display for DateTimeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "not an RFC 3339 instant: {}", self.0)
-    }
-}
-
-impl std::error::Error for DateTimeError {}
+impl std::error::Error for ParseError {}
 
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::DateTime;
-
-    fn at(text: &str) -> DateTime {
-        text.parse().unwrap()
-    }
-
-    #[test]
-    fn an_instant_reads_and_prints_as_rfc_3339() {
-        assert_eq!(at("2026-12-12T11:32:00Z").to_string(), "2026-12-12T11:32:00Z");
-        assert_eq!(at("2026-12-12T04:32:00-07:00"), at("2026-12-12T11:32:00Z"));
-        assert!("12/12/2026".parse::<DateTime>().is_err());
-    }
-
-    #[test]
-    fn instants_order_and_measure_forward_only() {
-        let (earlier, later) = (at("2026-12-12T11:32:00Z"), at("2026-12-12T11:32:01.5Z"));
-        assert!(earlier < later);
-        assert_eq!(later.since(earlier), Duration::from_millis(1500));
-        assert_eq!(earlier.since(later), Duration::ZERO);
-        assert_eq!(earlier.checked_add(Duration::from_millis(1500)), Some(later));
-        assert_eq!(at("9999-12-30T00:00:00Z").checked_add(Duration::from_hours(48)), None);
-    }
-}
+mod tests;

@@ -239,3 +239,80 @@ fn a_nearer_sequence_wins_over_a_farther_single_chord_that_begins_it() {
     app.press("Ctrl+X");
     app.expect(crate::access::Role::Heading, "Ran: [Begun]");
 }
+
+/// The commands of `Finder`: a query typed in a field, and a star whose
+/// shortcut is a bare letter.
+#[derive(Clone, Debug, PartialEq)]
+enum Find {
+    Query(String),
+    Star,
+}
+
+impl Commands for Find {
+    fn id(&self) -> &'static str {
+        match self {
+            Find::Query(_) => "find.query",
+            Find::Star => "find.star",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            Find::Query(_) => Attributes::new(),
+            Find::Star => Attributes::new().shortcuts(&["s"]),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Find::Query(_) => "Query",
+            Find::Star => "Star",
+        }))
+    }
+}
+
+impl crate::SetsValue<String> for Find {
+    fn with_value(self, value: String) -> Find {
+        match self {
+            Find::Query(_) => Find::Query(value),
+            Find::Star => Find::Star,
+        }
+    }
+}
+
+thread_local! {
+    /// How many times the star ran.
+    static STARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A field for the query, which has the focus first, and a star button.
+#[derive(Default)]
+struct Finder {
+    query: String,
+}
+
+impl Component for Finder {
+    type Command = Find;
+
+    fn view(&self) -> Element<Find> {
+        col![crate::text_field(&self.query, Find::Query), button(Find::Star)].into_element()
+    }
+
+    fn run(&mut self, command: Find, _: &mut Cx<Finder>) {
+        match command {
+            Find::Query(query) => self.query = query,
+            Find::Star => STARS.set(STARS.get() + 1),
+        }
+    }
+}
+
+#[test]
+fn a_key_that_types_goes_into_the_focused_field_before_a_bare_shortcut() {
+    let mut app = TestApp::showing(Finder::default());
+    app.type_text("stars");
+    assert_eq!(app.find(crate::access::Role::TextField, "Query").value(), "stars");
+    assert_eq!(STARS.get(), 0);
+    app.press("Tab");
+    app.press("s");
+    assert_eq!(STARS.get(), 1);
+}

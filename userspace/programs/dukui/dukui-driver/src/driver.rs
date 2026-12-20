@@ -14,7 +14,7 @@ use sysapi::poll::wait_readable;
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
-use window_protocols::client::{Global, NotSent, TestInput, TreeSaid, WindowsSaid};
+use window_protocols::client::{Global, NotSent, TestInput, TextInputSaid, TreeSaid, WindowsSaid};
 
 /// Why the driver cannot go on.
 #[derive(Debug)]
@@ -27,6 +27,9 @@ pub enum Error {
     /// The window server's test input is of version 1, which cannot
     /// give a window's tree.
     NoTrees,
+    /// The window server's test input is older than version 3, which
+    /// plays no input method.
+    NoTextInput,
     /// The window server gave no answer in time.
     Silent,
     /// The window server is gone.
@@ -51,6 +54,9 @@ impl fmt::Display for Error {
             Error::NoTrees => f.write_str(
                 "the window server's test input is of version 1, which gives no window's tree",
             ),
+            Error::NoTextInput => f.write_str(
+                "the window server's test input is older than version 3, which has no text input",
+            ),
             Error::Silent => f.write_str("the window server did not answer in time"),
             Error::Gone => f.write_str("the window server is gone"),
             Error::Refused(why) => write!(f, "the window server refused: {why}"),
@@ -60,6 +66,17 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// Why a request of the input method was not sent: a window server of
+    /// a version before text input says so, where `From` names the tree.
+    pub fn of_text_input(why: NotSent) -> Error {
+        match why {
+            NotSent::Older => Error::NoTextInput,
+            other => Error::from(other),
+        }
+    }
+}
 
 impl From<NotSent> for Error {
     fn from(why: NotSent) -> Error {
@@ -227,9 +244,34 @@ impl Driver {
         patience: Duration,
         mut found: impl FnMut(&WindowsSaid) -> Option<T>,
     ) -> Result<Option<T>, Error> {
+        self.wait_until(patience, |input| found(&input.said()))
+    }
+
+    /// What the window server says of the text input of the window that
+    /// has the keyboard, once that window's program has enabled one:
+    /// waits for it for at most `patience`, and returns none if the time
+    /// passed.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone or refuses.
+    pub fn wait_for_text_input(
+        &mut self,
+        patience: Duration,
+    ) -> Result<Option<TextInputSaid>, Error> {
+        self.wait_until(patience, |input| Some(input.text_input()).filter(|said| said.enabled))
+    }
+
+    /// Looks at what the window server said, then waits for more and looks
+    /// again, until `found` gives something or `patience` is over.
+    fn wait_until<T>(
+        &mut self,
+        patience: Duration,
+        mut found: impl FnMut(&TestInput) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
         let until = Instant::now() + patience;
         loop {
-            if let Some(found) = found(&self.input.said()) {
+            if let Some(found) = found(&self.input) {
                 return Ok(Some(found));
             }
             let left = until.saturating_duration_since(Instant::now());

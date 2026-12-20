@@ -26,6 +26,7 @@ use wayland_client::protocol::{wl_data_device, wl_data_device_manager, wl_data_o
 use wayland_client::protocol::{wl_data_source, wl_seat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
 
+use super::primary::Input;
 use super::{Told, gone};
 use crate::clipboard::{self, Clipboard, Offer};
 use crate::{Event, PlatformError};
@@ -51,9 +52,19 @@ pub(super) struct Held {
     serial: Option<u32>,
 }
 
-/// The kinds a `wl_data_offer` has told so far, kept in the object.
+/// The kinds an offer has told so far, kept in the object.
 #[derive(Debug, Default)]
 pub(super) struct Kinds(Mutex<Vec<String>>);
+
+impl Kinds {
+    pub(super) fn push(&self, kind: String) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(kind);
+    }
+
+    pub(super) fn all(&self) -> Vec<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
 
 /// What the Wayland platform keeps of the clipboard.
 #[derive(Debug, Default)]
@@ -91,9 +102,14 @@ impl Data {
 }
 
 impl Told {
-    /// The app's windows had a key or a button pressed, with `serial`.
-    pub(super) fn note_input(&self, serial: u32) {
-        locked(&self.data.shared).serial = Some(serial);
+    /// The app's windows were sent the event of `serial`: `input` went
+    /// down if `pressed`, else up. A copy answers to the last press, a
+    /// selection to the last press or release ([`super::primary`]).
+    pub(super) fn note_input(&self, serial: u32, input: Input, pressed: bool) {
+        if pressed {
+            locked(&self.data.shared).serial = Some(serial);
+        }
+        self.primary.note_input(serial, input, pressed);
     }
 }
 
@@ -104,15 +120,13 @@ struct WaylandClipboard {
     connection: Connection,
 }
 
-impl WaylandClipboard {
-    /// Sends what was asked of the window server; a connection that is
-    /// full sends the rest when the loop can write.
-    fn flush(&self) -> Result<(), PlatformError> {
-        use wayland_client::backend::WaylandError;
-        match self.connection.flush() {
-            Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
-            result => result.map_err(gone),
-        }
+/// Sends what was asked of the window server; a connection that is full
+/// sends the rest when the loop can write.
+pub(super) fn flush(connection: &Connection) -> Result<(), PlatformError> {
+    use wayland_client::backend::WaylandError;
+    match connection.flush() {
+        Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        result => result.map_err(gone),
     }
 }
 
@@ -139,7 +153,7 @@ impl Clipboard for WaylandClipboard {
             before.destroy();
         }
         drop(held);
-        self.flush()
+        flush(&self.connection)
     }
 
     fn clear(&self) {
@@ -147,7 +161,7 @@ impl Clipboard for WaylandClipboard {
         // A source that is no longer the selection leaves the one that is.
         source.destroy();
         // A connection that is gone is found by the loop's next read.
-        let _ = self.flush();
+        let _ = flush(&self.connection);
     }
 
     fn kinds(&self) -> Vec<String> {
@@ -168,7 +182,7 @@ impl Clipboard for WaylandClipboard {
             offer.receive(mime.to_owned(), writer.as_fd());
             reader
         };
-        self.flush()?;
+        flush(&self.connection)?;
         Ok(reader.into())
     }
 }
@@ -227,7 +241,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, Kinds> for Told {
         _handle: &QueueHandle<Told>,
     ) {
         if let wl_data_offer::Event::Offer { mime_type } = event {
-            kinds.0.lock().unwrap_or_else(PoisonError::into_inner).push(mime_type);
+            kinds.push(mime_type);
         }
     }
 }
@@ -267,8 +281,7 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
 
 /// The kinds a `wl_data_offer` told.
 fn kinds_of(offer: &wl_data_offer::WlDataOffer) -> Vec<String> {
-    let told = offer.data::<Kinds>();
-    told.map_or_default(|told| told.0.lock().unwrap_or_else(PoisonError::into_inner).clone())
+    offer.data::<Kinds>().map_or_default(Kinds::all)
 }
 
 #[cfg(test)]
@@ -296,11 +309,11 @@ mod tests {
     }
 
     #[test]
-    fn the_serial_of_the_last_input_is_kept_for_the_next_copy() {
+    fn the_serial_of_the_last_press_is_kept_for_the_next_copy() {
         let told = Told::default();
         assert_eq!(locked(&told.data.shared).serial, None);
-        told.note_input(41);
-        told.note_input(42);
-        assert_eq!(locked(&told.data.shared).serial, Some(42));
+        told.note_input(41, Input::Key(30), true);
+        told.note_input(42, Input::Key(30), false);
+        assert_eq!(locked(&told.data.shared).serial, Some(41));
     }
 }

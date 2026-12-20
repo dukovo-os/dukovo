@@ -21,7 +21,8 @@
 //! The parts: `window` (a window's objects and scale), `present` (its
 //! buffers and commits, on the render thread's own event queue once the
 //! render thread takes them), `access` (its tree for the screen reader),
-//! `seat` (the keyboard), `pointer` and `clipboard`. When
+//! `seat` (the keyboard), `pointer`, `clipboard`, `primary` (the
+//! primary selection beside it) and `text_input` (the input method). When
 //! a window shows nothing or the wrong thing, look at the protocol
 //! messages first: `WAYLAND_DEBUG=1` prints them.
 
@@ -29,7 +30,9 @@ mod access;
 mod clipboard;
 mod pointer;
 mod present;
+mod primary;
 mod seat;
+mod text_input;
 mod window;
 
 use std::cell::Cell;
@@ -67,7 +70,7 @@ use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
     Clipboard, CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError,
-    Presenter, Scheme, Shortcut, Size, Subpixel, Why, WindowId, WindowOptions,
+    Presenter, Scheme, Shortcut, Size, Subpixel, TextInputState, Why, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -107,6 +110,8 @@ struct Told {
     input_times: Option<zwp_input_timestamps_manager_v1::ZwpInputTimestampsManagerV1>,
     cursor_shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
     data: clipboard::Data,
+    primary: primary::Data,
+    text_input: text_input::TextInput,
     /// The number and version of the globals of Dukovo's own that a
     /// window asks for its object of.
     frame_clocks: Option<Global>,
@@ -184,6 +189,8 @@ impl Wayland {
         let mut told = Told { registry: Some(registry), presenting: true, ..Told::default() };
         queue.roundtrip(&mut told).map_err(dispatching)?;
         told.data.open(told.seat.as_ref(), &queue.handle());
+        told.primary.open(told.seat.as_ref(), &queue.handle());
+        told.text_input.open(told.seat.as_ref(), &queue.handle());
         let (_, _, shm) = told.windowing()?;
         let shm = shm.clone();
         // The presentation's clock is said in answer to its binding.
@@ -419,6 +426,7 @@ impl Platform for Wayland {
         if self.told.pointer.over == Some(window) {
             self.told.pointer.over = None;
         }
+        self.told.text_input.forget(window);
         self.told.close_window(window);
     }
 
@@ -449,6 +457,18 @@ impl Platform for Wayland {
 
     fn clipboard(&self) -> Arc<dyn Clipboard> {
         self.told.data.handle(&self.connection)
+    }
+
+    fn primary_selection(&self) -> Option<Arc<dyn Clipboard>> {
+        self.told.primary.handle(&self.connection)
+    }
+
+    fn set_text_input(
+        &mut self,
+        window: WindowId,
+        state: Option<&TextInputState>,
+    ) -> Result<(), PlatformError> {
+        self.told.set_text_input(window, state)
     }
 
     fn propose_shortcut(
@@ -579,6 +599,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "wl_data_device_manager" => {
                 let version = version.min(clipboard::MANAGER_VERSION);
                 told.data.manager = Some(registry.bind(name, version, handle, ()));
+            }
+            "zwp_primary_selection_device_manager_v1" => {
+                told.primary.manager = Some(registry.bind(name, 1, handle, ()));
+            }
+            // Version 2 only moves where the cursor rectangle applies.
+            "zwp_text_input_manager_v3" => {
+                told.text_input.manager = Some(registry.bind(name, 1, handle, ()));
             }
             "dukovo_frame_clock_manager_v1" => told.frame_clocks = Some((name, version)),
             "dukovo_accessibility_manager_v1" => told.accessibility = Some((name, version)),

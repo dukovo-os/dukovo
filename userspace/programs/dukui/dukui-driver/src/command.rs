@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use input::abi::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
-use window_protocols::client::{NotSent, TestInput, WindowsSaid};
+use window_protocols::client::{NotSent, TestInput, TextInputSaid, WindowsSaid};
 use window_protocols::test_input::Axis;
 
 use crate::driver::{Driver, Error};
@@ -38,6 +38,16 @@ pub enum Button {
 }
 
 impl Button {
+    /// The button `name` names, as `click` spells it.
+    fn named(name: &str) -> Option<Button> {
+        match name {
+            "left" => Some(Button::Left),
+            "right" => Some(Button::Right),
+            "middle" => Some(Button::Middle),
+            _ => None,
+        }
+    }
+
     /// The evdev code of the button.
     pub const fn code(self) -> u16 {
         match self {
@@ -73,6 +83,8 @@ pub enum Command {
     /// Move the pointer to the middle of the first node of a role and a
     /// name, and click it.
     ClickOn {
+        /// The button to click with.
+        button: Button,
         /// The role, as the tree spells it.
         role: String,
         /// The name, whole.
@@ -82,6 +94,24 @@ pub enum Command {
     Keys(Vec<Chord>),
     /// Type the text with the person's layout.
     Type(String),
+    /// Play an input method that composes text in the window that has the
+    /// keyboard.
+    Compose(String),
+    /// Play an input method that commits text there.
+    Commit(String),
+    /// Play an input method that deletes text around the cursor there.
+    DeleteAround {
+        /// The bytes to delete before the cursor.
+        before: u32,
+        /// The bytes to delete after it.
+        after: u32,
+    },
+    /// Say what the window that has the keyboard last told of its text
+    /// input, waiting for it that long if it has enabled none.
+    TextInput {
+        /// How long to wait for a text input to be enabled.
+        patience: Duration,
+    },
     /// Move the pointer to a place of the desktop.
     Pointer {
         /// Logical pixels from the left edge of the first screen.
@@ -112,6 +142,13 @@ fn number<T: std::str::FromStr>(word: &str, what: &str) -> Result<T, String> {
     word.parse().map_err(|_| format!("`{word}` is not a number for {what}"))
 }
 
+/// The time `word` is in seconds, for a wait.
+fn patience(word: &str) -> Result<Duration, String> {
+    let seconds = number::<f64>(word, "the seconds")?.max(0.0);
+    Duration::try_from_secs_f64(seconds)
+        .map_err(|_| format!("`{word}` is more seconds than a wait can last"))
+}
+
 impl Command {
     /// The command `words` ask for, the program's own name left out.
     ///
@@ -127,10 +164,7 @@ impl Command {
                 Ok(Command::Wait { app_id: (*app_id).to_owned(), patience: PATIENCE })
             }
             ["wait", app_id, seconds] => {
-                let patience = number::<f64>(seconds, "the seconds")?.max(0.0);
-                let patience = Duration::try_from_secs_f64(patience)
-                    .map_err(|_| format!("`{seconds}` is more seconds than a wait can last"))?;
-                Ok(Command::Wait { app_id: (*app_id).to_owned(), patience })
+                Ok(Command::Wait { app_id: (*app_id).to_owned(), patience: patience(seconds)? })
             }
             ["find"] | ["find", _] => Err("`find` needs a role and a name".to_owned()),
             ["find", role, name @ ..] => {
@@ -144,20 +178,23 @@ impl Command {
             }
             ["type"] => Err("`type` needs the text to type".to_owned()),
             ["type", text @ ..] => Ok(Command::Type(text.join(" "))),
+            ["compose"] => Err("`compose` needs the text to compose".to_owned()),
+            ["compose", text @ ..] => Ok(Command::Compose(text.join(" "))),
+            ["commit"] => Err("`commit` needs the text to commit".to_owned()),
+            ["commit", text @ ..] => Ok(Command::Commit(text.join(" "))),
+            ["delete-around", before, after] => Ok(Command::DeleteAround {
+                before: number(before, "the bytes before the cursor")?,
+                after: number(after, "the bytes after the cursor")?,
+            }),
+            ["text-input"] => Ok(Command::TextInput { patience: Duration::ZERO }),
+            ["text-input", "wait", seconds] => {
+                Ok(Command::TextInput { patience: patience(seconds)? })
+            }
             ["pointer", x, y] => Ok(Command::Pointer {
                 x: number(x, "the pointer's x")?,
                 y: number(y, "the pointer's y")?,
             }),
-            ["click"] => Ok(Command::Click(Button::Left)),
-            ["click", button] => Ok(Command::Click(match *button {
-                "left" => Button::Left,
-                "right" => Button::Right,
-                "middle" => Button::Middle,
-                other => return Err(format!("`{other}` is not a button: left, right or middle")),
-            })),
-            ["click", role, name @ ..] => {
-                Ok(Command::ClickOn { role: (*role).to_owned(), name: name.join(" ") })
-            }
+            ["click", rest @ ..] => click(rest),
             ["scroll", direction] => scroll(direction, "1"),
             ["scroll", direction, clicks] => scroll(direction, clicks),
             ["tell", name, line @ ..] if !line.is_empty() => {
@@ -166,6 +203,33 @@ impl Command {
             ["tell", ..] => Err("`tell` needs a window's name and a line".to_owned()),
             [other, ..] => Err(format!("`{other}` is not a command, or lacks its arguments")),
         }
+    }
+}
+
+/// The click `words`, which follow `click`, ask for: a button of the
+/// pointer alone, or a role and a name with the button to click them with
+/// before them if it is not the left one.
+fn click(words: &[&str]) -> Result<Command, String> {
+    match words {
+        [] => Ok(Command::Click(Button::Left)),
+        [button] => Button::named(button)
+            .map(Command::Click)
+            .ok_or_else(|| format!("`{button}` is not a button: left, right or middle")),
+        [button, target @ ..] if let Some(button) = Button::named(button) => {
+            click_on_node(button, target)
+        }
+        target => click_on_node(Button::Left, target),
+    }
+}
+
+/// The click with `button` on the node of the role and the name `target`
+/// gives.
+fn click_on_node(button: Button, target: &[&str]) -> Result<Command, String> {
+    match target {
+        [role, name @ ..] if !name.is_empty() => {
+            Ok(Command::ClickOn { button, role: (*role).to_owned(), name: name.join(" ") })
+        }
+        _ => Err("`click` on a node needs a role and a name".to_owned()),
     }
 }
 
@@ -250,7 +314,7 @@ pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
             let line = focus_line(&mut connect()?)?;
             writeln!(out, "{line}").map_err(|e| e.to_string())
         }
-        Command::ClickOn { role, name } => click_on(&mut connect()?, &role, &name),
+        Command::ClickOn { button, role, name } => click_on(&mut connect()?, button, &role, &name),
         Command::Keys(chords) => send(&mut connect()?, |input| {
             chords
                 .iter()
@@ -258,12 +322,17 @@ pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
                 .try_for_each(|(code, down)| input.key(code.into(), down))
         }),
         Command::Type(text) => send(&mut connect()?, |input| input.type_text(&text)),
+        Command::Compose(text) => send_text(&mut connect()?, |input| input.compose(&text, -1, -1)),
+        Command::Commit(text) => send_text(&mut connect()?, |input| input.commit(&text)),
+        Command::DeleteAround { before, after } => {
+            send_text(&mut connect()?, |input| input.delete_around(before, after))
+        }
+        Command::TextInput { patience } => {
+            let line = text_input_line(&mut connect()?, patience)?;
+            writeln!(out, "{line}").map_err(|e| e.to_string())
+        }
         Command::Pointer { x, y } => send(&mut connect()?, |input| input.pointer_to(x, y)),
-        Command::Click(button) => send(&mut connect()?, |input| {
-            input
-                .button(button.code().into(), true)
-                .and_then(|()| input.button(button.code().into(), false))
-        }),
+        Command::Click(button) => send(&mut connect()?, |input| press_and_release(input, button)),
         Command::Scroll { axis, clicks } => {
             send(&mut connect()?, |input| input.scroll(axis, clicks))
         }
@@ -313,12 +382,12 @@ pub fn focus_line(driver: &mut Driver) -> Result<String, String> {
 }
 
 /// Moves the pointer to the middle of the first node of `role` and
-/// `name` in the trees of the windows, and clicks the left button.
+/// `name` in the trees of the windows, and clicks `button`.
 ///
 /// # Errors
 ///
 /// When a tree cannot be had, or no node matches.
-pub fn click_on(driver: &mut Driver, role: &str, name: &str) -> Result<(), String> {
+pub fn click_on(driver: &mut Driver, button: Button, role: &str, name: &str) -> Result<(), String> {
     let found = found_in_windows(driver, role, name)?;
     let Some(((left, top), first)) = found.first() else {
         return Err(none_found(role, name));
@@ -326,9 +395,41 @@ pub fn click_on(driver: &mut Driver, role: &str, name: &str) -> Result<(), Strin
     let (x, y) = first.center();
     send(driver, |input| {
         input.pointer_to(f64::from(*left) + x, f64::from(*top) + y)?;
-        input.button(BTN_LEFT.into(), true)?;
-        input.button(BTN_LEFT.into(), false)
+        press_and_release(input, button)
     })
+}
+
+/// Presses `button` and lets it go, where the pointer is.
+fn press_and_release(input: &TestInput, button: Button) -> Result<(), NotSent> {
+    input.button(button.code().into(), true)?;
+    input.button(button.code().into(), false)
+}
+
+/// The line `text-input` says: the content purpose and hints of the text
+/// input, the cursor's place in bytes and the text around it, written as
+/// Rust writes a string, so that it stays on the line. The window that has
+/// the keyboard is waited for `patience` to enable a text input.
+///
+/// # Errors
+///
+/// When the window server is gone, or no text input was enabled in time.
+pub fn text_input_line(driver: &mut Driver, patience: Duration) -> Result<String, String> {
+    let said = driver.wait_for_text_input(patience).map_err(|why| why.to_string())?;
+    let said = said.ok_or_else(|| {
+        format!(
+            "no text input of the window that has the keyboard was enabled within {} seconds",
+            patience.as_secs_f64()
+        )
+    })?;
+    Ok(text_input_said(&said))
+}
+
+/// `said` as the line `text-input` says.
+fn text_input_said(said: &TextInputSaid) -> String {
+    format!(
+        "text-input purpose {} hints {} cursor {} text {:?}",
+        said.purpose, said.hints, said.cursor, said.surrounding
+    )
 }
 
 /// Each node of a role and a name in the trees of the windows, in the
@@ -357,6 +458,16 @@ fn send(
     how: impl FnOnce(&TestInput) -> Result<(), NotSent>,
 ) -> Result<(), String> {
     how(driver.input()).map_err(|why| Error::from(why).to_string())?;
+    driver.finish().map_err(|why| why.to_string())
+}
+
+/// Sends what `how` has the input method send, and has the window server
+/// answer for it.
+fn send_text(
+    driver: &mut Driver,
+    how: impl FnOnce(&TestInput) -> Result<(), NotSent>,
+) -> Result<(), String> {
+    how(driver.input()).map_err(|why| Error::of_text_input(why).to_string())?;
     driver.finish().map_err(|why| why.to_string())
 }
 
@@ -463,10 +574,78 @@ mod tests {
     fn find_and_click_take_a_role_and_a_name_of_the_words_after_it() {
         let find = Command::Find { role: "button".into(), name: "Save as".into() };
         assert_eq!(parsed("find button Save as").unwrap(), find);
-        let click = Command::ClickOn { role: "heading".into(), name: "Notes".into() };
+        let click =
+            Command::ClickOn { button: Button::Left, role: "heading".into(), name: "Notes".into() };
         assert_eq!(parsed("click heading Notes").unwrap(), click);
         assert!(parsed("find button").unwrap_err().contains("a role and a name"));
         assert!(parsed("find").is_err());
+    }
+
+    #[test]
+    fn a_button_before_the_role_and_name_is_the_button_the_click_is_made_with() {
+        let middle = Command::ClickOn {
+            button: Button::Middle,
+            role: "field".into(),
+            name: "Notes and more".into(),
+        };
+        assert_eq!(parsed("click middle field Notes and more").unwrap(), middle);
+        let right =
+            Command::ClickOn { button: Button::Right, role: "button".into(), name: "Save".into() };
+        assert_eq!(parsed("click right button Save").unwrap(), right);
+        assert!(parsed("click middle field").unwrap_err().contains("a role and a name"));
+    }
+
+    #[test]
+    fn the_input_method_s_words_are_joined_into_one_text_with_single_spaces() {
+        assert_eq!(parsed("compose に ほ").unwrap(), Command::Compose("に ほ".into()));
+        assert_eq!(parsed("commit 日本").unwrap(), Command::Commit("日本".into()));
+        assert!(parsed("compose").unwrap_err().contains("text to compose"));
+        assert!(parsed("commit").unwrap_err().contains("text to commit"));
+    }
+
+    #[test]
+    fn delete_around_takes_the_bytes_before_and_after_the_cursor() {
+        assert_eq!(
+            parsed("delete-around 3 0").unwrap(),
+            Command::DeleteAround { before: 3, after: 0 }
+        );
+        assert!(parsed("delete-around 3").is_err());
+        assert!(parsed("delete-around three 0").unwrap_err().contains("`three`"));
+        assert!(parsed("delete-around -1 0").unwrap_err().contains("`-1` is not a number"));
+    }
+
+    #[test]
+    fn text_input_waits_for_no_time_unless_it_is_given_seconds() {
+        assert_eq!(parsed("text-input").unwrap(), Command::TextInput { patience: Duration::ZERO });
+        assert_eq!(
+            parsed("text-input wait 2.5").unwrap(),
+            Command::TextInput { patience: Duration::from_millis(2500) }
+        );
+        assert!(parsed("text-input wait").is_err());
+        assert!(parsed("text-input wait soon").unwrap_err().contains("`soon` is not a number"));
+        assert!(parsed("text-input wait 1e30").unwrap_err().contains("more seconds"));
+        assert!(parsed("text-input now").is_err());
+    }
+
+    #[test]
+    fn the_text_input_is_said_on_one_line_whatever_the_text_holds() {
+        let said = TextInputSaid {
+            enabled: true,
+            purpose: 0,
+            hints: 5,
+            surrounding: "café\n\"日\"".into(),
+            cursor: 5,
+        };
+        assert_eq!(
+            text_input_said(&said),
+            "text-input purpose 0 hints 5 cursor 5 text \"café\\n\\\"日\\\"\""
+        );
+    }
+
+    #[test]
+    fn a_window_server_before_text_input_is_said_to_have_none() {
+        assert!(matches!(Error::of_text_input(NotSent::Older), Error::NoTextInput));
+        assert!(matches!(Error::from(NotSent::Older), Error::NoTrees));
     }
 
     #[test]

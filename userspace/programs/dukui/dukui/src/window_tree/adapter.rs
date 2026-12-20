@@ -9,9 +9,10 @@
 //! node keeps the number its widget took while the widget lives, and a
 //! text's lines are text runs within it, numbered from it ([`run_id`]),
 //! at most 255 characters each, as AccessKit counts a run's words in
-//! bytes. The first update after a reader begins to listen holds the
-//! whole tree; each later one the nodes that differ from those sent, and
-//! there is none when nothing does. A command an element offers is a
+//! bytes, and a text control's selection runs between two places in
+//! those runs. The first update after a reader begins to listen holds
+//! the whole tree; each later one the nodes that differ from those sent,
+//! and there is none when nothing does. A command an element offers is a
 //! custom action, numbered in the window's own list of command IDs.
 //!
 //! The reader's requests come back by the numbers this gave: the window
@@ -26,9 +27,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use accesskit::{
-    Action as Asks, CustomAction, HasPopup, Invalid, NodeId, Role as Kit, TextSelection, Toggled,
-    TreeId, TreeInfo, TreeUpdate,
+    Action as Asks, CustomAction, HasPopup, Invalid, NodeId, Role as Kit, TextPosition,
+    TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
+
+use dukui_text::edit::is_break;
 
 use super::access::{AccessNode, Numbers};
 use super::env::Env;
@@ -177,19 +180,39 @@ impl Adapter {
         let mut kit = self.kit_node(node, env);
         let mut start = 0;
         let mut index = 0;
+        let mut sent_runs = Vec::new();
         for run in node.node.text_runs() {
-            let pieces = run_pieces(run);
+            let mut pieces = run_pieces(run);
+            // A run of no characters after others is the last line of a
+            // text that ends with a line break: one piece with none gives
+            // the caret a place on it. A wholly empty text has no lines.
+            if pieces.is_empty() && start > 0 {
+                pieces.push(Piece { start: 0, end: 0, lengths: Vec::new() });
+            }
             let count = pieces.len();
             for (at, piece) in pieces.into_iter().enumerate() {
                 let run_node = run_node(run, &piece, (index, at, count), node.id);
                 let run_id = run_id(node.id, index);
                 kit.push_child(run_id);
                 let lengths = run_node.character_lengths().to_vec();
+                let breaks = at + 1 == count && run.text.ends_with(is_break);
+                sent_runs.push(Sent {
+                    id: run_id,
+                    start: start + piece.start,
+                    lengths: lengths.clone(),
+                    breaks,
+                });
                 self.runs.insert(run_id, Run { owner: id, start: start + piece.start, lengths });
                 built.push((run_id, run_node));
                 index += 1;
             }
             start += run.text.len();
+        }
+        if let Some((anchor, head)) = node.node.text_selection()
+            && let (Some(anchor), Some(focus)) =
+                (position(&sent_runs, anchor), position(&sent_runs, head))
+        {
+            kit.set_text_selection(TextSelection { anchor, focus });
         }
         for child in &node.children {
             kit.push_child(NodeId(child.id.into()));
@@ -206,7 +229,11 @@ impl Adapter {
         let written = &node.node;
         // `describe` gives only nodes with a role.
         let role = written.role().unwrap_or(Role::Group);
-        let mut kit = accesskit::Node::new(kit_role(role));
+        let kind = match role {
+            Role::TextField if written.is_multiline() => Kit::MultilineTextInput,
+            role => kit_role(role),
+        };
+        let mut kit = accesskit::Node::new(kind);
         match role {
             Role::ToggleButton
             | Role::CheckBox
@@ -224,6 +251,9 @@ impl Adapter {
             kit.set_label(parts.join(", "));
         } else if let Some(words) = written.badge_words() {
             kit.set_label(env.text(words));
+        }
+        if let Some(label) = written.labelled_by() {
+            kit.set_labelled_by(vec![NodeId(label.into())]);
         }
         if let Some(description) = written.description() {
             kit.set_description(env.text(description));
@@ -356,6 +386,9 @@ fn set_states(kit: &mut accesskit::Node, written: &crate::access::Node) {
     if written.has_state(State::Busy) {
         kit.set_busy();
     }
+    if written.has_state(State::ReadOnly) {
+        kit.set_read_only();
+    }
 }
 
 /// A piece of a text run: its bytes, and how many each of its characters
@@ -364,6 +397,35 @@ struct Piece {
     start: usize,
     end: usize,
     lengths: Vec<u8>,
+}
+
+/// A run as sent: its ID, where it starts in the node's text, how many
+/// bytes each of its characters has, and whether it ends with a line
+/// break.
+struct Sent {
+    id: NodeId,
+    start: usize,
+    lengths: Vec<u8>,
+    breaks: bool,
+}
+
+/// Where the byte `offset` of a node's text is among `runs`, its runs as
+/// sent: in the first run that holds it, its end included, so a caret at
+/// the end of a line a paragraph wraps to stays on that line; but past a
+/// line break, in the line after it, which an empty paragraph's line may
+/// be. None past the text's end or inside a character.
+fn position(runs: &[Sent], offset: usize) -> Option<TextPosition> {
+    runs.iter().find_map(|run| {
+        let mut at = run.start;
+        for (character_index, length) in run.lengths.iter().enumerate() {
+            if at == offset {
+                return Some(TextPosition { node: run.id, character_index });
+            }
+            at += usize::from(*length);
+        }
+        (at == offset && !run.breaks)
+            .then_some(TextPosition { node: run.id, character_index: run.lengths.len() })
+    })
 }
 
 /// `run` cut into pieces of at most [`RUN_CHARACTERS_MOST`] characters.

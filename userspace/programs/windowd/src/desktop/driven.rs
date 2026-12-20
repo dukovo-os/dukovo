@@ -65,6 +65,13 @@ where
                 Input::Scroll { axis: Axis::Horizontal, clicks } => {
                     self.wheel(now, 0, notches(clicks));
                 }
+                Input::Compose { text, begin, end } => {
+                    self.shell.text_input.preedit(&text, begin, end);
+                }
+                Input::Commit(text) => self.shell.text_input.commit_text(&text),
+                Input::DeleteAround { before, after } => {
+                    self.shell.text_input.delete_around(before, after);
+                }
             }
         }
     }

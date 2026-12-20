@@ -8,13 +8,16 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::time::Duration;
 
 use dukui_platform::CursorShape;
 use dukui_render::color::Color;
 use dukui_text::Shaper;
 use dukui_tokens::Token;
 
-use crate::element::Act;
+use crate::Text;
+use crate::clipboard::ClipboardData;
+use crate::element::{Act, RunMark};
 use crate::layout::{Align, Gap, Point, Rect, Size, Space};
 use crate::modifiers::Modifiers;
 use crate::reconcile::Retained;
@@ -53,6 +56,8 @@ pub(crate) struct BuildCx<'a> {
 /// What a widget taking a later view's element says changed.
 pub(crate) struct UpdateCx<'a> {
     pub(crate) dirty: &'a mut Dirty,
+    /// What the update asks of the window beyond a new look.
+    pub(crate) effects: &'a mut Vec<Effect>,
     /// What the window's widgets read, for a control that reads its
     /// command's label and state as its element changes.
     pub(crate) env: &'a Env,
@@ -73,6 +78,13 @@ impl UpdateCx<'_> {
     /// It looks different, and is the same size.
     pub(crate) fn repaint(&mut self) {
         self.dirty.paint = true;
+    }
+
+    /// Has the screen reader say `text`, politely: what a new view shows
+    /// that a person who cannot see it would miss, such as the error a
+    /// field gains.
+    pub(crate) fn announce(&mut self, text: impl Into<Text>) {
+        self.effects.push(Effect::Announce(text.into()));
     }
 }
 
@@ -280,6 +292,28 @@ impl PaintCx<'_> {
     }
 }
 
+/// What a widget's event asks of the window beyond its commands, which
+/// the window's host carries out after the event: a text control's
+/// clipboard, its primary selection and what it has the reader say, and
+/// the end of a list row's renaming.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Effect {
+    /// Put this on the clipboard, as the person's copy or cut.
+    Copy(ClipboardData),
+    /// Read the clipboard's text, which comes back to the widget as
+    /// [`Event::Pasted`](crate::widget::Event::Pasted).
+    Paste,
+    /// Offer this as the primary selection, which a middle click pastes
+    /// in another program; none takes the offer back.
+    PrimarySelection(Option<String>),
+    /// Have the screen reader say this, politely.
+    Announce(Text),
+    /// The field of a list row being renamed ended: with the text the
+    /// person gave, which the list sends to the app, or with none when
+    /// they kept the name or dropped the draft (`.edit_row`).
+    Renamed(Option<String>),
+}
+
 /// What a widget handling an event may do.
 pub(crate) struct EventCx<'a> {
     /// The widget's size, from the top-left corner its event's positions
@@ -287,13 +321,17 @@ pub(crate) struct EventCx<'a> {
     pub(crate) size: Size,
     pub(crate) direction: Direction,
     pub(crate) sent: &'a mut Vec<Act>,
+    pub(crate) effects: &'a mut Vec<Effect>,
     pub(crate) dirty: &'a mut Dirty,
     pub(crate) cursor: &'a mut Option<CursorShape>,
+    /// The app's clock, from the time the app started.
+    pub(crate) now: Duration,
     /// Whether the person reduces motion.
     pub(crate) reduce_motion: bool,
-    /// The child that holds the widget the event was meant for, when the
-    /// event comes up to this widget from inside it.
-    pub(crate) from: Option<usize>,
+    /// The path, from this widget's children down, of the widget the
+    /// event was meant for, when the event comes up to this widget from
+    /// inside it.
+    pub(crate) below: &'a [usize],
 }
 
 impl EventCx<'_> {
@@ -316,6 +354,51 @@ impl EventCx<'_> {
         self.sent.push(Act { edit: true, ..act });
     }
 
+    /// Sends `act`'s command as [`EventCx::send`] does, as the person's
+    /// edit of the text the widget shows, which `mark` says the editing
+    /// core made: the edits of one run of typing, deleting or composing
+    /// in the widget make one undo step, named by the kind of the edit
+    /// that began it (section 9.10).
+    pub(crate) fn send_text_edit(&mut self, act: Act, mark: RunMark) {
+        self.sent.push(Act { edit: true, run: Some(mark), ..act });
+    }
+
+    /// Puts `data` on the clipboard, as the person's copy or cut. It is
+    /// carried out only when the person's own input a moment before led
+    /// to it, as windowd asks of every copy.
+    pub(crate) fn copy(&mut self, data: ClipboardData) {
+        self.effects.push(Effect::Copy(data));
+    }
+
+    /// Asks for the clipboard's text, which comes back to this widget as
+    /// [`Event::Pasted`](crate::widget::Event::Pasted) once it is read:
+    /// the program that holds the clipboard may be slow, so it is read
+    /// off the UI thread. It is read only when the person's own input a
+    /// moment before led to it, and nothing comes back when it is not or
+    /// when the clipboard holds no text.
+    pub(crate) fn paste(&mut self) {
+        self.effects.push(Effect::Paste);
+    }
+
+    /// Offers `text`, the person's selection, as the primary selection,
+    /// which a middle click pastes, or takes the offer back with `None`.
+    /// A field that holds a secret never offers its text.
+    pub(crate) fn set_primary_selection(&mut self, text: Option<String>) {
+        self.effects.push(Effect::PrimarySelection(text));
+    }
+
+    /// Has the screen reader say `text`, politely: what an edit did that
+    /// does not show where the person's reader is, such as "Copied".
+    pub(crate) fn announce(&mut self, text: impl Into<Text>) {
+        self.effects.push(Effect::Announce(text.into()));
+    }
+
+    /// The app's clock when the event came, from the time the app
+    /// started: what the editing core times a pause in typing by.
+    pub(crate) fn now(&self) -> Duration {
+        self.now
+    }
+
     /// The widget's size, from the top-left corner its event's positions
     /// are measured from.
     pub(crate) fn size(&self) -> Size {
@@ -331,7 +414,20 @@ impl EventCx<'_> {
     /// widget the event was meant for, as a screen reader's action on a
     /// list's row reaches the list. None when it was meant for this widget.
     pub(crate) fn via_child(&self) -> Option<usize> {
-        self.from
+        self.below.first().copied()
+    }
+
+    /// The path, from this widget's children down, of the widget the event
+    /// was meant for, as the text a press on a list's row landed on: empty
+    /// when it was meant for this widget.
+    pub(crate) fn via(&self) -> &[usize] {
+        self.below
+    }
+
+    /// Ends the renaming of the list row whose field this is, with the
+    /// text to rename it to, or none to keep its name.
+    pub(crate) fn renamed(&mut self, text: Option<String>) {
+        self.effects.push(Effect::Renamed(text));
     }
 
     /// Whether the person reduces motion: a scroll stops at its ends
@@ -348,6 +444,11 @@ impl EventCx<'_> {
     /// It looks different.
     pub(crate) fn repaint(&mut self) {
         self.dirty.paint = true;
+    }
+
+    /// Its node of the accessibility tree changed.
+    pub(crate) fn accessibility_changed(&mut self) {
+        self.dirty.access = true;
     }
 }
 

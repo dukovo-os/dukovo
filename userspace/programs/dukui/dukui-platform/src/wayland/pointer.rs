@@ -36,6 +36,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 use wayland_protocols::wp::input_timestamps::zv1::client::zwp_input_timestamps_v1;
 
 use super::Told;
+use super::primary::Input;
 use crate::{Button, CursorShape, Event, PointerEvent, PointerKind, ScrollPhase, WindowId};
 
 /// The codes of a pointer's buttons, as the input layer numbers them
@@ -253,6 +254,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
                 (PointerKind::Enter, told.pointer.last)
             }
             wl_pointer::Event::Leave { .. } => {
+                told.primary.pointer_left();
                 let event = told.pointed(PointerKind::Leave, told.pointer.last);
                 told.pointer.over = None;
                 told.events.extend(event);
@@ -264,9 +266,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
             }
             wl_pointer::Event::Button { serial, time, button, state } => {
                 let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
-                if pressed {
-                    told.note_input(serial);
-                }
+                told.note_input(serial, Input::Button(button), pressed);
                 let kind = PointerKind::Button { button: button_of(button), pressed };
                 (kind, told.pointer.time_of(time))
             }

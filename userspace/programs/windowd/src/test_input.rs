@@ -28,6 +28,13 @@
 //! it, and answered when the desktop next settles; a test that gives up
 //! waiting and goes takes its requests with it.
 //!
+//! Version 3 lets a test play an input method for the window that has
+//! the keyboard ([`Input::Compose`], [`Input::Commit`],
+//! [`Input::DeleteAround`]), which the desktop hands to the text input
+//! the window's program enabled ([`crate::text_input`]), and tells it
+//! what that program last committed of the text input
+//! (`text_input_state`): when it binds, and whenever that changes.
+//!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
@@ -41,11 +48,14 @@ use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
-use window_protocols::test_input::{Axis, PART_MOST, TEST_INPUT, TEXT_MOST, event, request};
+use window_protocols::test_input::{
+    Axis, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST, event, request,
+};
 
 use crate::access::Accessible;
 use crate::clients::{Kind, Peer};
 use crate::shell::{Shell, app_of};
+use crate::text_input::{Field, TextInput};
 use crate::windows::{Framed, Windows};
 
 /// What a test asked the desktop's input to do.
@@ -61,6 +71,12 @@ pub enum Input {
     Button { code: u16, pressed: bool },
     /// A wheel turns.
     Scroll { axis: Axis, clicks: i32 },
+    /// An input method composes text for the window with the keyboard.
+    Compose { text: String, begin: i32, end: i32 },
+    /// An input method inserts text there.
+    Commit(String),
+    /// An input method deletes text around the cursor there.
+    DeleteAround { before: u32, after: u32 },
 }
 
 /// A window a test was told of, and what it was told.
@@ -115,6 +131,22 @@ fn text(text: &str) -> Argument<ObjectId, RawFd> {
     // A zero byte ends a string of the protocol's.
     let whole: Vec<u8> = text.as_bytes()[..end].iter().copied().filter(|&byte| byte != 0).collect();
     Argument::Str(Some(Box::new(CString::new(whole).unwrap_or_default())))
+}
+
+/// The text around a field's cursor as `text_input_state` carries it,
+/// with the cursor's place in it: at most [`TEXT_MOST`] bytes of `text`
+/// around byte `cursor`, cut between characters, and as many as there
+/// are when the cursor is near an end. The text came in a string of the
+/// protocol's, so it holds no zero byte.
+fn around_cursor(text: &str, cursor: i32) -> (Argument<ObjectId, RawFd>, i32) {
+    let at = text.floor_char_boundary(usize::try_from(cursor).unwrap_or(0));
+    let centered = at.saturating_sub(TEXT_MOST / 2);
+    let from = text.ceil_char_boundary(centered.min(text.len().saturating_sub(TEXT_MOST)));
+    let to = text.floor_char_boundary(text.len().min(from + TEXT_MOST));
+    let cut = CString::new(&text[from..to]).unwrap_or_default();
+    // The place is within TEXT_MOST bytes.
+    let cursor = i32::try_from(at.clamp(from, to) - from).unwrap_or(0);
+    (Argument::Str(Some(Box::new(cut))), cursor)
 }
 
 /// The evdev code and the state of a key or a button, if `code` is a
@@ -256,10 +288,40 @@ impl TestInput {
         }
     }
 
+    /// Tells `object` what the program with the keyboard last committed
+    /// of its text input, which is `field`, or nothing if it enabled
+    /// none. An object of version 2 knows no such event.
+    fn tell_text_input(&self, object: &ObjectId, field: Option<&Field>) {
+        let info = self.display.backend_handle().object_info(object.clone());
+        if info.is_ok_and(|info| info.version < TEXT_INPUT_SINCE) {
+            return;
+        }
+        let none = Field::default();
+        let enabled = u32::from(field.is_some());
+        let field = field.unwrap_or(&none);
+        let (surrounding, cursor) = around_cursor(&field.surrounding, field.cursor);
+        let args = [
+            Argument::Uint(enabled),
+            Argument::Uint(field.purpose),
+            Argument::Uint(field.hints),
+            surrounding,
+            Argument::Int(cursor),
+        ];
+        self.send(object, event::TEXT_INPUT_STATE, args);
+    }
+
     /// Takes in the windows of `windows`, `active` being the one with
     /// the keyboard, and tells each test what changed since the last
-    /// time: every window to a test that was told nothing yet.
-    pub fn settle(&mut self, windows: &Windows, active: Option<&Window>) {
+    /// time: every window to a test that was told nothing yet. What
+    /// `text_input` holds for the window with the keyboard is told when
+    /// it changed.
+    pub fn settle(
+        &mut self,
+        windows: &Windows,
+        active: Option<&Window>,
+        text_input: &mut TextInput,
+    ) {
+        let text_changed = text_input.take_changed();
         // With no test bound there is no one to tell, and the first to
         // bind is told of every window then.
         if self.objects.is_empty() {
@@ -297,11 +359,16 @@ impl TestInput {
         if core::mem::replace(&mut self.active, has) != has {
             changes.push(Change::Active(has));
         }
+        let field = text_input.focused();
+        let field = field.as_ref();
         for bound in &self.objects {
             if bound.told {
                 if !changes.is_empty() {
                     changes.iter().for_each(|change| self.tell(&bound.object, change));
                     self.send(&bound.object, event::DONE, []);
+                }
+                if text_changed {
+                    self.tell_text_input(&bound.object, field);
                 }
                 continue;
             }
@@ -310,6 +377,7 @@ impl TestInput {
             }
             self.tell(&bound.object, &Change::Active(self.active));
             self.send(&bound.object, event::DONE, []);
+            self.tell_text_input(&bound.object, field);
         }
         for bound in &mut self.objects {
             bound.told = true;
@@ -363,6 +431,20 @@ impl TestInput {
                 };
                 Some(Input::Scroll { axis, clicks })
             }
+            (
+                request::COMPOSE,
+                [Argument::Str(Some(typed)), Argument::Int(begin), Argument::Int(end)],
+            ) => Some(Input::Compose {
+                text: typed.to_string_lossy().into_owned(),
+                begin: *begin,
+                end: *end,
+            }),
+            (request::COMMIT, [Argument::Str(Some(typed))]) => {
+                Some(Input::Commit(typed.to_string_lossy().into_owned()))
+            }
+            (request::DELETE_AROUND, &[Argument::Uint(before), Argument::Uint(after)]) => {
+                Some(Input::DeleteAround { before, after })
+            }
             _ => None,
         };
         self.asked.extend(input.map(|input| (object, input)));
@@ -386,8 +468,8 @@ pub fn offer(display: &DisplayHandle) -> GlobalId {
 /// Tells the tests what the windows are like now.
 pub fn settle(shell: &mut Shell) {
     let active = shell.active().cloned();
-    let Shell { test_input, windows, .. } = shell;
-    test_input.settle(windows, active.as_ref());
+    let Shell { test_input, windows, text_input, .. } = shell;
+    test_input.settle(windows, active.as_ref(), text_input);
 }
 
 /// Asks the program of each window described for its tree while a test

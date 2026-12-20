@@ -42,8 +42,10 @@
 //!   has the keyboard or no node of its tree has the focus.
 //! - `click ROLE NAME...`: moves the pointer to the middle of the first
 //!   node `find` would say, in the order of `windows`, and clicks it with
-//!   the left button. Ends with status 1 if no node matches. `click`
-//!   with a button's name or none, as below, clicks where the pointer is.
+//!   the left button, or with the button named before the role
+//!   (`click middle field Notes`). Ends with status 1 if no node matches.
+//!   `click` with a button's name or none, as below, clicks where the
+//!   pointer is.
 //! - `keys KEY...`: presses each key in turn, down and up. A key is named
 //!   as Linux names it without `KEY_`, in any case (`enter`, `f5`,
 //!   `leftctrl`; `ctrl`, `shift`, `alt` and `super` name the left key of
@@ -57,6 +59,26 @@
 //!   character no key of the layout types, a new line or a tab among
 //!   them, has the window server end the connection, and none of the text
 //!   is typed; `keys` presses Enter and Tab.
+//! - `compose TEXT...`: plays an input method that is composing the text,
+//!   the words joined with single spaces: the window that has the keyboard
+//!   shows it in place, with no cursor of its own, and it is not yet the
+//!   window's text. It reaches only a window whose program enabled a text
+//!   input. Ends with status 1 if the window server's test input is older
+//!   than version 3.
+//! - `commit TEXT...`: plays an input method that commits the text, which
+//!   replaces what was being composed.
+//! - `delete-around BEFORE AFTER`: plays an input method that deletes that
+//!   many bytes of the text before the cursor and after it, as
+//!   text-input-v3 counts them; a count that ends inside a character takes
+//!   the whole character in.
+//! - `text-input [wait SECONDS]`: says what the program of the window that
+//!   has the keyboard last told of its text input, in one line: `text-input
+//!   purpose P hints H cursor C text "TEXT"`, the content purpose and the
+//!   content hints as numbers, the cursor's place in bytes of the text
+//!   around it, and that text as Rust writes a string (`\n` for a new
+//!   line, `\"` for a quote), cut to 512 bytes. With `wait` it waits for
+//!   that many seconds for the program to enable a text input if it has not.
+//!   Ends with status 1, and says so, if none is enabled in time.
 //! - `pointer X Y`: moves the pointer to that place of the desktop, in
 //!   logical pixels from the top left corner of the first screen; a place
 //!   off the screens is the nearest on them.
@@ -87,9 +109,13 @@ usage: dukui-driver windows
        dukui-driver wait APP_ID [SECONDS]
        dukui-driver find ROLE NAME
        dukui-driver focus
-       dukui-driver click ROLE NAME
+       dukui-driver click [left|right|middle] ROLE NAME
        dukui-driver keys KEY...
        dukui-driver type TEXT
+       dukui-driver compose TEXT
+       dukui-driver commit TEXT
+       dukui-driver delete-around BEFORE AFTER
+       dukui-driver text-input [wait SECONDS]
        dukui-driver pointer X Y
        dukui-driver click [left|right|middle]
        dukui-driver scroll up|down|left|right [CLICKS]

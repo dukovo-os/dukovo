@@ -64,6 +64,12 @@ pub(crate) struct Modifiers {
     pub(crate) heading_level: Option<u8>,
     pub(crate) marker: Option<DataColor>,
     pub(crate) tint: Option<DataColor>,
+    /// Whether a form sets the element in by the indent, as a dependent
+    /// option.
+    pub(crate) indent: bool,
+    /// Whether the element is the label of the one after it, for the
+    /// screen reader (a form's label before its control).
+    pub(crate) labels_next: bool,
 }
 
 impl Modifiers {
