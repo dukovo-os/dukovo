@@ -45,7 +45,9 @@ pub const CASE: Case = Case {
     // As a normal boot: Spark starts certd with the other services.
     cmdline: "lockdep",
     cpus: 2,
-    memory: "512M",
+    // authd takes 64 MiB to hash the owner's password, which 512 MiB
+    // holding the test image and a normal boot's services has no room for.
+    memory: "1G",
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,

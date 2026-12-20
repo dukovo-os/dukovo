@@ -163,6 +163,10 @@ const RELEASE: &str = "Dukovo Server";
 /// (kernel/radix/src/panic.rs).
 const PANIC_BANNER: &str = "==================== RADIX KERNEL PANIC";
 
+/// What the kernel's log says as the out-of-memory policy stops a domain
+/// (kernel/radix/src/oom.rs).
+const OUT_OF_MEMORY_STOP: &str = "Out of memory: stopped domain `";
+
 /// Every library of the kernel workspace with host unit tests.
 pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-abi",
@@ -8189,11 +8193,15 @@ fn key_combo(c: char) -> Result<String, String> {
 /// The lines of a failed case's serial log worth printing: its last 15,
 /// or, when the kernel panicked, the whole panic report and the lines
 /// that led to it, so that a failure on CI says what panicked without
-/// the log, which only the job's artifacts keep.
+/// the log, which only the job's artifacts keep. Before them come the
+/// out-of-memory policy's stops from earlier in the log: a service it
+/// stopped early in the boot shows only as a wait that runs out minutes
+/// later.
 fn failure_lines(log: &str) -> Vec<&str> {
     const TAIL: usize = 15;
     const BEFORE: usize = 10;
     const MOST: usize = 100;
+    const MOST_STOPS: usize = 10;
     let lines: Vec<&str> = log.lines().collect();
     // The first report: the replay of one kept from the boot before has
     // the log's prefix in front of each line.
@@ -8202,7 +8210,8 @@ fn failure_lines(log: &str) -> Vec<&str> {
         Some(banner) => banner.saturating_sub(BEFORE),
         None => lines.len().saturating_sub(TAIL),
     };
-    lines[from..lines.len().min(from + MOST)].to_vec()
+    let stops = lines[..from].iter().filter(|line| line.contains(OUT_OF_MEMORY_STOP));
+    stops.take(MOST_STOPS).chain(&lines[from..lines.len().min(from + MOST)]).copied().collect()
 }
 
 pub fn clean_log(raw: &str) -> String {
@@ -13607,6 +13616,15 @@ mod tests {
         let lines = failure_lines(&log);
         assert_eq!((lines.len(), lines[0]), (100, "line 20"));
         assert!(lines[10].starts_with(PANIC_BANNER));
+        // A stop of the out-of-memory policy long before the end comes
+        // first, and one among the last lines only there.
+        let stop = |name: &str| format!("{OUT_OF_MEMORY_STOP}{name}` (service class)\n");
+        let log = format!("{}{}{}{}", stop("authd"), numbered(40), stop("certd"), numbered(3));
+        let lines = failure_lines(&log);
+        assert_eq!(lines.len(), 16);
+        assert!(lines[0].contains("`authd`"), "{lines:?}");
+        assert_eq!(lines[1], "line 29");
+        assert_eq!(lines.iter().filter(|line| line.contains("`certd`")).count(), 1);
     }
 
     #[test]

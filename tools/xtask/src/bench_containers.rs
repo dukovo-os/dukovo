@@ -1268,20 +1268,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // A runtime whose `spec` refuses to write over a config.json, as
-        // runc's does. A shell writes it: a file this process held open
-        // to write could be in a child another test forks meanwhile, and
-        // running it would then fail with ETXTBSY.
+        // runc's does.
         let runtime = dir.join("runtime");
         let script = "#!/bin/sh\n\
              [ -e \"$3/config.json\" ] && { echo 'File config.json exists' >&2; exit 1; }\n\
              echo '{\"process\":{\"args\":[\"sh\"]},\"root\":{\"path\":\"rootfs\"}}' \
              > \"$3/config.json\"\n";
-        let wrote = Command::new("sh")
-            .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", script])
-            .arg(&runtime)
-            .status()
-            .unwrap();
-        assert!(wrote.success());
+        crate::process::write_test_program(&runtime, script);
         let config = || -> serde_json::Value {
             serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap())
                 .unwrap()

@@ -941,8 +941,6 @@ fn check(ctx: &Ctx, url: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     fn words(text: &str) -> Vec<String> {
@@ -1045,8 +1043,7 @@ mod tests {
         let program = dir.join("catalog-repo");
         std::fs::write(incoming.join("ready"), "").unwrap();
         let script = if publishes { "exit 0" } else { "echo refused; exit 1" };
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::process::write_test_program(&program, &format!("#!/bin/sh\n{script}\n"));
         let publish =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/update-server/publish.sh");
         let status = Command::new("sh")

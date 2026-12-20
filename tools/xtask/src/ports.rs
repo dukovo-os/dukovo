@@ -4369,26 +4369,13 @@ mod tests {
         assert_eq!(major_in("LLVM (http://llvm.org/):"), None);
     }
 
-    /// Writes `text` to `path` as an executable file, from a shell rather
-    /// than from this process: a file a test held open to write could be
-    /// in a child another test forks meanwhile, and running it would then
-    /// fail with ETXTBSY.
-    fn write_stand_in(path: &Path, text: &str) {
-        let wrote = Command::new("sh")
-            .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(wrote.success(), "writing {}", path.display());
-    }
-
     /// Stand-ins for LLVM tools in `dir`, each printing `version` as its
     /// `--version` does, and a search of `dir` alone for them.
     fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
         std::fs::create_dir_all(dir).unwrap();
         for (name, version) in tools {
             let script = format!("#!/bin/sh\necho 'LLVM (http://llvm.org/):'\necho '{version}'\n");
-            write_stand_in(&dir.join(name), &script);
+            crate::process::write_test_program(&dir.join(name), &script);
         }
         let dir = dir.to_path_buf();
         move |name| Some(dir.join(name)).filter(|path| path.is_file())
@@ -5352,7 +5339,7 @@ mod tests {
         let toolchain = bare_toolchain(root);
         let bin = toolchain.dir.join("go/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        write_stand_in(
+        crate::process::write_test_program(
             &bin.join("go"),
             "#!/bin/sh\necho \"GOFLAGS=$GOFLAGS\"\necho \"GOOS=$GOOS GOPROXY=$GOPROXY \
              GOSUMDB=$GOSUMDB GOTOOLCHAIN=$GOTOOLCHAIN\"\necho \"CGO_ENABLED=$CGO_ENABLED \
