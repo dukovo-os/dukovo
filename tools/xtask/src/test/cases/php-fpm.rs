@@ -6,10 +6,10 @@
 //! first, so that the bundles have room, and a second disk holds the `.dkv`
 //! files `ob ports` packed, nginx's and PHP's among them. Through elevate,
 //! Alice installs both for everyone and enables both services: PHP's runs
-//! as the account named `php`, with its log in the system's, and
-//! `elevate php-fpm -t` checks its settings as root, after asking in her
-//! pane whether the command may run with root's access. With nginx's PHP
-//! location turned on, as its settings say, and a site in /shared/www,
+//! as the account named `php`, with its log in the system's,
+//! and `elevate php-fpm -t` checks its settings as root, after asking in
+//! her pane whether the command may run with root's access. With nginx's
+//! PHP location turned on, as its settings say, and a site in /shared/www,
 //! nginx shows the front page that `index.php` prints, and a page that
 //! checks its surroundings finds the FastCGI interface, the account `php`,
 //! opcache, a session, a POST field, a file written into a folder the
