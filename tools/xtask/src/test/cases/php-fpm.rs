@@ -2,24 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! PHP-FPM, the PHP bundle's service, runs PHP pages for nginx (ADR 0520).
-//! Dukovo's root is on a disk, so that the bundles have room, and a second
-//! disk holds the `.dkv` files `ob ports` packed, nginx's and PHP's among
-//! them. Through elevate, Alice installs both for everyone and enables both
-//! services: PHP's runs as the account named `php`, with its log in the
-//! system's, and `elevate php-fpm -t` checks its settings as root, after
-//! asking in her pane whether the command may run with root's access. With
-//! nginx's PHP location turned on, as its settings say, and a site in
-//! /shared/www, nginx shows the front page that `index.php` prints, and a
-//! page that checks its surroundings finds the FastCGI interface, the
-//! account `php`, opcache, a session, a POST field, a file written into a
-//! folder the account owns and none written into the site's own. A PHP page
-//! that is not there is a 404. A worker that answers and ends while
-//! PHP-FPM's master is stopped leaves it running once it goes on. Three
-//! reloads of PHP-FPM while 150 requests come lose none and leave its
-//! process as it was. A setting that does not read is named by `php-fpm -t`
-//! and stops a reload, as upstream's PHP-FPM does, and a restart serves
-//! again once it is gone. A PHP error is in `log php-fpm`, and with the
-//! service stopped, nginx answers 502. The power button ends it.
+//! Dukovo's root is on a disk with room after it, which the root grows over
+//! first, so that the bundles have room, and a second disk holds the `.dkv`
+//! files `ob ports` packed, nginx's and PHP's among them. Through elevate,
+//! Alice installs both for everyone and enables both services: PHP's runs
+//! as the account named `php`, with its log in the system's, and
+//! `elevate php-fpm -t` checks its settings as root, after asking in her
+//! pane whether the command may run with root's access. With nginx's PHP
+//! location turned on, as its settings say, and a site in /shared/www,
+//! nginx shows the front page that `index.php` prints, and a page that
+//! checks its surroundings finds the FastCGI interface, the account `php`,
+//! opcache, a session, a POST field, a file written into a folder the
+//! account owns and none written into the site's own. A PHP page that is
+//! not there is a 404. A worker that answers and ends while PHP-FPM's
+//! master is stopped leaves it running once it goes on. Three reloads of
+//! PHP-FPM while 150 requests come lose none and leave its process as it
+//! was. A setting that does not read is named by `php-fpm -t` and stops a
+//! reload, as upstream's PHP-FPM does, and a restart serves again once it
+//! is gone. A PHP error is in `log php-fpm`, and with the service stopped,
+//! nginx answers 502. The power button ends it.
 
 use super::super::*;
 
@@ -44,16 +45,21 @@ const FPM_HOME: &str = "/shared/services/net.php.php/php";
 /// How many checks `info.php` prints: one `ok-<name>` each.
 const CHECKS: usize = 8;
 
-/// Dukovo's root on a copy of the test image, and the bundles.
+/// Dukovo's root on a copy of the test image with 512 MiB of room after it,
+/// and the bundles.
 const DISKS: &[Disk] = &[
-    Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
+    Disk {
+        label: image::ROOT_LABEL,
+        kib: 512 * 1024,
+        ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+    },
     bundle_files_disk(128 * 1024, LABEL),
 ];
 
 /// The test.
 pub const CASE: Case = Case {
     name: "php-fpm",
-    about: "PHP-FPM, the PHP bundle's service, runs PHP pages for nginx (ADR 0520): installed with nginx for everyone from their .dkv files and enabled, it runs as its own account, and elevate php-fpm -t checks its settings after asking in her pane; with nginx's PHP location turned on and a site in /shared/www, the front page is index.php, and a page finds the FastCGI interface, the account php, opcache, a session, a POST field, a file written into a folder the account owns and none into the site's own; a missing PHP page is a 404; a worker that answers and ends while its master is stopped leaves the master running; three reloads while 150 requests come lose none and keep its process; a setting that does not read is named by php-fpm -t and stops a reload, and a restart serves again once it is gone; a PHP error is in log php-fpm; stopped, nginx answers 502",
+    about: "PHP-FPM, the PHP bundle's service, runs PHP pages for nginx (ADR 0520): installed with nginx for everyone from their .dkv files, on a root grown over its disk, and enabled, it runs as its own account, and elevate php-fpm -t checks its settings after asking in her pane; with nginx's PHP location turned on and a site in /shared/www, the front page is index.php, and a page finds the FastCGI interface, the account php, opcache, a session, a POST field, a file written into a folder the account owns and none into the site's own; a missing PHP page is a 404; a worker that answers and ends while its master is stopped leaves the master running; three reloads while 150 requests come lose none and keep its process; a setting that does not read is named by php-fpm -t and stops a reload, and a restart serves again once it is gone; a PHP error is in log php-fpm; stopped, nginx answers 502",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -73,6 +79,13 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
+    // The root grows over the disk's room, in use: its partition, then its
+    // Btrfs, named by a folder on it.
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
     // Both for everyone, through elevate: the services wait to be enabled.
     unlock(vm)?;
     answer_prompt(
