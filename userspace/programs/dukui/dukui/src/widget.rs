@@ -25,6 +25,7 @@ mod event;
 pub(crate) mod probe;
 
 use std::any::Any;
+use std::ops::Range;
 
 pub use constraints::{Constraints, Length};
 pub(crate) use cx::{AccessCx, BuildCx, Dirty, EventCx, LayoutCx, PaintCx, UpdateCx};
@@ -107,6 +108,30 @@ pub(crate) trait Widget: Any {
     /// the person reduces motion too.
     fn loops(&self, _bounds: Rect) -> Vec<Loop> {
         Vec::new()
+    }
+
+    /// For a widget that is one stop of the keyboard with a part of its
+    /// own the keyboard is on, as a list's row: the children, from the
+    /// widget's own down, that part is, which the screen reader's focus
+    /// goes to. A grid's part is a cell of a row.
+    fn focused_path(&self) -> Vec<usize> {
+        Vec::new()
+    }
+
+    /// For a widget whose children the reader reads in groups, as a list's
+    /// rows are by section: the children of each group, by index, which
+    /// are next to each other. The first child of a group is its header,
+    /// and its text names the group; a run of children with no header
+    /// before it is not in a group.
+    fn access_groups(&self) -> Vec<Range<usize>> {
+        Vec::new()
+    }
+
+    /// For a widget that scrolls: scrolls so `area`, in the widget's own
+    /// place, shows, moving as little as it takes, as the focus and the
+    /// screen reader ask. Returns whether it moved.
+    fn reveal(&mut self, _area: Rect) -> bool {
+        false
     }
 
     /// Writes its node of the accessibility tree. A node left without a

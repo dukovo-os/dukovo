@@ -191,7 +191,7 @@ impl Component for NotesWindow {
             WindowCommand::Changed(change) => {
                 trace(format!(
                     "changed {:?} all {} own {} undo {}",
-                    &change.keys()[..],
+                    change.keys(),
                     change.is_all(),
                     change.is_own(),
                     change.is_undo()

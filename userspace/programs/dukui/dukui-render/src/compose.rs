@@ -128,6 +128,13 @@ impl Composer {
         self.size
     }
 
+    /// The value of `property` of `layer` at the last frame sampled, while
+    /// the layer is there: where a motion that arrived came to rest.
+    #[must_use]
+    pub fn value(&self, layer: LayerId, property: Property) -> Option<f64> {
+        self.layers.get(&layer).map(|layer| layer.value(property))
+    }
+
     /// It becomes `width` by `height` pixels; its next frame draws all of
     /// it.
     pub fn resize(&mut self, width: u16, height: u16) {

@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `cx.reveal` of a row (section 13.1): the list scrolls to the row at its
+//! next layout, and unfolds the row's section first when it is folded. A
+//! row not described yet is placed by the estimate, so the list scrolls to
+//! it once more at the layout that measures it and the rows around it.
+//!
+//! A list that keeps its own folds unfolds at once. One whose folds the app
+//! keeps (`.collapsed`) asks the app by the command its fold sends, and
+//! scrolls once the app's answer arrives with the next view; an app that
+//! leaves the section folded gets no scroll, and the log says so.
+
+use crate::key::ElementKey;
+use crate::log;
+
+use super::entries::Entry;
+use super::source::Folds;
+use super::widget::{EntryKey, ListWidget};
+
+/// A row `cx.reveal` named, whether its section was asked to unfold, and
+/// whether the list scrolled to it before it was measured.
+pub(super) struct Revealing {
+    key: EntryKey,
+    asked_to_unfold: bool,
+    estimated: bool,
+}
+
+impl ListWidget {
+    /// Has the next layout scroll the row of `key` into sight, as
+    /// `cx.reveal` asks.
+    pub(crate) fn reveal_key(&mut self, key: ElementKey) {
+        self.revealing =
+            Some(Revealing { key: EntryKey::Item(key), asked_to_unfold: false, estimated: false });
+    }
+
+    /// Scrolls to the row `cx.reveal` named, if one did, once its section
+    /// shows its items, and again at the next layout when the row was not
+    /// measured yet.
+    pub(super) fn reveal_asked(&mut self) {
+        let Some(mut asked) = self.revealing.take() else { return };
+        let Some(entry) = self.find_key(&asked.key) else {
+            log::debug(format_args!("cx.reveal names {:?}, which the list lacks", asked.key));
+            return;
+        };
+        if let Some(section) = self.folded_section_of(entry) {
+            if asked.asked_to_unfold {
+                log::debug(format_args!(
+                    "cx.reveal names {:?}, whose section the app keeps folded",
+                    asked.key
+                ));
+                return;
+            }
+            if !self.unfold(section) {
+                asked.asked_to_unfold = true;
+                self.revealing = Some(asked);
+                return;
+            }
+        }
+        self.reveal(entry);
+        if !asked.estimated && self.child_of(entry).is_none() {
+            asked.estimated = true;
+            self.revealing = Some(asked);
+        }
+    }
+
+    /// The section of `entry` when it is an item the section's fold hides.
+    fn folded_section_of(&self, entry: Entry) -> Option<usize> {
+        let Entry::Item(item) = entry else { return None };
+        self.entries.section_of(item).filter(|section| self.entries.folded(*section))
+    }
+
+    /// Unfolds `section`. Returns whether it shows its items now: when the
+    /// app keeps the folds, the command that changes them is sent instead,
+    /// and the section unfolds with the view that command changes.
+    fn unfold(&mut self, section: usize) -> bool {
+        let Some(snapshot) = &self.snapshot else { return false };
+        // The header tells the reader whether its section is folded.
+        self.restate = true;
+        match self.source.folds() {
+            Folds::Never => false,
+            Folds::Widget(_) => {
+                let Some(key) = self.source.section_key(snapshot, section) else { return false };
+                self.folded.retain(|folded| *folded != key);
+                self.entries.fold(section, false);
+                true
+            }
+            Folds::App(_) => {
+                let folded: Vec<usize> = (0..self.entries.sections())
+                    .filter(|at| *at != section && self.entries.folded(*at))
+                    .collect();
+                self.outbox.extend(self.source.folded(snapshot, &folded));
+                false
+            }
+        }
+    }
+}

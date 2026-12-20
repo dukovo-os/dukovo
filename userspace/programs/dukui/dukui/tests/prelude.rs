@@ -149,6 +149,51 @@ fn the_prelude_names_what_an_app_writes_in_most_files() {
 
 fn needs_component<T: Component>() {}
 
+/// The collections an app builds with the prelude's names alone.
+struct Collections;
+
+// The builders take methods that read the component and the item by
+// reference, so these keep the shapes though they use neither.
+#[allow(clippy::unused_self, clippy::trivially_copy_pass_by_ref)]
+impl Collections {
+    fn items(&self) -> Keys<u8> {
+        Keys::from([1, 2])
+    }
+
+    fn children(&self, _: &u8) -> TreeChildren<u8> {
+        TreeChildren::None
+    }
+
+    fn cell(&self, item: &u8) -> Element<TabCommand> {
+        text(item.to_string()).into_element()
+    }
+}
+
+impl Component for Collections {
+    type Command = TabCommand;
+
+    fn view(&self) -> Element<TabCommand> {
+        let columns = [table_column(Text::verbatim("Number"), Collections::cell)];
+        col![
+            list(Collections::items, Collections::cell),
+            grid_list(Collections::items, Collections::cell),
+            table(Collections::items, columns),
+            tree(Collections::items, Collections::children, Collections::cell),
+        ]
+    }
+
+    fn run(&mut self, _: TabCommand, _: &mut Cx<Collections>) {}
+}
+
+#[test]
+fn the_prelude_builds_a_list_a_grid_a_table_and_a_tree() {
+    let view = Collections.view();
+    let text = format!("{view:?}");
+    assert!(text.starts_with("col {"), "{text}");
+    let names = std::any::type_name::<(Selection<u8>, SelectionChange<u8>, Sorted<u8, u8, u8>)>();
+    assert!(names.contains("SelectionChange") && names.contains("Sorted"), "{names}");
+}
+
 // Only its bound is checked: that `Model` names the trait, which nothing
 // here implements, so the function is never called.
 #[allow(dead_code)]

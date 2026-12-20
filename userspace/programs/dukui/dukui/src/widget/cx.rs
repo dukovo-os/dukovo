@@ -7,6 +7,7 @@
 //! accessibility reads the widget's bounds.
 
 use std::any::Any;
+use std::cell::RefCell;
 
 use dukui_platform::CursorShape;
 use dukui_render::color::Color;
@@ -18,6 +19,7 @@ use crate::layout::{Align, Gap, Point, Rect, Size, Space};
 use crate::modifiers::Modifiers;
 use crate::reconcile::Retained;
 use crate::render::Painter;
+use crate::render::ScrollLayer;
 use crate::style::ControlSize;
 use crate::widget::Constraints;
 use crate::window_tree::env::{Direction, Env, Inherited};
@@ -121,6 +123,18 @@ impl LayoutCx<'_> {
         pass::baseline(&self.children[index])
     }
 
+    /// Where child `index` placed its own children in this layout: the
+    /// top of each, from its top, in order.
+    pub(crate) fn child_rows(&self, index: usize) -> Vec<f64> {
+        let child = &self.children[index];
+        child
+            .children
+            .iter()
+            .filter(|row| row.laid.placed)
+            .map(|row| row.laid.relative.top())
+            .collect()
+    }
+
     /// The value `.layout_data(..)` gave child `index`.
     pub(crate) fn data(&self, index: usize) -> Option<&dyn Any> {
         let data = self.children[index].modifiers.layout_data.as_ref()?;
@@ -179,11 +193,37 @@ pub(crate) struct PaintCx<'a> {
     /// Where the widget draws, in the window, on device pixels.
     pub(crate) bounds: Rect,
     pub(crate) inherited: Inherited<'a>,
+    /// Whether the focus ring is drawn around the widget.
+    pub(crate) ringed: bool,
+    /// The number of the widget's node, which it keeps while it lives.
+    pub(crate) serial: u64,
 }
 
 impl PaintCx<'_> {
     pub(crate) fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    /// The device pixels a logical pixel.
+    pub(crate) fn scale(&self) -> f64 {
+        self.walk.env.device_scale()
+    }
+
+    /// The number of the widget's node, which keys the layers it draws.
+    pub(crate) fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    /// Where the widget puts the layers it draws its scrolling content
+    /// into, when the window draws scrolling content so.
+    pub(crate) fn layers(&self) -> Option<&RefCell<Vec<ScrollLayer>>> {
+        self.walk.layers
+    }
+
+    /// Whether the focus ring is drawn around the widget: it has the
+    /// keyboard's focus, and the person uses the keyboard.
+    pub(crate) fn ringed(&self) -> bool {
+        self.ringed
     }
 
     /// The color of `token` in this region's scheme.
@@ -219,6 +259,18 @@ impl PaintCx<'_> {
         }
     }
 
+    /// Paints every child as [`PaintCx::paint_children`] does, into the
+    /// scene of a scroll layer `painter` records. A scroll or a list among
+    /// the children draws into that scene too: a layer of its own would sit
+    /// in the window at the place it has before the layer's scroll moves
+    /// it.
+    pub(crate) fn paint_children_in_layer(&self, painter: &mut Painter<'_>) {
+        let walk = PaintWalk { layers: None, ..*self.walk };
+        for child in self.children.iter().filter(|child| child.laid.placed) {
+            painting::paint_node(&walk, child, painter, self.inherited);
+        }
+    }
+
     /// Paints child `index`, with what its modifiers draw around it.
     pub(crate) fn paint_child(&self, index: usize, painter: &mut Painter<'_>) {
         let child = &self.children[index];
@@ -237,6 +289,11 @@ pub(crate) struct EventCx<'a> {
     pub(crate) sent: &'a mut Vec<Act>,
     pub(crate) dirty: &'a mut Dirty,
     pub(crate) cursor: &'a mut Option<CursorShape>,
+    /// Whether the person reduces motion.
+    pub(crate) reduce_motion: bool,
+    /// The child that holds the widget the event was meant for, when the
+    /// event comes up to this widget from inside it.
+    pub(crate) from: Option<usize>,
 }
 
 impl EventCx<'_> {
@@ -268,6 +325,19 @@ impl EventCx<'_> {
     /// Which way the widget's region reads.
     pub(crate) fn direction(&self) -> Direction {
         self.direction
+    }
+
+    /// The child the event comes up through: the one that holds the
+    /// widget the event was meant for, as a screen reader's action on a
+    /// list's row reaches the list. None when it was meant for this widget.
+    pub(crate) fn via_child(&self) -> Option<usize> {
+        self.from
+    }
+
+    /// Whether the person reduces motion: a scroll stops at its ends
+    /// rather than stretching (section 19).
+    pub(crate) fn reduce_motion(&self) -> bool {
+        self.reduce_motion
     }
 
     /// Its size or its children's places changed.

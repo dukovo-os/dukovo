@@ -277,6 +277,7 @@ pub struct Node {
     actions: Vec<Action>,
     commands: Vec<(String, Text)>,
     heading_level: Option<u8>,
+    level: Option<usize>,
     shortcut: Option<String>,
     text_runs: Vec<TextRun>,
     /// For a group read as one with no name of its own: its parts' names,
@@ -284,6 +285,17 @@ pub struct Node {
     parts: Vec<Text>,
     reads_content: bool,
     value_parts: Vec<Text>,
+    /// Its place among its siblings, from 1, and how many there are.
+    position: Option<(usize, usize)>,
+    /// The words of the count a badge shows, which a row it is in reads
+    /// at the end of its description.
+    badge_words: Option<Text>,
+    /// Whether it is a list's row, which, read as one, is named by its
+    /// first text and described by the rest of what it shows.
+    row: bool,
+    /// For a node with no description of its own: the words it is
+    /// described by, which the adapter joins in the person's language.
+    description_parts: Vec<Text>,
 }
 
 impl Node {
@@ -313,6 +325,28 @@ impl Node {
     /// Says more than the name: what a row's other texts say, a badge.
     pub fn set_description(&mut self, description: impl Into<Text>) {
         self.description = Some(description.into());
+    }
+
+    /// Says what the count a badge shows means: "3 unread". A group read
+    /// as one takes the words as the end of its description.
+    pub(crate) fn set_badge_words(&mut self, words: impl Into<Text>) {
+        self.badge_words = Some(words.into());
+    }
+
+    /// What the count a badge shows means.
+    pub(crate) fn badge_words(&self) -> Option<&Text> {
+        self.badge_words.as_ref()
+    }
+
+    /// Places it among a set, as a list's row: `position` of `count`,
+    /// counted from 1, which the reader says as "3 of 41".
+    pub fn set_position(&mut self, position: usize, count: usize) {
+        self.position = Some((position, count));
+    }
+
+    /// Its place among a set, from 1, and how many there are.
+    pub fn position(&self) -> Option<(usize, usize)> {
+        self.position
     }
 
     /// The element's description.
@@ -407,6 +441,18 @@ impl Node {
         self.heading_level
     }
 
+    /// Puts it at `level` of the tree it is an item of, from 1 for the
+    /// roots.
+    pub fn set_level(&mut self, level: usize) {
+        self.level = Some(level);
+    }
+
+    /// Its level in a tree.
+    #[must_use]
+    pub fn level(&self) -> Option<usize> {
+        self.level
+    }
+
     /// Gives the keys that run it, as the screen reader says them after
     /// its role (`Control+Up`).
     pub(crate) fn set_shortcut(&mut self, keys: String) {
@@ -442,6 +488,28 @@ impl Node {
     /// The names of the parts of a group read as one, which its name is.
     pub(crate) fn parts(&self) -> &[Text] {
         &self.parts
+    }
+
+    /// Marks it as a list's row, which, read as one, is named by its first
+    /// text, or the list's `.row_name`, and described by the rest of what
+    /// it shows (section 13.1).
+    pub(crate) fn set_row(&mut self) {
+        self.row = true;
+    }
+
+    /// Whether it is a list's row.
+    pub(crate) fn is_row(&self) -> bool {
+        self.row
+    }
+
+    pub(crate) fn set_description_parts(&mut self, parts: Vec<Text>) {
+        self.description_parts = parts;
+    }
+
+    /// The words that describe it, in order, when it has no description of
+    /// its own.
+    pub(crate) fn description_parts(&self) -> &[Text] {
+        &self.description_parts
     }
 
     /// Asks that the texts of the node's content be read as its value, in

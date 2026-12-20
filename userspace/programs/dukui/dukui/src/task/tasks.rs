@@ -45,6 +45,9 @@ pub(crate) struct Outcome {
     pub(crate) deliveries: Vec<Delivery>,
     /// Undo steps a task no longer holds open.
     pub(crate) released: Vec<StepId>,
+    /// Owners whose tasks ended with a result that needs no command: their
+    /// views are built again.
+    pub(crate) refreshed: Vec<Address>,
     /// `dukui::outbound`'s questions for the marks a chain met.
     pub(crate) asks: Vec<Ask>,
 }
@@ -418,15 +421,19 @@ impl Tasks {
         let Some(live) = self.live.remove(&task) else { return };
         self.forget_key(&live, task);
         match live.make {
-            Make::Once(make) if self.is_alive(live.owner) => {
-                out.deliveries.push(Delivery {
+            Make::Once(make) if self.is_alive(live.owner) => match make(output) {
+                Some(command) => out.deliveries.push(Delivery {
                     owner: live.owner,
-                    command: make(output),
+                    command,
                     chain: live.chain,
                     priority: Some(live.priority),
                     joins: live.joins,
-                });
-            }
+                }),
+                None => {
+                    out.refreshed.push(live.owner);
+                    out.released.extend(live.joins);
+                }
+            },
             _ => out.released.extend(live.joins),
         }
     }

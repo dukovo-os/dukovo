@@ -9,7 +9,7 @@ use vello_common::fearless_simd::Level;
 use super::*;
 use crate::color::Color;
 use crate::geometry::{Rect, Size};
-use crate::layer::{Constraint, Scrolling, Spec, Track};
+use crate::layer::{Constraint, Scrolling, Section, Spec, Track};
 use crate::motion::{Coast, Motion};
 use crate::painter::Painter;
 use crate::tiles::CallingThread;
@@ -22,6 +22,7 @@ const LIST: LayerId = LayerId(1);
 const CARD: LayerId = LayerId(2);
 const THUMB: LayerId = LayerId(3);
 const HEADER: LayerId = LayerId(4);
+const MARK: LayerId = LayerId(5);
 
 /// A scene of whole-pixel rectangles, which every offset draws alike.
 fn squares(color: Color, size: (u16, u16)) -> Arc<Scene> {
@@ -310,6 +311,70 @@ fn a_thumb_follows_a_coast_frame_by_frame_with_no_change_from_the_ui_thread() {
     }
     assert_eq!(last, 1_300, "4000 rows a second for 0.325 s");
     assert!(settled_at.is_some_and(|frame| frame > 30 && frame < 240), "{settled_at:?}");
+}
+
+#[test]
+fn a_mark_stays_on_its_row_of_the_track_through_a_coast() {
+    let length = 6_000;
+    let mut composer = composer();
+    set(&mut composer, LIST, list(0..length, length));
+    let track = Track { start: 0.0, length: 300.0 };
+    let mark = Spec {
+        constraint: Some(Constraint::Mark { scroll: LIST, track, row: 3_000.0 }),
+        ..spec((8, 3), squares(Color::rgb8(200, 0, 0), (8, 3)))
+    };
+    set(&mut composer, MARK, mark);
+    jump(&mut composer, MARK, Property::X, 204.0);
+    let coast = Change::Animate {
+        layer: LIST,
+        property: Property::Scroll,
+        motion: Motion::Coast(Coast::new(0.325)),
+        target: 0.0,
+        velocity: Some(4_000.0),
+    };
+    composer.apply(coast, 0);
+    let mut buffer = blank();
+    for frame_number in 0..60 {
+        frame(&mut composer, frame_number * FRAME, Mode::Layers, &mut buffer);
+        assert_eq!(composer.placed[&MARK].whole, Some((204, 149)), "frame {frame_number}");
+    }
+    assert!(composer.placed[&LIST].scroll > 0, "the list moved while the mark held still");
+}
+
+#[test]
+fn an_index_highlight_moves_to_the_section_in_view_during_a_coast() {
+    let length = 6_000;
+    let mut composer = composer();
+    set(&mut composer, LIST, list(0..length, length));
+    let sections: Arc<[Section]> = Arc::from(
+        (0..6)
+            .map(|n| Section { start: f64::from(n) * 1_000.0, at: f64::from(n) * 40.0 })
+            .collect::<Vec<_>>(),
+    );
+    let highlight = Spec {
+        constraint: Some(Constraint::Index { scroll: LIST, sections: Arc::clone(&sections) }),
+        ..spec((24, 40), squares(Color::rgb8(0, 120, 0), (24, 40)))
+    };
+    set(&mut composer, MARK, highlight);
+    let coast = Change::Animate {
+        layer: LIST,
+        property: Property::Scroll,
+        motion: Motion::Coast(Coast::new(0.325)),
+        target: 0.0,
+        velocity: Some(4_000.0),
+    };
+    composer.apply(coast, 0);
+    let mut buffer = blank();
+    let mut seen = BTreeSet::new();
+    for frame_number in 0..300 {
+        frame(&mut composer, frame_number * FRAME, Mode::Layers, &mut buffer);
+        let scroll = composer.placed[&LIST].scroll as f64;
+        let section = sections.iter().rposition(|section| section.start <= scroll).unwrap_or(0);
+        let (_, top) = composer.placed[&MARK].whole.unwrap();
+        assert_eq!(f64::from(top), sections[section].at, "frame {frame_number}");
+        seen.insert(top);
+    }
+    assert_eq!(seen.len(), 2, "the coast of 1,300 rows crosses one section start: {seen:?}");
 }
 
 #[test]

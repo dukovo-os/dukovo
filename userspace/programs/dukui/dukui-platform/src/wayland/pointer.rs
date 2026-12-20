@@ -7,8 +7,16 @@
 //! A scroll comes as several events, one for each axis and one for the
 //! steps of a wheel, which `wl_pointer.frame` ends: they are told as one
 //! [`PointerKind::Scroll`] when the frame ends. The window server has
-//! `wl_pointer.frame` from version 5 of `wl_pointer`, which the seat is
-//! bound in.
+//! `wl_pointer.frame` and `axis_source` from version 5 of `wl_pointer`,
+//! `axis_value120` from version 8, which the seat is bound in.
+//!
+//! The axis source says what scrolled. A wheel's clicks are told in
+//! notches, from `axis_value120` (`axis_discrete` below version 8), so a
+//! client scrolls it by lines. Fingers on a touchpad are told as a
+//! gesture: it begins with the first frame, goes on with each frame, and
+//! ends with the `axis_stop` that comes when the fingers lift, which is
+//! what starts a coast. A source that has no lift is told as one update
+//! and its end at once.
 //!
 //! An event that carries no time of its own, as the pointer entering or
 //! leaving a window, is told with the time of the last that had one, and
@@ -28,7 +36,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 use wayland_protocols::wp::input_timestamps::zv1::client::zwp_input_timestamps_v1;
 
 use super::Told;
-use crate::{Button, CursorShape, Event, PointerEvent, PointerKind, WindowId};
+use crate::{Button, CursorShape, Event, PointerEvent, PointerKind, ScrollPhase, WindowId};
 
 /// The codes of a pointer's buttons, as the input layer numbers them
 /// (radix-input(2)).
@@ -71,15 +79,49 @@ fn shape_of(shape: CursorShape) -> Option<Shape> {
     })
 }
 
-/// A scroll as far as `wl_pointer.frame` has not ended it.
+/// What scrolled, as `wl_pointer.axis_source` says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Source {
+    /// A source that has no lift and no notches, such as a pointing
+    /// stick's scrolling, or none named.
+    #[default]
+    Continuous,
+    /// A wheel's clicks, or its tilts to the side, which click as its
+    /// turns do.
+    Wheel,
+    /// Fingers on a touchpad.
+    Finger,
+}
+
+impl Source {
+    fn of(source: wl_pointer::AxisSource) -> Source {
+        match source {
+            wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt => Source::Wheel,
+            wl_pointer::AxisSource::Finger => Source::Finger,
+            _ => Source::Continuous,
+        }
+    }
+}
+
+/// How many `axis_value120` units a wheel's notch is.
+const NOTCH: f64 = 120.0;
+
+/// A scroll as far as `wl_pointer.frame` has not ended it, and whether
+/// fingers are on the touchpad from an earlier frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Scroll {
     x: f64,
     y: f64,
-    /// A wheel's steps came with it.
-    steps: bool,
+    /// The wheel's notches, when it said them.
+    notches: Option<(f64, f64)>,
+    source: Source,
+    /// The fingers lifted.
+    stopped: bool,
     /// An axis event came.
     any: bool,
+    /// Fingers scroll from an earlier frame, so the next frame goes on
+    /// their gesture.
+    fingers: bool,
 }
 
 impl Scroll {
@@ -92,10 +134,44 @@ impl Scroll {
         self.any = true;
     }
 
-    /// What the frame's events came to, if any came.
-    fn end(&mut self) -> Option<PointerKind> {
-        let scroll = std::mem::take(self);
-        scroll.any.then_some(PointerKind::Scroll { x: scroll.x, y: scroll.y, steps: scroll.steps })
+    /// A wheel turned `notches`, a notch being one click, along `axis`.
+    fn steps(&mut self, axis: wl_pointer::Axis, notches: f64) {
+        let (x, y) = self.notches.unwrap_or_default();
+        self.notches = Some(match axis {
+            wl_pointer::Axis::HorizontalScroll => (x + notches, y),
+            _ => (x, y + notches),
+        });
+        self.any = true;
+    }
+
+    /// What the frame's events came to, if any came: the scroll events to
+    /// tell, in order. The gesture of fingers carries over to the next
+    /// frame.
+    fn end(&mut self) -> Vec<PointerKind> {
+        let fingers = self.fingers;
+        let frame = std::mem::replace(self, Scroll { fingers, ..Scroll::default() });
+        if !frame.any && !frame.stopped {
+            return Vec::new();
+        }
+        let scroll = |x, y, precise, phase| PointerKind::Scroll { x, y, precise, phase };
+        if frame.source == Source::Finger || fingers {
+            let phase = match (frame.stopped, fingers) {
+                (true, _) => ScrollPhase::End,
+                (false, true) => ScrollPhase::Update,
+                (false, false) => ScrollPhase::Begin,
+            };
+            self.fingers = !frame.stopped;
+            return vec![scroll(frame.x, frame.y, true, phase)];
+        }
+        match frame.notches {
+            Some((x, y)) if frame.source == Source::Wheel => {
+                vec![scroll(x, y, false, ScrollPhase::Update)]
+            }
+            _ => vec![
+                scroll(frame.x, frame.y, true, ScrollPhase::Update),
+                scroll(0.0, 0.0, true, ScrollPhase::End),
+            ],
+        }
     }
 }
 
@@ -199,17 +275,30 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
                 told.pointer.scroll.axis(axis, value);
                 return;
             }
-            wl_pointer::Event::AxisStop { time, .. } => {
-                told.pointer.time_of(time);
+            wl_pointer::Event::AxisSource { axis_source: WEnum::Value(source) } => {
+                told.pointer.scroll.source = Source::of(source);
                 return;
             }
-            wl_pointer::Event::AxisValue120 { .. } | wl_pointer::Event::AxisDiscrete { .. } => {
-                told.pointer.scroll.steps = true;
+            wl_pointer::Event::AxisStop { time, .. } => {
+                told.pointer.scrolled = told.pointer.time_of(time);
+                told.pointer.scroll.stopped = true;
+                return;
+            }
+            wl_pointer::Event::AxisValue120 { axis: WEnum::Value(axis), value120 } => {
+                told.pointer.scroll.steps(axis, f64::from(value120) / NOTCH);
+                return;
+            }
+            // A window server below version 8 says a wheel's notches whole.
+            wl_pointer::Event::AxisDiscrete { axis: WEnum::Value(axis), discrete } => {
+                told.pointer.scroll.steps(axis, f64::from(discrete));
                 return;
             }
             wl_pointer::Event::Frame => {
-                let Some(kind) = told.pointer.scroll.end() else { return };
-                (kind, told.pointer.scrolled)
+                let time = told.pointer.scrolled;
+                for kind in told.pointer.scroll.end() {
+                    told.events.extend(told.pointed(kind, time));
+                }
+                return;
             }
             _ => return,
         };
@@ -233,19 +322,118 @@ mod tests {
         assert_eq!(button_of(0x117), Button::Other(0x117));
     }
 
+    /// A frame of `source` that moved the axes by `x` and `y` points.
+    fn frame(scroll: &mut Scroll, source: Source, x: f64, y: f64) -> Vec<PointerKind> {
+        scroll.source = source;
+        scroll.axis(wl_pointer::Axis::HorizontalScroll, x);
+        scroll.axis(wl_pointer::Axis::VerticalScroll, y);
+        scroll.end()
+    }
+
+    fn fingers(x: f64, y: f64, phase: ScrollPhase) -> PointerKind {
+        PointerKind::Scroll { x, y, precise: true, phase }
+    }
+
     #[test]
-    fn the_axis_events_of_a_frame_are_one_scroll() {
-        let mut scroll = Scroll::default();
-        assert_eq!(scroll.end(), None);
+    fn a_frame_with_no_axis_event_tells_nothing() {
+        assert_eq!(Scroll::default().end(), []);
+    }
+
+    #[test]
+    fn the_axis_events_of_a_frame_are_one_scroll_and_the_next_frame_starts_from_nothing() {
+        let mut scroll = Scroll { source: Source::Finger, ..Scroll::default() };
         scroll.axis(wl_pointer::Axis::VerticalScroll, 7.5);
         scroll.axis(wl_pointer::Axis::VerticalScroll, 7.5);
         scroll.axis(wl_pointer::Axis::HorizontalScroll, -2.0);
-        scroll.steps = true;
-        assert_eq!(scroll.end(), Some(PointerKind::Scroll { x: -2.0, y: 15.0, steps: true }));
-        // The next frame starts from nothing.
-        assert_eq!(scroll.end(), None);
-        scroll.axis(wl_pointer::Axis::VerticalScroll, 1.0);
-        assert_eq!(scroll.end(), Some(PointerKind::Scroll { x: 0.0, y: 1.0, steps: false }));
+        assert_eq!(scroll.end(), [fingers(-2.0, 15.0, ScrollPhase::Begin)]);
+        assert_eq!(scroll.end(), []);
+        assert_eq!(
+            frame(&mut scroll, Source::Finger, 0.0, 1.0),
+            [fingers(0.0, 1.0, ScrollPhase::Update)]
+        );
+    }
+
+    #[test]
+    fn fingers_begin_on_their_first_frame_go_on_and_end_at_the_stop() {
+        let mut scroll = Scroll::default();
+        let told = [
+            frame(&mut scroll, Source::Finger, 0.0, 4.0),
+            frame(&mut scroll, Source::Finger, 0.0, 6.0),
+            frame(&mut scroll, Source::Finger, 0.0, 5.0),
+        ];
+        let phases = [ScrollPhase::Begin, ScrollPhase::Update, ScrollPhase::Update];
+        for (told, (phase, y)) in told.iter().zip(phases.into_iter().zip([4.0, 6.0, 5.0])) {
+            assert_eq!(told, &[fingers(0.0, y, phase)]);
+        }
+        scroll.source = Source::Finger;
+        scroll.stopped = true;
+        assert_eq!(scroll.end(), [fingers(0.0, 0.0, ScrollPhase::End)]);
+        // The next touch is a new gesture.
+        assert_eq!(
+            frame(&mut scroll, Source::Finger, 0.0, 3.0),
+            [fingers(0.0, 3.0, ScrollPhase::Begin)]
+        );
+    }
+
+    #[test]
+    fn a_stop_ends_the_fingers_whichever_source_the_frame_names() {
+        let mut scroll = Scroll::default();
+        frame(&mut scroll, Source::Finger, 0.0, 4.0);
+        scroll.stopped = true;
+        assert_eq!(scroll.end(), [fingers(0.0, 0.0, ScrollPhase::End)]);
+        assert!(!scroll.fingers);
+    }
+
+    #[test]
+    fn a_wheel_is_told_in_notches_whatever_points_the_window_server_adds() {
+        let mut scroll = Scroll { source: Source::Wheel, ..Scroll::default() };
+        scroll.axis(wl_pointer::Axis::VerticalScroll, 30.0);
+        scroll.steps(wl_pointer::Axis::VerticalScroll, 120.0 / NOTCH);
+        scroll.steps(wl_pointer::Axis::VerticalScroll, 60.0 / NOTCH);
+        scroll.steps(wl_pointer::Axis::HorizontalScroll, -1.0);
+        assert_eq!(
+            scroll.end(),
+            [PointerKind::Scroll { x: -1.0, y: 1.5, precise: false, phase: ScrollPhase::Update }]
+        );
+    }
+
+    #[test]
+    fn a_wheel_without_notches_scrolls_smoothly_and_ends_at_once() {
+        let mut scroll = Scroll::default();
+        assert_eq!(
+            frame(&mut scroll, Source::Wheel, 0.0, 15.0),
+            [fingers(0.0, 15.0, ScrollPhase::Update), fingers(0.0, 0.0, ScrollPhase::End)]
+        );
+    }
+
+    #[test]
+    fn a_source_with_no_lift_is_one_update_and_its_end() {
+        let mut scroll = Scroll::default();
+        assert_eq!(
+            frame(&mut scroll, Source::Continuous, 2.0, 3.0),
+            [fingers(2.0, 3.0, ScrollPhase::Update), fingers(0.0, 0.0, ScrollPhase::End)]
+        );
+        assert!(!scroll.fingers, "it starts no gesture of fingers");
+    }
+
+    #[test]
+    fn the_sources_the_window_server_names_are_ours() {
+        assert_eq!(Source::of(wl_pointer::AxisSource::Wheel), Source::Wheel);
+        assert_eq!(Source::of(wl_pointer::AxisSource::Finger), Source::Finger);
+        assert_eq!(Source::of(wl_pointer::AxisSource::Continuous), Source::Continuous);
+        assert_eq!(Source::of(wl_pointer::AxisSource::WheelTilt), Source::Wheel);
+    }
+
+    #[test]
+    fn a_wheel_s_tilt_is_told_in_notches_as_its_turns_are() {
+        let mut scroll =
+            Scroll { source: Source::of(wl_pointer::AxisSource::WheelTilt), ..Scroll::default() };
+        scroll.axis(wl_pointer::Axis::HorizontalScroll, 15.0);
+        scroll.steps(wl_pointer::Axis::HorizontalScroll, 1.0);
+        assert_eq!(
+            scroll.end(),
+            [PointerKind::Scroll { x: 1.0, y: 0.0, precise: false, phase: ScrollPhase::Update }]
+        );
     }
 
     #[test]

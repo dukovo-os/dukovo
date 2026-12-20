@@ -14,6 +14,7 @@ use std::fmt;
 use crate::command::{AnyCommand, downcast};
 use crate::cx::{CxCore, UiCall};
 use crate::key::{ElementKey, ModelKey};
+use crate::layout::Edge;
 use crate::task::tasks::task_priority;
 use crate::task::{KeyMode, TaskRecord};
 use crate::{Commands, Priority, Report, Text};
@@ -137,6 +138,19 @@ impl<C: Commands> Effects<C> {
             UiCall::Focus(name) => name.downcast::<I>().cloned(),
             _ => None,
         })
+    }
+
+    /// The names of type `N` and the edges given to `cx.scroll_to`, in
+    /// order.
+    #[must_use]
+    pub fn scrolls_to<N: Clone + 'static>(&self) -> Vec<(N, Edge)> {
+        self.ui
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::ScrollTo { name, edge } => Some((name.downcast::<N>()?.clone(), *edge)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The keys of type `K` given to `cx.reveal`, in order.

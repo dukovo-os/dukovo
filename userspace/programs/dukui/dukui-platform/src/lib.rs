@@ -208,16 +208,36 @@ pub enum PointerKind {
         /// Whether it went down.
         pressed: bool,
     },
-    /// A wheel turned or a touchpad scrolled, in points: right and
-    /// down are positive.
+    /// A wheel turned or fingers scrolled: right and down are positive.
     Scroll {
-        /// How far across.
+        /// How far across: in points when `precise`, else in wheel
+        /// notches.
         x: f64,
-        /// How far down.
+        /// How far down, in the same unit.
         y: f64,
-        /// Whether it came in a wheel's steps, rather than smoothly.
-        steps: bool,
+        /// Whether it came smoothly, in points, as fingers on a touchpad
+        /// or a free-spinning wheel move; a wheel's clicks come in
+        /// notches, a fraction of one from a high-resolution wheel.
+        precise: bool,
+        /// Where in the gesture it is.
+        phase: ScrollPhase,
     },
+}
+
+/// Where in a scroll gesture a [`PointerKind::Scroll`] is.
+///
+/// Fingers on a touchpad begin, move and lift, and the lift is what starts
+/// a coast. A wheel, and a scroll with no lift, such as a pointing
+/// stick's, are told as `Update` and, for the second, an `End` that
+/// follows it at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollPhase {
+    /// The fingers began to move.
+    Begin,
+    /// The fingers move, or a wheel turns.
+    Update,
+    /// The fingers lifted.
+    End,
 }
 
 /// A pointer's event.

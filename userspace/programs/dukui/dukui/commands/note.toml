@@ -7,20 +7,24 @@ description = "Makes a new, empty note and answers with its ID."
 returns = "note-id"
 
 [commands.delete]
+standard = "Delete"
 description = "Deletes notes. Undo puts them back."
 args = [{ name = "notes", type = "keys", of = "note-id" }]
 
 [commands.set-pinned]
 description = "Pins a note to the top of the list, or unpins it."
 args = [{ name = "note", type = "note-id" }, { name = "pinned", type = "bool" }]
+value = "pinned"
 
 [commands.set-title]
 description = "Sets a note's title."
 args = [{ name = "note", type = "note-id" }, { name = "title", type = "string" }]
+value = "title"
 
 [commands.set-text]
 description = "Sets a note's whole text."
 args = [{ name = "note", type = "note-id" }, { name = "text", type = "string" }]
+value = "text"
 
 [commands.save-again]
 flags = ["long"]

@@ -8,16 +8,21 @@
 //! A node with no role is not read by itself: its children take its place
 //! in its parent, so the columns and rows that only arrange things are not
 //! read. A group read as one keeps its parts' names, joined, as its own,
-//! and drops its parts; the commands its parts offer, and the controls in
-//! it, are offered as its own named commands (section 17.2), which the
-//! window tree runs on the part. Children the last layout did not place
-//! are not in the tree. The AccessKit adapter (`adapter`) reads what this gives, and
-//! joins a group's parts' names once it has formatted them in the
-//! person's language.
+//! and drops its parts; a list's row is named by its first text instead,
+//! and described by the rest of what it shows (section 13.1). The commands
+//! its parts offer, and the controls in it, are offered as its own named
+//! commands (section 17.2), which the window tree runs on the part.
+//! Children the last layout did not place are not in the tree. The
+//! AccessKit adapter (`adapter`) reads what this gives, and joins a group's
+//! parts' names once it has formatted them in the person's language.
 //!
 //! A widget's node takes a number the first time it is described, which
 //! it keeps while it lives (`Retained::access_id`): the reader names a
-//! node by it.
+//! node by it. A widget that reads its children in groups (`access_groups`,
+//! as a list reads each section) has a group node made around each, named
+//! by the text of the first, which is numbered from its number (`group`).
+
+use std::ops::Range;
 
 use dukui_render::geometry::{self, Point, Rect};
 
@@ -82,6 +87,19 @@ impl Numbers {
         self.next += 1;
         number
     }
+
+    /// The number of the group node made around the node numbered
+    /// `header` and the nodes after it, counted down from the largest
+    /// number, which no widget's number reaches (`MOST`).
+    fn group(header: u32) -> u32 {
+        u32::MAX - header
+    }
+
+    /// Whether `id` numbers a group node made around a widget's children,
+    /// which shares its parent's path and is never focused itself.
+    pub(crate) fn is_group(id: u32) -> bool {
+        id > Numbers::MOST
+    }
 }
 
 /// The nodes `node` gives its parent: its own, or its children's in its
@@ -105,6 +123,12 @@ pub(crate) fn describe(
             path.pop();
         }
     }
+    if let Some(widget) = &node.state {
+        let groups = widget.access_groups();
+        if !groups.is_empty() {
+            children = grouped(children, &groups, path);
+        }
+    }
     let mut written = Node::default();
     if let Some(widget) = &node.state {
         widget.accessibility(&AccessCx { bounds: node.content }, &mut written);
@@ -116,7 +140,7 @@ pub(crate) fn describe(
     if let Some(name) = &modifiers.accessible_name {
         written.set_name(name.clone());
     }
-    if let Some(description) = &modifiers.description {
+    if let Some(description) = modifiers.description.as_ref().filter(|_| !written.is_row()) {
         written.set_description(description.clone());
     }
     if let Some(level) = modifiers.heading_level {
@@ -126,8 +150,17 @@ pub(crate) fn describe(
         if written.role().is_none() {
             written.set_role(Role::Group);
         }
-        if written.name().is_none() {
-            written.set_parts(names(&children));
+        if written.is_row() {
+            name_row(&mut written, &children, modifiers.description.as_ref());
+        } else {
+            if written.name().is_none() {
+                written.set_parts(names(&children));
+            }
+            if written.description().is_none()
+                && let Some(words) = badge_words(&children)
+            {
+                written.set_description(words.clone());
+            }
         }
         offer_parts(&children, &mut written);
         children.clear();
@@ -149,6 +182,59 @@ pub(crate) fn describe(
         sends: node.sends.clone(),
         children,
     });
+}
+
+/// `children`, the nodes of the children of the node at `path`, with those
+/// of each of `groups`, which name children by index, made the children of
+/// a group node. A group is named by its first child, its header; a run
+/// with no header stays as it is.
+fn grouped(children: Vec<AccessNode>, groups: &[Range<usize>], path: &[usize]) -> Vec<AccessNode> {
+    let child_of = |node: &AccessNode| node.path[path.len()];
+    let mut out = Vec::with_capacity(children.len());
+    let mut children = children.into_iter();
+    let mut next = children.next();
+    while let Some(first) = next.take() {
+        let Some(group) = groups.iter().find(|group| group.contains(&child_of(&first))) else {
+            out.push(first);
+            next = children.next();
+            continue;
+        };
+        let mut members = vec![first];
+        for node in children.by_ref() {
+            if group.contains(&child_of(&node)) {
+                members.push(node);
+            } else {
+                next = Some(node);
+                break;
+            }
+        }
+        out.extend(group_node(members, path));
+    }
+    out
+}
+
+/// The group node `members` make when the first is a heading, or the
+/// members as they are.
+fn group_node(members: Vec<AccessNode>, path: &[usize]) -> Vec<AccessNode> {
+    let Some(header) = members.first().filter(|first| first.node.heading_level().is_some()) else {
+        return members;
+    };
+    let mut written = Node::default();
+    written.set_role(Role::Group);
+    match header.node.name() {
+        Some(name) => written.set_name(name.clone()),
+        None => written.set_parts(header.node.parts().to_vec()),
+    }
+    let bounds = members.iter().fold(header.bounds, |all, member| all.union(&member.bounds));
+    vec![AccessNode {
+        id: Numbers::group(header.id),
+        path: path.to_vec(),
+        node: written,
+        bounds,
+        offers: Vec::new(),
+        sends: None,
+        children: members,
+    }]
 }
 
 /// Offers on `group` what `parts` and the nodes below them offer: their
@@ -180,6 +266,64 @@ fn offer_parts(parts: &[AccessNode], group: &mut Node) {
 pub(crate) fn forget_numbers(node: &mut Retained) {
     node.access_id = None;
     node.children.iter_mut().for_each(forget_numbers);
+}
+
+/// The words of the first badge among `nodes` and the nodes below them.
+fn badge_words(nodes: &[AccessNode]) -> Option<&Text> {
+    nodes.iter().find_map(|node| node.node.badge_words().or_else(|| badge_words(&node.children)))
+}
+
+/// Names `row`, a list's row read as one, whose parts are `parts`, and
+/// describes it (section 13.1). Its name is the list's `.row_name` where
+/// it gave one, or else the row's first text. Its description is the rest
+/// of what it shows, in reading order: its other texts, its icons'
+/// descriptions and its busy rings' names, leaving out a text the same as its name; or `given`, the
+/// row's own `.description`, where it has one. The badge's words end it.
+/// The controls in the row are in neither.
+fn name_row(row: &mut Node, parts: &[AccessNode], given: Option<&Text>) {
+    let mut shown = Vec::new();
+    shown_words(parts, &mut shown);
+    let name = match row.name() {
+        Some(name) => Some(name.clone()),
+        None => {
+            let first = shown.iter().position(|(_, text)| *text).map(|at| shown.remove(at).0);
+            if let Some(first) = &first {
+                row.set_name(first.clone());
+            }
+            first
+        }
+    };
+    let mut words: Vec<Text> = match given {
+        Some(given) => vec![given.clone()],
+        None => shown
+            .into_iter()
+            .filter(|(words, text)| !*text || Some(words) != name.as_ref())
+            .map(|(words, _)| words)
+            .collect(),
+    };
+    words.extend(badge_words(parts).cloned());
+    row.set_description_parts(words);
+}
+
+/// The words `nodes` and the nodes below them show, in reading order,
+/// each with whether it is a text's, or else an icon's description. A
+/// control's words are its own and not the row's: the reader reaches the
+/// control by itself.
+fn shown_words(nodes: &[AccessNode], out: &mut Vec<(Text, bool)>) {
+    for node in nodes {
+        if node.sends.is_some() || !node.offers.is_empty() || !node.node.actions().is_empty() {
+            continue;
+        }
+        match node.node.role() {
+            Some(Role::Label) => out.extend(node.node.name().map(|name| (name.clone(), true))),
+            // A busy ring's name ("Loading") says what the row is waiting on.
+            Some(Role::Image | Role::ProgressBar) => {
+                out.extend(node.node.name().map(|name| (name.clone(), false)));
+            }
+            _ => {}
+        }
+        shown_words(&node.children, out);
+    }
 }
 
 /// The names of `nodes` and the nodes below them, in reading order.

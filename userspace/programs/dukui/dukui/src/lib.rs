@@ -39,6 +39,7 @@ mod carried;
 mod chain;
 mod changed;
 pub mod clipboard;
+mod collection;
 pub mod command;
 mod component;
 mod context;
@@ -76,6 +77,7 @@ mod reconcile;
 pub mod render;
 mod rng;
 mod runtime;
+mod sorted;
 mod standard;
 pub mod style;
 mod subscription;
@@ -110,6 +112,12 @@ pub use app::App;
 pub use arg::CommandArg;
 pub use carried::Carried;
 pub use changed::Changed;
+pub use collection::{
+    Activate, ChildrenMethod, ColumnLayout, GridList, IntoItems, IntoSections, IntoTreeChildren,
+    Items, ItemsMethod, List, MOST_SORTS, MarkKind, Move, Place, ScrollMark, SectionsMethod,
+    Selection, SelectionChange, Sort, Sorts, Table, TableColumn, Tree, TreeAnswer, TreeChildren,
+    Visible, grid_list, list, table, table_column, table_copy, tree,
+};
 pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, SetsValue, Uses};
 pub use component::{Component, Declare};
 pub use controls::{
@@ -122,12 +130,13 @@ pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};
 pub use error::{Error, Result};
 pub use icon::icon;
-pub use keys::Keys;
+pub use keys::{Iter as KeysIter, Keys};
 pub use layout::wrap;
 pub use model::{Model, Read, Shared};
 pub use origin::{ClientName, Origin};
 pub use part::{Part, PartCollection, PartElement, PartField, part};
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use sorted::{Rebuilding, Sorted};
 pub use standard::{Standard, StandardGroup};
 pub use subscription::{Subscription, Subscriptions, changed_keys, changes};
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};

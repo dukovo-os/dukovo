@@ -13,33 +13,55 @@
 //!
 //! The bar is a 10 px track with a thumb drawn as a button is, from the
 //! `button.*` tokens; after a touchpad scrolls it is a slim thumb over the
-//! content. Keys come with PR 3a, and coasting and the moving thumb with
-//! PR 4a.
+//! content. Keys come with PR 3a.
+//!
+//! `.on_scroll` tells the app where the scroll is as it comes to rest and,
+//! while it moves, four times a second; `.anchor(Edge::Bottom)` keeps a
+//! scroll at its end while its content grows, as long as it is there; and
+//! `.snap` brings a coast to rest at a child of the content or a page.
+//!
+//! A scroll down draws its content, a screen around the view, into a
+//! scroll layer, as a list draws its rows (section 35.4): fingers on a
+//! touchpad move it and stretch it past an end, a lift's flick coasts and a
+//! stretch springs back on the render thread, and the bar's thumb moves
+//! with it there, so a busy `run` never stops a scroll that moves. A
+//! scroll across or both ways draws into the window's scene, and a wheel
+//! or a touchpad moves it by what they say.
+
+#[cfg(all(test, feature = "testing"))]
+mod app_tests;
+mod bar;
+mod coasting;
+mod kinetic;
+mod layer;
+mod position;
+#[cfg(test)]
+mod tests;
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::IntoElement;
 use crate::access;
-use crate::element::{Element, ElementKind, Kind};
-use crate::layout::{Point, Rect, RoundedRect, Size, Vector};
-use crate::render::{Painter, StrokeStyle};
-use crate::style::{Gradient, Outline};
+use crate::command::Commands;
+use crate::element::{Act, Element, ElementKind, Kind};
+use crate::layout::{Point, Rect, Size, Vector};
+use crate::render::{Painter, ScrollLayer};
+use crate::style::Outline;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerButton,
+    PointerPhase, ScrollDelta, UpdateCx, Widget,
 };
 use crate::window_tree::env::Direction;
 
-/// The width of the track a mouse's scroll bar takes beside the content.
-const TRACK: f64 = 10.0;
-
-/// The width of a touchpad's thumb over the content, and its margin from
-/// the edge.
-const SLIM: f64 = 4.0;
-const SLIM_MARGIN: f64 = 2.0;
-
-/// The shortest a thumb is, so it can always be seen.
-const THUMB_LEAST: f64 = 20.0;
+pub(crate) use bar::{Bar, TRACK, paint_bar, paint_thumb};
+pub(crate) use coasting::Coasting;
+use kinetic::{Kinetic, Released};
+pub(crate) use layer::{pixels, record, rows, thumb_layer};
+pub use position::{Edge, ScrollPosition, Snap};
+pub(crate) use position::{ScrollOptions, Told, next_page};
 
 /// How far a length may pass another before it counts as larger.
 const SLACK: f64 = 1e-6;
@@ -66,11 +88,12 @@ impl Axes {
 pub struct Scroll<C> {
     content: Element<C>,
     axes: Axes,
+    options: ScrollOptions,
 }
 
 /// Scrolls `content` down when it is taller than its room.
 pub fn scroll<C>(content: impl IntoElement<C>) -> Scroll<C> {
-    Scroll { content: content.into_element(), axes: Axes::Down }
+    Scroll { content: content.into_element(), axes: Axes::Down, options: ScrollOptions::default() }
 }
 
 impl<C> Scroll<C> {
@@ -87,19 +110,47 @@ impl<C> Scroll<C> {
         self.axes = Axes::Both;
         self
     }
+
+    /// Keeps the scroll at `edge` while its content grows, as long as the
+    /// person is there: `Edge::Bottom` for a chat or a log.
+    #[must_use]
+    pub fn anchor(mut self, edge: Edge) -> Scroll<C> {
+        self.options.anchor = Some(edge);
+        self
+    }
+
+    /// Brings a coast to rest as `snap` says: at the start of a child of
+    /// the content, or a page of the scroll's own size on.
+    #[must_use]
+    pub fn snap(mut self, snap: Snap) -> Scroll<C> {
+        self.options.snap = Some(snap);
+        self
+    }
+}
+
+impl<C: Commands> Scroll<C> {
+    /// Tells the app where the person has scrolled, with the command
+    /// `make` gives: when the scroll comes to rest, and while it moves at
+    /// most four times a second.
+    #[must_use]
+    pub fn on_scroll(mut self, make: impl Fn(ScrollPosition) -> C + 'static) -> Scroll<C> {
+        self.options.on_scroll(make);
+        self
+    }
 }
 
 impl<C> IntoElement<C> for Scroll<C> {
     fn into_element(self) -> Element<C> {
-        let kind = ScrollKind { axes: self.axes };
+        let kind = ScrollKind { axes: self.axes, options: self.options };
         Element::new(Kind::Widget(Rc::new(kind)), vec![self.content], false)
             .modified(|m| m.clip = Some(Outline::Rect))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 struct ScrollKind {
     axes: Axes,
+    options: ScrollOptions,
 }
 
 impl ElementKind for ScrollKind {
@@ -110,12 +161,18 @@ impl ElementKind for ScrollKind {
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
         Box::new(ScrollWidget {
             axes: self.axes,
+            options: self.options.clone(),
+            told: Told::default(),
+            starts: Vec::new(),
             offset: Vector::default(),
+            shown: Vector::default(),
             limit: Vector::default(),
             content: Size::default(),
             viewport: Size::default(),
             track: Vector::default(),
             touchpad: false,
+            coasting: Coasting::default(),
+            moving_to: None,
         })
     }
 }
@@ -124,9 +181,18 @@ impl ElementKind for ScrollKind {
 /// drawn from.
 pub(crate) struct ScrollWidget {
     axes: Axes,
-    /// How far the content is scrolled from its start, in whole device
-    /// pixels.
-    pub(crate) offset: Vector,
+    /// `.on_scroll`, `.anchor` and `.snap`, as the last view gave them.
+    options: ScrollOptions,
+    /// When `.on_scroll` tells the app where the scroll is next.
+    told: Told,
+    /// Where each child of the content starts down it, for `Snap::Items`.
+    starts: Vec<f64>,
+    /// How far the content is scrolled from its start, in logical pixels;
+    /// down, past an end while the content stretches.
+    offset: Vector,
+    /// `offset` on whole device pixels, where the content is placed and
+    /// drawn.
+    shown: Vector,
     /// The farthest it scrolls.
     limit: Vector,
     content: Size,
@@ -135,14 +201,20 @@ pub(crate) struct ScrollWidget {
     /// the across bar, each while its bar shows to a mouse.
     track: Vector,
     touchpad: bool,
+    /// The kinetic state of a scroll down, the one axis whose layer the
+    /// render thread scrolls.
+    coasting: Coasting,
+    /// The edge `cx.scroll_to` asked for, which the next layout moves to
+    /// once it knows how far the content scrolls.
+    moving_to: Option<Edge>,
 }
 
 impl Widget for ScrollWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
-        if let Some(kind) = element.downcast_ref::<ScrollKind>()
-            && kind.axes != self.axes
-        {
+        let Some(kind) = element.downcast_ref::<ScrollKind>() else { return };
+        self.options = kind.options.clone();
+        if kind.axes != self.axes {
             self.axes = kind.axes;
             cx.relayout();
         }
@@ -158,6 +230,11 @@ impl Widget for ScrollWidget {
             min: Size::new(min_width, min_height),
             max: Size::new(max_width, max_height),
         };
+        // At the end before the content grows, an anchor at the bottom
+        // keeps the scroll there.
+        let at_end = self.options.anchor == Some(Edge::Bottom)
+            && self.limit.y > 0.0
+            && self.offset.y >= self.limit.y - 0.5;
         let mut content = cx.measure(0, content_room);
         let viewport = room.fit(content);
         self.track = Vector::default();
@@ -206,27 +283,40 @@ impl Widget for ScrollWidget {
             (content.width - (viewport.width - self.track.x)).max(0.0),
             (content.height - (viewport.height - self.track.y)).max(0.0),
         );
-        self.offset = Vector::new(
-            self.offset.x.clamp(0.0, self.limit.x),
-            self.offset.y.clamp(0.0, self.limit.y),
-        )
-        .snapped(cx.scale());
-        cx.place(0, Point::new(-self.offset.x, -self.offset.y), content);
+        if let Some(edge) = self.moving_to.take() {
+            self.go_to(edge);
+        } else if at_end && !self.coasting.active() {
+            self.offset.y = self.limit.y;
+        }
+        // A stretch past an end, and the spring back from it, hold the
+        // offset where they put it.
+        let down = if self.coasting.active() {
+            self.offset.y
+        } else {
+            self.offset.y.clamp(0.0, self.limit.y)
+        };
+        self.offset = Vector::new(self.offset.x.clamp(0.0, self.limit.x), down);
+        self.shown = self.offset.snapped(cx.scale());
+        cx.place(0, Point::new(-self.shown.x, -self.shown.y), content);
+        if self.options.snap == Some(Snap::Items) {
+            self.starts = cx.child_rows(0);
+        }
         viewport
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        cx.paint_children(painter);
-        let bounds = cx.bounds();
-        if self.axes.down() && self.limit.y > 0.0 {
-            self.paint_bar(cx, painter, bounds, true);
-        }
-        if self.axes.across() && self.limit.x > 0.0 {
-            self.paint_bar(cx, painter, bounds, false);
+        match cx.layers() {
+            Some(layers) if self.axes == Axes::Down && self.limit.y > 0.0 => {
+                self.paint_layered(cx, painter, layers);
+            }
+            _ => self.paint_flat(cx, painter),
         }
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        if let Event::Pointer(pointer) = event {
+            return self.touched(cx, pointer);
+        }
         let Event::Scroll(scroll) = event else { return Handled::No };
         if scroll.precise() != self.touchpad {
             self.touchpad = scroll.precise();
@@ -242,6 +332,9 @@ impl Widget for ScrollWidget {
         }
         if cx.direction() == Direction::RightToLeft {
             delta.x = -delta.x;
+        }
+        if self.axes == Axes::Down {
+            return self.scrolled_down(cx, scroll, delta.y);
         }
         let wanted = Vector::new(
             (self.offset.x + delta.x).clamp(0.0, self.limit.x),
@@ -259,62 +352,190 @@ impl Widget for ScrollWidget {
 }
 
 impl ScrollWidget {
-    /// Draws the bar that runs down the end edge (`down`), or across the
-    /// bottom.
-    fn paint_bar(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, down: bool) {
+    /// Moves a scroll down as the wheel or the fingers say, `delta` of it:
+    /// fingers stretch the content past an end, and when they lift a flick
+    /// coasts on, which the render thread runs.
+    fn scrolled_down(&mut self, cx: &mut EventCx<'_>, scroll: &ScrollDelta, delta: f64) -> Handled {
+        let stretches = scroll.precise() && !cx.reduce_motion();
+        let (from, page) = (self.offset.y, self.viewport.height - self.track.y);
+        let snap = |stop: f64| snapped(self.options.snap, &self.starts, from, page, stop);
+        let moved =
+            self.coasting.scrolled(self.offset.y, self.limit.y, delta, scroll, stretches, snap);
+        self.offset.y = moved.offset;
+        if !moved.handled {
+            // At its end, the wheel goes to the scroll around it.
+            return Handled::No;
+        }
+        cx.relayout();
+        Handled::Yes
+    }
+
+    /// A touch on the content stops a coast where it is, and does nothing
+    /// more.
+    fn touched(&mut self, cx: &mut EventCx<'_>, pointer: &crate::widget::PointerEvent) -> Handled {
+        if pointer.phase() != PointerPhase::Down || pointer.button() != Some(PointerButton::Primary)
+        {
+            return Handled::No;
+        }
+        let Some(here) = self.coasting.stop(pointer.time().saturating_mul(1_000)) else {
+            return Handled::No;
+        };
+        self.offset.y = here;
+        cx.relayout();
+        Handled::Yes
+    }
+
+    /// Follows the coast or the spring the render thread runs, to where it
+    /// is at `now`, so the content around it is drawn and hit-testing finds
+    /// it. Returns whether the scroll moves on its own.
+    pub(crate) fn follow(&mut self, now: u64) -> bool {
+        let Some(offset) = self.coasting.follow(now) else { return false };
+        self.offset.y = offset;
+        true
+    }
+
+    /// What `.on_scroll` sends at `now`, in nanoseconds: where the scroll
+    /// is, when it came to rest or a quarter second after it last sent
+    /// while it moves.
+    pub(crate) fn take_sends(&mut self, now: u64) -> Option<Act> {
+        let make = self.options.on_scroll.as_ref()?;
+        let moving = self.coasting.active();
+        if !self.told.due(self.offset, moving, now) {
+            return None;
+        }
+        Some(make(ScrollPosition::new(self.offset, self.content, self.viewport, moving)))
+    }
+
+    /// The render thread's motion of the scroll arrived at `value`, in
+    /// device pixels: the scroll is where it stopped.
+    pub(crate) fn settled(&mut self, value: f64) {
+        if let Some(rest) = self.coasting.settled(self.offset.y, value) {
+            self.offset.y = rest;
+        }
+    }
+
+    /// Has the next layout move the scroll to `edge`, as `cx.scroll_to`
+    /// asks. Returns whether the scroll runs along it.
+    pub(crate) fn scroll_to(&mut self, edge: Edge) -> bool {
+        let along = match edge {
+            Edge::Top | Edge::Bottom => self.axes.down(),
+            Edge::Start | Edge::End => self.axes.across(),
+        };
+        if along {
+            self.moving_to = Some(edge);
+        }
+        along
+    }
+
+    /// Moves to `edge` along an axis the scroll runs on.
+    fn go_to(&mut self, edge: Edge) {
+        match edge {
+            Edge::Top => self.offset.y = 0.0,
+            Edge::Bottom => self.offset.y = self.limit.y,
+            Edge::Start => self.offset.x = 0.0,
+            Edge::End => self.offset.x = self.limit.x,
+        }
+        if matches!(edge, Edge::Top | Edge::Bottom) {
+            self.coasting.rested();
+        }
+    }
+
+    /// Draws everything into the window's scene.
+    fn paint_flat(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        cx.paint_children(painter);
+        let bounds = cx.bounds();
+        if self.axes.down() && self.limit.y > 0.0 {
+            paint_bar(cx, painter, bounds, &self.bar(bounds, true), true);
+        }
+        if self.axes.across() && self.limit.x > 0.0 {
+            paint_bar(cx, painter, bounds, &self.bar(bounds, false), true);
+        }
+    }
+
+    /// Draws the content a screen around the view into a scroll layer, the
+    /// thumb into a layer that follows it, and the bar's track into the
+    /// window's scene.
+    fn paint_layered(
+        &self,
+        cx: &PaintCx<'_>,
+        painter: &mut Painter<'_>,
+        layers: &RefCell<Vec<ScrollLayer>>,
+    ) {
+        let bounds = cx.bounds();
+        let scale = cx.scale();
+        let (top, bottom) = self.recorded(scale);
+        let content = record(scale, bounds, self.shown.y, (top, bottom - top), |layer| {
+            cx.paint_children_in_layer(layer);
+        });
+        let bar = self.bar(bounds, true);
+        paint_bar(cx, painter, bounds, &bar, false);
+        layers.borrow_mut().push(ScrollLayer {
+            serial: cx.serial(),
+            at: (bounds.left() * scale, bounds.top() * scale),
+            size: (pixels(bounds.width() * scale), pixels(bounds.height() * scale)),
+            content: Arc::new(content),
+            length: rows(self.content.height * scale),
+            recorded: rows(top * scale)..rows(bottom * scale),
+            scroll: self.coasting.change(self.shown.y, scale),
+            headers: Vec::new(),
+            thumb: Some(thumb_layer(cx, &bar)),
+            marks: Vec::new(),
+            index: None,
+        });
+    }
+
+    /// The content's logical rows the scroll layer holds: the view and a
+    /// screen past each side of it, on whole device pixels.
+    fn recorded(&self, scale: f64) -> (f64, f64) {
+        let view = self.viewport.height;
+        let top = (self.shown.y - view).max(0.0);
+        let bottom = (self.shown.y + 2.0 * view).min(self.content.height);
+        ((top * scale).floor() / scale, (bottom * scale).ceil() / scale)
+    }
+
+    /// The bar that runs down the end edge (`down`), or across the bottom,
+    /// in `bounds`.
+    fn bar(&self, bounds: Rect, down: bool) -> Bar {
         // Each bar stops where the other's track begins, so the two never
         // cross in the corner.
-        let (length, content, offset, limit) = if down {
-            (bounds.height() - self.track.y, self.content.height, self.offset.y, self.limit.y)
+        if down {
+            Bar {
+                length: bounds.height() - self.track.y,
+                content: self.content.height,
+                offset: self.shown.y,
+                limit: self.limit.y,
+                touchpad: self.touchpad,
+                down,
+                across_track: self.track.x,
+            }
         } else {
-            (bounds.width() - self.track.x, self.content.width, self.offset.x, self.limit.x)
-        };
-        let thumb_length = (length * length / content.max(1.0)).max(THUMB_LEAST).min(length);
-        let along = (length - thumb_length) * offset / limit;
-        let (thickness, inset) = if self.touchpad { (SLIM, SLIM_MARGIN) } else { (TRACK, 0.0) };
-        let at_end = |start: f64, end: f64, start_side: bool| {
-            if start_side { start + inset } else { end - inset - thickness }
-        };
-        let track = if down {
-            let left =
-                at_end(bounds.left(), bounds.right(), cx.direction() == Direction::RightToLeft);
-            Rect::new(Point::new(left, bounds.top()), Size::new(thickness, length))
-        } else {
-            let top = at_end(bounds.top(), bounds.bottom(), false);
-            let left = match cx.direction() {
-                Direction::LeftToRight => bounds.left(),
-                Direction::RightToLeft => bounds.left() + self.track.x,
-            };
-            Rect::new(Point::new(left, top), Size::new(length, thickness))
-        };
-        if !self.touchpad {
-            painter.fill(&track, cx.color(dukui_tokens::Token::Sunken));
+            Bar {
+                length: bounds.width() - self.track.x,
+                content: self.content.width,
+                offset: self.shown.x,
+                limit: self.limit.x,
+                touchpad: self.touchpad,
+                down,
+                across_track: self.track.x,
+            }
         }
-        let thumb = if down {
-            Rect::new(
-                Point::new(track.left(), track.top() + along),
-                Size::new(thickness, thumb_length),
-            )
-        } else {
-            Rect::new(
-                Point::new(track.left() + along, track.top()),
-                Size::new(thumb_length, thickness),
-            )
+    }
+}
+
+/// Where a coast from `from` that would stop at `stop` comes to rest, as
+/// `snap` says: at the nearest of `starts`, where the content's children
+/// start, or one `page` on or back, however hard the flick.
+fn snapped(snap: Option<Snap>, starts: &[f64], from: f64, page: f64, stop: f64) -> f64 {
+    match snap {
+        None => stop,
+        Some(Snap::Pages) => next_page(from, page, stop),
+        Some(Snap::Items) => {
+            let after = starts.partition_point(|start| *start <= stop);
+            match (after.checked_sub(1).map(|at| starts[at]), starts.get(after)) {
+                (Some(before), Some(next)) if stop - before >= (next - before) / 2.0 => *next,
+                (Some(before), _) => before,
+                (None, next) => next.copied().unwrap_or(stop),
+            }
         }
-        .inset(if self.touchpad { 0.0 } else { 1.0 });
-        let shape = RoundedRect::new(thumb, thumb.width().min(thumb.height()) / 2.0);
-        let (from, to) = if down {
-            (Point::new(thumb.left(), thumb.top()), Point::new(thumb.right(), thumb.top()))
-        } else {
-            (Point::new(thumb.left(), thumb.top()), Point::new(thumb.left(), thumb.bottom()))
-        };
-        let stops = [
-            (0.0, cx.color_named("button.fill.1")),
-            (0.45, cx.color_named("button.fill.2")),
-            (0.55, cx.color_named("button.fill.3")),
-            (1.0, cx.color_named("button.fill.4")),
-        ];
-        painter.fill(&shape, Gradient::linear(from, to, stops));
-        painter.stroke(&shape, cx.color_named("button.border"), &StrokeStyle::new(1.0));
     }
 }

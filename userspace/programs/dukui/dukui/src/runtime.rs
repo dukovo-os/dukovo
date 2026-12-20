@@ -48,12 +48,14 @@ use crate::feedback::Feedback;
 use crate::global_shortcuts::Shortcuts;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
 use crate::key::{ElementKey, ModelKey};
+use crate::layout::Edge;
 use crate::log;
 use crate::model::{AnyModel, Model, Shared};
 use crate::part::{OnCommand, PartNode, Reach};
 use crate::reconcile::{Retained, reconcile};
 use crate::rng::Rng;
 use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity};
+use crate::task::KeyMode;
 use crate::task::tasks::{self, Asked, Outcome, Tasks};
 use crate::{Attributes, CommandState, Component, DateTime, Origin, Priority, Text};
 
@@ -84,6 +86,14 @@ pub(crate) struct Runtime {
     /// The `cx.focus` calls that named an element, by the root of the
     /// window they are for, which its host takes after the views show.
     focus_asks: Vec<(InstanceId, InstanceId, ElementKey)>,
+    /// The `cx.reveal` calls that named a list, by the root of the window
+    /// they are for, with the list's name and the row's key, which its
+    /// host takes after the views show.
+    reveal_asks: Vec<(InstanceId, InstanceId, ElementKey, ElementKey)>,
+    /// The `cx.scroll_to` calls, by the root of the window they are for,
+    /// with the scroll's name and the edge, which its host takes after the
+    /// views show.
+    scroll_asks: Vec<(InstanceId, InstanceId, ElementKey, Edge)>,
     /// The `cx.announce` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     announcements: Vec<(InstanceId, Text)>,
@@ -359,6 +369,8 @@ impl Runtime {
             used: Vec::new(),
             ui: Vec::new(),
             focus_asks: Vec::new(),
+            reveal_asks: Vec::new(),
+            scroll_asks: Vec::new(),
             announcements: Vec::new(),
             feedback: Vec::new(),
             clock,
@@ -605,6 +617,34 @@ impl Runtime {
         state
     }
 
+    /// Calls `look` with the component `instance` as it stands, for a list
+    /// its view holds to read its items and describe its rows without a
+    /// view (section 13.1). The models `look` reads join those the last
+    /// view read, so a change to them views the component again. None when
+    /// the component has ended.
+    pub(crate) fn with_component<R>(
+        &mut self,
+        instance: InstanceId,
+        look: impl FnOnce(&dyn std::any::Any) -> R,
+    ) -> Option<R> {
+        let of = self.instances.get(&instance)?.type_name;
+        context::start_reads();
+        let named = NamedPanic { of, running: None };
+        let looked = reach(&mut self.roots, &self.instances, instance, |component| {
+            look(component.as_any_mut())
+        });
+        drop(named);
+        let reads = context::stop_reads();
+        if let Some(found) = self.instances.get_mut(&instance) {
+            for read in reads {
+                if !found.reads.contains(&read) {
+                    found.reads.push(read);
+                }
+            }
+        }
+        looked
+    }
+
     /// Sends the command of the `index`th offer of `instance`'s view, as a
     /// control of that window does, in a new chain begun by `origin`.
     pub(crate) fn send_offer(&mut self, instance: InstanceId, index: usize, origin: Origin) {
@@ -633,6 +673,34 @@ impl Runtime {
             .partition(|(window, ..)| *window == root);
         self.focus_asks = kept;
         asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
+    }
+
+    /// The lists `cx.reveal` named in the window whose root is `root`,
+    /// each with the key of the row to scroll to, the last ask last: each
+    /// by the component whose view names it.
+    pub(crate) fn take_reveal_asks(
+        &mut self,
+        root: InstanceId,
+    ) -> Vec<(InstanceId, ElementKey, ElementKey)> {
+        let (asked, kept) = std::mem::take(&mut self.reveal_asks)
+            .into_iter()
+            .partition(|(window, ..)| *window == root);
+        self.reveal_asks = kept;
+        asked.into_iter().map(|(_, instance, list, key)| (instance, list, key)).collect()
+    }
+
+    /// The scrolls and lists `cx.scroll_to` named in the window whose root
+    /// is `root`, each with the edge to scroll to, the last ask last: each
+    /// by the component whose view names it.
+    pub(crate) fn take_scroll_asks(
+        &mut self,
+        root: InstanceId,
+    ) -> Vec<(InstanceId, ElementKey, Edge)> {
+        let (asked, kept) = std::mem::take(&mut self.scroll_asks)
+            .into_iter()
+            .partition(|(window, ..)| *window == root);
+        self.scroll_asks = kept;
+        asked.into_iter().map(|(_, instance, name, edge)| (instance, name, edge)).collect()
     }
 
     /// The sounds and haptics asked for since the last call, in order.
@@ -866,6 +934,11 @@ impl Runtime {
         }
         for step in outcome.released {
             self.release_step(step);
+        }
+        for owner in outcome.refreshed {
+            if let Address::Instance(instance) = owner {
+                self.ran(instance);
+            }
         }
         for ask in outcome.asks {
             let attributes = crate::outbound::attributes_of(ask.identifier);
@@ -1362,6 +1435,10 @@ impl Runtime {
         for asked in asked {
             match asked {
                 Asked::Spawn(task) => {
+                    // A `.latest` write only saves a change the step already
+                    // holds, so it keeps nothing open (section 9.10).
+                    let latest = matches!(task.key, Some((_, KeyMode::Latest)));
+                    let holds = holds.filter(|_| !latest);
                     if let Some(step) = holds {
                         self.hold_step(step);
                     }
@@ -2049,15 +2126,28 @@ impl Runtime {
             }
             let Some(name) = call.name() else { continue };
             if found.names.contains(name) {
-                if let UiCall::Focus(name) = call {
-                    self.focus_asks.push((found.window, instance, name));
+                match call {
+                    UiCall::Focus(name) => self.focus_asks.push((found.window, instance, name)),
+                    UiCall::Reveal { list, key } => {
+                        self.reveal_asks.push((found.window, instance, list, key));
+                    }
+                    UiCall::ScrollTo { name, edge } => {
+                        self.scroll_asks.push((found.window, instance, name, edge));
+                    }
+                    // Renaming in place needs a row editor, which the
+                    // crate's text field brings.
+                    UiCall::EditRow { list, key } => log::debug(format_args!(
+                        "cx.edit_row({list:?}, {key:?}) in {} finds no row editor",
+                        found.type_name
+                    )),
+                    UiCall::Announce(_) => {}
                 }
-                // PR 4a applies `reveal` and `edit_row` to the window's lists.
                 continue;
             }
             let what = match &call {
                 UiCall::Focus(name) => format!("focus({name:?})"),
                 UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
+                UiCall::ScrollTo { name, edge } => format!("scroll_to({name:?}, {edge:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
                 UiCall::Announce(_) => continue,
             };

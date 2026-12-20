@@ -7,9 +7,9 @@
 //! `run` never waits. Every call here records what it asks for, and the
 //! runtime applies it after `run` returns, in the batch's order: the
 //! commands queued run before the views, the undo step is recorded, the
-//! views are rebuilt, focus and reveal apply to the rebuilt views, and the
-//! rest after the frame, sounds and haptics among them. `now`, `new_id`,
-//! `random`, `origin` and `sending_from` act at once.
+//! views are rebuilt, focus, reveal and scroll_to apply to the rebuilt
+//! views, and the rest after the frame, sounds and haptics among them.
+//! `now`, `new_id`, `random`, `origin` and `sending_from` act at once.
 
 use std::any::{Any, TypeId};
 use std::fmt;
@@ -28,6 +28,7 @@ use crate::feedback::{Feedback, Haptic, Sound};
 use crate::global_shortcuts::Proposal;
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
+use crate::layout::Edge;
 use crate::log;
 use crate::model::{Model, Shared};
 use crate::part::Part;
@@ -184,6 +185,7 @@ pub(crate) type MakeAnswer = Box<dyn FnOnce(Result<Box<dyn Any>, Text>) -> Box<d
 pub(crate) enum UiCall {
     Focus(ElementKey),
     Reveal { list: ElementKey, key: ElementKey },
+    ScrollTo { name: ElementKey, edge: Edge },
     EditRow { list: ElementKey, key: ElementKey },
     Announce(Text),
 }
@@ -195,6 +197,7 @@ impl UiCall {
         match self {
             UiCall::Focus(name)
             | UiCall::Reveal { list: name, .. }
+            | UiCall::ScrollTo { name, .. }
             | UiCall::EditRow { list: name, .. } => Some(name),
             UiCall::Announce(_) => None,
         }
@@ -631,6 +634,14 @@ impl<T: Component> Cx<T> {
             .push(UiCall::Reveal { list: ElementKey::new(list), key: ElementKey::new(key) });
     }
 
+    /// Scrolls the scroll or the list named `name` to `edge`, in the
+    /// rebuilt view. Like [`Cx::focus`], it applies after the views the
+    /// command rebuilds, so it may name a scroll the same command's new
+    /// view makes.
+    pub fn scroll_to<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N, edge: Edge) {
+        self.core.ui.push(UiCall::ScrollTo { name: ElementKey::new(name), edge });
+    }
+
     /// Starts renaming the row of `key` in the list named `list`, in the
     /// rebuilt view.
     pub fn edit_row<N, K>(&mut self, list: N, key: K)
@@ -641,6 +652,23 @@ impl<T: Component> Cx<T> {
         self.core
             .ui
             .push(UiCall::EditRow { list: ElementKey::new(list), key: ElementKey::new(key) });
+    }
+
+    /// Runs `work` on the CPU pool as [`spawn_compute`](Cx::spawn_compute)
+    /// does. Its output goes to `land` on the UI thread in the frame the
+    /// task ends in. `land` returns the command to send here, or none: the
+    /// view is then built again without a command, for a result that
+    /// `land` has put where the view reads it.
+    pub(crate) fn spawn_compute_landing<W, O>(
+        &mut self,
+        work: W,
+        land: impl FnOnce(O) -> Option<T::Command> + 'static,
+    ) -> Spawning<'_, T::Command>
+    where
+        W: FnOnce() -> O + Send + 'static,
+        O: Send + 'static,
+    {
+        self.core.spawn(TaskRecord::landing(true, move |_| work(), land, false))
     }
 }
 

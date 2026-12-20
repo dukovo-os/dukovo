@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1077. Motion runs on the render thread, sampled at each frame's presentation time
 
-- Status: Accepted
+- Status: Accepted; built in part: layers, motion and the sealed hand-over, and for lists, tables and trees (Phase 23a, 4a) the scroll layer's ring, the pinned header, the thumb, scroll marks and the section index's highlight placed by scroll-linked constraints while the UI thread is busy, and `scroll(content)` on a scroll layer too; the ring across and a layer scrolling both ways wait (docs/deferred.md)
 - Date: 2026-12-12
 
 ## Context

@@ -1,0 +1,785 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A list's widget: where it is scrolled to, the heights of its rows, the
+//! row the keyboard is on, and the folds of its sections (section 13.1).
+//!
+//! Its element's children are the rows the window host described for it:
+//! those in view and a screen above and below, and the header pinned at
+//! the top. Each layout measures them, keeps the row at the top where it
+//! is while heights above it come to light, places them, and works out
+//! which rows the next view of the list needs; when those are not the ones
+//! it has, it asks the host for them ([`ListWidget::wanted`]).
+
+use std::any::Any;
+use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
+
+use crate::access;
+use crate::element::{Act, ElementKind};
+use crate::key::ElementKey;
+use crate::layout::{
+    Bar, Coasting, Edge, Point, Rect, ScrollOptions, ScrollPosition, Size, TRACK, Told, Vector,
+};
+use crate::render::Painter;
+use crate::widget::{
+    AccessCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+};
+
+use super::entries::{Entries, Entry};
+use super::find::Find;
+use super::index::Index;
+use super::list::ListKind;
+use super::marks::Marks;
+use super::reveal::Revealing;
+use super::row::RowKind;
+use super::source::{Folds, ListSource, Snapshot};
+use super::visible::Reports;
+
+/// How tall a row is taken to be before one is measured.
+const FIRST_ESTIMATE: f64 = 24.0;
+
+/// How tall the view is taken to be before the first layout, for the rows
+/// the first fill describes.
+const FIRST_SCREEN: f64 = 1_000.0;
+
+/// How far a length may pass another before it counts as larger.
+const SLACK: f64 = 1e-6;
+
+/// How many screens from the end `.on_near_end` sends its command.
+const NEAR_END_SCREENS: f64 = 2.0;
+
+/// A list's widget.
+pub(crate) struct ListWidget {
+    pub(super) source: Rc<dyn ListSource>,
+    pub(super) scrolling: ScrollOptions,
+    pub(super) snapshot: Option<Snapshot>,
+    pub(super) entries: Entries,
+    /// Whether a row was measured, so the estimate is a row's height.
+    measured: bool,
+    /// The entry each child shows, in order.
+    pub(super) shown: Vec<Entry>,
+    /// How far the content is scrolled, in logical pixels; past an end
+    /// while it stretches.
+    pub(super) offset: f64,
+    /// The farthest it scrolls.
+    pub(super) limit: f64,
+    pub(super) viewport: Size,
+    /// The width the mouse's scroll bar takes beside the rows.
+    pub(super) track: f64,
+    pub(super) touchpad: bool,
+    pub(super) coasting: Coasting,
+    /// The child that shows the header pinned at the top, if one is.
+    pub(super) pinned: Option<usize>,
+    /// Whether the last layout wants rows its children do not show.
+    asks: bool,
+    /// Whether what the reader hears of the rows it shows changed, so the
+    /// host fills it again.
+    pub(super) restate: bool,
+    /// The entry the keyboard is on.
+    pub(super) cursor: Option<Entry>,
+    /// Which cell of its row the keyboard is on, in a list whose rows hold
+    /// several (`ListSource::columns`).
+    pub(super) cell: usize,
+    /// The row `cx.reveal` asked for, which the next layout scrolls into
+    /// sight once it knows how tall the view is.
+    pub(super) revealing: Option<Revealing>,
+    /// The edge `cx.scroll_to` asked for, which the next layout moves to
+    /// once it knows how far the rows scroll.
+    moving_to: Option<Edge>,
+    /// The sections the person folded, when the widget keeps the folds.
+    pub(super) folded: Vec<ElementKey>,
+    pub(crate) find: Find,
+    reports: Reports,
+    /// How many items there were when `.on_near_end` last sent.
+    near_end_at: Option<usize>,
+    /// When `.on_scroll` tells the app where the list is next.
+    position_told: Told,
+    /// When the primary button last went down on an item, and which, for
+    /// a double-click.
+    pub(super) last_press: Option<(u64, usize)>,
+    /// The commands it sends once the host next asks.
+    pub(super) outbox: Vec<Act>,
+    /// Whether a tree's own state changed, so the host reads its items
+    /// again with the component.
+    pub(super) reread: bool,
+    /// The marks on its scroll bar.
+    pub(super) marks: Marks,
+    /// Its index of the sections, and whether it is zoomed out to them.
+    pub(super) index: Index,
+    /// The commands `.on_activate` made, with the component, for the items
+    /// shown.
+    pub(super) activations: Vec<(usize, Act)>,
+}
+
+impl ListWidget {
+    pub(crate) fn new(kind: &ListKind) -> ListWidget {
+        let mut widget = ListWidget {
+            source: Rc::clone(&kind.source),
+            scrolling: kind.scrolling.clone(),
+            snapshot: None,
+            entries: Entries::new(0, FIRST_ESTIMATE),
+            measured: false,
+            shown: Vec::new(),
+            offset: 0.0,
+            limit: 0.0,
+            viewport: Size::default(),
+            track: 0.0,
+            touchpad: false,
+            coasting: Coasting::default(),
+            pinned: None,
+            asks: false,
+            restate: false,
+            cursor: None,
+            cell: 0,
+            revealing: None,
+            moving_to: None,
+            folded: Vec::new(),
+            find: Find::default(),
+            reports: Reports::default(),
+            near_end_at: None,
+            position_told: Told::default(),
+            last_press: None,
+            outbox: Vec::new(),
+            reread: false,
+            marks: Marks::default(),
+            index: Index::default(),
+            activations: Vec::new(),
+        };
+        widget.take(kind);
+        widget.restate = widget.has_aids();
+        widget
+    }
+
+    /// Takes a view's list, `kind`, and the items `snapshot` holds, before
+    /// the host fills the view's element with rows.
+    pub(crate) fn prepare(&mut self, kind: &ListKind, snapshot: &Snapshot) {
+        self.restate = false;
+        self.reread = false;
+        self.source = Rc::clone(&kind.source);
+        self.scrolling = kind.scrolling.clone();
+        let fresh =
+            self.snapshot.as_ref().is_none_or(|last| !Rc::ptr_eq(&last.held, &snapshot.held));
+        if fresh {
+            self.read(snapshot.clone());
+        }
+    }
+
+    /// The item the keyboard's cell names in the row `row`.
+    pub(super) fn item_at(&self, row: usize) -> usize {
+        match &self.snapshot {
+            Some(snapshot) => self.source.item_of(snapshot, row, self.cell),
+            None => row,
+        }
+    }
+
+    /// What the screen reader hears of `entry`'s place, and what it may
+    /// do to the row: `activated` holds the items whose commands
+    /// `.on_activate` made with the component for the rows described.
+    pub(crate) fn row_kind(&self, entry: Entry, activated: &HashSet<usize>) -> RowKind {
+        let Some(snapshot) = &self.snapshot else {
+            return RowKind::Item {
+                role: self.source.item_role(),
+                position: 0,
+                count: 0,
+                selected: false,
+                level: None,
+                expanded: None,
+                activates: false,
+            };
+        };
+        match entry {
+            Entry::Item(index) => {
+                let role = self.source.item_role();
+                let selected = self.source.selected(snapshot, index);
+                let activates =
+                    activated.contains(&index) || self.source.activate(snapshot, index).is_some();
+                match self.source.tree().and_then(|tree| tree.place(snapshot, index)) {
+                    Some(place) => RowKind::Item {
+                        role,
+                        position: place.position,
+                        count: place.siblings,
+                        selected,
+                        level: Some(place.level),
+                        expanded: place.expanded,
+                        activates,
+                    },
+                    None => RowKind::Item {
+                        role,
+                        position: index + 1,
+                        count: snapshot.len,
+                        selected,
+                        level: None,
+                        expanded: None,
+                        activates,
+                    },
+                }
+            }
+            Entry::Header(section) => RowKind::Header {
+                items: self.entries.section_items(section).len(),
+                folded: (!matches!(self.source.folds(), Folds::Never))
+                    .then(|| self.entries.folded(section)),
+            },
+        }
+    }
+
+    /// Takes what a view's element holds: its source, and the rows the
+    /// host filled it with.
+    fn take(&mut self, kind: &ListKind) {
+        self.source = Rc::clone(&kind.source);
+        self.scrolling = kind.scrolling.clone();
+        let Some(filled) = &kind.filled else {
+            // An element the host did not fill has no rows.
+            self.shown.clear();
+            return;
+        };
+        let fresh = self
+            .snapshot
+            .as_ref()
+            .is_none_or(|last| !Rc::ptr_eq(&last.held, &filled.snapshot.held));
+        if fresh {
+            self.read(filled.snapshot.clone());
+        }
+        self.shown.clone_from(&filled.entries);
+        if let Some(aids) = &filled.aids {
+            self.take_aids(aids);
+        }
+        self.activations.clone_from(&filled.activations);
+    }
+
+    /// Takes the items `snapshot` holds, keeping the row at the top and
+    /// the keyboard's row with their items wherever they moved.
+    pub(crate) fn read(&mut self, snapshot: Snapshot) {
+        let top = self
+            .top_entry()
+            .and_then(|(entry, within)| Some((entry, self.entry_key(entry)?, within)));
+        let cursor = self.cursor.and_then(|entry| Some((entry, self.entry_key(entry)?)));
+        let first = self.snapshot.is_none();
+        let resized = self.snapshot.as_ref().is_none_or(|last| last.len != snapshot.len);
+        // Changed items forget every measured height, but for the rows at
+        // positions that a `Sorted` says kept their items.
+        if snapshot.changed || resized {
+            match &snapshot.changes {
+                Some(places) => self.entries.reset_places(snapshot.len, places),
+                None => self.entries.reset(snapshot.len),
+            }
+        }
+        self.snapshot = Some(snapshot);
+        self.read_sections(first);
+        self.settle_zoom();
+        if let Some((was, key, within)) = top
+            && let Some(entry) = self.find_since(&key, was)
+            && let Some(at) = self.entries.index_of(entry)
+        {
+            self.offset = self.entries.top(at) + within;
+        }
+        self.cursor = cursor.and_then(|(was, key)| self.find_since(&key, was));
+        let Some(snapshot) = &self.snapshot else { return };
+        if self.near_end_at.is_some_and(|at| at < snapshot.len) {
+            self.near_end_at = None;
+        }
+        // A selected key the items lost leaves the selection before the
+        // frame shows (section 13.1).
+        if let Some(pruned) = self.source.pruned(snapshot) {
+            self.outbox.push(pruned);
+        }
+        if let Some(tree) = self.source.tree() {
+            self.outbox.extend(tree.sends(snapshot));
+        }
+    }
+
+    /// Sets the sections the snapshot names, each folded or not.
+    fn read_sections(&mut self, first: bool) {
+        let Some(snapshot) = &self.snapshot else { return };
+        let Some(counts) = snapshot.sections.clone() else {
+            self.entries.clear_sections();
+            return;
+        };
+        let keys: Vec<Option<ElementKey>> =
+            (0..counts.len()).map(|at| self.source.section_key(snapshot, at)).collect();
+        let folds = self.source.folds();
+        if first && let Folds::Widget(initially) = &folds {
+            self.folded.clone_from(initially);
+        }
+        let folded: Vec<bool> = keys
+            .iter()
+            .map(|key| {
+                key.as_ref().is_some_and(|key| match &folds {
+                    Folds::Never => false,
+                    Folds::Widget(_) => self.folded.contains(key),
+                    Folds::App(folded) => folded.contains(key),
+                })
+            })
+            .collect();
+        self.entries.set_sections(&counts, &folded, self.entries.estimate());
+    }
+
+    /// The entry at the view's top, and how far into it the view starts.
+    fn top_entry(&self) -> Option<(Entry, f64)> {
+        if self.entries.len() == 0 {
+            return None;
+        }
+        let at = self.entries.at(self.offset.max(0.0));
+        Some((self.entries.entry(at), self.offset - self.entries.top(at)))
+    }
+
+    /// What keeps `entry` across snapshots: its item's key, or its
+    /// section's.
+    pub(crate) fn entry_key(&self, entry: Entry) -> Option<EntryKey> {
+        let snapshot = self.snapshot.as_ref()?;
+        Some(match entry {
+            Entry::Item(index) if index < snapshot.len => {
+                EntryKey::Item(self.source.key(snapshot, index))
+            }
+            Entry::Item(_) => return None,
+            Entry::Header(section) => EntryKey::Header(self.source.section_key(snapshot, section)?),
+        })
+    }
+
+    /// The entry `key` names in the snapshot, which the last snapshot had
+    /// as `was`: an item is found from what changed, in time in
+    /// proportion to the change, where the source can.
+    fn find_since(&self, key: &EntryKey, was: Entry) -> Option<Entry> {
+        let snapshot = self.snapshot.as_ref()?;
+        match (key, was) {
+            (EntryKey::Item(key), Entry::Item(was)) => {
+                self.source.position_since(snapshot, key, was).map(Entry::Item)
+            }
+            _ => self.find_key(key),
+        }
+    }
+
+    /// The entry `key` names in the snapshot.
+    pub(super) fn find_key(&self, key: &EntryKey) -> Option<Entry> {
+        let snapshot = self.snapshot.as_ref()?;
+        match key {
+            EntryKey::Item(key) => self.source.position(snapshot, key).map(Entry::Item),
+            EntryKey::Header(key) => (0..self.entries.sections())
+                .find(|at| self.source.section_key(snapshot, *at).as_ref() == Some(key))
+                .map(Entry::Header),
+        }
+    }
+
+    /// The entries the next fill describes: those within a screen of the
+    /// view, the header of the section at the top, and the keyboard's row
+    /// with its section's header, in order.
+    pub(crate) fn wanted(&self) -> Vec<Entry> {
+        if self.index.zoom.out {
+            return self.zoomed_wanted();
+        }
+        let count = self.entries.len();
+        if count == 0 {
+            return Vec::new();
+        }
+        let screen = if self.viewport.height > 0.0 { self.viewport.height } else { FIRST_SCREEN };
+        let from = self.entries.at((self.offset - screen).max(0.0));
+        let to = (self.entries.at(self.offset + 2.0 * screen) + 1).min(count);
+        let mut wanted: Vec<usize> = (from..to).collect();
+        let top = self.entries.at(self.offset.max(0.0));
+        let section_of = |at: usize| match self.entries.entry(at) {
+            Entry::Item(item) => self.entries.section_of(item),
+            Entry::Header(_) => None,
+        };
+        // The header of the section at the first row is described too, so
+        // the reader has the name of the group that row is in, and so is
+        // the keyboard's row's, which may be far from the rest.
+        let cursor = self.cursor.and_then(|entry| self.entries.index_of(entry));
+        let extra = [section_of(top), section_of(from), cursor.and_then(section_of)]
+            .into_iter()
+            .flatten()
+            .map(Entry::Header)
+            .chain(self.cursor)
+            .filter_map(|entry| self.entries.index_of(entry));
+        for at in extra {
+            if let Err(place) = wanted.binary_search(&at) {
+                wanted.insert(place, at);
+            }
+        }
+        wanted.into_iter().map(|at| self.entries.entry(at)).collect()
+    }
+
+    /// Whether the last layout wants rows the list's children do not show,
+    /// or the rows it shows are to be told to the reader anew.
+    pub(crate) fn asks(&self) -> bool {
+        self.asks || self.restate || self.reread
+    }
+
+    /// Whether the host reads the items again with the component before it
+    /// describes rows, as a tree's expansion asks.
+    pub(crate) fn rereads(&self) -> bool {
+        self.reread
+    }
+
+    /// Follows the coast or the spring the render thread runs, to where it
+    /// is at `now`, so the rows around it are described and hit-testing
+    /// finds them. Returns whether the list moves on its own.
+    pub(crate) fn follow(&mut self, now: u64) -> bool {
+        let Some(offset) = self.coasting.follow(now) else { return false };
+        self.offset = offset;
+        true
+    }
+
+    /// The render thread's motion of the scroll arrived at `value`, in
+    /// device pixels: the list is where it stopped.
+    pub(crate) fn settled(&mut self, value: f64) {
+        if let Some(rest) = self.coasting.settled(self.offset, value) {
+            self.offset = rest;
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<&Snapshot> {
+        self.snapshot.as_ref()
+    }
+
+    pub(crate) fn source(&self) -> &Rc<dyn ListSource> {
+        &self.source
+    }
+
+    /// The commands the list sends at `now`, in nanoseconds: a pruned
+    /// selection, what is in view, the end coming near, where it scrolled.
+    pub(crate) fn take_sends(&mut self, now: u64) -> Vec<Act> {
+        let mut sends = std::mem::take(&mut self.outbox);
+        let Some(snapshot) = &self.snapshot else { return sends };
+        let moving = self.coasting.active();
+        if let Some((shown, ahead)) = self.in_view()
+            && self.reports.due(
+                (shown.start, shown.end),
+                moving,
+                snapshot.changed.then_some(&snapshot.held),
+                now,
+            )
+            && let Some(act) = self.source.visible(snapshot, shown, ahead)
+        {
+            sends.push(act);
+        }
+        let near = self.limit - self.offset <= NEAR_END_SCREENS * self.viewport.height;
+        if near && self.near_end_at.is_none() && self.viewport.height > 0.0 {
+            self.near_end_at = Some(snapshot.len);
+            sends.extend(self.source.near_end());
+        }
+        if let Some(make) = &self.scrolling.on_scroll
+            && self.position_told.due(Vector::new(0.0, self.offset), moving, now)
+        {
+            let content = Size::new(self.viewport.width, self.entries.total());
+            let offset = Vector::new(0.0, self.offset);
+            sends.push(make(ScrollPosition::new(offset, content, self.viewport, moving)));
+        }
+        sends
+    }
+
+    /// The items in view, and those in the screen past each side of it.
+    fn in_view(&self) -> Option<(Range<usize>, Range<usize>)> {
+        let count = self.entries.len();
+        if count == 0 || self.viewport.height <= 0.0 {
+            return None;
+        }
+        let items = |from: f64, to: f64| {
+            let first = self.entries.at(from.max(0.0));
+            let last = self.entries.at((to - SLACK).max(0.0));
+            let item = |at: usize| match self.entries.entry(at) {
+                Entry::Item(item) => Some(item),
+                Entry::Header(_) => None,
+            };
+            let start = (first..=last).find_map(item)?;
+            let end = (first..=last).rev().find_map(item)?;
+            Some(start..end + 1)
+        };
+        let height = self.viewport.height;
+        let shown = items(self.offset, self.offset + height)?;
+        let ahead =
+            items(self.offset - height, self.offset + 2.0 * height).unwrap_or(shown.clone());
+        Some((shown, ahead))
+    }
+
+    /// Scrolls so `area`, in the content's logical pixels, shows, moving
+    /// as little as it takes. Returns whether it moved.
+    pub(super) fn scroll_to_area(&mut self, top: f64, height: f64) -> bool {
+        let view = self.viewport.height;
+        let wanted = if top < self.offset {
+            top
+        } else if top + height > self.offset + view {
+            (top + height - view).min(top)
+        } else {
+            return false;
+        };
+        let wanted = wanted.clamp(0.0, self.limit);
+        if (wanted - self.offset).abs() < SLACK {
+            return false;
+        }
+        self.coasting.rested();
+        self.offset = wanted;
+        true
+    }
+
+    /// Scrolls so `entry` shows. Returns whether it moved.
+    pub(crate) fn reveal(&mut self, entry: Entry) -> bool {
+        let Some(at) = self.entries.index_of(entry) else { return false };
+        let (top, height) = (self.entries.top(at), self.entries.height(at));
+        // A header pinned over the view's top would hide an item scrolled
+        // to just under it.
+        let pinned = self.pinned_height(entry);
+        self.scroll_to_area(top - pinned, height + pinned)
+    }
+
+    /// Has the next layout move the list to `edge`, as `cx.scroll_to` asks.
+    /// Returns whether the list scrolls along it.
+    pub(crate) fn scroll_to(&mut self, edge: Edge) -> bool {
+        let along = matches!(edge, Edge::Top | Edge::Bottom);
+        if along {
+            self.moving_to = Some(edge);
+        }
+        along
+    }
+
+    /// The height of the header pinned above `entry`, which hides what is
+    /// under it.
+    fn pinned_height(&self, entry: Entry) -> f64 {
+        let Entry::Item(item) = entry else { return 0.0 };
+        self.entries
+            .section_of(item)
+            .and_then(|section| self.entries.index_of(Entry::Header(section)))
+            .map_or(0.0, |at| self.entries.height(at))
+    }
+
+    /// The child that shows `entry`, if one does.
+    pub(super) fn child_of(&self, entry: Entry) -> Option<usize> {
+        self.shown.iter().position(|shown| *shown == entry)
+    }
+
+    /// The entry at `y` down the widget, if a row is there.
+    pub(super) fn entry_at(&self, y: f64) -> Option<Entry> {
+        let content = y + self.offset;
+        if self.entries.len() == 0 || content < 0.0 || content >= self.entries.total() {
+            return None;
+        }
+        if let Some(child) = self.pinned
+            && let Some(entry) = self.shown.get(child)
+            && let Some(at) = self.entries.index_of(*entry)
+            && y < self.pinned_top(at) + self.entries.height(at)
+        {
+            return Some(*entry);
+        }
+        Some(self.entries.entry(self.entries.at(content)))
+    }
+
+    /// Where the pinned header `at` sits down the widget: at the top, or
+    /// pushed up by the next section's header.
+    pub(super) fn pinned_top(&self, at: usize) -> f64 {
+        let next = self.entries.next_header_top(at).unwrap_or(self.entries.total());
+        (next - self.offset - self.entries.height(at)).min(0.0)
+    }
+
+    /// Measures the children with `width` and notes their heights, keeping
+    /// the entry at the view's top where it is. Returns the room the bar
+    /// takes.
+    fn measure_rows(&mut self, cx: &mut LayoutCx<'_>, width: f64, view: f64) -> f64 {
+        let at_end = self.scrolling.anchor == Some(Edge::Bottom) && self.offset >= self.limit - 0.5;
+        let top = self.top_entry();
+        let mut track = 0.0;
+        for _ in 0..2 {
+            track = if !self.touchpad && self.entries.total() > view + SLACK { TRACK } else { 0.0 };
+            let rows = (width - track - self.index_room()).max(0.0);
+            let room =
+                Constraints { min: Size::new(rows, 0.0), max: Size::new(rows, f64::INFINITY) };
+            let heights: Vec<(Entry, f64)> = (0..self.shown.len().min(cx.len()))
+                .map(|child| (self.shown[child], cx.measure(child, room).height))
+                .collect();
+            if !self.measured
+                && let Some((_, first)) =
+                    heights.iter().find(|(entry, _)| matches!(entry, Entry::Item(_)))
+            {
+                let header = heights
+                    .iter()
+                    .find(|(entry, _)| matches!(entry, Entry::Header(_)))
+                    .map(|(_, height)| *height);
+                self.entries.set_estimates(*first, header);
+                self.measured = true;
+            }
+            for (entry, height) in heights {
+                if let Some(at) = self.entries.index_of(entry) {
+                    self.entries.measure(at, height);
+                }
+            }
+            let wants_track = !self.touchpad && self.entries.total() > view + SLACK;
+            if (wants_track && track > 0.0) || (!wants_track && track == 0.0) {
+                break;
+            }
+        }
+        self.limit = (self.entries.total() - view).max(0.0);
+        if at_end {
+            self.offset = self.limit;
+        } else if let Some((entry, within)) = top
+            && let Some(at) = self.entries.index_of(entry)
+        {
+            self.offset = self.entries.top(at) + within;
+        }
+        if !self.coasting.active() {
+            self.offset = self.offset.clamp(0.0, self.limit);
+        }
+        track
+    }
+
+    /// Places the children, the pinned header at the top, and notes
+    /// whether the next fill must describe other rows.
+    fn place_rows(&mut self, cx: &mut LayoutCx<'_>, width: f64) {
+        self.pinned = None;
+        let top = self.entries.at(self.offset.max(0.0));
+        let pinned_section = match self.entries.entry(top) {
+            Entry::Item(item) => self.entries.section_of(item),
+            Entry::Header(section) => Some(section),
+        };
+        for child in 0..self.shown.len().min(cx.len()) {
+            let entry = self.shown[child];
+            let Some(at) = self.entries.index_of(entry) else { continue };
+            let size = Size::new(width, self.entries.height(at));
+            let mut y = self.entries.top(at) - self.offset;
+            let heads_top =
+                matches!(entry, Entry::Header(section) if Some(section) == pinned_section);
+            if heads_top && y < 0.0 {
+                y = self.pinned_top(at);
+                self.pinned = Some(child);
+            }
+            cx.place(child, Point::new(0.0, y), size);
+        }
+        let mut have: Vec<usize> =
+            self.shown.iter().filter_map(|entry| self.entries.index_of(*entry)).collect();
+        have.sort_unstable();
+        self.asks = self
+            .wanted()
+            .iter()
+            .filter_map(|entry| self.entries.index_of(*entry))
+            .any(|at| have.binary_search(&at).is_err());
+    }
+
+    /// The bar down the end edge, while the rows are taller than the view.
+    pub(super) fn bar(&self) -> Option<Bar> {
+        (self.limit > 0.0).then(|| Bar {
+            length: self.viewport.height,
+            content: self.entries.total(),
+            offset: self.offset,
+            limit: self.limit,
+            touchpad: self.touchpad,
+            down: true,
+            across_track: 0.0,
+        })
+    }
+
+    /// Lays out what shows while there are no items.
+    fn layout_empty(&mut self, cx: &mut LayoutCx<'_>, room: Constraints, width: f64) -> Size {
+        let viewport = room.fit(Size::new(width, room.min.height));
+        if cx.len() > 0 {
+            let size = cx.measure(0, Constraints::loose(viewport));
+            let origin = Point::new((viewport.width - size.width) / 2.0, 0.0);
+            cx.place(0, origin, size);
+        }
+        self.viewport = viewport;
+        self.limit = 0.0;
+        self.offset = 0.0;
+        self.asks = false;
+        viewport
+    }
+}
+
+/// What keeps an entry across snapshots.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum EntryKey {
+    Item(ElementKey),
+    Header(ElementKey),
+}
+
+impl Widget for ListWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        if let Some(kind) = element.downcast_ref::<ListKind>() {
+            self.take(kind);
+        }
+        cx.relayout();
+        cx.accessibility_changed();
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let width = if room.max.width.is_finite() { room.max.width } else { room.min.width };
+        if self.index.zoom.out {
+            return self.layout_zoomed(cx, room);
+        }
+        if self.entries.len() == 0 {
+            return self.layout_empty(cx, room, width);
+        }
+        self.take_jump();
+        let view = if room.max.height.is_finite() { room.max.height } else { FIRST_SCREEN };
+        self.track = self.measure_rows(cx, width, view);
+        let height = if room.max.height.is_finite() {
+            room.max.height
+        } else {
+            self.entries.total().max(room.min.height)
+        };
+        self.viewport = Size::new(width, height);
+        if let Some(edge) = self.moving_to.take() {
+            self.coasting.rested();
+            self.offset = if edge == Edge::Top { 0.0 } else { self.limit };
+        }
+        self.reveal_asked();
+        self.place_rows(cx, (width - self.track - self.index_room()).max(0.0));
+        self.place_parts(cx);
+        self.viewport
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        if self.index.zoom.out {
+            return self.paint_zoomed(cx, painter);
+        }
+        match cx.layers() {
+            Some(layers) if self.entries.len() > 0 => self.paint_layered(cx, painter, layers),
+            _ => self.paint_flat(cx, painter),
+        }
+    }
+
+    fn focus(&self) -> Focus {
+        if self.entries.len() > 0 { Focus::Stop } else { Focus::None }
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        self.handle(cx, event)
+    }
+
+    fn focused_path(&self) -> Vec<usize> {
+        if self.index.zoom.out {
+            return self.zoomed_focus();
+        }
+        let Some(row) = self.cursor.and_then(|entry| self.child_of(entry)) else {
+            return Vec::new();
+        };
+        // A row's wrapper holds the row the source described, which holds
+        // a grid's cells.
+        std::iter::once(row)
+            .chain(self.focused_cell().into_iter().flat_map(|cell| [0, cell]))
+            .collect()
+    }
+
+    fn reveal(&mut self, area: Rect) -> bool {
+        self.scroll_to_area(area.top() + self.offset, area.height())
+    }
+
+    /// Each section's header and the items of it that show, as a group.
+    fn access_groups(&self) -> Vec<Range<usize>> {
+        let mut groups: Vec<Range<usize>> = Vec::new();
+        for (child, entry) in self.shown.iter().enumerate() {
+            match entry {
+                Entry::Header(_) => groups.push(child..child + 1),
+                Entry::Item(_) => {
+                    if let Some(group) = groups.last_mut() {
+                        group.end = child + 1;
+                    }
+                }
+            }
+        }
+        groups
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        if let Some(role) = self.source.list_role() {
+            node.set_role(role);
+        }
+    }
+}

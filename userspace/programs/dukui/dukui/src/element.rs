@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use crate::command::{AnyCommand, Route};
 use crate::context;
+use crate::controls;
 use crate::ids::ModelId;
 use crate::key::ElementKey;
 use crate::layout::{Align, Anchor, Gap, Length, OverlayKind, Point, Transform, Vector};
@@ -480,6 +481,22 @@ pub trait IntoElement<C>: Sized {
     fn marker(self, color: impl Into<DataColor>) -> Element<C> {
         let color = color.into();
         self.into_element().modified(|m| m.marker = Some(color))
+    }
+
+    /// Shows a count at the end of the element, as Mail's folders show how
+    /// many messages are unread: `row![icon, text(&folder.name)]
+    /// .badge(folder.unread)`. A count of 0 shows nothing. The screen
+    /// reader reads it after the name of the list row the element is in,
+    /// as "3 unread" (section 13.1); `.badge_label` gives other words.
+    fn badge(self, count: u32) -> Element<C> {
+        controls::badge::counted(self.into_element(), count)
+    }
+
+    /// Says in `label` what the count of the `.badge` before it counts,
+    /// for the screen reader to read in place of "unread": "2 waiting".
+    /// The badge still shows the count.
+    fn badge_label(self, label: impl Into<Text>) -> Element<C> {
+        controls::badge::labeled(self.into_element(), label.into())
     }
 
     /// Asks for an icon in a color from the person's data, a

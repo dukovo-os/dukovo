@@ -1,0 +1,461 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `list(items, row)` and its options (section 13.1).
+//!
+//! The builder keeps the component's two methods and the options, typed;
+//! [`IntoElement`] turns them into a [`ListKind`], whose source hides the
+//! types from the window tree. The list's element has no children of its
+//! own: the window host fills it with the rows in view and a screen around
+//! them, described by `row`, before the view is shown.
+
+use std::hash::Hash;
+use std::rc::Rc;
+
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
+use crate::style::Outline;
+use crate::widget::{BuildCx, Widget};
+use crate::{Component, Keys, Text};
+
+use super::entries::Entry;
+use super::marks::{Aids, AidsSource, ScrollMark};
+use super::moves::Move;
+use super::selection::{Selection, SelectionChange};
+use super::source::{
+    Activate, IntoItems, IntoSections, Items, ItemsMethod, ListSource, SectionsMethod,
+    SectionsSource, Snapshot, Source,
+};
+use super::visible::Visible;
+use super::widget::ListWidget;
+
+/// A list being described: `T` is the component whose methods it calls,
+/// `I` its items, `K` their keys (the items themselves, unless
+/// `.key_by` says otherwise) and `S` its sections' keys.
+pub struct List<T: Component, I, K = I, S = ()> {
+    source: Source<T, T::Command, I, K, S>,
+    scrolling: ScrollOptions,
+}
+
+/// A list of the items `items` gives, each described by `row`: both are
+/// methods of the component whose view shows the list, which DukUI calls
+/// for just the rows that come into view, without calling `view` again.
+///
+/// `items` returns a slice borrowed from the component or a [`Keys`];
+/// when it is the same `Keys` as last time, nothing changed.
+pub fn list<T, I, M, R, E>(items: M, row: R) -> List<T, I>
+where
+    T: Component,
+    I: Clone + PartialEq + 'static,
+    M: for<'a> ItemsMethod<'a, T, I> + 'static,
+    R: Fn(&T, &I) -> E + 'static,
+    E: IntoElement<T::Command>,
+{
+    let items = higher_ranked(move |component: &T| items.call(component).into_items());
+    let source = Source {
+        items: Rc::new(items),
+        row: Rc::new(move |component: &T, item: &I| row(component, item).into_element()),
+        key_of: Rc::new(I::clone),
+        version: None,
+        row_name: None,
+        selection: None,
+        single: false,
+        on_activate: None,
+        sections: None,
+        reorder: None,
+        on_visible: None,
+        on_near_end: None,
+        empty: None,
+        aids: AidsSource::default(),
+    };
+    List { source, scrolling: ScrollOptions::default() }
+}
+
+/// `items`, as a function of every lifetime of the component's borrow.
+fn higher_ranked<T, I, F>(items: F) -> F
+where
+    F: for<'a> Fn(&'a T) -> Items<'a, I>,
+{
+    items
+}
+
+/// `sections`, as a function of every lifetime of the component's borrow.
+fn higher_ranked_sections<T, S, F>(sections: F) -> F
+where
+    F: for<'a> Fn(&'a T) -> Vec<(S, usize)>,
+{
+    sections
+}
+
+impl<T, I, K, S> List<T, I, K, S>
+where
+    T: Component,
+    I: Clone + PartialEq + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + 'static,
+{
+    /// Keys the items by `key_of`, for items that are not keys themselves:
+    /// `.key_by(|note: &Note| note.id)`. It comes before the options that
+    /// name keys (`.selection`, `.on_activate`, `.reorder`, `.on_visible`),
+    /// which it would drop.
+    #[must_use]
+    pub fn key_by<K2>(self, key_of: impl Fn(&I) -> K2 + 'static) -> List<T, I, K2, S> {
+        let Source { items, row, version, row_name, sections, on_near_end, empty, aids, .. } =
+            self.source;
+        if self.source.selection.is_some()
+            || self.source.on_activate.is_some()
+            || self.source.reorder.is_some()
+            || self.source.on_visible.is_some()
+        {
+            crate::log::bug(format_args!(
+                "a list in the view of {} has `.key_by` after an option that names its keys, \
+                 which it drops; `.key_by` comes first",
+                std::any::type_name::<T>()
+            ));
+        }
+        let source = Source {
+            items,
+            row,
+            key_of: Rc::new(key_of),
+            version,
+            row_name,
+            selection: None,
+            single: self.source.single,
+            on_activate: None,
+            sections,
+            reorder: None,
+            on_visible: None,
+            on_near_end,
+            empty,
+            aids,
+        };
+        List { source, scrolling: self.scrolling }
+    }
+
+    /// Tells the app of a bug when `option`, one that folds sections, comes
+    /// with no `.sections` before it, which leaves it nothing to fold.
+    fn needs_sections(&self, option: &str) {
+        if self.source.sections.is_none() {
+            crate::log::bug(format_args!(
+                "a list in the view of {} has `.{option}` but no `.sections` before it",
+                std::any::type_name::<T>()
+            ));
+        }
+    }
+
+    /// The list's source and how it scrolls, for a table or a grid that
+    /// wraps them.
+    pub(super) fn into_parts(self) -> (Rc<dyn ListSource>, ScrollOptions) {
+        (Rc::new(self.source), self.scrolling)
+    }
+
+    /// The items' version: DukUI compares the items with the last ones
+    /// only when it moves, so a slice of a million keys costs nothing in a
+    /// view where it did not change. The app bumps it whenever its list
+    /// changes.
+    #[must_use]
+    pub fn version(mut self, version: u64) -> Self {
+        self.source.version = Some(version);
+        self
+    }
+
+    /// The selection, which the app holds, and the command each change is
+    /// sent in, for `run` to apply with `selection.apply(change)`.
+    #[must_use]
+    pub fn selection(
+        mut self,
+        selection: &Selection<K>,
+        make: impl Fn(SelectionChange<K>) -> T::Command + 'static,
+    ) -> Self {
+        self.source.selection = Some((selection.clone(), Rc::new(make)));
+        self
+    }
+
+    /// One row at a time is selected.
+    #[must_use]
+    pub fn single(mut self) -> Self {
+        self.source.single = true;
+        self
+    }
+
+    /// Any rows may be selected, the default.
+    #[must_use]
+    pub fn multiple(mut self) -> Self {
+        self.source.single = false;
+        self
+    }
+
+    /// The command Enter, a double-click and a tap send for a row. `make`
+    /// is a variant's name (`NotesCommand::Open`), a `move` closure that
+    /// owns what it uses, or a method of the component
+    /// (`Self::open_command`, a function of `&self` and the key `&K`), which
+    /// DukUI calls with the component as the last view left it.
+    #[must_use]
+    pub fn on_activate<M>(mut self, make: impl Activate<T, K, T::Command, M>) -> Self {
+        self.source.on_activate = Some(make.into_activation());
+        self
+    }
+
+    /// What shows while there are no items.
+    #[must_use]
+    pub fn empty(mut self, element: impl IntoElement<T::Command>) -> Self {
+        self.source.empty = Some(element.into_element());
+        self
+    }
+
+    /// The name a person finds a row by, where it is not the row's first
+    /// text: typing to find then searches every item by it, which is cheap
+    /// as it builds no row.
+    #[must_use]
+    pub fn row_name<N: Into<Text>>(mut self, name: impl Fn(&T, &I) -> N + 'static) -> Self {
+        self.source.row_name = Some(Rc::new(move |component, item| name(component, item).into()));
+        self
+    }
+
+    /// Groups the items into sections: `sections` gives each section's key
+    /// and how many of the items, in order, are its, and `header`
+    /// describes a section's header. It comes before the options that name
+    /// sections (`.collapsible`, `.initially_collapsed`, `.collapsed`,
+    /// `.reorder`): it drops a `.reorder` given before it.
+    #[must_use]
+    pub fn sections<S2, M, H, E>(self, sections: M, header: H) -> List<T, I, K, S2>
+    where
+        S2: Hash + Eq + Clone + std::fmt::Debug + 'static,
+        M: for<'a> SectionsMethod<'a, T, S2> + 'static,
+        H: Fn(&T, &S2) -> E + 'static,
+        E: IntoElement<T::Command>,
+    {
+        if self.source.reorder.is_some() {
+            crate::log::bug(format_args!(
+                "a list in the view of {} has `.reorder` before `.sections`, which drops it; \
+                 `.sections` comes first",
+                std::any::type_name::<T>()
+            ));
+        }
+        let sections =
+            higher_ranked_sections(move |component: &T| sections.call(component).into_sections());
+        let source = Source {
+            items: self.source.items,
+            row: self.source.row,
+            key_of: self.source.key_of,
+            version: self.source.version,
+            row_name: self.source.row_name,
+            selection: self.source.selection,
+            single: self.source.single,
+            on_activate: self.source.on_activate,
+            sections: Some(SectionsSource {
+                sections: Rc::new(sections),
+                header: Rc::new(move |component, section| {
+                    header(component, section).into_element()
+                }),
+                collapsible: false,
+                initially_collapsed: Vec::new(),
+                collapsed: None,
+            }),
+            reorder: None,
+            on_visible: self.source.on_visible,
+            on_near_end: self.source.on_near_end,
+            empty: self.source.empty,
+            aids: self.source.aids,
+        };
+        List { source, scrolling: self.scrolling }
+    }
+
+    /// Lets the person fold a section by its header, with the arrow keys
+    /// or a click. It comes after `.sections`.
+    #[must_use]
+    pub fn collapsible(mut self) -> Self {
+        self.needs_sections("collapsible()");
+        if let Some(sections) = &mut self.source.sections {
+            sections.collapsible = true;
+        }
+        self
+    }
+
+    /// Folds these sections at first, while the widget keeps which are
+    /// folded. It comes after `.sections`.
+    #[must_use]
+    pub fn initially_collapsed(mut self, sections: impl IntoIterator<Item = S>) -> Self {
+        self.needs_sections("initially_collapsed");
+        if let Some(kept) = &mut self.source.sections {
+            kept.initially_collapsed = sections.into_iter().collect();
+        }
+        self
+    }
+
+    /// Makes which sections are folded the app's state: `folded` are, and
+    /// `make` takes the new keys when the person folds or unfolds one. It
+    /// comes after `.sections`.
+    #[must_use]
+    pub fn collapsed(
+        mut self,
+        folded: &Keys<S>,
+        make: impl Fn(Keys<S>) -> T::Command + 'static,
+    ) -> Self {
+        self.needs_sections("collapsed");
+        if let Some(sections) = &mut self.source.sections {
+            sections.collapsed = Some((folded.clone(), Rc::new(make)));
+        }
+        self
+    }
+
+    /// Lets the person move rows with Alt+Up and Alt+Down, within their
+    /// section in a list with sections; `make` gets each [`Move`].
+    #[must_use]
+    pub fn reorder(mut self, make: impl Fn(Move<K, S>) -> T::Command + 'static) -> Self {
+        let across = self.source.reorder.as_ref().is_some_and(|(_, across)| *across);
+        self.source.reorder = Some((Rc::new(make), across));
+        self
+    }
+
+    /// Lets `.reorder`'s moves cross sections: Alt+Up at a section's top
+    /// moves the rows to the end of the section above. It comes after
+    /// `.reorder`.
+    #[must_use]
+    pub fn reorder_across_sections(mut self) -> Self {
+        let Some((_, across)) = &mut self.source.reorder else {
+            crate::log::bug(format_args!(
+                "a list in the view of {} has `.reorder_across_sections()` but no `.reorder` \
+                 before it",
+                std::any::type_name::<T>()
+            ));
+            return self;
+        };
+        *across = true;
+        self
+    }
+
+    /// Sends what is in view when it settles, and at most four times a
+    /// second while the list scrolls.
+    #[must_use]
+    pub fn on_visible(mut self, make: impl Fn(Visible<K>) -> T::Command + 'static) -> Self {
+        self.source.on_visible = Some(Rc::new(make));
+        self
+    }
+
+    /// Sends `command` once when the view comes within two screens of the
+    /// end, and again only after more items have arrived.
+    #[must_use]
+    pub fn on_near_end(mut self, command: T::Command) -> Self {
+        self.source.on_near_end = Some(command);
+        self
+    }
+
+    /// Draws marks beside the scroll bar where something lies in the list,
+    /// as an editor marks search matches and errors (section 11.6): `marks`
+    /// is a method of the component that gives its [`ScrollMark`]s, each a
+    /// place (a fraction, an item's key or a position), what it marks, and
+    /// the command a click on it sends after scrolling to it. A mark whose
+    /// item left the list is not drawn. While the thumb is dragged, the
+    /// label of the place it is at shows beside it, and the reader hears a
+    /// menu of the scroll bar that counts the marks by kind.
+    #[must_use]
+    pub fn marks(mut self, marks: impl Fn(&T) -> Vec<ScrollMark<T::Command>> + 'static) -> Self {
+        self.source.aids.marks = Some(Rc::new(marks));
+        self
+    }
+
+    /// Shows a strip of the sections' short names at the list's end edge:
+    /// pressing or dragging along it jumps to a section, and the keyboard
+    /// reaches it as a list of links after the list. A section's name is
+    /// the first text of its header, shown whole when it is short and by
+    /// its first character when it is not. It comes after `.sections`,
+    /// and does nothing without them.
+    #[must_use]
+    pub fn section_index(mut self) -> Self {
+        if self.source.sections.is_none() {
+            crate::log::bug(format_args!(
+                "a list in the view of {} has `.section_index()` but no `.sections`",
+                std::any::type_name::<T>()
+            ));
+        }
+        self.source.aids.section_index = true;
+        self
+    }
+
+    /// Lets the person zoom out, with Zoom Out (Ctrl+Minus), to see only
+    /// the sections' headers as a grid, and pick one to zoom back in at.
+    /// A pinch does the same once gestures arrive (Phase 26).
+    #[must_use]
+    pub fn sections_zoom(mut self) -> Self {
+        if self.source.sections.is_none() {
+            crate::log::bug(format_args!(
+                "a list in the view of {} has `.sections_zoom()` but no `.sections`",
+                std::any::type_name::<T>()
+            ));
+        }
+        self.source.aids.sections_zoom = true;
+        self
+    }
+
+    /// Sends where the person has scrolled, as a scroll's `.on_scroll`
+    /// does (section 11.6).
+    #[must_use]
+    pub fn on_scroll(mut self, make: impl Fn(ScrollPosition) -> T::Command + 'static) -> Self {
+        self.scrolling.on_scroll(make);
+        self
+    }
+
+    /// Keeps the list at its end as items come in, as long as the
+    /// person is there, as a chat or a log does.
+    #[must_use]
+    pub fn anchor(mut self, edge: Edge) -> Self {
+        self.scrolling.anchor = Some(edge);
+        self
+    }
+
+    /// Brings a coasting list to rest with a row's start at its top, or a
+    /// page at a time.
+    #[must_use]
+    pub fn snap(mut self, snap: Snap) -> Self {
+        self.scrolling.snap = Some(snap);
+        self
+    }
+}
+
+impl<T, I, K, S> IntoElement<T::Command> for List<T, I, K, S>
+where
+    T: Component,
+    I: Clone + PartialEq + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + 'static,
+{
+    fn into_element(self) -> Element<T::Command> {
+        let kind =
+            ListKind { source: Rc::new(self.source), scrolling: self.scrolling, filled: None };
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            .modified(|m| m.clip = Some(Outline::Rect))
+    }
+}
+
+/// A list's element: its source, and what the window host filled it with.
+#[derive(Clone)]
+pub(crate) struct ListKind {
+    pub(crate) source: Rc<dyn ListSource>,
+    pub(crate) scrolling: ScrollOptions,
+    pub(crate) filled: Option<Filled>,
+}
+
+/// What the window host read and described into a list's element: its
+/// items, and the entry each child shows, in order.
+#[derive(Clone)]
+pub(crate) struct Filled {
+    pub(crate) snapshot: Snapshot,
+    pub(crate) entries: Vec<Entry>,
+    /// What the scroll aids read with the items, when the host read the
+    /// items anew.
+    pub(crate) aids: Option<Rc<Aids>>,
+    /// The commands `.on_activate` made for the items among the entries,
+    /// by item, when it was given a method of the component.
+    pub(crate) activations: Vec<(usize, Act)>,
+}
+
+impl ElementKind for ListKind {
+    fn name(&self) -> &'static str {
+        "list"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+        Box::new(ListWidget::new(self))
+    }
+}

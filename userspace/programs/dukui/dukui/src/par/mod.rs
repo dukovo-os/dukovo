@@ -34,15 +34,15 @@
 //!
 //! The prelude holds the traits that give slices, `Vec`s and ranges their
 //! `par_iter` and friends, and the iterators their adapters and consumers.
-//! DukUI's `Keys` dereferences to a slice, so it gets its loops through
-//! that slice (`keys.par_iter()`):
+//! DukUI's `Keys` is a tree of chunks, not a slice, so it gets its loops
+//! through a copy of its keys (`keys.to_vec().par_iter()`):
 //!
 //! ```
 //! use dukui::Keys;
 //! use dukui::par::prelude::*;
 //!
 //! let keys: Keys<u32> = [1, 2, 3].into();
-//! let total: u32 = keys.par_iter().sum();
+//! let total: u32 = keys.to_vec().par_iter().sum();
 //! assert_eq!(total, 6);
 //! ```
 //!

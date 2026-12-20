@@ -102,12 +102,14 @@ fn a_motion_replaces_an_older_one_of_its_property_and_a_jump_any_older_change_of
 }
 
 #[test]
-fn a_joined_frame_takes_the_newer_base_and_configure_and_the_earlier_input() {
+fn a_joined_frame_takes_the_newer_base_configure_and_number_and_the_earlier_input() {
     let mut older = Frame::new((100, 50), 1.0, (10, 20));
     older.base = Some((Arc::new(Scene::new(1.0)), Some(damage(1))));
     older.configure = Some(7);
     older.input = Some(5);
+    older.serial = 4;
     let mut newer = Frame::new((120, 60), 2.0, (30, 45));
+    newer.serial = 5;
     let scene = Arc::new(Scene::new(2.0));
     newer.base = Some((Arc::clone(&scene), Some(damage(3))));
     newer.input = Some(25);
@@ -117,6 +119,7 @@ fn a_joined_frame_takes_the_newer_base_and_configure_and_the_earlier_input() {
         ((120, 60), 2.0, Some(7), Some(5))
     );
     assert_eq!(older.built, (30, 45));
+    assert_eq!(older.serial, 5);
     let (base, damage) = older.base.clone().unwrap();
     assert!(Arc::ptr_eq(&base, &scene));
     assert_eq!(damage.unwrap().rects().len(), 2);
