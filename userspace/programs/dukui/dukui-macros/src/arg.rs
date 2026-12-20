@@ -54,9 +54,10 @@ fn command_arg(context: &Context, input: &syn::DeriveInput) -> syn::Result<Token
     let folder = folder();
     let (shape, extra) = match &input.data {
         syn::Data::Enum(data) => {
-            let tracking = require_choices(context, name, data)?;
+            let (tracking, messages) = require_choices(context, name, data)?;
             let plain = data.variants.iter().map(|variant| (&variant.ident, TokenStream::new()));
-            (variants_shape(plain), tracking)
+            let choices = choices_impl(name, data, &messages);
+            (variants_shape(plain), quote! { #tracking #choices })
         }
         syn::Data::Struct(data) => match &data.fields {
             syn::Fields::Named(fields) => {
@@ -196,12 +197,13 @@ fn union_error(name: &syn::Ident, span: Span, noun: Noun) -> syn::Error {
 
 /// Checks that each variant of the enum is plain and has its Fluent
 /// message, and returns the tokens that make the compiler watch the
-/// files the messages are in.
+/// files the messages are in, with each variant's message ID in the
+/// order of the variants.
 fn require_choices(
     context: &Context,
     name: &syn::Ident,
     data: &syn::DataEnum,
-) -> syn::Result<TokenStream> {
+) -> syn::Result<(TokenStream, Vec<String>)> {
     if data.variants.is_empty() {
         return Err(syn::Error::new_spanned(
             name,
@@ -226,6 +228,7 @@ fn require_choices(
     let messages =
         context.messages.as_ref().map_err(|reason| syn::Error::new(name.span(), reason))?;
     let enum_id = kebab(&name.to_string());
+    let mut ids = Vec::new();
     for variant in &data.variants {
         let variant_id = kebab(&variant.ident.to_string());
         let id = match &context.library {
@@ -234,8 +237,28 @@ fn require_choices(
         };
         refuse_kept_message_id(&id, variant.ident.span())?;
         messages.require(&id, &in_words(&variant_id), variant.ident.span())?;
+        ids.push(id);
     }
-    Ok(messages.tracking())
+    Ok((messages.tracking(), ids))
+}
+
+/// The `Choices` impl of an enum of plain variants: the variants in the
+/// order they are declared, each read through its message `ids`.
+fn choices_impl(name: &syn::Ident, data: &syn::DataEnum, ids: &[String]) -> TokenStream {
+    let variants: Vec<_> = data.variants.iter().map(|variant| &variant.ident).collect();
+    quote! {
+        impl ::dukui::Choices for #name {
+            fn all() -> &'static [#name] {
+                &[#(#name::#variants),*]
+            }
+
+            fn label(&self) -> ::dukui::Text {
+                match self {
+                    #(#name::#variants => ::dukui::Text::message(#ids),)*
+                }
+            }
+        }
+    }
 }
 
 /// A kebab-case name as words with a capital: `date-changed` is

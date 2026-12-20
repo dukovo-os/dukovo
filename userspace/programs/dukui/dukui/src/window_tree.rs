@@ -41,6 +41,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use accesskit::{Action as Asks, ActionData, ActionRequest, NodeId, TreeUpdate};
 use dukui_platform::CursorShape;
@@ -48,6 +49,7 @@ use dukui_render::geometry::{self, Point, Rect, Size};
 use dukui_render::scene::Scene;
 use dukui_tokens::Token;
 
+use crate::CommandState;
 use crate::access::{Action, Politeness};
 use crate::access_keys::AccessKey;
 use crate::element::{Act, Kind, Node};
@@ -55,8 +57,12 @@ use crate::layout::Layers;
 use crate::modifiers::Modifiers;
 use crate::reconcile::{Retained, reconcile};
 use crate::render::Painter;
+use crate::standard::Standard;
 use crate::style::{ControlSize, Scheme};
-use crate::widget::{BuildCx, Constraints, Dirty, Event, EventCx, Handled, Loop, UpdateCx, Widget};
+use crate::widget::{
+    BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, Loop, Popup, TextInputState,
+    UpdateCx, Widget,
+};
 use access::{AccessNode, Numbers};
 use adapter::Adapter;
 use env::{CommandStates, Env, Inherited};
@@ -87,6 +93,11 @@ pub(crate) struct WindowTree {
     said: Vec<(String, Politeness)>,
     /// What changed of the window's pixels since its last paint.
     damage: Damage,
+    /// What the widgets' events asked of the host beyond their commands,
+    /// each with the serial of the widget that asked, in order.
+    effects: Vec<(u64, Effect)>,
+    /// The app's clock, which the events delivered next carry.
+    time: Duration,
     /// Whether lists draw their rows into layers of their own.
     layered: bool,
     /// The layers the last paint's lists drew into.
@@ -99,6 +110,15 @@ enum Damage {
     Widgets(Vec<Vec<usize>>),
     /// The whole window may.
     All,
+}
+
+/// The list a widget of the window shows over it while it is open.
+pub(crate) struct Shown {
+    /// The path of the widget that shows it, which it sends events to.
+    pub(crate) owner: Vec<usize>,
+    /// Where that widget is in the window.
+    pub(crate) anchor: Rect,
+    pub(crate) popup: Popup,
 }
 
 /// What an event did.
@@ -128,6 +148,8 @@ impl WindowTree {
             #[cfg(feature = "testing")]
             said: Vec::new(),
             damage: Damage::All,
+            effects: Vec::new(),
+            time: Duration::ZERO,
             layered: false,
             scroll_layers: Vec::new(),
         }
@@ -145,7 +167,7 @@ impl WindowTree {
         let Some(root) = &mut self.root else { return };
         mark_all(root);
         if retranslated && let Some(view) = &self.view {
-            update(root, view, &self.env, &mut Vec::new(), &mut Vec::new());
+            update(root, view, &self.env, &mut Vec::new(), &mut Vec::new(), &mut self.effects);
         }
     }
 
@@ -202,7 +224,7 @@ impl WindowTree {
     pub(crate) fn show(&mut self, root: &Rc<Node>) {
         let mut retained = reconcile(self.root.take(), root, "the window");
         let mut repainted = Vec::new();
-        update(&mut retained, root, &self.env, &mut Vec::new(), &mut repainted);
+        update(&mut retained, root, &self.env, &mut Vec::new(), &mut repainted, &mut self.effects);
         if let Damage::Widgets(paths) = &mut self.damage {
             paths.append(&mut repainted);
         }
@@ -354,7 +376,7 @@ impl WindowTree {
             for gone in std::mem::replace(&mut self.hover, over.clone()) {
                 if !over.contains(&gone) {
                     let mut sent = Vec::new();
-                    self.deliver_one(&gone, None, &Event::left(), &mut sent, &mut left.cursor);
+                    self.deliver_one(&gone, &[], &Event::left(), &mut sent, &mut left.cursor);
                     left.sent.extend(sent.into_iter().map(|act| (gone.clone(), act)));
                 }
             }
@@ -363,6 +385,23 @@ impl WindowTree {
         left.sent.append(&mut dispatched.sent);
         dispatched.sent = left.sent;
         dispatched
+    }
+
+    /// The list the first widget in reading order that has one open shows
+    /// over the window.
+    pub(crate) fn popup(&self) -> Option<Shown> {
+        let root = self.root.as_ref()?;
+        let mut found = None;
+        focus::walk(root, &mut Vec::new(), &mut |node, path| {
+            if found.is_none()
+                && let Some(popup) = node.state.as_ref().and_then(|widget| widget.popup())
+            {
+                found = Some((path.to_vec(), popup));
+            }
+        });
+        let (owner, popup) = found?;
+        let anchor = window_place(root, &owner)?;
+        Some(Shown { owner, anchor, popup })
     }
 
     /// Sends the screen reader's `action` to the widget whose node is
@@ -590,6 +629,88 @@ impl WindowTree {
         Some(node)
     }
 
+    /// Where the caret of the widget with the focus is in the window, in
+    /// logical pixels, when that widget takes typed text.
+    pub(crate) fn focused_caret(&self) -> Option<Rect> {
+        let (state, origin) = self.focused_text_input()?;
+        Some(Rect::new(
+            Point::new(origin.x + state.caret.left(), origin.y + state.caret.top()),
+            state.caret.size,
+        ))
+    }
+
+    /// What the widget with the focus tells the input method, when it
+    /// takes typed text, with where its content's top-left corner is in
+    /// the window, in logical pixels, as last laid out.
+    pub(crate) fn focused_text_input(&self) -> Option<(TextInputState, Point)> {
+        let node = self.node(self.focus()?)?;
+        let state = node.state.as_ref()?.text_input()?;
+        Some((state, Point::new(node.content.left(), node.content.top())))
+    }
+
+    /// The edit commands the widget with the focus handles, each with
+    /// whether it can run now.
+    pub(crate) fn focused_standards(&self) -> Vec<(Standard, CommandState)> {
+        self.focus()
+            .and_then(|path| self.node(path))
+            .and_then(|node| node.state.as_ref())
+            .map_or_else(Vec::new, |widget| widget.standards())
+    }
+
+    /// The serial of the widget with the focus, which stays its own while
+    /// the views around it change.
+    pub(crate) fn focused_serial(&self) -> Option<u64> {
+        Some(self.node(self.focus()?)?.serial)
+    }
+
+    /// The path of the widget whose serial is `serial`, if it still shows.
+    pub(crate) fn path_of_serial(&self, serial: u64) -> Option<Vec<usize>> {
+        focus::find_serial(self.root.as_ref()?, serial)
+    }
+
+    /// The serial of the widget at `path`.
+    pub(crate) fn serial_at(&self, path: &[usize]) -> Option<u64> {
+        Some(self.node(path)?.serial)
+    }
+
+    /// The paths of the widget whose serial is `serial` and of each above
+    /// it, the widget's first, as a key's event goes up them; none when it
+    /// no longer shows.
+    pub(crate) fn chain_of_serial(&self, serial: u64) -> Vec<Vec<usize>> {
+        self.path_of_serial(serial).map_or_else(Vec::new, |path| above(&path))
+    }
+
+    /// Where the widget with the focus is in the window, in logical pixels.
+    pub(crate) fn focused_place(&self) -> Option<Rect> {
+        Some(self.node(self.focus()?)?.place)
+    }
+
+    /// Sends `event` to the widget with the focus alone, as the input
+    /// method's text and an edit command are: no widget above it takes
+    /// what the focused one leaves.
+    pub(crate) fn deliver_focused(&mut self, event: &Event) -> Dispatched {
+        let Some(path) = self.focus().map(<[usize]>::to_vec) else { return Dispatched::default() };
+        self.deliver(&[path], event)
+    }
+
+    /// Sends `event` to the widget whose serial is `serial` alone, as the
+    /// answer to what it asked; nothing when it no longer shows.
+    pub(crate) fn deliver_to_serial(&mut self, serial: u64, event: &Event) -> Dispatched {
+        let Some(path) = self.path_of_serial(serial) else { return Dispatched::default() };
+        self.deliver(&[path], event)
+    }
+
+    /// Has the events delivered next carry `now`, the app's clock.
+    pub(crate) fn set_time(&mut self, now: Duration) {
+        self.time = now;
+    }
+
+    /// What the widgets' events asked of the host since this was last
+    /// asked, each with the serial of the widget that asked, in order.
+    pub(crate) fn take_effects(&mut self) -> Vec<(u64, Effect)> {
+        std::mem::take(&mut self.effects)
+    }
+
     /// The numbers the screen reader knows the widgets by that the
     /// keyboard's focus can land on, in view order, which is the focus
     /// order.
@@ -648,8 +769,8 @@ impl WindowTree {
                 None => event.clone(),
             };
             let mut sent = Vec::new();
-            let from = target.get(path.len()).copied().filter(|_| target.starts_with(path));
-            let handled = self.deliver_one(path, from, &event, &mut sent, &mut dispatched.cursor);
+            let below = target.strip_prefix(path.as_slice()).unwrap_or_default();
+            let handled = self.deliver_one(path, below, &event, &mut sent, &mut dispatched.cursor);
             dispatched.sent.extend(sent.into_iter().map(|act| (path.clone(), act)));
             if handled == Handled::Yes {
                 dispatched.handled = true;
@@ -659,13 +780,13 @@ impl WindowTree {
         dispatched
     }
 
-    /// Sends `event` to the widget at `path`, coming up from its child
-    /// `from` where it does, and marks what it changed on it and every
+    /// Sends `event` to the widget at `path`, coming up from the widget
+    /// `below` it where it does, and marks what it changed on it and every
     /// node above it.
     fn deliver_one(
         &mut self,
         path: &[usize],
-        from: Option<usize>,
+        below: &[usize],
         event: &Event,
         sent: &mut Vec<Act>,
         cursor: &mut Option<CursorShape>,
@@ -673,7 +794,8 @@ impl WindowTree {
         let reduce_motion = self.env.reduce_motion;
         let Some(root) = self.root.as_mut() else { return Handled::No };
         let mut dirty = Dirty::default();
-        let handled = {
+        let mut effects = Vec::new();
+        let (handled, serial) = {
             let mut node = &mut *root;
             for &index in path {
                 let Some(child) = node.children.get_mut(index) else { return Handled::No };
@@ -684,13 +806,16 @@ impl WindowTree {
                 size: node.content.size,
                 direction: node.laid.direction,
                 sent,
+                effects: &mut effects,
                 dirty: &mut dirty,
                 cursor,
+                now: self.time,
                 reduce_motion,
-                from,
+                below,
             };
-            widget.event(&mut cx, event)
+            (widget.event(&mut cx, event), node.serial)
         };
+        self.effects.extend(effects.into_iter().map(|effect| (serial, effect)));
         mark_path(root, path, dirty);
         if dirty.paint
             && !dirty.layout
@@ -789,18 +914,22 @@ fn build(kind: &Kind, env: &Env) -> Box<dyn Widget> {
 
 /// Builds or updates the widgets of `node`'s subtree from `element`'s, and
 /// returns what must be done again in it. The paths of the widgets whose own
-/// look changed go to `repainted`; `node` is at `path`.
+/// look changed go to `repainted`, and what the widgets asked of the window
+/// to `effects`, each with its widget's serial; `node` is at `path`.
 fn update(
     node: &mut Retained,
     element: &Node,
     env: &Env,
     path: &mut Vec<usize>,
     repainted: &mut Vec<Vec<usize>>,
+    effects: &mut Vec<(u64, Effect)>,
 ) -> Dirty {
     let mut dirty = Dirty::default();
     match (&mut node.state, &element.kind) {
         (Some(widget), Kind::Widget(kind)) => {
-            widget.update(&**kind, &mut UpdateCx { dirty: &mut dirty, env });
+            let mut asked = Vec::new();
+            widget.update(&**kind, &mut UpdateCx { dirty: &mut dirty, effects: &mut asked, env });
+            effects.extend(asked.into_iter().map(|effect| (node.serial, effect)));
         }
         (Some(_), Kind::Empty | Kind::Part(_)) => {}
         (None, kind) => {
@@ -836,7 +965,7 @@ fn update(
         node.children.iter_mut().zip(&element.children).enumerate()
     {
         path.push(index);
-        dirty.merge(update(child, child_element, env, path, repainted));
+        dirty.merge(update(child, child_element, env, path, repainted, effects));
         path.pop();
     }
     node.dirty.merge(dirty);

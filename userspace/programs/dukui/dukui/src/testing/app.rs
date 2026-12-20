@@ -41,6 +41,7 @@ use crate::render::Record;
 use crate::rng::Rng;
 use crate::style::Scheme;
 use crate::system::Feature;
+use crate::time::{HourCycle, TimeZone, settings};
 use crate::window_tree::env::{self, Shared};
 use crate::{App, Commands, Component, DateTime};
 
@@ -205,11 +206,10 @@ impl TestApp {
             if !engine.host.is_open() {
                 return;
             }
-            let runtime = engine.host.runtime();
-            if runtime.has_input() {
+            if engine.host.runtime().has_input() {
                 continue;
             }
-            let tasks = runtime.tasks_left();
+            let tasks = engine.host.tasks_left();
             if tasks == 0 {
                 self.show_on_screen(deadline);
                 return;
@@ -287,6 +287,30 @@ impl TestApp {
     /// Sets the test's clock to `when`, which `cx.now()` then gives.
     pub fn set_now(&mut self, when: DateTime) {
         self.clock.set(when);
+        self.settle_if_started();
+    }
+
+    /// Sets the person's languages (BCP 47 tags, the first preferred), and
+    /// the locale numbers and dates are written in, which is the first
+    /// language's unless `formats` names another; every view is built again
+    /// as it is on any change of language.
+    pub fn set_languages(&mut self, languages: &[&str], formats: &str) {
+        self.look.languages = languages.iter().map(|tag| (*tag).to_owned()).collect();
+        formats.clone_into(&mut self.look.formats);
+        self.apply_look();
+    }
+
+    /// Sets the person's time zone, which `date()`, `time()`, `Date::at`
+    /// and `system::today()` read, and has every view built again.
+    pub fn set_zone(&mut self, zone: TimeZone) {
+        settings::set_zone_for_test(zone);
+        self.settle_if_started();
+    }
+
+    /// Sets the person's hour cycle, which `format::time` follows, and
+    /// has every view built again.
+    pub fn set_hour_cycle(&mut self, hour_cycle: HourCycle) {
+        settings::set_hour_cycle_for_test(hour_cycle);
         self.settle_if_started();
     }
 
@@ -440,6 +464,8 @@ impl TestApp {
         let window = host.window();
         host.platform_mut().push(Event::Look(self.look.clone()));
         host.platform_mut().listen(window, true);
+        // Middle-click paste is off on a new desktop.
+        host.platform_mut().set_middle_click_paste(false);
         if let Some(direction) = self.direction {
             host.set_direction(Some(env_direction(direction)));
         }

@@ -13,6 +13,10 @@
 //! transforms, clips, borders) are the window tree's, so a widget sees
 //! only the room and the place its content has.
 //!
+//! A focused text control also tells the window host what the input
+//! method needs (`text_input`) and which edit commands it takes
+//! (`standards`), which the host offers before any other.
+//!
 //! The trait is the crate's own and is not public. The room a parent
 //! gives ([`Constraints`]), the lengths an element asks for ([`Length`])
 //! and the events are public, since layouts of an app's own and tests
@@ -23,24 +27,30 @@ mod cx;
 mod event;
 #[cfg(test)]
 pub(crate) mod probe;
+mod text_input;
 
 use std::any::Any;
 use std::ops::Range;
+use std::rc::Rc;
 
 pub use constraints::{Constraints, Length};
-pub(crate) use cx::{AccessCx, BuildCx, Dirty, EventCx, LayoutCx, PaintCx, UpdateCx};
+pub(crate) use cx::{AccessCx, BuildCx, Dirty, Effect, EventCx, LayoutCx, PaintCx, UpdateCx};
 pub use event::{
-    Event, KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture, PointerButton,
-    PointerButtons, PointerEvent, PointerId, PointerKind, PointerPhase, PointerSample, ScrollDelta,
-    ScrollPhase, Tilt, Tool,
+    Composition, Event, KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture,
+    PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPhase,
+    PointerSample, PopupEvent, ScrollDelta, ScrollPhase, Tilt, Tool,
 };
 #[cfg(test)]
 pub(crate) use event::{pointer, wheel};
+pub(crate) use text_input::TextInputState;
+pub use text_input::{Capitalize, Content, SubmitLabel};
 
+use crate::CommandState;
 use crate::access;
-use crate::element::ElementKind;
+use crate::element::{ElementKind, Node};
 use crate::layout::{Rect, Size};
 use crate::render::Painter;
+use crate::standard::Standard;
 pub(crate) use crate::window_tree::focus::Focus;
 
 /// Whether a widget handled an event. One that did not passes it to its
@@ -69,6 +79,17 @@ pub(crate) struct Loop {
     pub(crate) period: std::time::Duration,
 }
 
+/// What a widget shows over the window while it is open: the list of a
+/// combo box. The window stacks it over the app's view, and sends the
+/// widget the person's doing in it as [`Event::Popup`].
+pub(crate) struct Popup {
+    /// The list's element, which the window places by the widget's place.
+    pub(crate) list: Rc<Node>,
+    /// Differs from the last answer's whenever `list` does, so the window
+    /// shows the stack again only when it must.
+    pub(crate) version: u64,
+}
+
 /// The widget half of a control or a layout.
 pub(crate) trait Widget: Any {
     /// Takes a later view's element, and says through `cx` what must be
@@ -94,6 +115,17 @@ pub(crate) trait Widget: Any {
     /// can act now is a stop, and one that cannot is skipped.
     fn focus(&self) -> Focus {
         Focus::None
+    }
+
+    /// Whether it is the chosen one of the items of its group, which the
+    /// group lands the focus on (section 16.1): the checked radio button.
+    fn selected(&self) -> bool {
+        false
+    }
+
+    /// The list it shows over the window while it is open.
+    fn popup(&self) -> Option<Popup> {
+        None
     }
 
     /// Handles `event`, sending commands through `cx`.
@@ -137,4 +169,26 @@ pub(crate) trait Widget: Any {
     /// Writes its node of the accessibility tree. A node left without a
     /// role is not read by itself: the reader reads its children.
     fn accessibility(&self, cx: &AccessCx, node: &mut access::Node);
+
+    /// What it tells the input method while it has the focus: a text
+    /// control's text around its caret, its selection, what it holds and
+    /// where its caret is (section 14.6). The window host hands it to the
+    /// platform after each turn that changed it, and tells the platform no
+    /// text is wanted while the focused widget answers `None`. A widget
+    /// that answers takes typed text as [`Event::Text`] and the input
+    /// method's as [`Event::Commit`], [`Event::Compose`] and
+    /// [`Event::DeleteAround`], and the emoji picker opens beside its
+    /// caret.
+    fn text_input(&self) -> Option<TextInputState> {
+        None
+    }
+
+    /// The edit commands it handles while it has the focus, each with
+    /// whether it can run now: a text control's Cut, Copy, Paste, Paste as
+    /// Text, Select All, Delete and Emoji & Symbols. A key, a menu or the
+    /// palette that reaches one sends it `Event::Standard`, before any
+    /// command of the app's, as these are the nearest offers there are.
+    fn standards(&self) -> Vec<(Standard, CommandState)> {
+        Vec::new()
+    }
 }

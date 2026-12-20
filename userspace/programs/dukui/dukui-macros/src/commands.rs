@@ -1152,6 +1152,7 @@ impl Group {
             (quote!(match self { #(#ids,)* }), quote!(match self { #(#attributes,)* }))
         };
         let in_range = self.write_in_range();
+        let value_range = self.write_value_range();
         let keyed = self.write_keyed();
         let same_but_value = self.write_same_but_value();
         quote! {
@@ -1166,6 +1167,7 @@ impl Group {
 
                 #message
                 #in_range
+                #value_range
                 #keyed
                 #same_but_value
             }
@@ -1267,6 +1269,35 @@ impl Group {
         let rest = (ranged.len() < self.commands.len()).then(|| quote!(_ => true,));
         quote! {
             fn in_range(&self) -> bool {
+                match self { #(#ranged,)* #rest }
+            }
+        }
+    }
+
+    /// `Commands::value_range` for a group with a `range`: the range of
+    /// each command that has one, and none for the others.
+    fn write_value_range(&self) -> TokenStream {
+        let ranged: Vec<TokenStream> = self
+            .commands
+            .iter()
+            .filter_map(|command| {
+                let (range, index) = (command.attrs.range.as_ref()?, command.value?);
+                let ty = &command.fields[index].ty;
+                let pattern = self.pattern(command, |_| format_ident!("_"));
+                Some(quote! {
+                    #pattern => ::core::option::Option::Some(
+                        ::dukui::__private::float_range::<#ty>(#range)
+                    )
+                })
+            })
+            .collect();
+        if ranged.is_empty() {
+            return TokenStream::new();
+        }
+        let rest = (ranged.len() < self.commands.len())
+            .then(|| quote!(_ => ::core::option::Option::None,));
+        quote! {
+            fn value_range(&self) -> ::core::option::Option<::core::ops::RangeInclusive<f64>> {
                 match self { #(#ranged,)* #rest }
             }
         }

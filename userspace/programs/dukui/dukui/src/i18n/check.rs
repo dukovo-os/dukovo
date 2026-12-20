@@ -68,7 +68,11 @@ pub fn check_folder(root: &Path) -> Result<(), Vec<String>> {
         match read_language(&path) {
             Ok(translation) => {
                 let files = translation.files.iter().map(String::as_str);
-                let bundle = bundle(language, std::iter::once(english_terms.as_str()).chain(files));
+                let bundle = bundle(
+                    language.clone(),
+                    &language,
+                    std::iter::once(english_terms.as_str()).chain(files),
+                );
                 compare(&bundle, &english, &translation, &mut problems);
             }
             Err(more) => problems.extend(more),

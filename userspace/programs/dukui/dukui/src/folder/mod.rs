@@ -36,7 +36,7 @@ pub const FORMAT: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypeRef {
     /// A built-in type, by its folder name: `bool`, `u64`, `string`,
-    /// `date-time`, `url`.
+    /// `date-time`, `decimal`, `url`.
     Builtin(&'static str),
     /// A type of the app's, declared under `[types.<id>]`, by its ID.
     Declared(String),

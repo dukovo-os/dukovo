@@ -16,8 +16,13 @@
 //!
 //! [`Reason`] is what every error a person may see implements (section
 //! 25.5): one whole sentence that says what went wrong.
+//!
+//! [`contains`] is how a search box matches: as the person's language
+//! folds case and accents.
 
 use std::borrow::Cow;
+
+use crate::collate;
 
 /// Something a person reads: a translated message, data, or words that
 /// are never translated.
@@ -358,6 +363,17 @@ impl<R: Reason + ?Sized> Reason for &R {
     }
 }
 
+/// Whether `haystack` holds `needle`, as a search box matches: without
+/// regard to case or accents, as the person's language folds them, so
+/// "cafe" finds "Café", and in Swedish "o" does not find "ö", which is a
+/// letter of its own. An empty needle is in every text, so an empty search
+/// box lists everything.
+#[must_use]
+pub fn contains(haystack: &str, needle: &str) -> bool {
+    let language = crate::i18n::locale();
+    collate::fold(haystack, &language).contains(&collate::fold(needle, &language))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Arg, Reason, Text};
@@ -414,5 +430,39 @@ mod tests {
         }
         assert_eq!(reason_of(full.clone()), full);
         assert_eq!(reason_of(&full), full);
+    }
+
+    #[test]
+    fn a_search_finds_text_whatever_its_case_or_accents() {
+        crate::i18n::set_person(&["en-US".parse().expect("a language tag")]);
+        assert!(super::contains("Café Crème", "cafe"));
+        assert!(super::contains("Café Crème", "CRÈME"));
+        assert!(super::contains("cafe", "Café"));
+        assert!(super::contains("Straße", "strasse"));
+        assert!(!super::contains("Café", "tea"));
+        assert!(!super::contains("", "a"));
+    }
+
+    #[test]
+    fn an_empty_search_finds_everything() {
+        assert!(super::contains("anything", ""));
+        assert!(super::contains("", ""));
+    }
+
+    #[test]
+    fn a_search_keeps_the_letters_the_language_counts_as_its_own() {
+        crate::i18n::set_person(&["sv-SE".parse().expect("a language tag")]);
+        assert!(!super::contains("Östersund", "ostersund"));
+        assert!(super::contains("Östersund", "öster"));
+        crate::i18n::set_person(&["de-DE".parse().expect("a language tag")]);
+        assert!(super::contains("Östersund", "ostersund"));
+    }
+
+    #[test]
+    fn a_turkish_search_tells_the_dotted_and_dotless_i_apart() {
+        crate::i18n::set_person(&["tr-TR".parse().expect("a language tag")]);
+        assert!(super::contains("Işık", "ışık"));
+        assert!(!super::contains("Işık", "isik"));
+        assert!(super::contains("İstanbul", "istanbul"));
     }
 }

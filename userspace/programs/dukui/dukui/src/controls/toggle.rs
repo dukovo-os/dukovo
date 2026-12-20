@@ -47,7 +47,7 @@ enum Look {
 }
 
 /// The side of a check box, in logical pixels.
-const BOX: f64 = 13.0;
+pub(super) const BOX: f64 = 13.0;
 
 /// The switch's track, and the room between the track's end and the thumb.
 const TRACK: Size = Size::new(31.0, 17.0);
@@ -56,7 +56,7 @@ const THUMB_PRESSED: f64 = 17.0;
 const THUMB_INSET: f64 = 2.0;
 
 /// Room between a label and the box or the switch beside it.
-const GAP: f64 = 5.0;
+pub(super) const GAP: f64 = 5.0;
 
 /// A toggle, as `toggle(value, make)` makes it.
 pub struct Toggle<C, G> {
@@ -271,7 +271,7 @@ impl Widget for ToggleWidget {
         };
         painter.opacity(dim, |painter| match self.kind.look {
             Look::Button => self.paint_button(cx, painter, bounds),
-            Look::Check => self.paint_row(cx, painter, bounds, paint_box),
+            Look::Check => self.paint_row(cx, painter, bounds, paint_check),
             Look::Switch => self.paint_row(cx, painter, bounds, paint_switch),
         });
     }
@@ -367,14 +367,26 @@ impl ToggleWidget {
     }
 }
 
+/// The check box of a toggle.
+fn paint_check(toggle: &ToggleWidget, cx: &PaintCx<'_>, painter: &mut Painter<'_>, place: Rect) {
+    paint_box(cx, painter, place, toggle.kind.value, toggle.touch, toggle.shown.available);
+}
+
 /// The check box: a sunken square, filled with the slider's blue and
-/// marked with a tick when the value is on.
-fn paint_box(toggle: &ToggleWidget, cx: &PaintCx<'_>, painter: &mut Painter<'_>, place: Rect) {
+/// marked with a tick when `on`, and lit as `touch` says while `available`.
+pub(super) fn paint_box(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    place: Rect,
+    on: bool,
+    touch: Touch,
+    available: bool,
+) {
     let radius = cx.token_size("corner.field");
     let outline = RoundedRect::new(place, radius);
-    let held = toggle.touch.pressed && toggle.touch.hovered && toggle.shown.available;
-    let hot = toggle.touch.hovered && toggle.shown.available;
-    if toggle.kind.value {
+    let held = touch.pressed && touch.hovered && available;
+    let hot = touch.hovered && available;
+    if on {
         let (top, bottom) = (cx.color_named("slider.fill.1"), cx.color_named("slider.fill.2"));
         let paint: Paint =
             if cx.high_contrast() { top.into() } else { two_stops(&place, top, bottom).into() };
@@ -389,7 +401,7 @@ fn paint_box(toggle: &ToggleWidget, cx: &PaintCx<'_>, painter: &mut Painter<'_>,
         let (top, bottom) = (cx.color(Token::Sunken), cx.color(Token::Background));
         painter.fill(&outline, two_stops(&place, top, bottom));
     }
-    let border = match (toggle.kind.value, held, hot) {
+    let border = match (on, held, hot) {
         (true, _, _) => "slider.fill.2",
         (false, true, _) => "button.pressed.border",
         (false, false, true) => "button.hover.border",

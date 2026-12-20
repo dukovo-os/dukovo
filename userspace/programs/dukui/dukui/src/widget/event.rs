@@ -3,8 +3,11 @@
 
 //! The events a widget gets (section 22.3 of the design): the platform's
 //! pointer and key events in logical pixels, a wheel or touchpad scroll,
-//! and the screen reader's actions. The key and pointer types are in
-//! `key` and `pointer`.
+//! the screen reader's actions, and what a text control is given: typed
+//! text, an input method's composition, commit and deletion, a paste's
+//! answer, and the edit commands a key, a menu or the palette reached on
+//! it (section 14.6). The key and pointer types are in `key` and
+//! `pointer`.
 //!
 //! The platform gives points from the window's corner; DukUI's logical
 //! pixels are those points divided by the person's text size (section
@@ -23,8 +26,11 @@ pub use pointer::{
     PointerKind, PointerPhase, PointerSample, ScrollDelta, ScrollPhase, Tilt, Tool,
 };
 
+pub use dukui_text::edit::Composition;
+
 use crate::access::Action;
 use crate::layout::{Point, Vector};
+use crate::standard::Standard;
 
 /// How many lines of body text a wheel's notch scrolls.
 const LINES_PER_NOTCH: f64 = 3.0;
@@ -47,6 +53,49 @@ pub enum Event {
     Key(KeyEvent),
     /// The screen reader asked it to act.
     Action(Action),
+    /// Text a key typed while it had the focus, which no widget took as a
+    /// key: what a text control inserts.
+    Text(String),
+    /// Text the input method, a dead key, the emoji picker or the password
+    /// manager committed, in place of the composition.
+    Commit(String),
+    /// The input method's composition so far, which a text control shows
+    /// at its caret, underlined, and keeps out of its value; an empty one
+    /// ends it, as when a dead key is canceled or the focus leaves.
+    Compose(Composition),
+    /// The input method deletes this many characters (Unicode scalar
+    /// values) before the selection and after it.
+    DeleteAround(usize, usize),
+    /// The clipboard's text, answering the widget's own paste: the
+    /// clipboard is read away from the UI thread, as the program that
+    /// holds it may be slow.
+    Pasted(String),
+    /// An edit command (Cut, Copy, Paste, Select All and the rest) that a
+    /// key, a menu or the palette reached on the focused widget, which
+    /// offered it.
+    Standard(Standard),
+    /// The person did something in the list it shows over the window.
+    Popup(PopupEvent),
+    /// The widget gained the keyboard's focus (`true`) or lost it
+    /// (`false`), whether by a key, a click or the app's own view.
+    Focus(bool),
+}
+
+/// What the person did in the list a widget shows over the window
+/// ([`Widget::popup`](crate::widget::Widget)): the window sends it to the
+/// widget, which owns the list's state. Rows are counted from the first
+/// that shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopupEvent {
+    /// The pointer is over a row.
+    Hover(usize),
+    /// A row was pressed.
+    Pick(usize),
+    /// The wheel moved the list by this many rows, a positive number
+    /// toward its end.
+    Scroll(isize),
+    /// A press outside the list and the widget, which closes it.
+    Dismiss,
 }
 
 impl Event {
@@ -97,7 +146,16 @@ impl Event {
         match self {
             Event::Pointer(pointer) => Some(pointer.position()),
             Event::Scroll(scroll) => Some(scroll.position()),
-            Event::Key(_) | Event::Action(_) => None,
+            Event::Key(_)
+            | Event::Action(_)
+            | Event::Text(_)
+            | Event::Commit(_)
+            | Event::Compose(_)
+            | Event::DeleteAround(..)
+            | Event::Pasted(_)
+            | Event::Standard(_)
+            | Event::Popup(_)
+            | Event::Focus(_) => None,
         }
     }
 
@@ -122,7 +180,16 @@ impl Event {
         match self {
             Event::Pointer(pointer) => Event::Pointer(pointer.clone().at(position)),
             Event::Scroll(scroll) => Event::Scroll(scroll.at(position)),
-            Event::Key(_) | Event::Action(_) => self.clone(),
+            Event::Key(_)
+            | Event::Action(_)
+            | Event::Text(_)
+            | Event::Commit(_)
+            | Event::Compose(_)
+            | Event::DeleteAround(..)
+            | Event::Pasted(_)
+            | Event::Standard(_)
+            | Event::Popup(_)
+            | Event::Focus(_) => self.clone(),
         }
     }
 }

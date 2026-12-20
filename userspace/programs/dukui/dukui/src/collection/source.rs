@@ -236,6 +236,24 @@ pub(crate) trait ListSource {
     fn sections_zoom(&self) -> bool {
         false
     }
+
+    /// Whether `.edit_row` was given, so the person may rename an item in
+    /// place.
+    fn renames(&self) -> bool {
+        false
+    }
+
+    /// The name `.edit_row` reads, with `owner`, for the item keyed `key`:
+    /// what the item's field opens holding.
+    fn rename_text(&self, _owner: &dyn Any, _key: &ElementKey) -> Option<Text> {
+        None
+    }
+
+    /// The command `.edit_row` makes to rename the item keyed `key` to
+    /// `text`.
+    fn rename(&self, _key: &ElementKey, _text: String) -> Option<Act> {
+        None
+    }
 }
 
 /// The items a list's `items` method gives: a slice borrowed from the
@@ -478,6 +496,10 @@ type Reordering<K, S, C> = (Make<Move<K, S>, C>, bool);
 /// change them.
 type Folding<S, C> = (Keys<S>, Make<Keys<S>, C>);
 
+/// `.edit_row`'s method that reads an item's name by its key, and the
+/// maker of the command that renames the item.
+type Renames<T, K, C> = (Describe<T, K, Text>, Rc<dyn Fn(K, String) -> C>);
+
 /// A list's options and functions, as one view gave them. `T` is the
 /// component, `C` its commands, `I` the items, `K` their keys and `S` the
 /// sections' keys.
@@ -496,6 +518,7 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) on_near_end: Option<C>,
     pub(crate) empty: Option<Element<C>>,
     pub(crate) aids: AidsSource<T, C>,
+    pub(crate) edit_row: Option<Renames<T, K, C>>,
 }
 
 /// A list's sections, as `.sections` and the folding options gave them.
@@ -934,6 +957,20 @@ where
 
     fn sections_zoom(&self) -> bool {
         self.aids.sections_zoom
+    }
+
+    fn renames(&self) -> bool {
+        self.edit_row.is_some()
+    }
+
+    fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
+        let ((text_of, _), owner) = (self.edit_row.as_ref()?, owner.downcast_ref::<T>()?);
+        Some(text_of(owner, key.downcast::<K>()?))
+    }
+
+    fn rename(&self, key: &ElementKey, text: String) -> Option<Act> {
+        let (_, make) = self.edit_row.as_ref()?;
+        Some(Self::act(make(key.downcast::<K>()?.clone(), text)))
     }
 }
 

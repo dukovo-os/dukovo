@@ -42,7 +42,7 @@ mod global_shortcuts;
 mod test_input;
 
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
-pub use test_input::{TestInput, TreeSaid, WindowSaid, WindowsSaid};
+pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 
 /// The number of `wl_registry.bind` among the registry's requests.
 pub const BIND: u16 = 0;

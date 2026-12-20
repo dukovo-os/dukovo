@@ -67,6 +67,7 @@ where
         on_near_end: None,
         empty: None,
         aids: AidsSource::default(),
+        edit_row: None,
     };
     List { source, scrolling: ScrollOptions::default() }
 }
@@ -96,8 +97,8 @@ where
 {
     /// Keys the items by `key_of`, for items that are not keys themselves:
     /// `.key_by(|note: &Note| note.id)`. It comes before the options that
-    /// name keys (`.selection`, `.on_activate`, `.reorder`, `.on_visible`),
-    /// which it would drop.
+    /// name keys (`.selection`, `.on_activate`, `.reorder`, `.on_visible`,
+    /// `.edit_row`), which it would drop.
     #[must_use]
     pub fn key_by<K2>(self, key_of: impl Fn(&I) -> K2 + 'static) -> List<T, I, K2, S> {
         let Source { items, row, version, row_name, sections, on_near_end, empty, aids, .. } =
@@ -106,6 +107,7 @@ where
             || self.source.on_activate.is_some()
             || self.source.reorder.is_some()
             || self.source.on_visible.is_some()
+            || self.source.edit_row.is_some()
         {
             crate::log::bug(format_args!(
                 "a list in the view of {} has `.key_by` after an option that names its keys, \
@@ -128,6 +130,7 @@ where
             on_near_end,
             empty,
             aids,
+            edit_row: None,
         };
         List { source, scrolling: self.scrolling }
     }
@@ -196,6 +199,27 @@ where
         self
     }
 
+    /// Lets the person rename an item in place. F2, the standard Rename,
+    /// a click on the text of a selected row after a pause, and
+    /// `cx.edit_row` put a field over the row's first text, holding the
+    /// name `text_of` gives for the item's key with all of it selected.
+    /// Enter, a click outside it and the focus leaving it send the command
+    /// `make` gives for the key and the text typed, once, unless the text
+    /// is the name; Escape drops the draft. While `command_state` refuses
+    /// the command, the field stays open with the reason under it.
+    /// `text_of` is a method of the component (`Self::title_of`) or a
+    /// closure of it and the key.
+    #[must_use]
+    pub fn edit_row<N: Into<Text>>(
+        mut self,
+        text_of: impl Fn(&T, &K) -> N + 'static,
+        make: impl Fn(K, String) -> T::Command + 'static,
+    ) -> Self {
+        let text_of = Rc::new(move |component: &T, key: &K| text_of(component, key).into());
+        self.source.edit_row = Some((text_of, Rc::new(make)));
+        self
+    }
+
     /// What shows while there are no items.
     #[must_use]
     pub fn empty(mut self, element: impl IntoElement<T::Command>) -> Self {
@@ -257,6 +281,7 @@ where
             on_near_end: self.source.on_near_end,
             empty: self.source.empty,
             aids: self.source.aids,
+            edit_row: self.source.edit_row,
         };
         List { source, scrolling: self.scrolling }
     }
@@ -448,6 +473,10 @@ pub(crate) struct Filled {
     /// The commands `.on_activate` made for the items among the entries,
     /// by item, when it was given a method of the component.
     pub(crate) activations: Vec<(usize, Act)>,
+    /// Where each entry's first text is, from its row's wrapper down, in a
+    /// list that renames its rows (`.edit_row`): a click there after a
+    /// pause renames the row.
+    pub(crate) texts: Vec<Option<Vec<usize>>>,
 }
 
 impl ElementKind for ListKind {

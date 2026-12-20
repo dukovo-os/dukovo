@@ -100,6 +100,12 @@ windowd offers these Wayland globals:
 :  The clipboard at any time, for a program that may watch it
    (*CLIPBOARD*). It is the one global of these that not every
    program is offered.
+|  *zwp_primary_selection_device_manager_v1*
+:  What the person selected, for a middle click to paste, while the
+   person has that on (*PRIMARY SELECTION*).
+|  *zwp_text_input_manager_v3*
+:  The text a field takes, and the text an input method composes for
+   it (*TEXT INPUT*).
 |  *dukovo_accessibility_manager_v1*
 :  What a window holds, said for the screen reader (*SCREEN READER*,
    *dukovo-accessibility*(7)).
@@ -257,17 +263,91 @@ clipboard:
   person's own input asks it to. A paste is served when the program's
   window has the keyboard and was sent a key press or a pointer button
   press in the last second; otherwise the descriptor is closed with
-  nothing written. A *wl_data_device.set_selection* is taken only with
-  the serial of a key or button event windowd sent that program in
-  the last second, and is otherwise canceled. Each refusal is one line
+  nothing written. A *wl_data_device.set_selection* is taken only after
+  a key press or a pointer button press in the last second, with the
+  serial of a key or button event windowd sent that program in that
+  second, and is otherwise canceled. Each refusal is one line
   in the log that names the program and the reason. Programs that
   watch the clipboard and elevated programs are not held to this.
 
 When the source is destroyed or its program ends, the clipboard is
 empty and the devices are told. Of a source's types the first 128 are
-kept. A drag (*wl_data_device.start_drag*) is not carried out: its
-source is canceled at once. The primary selection is not served, and
-a control device is told that it is empty.
+kept, and none longer than 255 bytes. A drag (*wl_data_device.start_drag*) is not carried out: its
+source is canceled at once. A control device is told that no primary
+selection is held, and cancels the primary selection it sets.
+
+# PRIMARY SELECTION
+
+What the person selected last is kept apart from the clipboard, for a
+middle click to paste where the pointer is (ADR 1092). windowd offers
+*zwp_primary_selection_device_manager_v1* and serves it only while the
+person has turned *pointer.middle_click_paste* on (*windowd.json*(5)).
+The global is always offered. While the setting is off every device is
+sent an empty selection, a source a program sets is canceled and a paste
+is closed with nothing written, so that the setting takes effect, in
+both directions, with no restart. Turning it off drops the selection
+that is held.
+
+While it is on the rule is the clipboard's (*CLIPBOARD*), and holds
+for a program that is not elevated:
+
+- Only the devices of the program whose window has the keyboard are
+  sent the selection, when it gets the keyboard and at each change
+  while it has it.
+- A *zwp_primary_selection_device_v1.set_selection* is taken only from
+  the program whose window has the keyboard, with the serial of a key
+  or button event, a press or a release, windowd sent that program in
+  the last second: a selection made by a drag or by a key held down is
+  set as the button or the key comes up, however long ago it went down.
+  It is otherwise canceled, and what was selected stays selected.
+- A paste (*receive*) is served only when the program's window has the
+  keyboard and was sent a key press or a pointer button press in the
+  last second; otherwise the descriptor is closed with nothing written.
+  Each refusal is one line in the log that names the program and the
+  reason.
+- What an elevated program selected is sent to elevated programs only.
+  Elevated programs are not held to the person's input.
+
+When the source is destroyed or its program ends, nothing is selected
+and the devices are told. windowd reads and keeps none of the data.
+
+# TEXT INPUT
+
+A program tells windowd which of its fields takes text through
+*zwp_text_input_manager_v3* (ADR 1034). windowd is the input method's
+side: no program of the person's is one, and what an input method
+sends comes from windowd itself.
+
+Text goes to the program whose window has the keyboard, and to no
+other:
+
+- A program's text input objects are sent *enter* with the window that
+  gets the keyboard, and *leave* when the window loses it, including
+  when the keyboard goes to another window of the same program. A
+  text input object made while another program's window has the
+  keyboard is sent nothing until its program's window gets it.
+- A text input is enabled only by a *commit* that came while its
+  program's window had the keyboard. What a program asks of one while
+  none of its windows has the keyboard is dropped as it comes, and a
+  *commit* still counts for the serial of *done*.
+- One text input of a program is enabled at a time: an *enable* of
+  another while one is enabled is ignored.
+- A text input is disabled, with all it held, when its program loses
+  or gets the keyboard: the program enables it again for the field the
+  person is in.
+- Each *preedit_string*, *commit_string* and *delete_surrounding_text*
+  windowd sends goes to the text input that the program with the
+  keyboard enabled, ends in *done*, and carries the number of commits
+  windowd had from that object, so that a program that has committed
+  since ignores it.
+
+A *set_surrounding_text* of more than 4000 bytes, the protocol's limit,
+is dropped. The text around the cursor is kept only by a window server
+built for tests, for *text_input_state*, and never of a field whose
+content hints include *hidden_text* or *sensitive_data*. The cursor's
+rectangle and the cause of a change of text are read and not kept. A window server of a release image sends no text of its own
+until an on-screen keyboard or an input method is there to send it; the
+test input (*TEST INPUT*) plays one in a test image.
 
 # TITLE BARS
 
@@ -877,6 +957,20 @@ nodes that changed, and drops a node that the root no longer reaches. It
 keeps at most 8192 nodes for a window, dropping those past it as the
 screen reader does, and at most 16 MiB of them, and none of a tree that
 comes to more. A window whose program does not describe it has no tree.
+
+Version 3 adds text input (ADR 1034). The requests *compose*,
+*commit* and *delete_around* play an input method for the window that
+has the keyboard: windowd sends *preedit_string*, *commit_string* or
+*delete_surrounding_text*, in bytes of the text around the cursor, and
+*done* through each text input the window's program enabled
+(*TEXT INPUT*), and nothing if it enabled none. The event
+*text_input_state* says what that program last committed of its text
+input: whether it enabled one, the content purpose and hints, the text
+around the cursor cut to 512 bytes around the cursor, and the cursor's
+place in that text; neither, for a field whose hints include
+*hidden_text* or *sensitive_data*. It is sent when a test binds and whenever it changes, to the
+tests that bound version 3, so that a test can wait for a field to
+enable text input before it types.
 
 While a test is bound, windowd asks the program of every window it
 describes for its tree, as it does while a reader listens, and stops

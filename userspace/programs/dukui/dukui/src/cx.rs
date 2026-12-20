@@ -24,6 +24,7 @@ use futures_core::Stream;
 use crate::chain::Chain;
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
+use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::global_shortcuts::Proposal;
 use crate::ids::Address;
@@ -34,6 +35,7 @@ use crate::model::{Model, Shared};
 use crate::part::Part;
 use crate::rng::Rng;
 use crate::task::{Inbox, Progress, Sender, Spawning, TaskRecord};
+use crate::time::{Date, settings::time_settings};
 use crate::{Commands, Component, DateTime, NewId, Origin, Priority, Reason, Report, Text};
 
 /// What a `cx` holds for one `run` or `start`, and what it gathers.
@@ -188,6 +190,7 @@ pub(crate) enum UiCall {
     ScrollTo { name: ElementKey, edge: Edge },
     EditRow { list: ElementKey, key: ElementKey },
     Announce(Text),
+    PickEmoji(Pick),
 }
 
 impl UiCall {
@@ -199,7 +202,7 @@ impl UiCall {
             | UiCall::Reveal { list: name, .. }
             | UiCall::ScrollTo { name, .. }
             | UiCall::EditRow { list: name, .. } => Some(name),
-            UiCall::Announce(_) => None,
+            UiCall::Announce(_) | UiCall::PickEmoji(_) => None,
         }
     }
 }
@@ -330,6 +333,14 @@ macro_rules! shared_calls {
             #[must_use]
             pub fn now(&self) -> DateTime {
                 self.core.now
+            }
+
+            /// The person's local date at the instant the current batch
+            /// began: what `system::today()` gives a view in the same
+            /// frame.
+            #[must_use]
+            pub fn today(&self) -> Date {
+                self.core.now.date_in(time_settings().zone())
             }
 
             /// A new random ID, from DukUI's generator.
@@ -622,6 +633,33 @@ impl<T: Component> Cx<T> {
         self.core.ui.push(UiCall::Announce(text.into()));
     }
 
+    /// Opens the emoji and symbols picker beside the focused control, once
+    /// the batch is done, and sends the command `make` builds from the
+    /// emoji the person picked, `make(Some(text))`, or from `None` when
+    /// the person closes the picker without one. It is for a choice that
+    /// is not typing, such as a reaction in a chat; a pick in a text
+    /// control is committed to it as typing, and an app writes nothing for
+    /// it.
+    ///
+    /// The picker is the person's own, as a chooser is: in a chain begun by
+    /// a client or a web page it never opens and `make(None)` runs at once,
+    /// and so it does when another overlay is open in the window.
+    pub fn pick_emoji(&mut self, make: impl FnOnce(Option<String>) -> T::Command + 'static) {
+        let chain = &self.core.chain;
+        if chain.is_outside() {
+            let origin = chain.origin().clone();
+            log::info(format_args!(
+                "{} asked for the emoji picker in a chain begun by {origin:?}; it does not open \
+                 and is answered with None",
+                self.core.what()
+            ));
+            self.run_next(make(None));
+            return;
+        }
+        let pick = Pick::new(self.core.me, Arc::clone(chain), make);
+        self.core.ui.push(UiCall::PickEmoji(pick));
+    }
+
     /// Scrolls the list named `list` to the row of `key`, in the rebuilt
     /// view.
     pub fn reveal<N, K>(&mut self, list: N, key: K)
@@ -643,7 +681,8 @@ impl<T: Component> Cx<T> {
     }
 
     /// Starts renaming the row of `key` in the list named `list`, in the
-    /// rebuilt view.
+    /// rebuilt view, as F2 does: the list has `.edit_row`, and the row
+    /// scrolls into sight with its field focused, as after a New.
     pub fn edit_row<N, K>(&mut self, list: N, key: K)
     where
         N: Hash + Eq + fmt::Debug + 'static,

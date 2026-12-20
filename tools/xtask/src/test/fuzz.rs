@@ -27,7 +27,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 19] = [
+pub const TARGETS: [&str; 20] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -47,6 +47,7 @@ pub const TARGETS: [&str; 19] = [
     "font-index",
     "fluent-args",
     "shortcut-parse",
+    "dukui-text-edit",
 ];
 
 /// The fuzz crate, relative to the root of the tree.

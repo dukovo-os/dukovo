@@ -532,6 +532,15 @@ path = "userspace/programs/dukui/dukui/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The emoji and symbols of DukUI's picker, which tools/dukui/emoji.py writes
+# from Unicode 16.0's emoji-test.txt and UnicodeData.txt and from the
+# English annotations of CLDR 47. The names, keywords and sequences are
+# Unicode's data files under the Unicode License v3.
+[[annotations]]
+path = "userspace/programs/dukui/dukui/data/emoji/*.txt"
+SPDX-FileCopyrightText = "1991-2024 Unicode, Inc."
+SPDX-License-Identifier = "Unicode-3.0"
+
 # What `user show --json` prints for the account its tests build
 # (userspace/programs/systools/src/account/read.rs).
 [[annotations]]

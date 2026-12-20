@@ -207,6 +207,44 @@ impl TestApp {
         self.press_button(at, Button::Secondary, Modifiers::NONE);
     }
 
+    /// Clicks the element of `role` named `name` with the middle button:
+    /// on a text control, while middle-click paste is on, it pastes the
+    /// primary selection where it lands.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::click`].
+    pub fn middle_click(&mut self, role: Role, name: &str) {
+        let at = self.middle_of(role, name);
+        self.press_button(at, Button::Middle, Modifiers::NONE);
+    }
+
+    /// Presses `key` alone, at the evdev code `code`, and lets it go, with
+    /// no text and no modifier held: a dead key, whose accent goes on the
+    /// letter typed next, or a modifier pressed by itself.
+    #[cfg(test)]
+    pub(crate) fn press_key(&mut self, key: &Key, code: u32) {
+        self.start();
+        let time = self.input_time();
+        let engine = self.engine_mut();
+        let window = engine.window;
+        for pressed in [true, false] {
+            let key = KeyEvent {
+                window,
+                key: key.clone(),
+                code,
+                text: None,
+                latin: None,
+                pressed,
+                repeat: false,
+                modifiers: dukui_platform::Modifiers::default(),
+                time,
+            };
+            engine.host.platform_mut().push(Event::Key(key));
+        }
+        self.show();
+    }
+
     /// Moves the pointer over the element of `role` named `name`.
     ///
     /// # Panics
@@ -289,8 +327,8 @@ impl TestApp {
         self.send_held(chord, 0);
     }
 
-    /// Sends the key of `chord` down, `repeats` times repeated at the
-    /// person's repeat rate while it is held, and up.
+    /// Sends the key of `chord` down, `repeats` times again as it repeats
+    /// while held, and up, with the modifiers held.
     fn send_held(&mut self, chord: Chord, repeats: usize) {
         self.start();
         let time = self.input_time();
@@ -298,10 +336,10 @@ impl TestApp {
         let engine = self.engine_mut();
         let window = engine.window;
         let Pressed { key, text, code, latin } = pressed(chord.key, chord.text, layout);
-        let phases = std::iter::once((true, false))
+        let presses = std::iter::once((true, false))
             .chain(std::iter::repeat_n((true, true), repeats))
             .chain([(false, false)]);
-        for (pressed, repeat) in phases {
+        for (pressed, repeat) in presses {
             let key = KeyEvent {
                 window,
                 key: key.clone(),
@@ -317,15 +355,15 @@ impl TestApp {
         }
     }
 
-    /// Holds the chord `keys` down for `repeats` repeats of it, then lets
-    /// it go, as a person holds a key.
+    /// Holds the chord `keys` down long enough for it to repeat `repeats`
+    /// times, then lets it go.
     ///
     /// # Panics
     ///
-    /// When `keys` is not one chord.
+    /// When `keys` names no one chord.
     #[cfg(test)]
     pub(crate) fn hold(&mut self, keys: &str, repeats: usize) {
-        let Some(chord) = chord(keys) else { panic!("{keys:?} names no key") };
+        let Some(chord) = chord(keys) else { panic!("{keys:?} names no chord") };
         self.send_held(chord, repeats);
         self.show();
     }

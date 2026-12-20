@@ -18,6 +18,10 @@ pub const PART_MOST: usize = 2048;
 /// The version that adds the window's tree.
 pub const TREE_SINCE: u32 = 2;
 
+/// The version that adds text input: what an input method sends, and
+/// what the window's text input holds.
+pub const TEXT_INPUT_SINCE: u32 = 3;
+
 /// A message of `signature` that makes and ends nothing, since the
 /// version `since`.
 const fn message_since(
@@ -43,7 +47,7 @@ const fn message(name: &'static str, signature: &'static [ArgumentType]) -> Mess
 /// `dukovo_test_input_v1`: the global a test program binds.
 pub static TEST_INPUT: Interface = Interface {
     name: "dukovo_test_input_v1",
-    version: TREE_SINCE,
+    version: TEXT_INPUT_SINCE,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -59,6 +63,13 @@ pub static TEST_INPUT: Interface = Interface {
         message("button", &[ArgumentType::Uint, ArgumentType::Uint]),
         message("scroll", &[ArgumentType::Uint, ArgumentType::Int]),
         message_since("tree", TREE_SINCE, &[ArgumentType::Uint]),
+        message_since(
+            "compose",
+            TEXT_INPUT_SINCE,
+            &[ArgumentType::Str(AllowNull::No), ArgumentType::Int, ArgumentType::Int],
+        ),
+        message_since("commit", TEXT_INPUT_SINCE, &[ArgumentType::Str(AllowNull::No)]),
+        message_since("delete_around", TEXT_INPUT_SINCE, &[ArgumentType::Uint, ArgumentType::Uint]),
     ],
     events: &[
         message(
@@ -82,6 +93,17 @@ pub static TEST_INPUT: Interface = Interface {
             TREE_SINCE,
             &[ArgumentType::Uint, ArgumentType::Uint, ArgumentType::Int, ArgumentType::Int],
         ),
+        message_since(
+            "text_input_state",
+            TEXT_INPUT_SINCE,
+            &[
+                ArgumentType::Uint,
+                ArgumentType::Uint,
+                ArgumentType::Uint,
+                ArgumentType::Str(AllowNull::No),
+                ArgumentType::Int,
+            ],
+        ),
     ],
     c_ptr: None,
 };
@@ -102,6 +124,14 @@ pub mod request {
     pub const SCROLL: u16 = 5;
     /// The request `tree`: the number of the window.
     pub const TREE: u16 = 6;
+    /// The request `compose`: the text, then where the cursor starts
+    /// and ends in it, in bytes.
+    pub const COMPOSE: u16 = 7;
+    /// The request `commit`: the text.
+    pub const COMMIT: u16 = 8;
+    /// The request `delete_around`: the bytes before the cursor, then
+    /// the bytes after it.
+    pub const DELETE_AROUND: u16 = 9;
     /// The error `untypable`.
     pub const UNTYPABLE: u32 = 0;
     /// The error `bad_axis`.
@@ -126,6 +156,11 @@ pub mod event {
     /// the parts before or 0 if it has none, and the place of the
     /// window's geometry on the desktop, x then y.
     pub const TREE: u16 = 5;
+    /// The event `text_input_state`: 1 if the window with the keyboard
+    /// has a text input enabled, else 0; its content purpose, its
+    /// content hints, the text around the cursor and the cursor's
+    /// place in it, in bytes.
+    pub const TEXT_INPUT_STATE: u16 = 6;
 }
 
 /// Which wheel a `scroll` request turns.
@@ -177,6 +212,9 @@ mod tests {
             (request::BUTTON, "button"),
             (request::SCROLL, "scroll"),
             (request::TREE, "tree"),
+            (request::COMPOSE, "compose"),
+            (request::COMMIT, "commit"),
+            (request::DELETE_AROUND, "delete_around"),
         ];
         assert_eq!(TEST_INPUT.requests.len(), requests.len());
         for (number, name) in requests {
@@ -189,6 +227,7 @@ mod tests {
             (event::DONE, "done"),
             (event::TREE_PART, "tree_part"),
             (event::TREE, "tree"),
+            (event::TEXT_INPUT_STATE, "text_input_state"),
         ];
         assert_eq!(TEST_INPUT.events.len(), events.len());
         for (number, name) in events {
@@ -203,11 +242,19 @@ mod tests {
     }
 
     #[test]
-    fn the_tree_is_of_version_two_and_the_rest_of_version_one() {
-        assert_eq!(TEST_INPUT.version, TREE_SINCE);
+    fn the_tree_is_of_version_two_text_input_of_version_three_and_the_rest_of_version_one() {
+        assert_eq!(TEST_INPUT.version, TEXT_INPUT_SINCE);
         let since = |messages: &[MessageDesc]| messages.iter().map(|m| m.since).collect::<Vec<_>>();
-        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2]);
-        assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2]);
+        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3]);
+        assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2, 3]);
+    }
+
+    #[test]
+    fn a_text_input_state_fits_a_message() {
+        // The event's header, the three numbers, the string's length,
+        // its bytes and the zero that ends them, padded to four, and the
+        // cursor.
+        assert!(8 + 3 * 4 + 4 + (TEXT_MOST + 1).next_multiple_of(4) + 4 <= 4096);
     }
 
     #[test]

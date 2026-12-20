@@ -6,11 +6,13 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use super::{Runtime, Undone};
-use crate::command::uses;
-use crate::element::IntoElement;
+use super::{EditBy, Runtime, Undone};
+use crate::command::{Route, uses};
+use crate::document::EditKind;
 use crate::element::test_kind::boxed;
+use crate::element::{Act, IntoElement, RunMark};
 use crate::ids::Address;
 use crate::{
     App, Attributes, Changed, CommandState, Commands, Component, Cx, Declare, Element, Model,
@@ -1151,4 +1153,137 @@ fn an_undo_s_forwarded_commands_say_they_are_an_undo() {
             .any(|line| line.starts_with("changed [] all true") && line.ends_with("undo true")),
         "{trace:?}"
     );
+}
+
+/// What a text control's edits send in [`text_runs`]: a letter typed and
+/// its inverse, as an editor's splices; or the whole text, as a field
+/// sends it.
+#[derive(Clone, Debug, PartialEq)]
+enum TypeCommand {
+    Type(char),
+    Untype(char),
+    Set(String),
+}
+
+impl Commands for TypeCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            TypeCommand::Type(_) => "type.type",
+            TypeCommand::Untype(_) => "type.untype",
+            TypeCommand::Set(_) => "type.set",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new().internal()
+    }
+}
+
+/// A window whose text a stand-in text control types into.
+#[derive(Default)]
+struct Typist {
+    /// The text a field's whole values set.
+    text: String,
+}
+
+impl Component for Typist {
+    type Command = TypeCommand;
+
+    fn view(&self) -> Element<TypeCommand> {
+        boxed("field", Vec::new())
+    }
+
+    fn run(&mut self, command: TypeCommand, cx: &mut Cx<Typist>) {
+        trace(format!("{command:?}"));
+        match command {
+            TypeCommand::Type(letter) => cx.undo(TypeCommand::Untype(letter)),
+            TypeCommand::Untype(letter) => cx.undo(TypeCommand::Type(letter)),
+            TypeCommand::Set(text) => {
+                let before = std::mem::replace(&mut self.text, text);
+                cx.undo(TypeCommand::Set(before));
+            }
+        }
+    }
+}
+
+/// A runtime showing a `Typist`, and a way to send it `command`, which a
+/// text control sent from the control numbered `control`, and which the
+/// editing core says begins a step or not. A `Set` carries the whole
+/// text; the others are splices.
+fn text_runs() -> (Runtime, impl Fn(&mut Runtime, TypeCommand, u64, bool)) {
+    let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
+    let root = runtime.open_root(Typist::default());
+    runtime.run_until_idle();
+    let view = runtime.take_window_view(root).expect("the window was viewed");
+    let send =
+        move |runtime: &mut Runtime, command: TypeCommand, control: u64, starts_new_step: bool| {
+            let whole = matches!(command, TypeCommand::Set(_));
+            let act = Act::new(Rc::new(command), Route::Own);
+            let mark = RunMark { kind: EditKind::Typing, starts_new_step, whole };
+            let edit_by = Some(EditBy::Text { control, mark });
+            runtime.send_act_by(root, &view, &[], &act, Origin::Person, edit_by);
+            runtime.run_until_idle();
+        };
+    (runtime, send)
+}
+
+#[test]
+fn a_text_controls_edits_merge_into_one_step_that_undo_takes_back_last_first() {
+    let (mut runtime, send) = text_runs();
+    send(&mut runtime, TypeCommand::Type('a'), 1, true);
+    send(&mut runtime, TypeCommand::Type('b'), 1, false);
+    send(&mut runtime, TypeCommand::Type('c'), 1, false);
+    assert_eq!(runtime.history_len(), 1);
+    let steps = runtime.steps(None, false);
+    assert_eq!(steps.iter().map(|step| step.edit).collect::<Vec<_>>(), [Some(EditKind::Typing)]);
+    take_trace();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Untype('c')", "Untype('b')", "Untype('a')"]);
+    assert!(matches!(runtime.redo(None), Undone::Ran));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Type('a')", "Type('b')", "Type('c')"]);
+}
+
+#[test]
+fn a_fields_run_keeps_only_its_first_inverse_which_undoes_all_of_it() {
+    let (mut runtime, send) = text_runs();
+    for (text, starts) in [("a", true), ("ab", false), ("abc", false)] {
+        send(&mut runtime, TypeCommand::Set(text.to_owned()), 1, starts);
+    }
+    assert_eq!(runtime.history_len(), 1);
+    assert_eq!(runtime.history.last().map(|step| step.inverses.len()), Some(1));
+    take_trace();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Set(\"\")"]);
+    assert!(matches!(runtime.redo(None), Undone::Ran));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Set(\"abc\")"]);
+}
+
+#[test]
+fn a_fields_run_that_ends_where_it_began_leaves_no_step() {
+    let (mut runtime, send) = text_runs();
+    send(&mut runtime, TypeCommand::Set("a".to_owned()), 1, true);
+    send(&mut runtime, TypeCommand::Set(String::new()), 1, false);
+    assert_eq!(runtime.history_len(), 0);
+}
+
+#[test]
+fn a_text_edit_the_core_says_begins_a_step_ends_the_run() {
+    let (mut runtime, send) = text_runs();
+    send(&mut runtime, TypeCommand::Type('a'), 1, true);
+    send(&mut runtime, TypeCommand::Type('b'), 1, true);
+    assert_eq!(runtime.history_len(), 2);
+}
+
+#[test]
+fn another_controls_text_edit_is_a_step_of_its_own_though_the_core_runs_it_on() {
+    let (mut runtime, send) = text_runs();
+    send(&mut runtime, TypeCommand::Type('a'), 1, true);
+    send(&mut runtime, TypeCommand::Type('b'), 2, false);
+    assert_eq!(runtime.history_len(), 2);
+    send(&mut runtime, TypeCommand::Type('c'), 2, false);
+    assert_eq!(runtime.history_len(), 2);
 }

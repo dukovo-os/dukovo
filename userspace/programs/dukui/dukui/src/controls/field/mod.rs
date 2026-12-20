@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The fields that take text (sections 10.1, 10.2 and 14.6 of the design):
+//! `text_field`, `search_field`, `password_field` and `text_area`, which
+//! edit a string or a secret.
+//!
+//! Every field shares `input`: the editing core, the layouts and the
+//! translation of the window's events into intents. `frame` draws the
+//! sunken box and the notes under it.
+
+mod editor;
+mod frame;
+mod input;
+mod line;
+mod number;
+
+pub use editor::{Editor, text_editor};
+pub(crate) use line::draft_field;
+pub use line::{Field, password_field, search_field, text_area, text_field};
+pub use number::{NumberField, number_field, stepper};
+
+#[cfg(all(test, feature = "testing"))]
+mod tests;

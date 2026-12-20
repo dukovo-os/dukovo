@@ -88,6 +88,7 @@ where
         on_near_end: None,
         empty: None,
         aids: AidsSource::default(),
+        edit_row: None,
     };
     let source = TreeSource {
         inner,

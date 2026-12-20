@@ -166,6 +166,11 @@ pub(crate) fn serve(writer: OwnedFd, bytes: Arc<[u8]>) -> io::Result<()> {
 /// The clipboard that tests read and fill, with no window server: what a
 /// program sets is kept as it was offered, and what another program
 /// copies is put there by [`Memory::put`].
+///
+/// As the primary selection ([`Memory::serving_later`]) it is stricter,
+/// as windowd's is: a paste is served when the platform next turns, by
+/// whoever holds the selection then, and while the person has
+/// middle-click paste off every selection is refused.
 #[derive(Debug, Default)]
 pub struct Memory {
     inner: Mutex<Inner>,
@@ -180,6 +185,16 @@ struct Inner {
     ours: Option<u64>,
     /// The change was not yet told as an event.
     untold: bool,
+    /// Whether a paste waits for the platform's next turn, as one of
+    /// windowd's waits for the program that holds the selection to be
+    /// asked and to answer.
+    later: bool,
+    /// The pastes that wait: each pipe, with the kind it asked for and
+    /// the generation it asked of.
+    asked: Vec<(OwnedFd, String, u64)>,
+    /// Whether every selection is refused, as windowd's primary
+    /// selection is while middle-click paste is off.
+    refusing: bool,
 }
 
 impl Inner {
@@ -192,6 +207,43 @@ impl Inner {
 }
 
 impl Memory {
+    /// A clipboard whose pastes are served when the platform next turns
+    /// ([`Memory::serve_asked`]), as the primary selection's are: the
+    /// app serves its own selection through windowd, a turn of its loop
+    /// later, if it still holds it then.
+    pub(crate) fn serving_later() -> Memory {
+        let inner = Inner { later: true, ..Inner::default() };
+        Memory { inner: Mutex::new(inner) }
+    }
+
+    /// Serves the pastes asked for since the last turn, each from what is
+    /// held now if it is still what the paste asked of, and otherwise
+    /// closes its pipe with nothing written, as a program does that no
+    /// longer holds the selection.
+    pub(crate) fn serve_asked(&self) {
+        let mut inner = self.inner();
+        for (pipe, mime, generation) in std::mem::take(&mut inner.asked) {
+            let held = inner.offer.as_ref().filter(|_| generation == inner.generation);
+            let bytes = held.and_then(|offer| offer.bytes(&mime)).map(Arc::<[u8]>::from);
+            if let Some(bytes) = bytes {
+                // A pipe that cannot be served is closed with it.
+                let _ = serve(pipe, bytes);
+            }
+        }
+    }
+
+    /// Has every selection refused, or taken again: refused, what is held
+    /// is dropped, and what is set or put after is canceled, as windowd
+    /// does with the primary selection while the person has middle-click
+    /// paste off.
+    pub(crate) fn set_refusing(&self, refusing: bool) {
+        let mut inner = self.inner();
+        inner.refusing = refusing;
+        if refusing && inner.offer.is_some() {
+            inner.replace(None);
+        }
+    }
+
     fn inner(&self) -> MutexGuard<'_, Inner> {
         // The contents stay whole if a thread panicked holding the lock:
         // each change is one assignment.
@@ -204,9 +256,13 @@ impl Memory {
         self.inner().offer.clone()
     }
 
-    /// Puts `offer` on the clipboard as another program's copy.
+    /// Puts `offer` on the clipboard as another program's copy, unless
+    /// every selection is refused.
     pub fn put(&self, offer: Offer) {
-        self.inner().replace(Some(offer));
+        let mut inner = self.inner();
+        if !inner.refusing {
+            inner.replace(Some(offer));
+        }
     }
 
     /// Whether the contents changed since this was last asked, which is
@@ -221,8 +277,12 @@ impl Memory {
 impl Clipboard for Memory {
     fn set(&self, offer: Offer) -> Result<(), PlatformError> {
         let mut inner = self.inner();
-        let generation = inner.replace(Some(offer));
-        inner.ours = Some(generation);
+        // A refused selection is canceled, which the program learns of
+        // only later and leaves without an error.
+        if !inner.refusing {
+            let generation = inner.replace(Some(offer));
+            inner.ours = Some(generation);
+        }
         Ok(())
     }
 
@@ -238,16 +298,21 @@ impl Clipboard for Memory {
     }
 
     fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError> {
-        let bytes = {
-            let inner = self.inner();
-            inner.offer.as_ref().and_then(|offer| offer.bytes(mime)).map(Arc::<[u8]>::from)
-        };
-        let bytes = bytes.ok_or_else(|| {
+        let mut inner = self.inner();
+        let bytes = inner.offer.as_ref().and_then(|offer| offer.bytes(mime));
+        let bytes = bytes.map(Arc::<[u8]>::from).ok_or_else(|| {
             PlatformError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("the clipboard holds no {mime}"),
             ))
         })?;
+        if inner.later {
+            let (reader, writer) = io::pipe()?;
+            let generation = inner.generation;
+            inner.asked.push((writer.into(), mime.to_owned(), generation));
+            return Ok(reader.into());
+        }
+        drop(inner);
         Ok(pipe_with(bytes)?)
     }
 }
@@ -322,6 +387,36 @@ mod tests {
         memory.put(text("theirs"));
         memory.clear();
         assert_eq!(memory.contents(), Some(text("theirs")));
+    }
+
+    #[test]
+    fn a_paste_served_later_is_served_from_what_is_held_then() {
+        let memory = Memory::serving_later();
+        memory.set(text("mine")).unwrap();
+        let asked = memory.receive("text/plain").unwrap();
+        memory.serve_asked();
+        assert_eq!(read(asked), b"mine");
+        // The program that selected took it back before it was asked to
+        // serve: nobody serves the paste.
+        let asked = memory.receive("text/plain").unwrap();
+        memory.clear();
+        memory.serve_asked();
+        assert_eq!(read(asked), b"");
+    }
+
+    #[test]
+    fn a_refusing_clipboard_drops_what_it_held_and_cancels_each_selection() {
+        let memory = Memory::default();
+        memory.set(text("mine")).unwrap();
+        memory.set_refusing(true);
+        assert_eq!(memory.contents(), None);
+        memory.set(text("again")).unwrap();
+        memory.put(text("theirs"));
+        assert_eq!((memory.contents(), memory.kinds()), (None, Vec::new()));
+        assert!(memory.receive("text/plain").is_err());
+        memory.set_refusing(false);
+        memory.set(text("taken")).unwrap();
+        assert_eq!(memory.contents(), Some(text("taken")));
     }
 
     #[test]

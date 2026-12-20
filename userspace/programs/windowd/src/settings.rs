@@ -601,6 +601,9 @@ pub struct Settings {
     pub locale: Locale,
     /// What is set of how the pointer looks.
     pub pointer: PointerLooks,
+    /// Whether a middle click pastes what was selected, through the
+    /// primary selection (ADR 1092).
+    pub middle_click_paste: bool,
     /// Whether a box shows around what the screen reader reads
     /// (ADR 0883).
     pub reader_mark: bool,
@@ -632,6 +635,7 @@ impl Default for Settings {
             look: Looks::default(),
             locale: Locale::default(),
             pointer: PointerLooks::default(),
+            middle_click_paste: false,
             reader_mark: true,
             colors: Colors::default(),
             magnifier: Magnifying::default(),
@@ -920,6 +924,10 @@ impl Settings {
                     "keyboard.repeat_rate" => {
                         let rate = reading.whole(&key, value, &REPEAT_RATE);
                         self.repeat_rate = rate.unwrap_or(self.repeat_rate);
+                    }
+                    "pointer.middle_click_paste" => {
+                        let pastes = reading.flag(&key, value);
+                        self.middle_click_paste = pastes.unwrap_or(self.middle_click_paste);
                     }
                     "reader.mark" => {
                         let shows = reading.flag(&key, value);
@@ -1576,6 +1584,23 @@ mod tests {
         assert_eq!((settings.double_click_ms, settings.repeat_delay_ms), (500, 250));
         assert!(settings.title_bars.shared.contains("a.b"));
         assert!(!settings.title_bars.all_full);
+    }
+
+    #[test]
+    fn middle_click_paste_is_off_unless_the_person_turns_it_on() {
+        let (settings, wrong) = laid(&[]);
+        assert!(!settings.middle_click_paste && wrong.is_empty());
+        let on = r#"{ "pointer": { "middle_click_paste": true } }"#;
+        let (settings, wrong) = laid(&[on]);
+        assert!(settings.middle_click_paste && wrong.is_empty());
+        // The person's own file lays over the system's.
+        let off = r#"{ "pointer": { "middle_click_paste": false } }"#;
+        let (settings, wrong) = laid(&[on, off]);
+        assert!(!settings.middle_click_paste && wrong.is_empty());
+        // A value that is not true or false leaves the key as it was.
+        let (settings, wrong) = laid(&[on, r#"{ "pointer": { "middle_click_paste": "yes" } }"#]);
+        assert!(settings.middle_click_paste);
+        assert_eq!(wrong, ["personal: `pointer.middle_click_paste` is \"yes\", not true or false"]);
     }
 
     #[test]

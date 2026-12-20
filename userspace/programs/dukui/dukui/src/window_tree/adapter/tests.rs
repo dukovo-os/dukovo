@@ -296,6 +296,34 @@ fn a_character_of_more_than_255_bytes_is_cut_between_its_code_points() {
 }
 
 #[test]
+fn a_text_controls_selection_reaches_the_reader_as_places_in_its_runs() {
+    let selected = |anchor, head| {
+        let mut field = with_role(Role::TextField);
+        field.add_text_run(run("héllo "));
+        field.add_text_run(run("wörld"));
+        field.set_text_selection(anchor, head);
+        let update =
+            Adapter::new().update(&[leaf(2, field)], "Notes", None, &Env::for_tests()).unwrap();
+        let (_, sent) = update.nodes.iter().find(|(id, _)| *id == NodeId(2)).unwrap();
+        sent.text_selection().copied()
+    };
+    let at = |run, character_index| TextPosition { node: run, character_index };
+    assert_eq!(
+        selected(10, 1),
+        Some(TextSelection { anchor: at(run_id(2, 1), 2), focus: at(run_id(2, 0), 1) }),
+        "from the end of \"wö\" back to the end of \"h\""
+    );
+    assert_eq!(
+        selected(7, 7),
+        Some(TextSelection { anchor: at(run_id(2, 0), 6), focus: at(run_id(2, 0), 6) }),
+        "a caret at a line's end stays on that line"
+    );
+    assert_eq!(selected(13, 13).map(|selection| selection.focus), Some(at(run_id(2, 1), 5)));
+    assert_eq!(selected(14, 0), None, "past the end");
+    assert_eq!(selected(2, 2), None, "inside a character");
+}
+
+#[test]
 fn a_reader_s_selection_is_the_bytes_of_the_text_it_covers() {
     let mut field = with_role(Role::TextField);
     field.add_text_run(run("héllo "));

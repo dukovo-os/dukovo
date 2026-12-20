@@ -1,0 +1,379 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `choice(value, make)` and `choices(set, make)`: one choice out of
+//! several, and several at once (sections 10.1 and 12 of the design).
+//!
+//! Both are value controls like [`toggle`](super::toggle): they show the
+//! value they are given and keep none of their own. `make` is called once
+//! with the value that shows, and the command it makes is kept; picking a
+//! choice sends that command with the choice in its value field, and the
+//! view that follows shows what the state holds.
+//!
+//! `choice` lists the variants of an enum argument ([`Choices`]), or the
+//! values `.of(..)` gives for choices known only when the app runs, each
+//! with the words `.label(..)` makes. Up to five choices it is a radio
+//! group; with more it is a combo box that opens its list in a layer over
+//! the window (`group` and `combo`). `.radio()`, `.segmented()` and
+//! `.combo()` choose the look. `choices` takes a set of an enum, kept as
+//! a list in the order the enum declares its variants, and shows check
+//! boxes, or toggle buttons in a strip with `.segmented()`.
+//!
+//! A radio group and a segmented strip are each one stop of Tab's: the
+//! arrows move within, and in a radio group they choose the item they
+//! reach (`window_tree::focus`). When a control reads wrong, compare its
+//! node of the accessibility tree with the tests of this module.
+
+mod combo;
+mod group;
+mod list;
+#[cfg(all(test, feature = "testing"))]
+mod tests;
+
+use std::marker::PhantomData;
+use std::rc::Rc;
+
+use super::look::same_act;
+use crate::access::Role;
+use crate::command::{Commands, SetsValue, Uses};
+use crate::element::{Act, Element, IntoElement, Kind};
+use crate::text::Text;
+use crate::{Choices, CommandArg};
+use combo::ComboKind;
+use group::{GroupKind, ItemKind, Mark, Place, Shape};
+
+/// The most choices a radio group is the default look for.
+const RADIO_MOST: usize = 5;
+
+/// One choice, as the control keeps it: what it reads as, and the command
+/// that picks it.
+#[derive(Clone)]
+struct Pick {
+    label: Text,
+    act: Act,
+}
+
+impl Pick {
+    fn new<G: Commands>(command: G, label: Text, route: crate::command::Route) -> Pick {
+        Pick { label, act: Act::new(Rc::new(command), route) }
+    }
+}
+
+/// Whether two lists of choices read and send the same.
+fn same_picks(one: &[Pick], other: &[Pick]) -> bool {
+    one.len() == other.len()
+        && one
+            .iter()
+            .zip(other)
+            .all(|(one, other)| one.label == other.label && same_act(&one.act, &other.act))
+}
+
+/// How a single choice shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    Radio,
+    Segmented,
+    Combo,
+}
+
+/// Where a choice's values and words come from: the variants of an enum
+/// or what `.of(..)` and `.label(..)` give.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`choice(..)` cannot list the choices of `{V}` yet",
+    label = "this has no words for its choices",
+    note = "`#[derive(CommandArg)]` on an enum gives it its choices; for values known when the \
+            app runs, follow `.of(..)` with `.label(..)`"
+)]
+pub trait Source<V> {
+    /// Each choice with its words, in the order a person sees them.
+    fn entries(&self) -> Vec<(V, Text)>;
+}
+
+/// The variants of an enum argument, as the derive lists them.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Variants;
+
+impl<V: Choices> Source<V> for Variants {
+    fn entries(&self) -> Vec<(V, Text)> {
+        V::all().iter().map(|variant| (variant.clone(), variant.label())).collect()
+    }
+}
+
+/// Values given with `.of(..)`, which still need `.label(..)`.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct Given<V>(Vec<V>);
+
+/// Values given with `.of(..)` and the words `.label(..)` makes for each.
+#[doc(hidden)]
+pub struct Labeled<'a, V> {
+    values: Vec<V>,
+    label: Box<dyn Fn(&V) -> Text + 'a>,
+}
+
+impl<V: Clone> Source<V> for Labeled<'_, V> {
+    fn entries(&self) -> Vec<(V, Text)> {
+        self.values.iter().map(|value| (value.clone(), (self.label)(value))).collect()
+    }
+}
+
+/// A choice, as `choice(value, make)` makes it.
+pub struct Choice<'a, C, G, V, S = Variants> {
+    value: V,
+    command: G,
+    make: Box<dyn Fn(V) -> G + 'a>,
+    source: S,
+    look: Option<Look>,
+    _commands: PhantomData<fn() -> C>,
+}
+
+/// One choice out of the variants of the enum `V` (or the values
+/// `.of(..)` gives), showing `value`, whose change sends the command
+/// `make` gives for it.
+///
+/// # Panics
+///
+/// In a debug build, when `make` does more than place its argument in the
+/// command's value field, naming the command.
+pub fn choice<'a, C, G, V>(value: V, make: impl Fn(V) -> G + 'a) -> Choice<'a, C, G, V, Variants>
+where
+    G: Commands + SetsValue<V>,
+    V: CommandArg,
+{
+    let command = make(value.clone());
+    debug_assert!(
+        command == command.clone().with_value(value.clone()),
+        "the `make` of the choice for {command:?} does more than place its argument in the \
+         command's value field: it must make the same command for every value"
+    );
+    Choice {
+        value,
+        command,
+        make: Box::new(make),
+        source: Variants,
+        look: None,
+        _commands: PhantomData,
+    }
+}
+
+impl<'a, C, G, V> Choice<'a, C, G, V, Variants> {
+    /// Offers `values`, which are known only when the app runs, in place of
+    /// the variants of an enum. They need `.label(..)`.
+    #[must_use]
+    pub fn of(self, values: impl IntoIterator<Item = V>) -> Choice<'a, C, G, V, Given<V>> {
+        self.with_source(Given(values.into_iter().collect()))
+    }
+}
+
+impl<'a, C, G, V> Choice<'a, C, G, V, Given<V>> {
+    /// Reads each of the values `.of(..)` gave as `label` makes it: a
+    /// name an app's `Names` gives, or a message of its own.
+    #[must_use]
+    pub fn label(self, label: impl Fn(&V) -> Text + 'a) -> Choice<'a, C, G, V, Labeled<'a, V>> {
+        let Given(values) = self.source;
+        Choice {
+            value: self.value,
+            command: self.command,
+            make: self.make,
+            source: Labeled { values, label: Box::new(label) },
+            look: self.look,
+            _commands: PhantomData,
+        }
+    }
+}
+
+impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
+    fn with_source<T>(self, source: T) -> Choice<'a, C, G, V, T> {
+        Choice {
+            value: self.value,
+            command: self.command,
+            make: self.make,
+            source,
+            look: self.look,
+            _commands: PhantomData,
+        }
+    }
+
+    /// Shows radio buttons, one under the other.
+    #[must_use]
+    pub fn radio(mut self) -> Choice<'a, C, G, V, S> {
+        self.look = Some(Look::Radio);
+        self
+    }
+
+    /// Shows the choices as buttons side by side in one strip, the chosen
+    /// one pressed.
+    #[must_use]
+    pub fn segmented(mut self) -> Choice<'a, C, G, V, S> {
+        self.look = Some(Look::Segmented);
+        self
+    }
+
+    /// Shows the chosen one in a box that opens the list of the choices.
+    #[must_use]
+    pub fn combo(mut self) -> Choice<'a, C, G, V, S> {
+        self.look = Some(Look::Combo);
+        self
+    }
+}
+
+impl<C, G, V, S> IntoElement<C> for Choice<'_, C, G, V, S>
+where
+    C: Uses<G>,
+    G: Commands + SetsValue<V>,
+    V: CommandArg,
+    S: Source<V>,
+{
+    fn into_element(self) -> Element<C> {
+        let route = C::route();
+        let entries = self.source.entries();
+        let chosen = entries.iter().position(|(value, _)| *value == self.value);
+        let picks: Vec<Pick> = entries
+            .into_iter()
+            .map(|(value, label)| {
+                let command = self.command.clone().with_value(value.clone());
+                debug_assert!(
+                    command == (self.make)(value.clone()),
+                    "the `make` of the choice for {:?} does more than place its argument in the \
+                     command's value field: it must make the same command for every value",
+                    self.command
+                );
+                Pick::new(command, label, route)
+            })
+            .collect();
+        let shown = Act::new(Rc::new(self.command), route);
+        let look =
+            self.look.unwrap_or(if picks.len() <= RADIO_MOST { Look::Radio } else { Look::Combo });
+        match look {
+            Look::Combo => {
+                let kind = ComboKind { shown, picks: picks.into(), chosen };
+                Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            }
+            Look::Radio | Look::Segmented => {
+                let segmented = look == Look::Segmented;
+                let (shape, mark) = if segmented {
+                    (Shape::Strip, Mark::Segment)
+                } else {
+                    (Shape::Column, Mark::Radio)
+                };
+                let count = picks.len();
+                let items = picks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, pick)| {
+                        let item = ItemKind {
+                            mark,
+                            role: Role::RadioButton,
+                            label: pick.label,
+                            act: pick.act,
+                            gate: shown.clone(),
+                            on: chosen == Some(index),
+                            place: Place::of(index, count),
+                        };
+                        Element::new(Kind::Widget(Rc::new(item)), Vec::new(), false)
+                    })
+                    .collect();
+                let raised = chosen.into_iter().collect();
+                let group = GroupKind::of_choice(shown, shape, raised);
+                Element::new(Kind::Widget(Rc::new(group)), items, false)
+            }
+        }
+    }
+}
+
+/// Several choices at once out of the variants of the enum `V`, as
+/// `choices(set, make)` makes them.
+pub struct Several<'a, C, G, V> {
+    set: Vec<V>,
+    command: G,
+    make: Box<dyn Fn(Vec<V>) -> G + 'a>,
+    segmented: bool,
+    _commands: PhantomData<fn() -> C>,
+}
+
+/// Check boxes for the variants of the enum `V`, those of `set` checked,
+/// whose change sends the command `make` gives for the new set. The set is
+/// a list in the order the enum declares its variants.
+///
+/// # Panics
+///
+/// In a debug build, when `make` does more than place its argument in the
+/// command's value field, naming the command.
+pub fn choices<'a, C, G, V>(set: Vec<V>, make: impl Fn(Vec<V>) -> G + 'a) -> Several<'a, C, G, V>
+where
+    G: Commands + SetsValue<Vec<V>>,
+    V: Choices,
+{
+    let command = make(set.clone());
+    debug_assert!(
+        command == command.clone().with_value(set.clone()),
+        "the `make` of the choices for {command:?} does more than place its argument in the \
+         command's value field: it must make the same command for every set"
+    );
+    Several { set, command, make: Box::new(make), segmented: false, _commands: PhantomData }
+}
+
+impl<C, G, V> Several<'_, C, G, V> {
+    /// Shows toggle buttons side by side in one strip, in place of check
+    /// boxes.
+    #[must_use]
+    pub fn segmented(mut self) -> Self {
+        self.segmented = true;
+        self
+    }
+}
+
+impl<C, G, V> IntoElement<C> for Several<'_, C, G, V>
+where
+    C: Uses<G>,
+    G: Commands + SetsValue<Vec<V>>,
+    V: Choices,
+{
+    fn into_element(self) -> Element<C> {
+        let route = C::route();
+        let variants = V::all();
+        let count = variants.len();
+        let shown = Act::new(Rc::new(self.command.clone()), route);
+        let items = variants
+            .iter()
+            .enumerate()
+            .map(|(index, variant)| {
+                let on = self.set.contains(variant);
+                // The set after the change, in the enum's own order.
+                let changed: Vec<V> = variants
+                    .iter()
+                    .filter(|other| (*other == variant) != self.set.contains(other))
+                    .cloned()
+                    .collect();
+                let command = self.command.clone().with_value(changed.clone());
+                debug_assert!(
+                    command == (self.make)(changed),
+                    "the `make` of the choices for {:?} does more than place its argument in the \
+                     command's value field: it must make the same command for every set",
+                    self.command
+                );
+                let (mark, role) = if self.segmented {
+                    (Mark::Segment, Role::ToggleButton)
+                } else {
+                    (Mark::Check, Role::CheckBox)
+                };
+                let item = ItemKind {
+                    mark,
+                    role,
+                    label: variant.label(),
+                    act: Act::new(Rc::new(command), route),
+                    gate: shown.clone(),
+                    on,
+                    place: Place::of(index, count),
+                };
+                Element::new(Kind::Widget(Rc::new(item)), Vec::new(), false)
+            })
+            .collect();
+        let shape = if self.segmented { Shape::Strip } else { Shape::Column };
+        let raised = (0..count).filter(|&index| self.set.contains(&variants[index])).collect();
+        let group = GroupKind::of_set(shown, shape, raised);
+        Element::new(Kind::Widget(Rc::new(group)), items, false)
+    }
+}

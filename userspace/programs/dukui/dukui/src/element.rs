@@ -21,9 +21,12 @@ use std::marker::PhantomData;
 use std::panic::Location;
 use std::rc::Rc;
 
+use dukui_text::edit::Changes;
+
 use crate::command::{AnyCommand, Route};
 use crate::context;
 use crate::controls;
+use crate::document::EditKind;
 use crate::ids::ModelId;
 use crate::key::ElementKey;
 use crate::layout::{Align, Anchor, Gap, Length, OverlayKind, Point, Transform, Vector};
@@ -82,6 +85,13 @@ pub(crate) trait ElementKind: Any {
         None
     }
 
+    /// For a value control, the label a form shows before it: its
+    /// command's label. A control that draws its own label, as a toggle
+    /// does after its box, gives none.
+    fn form_label(&self) -> Option<Text> {
+        None
+    }
+
     /// The command a control holds and sends when pressed, which a key of
     /// the command's shortcut runs while the control shows (section 9.8).
     fn command(&self) -> Option<&Act> {
@@ -102,13 +112,51 @@ pub(crate) struct Act {
     /// the person keeps editing. A button's, a key's or the palette's
     /// never do (section 9.10).
     pub(crate) edit: bool,
+    /// What a text control's editing core said of the edit the command
+    /// carries: its kind, which names the undo step it begins, and
+    /// whether it begins one (section 14.6).
+    pub(crate) run: Option<RunMark>,
+}
+
+/// What a text control's editing core says of one edit, for the undo
+/// history: what kind of edit it is, whether it begins a step of its own
+/// rather than joining the run of typing before it (section 14.6), and
+/// whether the command carries the control's whole value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RunMark {
+    pub(crate) kind: EditKind,
+    pub(crate) starts_new_step: bool,
+    /// The command carries the whole value, as a field's string does,
+    /// so the first inverse of a run undoes all of it; otherwise it
+    /// carries a splice, as an editor's edit does, whose inverse undoes
+    /// that splice alone.
+    pub(crate) whole: bool,
+}
+
+impl RunMark {
+    /// The mark of an edit the editing core made, sent as a splice:
+    /// `changes`' kind, as the document's edits name it, and whether they
+    /// begin a step.
+    pub(crate) fn of(changes: &Changes) -> RunMark {
+        RunMark {
+            kind: EditKind::of_change(changes.kind),
+            starts_new_step: changes.starts_new_step,
+            whole: false,
+        }
+    }
+
+    /// The mark of an edit the editing core made, sent as the control's
+    /// whole value.
+    pub(crate) fn of_whole(changes: &Changes) -> RunMark {
+        RunMark { whole: true, ..RunMark::of(changes) }
+    }
 }
 
 impl Act {
     /// `command`, going where `route` says, sent other than by editing a
     /// value.
     pub(crate) fn new(command: Rc<dyn AnyCommand>, route: Route) -> Act {
-        Act { command, route, edit: false }
+        Act { command, route, edit: false, run: None }
     }
 }
 
@@ -473,6 +521,12 @@ pub trait IntoElement<C>: Sized {
     /// Makes the element a heading of `level`, from 1, for long pages.
     fn heading_level(self, level: u8) -> Element<C> {
         self.into_element().modified(|m| m.heading_level = Some(level.max(1)))
+    }
+
+    /// Sets the element in by `Space::Indent` in a form, as a dependent
+    /// option is set in under the one it depends on.
+    fn indent(self) -> Element<C> {
+        self.into_element().modified(|m| m.indent = true)
     }
 
     /// Marks a row or a list item with a color from the person's data, a

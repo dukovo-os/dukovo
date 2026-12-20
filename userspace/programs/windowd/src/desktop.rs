@@ -398,6 +398,7 @@ where
         self.shell.shortcuts.set_kept(&settings.global_shortcuts);
         self.shell.settle_bars();
         self.shell.windows.still = settings.look.still;
+        self.shell.clipboard.primary.allow(settings.middle_click_paste);
         self.shell.appearance.set(settings);
         self.shell.changed.windows |= self.marks != settings.reader_mark;
         self.marks = settings.reader_mark;

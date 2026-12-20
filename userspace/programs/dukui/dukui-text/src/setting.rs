@@ -70,6 +70,8 @@ struct Placed {
     glyphs: Vec<parley::Glyph>,
     run: usize,
     advance: f32,
+    /// Whether its run goes right to left.
+    rtl: bool,
 }
 
 /// The ellipsis that ends a trimmed line.
@@ -219,6 +221,7 @@ fn line_of(line: &parley::Line<'_, ()>) -> SetLine {
                     glyphs: Vec::new(),
                     run: runs.len() - 1,
                     advance: 0.0,
+                    rtl: run.is_rtl(),
                 });
             }
             let atom = atoms.last_mut().expect("an atom was pushed for the first cluster");
@@ -402,8 +405,10 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
         painted[at].clone()
     };
     let mut laid = Laid::new(Arc::clone(text));
+    laid.right_to_left = key.options.direction == Direction::RightToLeft;
     for (number, line) in lines.iter().enumerate() {
         let x = line_start(line, room, key.options.align, key.options.direction);
+        laid.line_starts.push(logical(x));
         let baseline = logical(line.baseline);
         let mut groups = Groups::default();
         let mut pen = x;
@@ -418,6 +423,7 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
                             line: number,
                             x: logical(left),
                             width: logical(*advance),
+                            rtl: atom.rtl,
                         });
                         left += advance;
                     }

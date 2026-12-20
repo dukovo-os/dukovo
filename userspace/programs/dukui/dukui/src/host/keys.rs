@@ -14,6 +14,12 @@
 //! key never runs a command further from the focus than the person
 //! expects. The first chord of a sequence (`Ctrl+K Ctrl+C`) is kept until
 //! the next key, which only finishes a sequence.
+//!
+//! A focused text control is nearer still: the edit commands it handles
+//! (Cut, Copy, Paste and the rest) come before any command of the app's,
+//! and the text of a key no widget or shortcut took is typed into it.
+//! A dead key's accent waits at its caret for the letter it goes on
+//! (`text_input.rs`).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -22,14 +28,16 @@ use std::time::Duration;
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform};
 
 use super::WindowHost;
-use crate::access::Politeness;
+use crate::access::{Action, Politeness};
 use crate::access_keys;
 use crate::command::{AnyCommand, ErasedMake};
+use crate::document::EditKind;
 use crate::element::{Act, Kind, Node};
 use crate::ids::{Address, InstanceId};
 use crate::key::ElementKey;
 use crate::keymap::{self, Keymap, Shortcut};
-use crate::runtime::Undone;
+use crate::runtime::{StepName, Undone};
+use crate::standard::Standard;
 use crate::widget::{Event, KeyCode, KeyEvent, KeySet};
 use crate::window_tree::WindowTree;
 use crate::window_tree::focus::Step;
@@ -39,15 +47,19 @@ use crate::{CommandState, Origin, Text};
 #[derive(Debug, Default)]
 pub(super) struct Keys {
     /// The keys held down.
-    down: KeySet,
+    pub(super) down: KeySet,
     /// The first chord of a sequence the person began.
     pending: Option<Shortcut>,
-    /// The keys down that a sequence took, whose release no widget is
-    /// sent either, as none was sent their press.
-    taken: Vec<KeyCode>,
+    /// The keys down that a sequence or a dead key took, whose release no
+    /// widget is sent either, as none was sent their press.
+    pub(super) taken: Vec<KeyCode>,
+    /// The keys down whose cancel went to the widget that lost the focus
+    /// while they were held: their release goes to no widget, as the one
+    /// with the focus now was not sent their press.
+    pub(super) canceled: Vec<KeyCode>,
     /// When the last key went, which a key canceled when the window lost
-    /// the keyboard is stamped with.
-    last: Duration,
+    /// the keyboard, or the widget the focus, is stamped with.
+    pub(super) last: Duration,
     /// Which keys reach which commands.
     pub(super) keymap: Keymap,
     /// The buttons' access keys: each with the path of the first button
@@ -60,6 +72,8 @@ pub(super) struct Keys {
 
 /// What a key reaches.
 pub(super) enum Reached {
+    /// An edit command the focused widget handles, as it can run now.
+    Standard(Standard, CommandState),
     /// A command held in the view, by the element at the path.
     Act(Vec<usize>, Act),
     /// A command a component or a model answers to with no offer, to it.
@@ -125,7 +139,13 @@ impl<P: Platform> WindowHost<P> {
             }
             return;
         }
-        if self.palette_key(key) {
+        if !key.pressed
+            && let Some(at) = self.keys.canceled.iter().position(|canceled| *canceled == code)
+        {
+            self.keys.canceled.swap_remove(at);
+            return;
+        }
+        if self.palette_key(key) || self.emoji_key(key) {
             return;
         }
         let begins = key.pressed && !is_modifier(&key.key);
@@ -137,6 +157,10 @@ impl<P: Platform> WindowHost<P> {
             if !key.repeat {
                 self.keys.taken.push(code);
             }
+            return;
+        }
+        if self.dead_key(key) {
+            self.keys.taken.push(code);
             return;
         }
         let dispatched = self.tree.event(&Event::from_platform_key(key, self.keys.down.clone()));
@@ -153,9 +177,29 @@ impl<P: Platform> WindowHost<P> {
             return;
         }
         self.tree.show_ring(true);
-        if !self.shortcut(key) && !self.access_key(key) {
+        // A key that types, with no Ctrl, Alt or Super held, goes into a
+        // focused control that takes text before any shortcut, so a
+        // shortcut of a bare letter, Space or `?` never keeps the person
+        // from typing it there.
+        let held = key.modifiers;
+        let types_first =
+            !(held.control || held.alt || held.logo) && self.tree.focused_text_input().is_some();
+        let taken = (types_first && self.typed(key))
+            || self.shortcut(key)
+            || (!types_first && self.typed(key))
+            || self.access_key(key);
+        if !taken {
             self.window_key(key);
         }
+    }
+
+    /// Types the text of `key`, which no widget took, into the widget with
+    /// the focus. Returns whether that widget took it.
+    fn typed(&mut self, key: &PlatformKey) -> bool {
+        let Some(text) = key.text.clone().filter(|text| !text.is_empty()) else { return false };
+        let dispatched = self.tree.deliver_focused(&Event::Text(text));
+        self.send(&dispatched.sent);
+        dispatched.handled
     }
 
     /// Gives each button of `view` the access key it shows, so no two
@@ -229,16 +273,46 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// The window lost the keyboard: each key held is canceled to the
-    /// widgets, which then act on none of them, and a sequence begun ends.
+    /// widgets, which then act on none of them, a sequence begun ends, and
+    /// so does a dead key's accent waiting for its letter.
     pub(super) fn keyboard_left(&mut self) {
         self.keys.pending = None;
-        self.keys.taken.clear();
+        let taken = std::mem::take(&mut self.keys.taken);
+        let canceled = std::mem::take(&mut self.keys.canceled);
+        self.end_composition();
         let held: Vec<KeyCode> = self.keys.down.iter().collect();
         let mut sent = Vec::new();
         for code in held {
             self.keys.down.release(code);
+            // A key the widgets were not sent, or were sent the cancel
+            // of, has no cancel owed.
+            if taken.contains(&code) || canceled.contains(&code) {
+                continue;
+            }
             let cancel = KeyEvent::cancel(code, self.keys.down.clone(), self.keys.last);
             sent.extend(self.tree.event(&Event::Key(cancel)).sent);
+        }
+        self.send(&sent);
+    }
+
+    /// The widget whose serial is `serial` lost the focus: each key held
+    /// that it was sent the press of is canceled to it and the widgets
+    /// above it, which act on none of them, and their releases go to no
+    /// widget (section 16.2).
+    pub(super) fn cancel_keys_to(&mut self, serial: u64) {
+        let held: Vec<KeyCode> = self.keys.down.iter().collect();
+        let chain = self.tree.chain_of_serial(serial);
+        let mut sent = Vec::new();
+        for code in held {
+            if self.keys.taken.contains(&code) || self.keys.canceled.contains(&code) {
+                continue;
+            }
+            self.keys.canceled.push(code);
+            if chain.is_empty() {
+                continue;
+            }
+            let cancel = KeyEvent::cancel(code, self.keys.down.clone(), self.keys.last);
+            sent.extend(self.tree.deliver(&chain, &Event::Key(cancel)).sent);
         }
         self.send(&sent);
     }
@@ -293,6 +367,18 @@ impl<P: Platform> WindowHost<P> {
     /// The commands a key may reach now, the nearest first.
     pub(super) fn reachable(&mut self, view: &Node) -> Vec<Reachable> {
         let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
+        let keymap = &self.keys.keymap;
+        // The focused widget's edit commands are the nearest offers of
+        // all.
+        let mut reachable: Vec<Reachable> = self
+            .tree
+            .focused_standards()
+            .into_iter()
+            .map(|(standard, state)| Reachable {
+                keys: keymap.style_keys(standard.id()),
+                reached: Reached::Standard(standard, state),
+            })
+            .collect();
         let mut held = Vec::new();
         for depth in (0..=focus.len()).rev() {
             let path = &focus[..depth];
@@ -303,14 +389,10 @@ impl<P: Platform> WindowHost<P> {
             }
         }
         shown_rest(view, &self.tree, &focus, &mut Vec::new(), &mut held);
-        let keymap = &self.keys.keymap;
-        let mut reachable: Vec<Reachable> = held
-            .iter()
-            .map(|(path, act)| Reachable {
-                keys: command_keys(keymap, &*act.command, act.command.attributes().shortcuts),
-                reached: Reached::Act(path.clone(), act.clone()),
-            })
-            .collect();
+        reachable.extend(held.iter().map(|(path, act)| Reachable {
+            keys: command_keys(keymap, &*act.command, act.command.attributes().shortcuts),
+            reached: Reached::Act(path.clone(), act.clone()),
+        }));
         for (to, keyed) in self.runtime.keyed_along(self.root, view, &focus) {
             let reached = match keyed.make {
                 ErasedMake::Whole(command) => {
@@ -346,6 +428,17 @@ impl<P: Platform> WindowHost<P> {
     pub(super) fn reach(&mut self, view: &Node, reached: Reached) {
         self.runtime.window_used(self.root);
         match reached {
+            Reached::Standard(standard, state) => {
+                if self.refused(&state) {
+                    return;
+                }
+                if standard == Standard::EmojiAndSymbols {
+                    self.open_emoji_to_type();
+                    return;
+                }
+                let dispatched = self.tree.deliver_focused(&Event::Standard(standard));
+                self.send(&dispatched.sent);
+            }
             Reached::Act(path, act) => {
                 let state = self.runtime.act_state(self.root, view, &path, &act);
                 if !self.refused(&state) {
@@ -391,8 +484,10 @@ impl<P: Platform> WindowHost<P> {
             Undone::Refused(state) => {
                 self.refused(&state);
             }
-            Undone::Gone { lead, reason } => {
-                let step = step_name(self.tree.env(), lead.as_deref());
+            Undone::Gone { lead, edit, reason } => {
+                let step = lead.as_deref().map_or_else(String::new, |lead| {
+                    step_name(self.tree.env(), StepName { lead, edit })
+                });
                 let told = Text::message("dukui-undo-gone").arg("step", step).arg("reason", reason);
                 let words = self.tree.env().text(&told);
                 self.tree.say(words, Politeness::Polite);
@@ -408,8 +503,17 @@ impl<P: Platform> WindowHost<P> {
         self.runtime
             .steps(Some(self.root), redo)
             .into_iter()
-            .map(|lead| env.text(&Text::message(id).arg("step", step_name(env, Some(lead)))))
+            .map(|step| env.text(&Text::message(id).arg("step", step_name(env, step))))
             .collect()
+    }
+
+    /// What the Undo item reads, or the Redo item when `redo`: the next
+    /// step's name, or the command's own label when there is none.
+    pub(crate) fn undo_label(&self, redo: bool) -> String {
+        self.undo_names(redo).into_iter().next().unwrap_or_else(|| {
+            let standard = if redo { Standard::Redo } else { Standard::Undo };
+            self.tree.env().label(&standard)
+        })
     }
 
     /// Whether `state` keeps a command from running: the window then says
@@ -441,8 +545,15 @@ impl<P: Platform> WindowHost<P> {
             Key::Named(Named::Up) => self.tree.arrow_step(false, false),
             _ => None,
         };
-        if let Some(step) = step {
-            self.tree.move_focus(step);
+        let Some(step) = step else { return };
+        // An arrow that reaches an item of a radio group chooses it, as a
+        // press on it would.
+        if let Some(moved) = self.tree.move_focus(step)
+            && moved.chooses
+            && let Some(item) = moved.to
+        {
+            let chosen = self.tree.deliver(&[item], &Event::Action(Action::Default));
+            self.send(&chosen.sent);
         }
     }
 
@@ -469,15 +580,36 @@ impl<P: Platform> WindowHost<P> {
     }
 }
 
-/// The name of the step that `lead` began (section 9.10): its message's
-/// `.undo` attribute, or else its label; "Undo" alone names a step with
-/// neither, as the menu shows it.
-pub(super) fn step_name(
-    env: &crate::window_tree::env::Env,
-    lead: Option<&dyn AnyCommand>,
-) -> String {
-    let Some(lead) = lead else { return String::new() };
-    env.command_attribute(lead, "undo").unwrap_or_else(|| env.label(lead))
+/// The name of `step` (section 9.10): for a step a text control's
+/// internal command began, the kind of its first edit ("Typing"); else
+/// its command's `.undo` attribute, or its label.
+pub(super) fn step_name(env: &crate::window_tree::env::Env, step: StepName<'_>) -> String {
+    let StepName { lead, edit } = step;
+    match edit {
+        Some(kind) if lead.attributes().internal => {
+            env.text(&Text::message(format!("dukui-undo-edit-{}", edit_key(kind))))
+        }
+        _ => env.command_attribute(lead, "undo").unwrap_or_else(|| env.label(lead)),
+    }
+}
+
+/// The name a step of `kind` has among the `dukui-undo-edit-*` messages:
+/// a format command of any kind is "Formatting"; an input method's text,
+/// which a dead key and the emoji picker commit too, is "Typing", as the
+/// person typed it; and dictation's is "Input".
+fn edit_key(kind: EditKind) -> &'static str {
+    match kind {
+        EditKind::Typing | EditKind::InputMethod => "typing",
+        EditKind::Delete => "delete",
+        EditKind::Paste => "paste",
+        EditKind::Cut => "cut",
+        EditKind::Drop => "drop",
+        EditKind::Format(_) => "formatting",
+        EditKind::Replace => "replace",
+        EditKind::Completion => "completion",
+        EditKind::Check => "check",
+        EditKind::Dictation => "input",
+    }
 }
 
 /// Whether `key` only modifies others.
@@ -499,7 +631,7 @@ fn moves_the_place(key: &Key) -> bool {
     )
 }
 
-fn is_modifier(key: &Key) -> bool {
+pub(super) fn is_modifier(key: &Key) -> bool {
     matches!(
         key,
         Key::Named(
