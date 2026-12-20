@@ -141,7 +141,15 @@ impl<P: Platform> WindowHost<P> {
         }
         let dispatched = self.tree.event(&Event::from_platform_key(key, self.keys.down.clone()));
         self.send(&dispatched.sent);
-        if dispatched.handled || !begins {
+        if dispatched.handled {
+            // Arrows a list or a group took move the keyboard's place, which
+            // the ring then shows, however the focus came there (16.1).
+            if begins && moves_the_place(&key.key) {
+                self.tree.show_ring(true);
+            }
+            return;
+        }
+        if !begins {
             return;
         }
         self.tree.show_ring(true);
@@ -473,6 +481,24 @@ pub(super) fn step_name(
 }
 
 /// Whether `key` only modifies others.
+/// Whether `key` moves the keyboard's place within a widget: an arrow,
+/// Home, End or a page key.
+fn moves_the_place(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            Named::Up
+                | Named::Down
+                | Named::Left
+                | Named::Right
+                | Named::Home
+                | Named::End
+                | Named::PageUp
+                | Named::PageDown
+        )
+    )
+}
+
 fn is_modifier(key: &Key) -> bool {
     matches!(
         key,
@@ -548,7 +574,7 @@ fn node_at<'a>(node: &'a Node, path: &[usize]) -> Option<&'a Node> {
 
 /// The path, under `node` at `path`, of the element named `name` in the
 /// view of the component `instance`, where `owner` viewed `node`.
-fn named_path(
+pub(super) fn named_path(
     node: &Node,
     owner: InstanceId,
     instance: InstanceId,

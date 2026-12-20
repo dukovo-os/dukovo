@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn a_change_names_its_keys_or_all_of_them() {
         let some = Changed::touched(Keys::from([2_u64, 8]), true, true);
-        assert_eq!(&some.keys()[..], [2, 8]);
+        assert_eq!(some.keys().to_vec(), [2, 8]);
         assert!(!some.is_all() && some.is_own() && some.is_undo());
         let all = Changed::<u64>::everything(false, false);
         assert!(all.is_all() && all.keys().is_empty());

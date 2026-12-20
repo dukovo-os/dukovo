@@ -543,6 +543,17 @@ pub enum ScrollPhase {
     Momentum,
 }
 
+impl From<dukui_platform::ScrollPhase> for ScrollPhase {
+    fn from(phase: dukui_platform::ScrollPhase) -> ScrollPhase {
+        use dukui_platform::ScrollPhase as Platform;
+        match phase {
+            Platform::Begin => ScrollPhase::Begin,
+            Platform::Update => ScrollPhase::Update,
+            Platform::End => ScrollPhase::End,
+        }
+    }
+}
+
 /// A scroll by a wheel or a touchpad, in logical pixels: right and down are
 /// positive.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! How a list draws (sections 13.1, 19.3 and 35.4).
+//!
+//! In a window whose lists have layers, a list draws its rows, a screen
+//! around the view, into a scroll layer of its own in the content's
+//! pixels; each section header among them and its scroll bar's thumb get
+//! layers that follow the scroll, and only the bar's track is drawn in the
+//! window's scene. The render thread then moves the scroll, the headers
+//! and the thumb at each frame: the header of the section at the top holds
+//! the top until the next header pushes it away, and that one holds it
+//! after, so a coast across sections goes on while the UI thread is busy.
+//! Elsewhere, as under an overlay, the list draws everything into the
+//! window's scene at the scroll the UI thread knows.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use dukui_render::geometry::Transform;
+use dukui_render::scene::Scene;
+
+use crate::layout::{Point, Rect, Vector, paint_bar, pixels, record, rows, thumb_layer};
+use crate::render::{Follower, Follows, Painter, ScrollLayer, StrokeStyle};
+use crate::widget::PaintCx;
+
+use super::entries::Entry;
+use super::widget::ListWidget;
+
+impl ListWidget {
+    /// Draws everything into the window's scene.
+    pub(super) fn paint_flat(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        self.paint_rows(cx, painter, false);
+        if let Some(child) = self.pinned
+            && let Some(place) = cx.child_place(child)
+        {
+            paint_header(cx, painter, child, place);
+            self.paint_ring(cx, painter, child);
+        }
+        if let Some(bar) = self.bar() {
+            paint_bar(cx, painter, cx.bounds(), &bar, true);
+        }
+        self.paint_ticks(cx, painter);
+        self.paint_highlight(cx, painter);
+        self.paint_parts(cx, painter);
+    }
+
+    /// Draws the rows into the list's scroll layer, each header and the
+    /// thumb into theirs, and the bar's track into the window's scene.
+    pub(super) fn paint_layered(
+        &self,
+        cx: &PaintCx<'_>,
+        painter: &mut Painter<'_>,
+        layers: &RefCell<Vec<ScrollLayer>>,
+    ) {
+        let bounds = cx.bounds();
+        let scale = cx.scale();
+        let (top, bottom) = self.recorded(scale);
+        let content = record(scale, bounds, self.offset, (top, bottom - top), |layer| {
+            self.paint_rows(cx, layer, true);
+        });
+        let headers = (0..self.row_children(cx))
+            .filter(|child| matches!(self.shown[*child], Entry::Header(_)))
+            .filter_map(|child| self.header_layer(cx, child))
+            .collect();
+        let thumb = self.bar().map(|bar| {
+            paint_bar(cx, painter, bounds, &bar, false);
+            thumb_layer(cx, &bar)
+        });
+        self.paint_parts(cx, painter);
+        layers.borrow_mut().push(ScrollLayer {
+            serial: cx.serial(),
+            at: (bounds.left() * scale, bounds.top() * scale),
+            size: (pixels(bounds.width() * scale), pixels(bounds.height() * scale)),
+            content: Arc::new(content),
+            length: rows(self.entries.total() * scale),
+            recorded: rows(top * scale)..rows(bottom * scale),
+            scroll: self.coasting.change(self.offset, scale),
+            headers,
+            thumb,
+            marks: self.tick_layers(cx),
+            index: self.index_layer(cx),
+        });
+    }
+
+    /// Draws the selection's ground, the rows, and the keyboard's row's
+    /// ring: but the pinned header, and in a scroll layer (`layered`) every
+    /// header, which have layers or are drawn over the rows.
+    fn paint_rows(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, layered: bool) {
+        if let Some(snapshot) = &self.snapshot {
+            for (child, entry) in self.shown.iter().enumerate() {
+                if let Entry::Item(index) = entry
+                    && child < cx.len()
+                    && self.source.selected(snapshot, *index)
+                    && let Some(place) = cx.child_place(child)
+                {
+                    painter.fill(&place, cx.color_named("selection"));
+                }
+            }
+        }
+        let apart = |child: usize| {
+            Some(child) == self.pinned
+                || (layered && matches!(self.shown.get(child), Some(Entry::Header(_))))
+        };
+        for child in (0..self.row_children(cx)).filter(|child| !apart(*child)) {
+            cx.paint_child(child, painter);
+        }
+        if let Some(entry) = self.cursor
+            && let Some(child) = self.child_of(entry)
+            && !apart(child)
+        {
+            self.paint_ring(cx, painter, child);
+        }
+    }
+
+    /// Draws the keyboard's ring around `child`, while the list shows it.
+    fn paint_ring(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, child: usize) {
+        if cx.ringed()
+            && self.cursor.is_some_and(|entry| self.child_of(entry) == Some(child))
+            && let Some(place) = cx.child_place(child)
+        {
+            let ring = self.cell_rect(place, cx.direction()).inset(1.0);
+            painter.stroke(&ring, cx.color_named("focus"), &StrokeStyle::new(2.0));
+        }
+    }
+
+    /// How many of the list's children are rows or headers, or what shows
+    /// in place of them: the rest are the parts after them.
+    fn row_children(&self, cx: &PaintCx<'_>) -> usize {
+        if self.entries.len() == 0 { cx.len() } else { self.shown.len().min(cx.len()) }
+    }
+
+    /// The content's logical rows the scroll layer holds, on whole device
+    /// pixels: the run of described entries, one after another, around the
+    /// view's top, or the longest run while the view's top is not
+    /// described yet. An entry described apart from them, as the cursor's
+    /// row or a far section's header, is left out, so that the render
+    /// thread never takes the rows between for drawn ones.
+    fn recorded(&self, scale: f64) -> (f64, f64) {
+        let mut described: Vec<usize> =
+            self.shown.iter().filter_map(|entry| self.entries.index_of(*entry)).collect();
+        described.sort_unstable();
+        let top = self.entries.at(self.offset.max(0.0));
+        let runs = || described.chunk_by(|one, next| *next == one + 1);
+        let band = runs()
+            .find(|run| run.first() <= Some(&top) && run.last() >= Some(&top))
+            .or_else(|| runs().max_by_key(|run| run.len()));
+        let (top, bottom) = match band {
+            Some([first, .., last] | [first @ last]) => {
+                let last_top = self.entries.top(*last);
+                (self.entries.top(*first), last_top + self.entries.height(*last))
+            }
+            _ => (self.offset, self.offset),
+        };
+        ((top * scale).floor() / scale, (bottom * scale).ceil() / scale)
+    }
+
+    /// The layer of the header `child`, which the render thread keeps at
+    /// the top while its section holds the view's top, and else where the
+    /// header is among the rows.
+    fn header_layer(&self, cx: &PaintCx<'_>, child: usize) -> Option<Follower> {
+        let place = cx.child_place(child)?;
+        let at = self.entries.index_of(*self.shown.get(child)?)?;
+        let scale = cx.scale();
+        let mut scene = Scene::new(scale);
+        {
+            let mut layer = Painter::new(&mut scene, Rect::new(Point::new(0.0, 0.0), place.size));
+            let shift = Vector::new(-place.left(), -place.top());
+            layer.transform(Transform::translate(shift), |layer| {
+                paint_header(cx, layer, child, place);
+                self.paint_ring(cx, layer, child);
+            });
+        }
+        let start = self.entries.top(at) * scale;
+        let end = self.entries.next_header_top(at).unwrap_or(self.entries.total()) * scale;
+        Some(Follower {
+            scene: Arc::new(scene),
+            size: (pixels(place.width() * scale), pixels(place.height() * scale)),
+            x: 0.0,
+            follows: Follows::Pinned { start, end },
+        })
+    }
+}
+
+/// Draws a header over an opaque ground, so the rows scroll under it
+/// where it is pinned.
+fn paint_header(cx: &PaintCx<'_>, painter: &mut Painter<'_>, child: usize, place: Rect) {
+    painter.fill(&place, cx.color(dukui_tokens::Token::Background));
+    cx.paint_child(child, painter);
+}

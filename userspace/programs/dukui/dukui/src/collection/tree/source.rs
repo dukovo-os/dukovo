@@ -1,0 +1,411 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A tree's source: the app's functions, behind the trait the window tree
+//! calls (section 13.3).
+//!
+//! A tree is a list over its visible items. Reading it walks the tree
+//! ([`super::flatten`]) into a [`Keys`] of [`Node`]s and gives them to a
+//! list [`Source`] over those nodes, which does everything a list's source
+//! does: selection, activation, what is in view and typing to find. This
+//! source adds what a tree alone has: the items' levels, which of them are
+//! expanded, and the commands that expand them.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Debug;
+use std::hash::Hash;
+use std::ops::Range;
+use std::rc::Rc;
+
+use crate::access::Role;
+use crate::command::{Commands, Route};
+use crate::element::{Act, Node as Described};
+use crate::key::ElementKey;
+use crate::{Keys, Text};
+
+use super::super::entries::Entry;
+use super::super::marks::Aids;
+use super::super::moves::{Move, Place, Step};
+use super::super::source::{Folds, Gesture, Items, ListSource, Selects, Snapshot, Source};
+use super::branches::Branches;
+use super::children::TreeAnswer;
+use super::flatten::{self, Branch, Contents, Node, Shape, branches_at_and_below, end_of_subtree};
+
+/// A function that makes the app's command from what the person did.
+type Make<A, C> = Rc<dyn Fn(A) -> C>;
+
+/// A method that gives a tree's roots, for any borrow of the component.
+pub(super) type RootsFn<T, K> = Rc<dyn for<'a> Fn(&'a T) -> Items<'a, K>>;
+
+/// A method that answers for an item's children, for any borrow of the
+/// component.
+pub(super) type ChildrenFn<T, K> = Rc<dyn for<'a> Fn(&'a T, &K) -> TreeAnswer<'a, K>>;
+
+/// The visible items a read leaves for the list source under it.
+pub(super) type Handoff<K> = Rc<RefCell<Option<Keys<Node<K>>>>>;
+
+/// What `children` said of the collapsed items whose rows were described,
+/// for one snapshot.
+pub(super) type Asked<K> = Rc<RefCell<HashMap<K, Shape>>>;
+
+/// The answers the rows being described record into: those of the
+/// snapshot the source describes for.
+pub(super) type Describing<K> = Rc<RefCell<Option<Asked<K>>>>;
+
+/// The branch `node` is, for the row being described: the walk's answer
+/// for an expanded item, and for a collapsed one what `ask` says, which
+/// the snapshot being described keeps so that the item's arrow, and what
+/// expands it, find it again.
+pub(super) fn asked_branch<K: Hash + Eq + Clone>(
+    node: &Node<K>,
+    describing: &Describing<K>,
+    ask: impl FnOnce() -> Shape,
+) -> Option<Branch> {
+    let asked = describing.borrow().clone().unwrap_or_default();
+    if node.shape == Shape::Unasked && !asked.borrow().contains_key(&node.key) {
+        asked.borrow_mut().insert(node.key.clone(), ask());
+    }
+    node.branch(&asked.borrow())
+}
+
+/// Where a tree's expansion lives.
+pub(super) enum Kept<K, C> {
+    /// In the widget: the items expanded are kept in the tree's snapshot.
+    Widget,
+    /// In the app: these items are expanded, and the function makes the
+    /// command that tells the app the items expanded after a change.
+    App(Keys<K>, Make<Keys<K>, C>),
+}
+
+/// A change to the widget's expansion that waits for the next read of the
+/// items, which has the component to ask for children.
+#[derive(Clone, Debug)]
+pub(super) enum Pending<K> {
+    /// An item expands or collapses.
+    Toggle(K, bool),
+    /// An item and every branch below it expand.
+    OpenAll(K),
+}
+
+/// The tree's items as one read took them: the list source's snapshot, and
+/// what only a tree knows.
+pub(super) struct Held<K> {
+    /// What the list source made of the nodes.
+    pub(super) inner: Snapshot,
+    /// The visible items, in order.
+    pub(super) rows: Keys<Node<K>>,
+    /// The items the widget keeps expanded, when it does.
+    opened: HashSet<K>,
+    /// The expanded items waiting for their children.
+    loading: HashSet<K>,
+    /// What the rows described since asked of collapsed items.
+    pub(super) asked: Asked<K>,
+    /// Changes the person made since, for the next read.
+    pub(super) pending: RefCell<Vec<Pending<K>>>,
+    /// The commands this read owes the app.
+    pub(super) sends: Vec<Act>,
+}
+
+/// The app's functions of a tree and its options, as one view gave them.
+/// `T` is the component, `C` its commands and `K` the items' keys.
+pub(crate) struct TreeSource<T, C, K> {
+    /// The list over the visible items, which holds the selection and the
+    /// options a list has.
+    pub(super) inner: Source<T, C, Node<K>, K, ()>,
+    pub(super) roots: RootsFn<T, K>,
+    pub(super) children: ChildrenFn<T, K>,
+    /// What `read` gives the list source's items function, which takes
+    /// only the component.
+    pub(super) handoff: Handoff<K>,
+    /// Where the rows described record what they ask of `children`.
+    pub(super) describing: Describing<K>,
+    pub(super) expansion: Kept<K, C>,
+    pub(super) on_expand: Option<Make<K, C>>,
+    pub(super) reorder: Option<Make<Move<K>, C>>,
+}
+
+impl<T, C, K> TreeSource<T, C, K>
+where
+    T: 'static,
+    C: Commands,
+    K: Hash + Eq + Clone + Debug + 'static,
+{
+    pub(super) fn held(snapshot: &Snapshot) -> Option<&Held<K>> {
+        snapshot.held.downcast_ref::<Held<K>>()
+    }
+
+    /// The branch `node` is: the walk's answer for an expanded item, and
+    /// for a collapsed one what its row asked.
+    pub(super) fn branch(held: &Held<K>, node: &Node<K>) -> Option<Branch> {
+        node.branch(&held.asked.borrow())
+    }
+
+    pub(super) fn act(command: C) -> Act {
+        Act::new(Rc::new(command), Route::Own)
+    }
+
+    /// The items the app keeps expanded, if it does.
+    fn app_opened(&self) -> Option<HashSet<K>> {
+        match &self.expansion {
+            Kept::Widget => None,
+            Kept::App(keys, _) => Some(keys.iter().cloned().collect()),
+        }
+    }
+
+    /// The items expanded as the pending changes of `last` leave them, and
+    /// the command that tells the app of an expansion it asked of every
+    /// branch below an item.
+    fn opened_after(&self, component: &T, last: Option<&Held<K>>) -> (HashSet<K>, Option<Act>) {
+        let mut opened = last.map_or_else(HashSet::new, |last| last.opened.clone());
+        let pending = last.map_or_else(Vec::new, |last| last.pending.borrow().clone());
+        let children = |key: &K| (self.children)(component, key);
+        let mut asked: Vec<K> = Vec::new();
+        for change in pending {
+            match (change, &self.expansion) {
+                (Pending::Toggle(key, true), Kept::Widget) => {
+                    opened.insert(key);
+                }
+                (Pending::Toggle(key, false), Kept::Widget) => {
+                    opened.remove(&key);
+                }
+                (Pending::OpenAll(key), Kept::Widget) => {
+                    opened.extend(branches_at_and_below(&key, &children));
+                }
+                (Pending::OpenAll(key), Kept::App(..)) => {
+                    asked.extend(branches_at_and_below(&key, &children));
+                }
+                // The app's expansion changes by its own commands.
+                (Pending::Toggle(..), Kept::App(..)) => {}
+            }
+        }
+        let tell = match &self.expansion {
+            Kept::App(keys, make) if !asked.is_empty() => {
+                let have: HashSet<&K> = keys.iter().collect();
+                let more: Vec<K> =
+                    asked.iter().filter(|key| !have.contains(key)).cloned().collect();
+                (!more.is_empty())
+                    .then(|| keys.iter().cloned().chain(more).collect::<Keys<K>>())
+                    .map(|expanded| Self::act(make(expanded)))
+            }
+            _ => None,
+        };
+        (opened, tell)
+    }
+}
+
+impl<T, C, K> ListSource for TreeSource<T, C, K>
+where
+    T: 'static,
+    C: Commands,
+    K: Hash + Eq + Clone + Debug + 'static,
+{
+    fn owner_type(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+
+    fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
+        let component = owner.downcast_ref::<T>()?;
+        let last = last.and_then(Self::held);
+        let (opened, told) = self.opened_after(component, last);
+        let app_opened = self.app_opened();
+        let is_open = |key: &K| app_opened.as_ref().unwrap_or(&opened).contains(key);
+        let flat = flatten::flatten(
+            (self.roots)(component),
+            &|key| (self.children)(component, key),
+            &is_open,
+            self.owner_type(),
+        );
+        let mut sends: Vec<Act> = told.into_iter().collect();
+        if let Some(make) = &self.on_expand {
+            // An item that was not waiting at the last read has just been
+            // expanded, or has just come into view expanded.
+            let fresh = |key: &&K| last.is_none_or(|last| !last.loading.contains(*key));
+            sends.extend(
+                flat.rows
+                    .iter()
+                    .map(|row| &row.key)
+                    .filter(|key| flat.loading.contains(*key))
+                    .filter(fresh)
+                    .map(|key| Self::act(make(key.clone()))),
+            );
+        }
+        let rows = Keys::from(flat.rows);
+        self.handoff.replace(Some(rows.clone()));
+        let inner = self.inner.read(owner, last.map(|last| &last.inner));
+        self.handoff.replace(None);
+        let inner = inner?;
+        let (len, changed) = (inner.len, inner.changed);
+        let held = Held {
+            inner,
+            rows,
+            opened,
+            loading: flat.loading,
+            asked: Rc::default(),
+            pending: RefCell::new(Vec::new()),
+            sends,
+        };
+        // A tree's rows are walked anew each time, so any may have changed.
+        Some(Snapshot { held: Rc::new(held), len, sections: None, changed, changes: None })
+    }
+
+    fn describe(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        entry: Entry,
+    ) -> Option<Rc<Described>> {
+        let held = Self::held(snapshot)?;
+        self.describing.replace(Some(Rc::clone(&held.asked)));
+        let described = self.inner.describe(owner, &held.inner, entry);
+        self.describing.replace(None);
+        described
+    }
+
+    fn row_name(&self, owner: &dyn Any, snapshot: &Snapshot, index: usize) -> Option<Text> {
+        self.inner.row_name(owner, &Self::held(snapshot)?.inner, index)
+    }
+
+    fn names_rows(&self) -> bool {
+        self.inner.names_rows()
+    }
+
+    fn key(&self, snapshot: &Snapshot, index: usize) -> ElementKey {
+        match Self::held(snapshot) {
+            Some(held) => self.inner.key(&held.inner, index),
+            None => ElementKey::new(index),
+        }
+    }
+
+    fn position(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
+        self.inner.position(&Self::held(snapshot)?.inner, key)
+    }
+
+    fn section_key(&self, _snapshot: &Snapshot, _section: usize) -> Option<ElementKey> {
+        None
+    }
+
+    fn selects(&self) -> Selects {
+        self.inner.selects()
+    }
+
+    fn selected(&self, snapshot: &Snapshot, index: usize) -> bool {
+        Self::held(snapshot).is_some_and(|held| self.inner.selected(&held.inner, index))
+    }
+
+    fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize> {
+        Self::held(snapshot).map_or_else(Vec::new, |held| self.inner.selected_indices(&held.inner))
+    }
+
+    fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {
+        self.inner.select(&Self::held(snapshot)?.inner, gesture)
+    }
+
+    fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
+        self.inner.pruned(&Self::held(snapshot)?.inner)
+    }
+
+    fn activate(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
+        self.inner.activate(&Self::held(snapshot)?.inner, index)
+    }
+
+    fn activations(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        entries: &[Entry],
+    ) -> Vec<(usize, Act)> {
+        Self::held(snapshot)
+            .map_or_else(Vec::new, |held| self.inner.activations(owner, &held.inner, entries))
+    }
+
+    fn reorders(&self) -> Option<bool> {
+        self.reorder.as_ref().map(|_| false)
+    }
+
+    fn reorder(&self, snapshot: &Snapshot, moved: &[usize], step: Step) -> Option<Act> {
+        let make = self.reorder.as_ref()?;
+        let rows = &Self::held(snapshot)?.rows;
+        let key = |index: usize| rows.get(index).map(|row| row.key.clone());
+        let to = match step {
+            Step::Before(at) if moved.last().is_some_and(|last| at > *last) => {
+                Self::below(rows, moved)?
+            }
+            Step::Before(at) => Place::Before(key(at)?),
+            Step::End => Self::below(rows, moved)?,
+            // A tree has no sections to end.
+            Step::EndOf(_) => return None,
+        };
+        let keys: Keys<K> = moved.iter().filter_map(|index| key(*index)).collect();
+        Some(Self::act(make(Move { keys, to })))
+    }
+
+    fn visible(
+        &self,
+        snapshot: &Snapshot,
+        shown: Range<usize>,
+        ahead: Range<usize>,
+    ) -> Option<Act> {
+        self.inner.visible(&Self::held(snapshot)?.inner, shown, ahead)
+    }
+
+    fn near_end(&self) -> Option<Act> {
+        self.inner.near_end()
+    }
+
+    fn folds(&self) -> Folds {
+        Folds::Never
+    }
+
+    fn folded(&self, _snapshot: &Snapshot, _folded: &[usize]) -> Option<Act> {
+        None
+    }
+
+    fn empty(&self) -> Option<Rc<Described>> {
+        self.inner.empty()
+    }
+
+    fn aids(&self, owner: &dyn Any, snapshot: &Snapshot) -> Aids {
+        Self::held(snapshot).map_or_else(Aids::default, |held| self.inner.aids(owner, &held.inner))
+    }
+
+    fn item_role(&self) -> Role {
+        Role::TreeItem
+    }
+
+    fn list_role(&self) -> Option<Role> {
+        Some(Role::Tree)
+    }
+
+    fn tree(&self) -> Option<&dyn Branches> {
+        Some(self)
+    }
+}
+
+impl<T, C, K> TreeSource<T, C, K>
+where
+    T: 'static,
+    C: Commands,
+    K: Hash + Eq + Clone + Debug + 'static,
+{
+    /// Where rows moved down go: past the row below them, which is the one
+    /// after the last row of the moved subtrees, since an item takes its
+    /// descendants along. Below an expanded item with children they go
+    /// into it; otherwise they go after its whole subtree. None where
+    /// nothing is below.
+    fn below(rows: &Keys<Node<K>>, moved: &[usize]) -> Option<Place<K>> {
+        let below = moved.iter().map(|index| end_of_subtree(rows, *index)).max()?;
+        let row = rows.get(below)?;
+        if Self::holds_children(rows, below) {
+            return Some(Place::On(row.key.clone()));
+        }
+        let after = end_of_subtree(rows, below);
+        Some(rows.get(after).map_or(Place::End, |next| Place::Before(next.key.clone())))
+    }
+
+    /// Whether the row `index` is expanded with children under it.
+    fn holds_children(rows: &Keys<Node<K>>, index: usize) -> bool {
+        rows.get(index).is_some_and(|row| row.open && row.shape == Shape::Holds(Contents::Children))
+    }
+}

@@ -294,8 +294,10 @@ pub(crate) enum Make {
     Each(MakeEach),
 }
 
-/// Makes the owner's command from a task's output.
-pub(crate) type MakeOnce = Box<dyn FnOnce(Box<dyn Any + Send>) -> Box<dyn AnyCommand>>;
+/// Makes the owner's command from a task's output, or none when the task's
+/// result needs no `run`: the output was taken in where it ends, and only
+/// the owner's view is built again.
+pub(crate) type MakeOnce = Box<dyn FnOnce(Box<dyn Any + Send>) -> Option<Box<dyn AnyCommand>>>;
 /// Makes the owner's command from each item of a stream.
 pub(crate) type MakeEach = Box<dyn FnMut(Box<dyn Any + Send>) -> Box<dyn AnyCommand>>;
 /// Makes the owner's command from a report.
@@ -343,7 +345,11 @@ impl TaskRecord {
             let future = begin(progress);
             Work::Async(Box::pin(async move { Box::new(future.await) as Box<dyn Any + Send> }))
         });
-        TaskRecord::new(begin, make_once::<C, F::Output, V>(make), reports_progress)
+        TaskRecord::new(
+            begin,
+            make_landing::<C, F::Output, V>(move |output| Some(make(output))),
+            reports_progress,
+        )
     }
 
     /// A task that runs a closure on a pool: the CPU pool when
@@ -359,12 +365,29 @@ impl TaskRecord {
         W: FnOnce(Progress) -> O + Send + 'static,
         O: Into<V> + Send + 'static,
     {
+        TaskRecord::landing(computes, work, move |output| Some(make(output)), reports_progress)
+    }
+
+    /// A task that runs a closure on a pool, as [`TaskRecord::closure`]
+    /// does, whose `land` takes the output in on the UI thread and gives
+    /// the owner's command, if it needs one.
+    pub(crate) fn landing<C, W, O, V>(
+        computes: bool,
+        work: W,
+        land: impl FnOnce(V) -> Option<C> + 'static,
+        reports_progress: bool,
+    ) -> TaskRecord
+    where
+        C: Commands,
+        W: FnOnce(Progress) -> O + Send + 'static,
+        O: Into<V> + Send + 'static,
+    {
         let begin: Begin = Box::new(move |progress| {
             let work: Box<dyn FnOnce() -> Box<dyn Any + Send> + Send> =
                 Box::new(move || Box::new(work(progress)) as Box<dyn Any + Send>);
             if computes { Work::Compute(work) } else { Work::Blocking(work) }
         });
-        TaskRecord::new(begin, make_once::<C, O, V>(make), reports_progress)
+        TaskRecord::new(begin, make_landing::<C, O, V>(land), reports_progress)
     }
 
     /// A task that sends each item of a stream.
@@ -393,13 +416,13 @@ impl fmt::Debug for TaskRecord {
     }
 }
 
-fn make_once<C, O, V>(make: impl FnOnce(V) -> C + 'static) -> Make
+fn make_landing<C, O, V>(land: impl FnOnce(V) -> Option<C> + 'static) -> Make
 where
     C: Commands,
     O: Into<V> + Send + 'static,
 {
     Make::Once(Box::new(move |output: Box<dyn Any + Send>| {
-        Box::new(make(unbox::<O>(output).into())) as Box<dyn AnyCommand>
+        land(unbox::<O>(output).into()).map(|command| Box::new(command) as Box<dyn AnyCommand>)
     }))
 }
 

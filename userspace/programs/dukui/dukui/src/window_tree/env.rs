@@ -138,6 +138,8 @@ pub(crate) struct Env {
     access_keys: Rc<HashMap<&'static str, AccessKey>>,
     /// Whether Alt is held, so buttons underline their access keys.
     access_keys_shown: bool,
+    /// Whether the person reduces motion (section 19).
+    pub(crate) reduce_motion: bool,
 }
 
 impl Env {
@@ -159,6 +161,7 @@ impl Env {
             states: None,
             access_keys: Rc::new(HashMap::new()),
             access_keys_shown: false,
+            reduce_motion: false,
         }
     }
 

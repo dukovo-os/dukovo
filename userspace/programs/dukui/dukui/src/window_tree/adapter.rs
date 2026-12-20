@@ -222,9 +222,15 @@ impl Adapter {
         } else if !written.parts().is_empty() {
             let parts: Vec<String> = written.parts().iter().map(|part| env.text(part)).collect();
             kit.set_label(parts.join(", "));
+        } else if let Some(words) = written.badge_words() {
+            kit.set_label(env.text(words));
         }
         if let Some(description) = written.description() {
             kit.set_description(env.text(description));
+        } else if !written.description_parts().is_empty() {
+            let parts: Vec<String> =
+                written.description_parts().iter().map(|part| env.text(part)).collect();
+            kit.set_description(parts.join(", "));
         }
         if let Some(value) = written.value_text() {
             kit.set_value(env.text(value));
@@ -240,6 +246,13 @@ impl Adapter {
         }
         if let Some(level) = written.heading_level() {
             kit.set_level(level.into());
+        }
+        if let Some(level) = written.level() {
+            kit.set_level(level);
+        }
+        if let Some((position, count)) = written.position() {
+            kit.set_position_in_set(position);
+            kit.set_size_of_set(count);
         }
         if let Some(keys) = written.shortcut() {
             kit.set_keyboard_shortcut(keys);

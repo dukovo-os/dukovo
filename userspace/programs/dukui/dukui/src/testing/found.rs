@@ -277,6 +277,14 @@ impl TestApp {
 
     /// The one element of `role` whose whole name is `name`.
     ///
+    /// It searches the screen reader's tree, which holds the rows a list
+    /// described: those in view and a screen above and below it, and the
+    /// keyboard's. A row of a long list outside them is not found, though
+    /// the list holds it; bring it near first, by scrolling, by a key or
+    /// by a command that calls `cx.reveal`. The search does not read the
+    /// lists' `.row_name` to find an item that was not described, or
+    /// scroll to it.
+    ///
     /// # Panics
     ///
     /// When the window has none, or more than one: the message prints
@@ -642,6 +650,54 @@ impl<'a> Found<'a> {
     #[must_use]
     pub fn description(&self) -> String {
         as_read(&self.node().description)
+    }
+
+    /// Whether it is selected, as a list's row is.
+    #[must_use]
+    pub fn is_selected(&self) -> bool {
+        self.node().is(State::Selected)
+    }
+
+    /// Whether what it holds shows, as an unfolded section's header.
+    #[must_use]
+    pub fn is_expanded(&self) -> bool {
+        self.node().is(State::Expanded)
+    }
+
+    /// Where it is in the window, as the screen reader gets it: its left,
+    /// top, width and height.
+    #[must_use]
+    pub fn place(&self) -> Option<[i32; 4]> {
+        self.node().at
+    }
+
+    /// Its place among a list's rows, from 1, and how many there are, as
+    /// the screen reader says them: "3 of 41". A tree's items count their
+    /// parent's children.
+    pub(crate) fn position(&mut self) -> Option<(usize, usize)> {
+        self.written(crate::access::Node::position)
+    }
+
+    /// Its level in a tree, from 1 for the roots, as the screen reader says
+    /// it.
+    pub(crate) fn level(&mut self) -> Option<usize> {
+        self.written(crate::access::Node::level)
+    }
+
+    /// What `read` makes of the node the element's widget wrote, before it
+    /// went to the screen reader's tree.
+    fn written<R>(&mut self, read: impl FnOnce(&crate::access::Node) -> Option<R>) -> Option<R> {
+        fn find(
+            nodes: &[crate::window_tree::access::AccessNode],
+            id: u32,
+        ) -> Option<&crate::access::Node> {
+            nodes.iter().find_map(|node| {
+                if node.id == id { Some(&node.node) } else { find(&node.children, id) }
+            })
+        }
+        let id = self.id;
+        let nodes = self.app.engine_mut().host.tree_mut().access_nodes();
+        find(&nodes, id).and_then(read)
     }
 
     /// Asks `action` of it as the screen reader sends it, and runs what

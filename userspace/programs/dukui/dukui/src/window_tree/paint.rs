@@ -11,6 +11,8 @@
 //! place is clipped to it, and a debug build draws a hatched edge on it, so
 //! the overflow is seen in development.
 
+use std::cell::RefCell;
+
 use dukui_render::color::Color;
 use dukui_render::geometry::{Line, Path, Point, Rect, Shape, Size, Vector};
 use dukui_render::painter::Shadow;
@@ -21,7 +23,7 @@ use super::env::{Direction, Env, Inherited};
 use super::pass::overflow;
 use crate::controls::look::data_color;
 use crate::reconcile::Retained;
-use crate::render::Painter;
+use crate::render::{Painter, ScrollLayer};
 use crate::style::Outline;
 use crate::widget::PaintCx;
 
@@ -38,6 +40,9 @@ pub(crate) struct PaintWalk<'e> {
     /// The serial of the node the focus ring is drawn around, while it
     /// shows.
     pub(crate) ring: Option<u64>,
+    /// Where lists and scrolls put the layers they draw their content
+    /// into, when the window's draw so (section 19.3).
+    pub(crate) layers: Option<&'e RefCell<Vec<ScrollLayer>>>,
 }
 
 /// The focus ring's width and its gap from the element's edge, in logical
@@ -142,6 +147,8 @@ fn widget(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, insi
         children: &node.children,
         bounds: node.content.snapped(walk.env.device_scale()),
         inherited: inside,
+        ringed: walk.ring == Some(node.serial),
+        serial: node.serial,
     };
     widget.paint(&mut cx, painter);
 }

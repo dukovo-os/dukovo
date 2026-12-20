@@ -154,3 +154,66 @@ dukui-undo-nothing-to-redo = There is nothing to redo.
 dukui-undo-named = Undo { $step }
 dukui-redo-named = Redo { $step }
 dukui-undo-gone = { $step } can no longer be undone: { $reason }
+
+# A count at the end of a row (section 13.1): "Inbox, 3 unread".
+
+dukui-badge-count = { $count }
+dukui-badge-unread = { $count } unread
+
+# Lists (section 13.1): a section's header tells the screen reader how many
+# items the section holds.
+
+dukui-list-section-items =
+    { $count ->
+        [one] 1 item
+       *[other] { $count } items
+    }
+
+# Tables (section 13.2): a column's header tells the screen reader how the
+# table is sorted by it, and its place when it is sorted by several keys.
+
+dukui-table-sorted =
+    { $direction ->
+        [descending] Sorted descending
+       *[ascending] Sorted ascending
+    }{ $keys ->
+        [one] {""}
+       *[other] , key { $place } of { $keys }
+    }
+
+# Trees (section 13.3): the row under an expanded item whose children are
+# not loaded yet, which the screen reader reads, and the one under an
+# expanded item with no children.
+
+dukui-tree-loading = Loading
+dukui-tree-empty = Empty
+
+# A list's scroll bar marks (section 11.6): the reader's menu of the scroll
+# bar counts the marks by kind.
+
+dukui-list-marks-menu = Marks on the scroll bar
+dukui-list-marks-errors =
+    { $count ->
+        [one] 1 error
+       *[other] { $count } errors
+    }
+dukui-list-marks-warnings =
+    { $count ->
+        [one] 1 warning
+       *[other] { $count } warnings
+    }
+dukui-list-marks-changes =
+    { $count ->
+        [one] 1 change
+       *[other] { $count } changes
+    }
+dukui-list-marks-matches =
+    { $count ->
+        [one] 1 match
+       *[other] { $count } matches
+    }
+
+# A list's index of its sections (section 13.1): the reader hears the
+# sections as a list of links.
+
+dukui-list-index = Sections

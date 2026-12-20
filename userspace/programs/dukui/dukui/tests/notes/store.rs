@@ -13,6 +13,9 @@ use dukui::{CommandArg, DateTime, Reason};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, CommandArg)]
 pub struct NoteId(pub u64);
 
+/// How many characters of a note's text its row shows.
+const PREVIEW_CHARACTERS: usize = 300;
+
 /// One note.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
@@ -27,6 +30,15 @@ impl Note {
     /// A new, empty note made at `now`.
     pub fn new(id: NoteId, now: DateTime) -> Note {
         Note { id, title: String::new(), text: String::new(), pinned: false, changed: now }
+    }
+
+    /// The first 300 characters of the text, so a long note costs a row no
+    /// more than a short one.
+    pub fn preview(&self) -> &str {
+        match self.text.char_indices().nth(PREVIEW_CHARACTERS) {
+            Some((end, _)) => &self.text[..end],
+            None => &self.text,
+        }
     }
 }
 

@@ -33,6 +33,7 @@ pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
     env.scale = scale;
     // A look the window server has yet to give has no text size.
     env.text_size = if look.text_size == 0 { 1.0 } else { f64::from(look.text_size) / 100.0 };
+    env.reduce_motion = look.reduce_motion;
     env
 }
 

@@ -4,11 +4,12 @@
 //! `button(command)`: a button that sends its command (section 12).
 //!
 //! The label, the name the screen reader reads and the shortcut it says
-//! after the role ("Increment, button, Control+Up") come from the command,
-//! and a badge's count is its description; `.content(element)` shows an
-//! element in the button
-//! in place of the label, and the screen reader then reads the content's
-//! texts as the button's value ("Calendar, button, 10:42 AM"). The face
+//! after the role ("Increment, button, Control+Up") come from the command.
+//! A badge's count is read as its description, "3 unread", or as the
+//! words `.badge_label` gives, as a list's row reads its badge, and a count
+//! of 0 shows and reads nothing. `.content(element)` shows an element in
+//! the button in place of the label, and the screen reader then reads the
+//! content's texts as the button's value ("Calendar, button, 10:42 AM"). The face
 //! is the spec's: at rest, under the pointer and pressed; `.primary()` is
 //! the default button; a command that `command_state` refuses is drawn
 //! dim and does nothing, and its reason is on its node.
@@ -19,19 +20,21 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
+use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
-use dukui_text::{Laid, TextStyle, Weight};
+use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
+use super::badge;
 use super::look::{
     Face, Shown, Touch, button_face, control_height, from_start, same_act, spoken_shortcut,
 };
-use crate::Text;
 use crate::access::{self, Action, Role};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::log;
 use crate::render::Painter;
+use crate::text::Text;
 use crate::widget::{
     AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
     Widget,
@@ -41,12 +44,6 @@ use crate::window_tree::env::{Direction, Env};
 /// Room between a button's edge and its label.
 const PADDING: f64 = 10.0;
 
-/// Room between a label and its badge.
-const BADGE_GAP: f64 = 5.0;
-
-/// How tall a badge is, and how much its text is smaller than the label's.
-const BADGE_HEIGHT: f64 = 16.0;
-
 /// A button, as `button(command)` makes it. `C` is the commands of the
 /// component whose view holds it, and `G` the group the command is of.
 pub struct Button<C, G> {
@@ -54,6 +51,7 @@ pub struct Button<C, G> {
     primary: bool,
     icon_only: bool,
     badge: Option<u32>,
+    badge_label: Option<Text>,
     content: Option<Rc<Node>>,
     _commands: PhantomData<fn() -> C>,
 }
@@ -65,6 +63,7 @@ pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
         primary: false,
         icon_only: false,
         badge: None,
+        badge_label: None,
         content: None,
         _commands: PhantomData,
     }
@@ -87,10 +86,24 @@ impl<C, G: Commands> Button<C, G> {
         self
     }
 
-    /// Shows a count at the end of the label, as a folder's unread mail.
+    /// Shows a count at the end of the label, as a folder's unread mail;
+    /// a count of 0 shows nothing. The screen reader reads it as "3
+    /// unread".
     #[must_use]
     pub fn badge(mut self, count: u32) -> Button<C, G> {
         self.badge = Some(count);
+        self
+    }
+
+    /// The words the screen reader reads in place of "3 unread", where the
+    /// count is not of unread items: "2 waiting". The badge still shows
+    /// the count. It comes after `.badge`.
+    #[must_use]
+    pub fn badge_label(mut self, label: impl Into<Text>) -> Button<C, G> {
+        if self.badge.is_none() {
+            log::bug(format_args!("`.badge_label` is for a button that `.badge` came before"));
+        }
+        self.badge_label = Some(label.into());
         self
     }
 
@@ -109,7 +122,8 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
             act: Act::new(Rc::new(self.command), C::route()),
             primary: self.primary,
             icon_only: self.icon_only,
-            badge: self.badge,
+            badge: self.badge.filter(|count| *count > 0),
+            badge_label: self.badge_label,
         };
         let children = self.content.into_iter().map(Element::from_rc).collect();
         Element::new(Kind::Widget(Rc::new(kind)), children, false)
@@ -121,7 +135,9 @@ pub(crate) struct ButtonKind {
     act: Act,
     primary: bool,
     icon_only: bool,
+    /// The count its badge shows, which is never 0.
     badge: Option<u32>,
+    badge_label: Option<Text>,
 }
 
 impl ElementKind for ButtonKind {
@@ -185,8 +201,13 @@ impl Widget for ButtonWidget {
         let (label, available, reason) =
             (self.label.clone(), self.shown.available, self.shown.reason.clone());
         let changed = !same_act(&kind.act, &self.kind.act)
-            || (kind.primary, kind.icon_only, kind.badge)
-                != (self.kind.primary, self.kind.icon_only, self.kind.badge);
+            || (kind.primary, kind.icon_only, kind.badge, &kind.badge_label)
+                != (
+                    self.kind.primary,
+                    self.kind.icon_only,
+                    self.kind.badge,
+                    &self.kind.badge_label,
+                );
         self.kind = kind.clone();
         self.read(cx.env);
         if changed || label != self.label {
@@ -201,11 +222,8 @@ impl Widget for ButtonWidget {
         let height = control_height(cx.inherited.tokens, cx.control_size());
         let least = cx.token_size("control-size.button-width");
         self.has_content = cx.len() > 0;
-        self.badge = self.kind.badge.map(|count| {
-            let style = TextStyle::body().size(10.5).weight(Weight::Bold);
-            cx.line(&count.to_string(), &style, None)
-        });
-        let badge = self.badge.as_ref().map_or(0.0, |laid| BADGE_GAP + badge_width(laid));
+        self.badge = self.kind.badge.map(|count| badge::lay_out(cx, count));
+        let badge = self.badge.as_ref().map_or(0.0, |laid| badge::GAP + badge::width(laid));
         if self.has_content {
             let inner = Size::new((room.max.width - 2.0 * PADDING).max(0.0), height);
             let content = cx.measure(0, Constraints::loose(inner));
@@ -261,15 +279,10 @@ impl Widget for ButtonWidget {
             if let Some(key) = cx.walk.env.shown_access_key(self.kind.act.command.id()) {
                 underline(cx, painter, laid, Point::new(x, top), key.underline.clone());
             }
-            start += width + BADGE_GAP;
+            start += width + badge::GAP;
             if let Some(count) = &self.badge {
-                paint_badge(
-                    cx,
-                    painter,
-                    count,
-                    from_start(bounds, direction, start, badge_width(count)),
-                    bounds,
-                );
+                let left = from_start(bounds, direction, start, badge::width(count));
+                badge::paint(cx, painter, count, left, bounds);
             }
         });
     }
@@ -296,7 +309,7 @@ impl Widget for ButtonWidget {
             node.set_shortcut(keys.clone());
         }
         if let Some(count) = self.kind.badge {
-            node.set_description(Text::data(&count.to_string()));
+            node.set_description(badge::spoken(count, self.kind.badge_label.as_ref()));
         }
         if self.has_content {
             node.read_content_as_value();
@@ -346,24 +359,4 @@ fn paint_icon(cx: &PaintCx<'_>, painter: &mut Painter<'_>, command: &dyn AnyComm
     } else {
         painter.icon(icon, place);
     }
-}
-
-/// How wide a badge is: its count with room at each end, and never
-/// narrower than it is tall.
-fn badge_width(count: &Laid) -> f64 {
-    (count.size().width + 8.0).max(BADGE_HEIGHT)
-}
-
-/// Draws the badge of `count` with its left edge at `left`, in the middle
-/// of `bounds` from top to bottom.
-fn paint_badge(cx: &PaintCx<'_>, painter: &mut Painter<'_>, count: &Laid, left: f64, bounds: Rect) {
-    let width = badge_width(count);
-    let top = bounds.top() + ((bounds.height() - BADGE_HEIGHT) / 2.0).round();
-    let pill = Rect::new(Point::new(left, top), Size::new(width, BADGE_HEIGHT));
-    painter.fill(&RoundedRect::new(pill, BADGE_HEIGHT / 2.0), cx.color_named("badge.fill"));
-    let text_at = Point::new(
-        left + ((width - count.size().width) / 2.0).round(),
-        top + ((BADGE_HEIGHT - count.size().height) / 2.0).round(),
-    );
-    count.paint(painter, text_at, cx.color_named("badge.text"), Antialias::Gray);
 }

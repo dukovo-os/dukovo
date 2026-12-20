@@ -59,7 +59,10 @@ impl Frames {
             let heard = Arc::clone(&heard);
             move |report: Report| {
                 let said = match report {
-                    Report::Settled(window, arrived) => Heard::Settled(window, arrived),
+                    Report::Settled { window, arrived, .. } => Heard::Settled(
+                        window,
+                        arrived.iter().map(|arrived| (arrived.layer, arrived.property)).collect(),
+                    ),
                     Report::Spare(window, made) => Heard::Spare(window, made),
                     Report::Failed(window, why) => Heard::Failed(window, why),
                     Report::Gone => Heard::Gone,

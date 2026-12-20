@@ -26,6 +26,15 @@ pub use pointer::{
 use crate::access::Action;
 use crate::layout::{Point, Vector};
 
+/// How many lines of body text a wheel's notch scrolls.
+const LINES_PER_NOTCH: f64 = 3.0;
+
+/// How far a wheel's notch scrolls, in logical pixels: whole lines of body
+/// text, so the wheel moves by what the person reads.
+fn notch() -> f64 {
+    LINES_PER_NOTCH * f64::from(crate::TextStyle::body().line_height())
+}
+
 /// Something that happened to a widget.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -54,10 +63,13 @@ impl Event {
             Platform::Move => (PointerPhase::Move, None),
             Platform::Button { button, pressed: true } => (PointerPhase::Down, Some(button)),
             Platform::Button { button, pressed: false } => (PointerPhase::Up, Some(button)),
-            Platform::Scroll { x, y, steps } => {
-                let delta = Vector::new(x / text_size, y / text_size);
-                let scroll =
-                    ScrollDelta::new(position, delta, !steps, ScrollPhase::Update, event.time);
+            Platform::Scroll { x, y, precise, phase } => {
+                let delta = if precise {
+                    Vector::new(x / text_size, y / text_size)
+                } else {
+                    Vector::new(x * notch(), y * notch())
+                };
+                let scroll = ScrollDelta::new(position, delta, precise, phase.into(), event.time);
                 return Event::Scroll(scroll);
             }
         };
@@ -191,24 +203,69 @@ mod tests {
         assert_eq!((moved.phase(), moved.button()), (PointerPhase::Move, None));
     }
 
-    #[test]
-    fn a_wheel_is_a_scroll_in_logical_pixels() {
-        let wheel = platform(dukui_platform::PointerKind::Scroll { x: 0.0, y: 30.0, steps: true });
-        let Event::Scroll(scroll) = Event::from_platform(&wheel, 2.0) else {
-            panic!("a wheel is a scroll");
-        };
-        assert_eq!((scroll.delta(), scroll.precise()), (Vector::new(0.0, 15.0), false));
-        assert_eq!(scroll.phase(), ScrollPhase::Update);
-        assert_eq!(scroll.position(), Point::new(150.0, 75.0));
+    fn scroll_of(event: &Event) -> super::ScrollDelta {
+        let Event::Scroll(scroll) = event else { panic!("a scroll is a scroll event") };
+        *scroll
     }
 
     #[test]
-    fn smooth_scrolling_is_precise() {
-        let smooth = platform(dukui_platform::PointerKind::Scroll { x: 1.0, y: 2.0, steps: false });
-        let Event::Scroll(scroll) = Event::from_platform(&smooth, 1.0) else {
-            panic!("a touchpad scroll is a scroll");
+    fn a_wheel_s_notches_scroll_by_whole_lines_of_body_text() {
+        let kind = |y| dukui_platform::PointerKind::Scroll {
+            x: 0.0,
+            y,
+            precise: false,
+            phase: dukui_platform::ScrollPhase::Update,
         };
+        let line = f64::from(crate::TextStyle::body().line_height());
+        let one = scroll_of(&Event::from_platform(&platform(kind(1.0)), 1.0));
+        assert_eq!((one.delta(), one.precise()), (Vector::new(0.0, 3.0 * line), false));
+        assert_eq!(one.phase(), ScrollPhase::Update);
+        assert_eq!(one.position(), Point::new(300.0, 150.0));
+        let half = scroll_of(&Event::from_platform(&platform(kind(-0.5)), 2.0));
+        assert_eq!(
+            half.delta(),
+            Vector::new(0.0, -1.5 * line),
+            "a notch is lines at any text size"
+        );
+        assert_eq!(half.position(), Point::new(150.0, 75.0));
+    }
+
+    #[test]
+    fn smooth_scrolling_is_precise_and_in_logical_pixels() {
+        let smooth = dukui_platform::PointerKind::Scroll {
+            x: 1.0,
+            y: 30.0,
+            precise: true,
+            phase: dukui_platform::ScrollPhase::Update,
+        };
+        let scroll = scroll_of(&Event::from_platform(&platform(smooth), 2.0));
         assert!(scroll.precise());
+        assert_eq!(scroll.delta(), Vector::new(0.5, 15.0));
+    }
+
+    #[test]
+    fn the_phases_of_the_fingers_reach_the_widget() {
+        for (told, heard) in [
+            (dukui_platform::ScrollPhase::Begin, ScrollPhase::Begin),
+            (dukui_platform::ScrollPhase::Update, ScrollPhase::Update),
+            (dukui_platform::ScrollPhase::End, ScrollPhase::End),
+        ] {
+            let kind =
+                dukui_platform::PointerKind::Scroll { x: 0.0, y: 1.0, precise: true, phase: told };
+            assert_eq!(scroll_of(&Event::from_platform(&platform(kind), 1.0)).phase(), heard);
+        }
+    }
+
+    #[test]
+    fn a_scroll_carries_the_time_the_platform_told() {
+        let kind = dukui_platform::PointerKind::Scroll {
+            x: 0.0,
+            y: 1.0,
+            precise: true,
+            phase: dukui_platform::ScrollPhase::End,
+        };
+        let scroll = scroll_of(&Event::from_platform(&platform(kind), 1.0));
+        assert_eq!(scroll.time(), Duration::from_millis(4));
     }
 
     #[test]

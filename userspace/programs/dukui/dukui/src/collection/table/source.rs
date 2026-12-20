@@ -1,0 +1,144 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The source of a table's list: the source `list` makes, whose items the
+//! reader hears as the rows of a table, directly under the table's node.
+
+use std::any::Any;
+use std::ops::Range;
+use std::rc::Rc;
+
+use crate::access::Role;
+use crate::element::{Act, Node};
+use crate::key::ElementKey;
+use crate::text::Text;
+
+use super::super::entries::Entry;
+use super::super::marks::Aids;
+use super::super::moves::Step;
+use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
+
+/// A list's source whose rows are the rows of a table.
+pub(super) struct Rows {
+    pub(super) list: Rc<dyn ListSource>,
+}
+
+impl ListSource for Rows {
+    fn owner_type(&self) -> &'static str {
+        self.list.owner_type()
+    }
+
+    fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
+        self.list.read(owner, last)
+    }
+
+    fn describe(&self, owner: &dyn Any, snapshot: &Snapshot, entry: Entry) -> Option<Rc<Node>> {
+        self.list.describe(owner, snapshot, entry)
+    }
+
+    fn row_name(&self, owner: &dyn Any, snapshot: &Snapshot, index: usize) -> Option<Text> {
+        self.list.row_name(owner, snapshot, index)
+    }
+
+    fn names_rows(&self) -> bool {
+        self.list.names_rows()
+    }
+
+    fn key(&self, snapshot: &Snapshot, index: usize) -> ElementKey {
+        self.list.key(snapshot, index)
+    }
+
+    fn position(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
+        self.list.position(snapshot, key)
+    }
+
+    fn section_key(&self, snapshot: &Snapshot, section: usize) -> Option<ElementKey> {
+        self.list.section_key(snapshot, section)
+    }
+
+    fn selects(&self) -> Selects {
+        self.list.selects()
+    }
+
+    fn selected(&self, snapshot: &Snapshot, index: usize) -> bool {
+        self.list.selected(snapshot, index)
+    }
+
+    fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize> {
+        self.list.selected_indices(snapshot)
+    }
+
+    fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {
+        self.list.select(snapshot, gesture)
+    }
+
+    fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
+        self.list.pruned(snapshot)
+    }
+
+    fn activate(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
+        self.list.activate(snapshot, index)
+    }
+
+    fn activations(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        entries: &[Entry],
+    ) -> Vec<(usize, Act)> {
+        self.list.activations(owner, snapshot, entries)
+    }
+
+    fn reorders(&self) -> Option<bool> {
+        self.list.reorders()
+    }
+
+    fn reorder(&self, snapshot: &Snapshot, moved: &[usize], step: Step) -> Option<Act> {
+        self.list.reorder(snapshot, moved, step)
+    }
+
+    fn visible(
+        &self,
+        snapshot: &Snapshot,
+        shown: Range<usize>,
+        ahead: Range<usize>,
+    ) -> Option<Act> {
+        self.list.visible(snapshot, shown, ahead)
+    }
+
+    fn near_end(&self) -> Option<Act> {
+        self.list.near_end()
+    }
+
+    fn folds(&self) -> Folds {
+        self.list.folds()
+    }
+
+    fn folded(&self, snapshot: &Snapshot, folded: &[usize]) -> Option<Act> {
+        self.list.folded(snapshot, folded)
+    }
+
+    fn empty(&self) -> Option<Rc<Node>> {
+        self.list.empty()
+    }
+
+    fn aids(&self, owner: &dyn Any, snapshot: &Snapshot) -> Aids {
+        self.list.aids(owner, snapshot)
+    }
+
+    fn section_index(&self) -> bool {
+        self.list.section_index()
+    }
+
+    fn sections_zoom(&self) -> bool {
+        self.list.sections_zoom()
+    }
+
+    fn item_role(&self) -> Role {
+        Role::Row
+    }
+
+    fn list_role(&self) -> Option<Role> {
+        None
+    }
+}
