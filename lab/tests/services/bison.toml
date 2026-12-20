@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Bison from the catalog, with GNU m4, which it runs: both bundles
+# install from nothing and bison starts on the lab machine's C library, as
+# the version it prints says. It runs by its path, and runs m4 by its path
+# through the variable M4, so that no question is asked. It writes a
+# parser whose functions take the prefix -D gives, and shows an input
+# that its grammar's conflict reads two ways.
+about = "GNU Bison from the catalog installs with GNU m4 and runs: its program prints its version, writes a parser whose functions take the prefix it is given, and shows a counterexample for a conflict"
+time = "2m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.m4 {machine} {machine-port:22}"
+expect = "copied: org.gnu.m4"
+[[step]]
+host = "sh {here}/copy-bundle.sh org.gnu.bison {machine} {machine-port:22}"
+expect = "copied: org.gnu.bison"
+# From nothing: a run before may have left them installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.bison > /dev/null 2>&1; bundle remove --for-everyone --purge org.gnu.m4 > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.gnu.m4.dkv | tail -1; bundle install --for-everyone --yes /users/lab/org.gnu.bison.dkv | tail -1'"
+root = true
+expect = ["installed org.gnu.m4", "installed org.gnu.bison"]
+[[step]]
+run = "/applications/bison/bin/bison --version"
+expect = "bison (GNU Bison) 3.8.2"
+[[step]]
+run = "sh -c 'cd /tmp && echo %token X > list.y && echo %% >> list.y && echo list: %empty >> list.y && echo list: list X >> list.y && M4=/applications/m4/bin/m4 /applications/bison/bin/bison -Dapi.prefix={list} --header=list.h -o list.c list.y && grep listparse list.h'"
+expect = "int listparse (void);"
+[[step]]
+run = "sh -c 'cd /tmp && echo %token X > sum.y && echo %% >> sum.y && echo e: e X e >> sum.y && echo e: X >> sum.y && M4=/applications/m4/bin/m4 /applications/bison/bin/bison -Wcounterexamples -o sum.c sum.y 2>&1'"
+expect = ["shift/reduce conflict on token X", "Shift derivation", "Reduce derivation"]
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.gnu.bison | tail -1; bundle remove --for-everyone --purge org.gnu.m4 | tail -1'"
+root = true
+expect = ["removed org.gnu.bison", "removed org.gnu.m4"]

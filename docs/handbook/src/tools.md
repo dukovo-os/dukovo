@@ -48,6 +48,29 @@ of settings it reads, a line for each option it should always have.
 It leaves out the marks of lines that git sees changed, and
 `--diagnostic`.
 
+<!-- guide: org.gnu.bison -->
+
+## bison
+
+GNU Bison is the GNU project's parser generator: it turns a grammar, in
+the notation yacc reads, into a parser in C, C++, Java or D. With
+`-Wcounterexamples` it shows, for each conflict in a grammar, an input
+the grammar can read two ways. A parser it writes carries the Bison
+exception, so it may be part of a program under any license.
+
+```
+$ bundle install org.gnu.m4
+$ bundle install org.gnu.bison
+$ bison --header -o parse.c parse.y
+$ bison -Wcounterexamples parse.y
+```
+
+bison runs GNU m4 by its name, so install it too; the first time bison
+runs it, m4 asks whether it may run with your access, as each of these
+tools does. The variable `M4` names another m4. There is no `yacc`
+command: give a Makefile that runs yacc `YACC='bison -y'`. `man bison`
+lists the rest.
+
 <!-- guide: io.github.muesli.duf -->
 
 ## duf

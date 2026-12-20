@@ -1,0 +1,48 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Finds bison's own program on Radix from the auxiliary vector: bison
+finds its data folder from where its program is (--enable-relocatable),
+and gnulib's progreloc.c finds the program through /proc/self/exe on
+Linux and otherwise by searching PATH for argv[0]. A command of a Dukovo
+bundle is run by the program's path in the bundle's folder, which may be
+in /applications or in a person's own applications folder, with only the
+command's name as argv[0], so the search of PATH finds the link
+bundled(8) made, which does not lead there. The kernel gives the path a
+program was run as in the auxiliary vector (AT_EXECFN), as Linux does:
+this takes it when it is absolute, as macOS's _NSGetExecutablePath is
+taken, and as Python's port does (ports/python, patch 0003).
+
+--- a/lib/progreloc.c
++++ b/lib/progreloc.c
+@@ -36,6 +36,11 @@
+ # include <mach-o/dyld.h>
+ #endif
+ 
++/* Get getauxval and AT_EXECFN on Radix.  */
++#ifdef __radix__
++# include <sys/auxv.h>
++#endif
++
+ #if defined _WIN32 && !defined __CYGWIN__
+ # define WINDOWS_NATIVE
+ #endif
+@@ -345,6 +350,18 @@
+       && location[0] == '/')
+     return canonicalize_file_name (location);
+ # endif
++# if defined __radix__
++  /* Radix gives the path the program was started as in the auxiliary
++     vector, as Linux does.  A command of a Dukovo bundle is started by its
++     path in the bundle's folder, with only the command's name as argv[0],
++     so the search of PATH below would find the command's link, which does
++     not lead to that folder.  */
++  {
++    const char *location = (const char *) getauxval (AT_EXECFN);
++    if (location != NULL && location[0] == '/')
++      return canonicalize_file_name (location);
++  }
++# endif
+   /* Guess the executable's full path.  We assume the executable has been
+      called via execlp() or execvp() with properly set up argv[0].  The
+      login(1) convention to add a '-' prefix to argv[0] is not supported.  */

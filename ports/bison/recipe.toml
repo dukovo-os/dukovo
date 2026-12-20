@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# GNU Bison (ADR 0086), the GNU project's parser generator: it turns a
+# grammar, in the notation yacc reads, into a parser in C, C++, Java or
+# D. A bundle of the Dukovo catalog, not of the image (ADR 0370), whose
+# one command is bison: configure --disable-yacc leaves out the yacc
+# script and the liby library. The release archive holds the generated
+# configure script, the parser bison builds itself with and the manual
+# page, so that neither Autoconf, bison nor help2man is needed to build
+# it.
+# bison writes a parser by running GNU m4 over its skeletons. It runs m4
+# by the name m4, found on PATH as a shell finds a command, so it runs the
+# m4 of the catalog's bundle org.gnu.m4 (ports/m4) wherever that is
+# installed; the variable M4 names another. It finds its skeletons from
+# where its own program is (configure --enable-relocatable), so a copy in
+# a person's own applications folder finds its own: patch 0001 has it
+# take its program's path from the auxiliary vector, as it does on Linux
+# from /proc.
+# bison is under the GPL 3 or later, and the gnulib files it builds in
+# are under the LGPL or the GPL, which that license covers. A parser
+# bison writes carries the Bison exception, which lets it be part of a
+# program under any license.
+# Its command runs with the access of whoever runs it, as command-line
+# tools do.
+name = "bison"
+version = "3.8.2"
+summary = "GNU Bison, a parser generator"
+license = "GPL-3.0-or-later"
+homepage = "https://www.gnu.org/software/bison/"
+depends = ["mlibc"]
+notices = ["COPYING"]
+
+[source]
+url = "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz"
+sha256 = "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"
+mirrors = ["https://mirrors.kernel.org/gnu/bison/bison-3.8.2.tar.xz"]
+
+[upstream]
+git = "https://git.savannah.gnu.org/git/bison.git"
+tag = "v3.8.2"
+
+[bundle]
+id = "org.gnu.bison"
+name = "bison"
+commands = ["bison"]
+links = ["mlibc"]
