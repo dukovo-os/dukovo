@@ -41,6 +41,9 @@ pub(crate) struct Frame {
     pub(crate) input: Option<u64>,
     /// When the UI thread started and finished building it.
     pub(crate) built: (u64, u64),
+    /// Its number among the window's frames, which the UI thread counts
+    /// from one, so that a report says which frames it follows.
+    pub(crate) serial: u64,
 }
 
 impl Frame {
@@ -55,11 +58,12 @@ impl Frame {
             configure: None,
             input: None,
             built: (start, end),
+            serial: 0,
         }
     }
 
-    /// Takes `newer` in: its size, base and configure win, damage is
-    /// joined, and its changes follow these.
+    /// Takes `newer` in: its size, base, configure and number win, damage
+    /// is joined, and its changes follow these.
     pub(crate) fn join(&mut self, newer: Frame) {
         self.size = newer.size;
         self.scale = newer.scale;
@@ -77,6 +81,7 @@ impl Frame {
             (older, newer) => older.or(newer),
         };
         self.built = newer.built;
+        self.serial = newer.serial;
     }
 }
 

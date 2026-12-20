@@ -319,6 +319,18 @@ fn a_task_s_result_records_into_the_step_of_the_command_that_spawned_it() {
 }
 
 #[test]
+fn a_latest_write_holds_no_undo_step_open_where_another_task_does() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Save(1));
+    runtime.run_until_idle();
+    assert_eq!(runtime.tasks_left(), 1, "the write is still waiting");
+    assert_eq!(runtime.history_len(), 0, "and it holds no step");
+    jobs.get().gate.open();
+    runtime.settle();
+    assert_eq!(runtime.history_len(), 0);
+}
+
+#[test]
 fn the_undo_of_a_step_done_in_a_task_can_be_redone_and_undone_again() {
     let (mut runtime, jobs) = jobs();
     send(&mut runtime, &jobs, JobCommand::Stock(5));

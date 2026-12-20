@@ -178,6 +178,68 @@ the labels so that no two buttons of a window share one. A translation
 may name the letter it wants. Menus and dialogs show their access keys
 once they are drawn by DukUI.
 
+# LISTS AND SCROLLING
+
+A list, a grid of icons, a table and a tree take the keyboard, the
+pointer and touch alike, and show only the rows in view, so a list of a
+million items opens and scrolls as a list of fifty does.
+
+## SELECTING AND MOVING
+
+- A click selects a row, _Ctrl_ with a click toggles one, and _Shift_
+  with a click extends from the first. The arrow keys move and select,
+  _Shift_ with them extends, _Ctrl_ with them moves without selecting,
+  _Space_ toggles the row, and _Ctrl+A_ selects every item. _Enter_ or a
+  double-click activates a row.
+- Letters typed together move to the first row whose name starts with
+  them. A pause starts a new word.
+- In a list that lets the person reorder, _Alt+Up_ and _Alt+Down_ move
+  the selected rows. They stay within their section unless the app lets
+  rows cross sections.
+- In a table, a click on a column's title sorts by it and _Shift_ with
+  the click adds it as the next key, and dragging a title's end edge
+  resizes the column.
+- In a tree, _Right_ opens an item, _Left_ closes it, and the star
+  key opens everything below it.
+- A row can show a count at its end, such as the unread messages of a
+  folder. The screen reader says it after the row's name, as in "Inbox,
+  3 unread". A count of 0 shows nothing.
+
+## SECTIONS
+
+A list may group its rows under headers, as Mail does by day. A header
+is not a row: it is not selected, moved or found by typing. The header
+of the section at the top stays there while its rows scroll under it.
+The screen reader reads each section as a group named by its header, and
+a header as a heading with its count.
+
+- A list that folds its sections folds one with _Left_ on its header, or
+  with a click, and opens it with _Right_.
+- A list with a section index shows the sections' short names along its
+  end edge. A press or a drag along it jumps to a section, and the
+  keyboard reaches it as a list of links after the list.
+- _Ctrl+Minus_ shows only the headers, as a grid, in a list that allows
+  it. A header chosen there, and _Ctrl+=_, zoom back in at that section.
+  Pinching waits for the touchpad's gestures.
+
+## SCROLLING
+
+The wheel, the arrow keys, _Page Up_, _Page Down_, _Home_ and _End_
+scroll a list. A notch of the wheel moves three lines of text. A drag
+with a finger, or two fingers on a touchpad, moves the content with
+them, a flick keeps it moving, and it stretches a little at the ends.
+
+The scroll bar's thumb, the pinned header and the section index's
+highlight move with a coasting scroll while the app is busy. An app may
+put marks on the bar, ticks for matches, errors or named places. A click
+on a tick scrolls to it, the label of the place shows beside the thumb
+while it is dragged, and the screen reader gets a menu that counts the
+marks by kind.
+
+An app moves a list or a scroll to a row or an edge with
+*cx.reveal*(name, key) and *cx.scroll_to*(name, edge). Revealing a row
+in a folded section opens the section first.
+
 # SEE ALSO
 
 *dukui*(1), *dukui-commands*(5), *dukui-reserved*(7),

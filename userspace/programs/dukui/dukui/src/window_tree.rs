@@ -32,8 +32,10 @@ mod adapter;
 pub(crate) mod env;
 pub(crate) mod focus;
 mod hit;
+mod lists;
 pub(crate) mod paint;
 pub(crate) mod pass;
+mod scrolls;
 #[cfg(test)]
 mod tests;
 
@@ -85,6 +87,10 @@ pub(crate) struct WindowTree {
     said: Vec<(String, Politeness)>,
     /// What changed of the window's pixels since its last paint.
     damage: Damage,
+    /// Whether lists draw their rows into layers of their own.
+    layered: bool,
+    /// The layers the last paint's lists drew into.
+    scroll_layers: Vec<crate::render::ScrollLayer>,
 }
 
 /// What changed of a window's pixels.
@@ -122,6 +128,8 @@ impl WindowTree {
             #[cfg(feature = "testing")]
             said: Vec::new(),
             damage: Damage::All,
+            layered: false,
+            scroll_layers: Vec::new(),
         }
     }
 
@@ -167,6 +175,22 @@ impl WindowTree {
             self.env.set_access_keys_shown(shown);
             paths.iter().for_each(|path| self.damage_path(path.clone()));
         }
+    }
+
+    /// Has the window's lists draw their rows into layers of their own,
+    /// which the render thread scrolls (`layered`), or into the window's
+    /// scene, as while an overlay is drawn over them.
+    pub(crate) fn set_layered(&mut self, layered: bool) {
+        if layered != self.layered {
+            self.layered = layered;
+            // The lists' rows leave the window's scene, or come back to it.
+            self.damage = Damage::All;
+        }
+    }
+
+    /// The layers the last paint's lists drew into, in paint order.
+    pub(crate) fn take_scroll_layers(&mut self) -> Vec<crate::render::ScrollLayer> {
+        std::mem::take(&mut self.scroll_layers)
     }
 
     /// The environment the widgets read.
@@ -230,11 +254,14 @@ impl WindowTree {
             }
             _ => None,
         };
+        let layers = std::cell::RefCell::new(Vec::new());
         if let Some(root) = &mut self.root {
-            let walk = paint::PaintWalk { env: &self.env, ring };
+            let layers = self.layered.then_some(&layers);
+            let walk = paint::PaintWalk { env: &self.env, ring, layers };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
             clear(root, |dirty| dirty.paint = false);
         }
+        self.scroll_layers = layers.into_inner();
         scene
     }
 
@@ -327,7 +354,7 @@ impl WindowTree {
             for gone in std::mem::replace(&mut self.hover, over.clone()) {
                 if !over.contains(&gone) {
                     let mut sent = Vec::new();
-                    self.deliver_one(&gone, &Event::left(), &mut sent, &mut left.cursor);
+                    self.deliver_one(&gone, None, &Event::left(), &mut sent, &mut left.cursor);
                     left.sent.extend(sent.into_iter().map(|act| (gone.clone(), act)));
                 }
             }
@@ -346,8 +373,16 @@ impl WindowTree {
             return Dispatched::default();
         };
         if action == Action::Focus {
-            // The reader's focus is the keyboard's (section 17.1).
-            self.focus_within(&path);
+            // The reader's focus is the keyboard's (section 17.1): a row of
+            // a list takes none, so the list around it does, and the
+            // action tells the list which row.
+            self.focus_at_or_around(&path);
+        }
+        if action == Action::ScrollIntoView {
+            // The scrolls around the node bring it into sight; the widget
+            // itself has nothing to do.
+            self.reveal(&path);
+            return Dispatched { handled: true, ..Dispatched::default() };
         }
         let chain = above(&path);
         self.deliver(&chain, &Event::Action(action))
@@ -461,6 +496,35 @@ impl WindowTree {
         nodes
     }
 
+    /// The names the screen reader reads for the children of the widget at
+    /// `path`, in the person's language, as typing to find reads a list's
+    /// rows by them. A child the last layout did not place has none.
+    pub(crate) fn child_names(&mut self, path: &[usize]) -> Vec<Option<String>> {
+        let Some(mut node) = self.root.as_mut() else { return Vec::new() };
+        for &index in path {
+            let Some(child) = node.children.get_mut(index) else { return Vec::new() };
+            node = child;
+        }
+        let (numbers, env) = (&mut self.numbers, &self.env);
+        let mut at = path.to_vec();
+        let mut names = Vec::with_capacity(node.children.len());
+        for (index, child) in node.children.iter_mut().enumerate() {
+            let mut nodes = Vec::new();
+            if child.laid.placed {
+                at.push(index);
+                let window = geometry::Transform::identity();
+                access::describe(child, window, &mut at, numbers, &mut nodes);
+                at.pop();
+            }
+            let name = match nodes.as_slice() {
+                [row] => row.node.name().map(|name| env.text(name)),
+                _ => None,
+            };
+            names.push(name);
+        }
+        names
+    }
+
     /// The motions the placed widgets run over and over on the render
     /// thread, with where the part that moves is in the window.
     pub(crate) fn loops(&self) -> Vec<Loop> {
@@ -484,7 +548,15 @@ impl WindowTree {
     /// first time, and then what changed, or none when nothing did.
     pub(crate) fn access(&mut self, title: &str) -> Option<TreeUpdate> {
         let nodes = self.access_nodes();
-        let focus = self.focus.path.as_deref().and_then(|path| focused(&nodes, path));
+        // A widget that is one stop with parts the keyboard moves among,
+        // as a list's rows, has the reader's focus on the part.
+        let focus_path = self.focus.path.as_deref().map(|path| {
+            let mut path = path.to_vec();
+            let widget = self.node(&path).and_then(|node| node.state.as_ref());
+            path.extend(widget.map_or_default(|widget| widget.focused_path()));
+            path
+        });
+        let focus = focus_path.as_deref().and_then(|path| focused(&nodes, path));
         self.adapter.update(&nodes, title, focus, &self.env)
     }
 
@@ -564,16 +636,20 @@ impl WindowTree {
     }
 
     /// Sends `event` to the widgets of `chain` in turn, the first first,
-    /// until one handles it: a pointer's event made the widget's own.
+    /// until one handles it: a pointer's event made the widget's own. Each
+    /// widget after the first learns which of its children the event comes
+    /// up from.
     pub(crate) fn deliver(&mut self, chain: &[Vec<usize>], event: &Event) -> Dispatched {
         let mut dispatched = Dispatched::default();
+        let target = chain.first().cloned().unwrap_or_default();
         for path in chain {
             let event = match event.position().and_then(|point| self.local(path, point)) {
                 Some(local) => event.at(local),
                 None => event.clone(),
             };
             let mut sent = Vec::new();
-            let handled = self.deliver_one(path, &event, &mut sent, &mut dispatched.cursor);
+            let from = target.get(path.len()).copied().filter(|_| target.starts_with(path));
+            let handled = self.deliver_one(path, from, &event, &mut sent, &mut dispatched.cursor);
             dispatched.sent.extend(sent.into_iter().map(|act| (path.clone(), act)));
             if handled == Handled::Yes {
                 dispatched.handled = true;
@@ -583,15 +659,18 @@ impl WindowTree {
         dispatched
     }
 
-    /// Sends `event` to the widget at `path`, and marks what it changed on
-    /// it and every node above it.
+    /// Sends `event` to the widget at `path`, coming up from its child
+    /// `from` where it does, and marks what it changed on it and every
+    /// node above it.
     fn deliver_one(
         &mut self,
         path: &[usize],
+        from: Option<usize>,
         event: &Event,
         sent: &mut Vec<Act>,
         cursor: &mut Option<CursorShape>,
     ) -> Handled {
+        let reduce_motion = self.env.reduce_motion;
         let Some(root) = self.root.as_mut() else { return Handled::No };
         let mut dirty = Dirty::default();
         let handled = {
@@ -607,6 +686,8 @@ impl WindowTree {
                 sent,
                 dirty: &mut dirty,
                 cursor,
+                reduce_motion,
+                from,
             };
             widget.event(&mut cx, event)
         };
@@ -655,7 +736,10 @@ fn focused(nodes: &[AccessNode], path: &[usize]) -> Option<u32> {
         if !path.starts_with(&node.path) {
             return None;
         }
-        focused(&node.children, path).or(Some(node.id))
+        let inner = focused(&node.children, path);
+        // A group around a section shares the list's path, so it holds the
+        // focus only through one of its members.
+        inner.or((!Numbers::is_group(node.id)).then_some(node.id))
     })
 }
 

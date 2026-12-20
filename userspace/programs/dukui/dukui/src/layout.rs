@@ -36,7 +36,11 @@ pub use dukui_render::geometry::{
 };
 pub use grid::{Grid, grid, grid_auto};
 pub(crate) use layers::{Layers, OverlayKind};
-pub use scroll::{Scroll, scroll};
+pub(crate) use scroll::{
+    Bar, Coasting, ScrollOptions, ScrollWidget, TRACK, Told, next_page, paint_bar, pixels, record,
+    rows, thumb_layer,
+};
+pub use scroll::{Edge, Scroll, ScrollPosition, Snap, scroll};
 pub use space::{Align, Anchor, Gap, Space};
 pub use transform::Transform;
 

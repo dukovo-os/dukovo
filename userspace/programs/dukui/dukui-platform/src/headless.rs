@@ -917,6 +917,36 @@ mod tests {
     }
 
     #[test]
+    fn a_test_pushes_the_phases_of_a_scroll_and_whether_it_is_precise() {
+        use crate::{Modifiers, PointerEvent, PointerKind, ScrollPhase};
+
+        let mut platform = Headless::default();
+        let window = platform.open(&options()).unwrap();
+        platform.events();
+        let scroll = |precise, phase| {
+            let kind = PointerKind::Scroll { x: 0.0, y: 2.0, precise, phase };
+            let (x, y, time) = (10.0, 20.0, Duration::from_millis(5));
+            Event::Pointer(PointerEvent {
+                window,
+                kind,
+                x,
+                y,
+                modifiers: Modifiers::default(),
+                time,
+            })
+        };
+        let told = [
+            scroll(true, ScrollPhase::Begin),
+            scroll(true, ScrollPhase::End),
+            scroll(false, ScrollPhase::Update),
+        ];
+        for event in &told {
+            platform.push(event.clone());
+        }
+        assert_eq!(platform.events(), told);
+    }
+
+    #[test]
     fn a_copy_is_told_to_the_app_as_the_kinds_the_clipboard_holds_now() {
         use crate::{Content, Offer};
         let mut platform = Headless::default();

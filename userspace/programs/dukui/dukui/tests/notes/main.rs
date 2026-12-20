@@ -1,16 +1,26 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The Notes model of appendix A.1, run alone with `dukui::testing`.
+//! The Notes app of appendix A.1: its model run alone with `dukui::testing`,
+//! and its window run headless with `TestApp`.
 //!
 //! `store.rs` holds the notes' storage in memory, `library.rs` the model and
-//! its commands. When a test here fails, read `Effects`' `Debug` output
-//! first: it lists what the command asked for.
+//! its commands, `order.rs` where a note sorts and which day it falls under,
+//! `listing.rs` the notes one window lists, and `window.rs` the window and
+//! the app. `window_tests.rs` drives the window as a person does and
+//! `budget.rs` holds the million-note gates. When a test of a command run
+//! alone fails, read `Effects`' `Debug` output first: it lists what the
+//! command asked for.
 
 #![forbid(unsafe_code)]
 
+mod budget;
 mod library;
+mod listing;
+mod order;
 mod store;
+mod window;
+mod window_tests;
 
 use std::future::Future;
 use std::pin::pin;
@@ -38,7 +48,7 @@ fn sample_notes() -> Vec<Note> {
 /// A library that has read `notes` from its store.
 fn loaded_library(notes: Vec<Note>) -> Library {
     let mut library = Library::new(NoteStore::in_memory(notes.clone()));
-    testing::run(&mut library, NoteCommand::Loaded(Ok(notes).into()));
+    testing::run(&mut library, loaded(notes));
     library
 }
 
@@ -49,6 +59,11 @@ fn ready<F: Future>(future: F) -> F::Output {
         Poll::Ready(output) => output,
         Poll::Pending => panic!("the in-memory store waited"),
     }
+}
+
+/// What the library hears when it has read `notes` from disk.
+fn loaded(notes: Vec<Note>) -> NoteCommand {
+    NoteCommand::Loaded(Ok(notes).into())
 }
 
 fn delete(note: NoteId) -> NoteCommand {

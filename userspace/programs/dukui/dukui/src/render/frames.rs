@@ -3,7 +3,8 @@
 
 //! The render thread's frames, over the platform with no screen: motion
 //! drawn while the UI thread is busy, hidden windows, the spare buffer,
-//! and resizes (section 45.7, PR 2f).
+//! and resizes (section 45.7, PR 2f). Other tests hand the frames a real
+//! window built to the [`Rig`] here, to see what the screen shows.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -19,14 +20,15 @@ use dukui_render::painter::Painter;
 use dukui_render::scene::Scene;
 use dukui_render::tiles::Renderer;
 
-use super::Report;
 use super::handover::{Frame, Note};
 use super::thread::{RenderThread, Timelines};
 use super::timeline::Record;
 use super::window::Window;
+use super::{Arrived, Report};
 
 const MS: u64 = 1_000_000;
-const REFRESH: u64 = 16_666_667;
+/// A refresh of a 60 Hz screen.
+pub(crate) const REFRESH: u64 = 16_666_667;
 const CARD: LayerId = LayerId(1);
 const LIST: LayerId = LayerId(2);
 const THUMB: LayerId = LayerId(3);
@@ -51,10 +53,10 @@ fn based(size: (u16, u16)) -> Frame {
 }
 
 /// A window on the platform with no screen, as the render thread keeps it.
-struct Rig {
+pub(crate) struct Rig {
     screen: Headless,
     presenter: Box<dyn Presenter>,
-    window: Window,
+    pub(crate) window: Window,
     id: WindowId,
     timelines: Timelines,
     renderer: Renderer,
@@ -68,7 +70,8 @@ impl Rig {
         Rig::sized(320, 200)
     }
 
-    fn sized(width: u32, height: u32) -> Rig {
+    /// A window of `width` by `height` pixels that has the focus.
+    pub(crate) fn sized(width: u32, height: u32) -> Rig {
         let mut screen = Headless::with_scale(1.0);
         let options = WindowOptions { size: Size { width, height }, ..WindowOptions::default() };
         let id = screen.open(&options).unwrap();
@@ -96,7 +99,7 @@ impl Rig {
     /// Does what falls due up to `now`, each at its time, as the render
     /// thread would; then the screen refreshes at `now` and the window
     /// hears of it.
-    fn step(&mut self, now: u64) {
+    pub(crate) fn step(&mut self, now: u64) {
         let mut at = self.last;
         for _ in 0..64 {
             let Some(due) = self.window.due(at).filter(|due| *due <= now) else { break };
@@ -126,7 +129,8 @@ impl Rig {
         self.reports.extend(reports.into_inner().unwrap());
     }
 
-    fn records(&self) -> Vec<Record> {
+    /// The frames it drew, oldest first.
+    pub(crate) fn records(&self) -> Vec<Record> {
         self.timelines.lock().unwrap()[&self.id].records().copied().collect()
     }
 
@@ -135,7 +139,7 @@ impl Rig {
     }
 
     /// The color of the shown frame's pixel at (`x`, `y`), as 0xAARRGGBB.
-    fn shown_at(&self, x: u32, y: u32) -> u32 {
+    pub(crate) fn shown_at(&self, x: u32, y: u32) -> u32 {
         let shown = self.screen.shown(self.id).unwrap();
         shown.pixels[(y * shown.width + x) as usize]
     }
@@ -183,7 +187,8 @@ fn a_motion_is_drawn_by_the_render_thread_alone_at_each_refresh_until_it_settles
     let records = rig.records();
     let by_itself = records.iter().filter(|record| record.build.is_none()).count();
     assert!((9..=11).contains(&by_itself), "a frame each refresh for 160 ms: {by_itself}");
-    assert_eq!(rig.reports, [Report::Settled(rig.id, vec![(CARD, Property::X)])]);
+    let arrived = vec![Arrived { layer: CARD, property: Property::X, value: 200.0 }];
+    assert_eq!(rig.reports, [Report::Settled { window: rig.id, frame: 0, arrived }]);
     assert_eq!(rig.shown_at(205, 5), 0xff00_00ff, "it arrived");
     let shown: Vec<u64> = records.iter().filter_map(|record| record.presented).collect();
     assert!(
@@ -534,7 +539,8 @@ fn a_motion_that_changes_no_pixel_commits_nothing() {
         rig.step(step * REFRESH);
     }
     assert_eq!(rig.records().len(), 1, "only the UI thread's frame");
-    assert_eq!(rig.reports, [Report::Settled(rig.id, vec![(CARD, Property::X)])]);
+    let arrived = vec![Arrived { layer: CARD, property: Property::X, value: 200.0 }];
+    assert_eq!(rig.reports, [Report::Settled { window: rig.id, frame: 0, arrived }]);
 }
 
 #[test]
@@ -547,4 +553,140 @@ fn a_frame_the_window_cannot_take_fails_once_and_is_not_due_again() {
     assert!(window.work(0, &mut *rig.presenter, &rig.renderer, &tell).is_err());
     assert_eq!(window.due(0), None, "nothing is due until the next frame");
     rig.step(REFRESH);
+}
+
+/// A list's rows striped every 20 rows, so a scroll shows as stripes that
+/// move: dark from row 0 to 20, light from 20 to 40, and so on.
+fn striped(size: (u16, u32)) -> Arc<Scene> {
+    let mut scene = Scene::new(1.0);
+    let all = Rect::new(Point::new(0.0, 0.0), Area::new(f64::from(size.0), f64::from(size.1)));
+    let mut painter = Painter::new(&mut scene, all);
+    for stripe in 0..size.1 / 20 {
+        let gray = if stripe % 2 == 0 { 40 } else { 220 };
+        let rect =
+            Rect::new(Point::new(0.0, f64::from(stripe * 20)), Area::new(f64::from(size.0), 20.0));
+        painter.fill(&rect, Color::rgb8(gray, gray, gray));
+    }
+    Arc::new(scene)
+}
+
+/// Where the thumb's top is down the window: the first row, from the top,
+/// whose pixel at `x` is the thumb's black.
+fn thumb_top(rig: &Rig, x: u32) -> Option<u32> {
+    (0..200).find(|y| rig.shown_at(x, *y) == 0xff00_0000)
+}
+
+#[test]
+fn a_list_s_pinned_header_and_thumb_follow_its_coast_while_the_ui_thread_sends_nothing() {
+    use super::{Follower, Follows, Layering, ScrollLayer, Scrolled};
+
+    let mut rig = Rig::new();
+    let mut layering = Layering::default();
+    let content = striped((300, 4_000));
+    let header = Follower {
+        scene: filled(Color::rgb8(255, 0, 0), (300, 20)),
+        size: (300, 20),
+        x: 0.0,
+        follows: Follows::Pinned { start: 0.0, end: 4_000.0 },
+    };
+    let thumb = Follower {
+        scene: filled(Color::rgb8(0, 0, 0), (10, 20)),
+        size: (10, 20),
+        x: 305.0,
+        follows: Follows::Thumb(Track { start: 0.0, length: 200.0 }),
+    };
+    let list = |scroll: Scrolled| ScrollLayer {
+        serial: 1,
+        at: (0.0, 0.0),
+        size: (300, 200),
+        content: Arc::clone(&content),
+        length: 4_000,
+        recorded: 0..4_000,
+        scroll,
+        headers: vec![header.clone()],
+        thumb: Some(thumb.clone()),
+        marks: Vec::new(),
+        index: None,
+    };
+    let mut frame = based((320, 200));
+    frame.changes = layering.changes(vec![list(Scrolled::Kept)]);
+    rig.window.frame(frame);
+    rig.step(0);
+    assert_eq!(rig.shown_at(10, 5), 0xffff_0000, "the header holds the top");
+    assert_eq!(thumb_top(&rig, 310), Some(0), "the thumb starts at the track's top");
+    // The fingers lift at 3,000 px a second; the UI thread then sends no
+    // frame while the coast runs.
+    let coast = Motion::Coast(Coast::new(0.325));
+    let released =
+        Scrolled::Released { motion: coast, from: None, target: 975.0, velocity: 3_000.0 };
+    let mut flick = Frame::new((320, 200), 1.0, (REFRESH, REFRESH));
+    flick.changes = layering.changes(vec![list(released)]);
+    rig.window.frame(flick);
+    let mut tops = Vec::new();
+    let mut now = REFRESH;
+    for _ in 0..12 {
+        rig.step(now);
+        assert_eq!(rig.shown_at(10, 5), 0xffff_0000, "the header stays pinned at {now}");
+        tops.push(thumb_top(&rig, 310).expect("the thumb shows"));
+        now += REFRESH;
+    }
+    assert!(tops.windows(2).all(|pair| pair[1] >= pair[0]), "the thumb runs down: {tops:?}");
+    assert!(tops.last() > tops.first(), "the thumb moved with the coast: {tops:?}");
+    let built = rig.records().iter().skip(2).filter(|record| record.build.is_some()).count();
+    assert_eq!(built, 0, "the render thread drew the coast alone");
+    // The rows under the header moved: a stripe's edge is no longer where
+    // it was.
+    let rows_moved = (25..200).any(|y| rig.shown_at(10, y) != striped_at(y));
+    assert!(rows_moved, "the rows scrolled under the pinned header");
+}
+
+#[test]
+fn a_stopped_coast_reports_where_the_screen_shows_it_and_the_frame_that_stopped_it() {
+    let mut rig = Rig::new();
+    let scrolling = Scrolling { length: 4_000, recorded: 0..4_000 };
+    let list = Spec { scrolling: Some(scrolling), ..spec((300, 200), striped((300, 4_000))) };
+    let mut frame = based((320, 200));
+    frame.serial = 1;
+    frame.changes.push(Change::Set { layer: LIST, spec: list, changed: None });
+    frame.changes.push(Change::Animate {
+        layer: LIST,
+        property: Property::Scroll,
+        motion: Motion::Coast(Coast::new(0.325)),
+        target: 975.0,
+        velocity: Some(3_000.0),
+    });
+    rig.window.frame(frame);
+    for step in 0..4 {
+        rig.step(step * REFRESH);
+    }
+    assert!(rig.reports.is_empty(), "the coast runs");
+    let mut stop = Frame::new((320, 200), 1.0, (0, 0));
+    stop.serial = 2;
+    stop.changes.push(Change::Animate {
+        layer: LIST,
+        property: Property::Scroll,
+        motion: Motion::Coast(Coast::new(1.0)),
+        target: 0.0,
+        velocity: Some(0.0),
+    });
+    rig.window.frame(stop);
+    rig.step(4 * REFRESH);
+    let [Report::Settled { window, frame: 2, arrived }] = rig.reports.as_slice() else {
+        panic!("the stop arrives at once, after the second frame: {:?}", rig.reports);
+    };
+    assert_eq!(*window, rig.id);
+    let [Arrived { layer: LIST, property: Property::Scroll, value }] = arrived.as_slice() else {
+        panic!("the list's scroll arrived: {arrived:?}");
+    };
+    assert!(*value > 100.0 && *value < 975.0, "short of the coast's end: {value}");
+    let row = value.round() as u32;
+    assert!(
+        (0..200).all(|y| rig.shown_at(10, y) == striped_at(y + row)),
+        "the screen shows the rows from {row}"
+    );
+}
+
+/// The color of row `y` of the striped rows at rest.
+fn striped_at(y: u32) -> u32 {
+    if (y / 20).is_multiple_of(2) { 0xff28_2828 } else { 0xffdc_dcdc }
 }

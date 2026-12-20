@@ -19,13 +19,26 @@ pub enum NoteCommand {
     #[command(returns = NoteId)]
     New,
     /// Deletes notes. Undo puts them back.
+    #[command(standard = Delete)]
     Delete { notes: Keys<NoteId> },
     /// Pins a note to the top of the list, or unpins it.
-    SetPinned { note: NoteId, pinned: bool },
+    SetPinned {
+        note: NoteId,
+        #[value]
+        pinned: bool,
+    },
     /// Sets a note's title.
-    SetTitle { note: NoteId, title: String },
+    SetTitle {
+        note: NoteId,
+        #[value]
+        title: String,
+    },
     /// Sets a note's whole text.
-    SetText { note: NoteId, text: String },
+    SetText {
+        note: NoteId,
+        #[value]
+        text: String,
+    },
     /// Tries again to save the notes whose last save failed.
     #[command(long)]
     SaveAgain,

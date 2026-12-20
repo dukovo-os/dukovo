@@ -16,6 +16,7 @@
 //! the theme file's `[app]` table (windowd-theme(5)); when it reads wrong,
 //! compare the node of its `accessibility` with the tests of this module.
 
+pub(crate) mod badge;
 mod button;
 pub(crate) mod look;
 mod picture;
@@ -33,5 +34,6 @@ pub use button::{Button, button};
 pub use picture::{Picture, image};
 pub use progress::{Bar, progress};
 pub use swatch::{Swatch, swatch};
+pub(crate) use text::WordsKind;
 pub use text::{Mark, Words, text};
 pub use toggle::{Toggle, toggle};

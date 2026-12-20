@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Collections: `list(items, row)`, which shows any number of items by
+//! describing only the rows in view (section 13.1 of the design).
+//!
+//! A list keeps two methods of the component whose view shows it: one
+//! gives the items, the other describes one item's row. The window host
+//! calls `row` for the rows in view and a screen around them, with no call
+//! of `view`, so a list of a million notes costs what its screen of rows
+//! costs. The list's widget keeps where it is scrolled to, its rows'
+//! heights, the keyboard's row and its sections' folds; the app keeps the
+//! [`Selection`], which each click and key changes by a [`SelectionChange`].
+
+mod entries;
+mod find;
+mod grid;
+mod heights;
+mod index;
+mod input;
+mod list;
+mod marks;
+mod moves;
+mod options;
+mod paint;
+mod reveal;
+mod row;
+mod selection;
+mod source;
+mod table;
+mod tree;
+mod visible;
+mod widget;
+
+#[cfg(all(test, feature = "testing"))]
+mod badge_tests;
+#[cfg(all(test, feature = "testing"))]
+mod sorted_tests;
+#[cfg(all(test, feature = "testing"))]
+mod tests;
+
+pub(crate) use entries::Entry;
+pub(crate) use find::Found;
+pub use grid::{GridList, grid_list};
+pub(crate) use list::{Filled, ListKind};
+pub use list::{List, list};
+pub use marks::{MarkKind, ScrollMark};
+pub use moves::{Move, Place};
+pub(crate) use row::RowKind;
+pub use selection::{Selection, SelectionChange};
+pub use source::{Activate, IntoItems, IntoSections, Items, ItemsMethod, SectionsMethod};
+pub(crate) use table::list_of as table_list;
+pub use table::{
+    ColumnLayout, MOST_SORTS, Sort, Sorts, Table, TableColumn, table, table_column, table_copy,
+};
+pub use tree::{ChildrenMethod, IntoTreeChildren, Tree, TreeAnswer, TreeChildren, tree};
+pub use visible::Visible;
+pub(crate) use widget::{EntryKey, ListWidget};

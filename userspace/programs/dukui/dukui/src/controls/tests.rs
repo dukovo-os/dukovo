@@ -488,11 +488,103 @@ fn a_region_s_new_control_size_or_scheme_reaches_the_controls_in_it() {
 }
 
 #[test]
-fn a_badge_s_count_is_the_button_s_description() {
-    let mut window = shown(&col![button(Cmd::Save).badge(12), button(Cmd::Save)]);
+fn a_badge_s_count_is_read_as_unread_or_as_its_label_in_the_button_s_description() {
+    let waiting = button(Cmd::Save).badge(2).badge_label(Text::verbatim("2 waiting"));
+    let view = col![button(Cmd::Save).badge(12), waiting, button(Cmd::Save).badge(0)];
+    let mut window = shown(&view);
     let found = nodes(&mut window);
-    assert_eq!(found[0].node.description(), Some(&Text::data("12")));
-    assert_eq!(found[1].node.description(), None);
+    assert_eq!(
+        found[0].node.description(),
+        Some(&Text::message("dukui-badge-unread").arg("count", 12_u32))
+    );
+    assert_eq!(found[1].node.description(), Some(&Text::verbatim("2 waiting")));
+    assert_eq!(found[2].node.description(), None, "a count of 0 reads nothing");
+    let plain = shown(&col![button(Cmd::Save)]);
+    assert_eq!(place(&window, &[2]).width(), place(&plain, &[0]).width(), "and shows nothing");
+}
+
+#[test]
+#[should_panic(expected = "`.badge_label` is for a button that `.badge` came before")]
+fn a_button_s_badge_label_with_no_badge_before_it_is_a_bug() {
+    let _ = button::<Cmd, Cmd>(Cmd::Save).badge_label(Text::verbatim("2 waiting"));
+}
+
+#[test]
+fn a_badge_on_an_element_is_a_pill_at_its_end_edge_and_a_count_of_zero_shows_nothing() {
+    let view = |count| col![text(Text::verbatim("Inbox")).badge(count)];
+    let drawn = |count, direction: Direction| {
+        let mut env = env();
+        env.direction = direction;
+        let mut window = shown_in(env, &view(count), 120.0, 40.0);
+        (place(&window, &[0]), pixels(&mut window, 120, 40))
+    };
+    let fill = token(Resolved::built_in(), "badge.fill");
+    let ground = token(Resolved::built_in(), "background");
+    let (counted, at_end) = drawn(3, Direction::LeftToRight);
+    let (empty, none) = drawn(0, Direction::LeftToRight);
+    let y = counted.center().y as u16;
+    assert!(
+        counted.width() >= empty.width() + 21.0,
+        "the count keeps the room of a pill and a gap"
+    );
+    assert_eq!(
+        pixel(&at_end, 120, (counted.right() - 3.0) as u16, y),
+        fill,
+        "the pill is at the end"
+    );
+    assert_eq!(
+        pixel(&none, 120, (counted.right() - 3.0) as u16, y),
+        ground,
+        "a count of 0 draws none"
+    );
+    let (counted, at_start) = drawn(3, Direction::RightToLeft);
+    assert_eq!(
+        pixel(&at_start, 120, (counted.left() + 3.0) as u16, y),
+        fill,
+        "and at the left in a right-to-left region"
+    );
+}
+
+#[test]
+fn a_badge_s_count_is_the_words_a_row_that_holds_it_ends_its_description_with() {
+    let mut window = shown(&col![
+        row![text(Text::verbatim("Inbox")).badge(3)].read_as_one(),
+        row![text(Text::verbatim("Outbox")).badge(2).badge_label(Text::verbatim("2 waiting"))]
+            .read_as_one(),
+        row![text(Text::verbatim("Drafts")).badge(0)].read_as_one(),
+    ]);
+    let found = nodes(&mut window);
+    let described: Vec<_> = found
+        .iter()
+        .filter(|found| found.node.role() == Some(Role::Group))
+        .map(|found| (found.node.parts().to_vec(), found.node.description().cloned()))
+        .collect();
+    assert_eq!(
+        described,
+        [
+            (
+                vec![Text::verbatim("Inbox")],
+                Some(Text::message("dukui-badge-unread").arg("count", 3_u32))
+            ),
+            (vec![Text::verbatim("Outbox")], Some(Text::verbatim("2 waiting"))),
+            (vec![Text::verbatim("Drafts")], None),
+        ],
+        "the name stays the row's text, and a count of 0 says nothing"
+    );
+}
+
+#[test]
+fn a_badge_outside_a_row_is_read_as_a_label_of_its_own() {
+    let mut window = shown(&col![text(Text::verbatim("Inbox")).badge(3)]);
+    let found = nodes(&mut window);
+    let badges: Vec<_> = found.iter().filter_map(|found| found.node.badge_words()).collect();
+    assert_eq!(badges, [&Text::message("dukui-badge-unread").arg("count", 3_u32)]);
+}
+
+#[test]
+#[should_panic(expected = "`.badge_label` is for an element that `.badge` came before")]
+fn a_badge_label_with_no_badge_before_it_is_a_bug() {
+    let _: E = text(Text::verbatim("Inbox")).badge_label(Text::verbatim("waiting"));
 }
 
 #[test]

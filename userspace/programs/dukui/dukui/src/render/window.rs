@@ -20,7 +20,7 @@ use super::handover::Frame;
 use super::pacing::Pacing;
 use super::thread::Timelines;
 use super::timeline::{Record, Timeline};
-use super::{FrameWorkers, Report};
+use super::{Arrived, FrameWorkers, Report};
 
 /// How long a hidden window keeps its layers, picture and spare buffer.
 const KEPT_HIDDEN: u64 = 30_000_000_000;
@@ -75,6 +75,8 @@ pub(crate) struct Window {
     /// The clock its work is timed by: the monotonic clock, but in tests
     /// that step time themselves.
     clock: fn() -> u64,
+    /// The number of the newest frame of the UI thread's it took.
+    taken: u64,
 }
 
 impl Window {
@@ -102,6 +104,7 @@ impl Window {
             scale: 1.0,
             timelines,
             clock: sysapi::time::monotonic_ns,
+            taken: 0,
         }
     }
 
@@ -397,8 +400,17 @@ impl Window {
             for change in frame.changes.iter().cloned() {
                 composer.apply(change, shows);
             }
+            self.taken = frame.serial;
         }
         let sampled = composer.sample(shows);
+        let arrived: Vec<Arrived> = sampled
+            .arrived
+            .iter()
+            .filter_map(|&(layer, property)| {
+                let value = composer.value(layer, property)?;
+                Some(Arrived { layer, property, value })
+            })
+            .collect();
         let mut damage = sampled.damage;
         let configure = frame.as_ref().and_then(|frame| frame.configure);
         let committed = !damage.is_empty() || configure.is_some();
@@ -465,8 +477,8 @@ impl Window {
         }
         self.moving = !sampled.settled;
         self.planned = self.moving.then(|| self.pacing.render_frame(now + took, self.drawn_for));
-        if !sampled.arrived.is_empty() {
-            tell(Report::Settled(self.id, sampled.arrived));
+        if !arrived.is_empty() {
+            tell(Report::Settled { window: self.id, frame: self.taken, arrived });
         }
         if !sampled.wants.is_empty() {
             tell(Report::Wants(self.id, sampled.wants));

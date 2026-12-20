@@ -82,6 +82,13 @@ pub(crate) struct WordsKind {
     marks: Vec<(Range<usize>, Mark)>,
 }
 
+impl WordsKind {
+    /// The words the text shows.
+    pub(crate) fn words(&self) -> &Text {
+        &self.text
+    }
+}
+
 /// A text, as `text(t)` makes it: set its role and how it is cut with the
 /// methods, then use it as an element.
 #[derive(Clone, Debug, PartialEq)]

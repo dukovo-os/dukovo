@@ -14,6 +14,7 @@
 pub use crate::layout::{Align, Length, Space, grid, grid_auto, layout, scroll, spacer};
 pub use crate::{
     App, Carried, CommandArg, CommandState, Commands, Component, Cx, Declare, Element, IntoElement,
-    Keys, Model, ModelCx, QueryValue, Reason, Shared, Text, button, button_row, col, icon, image,
-    part, progress, prompts, queries, row, split, stack, swatch, t, text, toggle, wrap,
+    Keys, Model, ModelCx, QueryValue, Reason, Selection, SelectionChange, Shared, Sorted, Text,
+    TreeChildren, button, button_row, col, grid_list, icon, image, list, part, progress, prompts,
+    queries, row, split, stack, swatch, t, table, table_column, text, toggle, tree, wrap,
 };

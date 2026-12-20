@@ -7,6 +7,7 @@
 //! (sections 35.4 and 38.2).
 
 mod handover;
+mod layers;
 pub(crate) mod pacing;
 mod thread;
 mod timeline;
@@ -20,6 +21,7 @@ pub use dukui_render::stroke::{Cap, Join, StrokeStyle};
 pub use timeline::Record;
 
 pub(crate) use handover::{Frame, Note};
+pub(crate) use layers::{Follower, Follows, Layering, ScrollLayer, Scrolled};
 pub(crate) use thread::RenderThread;
 
 use dukui_platform::WindowId;
@@ -27,12 +29,14 @@ use dukui_render::layer::{LayerId, Property};
 use dukui_render::tiles::TileWorkers;
 
 /// What the render thread tells the UI thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Report {
-    /// These motions of the window's layers arrived, each named by its
-    /// layer and property, so the app's commands for settled motions are
-    /// sent (section 19).
-    Settled(WindowId, Vec<(LayerId, Property)>),
+    /// These motions of the window's layers arrived, so the app's commands
+    /// for settled motions are sent (section 19) and a scroll rests where
+    /// the render thread stopped it. `frame` is the newest of the UI
+    /// thread's frames the render thread had taken then, which tells a
+    /// motion that arrived from one a later frame started.
+    Settled { window: WindowId, frame: u64, arrived: Vec<Arrived> },
     /// Scroll layers of the window want the content rows named, which
     /// their scenes lack (section 35.4).
     Wants(WindowId, Vec<(LayerId, Range<u32>)>),
@@ -44,6 +48,15 @@ pub(crate) enum Report {
     Failed(Option<WindowId>, String),
     /// The window server is gone: the render thread ended.
     Gone,
+}
+
+/// A motion of a layer that arrived: the layer, its property, and the
+/// value it came to rest at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Arrived {
+    pub(crate) layer: LayerId,
+    pub(crate) property: Property,
+    pub(crate) value: f64,
 }
 
 /// A frame's tiles drawn by the calling thread and the CPU pool's
@@ -58,7 +71,7 @@ impl TileWorkers for FrameWorkers {
 }
 
 #[cfg(test)]
-mod frames;
+pub(crate) mod frames;
 
 #[cfg(test)]
 mod tests {

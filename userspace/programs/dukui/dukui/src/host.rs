@@ -29,9 +29,14 @@
 
 mod input;
 mod keys;
+#[cfg(test)]
+mod list_coast_tests;
+mod lists;
 mod look;
 mod palette;
 mod plan;
+#[cfg(test)]
+mod scroll_tests;
 mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -62,7 +67,7 @@ use crate::ids::InstanceId;
 use crate::log;
 #[cfg(feature = "testing")]
 use crate::render::Record;
-use crate::render::{Frame, Note, RenderThread, Report};
+use crate::render::{Frame, Layering, Note, RenderThread, Report};
 use crate::runtime::Runtime;
 use crate::window_tree::WindowTree;
 #[cfg(feature = "testing")]
@@ -88,6 +93,14 @@ pub(crate) struct WindowHost<P: Platform> {
     /// The commands the view holds, each with what its `command_state`
     /// answered when last asked.
     states: Rc<Vec<(Act, CommandState)>>,
+    /// What the render thread holds of the lists' layers.
+    layering: Layering,
+    /// Whether the window's lists draw into layers of their own, which the
+    /// render thread composes.
+    layered: bool,
+    /// The selections typing to find made in the window's lists, each with
+    /// its list's path, which the next layout sends.
+    found: Vec<(Vec<usize>, Act)>,
     look: Look,
     shared: Shared,
     /// The window's size in points and its scale, as last configured.
@@ -136,6 +149,10 @@ pub(crate) struct WindowHost<P: Platform> {
     /// built, by which `TestApp` times it.
     #[cfg(feature = "testing")]
     last_frame: Option<(Arc<Scene>, (u64, u64))>,
+    /// The frames handed over, while a test keeps them to hand to a render
+    /// thread of its own.
+    #[cfg(test)]
+    handed: Option<Vec<Frame>>,
     /// The sounds and haptics the app asked for, in order, which
     /// `TestApp` reads.
     #[cfg(feature = "testing")]
@@ -187,6 +204,9 @@ impl<P: Platform> WindowHost<P> {
             tree,
             view: None,
             states: Rc::default(),
+            layering: Layering::default(),
+            layered: true,
+            found: Vec::new(),
             look,
             shared,
             size,
@@ -213,6 +233,8 @@ impl<P: Platform> WindowHost<P> {
             direction: None,
             #[cfg(feature = "testing")]
             last_frame: None,
+            #[cfg(test)]
+            handed: None,
             #[cfg(feature = "testing")]
             feedback: Vec::new(),
         };
@@ -267,6 +289,10 @@ impl<P: Platform> WindowHost<P> {
             self.show_view(ran);
         }
         let now = (self.clock)();
+        // A list or a scroll the render thread moves is followed at each
+        // frame, which lays it out again where the motion has it.
+        self.tree.follow_lists(now);
+        self.tree.follow_scrolls(now);
         if self.due.is_none() && self.wants_frame() {
             self.planner.heard(&self.render.timeline(self.id));
             self.due = Some(self.planner.start(now));
@@ -426,6 +452,14 @@ impl<P: Platform> WindowHost<P> {
     /// The commands are asked only when a component was viewed or a
     /// batch `ran` something, as nothing else changes their answers.
     fn show_view(&mut self, ran: bool) {
+        self.show_rebuilt(ran);
+        self.reveal_rows();
+        self.scroll_named();
+    }
+
+    /// Shows the views the batch rebuilt, if any, with what they ask
+    /// of the window.
+    fn show_rebuilt(&mut self, ran: bool) {
         self.propose_shortcuts();
         // The speakers and the haptic actuators play these from Phases 32
         // and 31; until then a test is the only one that reads them.
@@ -449,7 +483,8 @@ impl<P: Platform> WindowHost<P> {
         }
         self.states = Rc::new(states);
         self.tree.set_command_states(answers(&self.states));
-        let view = self.frame(&app);
+        let framed = self.frame(&app);
+        let view = self.fill_lists(&framed, true);
         self.tree.show(&view);
         self.keys.access_due = true;
         let first = self.view.is_none();
@@ -473,9 +508,25 @@ impl<P: Platform> WindowHost<P> {
     fn lay_out(&mut self) {
         let text_size = self.tree.env().text_size;
         let logical = |points: u32| f64::from(points) / text_size;
-        let relaid = self
-            .tree
-            .layout(geometry::Size::new(logical(self.size.width), logical(self.size.height)));
+        let size = geometry::Size::new(logical(self.size.width), logical(self.size.height));
+        self.find_in_lists();
+        let mut relaid = self.tree.layout(size);
+        // Lists scrolled to rows they lack are filled and laid out again,
+        // and the commands they send run, before the frame shows.
+        for _ in 0..lists::REFILLS {
+            if self.tree.lists_ask()
+                && let Some(view) = self.view.clone()
+            {
+                let filled = self.fill_lists(&view, false);
+                self.tree.show(&filled);
+                self.view = Some(filled);
+            }
+            self.send_list_commands();
+            if !self.tree.needs_layout() {
+                break;
+            }
+            relaid |= self.tree.layout(size);
+        }
         // What shows may have changed, and access keys go only to the
         // buttons that show.
         if (relaid || std::mem::take(&mut self.keys.access_due))
@@ -524,7 +575,11 @@ impl<P: Platform> WindowHost<P> {
             }
             damage
         });
+        // An overlay draws over the window's scene, so the lists under it
+        // draw there too while it is open.
+        self.tree.set_layered(self.layered && !self.overlay_open());
         let scene = Arc::new(self.tree.paint());
+        let changes = self.layering.changes(self.tree.take_scroll_layers());
         let end = (self.clock)();
         #[cfg(feature = "testing")]
         {
@@ -532,8 +587,14 @@ impl<P: Platform> WindowHost<P> {
         }
         let mut frame = Frame::new((width, height), self.scale, (start, end));
         frame.base = Some((scene, damage));
+        frame.changes = changes;
         frame.configure = self.configure.take();
         frame.input = self.input.take();
+        frame.serial = self.layering.frame();
+        #[cfg(test)]
+        if let Some(handed) = &mut self.handed {
+            handed.push(frame.clone());
+        }
         self.resized = false;
         self.render.put(self.id, frame);
         self.planner.built((start, end));
@@ -555,7 +616,8 @@ impl<P: Platform> WindowHost<P> {
 
     /// Reads what the render thread reported.
     fn read_reports(&mut self) -> Result<(), PlatformError> {
-        for report in mem::take(&mut *lock(&self.reports)) {
+        let reports = mem::take(&mut *lock(&self.reports));
+        for report in reports {
             match report {
                 Report::Gone => return Err(PlatformError::Gone),
                 Report::Failed(None, why) => {
@@ -566,10 +628,18 @@ impl<P: Platform> WindowHost<P> {
                 Report::Failed(Some(_), why) => {
                     log::info(format_args!("the window's frame could not be drawn: {why}"));
                 }
-                // The window's frames carry no layers of their own, whose
-                // motions settle or whose rows a scroll asks for, and no
-                // hidden window waits on its spare buffer.
-                Report::Settled(..) | Report::Wants(..) | Report::Spare(..) => {}
+                Report::Settled { frame, arrived, .. } => {
+                    for arrived in arrived {
+                        self.scroll_settled(arrived, frame);
+                    }
+                }
+                Report::Wants(_, wanted) => {
+                    for (layer, _) in wanted {
+                        self.scroll_wants(layer);
+                    }
+                }
+                // No hidden window waits on its spare buffer.
+                Report::Spare(..) => {}
             }
         }
         Ok(())
@@ -627,6 +697,13 @@ impl<P: Platform> WindowHost<P> {
     /// The window's widgets, as last laid out.
     pub(crate) fn tree(&self) -> &WindowTree {
         &self.tree
+    }
+
+    /// The window's tree, for a test that reads what it would tell the
+    /// screen reader.
+    #[cfg(feature = "testing")]
+    pub(crate) fn tree_mut(&mut self) -> &mut WindowTree {
+        &mut self.tree
     }
 
     /// The window's view as last shown, whose paths are the tree's.

@@ -6,6 +6,7 @@
 
 use super::{run, run_as, run_at, with_workers};
 use crate::element::test_kind::boxed;
+use crate::layout::Edge;
 use crate::pool::workers;
 use crate::{
     Attributes, CommandState, Commands, Component, Cx, DateTime, Element, Model, ModelCommands,
@@ -117,6 +118,8 @@ impl Component for Inspector {
                 cx.focus("title");
                 cx.reveal("notes", 7_u64);
                 cx.reveal("notes", 9_u64);
+                cx.scroll_to("pane", Edge::Bottom);
+                cx.scroll_to("pane", Edge::Top);
                 cx.progress(0.25, Text::message("growing"));
             }
             InspectorCommand::Search(words) => {
@@ -173,6 +176,8 @@ fn a_component_gives_what_it_sent_and_asked_of_the_window() {
     assert_eq!(effects.focus::<&str>(), Some("title"));
     assert_eq!(effects.focus::<u64>(), None);
     assert_eq!(effects.reveals::<u64>(), [7, 9]);
+    assert_eq!(effects.scrolls_to::<&str>(), [("pane", Edge::Bottom), ("pane", Edge::Top)]);
+    assert!(effects.scrolls_to::<u64>().is_empty());
     assert_eq!(effects.progress().len(), 1);
     assert_eq!(effects.progress()[0].fraction(), Some(0.25));
     assert_eq!(inspector.draft.get().words, 0, "what it sends is recorded, not run");

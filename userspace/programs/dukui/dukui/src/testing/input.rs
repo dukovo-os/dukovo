@@ -14,7 +14,7 @@ use std::ops::BitOr;
 use std::time::Duration;
 
 use dukui_platform::keys::us_latin;
-use dukui_platform::{Button, Event, Key, KeyEvent, Named, PointerEvent, PointerKind};
+use dukui_platform::{Button, Event, Key, KeyEvent, Named, PointerEvent, PointerKind, ScrollPhase};
 
 use super::TestApp;
 use super::keyboard::{self, Layout};
@@ -230,7 +230,8 @@ impl TestApp {
         let text_size = self.text_size();
         let (x, y) = (by.x * text_size, by.y * text_size);
         self.pointer(PointerKind::Move, at, Modifiers::NONE);
-        self.pointer(PointerKind::Scroll { x, y, steps: false }, at, Modifiers::NONE);
+        let phase = ScrollPhase::Update;
+        self.pointer(PointerKind::Scroll { x, y, precise: true, phase }, at, Modifiers::NONE);
         self.show();
     }
 
@@ -285,13 +286,22 @@ impl TestApp {
 
     /// Sends the key of `chord` down and up, with the modifiers held.
     fn send_chord(&mut self, chord: Chord) {
+        self.send_held(chord, 0);
+    }
+
+    /// Sends the key of `chord` down, `repeats` times repeated at the
+    /// person's repeat rate while it is held, and up.
+    fn send_held(&mut self, chord: Chord, repeats: usize) {
         self.start();
         let time = self.input_time();
         let layout = self.layout;
         let engine = self.engine_mut();
         let window = engine.window;
         let Pressed { key, text, code, latin } = pressed(chord.key, chord.text, layout);
-        for pressed in [true, false] {
+        let phases = std::iter::once((true, false))
+            .chain(std::iter::repeat_n((true, true), repeats))
+            .chain([(false, false)]);
+        for (pressed, repeat) in phases {
             let key = KeyEvent {
                 window,
                 key: key.clone(),
@@ -299,12 +309,25 @@ impl TestApp {
                 text: if pressed { text.clone() } else { None },
                 latin,
                 pressed,
-                repeat: false,
+                repeat,
                 modifiers: chord.modifiers,
                 time,
             };
             engine.host.platform_mut().push(Event::Key(key));
         }
+    }
+
+    /// Holds the chord `keys` down for `repeats` repeats of it, then lets
+    /// it go, as a person holds a key.
+    ///
+    /// # Panics
+    ///
+    /// When `keys` is not one chord.
+    #[cfg(test)]
+    pub(crate) fn hold(&mut self, keys: &str, repeats: usize) {
+        let Some(chord) = chord(keys) else { panic!("{keys:?} names no key") };
+        self.send_held(chord, repeats);
+        self.show();
     }
 
     /// Has a finger tap the element of `role` named `name`, at its
@@ -327,6 +350,66 @@ impl TestApp {
             let time = self.input_time();
             self.engine_mut().host.touch(at, down, time);
         }
+        self.show();
+    }
+
+    /// Presses the primary button at `from`, in points, moves the pointer
+    /// `by` logical pixels with the button down, and lets it go, as a
+    /// person drags a column's edge.
+    pub fn drag(&mut self, from: (f64, f64), by: Vector) {
+        let text_size = self.text_size();
+        let to = (from.0 + by.x * text_size, from.1 + by.y * text_size);
+        let held = Modifiers::NONE;
+        self.pointer(PointerKind::Move, from, held);
+        self.pointer(PointerKind::Button { button: Button::Primary, pressed: true }, from, held);
+        self.pointer(PointerKind::Move, to, held);
+        self.pointer(PointerKind::Button { button: Button::Primary, pressed: false }, to, held);
+        self.show();
+    }
+
+    /// Presses the primary button at `at`, in points, and holds it down,
+    /// for a drag a test follows with [`TestApp::drag_to`] and
+    /// [`TestApp::release_at`].
+    #[cfg(test)]
+    pub(crate) fn press_at(&mut self, at: (f64, f64)) {
+        self.pointer(PointerKind::Move, at, Modifiers::NONE);
+        self.pointer(
+            PointerKind::Button { button: Button::Primary, pressed: true },
+            at,
+            Modifiers::NONE,
+        );
+        self.show();
+    }
+
+    /// Moves the pointer to `at`, in points, with the button held.
+    #[cfg(test)]
+    pub(crate) fn drag_to(&mut self, at: (f64, f64)) {
+        self.pointer(PointerKind::Move, at, Modifiers::NONE);
+        self.show();
+    }
+
+    /// Presses the secondary button at `at`, in points, and lets it go.
+    #[cfg(test)]
+    pub(crate) fn right_click_at(&mut self, at: (f64, f64)) {
+        self.press_button(at, Button::Secondary, Modifiers::NONE);
+    }
+
+    /// Has the pointer leave the window from `at`, in points, with the
+    /// button held, as it does when something takes it mid-press.
+    #[cfg(test)]
+    pub(crate) fn leave_at(&mut self, at: (f64, f64)) {
+        self.pointer(PointerKind::Leave, at, Modifiers::NONE);
+        self.show();
+    }
+
+    /// Lets the primary button go at `at`, in points.
+    #[cfg(test)]
+    pub(crate) fn release_at(&mut self, at: (f64, f64)) {
+        self.pointer(
+            PointerKind::Button { button: Button::Primary, pressed: false },
+            at,
+            Modifiers::NONE,
+        );
         self.show();
     }
 

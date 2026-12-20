@@ -221,6 +221,11 @@ impl<P: Platform> WindowHost<P> {
         layer::framed(app, self.palette.open.as_ref().map(|open| self.overlay_node(open)))
     }
 
+    /// Whether an overlay is open over the app's view.
+    pub(super) fn overlay_open(&self) -> bool {
+        self.palette.open.is_some()
+    }
+
     /// The app's own view, which the stack holds first.
     pub(super) fn app_view(&self) -> Option<Rc<Node>> {
         self.view.as_ref()?.children.first().cloned()

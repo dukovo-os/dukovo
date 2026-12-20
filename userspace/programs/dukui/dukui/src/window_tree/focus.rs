@@ -107,6 +107,8 @@ impl WindowTree {
         self.focus.path.clone_from(&path);
         if let Some(path) = &path {
             self.remember(path);
+            // What takes the focus scrolls into sight (section 11.6).
+            self.reveal(path);
         }
         self.repaint_focus();
         Some(Moved { from, to: path })
@@ -120,9 +122,11 @@ impl WindowTree {
         let target = match step {
             Step::Next | Step::Previous => {
                 let stops = self.stops();
+                // The innermost stop that holds the focus: a list's links
+                // are stops inside the list's own.
                 let at =
                     self.focus.path.as_deref().and_then(|path| {
-                        stops.iter().position(|stop| path.starts_with(&stop.whole))
+                        stops.iter().rposition(|stop| path.starts_with(&stop.whole))
                     });
                 let count = stops.len();
                 let next = match (at, step) {
@@ -250,6 +254,25 @@ impl WindowTree {
     /// the first stop within it, as `cx.focus` does: an element that holds
     /// none leaves the focus where it was.
     pub(crate) fn focus_within(&mut self, path: &[usize]) -> Option<Moved> {
+        let found = self.stop_within(path)?;
+        self.set_focus(Some(found))
+    }
+
+    /// Gives the focus to the first stop within the element at `path`, or
+    /// else to the nearest widget around it that takes the focus, as the
+    /// screen reader's focus on a list's row gives it to the list.
+    pub(crate) fn focus_at_or_around(&mut self, path: &[usize]) -> Option<Moved> {
+        let found = self.stop_within(path).or_else(|| {
+            (0..path.len()).rev().map(|end| &path[..end]).find_map(|around| {
+                let node = self.retained(around)?;
+                (focusable(node) == Focus::Stop).then(|| around.to_vec())
+            })
+        })?;
+        self.set_focus(Some(found))
+    }
+
+    /// The first stop within the element at `path`, itself first.
+    fn stop_within(&self, path: &[usize]) -> Option<Vec<usize>> {
         let node = node_at(self.root.as_ref()?, path)?;
         let mut found = None;
         walk(node, &mut path.to_vec(), &mut |node, at| {
@@ -257,7 +280,7 @@ impl WindowTree {
                 found = Some(at.to_vec());
             }
         });
-        self.set_focus(Some(found?))
+        found
     }
 
     fn retained(&self, path: &[usize]) -> Option<&Retained> {
@@ -361,7 +384,7 @@ pub(crate) fn node_at<'a>(root: &'a Retained, path: &[usize]) -> Option<&'a Reta
     Some(node)
 }
 
-fn find_serial(node: &Retained, serial: u64) -> Option<Vec<usize>> {
+pub(super) fn find_serial(node: &Retained, serial: u64) -> Option<Vec<usize>> {
     if node.serial == serial {
         return node.laid.placed.then(Vec::new);
     }

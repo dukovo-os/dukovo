@@ -1,0 +1,41 @@
+format = 1
+prefix = "notes-window"
+owner = "component"
+uses = ["note"]
+
+[commands.new]
+standard = "New"
+description = "Makes a new note and opens it in this window."
+
+[commands.open]
+flags = ["view"]
+description = "Opens a note in this window."
+args = [{ name = "note", type = "note-id" }]
+value = "note"
+
+[commands.set-search]
+flags = ["view"]
+description = "Lists only the notes whose title or text holds this text."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.set-order]
+flags = ["view"]
+description = "Lists the notes in this order."
+args = [{ name = "value", type = "note-order" }]
+value = "value"
+
+[internal.created]
+args = [{ name = "value", type = "result", of = "note-id" }]
+value = "value"
+
+[internal.select]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.notes-changed]
+args = [{ name = "value", type = "changed", of = "note-id" }]
+value = "value"
+
+[types.note-order]
+variants = ["changed", "title"]

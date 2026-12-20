@@ -476,6 +476,19 @@ impl TestApp {
         self.settle();
     }
 
+    /// The layers the window's lists draw into, painted as the next
+    /// frame would paint them, for a test of what the render thread is
+    /// given.
+    #[cfg(test)]
+    pub(crate) fn scroll_layers(&mut self) -> Vec<crate::render::ScrollLayer> {
+        self.show();
+        let tree = self.engine_mut().host.tree_mut();
+        tree.set_layered(true);
+        // The scene is the window's; the test reads only the layers.
+        drop(tree.paint());
+        tree.take_scroll_layers()
+    }
+
     /// The running app.
     pub(super) fn engine_mut(&mut self) -> &mut Engine {
         self.engine.as_mut().expect("the test app has started")

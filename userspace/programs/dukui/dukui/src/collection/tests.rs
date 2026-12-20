@@ -1,0 +1,997 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A list in a window, as the person uses it: the rows it describes, the
+//! clicks and keys that select and activate, pruning, the screen reader's
+//! view of it, sections, folding, reordering and typing to find.
+
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
+
+use super::{List, Move, Place, Selection, SelectionChange, Visible, list};
+use crate::access::{Action, Role};
+use crate::controls::button;
+use crate::element::{Element, IntoElement};
+use crate::key::ElementKey;
+use crate::layout::Vector;
+use crate::testing::{Modifiers, TestApp};
+use crate::{Attributes, Commands, Component, Cx, Keys, Text, col, text};
+
+thread_local! {
+    /// How many rows the notes' `row` method described.
+    static ROWS: Cell<usize> = const { Cell::new(0) };
+    /// How many times the notes' `view` ran.
+    static VIEWS: Cell<usize> = const { Cell::new(0) };
+    /// What the notes held at their last view and run.
+    static HELD: RefCell<Held> = RefCell::new(Held::default());
+}
+
+/// What the notes component held, as a test reads it.
+#[derive(Clone, Debug, Default)]
+struct Held {
+    selected: Vec<u32>,
+    opened: Vec<u32>,
+    opened_in: Vec<(u8, u32)>,
+    moved: Vec<Move<u32, u8>>,
+    folded: Vec<u8>,
+    seen: Vec<Visible<u32>>,
+    near_end: usize,
+    /// The pane the activated notes open in.
+    pane: u8,
+}
+
+fn held() -> Held {
+    HELD.with_borrow(Held::clone)
+}
+
+fn rows_described() -> usize {
+    ROWS.with(Cell::take)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Note {
+    Select(SelectionChange<u32>),
+    Open(u32),
+    OpenIn(u8, u32),
+    SetPane(u8),
+    Hide(u32),
+    Moved(Move<u32, u8>),
+    Folded(Keys<u8>),
+    Seen(Visible<u32>),
+    NearEnd,
+    Reveal(u32),
+    SelectAll,
+    /// Adds the note after the last.
+    Add,
+}
+
+impl Commands for Note {
+    fn id(&self) -> &'static str {
+        match self {
+            Note::Select(_) => "note.select",
+            Note::Open(_) => "note.open",
+            Note::OpenIn(..) => "note.open-in",
+            Note::SetPane(_) => "note.set-pane",
+            Note::Hide(_) => "note.hide",
+            Note::Moved(_) => "note.moved",
+            Note::Folded(_) => "note.folded",
+            Note::Seen(_) => "note.seen",
+            Note::NearEnd => "note.near-end",
+            Note::Reveal(_) => "note.reveal",
+            Note::SelectAll => "note.select-all",
+            Note::Add => "note.add",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            // The button above the list runs it with Space too, where the
+            // list leaves Space to the window.
+            Note::SetPane(_) => Attributes::new().shortcuts(&["Space"]),
+            _ => Attributes::new().internal(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        // The button above the list is named by its command.
+        matches!(self, Note::SetPane(_)).then(|| Text::verbatim("Next pane"))
+    }
+}
+
+/// What `.on_activate` is given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Activates {
+    /// A variant's name.
+    #[default]
+    Variant,
+    /// A `move` closure that owns the pane it saw.
+    Closure,
+    /// A method of the component.
+    Method,
+}
+
+/// Which of the list's options a test turns on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Options {
+    single: bool,
+    named: bool,
+    sections: bool,
+    collapsible: bool,
+    initially_folded: bool,
+    app_folds: bool,
+    reorders: bool,
+    reports: bool,
+    activates: Activates,
+    /// A button above the list, which the focus may be on.
+    button: bool,
+    /// The list selects nothing.
+    unselectable: bool,
+    /// Every tenth note's row is four lines tall.
+    tall: bool,
+}
+
+/// Notes numbered from 1, in a list; with sections, ten notes a section.
+struct Notes {
+    ids: Keys<u32>,
+    selection: Selection<u32>,
+    folded: Keys<u8>,
+    /// The pane the activated notes open in.
+    pane: u8,
+    options: Options,
+}
+
+impl Notes {
+    fn new(count: u32, options: Options) -> Notes {
+        HELD.with_borrow_mut(|held| *held = Held::default());
+        Notes {
+            ids: (1..=count).collect(),
+            selection: Selection::default(),
+            folded: Keys::new(),
+            pane: 0,
+            options,
+        }
+    }
+
+    /// The command a note opens with in the pane the component has now.
+    // `.on_activate` calls a method of the component with the key by reference.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn open_command(&self, id: &u32) -> Note {
+        Note::OpenIn(self.pane, *id)
+    }
+
+    fn ids(&self) -> Keys<u32> {
+        self.ids.clone()
+    }
+
+    fn sections(&self) -> Vec<(u8, usize)> {
+        let count = self.ids.len();
+        (0..count.div_ceil(10)).map(|at| (at as u8, (count - at * 10).min(10))).collect()
+    }
+
+    /// `notes` in sections of ten, with the options for sections.
+    fn grouped(&self, notes: List<Notes, u32>) -> Element<Note> {
+        let options = self.options;
+        let mut grouped =
+            notes.sections(Notes::sections, |_: &Notes, section: &u8| group_header(*section));
+        if options.collapsible {
+            grouped = grouped.collapsible();
+        }
+        if options.initially_folded {
+            grouped = grouped.initially_collapsed([1]);
+        }
+        if options.app_folds {
+            grouped = grouped.collapsed(&self.folded, Note::Folded);
+        }
+        if options.reorders {
+            grouped = grouped.reorder(Note::Moved);
+        }
+        grouped.accessible_name(Text::verbatim("Notes")).id("notes")
+    }
+}
+
+/// Draws note `id`'s row, counting how many rows the list asks for.
+fn note_row(id: u32) -> Element<Note> {
+    ROWS.with(|rows| rows.set(rows.get() + 1));
+    text(format!("Note {id}")).into_element()
+}
+
+/// Draws note `id`'s row four lines tall when `id` is a multiple of ten.
+fn tall_row(id: u32) -> Element<Note> {
+    if !id.is_multiple_of(10) {
+        return note_row(id);
+    }
+    ROWS.with(|rows| rows.set(rows.get() + 1));
+    col![
+        text(format!("Note {id}")),
+        text(format!("Line 2 of {id}")),
+        text(format!("Line 3 of {id}")),
+        text(format!("Line 4 of {id}"))
+    ]
+}
+
+/// Names note `id` for typing to find.
+fn note_name(id: u32) -> String {
+    format!("Note {id}")
+}
+
+/// Draws the header of group `section`.
+fn group_header(section: u8) -> Element<Note> {
+    text(format!("Group {section}")).into_element()
+}
+
+impl Component for Notes {
+    type Command = Note;
+
+    fn view(&self) -> Element<Note> {
+        VIEWS.with(|views| views.set(views.get() + 1));
+        HELD.with_borrow_mut(|held| {
+            held.selected = self.selection.keys().to_vec();
+            held.folded = self.folded.to_vec();
+            held.pane = self.pane;
+        });
+        let options = self.options;
+        let tall = options.tall;
+        let notes = list(
+            Notes::ids,
+            move |_: &Notes, id: &u32| if tall { tall_row(*id) } else { note_row(*id) },
+        );
+        let notes = if options.unselectable {
+            notes
+        } else {
+            notes.selection(&self.selection, Note::Select)
+        };
+        let pane = self.pane;
+        let mut notes = match options.activates {
+            Activates::Variant => notes.on_activate(Note::Open),
+            Activates::Closure => notes.on_activate(move |id| Note::OpenIn(pane, id)),
+            Activates::Method => notes.on_activate(Notes::open_command),
+        };
+        if options.single {
+            notes = notes.single();
+        }
+        if options.named {
+            notes = notes.row_name(|_: &Notes, id: &u32| note_name(*id));
+        }
+        if options.reports {
+            notes = notes.on_visible(Note::Seen).on_near_end(Note::NearEnd);
+        }
+        let listed = if options.sections {
+            self.grouped(notes)
+        } else {
+            notes.accessible_name(Text::verbatim("Notes")).id("notes")
+        };
+        if options.button { col![button(Note::SetPane(1)), listed] } else { listed }
+    }
+
+    fn run(&mut self, command: Note, cx: &mut Cx<Notes>) {
+        match command {
+            Note::Select(change) => self.selection.apply(change),
+            Note::Open(id) => HELD.with_borrow_mut(|held| held.opened.push(id)),
+            Note::OpenIn(pane, id) => HELD.with_borrow_mut(|held| held.opened_in.push((pane, id))),
+            Note::SetPane(pane) => self.pane = pane,
+            Note::Hide(id) => self.ids = self.ids.iter().copied().filter(|at| *at != id).collect(),
+            Note::Moved(moved) => HELD.with_borrow_mut(|held| held.moved.push(moved)),
+            Note::Folded(folded) => self.folded = folded,
+            Note::Seen(visible) => HELD.with_borrow_mut(|held| held.seen.push(visible)),
+            Note::NearEnd => HELD.with_borrow_mut(|held| held.near_end += 1),
+            Note::Reveal(id) => cx.reveal("notes", id),
+            Note::SelectAll => self.selection.select_all(),
+            Note::Add => {
+                let next = self.ids.len() as u32 + 1;
+                self.ids = self.ids.iter().copied().chain([next]).collect();
+            }
+        }
+    }
+}
+
+fn showing(count: u32, options: Options) -> TestApp {
+    let mut app = TestApp::showing(Notes::new(count, options));
+    app.resize(400, 300);
+    app
+}
+
+fn selected(_app: &mut TestApp) -> Vec<u32> {
+    held().selected
+}
+
+#[test]
+fn a_list_describes_the_rows_around_its_view_and_not_the_rest() {
+    VIEWS.with(Cell::take);
+    rows_described();
+    let mut app = showing(10_000, Options::default());
+    app.expect(Role::ListItem, "Note 1");
+    app.expect_none(Role::ListItem, "Note 5000");
+    let described = rows_described();
+    assert!(described > 0, "the rows in view are described");
+    assert!(described < 200, "only a screen around the view is described: {described}");
+    assert_eq!(VIEWS.with(Cell::get), 1, "describing rows calls no view");
+}
+
+#[test]
+fn a_click_selects_one_row_ctrl_adds_one_and_shift_extends_from_the_anchor() {
+    let mut app = showing(20, Options::default());
+    app.click(Role::ListItem, "Note 2");
+    assert_eq!(selected(&mut app), [2]);
+    app.click_with(Role::ListItem, "Note 4", Modifiers::CTRL);
+    assert_eq!(selected(&mut app), [2, 4]);
+    app.click_with(Role::ListItem, "Note 2", Modifiers::CTRL);
+    assert_eq!(selected(&mut app), [4]);
+    // A Ctrl-click moves the anchor, as it unselects too.
+    app.click_with(Role::ListItem, "Note 5", Modifiers::SHIFT);
+    assert_eq!(selected(&mut app), [2, 3, 4, 5]);
+    app.click(Role::ListItem, "Note 4");
+    app.click_with(Role::ListItem, "Note 7", Modifiers::SHIFT);
+    assert_eq!(selected(&mut app), [4, 5, 6, 7]);
+    assert!(app.find(Role::ListItem, "Note 5").is_selected());
+}
+
+#[test]
+fn the_arrows_move_and_select_and_shift_extends_ctrl_a_selects_all_and_space_toggles() {
+    let mut app = showing(5, Options::default());
+    app.click(Role::ListItem, "Note 1");
+    app.press("Down");
+    assert_eq!(selected(&mut app), [2]);
+    app.press("Shift+Down");
+    app.press("Shift+Down");
+    assert_eq!(selected(&mut app), [2, 3, 4]);
+    app.press("Up");
+    assert_eq!(selected(&mut app), [3]);
+    app.press("Ctrl+A");
+    assert_eq!(selected(&mut app), [1, 2, 3, 4, 5]);
+    app.press("Space");
+    assert_eq!(selected(&mut app), [1, 2, 4, 5], "Space toggles the keyboard's row");
+    app.press("Home");
+    assert_eq!(selected(&mut app), [1]);
+    app.press("End");
+    assert_eq!(selected(&mut app), [5]);
+}
+
+#[test]
+fn an_arrow_with_no_row_the_keyboard_s_starts_at_the_first_row() {
+    for arrow in ["Up", "Down"] {
+        let mut app = showing(5, Options::default());
+        app.press(arrow);
+        assert_eq!(selected(&mut app), [1], "{arrow}");
+    }
+}
+
+#[test]
+fn space_toggles_in_a_list_of_many_selects_in_a_list_of_one_and_is_left_by_a_list_of_none() {
+    {
+        let mut app = showing(5, Options::default());
+        app.click(Role::ListItem, "Note 2");
+        app.press("Ctrl+Down");
+        app.press("Space");
+        assert_eq!(selected(&mut app), [2, 3], "Space toggles a row in");
+        app.press("Ctrl+Space");
+        assert_eq!(selected(&mut app), [2], "Ctrl+Space toggles it out");
+    }
+    {
+        let mut app = showing(5, Options { single: true, ..Options::default() });
+        app.click(Role::ListItem, "Note 2");
+        app.press("Ctrl+Down");
+        app.press("Space");
+        assert_eq!(selected(&mut app), [3], "Space selects the row alone");
+    }
+    let options = Options { unselectable: true, button: true, ..Options::default() };
+    let mut app = showing(5, options);
+    app.click(Role::ListItem, "Note 2");
+    app.press("Space");
+    assert_eq!(held().pane, 1, "the window's shortcut has Space");
+}
+
+#[test]
+fn a_single_selection_list_keeps_one_row_whatever_the_keys() {
+    let mut app = showing(5, Options { single: true, ..Options::default() });
+    app.click(Role::ListItem, "Note 2");
+    app.click_with(Role::ListItem, "Note 4", Modifiers::SHIFT);
+    assert_eq!(selected(&mut app), [4]);
+    app.press("Ctrl+A");
+    assert_eq!(selected(&mut app), [4]);
+}
+
+#[test]
+fn enter_and_a_double_click_activate_the_row() {
+    let mut app = showing(5, Options::default());
+    app.double_click(Role::ListItem, "Note 3");
+    app.press("Down");
+    app.press("Enter");
+    assert_eq!(held().opened, [3, 4]);
+}
+
+#[test]
+fn an_activation_takes_a_move_closure_or_a_method_of_the_component_as_well_as_a_variant() {
+    for activates in [Activates::Closure, Activates::Method] {
+        let mut app = showing(5, Options { activates, ..Options::default() });
+        app.double_click(Role::ListItem, "Note 2");
+        app.run(Note::SetPane(3));
+        app.click(Role::ListItem, "Note 4");
+        app.press("Enter");
+        assert_eq!(held().opened_in, [(0, 2), (3, 4)], "{activates:?}");
+        assert!(held().opened.is_empty(), "no variant's command was sent");
+    }
+}
+
+#[test]
+fn select_all_selects_every_item_even_those_no_change_of_the_selection_saw() {
+    let mut app = showing(5, Options::default());
+    app.run(Note::SelectAll);
+    assert_eq!(selected(&mut app), [1, 2, 3, 4, 5], "a selection no change reached yet");
+    app.run(Note::Add);
+    app.run(Note::SelectAll);
+    assert_eq!(selected(&mut app), [1, 2, 3, 4, 5, 6], "an item added since");
+}
+
+/// Items keyed by numbers, as a list keyed by positions elsewhere is.
+fn numbers(_: &Notes) -> Vec<usize> {
+    vec![7, 3, 5]
+}
+
+#[test]
+fn the_key_of_a_row_past_the_items_is_no_item_s_key_even_where_keys_are_numbers() {
+    let notes = Notes::new(0, Options::default());
+    let (source, _) = list(numbers, |_: &Notes, n: &usize| text(format!("{n}"))).into_parts();
+    let snapshot = source.read(&notes, None).expect("the notes read their items");
+    assert_eq!(source.key(&snapshot, 1), ElementKey::new(3_usize));
+    let past = source.key(&snapshot, 3);
+    assert!((0..3).all(|at| source.key(&snapshot, at) != past), "{past:?}");
+}
+
+#[test]
+fn a_selected_key_the_items_lose_leaves_the_selection_in_the_same_frame() {
+    let mut app = showing(5, Options::default());
+    app.click(Role::ListItem, "Note 2");
+    app.click_with(Role::ListItem, "Note 3", Modifiers::CTRL);
+    app.run(Note::Hide(2));
+    assert_eq!(selected(&mut app), [3]);
+    app.expect_none(Role::ListItem, "Note 2");
+}
+
+#[test]
+fn the_reader_hears_each_row_s_place_and_whether_it_is_selected() {
+    let mut app = showing(41, Options::default());
+    app.click(Role::ListItem, "Note 3");
+    let mut row = app.find(Role::ListItem, "Note 3");
+    assert_eq!(row.position(), Some((3, 41)));
+    assert!(row.is_selected());
+    assert!(!app.find(Role::ListItem, "Note 4").is_selected());
+    assert_eq!(app.focused().map(|focused| focused.text()), Some("Note 3".into()));
+}
+
+#[test]
+fn the_wheel_scrolls_the_list_and_the_rows_it_reaches_are_described() {
+    let mut app = showing(1_000, Options::default());
+    let numbers = |app: &mut TestApp| -> Vec<u32> {
+        let items = app.find(Role::List, "Notes").items();
+        items.iter().filter_map(|name| name.strip_prefix("Note ")?.parse().ok()).collect()
+    };
+    let before = numbers(&mut app);
+    assert_eq!(before.first(), Some(&1));
+    for _ in 0..30 {
+        app.scroll(Role::List, "Notes", Vector::new(0.0, 240.0));
+    }
+    let after = numbers(&mut app);
+    assert!(after.first() > Some(&100), "the rows above are gone: {after:?}");
+    assert!(after.windows(2).all(|pair| pair[1] == pair[0] + 1), "the rows run on: {after:?}");
+    app.expect_none(Role::ListItem, "Note 1");
+}
+
+#[test]
+fn arrows_past_the_view_scroll_the_keyboard_s_row_into_sight() {
+    let mut app = showing(1_000, Options::default());
+    app.click(Role::ListItem, "Note 1");
+    for _ in 0..40 {
+        app.press("Down");
+    }
+    assert_eq!(selected(&mut app), [41]);
+    app.expect(Role::ListItem, "Note 41");
+    app.press("End");
+    app.expect(Role::ListItem, "Note 1000");
+}
+
+#[test]
+fn cx_reveal_scrolls_the_list_to_the_row_it_names() {
+    let mut app = showing(1_000, Options { sections: true, ..Options::default() });
+    app.expect_none(Role::ListItem, "Note 700");
+    app.run(Note::Reveal(700));
+    let list = app.find(Role::List, "Notes").place().expect("the list shows");
+    let row = app.find(Role::ListItem, "Note 700").place().expect("the row shows");
+    let header = app.find(Role::Heading, "Group 69").place().expect("its header shows");
+    assert!(row[1] >= header[1] + header[3], "the pinned header hides none of the row");
+    assert!(row[1] + row[3] <= list[1] + list[3], "the row shows whole");
+    app.expect_none(Role::ListItem, "Note 1");
+    app.run(Note::Reveal(5));
+    app.expect(Role::ListItem, "Note 5");
+    app.expect_none(Role::ListItem, "Note 700");
+}
+
+#[test]
+fn cx_reveal_of_a_row_taller_than_the_rows_measured_shows_it_whole() {
+    let mut app = showing(1_000, Options { tall: true, ..Options::default() });
+    app.run(Note::Reveal(700));
+    let list = app.find(Role::List, "Notes").place().expect("the list shows");
+    let row = app.find(Role::ListItem, "Note 700").place().expect("the row shows");
+    assert!(row[1] >= list[1], "the row's top shows");
+    assert!(row[1] + row[3] <= list[1] + list[3], "the row shows whole: {row:?} in {list:?}");
+}
+
+#[test]
+fn cx_reveal_of_a_row_in_a_folded_section_unfolds_the_section_first() {
+    let options = Options { sections: true, collapsible: true, ..Options::default() };
+    let mut app = showing(25, Options { initially_folded: true, ..options });
+    app.expect_none(Role::ListItem, "Note 15");
+    assert!(!app.find(Role::Heading, "Group 1").is_expanded());
+    app.run(Note::Reveal(15));
+    app.expect(Role::ListItem, "Note 15");
+    assert!(app.find(Role::Heading, "Group 1").is_expanded());
+    let list = app.find(Role::List, "Notes").place().expect("the list shows");
+    let row = app.find(Role::ListItem, "Note 15").place().expect("the row shows");
+    assert!(row[1] + row[3] <= list[1] + list[3], "the row shows whole");
+}
+
+#[test]
+fn cx_reveal_asks_the_app_to_unfold_a_section_it_keeps_folded_and_scrolls_when_it_has() {
+    let options =
+        Options { sections: true, collapsible: true, app_folds: true, ..Options::default() };
+    let mut app = showing(25, options);
+    app.run(Note::Folded(Keys::from([1])));
+    app.expect_none(Role::ListItem, "Note 15");
+    app.run(Note::Reveal(15));
+    assert_eq!(held().folded, Vec::<u8>::new(), "the app was asked to unfold the section");
+    app.expect(Role::ListItem, "Note 15");
+    assert!(app.find(Role::Heading, "Group 1").is_expanded());
+}
+
+#[test]
+fn a_section_s_header_is_a_heading_with_its_count_and_takes_no_place_among_the_items() {
+    let mut app = showing(25, Options { sections: true, ..Options::default() });
+    let header = app.find(Role::Heading, "Group 2");
+    assert_eq!(header.description(), "5 items");
+    assert_eq!(app.find(Role::ListItem, "Note 11").position(), Some((11, 25)));
+}
+
+#[test]
+fn each_section_is_a_group_named_by_its_header_that_holds_its_rows() {
+    let mut app = showing(25, Options { sections: true, ..Options::default() });
+    let mut group = app.within(Role::Group, "Group 1");
+    group.expect(Role::Heading, "Group 1");
+    group.expect(Role::ListItem, "Note 11");
+    group.expect_none(Role::ListItem, "Note 1");
+    assert_eq!(group.items().len(), 10);
+    app.within(Role::Group, "Group 2").expect(Role::ListItem, "Note 25");
+}
+
+#[test]
+fn rows_of_a_section_whose_header_scrolled_far_above_are_still_in_its_group() {
+    let mut app = showing(100, Options { sections: true, ..Options::default() });
+    app.scroll(Role::List, "Notes", Vector::new(0.0, 1_000.0));
+    let items = app.find(Role::List, "Notes").items();
+    let mut groups: Vec<u32> = items
+        .iter()
+        .map(|name| name.strip_prefix("Note ").and_then(|n| n.parse::<u32>().ok()).expect("a note"))
+        .map(|number| (number - 1) / 10)
+        .collect();
+    groups.dedup();
+    assert!(groups.len() > 2, "the rows run over several sections: {items:?}");
+    let held: usize = groups
+        .iter()
+        .map(|group| app.within(Role::Group, &format!("Group {group}")).items().len())
+        .sum();
+    assert_eq!(held, items.len(), "every row is in the group of its section");
+}
+
+#[test]
+fn the_keyboard_s_row_scrolled_far_off_is_still_in_the_group_of_its_section() {
+    let mut app = showing(1_000, Options { sections: true, ..Options::default() });
+    app.click(Role::ListItem, "Note 3");
+    app.scroll(Role::List, "Notes", Vector::new(0.0, 8_000.0));
+    app.expect_none(Role::ListItem, "Note 30");
+    app.within(Role::Group, "Group 0").expect(Role::ListItem, "Note 3");
+}
+
+/// The notes' list with no options.
+fn notes_list() -> List<Notes, u32> {
+    list(Notes::ids, |_: &Notes, id: &u32| note_row(*id))
+}
+
+#[test]
+#[should_panic(expected = "has `.collapsible()` but no `.sections` before it")]
+fn collapsible_with_no_sections_before_it_is_a_bug() {
+    let _ = notes_list().collapsible();
+}
+
+#[test]
+#[should_panic(expected = "has `.initially_collapsed` but no `.sections` before it")]
+fn sections_folded_at_first_with_no_sections_before_them_are_a_bug() {
+    let _ = notes_list().initially_collapsed([()]);
+}
+
+#[test]
+#[should_panic(expected = "has `.collapsed` but no `.sections` before it")]
+fn folds_the_app_keeps_with_no_sections_before_them_are_a_bug() {
+    let _ = notes_list().collapsed(&Keys::new(), |_| Note::NearEnd);
+}
+
+#[test]
+#[should_panic(expected = "has `.reorder_across_sections()` but no `.reorder` before it")]
+fn moves_across_sections_with_no_reorder_before_them_are_a_bug() {
+    let _ = notes_list().reorder_across_sections();
+}
+
+#[test]
+#[should_panic(expected = "has `.reorder` before `.sections`, which drops it")]
+fn a_reorder_before_the_sections_is_a_bug() {
+    let _ = notes_list()
+        .reorder(|_| Note::NearEnd)
+        .sections(Notes::sections, |_: &Notes, section: &u8| group_header(*section));
+}
+
+#[test]
+fn a_list_without_sections_has_no_groups() {
+    let mut app = showing(25, Options::default());
+    app.expect_none(Role::Group, "Group 0");
+    assert!(app.find(Role::List, "Notes").items().len() > 5);
+}
+
+#[test]
+fn the_header_of_the_section_at_the_top_stays_pinned_while_its_rows_scroll_under_it() {
+    let mut app = showing(100, Options { sections: true, ..Options::default() });
+    app.scroll(Role::List, "Notes", Vector::new(0.0, 100.0));
+    let list = app.find(Role::List, "Notes").place().expect("the list shows");
+    let header = app.find(Role::Heading, "Group 0").place().expect("the header shows");
+    assert_eq!(header[1], list[1], "the header holds the list's top");
+}
+
+#[test]
+fn a_header_partly_scrolled_past_the_top_holds_the_top_as_its_section_does() {
+    let mut app = showing(100, Options { sections: true, ..Options::default() });
+    app.scroll(Role::List, "Notes", Vector::new(0.0, 5.0));
+    let list = app.find(Role::List, "Notes").place().expect("the list shows");
+    let header = app.find(Role::Heading, "Group 0").place().expect("the header shows");
+    assert_eq!(header[1], list[1], "the header holds the list's top");
+}
+
+#[test]
+fn the_reader_acts_on_the_row_it_names_and_not_on_the_keyboard_s() {
+    for activates in [Activates::Variant, Activates::Method] {
+        let options = Options {
+            sections: true,
+            collapsible: true,
+            button: true,
+            activates,
+            ..Options::default()
+        };
+        let mut app = showing(25, options);
+        app.click(Role::Button, "Next pane");
+        app.find(Role::ListItem, "Note 7").perform(Action::Focus);
+        assert_eq!(app.focused().map(|focused| focused.text()), Some("Note 7".into()));
+        app.press("Down");
+        assert_eq!(selected(&mut app), [8], "the keyboard goes on from the row the reader focused");
+        app.find(Role::ListItem, "Note 5").perform(Action::Default);
+        let opened = (held().opened, held().opened_in);
+        match activates {
+            Activates::Method => assert_eq!(opened, (vec![], vec![(1, 5)])),
+            _ => assert_eq!(opened, (vec![5], vec![])),
+        }
+        app.find(Role::Heading, "Group 1").perform(Action::Collapse);
+        app.expect_none(Role::ListItem, "Note 11");
+        app.expect(Role::ListItem, "Note 8");
+        app.find(Role::Heading, "Group 1").perform(Action::Expand);
+        app.expect(Role::ListItem, "Note 11");
+    }
+}
+
+#[test]
+fn left_folds_a_section_from_its_header_and_right_unfolds_it() {
+    let options = Options { sections: true, collapsible: true, ..Options::default() };
+    let mut app = showing(25, options);
+    app.click(Role::Heading, "Group 0");
+    app.expect_none(Role::ListItem, "Note 1");
+    app.click(Role::Heading, "Group 0");
+    app.expect(Role::ListItem, "Note 1");
+    app.press("Left");
+    app.expect_none(Role::ListItem, "Note 3");
+    assert!(!app.find(Role::Heading, "Group 0").is_expanded());
+    app.press("Right");
+    app.expect(Role::ListItem, "Note 3");
+}
+
+#[test]
+fn folds_the_app_keeps_go_to_it_as_a_command() {
+    let options =
+        Options { sections: true, collapsible: true, app_folds: true, ..Options::default() };
+    let mut app = showing(25, options);
+    app.click(Role::Heading, "Group 1");
+    assert_eq!(held().folded, [1]);
+    app.expect_none(Role::ListItem, "Note 11");
+}
+
+#[test]
+fn alt_and_an_arrow_move_the_selected_rows_within_their_section() {
+    let options = Options { sections: true, reorders: true, ..Options::default() };
+    let mut app = showing(25, options);
+    app.click(Role::ListItem, "Note 2");
+    app.press("Alt+Up");
+    // A section's first row goes no further up, nor its last further down.
+    app.click(Role::ListItem, "Note 1");
+    app.press("Alt+Up");
+    app.click(Role::ListItem, "Note 10");
+    app.press("Alt+Down");
+    app.click(Role::ListItem, "Note 9");
+    app.press("Alt+Down");
+    let moved = held().moved;
+    assert_eq!(moved.len(), 2, "{moved:?}");
+    assert_eq!((moved[0].keys.to_vec(), &moved[0].to), (vec![2], &Place::Before(1)));
+    assert_eq!((moved[1].keys.to_vec(), &moved[1].to), (vec![9], &Place::EndOf(0)));
+}
+
+#[test]
+fn letters_typed_together_find_the_first_item_whose_name_starts_with_them() {
+    let mut app = showing(200, Options { named: true, ..Options::default() });
+    app.click(Role::ListItem, "Note 1");
+    app.type_text("note 15");
+    assert_eq!(selected(&mut app), [15]);
+    app.expect(Role::ListItem, "Note 15");
+}
+
+#[test]
+fn without_row_name_letters_typed_find_among_the_rows_described_by_their_read_names() {
+    let mut app = showing(200, Options::default());
+    app.click(Role::ListItem, "Note 3");
+    app.type_text("note 2");
+    assert_eq!(selected(&mut app), [20], "the first from the focused row on");
+    app.type_text("note 150");
+    assert_eq!(selected(&mut app), [20], "a row far below was never described");
+}
+
+#[test]
+fn letters_typed_pass_over_the_items_of_a_folded_section() {
+    let options = Options { named: true, sections: true, collapsible: true, ..Options::default() };
+    let mut app = showing(25, options);
+    app.click(Role::Heading, "Group 1");
+    app.expect_none(Role::ListItem, "Note 11");
+    app.click(Role::ListItem, "Note 9");
+    app.type_text("note 2");
+    assert_eq!(selected(&mut app), [21], "Note 20 is folded away");
+}
+
+#[test]
+fn what_is_in_view_and_the_end_coming_near_reach_the_app() {
+    let mut app = showing(1_000, Options { reports: true, ..Options::default() });
+    app.expect(Role::ListItem, "Note 1");
+    let seen = held().seen.last().cloned().expect("the first view is reported");
+    assert_eq!(seen.first(), Some(&1));
+    assert_eq!(held().near_end, 0);
+    app.press("Tab");
+    app.press("End");
+    assert_eq!(held().near_end, 1, "the end comes near once");
+    let seen = held().seen.last().cloned().expect("the end is reported");
+    assert_eq!(seen.last(), Some(&1000));
+}
+
+#[test]
+fn a_list_draws_its_rows_into_a_scroll_layer_with_a_layer_for_each_header_and_its_thumb() {
+    use crate::render::Follows;
+
+    let mut app = showing(1_000, Options { sections: true, ..Options::default() });
+    app.scroll(Role::List, "Notes", Vector::new(0.0, 300.0));
+    let layers = app.scroll_layers();
+    assert_eq!(layers.len(), 1, "one list, one scroll layer");
+    let list = &layers[0];
+    let view = u32::from(list.size.1);
+    assert!(list.length > 10 * view, "the content is all the rows: {}", list.length);
+    let sections: Vec<(f64, f64)> = list
+        .headers
+        .iter()
+        .map(|header| match header.follows {
+            Follows::Pinned { start, end } => (start, end),
+            ref other => panic!("a header follows as pinned: {other:?}"),
+        })
+        .collect();
+    assert!(
+        sections.iter().any(|(start, end)| *start < 300.0 && *end > 300.0),
+        "the section holding the view's top has its header: {sections:?}"
+    );
+    assert!(
+        sections.windows(2).all(|pair| pair[0].1 == pair[1].0),
+        "each section ends where the next begins: {sections:?}"
+    );
+    assert!(
+        sections.iter().any(|(start, _)| *start > 300.0 + f64::from(view)),
+        "headers below the view have layers too, to pin when a coast reaches them: {sections:?}"
+    );
+    let thumb = list.thumb.as_ref().expect("the bar shows");
+    assert!(matches!(thumb.follows, Follows::Thumb(_)));
+    // The rows recorded run a screen past each side of the view.
+    assert!(list.recorded.start < 300 && list.recorded.end > 300 + 2 * view, "{:?}", list.recorded);
+}
+
+#[test]
+fn the_rows_recorded_are_the_band_around_the_view_and_not_a_far_off_cursor_row() {
+    let mut app = showing(1_000, Options::default());
+    app.click(Role::ListItem, "Note 1");
+    app.scroll(Role::List, "Notes", Vector::new(0.0, 3_000.0));
+    let layers = app.scroll_layers();
+    let list = &layers[0];
+    let view = u32::from(list.size.1);
+    assert!(list.recorded.start > 3_000 - 2 * view, "{:?} from 3000", list.recorded);
+    assert!(list.recorded.end < 3_000 + 4 * view, "{:?} from 3000", list.recorded);
+}
+
+#[test]
+fn a_million_rows_show_and_scroll_within_a_frame_s_budget() {
+    let started = Instant::now();
+    rows_described();
+    let mut app = showing(1_000_000, Options::default());
+    app.expect(Role::ListItem, "Note 1");
+    assert!(rows_described() < 200, "a million rows describe a screen around the view");
+    let times = app.frame_times(|app| {
+        app.click(Role::ListItem, "Note 1");
+        app.press("End");
+        for _ in 0..10 {
+            app.scroll(Role::List, "Notes", Vector::new(0.0, -120.0));
+        }
+    });
+    app.expect(Role::ListItem, "Note 1000000");
+    assert!(times.count() > 0);
+    // A debug build is far slower than a release one; the budget holds a
+    // release build to 12 ms (section 44.1), which the speed gate checks.
+    assert!(
+        times.build_p99() < Duration::from_millis(120),
+        "a frame of a million rows took {:?}",
+        times.build_p99()
+    );
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+thread_local! {
+    /// How many times a counted key was hashed, compared and cloned.
+    static KEY_WORK: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
+}
+
+/// Notes `kind` of work on a counted key: 0 a hash, 1 a comparison, 2 a
+/// clone.
+fn key_work(kind: usize) {
+    KEY_WORK.with(|work| {
+        let mut counts = work.get();
+        counts[kind] += 1;
+        work.set(counts);
+    });
+}
+
+/// A key that counts the work done on it, so a test sees how much a list
+/// does without timing it.
+#[derive(Debug)]
+struct Counted(u32);
+
+impl Clone for Counted {
+    fn clone(&self) -> Counted {
+        key_work(2);
+        Counted(self.0)
+    }
+}
+
+impl PartialEq for Counted {
+    fn eq(&self, other: &Counted) -> bool {
+        key_work(1);
+        self.0 == other.0
+    }
+}
+
+impl Eq for Counted {}
+
+impl std::hash::Hash for Counted {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        key_work(0);
+        self.0.hash(state);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Many {
+    Select(SelectionChange<Counted>),
+    /// Puts a new item at this position.
+    Insert(usize),
+    /// Takes out the item at this position.
+    Remove(usize),
+    /// Puts a new item in place of the one at this position.
+    Replace(usize),
+    /// Changes nothing, but the view is made again.
+    Touch,
+}
+
+impl Commands for Many {
+    fn id(&self) -> &'static str {
+        match self {
+            Many::Select(_) => "many.select",
+            Many::Insert(_) => "many.insert",
+            Many::Remove(_) => "many.remove",
+            Many::Replace(_) => "many.replace",
+            Many::Touch => "many.touch",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new().internal()
+    }
+
+    fn message(&self) -> Option<Text> {
+        None
+    }
+}
+
+/// A million items keyed by counted keys, 0 to 999,999, with a selection.
+struct Million {
+    items: Keys<Counted>,
+    selection: Selection<Counted>,
+}
+
+impl Million {
+    fn items(&self) -> Keys<Counted> {
+        self.items.clone()
+    }
+}
+
+impl Component for Million {
+    type Command = Many;
+
+    fn view(&self) -> Element<Many> {
+        list(Million::items, |_: &Million, item: &Counted| text(format!("Item {}", item.0)))
+            .selection(&self.selection, Many::Select)
+            .accessible_name(Text::verbatim("Items"))
+            .into_element()
+    }
+
+    fn run(&mut self, command: Many, _cx: &mut Cx<Million>) {
+        match command {
+            Many::Select(change) => self.selection.apply(change),
+            Many::Insert(at) => self.items.insert(at, Counted(5_000_000)),
+            Many::Remove(at) => {
+                self.items.remove(at);
+            }
+            Many::Replace(at) => {
+                self.items.remove(at);
+                self.items.insert(at, Counted(6_000_000));
+            }
+            Many::Touch => {}
+        }
+    }
+}
+
+#[test]
+fn a_million_items_changed_under_a_selection_cost_work_for_the_change_alone() {
+    let items: Keys<Counted> = (0..1_000_000).map(Counted).collect();
+    let mut app = TestApp::showing(Million { items, selection: Selection::default() });
+    app.resize(400, 300);
+    app.click(Role::ListItem, "Item 7");
+    app.click_with(Role::ListItem, "Item 5", Modifiers::CTRL);
+    let work = |app: &mut TestApp, command: Many| {
+        KEY_WORK.with(|work| work.set([0; 3]));
+        app.run(command);
+        KEY_WORK.with(Cell::get)
+    };
+    let [hashes, comparisons, clones] = work(&mut app, Many::Insert(3));
+    // Each touches a few pieces of 64 keys, and the rows on the screen.
+    assert!(hashes < 2_000, "an insert hashed {hashes} keys");
+    assert!(comparisons < 2_000, "an insert compared {comparisons} keys");
+    assert!(clones < 2_000, "an insert cloned {clones} keys");
+    app.expect(Role::ListItem, "Item 5000000");
+    let [hashes, comparisons, clones] = work(&mut app, Many::Remove(8));
+    assert!(hashes + comparisons + clones < 6_000, "a removal of a selected item");
+    // As many items as before, the last changed: found from the pieces
+    // that changed, not by comparing the items one by one.
+    let [hashes, comparisons, clones] = work(&mut app, Many::Replace(999_990));
+    assert!(hashes + comparisons + clones < 6_000, "a replacement near the end");
+    // The selection lost 7, and the keyboard's row stayed with 5 as the
+    // items moved, so Shift+Down extends from it to 6.
+    app.expect_none(Role::ListItem, "Item 7");
+    app.press("Shift+Down");
+    let selected =
+        |app: &mut TestApp, id: u32| app.find(Role::ListItem, &format!("Item {id}")).is_selected();
+    assert!(selected(&mut app, 5) && selected(&mut app, 6));
+    assert!(!selected(&mut app, 4) && !selected(&mut app, 8));
+    // Shift's extension looked every key up once; a view made again over
+    // the same items shares that, and copies none of it.
+    let [hashes, comparisons, clones] = work(&mut app, Many::Touch);
+    assert!(hashes + comparisons + clones < 2_000, "{hashes} {comparisons} {clones}");
+}

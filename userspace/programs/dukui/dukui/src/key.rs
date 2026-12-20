@@ -38,7 +38,6 @@ impl ElementKey {
     }
 
     /// The key as a `K`, when it is one.
-    #[cfg(feature = "testing")]
     pub(crate) fn downcast<K: 'static>(&self) -> Option<&K> {
         (&*self.0 as &dyn Any).downcast_ref()
     }

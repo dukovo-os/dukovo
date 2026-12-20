@@ -1,0 +1,334 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `table(items, columns)`: a list whose rows lay `table_column`s' cells
+//! side by side under a row of column headers (section 13.2 of the
+//! design).
+//!
+//! A table is a [`List`] of rows, so selection, activation, sections and
+//! the rest of section 13.1 are the list's. Around it the table adds the
+//! header, whose cells sort the table and resize its columns, and the
+//! widths the rows and the header share (`shared.rs`). The table's element
+//! holds the header's row of cells and then the list; its widget (`widget.rs`)
+//! keeps the two in step.
+//!
+//! When a column's width does not follow a drag, read `widget.rs`: the rows
+//! take their widths from the table's [`ColumnLayout`] when they lay out.
+
+mod columns;
+mod copy;
+mod head;
+mod header;
+mod rows;
+mod shared;
+mod sorts;
+mod source;
+#[cfg(all(test, feature = "testing"))]
+mod tests;
+mod widget;
+
+use std::fmt;
+use std::hash::Hash;
+use std::rc::Rc;
+
+use crate::command::{Commands, Route};
+use crate::element::{Act, Element, IntoElement, Kind};
+use crate::key::{ElementKey, ModelKey};
+use crate::layout::Align;
+use crate::style::Outline;
+use crate::widget::Length;
+use crate::{Component, Text};
+
+use super::list::{List, ListKind, list};
+use super::moves::Move;
+use super::options::list_options;
+use super::source::{ItemsMethod, ListSource};
+
+pub use columns::ColumnLayout;
+pub use copy::table_copy;
+pub use sorts::{MOST_SORTS, Sort, Sorts};
+
+pub(crate) use widget::list_of;
+
+use columns::Meta;
+use head::HeadKind;
+use header::HeaderKind;
+use rows::{CellKind, RowKind};
+use shared::{Shared, Sorting};
+use source::Rows;
+use widget::TableKind;
+
+/// A method that describes one cell of a table's column.
+type CellFn<T, I> = Rc<dyn Fn(&T, &I) -> Element<<T as Component>::Command>>;
+
+/// A column being described: its title, how wide it is, which way its cell
+/// aligns, and the function that describes its cell of each row.
+pub struct TableColumn<T: Component, I> {
+    id: Option<ModelKey>,
+    title: Text,
+    width: Length,
+    align: Align,
+    hidden: bool,
+    required: bool,
+    sort: Option<ElementKey>,
+    cell: CellFn<T, I>,
+}
+
+/// A column titled `title` whose cell in each row `cell` describes: a
+/// method of the component whose view shows the table.
+pub fn table_column<T, I, E>(
+    title: impl Into<Text>,
+    cell: impl Fn(&T, &I) -> E + 'static,
+) -> TableColumn<T, I>
+where
+    T: Component,
+    E: IntoElement<T::Command>,
+{
+    TableColumn {
+        id: None,
+        title: title.into(),
+        width: Length::Fill,
+        align: Align::Start,
+        hidden: false,
+        required: false,
+        sort: None,
+        cell: Rc::new(move |component, item| cell(component, item).into_element()),
+    }
+}
+
+impl<T: Component, I> TableColumn<T, I> {
+    /// How wide the column is: `Share(n)` of what the fixed columns leave,
+    /// the default being one share, or `Fixed(px)`.
+    #[must_use]
+    pub fn width(mut self, width: Length) -> TableColumn<T, I> {
+        self.width = width;
+        self
+    }
+
+    /// Where the column's cells sit in it, as `Align::End` puts numbers at
+    /// the end of their column.
+    #[must_use]
+    pub fn cell_align(mut self, align: Align) -> TableColumn<T, I> {
+        self.align = align;
+        self
+    }
+
+    /// Names the column, so a [`ColumnLayout`] can speak of it. A column
+    /// with no name is named by its place among the table's columns.
+    #[must_use]
+    pub fn id<N>(mut self, id: N) -> TableColumn<T, I>
+    where
+        N: Hash + Eq + fmt::Debug + Send + Sync + 'static,
+    {
+        self.id = Some(ModelKey::new(id));
+        self
+    }
+
+    /// Hides the column unless a layout shows it.
+    #[must_use]
+    pub fn hidden(mut self, hidden: bool) -> TableColumn<T, I> {
+        self.hidden = hidden;
+        self
+    }
+
+    /// Keeps the column from being hidden, as the name column of a table
+    /// of files is.
+    #[must_use]
+    pub fn required(mut self) -> TableColumn<T, I> {
+        self.required = true;
+        self
+    }
+
+    /// Makes the column's header a sort control for `key`, the key a
+    /// table's `.sort` value names the column by.
+    #[must_use]
+    pub fn sort_key<X>(mut self, key: X) -> TableColumn<T, I>
+    where
+        X: Hash + Eq + fmt::Debug + 'static,
+    {
+        self.sort = Some(ElementKey::new(key));
+        self
+    }
+}
+
+/// A table being described: a list of rows under its column headers.
+pub struct Table<T: Component, I, K = I, S = ()> {
+    list: List<T, I, K, S>,
+    shared: Rc<Shared>,
+}
+
+/// A table of the items `items` gives, one row for each, laid out in
+/// `columns`; `items` is a method of the component whose view shows the
+/// table, as a list's is.
+pub fn table<T, I, M>(items: M, columns: impl IntoIterator<Item = TableColumn<T, I>>) -> Table<T, I>
+where
+    T: Component,
+    I: Clone + PartialEq + 'static,
+    M: for<'a> ItemsMethod<'a, T, I> + 'static,
+{
+    let (meta, cells): (Vec<Meta>, Vec<CellFn<T, I>>) = columns
+        .into_iter()
+        .enumerate()
+        .map(|(at, column)| {
+            let meta = Meta {
+                id: column.id.unwrap_or_else(|| ModelKey::new(at)),
+                title: column.title,
+                width: column.width,
+                align: column.align,
+                hidden: column.hidden,
+                required: column.required,
+                sort: column.sort,
+            };
+            (meta, column.cell)
+        })
+        .unzip();
+    let shared = Shared::new(meta);
+    let row = {
+        let shared = Rc::clone(&shared);
+        move |component: &T, item: &I| describe_row(&shared, &cells, component, item)
+    };
+    Table { list: list(items, row), shared }
+}
+
+/// The row of `item`: a cell for each column that shows.
+fn describe_row<T: Component, I>(
+    shared: &Rc<Shared>,
+    cells: &[CellFn<T, I>],
+    component: &T,
+    item: &I,
+) -> Element<T::Command> {
+    let shown = shared.arrange();
+    let columns = shown.iter().map(|shown| shown.column).collect();
+    let cells = shown
+        .iter()
+        .enumerate()
+        .map(|(at, shown)| {
+            let meta = &shared.columns[shown.column];
+            let content = cells[shown.column](component, item);
+            CellKind::element(content, meta.title.clone(), meta.align, at == 0)
+        })
+        .collect();
+    RowKind::element(shared, columns, cells)
+}
+
+impl<T, I, K, S> Table<T, I, K, S>
+where
+    T: Component,
+    I: Clone + PartialEq + 'static,
+    K: Hash + Eq + Clone + fmt::Debug + 'static,
+    S: Hash + Eq + Clone + fmt::Debug + 'static,
+{
+    /// Makes the headers sort controls: `value` is how the table is sorted
+    /// now, which the headers show, and `make` makes the command a click
+    /// on a header sends, with the sorts the click asks for. Sorting the
+    /// items is the app's work in `run`.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, when a column's `.sort_key` is not a key of the
+    /// type `value` holds.
+    #[must_use]
+    pub fn sort<X>(
+        self,
+        value: Sorts<X>,
+        make: impl Fn(Sorts<X>) -> T::Command + 'static,
+    ) -> Table<T, I, K, S>
+    where
+        X: Clone + Hash + Eq + fmt::Debug + 'static,
+    {
+        let strangers = self.shared.columns.iter().filter_map(|column| column.sort.as_ref());
+        if strangers.into_iter().any(|key| key.downcast::<X>().is_none()) {
+            crate::log::bug(format_args!(
+                "a column of a table in the view of {} has a `.sort_key` that is not a {}, the \
+                 type of the table's `.sort` value",
+                std::any::type_name::<T>(),
+                std::any::type_name::<X>()
+            ));
+        }
+        let keys =
+            value.iter().map(|sort| (ElementKey::new(sort.key.clone()), sort.descending)).collect();
+        let click = move |key: &ElementKey, extend: bool| {
+            let next = value.clicked(key.downcast::<X>()?.clone(), extend)?;
+            Some(act(make(next)))
+        };
+        self.shared.sort_by(Sorting { keys, click: Rc::new(click) });
+        self
+    }
+
+    /// Sorts by one key at a time: a click with Shift held sorts as a
+    /// plain click does.
+    #[must_use]
+    pub fn single_sort(self) -> Table<T, I, K, S> {
+        self.shared.sort_one_key_at_a_time();
+        self
+    }
+
+    /// Makes the layout of the columns the app's state: `value` is their
+    /// order, widths and which are hidden, and `make` makes the command
+    /// that tells the app the layout the person's change asks for. Without
+    /// it the table keeps the layout itself.
+    #[must_use]
+    pub fn columns(
+        self,
+        value: &ColumnLayout,
+        make: impl Fn(ColumnLayout) -> T::Command + 'static,
+    ) -> Table<T, I, K, S> {
+        self.shared.keep_layout(value.clone(), Rc::new(move |layout| act(make(layout))));
+        self
+    }
+
+    /// The name a person finds a row by when typing to find, which also
+    /// names the row for the screen reader, as a list's `.row_name`.
+    #[must_use]
+    pub fn row_name<N: Into<Text>>(
+        self,
+        name: impl Fn(&T, &I) -> N + 'static,
+    ) -> Table<T, I, K, S> {
+        Table { list: self.list.row_name(name), shared: self.shared }
+    }
+
+    /// Lets the person move rows with Alt+Up and Alt+Down.
+    #[must_use]
+    pub fn reorder(self, make: impl Fn(Move<K, S>) -> T::Command + 'static) -> Table<T, I, K, S> {
+        Table { list: self.list.reorder(make), shared: self.shared }
+    }
+
+    /// Lets `.reorder`'s moves cross sections.
+    #[must_use]
+    pub fn reorder_across_sections(self) -> Table<T, I, K, S> {
+        Table { list: self.list.reorder_across_sections(), shared: self.shared }
+    }
+}
+
+list_options!(Table { shared });
+
+/// The act that sends `command` to the component whose view holds the
+/// table.
+fn act<C: Commands>(command: C) -> Act {
+    Act::new(Rc::new(command), Route::Own)
+}
+
+impl<T, I, K, S> IntoElement<T::Command> for Table<T, I, K, S>
+where
+    T: Component,
+    I: Clone + PartialEq + 'static,
+    K: Hash + Eq + Clone + fmt::Debug + 'static,
+    S: Hash + Eq + Clone + fmt::Debug + 'static,
+{
+    fn into_element(self) -> Element<T::Command> {
+        let (list, scrolling) = self.list.into_parts();
+        let source: Rc<dyn ListSource> = Rc::new(Rows { list });
+        let kind = ListKind { source, scrolling, filled: None };
+        let rows = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            .modified(|modifiers| modifiers.clip = Some(Outline::Rect));
+        let cells = self
+            .shared
+            .arrange()
+            .into_iter()
+            .map(|shown| HeaderKind::element(&self.shared, shown.column))
+            .collect();
+        let head = HeadKind::element(&self.shared, cells);
+        let children = vec![head, rows];
+        Element::new(Kind::Widget(Rc::new(TableKind { shared: self.shared })), children, false)
+    }
+}

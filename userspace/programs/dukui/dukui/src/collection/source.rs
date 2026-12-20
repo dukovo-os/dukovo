@@ -1,0 +1,948 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A list's source: the app's functions it was given, behind a trait the
+//! window tree calls without knowing their types (section 13.1).
+//!
+//! The window tree's list works on indices into its items. The source,
+//! made again with each view, holds what that view gave: the methods that
+//! read the items and describe a row, called with the component when the
+//! window host fills the list, and the options whose commands it builds
+//! from those indices: a selection's change, an activation, a move, what
+//! is in view.
+
+use std::any::Any;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::ops::Range;
+use std::rc::Rc;
+
+use crate::access::Role;
+use crate::command::{Commands, Route};
+use crate::element::{Act, Element, Node};
+use crate::key::ElementKey;
+use crate::{Keys, Text};
+
+use super::entries::Entry;
+use super::index::first_words;
+use super::marks::{Aids, AidsSource, ScrollMark};
+use super::moves::{Move, Place, Step};
+use super::selection::{Selection, SelectionChange};
+use super::tree::Branches;
+use super::visible::Visible;
+
+/// A list's items as one view read them, which the window tree keeps.
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    /// The source's own record of the items, which only it reads.
+    pub(crate) held: Rc<dyn Any>,
+    /// How many items there are.
+    pub(crate) len: usize,
+    /// How many items each section holds, first to last, if the list has
+    /// sections.
+    pub(crate) sections: Option<Rc<[usize]>>,
+    /// Whether the items differ from the snapshot they were compared with.
+    pub(crate) changed: bool,
+    /// Which positions of the items hold keys the snapshot they were compared
+    /// with lacks, when both are one `Keys` changed a step at a time, as a
+    /// `Sorted` changes its order; none when the two are not related, and
+    /// every position may have changed.
+    pub(crate) changes: Option<Rc<[Range<usize>]>>,
+}
+
+/// How a person selects in a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Selects {
+    /// The list has no selection.
+    Nothing,
+    /// One row at a time.
+    One,
+    /// Any rows.
+    Many,
+}
+
+/// A change a click or a key asks of the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gesture {
+    /// The item alone, as a click or an arrow selects; it becomes the
+    /// anchor.
+    Only(usize),
+    /// The item in or out, as Ctrl-click and Ctrl+Space do, and Space in a
+    /// list that selects many rows.
+    Toggle(usize),
+    /// From the anchor to the item, as Shift-click and Shift+arrow do.
+    Extend(usize),
+    /// Every item, as Ctrl+A does.
+    All,
+}
+
+/// How a list's sections fold.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Folds {
+    /// They do not.
+    Never,
+    /// The widget keeps which are folded; these sections start folded.
+    Widget(Vec<ElementKey>),
+    /// The app keeps which are folded: these are.
+    App(Vec<ElementKey>),
+}
+
+/// The key of a row whose item the snapshot lacks: a type of its own, so it
+/// never equals an item's key, even a `usize` one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct NoItem(usize);
+
+/// What the window tree asks of a list's source.
+pub(crate) trait ListSource {
+    /// The type of the component whose methods the list was given.
+    fn owner_type(&self) -> &'static str;
+
+    /// Reads the items with `owner`, the component whose view holds the
+    /// list, comparing them with `last`; none when `owner` is not of
+    /// [`ListSource::owner_type`].
+    fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot>;
+
+    /// Describes `entry`, an item's row or a section's header, with
+    /// `owner`.
+    fn describe(&self, owner: &dyn Any, snapshot: &Snapshot, entry: Entry) -> Option<Rc<Node>>;
+
+    /// What `.row_name` names the item `index`, if it was given.
+    fn row_name(&self, owner: &dyn Any, snapshot: &Snapshot, index: usize) -> Option<Text>;
+
+    /// Whether `.row_name` was given, so typing to find can read every
+    /// item's name.
+    fn names_rows(&self) -> bool;
+
+    /// The key the row of item `index` is keyed by.
+    fn key(&self, snapshot: &Snapshot, index: usize) -> ElementKey;
+
+    /// The index of the item whose key is `key`.
+    fn position(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize>;
+
+    /// The index of the item whose key is `key`, which the snapshot this
+    /// one was compared with held at `was`: found from what changed, in
+    /// time in proportion to the change, where the source can.
+    fn position_since(&self, snapshot: &Snapshot, key: &ElementKey, was: usize) -> Option<usize> {
+        let _ = was;
+        self.position(snapshot, key)
+    }
+
+    /// The key of section `section`.
+    fn section_key(&self, snapshot: &Snapshot, section: usize) -> Option<ElementKey>;
+
+    /// How the list selects.
+    fn selects(&self) -> Selects;
+
+    /// Whether item `index` is selected.
+    fn selected(&self, snapshot: &Snapshot, index: usize) -> bool;
+
+    /// The selected items, in the list's order.
+    fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize>;
+
+    /// The command that changes the selection as `gesture` asks, if any
+    /// would change it.
+    fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act>;
+
+    /// The command that keeps the selection to the items: it unselects
+    /// the keys the items no longer hold, if any selected key left
+    /// (section 13.1), and selects every item where `select_all` asked
+    /// for them and the selection lacks some.
+    fn pruned(&self, snapshot: &Snapshot) -> Option<Act>;
+
+    /// The command `.on_activate` makes for item `index`, when it was given
+    /// a function of the key alone.
+    fn activate(&self, snapshot: &Snapshot, index: usize) -> Option<Act>;
+
+    /// The commands `.on_activate` makes with `owner` for the items among
+    /// `entries`, when it was given a method of the component.
+    fn activations(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        entries: &[Entry],
+    ) -> Vec<(usize, Act)>;
+
+    /// Whether `.reorder` was given, and whether its moves may cross
+    /// sections.
+    fn reorders(&self) -> Option<bool>;
+
+    /// The command that moves the items `moved` as `step` says.
+    fn reorder(&self, snapshot: &Snapshot, moved: &[usize], step: Step) -> Option<Act>;
+
+    /// The command `.on_visible` makes for the items `shown` and those
+    /// `ahead`.
+    fn visible(&self, snapshot: &Snapshot, shown: Range<usize>, ahead: Range<usize>)
+    -> Option<Act>;
+
+    /// The command of `.on_near_end`.
+    fn near_end(&self) -> Option<Act>;
+
+    /// How the sections fold.
+    fn folds(&self) -> Folds;
+
+    /// The command that tells the app the sections `folded` are folded,
+    /// when the app keeps them.
+    fn folded(&self, snapshot: &Snapshot, folded: &[usize]) -> Option<Act>;
+
+    /// What shows when there are no items.
+    fn empty(&self) -> Option<Rc<Node>>;
+
+    /// What the reader hears an item's row is: a list's item, unless the
+    /// source is a table's.
+    fn item_role(&self) -> Role {
+        Role::ListItem
+    }
+
+    /// What the reader hears the list is: a list, unless the source is a
+    /// grid's. None where the list is not read as a node of its own, as a
+    /// table's rows are the table's.
+    fn list_role(&self) -> Option<Role> {
+        Some(Role::List)
+    }
+
+    /// How many items a row of the list holds, which is one unless the
+    /// source is a grid's. The list's entries are then its rows; a click
+    /// or a key chooses an item in a row by its place in it.
+    fn columns(&self) -> usize {
+        1
+    }
+
+    /// The item at `cell` of the row `row`, which is the row itself in a
+    /// list whose rows hold one item. A row that has fewer cells than
+    /// `cell` gives its last item.
+    fn item_of(&self, _snapshot: &Snapshot, row: usize, _cell: usize) -> usize {
+        row
+    }
+
+    /// What a tree adds to a list: its items' levels and what expands
+    /// them. None for a list.
+    fn tree(&self) -> Option<&dyn Branches> {
+        None
+    }
+
+    /// The marks and the sections' names the list's scroll aids need, read
+    /// with the items.
+    fn aids(&self, _owner: &dyn Any, _snapshot: &Snapshot) -> Aids {
+        Aids::default()
+    }
+
+    /// Whether `.section_index()` was given.
+    fn section_index(&self) -> bool {
+        false
+    }
+
+    /// Whether `.sections_zoom()` was given.
+    fn sections_zoom(&self) -> bool {
+        false
+    }
+}
+
+/// The items a list's `items` method gives: a slice borrowed from the
+/// component, or a shared [`Keys`].
+pub enum Items<'a, I> {
+    /// Borrowed from the component; compared key by key with the last.
+    Borrowed(&'a [I]),
+    /// Shared; when it is the same `Keys` as last time, nothing changed.
+    Shared(Keys<I>),
+}
+
+/// What a list's `items` method returns: anything that gives the items in
+/// order, as a slice or a [`Keys`].
+pub trait IntoItems<'a, I> {
+    /// The items.
+    fn into_items(self) -> Items<'a, I>;
+}
+
+impl<'a, I> IntoItems<'a, I> for &'a [I] {
+    fn into_items(self) -> Items<'a, I> {
+        Items::Borrowed(self)
+    }
+}
+
+impl<'a, I> IntoItems<'a, I> for &'a Vec<I> {
+    fn into_items(self) -> Items<'a, I> {
+        Items::Borrowed(self)
+    }
+}
+
+impl<'a, I> IntoItems<'a, I> for Keys<I> {
+    fn into_items(self) -> Items<'a, I> {
+        Items::Shared(self)
+    }
+}
+
+impl<'a, I> IntoItems<'a, I> for &'a Keys<I> {
+    fn into_items(self) -> Items<'a, I> {
+        Items::Shared(self.clone())
+    }
+}
+
+impl<'a, I: Clone> IntoItems<'a, I> for Vec<I> {
+    fn into_items(self) -> Items<'a, I> {
+        Items::Shared(Keys::from(self))
+    }
+}
+
+/// A method of a component that gives a list's items, for any lifetime of
+/// the component's borrow: `fn visible(&self) -> Keys<NoteId>` or
+/// `fn notes(&self) -> &[Note]`.
+pub trait ItemsMethod<'a, T: 'a, I> {
+    /// What it returns.
+    type Out: IntoItems<'a, I>;
+
+    /// Calls it with `component`.
+    fn call(&self, component: &'a T) -> Self::Out;
+}
+
+impl<'a, T: 'a, I, F, R> ItemsMethod<'a, T, I> for F
+where
+    F: Fn(&'a T) -> R,
+    R: IntoItems<'a, I>,
+{
+    type Out = R;
+
+    fn call(&self, component: &'a T) -> R {
+        self(component)
+    }
+}
+
+/// A list's sections, as its `sections` method gives them: each
+/// section's key and how many of the items, in order, are its.
+pub trait IntoSections<'a, S> {
+    /// The sections.
+    fn into_sections(self) -> Vec<(S, usize)>;
+}
+
+impl<'a, S: Clone> IntoSections<'a, S> for &'a [(S, usize)] {
+    fn into_sections(self) -> Vec<(S, usize)> {
+        self.to_vec()
+    }
+}
+
+impl<'a, S: Clone> IntoSections<'a, S> for &'a Vec<(S, usize)> {
+    fn into_sections(self) -> Vec<(S, usize)> {
+        self.clone()
+    }
+}
+
+impl<S> IntoSections<'_, S> for Vec<(S, usize)> {
+    fn into_sections(self) -> Vec<(S, usize)> {
+        self
+    }
+}
+
+/// A method of a component that gives a list's sections.
+pub trait SectionsMethod<'a, T: 'a, S> {
+    /// What it returns.
+    type Out: IntoSections<'a, S>;
+
+    /// Calls it with `component`.
+    fn call(&self, component: &'a T) -> Self::Out;
+}
+
+impl<'a, T: 'a, S, F, R> SectionsMethod<'a, T, S> for F
+where
+    F: Fn(&'a T) -> R,
+    R: IntoSections<'a, S>,
+{
+    type Out = R;
+
+    fn call(&self, component: &'a T) -> R {
+        self(component)
+    }
+}
+
+/// What `.on_activate` takes: a function that makes the command from a
+/// row's key, as a variant's name or a `move` closure is, or a method of
+/// the component that makes it from the component and the key.
+///
+/// `Marker` only tells the two apart for the compiler; a function fits
+/// whichever shape it has.
+pub trait Activate<T, K, C, Marker>: 'static {
+    /// The function, kept in the list.
+    #[doc(hidden)]
+    fn into_activation(self) -> Activation<T, K, C>;
+}
+
+/// Marks the functions of the key alone.
+#[doc(hidden)]
+pub enum OfKey {}
+
+/// Marks the methods of the component.
+#[doc(hidden)]
+pub enum OfComponent {}
+
+impl<T, K, C, F: Fn(K) -> C + 'static> Activate<T, K, C, OfKey> for F {
+    fn into_activation(self) -> Activation<T, K, C> {
+        Activation::Key(Rc::new(self))
+    }
+}
+
+impl<T, K, C, F: Fn(&T, &K) -> C + 'static> Activate<T, K, C, OfComponent> for F {
+    fn into_activation(self) -> Activation<T, K, C> {
+        Activation::Method(Rc::new(self))
+    }
+}
+
+/// A method of the component that makes the command from a key.
+type Method<T, K, C> = Rc<dyn Fn(&T, &K) -> C>;
+
+/// The function `.on_activate` was given.
+#[doc(hidden)]
+pub enum Activation<T, K, C> {
+    /// Made from the key alone, so it runs when the person activates a row.
+    Key(Make<K, C>),
+    /// Made from the component, which only the window host reaches: it runs
+    /// as the rows are described, for each row in view, and the command waits
+    /// in the list for the person.
+    Method(Method<T, K, C>),
+}
+
+/// The items of a list as the source keeps them in a [`Snapshot`].
+struct Held<I, K, S> {
+    items: Keys<I>,
+    version: Option<u64>,
+    /// Each item's index by its key, made when first asked for, and
+    /// shared with the snapshots after it whose items are the same.
+    positions: Rc<OnceCell<HashMap<K, usize>>>,
+    /// Every item's key, made when first asked for, and shared likewise.
+    keys: Rc<OnceCell<Keys<K>>>,
+    sections: Vec<S>,
+    /// What changed since the items the last snapshot held, when the two
+    /// are one `Keys` changed a step at a time.
+    since: Option<Since<K>>,
+}
+
+/// What changed between two snapshots' items that are one `Keys` changed
+/// a step at a time, found from the pieces they share: in time in
+/// proportion to the change, however many items there are.
+struct Since<K> {
+    /// The positions of the last snapshot's items whose pieces these
+    /// items lack, in order.
+    dropped: Vec<Range<usize>>,
+    /// The positions of these items whose pieces the last lacked, in
+    /// order.
+    added: Rc<[Range<usize>]>,
+    /// The keys the last items held that these do not.
+    lost: Vec<K>,
+}
+
+impl<K> Since<K> {
+    /// Where the item the last snapshot held at `was` is, if its piece is
+    /// one both share: the shared pieces in their order, past the added
+    /// ones. A piece that moved elsewhere puts its items at another
+    /// place, which the caller checks.
+    fn moved(&self, was: usize) -> Option<usize> {
+        let mut rank = was;
+        for dropped in &self.dropped {
+            if dropped.end <= was {
+                rank -= dropped.len();
+            } else if dropped.start <= was {
+                return None;
+            } else {
+                break;
+            }
+        }
+        let mut at = rank;
+        for added in self.added.iter() {
+            if added.start > at {
+                break;
+            }
+            at += added.len();
+        }
+        Some(at)
+    }
+}
+
+/// A method that gives a list's items, for any borrow of the component.
+type ItemsFn<T, I> = Rc<dyn for<'a> Fn(&'a T) -> Items<'a, I>>;
+
+/// A method that gives a list's sections, for any borrow of the component.
+type SectionsFn<T, S> = Rc<dyn for<'a> Fn(&'a T) -> Vec<(S, usize)>>;
+
+/// A method of the component that describes one item or section: its row,
+/// its header or its name.
+type Describe<T, I, R> = Rc<dyn Fn(&T, &I) -> R>;
+
+/// A function that makes the app's command from what the person did.
+type Make<A, C> = Rc<dyn Fn(A) -> C>;
+
+/// The app's selection, and the maker of the commands that change it.
+type Selecting<K, C> = (Selection<K>, Make<SelectionChange<K>, C>);
+
+/// `.reorder`'s maker, and whether its moves may cross sections.
+type Reordering<K, S, C> = (Make<Move<K, S>, C>, bool);
+
+/// The sections the app keeps folded, and the maker of the commands that
+/// change them.
+type Folding<S, C> = (Keys<S>, Make<Keys<S>, C>);
+
+/// A list's options and functions, as one view gave them. `T` is the
+/// component, `C` its commands, `I` the items, `K` their keys and `S` the
+/// sections' keys.
+pub(crate) struct Source<T, C, I, K, S> {
+    pub(crate) items: ItemsFn<T, I>,
+    pub(crate) row: Describe<T, I, Element<C>>,
+    pub(crate) key_of: Rc<dyn Fn(&I) -> K>,
+    pub(crate) version: Option<u64>,
+    pub(crate) row_name: Option<Describe<T, I, Text>>,
+    pub(crate) selection: Option<Selecting<K, C>>,
+    pub(crate) single: bool,
+    pub(crate) on_activate: Option<Activation<T, K, C>>,
+    pub(crate) sections: Option<SectionsSource<T, C, S>>,
+    pub(crate) reorder: Option<Reordering<K, S, C>>,
+    pub(crate) on_visible: Option<Make<Visible<K>, C>>,
+    pub(crate) on_near_end: Option<C>,
+    pub(crate) empty: Option<Element<C>>,
+    pub(crate) aids: AidsSource<T, C>,
+}
+
+/// A list's sections, as `.sections` and the folding options gave them.
+pub(crate) struct SectionsSource<T, C, S> {
+    pub(crate) sections: SectionsFn<T, S>,
+    pub(crate) header: Describe<T, S, Element<C>>,
+    pub(crate) collapsible: bool,
+    pub(crate) initially_collapsed: Vec<S>,
+    pub(crate) collapsed: Option<Folding<S, C>>,
+}
+
+impl<T, C, I, K, S> Source<T, C, I, K, S>
+where
+    T: 'static,
+    C: Commands,
+    I: Clone + PartialEq + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + 'static,
+{
+    /// The items `snapshot` holds; none when another kind of source made
+    /// it, as when a view gives the list items of another type.
+    fn held(snapshot: &Snapshot) -> Option<&Held<I, K, S>> {
+        snapshot.held.downcast_ref::<Held<I, K, S>>()
+    }
+
+    /// The keys of the items `indices`, in their order.
+    fn keys_at(&self, held: &Held<I, K, S>, indices: impl Iterator<Item = usize>) -> Keys<K> {
+        indices.filter_map(|index| held.items.get(index)).map(|item| (self.key_of)(item)).collect()
+    }
+
+    /// Every item's key, shared with the items when they are the keys,
+    /// and else made once for the snapshot and the ones after it whose
+    /// items are the same.
+    fn all_keys(&self, held: &Held<I, K, S>) -> Keys<K> {
+        if let Some(keys) = (&held.items as &dyn Any).downcast_ref::<Keys<K>>() {
+            return keys.clone();
+        }
+        held.keys.get_or_init(|| self.keys_at(held, 0..held.items.len())).clone()
+    }
+
+    /// What changed from the items `last` to `items`, when the two are one
+    /// `Keys` changed a step at a time: none when they are not.
+    fn since(&self, items: &Keys<I>, last: &Keys<I>) -> Option<Since<K>> {
+        let added = items.changes_since(last)?;
+        let dropped = last.changes_since(items)?;
+        let keys_in = |keys: &Keys<I>, ranges: &[Range<usize>]| -> Vec<K> {
+            let positions = ranges.iter().flat_map(Range::clone);
+            positions.filter_map(|at| keys.get(at)).map(|item| (self.key_of)(item)).collect()
+        };
+        // A key in a piece the new items lack is in one of their added
+        // pieces if they still hold it.
+        let present: HashSet<K> = keys_in(items, &added).into_iter().collect();
+        let mut lost = keys_in(last, &dropped);
+        lost.retain(|key| !present.contains(key));
+        Some(Since { dropped, added: Rc::from(added), lost })
+    }
+
+    fn positions<'a>(&self, held: &'a Held<I, K, S>) -> &'a HashMap<K, usize> {
+        held.positions.get_or_init(|| {
+            held.items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| ((self.key_of)(item), index))
+                .collect()
+        })
+    }
+
+    fn act(command: C) -> Act {
+        Act::new(Rc::new(command), Route::Own)
+    }
+
+    /// The selection after `gesture`, as keys in the list's order, and
+    /// its anchor.
+    fn gestured(
+        &self,
+        held: &Held<I, K, S>,
+        selection: &Selection<K>,
+        gesture: Gesture,
+    ) -> Option<(Keys<K>, Option<K>)> {
+        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
+        let one = |index: usize| key(index).map(|key| (Keys::from([key.clone()]), Some(key)));
+        if self.single {
+            // One row at a time: an extension or Ctrl+A selects no more.
+            return match gesture {
+                Gesture::Only(index) | Gesture::Extend(index) => one(index),
+                Gesture::Toggle(index)
+                    if key(index).is_some_and(|key| selection.contains(&key)) =>
+                {
+                    Some((Keys::new(), None))
+                }
+                Gesture::Toggle(index) => one(index),
+                Gesture::All => None,
+            };
+        }
+        match gesture {
+            Gesture::Only(index) => one(index),
+            Gesture::Toggle(index) => {
+                let toggled = key(index)?;
+                let positions = self.positions(held);
+                let mut indices: Vec<usize> =
+                    selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();
+                match indices.iter().position(|at| *at == index) {
+                    Some(found) => {
+                        indices.remove(found);
+                    }
+                    None => indices.push(index),
+                }
+                indices.sort_unstable();
+                Some((self.keys_at(held, indices.into_iter()), Some(toggled)))
+            }
+            Gesture::Extend(index) => {
+                let positions = self.positions(held);
+                let anchor = selection.anchor().and_then(|anchor| positions.get(anchor).copied());
+                let from = anchor.unwrap_or(index);
+                let range = from.min(index)..from.max(index) + 1;
+                Some((self.keys_at(held, range), key(from)))
+            }
+            Gesture::All => Some((self.all_keys(held), selection.anchor().cloned())),
+        }
+    }
+}
+
+impl<T, C, I, K, S> ListSource for Source<T, C, I, K, S>
+where
+    T: 'static,
+    C: Commands,
+    I: Clone + PartialEq + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + 'static,
+{
+    fn owner_type(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+
+    fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
+        let owner = owner.downcast_ref::<T>()?;
+        let last = last.and_then(|last| last.held.downcast_ref::<Held<I, K, S>>());
+        let unchanged_version =
+            self.version.is_some() && last.is_some_and(|last| last.version == self.version);
+        // Items of one `Keys` are compared by the pieces they share, in
+        // time in proportion to the change; others key by key.
+        let (items, since) = match ((self.items)(owner), last) {
+            (_, Some(last)) if unchanged_version => (last.items.clone(), None),
+            (Items::Shared(items), Some(last)) if items.same_list(&last.items) => (items, None),
+            (Items::Shared(items), Some(last)) => match self.since(&items, &last.items) {
+                Some(since)
+                    if since.added.is_empty()
+                        && since.dropped.is_empty()
+                        && items.len() == last.items.len() =>
+                {
+                    (last.items.clone(), None)
+                }
+                Some(since) => (items, Some(since)),
+                None if same_items(items.len(), items.iter(), &last.items) => {
+                    (last.items.clone(), None)
+                }
+                None => (items, None),
+            },
+            (Items::Borrowed(items), Some(last))
+                if same_items(items.len(), items.iter(), &last.items) =>
+            {
+                (last.items.clone(), None)
+            }
+            (Items::Shared(items), None) => (items, None),
+            (Items::Borrowed(items), _) => (Keys::from(items.to_vec()), None),
+        };
+        let changed = !last.is_some_and(|last| last.items.same_list(&items));
+        let changes = since.as_ref().map(|since| Rc::clone(&since.added));
+        let (sections, counts) = match &self.sections {
+            Some(sections) => {
+                let (keys, counts): (Vec<S>, Vec<usize>) =
+                    (sections.sections)(owner).into_iter().unzip();
+                if cfg!(debug_assertions) && counts.iter().sum::<usize>() != items.len() {
+                    crate::log::bug(format_args!(
+                        "the sections of a list in the view of {} count {} items, and its items \
+                         are {}",
+                        self.owner_type(),
+                        counts.iter().sum::<usize>(),
+                        items.len()
+                    ));
+                }
+                (keys, Some(Rc::from(counts)))
+            }
+            None => (Vec::new(), None),
+        };
+        let (positions, keys) = match last {
+            Some(last) if !changed => (Rc::clone(&last.positions), Rc::clone(&last.keys)),
+            _ => (Rc::default(), Rc::default()),
+        };
+        let len = items.len();
+        let version = self.version;
+        let held = Held { items, version, positions, keys, sections, since };
+        Some(Snapshot { held: Rc::new(held), len, sections: counts, changed, changes })
+    }
+
+    fn describe(&self, owner: &dyn Any, snapshot: &Snapshot, entry: Entry) -> Option<Rc<Node>> {
+        let owner = owner.downcast_ref::<T>()?;
+        let held = Self::held(snapshot)?;
+        match entry {
+            Entry::Item(index) => Some((self.row)(owner, held.items.get(index)?).node),
+            Entry::Header(section) => {
+                let sections = self.sections.as_ref()?;
+                Some((sections.header)(owner, held.sections.get(section)?).node)
+            }
+        }
+    }
+
+    fn row_name(&self, owner: &dyn Any, snapshot: &Snapshot, index: usize) -> Option<Text> {
+        let (owner, row_name) = (owner.downcast_ref::<T>()?, self.row_name.as_ref()?);
+        Some(row_name(owner, Self::held(snapshot)?.items.get(index)?))
+    }
+
+    fn names_rows(&self) -> bool {
+        self.row_name.is_some()
+    }
+
+    fn key(&self, snapshot: &Snapshot, index: usize) -> ElementKey {
+        match Self::held(snapshot).and_then(|held| held.items.get(index)) {
+            Some(item) => ElementKey::new((self.key_of)(item)),
+            None => ElementKey::new(NoItem(index)),
+        }
+    }
+
+    fn position(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
+        let held = Self::held(snapshot)?;
+        self.positions(held).get(key.downcast::<K>()?).copied()
+    }
+
+    fn position_since(&self, snapshot: &Snapshot, key: &ElementKey, was: usize) -> Option<usize> {
+        let held = Self::held(snapshot)?;
+        let wanted = key.downcast::<K>()?;
+        let holds =
+            |at: usize| held.items.get(at).is_some_and(|item| (self.key_of)(item) == *wanted);
+        match &held.since {
+            Some(since) => {
+                if let Some(at) = since.moved(was).filter(|at| holds(*at)) {
+                    return Some(at);
+                }
+                // A key whose piece changed is among the added positions,
+                // unless the items lost it.
+                if let Some(at) = since.added.iter().flat_map(Range::clone).find(|at| holds(*at)) {
+                    return Some(at);
+                }
+                if since.lost.contains(wanted) {
+                    return None;
+                }
+            }
+            None if !snapshot.changed && holds(was) => return Some(was),
+            None => {}
+        }
+        // Its piece moved whole, or the items are not one `Keys` changed
+        // a step at a time: every key is looked up once.
+        self.positions(held).get(wanted).copied()
+    }
+
+    fn section_key(&self, snapshot: &Snapshot, section: usize) -> Option<ElementKey> {
+        Self::held(snapshot)?.sections.get(section).cloned().map(ElementKey::new)
+    }
+
+    fn selects(&self) -> Selects {
+        match (&self.selection, self.single) {
+            (None, _) => Selects::Nothing,
+            (Some(_), true) => Selects::One,
+            (Some(_), false) => Selects::Many,
+        }
+    }
+
+    fn selected(&self, snapshot: &Snapshot, index: usize) -> bool {
+        let Some((selection, _)) = &self.selection else { return false };
+        Self::held(snapshot)
+            .and_then(|held| held.items.get(index))
+            .is_some_and(|item| selection.contains(&(self.key_of)(item)))
+    }
+
+    fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize> {
+        let Some((selection, _)) = &self.selection else { return Vec::new() };
+        let Some(held) = Self::held(snapshot) else { return Vec::new() };
+        let positions = self.positions(held);
+        let mut indices: Vec<usize> =
+            selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();
+        indices.sort_unstable();
+        indices
+    }
+
+    fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {
+        let (selection, make) = self.selection.as_ref()?;
+        let held = Self::held(snapshot)?;
+        let (keys, anchor) = self.gestured(held, selection, gesture)?;
+        if keys == selection.keys() && anchor.as_ref() == selection.anchor() {
+            return None;
+        }
+        let change = Selection::change(keys, anchor, self.all_keys(held));
+        Some(Self::act(make(change)))
+    }
+
+    fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
+        let (selection, make) = self.selection.as_ref()?;
+        let held = Self::held(snapshot)?;
+        if let Some(all) = selection.all_of(|| self.all_keys(held)) {
+            return Some(Self::act(make(all)));
+        }
+        if selection.is_empty() || !snapshot.changed {
+            return None;
+        }
+        // The keys the items lost are known from what changed, without
+        // looking at every item; else each selected key is looked up.
+        let lost: HashSet<K> = match &held.since {
+            Some(since) => {
+                since.lost.iter().filter(|key| selection.contains(key)).cloned().collect()
+            }
+            None => {
+                let positions = self.positions(held);
+                let selected = selection.keys();
+                selected.iter().filter(|key| !positions.contains_key(*key)).cloned().collect()
+            }
+        };
+        if lost.is_empty() {
+            return None;
+        }
+        let change = selection.without(&lost, self.all_keys(held));
+        Some(Self::act(make(change)))
+    }
+
+    fn activate(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
+        let Some(Activation::Key(make)) = &self.on_activate else { return None };
+        let item = Self::held(snapshot)?.items.get(index)?;
+        Some(Self::act(make((self.key_of)(item))))
+    }
+
+    fn activations(
+        &self,
+        owner: &dyn Any,
+        snapshot: &Snapshot,
+        entries: &[Entry],
+    ) -> Vec<(usize, Act)> {
+        let (Some(Activation::Method(make)), Some(owner), Some(held)) =
+            (&self.on_activate, owner.downcast_ref::<T>(), Self::held(snapshot))
+        else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(index) => {
+                    let key = (self.key_of)(held.items.get(*index)?);
+                    Some((*index, Self::act(make(owner, &key))))
+                }
+                Entry::Header(_) => None,
+            })
+            .collect()
+    }
+
+    fn reorders(&self) -> Option<bool> {
+        self.reorder.as_ref().map(|(_, across)| *across)
+    }
+
+    fn reorder(&self, snapshot: &Snapshot, moved: &[usize], step: Step) -> Option<Act> {
+        let (make, _) = self.reorder.as_ref()?;
+        let held = Self::held(snapshot)?;
+        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
+        let section = |section: usize| held.sections.get(section).cloned();
+        let to = match step {
+            Step::Before(index) => Place::Before(key(index)?),
+            Step::EndOf(at) => Place::EndOf(section(at)?),
+            Step::End => Place::End,
+        };
+        let keys = self.keys_at(held, moved.iter().copied());
+        Some(Self::act(make(Move { keys, to })))
+    }
+
+    fn visible(
+        &self,
+        snapshot: &Snapshot,
+        shown: Range<usize>,
+        ahead: Range<usize>,
+    ) -> Option<Act> {
+        let make = self.on_visible.as_ref()?;
+        let held = Self::held(snapshot)?;
+        let visible = Visible::new(self.keys_at(held, shown), self.keys_at(held, ahead));
+        Some(Self::act(make(visible)))
+    }
+
+    fn near_end(&self) -> Option<Act> {
+        self.on_near_end.clone().map(Self::act)
+    }
+
+    fn folds(&self) -> Folds {
+        let Some(sections) = self.sections.as_ref().filter(|sections| sections.collapsible) else {
+            return Folds::Never;
+        };
+        match &sections.collapsed {
+            Some((folded, _)) => Folds::App(folded.iter().cloned().map(ElementKey::new).collect()),
+            None => Folds::Widget(
+                sections.initially_collapsed.iter().cloned().map(ElementKey::new).collect(),
+            ),
+        }
+    }
+
+    fn folded(&self, snapshot: &Snapshot, folded: &[usize]) -> Option<Act> {
+        let (_, make) = self.sections.as_ref()?.collapsed.as_ref()?;
+        let held = Self::held(snapshot)?;
+        let keys: Keys<S> =
+            folded.iter().filter_map(|at| held.sections.get(*at).cloned()).collect();
+        Some(Self::act(make(keys)))
+    }
+
+    fn empty(&self) -> Option<Rc<Node>> {
+        self.empty.as_ref().map(|element| Rc::clone(&element.node))
+    }
+
+    fn aids(&self, owner: &dyn Any, snapshot: &Snapshot) -> Aids {
+        let Some(owner) = owner.downcast_ref::<T>() else { return Aids::default() };
+        let marks = self.aids.marks.as_ref().map_or_else(Vec::new, |marks| {
+            marks(owner).into_iter().map(ScrollMark::erase).collect()
+        });
+        let sections = snapshot.sections.as_ref().map_or(0, |counts| counts.len());
+        let names = if self.aids.section_index {
+            (0..sections)
+                .map(|section| {
+                    let header = self.describe(owner, snapshot, Entry::Header(section));
+                    // A header with no text is named by its number.
+                    header
+                        .and_then(|node| first_words(&node))
+                        .unwrap_or_else(|| Text::data(&(section + 1).to_string()))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Aids { marks, names }
+    }
+
+    fn section_index(&self) -> bool {
+        self.aids.section_index
+    }
+
+    fn sections_zoom(&self) -> bool {
+        self.aids.sections_zoom
+    }
+}
+
+/// Whether the `count` items of `items` are what `last` holds, in the
+/// same order.
+fn same_items<'a, I: PartialEq + 'a>(
+    count: usize,
+    items: impl Iterator<Item = &'a I>,
+    last: &Keys<I>,
+) -> bool {
+    count == last.len() && items.eq(last.iter())
+}
