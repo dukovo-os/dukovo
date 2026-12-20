@@ -325,7 +325,9 @@ start with *r*, *w* or *a*. Characters after the first that the C
 library does not know are left out, as glibc leaves them. *freopen*
 keeps the stream's descriptor, as glibc's does: a program that reopens
 standard output onto a file gives a program it starts that file as its
-descriptor 1.
+descriptor 1. A stream whose descriptor *dup2* replaces with a pipe goes
+on reading and writing it, as in glibc: *fflush* does not fail on it, and
+*fseek*'s ESPIPE does not set its error indicator.
 
 # PIPES AND POLL
 
