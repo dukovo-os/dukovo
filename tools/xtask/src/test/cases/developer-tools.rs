@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The catalog's developer tools run on Dukovo: shfmt, Git LFS, GitHub CLI and
-//! GitLab CLI, built with Go (ADR 0600), and pkgconf, GNU m4, GNU Make and
-//! GNU Awk, built with configure. Dukovo's root is on a disk with room after
-//! it, and a second disk holds the `.dkv` files `ob ports` packed for them.
-//! Alice grows the root over the room, then installs each for herself, in her
-//! own applications folder; each command's first run asks, with a warning,
+//! GitLab CLI, built with Go (ADR 0600), and pkgconf, GNU m4, GNU Make, GNU Awk
+//! and GNU Bison, built with configure. Dukovo's root is on a disk with room
+//! after it, and a second disk holds the `.dkv` files `ob ports` packed for
+//! them. Alice grows the root over the room, then installs each for herself, in
+//! her own applications folder; each command's first run asks, with a warning,
 //! whether it may run with her access, is allowed always, and says its version.
 //! shfmt rewrites a script of hers with its spaces wrong as a formatted one. In
 //! a new git repository, Git LFS tracks a kind of file; git commits one through
@@ -15,13 +15,15 @@
 //! checked out again. GNU Make makes the goal named before its options, not the
 //! first rule, running the goal's two prerequisites' recipes at once. GNU Awk
 //! sorts an array with asort and formats the start of 1970 in UTC with
-//! strftime, functions of its own that the One True Awk lacks. GitHub CLI says
-//! its telemetry is disabled and that she is not signed in to any host;
-//! GitLab CLI says its telemetry and its daily check for updates are off, as
-//! Dukovo builds them. Each asks its first question of signing in on the
-//! terminal, a list whose answer Down moves to, and Ctrl-C leaves it: survey's
-//! prompt for gh, Bubble Tea's for glab, each with the terminal in raw mode.
-//! The power button ends it.
+//! strftime, functions of its own that the One True Awk lacks. GNU Bison writes
+//! a parser of a small grammar with the names she asks for, finding GNU m4 on
+//! her PATH and its skeletons in her applications folder. GitHub CLI says its
+//! telemetry is disabled and that she is not signed in to any host; GitLab CLI
+//! says its telemetry and its daily check for updates are off, as Dukovo builds
+//! them. Each asks its first question of signing in on the terminal, a list
+//! whose answer Down moves to, and Ctrl-C leaves it: survey's prompt for gh,
+//! Bubble Tea's for glab, each with the terminal in raw mode. The power button
+//! ends it.
 
 use super::super::*;
 use super::go_commands::shows_within;
@@ -33,10 +35,10 @@ const LABEL: &str = "TOOLS";
 /// Where Spark mounts it: the second virtio disk's name.
 const VOLUME: &str = "/volumes/vdb";
 
-/// The start of the names of the eight tools' bundle files: they are on
+/// The start of the names of the nine tools' bundle files: they are on
 /// this test's disk alone ([`DEV_TOOLS_FILES`]), about 80 MiB together, so
 /// that the disks of the others stay small.
-pub(in crate::test) const BUNDLE_PREFIXES: [&str; 8] = [
+pub(in crate::test) const BUNDLE_PREFIXES: [&str; 9] = [
     "io.github.mvdan.shfmt-",
     "com.git-lfs.git-lfs-",
     "com.github.cli.gh-",
@@ -45,6 +47,7 @@ pub(in crate::test) const BUNDLE_PREFIXES: [&str; 8] = [
     "org.gnu.m4-",
     "org.gnu.make-",
     "org.gnu.gawk-",
+    "org.gnu.bison-",
 ];
 
 /// The bundle files, and what each command's first run prints of its
@@ -62,6 +65,7 @@ const BUNDLES: &[(&str, &str, &str)] = &[
     ("org.gnu.m4-1.4.21.dkv", "m4 --version", "m4 (GNU M4) 1.4.21"),
     ("org.gnu.make-4.4.1.dkv", "make --version", "GNU Make 4.4.1"),
     ("org.gnu.gawk-5.4.2.dkv", "gawk --version", "GNU Awk 5.4.2"),
+    ("org.gnu.bison-3.8.2.dkv", "bison --version", "bison (GNU Bison) 3.8.2"),
 ];
 
 /// How long a step may take under emulation: a bundle of up to 90 MiB
@@ -72,7 +76,7 @@ const SECONDS: u64 = 300;
 const BLOB_OID: &str = "429f3467c4c4e8362adacbf3e0bf9d5e1210cb876293612ed0af8bafe0e67541";
 
 /// Dukovo's root on a copy of the test image with 512 MiB of room after
-/// it, which the eight tools, about 180 MiB unpacked, take a third of; and
+/// it, which the nine tools, about 180 MiB unpacked, take a third of; and
 /// the bundles.
 const DISKS: &[Disk] = &[
     Disk {
@@ -86,7 +90,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "developer-tools",
-    about: "the catalog's developer tools run: shfmt, Git LFS, GitHub CLI and GitLab CLI, built with Go (ADR 0600), and pkgconf, GNU m4, GNU Make and GNU Awk, installed for one person from their .dkv files on a root grown to 1 GiB, each asking at its first run whether it may run with her access; shfmt formats a script; in a new repository Git LFS tracks *.bin, git commits a file through its filter as a pointer naming its hash, and checking it out again gives the file back from Git LFS's store; GNU Make makes the goal named before its options, running its two prerequisites' recipes at once; GNU Awk sorts an array with asort and formats the start of 1970 in UTC with strftime, functions of its own; gh says its telemetry is disabled and that she is signed in to no host; glab says its telemetry and its update check are off; gh's and glab's sign-in each ask on the terminal in raw mode, Down picks the next answer and Ctrl-C leaves",
+    about: "the catalog's developer tools run: shfmt, Git LFS, GitHub CLI and GitLab CLI, built with Go (ADR 0600), and pkgconf, GNU m4, GNU Make, GNU Awk and GNU Bison, installed for one person from their .dkv files on a root grown to 1 GiB, each asking at its first run whether it may run with her access; shfmt formats a script; in a new repository Git LFS tracks *.bin, git commits a file through its filter as a pointer naming its hash, and checking it out again gives the file back from Git LFS's store; GNU Make makes the goal named before its options, running its two prerequisites' recipes at once; GNU Awk sorts an array with asort and formats the start of 1970 in UTC with strftime, functions of its own; GNU Bison makes a parser of a grammar with the prefix it is given; gh says its telemetry is disabled and that she is signed in to no host; glab says its telemetry and its update check are off; gh's and glab's sign-in each ask on the terminal in raw mode, Down picks the next answer and Ctrl-C leaves",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -102,7 +106,7 @@ pub const CASE: Case = Case {
     second: None,
 };
 
-/// Makes the disk of bundles: the eight tools' `.dkv` files.
+/// Makes the disk of bundles: the nine tools' `.dkv` files.
 pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     make_bundle_disk(ctx, disk, path, |name| {
         BUNDLE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
@@ -189,6 +193,18 @@ fn developer_tools(vm: &mut Vm, case: &Case) -> Result<(), String> {
          strftime(\"%Y-%m-%d\", 0, 1) }'; echo \"gawk $?\"",
     )?;
     shows_within(vm, &["apple fig pear 1970-01-01", "gawk 0"], SECONDS)?;
+
+    // GNU Bison: a grammar of hers becomes a parser named with the prefix
+    // -D gives. bison runs m4, by its name, over the skeletons it finds
+    // in its own folder, which is in her applications folder.
+    answer_prompt(
+        vm,
+        "$",
+        "clear; echo '%token X' > list.y; echo '%%' >> list.y; echo 'list: %empty' >> list.y; echo \
+         'list: list X' >> list.y; bison '-Dapi.prefix={list}' --header=list.h -o list.c list.y; \
+         echo \"bison $?\"; grep listparse list.h",
+    )?;
+    shows_within(vm, &["bison 0", "int listparse (void);"], SECONDS)?;
 
     // GitHub CLI: telemetry is off until she turns it on, and with no
     // token it says she is signed in nowhere, and fails.
