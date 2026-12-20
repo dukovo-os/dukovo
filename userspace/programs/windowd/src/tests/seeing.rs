@@ -9,7 +9,9 @@ use display_pattern::pattern;
 use input::abi::{
     KEY_C, KEY_EQUAL, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_M, KEY_MINUS, KEY_SPACE,
 };
+use screen_colors::filter::{Filter, Kind};
 use serde_json::Value;
+use smithay::backend::input::AxisSource;
 use window_frame::banner::{self, Run};
 use window_frame::letters::Fixed;
 use window_frame::{Bar, Canvas, Layout, Shape, Theme, Zoom, theme};
@@ -22,8 +24,7 @@ use super::notices::{banner_of, notice, notify};
 use super::screens::placed;
 use super::zoomed::{SHADE, SIZE, pixels, shows_frame, zoom};
 use super::{Program, World, look, middle};
-use crate::settings::{Choice, Looks, Settings};
-use window_frame::filter::{Filter, Kind};
+use crate::settings::{Choice, Looks, Settings, Tint};
 
 /// Has the desktop be as the settings file of `text` says, with
 /// nothing fading as on every desktop of the tests.
@@ -106,6 +107,45 @@ fn a_filter_s_strength_is_how_much_of_it_shows() {
     set(&mut world, r#"{"colors": {"filter": "grayscale", "strength": 0}}"#);
     assert!(world.shows(0).1 == shown);
     assert!(through(&mut world, &plain) != shown);
+}
+
+#[test]
+fn a_tint_shows_alone_and_after_a_filter_and_not_in_hours_that_are_never() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, (320, 200), 7);
+    world.settle();
+    let plain = world.shows(0).1;
+    let tint = screen_colors::tint::tint(60).unwrap();
+    let mut warm = plain.clone();
+    tint.filter().row(&mut warm);
+    assert!(warm != plain);
+    set(&mut world, r#"{"tint": {"on": true, "warmth": 60}}"#);
+    assert!(world.shows(0).1 == warm);
+    // The filter is applied first and the tint over what it made.
+    let gray = Filter::of(Kind::Grayscale, 100).unwrap();
+    let mut both = plain.clone();
+    gray.tinted(tint).row(&mut both);
+    set(&mut world, r#"{"colors": {"filter": "grayscale"}, "tint": {"on": true, "warmth": 60}}"#);
+    assert!(world.shows(0).1 == both);
+    // A correction carries some colors beyond what a channel holds, and
+    // the tint makes those what it makes of all of the channel.
+    let red_green = Filter::of(Kind::RedGreen, 100).unwrap();
+    let mut both = plain.clone();
+    red_green.row(&mut both);
+    tint.filter().row(&mut both);
+    set(&mut world, r#"{"colors": {"filter": "red-green"}, "tint": {"on": true, "warmth": 60}}"#);
+    let near = world.shows(0).1.iter().zip(&both).all(|(one, two)| one.abs_diff(*two) <= 1);
+    assert!(near, "one pass is not within one of two");
+    // Hours that begin when they end are never, and warmth 0 is no tint.
+    let never = Tint { on: true, warmth: 60, from: Some(420), to: Some(420) };
+    world.desktop.set(&Settings { tint: never, ..Settings::default() }).unwrap();
+    world.settle();
+    assert!(world.shows(0).1 == plain);
+    set(&mut world, r#"{"tint": {"on": true, "warmth": 0}}"#);
+    assert!(world.shows(0).1 == plain);
+    set(&mut world, r#"{"tint": {"on": false, "warmth": 60}}"#);
+    assert!(world.shows(0).1 == plain);
 }
 
 #[test]
@@ -217,7 +257,7 @@ fn with_window() -> (World, Program, (i32, i32)) {
 /// Fails unless the screen shows the window's own pixels `times`
 /// larger, each as a square, from the frame's pixel `shift`: every
 /// seventh of them that falls on the screen.
-fn shows_enlarged(world: &mut World, corner: (i32, i32), times: i32, shift: (i32, i32)) {
+pub(super) fn shows_enlarged(world: &mut World, corner: (i32, i32), times: i32, shift: (i32, i32)) {
     let shown = world.shows(0).1;
     let mut looked = 0;
     for (x, y) in (0..200).step_by(7).flat_map(|y| (0..320).step_by(7).map(move |x| (x, y))) {
@@ -730,4 +770,60 @@ fn the_scale_s_keys_change_a_screen_the_magnifier_shows_a_part_of() {
     point_to(&mut world, 1023.0, 0.0);
     let corner = (1024 - sizes.margin - sizes.width, sizes.margin);
     shows_notice(&mut world, zoom(2.0), (corner.0 * 2 - 1024, corner.1 * 2));
+}
+
+#[test]
+fn ctrl_tapped_alone_shows_rings_about_the_pointer_for_a_moment_when_the_person_asked() {
+    let (mut world, _program, _) = with_window();
+    let tip = (100, 100);
+    world.point(tip.0, tip.1);
+    world.settle();
+    let tap_ctrl = |world: &mut World| {
+        world.key(KEY_LEFTCTRL, true);
+        world.key(KEY_LEFTCTRL, false);
+    };
+    // What a few frames show after a tap, if any differs from `before`.
+    let soon_after = |world: &mut World, before: &[u8]| {
+        (0..50).find_map(|_| {
+            world.turn();
+            let shows = world.shows(0).1;
+            (shows != before).then_some(shows)
+        })
+    };
+    // Off, as it is unless the person turns it on, a tap shows nothing.
+    let before = world.shows(0).1;
+    tap_ctrl(&mut world);
+    assert_eq!(soon_after(&mut world, &before), None);
+    set(&mut world, r#"{"pointer": {"locate": true}}"#);
+    world.settle();
+    let before = world.shows(0).1;
+    tap_ctrl(&mut world);
+    let shows = soon_after(&mut world, &before).expect("the rings show");
+    // They show about the tip, no further from it than they start.
+    let changed: Vec<(i32, i32)> = (0..768)
+        .flat_map(|y| (0..1024).map(move |x| (x, y)))
+        .filter(|&(x, y)| at(&shows, x, y) != at(&before, x, y))
+        .collect();
+    assert!(changed.len() > 100, "{}", changed.len());
+    let near = |(x, y): &(i32, i32)| (x - tip.0).abs() <= 68 && (y - tip.1).abs() <= 68;
+    assert!(changed.iter().all(near), "{:?}", changed.iter().find(|place| !near(place)));
+    // Then they are gone, and the screen is as it was.
+    world.settle();
+    assert!(world.shows(0).1 == before);
+    // Ctrl held for another key shows nothing, nor for a scroll of the
+    // touchpad.
+    world.chord(KEY_LEFTCTRL, KEY_C);
+    assert_eq!(soon_after(&mut world, &before), None);
+    world.key(KEY_LEFTCTRL, true);
+    let now = world.now();
+    world.desktop.scrolled(now, AxisSource::Finger, 0.0, 6.0);
+    world.key(KEY_LEFTCTRL, false);
+    assert_eq!(soon_after(&mut world, &before), None);
+    // With sticky keys on, the tap holds Ctrl for the next key and
+    // shows where the pointer is too.
+    set(&mut world, r#"{"pointer": {"locate": true}, "keyboard": {"sticky_keys": true}}"#);
+    world.settle();
+    let before = world.shows(0).1;
+    tap_ctrl(&mut world);
+    assert!(soon_after(&mut world, &before).is_some(), "the rings show with sticky keys");
 }

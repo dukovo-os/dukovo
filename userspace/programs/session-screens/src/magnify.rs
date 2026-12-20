@@ -4,8 +4,8 @@
 //! The magnifier: a picture shown twice as large around a point.
 //!
 //! The function is pure: it reads a picture of B, G, R, A bytes and
-//! gives another of the same size, so that sessiond(8) and, later,
-//! windowd(1) run the same code over what they drew, and a host test
+//! gives another of the same size, so that sessiond(8) runs the same
+//! code over what it drew in every screen of its own, and a host test
 //! can say what the magnified screen shows. Where the shown area lies
 //! is the one place to look when the magnified screen is off by a
 //! pixel.

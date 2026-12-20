@@ -70,7 +70,8 @@ use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
     Clipboard, CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError,
-    Presenter, Scheme, Shortcut, Size, Subpixel, TextInputState, Why, WindowId, WindowOptions,
+    Presenter, Scheme, Shortcut, Size, Spots, Subpixel, TextInputState, Why, WindowId,
+    WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -469,6 +470,10 @@ impl Platform for Wayland {
         state: Option<&TextInputState>,
     ) -> Result<(), PlatformError> {
         self.told.set_text_input(window, state)
+    }
+
+    fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
+        self.told.set_spots(window, spots)
     }
 
     fn propose_shortcut(

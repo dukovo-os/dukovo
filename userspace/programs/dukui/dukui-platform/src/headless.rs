@@ -47,7 +47,7 @@ use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::{
     Clipboard, CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, Shortcut, Size,
-    TextInputEvent, TextInputState, Why, WindowId, WindowOptions, WindowState,
+    Spots, TextInputEvent, TextInputState, Why, WindowId, WindowOptions, WindowState,
 };
 
 /// A frame the platform was handed, as the screen would have it.
@@ -213,6 +213,11 @@ pub struct Headless {
     /// What the app last told the input method of each window's focused
     /// field, for the windows that have one.
     text_inputs: BTreeMap<WindowId, TextInputState>,
+    /// Where the app last said each window's focus and text cursor are,
+    /// for the windows that said.
+    spots: BTreeMap<WindowId, Spots>,
+    /// How many times an app told where its spots are, in any window.
+    spots_told: usize,
     /// The keys the commands were given, by command ID.
     shortcuts: BTreeMap<String, String>,
     /// The proposals not yet answered: a window server answers when the
@@ -245,6 +250,8 @@ impl Headless {
             clipboard: Arc::default(),
             primary: Arc::new(Memory::serving_later()),
             text_inputs: BTreeMap::new(),
+            spots: BTreeMap::new(),
+            spots_told: 0,
             shortcuts: BTreeMap::new(),
             proposed: Vec::new(),
             labels: BTreeMap::new(),
@@ -283,6 +290,20 @@ impl Headless {
     /// open.
     pub fn text_input(&self, window: WindowId) -> Option<&TextInputState> {
         self.text_inputs.get(&window)
+    }
+
+    /// Where the app last said the focus and the text cursor of `window`
+    /// are, for a magnifier: nowhere until it said, or once the window is
+    /// closed. A headless platform takes them whether or not anything
+    /// follows them, so a test sees what windowd would be sent.
+    pub fn spots(&self, window: WindowId) -> Spots {
+        self.spots.get(&window).copied().unwrap_or_default()
+    }
+
+    /// How many times an app told where its focus and text cursor are,
+    /// in any window: a test of an app that tells only what moved.
+    pub fn spots_told(&self) -> usize {
+        self.spots_told
     }
 
     /// The input method asks `event` of the field with the focus in
@@ -505,6 +526,7 @@ impl Platform for Headless {
     fn close(&mut self, window: WindowId) {
         self.windows.remove(&window);
         self.text_inputs.remove(&window);
+        self.spots.remove(&window);
         locked(&self.screen).windows.remove(&window);
     }
 
@@ -590,6 +612,13 @@ impl Platform for Headless {
             Some(state) => self.text_inputs.insert(window, state.clone()),
             None => self.text_inputs.remove(&window),
         };
+        Ok(())
+    }
+
+    fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
+        self.window_mut(window)?;
+        self.spots.insert(window, *spots);
+        self.spots_told += 1;
         Ok(())
     }
 
@@ -1050,6 +1079,24 @@ mod tests {
         assert_eq!(platform.text_input(second), Some(&field("two")));
         platform.close(second);
         assert_eq!(platform.text_input(second), None);
+    }
+
+    #[test]
+    fn the_spots_the_app_said_are_kept_for_their_window_until_it_closes() {
+        let mut platform = Headless::default();
+        let window = platform.open(&options()).unwrap();
+        assert_eq!(platform.spots(window), Spots::default());
+        let focus = Rect { x: 10, y: 20, width: 200, height: 30 };
+        let caret = Rect { x: 40, y: 24, width: 1, height: 22 };
+        let spots = Spots { focus: Some(focus), caret: Some(caret) };
+        platform.set_spots(window, &spots).unwrap();
+        assert_eq!(platform.spots(window), spots);
+        platform.close(window);
+        assert_eq!(platform.spots(window), Spots::default());
+        assert!(matches!(
+            platform.set_spots(window, &spots),
+            Err(PlatformError::NoWindow(id)) if id == window
+        ));
     }
 
     #[test]

@@ -42,8 +42,8 @@ pub use event::{
 };
 #[cfg(test)]
 pub(crate) use event::{pointer, wheel};
-pub(crate) use text_input::TextInputState;
 pub use text_input::{Capitalize, Content, SubmitLabel};
+pub(crate) use text_input::{TextInputState, caret_points};
 
 use crate::CommandState;
 use crate::access;

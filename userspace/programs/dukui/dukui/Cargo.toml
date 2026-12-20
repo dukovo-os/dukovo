@@ -15,7 +15,13 @@ publish.workspace = true
 # reading what it asked for, and a whole app run headless, found and
 # driven as the screen reader finds and drives it (sections 23.1 to 23.4
 # of the design).
-testing = ["dukui-render/testing", "dukui-text/testing", "dep:reading", "dep:window-protocols"]
+testing = [
+    "dukui-render/testing",
+    "dukui-text/testing",
+    "dep:reading",
+    "dep:screen-colors",
+    "dep:window-protocols",
+]
 
 [dependencies]
 # Numbers, dates, lists, sorting and case folding in the person's language
@@ -85,6 +91,8 @@ unic-langid = "0.9"
 # node, which `TestApp` finds elements in and acts through.
 reading = { path = "../../reading", optional = true }
 window-protocols = { path = "../../window-protocols", optional = true }
+# The window server's color filter matrices, which the golden images take.
+screen-colors = { path = "../../screen-colors", optional = true }
 
 [dev-dependencies]
 dukui-render = { path = "../dukui-render", features = ["testing"] }

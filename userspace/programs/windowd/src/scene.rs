@@ -411,8 +411,11 @@ pub struct Scene<'a> {
     /// The on-screen level ([`crate::osd`]), over everything but the
     /// reading mark.
     pub level: Option<Over<'a>>,
-    /// The box around what the screen reader reads, in front of all.
+    /// The box around what the screen reader reads, in front of all
+    /// but the pointer locator's rings.
     pub mark: Option<Mark<'a>>,
+    /// The pointer locator's rings, while they show, in front of all.
+    pub locator: Option<Over<'a>>,
 }
 
 /// A screen as a frame is drawn for it: where the top left corner of
@@ -478,6 +481,9 @@ impl Scene<'_> {
     ) -> Result<Vec<Piece>, PixmanError> {
         let mut pieces = Vec::new();
         let theme = self.windows.theme();
+        if let Some(locator) = self.locator {
+            pieces.push(onto.own(renderer, locator)?);
+        }
         if let Some(mark) = self.mark {
             mark.pieces(theme, onto, &mut pieces);
         }

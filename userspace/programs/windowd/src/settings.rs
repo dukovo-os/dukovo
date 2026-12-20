@@ -35,7 +35,7 @@ use window_protocols::look::{Measurement, Temperature};
 use crate::global_shortcuts::{self, Kept};
 use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
 use crate::mouse_keys;
-use window_frame::filter::Kind;
+use screen_colors::filter::Kind;
 
 pub mod at_sign_in;
 pub mod screens;
@@ -382,6 +382,63 @@ impl Default for Colors {
     }
 }
 
+/// How warm the tint may be set to be, from none to the warmest.
+const WARMTHS: RangeInclusive<u32> = 0..=100;
+
+/// What the person has set of the screen tint (ADR 1171).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tint {
+    /// Whether the tint is on.
+    pub on: bool,
+    /// How warm it is, from 0 to 100.
+    pub warmth: u8,
+    /// The minute of the day, from 0 for midnight, that the tint begins
+    /// at each day (`tint.from`).
+    pub from: Option<u16>,
+    /// The minute of the day it ends at (`tint.to`).
+    pub to: Option<u16>,
+}
+
+impl Default for Tint {
+    fn default() -> Tint {
+        Tint { on: false, warmth: 50, from: None, to: None }
+    }
+}
+
+impl Tint {
+    /// The minutes of the day the tint begins and ends at, if it has
+    /// hours. With only one of the two set it has none: it shows all
+    /// day while it is on.
+    pub fn hours(&self) -> Option<(u16, u16)> {
+        Some((self.from?, self.to?))
+    }
+
+    /// What is wrong of the hours, if anything: one end without the
+    /// other, or both at the same time.
+    fn wrong(&self) -> Option<&'static str> {
+        match (self.from, self.to) {
+            (Some(from), Some(to)) if from == to => {
+                Some("`tint.to` is the time `tint.from` is, so the tint never shows")
+            }
+            (Some(_), None) => Some("`tint.from` needs `tint.to` too, and is ignored without it"),
+            (None, Some(_)) => Some("`tint.to` needs `tint.from` too, and is ignored without it"),
+            _ => None,
+        }
+    }
+}
+
+/// The minute of the day that `text`, "HH:MM" on the 24-hour clock,
+/// names.
+fn minute_of_day(text: &str) -> Option<u16> {
+    let (hour, minute) = text.split_once(':')?;
+    let two_digits = |part: &str| {
+        let digits = part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| part.parse::<u16>().ok()).flatten()
+    };
+    let (hour, minute) = (two_digits(hour)?, two_digits(minute)?);
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+}
+
 /// How long slow keys may be set to wait, in milliseconds: the
 /// consoles' range (accessibility.toml(5)).
 const SLOW_DELAY_MS: RangeInclusive<u32> = 100..=2000;
@@ -604,11 +661,16 @@ pub struct Settings {
     /// Whether a middle click pastes what was selected, through the
     /// primary selection (ADR 1092).
     pub middle_click_paste: bool,
+    /// Whether Ctrl pressed and let go alone shows where the pointer is
+    /// (ADR 1172).
+    pub locate_pointer: bool,
     /// Whether a box shows around what the screen reader reads
     /// (ADR 0883).
     pub reader_mark: bool,
     /// What is set of the color filter.
     pub colors: Colors,
+    /// What is set of the screen tint.
+    pub tint: Tint,
     /// What is set of the magnifier.
     pub magnifier: Magnifying,
     /// What is set of the keyboard's aids.
@@ -636,8 +698,10 @@ impl Default for Settings {
             locale: Locale::default(),
             pointer: PointerLooks::default(),
             middle_click_paste: false,
+            locate_pointer: false,
             reader_mark: true,
             colors: Colors::default(),
+            tint: Tint::default(),
             magnifier: Magnifying::default(),
             keys: Keys::default(),
             session: Locking::default(),
@@ -929,6 +993,10 @@ impl Settings {
                         let pastes = reading.flag(&key, value);
                         self.middle_click_paste = pastes.unwrap_or(self.middle_click_paste);
                     }
+                    "pointer.locate" => {
+                        let locates = reading.flag(&key, value);
+                        self.locate_pointer = locates.unwrap_or(self.locate_pointer);
+                    }
                     "reader.mark" => {
                         let shows = reading.flag(&key, value);
                         self.reader_mark = shows.unwrap_or(self.reader_mark);
@@ -953,6 +1021,25 @@ impl Settings {
                         let on = reading.flag(&key, value);
                         self.colors.on = on.unwrap_or(self.colors.on);
                     }
+                    "tint.on" => {
+                        let on = reading.flag(&key, value);
+                        self.tint.on = on.unwrap_or(self.tint.on);
+                    }
+                    "tint.warmth" => {
+                        if let Some(warmth) = reading.whole(&key, value, &WARMTHS) {
+                            self.tint.warmth = u8::try_from(warmth).unwrap_or(100);
+                        }
+                    }
+                    "tint.from" | "tint.to" => match value.as_str().and_then(minute_of_day) {
+                        Some(minute) if key == "tint.from" => self.tint.from = Some(minute),
+                        Some(minute) => self.tint.to = Some(minute),
+                        None => reading.complain(
+                            &key,
+                            format_args!(
+                                "is {value}, not a time such as \"21:30\" (HH:MM, 24 hours)"
+                            ),
+                        ),
+                    },
                     "session.lock_after" => {
                         let seconds = reading.whole(&key, value, &LOCK_AFTER_SECONDS);
                         self.session.lock_after = seconds.unwrap_or(self.session.lock_after);
@@ -1227,17 +1314,41 @@ impl Settings {
     /// the consoles' file has it, whose mistakes consoled(8) says.
     pub fn read<'a>(files: impl IntoIterator<Item = &'a Path>) -> (Settings, Vec<String>) {
         let mut settings = Settings::default();
+        let files =
+            files.into_iter().map(|file| (file.display().to_string(), fs::read_to_string(file)));
+        let wrong = settings.lay_each(files);
+        settings.keys = settings.keys.following(&Access::read().0);
+        (settings, wrong)
+    }
+
+    /// Lays the files `files`, each a name and what reading it gave, over
+    /// these settings one after another. Returns what is wrong in them;
+    /// a file that is not there is not wrong. The tint's hours may have
+    /// an end in each of two files, so what is wrong of them is said once
+    /// all are laid, of the last file that set either end.
+    fn lay_each(
+        &mut self,
+        files: impl IntoIterator<Item = (String, io::Result<String>)>,
+    ) -> Vec<String> {
         let mut wrong = Vec::new();
-        for file in files {
-            let name = file.display().to_string();
-            match fs::read_to_string(file) {
-                Ok(text) => wrong.extend(settings.lay(&name, &text)),
+        let mut hours_in = None;
+        for (name, text) in files {
+            match text {
+                Ok(text) => {
+                    let ends = (self.tint.from, self.tint.to);
+                    wrong.extend(self.lay(&name, &text));
+                    if (self.tint.from, self.tint.to) != ends {
+                        hours_in = Some(name);
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => wrong.push(format!("{name}: {error}")),
             }
         }
-        settings.keys = settings.keys.following(&Access::read().0);
-        (settings, wrong)
+        if let Some((file, what)) = hours_in.zip(self.tint.wrong()) {
+            wrong.push(format!("{file}: {what}"));
+        }
+        wrong
     }
 }
 
@@ -1444,10 +1555,9 @@ mod tests {
 
     fn laid(texts: &[&str]) -> (Settings, Vec<String>) {
         let mut settings = Settings::default();
-        let mut wrong = Vec::new();
-        for (index, text) in texts.iter().enumerate() {
-            wrong.extend(settings.lay(["system", "personal"][index], text));
-        }
+        let names = ["system", "personal"].map(str::to_owned);
+        let files = names.into_iter().zip(texts).map(|(name, text)| (name, Ok((*text).to_owned())));
+        let wrong = settings.lay_each(files);
         (settings, wrong)
     }
 
@@ -1587,6 +1697,17 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_locator_is_off_unless_the_person_turns_it_on() {
+        let (settings, wrong) = laid(&[]);
+        assert!(!settings.locate_pointer && wrong.is_empty());
+        let on = r#"{ "pointer": { "locate": true } }"#;
+        let (settings, wrong) = laid(&[on]);
+        assert!(settings.locate_pointer && wrong.is_empty());
+        let (settings, wrong) = laid(&[r#"{ "pointer": { "locate": "yes" } }"#]);
+        assert!(!settings.locate_pointer && wrong.len() == 1, "{wrong:?}");
+    }
+
+    #[test]
     fn middle_click_paste_is_off_unless_the_person_turns_it_on() {
         let (settings, wrong) = laid(&[]);
         assert!(!settings.middle_click_paste && wrong.is_empty());
@@ -1645,6 +1766,74 @@ mod tests {
                 "personal: `colors.strength` is 101, not a whole number from 0 to 100",
             ]
         );
+    }
+
+    #[test]
+    fn the_screen_tint_is_off_until_it_is_turned_on_and_has_hours_only_with_both_ends() {
+        let (settings, wrong) = laid(&[]);
+        assert!(wrong.is_empty());
+        assert_eq!(settings.tint, Tint { on: false, warmth: 50, from: None, to: None });
+        let system = r#"{ "tint": { "on": true, "warmth": 70, "from": "21:30", "to": "06:05" } }"#;
+        let (settings, wrong) = laid(&[system]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        let tint = Tint { on: true, warmth: 70, from: Some(21 * 60 + 30), to: Some(6 * 60 + 5) };
+        assert_eq!(settings.tint, tint);
+        assert_eq!(settings.tint.hours(), Some((1290, 365)));
+        // A person's own file lays over the system's key by key, and a
+        // key that is wrong leaves the key as it was.
+        let personal = r#"{ "tint": { "warmth": 101, "from": "9:00", "to": "24:00" } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert_eq!(settings.tint, tint);
+        assert_eq!(
+            wrong,
+            [
+                "personal: `tint.from` is \"9:00\", not a time such as \"21:30\" (HH:MM, 24 hours)",
+                "personal: `tint.to` is \"24:00\", not a time such as \"21:30\" (HH:MM, 24 hours)",
+                "personal: `tint.warmth` is 101, not a whole number from 0 to 100",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tint_with_one_end_only_has_no_hours_and_is_said_to_be_wrong() {
+        let (settings, wrong) = laid(&[r#"{ "tint": { "on": true, "from": "21:00" } }"#]);
+        assert_eq!(settings.tint.hours(), None);
+        assert_eq!(wrong, ["system: `tint.from` needs `tint.to` too, and is ignored without it"]);
+        let (settings, wrong) = laid(&[r#"{ "tint": { "to": "07:00" } }"#]);
+        assert_eq!(settings.tint.hours(), None);
+        assert_eq!(wrong, ["system: `tint.to` needs `tint.from` too, and is ignored without it"]);
+        // The other end may come from the other file, which is no mistake.
+        let (settings, wrong) =
+            laid(&[r#"{ "tint": { "from": "21:00" } }"#, r#"{ "tint": { "to": "07:00" } }"#]);
+        assert_eq!(settings.tint.hours(), Some((1260, 420)));
+        assert!(wrong.is_empty(), "{wrong:?}");
+        // One end in each file, at the same time: the file that set the
+        // last end is named.
+        let (_, wrong) =
+            laid(&[r#"{ "tint": { "from": "21:00" } }"#, r#"{ "tint": { "to": "21:00" } }"#]);
+        assert_eq!(
+            wrong,
+            ["personal: `tint.to` is the time `tint.from` is, so the tint never shows"]
+        );
+    }
+
+    #[test]
+    fn a_tint_that_ends_when_it_begins_never_shows_and_is_said_to_be() {
+        let (settings, wrong) = laid(&[r#"{ "tint": { "from": "07:00", "to": "07:00" } }"#]);
+        assert_eq!(settings.tint.hours(), Some((420, 420)));
+        assert_eq!(
+            wrong,
+            ["system: `tint.to` is the time `tint.from` is, so the tint never shows"]
+        );
+    }
+
+    #[test]
+    fn a_time_of_day_is_two_digits_of_hours_and_two_of_minutes() {
+        assert_eq!(minute_of_day("00:00"), Some(0));
+        assert_eq!(minute_of_day("23:59"), Some(1439));
+        for wrong in ["", "9:00", "09:0", "24:00", "12:60", "12-30", "+1:00", "12:30:00", " 1:00"] {
+            assert_eq!(minute_of_day(wrong), None, "{wrong:?}");
+        }
     }
 
     #[test]

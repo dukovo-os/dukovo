@@ -323,6 +323,26 @@ filter chosen the key changes nothing, and a notice says so.
 
 The consoles are not filtered.
 
+# SCREEN TINT
+
+The screen tint makes the whites of every screen warmer, as a lamp's
+light is, for the evening (ADR 1171). The person turns it on and sets
+how warm it is in their settings (*windowd.json*(5), *TINT*), and may
+give it hours, such as from nine in the evening to seven in the
+morning, outside which it does not show. With a color filter on, the
+tint is laid over what the filter shows.
+
+# FINDING THE POINTER
+
+With *pointer.locate* on in the person's settings (*windowd.json*(5),
+*POINTER*), Ctrl pressed and let go with no other key shows where the
+pointer is: rings close in on its tip for a little over half a second
+(ADR 1172). They are drawn over everything else on the screen, and
+with motion reduced one ring stays still around the tip instead. Ctrl
+held for another key, a click, the wheel or a scroll on the touchpad
+shows nothing. With sticky keys on, the tap shows the rings and holds
+Ctrl for the next key as it does.
+
 # MAGNIFIER
 
 The magnifier shows a part of the screen larger, from a little more
@@ -350,9 +370,10 @@ press reaches. The lens follows the pointer alone.
 The step, the lens's size, what the whole screen's part follows and
 whether the enlarged picture is smoothed are the person's to set
 (*windowd.json*(5), *MAGNIFIER*). A terminal says where its text cursor
-is; a program that says neither where the keyboard nor where the
-cursor is in its window (*dukovo-accessibility*(7)) is followed by the
-pointer.
+is, and so does every app made with DukUI, which says where the
+control with the keyboard is too (ADR 1170); a program that says
+neither where the keyboard nor where the cursor is in its window
+(*dukovo-accessibility*(7)) is followed by the pointer.
 
 The consoles are not magnified.
 

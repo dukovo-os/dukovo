@@ -897,6 +897,29 @@ than red a color is for the two red-green kinds, and how much greener
 than blue for the blue-yellow kind. A gray, whose channels are equal,
 stays the gray it was under each of them.
 
+The screen tint (*windowd.json*(5), *TINT*, ADR 1171) is a matrix too,
+of three gains, one a channel: the filter and the tint make one matrix
+together, the filter first, so a tint costs no more than a filter. Its
+hours are kept on the wall clock in the system's time zone: windowd
+wakes at the next edge of them and at no other time for the tint.
+
+# POINTER LOCATOR
+
+With *pointer.locate* on (*windowd.json*(5), *POINTER*, ADR 1172),
+Ctrl pressed and let go alone within a second, with no other key,
+button, wheel, scroll or touchpad gesture between, draws rings about
+the pointer's tip on the screen it is on. The keys are taken as the
+person presses them, so with sticky keys on a tap latches Ctrl and
+draws the rings too. They are a picture of windowd's own in front of
+everything the screen shows and under the pointer, drawn anew each
+frame for 600 milliseconds while their radius closes from 64 points to
+8, in the color of the screen reader's mark between two dark lines. On
+a magnified screen they are drawn as much smaller as the screen is
+enlarged, so they show as large as elsewhere, and a lens shows them
+enlarged about the tip with the rest, smaller if the lens is too small
+for them to show whole. With *look.motion* reduced one
+ring stays at 32 points.
+
 # MAGNIFIER
 
 As the whole screen (*windowd.json*(5), *MAGNIFIER*), the magnifier

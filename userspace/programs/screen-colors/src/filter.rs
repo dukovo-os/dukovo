@@ -40,6 +40,8 @@
 
 use core::cell::Cell;
 
+use crate::tint::Tint;
+
 /// The bits after the point of a filter's numbers.
 const FRACTION: u32 = 12;
 
@@ -130,15 +132,18 @@ impl Kind {
 }
 
 /// A filter: for each of red, green and blue, how much of the three
-/// goes into it, and what is added.
+/// goes into it, what is added, and the most it may be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Filter {
     rows: [[i32; 3]; 3],
     offset: [i32; 3],
+    /// The most each channel may be, [`FULL`] but for a filter with a
+    /// tint after it, where it is the tint's gain of `FULL`.
+    most: [i32; 3],
 }
 
 /// The filter that changes nothing.
-const SAME: Filter = Filter { rows: [[ONE, 0, 0], [0, ONE, 0], [0, 0, ONE]], offset: [0; 3] };
+const SAME: Filter = Filter::scaling([ONE; 3]);
 
 impl Filter {
     /// The filter of `kind` at `strength`, 0 to 100, or none if it
@@ -160,11 +165,46 @@ impl Filter {
         (filter != SAME).then_some(filter)
     }
 
-    /// This filter, and then each channel turned around.
+    /// The filter that scales red, green and blue by `gains`, in a
+    /// filter's numbers, and adds nothing.
+    pub(crate) const fn scaling(gains: [i32; 3]) -> Filter {
+        Filter {
+            rows: [[gains[0], 0, 0], [0, gains[1], 0], [0, 0, gains[2]]],
+            offset: [0; 3],
+            most: [FULL; 3],
+        }
+    }
+
+    /// One filter that does what this filter does and then makes the
+    /// light warmer by `tint`.
+    ///
+    /// Each row is scaled by the tint's gain in whole numbers, rounded
+    /// as [`Filter::color`] rounds, so the result is the same on every
+    /// machine. The most a channel may be is scaled too, which holds a
+    /// color this filter carries beyond a channel where two passes would
+    /// hold it: one filter makes what the two make in turn to within one
+    /// in a channel, for every color.
+    pub fn tinted(self, tint: Tint) -> Filter {
+        let gains = tint.gains().map(i64::from);
+        let scaled = |gain: i64, part: i32| {
+            ((gain * i64::from(part) + i64::from(ONE) / 2) >> FRACTION) as i32
+        };
+        let mut filter = self;
+        for (row, gain) in gains.into_iter().enumerate() {
+            filter.rows[row] = self.rows[row].map(|part| scaled(gain, part));
+            filter.offset[row] = scaled(gain, self.offset[row]);
+            filter.most[row] = scaled(gain, self.most[row]);
+        }
+        filter
+    }
+
+    /// This filter, and then each channel turned around. Only for a
+    /// filter with no tint, whose channels may be all they can be.
     fn inverted(self) -> Filter {
         Filter {
             rows: self.rows.map(|row| row.map(|part| -part)),
             offset: self.offset.map(|added| FULL * ONE - added),
+            most: self.most,
         }
     }
 
@@ -182,7 +222,8 @@ impl Filter {
     /// The color `[red, green, blue]`, filtered.
     pub fn color(&self, color: [u8; 3]) -> [u8; 3] {
         let from = color.map(i32::from);
-        let made = |row: usize| self.channel(row, from, self.offset[row]).clamp(0, FULL) as u8;
+        let made =
+            |row: usize| self.channel(row, from, self.offset[row]).clamp(0, self.most[row]) as u8;
         [made(0), made(1), made(2)]
     }
 
@@ -201,14 +242,33 @@ impl Filter {
     /// pointer's picture has it. What is added is added by as much as
     /// shows, so a pixel that shows nothing stays nothing.
     pub fn row_with_alpha(&self, pixels: &mut [u8]) {
+        self.premultiplied(pixels, [2, 1, 0]);
+    }
+
+    /// Filters a picture of pixels of four bytes each: red, green,
+    /// blue and how much of the pixel shows, with the colors multiplied
+    /// by it, as `dukui_render` draws a picture. As
+    /// [`Filter::row_with_alpha`] otherwise.
+    pub fn rgba(&self, pixels: &mut [u8]) {
+        self.premultiplied(pixels, [0, 1, 2]);
+    }
+
+    /// Filters pixels whose fourth byte is how much shows, and whose
+    /// red, green and blue are at the byte places `places`.
+    fn premultiplied(&self, pixels: &mut [u8], places: [usize; 3]) {
         for pixel in pixels.as_chunks_mut::<4>().0 {
             let shows = i32::from(pixel[3]);
-            let from = [pixel[2], pixel[1], pixel[0]].map(i32::from);
+            let from = places.map(|place| i32::from(pixel[place]));
             let made = |row: usize| {
                 let added = self.offset[row] / FULL * shows;
-                self.channel(row, from, added).clamp(0, shows) as u8
+                // As much of the most as shows, which is all of what
+                // shows for a filter with no tint.
+                let most = (self.most[row] * shows + FULL / 2) / FULL;
+                self.channel(row, from, added).clamp(0, most) as u8
             };
-            (pixel[0], pixel[1], pixel[2]) = (made(2), made(1), made(0));
+            for (row, place) in places.into_iter().enumerate() {
+                pixel[place] = made(row);
+            }
         }
     }
 }
@@ -268,7 +328,7 @@ fn grayscale(strength: i32) -> Filter {
         // itself, so that the row adds up to one and a gray stays.
         parts[row] += ONE - parts.iter().sum::<i32>();
     }
-    Filter { rows, offset: [0; 3] }
+    Filter { rows, ..SAME }
 }
 
 /// A correction at `strength` of 100: to red, green and blue is added
@@ -393,6 +453,24 @@ mod tests {
             filter(kind).row(&mut without);
             assert_eq!(with, without, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_picture_in_rgba_is_filtered_as_one_in_bgra() {
+        let pixels = [[10, 200, 90, 255], [30, 60, 90, 128], [0, 0, 0, 0], [255, 0, 0, 255]];
+        for kind in KINDS.into_iter().skip(1) {
+            for pixel in pixels {
+                let (mut rgba, mut bgra) = (pixel, [pixel[2], pixel[1], pixel[0], pixel[3]]);
+                filter(kind).rgba(&mut rgba);
+                filter(kind).row_with_alpha(&mut bgra);
+                assert_eq!(rgba, [bgra[2], bgra[1], bgra[0], bgra[3]], "{kind:?} {pixel:?}");
+            }
+        }
+        // Grayscale makes a red pixel that shows in part gray, within
+        // what shows, and keeps how much shows.
+        let mut row = [128, 0, 0, 128, 0, 0, 0, 0];
+        filter(Kind::Grayscale).rgba(&mut row);
+        assert_eq!(row, [27, 27, 27, 128, 0, 0, 0, 0]);
     }
 
     // The cone model, for the test of the corrections.
@@ -598,5 +676,69 @@ mod tests {
         let mut clear = vec![0u8; 4];
         inverted.apply(cells(&mut clear), 4, &[(0, 0, 1, 1)], true);
         assert_eq!(clear, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_filter_and_a_tint_in_one_do_what_they_do_in_turn() {
+        // Each channel at every fifth value, which reaches 255, and next
+        // to the ends and the middle: no color is left out, whatever a
+        // filter carries it beyond.
+        let mut steps: Vec<u8> = (0..=255).step_by(5).collect();
+        steps.extend([1, 2, 127, 128, 253, 254]);
+        let tints = [1, 37, 60, 100].map(|warmth| crate::tint::tint(warmth).unwrap());
+        for kind in Kind::ALL {
+            for strength in [1, 50, 100] {
+                let first = Filter::of(kind, strength).unwrap_or(SAME);
+                for tint in tints {
+                    let (after, both) = (tint.filter(), first.tinted(tint));
+                    for &red in &steps {
+                        for &green in &steps {
+                            for &blue in &steps {
+                                let color = [red, green, blue];
+                                let turn = after.color(first.color(color));
+                                let one = both.color(color);
+                                let near =
+                                    one.iter().zip(turn).all(|(one, turn)| one.abs_diff(turn) <= 1);
+                                assert!(
+                                    near,
+                                    "{kind:?} {strength} {tint:?} {color:?}: {one:?}, not {turn:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_color_a_correction_carries_beyond_a_channel_is_tinted_as_all_of_it() {
+        let red_green = filter(Kind::RedGreen);
+        let tint = crate::tint::tint(60).unwrap();
+        // The correction makes this green lighter than a channel holds.
+        assert_eq!(red_green.color([0, 255, 0])[1], 255);
+        let warm_green = tint.filter().color([255; 3])[1];
+        assert_eq!(red_green.tinted(tint).color([0, 255, 0])[1], warm_green);
+    }
+
+    #[test]
+    fn a_tinted_picture_whose_pixels_show_in_part_is_held_as_much() {
+        let tint = crate::tint::tint(100).unwrap();
+        let both = filter(Kind::RedGreen).tinted(tint);
+        let warm_green = tint.filter().color([255; 3])[1];
+        // A green pixel that shows half, its color multiplied by half.
+        let mut pixel = [0, 128, 0, 128];
+        both.rgba(&mut pixel);
+        let half = (u32::from(warm_green) * 128 + 127) / 255;
+        assert!(u32::from(pixel[1]).abs_diff(half) <= 1, "{pixel:?}, green near {half}");
+    }
+
+    #[test]
+    fn offsets_carry_through_a_later_tint() {
+        let inverted = filter(Kind::Inverted);
+        let warm = crate::tint::tint(100).unwrap();
+        let both = inverted.tinted(warm);
+        assert_eq!(both.color([0, 0, 0]), warm.filter().color([255; 3]));
+        assert_eq!(both.color([255, 255, 255]), [0, 0, 0]);
     }
 }

@@ -34,9 +34,6 @@
 //! - [`level`] is the box shown for a moment when the brightness
 //!   changes, the touchpad is switched or the charger is plugged in or
 //!   pulled.
-//! - [`filter`] is a color filter over everything a screen shows (ADR
-//!   0887), which windowd runs over what it drew and the host over the
-//!   screen it expects.
 //!
 //! Places are in pixels from the top left corner of the frame's box,
 //! which is what the frame's fill covers: a line and a shadow lie
@@ -50,7 +47,6 @@ pub mod canvas;
 pub mod card;
 pub mod colour;
 pub mod draw;
-pub mod filter;
 pub mod layout;
 pub mod letters;
 pub mod level;

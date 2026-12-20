@@ -559,6 +559,118 @@ fn the_caret_is_told_in_the_window_s_points_which_the_text_size_is_in_and_the_sc
 }
 
 #[test]
+fn the_focus_and_the_caret_are_told_for_a_magnifier_and_follow_the_typing() {
+    let mut app = app();
+    app.type_text("a");
+    let first = app.told_spots();
+    let (field, caret) =
+        (first.focus.expect("a field has the focus"), first.caret.expect("it has a caret"));
+    // The caret lies in the field, a line no wider than a point or two.
+    assert!(caret.x >= field.x && caret.x + caret.width <= field.x + field.width, "{first:?}");
+    assert!(caret.y >= field.y && caret.y + caret.height <= field.y + field.height, "{first:?}");
+    assert!((1..=2).contains(&caret.width) && caret.height >= 10, "{first:?}");
+    app.type_text("bcd");
+    let later = app.told_spots();
+    assert_eq!(later.focus, first.focus);
+    assert!(later.caret.expect("it has a caret").x > caret.x, "{first:?} then {later:?}");
+}
+
+#[test]
+fn a_control_that_takes_no_text_is_told_with_its_place_and_no_caret() {
+    let mut app = app();
+    app.type_text("a");
+    let title = app.told_spots();
+    app.press("Tab");
+    app.press("Tab");
+    let done = app.told_spots();
+    assert_eq!(focused(&mut app).as_deref(), Some("Done"));
+    assert!(done.focus.is_some_and(|button| button.y > title.focus.unwrap().y), "{done:?}");
+    assert_eq!(done.caret, None);
+}
+
+#[test]
+fn the_caret_is_told_to_the_magnifier_where_the_input_method_is_told_it_is() {
+    let mut app = app();
+    app.type_text("ab");
+    let spot = app.told_spots().caret;
+    let told = app.told_text_input().expect("a field has the focus").caret;
+    assert_eq!(spot, Some(told));
+}
+
+#[test]
+fn the_spots_are_told_again_only_when_one_moved() {
+    let mut app = app();
+    app.type_text("a");
+    let told = app.times_spots_told();
+    // The caret is at the end already.
+    app.press("End");
+    assert_eq!(app.times_spots_told(), told, "nothing moved");
+    app.type_text("b");
+    assert_eq!(app.times_spots_told(), told + 1, "the caret moved");
+}
+
+/// A window whose one control is gone once it is pressed.
+#[derive(Default)]
+struct Goes {
+    gone: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Go;
+
+impl Commands for Go {
+    fn id(&self) -> &'static str {
+        "goes.go"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Go"))
+    }
+}
+
+impl Component for Goes {
+    type Command = Go;
+
+    fn view(&self) -> Element<Go> {
+        if self.gone {
+            col![crate::text(Text::verbatim("Gone"))].into_element()
+        } else {
+            col![button(Go)].into_element()
+        }
+    }
+
+    fn run(&mut self, Go: Go, _: &mut Cx<Goes>) {
+        self.gone = true;
+    }
+}
+
+#[test]
+fn with_the_focused_control_gone_no_focus_is_told() {
+    let mut app = TestApp::showing(Goes::default());
+    app.press("Tab");
+    assert!(app.told_spots().focus.is_some(), "the button has the focus");
+    app.press("Space");
+    assert_eq!(app.told_spots(), dukui_platform::Spots::default());
+}
+
+#[test]
+fn the_spots_are_told_in_the_window_s_points_which_the_text_size_is_in() {
+    let mut app = app();
+    app.type_text("abc");
+    let plain = app.told_spots().focus.expect("a field has the focus");
+    app.set_text_size(150);
+    app.set_scale(2.0);
+    let larger = app.told_spots().focus.expect("a field has the focus");
+    let half_again = |before: u32| (f64::from(before) * 1.5).round() as u32;
+    assert!(larger.height.abs_diff(half_again(plain.height)) <= 1, "{plain:?} then {larger:?}");
+    assert!(larger.y.abs_diff(half_again(plain.y)) <= 1, "{plain:?} then {larger:?}");
+}
+
+#[test]
 fn a_selection_made_leftward_is_told_with_its_caret_at_its_start() {
     let mut app = app();
     app.type_text("abc");

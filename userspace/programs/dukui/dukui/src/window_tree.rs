@@ -680,6 +680,11 @@ impl WindowTree {
         self.path_of_serial(serial).map_or_else(Vec::new, |path| above(&path))
     }
 
+    /// The whole window, in logical pixels, as last laid out.
+    pub(crate) fn area(&self) -> Rect {
+        Rect::new(Point::new(0.0, 0.0), self.size)
+    }
+
     /// Where the widget with the focus is in the window, in logical pixels.
     pub(crate) fn focused_place(&self) -> Option<Rect> {
         Some(self.node(self.focus()?)?.place)

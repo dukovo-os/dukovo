@@ -21,7 +21,7 @@ use display_pattern::pattern;
 use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
     Button, CursorShape, Event, EventLoop, Frame, Key, Platform, PointerKind, Rect, Scheme, Size,
-    Wayland, WindowId, WindowOptions, WindowState,
+    Spots, Wayland, WindowId, WindowOptions, WindowState,
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
@@ -33,6 +33,7 @@ use window_test::{KINDS, ReaderTold};
 use super::clipboard::app as reader_kind;
 use super::glass::dress;
 use super::screens::set;
+use super::seeing::shows_enlarged;
 use super::{PATIENCE, PERSON, World, middle};
 use crate::clients::{Kind, Who};
 use crate::clipboard::input::PASTE_WINDOW;
@@ -685,4 +686,44 @@ fn a_selection_made_while_a_key_is_held_is_taken_as_it_comes_up_however_long_aft
     ask(&mut world, &app, Pump::send);
     world.settle();
     assert_eq!(pasted_elsewhere(&mut world, &app).as_deref(), Some("selected"));
+}
+
+#[test]
+fn a_magnifier_that_follows_the_text_cursor_goes_where_the_app_said_it_is() {
+    let (mut world, app, window) = with_window();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    let corner = (left as i32, top as i32);
+    // The app says where its focus and text cursor are while nothing
+    // follows them: the platform keeps them.
+    let field = Rect { x: 10, y: 50, width: 200, height: 36 };
+    let spots =
+        Spots { focus: Some(field), caret: Some(Rect { x: 40, y: 60, width: 2, height: 16 }) };
+    ask(&mut world, &app, move |pump| {
+        pump.platform.set_spots(window, &spots).unwrap();
+        pump.send();
+    });
+    world.point(1023, 767);
+    world.settle();
+    // The magnifier goes on: windowd asks for the spots, and the app
+    // sends the last it was told, unasked. The view goes to the field,
+    // with the field in its middle, and the cursor in the field is in
+    // sight with it.
+    set(&mut world, r#"{"magnifier": {"on": true, "percent": 400, "smooth": false}}"#);
+    ask(&mut world, &app, |pump| {
+        pump.turn(Duration::from_millis(200));
+        // What the app sent as it heard is flushed as its loop waits.
+        pump.send();
+    });
+    world.settle();
+    let centered_on = |x: i32, y: i32| ((corner.0 + x - 128) * 4, (corner.1 + y - 96) * 4);
+    shows_enlarged(&mut world, corner, 4, centered_on(110, 68));
+    // The cursor moves out of the view as the person types: the view
+    // goes to it.
+    let typed = Spots { caret: Some(Rect { x: 300, y: 60, width: 2, height: 16 }), ..spots };
+    ask(&mut world, &app, move |pump| {
+        pump.platform.set_spots(window, &typed).unwrap();
+        pump.send();
+    });
+    world.settle();
+    shows_enlarged(&mut world, corner, 4, centered_on(301, 68));
 }

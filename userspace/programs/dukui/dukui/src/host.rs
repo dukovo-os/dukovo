@@ -43,6 +43,7 @@ mod popup;
 #[cfg(test)]
 mod scroll_tests;
 mod shortcuts;
+mod spots;
 #[cfg(test)]
 mod tests;
 mod text_input;
@@ -138,6 +139,9 @@ pub(crate) struct WindowHost<P: Platform> {
     emoji: emoji::Emoji,
     /// What is typed into the focused control other than by its keys.
     typing: text_input::Typing,
+    /// Where the platform was last told the focus and the text cursor
+    /// are, for a magnifier.
+    spots: dukui_platform::Spots,
     /// The pastes the widgets asked for that are still being read.
     pastes: Vec<effects::Paste>,
     /// The focus is placed once the view next lays out: on the first stop
@@ -242,6 +246,7 @@ impl<P: Platform> WindowHost<P> {
             popup: None,
             emoji: emoji::Emoji::default(),
             typing: text_input::Typing::default(),
+            spots: dukui_platform::Spots::default(),
             pastes: Vec::new(),
             focus_due: None,
             render,
@@ -345,6 +350,7 @@ impl<P: Platform> WindowHost<P> {
         }
         self.describe();
         self.tell_text_input();
+        self.tell_spots();
         Ok(())
     }
 

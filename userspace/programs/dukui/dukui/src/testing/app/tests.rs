@@ -530,6 +530,35 @@ fn a_snapshot_matches_the_image_it_kept() {
 }
 
 #[test]
+fn the_window_is_taken_through_the_screens_color_filters() {
+    let mut app = TestApp::showing(Tally::default());
+    app.snapshot_in("tally", Variants::COLOR_FILTERS);
+}
+
+#[test]
+fn variants_taken_together_take_what_each_takes_alone() {
+    // After the size classes the color filters are taken at the test's
+    // own size, as they are alone: only the size classes, which have no
+    // images kept, fail.
+    let folder = std::env::temp_dir().join(format!("dukui-test-union-{}", std::process::id()));
+    let (images, kept) = (folder.join("images"), folder.join("kept"));
+    std::fs::create_dir_all(&images).unwrap();
+    for filter in ["grayscale", "red-green", "red-green-weak-red", "blue-yellow"] {
+        let name = format!("tally-{filter}.png");
+        std::fs::copy(super::super::pictures::golden_folder().join(&name), images.join(&name))
+            .unwrap();
+    }
+    let mut app = TestApp::showing(Tally::default());
+    let mut golden = Golden::new(&images, &kept);
+    app.take(&mut golden, "tally", Variants::SIZE_CLASSES | Variants::COLOR_FILTERS, None);
+    let message = panic_of(|| golden.finish());
+    let failed: Vec<&str> =
+        message.lines().filter_map(|line| Some(line.split_once(':')?.0)).collect();
+    assert_eq!(failed, ["tally-compact", "tally-regular", "tally-expanded"], "{message}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn headless_frame_times_count_the_frames_built() {
     let mut app = TestApp::showing(Tally::default());
     let times = app.frame_times(|app| {

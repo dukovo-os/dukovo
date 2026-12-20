@@ -110,6 +110,23 @@ impl TestApp {
         engine.host.platform().text_input(engine.window).cloned()
     }
 
+    /// Where the window last told the platform its focus and its text
+    /// cursor are, for a magnifier.
+    #[cfg(test)]
+    pub(crate) fn told_spots(&mut self) -> dukui_platform::Spots {
+        self.settle();
+        let engine = self.engine();
+        engine.host.platform().spots(engine.window)
+    }
+
+    /// How many times the window told where its focus and text cursor
+    /// are, once what it was doing settled.
+    #[cfg(test)]
+    pub(crate) fn times_spots_told(&mut self) -> usize {
+        self.settle();
+        self.engine().host.platform().spots_told()
+    }
+
     /// Configures the window at `scale` pixels to a point, as windowd does
     /// when it moves to a screen of that scale, and lets it settle.
     #[cfg(test)]

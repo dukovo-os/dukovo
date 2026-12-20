@@ -62,6 +62,9 @@ audio = { path = "../../userspace/programs/audio" }
 # says, so that the host makes the same pictures and reads the lines
 # (ADR 0700).
 display-pattern = { path = "../../userspace/programs/display-pattern" }
+# The color filters and the screen tint windowd shows the screens through,
+# so that the desktop's boot tests compare the screen with them (ADR 1171).
+screen-colors = { path = "../../userspace/programs/screen-colors" }
 # The frame windowd draws around a window, so that the desktop's boot
 # tests compare the screen with it pixel for pixel (ADR 0719).
 window-frame = { path = "../../userspace/programs/window-frame" }

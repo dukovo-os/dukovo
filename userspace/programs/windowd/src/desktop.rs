@@ -58,6 +58,7 @@ use crate::frame_clock;
 use crate::key_aids::KeyAids;
 use crate::keys::{self, Aid, Ask, Chord};
 use crate::link::Link;
+use crate::locator::{self, Locator};
 use crate::look::Dress;
 use crate::magnify::{self, PERCENT_LEAST};
 use crate::manager::Manager;
@@ -73,13 +74,15 @@ use crate::screen_link::{LevelKind, Says};
 use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::session_protocol::{self, Step};
 use crate::settings::screens::ScreensSet;
-use crate::settings::{Choice, Colors, Keys, Magnifying, Settings};
+use crate::settings::{Choice, Colors, Keys, Magnifying, Settings, Tint};
 use crate::shell::Shell;
 #[cfg(feature = "test-input")]
 use crate::test_input;
+use crate::tinting;
 use crate::tips::{self, Help};
 use crate::windows::Under;
-use window_frame::filter::{self, Filter};
+use screen_colors::filter::{self, Filter};
+use screen_colors::tint;
 use window_frame::level::{self, Icon, Level, Shows};
 
 /// How far one notch of a wheel scrolls, as the programs reckon it.
@@ -220,6 +223,11 @@ where
     /// What the person has set of the color filter, and turned on or
     /// off since.
     colors: Colors,
+    /// What the person has set of the screen tint.
+    tint: Tint,
+    /// When the monotonic clock reads the time the tint's hours begin
+    /// or end next, if they do.
+    tint_due: Option<u64>,
     /// What the person has set of the magnifier, and changed with its
     /// keys since.
     magnifying: Magnifying,
@@ -258,6 +266,13 @@ where
     pads_turned: bool,
     /// The on-screen level, while it shows.
     level: Option<OnScreen>,
+    /// Whether a tap of Ctrl shows where the pointer is
+    /// (`pointer.locate`, ADR 1172).
+    locate: bool,
+    /// Whether Ctrl is being tapped.
+    ctrl_tap: locator::Tap,
+    /// The rings that show where the pointer is, while they show.
+    locator: Option<Locator>,
 }
 
 /// A notice of the desktop's own, with the title `title` over `body`.
@@ -358,6 +373,8 @@ where
             marks: true,
             mark: MarkParts::default(),
             colors: Colors::default(),
+            tint: Tint::default(),
+            tint_due: None,
             magnifying: Magnifying::default(),
             looked: Looked::default(),
             chose: Vec::new(),
@@ -373,6 +390,9 @@ where
             put_back: Vec::new(),
             pads_turned: false,
             level: None,
+            locate: false,
+            ctrl_tap: locator::Tap::default(),
+            locator: None,
         };
         desktop.centre();
         Ok(desktop)
@@ -399,13 +419,15 @@ where
         self.shell.settle_bars();
         self.shell.windows.still = settings.look.still;
         self.shell.clipboard.primary.allow(settings.middle_click_paste);
+        self.locate = settings.locate_pointer;
         self.shell.appearance.set(settings);
         self.shell.changed.windows |= self.marks != settings.reader_mark;
         self.marks = settings.reader_mark;
-        if self.colors != settings.colors {
-            self.colors = settings.colors;
-            self.color();
-        }
+        self.colors = settings.colors;
+        self.tint = settings.tint;
+        // The hours are worked out from the clock again whenever the
+        // settings are laid, which a person who has set the clock wants.
+        self.color();
         if self.magnifying != settings.magnifier {
             self.magnifying = settings.magnifier;
             self.magnify();
@@ -489,6 +511,9 @@ where
     pub fn lock(&mut self, locked: bool, now_ns: u64) {
         self.shell.sessions.set_locked(locked);
         self.locked = locked;
+        if !locked {
+            self.color();
+        }
         if locked {
             self.manager.put_away_sheet(&mut self.shell);
         }
@@ -621,6 +646,23 @@ where
         Ok(())
     }
 
+    /// Draws the pointer locator's rings as they are at `now_ns` about
+    /// the pointer's tip at `tip`, for the screen the pointer is on as
+    /// the magnifier shows it. Returns whether they show: once their
+    /// time is over they are gone, and the frame drawn without them.
+    fn locate_step(&mut self, now_ns: u64, tip: Point<f64, Logical>) -> bool {
+        let Some(locator) = &mut self.locator else { return false };
+        let (_, zoom) = self.shell.windows.on_at(tip);
+        let (times, lens) = self.screens.magnified_at(tip);
+        let theme = self.shell.windows.theme();
+        if locator.step(now_ns, tip, (zoom, times, lens), theme) {
+            return true;
+        }
+        self.locator = None;
+        self.shell.changed.windows = true;
+        false
+    }
+
     /// The area and the zoom of the screen the pointer is on.
     fn pointer_screen(&self) -> On {
         self.shell.windows.on_at(self.shell.pointer_at())
@@ -653,11 +695,20 @@ where
         }
     }
 
-    /// Has every screen show its colors as the filter is set now.
+    /// Has every screen show its colors as the filter and the tint are
+    /// set now: the filter first, then the tint over what it made. The
+    /// screens are drawn anew only if that is not what they show.
     fn color(&mut self) {
         let Colors { filter, strength, on } = self.colors;
         let filter = if on { Filter::of(filter, strength) } else { None };
-        self.screens.filter(filter);
+        let shows = tinting::shows(self.tint.hours(), monotonic_ns());
+        self.tint_due = self.tint.on.then_some(shows.until_ns).flatten();
+        let tint = (self.tint.on && shows.now).then(|| tint::tint(self.tint.warmth)).flatten();
+        let both = match (filter, tint) {
+            (Some(filter), Some(tint)) => Some(filter.tinted(tint)),
+            (filter, tint) => filter.or(tint.map(tint::Tint::filter)),
+        };
+        self.screens.filter(both);
     }
 
     /// Turns the chosen color filter on, or off if it is on, at
@@ -1375,6 +1426,12 @@ where
     /// said, and that they went on or off is a notice and is kept in
     /// the person's file.
     fn struck(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        // Ctrl tapped shows where the pointer is, if the person asked:
+        // as the person pressed it, though sticky keys hold it down.
+        if self.ctrl_tap.key(code, pressed, time_ns) && self.locate {
+            self.locator = Some(Locator::new(time_ns, self.shell.windows.still));
+            self.screens.stale();
+        }
         let (keys, did) = self.aids.key((code, pressed));
         for (code, pressed) in keys {
             self.told(time_ns, code, pressed);
@@ -1667,6 +1724,7 @@ where
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
         self.super_alone = false;
+        self.ctrl_tap.spoil();
         let dress = self.shell.windows.dress().clone();
         let card = if pressed {
             self.shell.shortcuts.press(at, code)
@@ -1812,6 +1870,8 @@ where
     pub fn wheel(&mut self, time_ns: u64, vertical: i32, horizontal: i32) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let held = self.shell.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
+        // Ctrl held for the wheel is held to zoom, and shows nothing.
+        self.ctrl_tap.spoil();
         if held.is_some_and(|held| held.logo) && vertical != 0 {
             // With Super held the wheel is the magnifier's: turned
             // away from the person it enlarges more. Super was not
@@ -1859,6 +1919,7 @@ where
     /// under the pointer `dx` logical pixels right and `dy` down. No
     /// notches are counted, which would have a program scroll in steps.
     pub fn scrolled(&mut self, time_ns: u64, source: AxisSource, dx: f64, dy: f64) {
+        self.ctrl_tap.spoil();
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let mut frame = AxisFrame::new(ms(time_ns)).source(source);
         for (at, (axis, by)) in
@@ -1914,6 +1975,7 @@ where
         {
             self.shell.focus(Some(&window));
         }
+        self.ctrl_tap.spoil();
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
         if !keyboard.modifier_state().ctrl {
             self.pinch_ctrl = true;
@@ -1963,6 +2025,7 @@ where
     /// down took off the screens to show the desktop; four sideways go
     /// to the desktop on that side.
     pub fn swiped(&mut self, time_ns: u64, fingers: usize, toward: Toward, phase: Phase) {
+        self.ctrl_tap.spoil();
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
         let sideways = matches!(toward, Toward::Left | Toward::Right);
@@ -2058,6 +2121,7 @@ where
         // mouse keys hold no key; the button they held goes up with
         // the others.
         self.aids.let_go();
+        self.ctrl_tap.let_go();
         self.pad.clear();
         if let Some(mouse) = &mut self.mouse {
             mouse.end();
@@ -2100,8 +2164,8 @@ where
     /// long enough for their places to be written, the windows that
     /// were open under the window server before are awaited no more, a
     /// notification's time is over, or the list of windows has rested
-    /// on a window long enough to hint it, on the monotonic clock, if
-    /// any is due.
+    /// on a window long enough to hint it, or the hours of the screen
+    /// tint begin or end, on the monotonic clock, if any is due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
@@ -2114,6 +2178,7 @@ where
             self.turn_due(now_ns),
             self.aids.deadline().map(|at| self.ns_of(at)),
             self.mouse.as_ref().and_then(MouseKeys::due),
+            self.tint_due,
         ];
         due.into_iter().flatten().min()
     }
@@ -2137,6 +2202,9 @@ where
             self.counted(now_ns, code, pressed);
         }
         self.mouse_keys_step(now_ns);
+        if self.tint_due.is_some_and(|due| due <= now_ns) {
+            self.color();
+        }
         if core::mem::take(&mut self.rescaled) {
             self.arrange()?;
             self.settle();
@@ -2180,6 +2248,9 @@ where
         } else {
             Ok(false)
         };
+        // The rings are drawn for this frame before what it is drawn from
+        // is gathered.
+        let locating = self.locate_step(now_ns, pointer.current_location());
         let pointing = Pointing {
             at: pointer.current_location(),
             shown: shown(self.own, &self.shell),
@@ -2196,11 +2267,12 @@ where
             banners: &self.banners,
             level: self.level.as_ref().map(OnScreen::over),
             mark: marked.map(|area| Mark { area, parts: &self.mark }),
+            locator: self.locator.as_ref().filter(|_| locating).map(Locator::over),
         };
         let drawn = glazed.map_err(Failed::from).and_then(|_| {
             self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns)
         });
-        if fades {
+        if fades || locating {
             self.screens.stale();
         }
         match drawn {

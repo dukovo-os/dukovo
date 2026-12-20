@@ -32,8 +32,8 @@ use std::time::{Duration, Instant};
 
 use display_pattern::pattern;
 use display_pattern::said::{self, BannerSaid, FrameButton, LookSaid, Rect, Said};
+use screen_colors::filter::Filter;
 use window_frame::banner::{self, Banner, Kind, Run};
-use window_frame::filter::Filter;
 use window_frame::letters::{Fixed, Fonts, Letters};
 use window_frame::theme::{Chosen, Scheme, Source};
 use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Shape, Theme, tip};
