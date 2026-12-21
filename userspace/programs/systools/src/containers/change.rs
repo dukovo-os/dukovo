@@ -118,6 +118,12 @@ pub fn remove(
 ) -> Result<(), Fail> {
     let before = inspect_one(podman, container)?;
     let name = before.name.trim_start_matches('/');
+    // Read first: a removed container's secrets can be asked for no more.
+    let secrets = if before.own_secrets().is_empty() {
+        Vec::new()
+    } else {
+        before.unshared_secrets(&inspect_store(podman)?.0)
+    };
     let mut args = vec!["container", "rm"];
     if force {
         args.push("--force");
@@ -127,10 +133,7 @@ pub fn remove(
     }
     args.push(container);
     podman.output(&args)?;
-    if !before.own_secrets().is_empty() {
-        let (others, _) = inspect_store(podman)?;
-        secrets::remove(podman, &before.unshared_secrets(&others))?;
-    }
+    secrets::remove(podman, &secrets)?;
     Change::new(true).print(json, &format!("removed {name}"))
 }
 

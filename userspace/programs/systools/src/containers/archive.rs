@@ -50,27 +50,34 @@ pub struct Dumps {
 }
 
 /// Writes the checkpoint archive `input`, gzip, zstd or plain, anew and
-/// uncompressed to `out`, and gives its dumps.
+/// uncompressed to `out`, every file and folder private to `own`, a user
+/// and a group, and gives its dumps.
 ///
 /// # Errors
 ///
 /// What makes the archive unfit, or the failure to read or write it, as
 /// words that follow "is not restored:".
-pub fn copy(input: impl Read, out: impl Write) -> Result<Dumps, String> {
+pub fn copy(input: impl Read, out: impl Write, own: (u32, u32)) -> Result<Dumps, String> {
     let unreadable = |error: io::Error| format!("it cannot be read as a checkpoint: {error}");
     let mut input = BufReader::new(input);
     let how = compress::sniff(&mut input).map_err(unreadable)?;
     let mut archive = Archive::new(compress::reader(input, how).map_err(unreadable)?);
     let mut writer = Writer::new(BufWriter::new(out));
     let (mut config, mut spec) = (None, None);
-    while let Some(mut header) = archive.next_header().map_err(unreadable)? {
-        let Some(name) = plain_name(&header)? else { continue };
+    while let Some(read) = archive.next_header().map_err(unreadable)? {
+        let Some(name) = plain_name(&read)? else { continue };
+        let mut header = Header {
+            name: OsString::from(&name),
+            mode: if read.kind == tar::TYPE_DIR { 0o700 } else { 0o600 },
+            uid: own.0,
+            gid: own.1,
+            ..read
+        };
         let copying = |error: io::Error| format!("copying its {name}: {error}");
         let slot = match name.as_str() {
             CONFIG => &mut config,
             SPEC => &mut spec,
             _ => {
-                header.name = OsString::from(&name);
                 writer.entry(&header, &mut |out| archive.copy_body(out)).map_err(copying)?;
                 continue;
             }
@@ -87,7 +94,6 @@ pub fn copy(input: impl Read, out: impl Write) -> Result<Dumps, String> {
             .map_err(|error| format!("its {name} is not JSON: {error}"))?;
         // Podman reads these bytes, in which no key comes twice.
         let bytes = value.to_string();
-        header.name = OsString::from(&name);
         header.size = bytes.len() as u64;
         writer.entry(&header, &mut |out| out.write_all(bytes.as_bytes())).map_err(copying)?;
         *slot = Some(value);
@@ -105,7 +111,7 @@ pub fn copy(input: impl Read, out: impl Write) -> Result<Dumps, String> {
 /// # Errors
 ///
 /// An entry Podman puts in no checkpoint: another name, a name with an
-/// empty, `.` or `..` part, a link or a device.
+/// empty, `.` or `..` part or a control character, a link or a device.
 fn plain_name(header: &Header) -> Result<Option<String>, String> {
     let shown = header.name.display();
     let unknown = || format!("it holds {shown:?}, which is in no checkpoint of Podman's");
@@ -123,7 +129,9 @@ fn plain_name(header: &Header) -> Result<Option<String>, String> {
     };
     let known = match beneath {
         Some(beneath) => {
-            let plain = |part: &str| !matches!(part, "" | "." | "..");
+            // Go ends a name at a NUL, after which `..` would be a part.
+            let plain =
+                |part: &str| !matches!(part, "" | "." | "..") && !part.contains(char::is_control);
             FOLDERS.contains(&top) && beneath.split('/').all(plain) && (file || folder)
         }
         None if folder => FOLDERS.contains(&top),
@@ -138,6 +146,7 @@ mod tests {
 
     use super::*;
 
+    const OWN: (u32, u32) = (1001, 1002);
     const GOOD_CONFIG: &[u8] = br#"{"name": "web"}"#;
     const GOOD_SPEC: &[u8] = br#"{"mounts": []}"#;
 
@@ -149,9 +158,9 @@ mod tests {
                 name: OsString::from(name),
                 link: OsString::new(),
                 kind: *kind,
-                mode: 0o600,
-                uid: 1000,
-                gid: 1000,
+                mode: 0o4777,
+                uid: 0,
+                gid: 0,
                 major: 0,
                 minor: 0,
                 size: bytes.len() as u64,
@@ -163,11 +172,14 @@ mod tests {
         writer.finish().unwrap()
     }
 
-    /// The names and bytes of `archive`'s entries.
+    /// The names and bytes of the entries of `archive`, each of which is
+    /// private to [`OWN`].
     fn listed(archive: &[u8]) -> Vec<(String, Vec<u8>)> {
         let mut archive = Archive::new(archive);
         let mut entries = Vec::new();
         while let Some(header) = archive.next_header().unwrap() {
+            assert_eq!((header.uid, header.gid), OWN);
+            assert_eq!(header.mode, if header.kind == tar::TYPE_DIR { 0o700 } else { 0o600 });
             let mut bytes = Vec::new();
             archive.copy_body(&mut bytes).unwrap();
             entries.push((header.name.into_string().unwrap(), bytes));
@@ -188,7 +200,7 @@ mod tests {
             ("rootfs-diff.tar", 0, b"diff"),
         ]);
         let mut out = Vec::new();
-        let dumps = copy(made.as_slice(), &mut out).unwrap();
+        let dumps = copy(made.as_slice(), &mut out, OWN).unwrap();
         assert_eq!(dumps.config["name"], "web");
         assert!(dumps.spec["mounts"].is_array());
         let entry = |name: &str, bytes: &[u8]| (name.to_string(), bytes.to_vec());
@@ -207,6 +219,8 @@ mod tests {
 
     #[test]
     fn an_entry_that_podman_puts_in_no_checkpoint_is_refused() {
+        // Long enough for a pax record, which can hold a NUL.
+        let ended = format!("checkpoint/{}/..\0", "x".repeat(100));
         for (name, kind) in [
             ("x/../spec.dump", b'0'),
             ("../spec.dump", b'0'),
@@ -224,6 +238,8 @@ mod tests {
             ("checkpoint/null", b'3'),
             ("checkpoint/../spec.dump", b'0'),
             ("checkpoint//pages-1.img", b'0'),
+            (&ended, b'5'),
+            ("checkpoint/a\nb", b'0'),
             ("checkpoint/./pages-1.img", b'0'),
             ("secrets/key", b'0'),
         ] {
@@ -232,7 +248,7 @@ mod tests {
                 ("spec.dump", b'0', GOOD_SPEC),
                 (name, kind, b""),
             ]);
-            let refused = copy(made.as_slice(), io::sink()).unwrap_err();
+            let refused = copy(made.as_slice(), io::sink(), OWN).unwrap_err();
             assert_eq!(
                 refused,
                 format!("it holds {name:?}, which is in no checkpoint of Podman's")
@@ -250,11 +266,11 @@ mod tests {
             (vec![], "it is no checkpoint file"),
             (vec![("config.dump", b'0', b"{".as_slice()), spec], "its config.dump is not JSON"),
         ] {
-            let refused = copy(archive(&entries).as_slice(), io::sink()).unwrap_err();
+            let refused = copy(archive(&entries).as_slice(), io::sink(), OWN).unwrap_err();
             assert!(refused.contains(why), "{refused}");
         }
         let cut = &archive(&[config, spec])[..700];
-        let refused = copy(cut, io::sink()).unwrap_err();
+        let refused = copy(cut, io::sink(), OWN).unwrap_err();
         assert!(refused.contains("cannot be read as a checkpoint"), "{refused}");
     }
 
@@ -265,6 +281,6 @@ mod tests {
         gzip.extend(miniz_oxide::deflate::compress_to_vec(&plain, 6));
         // The reader checks neither the checksum nor the length.
         gzip.extend([0; 8]);
-        assert!(copy(gzip.as_slice(), io::sink()).is_ok());
+        assert!(copy(gzip.as_slice(), io::sink(), OWN).is_ok());
     }
 }

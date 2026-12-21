@@ -167,12 +167,16 @@ impl Tail {
         Ok(Tail { child, lines, said: String::new() })
     }
 
-    /// Prints the lines that come within `wait`: `None` once Podman closed
-    /// both streams, else whether the standard output is still open.
+    /// Prints the lines that come within `wait`, or until a signal: `None`
+    /// once Podman closed both streams, else whether the standard output is
+    /// still open.
     fn print(&mut self, wait: Duration) -> Result<Option<bool>, Fail> {
         let until = Instant::now() + wait;
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
+        // A container may write faster than its lines are printed, so that
+        // there is always one more.
+        while let Some(left) = until.checked_duration_since(Instant::now())
+            && !STOP.is_set()
+        {
             match self.lines.recv_timeout(left) {
                 Ok((stream, raw)) => match logs::line(&raw, stream) {
                     Some(line) => {
@@ -182,10 +186,11 @@ impl Tail {
                     }
                     None => self.said = String::from_utf8_lossy(&raw).into_owned(),
                 },
-                Err(RecvTimeoutError::Timeout) => return Ok(Some(true)),
+                Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return Ok(None),
             }
         }
+        Ok(Some(true))
     }
 }
 
@@ -259,6 +264,10 @@ pub fn follow(podman: &Podman, asked: &Follow) -> Result<(), Fail> {
                 true
             }
         };
+        // Ctrl-C ends Podman's follow too, which is no failure of it.
+        if STOP.is_set() {
+            break;
+        }
         if let Some(why) = ends {
             emit(&Event::Ended { why })?;
             return Ok(());
@@ -280,6 +289,15 @@ pub fn follow(podman: &Podman, asked: &Follow) -> Result<(), Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_that_never_stops_writing_does_not_hold_the_follow() {
+        let (sender, lines) = channel();
+        thread::spawn(move || while sender.send((Stream::Out, b"no time".to_vec())).is_ok() {});
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let mut tail = Tail { child, lines, said: String::new() };
+        assert_eq!(tail.print(Duration::from_millis(50)).unwrap(), Some(true));
+    }
 
     #[test]
     fn the_lines_are_shaped_as_the_contract_says() {

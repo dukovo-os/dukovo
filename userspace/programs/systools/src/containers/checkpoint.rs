@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::fs::{File, Permissions};
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +27,7 @@ use sysapi::dir::Dir;
 use super::dumps::Allowed;
 use super::podman::Podman;
 use super::rules::{self, Caller};
-use super::{archive, dumps, resources};
+use super::{archive, dumps, read, resources};
 use crate::util::{self, Fail, fail};
 
 /// A person's checkpoints folder, in their home folder.
@@ -155,11 +156,10 @@ impl Drop for WorkFile<'_> {
     }
 }
 
-/// Opens `name` in `dir`, at `path`, to read: refused unless it is a
-/// regular file of `owner`'s, reached without a link.
-fn own_file(dir: &Dir, name: &str, owner: u32, path: &str) -> Result<File, Fail> {
-    let file =
-        File::from(dir.open_at(name, false).map_err(|error| refused(trouble(path, &error)))?);
+/// The file at `path`, opened without following a link: refused unless it
+/// is a regular file of `owner`'s.
+fn own_file(file: io::Result<OwnedFd>, owner: u32, path: &str) -> Result<File, Fail> {
+    let file = File::from(file.map_err(|error| refused(trouble(path, &error)))?);
     let status = sysapi::dir::stat(&file).map_err(|error| refused(trouble(path, &error)))?;
     if status.st_mode & libc::S_IFMT != libc::S_IFREG {
         return Err(refused(format!("{path} is not a regular file")));
@@ -204,8 +204,9 @@ pub fn save(
     }
     args.push(container);
     podman.output(&args)?;
-    // Podman made it as the caller, mode 0600; the descriptor makes sure.
-    let file = own_file(&folder.work, &work.name, caller.uid, &path)?;
+    // Podman made it as the caller, mode 0600; the descriptor, open for
+    // writing as a change of mode needs (ADR 0213), makes sure.
+    let file = own_file(folder.work.open_writable(&work.name), caller.uid, &path)?;
     file.set_permissions(Permissions::from_mode(0o600))
         .map_err(|error| refused(trouble(&path, &error)))?;
     for tries_left in (0..NAME_TRIES).rev() {
@@ -261,20 +262,21 @@ pub fn restore(
     }
     let folder = Folder::of(caller)?;
     let entry = name_in(&folder.path, file)?;
-    let source = own_file(&folder.dir, entry, caller.uid, file)?;
+    let source = own_file(folder.dir.open_at(entry, false), caller.uid, file)?;
     let work = WorkFile::new(&folder, format!("restore-{}.tar", std::process::id()))?;
     let path = work.path();
     let copy = folder.work.create_new(&work.name, 0o600);
     let copy = File::from(copy.map_err(|error| refused(trouble(&path, &error)))?);
     let not_restored = |why: String| refused(format!("{file} is not restored: {why}"));
-    let read = archive::copy(source, copy).map_err(not_restored)?;
+    let own = (caller.uid, sysapi::process::gid());
+    let read = archive::copy(source, copy, own).map_err(not_restored)?;
     let config = &read.config;
     let secrets = match &config["secret_env"] {
         Value::Null => BTreeMap::new(),
         _ => resources::secret_ids(podman)?,
     };
     let allowed = Allowed {
-        own: (!caller.is_root()).then(|| (caller.uid, sysapi::process::gid())),
+        own: (!caller.is_root()).then_some(own),
         source: &|path| rules::source_rule(caller, path),
         secrets: &secrets,
     };
@@ -290,6 +292,13 @@ pub fn restore(
     podman.output(&args).map(drop).inspect_err(|_| new.remove(podman))
 }
 
+/// Whether a container has the name `name`, which may also be the start of
+/// another's ID.
+fn is_named(podman: &Podman, name: &str) -> Result<bool, Fail> {
+    Ok(podman.has("container", name)?
+        && read::inspect_one(podman, name)?.name.trim_start_matches('/') == name)
+}
+
 /// What a restore makes in the caller's store.
 struct New<'a> {
     container: Option<&'a str>,
@@ -301,16 +310,15 @@ impl<'a> New<'a> {
     /// `namedVolumes`, names, but for what the store has already: Podman
     /// then refuses the file, and what is there stays.
     fn of(podman: &Podman, container: Option<&'a str>, named: &'a Value) -> Result<New<'a>, Fail> {
-        let is_new = |kind: &str, name: &&str| podman.has(kind, name).map(|has| !has);
         let mut new = New { container: None, volumes: Vec::new() };
         if let Some(name) = container
-            && is_new("container", &name)?
+            && !is_named(podman, name)?
         {
             new.container = Some(name);
         }
         let volumes = named.as_array().into_iter().flatten();
         for name in volumes.filter_map(|volume| volume["volumeName"].as_str()) {
-            if is_new("volume", &name)? {
+            if !podman.has("volume", name)? {
                 new.volumes.push(name);
             }
         }
@@ -321,11 +329,10 @@ impl<'a> New<'a> {
     /// not this works. Each is looked for first: `rm` takes a name's start
     /// for the name, which another may have.
     fn remove(&self, podman: &Podman) {
-        let is_there = |kind: &str, name: &str| podman.has(kind, name).unwrap_or(false);
-        if let Some(name) = self.container.filter(|name| is_there("container", name)) {
+        if let Some(name) = self.container.filter(|name| is_named(podman, name).unwrap_or(false)) {
             let _ = podman.output(&["container", "rm", "--force", name]);
         }
-        for name in self.volumes.iter().filter(|name| is_there("volume", name)) {
+        for name in self.volumes.iter().filter(|name| podman.has("volume", name).unwrap_or(false)) {
             let _ = podman.output(&["volume", "rm", name]);
         }
     }
@@ -403,14 +410,14 @@ mod tests {
         File::from(dir.create_new("file", 0o600).unwrap()).write_all(b"x").unwrap();
         std::os::unix::fs::symlink("file", format!("{path}/link")).unwrap();
         dir.make("folder", 0o700).unwrap();
-        assert!(own_file(&dir, "file", own(), "file").is_ok());
+        assert!(own_file(dir.open_at("file", false), own(), "file").is_ok());
         for (name, why) in
             [("link", "symbolic link"), ("folder", "not a regular file"), ("none", "not there")]
         {
-            let refused = own_file(&dir, name, own(), name).err().unwrap().message;
+            let refused = own_file(dir.open_at(name, false), own(), name).err().unwrap().message;
             assert!(refused.contains(why), "{name}: {refused}");
         }
-        let theirs = own_file(&dir, "file", own() + 1, "file").err().unwrap().message;
+        let theirs = own_file(dir.open_at("file", false), own() + 1, "file").err().unwrap().message;
         assert!(theirs.contains("not to the caller"), "{theirs}");
         std::fs::remove_dir_all(&path).unwrap();
     }

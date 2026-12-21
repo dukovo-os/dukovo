@@ -36,6 +36,9 @@ runs CRIU through runc. What changes:
   unmount when it goes, and its pid files. Podman makes each again here.
   Upstream keeps those of a volume, /etc/passwd, /etc/group and
   /etc/localtime, whose folders are gone, so the restore failed.
+- A restored container keeps the memory filesystem at /dev/shm, which the
+  specification asks Hull for on Radix. Upstream takes it out, as Podman on
+  Linux mounts its own there.
 - pkg/criu/hullstats: a test that go-criu's stats package reads the bytes
   Hull writes as stats-dump and stats-restore (the magics 0x55105940 at 0
   and 0x57093306 at 4, the payload's size at 8, a StatsEntry from 12), and
@@ -202,6 +205,21 @@ index 732b46f..ce7b303 100644
  		if restoreOptions.Pod != "" {
  			mountLabel := ctr.config.MountLabel
  			processLabel := ctr.config.ProcessLabel
+diff --git a/libpod/runtime_ctr.go b/libpod/runtime_ctr.go
+index bf819b3..7737e0b 100644
+--- a/libpod/runtime_ctr.go
++++ b/libpod/runtime_ctr.go
+@@ -454,7 +454,9 @@ func (r *Runtime) setupContainer(ctx context.Context, ctr *Container) (_ *Contai
+ 		// NewFromSpec() is deprecated according to its comment
+ 		// however the recommended replace just causes a nil map panic
+ 		g := generate.NewFromSpec(ctr.config.Spec)
+-		g.RemoveMount("/dev/shm")
++		if useDevShm {
++			g.RemoveMount("/dev/shm")
++		}
+ 		ctr.config.ShmDir = ""
+ 		g.RemoveMount("/etc/resolv.conf")
+ 		g.RemoveMount("/etc/hostname")
 diff --git a/pkg/checkpoint/checkpoint_restore.go b/pkg/checkpoint/checkpoint_restore.go
 index 4f559a3..3749e9e 100644
 --- a/pkg/checkpoint/checkpoint_restore.go
@@ -217,10 +235,10 @@ index 4f559a3..3749e9e 100644
  	}
 diff --git a/pkg/checkpoint/places.go b/pkg/checkpoint/places.go
 new file mode 100644
-index 0000000..93d0239
+index 0000000..454d81d
 --- /dev/null
 +++ b/pkg/checkpoint/places.go
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,65 @@
 +//go:build !remote && (linux || freebsd || radix)
 +
 +package checkpoint
@@ -231,6 +249,7 @@ index 0000000..93d0239
 +
 +	spec "github.com/opencontainers/runtime-spec/specs-go"
 +	"go.podman.io/podman/v6/libpod"
++	"go.podman.io/podman/v6/libpod/define"
 +)
 +
 +// ownFiles are the places in a container where Podman binds files that it
@@ -269,6 +288,10 @@ index 0000000..93d0239
 +		if name, ok := sharedFiles[at]; ok && made(mount.Source, name) {
 +			return true
 +		}
++		// Shared memory of the runtime's making is no file of the storage's.
++		if at == "/dev/shm" && mount.Type == define.TypeTmpfs {
++			return false
++		}
 +		return slices.Contains(ownFiles, at) || slices.ContainsFunc(config.NamedVolumes, func(volume *libpod.ContainerNamedVolume) bool {
 +			return volume.Dest == at
 +		})
@@ -283,10 +306,10 @@ index 0000000..93d0239
 +}
 diff --git a/pkg/checkpoint/places_test.go b/pkg/checkpoint/places_test.go
 new file mode 100644
-index 0000000..4b26ca2
+index 0000000..1da6bef
 --- /dev/null
 +++ b/pkg/checkpoint/places_test.go
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,48 @@
 +//go:build !remote && (linux || freebsd || radix)
 +
 +package checkpoint
@@ -314,6 +337,7 @@ index 0000000..4b26ca2
 +	config.PidFile = "/users/alice/web.pid"
 +	kept := []spec.Mount{
 +		{Destination: "/proc", Type: "proc", Source: "proc"},
++		{Destination: "/dev/shm", Type: "tmpfs", Source: "shm"},
 +		bind("/users/alice/localtime", "/etc/localtime"),
 +		bind(made("passwd"), "/work"),
 +		bind(made("group"), "/etc/passwd"),

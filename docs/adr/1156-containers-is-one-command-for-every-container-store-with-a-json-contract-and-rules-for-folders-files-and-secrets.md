@@ -113,11 +113,11 @@ container's configuration and specification from its `config.dump` and
 a secret, remove a file. So:
 
 - **Podman gets a file written anew.** `containers` reads the file through
-  its descriptor and writes, into the work folder, only the parts Podman
-  writes in an export, each named once and in plain form, with no link or
-  device outside the root filesystem's part. The two dumps are written from
-  the JSON values that were checked, so no second reading of a repeated key
-  or an odd name can differ from the first.
+  its descriptor and writes, into the work folder, only the files and
+  folders Podman puts in an export, under their plain names, private to the
+  caller and with no link or device among them. The two dumps, each there
+  once, are written from the JSON values that were checked, so no second
+  reading of a repeated key or an odd name can differ from the first.
 - **The dumps are read against lists.** A field in no list refuses the
   file, also one that differs in case, which Go would take. Of the listed
   ones, those that reach outside the container must be empty or have a
@@ -126,8 +126,9 @@ a secret, remove a file. So:
   CTR-111 are hooks, `--privileged`, added capabilities and devices, a
   namespace shared or joined by path, a mount the folder rule refuses, a
   mount or volume option that Podman acts on itself, unmasked system paths,
-  a missing system call filter, and a person's user map onto ids other than
-  their own and their containers' 65536.
+  a system call filter that is missing or lets through what Podman's
+  withholds, and a person's user map onto ids other than their own and their
+  containers' 65536.
 - **A secret must be the store's own,** of the same name and ID as when the
   container was made, so that a file cannot ask for another container's by
   name. A container with secrets is thus restored where its secrets are.

@@ -218,8 +218,10 @@ becomes a Podman secret _container_-_VAR_ and an environment variable _VAR_,
 so *run* with a secret needs a *name* (CTR-105). Podman reads a secret at
 every start, so it stays as long as its container does: *remove* removes the
 ones made for the container, also after a *rename*, but for one that a copy
-restored from its checkpoint has too. *secrets* lists their
-names and containers, never their values.
+restored from its checkpoint has too. A container needs its secrets also for
+each program run in it, a health check too, so use *secret remove* only after
+its container is gone. *secrets* lists their names and containers, never
+their values.
 
 A *run* that fails, also at the container's start, leaves neither the
 container nor its secrets behind.

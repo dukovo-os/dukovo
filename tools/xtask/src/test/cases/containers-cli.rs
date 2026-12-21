@@ -13,11 +13,12 @@
 //! end with their CTR ID, a secret given on standard input with a newline at
 //! its end reads back byte for byte, goes with its container after a rename,
 //! and a failed `run` leaves neither container nor secret, a failing health
-//! check is an answer, a follow of nginx's log sees a request's line within
-//! 5 seconds, a checkpoint goes to a file in her checkpoints folder and is
-//! restored under a new name, a checkpoints folder owned by root is refused
-//! (CTR-111), and so are copies of the file whose dumps ask for a mount of
-//! /system, a hook or another secret.
+//! check is an answer, a container on no network has its loopback alone, a
+//! follow of nginx's log sees a request's line within 5 seconds, a
+//! checkpoint goes to a file in her checkpoints folder and is restored under
+//! a new name, a checkpoints folder owned by root is refused (CTR-111), and
+//! so are copies of the file whose dumps ask for a mount of /system, a hook
+//! or another secret.
 //!
 //! The second, through elevate, does the reads and changes on root's store,
 //! shows that a root container whose bound folder was swapped for a link to
@@ -229,7 +230,9 @@ equals secret-bytes "6c 69 6e 65 2d 6f 6e 65 0a" "$(grep -v '^exit-status' "$out
 ask secret-list containers secrets --json
 holds secret-listed secret-list 'any(.name == "csec-TOKEN") and any(.name == "csec-OTHER")'
 lacks secret-no-value 'line-one' "$out/secret-list.json"
-ask secret-rm containers secret remove csec-OTHER --json
+run loose sh -c 'printf x | podman secret create loose -'
+exits loose 0
+ask secret-rm containers secret remove loose --json
 did secret-rm
 ask health containers health csec --json
 exits health 0
@@ -286,6 +289,16 @@ check stats-follow-line '"kind": *"stats"' "$out/stats-follow.out"
 ask web-remove containers remove cweb --json
 did web-remove
 
+# A container on no network has its loopback alone.
+spec="{\"image\": \"$alpine\", \"name\": \"calone\", \"network\": \"none\", \"command\": [\"sleep\", \"60\"]}"
+ask alone containers run --spec "$spec" --json
+did alone
+run alone-links podman exec calone cat /proc/net/dev
+check alone-lo ' lo:' "$out/alone-links.out"
+lacks alone-no-network 'eth[0-9]*:' "$out/alone-links.out"
+ask alone-remove containers remove calone --force --json
+did alone-remove
+
 # A checkpoints folder that is not the caller's is refused, then a checkpoint
 # to a file and a restore from it under a new name.
 seconds=300
@@ -311,6 +324,8 @@ ask ck-restore containers restore --from-file "$file" --name cck2 --json
 did ck-restore
 run ck-mark podman exec cck2 cat /tmp/mark
 check ck-state-kept '^marked$' "$out/ck-mark.out"
+run ck-shm podman exec cck2 grep ' /dev/shm ' /proc/mounts
+check ck-shm-kept ' /dev/shm tmpfs ' "$out/ck-shm.out"
 
 # Crafted archives: the same checkpoint with a mount of /system/settings, with
 # a hook, with a key that only Go takes for `mounts`, and in config.dump with
@@ -502,6 +517,7 @@ mod tests {
         const FIELDS: &[&str] = &[
             "image", "name", "command", "environment", "value", "secret_names", "ports", "host",
             "container", "protocol", "folders", "source", "target", "read_only", "health", "every",
+            "network",
         ];
         let text = format!("{HELPERS}{SCRIPT}{ROOT_SCRIPT}").replace("\\\"", "\"");
         for spec in text.lines().filter(|line| line.contains("{\"image\"")) {

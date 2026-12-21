@@ -201,8 +201,10 @@ const SHARED_FILES: [(&str, &str); 3] =
 
 /// The options, or their names before the `=`, of a mount and of a named
 /// volume. Podman acts itself on others: `U` gives the source to the
-/// container's user, and `O` mounts an overlay of any two folders.
+/// container's user, and `O` mounts an overlay of any two folders. `z` and
+/// `Z` are of SELinux, which Dukovo has not, and do nothing.
 const MOUNT_OPTIONS: &[&str] = &[
+    "Z",
     "bind",
     "copy",
     "dev",
@@ -233,6 +235,7 @@ const MOUNT_OPTIONS: &[&str] = &[
     "suid",
     "tmpcopyup",
     "uid",
+    "z",
 ];
 
 /// The capabilities Podman gives a container by default, which `run` leaves
@@ -273,6 +276,47 @@ const MASKED: [&str; 12] = [
 const READ_ONLY: [&str; 6] =
     ["/proc/asound", "/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"];
 
+/// The system calls that Podman's filter lets no container with
+/// [`CAPABILITIES`] make, but for those of other processors than x86-64.
+const WITHHELD: &[&str] = &[
+    "acct",
+    "bpf",
+    "cachestat",
+    "clock_settime",
+    "delete_module",
+    "finit_module",
+    "init_module",
+    "io_pgetevents",
+    "ioperm",
+    "iopl",
+    "kcmp",
+    "kexec_file_load",
+    "kexec_load",
+    "lookup_dcookie",
+    "map_shadow_stack",
+    "migrate_pages",
+    "move_pages",
+    "nfsservctl",
+    "open_by_handle_at",
+    "perf_event_open",
+    "process_madvise",
+    "query_module",
+    "quotactl",
+    "quotactl_fd",
+    "setdomainname",
+    "sethostname",
+    "setns",
+    "settimeofday",
+    "swapoff",
+    "swapon",
+    "sysfs",
+    "uselib",
+    "userfaultfd",
+    "ustat",
+    "vhangup",
+    "vmsplice",
+];
+
 /// The annotations that containers have. Podman acts on others: it removes
 /// the file that `io.podman.annotations.cid-file` names.
 const ANNOTATIONS: &[&str] = &[
@@ -288,6 +332,8 @@ const ANNOTATIONS: &[&str] = &[
     "io.podman.annotations.ulimit",
     "io.podman.annotations.userns",
     "org.opencontainers.image.stopSignal",
+    "org.systemd.property.KillSignal",
+    "org.systemd.property.TimeoutStopUSec",
     plan::NETWORK_ANNOTATION,
 ];
 
@@ -582,7 +628,10 @@ fn check_mounts(config: &Value, mounts: &Value, allowed: &Allowed) -> Result<(),
             return Err("it has a mount with no destination".into());
         };
         let source = text(&mount["source"]).unwrap_or("");
-        let remade = OWN_FILES.contains(&at)
+        let kind = mount["type"].as_str();
+        // Hull's memory filesystem at /dev/shm is a mount as any other.
+        let own = OWN_FILES.contains(&at) && !(at == "/dev/shm" && kind == Some("tmpfs"));
+        let remade = own
             || SHARED_FILES.iter().any(|(file, name)| at == *file && made(config, source, name))
             || volumes.iter().any(|volume| volume["dest"].as_str() == Some(at));
         if remade {
@@ -591,7 +640,12 @@ fn check_mounts(config: &Value, mounts: &Value, allowed: &Allowed) -> Result<(),
         check_options(&format!("mount at {at}"), &mount["options"])?;
         let options = texts("mounts", &mount["options"])?;
         let binds = options.iter().any(|option| matches!(*option, "bind" | "rbind"));
-        if !binds && mount["type"].as_str() != Some("bind") {
+        if !binds && kind != Some("bind") {
+            // Podman looks a user up in the source of a mount of any type at
+            // /etc/passwd.
+            if source.contains('/') {
+                return Err(format!("its mount at {at} is no bind and names {source}"));
+            }
             continue;
         }
         (allowed.source)(source).map_err(|why| format!("its mount at {at}: {why}"))?;
@@ -654,17 +708,37 @@ fn check_linux(linux: &Value, allowed: &Allowed) -> Result<(), String> {
             return Err(format!("its {field} leave out {open}"));
         }
     }
-    let filter = &linux["seccomp"];
+    check_filter(&linux["seccomp"])
+}
+
+/// Checks the filter of system calls: it refuses what it does not name, and
+/// lets none of [`WITHHELD`] through.
+fn check_filter(filter: &Value) -> Result<(), String> {
     check_fields(
         "seccomp",
         filter,
         &["architectures", "defaultAction", "defaultErrno", "defaultErrnoRet", "flags", "syscalls"],
         &["listenerMetadata", "listenerPath"],
     )?;
-    match filter["defaultAction"].as_str() {
-        Some("SCMP_ACT_ERRNO" | "SCMP_ACT_KILL" | "SCMP_ACT_KILL_PROCESS") => Ok(()),
-        _ => Err("it was made with no filter of system calls".into()),
+    let refuses = |action: &Value| {
+        matches!(
+            action.as_str(),
+            Some("SCMP_ACT_ERRNO" | "SCMP_ACT_KILL" | "SCMP_ACT_KILL_PROCESS")
+        )
+    };
+    if !refuses(&filter["defaultAction"]) {
+        return Err("it was made with no filter of system calls".into());
     }
+    let fields = ["action", "args", "comment", "errno", "errnoRet", "names"];
+    for rule in items("syscalls", &filter["syscalls"])? {
+        check_fields("syscalls", rule, &fields, &["excludes", "includes", "name"])?;
+        let names = texts("syscalls", &rule["names"])?;
+        let withheld = names.iter().find(|name| WITHHELD.contains(name));
+        if let Some(name) = withheld.filter(|_| !refuses(&rule["action"])) {
+            return Err(format!("its filter of system calls lets {name} through"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -727,6 +801,8 @@ mod tests {
                 {"destination": "/proc", "type": "proc", "source": "proc", "options": ["nosuid"]},
                 {"destination": "/dev", "type": "tmpfs", "source": "tmpfs",
                  "options": ["nosuid", "strictatime", "mode=755", "size=65536k"]},
+                {"destination": "/dev/shm", "type": "tmpfs", "source": "shm",
+                 "options": ["nosuid", "noexec", "nodev", "mode=1777", "size=65536000"]},
                 bind(own(RUN, "hosts"), "/etc/hosts"),
                 bind(own(STORE, "passwd"), "/etc/passwd"),
                 bind(format!("{STORE}/volumes/data/_data"), "/data"),
@@ -745,7 +821,10 @@ mod tests {
                 ],
                 "maskedPaths": MASKED,
                 "readonlyPaths": READ_ONLY,
-                "seccomp": {"defaultAction": "SCMP_ACT_ERRNO", "syscalls": []},
+                "seccomp": {"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [
+                    {"names": ["bpf"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1},
+                    {"names": ["read", "write"], "action": "SCMP_ACT_ALLOW"},
+                ]},
             },
         });
         Dumps { config, spec }
@@ -924,6 +1003,16 @@ mod tests {
                     "no filter of system calls",
                 ),
                 ("/linux/seccomp/listenerPath", json!("/x"), "sets listenerPath"),
+                (
+                    "/linux/seccomp/syscalls/9",
+                    json!({"names": ["read", "bpf"], "action": "SCMP_ACT_ALLOW"}),
+                    "lets bpf through",
+                ),
+                (
+                    "/linux/seccomp/syscalls/9",
+                    json!({"names": ["bpf"], "action": "SCMP_ACT_NOTIFY"}),
+                    "lets bpf through",
+                ),
             ],
         );
     }
@@ -941,12 +1030,22 @@ mod tests {
                 ("/mounts/9", bind("/users/alice/../../system", "/x"), "its mount at /x"),
                 ("/mounts/9", bind("/system/settings/passwd", "/etc/passwd"), "/etc/passwd: "),
                 ("/mounts/9", bind("/system/settings", "/etc/hosts/"), "its mount at /etc/hosts/"),
-                ("/mounts/5/source", Value::Null, "its mount at /web"),
-                ("/mounts/5/destination", Value::Null, "no destination"),
-                ("/mounts/5/uidMappings", json!([{"hostID": 0}]), "sets uidMappings"),
-                ("/mounts/5/options/0", json!("U"), "option \"U\""),
+                ("/mounts/6/source", Value::Null, "its mount at /web"),
+                ("/mounts/6/destination", Value::Null, "no destination"),
+                ("/mounts/6/uidMappings", json!([{"hostID": 0}]), "sets uidMappings"),
+                ("/mounts/6/options/0", json!("U"), "option \"U\""),
                 ("/mounts/0/options/0", json!("idmap=uids=0-0-1"), "option \"idmap="),
                 ("/mounts/0/options/0", json!("subpath=x"), "option \"subpath=x\""),
+                (
+                    "/mounts/9",
+                    json!({"destination": "/etc/passwd", "type": "tmpfs", "source": "/system/x"}),
+                    "is no bind and names /system/x",
+                ),
+                (
+                    "/mounts/9",
+                    json!({"destination": "/dev/shm", "type": "tmpfs", "source": "/system/x"}),
+                    "is no bind and names /system/x",
+                ),
                 (
                     "/mounts/9",
                     json!({"destination": "/x", "type": "none", "source": "/system",
