@@ -12,6 +12,7 @@
 //! heights, the keyboard's row and its sections' folds; the app keeps the
 //! [`Selection`], which each click and key changes by a [`SelectionChange`].
 
+mod drag;
 mod entries;
 mod find;
 mod grid;
@@ -35,6 +36,8 @@ mod widget;
 
 #[cfg(all(test, feature = "testing"))]
 mod badge_tests;
+#[cfg(all(test, feature = "testing"))]
+mod drag_tests;
 #[cfg(all(test, feature = "testing"))]
 mod rename_tests;
 #[cfg(all(test, feature = "testing"))]

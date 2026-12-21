@@ -34,7 +34,7 @@ use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::look::{
-    Face, Shown, Touch, button_face, control_height, from_start, same_act,
+    Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::i18n::Translations;
@@ -50,6 +50,11 @@ use crate::{Component, Text};
 const PADDING: f64 = 10.0;
 /// The width of the arrow of a menu button.
 const ARROW: f64 = 18.0;
+/// The side of each of the three dots a fold's button shows, the room
+/// between them, and the room between the button's edge and its dots.
+const DOT: f64 = 3.0;
+const DOT_GAP: f64 = 3.0;
+const DOTS_PADDING: f64 = 6.0;
 
 /// The menu an element shows while it is open, and the state every
 /// element that opens one shares.
@@ -517,6 +522,13 @@ where
 }
 
 impl MenuArg {
+    /// A menu whose entries `source` builds each time it opens, for an
+    /// element of the window's own that knows them only once it is laid
+    /// out, as a command bar's More menu does.
+    pub(crate) fn from_source(source: Rc<dyn super::spec::MenuSource>) -> MenuArg {
+        MenuArg(MenuInner::Method(source))
+    }
+
     fn entries(&self) -> Entries {
         match &self.0 {
             MenuInner::Items(items) => Entries::Items(Rc::clone(items)),
@@ -576,7 +588,31 @@ pub struct PopupButton<C> {
     label: Text,
     menu: MenuArg,
     split: Option<Act>,
+    flat: bool,
+    dots: bool,
     _commands: PhantomData<fn() -> C>,
+}
+
+/// A flat button labeled `label` that opens `menu`, as a command bar's
+/// More button is: it has a face only under the pointer and while its
+/// menu is open.
+pub(crate) fn flat_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> PopupButton<C> {
+    PopupButton {
+        label: label.into(),
+        menu,
+        split: None,
+        flat: true,
+        dots: false,
+        _commands: PhantomData,
+    }
+}
+
+/// A flat button that shows three dots, and no arrow, and reads as
+/// `label`: a breadcrumb's fold, which stands for the places it holds and
+/// reads as "Earlier places". The dots are drawn, not set in the font,
+/// which may have no ellipsis.
+pub(crate) fn fold_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> PopupButton<C> {
+    PopupButton { dots: true, ..flat_menu_button(label, menu) }
 }
 
 /// A button labeled `label` that opens `menu`, a [`Menu`] or a method of
@@ -589,6 +625,8 @@ pub fn menu_button<C, M>(
         label: label.into(),
         menu: menu.into_source(),
         split: None,
+        flat: false,
+        dots: false,
         _commands: PhantomData,
     }
 }
@@ -605,6 +643,8 @@ where
         label,
         menu: menu.into_source(),
         split: Some(Act::new(Rc::new(command), C::route())),
+        flat: false,
+        dots: false,
         _commands: PhantomData,
     }
 }
@@ -613,7 +653,14 @@ impl<C> IntoElement<C> for PopupButton<C> {
     fn into_element(self) -> Element<C> {
         let mut acts = self.menu.offers();
         acts.extend(self.split.clone());
-        with_offers(ButtonKind { label: self.label, menu: self.menu, split: self.split }, acts)
+        let kind = ButtonKind {
+            label: self.label,
+            menu: self.menu,
+            split: self.split,
+            flat: self.flat,
+            dots: self.dots,
+        };
+        with_offers(kind, acts)
     }
 }
 
@@ -622,6 +669,10 @@ struct ButtonKind {
     label: Text,
     menu: MenuArg,
     split: Option<Act>,
+    /// Drawn with no face until the pointer or the open menu gives it one.
+    flat: bool,
+    /// Shows three dots in place of its label, with no arrow.
+    dots: bool,
 }
 
 impl ElementKind for ButtonKind {
@@ -715,6 +766,11 @@ impl AnyWidget for ButtonWidget {
         if self.label.is_empty() {
             self.label = cx.env().text(&self.kind.label);
         }
+        if self.kind.dots {
+            let width = 3.0 * DOT + 2.0 * DOT_GAP + 2.0 * DOTS_PADDING;
+            self.size = room.fit(Size::new(width, height));
+            return self.size;
+        }
         let laid = cx.line(&self.label, &TextStyle::body(), None);
         let width = (laid.size().width + 2.0 * PADDING + ARROW).max(least);
         self.text = Some(laid);
@@ -740,8 +796,21 @@ impl AnyWidget for ButtonWidget {
                 Rect::new(Point::new(arrow_left, bounds.top()), Size::new(edge, bounds.height()));
             button_face(cx, painter, main, face(self.touch), false);
             button_face(cx, painter, arrow, face(self.arrow), false);
+        } else if self.kind.flat {
+            let state =
+                LookState { hovered: self.touch.hovered, selected: open, ..LookState::default() };
+            cx.item(painter, state, bounds);
         } else {
             button_face(cx, painter, bounds, face(self.touch), false);
+        }
+        if self.kind.dots {
+            let middle = bounds.center();
+            for at in [-1.0, 0.0, 1.0] {
+                let x = middle.x + at * (DOT + DOT_GAP) - DOT / 2.0;
+                let place = Rect::new(Point::new(x, middle.y - DOT / 2.0), Size::new(DOT, DOT));
+                painter.fill(&RoundedRect::new(place, DOT / 2.0), ink);
+            }
+            return;
         }
         if let Some(laid) = &self.text {
             let x = from_start(bounds, direction, PADDING, laid.size().width);

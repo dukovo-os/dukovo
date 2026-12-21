@@ -19,6 +19,10 @@
 //! moves the frames' clock to it rather than wait, so a test takes no
 //! longer than its work, and each frame's building is timed as it ran.
 //! [`TestApp::frames`] makes one that waits as a window on a screen does.
+//! The animation clock is the third: element motions are drawn at its
+//! whole 60 Hz refreshes, flat on the UI thread. Input leaves it where it
+//! is, [`TestApp::advance`] moves it with the test's clock, and
+//! [`TestApp::settle`] moves it alone to where every motion has ended.
 //!
 //! When `settle` gives up, its message says what was still running: a
 //! task, commands that kept coming, or a frame.
@@ -66,6 +70,11 @@ const BATCHES_MOST: usize = 10_000;
 /// it once its time comes, and room for the configures and looks that
 /// change it on the way.
 const TURNS_MOST: usize = 64;
+
+/// The most times `settle` moves the animation clock to where the running
+/// motions end: a motion's end may start another, as a row that stops
+/// growing moves the rows after it.
+const MOTION_ROUNDS_MOST: usize = 64;
 
 /// A refresh of the screen a [`TestApp::frames`] window is on: 60 Hz.
 pub(super) const REFRESH: u64 = 16_666_667;
@@ -138,6 +147,9 @@ pub(super) struct Engine {
     seen: Option<Arc<Scene>>,
     /// The refresh at which the screen last showed what it was handed.
     beat: u64,
+    /// The animation clock, in nanoseconds, which element motions are
+    /// drawn at, sampled at its last whole refresh.
+    animation: u64,
     /// While `frame_times` runs: when each frame built started and
     /// finished being built, in order.
     pub(super) builds: Option<Vec<(u64, u64)>>,
@@ -192,14 +204,34 @@ impl TestApp {
     }
 
     /// Runs the app until nothing is left to do: the commands its input
-    /// and tasks send, the tasks those start, and the frames that show
-    /// what they changed. The test's clock does not move.
+    /// and tasks send, the tasks those start, the frames that show what
+    /// they changed, and its elements' motions to their ends, on the
+    /// animation clock. The test's clock does not move, so `cx.now()`
+    /// reads the same and no timer fires.
     ///
     /// # Panics
     ///
-    /// When a task is still running after ten seconds, or the app's
-    /// commands keep queueing more: the message says which.
+    /// When a task is still running after ten seconds, the app's commands
+    /// keep queueing more, or its motions keep starting others: the
+    /// message says which.
     pub fn settle(&mut self) {
+        self.settle_work();
+        for _ in 0..MOTION_ROUNDS_MOST {
+            let engine = self.engine_mut();
+            let Some(end) = engine.host.tree().motions_end(REFRESH) else { return };
+            engine.animation = engine.animation.max(end.div_ceil(REFRESH) * REFRESH);
+            engine.host.set_motion_clock(engine.animation);
+            self.settle_work();
+        }
+        panic!(
+            "the app did not settle: its elements' motions kept starting others after \
+             {MOTION_ROUNDS_MOST} rounds"
+        );
+    }
+
+    /// Runs the app's work as [`TestApp::settle`] does, and leaves its
+    /// motions where the animation clock has them, as input does.
+    pub(super) fn settle_work(&mut self) {
         self.start();
         let deadline = Instant::now() + self.settle_most;
         for _ in 0..BATCHES_MOST {
@@ -261,7 +293,7 @@ impl TestApp {
     /// The sounds the app played so far, in order: what `cx.play_sound`
     /// was given, after the frame that showed the command's change.
     pub fn sounds(&mut self) -> Vec<Sound> {
-        self.settle();
+        self.settle_work();
         let feedback = self.engine().host.feedback();
         feedback
             .iter()
@@ -275,7 +307,7 @@ impl TestApp {
     /// The haptic taps the app gave so far, in order: what `cx.haptic`
     /// was given.
     pub fn haptics(&mut self) -> Vec<Haptic> {
-        self.settle();
+        self.settle_work();
         let feedback = self.engine().host.feedback();
         feedback
             .iter()
@@ -316,7 +348,9 @@ impl TestApp {
         self.settle_if_started();
     }
 
-    /// Moves the test's clock on by `by`.
+    /// Moves the test's clock on by `by`, and the animation clock with
+    /// it, so a test can take a golden image part-way through a motion.
+    /// Motions are drawn at whole 60 Hz refreshes of the animation clock.
     ///
     /// # Panics
     ///
@@ -324,6 +358,11 @@ impl TestApp {
     pub fn advance(&mut self, by: Duration) {
         let later = self.clock.get().checked_add(by);
         self.clock.set(later.expect("the test's clock moves on within the instants it holds"));
+        if let Some(engine) = &mut self.engine {
+            let by = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+            engine.animation = engine.animation.saturating_add(by);
+            engine.host.set_motion_clock(engine.animation - engine.animation % REFRESH);
+        }
         self.settle_if_started();
     }
 
@@ -354,6 +393,14 @@ impl TestApp {
     /// Sets the person's text size, in percent: 100, 125, 150 or 200.
     pub fn set_text_size(&mut self, percent: u32) {
         self.look.text_size = percent;
+        self.apply_look();
+    }
+
+    /// Has the person use the machine as `idiom`: the couch shows text at
+    /// 175 percent, as section 11.7 of the design says.
+    pub fn set_idiom(&mut self, idiom: crate::Idiom) {
+        crate::system::choose_idiom(idiom);
+        self.look.text_size = if idiom == crate::Idiom::Couch { 175 } else { 100 };
         self.apply_look();
     }
 
@@ -529,6 +576,9 @@ impl TestApp {
         )
         .unwrap_or_else(|error| panic!("the test's window could not be opened: {error}"));
         let window = host.window();
+        // Element motions run on the test's animation clock, flat on the
+        // UI thread, so a snapshot draws them where that clock has them.
+        host.set_motion_clock(0);
         host.platform_mut().push(Event::Look(self.look.clone()));
         host.platform_mut().listen(window, true);
         // Middle-click paste is off on a new desktop.
@@ -542,6 +592,7 @@ impl TestApp {
             ahead: 0,
             seen: None,
             beat: 0,
+            animation: 0,
             builds: None,
             recording: None,
         });
@@ -566,7 +617,7 @@ impl TestApp {
             .owner_of(root, std::any::TypeId::of::<C>())
             .expect("a component of the window answers the command");
         runtime.send(to, Box::new(command), origin);
-        self.settle();
+        self.settle_work();
     }
 
     /// The layers the window's lists draw into, painted as the next
@@ -666,7 +717,7 @@ impl TestApp {
 
     fn settle_if_started(&mut self) {
         if self.engine.is_some() {
-            self.settle();
+            self.settle_work();
         }
     }
 
@@ -687,7 +738,7 @@ impl TestApp {
                 Event::Configure { window, size: Some(size), state, scale: 1.0, serial: None };
             engine.host.platform_mut().push(configure);
         }
-        self.settle();
+        self.settle_work();
     }
 
     /// How many points a logical pixel of the window takes: the person's

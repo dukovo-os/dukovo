@@ -16,12 +16,14 @@
 //! selection at the place it put the caret, when windowd offers one, as
 //! it does while the person has middle-click paste on.
 
+use std::rc::Rc;
+
 use dukui_platform::{Button, CursorShape, Platform, PointerEvent, PointerKind, WindowId};
 
 use super::WindowHost;
 use super::dock::Held;
 use crate::Origin;
-use crate::element::Act;
+use crate::element::{Act, Node};
 use crate::layout::Point;
 use crate::runtime::EditBy;
 use crate::widget::{
@@ -81,6 +83,17 @@ impl Pointer {
         let cancel = Pointing::builder(left.kind(), PointerPhase::Cancel, left.position(), time)
             .of_pointer(left.pointer());
         Some((chain, Event::Pointer(cancel)))
+    }
+
+    /// The widgets a press went to, and the cancel they are owed, as a
+    /// drag takes the pointer from them at the move `moved`.
+    pub(super) fn give_up_press(&mut self, moved: &Event) -> Option<(Vec<Vec<usize>>, Event)> {
+        let given_up = self.cancel(moved);
+        if given_up.is_some() {
+            // The button is still down: its release ends the drag.
+            self.held.push(PointerButton::Primary);
+        }
+        given_up
     }
 
     /// `event` with what the platform leaves out: every button held, and
@@ -177,6 +190,9 @@ impl<P: Platform> WindowHost<P> {
         let text_size = self.tree.env().text_size;
         let widget_event = self.pointer.complete(Event::from_platform(event, text_size));
         let at = Point::new(event.x / text_size, event.y / text_size);
+        if self.drag_pointer(event, at, &widget_event, in_window) {
+            return;
+        }
         let mut sent = Vec::new();
         let dispatched = match event.kind {
             PointerKind::Leave => {
@@ -198,6 +214,11 @@ impl<P: Platform> WindowHost<P> {
                 self.tree.focus_pressed(&chain);
                 self.pressed_outside_field(&chain);
                 let dispatched = self.tree.deliver(&chain, &widget_event);
+                // A drag starts only in the window, which alone it moves
+                // over.
+                if in_window && button == Button::Primary && self.pointer.pressed.is_none() {
+                    self.drag_pressed(&chain, at, dispatched.by.as_deref());
+                }
                 if button == Button::Middle {
                     self.paste_primary(&chain);
                 }
@@ -300,21 +321,22 @@ impl<P: Platform> WindowHost<P> {
     /// Sends the commands widgets sent, each with the path of its widget,
     /// runs them in a batch, and shows the view they leave.
     pub(super) fn send(&mut self, sent: &[(Vec<usize>, Act)]) {
-        self.send_checked(sent);
+        let Some(view) = self.view.clone() else { return };
+        self.send_in(&view, sent);
     }
 
-    /// [`WindowHost::send`], holding each command marked `confirm` for the
-    /// person's answer.
-    fn send_checked(&mut self, sent: &[(Vec<usize>, Act)]) {
-        let Some(view) = self.view.clone() else { return };
+    /// [`WindowHost::send`] from elements at paths of `view`, which may
+    /// be a view the window showed before, as the one a drag began in:
+    /// each command marked `confirm` is held for the person's answer.
+    pub(super) fn send_in(&mut self, view: &Rc<Node>, sent: &[(Vec<usize>, Act)]) {
         if sent.is_empty() {
             return;
         }
         for (path, act) in sent {
             if act.command.attributes().confirm {
-                match self.runtime.address_of(self.root, &view, path, act) {
+                match self.runtime.address_of(self.root, view, path, act) {
                     Some(to) => {
-                        let held = Held { to, command: act.command.clone_command() };
+                        let held = Held { to, command: act.command.clone_command(), drop: None };
                         self.ask_confirm(held, &*act.command);
                     }
                     None => crate::log::debug(format_args!(
@@ -334,7 +356,7 @@ impl<P: Platform> WindowHost<P> {
                 (None, true) => Some(EditBy::Value),
                 (None, false) => None,
             };
-            self.runtime.send_act_by(self.root, &view, path, act, Origin::Person, edit_by);
+            self.runtime.send_act_by(self.root, view, path, act, Origin::Person, edit_by);
         }
         let ran = self.runtime.run_batch();
         self.show_view(ran);

@@ -215,8 +215,8 @@ impl<T, I, K, S> Table<T, I, K, S>
 where
     T: Component,
     I: Clone + PartialEq + 'static,
-    K: Hash + Eq + Clone + fmt::Debug + 'static,
-    S: Hash + Eq + Clone + fmt::Debug + 'static,
+    K: Hash + Eq + Clone + fmt::Debug + Send + Sync + 'static,
+    S: Hash + Eq + Clone + fmt::Debug + Send + Sync + 'static,
 {
     /// Makes the headers sort controls: `value` is how the table is sorted
     /// now, which the headers show, and `make` makes the command a click
@@ -312,15 +312,16 @@ impl<T, I, K, S> IntoElement<T::Command> for Table<T, I, K, S>
 where
     T: Component,
     I: Clone + PartialEq + 'static,
-    K: Hash + Eq + Clone + fmt::Debug + 'static,
-    S: Hash + Eq + Clone + fmt::Debug + 'static,
+    K: Hash + Eq + Clone + fmt::Debug + Send + Sync + 'static,
+    S: Hash + Eq + Clone + fmt::Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
-        let (list, scrolling) = self.list.into_parts();
+        let (list, scrolling, drag) = self.list.into_parts();
         let source: Rc<dyn ListSource> = Rc::new(Rows { list });
         let kind = ListKind { source, scrolling, filled: None };
         let rows = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             .modified(|modifiers| modifiers.clip = Some(Outline::Rect));
+        let rows = drag.apply(rows);
         let cells = self
             .shared
             .arrange()

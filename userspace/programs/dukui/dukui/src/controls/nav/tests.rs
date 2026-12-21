@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `nav_pane` driven as a person drives it: a sidebar of Settings' pages
+//! and one of Files' folders, which the tests click, Tab into, move along
+//! with the keys and read back through the screen reader's nodes. The
+//! golden images are in `golden`.
+
+use std::cell::RefCell;
+
+use super::{nav_item, nav_pane, nav_section};
+use crate::access::Role;
+use crate::element::{Element, IntoElement};
+use crate::layout::Length;
+use crate::testing::TestApp;
+use crate::window_tree::env::Direction;
+use crate::{
+    Attributes, CommandArg, CommandState, Commands, Component, Cx, SetsValue, Text, row, text,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
+pub(super) enum Spot {
+    Network,
+    Display,
+    Sound,
+    Documents,
+    Projects,
+    Reports,
+    Music,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Cmd {
+    Go(Spot),
+}
+
+impl Commands for Cmd {
+    fn id(&self) -> &'static str {
+        "places.go"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Go to"))
+    }
+}
+
+impl SetsValue<Spot> for Cmd {
+    fn with_value(self, value: Spot) -> Cmd {
+        let Cmd::Go(_) = self;
+        Cmd::Go(value)
+    }
+}
+
+thread_local! {
+    /// The commands the window ran, in order.
+    static RAN: RefCell<Vec<Cmd>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn ran() -> Vec<Cmd> {
+    RAN.with_borrow_mut(std::mem::take)
+}
+
+/// Which pane a window has.
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    /// Settings: two sections of pages.
+    Pages,
+    /// Files: a folder with folders inside it, and one beside it.
+    Folders,
+}
+
+pub(super) struct Window {
+    pub(super) kind: Kind,
+    pub(super) place: Spot,
+    pub(super) locked: bool,
+}
+
+impl Component for Window {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let pane = match self.kind {
+            Kind::Pages => nav_pane(
+                &self.place,
+                Cmd::Go,
+                [
+                    nav_item("go-home", Text::verbatim("Network"), Spot::Network),
+                    nav_section(
+                        Text::verbatim("Devices"),
+                        [
+                            nav_item("go-home", Text::verbatim("Display"), Spot::Display),
+                            nav_item("go-home", Text::verbatim("Sound"), Spot::Sound),
+                        ],
+                    ),
+                ],
+            ),
+            Kind::Folders => nav_pane(
+                &self.place,
+                Cmd::Go,
+                [
+                    nav_item("go-home", Text::verbatim("Documents"), Spot::Documents).children([
+                        nav_item("go-home", Text::verbatim("Projects"), Spot::Projects),
+                        nav_item("go-home", Text::verbatim("Reports"), Spot::Reports),
+                    ]),
+                    nav_item("go-home", Text::verbatim("Music"), Spot::Music),
+                ],
+            ),
+        };
+        row![pane.width(Length::Fixed(176.0)), text(Text::verbatim("Content"))].into_element()
+    }
+
+    fn run(&mut self, command: Cmd, _cx: &mut Cx<Window>) {
+        let Cmd::Go(place) = command.clone();
+        RAN.with_borrow_mut(|ran| ran.push(command));
+        self.place = place;
+    }
+
+    fn command_state(&self, _command: &Cmd) -> CommandState {
+        if self.locked {
+            CommandState::unavailable(Text::verbatim("The settings are locked"))
+        } else {
+            CommandState::available()
+        }
+    }
+}
+
+pub(super) fn app_of(kind: Kind, place: Spot) -> TestApp {
+    RAN.with_borrow_mut(Vec::clear);
+    TestApp::showing(Window { kind, place, locked: false })
+}
+
+fn focused(app: &mut TestApp) -> Option<String> {
+    app.focused().map(|found| found.text())
+}
+
+#[test]
+fn a_pane_of_pages_is_a_pane_holding_a_list() {
+    let mut app = app_of(Kind::Pages, Spot::Network);
+    app.expect(Role::Pane, "");
+    app.expect(Role::List, "");
+    for name in ["Network", "Display", "Sound"] {
+        app.expect(Role::ListItem, name);
+    }
+    app.expect(Role::Heading, "Devices");
+}
+
+#[test]
+fn the_row_of_the_value_is_marked_and_the_others_are_not() {
+    let mut app = app_of(Kind::Pages, Spot::Display);
+    assert!(app.find(Role::ListItem, "Display").is_selected());
+    assert!(!app.find(Role::ListItem, "Network").is_selected());
+    assert!(!app.find(Role::ListItem, "Sound").is_selected());
+}
+
+#[test]
+fn rows_read_their_place_among_the_rows_that_can_be_chosen() {
+    let mut app = app_of(Kind::Pages, Spot::Network);
+    assert_eq!(app.find(Role::ListItem, "Network").position(), Some((1, 3)));
+    assert_eq!(app.find(Role::ListItem, "Sound").position(), Some((3, 3)));
+}
+
+#[test]
+fn a_press_on_a_row_sends_the_command_for_its_value_and_marks_it() {
+    let mut app = app_of(Kind::Pages, Spot::Network);
+    app.click(Role::ListItem, "Sound");
+    assert_eq!(ran(), vec![Cmd::Go(Spot::Sound)]);
+    assert!(app.find(Role::ListItem, "Sound").is_selected());
+    assert!(!app.find(Role::ListItem, "Network").is_selected());
+}
+
+#[test]
+fn a_press_on_the_marked_row_sends_nothing() {
+    let mut app = app_of(Kind::Pages, Spot::Network);
+    app.click(Role::ListItem, "Network");
+    assert!(ran().is_empty());
+}
+
+#[test]
+fn the_pane_is_one_stop_and_the_arrows_move_among_its_rows() {
+    let mut app = app_of(Kind::Pages, Spot::Network);
+    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Network"));
+    app.press("Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("Display"), "a header is no stop");
+    app.press("Down");
+    app.press("Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("Sound"), "the arrow stops at the last row");
+    app.press("Up");
+    assert_eq!(focused(&mut app).as_deref(), Some("Display"));
+    app.press("End");
+    assert_eq!(focused(&mut app).as_deref(), Some("Sound"));
+    app.press("Home");
+    assert_eq!(focused(&mut app).as_deref(), Some("Network"));
+    assert!(ran().is_empty(), "arrows move without choosing");
+}
+
+#[test]
+fn enter_and_space_choose_the_row_the_keys_are_on() {
+    let mut app = app_of(Kind::Pages, Spot::Network);
+    app.press("Tab");
+    app.press("Down");
+    app.press("Enter");
+    assert_eq!(ran(), vec![Cmd::Go(Spot::Display)]);
+    app.press("Down");
+    app.press("Space");
+    assert_eq!(ran(), vec![Cmd::Go(Spot::Sound)]);
+}
+
+#[test]
+fn the_screen_reader_chooses_a_row_with_its_default_action() {
+    let mut app = app_of(Kind::Pages, Spot::Network);
+    app.find(Role::ListItem, "Display").perform(crate::access::Action::Default);
+    assert_eq!(ran(), vec![Cmd::Go(Spot::Display)]);
+}
+
+#[test]
+fn a_pane_that_cannot_be_used_takes_no_focus_and_sends_nothing() {
+    let mut app =
+        TestApp::showing(Window { kind: Kind::Pages, place: Spot::Network, locked: true });
+    app.press("Tab");
+    assert_eq!(focused(&mut app), None);
+    app.click(Role::ListItem, "Sound");
+    assert!(ran().is_empty());
+    let row = app.find(Role::ListItem, "Sound");
+    assert!(!row.is_enabled());
+    assert_eq!(row.reason(), "The settings are locked");
+}
+
+#[test]
+fn a_pane_with_rows_inside_rows_is_a_tree_of_items_that_open() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    app.expect(Role::Tree, "");
+    assert!(app.find(Role::TreeItem, "Documents").is_expanded());
+    app.expect(Role::TreeItem, "Projects");
+    app.expect(Role::TreeItem, "Music");
+}
+
+#[test]
+fn left_closes_an_open_row_and_takes_its_rows_out_of_the_pane() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    app.press("Tab");
+    app.press("Home");
+    assert_eq!(focused(&mut app).as_deref(), Some("Documents"));
+    app.press("Left");
+    assert!(!app.find(Role::TreeItem, "Documents").is_expanded());
+    app.expect_none(Role::TreeItem, "Projects");
+    assert!(ran().is_empty(), "opening and closing choose nothing");
+}
+
+#[test]
+fn right_opens_a_closed_row_and_a_second_right_moves_into_it() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    app.press("Tab");
+    app.press("Home");
+    app.press("Left");
+    app.press("Right");
+    assert!(app.find(Role::TreeItem, "Documents").is_expanded());
+    app.expect(Role::TreeItem, "Reports");
+    app.press("Right");
+    assert_eq!(focused(&mut app).as_deref(), Some("Projects"));
+}
+
+#[test]
+fn left_on_a_row_inside_another_goes_to_the_row_it_is_in() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    app.press("Tab");
+    app.press("Home");
+    app.press("Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("Projects"));
+    app.press("Left");
+    assert_eq!(focused(&mut app).as_deref(), Some("Documents"));
+}
+
+#[test]
+fn rows_read_their_level_in_a_tree() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    assert_eq!(app.find(Role::TreeItem, "Documents").level(), Some(1));
+    assert_eq!(app.find(Role::TreeItem, "Projects").level(), Some(2));
+}
+
+#[test]
+fn a_tree_row_reads_its_place_among_its_siblings() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    assert_eq!(app.find(Role::TreeItem, "Documents").position(), Some((1, 2)));
+    assert_eq!(app.find(Role::TreeItem, "Projects").position(), Some((1, 2)));
+    assert_eq!(app.find(Role::TreeItem, "Reports").position(), Some((2, 2)));
+    assert_eq!(app.find(Role::TreeItem, "Music").position(), Some((2, 2)));
+}
+
+#[test]
+fn a_press_on_the_chevron_opens_and_closes_without_choosing() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    let [left, top, _, height] = app.find(Role::TreeItem, "Documents").place().expect("a place");
+    app.press_at((f64::from(left + 10), f64::from(top + height / 2)));
+    assert!(!app.find(Role::TreeItem, "Documents").is_expanded());
+    assert!(ran().is_empty());
+}
+
+#[test]
+fn which_rows_are_closed_lasts_while_the_view_changes() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    app.press("Tab");
+    app.press("Home");
+    app.press("Left");
+    app.click(Role::TreeItem, "Music");
+    app.click(Role::TreeItem, "Documents");
+    assert_eq!(ran(), vec![Cmd::Go(Spot::Documents)]);
+    assert!(!app.find(Role::TreeItem, "Documents").is_expanded());
+}
+
+#[test]
+fn in_a_right_to_left_window_the_left_arrow_opens_a_row() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    app.set_direction(Direction::RightToLeft);
+    app.press("Tab");
+    app.press("Home");
+    app.press("Right");
+    assert!(!app.find(Role::TreeItem, "Documents").is_expanded(), "Right closes in RTL");
+    app.press("Left");
+    assert!(app.find(Role::TreeItem, "Documents").is_expanded());
+}
+
+#[test]
+fn the_screen_reader_opens_and_closes_a_row() {
+    let mut app = app_of(Kind::Folders, Spot::Music);
+    app.find(Role::TreeItem, "Documents").perform(crate::access::Action::Collapse);
+    app.expect_none(Role::TreeItem, "Reports");
+    app.find(Role::TreeItem, "Documents").perform(crate::access::Action::Expand);
+    app.expect(Role::TreeItem, "Reports");
+}
+
+#[test]
+fn a_pane_of_more_rows_than_it_holds_leaves_the_rest_out_and_logs_it_once() {
+    let rows: Vec<_> = (0..super::MOST_ROWS + 5)
+        .map(|_| nav_item("go-home", Text::verbatim("Row"), Spot::Music))
+        .collect();
+    crate::log::take();
+    let pane: Element<Cmd> = nav_pane(&Spot::Music, Cmd::Go, rows);
+    let list = &pane.node.children[0];
+    assert_eq!(list.children.len(), super::MOST_ROWS);
+    let written = crate::log::take();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(written[0].contains("at most"), "{written:?}");
+}

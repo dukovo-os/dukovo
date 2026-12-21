@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1074. Every DukUI interface can be driven with a controller: spatial focus, standard buttons, controller bindings for commands, and couch mode as an idiom of its own, apart from the width classes
 
-- Status: Accepted; built in part: the `gamepad` attribute of a command is recorded and checked (Phase 23a, 3a), and the rest follows (controller bindings and the size class in 4b, the controller itself in Phase 45)
+- Status: Accepted; built in part: the `gamepad` attribute of a command is recorded and checked (Phase 23a, 3a), and the width classes with the couch idiom (`system::size_class()`, `system::idiom()`, `adaptive(..).couch(..)`, 4b); a command run by its binding comes with the controller itself in Phase 45
 - Date: 2026-12-19
 
 ## Context
@@ -44,10 +44,11 @@ targets are larger and farther apart, and there is no pointer.
   `Attributes::gamepad` carries it at run time, and the shortcuts window
   lists a command's controller binding beside its keys. No controller is
   read, so nothing runs a command by a button yet.
-- **Not built.** Running a command by its binding and the size class
-  with `Idiom::Couch` come in 4b. Spatial focus, the controller's input,
-  the person's rebinding and couch mode itself wait for Phase 45 with the
-  game session.
+- **Not built.** `system::idiom()` says `Desk` on every desk, and a
+  test sets `Couch` with `TestApp::set_idiom`, which gives text at 175
+  percent. Running a command by its binding, spatial focus, the
+  controller's input, the person's rebinding, couch mode's larger targets
+  and couch mode itself wait for Phase 45 with the game session.
 
 ## Alternatives
 

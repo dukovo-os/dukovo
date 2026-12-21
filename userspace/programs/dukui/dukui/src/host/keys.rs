@@ -136,6 +136,12 @@ impl<P: Platform> WindowHost<P> {
     /// Sends `key` where section 16.2 says, and runs what it reaches.
     pub(super) fn key(&mut self, key: &PlatformKey) {
         self.lay_out();
+        if key.pressed && key.key == Key::Named(Named::Escape) && self.drag_escape() {
+            return;
+        }
+        // Ctrl and Shift held or let go change what a drag offers, with the
+        // pointer still.
+        self.drag_modifiers(key.modifiers);
         self.keys.last = key.time;
         let code = KeyCode::from_evdev(key.code);
         if key.pressed {
@@ -625,7 +631,9 @@ impl<P: Platform> WindowHost<P> {
                     self.open_emoji_to_type();
                     return;
                 }
-                let dispatched = self.tree.deliver_focused(&Event::Standard(standard));
+                let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
+                let Some(offer) = self.tree.standard_offer(&focus, standard) else { return };
+                let dispatched = self.tree.deliver(&[offer], &Event::Standard(standard));
                 self.send(&dispatched.sent);
             }
             Reached::Act(path, act) => {

@@ -83,13 +83,20 @@ impl WindowTree {
         Some((path, list))
     }
 
-    /// Has the node at `path` laid out again in the next layout.
+    /// Has the node at `path` laid out again in the next layout, and the
+    /// list of a table there, which holds its rows: a table laid out again
+    /// lays out its list only when its columns change.
     pub(crate) fn relayout_at(&mut self, path: &[usize]) {
-        if self.node(path).is_some()
-            && let Some(root) = self.root.as_mut()
-        {
-            mark_path(root, path, Dirty::ALL);
+        let Some(root) = self.root.as_mut() else { return };
+        let Some(node) =
+            path.iter().try_fold(&mut *root, |node, index| node.children.get_mut(*index))
+        else {
+            return;
+        };
+        if let Some(list) = crate::collection::table_list(node) {
+            list.dirty.merge(Dirty::ALL);
         }
+        mark_path(root, path, Dirty::ALL);
     }
 
     /// Scrolls each scroll and list around the widget at `path` so the

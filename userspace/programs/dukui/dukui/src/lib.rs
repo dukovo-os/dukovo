@@ -47,8 +47,10 @@ mod component;
 mod context;
 mod controls;
 mod cx;
+mod deferred;
 pub mod dialog;
 pub mod document;
+pub mod drag;
 mod element;
 mod emoji;
 mod error;
@@ -71,6 +73,7 @@ pub mod layout;
 mod log;
 mod model;
 mod modifiers;
+pub mod motion;
 mod number;
 mod origin;
 pub mod outbound;
@@ -108,7 +111,7 @@ pub mod __private {
         CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field, eq_field,
         fill_value, float_range, in_range, no_value_field,
     };
-    pub use crate::controls::{form, section};
+    pub use crate::controls::{command_bar_of, form, section, status_bar_of};
     pub use crate::folder;
     pub use crate::query::{
         Declared, DocumentPrompts, DocumentQueries, Prompts, Queries, component_declared,
@@ -133,12 +136,18 @@ pub use controls::menu;
 pub use controls::{
     Avatar, AvatarStack, Bar, Button, Calendar, Canvas, CanvasCx, CanvasNode, Card, Choice,
     CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Mark, Meter, NumberField, Picture,
-    Presence, Several, Slider, SliderValue, StatusPage, Swatch, Toggle, Words, avatar,
-    avatar_stack, button, calendar, canvas, card, choice, choices, double_tap_at, image,
-    keys_label, meter, number_field, password_field, pen_gesture, progress, search_field, slider,
-    status_page, stepper, swatch, text, text_area, text_editor, text_field, toggle,
+    Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle, TokenField,
+    TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice, choices,
+    combo_field, double_tap_at, image, keys_label, meter, number_field, password_field,
+    pen_gesture, progress, search_field, slider, status_page, stepper, swatch, text, text_area,
+    text_editor, text_field, toggle, token_field,
+};
+pub use controls::{
+    CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, Page, Tab,
+    breadcrumb, disclosure, info_bar, nav_item, nav_pane, nav_section, pages, tab, tabs,
 };
 pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
+pub use deferred::{Idiom, SizeClass};
 pub use dialog::{Dialog, dialog, task_dialog};
 pub use document::{Edit, EditKind, TextDocument};
 pub use dukui_macros::{CommandArg, Commands, QueryValue, Reason, library, prompts, queries, t};
@@ -147,7 +156,7 @@ pub use element::{Element, IntoElement, memo};
 pub use error::{Error, Result};
 pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
-pub use layout::wrap;
+pub use layout::{Adaptive, Pane, Room, Split, adaptive, pane, responsive, split, wrap};
 pub use model::{Model, Read, Shared};
 pub use number::{
     Currency, Decimal, Number, NumberError, NumberFormat, NumberStyle, ParseDecimalError,

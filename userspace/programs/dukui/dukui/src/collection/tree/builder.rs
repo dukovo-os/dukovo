@@ -11,11 +11,13 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
 use crate::element::{Element, IntoElement, Kind};
 use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
 use crate::style::Outline;
-use crate::{Component, Keys, Text};
+use crate::{Commands, Component, Keys, Text, Uses};
 
+use super::super::drag::Dragger;
 use super::super::list::ListKind;
 use super::super::marks::{AidsSource, ScrollMark};
 use super::super::moves::Move;
@@ -47,7 +49,7 @@ pub struct Tree<T: Component, K> {
 pub fn tree<T, K, M, N, R, E>(roots: M, children: N, row: R) -> Tree<T, K>
 where
     T: Component,
-    K: Hash + Eq + Clone + Debug + 'static,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
     M: for<'a> ItemsMethod<'a, T, K> + 'static,
     N: for<'a> ChildrenMethod<'a, T, K> + 'static,
     R: Fn(&T, &K) -> E + 'static,
@@ -89,6 +91,7 @@ where
         empty: None,
         aids: AidsSource::default(),
         edit_row: None,
+        drag: Dragger::default(),
     };
     let source = TreeSource {
         inner,
@@ -122,7 +125,7 @@ where
 impl<T, K> Tree<T, K>
 where
     T: Component,
-    K: Hash + Eq + Clone + Debug + 'static,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     /// The selection, which the app holds, and the command each change is
     /// sent in, for `run` to apply with `selection.apply(change)`. Shift
@@ -219,6 +222,49 @@ where
         self
     }
 
+    /// Lets the person drag the rows, as a list's `.drag`.
+    #[must_use]
+    pub fn drag(mut self, method: impl Fn(&T, &Keys<K>) -> DragData + 'static) -> Self {
+        self.source.inner.drag.drag(method);
+        self
+    }
+
+    /// Takes drops of `kinds`, as a list's `.drop`: the data's
+    /// `place::<K, ()>()` is `Place::On` a row (an item the dragged rows
+    /// move into), `Before` a row or `End`.
+    #[must_use]
+    pub fn drop<G, F>(mut self, kinds: &[DataKind], make: F) -> Self
+    where
+        G: Commands,
+        T::Command: Uses<G>,
+        F: Fn(DropData) -> G + 'static,
+    {
+        self.source.inner.drag.drop::<T, G>(kinds, make);
+        self
+    }
+
+    /// Asks which operation a drop at a place performs, as a list's
+    /// `.accepts`; a refused drop onto a row is asked again between rows.
+    /// A drag that rests on a collapsed branch for the system's spring
+    /// time (700 ms, longer where the person's accessibility settings
+    /// lengthen timeouts) expands it.
+    #[must_use]
+    pub fn accepts(
+        mut self,
+        method: impl Fn(&T, &DropOffer) -> Option<DropOperation> + 'static,
+    ) -> Self {
+        self.source.inner.drag.accepts::<T>(method);
+        self
+    }
+
+    /// The operations the tree supports as a drop target, as a list's
+    /// `.operations`.
+    #[must_use]
+    pub fn operations(mut self, operations: &[DropOperation]) -> Self {
+        self.source.inner.drag.operations(operations);
+        self
+    }
+
     /// Sends what is in view when it settles, and at most four times a
     /// second while the tree scrolls.
     #[must_use]
@@ -271,12 +317,14 @@ where
 impl<T, K> IntoElement<T::Command> for Tree<T, K>
 where
     T: Component,
-    K: Hash + Eq + Clone + Debug + 'static,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
+        let drag = self.source.inner.drag.clone();
         let kind =
             ListKind { source: Rc::new(self.source), scrolling: self.scrolling, filled: None };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
-            .modified(|m| m.clip = Some(Outline::Rect))
+        let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            .modified(|m| m.clip = Some(Outline::Rect));
+        drag.apply(element)
     }
 }

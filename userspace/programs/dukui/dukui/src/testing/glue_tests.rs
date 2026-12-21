@@ -319,6 +319,8 @@ fn golden_context_menu_with_show_details() {
     let mut app = app();
     app.resize(260, 200);
     app.right_click(Role::Label, "Ana");
+    // The menu fades in as it opens: the images are of where it ends.
+    app.settle();
     app.snapshot_in("context-menu-details", crate::testing::Variants::ALL);
 }
 

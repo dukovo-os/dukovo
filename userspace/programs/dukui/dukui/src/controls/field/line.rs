@@ -41,16 +41,21 @@ use super::frame::{
 };
 use super::input::{Input, Outcome, Rules, on_one_line};
 use super::number::Numbers;
+use super::suggestions::{
+    Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source,
+};
 use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, Route, SetsValue, Uses, label_message};
+use crate::component::Component;
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node, RunMark};
 use crate::i18n::Translations;
 use crate::secret::Secret;
 use crate::standard::Standard;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Capitalize, Constraints, Content, Event, EventCx, Focus, Handled,
-    LayoutCx, PaintCx, PointerButton, PointerPhase, SubmitLabel, TextInputState, UpdateCx,
+    KeyPhase, LayoutCx, PaintCx, PointerButton, PointerPhase, PopupEvent, SubmitLabel, Surface,
+    TextInputState, UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 use crate::{CommandState, render::Painter};
@@ -58,11 +63,12 @@ use crate::{CommandState, render::Painter};
 /// The character a secret is drawn with, one for each of its characters.
 const DOT: char = '\u{2022}';
 
-/// How wide the magnifier of a search field, its clear button and the
-/// buttons of a stepper are.
+/// How wide the magnifier of a search field, its clear button, the buttons
+/// of a stepper and the arrow of a combo field are.
 const SEARCH_ICON: f64 = 16.0;
 const CLEAR_BUTTON: f64 = 20.0;
 const STEP_BUTTON: f64 = 20.0;
+const ARROW_BUTTON: f64 = 20.0;
 
 /// What a field edits: a string, or a [`Secret`]. Only those two have it.
 pub mod sealed {
@@ -241,6 +247,8 @@ pub(super) enum Look {
     Line,
     /// One line with a magnifier and a button that clears it.
     Search,
+    /// One line with an arrow that opens its suggestions.
+    Combo,
     /// Several lines.
     Area,
     /// One line holding a number.
@@ -267,6 +275,7 @@ pub struct Field<C, G, V> {
     cancel: Option<Act>,
     focus: Option<(Act, Act)>,
     error: Option<Text>,
+    suggestions: Option<Rc<dyn SuggestionSource>>,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -325,6 +334,33 @@ where
     field(value.to_owned(), Look::Area, Content::Text, make)
 }
 
+/// A one-line field showing `value` that lists the suggestions `method`
+/// makes for the text as the person types it: the person may type anything,
+/// or pick one (an address bar, a "To" field). Alt+Down opens the list.
+///
+/// `method` is a method of the component whose view holds the field, as
+/// `submenu(label, Self::items)` takes one. It is called with the field's
+/// text while the field has the focus, and its first 50 suggestions show.
+///
+/// # Panics
+///
+/// As [`text_field`].
+pub fn combo_field<C, G, T, M>(
+    value: &str,
+    make: impl Fn(String) -> G,
+    method: M,
+) -> Field<C, G, String>
+where
+    G: Commands + SetsValue<String>,
+    T: Component<Command = C>,
+    M: Fn(&T, &str) -> Vec<Suggestion<C>> + 'static,
+    C: 'static,
+{
+    let mut combo = field(value.to_owned(), Look::Combo, Content::Text, make);
+    combo.suggestions = Some(source(method));
+    combo
+}
+
 fn field<C, G, V>(value: V, look: Look, content: Content, make: impl Fn(V) -> G) -> Field<C, G, V>
 where
     G: Commands + SetsValue<V>,
@@ -351,6 +387,7 @@ where
         cancel: None,
         focus: None,
         error: None,
+        suggestions: None,
         _commands: PhantomData,
     }
 }
@@ -420,6 +457,40 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
     #[must_use]
     pub fn error(mut self, message: Option<Text>) -> Field<C, G, V> {
         self.error = message;
+        self
+    }
+}
+
+impl<C, G: Commands> Field<C, G, String> {
+    /// Lists the suggestions `method` makes for the text as the person
+    /// types it in a search field, under the field. Down and Up move
+    /// through them and Enter picks; Escape closes the list, and pressed
+    /// again clears the field.
+    ///
+    /// `method` is a method of the component whose view holds the field,
+    /// as `submenu(label, Self::items)` takes one. It is called with the
+    /// field's text while the field has the focus, loads nothing (its
+    /// suggestions from a server or an index come from a task that `run`
+    /// starts when the field's command arrives, and the method reads what
+    /// has arrived), and its first 50 suggestions show.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, when the field is not a search field.
+    #[must_use]
+    pub fn suggestions<T, M>(mut self, method: M) -> Field<C, G, String>
+    where
+        T: Component<Command = C>,
+        M: Fn(&T, &str) -> Vec<Suggestion<C>> + 'static,
+        C: 'static,
+    {
+        debug_assert!(
+            self.look == Look::Search,
+            "the field for {:?} is no search field, which `.suggestions(..)` is for: a combo \
+             field takes its method as an argument",
+            self.command
+        );
+        self.suggestions = Some(source(method));
         self
     }
 }
@@ -494,6 +565,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             focus: self.focus,
             error: self.error,
             numbers: None,
+            suggestions: self.suggestions,
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
     }
@@ -530,6 +602,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) error: Option<Text>,
     /// How the text reads as a number, for a number field.
     pub(super) numbers: Option<Rc<dyn Numbers>>,
+    /// The method that makes the suggestions the field lists.
+    pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
 }
 
 impl<V: Value> ElementKind for LineKind<V> {
@@ -538,6 +612,7 @@ impl<V: Value> ElementKind for LineKind<V> {
             (_, true) => "password_field",
             (Look::Line, false) => "text_field",
             (Look::Search, false) => "search_field",
+            (Look::Combo, false) => "combo_field",
             (Look::Area, false) => "text_area",
             (Look::Number, false) => "number_field",
             (Look::Stepper, false) => "stepper",
@@ -584,6 +659,7 @@ impl LineKind<String> {
             focus: None,
             error: refusal,
             numbers: None,
+            suggestions: None,
         }
     }
 }
@@ -622,6 +698,10 @@ struct LineWidget<V: Value> {
     refusal: Option<Text>,
     /// A rename draft's own undo and redo.
     draft: DraftSteps,
+    /// The suggestions the field lists, when it has a method for them.
+    suggesting: Option<Suggesting>,
+    /// Whether the field reads right to left, which its list opens from.
+    rtl: bool,
 }
 
 /// A text and its selections, as a draft held them.
@@ -651,6 +731,8 @@ enum Part {
     Up,
     /// The stepper's, which steps its value down.
     Down,
+    /// The combo field's, which opens and closes its suggestions.
+    Arrow,
 }
 
 impl<V: Value> LineWidget<V> {
@@ -679,7 +761,10 @@ impl<V: Value> LineWidget<V> {
             words: Rc::clone(&env.translations),
             refusal: None,
             draft: DraftSteps::default(),
+            suggesting: None,
+            rtl: false,
         };
+        widget.suggesting = widget.kind.suggestions.clone().map(Suggesting::new);
         widget.read(env);
         if matches!(widget.kind.edits, Edits::Drafted) {
             // A name opens selected, so typing replaces it.
@@ -740,6 +825,11 @@ impl<V: Value> LineWidget<V> {
             cx.send_text_edit(send(self.value.clone()), RunMark::of_whole(changes));
         }
         self.input.made(&self.text, changes);
+        if self.focused
+            && let Some(suggesting) = &mut self.suggesting
+        {
+            suggesting.want(&self.text);
+        }
     }
 
     /// Reads the text a number field holds: a number in range is sent
@@ -846,6 +936,7 @@ impl<V: Value> LineWidget<V> {
         match self.kind.look {
             Look::Search => (PAD_X + SEARCH_ICON, CLEAR_BUTTON),
             Look::Stepper => (PAD_X, STEP_BUTTON),
+            Look::Combo => (PAD_X, ARROW_BUTTON),
             Look::Line | Look::Area | Look::Number => (PAD_X, PAD_X),
         }
     }
@@ -866,12 +957,17 @@ impl<V: Value> LineWidget<V> {
         let (width, shown) = match (part, self.kind.look) {
             (Part::Clear, Look::Search) => (CLEAR_BUTTON, !self.text.is_empty()),
             (Part::Up | Part::Down, Look::Stepper) => (STEP_BUTTON, true),
+            (Part::Arrow, Look::Combo) => (ARROW_BUTTON, true),
             _ => return None,
         };
         if !shown {
             return None;
         }
-        let height = if part == Part::Clear { self.size.height } else { self.size.height / 2.0 };
+        let height = if matches!(part, Part::Clear | Part::Arrow) {
+            self.size.height
+        } else {
+            self.size.height / 2.0
+        };
         let top = if part == Part::Down { height } else { 0.0 };
         let left = match direction {
             Direction::LeftToRight => self.size.width - width,
@@ -931,6 +1027,9 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let value_changed = kind.value != self.value;
         self.kind = kind.clone();
         self.read(cx.env);
+        if self.follow_suggestions() {
+            cx.repaint();
+        }
         self.words = Rc::clone(&cx.env.translations);
         // A number is written again when the language it is written in
         // changes, unless the person's text is being refused.
@@ -1016,6 +1115,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             match self.kind.look {
                 Look::Search => self.paint_search(cx, painter, outer, direction),
                 Look::Stepper => self.paint_stepper(cx, painter, outer),
+                Look::Combo => self.paint_arrow(cx, painter, outer),
                 Look::Line | Look::Area | Look::Number => {}
             }
             let empty = self.text.is_empty() && self.input.editing.composition().is_none();
@@ -1049,6 +1149,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        self.rtl = cx.direction() == Direction::RightToLeft;
+        if let Some(handled) = self.suggestion_event(cx, event) {
+            return handled;
+        }
         match event {
             Event::Focus(gained) => {
                 self.focus_changed(cx, *gained);
@@ -1116,9 +1220,13 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         node.set_role(match (self.kind.look, V::SECRET) {
             (_, true) => Role::PasswordField,
             (Look::Search, false) => Role::SearchField,
+            (Look::Combo, false) => Role::ComboBox,
             (Look::Number | Look::Stepper, false) => Role::SpinButton,
             (Look::Line | Look::Area, false) => Role::TextField,
         });
+        if let Some(suggesting) = &self.suggesting {
+            node.set_state(if suggesting.showing() { State::Expanded } else { State::Collapsed });
+        }
         if self.kind.look == Look::Area {
             node.set_multiline();
         }
@@ -1152,6 +1260,28 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         self.input.describe(cx, node, &self.text);
     }
 
+    fn surface(&self) -> Option<Surface> {
+        let name = label_message(&*self.kind.shown.command);
+        self.suggesting.as_ref()?.surface(name, self.size.width, self.rtl)
+    }
+
+    fn suggestions_ask(&self) -> Option<SuggestionsAsk> {
+        self.suggesting.as_ref()?.ask()
+    }
+
+    fn suggestions_give(
+        &mut self,
+        offered: Option<Vec<Offered>>,
+        _looks: Option<Vec<Option<super::token_field::TokenLook>>>,
+    ) -> Vec<Text> {
+        let count =
+            self.suggesting.as_mut().zip(offered).and_then(|(list, offered)| list.give(offered));
+        count
+            .map(|count| Text::message("dukui-suggestions-count").arg("count", count))
+            .into_iter()
+            .collect()
+    }
+
     fn text_input(&self) -> Option<TextInputState> {
         let mut state = self.input.text_input(&self.text, self.kind.content, self.rules());
         if let Some(capitalize) = self.kind.capitalize {
@@ -1182,12 +1312,159 @@ impl<V: Value> AnyWidget for LineWidget<V> {
 }
 
 impl<V: Value> LineWidget<V> {
+    /// Takes the method a later view gave for the suggestions, and lists
+    /// none when the view gave none.
+    /// Returns whether the field's list is asked for again.
+    fn follow_suggestions(&mut self) -> bool {
+        match (self.suggesting.as_mut(), self.kind.suggestions.clone()) {
+            (Some(suggesting), Some(source)) => suggesting.follow(source),
+            (None, Some(source)) => {
+                self.suggesting = Some(Suggesting::new(source));
+                false
+            }
+            (_, None) => self.suggesting.take().is_some_and(|gone| gone.showing()),
+        }
+    }
+
+    /// What the suggestions do with `event`, if the field lists any and
+    /// the event is theirs: the pointer and keys of its list.
+    fn suggestion_event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Option<Handled> {
+        let suggesting = self.suggesting.as_mut()?;
+        match event {
+            Event::Popup(PopupEvent::Dismiss) => {
+                suggesting.close();
+                cx.repaint();
+                cx.accessibility_changed();
+                Some(Handled::Yes)
+            }
+            Event::Popup(popup) => {
+                if let Some(at) = suggesting.popup(*popup) {
+                    self.pick_suggestion(cx, at);
+                }
+                cx.repaint();
+                Some(Handled::Yes)
+            }
+            Event::Key(key) if self.shown.available => self.suggestion_key(cx, key),
+            _ => None,
+        }
+    }
+
+    /// What a key does to the list: Alt+Down opens it, Escape closes it and
+    /// then clears a search field, Down, Up and Enter move and pick. A key
+    /// that is none of its business is the text's.
+    fn suggestion_key(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        key: &crate::widget::KeyEvent,
+    ) -> Option<Handled> {
+        let suggesting = self.suggesting.as_mut()?;
+        if !matches!(key.phase(), KeyPhase::Down | KeyPhase::Repeat) {
+            return None;
+        }
+        let held = key.modifiers();
+        let plain = !(held.control || held.alt || held.logo || held.shift);
+        match key.key() {
+            Key::Named(Named::Down) if held.alt && !(held.control || held.logo || held.shift) => {
+                suggesting.want(&self.text);
+                cx.repaint();
+                Some(Handled::Yes)
+            }
+            Key::Named(Named::Escape) if plain => {
+                if suggesting.close() {
+                    cx.repaint();
+                    cx.accessibility_changed();
+                    return Some(Handled::Yes);
+                }
+                (self.kind.look == Look::Search && !self.text.is_empty()).then(|| {
+                    self.clear_text(cx);
+                    Handled::Yes
+                })
+            }
+            Key::Named(Named::Tab) => {
+                suggesting.close();
+                cx.repaint();
+                None
+            }
+            // Enter with no suggestion lit submits the text, which ends the
+            // person's use of the list.
+            Key::Named(Named::Enter) if plain && suggesting.lit().is_none() => {
+                suggesting.close();
+                cx.repaint();
+                None
+            }
+            _ => match suggesting.key(key) {
+                Keyed::Ignored => None,
+                Keyed::Handled => {
+                    cx.repaint();
+                    Some(Handled::Yes)
+                }
+                Keyed::Moved(at) => {
+                    if let Some(offered) = suggesting.get(at) {
+                        cx.announce(Text::data(&offered.text));
+                    }
+                    cx.repaint();
+                    Some(Handled::Yes)
+                }
+                Keyed::Picked(at) => {
+                    self.pick_suggestion(cx, at);
+                    Some(Handled::Yes)
+                }
+            },
+        }
+    }
+
+    /// Picks the suggestion `at`: its command runs, or else its words fill
+    /// the field and are submitted, as typing them and pressing Enter
+    /// would.
+    fn pick_suggestion(&mut self, cx: &mut EventCx<'_>, at: usize) {
+        let Some(offered) = self.suggesting.as_ref().and_then(|list| list.get(at)).cloned() else {
+            return;
+        };
+        match offered.act {
+            Some(act) => cx.send(act),
+            None => {
+                self.replace_text(cx, &offered.text);
+                if let Some(submit) = self.kind.submit.clone() {
+                    cx.send(submit);
+                }
+            }
+        }
+        if let Some(suggesting) = &mut self.suggesting {
+            suggesting.close();
+        }
+        cx.repaint();
+        cx.accessibility_changed();
+    }
+
+    /// Empties the field, as a step of its own, and leaves its list closed.
+    fn clear_text(&mut self, cx: &mut EventCx<'_>) {
+        if let Outcome::Changed(changes) = self.input.clear(cx, &self.text, self.rules()) {
+            self.commit(cx, &changes, "");
+        }
+        if let Some(suggesting) = &mut self.suggesting {
+            suggesting.close();
+        }
+    }
+
+    /// The combo field's arrow: opens the list for the text, or closes it.
+    fn toggle_suggestions(&mut self, cx: &mut EventCx<'_>) {
+        let Some(suggesting) = &mut self.suggesting else { return };
+        if !suggesting.close() {
+            suggesting.want(&self.text);
+        }
+        cx.repaint();
+        cx.accessibility_changed();
+    }
+
     /// The field gained or lost the keyboard's focus.
     fn focus_changed(&mut self, cx: &mut EventCx<'_>, gained: bool) {
         self.focused = gained;
         if !gained {
             self.caps_lock = false;
             self.held = None;
+            if let Some(suggesting) = &mut self.suggesting {
+                suggesting.close();
+            }
         }
         if !gained && self.kind.numbers.is_some() {
             // A number goes back to the last one the field made, written as
@@ -1280,7 +1557,7 @@ impl<V: Value> LineWidget<V> {
             return false;
         }
         let direction = cx.direction();
-        let over = [Part::Clear, Part::Up, Part::Down].into_iter().find(|part| {
+        let over = [Part::Clear, Part::Up, Part::Down, Part::Arrow].into_iter().find(|part| {
             self.button(*part, direction).is_some_and(|button| button.contains(pointer.position()))
         });
         match pointer.phase() {
@@ -1302,13 +1579,10 @@ impl<V: Value> LineWidget<V> {
     /// Does what the button `part` is for.
     fn work(&mut self, cx: &mut EventCx<'_>, part: Part) {
         match part {
-            Part::Clear => {
-                if let Outcome::Changed(changes) = self.input.clear(cx, &self.text, self.rules()) {
-                    self.commit(cx, &changes, "");
-                }
-            }
+            Part::Clear => self.clear_text(cx),
             Part::Up => self.step(cx, true),
             Part::Down => self.step(cx, false),
+            Part::Arrow => self.toggle_suggestions(cx),
         }
     }
 
@@ -1345,6 +1619,17 @@ impl<V: Value> LineWidget<V> {
             cross.line_to(Point::new(at.x + 3.0, at.y - 3.0));
             painter.stroke(&cross, held, &style);
         }
+    }
+
+    /// Draws the arrow of a combo field, which opens its suggestions.
+    fn paint_arrow(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, outer: Rect) {
+        let Some(button) = self.button(Part::Arrow, cx.direction()) else { return };
+        let cell = Rect::new(
+            Point::new(outer.left() + button.left(), outer.top() + button.top()),
+            button.size,
+        );
+        let hot = self.held == Some(Part::Arrow);
+        crate::controls::choice::combo::paint_arrow(cx, painter, cell, hot);
     }
 
     /// Draws the buttons of a stepper: a chevron up above one down.

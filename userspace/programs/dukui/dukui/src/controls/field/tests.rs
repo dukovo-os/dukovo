@@ -14,6 +14,8 @@ mod editor;
 mod line;
 mod number;
 mod password;
+mod suggestions;
+mod tokens;
 
 use std::cell::RefCell;
 

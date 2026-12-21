@@ -12,12 +12,14 @@
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
 use crate::style::Outline;
 use crate::widget::{AnyWidget, BuildCx};
-use crate::{Component, Keys, Text};
+use crate::{Commands, Component, Keys, Text, Uses};
 
+use super::drag::Dragger;
 use super::entries::Entry;
 use super::marks::{Aids, AidsSource, ScrollMark};
 use super::moves::Move;
@@ -68,6 +70,7 @@ where
         empty: None,
         aids: AidsSource::default(),
         edit_row: None,
+        drag: Dragger::default(),
     };
     List { source, scrolling: ScrollOptions::default() }
 }
@@ -92,13 +95,13 @@ impl<T, I, K, S> List<T, I, K, S>
 where
     T: Component,
     I: Clone + PartialEq + 'static,
-    K: Hash + Eq + Clone + std::fmt::Debug + 'static,
-    S: Hash + Eq + Clone + std::fmt::Debug + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
 {
     /// Keys the items by `key_of`, for items that are not keys themselves:
     /// `.key_by(|note: &Note| note.id)`. It comes before the options that
     /// name keys (`.selection`, `.on_activate`, `.reorder`, `.on_visible`,
-    /// `.edit_row`), which it would drop.
+    /// `.edit_row`, `.drag`), which it would drop.
     #[must_use]
     pub fn key_by<K2>(self, key_of: impl Fn(&I) -> K2 + 'static) -> List<T, I, K2, S> {
         let Source { items, row, version, row_name, sections, on_near_end, empty, aids, .. } =
@@ -108,6 +111,7 @@ where
             || self.source.reorder.is_some()
             || self.source.on_visible.is_some()
             || self.source.edit_row.is_some()
+            || self.source.drag.drags()
         {
             crate::log::bug(format_args!(
                 "a list in the view of {} has `.key_by` after an option that names its keys, \
@@ -131,6 +135,7 @@ where
             empty,
             aids,
             edit_row: None,
+            drag: Dragger::default(),
         };
         List { source, scrolling: self.scrolling }
     }
@@ -148,8 +153,59 @@ where
 
     /// The list's source and how it scrolls, for a table or a grid that
     /// wraps them.
-    pub(super) fn into_parts(self) -> (Rc<dyn ListSource>, ScrollOptions) {
-        (Rc::new(self.source), self.scrolling)
+    pub(super) fn into_parts(self) -> (Rc<dyn ListSource>, ScrollOptions, Dragger) {
+        let drag = self.source.drag.clone();
+        (Rc::new(self.source), self.scrolling, drag)
+    }
+
+    /// Lets the person drag the rows: `method`, a method of the component,
+    /// gives what the drag carries from the keys of the rows dragged, the
+    /// selection when the pressed row is in it and that row alone when it
+    /// is not (section 16.4). A press on no row, as on a section's header,
+    /// starts no drag.
+    #[must_use]
+    pub fn drag(mut self, method: impl Fn(&T, &Keys<K>) -> DragData + 'static) -> Self {
+        self.source.drag.drag(method);
+        self
+    }
+
+    /// Takes drops of `kinds`: a drop that lands sends `make`'s command
+    /// with the data, whose `place::<K, S>()` is where in the list it went
+    /// (a `Place::Before` a row, `EndOf` a section or `End` between rows,
+    /// and `On` a row that `.accepts` took a drop onto).
+    #[must_use]
+    pub fn drop<G, F>(mut self, kinds: &[DataKind], make: F) -> Self
+    where
+        G: Commands,
+        T::Command: Uses<G>,
+        F: Fn(DropData) -> G + 'static,
+    {
+        self.source.drag.drop::<T, G>(kinds, make);
+        self
+    }
+
+    /// Asks `method`, a method of the component, while a drag is over the
+    /// list, which operation a drop at the place the offer names
+    /// (`offer.place::<K, S>()`) performs: the one the offer proposes,
+    /// another both sides allow, or none for "not here". A list that asks
+    /// offers the middle half of a row as `Place::On` it, as onto a
+    /// folder; where the answer for that is none, the place between rows
+    /// nearest the pointer is offered instead.
+    #[must_use]
+    pub fn accepts(
+        mut self,
+        method: impl Fn(&T, &DropOffer) -> Option<DropOperation> + 'static,
+    ) -> Self {
+        self.source.drag.accepts::<T>(method);
+        self
+    }
+
+    /// The operations the list supports as a drop target; all three when
+    /// not given.
+    #[must_use]
+    pub fn operations(mut self, operations: &[DropOperation]) -> Self {
+        self.source.drag.operations(operations);
+        self
     }
 
     /// The items' version: DukUI compares the items with the last ones
@@ -254,7 +310,7 @@ where
     #[must_use]
     pub fn sections<S2, M, H, E>(self, sections: M, header: H) -> List<T, I, K, S2>
     where
-        S2: Hash + Eq + Clone + std::fmt::Debug + 'static,
+        S2: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
         M: for<'a> SectionsMethod<'a, T, S2> + 'static,
         H: Fn(&T, &S2) -> E + 'static,
         E: IntoElement<T::Command>,
@@ -292,6 +348,7 @@ where
             empty: self.source.empty,
             aids: self.source.aids,
             edit_row: self.source.edit_row,
+            drag: self.source.drag,
         };
         List { source, scrolling: self.scrolling }
     }
@@ -452,14 +509,16 @@ impl<T, I, K, S> IntoElement<T::Command> for List<T, I, K, S>
 where
     T: Component,
     I: Clone + PartialEq + 'static,
-    K: Hash + Eq + Clone + std::fmt::Debug + 'static,
-    S: Hash + Eq + Clone + std::fmt::Debug + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
+        let drag = self.source.drag.clone();
         let kind =
             ListKind { source: Rc::new(self.source), scrolling: self.scrolling, filled: None };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
-            .modified(|m| m.clip = Some(Outline::Rect))
+        let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            .modified(|m| m.clip = Some(Outline::Rect));
+        drag.apply(element)
     }
 }
 

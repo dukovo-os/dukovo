@@ -1,0 +1,933 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `command_bar![item(command), ..]`: the bar of commands under a window's
+//! title bar (sections 12 and 20.1 of the design).
+//!
+//! The entries are the data a menu is made of. Each shows as a flat button
+//! with the command's icon and label, in a row that is one stop of Tab's
+//! with the arrow keys moving inside it (`Toolbar` for the screen reader).
+//! When the row does not fit, entries leave from its end one at a time,
+//! skipping those marked `.keep_visible()`, into the More button after
+//! the others; they come back in order as the bar grows. The More menu is
+//! built from the entries that left when it opens, so it holds each one's
+//! label, state and shortcut as any menu does.
+//!
+//! `.customizable(name)` lets the person arrange the bar from its context
+//! menu (`customize`): the entries the app gave and the `.optional(..)`
+//! ones are all children of the bar, each keyed by its entry, in the
+//! order of the person's layout and then the ones it leaves out, so Tab,
+//! the arrows and the screen reader meet them in the order the bar shows.
+//! A change of the layout asks for the window's view again.
+//!
+//! When a bar shows the wrong entries, read `Fitted` in `fit`: it is what
+//! the layout decided; when its More menu is wrong, read the `Overflow` the
+//! layout filled.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::fmt;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use dukui_platform::{Key, Named};
+use dukui_render::geometry::{Point, Rect, Size};
+use dukui_render::glyph::Antialias;
+use dukui_text::{Laid, TextStyle};
+use dukui_tokens::Token;
+
+use super::customize::{self, MOST_ENTRIES, Mode, Row, Session};
+use crate::access::{self, Action, Role, State};
+use crate::command::{AnyCommand, label_message};
+use crate::controls::look::{
+    LookState, Shown, Touch, control_height, from_start, same_act, spoken_shortcut, two_stops,
+};
+use crate::controls::menu::{Check, Entry, MenuArg, MenuSource, Spec, flat_menu_button};
+use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::i18n::Translations;
+use crate::log;
+use crate::render::Painter;
+use crate::text::Text;
+use crate::widget::{
+    AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
+    LayoutCx, PaintCx, PointerButton, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
+};
+use crate::window_tree::env::{Direction, Env};
+
+/// Room between the bar's edge and its first entry, and between entries.
+const PADDING: f64 = 6.0;
+const GAP: f64 = 2.0;
+
+/// Room between an entry's edge and its icon or label, and between its
+/// icon and its label.
+const ACROSS: f64 = 8.0;
+const BEFORE_LABEL: f64 = 5.0;
+
+/// Room above and below the entries.
+const DOWN: f64 = 3.0;
+
+/// The narrowest a window is, in logical pixels, for which the entries
+/// kept visible must fit beside the More button: the least width a window
+/// takes (section 20.1). A window's own least width is not known to its
+/// widgets, so the bar measures against the least of all.
+const NARROWEST: f64 = 320.0;
+
+/// An entry of a bar, as the macro collected it.
+#[derive(Clone)]
+pub(super) struct Slot {
+    spec: Spec,
+    keep: bool,
+}
+
+/// Entries as a command bar takes them: opaque to an app.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Slots(Vec<Slot>);
+
+/// What a command bar takes as an entry: what `item(command)`,
+/// `check_item(..)` and `radio_items(..)` make, `menu::separator()`, one
+/// marked `.keep_visible()`, or an `Option` or a `Vec` of them.
+pub trait IntoBarEntries<C> {
+    /// The entries.
+    #[doc(hidden)]
+    fn into_bar_entries(self) -> Slots;
+}
+
+impl<C> IntoBarEntries<C> for Entry<C> {
+    fn into_bar_entries(self) -> Slots {
+        Slots(self.specs.into_iter().filter_map(|spec| slot_of(spec, false)).collect())
+    }
+}
+
+impl<C, E: IntoBarEntries<C>> IntoBarEntries<C> for Option<E> {
+    fn into_bar_entries(self) -> Slots {
+        self.map_or_else(Slots::default, E::into_bar_entries)
+    }
+}
+
+impl<C, E: IntoBarEntries<C>> IntoBarEntries<C> for Vec<E> {
+    fn into_bar_entries(self) -> Slots {
+        Slots(self.into_iter().flat_map(|entry| entry.into_bar_entries().0).collect())
+    }
+}
+
+impl<C, E: IntoBarEntries<C>, const N: usize> IntoBarEntries<C> for [E; N] {
+    fn into_bar_entries(self) -> Slots {
+        Slots(self.into_iter().flat_map(|entry| entry.into_bar_entries().0).collect())
+    }
+}
+
+/// An entry that stays in the bar while any other can leave.
+pub struct Kept<C>(Entry<C>);
+
+impl<C> IntoBarEntries<C> for Kept<C> {
+    fn into_bar_entries(self) -> Slots {
+        Slots(self.0.specs.into_iter().filter_map(|spec| slot_of(spec, true)).collect())
+    }
+}
+
+/// `.keep_visible()` on the entries a command bar takes.
+pub trait KeepVisible<C> {
+    /// Keeps the entry in the bar while any other entry can leave into
+    /// More. The log warns, once, when the entries kept do not fit the
+    /// narrowest width a window has.
+    #[must_use]
+    fn keep_visible(self) -> Kept<C>;
+}
+
+impl<C> KeepVisible<C> for Entry<C> {
+    fn keep_visible(self) -> Kept<C> {
+        Kept(self)
+    }
+}
+
+/// The slot of `spec`, or none for what a bar cannot show.
+fn slot_of(spec: Spec, keep: bool) -> Option<Slot> {
+    match spec {
+        Spec::Command { .. } | Spec::Separator => Some(Slot { spec, keep }),
+        Spec::Standard { .. } => {
+            log::bug(format_args!(
+                "a command bar holds the app's own commands: a standard command is in a menu"
+            ));
+            None
+        }
+        Spec::Group { .. } | Spec::Submenu { .. } | Spec::Lazy { .. } | Spec::Details { .. } => {
+            log::bug(format_args!(
+                "a command bar holds `item(..)`, `check_item(..)`, `radio_items(..)` and \
+                 separators, not a menu"
+            ));
+            None
+        }
+    }
+}
+
+/// What a command bar macro pushes its entries into: it ties the entries
+/// to the component's commands `C`.
+#[doc(hidden)]
+pub struct Collector<C> {
+    slots: Vec<Slot>,
+    _commands: PhantomData<fn() -> C>,
+}
+
+impl<C> Collector<C> {
+    /// Adds `entry`, which may be an `Option`.
+    pub fn push(&mut self, entry: impl IntoBarEntries<C>) {
+        self.slots.extend(entry.into_bar_entries().0);
+    }
+}
+
+/// A bar of commands, as `command_bar![..]` makes it.
+pub struct CommandBar<C> {
+    given: Vec<Slot>,
+    optional: Vec<Slot>,
+    name: Option<Rc<str>>,
+    _commands: PhantomData<fn() -> C>,
+}
+
+/// The bar of the entries `fill` pushes, as `command_bar!` makes it.
+#[doc(hidden)]
+pub fn command_bar_of<C>(fill: impl FnOnce(&mut Collector<C>)) -> CommandBar<C> {
+    let mut entries = Collector { slots: Vec::new(), _commands: PhantomData };
+    fill(&mut entries);
+    CommandBar { given: entries.slots, optional: Vec::new(), name: None, _commands: PhantomData }
+}
+
+impl<C> CommandBar<C> {
+    /// Lets the person add, remove and reorder the bar's entries from its
+    /// context menu, choosing from the entries given and the `.optional`
+    /// ones, and put the app's layout back. The layout lasts for the app's
+    /// life, under `name`, which no other bar of the app has.
+    #[must_use]
+    pub fn customizable(mut self, name: impl AsRef<str>) -> CommandBar<C> {
+        self.name = Some(Rc::from(name.as_ref()));
+        self
+    }
+
+    /// Entries the bar does not show until the person adds them in
+    /// Customize Toolbar.
+    #[must_use]
+    pub fn optional(mut self, entries: impl IntoBarEntries<C>) -> CommandBar<C> {
+        self.optional.extend(entries.into_bar_entries().0);
+        self
+    }
+}
+
+/// A row of the commands given, flat, with the ones that do not fit in a
+/// More menu.
+#[macro_export]
+macro_rules! command_bar {
+    ($($entry:expr),* $(,)?) => {
+        $crate::__private::command_bar_of(|entries| { $(entries.push($entry);)* })
+    };
+}
+
+/// What a bar knows of one entry: the key it has in a layout, its data,
+/// and whether it stays.
+#[derive(Clone)]
+struct Known {
+    key: String,
+    spec: Spec,
+    keep: bool,
+}
+
+/// The command `act` holds, written as `Debug` writes it.
+struct Written<'a>(&'a dyn AnyCommand);
+
+impl fmt::Debug for Written<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt_command(f)
+    }
+}
+
+/// The keys of `specs`, each different from the others: a command's id,
+/// with its value for a radio item, which is the choice it stands for,
+/// and the place of a separator. A check item's value and a command's
+/// target change from view to view, so they are no part of its key.
+fn keys_of(specs: &[Spec]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::with_capacity(specs.len());
+    for (at, spec) in specs.iter().enumerate() {
+        let mut key = match spec {
+            Spec::Command { act, check: Check::Radio(_), .. } => {
+                format!("{:?}", Written(&*act.command))
+            }
+            Spec::Command { act, .. } => act.command.id().to_owned(),
+            _ => format!("-{at}"),
+        };
+        while keys.contains(&key) {
+            key.push('+');
+        }
+        keys.push(key);
+    }
+    keys
+}
+
+impl<C> IntoElement<C> for CommandBar<C> {
+    fn into_element(self) -> Element<C> {
+        if self.name.is_none() && !self.optional.is_empty() {
+            log::bug(format_args!(
+                "a command bar has `.optional(..)` entries and no `.customizable(name)`: they \
+                 can only be added where the person can arrange the bar"
+            ));
+        }
+        let given = self.given.len();
+        let all: Vec<Slot> =
+            self.given.into_iter().chain(self.optional).take(MOST_ENTRIES).collect();
+        let specs: Vec<Spec> = all.iter().map(|slot| slot.spec.clone()).collect();
+        let keys = keys_of(&specs);
+        let defaults: Vec<String> = keys.iter().take(given).cloned().collect();
+        let in_app_order: Vec<Known> = keys
+            .into_iter()
+            .zip(all)
+            .map(|(key, slot)| Known { key, spec: slot.spec, keep: slot.keep })
+            .collect();
+        // The children follow the person's layout, the entries it leaves
+        // out after the rest, so Tab, the arrows and the screen reader
+        // meet the entries in the order the bar shows them (section 20.1).
+        let layout = self.name.as_deref().and_then(customize::stored);
+        let shown = places_of(&in_app_order, layout.as_ref().unwrap_or(&defaults));
+        let order: Vec<usize> = shown
+            .iter()
+            .copied()
+            .chain((0..in_app_order.len()).filter(|at| !shown.contains(at)))
+            .collect();
+        let known: Vec<Known> = order.iter().map(|at| in_app_order[*at].clone()).collect();
+        let mut acts = Vec::new();
+        let mut children: Vec<Element<C>> = Vec::with_capacity(known.len() + 1);
+        for entry in &known {
+            let child = match &entry.spec {
+                Spec::Command { act, label, check, .. } => {
+                    acts.push(act.clone());
+                    let kind = ItemKind { act: act.clone(), label: label.clone(), check: *check };
+                    Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+                }
+                _ => Element::new(Kind::Widget(Rc::new(DividerKind)), Vec::new(), false),
+            };
+            children.push(child.key(entry.key.clone()));
+        }
+        let overflow = Rc::new(Overflow::default());
+        let source: Rc<dyn MenuSource> = Rc::new(OverflowSource { overflow: Rc::clone(&overflow) });
+        let more =
+            flat_menu_button::<C>(Text::message("dukui-bar-more"), MenuArg::from_source(source));
+        children.push(more.into_element());
+        let kind = BarKind {
+            known: Rc::new(known),
+            in_app_order: Rc::new(in_app_order),
+            defaults: Rc::new(defaults),
+            name: self.name,
+            overflow,
+        };
+        let mut bar = Element::new(Kind::Widget(Rc::new(kind)), children, false);
+        Rc::make_mut(&mut bar.node).offers = acts;
+        bar
+    }
+}
+
+/// The places in `known` of the entries whose keys are `keys`, in their
+/// order: a key the bar no longer has drops out.
+fn places_of(known: &[Known], keys: &[String]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(keys.len());
+    for key in keys {
+        if let Some(at) = known.iter().position(|entry| entry.key == *key)
+            && !order.contains(&at)
+        {
+            order.push(at);
+        }
+    }
+    order
+}
+
+/// The entries that left the bar, which its More menu holds: the layout
+/// fills it, and the menu reads it when it opens.
+#[derive(Default)]
+struct Overflow {
+    left: RefCell<Vec<Spec>>,
+}
+
+/// The More menu's source: whatever left the bar.
+struct OverflowSource {
+    overflow: Rc<Overflow>,
+}
+
+impl MenuSource for OverflowSource {
+    fn owner_type(&self) -> &'static str {
+        "command bar"
+    }
+
+    fn build(&self, _owner: &dyn Any) -> Option<Vec<Spec>> {
+        Some(self.overflow.left.borrow().clone())
+    }
+}
+
+#[derive(Clone)]
+struct BarKind {
+    /// The entries in the order of the bar's children.
+    known: Rc<Vec<Known>>,
+    /// The entries in the order the app gave them, the optional ones
+    /// last, as the dialog lists them.
+    in_app_order: Rc<Vec<Known>>,
+    /// The keys of the entries the app gave in the bar, which Reset puts
+    /// back.
+    defaults: Rc<Vec<String>>,
+    name: Option<Rc<str>>,
+    overflow: Rc<Overflow>,
+}
+
+impl ElementKind for BarKind {
+    fn name(&self) -> &'static str {
+        "command_bar"
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(BarWidget {
+            kind: self.clone(),
+            translations: Rc::clone(&cx.env.translations),
+            session: Session::new(),
+            fitted: Fitted::default(),
+            size: Size::default(),
+            at: Rect::default(),
+            warned: false,
+            surface: RefCell::default(),
+        })
+    }
+}
+
+/// What the last layout decided.
+#[derive(Default)]
+struct Fitted {
+    /// The children placed, in the order of the row, More last.
+    placed: Vec<usize>,
+    /// Which of them the keyboard can reach: a command that cannot run
+    /// is no stop.
+    reachable: Vec<bool>,
+}
+
+struct BarWidget {
+    kind: BarKind,
+    translations: Rc<Translations>,
+    session: Rc<Session>,
+    fitted: Fitted,
+    size: Size,
+    /// Where the context menu was asked, from the bar's corner.
+    at: Rect,
+    /// Whether the entries kept were found not to fit already.
+    warned: bool,
+    /// The content of the surface shown, and the version it has.
+    surface: RefCell<Option<(u64, Rc<crate::element::Node>)>>,
+}
+
+impl BarWidget {
+    /// The children the bar shows, in order: the person's layout when
+    /// there is one, else what the app gave. A layout changed since the
+    /// view was built is followed here until the view that follows it
+    /// comes.
+    fn present(&self) -> Vec<usize> {
+        let layout = self.kind.name.as_deref().and_then(customize::stored);
+        places_of(&self.kind.known, layout.as_ref().unwrap_or(&self.kind.defaults))
+    }
+
+    /// The dialog's rows: each entry with the label it reads as.
+    fn rows(&self) -> Vec<Row> {
+        self.kind
+            .in_app_order
+            .iter()
+            .filter(|entry| matches!(entry.spec, Spec::Command { .. }))
+            .map(|entry| Row {
+                key: entry.key.clone(),
+                label: entry.spec.label(&self.translations),
+            })
+            .collect()
+    }
+
+    /// Opens the context menu at `point`.
+    fn open_menu(&mut self, point: Point) {
+        self.at = Rect::new(point, Size::default());
+        self.session.open(Mode::Menu);
+    }
+
+    /// The surface's content, built again when its version moved.
+    fn content(&self, version: u64) -> Option<Rc<crate::element::Node>> {
+        let mut held = self.surface.borrow_mut();
+        if let Some((was, node)) = held.as_ref()
+            && *was == version
+        {
+            return Some(Rc::clone(node));
+        }
+        let name = self.kind.name.clone()?;
+        let node = match self.session.mode.get() {
+            Mode::Closed => return None,
+            Mode::Menu => customize::menu_content(&self.session),
+            Mode::Dialog => {
+                let defaults = Rc::clone(&self.kind.defaults);
+                let shown: Vec<String> = self
+                    .present()
+                    .into_iter()
+                    .filter(|at| matches!(self.kind.known[*at].spec, Spec::Command { .. }))
+                    .map(|at| self.kind.known[at].key.clone())
+                    .collect();
+                customize::dialog_content(&name, &self.session, &self.rows(), &shown, &defaults)
+            }
+        };
+        *held = Some((version, Rc::clone(&node)));
+        Some(node)
+    }
+}
+
+/// The widths of `order`'s entries and the gaps between them.
+fn row_width(widths: &[f64], order: &[usize]) -> f64 {
+    let sum: f64 = order.iter().map(|at| widths[*at]).sum();
+    sum + GAP * order.len().saturating_sub(1) as f64
+}
+
+impl BarWidget {
+    /// Decides which entries of `present` stay, in the room `inner` wide:
+    /// the entries leave from the end, those kept excepted, until the rest
+    /// and the More button fit. Returns the ones that stay and the ones
+    /// that left, each in order.
+    fn fit(
+        &mut self,
+        widths: &[f64],
+        more: f64,
+        present: &[usize],
+        inner: f64,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let mut stay = present.to_vec();
+        let mut left = Vec::new();
+        if row_width(widths, &stay) > inner {
+            while row_width(widths, &stay) + GAP + more > inner {
+                let Some(at) = stay.iter().rposition(|at| !self.kind.known[*at].keep) else {
+                    break;
+                };
+                left.push(stay.remove(at));
+            }
+            left.reverse();
+        }
+        self.warn_if_kept_overflow(widths, more, present);
+        (stay, left)
+    }
+
+    /// Warns in the log, once, when the entries kept and the More button
+    /// do not fit the narrowest window. Whether they fit depends on the
+    /// person's language and text size, so it is no bug of the app's.
+    fn warn_if_kept_overflow(&mut self, widths: &[f64], more: f64, present: &[usize]) {
+        if self.warned {
+            return;
+        }
+        let kept: Vec<usize> =
+            present.iter().copied().filter(|at| self.kind.known[*at].keep).collect();
+        let others = present.len() > kept.len();
+        let needed = row_width(widths, &kept) + if others { GAP + more } else { 0.0 };
+        if needed > NARROWEST - 2.0 * PADDING {
+            self.warned = true;
+            log::info(format_args!(
+                "the entries of a command bar marked `.keep_visible()` need {needed:.0} logical \
+                 pixels, more than the {:.0} the narrowest window leaves: keep fewer entries \
+                 visible, or give them shorter labels",
+                NARROWEST - 2.0 * PADDING
+            ));
+        }
+    }
+}
+
+impl AnyWidget for BarWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<BarKind>() else { return };
+        self.kind = kind.clone();
+        self.translations = Rc::clone(&cx.env.translations);
+        cx.relayout();
+        cx.accessibility_changed();
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let count = self.kind.known.len();
+        let height = control_height(cx.inherited.tokens, cx.control_size());
+        let loose = Constraints::loose(Size::new(f64::INFINITY, height));
+        let widths: Vec<f64> = (0..=count).map(|at| cx.measure(at, loose).width).collect();
+        let more = widths[count];
+        let present = self.present();
+        let wide = if room.max.width.is_finite() { room.max.width } else { f64::INFINITY };
+        let inner = wide - 2.0 * PADDING;
+        let (mut stay, mut left) = self.fit(&widths, more, &present, inner);
+        // A line with nothing on one side of it separates nothing.
+        let is_line = |at: &usize| matches!(self.kind.known[*at].spec, Spec::Separator);
+        while stay.last().is_some_and(is_line) {
+            left.insert(0, stay.pop().unwrap_or_default());
+        }
+        while left.first().is_some_and(is_line) {
+            left.remove(0);
+        }
+        *self.kind.overflow.left.borrow_mut() =
+            left.iter().map(|at| self.kind.known[*at].spec.clone()).collect();
+        let mut across = PADDING;
+        self.fitted.placed.clear();
+        self.fitted.reachable.clear();
+        for at in &stay {
+            let size = cx.measure(*at, loose);
+            cx.place(*at, Point::new(across, DOWN + (height - size.height) / 2.0), size);
+            across += size.width + GAP;
+            self.fitted.placed.push(*at);
+            let reachable = match &self.kind.known[*at].spec {
+                Spec::Command { act, .. } => Shown::of(cx.env(), act).available,
+                _ => false,
+            };
+            self.fitted.reachable.push(reachable);
+        }
+        if !left.is_empty() {
+            let size = cx.measure(count, loose);
+            cx.place(count, Point::new(across, DOWN), size);
+            across += size.width + GAP;
+            self.fitted.placed.push(count);
+            self.fitted.reachable.push(true);
+        }
+        let bar = Size::new(
+            if wide.is_finite() { wide } else { across - GAP + PADDING },
+            height + 2.0 * DOWN,
+        );
+        self.size = room.fit(bar);
+        self.size
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        if cx.high_contrast() {
+            painter.fill(&bounds, cx.color(Token::Area));
+        } else {
+            let (top, bottom) = (cx.color_named("command-bar.1"), cx.color_named("command-bar.2"));
+            painter.fill(&bounds, two_stops(&bounds, top, bottom));
+        }
+        let line = Rect::new(
+            Point::new(bounds.left(), bounds.bottom() - 1.0),
+            Size::new(bounds.width(), 1.0),
+        );
+        painter.fill(&line, cx.color_named("command-bar.border"));
+        for at in &self.fitted.placed {
+            cx.paint_child(*at, painter);
+        }
+    }
+
+    fn focus(&self) -> Focus {
+        Focus::Group
+    }
+
+    fn surface(&self) -> Option<Surface> {
+        let version = self.session.version();
+        let kind = match self.session.mode.get() {
+            Mode::Closed => return None,
+            Mode::Menu => SurfaceKind::Popup {
+                anchor: Some(self.at),
+                anchor_edge: Edge::TopLeft,
+                gravity: Edge::BottomRight,
+                offset: (0.0, 0.0),
+                grab: true,
+                pointer: true,
+            },
+            Mode::Dialog => SurfaceKind::Dialog { modal: true },
+        };
+        Some(Surface { content: self.content(version)?, version, kind })
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        if let Event::Popup(PopupEvent::Dismiss) = event {
+            self.session.mode.set(Mode::Closed);
+            cx.relayout();
+            return Handled::Yes;
+        }
+        if self.kind.name.is_some()
+            && let Some(point) = self.menu_asked(cx, event)
+        {
+            self.open_menu(point);
+            cx.relayout();
+            return Handled::Yes;
+        }
+        let Event::Key(key) = event else { return Handled::No };
+        let held = key.modifiers();
+        if key.phase() != KeyPhase::Down || held.control || held.alt || held.logo || held.shift {
+            return Handled::No;
+        }
+        let Some(from) = cx.via_child() else { return Handled::No };
+        let Some(at) = self.fitted.placed.iter().position(|placed| *placed == from) else {
+            return Handled::No;
+        };
+        let toward_end =
+            if cx.direction() == Direction::RightToLeft { Named::Left } else { Named::Right };
+        let reachable = |place: &usize| self.fitted.reachable[*place];
+        let to = match key.key() {
+            Key::Named(Named::Home) => (0..self.fitted.placed.len()).find(reachable),
+            Key::Named(Named::End) => (0..self.fitted.placed.len()).rev().find(reachable),
+            Key::Named(name) if *name == toward_end => {
+                (at + 1..self.fitted.placed.len()).find(reachable)
+            }
+            Key::Named(Named::Left | Named::Right) => (0..at).rev().find(reachable),
+            // The bar is one row, which Left and Right move along: Up and
+            // Down move nowhere in it.
+            Key::Named(Named::Up | Named::Down) => return Handled::Yes,
+            _ => return Handled::No,
+        };
+        let Some(to) = to else { return Handled::Yes };
+        cx.focus_child(self.fitted.placed[to]);
+        Handled::Yes
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(Role::Toolbar);
+        if self.kind.name.is_some() {
+            node.add_action(Action::ShowMenu);
+        }
+    }
+}
+
+impl BarWidget {
+    /// Where the context menu is asked by `event`, if it is: a press of
+    /// the secondary button, the menu key, Shift+F10, or the screen
+    /// reader's action.
+    fn menu_asked(&self, cx: &EventCx<'_>, event: &Event) -> Option<Point> {
+        let keyed = || {
+            let place = cx.target().unwrap_or_else(|| Rect::new(Point::default(), self.size));
+            let x =
+                if cx.direction() == Direction::RightToLeft { place.right() } else { place.left() };
+            Point::new(x, place.bottom())
+        };
+        match event {
+            Event::Pointer(pointer)
+                if pointer.phase() == PointerPhase::Down
+                    && pointer.button() == Some(PointerButton::Secondary) =>
+            {
+                Some(pointer.position())
+            }
+            Event::Key(key) if key.phase() == KeyPhase::Down => {
+                let held = key.modifiers();
+                let menu_key = matches!(key.key(), Key::Named(Named::ContextMenu));
+                let shifted = matches!(key.key(), Key::Named(Named::F(10)))
+                    && held.shift
+                    && !(held.control || held.alt || held.logo || held.alt_graph);
+                (menu_key || shifted).then(keyed)
+            }
+            Event::Action(Action::ShowMenu) => Some(keyed()),
+            _ => None,
+        }
+    }
+}
+
+/// One command of the bar, drawn flat.
+#[derive(Clone)]
+struct ItemKind {
+    act: crate::element::Act,
+    /// The label the entry has in place of its command's.
+    label: Option<Text>,
+    check: Check,
+}
+
+impl ElementKind for ItemKind {
+    fn name(&self) -> &'static str {
+        "command_bar_item"
+    }
+
+    fn command(&self) -> Option<&crate::element::Act> {
+        Some(&self.act)
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(ItemWidget::new(self.clone(), cx.env))
+    }
+}
+
+struct ItemWidget {
+    kind: ItemKind,
+    words: String,
+    shortcut: Option<String>,
+    tooltip: Option<String>,
+    shown: Shown,
+    touch: Touch,
+    text: Option<Arc<Laid>>,
+    icon: Option<f64>,
+}
+
+impl ItemWidget {
+    fn new(kind: ItemKind, env: &Env) -> ItemWidget {
+        let mut widget = ItemWidget {
+            kind,
+            words: String::new(),
+            shortcut: None,
+            tooltip: None,
+            shown: Shown { available: true, reason: None },
+            touch: Touch::default(),
+            text: None,
+            icon: None,
+        };
+        widget.read(env);
+        widget
+    }
+
+    fn read(&mut self, env: &Env) {
+        let command = &*self.kind.act.command;
+        self.words = match &self.kind.label {
+            Some(label) => env.text(label),
+            None => env.label(command),
+        };
+        self.shortcut = spoken_shortcut(command);
+        self.tooltip = env.command_attribute(command, "tooltip");
+        self.shown = Shown::of(env, &self.kind.act);
+        self.icon = command
+            .attributes()
+            .icon
+            .and_then(|name| env.icons.get(name))
+            .map(|icon| f64::from(icon.size()));
+    }
+
+    fn checked(&self) -> bool {
+        matches!(self.kind.check, Check::Mark(true) | Check::Radio(true))
+    }
+}
+
+impl AnyWidget for ItemWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<ItemKind>() else { return };
+        let (words, available, reason, checked) =
+            (self.words.clone(), self.shown.available, self.shown.reason.clone(), self.checked());
+        let acted = !same_act(&kind.act, &self.kind.act);
+        self.kind = kind.clone();
+        self.read(cx.env);
+        if words != self.words {
+            cx.relayout();
+            cx.accessibility_changed();
+        } else if available != self.shown.available || checked != self.checked() {
+            cx.repaint();
+            cx.accessibility_changed();
+        } else if acted || reason != self.shown.reason {
+            cx.accessibility_changed();
+        }
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let height = room.max.height.min(control_height(cx.inherited.tokens, cx.control_size()));
+        let icon = self.icon.map_or(0.0, |side| side + BEFORE_LABEL);
+        let available =
+            room.max.width.is_finite().then(|| (room.max.width - 2.0 * ACROSS - icon).max(0.0));
+        let laid = cx.line(&self.words, &TextStyle::body(), available);
+        let width = laid.size().width + icon + 2.0 * ACROSS;
+        self.text = Some(laid);
+        room.fit(Size::new(width, height))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let dim = if self.shown.available { 1.0 } else { 0.6 };
+        painter.opacity(dim, |painter| {
+            let held = self.touch.pressed && self.touch.hovered;
+            let state = LookState {
+                hovered: self.touch.hovered && self.shown.available,
+                selected: (held || self.checked()) && self.shown.available,
+                ..LookState::default()
+            };
+            cx.item(painter, state, bounds);
+            let direction = cx.direction();
+            let mut start = ACROSS;
+            if let Some(side) = self.icon {
+                paint_icon(cx, painter, &*self.kind.act.command, bounds, start, side);
+                start += side + BEFORE_LABEL;
+            }
+            let Some(laid) = &self.text else { return };
+            let x = from_start(bounds, direction, start, laid.size().width);
+            let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
+            let ink = if self.shown.available { Token::Text } else { Token::Muted };
+            laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+        });
+    }
+
+    fn focus(&self) -> Focus {
+        if self.shown.available { Focus::Stop } else { Focus::None }
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
+        if touched.changed {
+            cx.repaint();
+        }
+        if touched.activated && self.shown.available {
+            cx.send(self.kind.act.clone());
+        }
+        Handled::Yes
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        let toggles = !matches!(self.kind.check, Check::None);
+        node.set_role(if toggles { Role::ToggleButton } else { Role::Button });
+        node.set_name(
+            self.kind.label.clone().unwrap_or_else(|| label_message(&*self.kind.act.command)),
+        );
+        if self.checked() {
+            node.set_state(State::Checked);
+        }
+        if let Some(keys) = &self.shortcut {
+            node.set_shortcut(keys.clone());
+        }
+        if let Some(tooltip) = &self.tooltip {
+            node.add_to_description([Text::data(tooltip)]);
+        }
+        match &self.shown.reason {
+            Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
+            _ => node.add_action(Action::Default),
+        }
+    }
+}
+
+/// Draws `command`'s icon `start` from the start edge of `bounds`, in the
+/// middle of its height, mirrored in a right-to-left window when it
+/// points.
+fn paint_icon(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    command: &dyn AnyCommand,
+    bounds: Rect,
+    start: f64,
+    side: f64,
+) {
+    let Some(icon) = command.attributes().icon.and_then(|name| cx.walk.env.icons.get(name)) else {
+        return;
+    };
+    let left = from_start(bounds, cx.direction(), start, side);
+    let top = (bounds.center().y - side / 2.0).round();
+    let place = Rect::new(Point::new(left, top), Size::new(side, side));
+    if cx.direction() == Direction::RightToLeft && icon.mirrors() {
+        painter.icon_mirrored(icon, place);
+    } else {
+        painter.icon(icon, place);
+    }
+}
+
+/// The line between groups of entries.
+#[derive(Clone, Copy)]
+struct DividerKind;
+
+impl ElementKind for DividerKind {
+    fn name(&self) -> &'static str {
+        "command_bar_divider"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(DividerWidget)
+    }
+}
+
+struct DividerWidget;
+
+impl AnyWidget for DividerWidget {
+    fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let height = control_height(cx.inherited.tokens, cx.control_size());
+        room.fit(Size::new(1.0, (height - 8.0).max(1.0)))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        painter.fill(&cx.bounds(), cx.color(Token::Border));
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
+}

@@ -84,6 +84,14 @@
 //!   off the screens is the nearest on them.
 //! - `click [left|right|middle]`: presses and releases a button, the left
 //!   one if none is named, where the pointer is.
+//! - `press [left|right|middle]` and `release [left|right|middle]`: press a
+//!   button and keep it down, or let it go, where the pointer is; the left
+//!   one if none is named.
+//! - `drag ROLE NAME to ROLE NAME`: moves the pointer to the middle of the
+//!   first node of the first role and name, presses the left button,
+//!   moves to the middle of the first node of the second in steps of 8
+//!   logical pixels and releases there. The first `to` after the role
+//!   ends the first name. Ends with status 1 if either node is missing.
 //! - `scroll up|down|left|right [CLICKS]`: turns the vertical or the
 //!   horizontal wheel by that many clicks, one if none is given, for the
 //!   window under the pointer.
@@ -118,6 +126,9 @@ usage: dukui-driver windows
        dukui-driver text-input [wait SECONDS]
        dukui-driver pointer X Y
        dukui-driver click [left|right|middle]
+       dukui-driver press [left|right|middle]
+       dukui-driver release [left|right|middle]
+       dukui-driver drag ROLE NAME to ROLE NAME
        dukui-driver scroll up|down|left|right [CLICKS]
        dukui-driver tell NAME LINE";
 

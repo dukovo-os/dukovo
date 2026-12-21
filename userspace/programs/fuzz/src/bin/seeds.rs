@@ -665,6 +665,20 @@ fn main() {
         put("dukui-image", name, &seed);
     }
 
+    // dukui-clipboard: a byte that picks the MIME type, then the bytes read
+    // as that type (see the target).
+    for (name, seed) in [
+        ("text", &b"\x00hello, world"[..]),
+        ("html", &b"\x03<p>a <b>b</b></p>"[..]),
+        ("png-signature", &b"\x04\x89PNG\r\n\x1a\n"[..]),
+        ("files", &b"\x05# a list\nfile:///home/a%20b.txt\nfile:///tmp/%FF%00x\n"[..]),
+        ("files-torn-escape", &b"\x05file:///tmp/%4"[..]),
+        ("not-utf8", &b"\x00\xff\xfe\xfd"[..]),
+        ("unknown-type", &b"\x09anything"[..]),
+    ] {
+        put("dukui-clipboard", name, seed);
+    }
+
     put("font-index", "empty", &Index::default().write());
     let faces = TEST_FONTS
         .iter()

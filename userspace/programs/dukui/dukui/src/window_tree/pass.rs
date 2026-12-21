@@ -31,6 +31,7 @@ use std::rc::Rc;
 use dukui_render::geometry::{self, Point, Rect, Size, Vector};
 
 use super::env::{Direction, Env, Inherited};
+use super::motion::MotionBook;
 use crate::layout::Align;
 use crate::log;
 use crate::modifiers::Modifiers;
@@ -45,6 +46,8 @@ const SLACK: f64 = 1e-6;
 pub(crate) struct Pass<'e> {
     pub(crate) env: &'e Env,
     pub(crate) number: u64,
+    /// What the window's elements last showed, and its motion's time.
+    pub(crate) motion: &'e MotionBook,
 }
 
 /// What a node answered under a set of constraints.
@@ -87,6 +90,10 @@ pub(crate) struct Laid {
     pub(crate) direction: Direction,
     /// Where its parent placed it, from the parent's start corner.
     pub(crate) relative: Rect,
+    /// How far a scroll that holds it as its content moved it: `relative`
+    /// is moved by it, and the motion book follows the place before it, as
+    /// a scroll follows the person and has no animation of its own.
+    pub(crate) scrolled: Vector,
     /// Whether its parent placed it in the last layout.
     pub(crate) placed: bool,
     /// Whether its children's places mirror.
@@ -95,6 +102,8 @@ pub(crate) struct Laid {
     pub(crate) children: usize,
     /// Whether a debug build has logged it overflowing.
     pub(crate) overflow_logged: bool,
+    /// Whether `settle` has placed it in the window.
+    pub(crate) settled: bool,
 }
 
 /// Child `node`'s answer under `room`, laying it out only when this pass
@@ -179,11 +188,34 @@ pub(crate) fn place(
         }
     }
     node.laid.relative = Rect::new(origin, size);
+    node.laid.scrolled = Vector::default();
     node.laid.placed = true;
 }
 
-/// Lays `node` out under `room`: its modifiers around its widget.
+/// Lays `node` out under `room`: its modifiers around its widget. While
+/// a size motion runs on it, it is laid out again at the size the motion
+/// has, within `room`, and answers that.
 pub(crate) fn lay_out(
+    pass: &Pass<'_>,
+    node: &mut Retained,
+    room: Constraints,
+    around: Inherited<'_>,
+) -> Measure {
+    let first = node.laid.arranged.is_none();
+    let natural = lay_out_once(pass, node, room, around);
+    let sized = pass.motion.sized(node, (room, natural.size), first, pass.env.device_scale());
+    if sized == natural.size {
+        return natural;
+    }
+    let shown = room.fit(sized);
+    lay_out_once(pass, node, Constraints::tight(shown), around);
+    let measure = Measure { size: shown, wanted: shown };
+    node.laid.arranged = Some((room, measure));
+    measure
+}
+
+/// Lays `node` out under `room` once, at the size its widget chooses.
+fn lay_out_once(
     pass: &Pass<'_>,
     node: &mut Retained,
     room: Constraints,
@@ -303,10 +335,18 @@ pub(crate) fn baseline(node: &Retained) -> Option<f64> {
 }
 
 /// Gives `node` and the nodes below it their places in the window: `outer`
-/// is where its parent placed it, unsnapped, and `around` the direction it
-/// sits in. Each place is snapped to device pixels at `scale`, edge by
-/// edge, so two places that meet in layout meet on the screen.
-pub(crate) fn settle(node: &mut Retained, outer: Rect, scale: f64, around: Direction) {
+/// is where its parent placed it, unsnapped, `within` the top-left corner
+/// of its parent's content, and `around` the direction it sits in. Each
+/// place is snapped to device pixels at `scale`, edge by edge, so two
+/// places that meet in layout meet on the screen. `book` follows the
+/// changes of the nodes that move.
+pub(crate) fn settle(
+    book: &mut MotionBook,
+    node: &mut Retained,
+    (outer, within): (Rect, Point),
+    scale: f64,
+    around: Direction,
+) {
     note_overflow(node);
     let modifiers = Rc::clone(&node.modifiers);
     node.place = outer.snapped(scale);
@@ -342,6 +382,9 @@ pub(crate) fn settle(node: &mut Retained, outer: Rect, scale: f64, around: Direc
             .map_or(outer.center(), |point| outer.origin + Vector::new(point.x, point.y));
         modifiers.combined().about(anchor)
     });
+    let first = !std::mem::replace(&mut node.laid.settled, true);
+    let relative = Point::new(outer.origin.x - within.x, outer.origin.y - within.y);
+    book.settled(node, relative, scale, first);
     let mirrors = node.laid.mirrors;
     let direction = node.laid.direction;
     let origin = node.content.origin;
@@ -352,7 +395,9 @@ pub(crate) fn settle(node: &mut Retained, outer: Rect, scale: f64, around: Direc
         }
         let window =
             Rect::new(origin + Vector::new(relative.origin.x, relative.origin.y), relative.size);
-        settle(child, window, scale, direction);
+        let scrolled = child.laid.scrolled;
+        let unscrolled = Vector::new(if mirrors { -scrolled.x } else { scrolled.x }, scrolled.y);
+        settle(book, child, (window, origin - unscrolled), scale, direction);
     }
 }
 

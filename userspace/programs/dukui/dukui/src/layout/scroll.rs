@@ -298,6 +298,7 @@ impl AnyWidget for ScrollWidget {
         self.offset = Vector::new(self.offset.x.clamp(0.0, self.limit.x), down);
         self.shown = self.offset.snapped(cx.scale());
         cx.place(0, Point::new(-self.shown.x, -self.shown.y), content);
+        cx.children[0].laid.scrolled = self.shown;
         if self.options.snap == Some(Snap::Items) {
             self.starts = cx.child_rows(0);
         }
@@ -477,6 +478,7 @@ impl ScrollWidget {
             length: rows(self.content.height * scale),
             recorded: rows(top * scale)..rows(bottom * scale),
             scroll: self.coasting.change(self.shown.y, scale),
+            offset: self.shown.y * scale,
             headers: Vec::new(),
             thumb: Some(thumb_layer(cx, &bar)),
             marks: Vec::new(),

@@ -187,6 +187,7 @@ impl Component for NotesWindow {
                 editor,
             ),
         ]
+        .into()
     }
 
     fn run(&mut self, command: NotesCommand, cx: &mut Cx<NotesWindow>) {

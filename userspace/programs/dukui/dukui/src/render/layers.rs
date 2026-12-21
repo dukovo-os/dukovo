@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The layers the window's lists and scrolls draw into, and the changes
-//! that keep the render thread's copy of them (sections 19.3 and 35.4).
+//! The layers the window's lists, scrolls and moving elements draw into,
+//! and the changes that keep the render thread's copy of them (sections
+//! 19.3 and 35.4).
 //!
 //! A list paints its rows, and a scroll its content, into a scroll layer of
 //! its own, with what lies a screen around the view, rather than into the
@@ -12,6 +13,15 @@
 //! thread is busy. [`Layering`] keeps what it last told the render thread
 //! and sends only what changed: a layer's spec when its pixels or its
 //! place did, the scroll's jumps and motions as they come.
+//!
+//! An element whose place, offset, opacity, scale or rotation moves at the
+//! window's top level is lifted into an element layer while it moves
+//! ([`ElementLayer`]), its content drawn once at rest: its first frame sets
+//! each property where the window last showed it and sends its motion
+//! with the velocity it has there, and each new target after that is a
+//! motion the render thread starts from what it shows. When every motion
+//! of the layer has arrived ([`Layering::element_arrived`]) the window
+//! paints the element flat again and the layer goes in the same frame.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -38,6 +48,10 @@ pub(crate) struct ScrollLayer {
     pub(crate) recorded: Range<u32>,
     /// How the scroll moves in this frame.
     pub(crate) scroll: Scrolled,
+    /// The content row at the view's top, as the UI thread has it: where a
+    /// layer made again for a scroll that was painted without one, as
+    /// inside a lifted element or a stashed page, starts.
+    pub(crate) offset: f64,
     /// The section headers among its rows, each pinned at the view's top
     /// while its section holds it, in the content's order.
     pub(crate) headers: Vec<Follower>,
@@ -92,6 +106,55 @@ pub(crate) enum Follows {
     Index(Arc<[Section]>),
 }
 
+/// The properties of an element layer the render thread moves, in the
+/// order [`ElementLayer::lifts`] gives them.
+const LIFTED: [Property; 5] =
+    [Property::X, Property::Y, Property::Opacity, Property::Scale, Property::Rotation];
+
+/// A moving element lifted into a layer of its own in one paint, in device
+/// pixels.
+#[derive(Clone, Debug)]
+pub(crate) struct ElementLayer {
+    /// The element's node, which keeps its layer from paint to paint.
+    pub(crate) serial: u64,
+    /// How many scroll layers the paint made before it, which places it
+    /// among them.
+    pub(crate) after: usize,
+    /// Its content at rest, from its layer's corner.
+    pub(crate) scene: Arc<Scene>,
+    /// Where its layer's corner rests in the window, in device pixels.
+    pub(crate) corner: (f64, f64),
+    pub(crate) size: (u16, u16),
+    /// The point of its pixels it scales and turns about.
+    pub(crate) anchor: (f64, f64),
+    /// Its X and Y in the window, opacity, scale and rotation in radians,
+    /// as [`LIFTED`] orders them.
+    pub(crate) lifts: [Lift; 5],
+}
+
+/// One property of an element layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Lift {
+    /// Where it comes to rest.
+    pub(crate) rest: f64,
+    /// While a motion takes it there: the motion, and the value and the
+    /// velocity a second it has at the time the window is drawn for.
+    pub(crate) moving: Option<(Motion, f64, f64)>,
+}
+
+/// What one element layer was told.
+#[derive(Clone, Debug)]
+struct Told {
+    layer: LayerId,
+    spec: Option<Spec>,
+    /// For each of [`LIFTED`]: the value it was last sent to, none before
+    /// its first frame, and the frame that sent it.
+    targets: [(Option<f64>, u64); 5],
+    /// Which of them run a motion whose arrival the render thread has
+    /// not told yet.
+    owed: [bool; 5],
+}
+
 /// The layers one list was given.
 #[derive(Clone, Debug)]
 struct Kept {
@@ -113,82 +176,37 @@ pub(crate) struct Layering {
     /// The frames the changes were for, counted from one.
     frame: u64,
     kept: HashMap<u64, Kept>,
+    /// The element layers, by the serial of the element's node.
+    lifted: HashMap<u64, Told>,
     order: Vec<LayerId>,
 }
 
 impl Layering {
-    /// The changes that make the render thread's layers `layers`, in
-    /// paint order: layers made or changed, the scrolls' moves, the layers
-    /// gone, and the order when it changed.
-    pub(crate) fn changes(&mut self, layers: Vec<ScrollLayer>) -> Vec<Change> {
+    /// The changes that make the render thread's layers `layers` and
+    /// `elements`, in paint order: layers made or changed, the scrolls' and
+    /// the elements' moves, the layers gone, and the order when it changed.
+    pub(crate) fn changes(
+        &mut self,
+        layers: Vec<ScrollLayer>,
+        elements: Vec<ElementLayer>,
+    ) -> Vec<Change> {
         self.frame += 1;
         let mut changes = Vec::new();
         let mut order = Vec::new();
         let mut seen = Vec::with_capacity(layers.len());
-        for layer in layers {
+        let mut lifted = Vec::with_capacity(elements.len());
+        let mut elements = elements.into_iter().peekable();
+        for (at, layer) in layers.into_iter().enumerate() {
+            while let Some(element) = elements.next_if(|element| element.after <= at) {
+                lifted.push(element.serial);
+                order.push(self.lift(&mut changes, element));
+            }
             seen.push(layer.serial);
-            let mut kept = match self.kept.remove(&layer.serial) {
-                Some(kept) => kept,
-                None => Kept {
-                    list: self.make_id(),
-                    told: 0,
-                    headers: Vec::new(),
-                    thumb: None,
-                    marks: Vec::new(),
-                    index: None,
-                    specs: HashMap::new(),
-                },
-            };
-            let list = kept.list;
-            let scrolling = Scrolling { length: layer.length, recorded: layer.recorded.clone() };
-            let spec = Spec {
-                size: layer.size,
-                scene: Arc::clone(&layer.content),
-                parent: None,
-                anchor: (0.0, 0.0),
-                scrolling: Some(scrolling),
-                constraint: None,
-            };
-            set(&mut changes, &mut kept.specs, list, spec, layer.at);
-            if layer.scroll != Scrolled::Kept {
-                kept.told = self.frame;
-            }
-            match layer.scroll {
-                Scrolled::Kept => {}
-                Scrolled::Jumped(value) => {
-                    changes.push(Change::Jump { layer: list, property: Property::Scroll, value });
-                }
-                Scrolled::Released { motion, from, target, velocity } => {
-                    if let Some(value) = from {
-                        changes.push(Change::Jump {
-                            layer: list,
-                            property: Property::Scroll,
-                            value,
-                        });
-                    }
-                    changes.push(Change::Animate {
-                        layer: list,
-                        property: Property::Scroll,
-                        motion,
-                        target,
-                        velocity: Some(velocity),
-                    });
-                }
-                Scrolled::Stopped => changes.push(Change::Animate {
-                    layer: list,
-                    property: Property::Scroll,
-                    motion: Motion::Coast(dukui_render::motion::Coast::new(1.0)),
-                    target: 0.0,
-                    velocity: Some(0.0),
-                }),
-            }
-            order.push(list);
-            let headers = self.follow_each(&mut changes, &mut kept, layer.headers, true);
-            let thumb = self.follow_thumb(&mut changes, &mut kept, layer.thumb);
-            let marks = self.follow_each(&mut changes, &mut kept, layer.marks, false);
-            let index = self.follow_index(&mut changes, &mut kept, layer.index);
-            order.extend(headers.into_iter().chain(thumb).chain(marks).chain(index));
-            self.kept.insert(layer.serial, kept);
+            self.keep_scroll(&mut changes, &mut order, layer);
+        }
+        for element in elements {
+            lifted.push(element.serial);
+            order.push(self.lift(&mut changes, element));
         }
         let gone: Vec<u64> =
             self.kept.keys().copied().filter(|serial| !seen.contains(serial)).collect();
@@ -197,11 +215,187 @@ impl Layering {
                 changes.extend(kept.specs.keys().map(|layer| Change::Remove(*layer)));
             }
         }
+        let landed: Vec<u64> =
+            self.lifted.keys().copied().filter(|serial| !lifted.contains(serial)).collect();
+        for serial in landed {
+            if let Some(told) = self.lifted.remove(&serial) {
+                changes.push(Change::Remove(told.layer));
+            }
+        }
         if order != self.order {
             changes.push(Change::Order(order.clone()));
             self.order = order;
         }
         changes
+    }
+
+    /// Tells the render thread of one list's or scroll's layers, and adds
+    /// them to `order`.
+    fn keep_scroll(
+        &mut self,
+        changes: &mut Vec<Change>,
+        order: &mut Vec<LayerId>,
+        layer: ScrollLayer,
+    ) {
+        let made = !self.kept.contains_key(&layer.serial);
+        let mut kept = match self.kept.remove(&layer.serial) {
+            Some(kept) => kept,
+            None => Kept {
+                list: self.make_id(),
+                told: 0,
+                headers: Vec::new(),
+                thumb: None,
+                marks: Vec::new(),
+                index: None,
+                specs: HashMap::new(),
+            },
+        };
+        let list = kept.list;
+        let scrolling = Scrolling { length: layer.length, recorded: layer.recorded.clone() };
+        let spec = Spec {
+            size: layer.size,
+            scene: Arc::clone(&layer.content),
+            parent: None,
+            anchor: (0.0, 0.0),
+            scrolling: Some(scrolling),
+            constraint: None,
+        };
+        set(changes, &mut kept.specs, list, spec, layer.at);
+        if made && layer.offset != 0.0 {
+            // The scroll's own changes say only what moved since the last
+            // frame it painted, which may have been without a layer.
+            changes.push(Change::Jump {
+                layer: list,
+                property: Property::Scroll,
+                value: layer.offset,
+            });
+        }
+        if layer.scroll != Scrolled::Kept {
+            kept.told = self.frame;
+        }
+        match layer.scroll {
+            Scrolled::Kept => {}
+            Scrolled::Jumped(value) => {
+                changes.push(Change::Jump { layer: list, property: Property::Scroll, value });
+            }
+            Scrolled::Released { motion, from, target, velocity } => {
+                if let Some(value) = from {
+                    changes.push(Change::Jump { layer: list, property: Property::Scroll, value });
+                }
+                changes.push(Change::Animate {
+                    layer: list,
+                    property: Property::Scroll,
+                    motion,
+                    target,
+                    velocity: Some(velocity),
+                });
+            }
+            Scrolled::Stopped => changes.push(Change::Animate {
+                layer: list,
+                property: Property::Scroll,
+                motion: Motion::Coast(dukui_render::motion::Coast::new(1.0)),
+                target: 0.0,
+                velocity: Some(0.0),
+            }),
+        }
+        order.push(list);
+        let headers = self.follow_each(changes, &mut kept, layer.headers, true);
+        let thumb = self.follow_thumb(changes, &mut kept, layer.thumb);
+        let marks = self.follow_each(changes, &mut kept, layer.marks, false);
+        let index = self.follow_index(changes, &mut kept, layer.index);
+        order.extend(headers.into_iter().chain(thumb).chain(marks).chain(index));
+        self.kept.insert(layer.serial, kept);
+    }
+
+    /// Tells the render thread of an element's layer: its spec when its
+    /// pixels or its size changed, and for each property its first place
+    /// and motion, or a new target. A first motion starts where the window
+    /// last showed the element, at the velocity it had there; a later one
+    /// starts from what the render thread shows, so a retarget never
+    /// jumps. A property that no motion takes to a new place goes there
+    /// at once, as under reduce motion, through an instant motion the
+    /// render thread tells the arrival of as it does any other. Returns
+    /// the layer.
+    fn lift(&mut self, changes: &mut Vec<Change>, element: ElementLayer) -> LayerId {
+        let frame = self.frame;
+        let mut told = match self.lifted.remove(&element.serial) {
+            Some(told) => told,
+            None => Told {
+                layer: self.make_id(),
+                spec: None,
+                targets: [(None, 0); 5],
+                owed: [false; 5],
+            },
+        };
+        let layer = told.layer;
+        let spec = Spec {
+            size: element.size,
+            scene: element.scene,
+            parent: None,
+            anchor: element.anchor,
+            scrolling: None,
+            constraint: None,
+        };
+        if !told.spec.as_ref().is_some_and(|last| same(last, &spec)) {
+            changes.push(Change::Set { layer, spec: spec.clone(), changed: None });
+            told.spec = Some(spec);
+        }
+        for (index, (property, lift)) in LIFTED.into_iter().zip(element.lifts).enumerate() {
+            let (target, _) = told.targets[index];
+            let first = target.is_none();
+            if !first && target == Some(lift.rest) {
+                continue;
+            }
+            match lift.moving {
+                Some((motion, value, velocity)) => {
+                    let velocity = first.then(|| {
+                        changes.push(Change::Jump { layer, property, value });
+                        velocity
+                    });
+                    let target = lift.rest;
+                    changes.push(Change::Animate { layer, property, motion, target, velocity });
+                    told.owed[index] = true;
+                }
+                None if first => changes.push(Change::Jump { layer, property, value: lift.rest }),
+                // A jump would end a motion the property had and tell no
+                // arrival of it, and a jump that follows an animation in
+                // one hand-over drops it; an instant motion is told.
+                None => {
+                    let motion = Motion::None;
+                    let target = lift.rest;
+                    changes.push(Change::Animate {
+                        layer,
+                        property,
+                        motion,
+                        target,
+                        velocity: None,
+                    });
+                    told.owed[index] = true;
+                }
+            }
+            told.targets[index] = (Some(lift.rest), frame);
+        }
+        self.lifted.insert(element.serial, told);
+        layer
+    }
+
+    /// The node of the element whose layer `layer` is, once every motion
+    /// of the layer has arrived with `property`'s, as the render thread
+    /// told at the frame numbered `frame`: an arrival of a motion an
+    /// earlier frame sent, which a later target replaced, does not count.
+    pub(crate) fn element_arrived(
+        &mut self,
+        layer: LayerId,
+        property: Property,
+        frame: u64,
+    ) -> Option<u64> {
+        let (serial, told) = self.lifted.iter_mut().find(|(_, told)| told.layer == layer)?;
+        let index = LIFTED.iter().position(|lifted| *lifted == property)?;
+        if !told.owed[index] || told.targets[index].1 > frame {
+            return None;
+        }
+        told.owed[index] = false;
+        (!told.owed.contains(&true)).then_some(*serial)
     }
 
     /// The node of the list or the scroll whose scroll layer `layer` is.
@@ -382,6 +576,7 @@ mod tests {
             length: 24_000_000,
             recorded: 0..300,
             scroll,
+            offset: 0.0,
             headers: Vec::new(),
             thumb: Some(thumb),
             marks: Vec::new(),
@@ -406,11 +601,14 @@ mod tests {
     fn a_list_s_first_frame_makes_its_layers_and_an_unchanged_one_sends_nothing() {
         let mut layering = Layering::default();
         let scenes = (scene(), scene());
-        let first = layering.changes(vec![list(7, &scenes, Scrolled::Kept)]);
+        let first = layering.changes(vec![list(7, &scenes, Scrolled::Kept)], Vec::new());
         assert_eq!(kinds(&first), ["set", "jump", "jump", "set", "jump", "order"]);
-        assert!(layering.changes(vec![list(7, &scenes, Scrolled::Kept)]).is_empty());
+        assert!(layering.changes(vec![list(7, &scenes, Scrolled::Kept)], Vec::new()).is_empty());
         let repainted = (scene(), Arc::clone(&scenes.1));
-        assert_eq!(kinds(&layering.changes(vec![list(7, &repainted, Scrolled::Kept)])), ["set"]);
+        assert_eq!(
+            kinds(&layering.changes(vec![list(7, &repainted, Scrolled::Kept)], Vec::new())),
+            ["set"]
+        );
         assert_eq!(layering.scroll_of(LayerId(1)), Some(7));
     }
 
@@ -418,8 +616,8 @@ mod tests {
     fn a_scroll_s_jump_and_its_release_reach_the_render_thread_as_they_come() {
         let mut layering = Layering::default();
         let scenes = (scene(), scene());
-        layering.changes(vec![list(7, &scenes, Scrolled::Kept)]);
-        let jumped = layering.changes(vec![list(7, &scenes, Scrolled::Jumped(240.0))]);
+        layering.changes(vec![list(7, &scenes, Scrolled::Kept)], Vec::new());
+        let jumped = layering.changes(vec![list(7, &scenes, Scrolled::Jumped(240.0))], Vec::new());
         assert!(jumped.iter().any(|change| matches!(
             change,
             Change::Jump { property: Property::Scroll, value, .. } if *value == 240.0
@@ -427,13 +625,13 @@ mod tests {
         let coast = Motion::Coast(dukui_render::motion::Coast::new(0.325));
         let released =
             Scrolled::Released { motion: coast, from: None, target: 900.0, velocity: 2_000.0 };
-        let flicked = layering.changes(vec![list(7, &scenes, released)]);
+        let flicked = layering.changes(vec![list(7, &scenes, released)], Vec::new());
         assert!(flicked.iter().any(|change| matches!(
             change,
             Change::Animate { property: Property::Scroll, velocity: Some(speed), .. } if *speed == 2_000.0
         )));
         assert!(!flicked.iter().any(|change| matches!(change, Change::Jump { .. })));
-        let stopped = layering.changes(vec![list(7, &scenes, Scrolled::Stopped)]);
+        let stopped = layering.changes(vec![list(7, &scenes, Scrolled::Stopped)], Vec::new());
         assert!(stopped.iter().any(|change| matches!(
             change,
             Change::Animate { property: Property::Scroll, velocity: Some(speed), .. } if *speed == 0.0
@@ -444,7 +642,7 @@ mod tests {
     fn a_release_from_a_place_not_told_jumps_there_before_its_motion() {
         let mut layering = Layering::default();
         let scenes = (scene(), scene());
-        layering.changes(vec![list(7, &scenes, Scrolled::Kept)]);
+        layering.changes(vec![list(7, &scenes, Scrolled::Kept)], Vec::new());
         let coast = Motion::Coast(dukui_render::motion::Coast::new(0.325));
         let released = Scrolled::Released {
             motion: coast,
@@ -452,7 +650,7 @@ mod tests {
             target: 900.0,
             velocity: 2_000.0,
         };
-        let flicked = layering.changes(vec![list(7, &scenes, released)]);
+        let flicked = layering.changes(vec![list(7, &scenes, released)], Vec::new());
         let scrolls: Vec<&Change> = flicked
             .iter()
             .filter(|change| {
@@ -473,11 +671,11 @@ mod tests {
     fn a_motion_arrives_for_a_scroll_only_from_the_frame_that_told_its_latest_move() {
         let mut layering = Layering::default();
         let scenes = (scene(), scene());
-        layering.changes(vec![list(7, &scenes, Scrolled::Kept)]);
+        layering.changes(vec![list(7, &scenes, Scrolled::Kept)], Vec::new());
         assert_eq!(layering.frame(), 1);
         assert_eq!(layering.scroll_arrived(LayerId(1), 1), Some(7));
-        layering.changes(vec![list(7, &scenes, Scrolled::Stopped)]);
-        layering.changes(vec![list(7, &scenes, Scrolled::Kept)]);
+        layering.changes(vec![list(7, &scenes, Scrolled::Stopped)], Vec::new());
+        layering.changes(vec![list(7, &scenes, Scrolled::Kept)], Vec::new());
         assert_eq!(layering.frame(), 3);
         assert_eq!(layering.scroll_arrived(LayerId(1), 1), None, "before the stop was taken");
         assert_eq!(layering.scroll_arrived(LayerId(1), 2), Some(7));
@@ -497,7 +695,7 @@ mod tests {
         };
         let mut layer = list(7, &scenes, Scrolled::Kept);
         layer.headers = vec![header(0.0, 92.0), header(92.0, 184.0)];
-        let first = layering.changes(vec![layer.clone()]);
+        let first = layering.changes(vec![layer.clone()], Vec::new());
         let pinned: Vec<LayerId> = first
             .iter()
             .filter_map(|change| match change {
@@ -512,7 +710,7 @@ mod tests {
             .collect();
         assert_eq!(pinned.len(), 2, "a layer for each header");
         layer.headers.pop();
-        let fewer = layering.changes(vec![layer]);
+        let fewer = layering.changes(vec![layer], Vec::new());
         let removed: Vec<LayerId> = fewer
             .iter()
             .filter_map(|change| match change {
@@ -526,9 +724,149 @@ mod tests {
     #[test]
     fn a_list_that_leaves_the_window_takes_its_layers_with_it() {
         let mut layering = Layering::default();
-        layering.changes(vec![list(7, &(scene(), scene()), Scrolled::Kept)]);
-        let gone = layering.changes(Vec::new());
+        layering.changes(vec![list(7, &(scene(), scene()), Scrolled::Kept)], Vec::new());
+        let gone = layering.changes(Vec::new(), Vec::new());
         assert_eq!(kinds(&gone), ["remove", "remove", "order"]);
         assert_eq!(layering.scroll_of(LayerId(1)), None);
+    }
+
+    /// An element lifted after `after` scroll layers whose X moves to 40
+    /// from `from`, at `velocity`; still, it rests at 40.
+    fn element(
+        serial: u64,
+        after: usize,
+        scene: &Arc<Scene>,
+        x: Option<(f64, f64)>,
+    ) -> ElementLayer {
+        let still = |rest| Lift { rest, moving: None };
+        let moving = x.map(|(from, velocity)| (Motion::Medium, from, velocity));
+        ElementLayer {
+            serial,
+            after,
+            scene: Arc::clone(scene),
+            corner: (40.0, 8.0),
+            size: (20, 10),
+            anchor: (10.0, 5.0),
+            lifts: [Lift { rest: 40.0, moving }, still(8.0), still(1.0), still(1.0), still(0.0)],
+        }
+    }
+
+    #[test]
+    fn an_element_s_first_frame_places_it_where_it_showed_and_sends_its_motion_with_its_velocity() {
+        let mut layering = Layering::default();
+        let content = scene();
+        let first = layering.changes(Vec::new(), vec![element(3, 0, &content, Some((0.0, 90.0)))]);
+        assert_eq!(
+            kinds(&first),
+            ["set", "jump", "animate", "jump", "jump", "jump", "jump", "order"]
+        );
+        assert!(matches!(
+            first[1..3],
+            [
+                Change::Jump { property: Property::X, value: from, .. },
+                Change::Animate { property: Property::X, target, velocity: Some(speed), .. },
+            ] if from == 0.0 && target == 40.0 && speed == 90.0
+        ));
+        let moved_on = element(3, 0, &content, Some((22.0, 50.0)));
+        assert!(
+            layering.changes(Vec::new(), vec![moved_on]).is_empty(),
+            "the render thread runs it"
+        );
+    }
+
+    #[test]
+    fn an_element_s_new_target_starts_from_what_the_render_thread_shows() {
+        let mut layering = Layering::default();
+        let content = scene();
+        layering.changes(Vec::new(), vec![element(3, 0, &content, Some((0.0, 0.0)))]);
+        let mut retarget = element(3, 0, &content, Some((12.0, 70.0)));
+        retarget.lifts[0].rest = -30.0;
+        let changes = layering.changes(Vec::new(), vec![retarget]);
+        assert!(
+            matches!(
+                changes.as_slice(),
+                [Change::Animate { property: Property::X, target, velocity: None, .. }]
+                    if *target == -30.0
+            ),
+            "{changes:?}"
+        );
+        let mut at_once = element(3, 0, &content, None);
+        at_once.lifts[0].rest = 5.0;
+        let changes = layering.changes(Vec::new(), vec![at_once]);
+        assert!(
+            matches!(
+                changes.as_slice(),
+                [Change::Animate {
+                    property: Property::X,
+                    motion: Motion::None,
+                    target,
+                    velocity: None,
+                    ..
+                }] if *target == 5.0
+            ),
+            "under reduce motion a new target is an instant motion: {changes:?}"
+        );
+    }
+
+    #[test]
+    fn a_scroll_layer_made_again_starts_where_the_ui_thread_has_the_scroll() {
+        let mut layering = Layering::default();
+        let scenes = (scene(), scene());
+        let mut scrolled = list(7, &scenes, Scrolled::Kept);
+        scrolled.offset = 120.0;
+        layering.changes(vec![scrolled.clone()], Vec::new());
+        // Painted flat in a lifted element: its layer goes.
+        layering.changes(Vec::new(), Vec::new());
+        let again = layering.changes(vec![scrolled], Vec::new());
+        assert!(
+            again.iter().any(|change| matches!(
+                change,
+                Change::Jump { property: Property::Scroll, value, .. } if *value == 120.0
+            )),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn an_element_arrives_once_every_motion_it_was_sent_last_has_arrived() {
+        let mut layering = Layering::default();
+        let content = scene();
+        let mut both = element(3, 0, &content, Some((0.0, 0.0)));
+        both.lifts[2] = Lift { rest: 1.0, moving: Some((Motion::Medium, 0.0, 0.0)) };
+        layering.changes(Vec::new(), vec![both.clone()]);
+        let layer = LayerId(1);
+        assert_eq!(
+            layering.element_arrived(layer, Property::X, 1),
+            None,
+            "its opacity still moves"
+        );
+        both.lifts[2].rest = 0.5;
+        layering.changes(Vec::new(), vec![both]);
+        assert_eq!(
+            layering.element_arrived(layer, Property::Opacity, 1),
+            None,
+            "the fade the second frame replaced"
+        );
+        assert_eq!(layering.element_arrived(layer, Property::Opacity, 2), Some(3));
+        assert_eq!(layering.element_arrived(layer, Property::Opacity, 2), None, "told once");
+        assert_eq!(layering.element_arrived(LayerId(9), Property::X, 2), None, "no such layer");
+    }
+
+    #[test]
+    fn element_layers_take_their_place_among_scroll_layers_and_go_when_no_paint_lifts_them() {
+        let mut layering = Layering::default();
+        let scenes = (scene(), scene());
+        let content = scene();
+        let changes = layering.changes(
+            vec![list(7, &scenes, Scrolled::Kept)],
+            vec![element(3, 0, &content, None), element(4, 1, &content, None)],
+        );
+        let Some(Change::Order(order)) = changes.last() else { panic!("an order: {changes:?}") };
+        // The first element's layer, the list's and its thumb's, the second element's.
+        assert_eq!(order, &[LayerId(1), LayerId(2), LayerId(3), LayerId(4)]);
+        let gone = layering.changes(vec![list(7, &scenes, Scrolled::Kept)], Vec::new());
+        assert_eq!(kinds(&gone), ["remove", "remove", "order"]);
+        assert!(gone.iter().any(|change| matches!(change, Change::Remove(LayerId(1)))));
+        assert!(gone.iter().any(|change| matches!(change, Change::Remove(LayerId(4)))));
     }
 }

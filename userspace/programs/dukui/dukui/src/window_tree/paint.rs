@@ -10,20 +10,32 @@
 //! bar along its start edge, inside the clip. A node that does not fit its
 //! place is clipped to it, and a debug build draws a hatched edge on it, so
 //! the overflow is seen in development.
+//!
+//! A node that moves at the window's top level is drawn at rest into a
+//! layer of its own, which the render thread moves (section 19.3). Only a
+//! node nothing above it moves, fades, turns or cuts is lifted, as a layer
+//! is drawn over the window's scene with none of that; a node inside a
+//! lifted one is drawn in its layer. A layer is drawn over all of the
+//! window's scene, so a node that content painted after it covers where
+//! it moves is not lifted ([`Lifting::covered`]): it is painted flat, in
+//! its place among the window's content.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use dukui_render::color::Color;
 use dukui_render::geometry::{Line, Path, Point, Rect, Shape, Size, Vector};
 use dukui_render::painter::Shadow;
+use dukui_render::scene::Scene;
 use dukui_render::stroke::StrokeStyle;
 use dukui_tokens::{Resolved, Token, Value};
 
 use super::env::{Direction, Env, Inherited};
+use super::motion::{self, MotionBook};
 use super::pass::overflow;
 use crate::controls::look::data_color;
 use crate::reconcile::Retained;
-use crate::render::{Painter, ScrollLayer};
+use crate::render::{ElementLayer, Painter, ScrollLayer};
 use crate::style::Outline;
 use crate::widget::PaintCx;
 
@@ -43,6 +55,53 @@ pub(crate) struct PaintWalk<'e> {
     /// Where lists and scrolls put the layers they draw their content
     /// into, when the window's draw so (section 19.3).
     pub(crate) layers: Option<&'e RefCell<Vec<ScrollLayer>>>,
+    /// Where moving elements are lifted into layers of their own, when
+    /// the window's draw so and nothing above moves, fades, turns or cuts
+    /// them.
+    pub(crate) elements: Option<&'e Lifting>,
+    /// What moving elements show at the time the window is drawn for,
+    /// and the elements leaving.
+    pub(crate) motion: &'e MotionBook,
+}
+
+/// The elements one paint lifts into layers of their own, and where the
+/// window's content painted after the first of them is.
+#[derive(Default)]
+pub(crate) struct Lifting {
+    /// Each layer, with where its element is drawn as it moves, and how
+    /// many places of `later` were drawn before it.
+    layers: RefCell<Vec<(ElementLayer, Rect, usize)>>,
+    /// Where content is drawn after a layer was lifted, in the window.
+    later: RefCell<Vec<Rect>>,
+}
+
+impl Lifting {
+    /// Counts `place` in the window as drawn, while a layer before it
+    /// would be drawn over it.
+    fn drawn(&self, place: Rect) {
+        if !self.layers.borrow().is_empty() {
+            self.later.borrow_mut().push(place);
+        }
+    }
+
+    /// The serials of the elements that content painted after them covers
+    /// where they move: lifted, they would be drawn over it.
+    pub(crate) fn covered(&self) -> Vec<u64> {
+        let later = self.later.borrow();
+        let layers = self.layers.borrow();
+        layers
+            .iter()
+            .filter(|(_, swept, from)| {
+                later[*from..].iter().any(|place| place.intersect(swept).is_some())
+            })
+            .map(|(layer, _, _)| layer.serial)
+            .collect()
+    }
+
+    /// The layers, in paint order.
+    pub(crate) fn into_layers(self) -> Vec<ElementLayer> {
+        self.layers.into_inner().into_iter().map(|(layer, _, _)| layer).collect()
+    }
 }
 
 /// The focus ring's width and its gap from the element's edge, in logical
@@ -64,23 +123,139 @@ pub(crate) fn color_named(tokens: &Resolved, name: &str) -> Color {
     found.map_or(Color::rgb8(0, 0, 0).with_alpha(0.0), color)
 }
 
-/// The clip of `node`: its own, or its place when it does not fit it.
+/// The clip of `node`: its own, or its place when it does not fit it or
+/// while a size motion lays it out smaller than its content, which would
+/// otherwise be drawn over what the motion pushes.
 pub(crate) fn clip_of(node: &Retained) -> Option<Outline> {
-    node.modifiers.clip.or(overflow(node).map(|_| Outline::Rect))
+    let sizing = node.motion.as_deref().is_some_and(motion::NodeMotion::has_size_motion);
+    node.modifiers.clip.or((sizing || overflow(node).is_some()).then_some(Outline::Rect))
 }
 
-/// Paints `node`, which sits in a region that gives it `around`.
+/// Paints `node`, which sits in a region that gives it `around`: moved
+/// and faded as its motion has it at the walk's time, while one runs, or
+/// lifted into a layer of its own.
 pub(crate) fn paint_node(
     walk: &PaintWalk<'_>,
     node: &Retained,
     painter: &mut Painter<'_>,
     around: Inherited<'_>,
 ) {
-    match node.transform {
+    if lift(walk, node, around) {
+        return;
+    }
+    if let Some(elements) = walk.elements {
+        elements.drawn(node.place);
+    }
+    let transform = motion::transform(node, walk.motion.now);
+    let flat = transform.is_some()
+        || motion::opacity(node, walk.motion.now).is_some()
+        || node.turn.is_some()
+        || clip_of(node).is_some();
+    let below = PaintWalk { elements: walk.elements.filter(|_| !flat), ..*walk };
+    match transform {
         Some(transform) => {
-            painter.transform(transform, |painter| at_opacity(walk, node, painter, around));
+            painter.transform(transform, |painter| at_opacity(&below, node, painter, around));
         }
-        None => at_opacity(walk, node, painter, around),
+        None => at_opacity(&below, node, painter, around),
+    }
+}
+
+/// Records `node`, which moves at the window's top level, at rest into a
+/// layer of its own, as far out as its shadow and focus ring reach, if
+/// the walk lifts it. Returns whether it did.
+fn lift(walk: &PaintWalk<'_>, node: &Retained, around: Inherited<'_>) -> bool {
+    let (Some(layers), Some(elements)) = (walk.layers, walk.elements) else { return false };
+    let Some(motion) = node.motion.as_deref().filter(|_| walk.motion.lifts_node(node)) else {
+        return false;
+    };
+    let scale = walk.env.device_scale();
+    let outer = node.place.outset(reach(node, around.inside(walk.env, &node.modifiers).tokens));
+    // The corner on a whole device pixel, so the layer's pixels land as
+    // the window's would.
+    let corner = ((outer.left() * scale).floor(), (outer.top() * scale).floor());
+    let origin = Point::new(corner.0 / scale, corner.1 / scale);
+    let area = Size::new(outer.right() - origin.x, outer.bottom() - origin.y);
+    let size = (side(area.width * scale), side(area.height * scale));
+    // Nothing in it changed since the last paint, at the same place: the
+    // render thread keeps the layer's pixels.
+    let kept = walk
+        .motion
+        .layer_scenes
+        .get(&node.serial)
+        .filter(|kept| !node.dirty.paint && kept.corner == corner && kept.size == size);
+    let scene = match kept {
+        Some(kept) => Arc::clone(&kept.scene),
+        None => {
+            let mut scene = Scene::new(scale);
+            let mut layer = Painter::new(&mut scene, Rect::new(Point::default(), area));
+            let inside = PaintWalk { layers: None, elements: None, ..*walk };
+            let to_corner =
+                dukui_render::geometry::Transform::translate(Vector::new(-origin.x, -origin.y));
+            layer.transform(to_corner, |layer| framed(&inside, node, layer, around));
+            Arc::new(scene)
+        }
+    };
+    let anchor = node
+        .modifiers
+        .anchor_point
+        .map_or(node.place.center(), |point| node.place.origin + Vector::new(point.x, point.y));
+    // Where it is drawn now and where it comes to rest, between which its
+    // layer moves; what it draws past its place is left out, as two rows
+    // that meet would otherwise always cover each other.
+    let place = node.place;
+    let now = motion::transform(node, walk.motion.now)
+        .map_or(place, |transform| super::access::bounds(transform, place));
+    let rest = node.transform.map_or(place, |transform| super::access::bounds(transform, place));
+    let layer = ElementLayer {
+        serial: node.serial,
+        after: layers.borrow().len(),
+        scene,
+        corner,
+        size,
+        anchor: ((anchor.x - origin.x) * scale, (anchor.y - origin.y) * scale),
+        lifts: motion::layer_values(motion, walk.motion.now, corner, scale),
+    };
+    let from = elements.later.borrow().len();
+    elements.layers.borrow_mut().push((layer, now.union(&rest), from));
+    true
+}
+
+/// How far beyond its place `node` draws, in logical pixels: its focus
+/// ring, and its shadow's blur, spread and offset.
+pub(super) fn reach(node: &Retained, tokens: &Resolved) -> f64 {
+    let ring = RING_GAP + RING;
+    let Some(elevation) = node.modifiers.shadow else { return ring };
+    let Some(Value::Shadow(layers)) = tokens.get(elevation.token()) else { return ring };
+    layers
+        .iter()
+        .map(|layer| {
+            let moved = f64::from(layer.across.abs().max(layer.down.abs()));
+            2.0 * f64::from(layer.blur) + f64::from(layer.spread).max(0.0) + moved
+        })
+        .fold(ring, f64::max)
+}
+
+/// `length` device pixels as a layer's side, whole and within a `u16`.
+pub(super) fn side(length: f64) -> u16 {
+    // A float's cast saturates, so a side past the renderer's limit is the
+    // limit.
+    length.ceil().max(0.0) as u16
+}
+
+/// Paints `node`, which left the view, at its last place as its leaving
+/// motion has it, cut to the height it has left while it shrinks.
+fn paint_leaving(
+    walk: &PaintWalk<'_>,
+    node: &Retained,
+    painter: &mut Painter<'_>,
+    around: Inherited<'_>,
+) {
+    if lift(walk, node, around) {
+        return;
+    }
+    match motion::leaving_clip(node, walk.motion.now) {
+        Some(clip) => painter.clip(&clip, |painter| paint_node(walk, node, painter, around)),
+        None => paint_node(walk, node, painter, around),
     }
 }
 
@@ -90,7 +265,7 @@ fn at_opacity(
     painter: &mut Painter<'_>,
     around: Inherited<'_>,
 ) {
-    match node.modifiers.opacity {
+    match motion::opacity(node, walk.motion.now) {
         Some(opacity) => {
             painter.opacity(opacity as f32, |painter| framed(walk, node, painter, around));
         }
@@ -118,6 +293,10 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
         if let Some(marker) = modifiers.marker {
             draw_marker(painter, node, marker.in_scheme(inside.tokens), inside.tokens);
         }
+        // A child leaving is drawn over the children that stay.
+        for leaving in walk.motion.leaving_from(node.serial) {
+            paint_leaving(walk, leaving, painter, inside);
+        }
     };
     match clip_of(node) {
         Some(clip) => painter.clip(&clip.path(node.place, inside.tokens), content),
@@ -125,6 +304,9 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
     }
     if let Some(border) = modifiers.border {
         let (token, width) = border.line();
+        if let Some(elements) = walk.elements {
+            edges(elements, node.place, width);
+        }
         let inset =
             modifiers.clip.unwrap_or_default().path(node.place.inset(width / 2.0), inside.tokens);
         painter.stroke(&inset, color_named(inside.tokens, token), &StrokeStyle::new(width));
@@ -133,6 +315,9 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
         // The ring follows the element's outline, grown by its gap and half
         // its width, so its inner edge stands RING_GAP off the element.
         let ring = node.place.outset(RING_GAP + RING / 2.0);
+        if let Some(elements) = walk.elements {
+            edges(elements, node.place.outset(RING_GAP + RING), RING_GAP + RING);
+        }
         let path = modifiers.clip.unwrap_or_default().path(ring, inside.tokens);
         painter.stroke(&path, color_named(inside.tokens, "focus"), &StrokeStyle::new(RING));
     }
@@ -143,11 +328,27 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
     }
 }
 
+/// Counts the edges of `place`, `width` wide, as drawn after the content
+/// inside it: a border or a ring, which a layer lifted from that content
+/// would cover only where it crosses them.
+fn edges(elements: &Lifting, place: Rect, width: f64) {
+    let (left, top, right, bottom) = (place.left(), place.top(), place.right(), place.bottom());
+    for edge in [
+        Rect::new(Point::new(left, top), Size::new(place.width(), width)),
+        Rect::new(Point::new(left, bottom - width), Size::new(place.width(), width)),
+        Rect::new(Point::new(left, top), Size::new(width, place.height())),
+        Rect::new(Point::new(right - width, top), Size::new(width, place.height())),
+    ] {
+        elements.drawn(edge);
+    }
+}
+
 fn widget(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, inside: Inherited<'_>) {
     let Some(widget) = &node.state else { return };
     let mut cx = PaintCx {
         walk,
         children: &node.children,
+        stash: &node.stash,
         bounds: node.content.snapped(walk.env.device_scale()),
         inherited: inside,
         ringed: walk.ring == Some(node.serial),

@@ -341,7 +341,7 @@ fn an_overlay_pins_to_its_corner_and_mirrors() {
 
 #[test]
 fn a_split_shares_its_width_between_panes_with_a_divider() {
-    let window = shown(&split![probe(10.0, 10.0), probe(10.0, 10.0)], 201.0, 50.0);
+    let window = shown(&split![probe(10.0, 10.0), probe(10.0, 10.0)].into_element(), 201.0, 50.0);
     assert_eq!(place(&window, &[0]), rect(0.0, 0.0, 100.0, 50.0));
     assert_eq!(place(&window, &[1]), rect(101.0, 0.0, 100.0, 50.0));
 }

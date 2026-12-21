@@ -166,6 +166,9 @@ struct Instance {
     parts: Vec<InstanceId>,
     /// The names the last view gave with `.id`.
     names: Vec<ElementKey>,
+    /// Whether the last view holds a deferred node, whose content the
+    /// window host builds later, so a name it holds is not in `names`.
+    defers: bool,
     offers: Vec<Offer>,
     subscriptions: Vec<ErasedSubscription>,
     marks: Vec<Mark>,
@@ -192,6 +195,7 @@ impl Instance {
             memos: Memos::default(),
             parts: Vec::new(),
             names: Vec::new(),
+            defers: false,
             offers: Vec::new(),
             subscriptions: Vec::new(),
             marks: Vec::new(),
@@ -827,6 +831,18 @@ impl Runtime {
             .partition(|(window, ..)| *window == root);
         self.edit_asks = kept;
         asked.into_iter().map(|(_, instance, list, key)| (instance, list, key)).collect()
+    }
+
+    /// The name of the type of the component `instance`, for the log.
+    pub(crate) fn component_type(&self, instance: InstanceId) -> &'static str {
+        self.type_name(Address::Instance(instance))
+    }
+
+    /// Whether a `cx.reveal` or a `cx.scroll_to` waits for the next layout
+    /// of the window whose root is `root`.
+    pub(crate) fn scrolls_asked(&self, root: InstanceId) -> bool {
+        self.reveal_asks.iter().any(|(window, ..)| *window == root)
+            || self.scroll_asks.iter().any(|(window, ..)| *window == root)
     }
 
     /// The scrolls and lists `cx.scroll_to` named in the window whose root
@@ -2288,6 +2304,7 @@ impl Runtime {
         if let Some(found) = self.instances.get_mut(&id) {
             found.parts = shown.into_iter().map(|(part, _)| part).collect();
             found.names = walk.names;
+            found.defers = walk.defers;
             found.offers = offers;
         }
         for part in new_parts {
@@ -2409,7 +2426,7 @@ impl Runtime {
                 continue;
             }
             let Some(name) = call.name() else { continue };
-            if found.names.contains(name) {
+            if found.names.contains(name) || found.defers {
                 match call {
                     UiCall::Focus(name) => self.focus_asks.push((found.window, instance, name)),
                     UiCall::Reveal { list, key } => {
@@ -2517,6 +2534,7 @@ struct Walk {
     /// Each part shown, with its place: the child indexes down to it.
     parts: Vec<(PartNode, Vec<usize>)>,
     names: Vec<ElementKey>,
+    defers: bool,
     offers: Vec<(Option<ElementKey>, Act, Vec<ModelRoute>)>,
 }
 
@@ -2527,6 +2545,7 @@ impl Walk {
         if let Some(name) = &node.name {
             self.names.push(name.clone());
         }
+        self.defers |= crate::deferred::is_deferred(node);
         for act in &node.offers {
             self.offers.push((node.name.clone(), act.clone(), routes.clone()));
         }

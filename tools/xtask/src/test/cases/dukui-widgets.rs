@@ -19,6 +19,9 @@
 //! - while the dialog is open a click on Mark runs nothing, as the window
 //!   server refuses the input of the dimmed window under it;
 //! - Enter presses Delete, the dialog goes, and a click on Mark runs;
+//! - a drag of the card Note onto the card Shelf (`dukui-driver drag`)
+//!   drops Note's text on Shelf, which says `dropped: Note text`, and
+//!   ends Note's drag with `drag done: Move`;
 //! - Alt+F4 closes the window, and the desktop ends with the script.
 //!
 //! The menu's items and the dialog's buttons are reached with keys: their
@@ -86,6 +89,10 @@ heard 'ran widgets delete'
 gone heading Delete the note?
 retried click button Mark
 heard 'ran widgets mark'
+echo 'dukui-widgets: drag' >$L
+retried drag label Note to label Shelf
+heard 'dropped: Note text'
+heard 'drag done: Move'
 echo 'dukui-widgets: close' >$L
 $D/dukui-driver keys alt+f4 >$L 2>&1
 wait
@@ -100,7 +107,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "dukui-widgets",
-    about: "menus and attached dialogs of a DukUI app under a window server: dukui-test widgets runs one whole app with a menu bar and a button; F10 opens a menu as a popup, the keyboard is on its first item and Enter runs it; a click opens the menu and Escape closes it; a click opens it again, Down and Enter run an item that opens a dialog attached to the window, with the keyboard on its default button; a click on the window under the dialog runs nothing; Enter answers the dialog and a click on the window runs again; Alt+F4 closes the window",
+    about: "menus and attached dialogs of a DukUI app under a window server: dukui-test widgets runs one whole app with a menu bar and a button; F10 opens a menu as a popup, the keyboard is on its first item and Enter runs it; a click opens the menu and Escape closes it; a click opens it again, Down and Enter run an item that opens a dialog attached to the window, with the keyboard on its default button; a click on the window under the dialog runs nothing; Enter answers the dialog and a click on the window runs again; a drag of one card onto another drops its text and ends the drag with a move; Alt+F4 closes the window",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -150,6 +157,11 @@ fn dukui_widgets(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_anywhere("ran widgets delete")?;
     vm.expect_anywhere("ran widgets mark")?;
 
+    // A drag of Note onto Shelf drops its text and ends with a move.
+    vm.expect_anywhere("dukui-widgets: drag")?;
+    vm.expect_anywhere("dropped: Note text")?;
+    vm.expect_anywhere("drag done: Move")?;
+
     // The window is closed, and the desktop ends with the script.
     vm.expect_anywhere("dukui-widgets: close")?;
     vm.expect_anywhere("dukui-widgets: done")?;
@@ -174,7 +186,8 @@ mod tests {
 
     #[test]
     fn the_script_says_each_marker_the_host_waits_for() {
-        let markers = ["focus", "keys", "pointer", "item", "dialog", "answer", "close", "done"];
+        let markers =
+            ["focus", "keys", "pointer", "item", "dialog", "answer", "drag", "close", "done"];
         for marker in markers {
             assert!(SCRIPT.contains(&format!("echo 'dukui-widgets: {marker}' >$L")), "{marker}");
         }
@@ -192,7 +205,16 @@ mod tests {
     fn the_script_names_the_nodes_by_the_names_the_app_gives_them() {
         let source =
             include_str!("../../../../../userspace/programs/dukui/dukui-test/src/widgets.rs");
-        for name in ["File", "Stamp", "Delete the Note", "Delete the note?", "Delete", "Mark"] {
+        for name in [
+            "File",
+            "Stamp",
+            "Delete the Note",
+            "Delete the note?",
+            "Delete",
+            "Mark",
+            "Note",
+            "Shelf",
+        ] {
             assert!(source.contains(&format!("\"{name}\"")), "{name}");
         }
     }
@@ -213,6 +235,10 @@ mod tests {
             "echo 'dukui-widgets: answer'",
             "heard 'ran widgets delete'",
             "heard 'ran widgets mark'",
+            "echo 'dukui-widgets: drag'",
+            "drag label Note to label Shelf",
+            "heard 'dropped: Note text'",
+            "heard 'drag done: Move'",
             "keys alt+f4",
             "echo 'dukui-widgets: done'",
         ];

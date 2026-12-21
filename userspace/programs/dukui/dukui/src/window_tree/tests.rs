@@ -639,3 +639,43 @@ fn spent_numbers_number_the_widgets_anew_and_the_reader_gets_the_whole_tree() {
     assert!(update.tree.is_some(), "the reader starts over");
     assert_eq!(numbers(&mut window), [2, 3], "numbered anew, in reading order");
 }
+
+#[test]
+fn a_drag_over_a_layered_window_draws_its_overlay_again_and_damages_none_of_its_scene() {
+    let mut window = shown(&col![probe(100.0, 40.0), probe(100.0, 40.0)], 200.0, 100.0);
+    window.set_layered(true);
+    drop(window.paint());
+    drop(window.take_damage());
+    let preview: E = probe(40.0, 20.0);
+    window.set_drag_preview(&preview.node, Some(Size::new(40.0, 20.0)), Point::new(10.0, 10.0));
+    window.move_drag_preview(Point::new(30.0, 10.0));
+    window.set_drop_highlight(Some(Rect::new(Point::new(0.0, 40.0), Size::new(100.0, 2.0))));
+    assert!(window.needs_paint(), "the overlay is made again");
+    drop(window.paint());
+    assert_eq!(window.take_damage().window(), Some(Vec::new()), "the scene is as it was");
+    let layers = window.take_element_layers();
+    assert_eq!(layers.iter().map(|layer| layer.serial).collect::<Vec<_>>(), [u64::MAX]);
+
+    window.clear_drag_preview();
+    window.set_drop_highlight(None);
+    assert!(window.needs_paint(), "the overlay goes");
+    drop(window.paint());
+    assert_eq!(window.take_damage().window(), Some(Vec::new()));
+    assert!(window.take_element_layers().is_empty());
+}
+
+#[test]
+fn a_drag_over_a_flat_window_paints_all_of_its_scene_again() {
+    let mut window = shown(&col![probe(100.0, 40.0)], 200.0, 100.0);
+    window.set_layered(false);
+    drop(window.paint());
+    drop(window.take_damage());
+    let preview: E = probe(40.0, 20.0);
+    window.set_drag_preview(&preview.node, Some(Size::new(40.0, 20.0)), Point::new(10.0, 10.0));
+    drop(window.paint());
+    assert_eq!(window.take_damage().window(), None, "the preview is in the scene");
+    window.move_drag_preview(Point::new(30.0, 10.0));
+    drop(window.paint());
+    assert_eq!(window.take_damage().window(), None);
+    assert!(window.take_element_layers().is_empty());
+}
