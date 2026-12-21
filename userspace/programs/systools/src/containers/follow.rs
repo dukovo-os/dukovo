@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `containers follow` (ADR 1156): JSON lines of a container's use every
+//! 5 s and of its log as it grows, until the container stops or is
+//! removed, when a last line says which, or until the standard output
+//! closes.
+//!
+//! The log comes from `podman logs --follow`, a thread for each of its
+//! streams, and the container's end from `podman wait`, as Podman's
+//! follow may not end with the container. When a follow ends at once or
+//! too soon, look for Podman's last message in the failure it prints.
+
+use std::io;
+use std::os::fd::AsFd;
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use sysapi::poll::{PollFd, poll};
+
+use super::logs::{self, Line, Stream};
+use super::output;
+use super::podman::{Podman, failure};
+use super::read::{self, Usage};
+use crate::util::{self, Fail, fail};
+
+/// The time between two `stats` lines.
+const STATS_EVERY: Duration = Duration::from_secs(5);
+
+/// The time between two looks at whether the container has ended.
+const STATE_EVERY: Duration = Duration::from_secs(1);
+
+/// How long the last lines of a stopped container's log are waited for.
+const LAST_LINES: Duration = Duration::from_secs(2);
+
+/// What a follow shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Follow {
+    pub container: Option<String>,
+    pub stats: bool,
+    /// The number of old lines the log starts with, `None` for no log.
+    pub logs: Option<u32>,
+}
+
+/// Why a follow of one container ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Why {
+    Stopped,
+    Removed,
+}
+
+/// One line of output.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Event<'a> {
+    Stats { at: String, rows: &'a [Usage] },
+    Line(&'a Line),
+    Ended { why: Why },
+}
+
+/// Prints `event`; `false` once the standard output is closed, which ends
+/// the follow with nothing left to say.
+fn emit(event: &Event) -> Result<bool, Fail> {
+    Ok(output::line(&output::to_json(event)?).is_ok())
+}
+
+/// Whether the reader of the standard output has gone, which a follow of
+/// a quiet log would otherwise learn only at its next line.
+fn reader_gone() -> bool {
+    let out = io::stdout();
+    let mut fds = [PollFd::new(out.as_fd(), 0)];
+    // A look that fails says nothing of the reader; the next write does.
+    poll(&mut fds, Some(Duration::ZERO)).is_ok_and(|_| fds[0].revents() & libc::POLLERR != 0)
+}
+
+/// Whether a container in `state` can still say something.
+fn goes_on(state: &str) -> bool {
+    matches!(state, "running" | "paused" | "stopping" | "restarting")
+}
+
+/// Why the follow of `container` ends now, if it does.
+fn ended(podman: &Podman, container: &str) -> Option<Why> {
+    match read::inspect_one(podman, container) {
+        Ok(found) => (!goes_on(&found.state.status)).then_some(Why::Stopped),
+        // Any other failure to look is tried again at the next look.
+        Err(failure) => failure.message.ends_with("(CTR-103)").then_some(Why::Removed),
+    }
+}
+
+/// A container watched for its end with one `podman wait`, rather than a
+/// Podman for each look.
+struct Watch<'a> {
+    podman: &'a Podman,
+    container: &'a str,
+    waiting: Option<Child>,
+}
+
+impl Watch<'_> {
+    /// Why the follow ends now, if it does. A container that goes on after
+    /// its end, as one Podman restarts, is waited for again.
+    fn ended(&mut self) -> Result<Option<Why>, Fail> {
+        let cannot = |error| fail(format!("cannot run Podman: {error} (CTR-114)"));
+        if let Some(child) = &mut self.waiting
+            && child.try_wait().map_err(cannot)?.is_none()
+        {
+            return Ok(None);
+        }
+        let ends = ended(self.podman, self.container);
+        if ends.is_none() {
+            let child = self
+                .podman
+                .command(&["container", "wait", self.container])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(cannot)?;
+            self.waiting = Some(child);
+        }
+        Ok(ends)
+    }
+}
+
+impl Drop for Watch<'_> {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.waiting {
+            // It may have ended already, which leaves nothing to stop.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// `podman logs --follow`, its lines on a channel.
+struct Tail {
+    child: Child,
+    lines: Receiver<(Stream, Vec<u8>)>,
+    /// The last line with no timestamp: Podman's own word on a failure.
+    said: String,
+}
+
+impl Tail {
+    fn start(podman: &Podman, container: &str, count: u32) -> Result<Tail, Fail> {
+        let count = count.to_string();
+        let mut child = podman
+            .command(&["logs", "--follow", "--timestamps", "--tail", &count, container])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| fail(format!("cannot run Podman: {error} (CTR-114)")))?;
+        let (sender, lines) = channel();
+        if let Some(out) = child.stdout.take() {
+            read_into(out, Stream::Out, sender.clone());
+        }
+        if let Some(err) = child.stderr.take() {
+            read_into(err, Stream::Err, sender);
+        }
+        Ok(Tail { child, lines, said: String::new() })
+    }
+
+    /// Prints the lines that come within `wait`: `None` once Podman closed
+    /// both streams, else whether the standard output is still open.
+    fn print(&mut self, wait: Duration) -> Result<Option<bool>, Fail> {
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok((stream, raw)) => match logs::line(&raw, stream) {
+                    Some(line) => {
+                        if !emit(&Event::Line(&line))? {
+                            return Ok(Some(false));
+                        }
+                    }
+                    None => self.said = String::from_utf8_lossy(&raw).into_owned(),
+                },
+                Err(RecvTimeoutError::Timeout) => return Ok(Some(true)),
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            }
+        }
+    }
+}
+
+impl Drop for Tail {
+    fn drop(&mut self) {
+        // It may have ended already, which leaves nothing to stop.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Reads `pipe` on a thread of its own into `sender`.
+fn read_into(
+    pipe: impl std::io::Read + Send + 'static,
+    stream: Stream,
+    sender: Sender<(Stream, Vec<u8>)>,
+) {
+    thread::spawn(move || logs::forward(pipe, |raw| sender.send((stream, raw)).is_ok()));
+}
+
+/// A `stats` line for `follow`, `false` once the standard output closed.
+fn emit_stats(podman: &Podman, container: Option<&str>) -> Result<bool, Fail> {
+    let rows = read::usage(podman, container)?;
+    let now = i64::try_from(util::now_ns() / 1_000_000_000).unwrap_or(0);
+    let at = util::time_text(now, "%Y-%m-%dT%H:%M:%SZ", true);
+    emit(&Event::Stats { at, rows: &rows })
+}
+
+/// `containers follow`.
+pub fn follow(podman: &Podman, asked: &Follow) -> Result<(), Fail> {
+    let container = asked.container.as_deref();
+    // A container that is not there fails before anything is printed.
+    let found = container.map(|name| read::inspect_one(podman, name)).transpose()?;
+    let running = found.is_none_or(|found| goes_on(&found.state.status));
+    let mut tail = match (container, asked.logs) {
+        (Some(name), Some(count)) => Some(Tail::start(podman, name, count)?),
+        _ => None,
+    };
+    let mut watch = container.map(|container| Watch { podman, container, waiting: None });
+    let mut next_stats = Instant::now();
+    while !reader_gone() {
+        if asked.stats && running && Instant::now() >= next_stats {
+            match emit_stats(podman, container) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                // A container that just stopped has no figures to give;
+                // the look below ends the follow.
+                Err(_) if container.and_then(|name| ended(podman, name)).is_some() => {}
+                Err(failed) => return Err(failed),
+            }
+            next_stats = Instant::now() + STATS_EVERY;
+        }
+        let ends = watch.as_mut().map_or(Ok(None), Watch::ended)?;
+        let wait = if ends.is_some() { LAST_LINES } else { STATE_EVERY };
+        let tail_open = match tail.as_mut().map(|tail| tail.print(wait)) {
+            Some(printed) => match printed? {
+                Some(false) => return Ok(()),
+                open => open.is_some(),
+            },
+            None => {
+                if ends.is_none() {
+                    thread::sleep(wait);
+                }
+                true
+            }
+        };
+        if let Some(why) = ends {
+            emit(&Event::Ended { why })?;
+            return Ok(());
+        }
+        // Podman's follow ends with the container; if the container goes
+        // on without it, the follow failed.
+        if !tail_open {
+            if let Some(why) = container.and_then(|name| ended(podman, name)) {
+                emit(&Event::Ended { why })?;
+                return Ok(());
+            }
+            let said = tail.as_ref().map_or("", |tail| tail.said.as_str());
+            return Err(failure(said));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lines_are_shaped_as_the_contract_says() {
+        let json = |event: Event| output::to_json(&event).unwrap();
+        assert_eq!(json(Event::Ended { why: Why::Stopped }), r#"{"kind":"ended","why":"stopped"}"#);
+        assert_eq!(json(Event::Ended { why: Why::Removed }), r#"{"kind":"ended","why":"removed"}"#);
+        let line = Line { at: "t".into(), stream: Stream::Err, text: "x".into() };
+        assert_eq!(
+            json(Event::Line(&line)),
+            r#"{"kind":"line","at":"t","stream":"err","text":"x"}"#
+        );
+        assert_eq!(
+            json(Event::Stats { at: "t".into(), rows: &[] }),
+            r#"{"kind":"stats","at":"t","rows":[]}"#
+        );
+    }
+
+    #[test]
+    fn a_stopped_container_ends_a_follow_and_a_paused_one_does_not() {
+        for state in ["running", "paused", "stopping"] {
+            assert!(goes_on(state), "{state}");
+        }
+        for state in ["exited", "stopped", "created", "removing"] {
+            assert!(!goes_on(state), "{state}");
+        }
+    }
+}

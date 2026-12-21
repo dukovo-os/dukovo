@@ -1,0 +1,110 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+The API service on demand, under a lock (ADR 1155)
+
+VS Code's Dev Containers, `docker -H ssh://` and `podman --url ssh://` run
+`docker system dial-stdio` over SSH, several at once, and expect the API's
+socket to answer. Nothing starts the service at boot on Dukovo.
+- `podman system dial-stdio` makes sure that the person's API service
+  answers before it connects, as `podman compose` does (0001's package
+  apiservice).
+- The check, the removal of a dead service's socket and the start of a new
+  one are done under flock(2) on service.lock beside the socket, so that
+  callers at the same time start one service, and none removes the socket
+  of another's.
+
+diff --git a/cmd/podman/apiservice/ensure_radix.go b/cmd/podman/apiservice/ensure_radix.go
+index c31e50c..ff7d7de 100644
+--- a/cmd/podman/apiservice/ensure_radix.go
++++ b/cmd/podman/apiservice/ensure_radix.go
+@@ -36,7 +36,9 @@ const (
+ // Ensure makes sure Podman's API service answers at address, starting
+ // `podman system service` when its socket refuses a connection. Only the
+ // person's own service is started, at the address Podman gives it: another
+-// address is left as it is, and so is a service that already serves.
++// address is left as it is, and so is a service that already serves. Callers
++// at the same time take turns, so that they start one service and none
++// removes the socket of another's.
+ func Ensure(address string) error {
+ 	if address != registry.DefaultAPIAddress() {
+ 		return nil
+@@ -45,7 +47,17 @@ func Ensure(address string) error {
+ 	if !ok {
+ 		return nil
+ 	}
+-	err := dial(socket)
++	folder := filepath.Dir(socket)
++	if err := os.MkdirAll(folder, 0o700); err != nil {
++		return fmt.Errorf("making the folder of Podman's API socket: %w", err)
++	}
++	unlock, err := lock(filepath.Join(folder, "service.lock"))
++	if err != nil {
++		return err
++	}
++	defer unlock()
++
++	err = dial(socket)
+ 	if err == nil {
+ 		return nil
+ 	}
+@@ -53,10 +65,6 @@ func Ensure(address string) error {
+ 		return err
+ 	}
+ 
+-	folder := filepath.Dir(socket)
+-	if err := os.MkdirAll(folder, 0o700); err != nil {
+-		return fmt.Errorf("making the folder of Podman's API socket: %w", err)
+-	}
+ 	logPath := filepath.Join(folder, "service.log")
+ 	if err := start(address, logPath); err != nil {
+ 		return err
+@@ -72,6 +80,26 @@ func Ensure(address string) error {
+ 	return nil
+ }
+ 
++// lock takes the lock at path, waiting for its holder, and returns what
++// gives it up. A holder that ends without giving it up leaves it free.
++func lock(path string) (func(), error) {
++	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
++	if err != nil {
++		return nil, fmt.Errorf("opening the lock of Podman's API service: %w", err)
++	}
++	for {
++		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
++		if !errors.Is(err, syscall.EINTR) {
++			break
++		}
++	}
++	if err != nil {
++		file.Close()
++		return nil, fmt.Errorf("locking %s: %w", path, err)
++	}
++	return func() { file.Close() }, nil
++}
++
+ // dial connects to socket and gives the error if nothing accepts the
+ // connection.
+ func dial(socket string) error {
+diff --git a/cmd/podman/system/dial_stdio.go b/cmd/podman/system/dial_stdio.go
+index da62493..33febdc 100644
+--- a/cmd/podman/system/dial_stdio.go
++++ b/cmd/podman/system/dial_stdio.go
+@@ -9,6 +9,7 @@ import (
+ 
+ 	"github.com/sirupsen/logrus"
+ 	"github.com/spf13/cobra"
++	"go.podman.io/podman/v6/cmd/podman/apiservice"
+ 	"go.podman.io/podman/v6/cmd/podman/registry"
+ 	"go.podman.io/podman/v6/cmd/podman/validate"
+ 	"go.podman.io/podman/v6/pkg/bindings"
+@@ -34,6 +35,9 @@ func init() {
+ 
+ func runDialStdio(ctx context.Context) error {
+ 	cfg := registry.PodmanConfig()
++	if err := apiservice.Ensure(cfg.URI); err != nil {
++		return err
++	}
+ 	ctx, cancel := context.WithCancel(ctx)
+ 	defer cancel()
+ 	bindCtx, err := bindings.NewConnection(ctx, cfg.URI)

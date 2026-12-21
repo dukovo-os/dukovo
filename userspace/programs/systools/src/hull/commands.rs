@@ -296,6 +296,7 @@ impl Context {
         }
         let rootfs = rootfs_path(&plan.root, &bundle);
         let disk = Disk { rootfs: PathBuf::from(&rootfs) };
+        check_root_binds(&plan, &disk)?;
         let layout = layout::layout(&plan, &bundle, &disk).map_err(fail)?;
         let linuxd_root = layout::linuxd_root(&disk).map_err(fail)?;
         // The keeper compiles it again for process 1; a filter that does
@@ -930,6 +931,24 @@ pub(super) fn own_ids() -> Ids {
     }
 }
 
+/// Checks the bind sources of a container Hull makes as root for an
+/// administrator ([`layout::check_root_binds`], ADR 1156): at every
+/// create, which each start of a Podman container is, so that a source
+/// another account changed since the last is refused. A root container
+/// that names no asker, as a container service without an account, runs
+/// in Spark's view, which bounds what any of its binds reaches.
+fn check_root_binds(plan: &Plan, look: &dyn Look) -> Result<(), Fail> {
+    if own_ids().uid != 0 {
+        return Ok(());
+    }
+    let Some(asker) = plan.annotations.get(layout::ASKER) else { return Ok(()) };
+    let uid = util::user_id(asker)
+        .ok_or_else(|| fail(format!("the container was made for {asker}, who has no account")))?;
+    let home = util::user_home(uid);
+    let sources = plan.annotations.get(layout::BINDS).map_or("", String::as_str);
+    layout::check_root_binds(sources, uid, home.as_deref(), look).map_err(fail)
+}
+
 /// `what: error`, as a failure.
 fn failed(what: &str, error: &io::Error) -> Fail {
     fail(format!("{what}: {}", strip_os_error(error)))
@@ -1242,6 +1261,16 @@ impl Look for Disk {
     fn follow(&self, path: &str) -> String {
         fs::canonicalize(path)
             .map_or_else(|_| path.to_string(), |real| real.to_string_lossy().into_owned())
+    }
+
+    fn step(&self, path: &str) -> Option<layout::Step> {
+        use std::os::unix::fs::MetadataExt;
+        let status = fs::symlink_metadata(path).ok()?;
+        Some(layout::Step {
+            owner: status.uid(),
+            mode: status.mode() & 0o7777,
+            link: status.file_type().is_symlink(),
+        })
     }
 }
 

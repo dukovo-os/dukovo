@@ -155,14 +155,13 @@ network's name server answers at its gateway, port 53; every other name goes
 on to the machine's resolver, so a container finds the machine's names as
 you do.
 
-A container is on one network at a time, and one that asks for two is
-refused with the reason. The networks that need a layer-2 link, `macvlan`
-and `ipvlan`, are refused, and so are an `--internal` network, the bridge options (`mtu`, `vlan`, `mode`,
-`isolate`), a fixed MAC address other than the one made from the
-container's address, the `dhcp` and `none` address assignments
-and a second subnet of a family, each with its reason. The hardware address
-`podman inspect` shows is made from the container's address, since no frame
-carries one.
+A container may be on several networks. The containers of an `--internal`
+network reach nothing beyond it. A `macvlan` or `ipvlan` network, which root
+makes, gives its containers addresses of their own on the machine's LAN;
+hull-network(8) says which options each takes and what is refused, such as a
+second subnet of a family. On a bridge network no frame carries a hardware
+address, so the one `podman inspect` shows is made from the container's
+address, and a fixed one is refused.
 
 ### Volumes
 
@@ -338,6 +337,10 @@ with the service after the whole wait, and the next start removes what
 remained. service.toml(5) has every setting of `[container]`, and spark(8)
 says what the service's view holds.
 
+To make such a file from one description of the container, and remove it
+again, use `service add` and `service remove` (see [A container as a service
+with service add](services.md#a-container-as-a-service-with-service-add)).
+
 ### What is left out
 
 - **Pods.** A pod holds its containers' shared namespaces in a pause
@@ -347,8 +350,6 @@ says what the service's view holds.
   systems, are not built. **Restoring a pod** is refused by Podman itself.
 - **CPU quotas and sets, SELinux and AppArmor labels, GPUs and other
   devices.** Hull refuses them by name.
-- **A container on two networks, macvlan and ipvlan, internal networks.**
-  See [Networks and names](#networks-and-names).
 - **Signatures.** The signature policy works as Podman's does.
 - **Images of rpm distributions in `hull image flaws`.**
 
@@ -399,8 +400,9 @@ network of its own, where `web` finds `db` by name, and `web` is reached at
 127.0.0.1:8081. `down -v` removes the containers and the volume.
 
 Compose speaks the Docker API, which Podman answers on a socket from
-`podman system service`, and nothing starts that service for you.
-`podman compose` does: if the socket, `$XDG_RUNTIME_DIR/podman/podman.sock`
+`podman system service`, and no service starts it at boot. `podman compose`
+starts it, and so does a connection over SSH (see [Dev
+Containers](#dev-containers)). `podman compose` does it so: if the socket, `$XDG_RUNTIME_DIR/podman/podman.sock`
 (`/system/live/podman/podman.sock` for root), refuses a connection, it
 starts `podman system service --time 120` on it in the background, with its
 output in `service.log` beside the socket, and waits up to 10 seconds. The
@@ -413,6 +415,113 @@ A `build:` section goes to Podman's builder, so its `RUN` steps run as in
 [Building an image](#building-an-image). `docker-compose watch` does not
 work: Compose watches files with fsnotify, which has no backend for Radix
 (ADR 0644).
+
+## Containers from the command line
+
+The `containers` command is one command for every container on the machine
+that you may reach: your own, the machine's and the services'. It is for a
+terminal and for scripts, and it is what the web console runs. It runs
+Podman for you, so Podman must be installed for everyone (CTR-101) and
+allowed to run with your access (CTR-102).
+
+```
+$ containers list
+$ containers stop web
+$ containers logs web --lines 50
+$ elevate containers list
+$ containers --service web list
+```
+
+The first line lists your own containers; `elevate` lists the machine's, which
+are root's, and `--service NAME` lists the container service NAME's, which
+you can only read: change a service with `service`. Other people's containers
+are not reached.
+
+A change says whether it changed anything, so a script can act on it. With
+`--json`, `stop` on a stopped container prints `{"changed": false}`, and
+every read prints JSON. In Ansible, take `changed_when` from it:
+
+```yaml
+- ansible.builtin.command: containers stop web --json
+  register: stop
+  changed_when: (stop.stdout | from_json).changed
+```
+
+`containers run` makes a container from one JSON description of the image,
+ports, folders, environment and network:
+
+```
+$ containers run --spec '{"image":"docker.io/library/nginx:1.29.3","name":"web","ports":[{"host":8080,"container":80,"protocol":"tcp"}]}'
+```
+
+It is stricter than `podman run`. An image is named in full (CTR-104). A
+folder you give a container is a real folder, reached through no symbolic
+link, and not a system folder, the top of `/users` or `/shared`, or another
+person's (CTR-110). A secret's value is read from standard input, never from
+the command line, and kept as a Podman secret.
+
+`containers checkpoint web --to-file` saves a running container's state to
+`~/checkpoints` (`/shared/checkpoints` for root), and `containers restore
+--from-file` starts it again. The file holds the container's memory, with any
+passwords in it, so only you can read it.
+
+A root container that you make with `elevate`, with `containers` or `podman`,
+has its folders checked by Hull each time it starts: every part of each path
+belongs to root or to you and is writable by no one else, with no symbolic
+link. containers(1) has every command.
+
+## Devboxes
+
+A devbox is a container for development work: an Ubuntu, Fedora, Arch, Debian
+or Alpine system with your own home folder in it. You install its packages
+with its own package manager, and build and run your code there, without
+installing anything into Dukovo.
+
+```
+$ devbox create work --image fedora
+$ devbox enter work
+[alice@work ~]$ sudo dnf install gcc
+[alice@work ~]$ gcc hello.c -o hello
+```
+
+The first start takes a while, as it pulls the image and sets it up. Inside,
+you have your own name and user id, your home folder at the same path, and a
+`sudo` that asks no password, where the image lets it be installed. A file you
+make there is yours outside, with the mode you made it with. `devbox run work
+-- make` runs one command, `devbox list` shows what you have, `devbox stop`
+stops one and `devbox remove` takes it away; your home folder is never
+touched.
+
+A devbox shares the machine's network and your home folder, so it reaches
+what your own terminal reaches. It keeps the distribution's programs apart
+from Dukovo's; it is not a place for code you do not trust. It cannot be
+checkpointed. devbox(1) has the images' full names.
+
+## Dev Containers
+
+VS Code's Dev Containers extension, `@devcontainers/cli`, `docker -H ssh://`
+and `podman --url ssh://` reach Dukovo's containers over SSH. Turn on SSH (see
+[SSH](ssh.md)), install Podman for everyone and allow it at the machine's own
+console (CTR-102 says how), then, on your own computer, point VS Code at the
+machine in its settings:
+
+```json
+{ "docker.host": "ssh://alice@duke-nas" }
+```
+
+The `docker` command on Dukovo is Podman, and the Docker API starts when a
+connection asks for it and ends after two minutes with no request. The
+containers are yours, in your own store.
+
+The command line of Dev Containers also runs on Dukovo itself, with the
+Node.js bundle. Tell it to use Podman:
+
+```
+$ npx @devcontainers/cli up --workspace-folder DIR --docker-path podman
+```
+
+A dev container that needs Docker inside Docker, or privileged features, does
+not work.
 
 ## Hull
 

@@ -84,9 +84,11 @@ containers-compose 146
 # Estimates, not measured: the lines of containers-cpu, containers-lan,
 # containers-pause, containers-checkpoint (step 7c), and the raised ones of
 # containers-network and containers-podman (steps of Phase 18 step 7b added
-# to them).
+# to them), and of containers-cli and containers-devbox (step 7a).
 containers-checkpoint 300
+containers-cli 300
 containers-cpu 260
+containers-devbox 150
 containers-images 102
 containers-lan 200
 containers-monitor 47

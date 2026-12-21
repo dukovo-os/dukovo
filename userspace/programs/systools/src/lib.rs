@@ -142,9 +142,11 @@ mod changes;
 mod check;
 mod cloud;
 mod column;
+mod containers;
 mod crontab;
 mod database;
 mod deadline;
+mod devbox;
 mod device;
 mod device_changes;
 mod df;
@@ -355,8 +357,10 @@ const TOOLS: &[(&str, Tool)] = &[
     ("chown", modes::chown),
     ("cloud-setup", cloud::main),
     ("column", column::main),
+    ("containers", containers::main),
     ("crontab", crontab::main),
     ("database", database::main),
+    ("devbox", devbox::main),
     ("df", df::main),
     ("device", device::main),
     ("dig", dig::dig),
@@ -544,8 +548,20 @@ const TOOLS: &[(&str, Tool)] = &[
 /// and session, whose exit status 1 says that sessiond refused or is not
 /// running.
 const USAGE_TWO: &[&str] = &[
-    "alerts", "database", "getfacl", "group", "pgrep", "ping", "pkill", "session", "setfacl",
-    "update", "website", "which",
+    "alerts",
+    "containers",
+    "database",
+    "devbox",
+    "getfacl",
+    "group",
+    "pgrep",
+    "ping",
+    "pkill",
+    "session",
+    "setfacl",
+    "update",
+    "website",
+    "which",
 ];
 
 /// The tool named `name`.

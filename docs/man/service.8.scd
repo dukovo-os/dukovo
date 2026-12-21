@@ -31,6 +31,10 @@ service - start, stop and look at the services, and check their files
 
 *service edit* _name_
 
+*service add* _name_ *--container* *--spec* _json_ [*--no-outbound*] [*--dry-run*] [*--json*]
+
+*service remove* _name_ [*--forget*] [*--json*]
+
 *service try* _name_ [*--for* _seconds_]
 
 *service keep* _name_ | *undo* _name_
@@ -438,6 +442,42 @@ sshd is running, and starts at each boot.
 	Undo it now: Spark puts the file back and restarts the service as it
 	was.
 
+*add* _name_ *--container* *--spec* _json_ [*--no-outbound*] [*--dry-run*] [*--json*]
+	Write the file of a new service that runs a container (ADR 1152), from
+	a spec of the shape *containers run* takes (*containers*(1)):
+	*image*, *command*, *ports*, *folders*, *environment*, *memory* and
+	*processes*. *memory* and *processes* are the limits of the whole
+	service, Podman's own processes among them. *image* is a full
+	reference, as the service pulls it into a store of its own, where no
+	image has an ID yet. *name* is refused, since the container is called
+	*service-*_name_, and so are *cpus*, which a service has no limit of,
+	*secret_names*, *restart*, *health* and *"network": "host"*: Spark
+	restarts a service, and gives none the machine's network.
+
+	The permissions come from the spec: each published port goes into
+	*network.listen*, each folder into *files.read* or *files.read-write*,
+	a named volume adds nothing, and *network.outbound* is set unless
+	*--no-outbound* is given, since the first start pulls the image. A
+	folder is checked as *containers* checks one (CTR-110). The file is
+	checked as *check* does and written as *new* writes one, mode 0644,
+	with a first line *# made by service add*. It never replaces a file
+	(CTR-106). Environment values in it are readable by anyone who reads
+	service files, which *add* says when it is given any. With *--json* it
+	prints *changed*, *name* and *file*, the file's path. *--dry-run*
+	writes nothing and prints the file; with *--json*, its text as *file*
+	and an array of *permissions* in words.
+
+	Then start it with *service* _name_ *start*, and *enable* it to start
+	at boot.
+
+*remove* _name_ [*--forget*] [*--json*]
+	Remove a service that *add* made: stop it, remove its file and its
+	override in _settings.d_, and have Spark read the files again. A file
+	that *add* did not write, or that is not a container's, is refused.
+	The service's state folder, which holds its images and volumes, stays;
+	*--forget* removes it too. With *--json* it prints *changed*, *name*
+	and *forgot*.
+
 *secret* keeps the secrets a service's file names, such as a database's
 password, which Spark hands it as read-only files (*service.toml*(5),
 ADR 0217). No command shows a value back.
@@ -485,4 +525,4 @@ _/system/state/spark/secrets/_*name*
 
 # SEE ALSO
 
-*spark*(8), *service.toml*(5), *log*(1), *shutdown*(8), *sshd*(8), *systools*(1)
+*spark*(8), *service.toml*(5), *containers*(1), *log*(1), *shutdown*(8), *sshd*(8), *systools*(1)

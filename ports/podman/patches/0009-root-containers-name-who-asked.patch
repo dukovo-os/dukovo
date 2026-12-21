@@ -1,0 +1,219 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Root's containers name who asked for them and what they bind (ADR 1156)
+
+Podman keeps the path of a bind mount, and Hull follows it again at each
+start of the container, so a path that another account can change could lead
+a root container elsewhere later. Hull checks the paths of a root container
+that says who it was made for. The specification of a container that root's
+Podman makes or restores from an export for an administrator, whom
+elevate(8) names in SUDO_USER, now says so:
+- io.dukovo.asker is the administrator, and io.dukovo.binds the sources of
+  the bind mounts, a line each. A caller of `create` or `run` that gave
+  them itself, as containers(1) does, keeps its own.
+- A restored container's are those of who restores it, whatever the export
+  says, as the export may come from another machine; mounts from Podman's
+  own storage folders are left out.
+- Podman run by a person, or by root itself, is as before.
+
+diff --git a/pkg/checkpoint/checkpoint_restore.go b/pkg/checkpoint/checkpoint_restore.go
+index 4f559a3..17d1313 100644
+--- a/pkg/checkpoint/checkpoint_restore.go
++++ b/pkg/checkpoint/checkpoint_restore.go
+@@ -203,6 +203,10 @@ func CRImportCheckpoint(ctx context.Context, runtime *libpod.Runtime, restoreOpt
+ 		return nil, err
+ 	}
+ 
++	if err := generate.NameWhoRestored(dumpSpec, generate.Asker(), runtime.GraphRoot(), runtime.RunRoot()); err != nil {
++		return nil, err
++	}
++
+ 	// Now create a new container from the just loaded information
+ 	container, err := runtime.RestoreContainer(ctx, dumpSpec, ctrConfig)
+ 	if err != nil {
+diff --git a/pkg/specgen/generate/asker.go b/pkg/specgen/generate/asker.go
+new file mode 100644
+index 0000000..7f0cddd
+--- /dev/null
++++ b/pkg/specgen/generate/asker.go
+@@ -0,0 +1,94 @@
++//go:build !remote && (linux || freebsd || radix)
++
++package generate
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++	"runtime"
++	"slices"
++	"strings"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/pkg/rootless"
++)
++
++const (
++	// askerAnnotation names the administrator a root container is made for.
++	askerAnnotation = "io.dukovo.asker"
++	// bindsAnnotation lists the sources of its bind mounts, a line each.
++	bindsAnnotation = "io.dukovo.binds"
++)
++
++// Asker returns the administrator that root's Podman was run for, whom
++// elevate(8) names in SUDO_USER on Dukovo; "" for a person's Podman, for root
++// itself, and on other systems.
++func Asker() string {
++	asker := os.Getenv("SUDO_USER")
++	if runtime.GOOS != "radix" || rootless.IsRootless() || asker == "root" {
++		return ""
++	}
++	return asker
++}
++
++// nameWhoAsked says in annotations who a container is made for and which
++// bind mounts they gave it, unless its maker said so: Hull checks each time
++// it makes a root container that no other account can change where those lead
++// (Dukovo's ADR 1156).
++func nameWhoAsked(annotations map[string]string, asker string, mounts []spec.Mount) error {
++	if asker == "" {
++		return nil
++	}
++	binds, err := bindSources(mounts)
++	if err != nil {
++		return err
++	}
++	if _, ok := annotations[askerAnnotation]; !ok {
++		annotations[askerAnnotation] = asker
++	}
++	if _, ok := annotations[bindsAnnotation]; !ok {
++		annotations[bindsAnnotation] = binds
++	}
++	return nil
++}
++
++// NameWhoRestored gives the specification of a container restored from an
++// export, made on this machine or another, the annotations of nameWhoAsked
++// for asker, in place of those the export has. The mounts from beneath
++// folders, Podman's storage, are Podman's own.
++func NameWhoRestored(ctrSpec *spec.Spec, asker string, folders ...string) error {
++	if asker == "" {
++		return nil
++	}
++	given := slices.DeleteFunc(slices.Clone(ctrSpec.Mounts), func(mount spec.Mount) bool {
++		return filepath.Clean(mount.Source) == mount.Source && slices.ContainsFunc(folders, func(folder string) bool {
++			return folder != "" && strings.HasPrefix(mount.Source, folder+"/")
++		})
++	})
++	if ctrSpec.Annotations == nil {
++		ctrSpec.Annotations = make(map[string]string)
++	}
++	delete(ctrSpec.Annotations, askerAnnotation)
++	delete(ctrSpec.Annotations, bindsAnnotation)
++	return nameWhoAsked(ctrSpec.Annotations, asker, given)
++}
++
++// bindSources gives the sources of the bind mounts among mounts, a line
++// each and in order, leaving out the init program that --init binds.
++func bindSources(mounts []spec.Mount) (string, error) {
++	var sources []string
++	for _, mount := range mounts {
++		bind := mount.Type == define.TypeBind || slices.Contains(mount.Options, "bind") || slices.Contains(mount.Options, "rbind")
++		if !bind || mount.Destination == define.ContainerInitPath {
++			continue
++		}
++		if strings.Contains(mount.Source, "\n") {
++			return "", fmt.Errorf("the bind mount of %q: its path has a line break", mount.Source)
++		}
++		sources = append(sources, mount.Source)
++	}
++	slices.Sort(sources)
++	return strings.Join(slices.Compact(sources), "\n"), nil
++}
+diff --git a/pkg/specgen/generate/asker_test.go b/pkg/specgen/generate/asker_test.go
+new file mode 100644
+index 0000000..dfc390a
+--- /dev/null
++++ b/pkg/specgen/generate/asker_test.go
+@@ -0,0 +1,64 @@
++//go:build !remote && (linux || freebsd || radix)
++
++package generate
++
++import (
++	"testing"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/stretchr/testify/assert"
++	"go.podman.io/podman/v6/libpod/define"
++)
++
++var askerMounts = []spec.Mount{
++	{Destination: "/work", Type: "bind", Source: "/users/alice/work", Options: []string{"rbind"}},
++	{Destination: "/data", Type: "none", Source: "/shared/data", Options: []string{"bind", "ro"}},
++	{Destination: "/again", Type: "bind", Source: "/shared/data"},
++	{Destination: "/proc", Type: "proc", Source: "proc"},
++	{Destination: "/etc/hosts", Type: "bind", Source: "/system/live/containers/storage/c/hosts"},
++}
++
++func TestNameWhoAsked(t *testing.T) {
++	annotations := map[string]string{"other": "kept"}
++	assert.NoError(t, nameWhoAsked(annotations, "", askerMounts))
++	assert.Equal(t, map[string]string{"other": "kept"}, annotations, "nobody asked")
++
++	assert.NoError(t, nameWhoAsked(annotations, "alice", askerMounts[:4]))
++	assert.Equal(t, map[string]string{
++		"other":         "kept",
++		askerAnnotation: "alice",
++		bindsAnnotation: "/shared/data\n/users/alice/work",
++	}, annotations)
++
++	given := map[string]string{askerAnnotation: "bob", bindsAnnotation: "/users/bob"}
++	assert.NoError(t, nameWhoAsked(given, "alice", askerMounts))
++	assert.Equal(t, map[string]string{askerAnnotation: "bob", bindsAnnotation: "/users/bob"}, given, "the maker said so")
++}
++
++func TestNameWhoAskedOfTheInitProgramAndALineBreak(t *testing.T) {
++	annotations := map[string]string{}
++	initProgram := spec.Mount{Destination: define.ContainerInitPath, Type: "bind", Source: "/applications/x/init"}
++	assert.NoError(t, nameWhoAsked(annotations, "alice", []spec.Mount{initProgram}))
++	assert.Equal(t, "", annotations[bindsAnnotation])
++
++	split := spec.Mount{Destination: "/x", Type: "bind", Source: "/users/alice/a\n/users/alice/b"}
++	assert.ErrorContains(t, nameWhoAsked(map[string]string{}, "alice", []spec.Mount{split}), "line break")
++}
++
++func TestNameWhoRestored(t *testing.T) {
++	restored := &spec.Spec{Mounts: askerMounts, Annotations: map[string]string{askerAnnotation: "carol", bindsAnnotation: ""}}
++	assert.NoError(t, NameWhoRestored(restored, "", "/system/live/containers/storage"))
++	assert.Equal(t, "carol", restored.Annotations[askerAnnotation], "nobody asked")
++
++	assert.NoError(t, NameWhoRestored(restored, "alice", "", "/system/live/containers/storage"))
++	assert.Equal(t, map[string]string{
++		askerAnnotation: "alice",
++		bindsAnnotation: "/shared/data\n/users/alice/work",
++	}, restored.Annotations)
++	assert.Len(t, restored.Mounts, len(askerMounts))
++
++	out := "/system/live/containers/storage/../../../../users/bob"
++	restored.Mounts = []spec.Mount{{Destination: "/x", Type: "bind", Source: out}}
++	assert.NoError(t, NameWhoRestored(restored, "alice", "/system/live/containers/storage"))
++	assert.Equal(t, out, restored.Annotations[bindsAnnotation], "a path out of the storage is not Podman's")
++}
+diff --git a/pkg/specgen/generate/oci_radix.go b/pkg/specgen/generate/oci_radix.go
+index 3fdb610..2cc91ff 100644
+--- a/pkg/specgen/generate/oci_radix.go
++++ b/pkg/specgen/generate/oci_radix.go
+@@ -366,6 +366,10 @@ func SpecGenToOCI(_ context.Context, s *specgen.SpecGenerator, rt *libpod.Runtim
+ 		configSpec.Annotations = make(map[string]string)
+ 	}
+ 
++	if err := nameWhoAsked(configSpec.Annotations, Asker(), mounts); err != nil {
++		return nil, err
++	}
++
+ 	if s.Remove != nil && *s.Remove {
+ 		configSpec.Annotations[define.InspectAnnotationAutoremove] = define.InspectResponseTrue
+ 	}

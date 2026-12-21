@@ -161,6 +161,122 @@ pub trait Look {
     fn follow(&self, path: &str) -> String {
         path.to_string()
     }
+
+    /// What `path` itself is, not followed if it is a link, for
+    /// [`check_root_binds`]; `None` if there is nothing there.
+    fn step(&self, _path: &str) -> Option<Step> {
+        None
+    }
+}
+
+/// The annotation that names the administrator a root container was made
+/// for (ADR 1156): Podman's patch sets it from `SUDO_USER` on a root
+/// `create` or `run`, and containers(1) through it.
+pub const ASKER: &str = "io.dukovo.asker";
+
+/// The annotation that lists, a line each, the folders and files a root
+/// container made for an administrator binds as it was asked to: the
+/// sources [`check_root_binds`] checks at each create. Podman's own binds
+/// (the container's `hosts`, its secrets, its named volumes) are not in it.
+pub const BINDS: &str = "io.dukovo.binds";
+
+/// The folders no container is given whole: each holds folders that no
+/// container may be given (ADR 1156).
+const WHOLE: [&str; 4] = ["/", "/users", "/shared", "/shared/services"];
+
+/// The system's own folders, nothing beneath which a container is given.
+const SYSTEMS: [&str; 6] =
+    ["/system", "/kernel", "/devices", "/processes", "/applications", "/boot"];
+
+/// One part of a path as `lstat` sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// Its owner.
+    pub owner: u32,
+    /// Its mode's permission bits.
+    pub mode: u32,
+    /// Whether it is a symbolic link.
+    pub link: bool,
+}
+
+/// Why `path`, absolute and clean, may not be given to a container made
+/// for the person whose home is `home`, or `None` if it may (ADR 1156):
+/// the folders [`WHOLE`] lists, the system's folders and what is beneath
+/// them, the services' own folders, and other people's home folders.
+pub fn refused_place(path: &str, home: Option<&str>) -> Option<String> {
+    if WHOLE.contains(&path) {
+        return Some(format!("{path} holds folders that no container may be given"));
+    }
+    if let Some(system) = SYSTEMS.iter().find(|system| path == **system || beneath(path, system)) {
+        return Some(format!("{path} is in {system}, the system's own"));
+    }
+    if beneath(path, "/shared/services") {
+        return Some(format!("{path} is a service's own folder"));
+    }
+    let own = home.is_some_and(|home| path == home || beneath(path, home));
+    if beneath(path, "/users") && !own {
+        return Some(format!("{path} is in another person's home folder"));
+    }
+    None
+}
+
+/// Why the part `at` of a root container's bind source, as `step` shows
+/// it, lets an account other than root and the asker `asker` change what
+/// the source leads to, or `None` if only they can: a link may be swapped
+/// by whoever may write its folder, so none is taken, and a part owned by
+/// another account, or that its group or others may write, may be
+/// replaced or renamed by them.
+pub fn refused_step(at: &str, step: Step, asker: u32) -> Option<String> {
+    if step.link {
+        return Some(format!("{at} is a symbolic link: give the folder it leads to"));
+    }
+    if step.owner != 0 && step.owner != asker {
+        return Some(format!("{at} belongs to an account other than root and the asker"));
+    }
+    if step.mode & 0o022 != 0 {
+        return Some(format!("{at} may be changed by its group or by others"));
+    }
+    None
+}
+
+/// Checks the bind sources of a container that root makes for the
+/// administrator `asker`, of home `home`, as [`BINDS`] lists them (ADR
+/// 1156): each is a place [`refused_place`] takes, and each part on the
+/// way to it, itself included, passes [`refused_step`], so that no other
+/// account can make it lead elsewhere. Podman keeps a source's path and
+/// Hull follows it again at every create, which a container's every start
+/// is, so the check is made each time.
+///
+/// # Errors
+///
+/// The source and why it is refused.
+pub fn check_root_binds(
+    sources: &str,
+    asker: u32,
+    home: Option<&str>,
+    look: &dyn Look,
+) -> Result<(), String> {
+    for source in sources.lines().filter(|line| !line.is_empty()) {
+        let refused = |why: String| format!("the bind of {source} is refused: {why}");
+        if !source.starts_with('/') || clean(source) != source {
+            return Err(refused("give a full path with no `.` or `..`".into()));
+        }
+        if let Some(why) = refused_place(source, home) {
+            return Err(refused(why));
+        }
+        let mut at = String::from("/");
+        let parts = source.split('/').filter(|part| !part.is_empty());
+        for part in std::iter::once("").chain(parts) {
+            if !part.is_empty() {
+                at = join(&at, part);
+            }
+            let step = look.step(&at).ok_or_else(|| refused(format!("{at} is not there")))?;
+            if let Some(why) = refused_step(&at, step, asker) {
+                return Err(refused(why));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The whole view: its places in the order to attach them, the lines of
@@ -667,6 +783,88 @@ mod tests {
 
     use super::*;
     use crate::hull::plan::{Ids, from_json};
+
+    /// Parts of paths by path, as `lstat` shows them.
+    struct Steps(BTreeMap<&'static str, Step>);
+
+    impl Look for Steps {
+        fn list(&self, _source: &Source) -> Result<Vec<Entry>, String> {
+            Ok(Vec::new())
+        }
+
+        fn kind(&self, _source: &Source) -> Option<Kind> {
+            None
+        }
+
+        fn step(&self, path: &str) -> Option<Step> {
+            self.0.get(path).copied()
+        }
+    }
+
+    const ALICE: u32 = 1000;
+
+    fn steps(extra: &[(&'static str, Step)]) -> Steps {
+        let root = |mode| Step { owner: 0, mode, link: false };
+        let alice = |mode| Step { owner: ALICE, mode, link: false };
+        let mut table = BTreeMap::from([
+            ("/", root(0o755)),
+            ("/users", root(0o755)),
+            ("/users/alice", alice(0o700)),
+            ("/users/alice/web", alice(0o755)),
+            ("/users/bob", Step { owner: 1001, mode: 0o700, link: false }),
+            ("/users/bob/web", Step { owner: 1001, mode: 0o755, link: false }),
+            ("/srv", root(0o755)),
+            ("/srv/site", root(0o755)),
+            ("/srv/drop", root(0o777)),
+        ]);
+        table.extend(extra.iter().copied());
+        Steps(table)
+    }
+
+    #[test]
+    fn a_container_is_given_no_system_folder_and_no_one_elses_home() {
+        let home = Some("/users/alice");
+        for refused in ["/", "/users", "/shared", "/shared/services", "/system", "/system/settings"]
+            .into_iter()
+            .chain(["/kernel/x", "/devices/sda", "/processes/1", "/applications/a", "/boot/efi"])
+            .chain(["/shared/services/web", "/users/bob", "/users/bob/web", "/users/alicex"])
+        {
+            assert!(refused_place(refused, home).is_some(), "{refused}");
+        }
+        for allowed in
+            ["/users/alice", "/users/alice/web", "/shared/projects", "/srv", "/volumes/a"]
+        {
+            assert_eq!(refused_place(allowed, home), None, "{allowed}");
+        }
+        assert!(refused_place("/users/alice", None).is_some());
+    }
+
+    #[test]
+    fn a_root_containers_binds_are_checked_part_by_part() {
+        let look = steps(&[]);
+        let home = Some("/users/alice");
+        let check = |sources: &str| check_root_binds(sources, ALICE, home, &look);
+        assert_eq!(check("/users/alice/web\n/srv/site\n"), Ok(()));
+        assert_eq!(check(""), Ok(()));
+        let refused = |sources: &str, why: &str| {
+            let error = check(sources).unwrap_err();
+            assert!(error.contains(why), "{sources}: {error}");
+        };
+        refused("/users/bob/web", "another person's home folder");
+        refused("/system/settings", "the system's own");
+        refused("/srv/drop", "/srv/drop may be changed by its group or by others");
+        refused("/srv/gone", "/srv/gone is not there");
+        refused("/srv/../system", "no `.` or `..`");
+        refused("srv/site", "a full path");
+        // A link swapped in for the folder is refused, wherever it leads.
+        let swapped = steps(&[("/srv/site", Step { owner: 0, mode: 0o777, link: true })]);
+        let error = check_root_binds("/srv/site", ALICE, home, &swapped).unwrap_err();
+        assert!(error.contains("/srv/site is a symbolic link"), "{error}");
+        // A part another account owns could be renamed by it.
+        let theirs = steps(&[("/srv/site", Step { owner: 1001, mode: 0o755, link: false })]);
+        let error = check_root_binds("/srv/site", ALICE, home, &theirs).unwrap_err();
+        assert!(error.contains("an account other than root and the asker"), "{error}");
+    }
 
     /// A root filesystem and a person's files, as listings by path.
     struct Table(BTreeMap<String, Vec<Entry>>);

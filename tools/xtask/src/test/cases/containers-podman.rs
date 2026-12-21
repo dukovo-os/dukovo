@@ -578,6 +578,8 @@ pub fn make_archives_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), Str
     super::containers_cpu::stage(ctx, root)?;
     super::containers_pause::stage(ctx, root)?;
     super::containers_checkpoint::stage(ctx, root)?;
+    super::containers_cli::stage(root)?;
+    super::containers_devbox::stage(root)?;
     super::containers_lan::stage(root)?;
     super::containers_network::stage_podman(root)?;
     write(&build.join("Containerfile"), CONTAINERFILE)?;

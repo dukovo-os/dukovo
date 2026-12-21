@@ -1,0 +1,101 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# A devbox's init (devbox(1), ADR 1154), run by the container's root at each
+# start. The first start makes the person's account usable in the image:
+# their passwd line, and bash as their shell where the image has it. A start
+# in an image without sudo installs it, for use without a password; one with
+# no network is tried again at the next start. Every start then says
+# "devbox: ready", which devbox create waits for, and waits to be stopped.
+#
+# devbox create gives USER (the person's login) and HOME (their home folder,
+# owned by them, so its owner inside is their id under keep-id).
+
+set -u
+
+mark=/etc/devbox-ready
+
+say() {
+	printf 'devbox: %s\n' "$*"
+}
+
+# Rewrites FILE through a copy, keeping the file itself (its owner and mode).
+rewrite() {
+	file=$1
+	shift
+	"$@" < "$file" > "$file.devbox" && cat "$file.devbox" > "$file"
+	rm -f "$file.devbox"
+}
+
+# Installs sudo with the image's package manager; fails if none can.
+install_sudo() {
+	if command -v apt-get > /dev/null 2>&1; then
+		DEBIAN_FRONTEND=noninteractive apt-get update -qq > /dev/null &&
+			DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo > /dev/null
+	elif command -v dnf > /dev/null 2>&1; then
+		dnf install -y -q sudo > /dev/null
+	elif command -v apk > /dev/null 2>&1; then
+		apk add --no-cache -q sudo > /dev/null
+	elif command -v pacman > /dev/null 2>&1; then
+		pacman -Sy --noconfirm --needed sudo > /dev/null
+	elif command -v zypper > /dev/null 2>&1; then
+		zypper --non-interactive --quiet install sudo > /dev/null
+	else
+		return 1
+	fi
+}
+
+# Gives the person the passwd line their id has inside.
+make_account() {
+	# shellcheck disable=SC2012 # ls -n is the portable way to read the ids.
+	set -- $(ls -nd "$HOME" 2> /dev/null)
+	uid=${3:-}
+	gid=${4:-}
+	if [ -n "$uid" ]; then
+		if ! awk -F: -v u="$USER" '$1 == u { found = 1 } END { exit !found }' /etc/passwd; then
+			printf '%s:x:%s:%s::%s:/bin/sh\n' "$USER" "$uid" "$gid" "$HOME" >> /etc/passwd
+		fi
+		if ! awk -F: -v g="$gid" '$3 == g { found = 1 } END { exit !found }' /etc/group; then
+			printf '%s:x:%s:\n' "$USER" "$gid" >> /etc/group
+		fi
+		# An account of the image's with the same id, as Ubuntu's `ubuntu`,
+		# would name the person's files and processes.
+		rewrite /etc/passwd awk -F: -v u="$USER" -v id="$uid" '$1 == u || $3 != id'
+	fi
+	if [ -x /bin/bash ]; then
+		rewrite /etc/passwd awk -F: -v OFS=: -v u="$USER" '$1 == u { $7 = "/bin/bash" } 1'
+	fi
+}
+
+# Lets the person use sudo, with no password: the container's root is no more
+# than the person outside it.
+allow_sudo() {
+	if ! command -v sudo > /dev/null 2>&1 && ! install_sudo; then
+		say "no sudo in this image; use devbox enter --root to install packages"
+		return
+	fi
+	if [ -d /etc/sudoers.d ] && [ ! -e /etc/sudoers.d/devbox ]; then
+		printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$USER" > /etc/sudoers.d/devbox
+		chmod 0440 /etc/sudoers.d/devbox
+	fi
+}
+
+trap 'exit 0' TERM INT
+case ${USER:-} in
+'' | -* | *[!A-Za-z0-9._-]*)
+	say "the login '${USER:-}' is not a plain name; the account is left as it is"
+	;;
+*)
+	if [ ! -e "$mark" ]; then
+		make_account
+		: > "$mark"
+	fi
+	allow_sudo
+	;;
+esac
+say ready
+while :; do
+	sleep 3600 &
+	wait $!
+done

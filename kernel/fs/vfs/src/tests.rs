@@ -3788,6 +3788,57 @@ mod owner_records {
         assert_eq!(forced_mode(Kind::Symlink, 0o777), 0o777);
     }
 
+    /// A keep-id map: the person is 1000 inside, root and the ids around
+    /// them stand for 100000 onward.
+    fn keep_id() -> IdMap {
+        let list = [(0, 100_000, 1000), (1000, PERSON, 1), (1001, 101_000, 64535)];
+        IdMap::new(ranges(&list), ranges(&list), PERSON, PERSON).unwrap()
+    }
+
+    #[test]
+    fn the_makers_own_files_keep_no_record_under_keep_id() {
+        let vfs = vfs();
+        let root = vfs.root();
+        let person = Access { owner: PERSON, group: PERSON, mode: 0o755 };
+        vfs.make_directory(&K, &root, "home", person).unwrap();
+        let map = keep_id();
+        let maker = inside(&map, 1000, 0);
+        assert!(maker.is_maker());
+        assert!(!inside(&map, 0, ALL).is_maker() && !inside(&map, 1001, 0).is_maker());
+        // The default map's maker is the container's root, whose files keep
+        // records.
+        assert!(!inside(&self::map(), 0, ALL).is_maker());
+        // A file and a folder the maker makes are as they would be outside:
+        // the mode asked for less the umask, and no record.
+        let as_maker = mapped(maker);
+        vfs.open(&as_maker, &root, "home/notes", makes(Access { mode: 0o666, ..person })).unwrap();
+        vfs.make_directory(&as_maker, &root, "home/src", Access { mode: 0o777, ..person }).unwrap();
+        let notes = vfs.resolve(&K, &root, "home/notes").unwrap();
+        let src = vfs.resolve(&K, &root, "home/src").unwrap();
+        assert_eq!(notes.node.access(), Access { mode: 0o644, ..person });
+        assert_eq!(src.node.access(), Access { mode: 0o755, ..person });
+        assert_eq!(notes.node.get_attribute(RECORD).err(), Some(Error::NoAttribute));
+        assert_eq!(maker.shown(&*notes.node), Access { owner: 1000, group: 1000, mode: 0o644 });
+        // Its chmod sets the real mode and writes no record.
+        let chmod = |mode| AccessChange { mode: Some(mode), ..AccessChange::default() };
+        set_access(&as_maker, &maker, &*notes.node, chmod(0o600)).unwrap();
+        assert_eq!(notes.node.access().mode, 0o600);
+        assert_eq!(notes.node.get_attribute(RECORD).err(), Some(Error::NoAttribute));
+        // What the container's root makes keeps its record and the forced
+        // mode, and stays root's inside: the maker may not chmod it.
+        let as_root = mapped(inside(&map, 0, ALL));
+        vfs.open(&as_root, &root, "home/root", makes(Access { mode: 0o644, ..person })).unwrap();
+        let made = vfs.resolve(&K, &root, "home/root").unwrap();
+        assert_eq!(made.node.access(), Access { mode: 0o600, ..person });
+        assert_eq!(&made.node.get_attribute(RECORD).unwrap()[..], b"0:0:0644:file");
+        let theirs = set_access(&as_maker, &maker, &*made.node, chmod(0o666));
+        assert_eq!(theirs, Err(Error::NotPermitted));
+        // A chown by the maker still goes in a record.
+        let chown = AccessChange::chown(Kind::File, Some(1000), Some(1000));
+        set_access(&as_maker, &maker, &*notes.node, chown).unwrap();
+        assert_eq!(&notes.node.get_attribute(RECORD).unwrap()[..], b"1000:1000:0600:file");
+    }
+
     #[test]
     fn a_mapped_tree_shows_and_keeps_records() {
         let vfs = vfs();
