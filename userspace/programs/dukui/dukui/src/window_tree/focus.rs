@@ -219,15 +219,23 @@ impl WindowTree {
     /// Gives the focus its place when the window first shows: the widget
     /// marked `.initial_focus()`, else the first stop.
     pub(crate) fn focus_first(&mut self) -> Option<Moved> {
-        let root = self.root.as_ref()?;
+        let target =
+            self.marked_within(&[]).or_else(|| self.stops().first().map(|s| s.landing.clone()))?;
+        self.set_focus(Some(target))
+    }
+
+    /// The first widget within the element at `path` marked
+    /// `.initial_focus()` that takes the focus, as a page a stack shows
+    /// gives it the focus.
+    pub(crate) fn marked_within(&self, path: &[usize]) -> Option<Vec<usize>> {
+        let node = node_at(self.root.as_ref()?, path)?;
         let mut marked = None;
-        walk(root, &mut Vec::new(), &mut |node, path| {
+        walk(node, &mut path.to_vec(), &mut |node, at| {
             if marked.is_none() && node.modifiers.initial_focus && focusable(node) != Focus::None {
-                marked = Some(path.to_vec());
+                marked = Some(at.to_vec());
             }
         });
-        let target = marked.or_else(|| self.stops().first().map(|stop| stop.landing.clone()))?;
-        self.set_focus(Some(target))
+        marked
     }
 
     /// Finds the focused node again after a view was shown. Where it has
@@ -330,7 +338,7 @@ impl WindowTree {
     }
 
     /// The first stop within the element at `path`, itself first.
-    fn stop_within(&self, path: &[usize]) -> Option<Vec<usize>> {
+    pub(crate) fn stop_within(&self, path: &[usize]) -> Option<Vec<usize>> {
         let node = node_at(self.root.as_ref()?, path)?;
         let mut found = None;
         walk(node, &mut path.to_vec(), &mut |node, at| {

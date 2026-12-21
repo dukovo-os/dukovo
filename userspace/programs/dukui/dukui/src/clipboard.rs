@@ -45,10 +45,31 @@ pub enum DataKind {
     Image,
     /// Files, as a list of their paths.
     Files,
+    /// A value of the app's own, which a drag carries within the app
+    /// (section 16.4): it has no MIME type, so it never reaches the
+    /// clipboard, another app or the window server.
+    Own(OwnKind),
+}
+
+/// The type of an app's own value that a drag carries, as
+/// [`DataKind::own`] names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OwnKind {
+    type_id: std::any::TypeId,
+    name: &'static str,
 }
 
 impl DataKind {
-    /// Every kind.
+    /// The kind of an app's own value of type `T`, which
+    /// `DragData::own` carries and a drop target in the app lists among
+    /// its kinds.
+    #[must_use]
+    pub fn own<T: crate::CommandArg>() -> DataKind {
+        let type_id = std::any::TypeId::of::<T>();
+        DataKind::Own(OwnKind { type_id, name: std::any::type_name::<T>() })
+    }
+
+    /// Every kind the clipboard holds.
     const ALL: [DataKind; 4] = [DataKind::Text, DataKind::Rich, DataKind::Image, DataKind::Files];
 
     /// The MIME types the kind is copied as and read from, the one that
@@ -60,6 +81,7 @@ impl DataKind {
             DataKind::Rich => &["text/html"],
             DataKind::Image => &["image/png"],
             DataKind::Files => &["text/uri-list"],
+            DataKind::Own(_) => &[],
         }
     }
 
@@ -211,6 +233,12 @@ impl ClipboardData {
         kinds
     }
 
+    /// This with only the parts of `kinds`, as a drop serves its target.
+    pub(crate) fn only(mut self, kinds: &[DataKind]) -> ClipboardData {
+        self.parts.retain(|part| kinds.contains(&part.kind));
+        self
+    }
+
     /// Whether it holds the kind `kind`.
     #[must_use]
     pub fn has(&self, kind: DataKind) -> bool {
@@ -280,6 +308,25 @@ impl ClipboardData {
             }
         }
         ClipboardData { parts, sensitive: offer.sensitive, expires: None }
+    }
+
+    /// What `bytes` held in the MIME type `mime` read as, in the kind that
+    /// type names: what a paste or a drop from another app gives.
+    ///
+    /// # Errors
+    ///
+    /// [`PasteError::NothingFits`] when no kind of DukUI's is read from
+    /// `mime`, [`PasteError::TooLarge`] when `bytes` are more than a paste
+    /// takes, and [`PasteError::Unreadable`] when text is not UTF-8.
+    pub fn from_mime(mime: &str, bytes: Vec<u8>) -> Result<ClipboardData, PasteError> {
+        let named = DataKind::ALL
+            .into_iter()
+            .find(|kind| kind.mimes().iter().any(|known| same_mime(known, mime)));
+        let kind = named.ok_or(PasteError::NothingFits)?;
+        if u64::try_from(bytes.len()).is_ok_and(|length| length > exchange::READ_MOST) {
+            return Err(PasteError::TooLarge);
+        }
+        ClipboardData::read(kind, mime.to_owned(), bytes)
     }
 
     /// What a paste read: `bytes` of the kind `kind`, held in the MIME

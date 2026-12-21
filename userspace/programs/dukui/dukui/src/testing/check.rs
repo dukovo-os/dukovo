@@ -4,14 +4,16 @@
 //! `check_accessibility`: the rules a window's screen reader tree is held
 //! to, read from that tree as the screen reader reads it.
 //!
-//! Six rules run: every control has a name, every image and icon the
+//! Seven rules run: every control has a name, every image and icon the
 //! reader reads has a description (a decorative one is not read at all),
 //! and every control is at least 24 by 24 logical pixels, the smallest
 //! touch target; a control's name holds the label it shows; names tell
-//! controls apart, unless a named group around each does; and the
-//! keyboard reaches every control that can be used, by focus or by a
-//! shortcut. The last three are what switch access, voice control and
-//! braille lean on (section 17.7). Each failure names the element, by
+//! controls apart, unless a named group around each does; the keyboard
+//! reaches every control that can be used, by focus or by a shortcut;
+//! and every element that can be dragged has a keyboard twin, a Cut,
+//! Copy or Move To command that does the same (section 16.4). The
+//! middle three are what switch access, voice control and braille lean
+//! on (section 17.7). Each failure names the element, by
 //! its role, its name or the nearest named element around it, and its
 //! place.
 
@@ -195,8 +197,9 @@ impl TestApp {
     /// Checks the window against the screen reader's rules: every control
     /// named, every image and icon described or decorative, every control
     /// at least 24 by 24 logical pixels, every name holding the label its
-    /// control shows, names that tell controls apart, and every control
-    /// that can be used reached by keyboard.
+    /// control shows, names that tell controls apart, every control that
+    /// can be used reached by keyboard, and every drag with a Cut, Copy
+    /// or Move To command that the keyboard reaches from its element.
     ///
     /// # Panics
     ///
@@ -205,6 +208,7 @@ impl TestApp {
         let text_size = self.text_size();
         let reachable = self.reachable_numbers();
         let given = self.engine().host.tree().given_names();
+        let twinless = self.engine_mut().host.drags_without_twin();
         let tree = self.reader();
         let mut failures = Vec::new();
         for id in tree.order() {
@@ -215,6 +219,12 @@ impl TestApp {
         failures.extend(lost_labels(tree, &given));
         failures.extend(confusable(tree));
         failures.extend(out_of_reach(tree, &reachable));
+        failures.extend(twinless.into_iter().map(|name| {
+            format!(
+                "{name} can be dragged, but no Cut, Copy or Move To command the keyboard \
+                 reaches does the same"
+            )
+        }));
         assert!(
             failures.is_empty(),
             "the window breaks {} of the screen reader's rules:\n  {}",

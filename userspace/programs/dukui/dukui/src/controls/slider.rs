@@ -14,6 +14,11 @@
 //! A click on the track puts the thumb there and the person may go on
 //! dragging.
 //!
+//! While the thumb is dragged or moved by keys, a tip over it shows the
+//! value in the slider's format, on a surface of its own (`tip`), until a
+//! second after the last change. The screen reader gets no tip, since it
+//! reads the value already, and its own increments and settings show none.
+//!
 //! The screen reader reads the value in the person's formats and may
 //! increment, decrement or set it. When a slider moves wrongly, compare
 //! `Scale`'s tests with the range and the step the view gave; when it reads
@@ -25,6 +30,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::time::Duration;
 
 use dukui_platform::{Key, Named};
 use dukui_render::color::Color;
@@ -41,8 +47,9 @@ use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::log;
 use crate::render::{Paint, Painter};
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyEvent, KeyPhase,
-    LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyEvent,
+    KeyPhase, LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase, Surface, SurfaceKind,
+    UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 
@@ -54,6 +61,11 @@ const TRACK: f64 = 5.0;
 
 /// The thumb's diameter.
 const THUMB: f64 = 13.0;
+
+/// How long the value's tip stays after the last change, and how far above
+/// the thumb it floats.
+const TIP_STAYS: Duration = Duration::from_secs(1);
+const TIP_GAP: f64 = 2.0;
 
 /// How the keys divide the range: a step is one hundredth of it, a page a
 /// tenth.
@@ -362,6 +374,22 @@ struct SliderWidget {
     /// While the thumb is dragged: how far the pointer is from the thumb's
     /// middle, so the thumb does not jump to it.
     grab: Option<f64>,
+    /// The value's tip, while it shows.
+    tip: Option<Tip>,
+    /// Changes whenever the tip does, for the window to show it again.
+    tip_version: u64,
+    /// The size the slider was laid out in, and the way it reads, which say
+    /// where the thumb is.
+    size: Size,
+    direction: Direction,
+}
+
+/// The tip over the thumb.
+struct Tip {
+    /// The value the thumb was last sent to.
+    value: f64,
+    /// When the tip goes, on the window's clock.
+    until: Duration,
 }
 
 impl SliderWidget {
@@ -372,6 +400,10 @@ impl SliderWidget {
             shown: Shown { available: true, reason: None },
             hot: false,
             grab: None,
+            tip: None,
+            tip_version: 0,
+            size: Size::default(),
+            direction: Direction::LeftToRight,
         };
         widget.read(env);
         widget
@@ -385,7 +417,13 @@ impl SliderWidget {
     /// Where the thumb's middle is from the start edge of a widget `width`
     /// wide.
     fn along(&self, width: f64) -> f64 {
-        THUMB / 2.0 + self.kind.scale.fraction(self.kind.value) * (width - THUMB).max(0.0)
+        self.along_at(self.kind.value, width)
+    }
+
+    /// Where the thumb's middle is from the start edge of a widget `width`
+    /// wide when the slider holds `value`.
+    fn along_at(&self, value: f64, width: f64) -> f64 {
+        THUMB / 2.0 + self.kind.scale.fraction(value) * (width - THUMB).max(0.0)
     }
 
     /// Where the thumb's middle is from the widget's left edge, in a
@@ -413,12 +451,24 @@ impl SliderWidget {
     }
 
     /// Sends the command for `wanted`, as the nearest place the slider may
-    /// hold, unless the slider is there already.
-    fn go_to(&self, cx: &mut EventCx<'_>, wanted: f64) {
+    /// hold, unless the slider is there already. Returns the place it sent.
+    fn go_to(&self, cx: &mut EventCx<'_>, wanted: f64) -> Option<f64> {
         let place = (self.kind.normalize)(self.kind.scale.settle(wanted));
-        if place != self.kind.value {
-            cx.send_edit((self.kind.send)(place));
+        if place == self.kind.value {
+            return None;
         }
+        cx.send_edit((self.kind.send)(place));
+        Some(place)
+    }
+
+    /// `go_to` for the pointer and the keys: the value's tip shows the place
+    /// the thumb went to, for a second.
+    fn move_to(&mut self, cx: &mut EventCx<'_>, wanted: f64) {
+        let Some(value) = self.go_to(cx, wanted) else { return };
+        let stays = crate::system::accessibility().timeout(TIP_STAYS);
+        self.tip = Some(Tip { value, until: cx.now().saturating_add(stays) });
+        self.tip_version += 1;
+        cx.repaint();
     }
 
     fn pointer(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) -> Handled {
@@ -432,14 +482,14 @@ impl SliderWidget {
         let (hot, grab) = (self.hot, self.grab);
         match pointer.phase() {
             PointerPhase::Enter | PointerPhase::Move => match self.grab {
-                Some(grab) => self.go_to(cx, self.place_at(x - grab, width, direction)),
+                Some(grab) => self.move_to(cx, self.place_at(x - grab, width, direction)),
                 None => self.hot = over_thumb,
             },
             PointerPhase::Down if self.shown.available => {
                 self.hot = over_thumb;
                 self.grab = Some(if over_thumb { x - middle } else { 0.0 });
                 if !over_thumb {
-                    self.go_to(cx, self.place_at(x, width, direction));
+                    self.move_to(cx, self.place_at(x, width, direction));
                 }
             }
             PointerPhase::Up => {
@@ -460,7 +510,7 @@ impl SliderWidget {
         Handled::Yes
     }
 
-    fn key(&self, cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
+    fn key(&mut self, cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
         let held = key.modifiers();
         let pressed = matches!(key.phase(), KeyPhase::Down | KeyPhase::Repeat);
         if !pressed || held.control || held.alt || held.logo {
@@ -483,7 +533,7 @@ impl SliderWidget {
             Named::End => scale.high,
             _ => return Handled::No,
         };
-        self.go_to(cx, wanted);
+        self.move_to(cx, wanted);
         Handled::Yes
     }
 
@@ -521,7 +571,10 @@ impl AnyWidget for SliderWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
-        room.fit(Size::new(NATURAL_WIDTH, height))
+        let size = room.fit(Size::new(NATURAL_WIDTH, height));
+        self.size = size;
+        self.direction = cx.inherited.direction;
+        size
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -539,6 +592,45 @@ impl AnyWidget for SliderWidget {
 
     fn focus(&self) -> Focus {
         if self.shown.available { Focus::Stop } else { Focus::None }
+    }
+
+    fn surface(&self) -> Option<Surface> {
+        let tip = self.tip.as_ref()?;
+        let along = self.along_at(tip.value, self.size.width);
+        let middle = match self.direction {
+            Direction::LeftToRight => along,
+            Direction::RightToLeft => self.size.width - along,
+        };
+        let top = ((self.size.height - THUMB) / 2.0).round();
+        let thumb = Rect::new(
+            Point::new(middle - THUMB / 2.0, top - TIP_GAP),
+            Size::new(THUMB, THUMB + TIP_GAP),
+        );
+        Some(Surface {
+            content: tip::value_tip((self.kind.spoken)(tip.value)),
+            version: self.tip_version,
+            kind: SurfaceKind::Popup {
+                anchor: Some(thumb),
+                anchor_edge: Edge::Top,
+                gravity: Edge::Top,
+                offset: (0.0, 0.0),
+                grab: false,
+                pointer: false,
+            },
+        })
+    }
+
+    fn due(&self) -> Option<Duration> {
+        self.tip.as_ref().map(|tip| tip.until)
+    }
+
+    fn tick(&mut self, now: Duration) -> bool {
+        if self.tip.as_ref().is_some_and(|tip| tip.until <= now) {
+            self.tip = None;
+            self.tip_version += 1;
+            return true;
+        }
+        false
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
@@ -645,6 +737,8 @@ impl SliderWidget {
         );
     }
 }
+
+mod tip;
 
 #[cfg(test)]
 mod tests;

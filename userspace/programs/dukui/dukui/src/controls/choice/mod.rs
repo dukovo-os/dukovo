@@ -24,9 +24,9 @@
 //! reach (`window_tree::focus`). When a control reads wrong, compare its
 //! node of the accessibility tree with the tests of this module.
 
-mod combo;
+pub(crate) mod combo;
 mod group;
-mod list;
+pub(crate) mod list;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
 

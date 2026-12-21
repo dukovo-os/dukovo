@@ -14,11 +14,16 @@ pub(crate) mod frame;
 mod input;
 mod line;
 mod number;
+mod suggestions;
+mod token_field;
 
 pub use editor::{Editor, text_editor};
 pub(crate) use line::draft_field;
-pub use line::{Field, password_field, search_field, text_area, text_field};
+pub use line::{Field, combo_field, password_field, search_field, text_area, text_field};
 pub use number::{NumberField, number_field, stepper};
+pub use suggestions::Suggestion;
+pub(crate) use suggestions::{Offered, SuggestionsAsk};
+pub use token_field::{TokenField, TokenLook, token_field};
 
 #[cfg(all(test, feature = "testing"))]
 mod tests;

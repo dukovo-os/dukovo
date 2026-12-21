@@ -65,6 +65,13 @@ impl Planner {
         }
     }
 
+    /// When a frame begun at `start` is to show: the time its element
+    /// motions are drawn at.
+    pub(crate) fn shows(&self, start: u64) -> u64 {
+        let after = self.waiting.map_or(0, |(_, shows)| shows);
+        self.pacing.build_frame(start, after).1
+    }
+
     /// A frame was built from `start` to `end` and handed over.
     pub(crate) fn built(&mut self, (start, end): (u64, u64)) {
         self.pacing.built(end.saturating_sub(start));

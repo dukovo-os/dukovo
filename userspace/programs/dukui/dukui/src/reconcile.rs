@@ -9,6 +9,17 @@
 //! unkeyed, the one at the same place among the siblings of its kind. A
 //! matched node keeps its widget's state; a value control whose target
 //! changed starts fresh, as does every node that matched none.
+//!
+//! A parent whose kind keeps children (`ElementKind::keeps`, a page
+//! stack) holds a child that leaves the view, keyed by one of its kept
+//! keys, in its stash, out of every walk of the tree, and gives it back to
+//! a later child with that key. In a deferred node's subtree (`deferred`),
+//! siblings match by their `.id` before their place, and never one with
+//! another `.id`; a node left unmatched among its siblings that has an
+//! `.id` or a key, or holds one that does, goes to a pool, from which a
+//! new node with the same `.id` or key anywhere in that subtree takes it,
+//! as when a layout of one pane becomes one of two. What no node takes
+//! leaves from the parent it was in.
 
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -17,12 +28,14 @@ use std::rc::Rc;
 
 use dukui_render::geometry::{self, Rect};
 
+use crate::deferred::is_deferred;
 use crate::element::{Act, Kind, Node};
 use crate::ids::InstanceId;
 use crate::key::ElementKey;
 use crate::log;
 use crate::modifiers::Modifiers;
 use crate::widget::{AnyWidget, Dirty};
+use crate::window_tree::motion::NodeMotion;
 use crate::window_tree::pass::Laid;
 
 /// A widget as the last view left it, with where the last layout put it.
@@ -32,12 +45,17 @@ pub(crate) struct Retained {
     pub(crate) serial: u64,
     identity: Identity,
     key: Option<ElementKey>,
+    /// The `.id` of the element it last showed.
+    id: Option<ElementKey>,
     target: Option<u64>,
     /// Its kind's name, for a debug build's messages.
     pub(crate) name: &'static str,
     /// The widget, which the window tree builds on the node's first show.
     pub(crate) state: Option<Box<dyn AnyWidget>>,
     pub(crate) children: Vec<Retained>,
+    /// The children its kind keeps while they are out of the view, each
+    /// by its key: never laid out, painted, hit, focused or described.
+    pub(crate) stash: Vec<Stashed>,
     /// The modifiers of the element it last showed.
     pub(crate) modifiers: Rc<Modifiers>,
     /// The commands the element it last showed offers, which the screen
@@ -65,6 +83,9 @@ pub(crate) struct Retained {
     /// What must be done again for it or below it.
     pub(crate) dirty: Dirty,
     pub(crate) laid: Laid,
+    /// What it last showed and the motions that run on it, while it has
+    /// `.animate(..)` or `.transition(..)`.
+    pub(crate) motion: Option<Box<NodeMotion>>,
 }
 
 impl Retained {
@@ -73,10 +94,12 @@ impl Retained {
             serial: next_serial(),
             identity: identity(node),
             key: node.key.clone(),
+            id: node.name.clone(),
             target: target(node),
             name: node.kind.name(),
             state: None,
             children: Vec::new(),
+            stash: Vec::new(),
             modifiers: Rc::default(),
             offers: Vec::new(),
             sends: None,
@@ -88,6 +111,7 @@ impl Retained {
             turn: None,
             dirty: Dirty::ALL,
             laid: Laid::default(),
+            motion: None,
         }
     }
 }
@@ -102,12 +126,49 @@ impl fmt::Debug for Retained {
     }
 }
 
+/// A kept child among all a window's: its parent's serial and its key, as
+/// two stacks of one page type have children of the same keys.
+pub(crate) type StashKey = (u64, ElementKey);
+
+/// A child kept out of the view by its parent, with its key.
+pub(crate) struct Stashed {
+    pub(crate) key: ElementKey,
+    pub(crate) node: Retained,
+}
+
+/// A node the last view had and the new one does not, which leaves with
+/// its `.transition(..)`: the serial of the parent it was in, and the node.
+pub(crate) struct Left {
+    pub(crate) parent: u64,
+    pub(crate) node: Retained,
+}
+
+/// What a reconcile did with the children parents keep, which the window
+/// tree follows for the focus.
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    /// Each child stashed, by its parent's serial and its key, with the
+    /// serial of the widget in it that had the focus when it left, if one
+    /// had.
+    pub(crate) stashed: Vec<(StashKey, Option<u64>)>,
+    /// The stashed children dropped, as their key left their parent's list
+    /// or their parent left the view.
+    pub(crate) dropped: Vec<StashKey>,
+}
+
+thread_local! {
+    static NEXT_SERIAL: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
 /// A new node's serial.
 fn next_serial() -> u64 {
-    thread_local! {
-        static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
-    }
-    NEXT.with(|next| next.replace(next.get() + 1))
+    NEXT_SERIAL.with(|next| next.replace(next.get() + 1))
+}
+
+/// The serial the next new node takes: every node made after this has
+/// this serial or a higher one.
+fn coming_serial() -> u64 {
+    NEXT_SERIAL.with(std::cell::Cell::get)
 }
 
 /// What a node must be to take an old node's place.
@@ -136,23 +197,183 @@ fn target(node: &Node) -> Option<u64> {
 /// The widgets of the view whose root is `root`, matched to `last`, the
 /// last view's. `owner` names the component in a debug build's warnings.
 pub(crate) fn reconcile(last: Option<Retained>, root: &Rc<Node>, owner: &str) -> Retained {
-    let last = last.filter(|last| last.identity == identity(root) && last.key == root.key);
-    one(last, root, owner)
+    reconcile_keeping(last, root, owner, None, &mut Vec::new()).0
 }
 
-fn one(last: Option<Retained>, node: &Node, owner: &str) -> Retained {
+/// [`reconcile`], with what it did with the children parents keep:
+/// `focused` is the serial of the widget with the focus, which a child
+/// that leaves into its parent's stash may hold. The last view's nodes
+/// that match none and have a `.transition(..)` go to `left`, so they can
+/// leave with it.
+pub(crate) fn reconcile_keeping(
+    last: Option<Retained>,
+    root: &Rc<Node>,
+    owner: &str,
+    focused: Option<u64>,
+    left: &mut Vec<Left>,
+) -> (Retained, Kept) {
+    let last = last.filter(|last| last.identity == identity(root) && last.key == root.key);
+    let mut matching = Matching { owner, focused, kept: Kept::default(), pool: None, left };
+    // The root has no parent to leave from: a root of another target is
+    // dropped.
+    let retained = one(last, root, 0, &mut matching);
+    (retained, matching.kept)
+}
+
+/// What one reconcile carries down the tree.
+struct Matching<'a> {
+    owner: &'a str,
+    focused: Option<u64>,
+    kept: Kept,
+    /// Inside a deferred node's subtree: what its nodes' siblings left,
+    /// for a node elsewhere in it with the same `.id` or key.
+    pool: Option<Vec<Left>>,
+    /// The nodes that leave with their transition.
+    left: &'a mut Vec<Left>,
+}
+
+/// What a node is found by in a deferred node's pool: its `.id`, else its
+/// key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Tag {
+    Id(ElementKey),
+    Key(ElementKey),
+}
+
+fn tag(id: Option<&ElementKey>, key: Option<&ElementKey>) -> Option<Tag> {
+    id.map(|id| Tag::Id(id.clone())).or_else(|| key.map(|key| Tag::Key(key.clone())))
+}
+
+impl Matching<'_> {
+    /// A node the view left from the parent numbered `parent`: into the
+    /// pool inside a deferred node's subtree when another node may take it
+    /// there, else gone, leaving with its transition when it has one.
+    fn leave(&mut self, parent: u64, node: Retained) {
+        match &mut self.pool {
+            Some(pool) if tagged(&node) => pool.push(Left { parent, node }),
+            _ => self.gone(parent, node),
+        }
+    }
+
+    /// `node` gone from the view for good: it leaves with its transition
+    /// over the parent numbered `parent`, or is dropped.
+    fn gone(&mut self, parent: u64, node: Retained) {
+        self.drop_node(&node);
+        if node.modifiers.transition.is_some() {
+            self.left.push(Left { parent, node });
+        }
+    }
+
+    /// Notes the stashed children dropped with `node`.
+    fn drop_node(&mut self, node: &Retained) {
+        for stashed in &node.stash {
+            self.kept.dropped.push((node.serial, stashed.key.clone()));
+            self.drop_node(&stashed.node);
+        }
+        node.children.iter().for_each(|child| self.drop_node(child));
+    }
+
+    /// Puts `node`, which left its parent's view, in its parent's
+    /// `stash` by `key`. Its reader numbers are given up: a stashed node
+    /// is described nowhere, and takes new ones when it comes back.
+    fn stash(
+        &mut self,
+        parent: u64,
+        stash: &mut Vec<Stashed>,
+        key: ElementKey,
+        mut node: Retained,
+    ) {
+        // A child stashed earlier with the same key was a sibling that
+        // shared it, which the debug build warned of; the newer one wins.
+        if let Some(earlier) = stash.iter().position(|stashed| stashed.key == key) {
+            let earlier = stash.remove(earlier);
+            self.drop_node(&earlier.node);
+        }
+        let focused = self.focused.filter(|serial| holds(&node, *serial));
+        crate::window_tree::access::forget_numbers(&mut node);
+        self.kept.stashed.push(((parent, key.clone()), focused));
+        stash.push(Stashed { key, node });
+    }
+
+    /// The pooled node that `node` may take, of its identity and target
+    /// and tagged `tag`, the first in the order the subtree had them,
+    /// taken from where it was in the pool.
+    fn take_pooled(&mut self, node: &Node, tag: &Tag) -> Option<Retained> {
+        let wanted = (identity(node), target(node));
+        let fits = |pooled: &Retained| {
+            (pooled.identity, pooled.target) == wanted
+                && self::tag(pooled.id.as_ref(), pooled.key.as_ref()).as_ref() == Some(tag)
+        };
+        let pool = self.pool.as_mut()?;
+        if let Some(at) = pool.iter().position(|left| fits(&left.node)) {
+            return Some(pool.remove(at).node);
+        }
+        pool.iter_mut().find_map(|left| take_within(&mut left.node.children, &fits))
+    }
+}
+
+/// The first node of `nodes`' subtrees that `fits`, taken from where it
+/// was.
+fn take_within(nodes: &mut Vec<Retained>, fits: &impl Fn(&Retained) -> bool) -> Option<Retained> {
+    if let Some(at) = nodes.iter().position(fits) {
+        return Some(nodes.remove(at));
+    }
+    nodes.iter_mut().find_map(|node| take_within(&mut node.children, fits))
+}
+
+/// Whether `node` or a node in it has an `.id` or a key, which a node
+/// elsewhere in a deferred view may take it by.
+fn tagged(node: &Retained) -> bool {
+    node.id.is_some() || node.key.is_some() || node.children.iter().any(tagged)
+}
+
+/// Whether the widget numbered `serial` is `node` or in it.
+fn holds(node: &Retained, serial: u64) -> bool {
+    node.serial == serial || node.children.iter().any(|child| holds(child, serial))
+}
+
+/// Marks `node`'s subtree to be laid out, painted and described again, as
+/// a node back from a stash or a pool is: what it last laid out was in
+/// another place, and another environment may have come meanwhile.
+fn mark_all(node: &mut Retained) {
+    node.dirty = Dirty::ALL;
+    node.children.iter_mut().for_each(mark_all);
+}
+
+/// `node` matched to `last`, in the parent numbered `parent`.
+fn one(last: Option<Retained>, node: &Node, parent: u64, matching: &mut Matching<'_>) -> Retained {
     let target = target(node);
-    let (mut retained, last_children) = match last {
+    let (mut retained, last_children, last_stash) = match last {
         Some(mut last) if last.target == target => {
             let children = std::mem::take(&mut last.children);
-            (last, Some(children))
+            let stash = std::mem::take(&mut last.stash);
+            (last, Some(children), stash)
         }
         // A value control acting on another target starts fresh, children
-        // and all: they belong to the old target too.
-        Some(_) | None => (Retained::new(node), None),
+        // and all: they belong to the old target too, which a node of a
+        // deferred view's other layout may still take.
+        Some(last) => {
+            matching.leave(parent, last);
+            (Retained::new(node), None, Vec::new())
+        }
+        None => (Retained::new(node), None, Vec::new()),
     };
-    let (children, moved) = children(last_children, node, owner);
+    retained.id.clone_from(&node.name);
+    let deferred = is_deferred(node);
+    let outer = if deferred { matching.pool.replace(Vec::new()) } else { None };
+    let made_from = coming_serial();
+    let (children, stash, mut moved) =
+        children(last_children, last_stash, node, retained.serial, matching);
     retained.children = children;
+    retained.stash = stash;
+    if deferred {
+        if matching.pool.as_ref().is_some_and(|pool| !pool.is_empty()) {
+            moved |= adopt(&mut retained, node, made_from, matching);
+        }
+        // What no layout of the deferred node took leaves from where it was.
+        let left = std::mem::replace(&mut matching.pool, outer).unwrap_or_default();
+        left.into_iter().for_each(|left| matching.gone(left.parent, left.node));
+    }
     // A child kept from another place among its siblings still holds the
     // place the last layout gave it there, so the node lays its children
     // out again even when their number and sizes are the same.
@@ -162,10 +383,51 @@ fn one(last: Option<Retained>, node: &Node, owner: &str) -> Retained {
     retained
 }
 
+/// Gives each node of `retained`'s subtree made new in this reconcile
+/// (its serial `made_from` or after) that has an `.id` or a key the node
+/// of its identity and tag that the deferred node's last layout left.
+/// Returns whether a child of `retained` itself was taken so.
+fn adopt(
+    retained: &mut Retained,
+    node: &Node,
+    made_from: u64,
+    matching: &mut Matching<'_>,
+) -> bool {
+    let mut adopted = false;
+    for (child, element) in retained.children.iter_mut().zip(&node.children) {
+        if child.serial >= made_from
+            && let Some(tag) = tag(element.name.as_ref(), element.key.as_ref())
+            && let Some(mut found) = matching.take_pooled(element, &tag)
+        {
+            // Its motion's places are within the parent it left, and mean
+            // nothing in this one: it shows at its new place at once, as a
+            // motion matched between layouts is not DukUI's (Phase 26).
+            found.motion = None;
+            *child = one(Some(found), element, retained.serial, matching);
+            mark_all(child);
+            adopted = true;
+        }
+        if adopt(child, element, made_from, matching) {
+            child.dirty.merge(Dirty::ALL);
+        }
+    }
+    adopted
+}
+
 /// The children of `node` matched to `last`, the children of the same node
-/// in the last view, or `None` when the node is new or starts fresh; and
-/// whether a kept child is at another index than in the last view.
-fn children(last: Option<Vec<Retained>>, node: &Node, owner: &str) -> (Vec<Retained>, bool) {
+/// in the last view, or `None` when the node is new or starts fresh, and
+/// to `stash`, the children the node kept out of its last view; the
+/// node's stash after this view; and whether a kept child is at another
+/// index than in the last view. `parent` is the node's serial, over which
+/// a child that leaves with its transition is drawn.
+fn children(
+    last: Option<Vec<Retained>>,
+    mut stash: Vec<Stashed>,
+    node: &Node,
+    parent: u64,
+    matching: &mut Matching<'_>,
+) -> (Vec<Retained>, Vec<Stashed>, bool) {
+    let owner = matching.owner;
     let new = &node.children;
     // A first view of a list has no earlier count to differ from.
     if let Some(last) = &last
@@ -184,14 +446,22 @@ fn children(last: Option<Vec<Retained>>, node: &Node, owner: &str) -> (Vec<Retai
     }
     let last = last.unwrap_or_default();
     let duplicated = duplicated_keys(new);
+    // In a deferred view a node's `.id` names it across layouts, so an
+    // unkeyed sibling with one matches by it, and one without by its
+    // place among the others without.
+    let by_id = matching.pool.is_some();
     let mut keyed: HashMap<(Identity, ElementKey), usize> = HashMap::new();
+    let mut named: HashMap<(Identity, ElementKey), usize> = HashMap::new();
     let mut unkeyed: HashMap<Identity, VecDeque<usize>> = HashMap::new();
     for (place, retained) in last.iter().enumerate() {
-        match &retained.key {
-            Some(key) => {
+        match (&retained.key, &retained.id) {
+            (Some(key), _) => {
                 keyed.entry((retained.identity, key.clone())).or_insert(place);
             }
-            None => unkeyed.entry(retained.identity).or_default().push_back(place),
+            (None, Some(id)) if by_id => {
+                named.entry((retained.identity, id.clone())).or_insert(place);
+            }
+            (None, _) => unkeyed.entry(retained.identity).or_default().push_back(place),
         }
     }
     let mut last: Vec<Option<Retained>> = last.into_iter().map(Some).collect();
@@ -199,20 +469,58 @@ fn children(last: Option<Vec<Retained>>, node: &Node, owner: &str) -> (Vec<Retai
     let mut matched = Vec::with_capacity(new.len());
     for (at, child) in new.iter().enumerate() {
         let identity = identity(child);
-        let place = match &child.key {
-            Some(key) => {
+        let place = match (&child.key, &child.name) {
+            (Some(key), _) => {
                 let place = keyed.remove(&(identity, key.clone()));
                 if place.is_none() && duplicated.contains(key) {
                     log::debug(format_args!("{owner}: two siblings have the key {key:?}"));
                 }
                 place
             }
-            None => unkeyed.get_mut(&identity).and_then(VecDeque::pop_front),
+            (None, Some(id)) if by_id => named.remove(&(identity, id.clone())),
+            (None, _) => unkeyed.get_mut(&identity).and_then(VecDeque::pop_front),
         };
         moved |= place.is_some_and(|place| place != at);
-        matched.push(one(place.and_then(|place| last[place].take()), child, owner));
+        let mut found = place.and_then(|place| last[place].take());
+        if found.is_none()
+            && let Some(key) = &child.key
+            && let Some(back) = stash
+                .iter()
+                .position(|stashed| stashed.key == *key && stashed.node.identity == identity)
+        {
+            let mut back = stash.remove(back).node;
+            mark_all(&mut back);
+            moved = true;
+            found = Some(back);
+        }
+        matched.push(one(found, child, parent, matching));
     }
-    (matched, moved)
+    let keeps = match &node.kind {
+        Kind::Widget(kind) => kind.keeps(),
+        Kind::Empty | Kind::Part(_) => None,
+    };
+    for left in last.into_iter().flatten() {
+        match (left.key.clone(), keeps) {
+            (Some(key), Some(keeps)) if keeps.contains(&key) => {
+                matching.stash(parent, &mut stash, key, left);
+            }
+            // A child back from the stash that leaves for good takes the
+            // focus it held there with it.
+            (Some(key), Some(_)) => {
+                matching.kept.dropped.push((parent, key));
+                matching.leave(parent, left);
+            }
+            _ => matching.leave(parent, left),
+        }
+    }
+    let keeps = keeps.unwrap_or_default();
+    let (kept, dropped): (Vec<Stashed>, Vec<Stashed>) =
+        stash.into_iter().partition(|stashed| keeps.contains(&stashed.key));
+    for gone in dropped {
+        matching.kept.dropped.push((parent, gone.key));
+        matching.drop_node(&gone.node);
+    }
+    (matched, kept, moved)
 }
 
 /// The keys that more than one of `nodes` has. Only a debug build's warning

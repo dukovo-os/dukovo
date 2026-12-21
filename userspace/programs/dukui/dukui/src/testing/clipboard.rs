@@ -17,7 +17,7 @@ impl TestApp {
     /// has arrived.
     pub fn paste(&mut self) {
         self.press("Ctrl+V");
-        self.settle();
+        self.settle_work();
     }
 
     /// What is on the clipboard now, after the app has settled, in the
@@ -25,7 +25,7 @@ impl TestApp {
     /// is not part of it: a test reads it from the clipboard being empty
     /// after the clock moved on.
     pub fn clipboard(&mut self) -> Option<ClipboardData> {
-        self.settle();
+        self.settle_work();
         let offer = self.engine().host.platform().memory_clipboard().contents()?;
         Some(ClipboardData::from_offer(&offer))
     }
@@ -35,7 +35,7 @@ impl TestApp {
     pub fn set_clipboard(&mut self, data: &ClipboardData) {
         self.start();
         self.engine().host.platform().memory_clipboard().put(data.offer());
-        self.settle();
+        self.settle_work();
     }
 }
 

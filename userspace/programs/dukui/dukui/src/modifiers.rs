@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use crate::Text;
 use crate::layout::{Align, Gap, Length, Point, Transform, Vector};
+use crate::motion::{Motion, Transition};
 use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
 
 /// The modifiers of one element. The default changes nothing.
@@ -79,6 +80,13 @@ pub(crate) struct Modifiers {
     /// Whether the element's ground is the window's glass, translucent
     /// unless the person reduces transparency (`.extend_glass()`).
     pub(crate) glass: bool,
+    /// How changes to its place, size, opacity, offset, scale and rotation
+    /// move (`.animate(..)`).
+    pub(crate) motion: Option<Motion>,
+    /// How it arrives and leaves (`.transition(..)`).
+    pub(crate) transition: Option<Transition>,
+    /// What `.drag`, `.drop` and their kin set (section 16.4).
+    pub(crate) drag: Option<Rc<crate::drag::Dragging>>,
 }
 
 impl Modifiers {

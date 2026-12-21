@@ -379,7 +379,7 @@ fn the_screen_reader_sorts_by_a_header_with_its_default_action() {
 fn dragging_a_header_s_end_edge_widens_the_column_in_the_headers_and_every_row() {
     let mut app = showing(Options::default());
     let (left, width) = span(&mut app, Role::ColumnHeader, "Name");
-    app.drag((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
+    app.drag_by((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
     let (_, narrowed) = span(&mut app, Role::ColumnHeader, "Name");
     assert_eq!(narrowed, width - 40);
     assert_eq!(span(&mut app, Role::RowHeader, "b.txt").1, width - 40);
@@ -408,12 +408,12 @@ fn a_right_to_left_table_starts_at_the_right_and_its_first_column_ends_at_the_le
 fn dragging_the_end_edge_of_a_right_to_left_header_resizes_from_its_left_edge() {
     let mut app = showing_right_to_left();
     let (left, width) = span(&mut app, Role::ColumnHeader, "Name");
-    app.drag((f64::from(left) + 2.0, 10.0), Vector::new(-40.0, 0.0));
+    app.drag_by((f64::from(left) + 2.0, 10.0), Vector::new(-40.0, 0.0));
     let (wider_left, wider) = span(&mut app, Role::ColumnHeader, "Name");
     assert_eq!(wider, width + 40, "the pointer went outward, so the column grows");
     assert_eq!(wider_left + wider, left + width, "the start edge stays where it was");
     assert_eq!(span(&mut app, Role::RowHeader, "b.txt").1, width + 40);
-    app.drag((f64::from(wider_left) + 2.0, 10.0), Vector::new(60.0, 0.0));
+    app.drag_by((f64::from(wider_left) + 2.0, 10.0), Vector::new(60.0, 0.0));
     assert_eq!(span(&mut app, Role::ColumnHeader, "Name").1, width - 20);
 }
 
@@ -442,7 +442,7 @@ fn the_columns_after_a_resized_one_move_with_its_edge() {
     let mut app = showing(Options::default());
     let (left, width) = span(&mut app, Role::ColumnHeader, "Name");
     let (size_left, _) = span(&mut app, Role::ColumnHeader, "Size");
-    app.drag((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
+    app.drag_by((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
     assert_eq!(span(&mut app, Role::ColumnHeader, "Size").0, size_left - 40);
     assert_eq!(span(&mut app, Role::Cell, "30").0, size_left - 40);
 }
@@ -451,7 +451,7 @@ fn the_columns_after_a_resized_one_move_with_its_edge() {
 fn a_column_is_not_dragged_narrower_than_its_least_width() {
     let mut app = showing(Options::default());
     let (left, width) = span(&mut app, Role::ColumnHeader, "Name");
-    app.drag((f64::from(left + width) - 2.0, 10.0), Vector::new(-500.0, 0.0));
+    app.drag_by((f64::from(left + width) - 2.0, 10.0), Vector::new(-500.0, 0.0));
     assert_eq!(span(&mut app, Role::ColumnHeader, "Name").1, 32);
 }
 
@@ -459,7 +459,7 @@ fn a_column_is_not_dragged_narrower_than_its_least_width() {
 fn a_resized_column_keeps_its_width_when_the_view_changes() {
     let mut app = showing(Options::default());
     let (left, width) = span(&mut app, Role::ColumnHeader, "Name");
-    app.drag((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
+    app.drag_by((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
     app.click(Role::Cell, "30");
     assert_eq!(span(&mut app, Role::ColumnHeader, "Name").1, width - 40);
     assert_eq!(span(&mut app, Role::RowHeader, "a.txt").1, width - 40);
@@ -469,7 +469,7 @@ fn a_resized_column_keeps_its_width_when_the_view_changes() {
 fn a_press_on_the_edge_resizes_and_does_not_sort() {
     let mut app = showing(Options::default());
     let (left, width) = span(&mut app, Role::ColumnHeader, "Name");
-    app.drag((f64::from(left + width) - 2.0, 10.0), Vector::new(10.0, 0.0));
+    app.drag_by((f64::from(left + width) - 2.0, 10.0), Vector::new(10.0, 0.0));
     assert_eq!(sent(), []);
 }
 
@@ -477,7 +477,7 @@ fn a_press_on_the_edge_resizes_and_does_not_sort() {
 fn an_app_that_keeps_the_layout_is_asked_for_the_new_one_and_shows_what_it_gives() {
     let mut app = showing(Options { app_layout: true, ..Options::default() });
     let (left, width) = span(&mut app, Role::ColumnHeader, "Name");
-    app.drag((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
+    app.drag_by((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
     let layouts: Vec<_> =
         sent().into_iter().filter(|command| matches!(command, Files::Layout(_))).collect();
     let Some(Files::Layout(last)) = layouts.last() else { panic!("a layout was asked for") };
@@ -529,7 +529,7 @@ fn typing_to_find_selects_the_row_whose_name_starts_with_the_letters() {
 fn a_table_the_app_keeps_the_layout_of_does_not_change_until_the_app_says_so() {
     let mut app = showing(Options { app_layout: true, ..Options::default() });
     let (left, width) = span(&mut app, Role::ColumnHeader, "Name");
-    app.drag((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
+    app.drag_by((f64::from(left + width) - 2.0, 10.0), Vector::new(-40.0, 0.0));
     let asked = sent().iter().filter(|command| matches!(command, Files::Layout(_))).count();
     assert!(asked > 0, "the app was asked");
     app.run(Files::Layout(ColumnLayout::new()));

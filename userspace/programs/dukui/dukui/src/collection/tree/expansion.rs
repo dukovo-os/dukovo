@@ -26,7 +26,7 @@ impl<T, C, K> TreeSource<T, C, K>
 where
     T: 'static,
     C: Commands,
-    K: Hash + Eq + Clone + Debug + 'static,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     /// The change that selects item `index` alone, when a selected item
     /// lies under it, which collapsing hides.
@@ -42,7 +42,7 @@ impl<T, C, K> Branches for TreeSource<T, C, K>
 where
     T: 'static,
     C: Commands,
-    K: Hash + Eq + Clone + Debug + 'static,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     fn place(&self, snapshot: &Snapshot, index: usize) -> Option<Place> {
         let held = Self::held(snapshot)?;

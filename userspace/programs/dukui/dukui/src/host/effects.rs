@@ -25,8 +25,10 @@ use super::WindowHost;
 use crate::Priority;
 use crate::access::{Action, Politeness};
 use crate::clipboard::{self, ClipboardData, DataKind, PasteError, Reading};
+use crate::key::ElementKey;
 use crate::log;
 use crate::pool::{self, BlockingKind};
+use crate::text::Text;
 use crate::widget::{Effect, Event};
 
 /// A paste being read, for the widget it goes back to.
@@ -36,6 +38,14 @@ pub(super) struct Paste {
     serial: u64,
     /// Where the blocking pool hands back what it read.
     read: Receiver<Result<ClipboardData, PasteError>>,
+}
+
+/// A page stack that showed another page (`Effect::FocusPage`).
+pub(super) struct PageShown {
+    stack: u64,
+    back: Option<ElementKey>,
+    content: usize,
+    title: Option<Text>,
 }
 
 impl<P: Platform> WindowHost<P> {
@@ -57,9 +67,9 @@ impl<P: Platform> WindowHost<P> {
                     Err(error) => log::debug(format_args!("a text control's paste: {error}")),
                 },
                 Effect::PrimarySelection(text) => self.offer_primary(text),
-                Effect::Announce(text) => {
+                Effect::Announce(text, politeness) => {
                     let words = self.tree.env().text(&text);
-                    self.tree.say(words, Politeness::Polite);
+                    self.tree.say(words, politeness);
                 }
                 Effect::Renamed(text) => self.renamed(serial, text),
                 Effect::Confirmed(yes) => self.answer_confirm(yes),
@@ -82,6 +92,9 @@ impl<P: Platform> WindowHost<P> {
                         self.tree.show_ring(true);
                     }
                 }
+                Effect::FocusPage { back, content, title } => {
+                    self.pages_due.push(PageShown { stack: serial, back, content, title });
+                }
                 Effect::ActivateChild(index) => {
                     if let Some(mut path) = self.tree.path_of_serial(serial) {
                         path.push(index);
@@ -96,8 +109,51 @@ impl<P: Platform> WindowHost<P> {
                     }
                 }
                 Effect::Retry(source) => self.shared.pictures.retry(&source),
+                Effect::ViewDue => self.runtime.rebuild_every_view(),
             }
         }
+    }
+
+    /// Moves the focus into the pages the stacks that showed another page
+    /// show, after the layout that placed their controls; the screen reader
+    /// hears the title of a page the focus did not land in.
+    pub(super) fn focus_pages(&mut self) {
+        for shown in std::mem::take(&mut self.pages_due) {
+            if !self.focus_page(shown.stack, shown.back.as_ref(), shown.content)
+                && let Some(title) = shown.title
+            {
+                let words = self.tree.env().text(&title);
+                self.tree.say(words, Politeness::Polite);
+            }
+        }
+    }
+
+    /// Moves the focus into the page a stack, the widget whose serial is
+    /// `stack`, now shows, when the focus was in the stack: back to the
+    /// widget that had it in the page keyed `back` as that page left, or
+    /// to the page's stop marked `.initial_focus()`, or to the first stop
+    /// of its content, else of its header. A stack the focus is not in
+    /// leaves it where it is. Returns whether the focus is in the page.
+    fn focus_page(&mut self, stack: u64, back: Option<&ElementKey>, content: usize) -> bool {
+        let Some(at) = self.tree.path_of_serial(stack) else { return false };
+        if !self.tree.focus().is_some_and(|focus| focus.starts_with(&at)) {
+            return false;
+        }
+        let held = back
+            .and_then(|key| self.tree.stashed_focus(stack, key))
+            .and_then(|serial| self.tree.path_of_serial(serial));
+        let mut page = at;
+        page.push(0);
+        let mut body = page.clone();
+        body.push(content);
+        let target = held
+            .or_else(|| self.tree.marked_within(&page))
+            .or_else(|| self.tree.stop_within(&body))
+            .or_else(|| self.tree.stop_within(&page));
+        if let Some(target) = target {
+            self.tree.set_focus(Some(target));
+        }
+        self.tree.focus().is_some_and(|focus| focus.starts_with(&page))
     }
 
     /// Reads `reading` on the blocking pool for the widget whose serial

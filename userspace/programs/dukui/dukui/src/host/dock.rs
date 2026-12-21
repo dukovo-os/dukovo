@@ -15,7 +15,9 @@
 //! when another is shown, and when the person does something that records
 //! or undoes a step. The bar is a region, one stop of F6's round (`region_f6`). A command that
 //! is `confirm` is held when a control sends it; yes sends it again as it
-//! was, no drops it. When a bar or a question looks wrong, compare
+//! was, no drops it. A drop's command held so tells the drag's source
+//! and the reader how the drag ended only once the person answers
+//! (`host/drag.rs`). When a bar or a question looks wrong, compare
 //! `Dock` with what `frame` stacks.
 
 use std::collections::VecDeque;
@@ -25,6 +27,7 @@ use std::time::Duration;
 use dukui_platform::Platform;
 
 use super::WindowHost;
+use super::drag::HeldDrop;
 use crate::Origin;
 use crate::access::Politeness;
 use crate::bar::{self, BASE, BarAsk};
@@ -71,6 +74,9 @@ struct Asked {
 pub(super) struct Held {
     pub(super) to: Address,
     pub(super) command: Box<dyn AnyCommand>,
+    /// The drop that sent it, whose source is told how its drag ended
+    /// once the person answers.
+    pub(super) drop: Option<HeldDrop>,
 }
 
 impl<P: Platform> WindowHost<P> {
@@ -229,7 +235,7 @@ impl<P: Platform> WindowHost<P> {
     /// has no control sends from, so none is run unasked.
     pub(super) fn send_to(&mut self, to: Address, command: Box<dyn AnyCommand>) {
         if command.attributes().confirm {
-            let held = Held { to, command: command.clone_command() };
+            let held = Held { to, command: command.clone_command(), drop: None };
             self.ask_confirm(held, &*command);
             return;
         }
@@ -237,7 +243,7 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// Sends `command` to `to` as the person's own and runs the batch.
-    fn send_to_confirmed(&mut self, to: Address, command: Box<dyn AnyCommand>) {
+    pub(super) fn send_to_confirmed(&mut self, to: Address, command: Box<dyn AnyCommand>) {
         self.runtime.send(to, command, Origin::Person);
         let ran = self.runtime.run_batch();
         self.show_view(ran);
@@ -270,10 +276,12 @@ impl<P: Platform> WindowHost<P> {
     pub(super) fn answer_confirm(&mut self, yes: bool) {
         let Some(asked) = self.dock.confirm.pop_front() else { return };
         self.shown_again();
-        if !yes {
-            return;
+        let Held { to, command, drop } = asked.held;
+        match drop {
+            Some(drop) => self.answer_drop(drop, yes, (to, command)),
+            None if yes => self.send_to_confirmed(to, command),
+            None => {}
         }
-        self.send_to_confirmed(asked.held.to, asked.held.command);
     }
 
     /// Shows the stack again with the dock as it is, and lays it out.

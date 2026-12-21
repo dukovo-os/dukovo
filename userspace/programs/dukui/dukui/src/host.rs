@@ -29,7 +29,9 @@
 //! window tree's places with its view; when frames come late, read the
 //! render thread's frame timeline beside `plan`.
 
+mod deferred;
 mod dock;
+mod drag;
 mod effects;
 mod emoji;
 mod input;
@@ -39,6 +41,8 @@ mod list_coast_tests;
 mod lists;
 mod look;
 mod menus;
+#[cfg(test)]
+mod motion_tests;
 mod palette;
 mod plan;
 mod popup;
@@ -51,6 +55,7 @@ mod surfaces;
 mod tests;
 mod text_input;
 mod tips;
+mod waits;
 
 use std::io;
 use std::mem;
@@ -85,6 +90,11 @@ use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
 use crate::{CommandState, DateTime};
 use plan::Planner;
+
+#[cfg(test)]
+pub(crate) use deferred::REBUILDS;
+#[cfg(feature = "testing")]
+pub(crate) use drag::START as DRAG_START;
 
 /// The size a window asks for when its app names none, in points.
 const DEFAULT_SIZE: Size = Size { width: 640, height: 480 };
@@ -159,12 +169,17 @@ pub(crate) struct WindowHost<P: Platform> {
     spots: (WindowId, dukui_platform::Spots),
     /// The pastes the widgets asked for that are still being read.
     pastes: Vec<effects::Paste>,
+    /// The drag under way, and the drops waiting for their data.
+    drag: drag::Drag,
     /// The bar at the window's foot and the question a `confirm` command
     /// asks.
     dock: dock::Dock,
     /// The focus is placed once the view next lays out: on the first stop
     /// when this is true, as the window first shows.
     focus_due: Option<bool>,
+    /// The page stacks that showed another page, which move the focus
+    /// into it once the view next lays out (`Effect::FocusPage`).
+    pages_due: Vec<effects::PageShown>,
     render: RenderThread,
     /// What the render thread reported, which the UI thread reads.
     reports: Arc<Mutex<Vec<Report>>>,
@@ -188,6 +203,10 @@ pub(crate) struct WindowHost<P: Platform> {
     /// built, by which `TestApp` times it.
     #[cfg(feature = "testing")]
     last_frame: Option<(Arc<Scene>, (u64, u64))>,
+    /// The animation clock a test sets, which element motions are drawn
+    /// at in place of the frames' clock.
+    #[cfg(feature = "testing")]
+    motion_clock: Option<u64>,
     /// The frames handed over, each with the window or surface it is of,
     /// while a test keeps them to hand to a render thread of its own.
     #[cfg(test)]
@@ -271,8 +290,10 @@ impl<P: Platform> WindowHost<P> {
             typing: text_input::Typing::default(),
             spots: (id, dukui_platform::Spots::default()),
             pastes: Vec::new(),
+            drag: drag::Drag::default(),
             dock: dock::Dock::default(),
             focus_due: None,
+            pages_due: Vec::new(),
             render,
             reports,
             planner: Planner::default(),
@@ -285,6 +306,8 @@ impl<P: Platform> WindowHost<P> {
             direction: None,
             #[cfg(feature = "testing")]
             last_frame: None,
+            #[cfg(feature = "testing")]
+            motion_clock: None,
             #[cfg(test)]
             handed: None,
             #[cfg(feature = "testing")]
@@ -332,13 +355,17 @@ impl<P: Platform> WindowHost<P> {
         let tipped = self.tip_now();
         let tip = self.tips_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
         let bar = self.bar_left();
+        let drag = self.drag_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
+        let widgets = self.widgets_due_in();
         let animation = self.shared.pictures.next_frame_in();
         let mut left = self.runtime.midnight_in();
         for sooner in frame
             .into_iter()
             .chain(slow_click)
             .chain(tip)
+            .chain(drag)
             .chain(bar)
+            .chain(widgets)
             .chain(animation)
             .chain(self.runtime.clipboard_expires_in())
         {
@@ -354,6 +381,11 @@ impl<P: Platform> WindowHost<P> {
     /// When the render thread found the window server gone, or failed.
     pub(crate) fn turn(&mut self) -> Result<(), PlatformError> {
         self.tree.set_time(self.runtime.time().since(self.started));
+        // A view this turn shows starts its changes from what shows now,
+        // not from the time of the last frame, which in an idle window may
+        // be long ago.
+        let woke = (self.clock)();
+        self.tree.set_motion_time(self.motion_time(woke));
         for event in self.platform.events() {
             self.handle(event);
         }
@@ -361,6 +393,7 @@ impl<P: Platform> WindowHost<P> {
         self.read_reports()?;
         if self.open {
             self.deliver_pastes();
+            self.deliver_drops();
             self.deliver_pictures();
             let ran = self.runtime.run_batch();
             self.show_view(ran);
@@ -371,11 +404,16 @@ impl<P: Platform> WindowHost<P> {
         self.rename_slow_clicks(now);
         let tipped = self.tip_now();
         self.tick_tips(tipped);
+        self.tick_drag(tipped);
+        self.tick_widgets();
         self.retire_bar();
         // A list or a scroll the render thread moves is followed at each
         // frame, which lays it out again where the motion has it.
         self.tree.follow_lists(now);
         self.tree.follow_scrolls(now);
+        // An element's motion drawn on the UI thread is drawn again at
+        // each frame until it arrives.
+        self.tree.set_motion_time(self.motion_time(now));
         self.plan_frame(now);
         if self.due.is_some_and(|due| due <= now) {
             self.draw(now);
@@ -491,6 +529,7 @@ impl<P: Platform> WindowHost<P> {
         {
             self.size = size;
             self.resized = true;
+            self.sync_window_class();
         }
         if scale != self.scale {
             self.scale = scale;
@@ -502,6 +541,7 @@ impl<P: Platform> WindowHost<P> {
         }
         if state.suspended != self.state.suspended {
             self.runtime.set_hidden(self.root, state.suspended);
+            self.tree.set_hidden(state.suspended);
         }
         self.state = state;
         self.render.note(Note::State(self.id, state, serial));
@@ -530,6 +570,7 @@ impl<P: Platform> WindowHost<P> {
         }
         env.set_command_states(answers(&self.states));
         self.tree.set_env(env);
+        self.sync_window_class();
         // The new environment has no access keys, and the labels they
         // come from may read differently in the person's languages.
         self.keys.access_due = true;
@@ -567,9 +608,13 @@ impl<P: Platform> WindowHost<P> {
     /// batch `ran` something, as nothing else changes their answers.
     fn show_view(&mut self, ran: bool) {
         self.show_rebuilt(ran);
-        self.reveal_rows();
+        // A list or a scroll `cx.reveal` and `cx.scroll_to` name may be one
+        // only the build of a deferred view after the layout makes: they
+        // wait for that layout, which this asks for.
+        if self.runtime.scrolls_asked(self.root) {
+            self.tree.relayout_at(&[]);
+        }
         self.edit_rows();
-        self.scroll_named();
         self.open_emoji_asks();
     }
 
@@ -601,7 +646,8 @@ impl<P: Platform> WindowHost<P> {
         self.states = Rc::new(states);
         self.tree.set_command_states(answers(&self.states));
         let framed = self.frame(&app);
-        let view = self.fill_lists(&framed, true);
+        let built = self.fill_deferred(&framed, false);
+        let view = self.fill_rows(&built, true);
         self.tree.show(&view);
         self.keys.access_due = true;
         let first = self.view.is_none();
@@ -628,13 +674,21 @@ impl<P: Platform> WindowHost<P> {
         let size = geometry::Size::new(logical(self.size.width), logical(self.size.height));
         self.find_in_lists();
         let mut relaid = self.tree.layout(size);
+        // Deferred views whose room changed their class are built again
+        // before their lists are filled; only a layout that ran gives one
+        // another room.
+        if relaid {
+            self.rebuild_deferred(size);
+        }
+        self.reveal_rows();
+        self.scroll_named();
         // Lists scrolled to rows they lack are filled and laid out again,
         // and the commands they send run, before the frame shows.
         for _ in 0..lists::REFILLS {
             if self.tree.lists_ask()
                 && let Some(view) = self.view.clone()
             {
-                let filled = self.fill_lists(&view, false);
+                let filled = self.fill_rows(&view, false);
                 self.tree.show(&filled);
                 self.view = Some(filled);
             }
@@ -649,6 +703,10 @@ impl<P: Platform> WindowHost<P> {
         // Menus that wait for the window's answer to their standard
         // commands, or for a component's method, get it.
         if self.answer_menus() {
+            relaid |= self.tree.layout(size);
+        }
+        // Fields that list suggestions get the component's method's answer.
+        if self.answer_suggestions() {
             relaid |= self.tree.layout(size);
         }
         // A surface a widget shows is laid out in the window to learn its
@@ -671,6 +729,8 @@ impl<P: Platform> WindowHost<P> {
         if let Some(first) = self.focus_due.take() {
             self.place_focus(first);
         }
+        // A page's controls take the focus once they are laid out.
+        self.focus_pages();
     }
 
     /// The window's size in device pixels, if a frame of it can be drawn:
@@ -692,7 +752,47 @@ impl<P: Platform> WindowHost<P> {
                 || self.configure.is_some()
                 || self.tree.needs_layout()
                 || self.tree.needs_paint()
-                || self.surfaces_due())
+                || self.surfaces_due()
+                || self.motion_runs())
+    }
+
+    /// The time the window's element motions are drawn for, from the
+    /// frames' clock at `now`: a test's animation clock in its place, while
+    /// a test sets one.
+    #[cfg_attr(
+        not(feature = "testing"),
+        expect(clippy::unused_self, reason = "a test's animation clock is a field of the host")
+    )]
+    fn motion_time(&self, now: u64) -> u64 {
+        #[cfg(feature = "testing")]
+        if let Some(time) = self.motion_clock {
+            return time;
+        }
+        now
+    }
+
+    /// Whether an element that moves at the window's top level is lifted
+    /// into a layer of its own, which the render thread moves: while the
+    /// render thread composes the window's layers, and not while a test's
+    /// animation clock draws motions flat.
+    fn lifting(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if self.motion_clock.is_some() {
+            return false;
+        }
+        self.layered
+    }
+
+    /// Whether an element's motion runs on its own, so the window draws
+    /// it at each refresh: a lifted element's layer the render thread
+    /// moves alone. A test's animation clock moves only when the test
+    /// moves it.
+    fn motion_runs(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if self.motion_clock.is_some() {
+            return false;
+        }
+        self.tree.moving()
     }
 
     /// Builds the window's frame, begun at `start`, and hands it to the
@@ -700,13 +800,19 @@ impl<P: Platform> WindowHost<P> {
     fn draw(&mut self, start: u64) {
         self.due = None;
         let Some((width, height)) = self.pixels() else { return };
+        // Each frame shows its motions at the time it is to show.
+        self.tree.set_motion_time(self.motion_time(self.planner.shows(start)));
         self.lay_out();
+        self.tree.set_layered(self.layered);
+        self.tree.set_lifting(self.lifting());
+        let scene = Arc::new(self.tree.paint());
+        // Taken after the paint, which counts where an element left the
+        // window's scene for a layer of its own or came back to it.
         let damaged = self.tree.take_damage();
         let scale = self.tree.env().device_scale();
         let damage = damaged.window().map(|rects| device_damage(&rects, scale));
-        self.tree.set_layered(self.layered);
-        let scene = Arc::new(self.tree.paint());
-        let changes = self.layering.changes(self.tree.take_scroll_layers());
+        let changes =
+            self.layering.changes(self.tree.take_scroll_layers(), self.tree.take_element_layers());
         let end = (self.clock)();
         #[cfg(feature = "testing")]
         {
@@ -763,6 +869,13 @@ impl<P: Platform> WindowHost<P> {
                 Report::Settled { frame, arrived, .. } => {
                     for arrived in arrived {
                         self.scroll_settled(arrived, frame);
+                        // An element's layer that arrived is painted flat
+                        // again in the frame that removes it.
+                        if let Some(serial) =
+                            self.layering.element_arrived(arrived.layer, arrived.property, frame)
+                        {
+                            self.tree.element_arrived(serial);
+                        }
                     }
                 }
                 Report::Wants(_, wanted) => {
@@ -827,7 +940,10 @@ impl<P: Platform> WindowHost<P> {
     /// hear of: the app's tasks, the pastes being read and the pictures
     /// being decoded.
     pub(crate) fn tasks_left(&self) -> usize {
-        self.runtime.tasks_left() + self.pastes_left() + self.shared.pictures.pending()
+        self.runtime.tasks_left()
+            + self.pastes_left()
+            + self.drag.waiting()
+            + self.shared.pictures.pending()
     }
 
     /// The app's runtime, which a test's `run` sends a command through.
@@ -862,6 +978,17 @@ impl<P: Platform> WindowHost<P> {
         self.open
     }
 
+    /// Draws the window's next frame with the lists' rows in it rather than
+    /// in layers of their own, which a test's picture shows, or back in
+    /// layers.
+    #[cfg(feature = "testing")]
+    pub(crate) fn draw_flat(&mut self, flat: bool) {
+        self.layered = !flat;
+        self.tree.repaint_window();
+        let now = (self.clock)();
+        self.draw(now);
+    }
+
     /// When the next frame starts to be built, if one is wanted.
     pub(crate) fn due(&self) -> Option<u64> {
         self.due
@@ -879,6 +1006,12 @@ impl<P: Platform> WindowHost<P> {
     #[cfg(test)]
     pub(crate) fn kept_frames(&mut self) -> Vec<(WindowId, Frame)> {
         self.handed.as_mut().map_or_else(Vec::new, std::mem::take)
+    }
+
+    /// Has element motions drawn at `time`, a test's animation clock in
+    /// nanoseconds, rather than at the frames' clock.
+    pub(crate) fn set_motion_clock(&mut self, time: u64) {
+        self.motion_clock = Some(time);
     }
 
     /// The scene of the last frame handed to the render thread.

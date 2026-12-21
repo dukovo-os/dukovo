@@ -38,6 +38,7 @@
 mod app;
 mod check;
 mod clipboard;
+mod drag;
 mod effects;
 mod emoji;
 mod found;
@@ -61,6 +62,8 @@ mod layout;
 mod locale_tests;
 #[cfg(test)]
 mod modal_tests;
+#[cfg(test)]
+mod motion_tests;
 mod notes;
 mod owner;
 mod pictures;
@@ -91,7 +94,7 @@ use std::sync::atomic::AtomicBool;
 pub use app::{TestApp, TestWindow};
 pub use dukui_text::Direction;
 pub use effects::{Effects, SpawnedTask};
-pub use found::Found;
+pub use found::{Found, Moving, MovingKind};
 pub use input::Modifiers;
 pub use keyboard::Layout;
 pub use layout::layout_of;

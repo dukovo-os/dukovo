@@ -52,14 +52,43 @@ impl WindowTree {
         found
     }
 
-    /// The edit commands the widget at `path` handles, each with whether
-    /// it can run now.
+    /// The standard commands the widgets at `path` and around it handle,
+    /// each with whether it can run now: the nearest offer of each, as a
+    /// list inside a page takes Back before the page stack (section 9.8).
     pub(crate) fn standards_at(
         &self,
         path: &[usize],
     ) -> Vec<(crate::Standard, crate::CommandState)> {
-        self.node(path)
-            .and_then(|node| node.state.as_ref())
-            .map_or_else(Vec::new, |widget| widget.standards())
+        let mut offered: Vec<(crate::Standard, crate::CommandState)> = Vec::new();
+        for depth in (0..=path.len()).rev() {
+            let Some(widget) = self.node(&path[..depth]).and_then(|node| node.state.as_ref())
+            else {
+                continue;
+            };
+            for (standard, state) in widget.standards() {
+                if !offered.iter().any(|(nearer, _)| *nearer == standard) {
+                    offered.push((standard, state));
+                }
+            }
+        }
+        offered
+    }
+
+    /// The path of the nearest widget at `path` or around it that handles
+    /// `standard`, which a key, a menu or the palette that reaches it
+    /// sends it to.
+    pub(crate) fn standard_offer(
+        &self,
+        path: &[usize],
+        standard: crate::Standard,
+    ) -> Option<Vec<usize>> {
+        (0..=path.len()).rev().map(|depth| &path[..depth]).find_map(|around| {
+            let widget = self.node(around)?.state.as_ref()?;
+            widget
+                .standards()
+                .iter()
+                .any(|(offered, _)| *offered == standard)
+                .then(|| around.to_vec())
+        })
     }
 }

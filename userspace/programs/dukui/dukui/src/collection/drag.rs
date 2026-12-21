@@ -1,0 +1,368 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Drag and drop in lists, tables, trees and grid lists (sections 16.4 and
+//! 13.1 of the design).
+//!
+//! A collection takes `.drag`, `.drop` and `.accepts` like any element,
+//! with the rows as their subject: `.drag`'s method is given the keys of
+//! the rows dragged (the selection when the pressed row is in it, else
+//! that row alone), and a drop's place is a [`Place`] the pointer's spot
+//! gives. Between two rows the place is `Before` the lower one, or the end
+//! of its section or the list below the last; where a collection drops on
+//! rows (a tree's, a grid's, and a list's that asks `.accepts`) the
+//! middle half of a row is `On` it, and an `.accepts` that refuses a drop
+//! onto that row is asked again about the place between rows the same
+//! point is nearest, as a file list takes a drop onto a folder row but
+//! not onto a file. The insertion line, 2 logical pixels tall, or the
+//! outline around a row or a cell is what the window draws for the
+//! place's highlight.
+//!
+//! The options are kept as the builder is written, with their types
+//! hidden, and become the element's drag modifiers when the builder is
+//! made an element. When a drop lands on the wrong row, compare the
+//! offered `Place` in the `.accepts` method with the row the pointer is
+//! over; the geometry is [`ListWidget::drop_spot`].
+
+use std::any::Any;
+use std::marker::PhantomData;
+use std::rc::Rc;
+
+use crate::Keys;
+use crate::Uses;
+use crate::drag::{
+    AcceptSource, DragData, DragSource, DropData, DropOffer, DropOperation, DropPlace, DropSpec,
+    accept_source,
+};
+use crate::element::Element;
+use crate::layout::{Point, Rect, Size};
+use crate::window_tree::DROP_LINE;
+use crate::window_tree::env::Direction;
+use crate::{Commands, Component};
+
+use super::entries::Entry;
+use super::widget::ListWidget;
+
+/// Where a drop at a point goes, by the items' indices (rows' indices in a
+/// grid, whose cells are items).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    /// Before the item.
+    Before(usize),
+    /// Onto the item.
+    On(usize),
+    /// At the end of the section.
+    EndOf(usize),
+    /// At the end of the list.
+    End,
+}
+
+/// A collection's drag and drop options, as its builder was given them.
+#[derive(Clone, Default)]
+pub(crate) struct Dragger {
+    source: Option<Rc<dyn DragSource>>,
+    drop: Option<DropSpec>,
+    accepts: Option<Rc<dyn AcceptSource>>,
+    /// The operations the collection supports as a target; all three
+    /// when not given.
+    operations: Option<Vec<DropOperation>>,
+}
+
+impl Dragger {
+    /// Drags the rows of the keys `method` is given.
+    pub(crate) fn drag<T, K>(&mut self, method: impl Fn(&T, &Keys<K>) -> DragData + 'static)
+    where
+        T: Component,
+        K: Clone + 'static,
+    {
+        self.source = Some(Rc::new(Rows { method, owner: PhantomData::<fn(&T, &K)> }));
+    }
+
+    /// Takes drops of `kinds`, which `make` turns into the command.
+    pub(crate) fn drop<T, G>(
+        &mut self,
+        kinds: &[crate::drag::DataKind],
+        make: impl Fn(DropData) -> G + 'static,
+    ) where
+        T: Component,
+        G: Commands,
+        T::Command: Uses<G>,
+    {
+        self.drop = Some(crate::drag::drop_spec::<T::Command, G>(kinds, make));
+    }
+
+    /// Asks `method` which operation a drop at a place performs, if any.
+    pub(crate) fn accepts<T: Component>(
+        &mut self,
+        method: impl Fn(&T, &DropOffer) -> Option<DropOperation> + 'static,
+    ) {
+        self.accepts = Some(accept_source(method));
+    }
+
+    /// The operations the collection supports as a target.
+    pub(crate) fn operations(&mut self, operations: &[DropOperation]) {
+        self.operations = Some(operations.to_vec());
+    }
+
+    /// Whether the rows are dragged.
+    pub(crate) fn drags(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// Whether `.accepts` decides where a drop goes, so a list offers it
+    /// the rows as well as the places between them.
+    pub(crate) fn asks(&self) -> bool {
+        self.accepts.is_some()
+    }
+
+    /// `element` with the options as its drag modifiers.
+    pub(crate) fn apply<C>(self, element: Element<C>) -> Element<C> {
+        if self.source.is_none() && self.drop.is_none() && self.accepts.is_none() {
+            return element;
+        }
+        crate::drag::dragging(element, |dragging| {
+            dragging.source = self.source;
+            dragging.drop = self.drop;
+            dragging.accepts = self.accepts;
+            dragging.operations = self.operations;
+        })
+    }
+}
+
+/// `.drag`'s method of the component `T`, given the keys of type `K`.
+struct Rows<T, K, F> {
+    method: F,
+    owner: PhantomData<fn(&T, &K)>,
+}
+
+impl<T, K, F> DragSource for Rows<T, K, F>
+where
+    T: Component,
+    K: Clone + 'static,
+    F: Fn(&T, &Keys<K>) -> DragData,
+{
+    fn owner_type(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+
+    fn build(&self, owner: &dyn Any, keys: Option<&dyn Any>) -> Option<Option<DragData>> {
+        let owner = owner.downcast_ref::<T>()?;
+        // A press on no row, as on a section's header or a scroll bar,
+        // carries nothing.
+        let Some(keys) = keys.and_then(|keys| keys.downcast_ref::<Keys<K>>()) else {
+            return Some(None);
+        };
+        let data = (self.method)(owner, keys);
+        Some(Some(data.counted_unless_given(keys.len())))
+    }
+}
+
+/// Where in a row a drop's pointer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Band {
+    Above,
+    Middle,
+    Below,
+}
+
+/// Which band of a row `y`, down the row of `height`, is in: halves where
+/// a drop lands only between rows, and quarters around the middle half
+/// where it lands on rows too.
+fn band(y: f64, height: f64, on_rows: bool) -> Band {
+    let edge = if on_rows { height / 4.0 } else { height / 2.0 };
+    if y < edge {
+        Band::Above
+    } else if y >= height - edge {
+        Band::Below
+    } else {
+        Band::Middle
+    }
+}
+
+impl ListWidget {
+    /// The width the rows take, which the scroll bar and the index leave.
+    fn rows_width(&self) -> f64 {
+        (self.viewport.width - self.track - self.index_room()).max(0.0)
+    }
+
+    /// Whether `x`, across the widget, is over its rows rather than the
+    /// scroll bar or the index.
+    fn over_rows(&self, x: f64) -> bool {
+        let room = self.rows_width();
+        match self.direction {
+            Direction::LeftToRight => (0.0..room).contains(&x),
+            Direction::RightToLeft => {
+                (self.viewport.width - room..self.viewport.width).contains(&x)
+            }
+        }
+    }
+
+    /// The item under `point`, and the row it is in, if a row is there
+    /// rather than a header, the scroll bar or the index.
+    fn item_under(&self, point: Point) -> Option<(usize, usize)> {
+        let snapshot = self.snapshot.as_ref()?;
+        if !self.over_rows(point.x) {
+            return None;
+        }
+        let Some(Entry::Item(row)) = self.entry_at(point.y) else { return None };
+        let cell = self.cell_at(point.x, self.viewport.width, self.direction);
+        Some((self.source.item_of(snapshot, row, cell), row))
+    }
+
+    /// The keys of the rows a drag from `point` takes: the selection when
+    /// the item at `point` is in it, else that item alone; none where no
+    /// row is. Asked once, when the drag starts.
+    pub(super) fn dragged_keys(&self, point: Point) -> Option<Rc<dyn Any>> {
+        let snapshot = self.snapshot.as_ref()?;
+        let (item, _) = self.item_under(point)?;
+        let mut indices = self.source.selected_indices(snapshot);
+        if indices.binary_search(&item).is_err() {
+            indices = vec![item];
+        }
+        self.source.keys_of(snapshot, &indices)
+    }
+
+    /// The path, from the widget, of the node a drag from `point` shows
+    /// under the pointer: the row's, or in a grid the cell's within its
+    /// row.
+    pub(super) fn dragged_part(&self, point: Point) -> Option<Vec<usize>> {
+        let snapshot = self.snapshot.as_ref()?;
+        let (item, row) = self.item_under(point)?;
+        let child = self.child_of(Entry::Item(row))?;
+        if self.source.columns() <= 1 {
+            return Some(vec![child]);
+        }
+        // A row's wrapper holds the row the source described, which holds
+        // a grid's cells.
+        let cell = item - self.source.item_of(snapshot, row, 0);
+        Some(vec![child, 0, cell])
+    }
+
+    /// Where a drop at `point` goes, and the spot of the row it is on.
+    pub(super) fn drop_place_at(&self, point: Point) -> Option<DropPlace> {
+        let snapshot = self.snapshot.as_ref()?;
+        let on_rows = self.source.drops_on_rows();
+        let (spot, highlight) = self.drop_spot(point, on_rows)?;
+        let place = self.source.place_of(snapshot, spot)?;
+        let spring = matches!(spot, Spot::On(item) if self.opens(item));
+        let between = match spot {
+            Spot::On(_) if self.source.columns() <= 1 => self
+                .drop_spot(point, false)
+                .and_then(|(spot, line)| Some((self.source.place_of(snapshot, spot)?, line))),
+            _ => None,
+        };
+        Some(DropPlace { place, highlight, spring, between })
+    }
+
+    /// Whether a rest on the item `item` opens it: a tree's collapsed
+    /// branch.
+    fn opens(&self, item: usize) -> bool {
+        let (Some(snapshot), Some(tree)) = (&self.snapshot, self.source.tree()) else {
+            return false;
+        };
+        tree.place(snapshot, item).and_then(|place| place.expanded) == Some(false)
+    }
+
+    /// Opens the item a drag rests on at `point`, if it is a collapsed
+    /// branch.
+    pub(super) fn open_dropped_on(&mut self, point: Point) -> bool {
+        let on_rows = self.source.drops_on_rows();
+        let Some((Spot::On(item), _)) = self.drop_spot(point, on_rows) else { return false };
+        if !self.opens(item) {
+            return false;
+        }
+        let (Some(snapshot), Some(tree)) = (&self.snapshot, self.source.tree()) else {
+            return false;
+        };
+        let expansion = tree.expand(snapshot, item, true);
+        self.outbox.extend(expansion.acts);
+        self.reread |= expansion.reread;
+        true
+    }
+
+    /// The spot a drop at `point` goes to and the rectangle drawn for it,
+    /// from the widget's corner: on the row in its middle half where
+    /// `on_rows`, else between rows.
+    pub(super) fn drop_spot(&self, point: Point, on_rows: bool) -> Option<(Spot, Rect)> {
+        let snapshot = self.snapshot.as_ref()?;
+        let width = self.rows_width();
+        let start = match self.direction {
+            Direction::LeftToRight => 0.0,
+            Direction::RightToLeft => self.viewport.width - width,
+        };
+        let line = |y: f64| {
+            let y = (y - DROP_LINE / 2.0).clamp(0.0, (self.viewport.height - DROP_LINE).max(0.0));
+            Rect::new(Point::new(start, y), Size::new(width, DROP_LINE))
+        };
+        let Some(entry) = self.entry_at(point.y) else {
+            let end = self.entries.total() - self.offset;
+            return Some((self.end_spot(), line(end.min(self.viewport.height))));
+        };
+        let at = self.entries.index_of(entry)?;
+        let top = self.entries.top(at) - self.offset;
+        let height = self.entries.height(at);
+        let Entry::Item(row) = entry else {
+            let Entry::Header(section) = entry else { return None };
+            let items = self.entries.section_items(section);
+            let spot =
+                if items.is_empty() { Spot::EndOf(section) } else { Spot::Before(items.start) };
+            return Some((spot, line(top + height)));
+        };
+        if self.source.columns() > 1 {
+            let cell = self.cell_at(point.x, self.viewport.width, self.direction);
+            return self.cell_spot(snapshot, (row, cell), (top, height), start, width);
+        }
+        match band(point.y - top, height, on_rows) {
+            Band::Above => Some((Spot::Before(row), line(top))),
+            Band::Below => Some((self.after(row), line(top + height))),
+            Band::Middle => {
+                let place = Rect::new(Point::new(start, top), Size::new(width, height));
+                Some((Spot::On(row), place))
+            }
+        }
+    }
+
+    /// The spot of the cell `cell` of the grid's row `row`, the one the
+    /// pointer is over, which the cell's outline is drawn around.
+    fn cell_spot(
+        &self,
+        snapshot: &super::source::Snapshot,
+        (row, cell): (usize, usize),
+        (top, height): (f64, f64),
+        start: f64,
+        width: f64,
+    ) -> Option<(Spot, Rect)> {
+        let columns = self.source.columns();
+        let first = self.source.item_of(snapshot, row, 0);
+        let item = self.source.item_of(snapshot, row, cell);
+        let cell = item - first;
+        let across = width / columns as f64;
+        let left = match self.direction {
+            Direction::LeftToRight => start + across * cell as f64,
+            Direction::RightToLeft => start + width - across * (cell + 1) as f64,
+        };
+        let place = Rect::new(Point::new(left, top), Size::new(across, height));
+        Some((Spot::On(item), place))
+    }
+
+    /// The spot just after the item `row`: before the next one in its
+    /// section, or the end of the section or of the list.
+    fn after(&self, row: usize) -> Spot {
+        match self.entries.section_of(row) {
+            Some(section) if row + 1 >= self.entries.section_items(section).end => {
+                Spot::EndOf(section)
+            }
+            None if row + 1 >= self.entries.items() => Spot::End,
+            _ => Spot::Before(row + 1),
+        }
+    }
+
+    /// The spot past the last row: the end of the last section, or of the
+    /// list.
+    fn end_spot(&self) -> Spot {
+        match self.entries.sections() {
+            0 => Spot::End,
+            sections => Spot::EndOf(sections - 1),
+        }
+    }
+}

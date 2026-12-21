@@ -28,6 +28,7 @@ use crate::standard::Standard;
 use crate::widget::{
     AccessCx, AnyWidget, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
 };
+use crate::window_tree::env::Direction;
 
 use super::entries::{Entries, Entry};
 use super::find::Find;
@@ -37,7 +38,7 @@ use super::marks::Marks;
 use super::rename::{Renaming, SlowClick};
 use super::reveal::Revealing;
 use super::row::RowKind;
-use super::source::{Folds, ListSource, Snapshot};
+use super::source::{Folds, Gesture, ListSource, Snapshot};
 use super::visible::Reports;
 
 /// How tall a row is taken to be before one is measured.
@@ -126,6 +127,12 @@ pub(crate) struct ListWidget {
     /// than keeping those it described, as a row's field opening or
     /// closing needs.
     pub(super) redescribe: bool,
+    /// Which way the list's region reads, as its last layout found it,
+    /// which a drop's place and a drag's rows follow.
+    pub(super) direction: Direction,
+    /// What a press on a selected row does to the selection when the
+    /// button lifts, unless a drag of the selection began meanwhile.
+    pub(super) narrows_to: Option<Gesture>,
 }
 
 impl ListWidget {
@@ -165,6 +172,8 @@ impl ListWidget {
             renaming: None,
             slow_click: None,
             redescribe: false,
+            direction: Direction::LeftToRight,
+            narrows_to: None,
         };
         widget.take(kind);
         widget.restate = widget.has_aids();
@@ -716,6 +725,22 @@ pub(crate) enum EntryKey {
 }
 
 impl AnyWidget for ListWidget {
+    fn drop_place(&self, point: Point) -> Option<crate::drag::DropPlace> {
+        self.drop_place_at(point)
+    }
+
+    fn drag_keys(&self, point: Point) -> Option<Rc<dyn Any>> {
+        self.dragged_keys(point)
+    }
+
+    fn drag_part(&self, point: Point) -> Option<Vec<usize>> {
+        self.dragged_part(point)
+    }
+
+    fn spring_open(&mut self, point: Point) -> bool {
+        self.open_dropped_on(point)
+    }
+
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<ListKind>() {
@@ -726,6 +751,7 @@ impl AnyWidget for ListWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        self.direction = cx.inherited.direction;
         let width = if room.max.width.is_finite() { room.max.width } else { room.min.width };
         if self.index.zoom.out {
             return self.layout_zoomed(cx, room);

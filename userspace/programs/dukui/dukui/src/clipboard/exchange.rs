@@ -29,7 +29,7 @@ use crate::{DateTime, Origin};
 const RECENT: Duration = Duration::from_secs(1);
 
 /// The most bytes a paste reads.
-const READ_MOST: u64 = 64 << 20;
+pub(super) const READ_MOST: u64 = 64 << 20;
 
 /// The IDs of the standard commands that paste.
 const PASTES: [&str; 2] = ["edit.paste", "edit.paste-as-text"];

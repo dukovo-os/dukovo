@@ -560,7 +560,8 @@ impl AnyWidget for ItemWidget {
             end += ARROW;
         }
         if let Some(hint) = &self.hint {
-            let x = from_start(bounds, direction, end, hint.size().width);
+            let far = (bounds.width() - end - hint.size().width).max(0.0);
+            let x = from_start(bounds, direction, far, hint.size().width);
             let top = bounds.top() + ((bounds.height() - hint.size().height) / 2.0).round();
             let muted = cx.color(Token::Muted);
             hint.paint(painter, Point::new(x, top), muted, Antialias::Gray);

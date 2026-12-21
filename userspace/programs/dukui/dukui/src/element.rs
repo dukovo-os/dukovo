@@ -32,6 +32,7 @@ use crate::key::ElementKey;
 use crate::layout::{Align, Anchor, Gap, Length, OverlayKind, Point, Transform, Vector};
 use crate::model::{Model, Shared};
 use crate::modifiers::{LayoutData, Modifiers};
+use crate::motion::{Motion, Transition};
 use crate::part::PartNode;
 use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
 use crate::widget::{AnyWidget, BuildCx};
@@ -109,6 +110,15 @@ pub(crate) trait ElementKind: Any {
     /// The command a control holds and sends when pressed, which a key of
     /// the command's shortcut runs while the control shows (section 9.8).
     fn command(&self) -> Option<&Act> {
+        None
+    }
+
+    /// For a widget that keeps children that leave its view, as a page
+    /// stack keeps the pages below the one shown: the keys of the children
+    /// whose nodes, widget state and all, wait out of the view to come
+    /// back. A child with another key that leaves is dropped, as is a kept
+    /// one once its key leaves this list.
+    fn keeps(&self) -> Option<&[ElementKey]> {
         None
     }
 
@@ -482,6 +492,23 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.opacity = Some(fraction.clamp(0.0, 1.0)))
     }
 
+    /// Moves changes to the element's place among its parent's content,
+    /// its size, opacity, offset, scale and rotation between one view and
+    /// the next with `motion` (section 19.2). A change part-way through
+    /// starts from where the element is, at the speed it moves.
+    fn animate(self, motion: Motion) -> Element<C> {
+        self.into_element().modified(|m| m.motion = Some(motion))
+    }
+
+    /// Brings the element in with `transition` when it shows for the first
+    /// time, after the window's first view, and takes it out with the
+    /// transition's leaving one when a view no longer has it. A leaving
+    /// element is drawn until its motion ends, but is gone at once from
+    /// the screen reader's tree and takes no input.
+    fn transition(self, transition: Transition) -> Element<C> {
+        self.into_element().modified(|m| m.transition = Some(transition))
+    }
+
     /// Moves, sizes and turns the element by `transform`, after its
     /// `.scale` and `.rotate`.
     fn transform(self, transform: Transform) -> Element<C> {
@@ -685,6 +712,71 @@ pub trait IntoElement<C>: Sized {
     /// moment, or a [`Menu`](crate::menu::Menu) the view built.
     fn context_menu<M>(self, menu: impl controls::menu::IntoMenuSource<C, M>) -> Element<C> {
         controls::menu::context_menu_of(self.into_element(), &menu.into_source())
+    }
+
+    /// Lets the person drag the element (section 16.4): `method`, a
+    /// method of the component, gives what the drag carries when it
+    /// starts, after a press on the element moves 4 logical pixels.
+    fn drag<T, F>(self, method: F) -> Element<C>
+    where
+        T: crate::Component<Command = C>,
+        F: Fn(&T) -> crate::drag::DragData + 'static,
+    {
+        crate::drag::drag(self.into_element(), method)
+    }
+
+    /// Takes drops of `kinds`: a drop that lands on the element sends
+    /// `make` with the data, served once, after the drop.
+    fn drop<G, F>(self, kinds: &[crate::drag::DataKind], make: F) -> Element<C>
+    where
+        G: Commands,
+        C: Uses<G>,
+        F: Fn(crate::drag::DropData) -> G + 'static,
+    {
+        crate::drag::drop_target(self.into_element(), kinds, make)
+    }
+
+    /// The operations a drop on the element supports; all three when not
+    /// given.
+    fn operations(self, operations: &[crate::drag::DropOperation]) -> Element<C> {
+        crate::drag::operations(self.into_element(), operations)
+    }
+
+    /// Asks `method`, a method of the component, while a drag is over the
+    /// element: it sees the kinds offered, the place, the proposed
+    /// operation and the modifiers, never the data, and answers with the
+    /// operation to perform there, or `None` for "not here".
+    fn accepts<T, F>(self, method: F) -> Element<C>
+    where
+        T: crate::Component<Command = C>,
+        F: Fn(&T, &crate::drag::DropOffer) -> Option<crate::drag::DropOperation> + 'static,
+    {
+        crate::drag::accepts(self.into_element(), method)
+    }
+
+    /// Draws `method`'s element at the pointer in place of the element
+    /// while it is dragged, at 80 percent opacity: `method` is a method of
+    /// the component, called when the drag starts.
+    fn drag_preview<T, F>(self, method: F) -> Element<C>
+    where
+        T: crate::Component<Command = C>,
+        F: Fn(&T) -> Element<C> + 'static,
+    {
+        crate::drag::preview(self.into_element(), method)
+    }
+
+    /// Sends `make`'s command when a drag rests over the element for the
+    /// system's spring time (700 ms, longer where the person's
+    /// accessibility settings lengthen timeouts), as a folder row or a tab
+    /// opens under a drag: a rest that ends sends nothing, and the command
+    /// is sent once for a rest.
+    fn spring_loaded<G, F>(self, make: F) -> Element<C>
+    where
+        G: Commands,
+        C: Uses<G>,
+        F: Fn() -> G + 'static,
+    {
+        crate::drag::spring_loaded(self.into_element(), make)
     }
 
     /// Asks for an icon in a color from the person's data, a

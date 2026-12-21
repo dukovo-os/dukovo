@@ -141,6 +141,7 @@ impl DesktopStyle {
 }
 
 /// What one window's widgets read.
+#[derive(Clone)]
 pub(crate) struct Env {
     /// The screen's device pixels a point.
     pub(crate) scale: f64,

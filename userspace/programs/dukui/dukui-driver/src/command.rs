@@ -23,6 +23,11 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// x and y.
 type Corner = (i32, i32);
 
+/// How far the pointer moves between two events of a drag, in logical
+/// pixels: more than the 4 that start a drag, so that the first move
+/// begins it.
+const DRAG_STEP: f64 = 8.0;
+
 /// How long the window server has to send a window's tree.
 const TREE_PATIENCE: Duration = Duration::from_secs(10);
 
@@ -121,6 +126,19 @@ pub enum Command {
     },
     /// Press and release a button.
     Click(Button),
+    /// Press a button and keep it down, where the pointer is.
+    Press(Button),
+    /// Let a button go, where the pointer is.
+    Release(Button),
+    /// Press on the middle of the first node of one role and name, move
+    /// to the middle of the first node of another in steps and release
+    /// there.
+    Drag {
+        /// The role and the name of the node the drag starts on.
+        from: (String, String),
+        /// The role and the name of the node it ends on.
+        to: (String, String),
+    },
     /// Turn a wheel by clicks.
     Scroll {
         /// The wheel.
@@ -195,6 +213,9 @@ impl Command {
                 y: number(y, "the pointer's y")?,
             }),
             ["click", rest @ ..] => click(rest),
+            ["press", rest @ ..] => held(rest, "press").map(Command::Press),
+            ["release", rest @ ..] => held(rest, "release").map(Command::Release),
+            ["drag", rest @ ..] => drag(rest),
             ["scroll", direction] => scroll(direction, "1"),
             ["scroll", direction, clicks] => scroll(direction, clicks),
             ["tell", name, line @ ..] if !line.is_empty() => {
@@ -220,6 +241,56 @@ fn click(words: &[&str]) -> Result<Command, String> {
         }
         target => click_on_node(Button::Left, target),
     }
+}
+
+/// The button `press` or `release` (`verb`) is given: the left one for
+/// none.
+fn held(words: &[&str], verb: &str) -> Result<Button, String> {
+    match words {
+        [] => Ok(Button::Left),
+        [button] => Button::named(button)
+            .ok_or_else(|| format!("`{button}` is not a button: left, right or middle")),
+        _ => Err(format!("`{verb}` takes a button or nothing")),
+    }
+}
+
+/// The drag `words`, which follow `drag`, ask for: a role and a name, the
+/// word `to`, and a role and a name. The first `to` after the first role
+/// ends the first name, so a name of the second node may hold the word.
+fn drag(words: &[&str]) -> Result<Command, String> {
+    let usage = || "`drag` needs a role and a name, `to`, and a role and a name".to_owned();
+    let Some(split) = words.iter().skip(2).position(|word| *word == "to").map(|at| at + 2) else {
+        return Err(usage());
+    };
+    let node = |words: &[&str]| match words {
+        [role, name @ ..] if !name.is_empty() => Some(((*role).to_owned(), name.join(" "))),
+        _ => None,
+    };
+    match (node(&words[..split]), node(&words[split + 1..])) {
+        (Some(from), Some(to)) => Ok(Command::Drag { from, to }),
+        _ => Err(usage()),
+    }
+}
+
+/// The places a pointer passes on a drag from `from` to `to`: steps of
+/// `DRAG_STEP` pixels along the line, then `to` itself. A drag shorter
+/// than a step has `to` alone.
+fn drag_path(from: (f64, f64), to: (f64, f64)) -> Vec<(f64, f64)> {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let length = dx.hypot(dy);
+    // The count is small and positive: a length is a few thousand pixels.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let steps = (length / DRAG_STEP).floor() as u32;
+    let mut path: Vec<(f64, f64)> = (1..=steps)
+        .map(|step| {
+            let along = f64::from(step) * DRAG_STEP / length;
+            (from.0 + dx * along, from.1 + dy * along)
+        })
+        .collect();
+    if path.last() != Some(&to) {
+        path.push(to);
+    }
+    path
 }
 
 /// The click with `button` on the node of the role and the name `target`
@@ -333,6 +404,13 @@ pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
         }
         Command::Pointer { x, y } => send(&mut connect()?, |input| input.pointer_to(x, y)),
         Command::Click(button) => send(&mut connect()?, |input| press_and_release(input, button)),
+        Command::Press(button) => {
+            send(&mut connect()?, |input| input.button(button.code().into(), true))
+        }
+        Command::Release(button) => {
+            send(&mut connect()?, |input| input.button(button.code().into(), false))
+        }
+        Command::Drag { from, to } => drag_between(&mut connect()?, &from, &to),
         Command::Scroll { axis, clicks } => {
             send(&mut connect()?, |input| input.scroll(axis, clicks))
         }
@@ -396,6 +474,37 @@ pub fn click_on(driver: &mut Driver, button: Button, role: &str, name: &str) -> 
     send(driver, |input| {
         input.pointer_to(f64::from(*left) + x, f64::from(*top) + y)?;
         press_and_release(input, button)
+    })
+}
+
+/// Presses on the middle of the first node of the role and name `from`
+/// gives, moves the pointer to the middle of the first node `to` gives
+/// and releases there.
+///
+/// # Errors
+///
+/// When a tree cannot be had, or no node matches either.
+pub fn drag_between(
+    driver: &mut Driver,
+    from: &(String, String),
+    to: &(String, String),
+) -> Result<(), String> {
+    let middle = |driver: &mut Driver, (role, name): &(String, String)| {
+        let found = found_in_windows(driver, role, name)?;
+        let Some(((left, top), first)) = found.first() else {
+            return Err(none_found(role, name));
+        };
+        let (x, y) = first.center();
+        Ok((f64::from(*left) + x, f64::from(*top) + y))
+    };
+    let start = middle(driver, from)?;
+    let end = middle(driver, to)?;
+    let left = Button::Left.code().into();
+    send(driver, |input| {
+        input.pointer_to(start.0, start.1)?;
+        input.button(left, true)?;
+        drag_path(start, end).into_iter().try_for_each(|(x, y)| input.pointer_to(x, y))?;
+        input.button(left, false)
     })
 }
 
@@ -555,6 +664,53 @@ mod tests {
         assert_eq!(parsed("click").unwrap(), Command::Click(Button::Left));
         assert_eq!(parsed("click middle").unwrap(), Command::Click(Button::Middle));
         assert!(parsed("click back").unwrap_err().contains("left, right or middle"));
+    }
+
+    #[test]
+    fn press_and_release_take_a_button_that_is_left_for_none() {
+        assert_eq!(parsed("press").unwrap(), Command::Press(Button::Left));
+        assert_eq!(parsed("press right").unwrap(), Command::Press(Button::Right));
+        assert_eq!(parsed("release").unwrap(), Command::Release(Button::Left));
+        assert_eq!(parsed("release middle").unwrap(), Command::Release(Button::Middle));
+        assert!(parsed("press back").unwrap_err().contains("left, right or middle"));
+        assert!(parsed("release left right").unwrap_err().contains("a button or nothing"));
+    }
+
+    #[test]
+    fn a_drag_names_two_nodes_around_the_word_to() {
+        let drag = Command::Drag {
+            from: ("label".into(), "Note".into()),
+            to: ("label".into(), "Shelf".into()),
+        };
+        assert_eq!(parsed("drag label Note to label Shelf").unwrap(), drag);
+        let long = Command::Drag {
+            from: ("button".into(), "Save as".into()),
+            to: ("label".into(), "Back to start".into()),
+        };
+        assert_eq!(parsed("drag button Save as to label Back to start").unwrap(), long);
+    }
+
+    #[test]
+    fn a_drag_without_both_nodes_is_refused() {
+        for line in [
+            "drag",
+            "drag label Note",
+            "drag label Note to",
+            "drag label Note to label",
+            "drag label to label Shelf",
+            "drag to label Shelf",
+        ] {
+            assert!(parsed(line).unwrap_err().contains("`drag` needs"), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_pointer_of_a_drag_moves_in_steps_of_eight_pixels_and_ends_on_the_target() {
+        let path = drag_path((0.0, 0.0), (20.0, 0.0));
+        assert_eq!(path, [(8.0, 0.0), (16.0, 0.0), (20.0, 0.0)]);
+        assert_eq!(drag_path((0.0, 0.0), (16.0, 0.0)), [(8.0, 0.0), (16.0, 0.0)]);
+        assert_eq!(drag_path((5.0, 5.0), (6.0, 5.0)), [(6.0, 5.0)]);
+        assert_eq!(drag_path((5.0, 5.0), (5.0, 5.0)), [(5.0, 5.0)]);
     }
 
     #[test]

@@ -1,0 +1,228 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Filling the window's deferred nodes (sections 11.7 and 11.9 of the
+//! design, `deferred.rs`).
+//!
+//! Before the window tree shows a view from the runtime, the host finds
+//! each deferred node in it and builds its child with the component whose
+//! view holds it, as its lists' rows are described: for the room the node
+//! had at the last layout, or the window's size on its first view. The
+//! lists in what it built are filled after it, and the deferred nodes in
+//! the rows those lists add are built in turn. After each layout that
+//! ran, a node whose source says its room now needs another build, or
+//! that was built for another idiom than the window's, is built again,
+//! shown and laid out before the frame is drawn, at most [`REBUILDS`]
+//! times a layout; a source that asks for more is a bug the log names by
+//! its component and the class it was built for, and the next layout
+//! builds it again.
+
+use std::any::Any;
+use std::rc::Rc;
+
+use dukui_platform::Platform;
+use dukui_render::geometry::Size;
+
+use crate::deferred::{Ask, DeferredKind, DeferredWidget, SizeClass};
+use crate::element::{Kind, Node};
+use crate::ids::InstanceId;
+use crate::log;
+
+use super::WindowHost;
+
+/// How many times one layout builds its deferred views again, as it fills
+/// its lists again at most `lists::REFILLS` times.
+pub(crate) const REBUILDS: usize = super::lists::REFILLS;
+
+impl<P: Platform> WindowHost<P> {
+    /// `view` with each deferred node that has no child yet built, as a
+    /// view from the runtime has them, and with each built one whose room
+    /// needs another build built again when `relaid`, after a layout.
+    pub(super) fn fill_deferred(&mut self, view: &Rc<Node>, relaid: bool) -> Rc<Node> {
+        let root = self.root;
+        self.fill_deferred_at(view, &mut Vec::new(), root, relaid)
+    }
+
+    /// `view` with each list in it filled, as `fill_lists` fills it, and
+    /// the deferred nodes in the rows the lists added built, as a
+    /// `responsive` row's or a `pages` in a table's cell.
+    pub(super) fn fill_rows(&mut self, view: &Rc<Node>, fresh: bool) -> Rc<Node> {
+        let filled = self.fill_lists(view, fresh);
+        self.fill_deferred(&filled, false)
+    }
+
+    fn fill_deferred_at(
+        &mut self,
+        node: &Rc<Node>,
+        path: &mut Vec<usize>,
+        owner: InstanceId,
+        relaid: bool,
+    ) -> Rc<Node> {
+        let owner = match &node.kind {
+            Kind::Part(part) => part.id,
+            _ => owner,
+        };
+        let node = match deferred_kind(node) {
+            Some(kind) => self.build_deferred(node, kind, path, owner, relaid),
+            None => Rc::clone(node),
+        };
+        let children: Vec<Rc<Node>> = node
+            .children
+            .iter()
+            .enumerate()
+            .map(|(index, child)| {
+                path.push(index);
+                let filled = self.fill_deferred_at(child, path, owner, relaid);
+                path.pop();
+                filled
+            })
+            .collect();
+        if children.iter().zip(&node.children).all(|(new, old)| Rc::ptr_eq(new, old)) {
+            return node;
+        }
+        Rc::new(Node { children, ..Node::clone(&node) })
+    }
+
+    /// The deferred node `node`, at `path`, with its child built if it
+    /// has none or, when `relaid`, if its source wants another build for
+    /// the room the last layout gave it.
+    fn build_deferred(
+        &mut self,
+        node: &Rc<Node>,
+        kind: &DeferredKind,
+        path: &[usize],
+        owner: InstanceId,
+        relaid: bool,
+    ) -> Rc<Node> {
+        let room = self.tree.widget_at::<DeferredWidget>(path).and_then(DeferredWidget::room);
+        let wanted = match (&kind.built, room) {
+            (None, _) => true,
+            (Some(built), Some(now)) => relaid && due(kind, built, now),
+            (Some(_), None) => false,
+        };
+        if !wanted {
+            return Rc::clone(node);
+        }
+        let window = self.logical_size();
+        let ask = Ask {
+            room,
+            window,
+            class: SizeClass::of(room.unwrap_or(window).width),
+            idiom: crate::system::window_idiom(),
+            serial: room.and_then(|_| self.tree.serial_at(path)),
+        };
+        let source = Rc::clone(&kind.source);
+        let child =
+            self.runtime.with_component(owner, |component| source.build(component, &ask)).flatten();
+        let Some(child) = child else {
+            log::bug(format_args!(
+                "a deferred view of {} is in the view of another component, which cannot build it",
+                kind.source.owner_type()
+            ));
+            return Rc::clone(node);
+        };
+        let filled = DeferredKind { source, built: Some(ask) };
+        Rc::new(Node {
+            kind: Kind::Widget(Rc::new(filled)),
+            children: vec![child],
+            ..Node::clone(node)
+        })
+    }
+
+    /// Builds again each deferred node whose room the layout changed so
+    /// its source wants another build, or whose idiom changed, and shows
+    /// and lays out what they built at `size`, before the frame is drawn.
+    /// Returns whether the window was laid out again.
+    pub(super) fn rebuild_deferred(&mut self, size: Size) -> bool {
+        let mut relaid = false;
+        for _ in 0..REBUILDS {
+            if self.restless_deferred().is_none() {
+                return relaid;
+            }
+            let Some(view) = self.view.clone() else { return relaid };
+            let rebuilt = self.fill_deferred(&view, true);
+            // A list in what was built may stand where another list stood,
+            // so every list reads its items again.
+            let filled = self.fill_rows(&rebuilt, true);
+            self.tree.show(&filled);
+            self.view = Some(filled);
+            // The focus follows its widget to the place the new build gave
+            // it, and access keys go to the buttons it shows.
+            self.focus_due.get_or_insert(false);
+            self.keys.access_due = true;
+            relaid |= self.tree.layout(size);
+        }
+        if let Some((owner, class)) = self.restless_deferred() {
+            log::bug(format_args!(
+                "a deferred view of {owner}, last built for a {class:?} room, asked to be built \
+                 again after {REBUILDS} builds in one layout; its source's `rebuild` should \
+                 settle on the room it was built for"
+            ));
+        }
+        relaid
+    }
+
+    /// The type of the component whose view holds the first deferred node
+    /// of the view shown that wants another build, and the class it was
+    /// built for, as the bug line names them: the component's, as a split's
+    /// compact pane is built by none of the app's own methods.
+    fn restless_deferred(&self) -> Option<(&'static str, SizeClass)> {
+        fn find<P: Platform>(
+            host: &WindowHost<P>,
+            node: &Node,
+            path: &mut Vec<usize>,
+            owner: InstanceId,
+        ) -> Option<(&'static str, SizeClass)> {
+            let owner = match &node.kind {
+                Kind::Part(part) => part.id,
+                _ => owner,
+            };
+            if let Some(kind) = deferred_kind(node)
+                && let Some(built) = &kind.built
+                && let Some(now) =
+                    host.tree.widget_at::<DeferredWidget>(path).and_then(DeferredWidget::room)
+                && due(kind, built, now)
+            {
+                return Some((host.runtime.component_type(owner), built.class));
+            }
+            node.children.iter().enumerate().find_map(|(index, child)| {
+                path.push(index);
+                let found = find(host, child, path, owner);
+                path.pop();
+                found
+            })
+        }
+        find(self, self.view.as_deref()?, &mut Vec::new(), self.root)
+    }
+
+    /// Tells the views of this thread the window's size class and the
+    /// idiom, and has every view built again when either changed, as a
+    /// view that read `system::size_class()` or `system::idiom()` needs.
+    pub(super) fn sync_window_class(&mut self) {
+        let class = SizeClass::of(self.logical_size().width);
+        if crate::system::set_window(class, crate::system::chosen_idiom()) {
+            self.runtime.rebuild_every_view();
+        }
+    }
+
+    /// The window's size in logical pixels, which the window's first
+    /// layout gives its content.
+    pub(super) fn logical_size(&self) -> Size {
+        let text_size = self.tree.env().text_size;
+        let logical = |points: u32| f64::from(points) / text_size;
+        Size::new(logical(self.size.width), logical(self.size.height))
+    }
+}
+
+/// Whether a deferred node built for `built` wants another build in a room
+/// of `now`: its source says so, or the window's idiom changed.
+fn due(kind: &DeferredKind, built: &Ask, now: Size) -> bool {
+    built.idiom != crate::system::window_idiom() || kind.source.rebuild(built, now)
+}
+
+/// `node`'s kind, when it is a deferred node.
+fn deferred_kind(node: &Node) -> Option<&DeferredKind> {
+    let Kind::Widget(kind) = &node.kind else { return None };
+    let kind: &dyn Any = kind.as_ref();
+    kind.downcast_ref::<DeferredKind>()
+}

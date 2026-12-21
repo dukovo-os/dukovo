@@ -308,15 +308,21 @@ impl ComboWidget {
 
     fn rows(&self, light: &Light) -> Vec<Row> {
         if self.words.is_empty() {
-            return vec![Row { words: self.nothing.clone(), lit: false, held: false }];
+            return vec![Row { words: self.nothing.clone(), icon: None, lit: false, held: false }];
         }
         (light.top..self.words.len().min(light.top + ROWS))
             .map(|at| Row {
                 words: self.words[at].clone(),
+                icon: None,
                 lit: at == light.at,
                 held: self.kind.chosen == Some(at),
             })
             .collect()
+    }
+
+    /// What the list says of how many choices it holds.
+    fn how_many(&self) -> Text {
+        Text::message("dukui-choice-count").arg("count", self.words.len())
     }
 
     /// The face of the arrow's cell, as a button of a strip beside the
@@ -420,7 +426,7 @@ impl AnyWidget for ComboWidget {
             (Edge::BottomLeft, Edge::BottomRight)
         };
         Some(Surface {
-            content: list(self.name.clone(), self.words.len(), rows, self.across),
+            content: list(self.name.clone(), self.how_many(), rows, self.across),
             version: self.version,
             kind: SurfaceKind::Popup {
                 anchor: None,
@@ -507,7 +513,7 @@ impl AnyWidget for ComboWidget {
 
 /// The arrow that says the box opens: a small triangle in the middle of
 /// its cell, in the text's color while the pointer is over it.
-fn paint_arrow(cx: &PaintCx<'_>, painter: &mut Painter<'_>, cell: Rect, hot: bool) {
+pub(crate) fn paint_arrow(cx: &PaintCx<'_>, painter: &mut Painter<'_>, cell: Rect, hot: bool) {
     let center = cell.center();
     let mut arrow = Path::new();
     arrow.move_to(Point::new(center.x - 3.5, center.y - 1.5));
