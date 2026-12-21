@@ -32,7 +32,7 @@ use crate::log;
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 /// Room between what a badge follows and the badge.
@@ -137,7 +137,7 @@ impl ElementKind for BadgedKind {
         "badge"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(BadgedWidget { kind: self.clone(), badge: None })
     }
 }
@@ -148,7 +148,7 @@ struct BadgedWidget {
     badge: Option<Arc<Laid>>,
 }
 
-impl Widget for BadgedWidget {
+impl AnyWidget for BadgedWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<BadgedKind>()

@@ -127,6 +127,41 @@ impl WindowTree {
         Some(Moved { from, to: path, chooses: false })
     }
 
+    /// The window's regions that F6 goes round, in view order, each with
+    /// the stop the focus lands on: the widgets that answer `region()`
+    /// and hold a stop. Surfaces have none.
+    pub(crate) fn regions(&self) -> Vec<(Vec<usize>, Vec<usize>)> {
+        fn walk(node: &Retained, path: &mut Vec<usize>, found: &mut Vec<Vec<usize>>) {
+            if !node.laid.placed {
+                return;
+            }
+            if node.state.as_ref().is_some_and(|widget| widget.region()) {
+                found.push(path.clone());
+            }
+            for (index, child) in node.children.iter().enumerate() {
+                path.push(index);
+                walk(child, path, found);
+                path.pop();
+            }
+        }
+        let Some(root) = &self.root else { return Vec::new() };
+        let mut wholes = Vec::new();
+        walk(root, &mut Vec::new(), &mut wholes);
+        let stops = self.stops();
+        wholes
+            .into_iter()
+            .filter(|whole| {
+                whole
+                    .first()
+                    .is_none_or(|first| self.surfaces_from.is_none_or(|from| *first < from))
+            })
+            .filter_map(|whole| {
+                let landing = stops.iter().find(|stop| stop.whole.starts_with(&whole))?;
+                Some((whole, landing.landing.clone()))
+            })
+            .collect()
+    }
+
     /// Moves the focus one `step`. Tab and Shift+Tab go round the window's
     /// stops; an arrow moves among the items of the group the focus is in,
     /// and stops at either end. None when the focus did not move.
@@ -233,6 +268,13 @@ impl WindowTree {
         let mut stops = Vec::new();
         let Some(root) = &self.root else { return stops };
         gather(root, &mut Vec::new(), &self.focus.remembered, &mut stops);
+        // A surface's stops are its own: Tab goes round the surface that
+        // has the focus, and the window's round passes its surfaces by.
+        if let Some(first) = self.surfaces_from {
+            let surface_of = |path: &[usize]| path.first().copied().filter(|index| *index >= first);
+            let within = self.focus.path.as_deref().and_then(surface_of);
+            stops.retain(|stop| surface_of(&stop.whole) == within);
+        }
         stops
     }
 
@@ -368,7 +410,7 @@ fn selected(node: &Retained) -> bool {
 /// group's.
 fn items_of(root: &Retained, group: &[usize]) -> Vec<Vec<usize>> {
     let mut items = Vec::new();
-    let Some(node) = node_at(root, group) else { return items };
+    let Some(node) = placed_at(root, group) else { return items };
     let mut path = group.to_vec();
     for (index, child) in node.children.iter().enumerate() {
         path.push(index);
@@ -406,6 +448,16 @@ fn group_above(root: &Retained, path: &[usize]) -> Option<Vec<usize>> {
     found
 }
 
+/// The node at `path`, if the last layout placed it and every node above
+/// it: what a loading placeholder unplaces keeps its own marks.
+fn placed_at<'a>(root: &'a Retained, path: &[usize]) -> Option<&'a Retained> {
+    let mut node = root;
+    for &index in path {
+        node = node.children.get(index).filter(|child| child.laid.placed)?;
+    }
+    Some(node)
+}
+
 pub(crate) fn node_at<'a>(root: &'a Retained, path: &[usize]) -> Option<&'a Retained> {
     let mut node = root;
     for &index in path {
@@ -414,11 +466,17 @@ pub(crate) fn node_at<'a>(root: &'a Retained, path: &[usize]) -> Option<&'a Reta
     Some(node)
 }
 
-/// The path under `node` of the node whose serial is `serial`, if it was
-/// placed by the last layout.
+/// The path under `node` of the node whose serial is `serial`, if the last
+/// layout placed it and every node above it. A node keeps its own mark
+/// when its parent unplaces it after laying it out, as a loading
+/// placeholder does, so an unplaced node ends the search for its whole
+/// subtree.
 pub(super) fn find_serial(node: &Retained, serial: u64) -> Option<Vec<usize>> {
+    if !node.laid.placed {
+        return None;
+    }
     if node.serial == serial {
-        return node.laid.placed.then(Vec::new);
+        return Some(Vec::new());
     }
     for (index, child) in node.children.iter().enumerate() {
         if let Some(mut path) = find_serial(child, serial) {
@@ -461,7 +519,7 @@ fn taking_place(root: &Retained, old: &[usize]) -> Option<Vec<usize>> {
     // siblings after it, then those before it, then the level above.
     for depth in (1..=old.len()).rev() {
         let parent = &old[..depth - 1];
-        let Some(holder) = node_at(root, parent) else { continue };
+        let Some(holder) = placed_at(root, parent) else { continue };
         let index = old[depth - 1];
         let mut after = Vec::new();
         let mut before = Vec::new();

@@ -6,7 +6,7 @@
 //! known, and a small ring for a row or a button (section 12).
 //!
 //! A busy bar's shine and a ring's arc are motions for the render thread
-//! (`Widget::loops`), meant to run when the person reduces motion too,
+//! (`AnyWidget::loops`), meant to run when the person reduces motion too,
 //! since they show that work is going on. Nothing moves them yet
 //! (docs/deferred.md), so they are drawn at the start of their round,
 //! which is also what a golden image shows.
@@ -27,8 +27,8 @@ use crate::access::{self, Role, State};
 use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, Loop, PaintCx, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, Loop, PaintCx,
+    UpdateCx,
 };
 
 /// How wide a bar is when its parent does not say: the spec's 150 px
@@ -87,12 +87,12 @@ impl ElementKind for Bar {
         "progress"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(self.clone())
     }
 }
 
-impl Widget for Bar {
+impl AnyWidget for Bar {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(next) = element.downcast_ref::<Bar>() else { return };
@@ -145,6 +145,7 @@ impl Widget for Bar {
                 from: bounds.left() - Bar::sweep(bounds).width(),
                 to: bounds.right(),
                 period: SWEEP,
+                while_reduced: true,
             }],
             Shows::Ring => vec![Loop {
                 part: bounds,
@@ -152,6 +153,7 @@ impl Widget for Bar {
                 from: 0.0,
                 to: std::f64::consts::TAU,
                 period: TURN,
+                while_reduced: true,
             }],
         }
     }
@@ -187,7 +189,7 @@ fn inside(cx: &PaintCx<'_>, bounds: Rect) -> RoundedRect {
 }
 
 /// The track: its ground, its inner shade and its border.
-fn paint_track(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+pub(super) fn paint_track(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
     let radius = cx.token_size("corner.field");
     let outline = RoundedRect::new(bounds, radius);
     painter.fill(&outline, cx.color_named("progress.track"));

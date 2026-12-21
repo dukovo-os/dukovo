@@ -302,7 +302,7 @@ fn button(
 
     let strokes: &[Stroke] = match (button, layout.shape) {
         (Button::Minimize, _) => &MINIMIZE,
-        (Button::Maximize, Shape::Normal) => &MAXIMIZE,
+        (Button::Maximize, Shape::Normal | Shape::Attached) => &MAXIMIZE,
         (Button::Maximize, Shape::Maximized | Shape::Full) => &RESTORE,
         (Button::Close, _) => &CLOSE,
     };
@@ -612,7 +612,7 @@ fn whole(
     canvas: &mut Canvas<'_>,
 ) {
     canvas.clear();
-    if layout.shape == Shape::Full {
+    if !layout.shape.framed() {
         return;
     }
     match &theme.pane {

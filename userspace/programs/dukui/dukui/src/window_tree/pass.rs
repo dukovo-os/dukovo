@@ -74,6 +74,9 @@ pub(crate) struct Laid {
     measured: Vec<(Constraints, Measure)>,
     /// The constraints its parent's running layout asked it under.
     asked: Vec<Constraints>,
+    /// The size the last measure in pass `pass` gave it, which a custom
+    /// widget's `place_child` places it at.
+    latest: Option<Size>,
     /// The constraints its subtree is arranged for, and its answer.
     pub(crate) arranged: Option<(Constraints, Measure)>,
     /// The size its widget chose, before a quarter turn.
@@ -106,6 +109,7 @@ pub(crate) fn measure(
         node.laid.pass = pass.number;
         node.laid.measured.clear();
         node.laid.asked.clear();
+        node.laid.latest = None;
     }
     if !node.laid.asked.contains(&room) {
         if node.laid.asked.len() == 2 {
@@ -118,6 +122,7 @@ pub(crate) fn measure(
         node.laid.asked.push(room);
     }
     if let Some((_, measure)) = node.laid.measured.iter().find(|(asked, _)| *asked == room) {
+        node.laid.latest = Some(measure.size);
         return *measure;
     }
     let measure = match node.laid.arranged {
@@ -125,7 +130,18 @@ pub(crate) fn measure(
         Some(_) | None => lay_out(pass, node, room, around),
     };
     node.laid.measured.push((room, measure));
+    node.laid.latest = Some(measure.size);
     measure
+}
+
+/// The size the last measure of `node` in `pass` gave it, if it was
+/// measured in that pass.
+#[cfg_attr(
+    not(feature = "unstable-widget-api"),
+    expect(dead_code, reason = "a custom widget's `place_child` is its one caller")
+)]
+pub(crate) fn last_measured(pass: &Pass<'_>, node: &Retained) -> Option<Size> {
+    node.laid.latest.filter(|_| node.laid.pass == pass.number)
 }
 
 /// Places child `node` at `origin` at `size`, laying it out again for the
@@ -186,10 +202,11 @@ pub(crate) fn lay_out(
         child.laid.placed = false;
         child.laid.asked.clear();
     }
-    let Retained { state, children, laid, .. } = node;
+    let Retained { state, children, laid, serial, .. } = node;
     let widget = state.as_mut().expect("the window tree builds every node before laying it out");
     let mut cx = LayoutCx {
         pass,
+        serial: *serial,
         children,
         inherited: inside,
         modifiers: &modifiers,

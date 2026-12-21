@@ -34,8 +34,8 @@ use crate::layout::Space;
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
+    UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 
@@ -144,7 +144,7 @@ impl ElementKind for GroupKind {
         Some(&self.shown)
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(GroupWidget::new(self.clone(), cx.env))
     }
 }
@@ -206,7 +206,7 @@ impl GroupWidget {
     }
 }
 
-impl Widget for GroupWidget {
+impl AnyWidget for GroupWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<GroupKind>() else { return };
@@ -280,7 +280,7 @@ impl ElementKind for ItemKind {
         "choice item"
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ItemWidget::new(self.clone(), cx.env))
     }
 }
@@ -385,7 +385,7 @@ impl ItemWidget {
     }
 }
 
-impl Widget for ItemWidget {
+impl AnyWidget for ItemWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ItemKind>() else { return };

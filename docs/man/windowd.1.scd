@@ -57,6 +57,8 @@ windowd offers these Wayland globals:
    XRGB8888.
 |  *xdg_wm_base*
 :  Windows (toplevels) and popups.
+|  *xdg_wm_dialog_v1*
+:  A window that is a modal dialog of its parent (*DIALOGS*).
 |  *wl_seat*
 :  One seat, *seat0*, with every keyboard and every pointer of the
    machine.
@@ -167,11 +169,43 @@ or minimized, and, with a button it was told of still held, to be moved
 or resized by the pointer or shown its menu, and to fill a whole
 screen (*FULL SCREEN*).
 
-A popup shows where its program asked. One that asks for the keys and
-the pointer, as a menu does, has them until a button is pressed
-outside its program's windows, another window is given the keyboard,
-or a key of the desktop's own is pressed; the press that ended it then
-does what it would have done.
+A popup shows where its program asked, on the screen most of its
+window is on: one that would reach past that screen's edge is flipped
+to the other side of what it is anchored to, slid along the edge, or
+made smaller, as far as its positioner lets it
+(*xdg_positioner.set_constraint_adjustment*), the same when the program
+asks for it to be placed again (*xdg_popup.reposition*). One that asks
+for the keys and the pointer, as a menu does, has them until a button
+is pressed outside its program's windows, another window is given the
+keyboard, or a key of the desktop's own is pressed; the press that
+ended it then does what it would have done.
+
+# DIALOGS
+
+A window whose program names another of its windows its parent
+(*xdg_toplevel.set_parent*) is a dialog of that window. It first shows
+over the middle of its parent, and stays in front of it: it comes
+forward with the parent, moves as far as the parent when the person
+moves the parent, and is minimized and shown again with it. A dialog
+shows on its parent's desktop. A dialog whose parent goes is a dialog
+of the window its parent was a dialog of.
+
+A dialog that its program says is modal (*xdg_dialog_v1.set_modal*)
+and that has a parent is attached to the parent. It has no frame of
+windowd's: it lies under the parent's title bar, in the middle of the
+parent's width, as much of it on the parent's screen as fits, and goes
+where the parent does. It is not maximized, made full screen, snapped
+or resized by the desktop; a request to move it moves the parent, and
+the keys that move, snap, maximize or send a window to another desktop
+or screen act on the parent when the dialog has the keys. While
+it shows, the parent's content is dimmed, or hatched in black and
+white stripes in high contrast, and hears neither the pointer nor the
+keys: a press on the parent brings the dialog forward with the keys,
+and the parent's frame moves, minimizes and closes it as before. The
+parent has the keys again when the dialog goes. A modal dialog may
+have a modal dialog of its own, which holds both. windowd's own keys,
+the secure key and every other window, the same program's too, work as
+ever. A modal dialog that loses its parent is a window with a frame.
 
 A program that breaks a protocol's rule is disconnected, as the
 protocol says. One that makes the memory of a picture it gave shorter

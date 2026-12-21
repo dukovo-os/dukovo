@@ -34,7 +34,7 @@ use crate::model::{Model, Shared};
 use crate::modifiers::{LayoutData, Modifiers};
 use crate::part::PartNode;
 use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
-use crate::widget::{BuildCx, Widget};
+use crate::widget::{AnyWidget, BuildCx};
 use crate::{Commands, Text, Uses};
 
 /// A description of part of the screen, for a component whose commands are
@@ -92,6 +92,20 @@ pub(crate) trait ElementKind: Any {
         None
     }
 
+    /// The words a text shows, for the reader of a hover card that holds
+    /// them: its other kinds give none.
+    fn words(&self) -> Option<&Text> {
+        None
+    }
+
+    /// The tooltip it shows when the view gives it none, which its widget's
+    /// node already says to the reader: a meter's says what its color
+    /// means, and a failed picture's Retry button why it failed. Its other
+    /// kinds have none.
+    fn tooltip(&self) -> Option<Text> {
+        None
+    }
+
     /// The command a control holds and sends when pressed, which a key of
     /// the command's shortcut runs while the control shows (section 9.8).
     fn command(&self) -> Option<&Act> {
@@ -99,7 +113,7 @@ pub(crate) trait ElementKind: Any {
     }
 
     /// Makes the widget the first time an element of this kind shows.
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget>;
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget>;
 }
 
 /// A command held in a view, with where it goes.
@@ -203,6 +217,27 @@ impl<C> Element<C> {
         Rc::make_mut(&mut self.node)
     }
 
+    /// A node of `kind` around this element that takes over everything
+    /// that places the element in its parent (its key, name, offers,
+    /// models and modifiers), so the parent lays out, finds and offers the
+    /// wrapper as it did the element; the element is the wrapper's one
+    /// child.
+    pub(crate) fn wrapped_in(mut self, kind: Kind) -> Element<C> {
+        let inner = self.node_mut();
+        let mut outer = Node {
+            kind,
+            key: inner.key.take(),
+            name: inner.name.take(),
+            offers: std::mem::take(&mut inner.offers),
+            models: std::mem::take(&mut inner.models),
+            modifiers: std::mem::take(&mut inner.modifiers),
+            children: Vec::new(),
+            from_iterator: false,
+        };
+        outer.children.push(self.node);
+        Element::from_node(outer)
+    }
+
     /// The element with `change` made to its modifiers.
     pub(crate) fn modified(mut self, change: impl FnOnce(&mut Modifiers)) -> Element<C> {
         change(Rc::make_mut(&mut self.node_mut().modifiers));
@@ -274,6 +309,15 @@ pub trait IntoElement<C>: Sized {
         let mut element = self.into_element();
         element.node_mut().name = Some(ElementKey::new(name));
         element
+    }
+
+    /// Shows `dialog` over the window while it is `Some`, as a surface of
+    /// its own attached to the window (section 20.3): the window behind it
+    /// takes no input, the focus moves into the dialog and comes back when
+    /// it closes. Escape and the dialog's close button send its
+    /// `on_cancel` command.
+    fn dialog(self, dialog: Option<crate::Dialog<C>>) -> Element<C> {
+        crate::dialog::attach(self.into_element(), dialog)
     }
 
     /// Offers `command` while this element shows, for the shortcut, menu
@@ -506,6 +550,88 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.description = Some(description))
     }
 
+    /// Shows `text` in a tooltip after the pointer rests on the element,
+    /// and when the keyboard's focus reaches it; the screen reader reads it
+    /// as the element's description. A control placed with a command shows
+    /// the command's own tooltip, or its label and shortcut, with no call,
+    /// and a meter with thresholds what its color means.
+    fn tooltip(self, text: impl Into<Text>) -> Element<C> {
+        let text = text.into();
+        self.into_element().modified(|m| m.tooltip = Some(text))
+    }
+
+    /// Shows a small panel anchored to the element while `open` is true,
+    /// built by `content` only then, and sends `make(false)` when the
+    /// person dismisses it with Escape or a press outside. `.placement`
+    /// and `.arrow` come after it.
+    ///
+    /// A component passes its method as `|| self.content()`: an element's
+    /// modifier holds no `&Self`.
+    fn popover<G: Commands>(
+        self,
+        open: bool,
+        make: impl Fn(bool) -> G,
+        content: impl FnOnce() -> Element<C>,
+    ) -> Element<C>
+    where
+        C: Uses<G>,
+    {
+        let popover = open.then(|| {
+            let dismiss = Act::new(Rc::new(make(false)), C::route());
+            crate::popover::Popover::new(content().node, dismiss)
+        });
+        self.into_element().modified(|m| m.popover = popover)
+    }
+
+    /// Says which side of its element the popover before it prefers; it
+    /// opens below by default.
+    fn placement(self, edge: crate::widget::Edge) -> Element<C> {
+        self.into_element().modified(|m| {
+            if let Some(popover) = &mut m.popover {
+                popover.placement = edge;
+            }
+        })
+    }
+
+    /// Takes the arrow off the popover before it, or puts it back.
+    fn arrow(self, shown: bool) -> Element<C> {
+        self.into_element().modified(|m| {
+            if let Some(popover) = &mut m.popover {
+                popover.arrow = shown;
+            }
+        })
+    }
+
+    /// Shows a card the person can move into when the pointer rests on the
+    /// element for the hover card's delay, and from Show Details in the
+    /// element's context menu. It is never the only way to what it holds.
+    ///
+    /// A component passes its method as `|| self.content()`.
+    fn hover_card(self, content: impl FnOnce() -> Element<C>) -> Element<C> {
+        let card = crate::popover::HoverCard::new(content().node);
+        self.into_element().modified(|m| m.hover_card = Some(card))
+    }
+
+    /// Has the element's ground be the window's glass: translucent, and
+    /// solid when the person reduces transparency.
+    fn extend_glass(self) -> Element<C> {
+        self.into_element().modified(|m| m.glass = true)
+    }
+
+    /// Draws the element as a placeholder while `loading` is true, as Mail
+    /// or a store page shows its layout before its data: its text becomes
+    /// soft bars of the text's line height and width, and its other
+    /// leaves soft blocks of their size, in the theme's placeholder color,
+    /// so the window keeps its shape as the data arrive. The bars pulse
+    /// slowly, and hold still while the person reduces motion. The screen
+    /// reader finds
+    /// one node, "Loading", marked busy, and the element's controls cannot
+    /// be focused or pressed until it loads. Build the element from sample
+    /// values of the right length (`Note::sample()`).
+    fn placeholder_while(self, loading: bool) -> Element<C> {
+        self.into_element().wrapped_in(crate::controls::placeholder::kind(loading))
+    }
+
     /// Reads a group whose parts mean one thing together as one node, its
     /// parts' names joined.
     fn read_as_one(self) -> Element<C> {
@@ -551,6 +677,14 @@ pub trait IntoElement<C>: Sized {
     /// The badge still shows the count.
     fn badge_label(self, label: impl Into<Text>) -> Element<C> {
         controls::badge::labeled(self.into_element(), label.into())
+    }
+
+    /// Opens a menu as this element's context menu: with the pointer's
+    /// secondary button, the Menu key or Shift+F10 (section 16.6). `menu`
+    /// is a method of the component that builds it from the state at that
+    /// moment, or a [`Menu`](crate::menu::Menu) the view built.
+    fn context_menu<M>(self, menu: impl controls::menu::IntoMenuSource<C, M>) -> Element<C> {
+        controls::menu::context_menu_of(self.into_element(), &menu.into_source())
     }
 
     /// Asks for an icon in a color from the person's data, a
@@ -626,7 +760,7 @@ pub(crate) mod test_kind {
 
     use super::{Element, ElementKind, Kind};
     use crate::layout::Layers;
-    use crate::widget::{BuildCx, Widget};
+    use crate::widget::{AnyWidget, BuildCx};
 
     pub(crate) struct Boxed {
         pub(crate) name: &'static str,
@@ -637,7 +771,7 @@ pub(crate) mod test_kind {
             self.name
         }
 
-        fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+        fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
             Box::new(Layers)
         }
     }
@@ -655,7 +789,7 @@ pub(crate) mod test_kind {
             Some(self.target)
         }
 
-        fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+        fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
             Box::new(Layers)
         }
     }

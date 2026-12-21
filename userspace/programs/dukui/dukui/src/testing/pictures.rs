@@ -9,14 +9,18 @@
 //! any number of workers, and compared byte for byte with the PNG file in
 //! the app's `tests/golden/`. `DUKUI_BLESS=1` writes the files instead.
 //! A variant is taken by setting the look a person would set, letting the
-//! window settle, and setting the test's own look back afterward.
+//! window settle, and setting the test's own look back afterward. The
+//! popups open over the window are drawn over it where the window server
+//! put them, on a picture as large as all of them.
 
 use std::ops::BitOr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use dukui_render::geometry::Rect;
 use dukui_render::golden::{self, Golden, Picture};
 use dukui_render::scene::Scene;
+use dukui_render::tiles::{Renderer, TileWorkers};
 use screen_colors::filter::{Filter, Kind};
 
 use super::{Direction, Found, TestApp};
@@ -250,9 +254,11 @@ impl TestApp {
             self.apply_look();
             let filter = variant.filter().and_then(|(kind, _)| Filter::of(kind, 100));
             let (scene, size) = self.scene();
+            let surfaces = self.engine().host.surface_scenes();
             let crop = element.map(|id| self.pixels_of(id, &scene));
             golden.check_with(&variant.name(name), THREADS, |renderer, workers| {
                 let picture = golden::draw(&scene, size.0, size.1, renderer, workers);
+                let picture = composed(picture, &surfaces, renderer, workers);
                 let mut picture = match crop {
                     Some(rect) => cropped(&picture, rect),
                     None => picture,
@@ -295,6 +301,58 @@ impl TestApp {
         let pixels = at.map(|logical| (f64::from(logical.max(0)) * scale).round() as usize);
         pixels
     }
+}
+
+/// `window` with the popups' `surfaces` drawn over it where they are, on
+/// a picture as large as all of them, as the screen shows them together;
+/// what none of them covers is clear. Each surface is in the window's
+/// logical pixels.
+fn composed(
+    window: Picture,
+    surfaces: &[(Scene, Rect)],
+    renderer: &Renderer,
+    workers: &dyn TileWorkers,
+) -> Picture {
+    let Some(scale) = surfaces.first().map(|(scene, _)| scene.scale()) else { return window };
+    #[expect(clippy::cast_possible_truncation, reason = "a place in a picture")]
+    let pixel = |logical: f64| (logical * scale).round() as i64;
+    let drawn: Vec<(Picture, (i64, i64))> = surfaces
+        .iter()
+        .map(|(scene, place)| {
+            let picture = golden::draw(scene, place.width(), place.height(), renderer, workers);
+            (picture, (pixel(place.left()), pixel(place.top())))
+        })
+        .collect();
+    let all = std::iter::once((&window, (0, 0))).chain(drawn.iter().map(|(p, at)| (p, *at)));
+    let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
+    for (picture, (x, y)) in all.clone() {
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + i64::from(picture.width));
+        bottom = bottom.max(y + i64::from(picture.height));
+    }
+    let width = u16::try_from(right - left).expect("a window and its popups fit a picture");
+    let height = u16::try_from(bottom - top).expect("a window and its popups fit a picture");
+    let mut data = vec![0; usize::from(width) * usize::from(height) * 4];
+    for (picture, (x, y)) in all {
+        #[expect(clippy::cast_sign_loss, clippy::cast_possible_truncation, reason = "inside")]
+        let (x, y) = ((x - left) as usize, (y - top) as usize);
+        let across = usize::from(picture.width);
+        for row in 0..usize::from(picture.height) {
+            let from = &picture.data[row * across * 4..][..across * 4];
+            let to = &mut data[((y + row) * usize::from(width) + x) * 4..][..across * 4];
+            // The pixels are premultiplied, so one goes over another as
+            // itself and what its alpha leaves of the other.
+            for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+                let left_of = 255 - u16::from(from[3]);
+                for (to, from) in to.iter_mut().zip(from) {
+                    let under = (u16::from(*to) * left_of + 127) / 255;
+                    *to = u8::try_from(u16::from(*from) + under).unwrap_or(u8::MAX);
+                }
+            }
+        }
+    }
+    Picture { width, height, data }
 }
 
 /// The rectangle `[left, top, width, height]` of `picture`, inside it.

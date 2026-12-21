@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the window host asks of the widgets that show menus: which menus
+//! wait for the window's answer, and the answer (section 20.1 of the
+//! design). See `host/menus.rs` for what the answer is made of.
+
+use super::{WindowTree, focus, mark_path};
+use crate::controls::menu::{Ask, Spec};
+use crate::widget::Dirty;
+
+impl WindowTree {
+    /// The menus that wait for the window, each with the path of the
+    /// widget that shows it, in tree order.
+    pub(crate) fn menu_asks(&self) -> Vec<(Vec<usize>, Ask)> {
+        let Some(root) = self.root.as_ref() else { return Vec::new() };
+        let mut asks = Vec::new();
+        focus::walk(root, &mut Vec::new(), &mut |node, path| {
+            if let Some(ask) = node.state.as_ref().and_then(|widget| widget.menu_ask()) {
+                asks.push((path.to_vec(), ask));
+            }
+        });
+        asks
+    }
+
+    /// Gives the widget at `path` the entries it asked for.
+    pub(crate) fn menu_give(&mut self, path: &[usize], entries: Vec<Spec>) {
+        let Some(root) = self.root.as_mut() else { return };
+        let mut node = &mut *root;
+        for &index in path {
+            let Some(child) = node.children.get_mut(index) else { return };
+            node = child;
+        }
+        if let Some(widget) = node.state.as_mut() {
+            widget.menu_give(entries);
+            mark_path(root, path, Dirty::ALL);
+        }
+    }
+
+    /// The path of the window's menu bar, if it has one.
+    pub(crate) fn menu_bar_path(&self) -> Option<Vec<usize>> {
+        let root = self.root.as_ref()?;
+        let mut found = None;
+        focus::walk(root, &mut Vec::new(), &mut |node, path| {
+            if found.is_none()
+                && node.name == "menu_bar"
+                && path.first().is_some_and(|first| *first == 0)
+            {
+                found = Some(path.to_vec());
+            }
+        });
+        found
+    }
+
+    /// The edit commands the widget at `path` handles, each with whether
+    /// it can run now.
+    pub(crate) fn standards_at(
+        &self,
+        path: &[usize],
+    ) -> Vec<(crate::Standard, crate::CommandState)> {
+        self.node(path)
+            .and_then(|node| node.state.as_ref())
+            .map_or_else(Vec::new, |widget| widget.standards())
+    }
+}

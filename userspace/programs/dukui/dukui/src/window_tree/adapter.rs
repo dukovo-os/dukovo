@@ -78,6 +78,8 @@ pub(crate) struct Adapter {
     /// The IDs of the commands offered, each custom action's by its place.
     commands: Vec<String>,
     focus: NodeId,
+    /// The ID of the tree's root: the window's own node, or a dialog's.
+    root: NodeId,
     /// The next update holds the whole tree.
     whole: bool,
     /// What the window says, once it first said something: empty once
@@ -96,6 +98,7 @@ impl Adapter {
             runs: HashMap::new(),
             commands: Vec::new(),
             focus: WINDOW,
+            root: WINDOW,
             whole: true,
         }
     }
@@ -138,8 +141,73 @@ impl Adapter {
         for node in nodes {
             self.build(node, env, &mut built);
         }
+        self.finish(built, WINDOW, focus)
+    }
+
+    /// The update of the tree of a dialog of the window, which `nodes`
+    /// make, whose focus is on the node `focus`, or on the dialog: as
+    /// [`Adapter::update`] gives a window's. The dialog's root is its
+    /// content's frame, where its content is one dialog's node, or else a
+    /// dialog's node of its own around what it holds ([`dialog_root`]); it
+    /// is named by its main instruction, or else its first text, or else
+    /// `title`, its window's, and read as modal when it is `modal`.
+    pub(crate) fn update_dialog(
+        &mut self,
+        nodes: &[AccessNode],
+        (title, modal): (&str, bool),
+        focus: Option<u32>,
+        env: &Env,
+    ) -> Option<TreeUpdate> {
+        let mut built = Vec::new();
+        self.widgets.clear();
+        self.runs.clear();
+        for node in nodes {
+            self.build(node, env, &mut built);
+        }
+        let framed =
+            |node: &AccessNode| matches!(node.node.role(), Some(Role::Dialog | Role::AlertDialog));
+        let top = match nodes {
+            [only] if framed(only) => NodeId(only.id.into()),
+            _ => {
+                let mut around = accesskit::Node::new(Kit::Dialog);
+                let tops: Vec<NodeId> = nodes.iter().map(|node| NodeId(node.id.into())).collect();
+                around.set_children(tops);
+                built.insert(0, (dialog_root(), around));
+                dialog_root()
+            }
+        };
+        if let Some((_, kit)) = built.iter_mut().find(|(id, _)| *id == top) {
+            if kit.label().is_none() {
+                match first_text(nodes) {
+                    Some(first) => kit.set_label(env.text(first)),
+                    None => kit.set_label(title),
+                }
+            }
+            if modal {
+                kit.set_modal();
+            }
+        }
+        self.finish(built, top, focus)
+    }
+
+    /// The update of what `built` holds, a tree whose root is `root`:
+    /// the whole tree after [`Adapter::restart`] or a new root, or else
+    /// the nodes that differ from those sent, with the focus on the node
+    /// `focus` or on the root.
+    fn finish(
+        &mut self,
+        built: Vec<(NodeId, accesskit::Node)>,
+        root: NodeId,
+        focus: Option<u32>,
+    ) -> Option<TreeUpdate> {
         let focus = focus.map(|id| NodeId(id.into())).filter(|id| self.widgets.contains(id));
-        let focus = focus.unwrap_or(WINDOW);
+        let focus = focus.unwrap_or(root);
+        // A dialog whose content changed its one node has a new root,
+        // which only a whole tree names.
+        if root != self.root {
+            self.root = root;
+            self.restart();
+        }
         let whole = std::mem::take(&mut self.whole);
         let changed: Vec<(NodeId, accesskit::Node)> = built
             .into_iter()
@@ -152,7 +220,7 @@ impl Adapter {
             })
             .collect();
         let kept: HashSet<NodeId> =
-            self.widgets.iter().chain(self.runs.keys()).copied().chain([WINDOW, SAID]).collect();
+            self.widgets.iter().chain(self.runs.keys()).copied().chain([root, SAID]).collect();
         self.sent.retain(|id, _| kept.contains(id));
         if !whole && changed.is_empty() && focus == self.focus {
             return None;
@@ -160,10 +228,16 @@ impl Adapter {
         self.focus = focus;
         Some(TreeUpdate {
             nodes: changed,
-            tree: whole.then(|| TreeInfo::new(WINDOW)),
+            tree: whole.then(|| TreeInfo::new(root)),
             tree_id: TreeId::ROOT,
             focus,
         })
+    }
+
+    /// Whether the node `node` was sent in this adapter's tree, so a
+    /// request that names it is this tree's.
+    pub(crate) fn holds(&self, node: NodeId) -> bool {
+        self.sent.contains_key(&node)
     }
 
     /// Has the reader say `words`, after what it is saying or over it, as
@@ -254,6 +328,9 @@ impl Adapter {
         }
         if let Some(label) = written.labelled_by() {
             kit.set_labelled_by(vec![NodeId(label.into())]);
+        }
+        if let Some(tip) = written.described_by() {
+            kit.set_described_by(vec![NodeId(tip.into())]);
         }
         if let Some(description) = written.description() {
             kit.set_description(env.text(description));
@@ -391,6 +468,23 @@ fn set_states(kit: &mut accesskit::Node, written: &crate::access::Node) {
     }
 }
 
+/// The ID of the root made for a dialog's tree where its content is not
+/// one dialog's node: the number of a group the window's own node would
+/// head, which it never does. Each dialog's tree is its own, so every
+/// dialog's root may take it.
+fn dialog_root() -> NodeId {
+    NodeId(Numbers::group(Numbers::WINDOW).into())
+}
+
+/// The name of the first text among `nodes` and the nodes below them, in
+/// reading order.
+fn first_text(nodes: &[AccessNode]) -> Option<&crate::Text> {
+    nodes.iter().find_map(|node| match node.node.role() {
+        Some(Role::Label | Role::Heading) if node.node.name().is_some() => node.node.name(),
+        _ => first_text(&node.children),
+    })
+}
+
 /// A piece of a text run: its bytes, and how many each of its characters
 /// has.
 struct Piece {
@@ -514,6 +608,7 @@ pub(crate) fn kit_role(role: Role) -> Kit {
         Role::MenuItem => Kit::MenuItem,
         Role::CheckMenuItem => Kit::MenuItemCheckBox,
         Role::RadioMenuItem => Kit::MenuItemRadio,
+        Role::Separator => Kit::Splitter,
         Role::Group => Kit::Group,
         Role::Heading => Kit::Heading,
         Role::Label => Kit::Label,
@@ -573,5 +668,7 @@ fn kit_action(action: &Action) -> Asks {
         Action::ShowMenu => Asks::ShowContextMenu,
         Action::Expand => Asks::Expand,
         Action::Collapse => Asks::Collapse,
+        // Offered as named actions, as a command is.
+        Action::Play | Action::Pause => Asks::CustomAction,
     }
 }

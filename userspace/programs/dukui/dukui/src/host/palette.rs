@@ -3,10 +3,10 @@
 
 //! The command palette and the shortcuts window (sections 9.9 and 20.5).
 //!
-//! Both are one overlay over the window's view, drawn from `layer`'s
-//! pieces: the host shows the app's view in a stack, and the overlay is
-//! the stack's second child while it is open, so the app's widgets and
-//! their paths stay as they were. The entries are the commands
+//! Both are one popup of the window's, drawn from `layer`'s pieces: the
+//! host shows the overlay as a surface of its own, placed under the
+//! window's top (`host::surfaces`), so the app's widgets and their paths
+//! stay as they were. The entries are the commands
 //! `reachable()` lists, the nearest first, each reached by `reach()`, so
 //! choosing one runs exactly what its key would, and one that cannot run
 //! says why instead. The palette keeps its own query: while it is open it
@@ -28,21 +28,24 @@ use std::rc::Rc;
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, PointerEvent, PointerKind};
 
 use self::layer::Piece;
+use super::WindowHost;
 use super::keys::{Own, Reachable, Reached};
-use super::{WindowHost, popup};
+use super::surfaces::Overlay;
 use crate::command::{AnyCommand, label_message};
 use crate::element::Node;
 use crate::i18n::Translations;
 use crate::keymap;
-use crate::layout::Point;
+use crate::layout::{Point, Rect, Size};
 use crate::log;
+use crate::widget::{Edge, SurfaceKind};
 use crate::{CommandState, Standard, StandardGroup, Text};
-
-/// Where the overlay sits among the stack's children.
-const OVERLAY: usize = 1;
 
 /// How many lines of the list show at once.
 const LINES: usize = 8;
+
+/// Where the overlay is in the paths `overlay_hits` gives: its sheet is the
+/// first, and the dialog the sheet's first child.
+pub(super) const OVERLAY: usize = 1;
 
 /// The standard groups in the order the menus list them.
 const GROUPS: [StandardGroup; 10] = [
@@ -215,23 +218,14 @@ impl<P: Platform> WindowHost<P> {
         self.open_overlay(Mode::Shortcuts);
     }
 
-    /// The window's view in the stack the tree shows, with the overlay over
-    /// it while one is open.
+    /// The window's view in the stack the tree shows, with the layers of
+    /// the surfaces after it.
     pub(super) fn frame(&self, app: &Rc<Node>) -> Rc<Node> {
-        let overlay = match &self.palette.open {
-            Some(open) => Some(self.overlay_node(open)),
-            None => self.popup.as_ref().map(popup::Open::layer).or_else(|| self.emoji_node()),
-        };
-        layer::framed(app, overlay)
+        layer::framed(app, self.dock_node(), self.surface_layers())
     }
 
     /// Whether the palette or the shortcuts window is open.
     pub(super) fn palette_open(&self) -> bool {
-        self.palette.open.is_some()
-    }
-
-    /// Whether an overlay is open over the app's view.
-    pub(super) fn overlay_open(&self) -> bool {
         self.palette.open.is_some()
     }
 
@@ -273,16 +267,65 @@ impl<P: Platform> WindowHost<P> {
         self.palette.open = Some(open);
         self.reshow();
         self.lay_out();
-        self.tree.focus_within(&[OVERLAY, 0, 0]);
         self.tree.show_ring(true);
     }
 
-    /// Shows the stack again, with the overlay as it is now.
+    /// Shows the overlay as it is now: its surface's content is made again.
     pub(super) fn reshow(&mut self) {
+        let overlay = match &self.palette.open {
+            Some(open) => Some(self.palette_surface(open)),
+            None => self.emoji_surface(),
+        };
+        self.surfaces.overlay = overlay;
+        self.surfaces.overlay_version += 1;
+        self.show_stack();
+    }
+
+    /// Shows the stack again, with the layers as they are now.
+    pub(super) fn show_stack(&mut self) {
         let Some(app) = self.app_view() else { return };
         let view = self.frame(&app);
         self.tree.show(&view);
         self.view = Some(view);
+    }
+
+    /// The window's size in logical pixels.
+    pub(super) fn window_size(&self) -> Size {
+        let text_size = self.tree.env().text_size;
+        Size::new(f64::from(self.size.width) / text_size, f64::from(self.size.height) / text_size)
+    }
+
+    /// The palette's surface: under the window's top edge, in the middle,
+    /// or under a dialog's, over the dialog the focus was in, whose
+    /// commands it lists.
+    fn palette_surface(&self, open: &Open) -> Overlay {
+        let within = self.surface_of(open.restore.as_deref());
+        let over = within
+            .and_then(|root| self.surface_area(root))
+            .unwrap_or_else(|| Rect::new(Point::default(), self.window_size()));
+        Overlay {
+            content: self.overlay_node(open),
+            anchor: over,
+            within,
+            kind: SurfaceKind::Popup {
+                anchor: None,
+                anchor_edge: Edge::Top,
+                gravity: Edge::Bottom,
+                offset: (0.0, layer::top(over.size.height)),
+                grab: true,
+                pointer: true,
+            },
+        }
+    }
+
+    /// Takes the overlay's surface away, as its widget dismissed it: the
+    /// palette or the picker closes as Escape closes it.
+    pub(super) fn close_overlay_surface(&mut self) {
+        if self.palette.open.is_some() {
+            self.close_overlay();
+        } else {
+            self.finish_emoji(None);
+        }
     }
 
     /// Closes the overlay and gives the focus back to where it was.
@@ -361,12 +404,7 @@ impl<P: Platform> WindowHost<P> {
         let PointerKind::Button { pressed: true, .. } = event.kind else { return true };
         self.lay_out();
         let text_size = self.tree.env().text_size;
-        let chain = self.tree.hit(Point::new(event.x / text_size, event.y / text_size));
-        let inside = |path: &Vec<usize>| path.len() >= 2 && path[..2] == [OVERLAY, 0];
-        if !chain.iter().any(inside) {
-            self.close_overlay();
-            return true;
-        }
+        let chain = self.overlay_hits(Point::new(event.x / text_size, event.y / text_size));
         let line = chain.iter().find(|path| path.len() == 4 && path[..3] == [OVERLAY, 0, 1]);
         let Some(open) = &mut self.palette.open else { return true };
         let Some(Line::Entry(place)) = line.and_then(|path| open.visible.get(path[3]).copied())
@@ -457,7 +495,7 @@ impl<P: Platform> WindowHost<P> {
         if rows.is_empty() {
             rows.push(Piece::Empty(message("none")));
         }
-        layer::overlay(message("title"), field, rows)
+        layer::overlay(self.window_size().width, message("title"), field, rows)
     }
 
     /// How `entry` reads in the list.

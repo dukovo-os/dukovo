@@ -12,8 +12,8 @@
 //! `dukui::testing`.
 //!
 //! A minor version that changes what an existing app shows or does adds a
-//! [`Switch`] in the [`switches!`] list below, and the runtime asks
-//! [`is_on`] at the one place the behavior differs, never comparing
+//! `Switch` in the `switches!` list below, and the runtime asks
+//! `is_on` at the one place the behavior differs, never comparing
 //! versions itself. Each switch is a row of `docs/dukui/behavior-changes.md`,
 //! which a test renders from the list and fails on any difference, so a
 //! switch without its row does not pass the tests.

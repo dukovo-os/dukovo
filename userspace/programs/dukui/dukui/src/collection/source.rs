@@ -718,7 +718,11 @@ where
         let owner = owner.downcast_ref::<T>()?;
         let held = Self::held(snapshot)?;
         match entry {
-            Entry::Item(index) => Some((self.row)(owner, held.items.get(index)?).node),
+            Entry::Item(index) => {
+                let row = (self.row)(owner, held.items.get(index)?).node;
+                crate::controls::note_row(&row);
+                Some(row)
+            }
             Entry::Header(section) => {
                 let sections = self.sections.as_ref()?;
                 Some((sections.header)(owner, held.sections.get(section)?).node)

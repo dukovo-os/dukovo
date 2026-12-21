@@ -1,0 +1,776 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `canvas(draw)`: drawing no widget makes, with the input and the
+//! accessibility of a widget (sections 22.1 and 22.2 of the design).
+//!
+//! `draw` is called with the painter and a [`CanvasCx`] each time the
+//! canvas is painted, in logical pixels from the canvas's top-left corner,
+//! clipped to its place. The painter is the renderer's, which records
+//! colors and glyphs and knows neither the theme nor the fonts, so what
+//! needs the window goes through the `CanvasCx`: a token's color in the
+//! scheme that shows (`cx.color(Token::Accent)`), text laid out and drawn
+//! (`layout_text`, `draw_text`, `text`) and the standard looks.
+//!
+//! The input becomes commands, never direct changes to state:
+//! `.on_pointer(f)`, `.on_key(f)` and `.on_pad(f)` each take a function of
+//! the event that answers a command or none, and `.gesture(..)` joins the
+//! pen's own gestures and a double tap. The functions are closures that own
+//! what they read, as the rest of a view's builders take: a method of the
+//! component (`Self::chart_pointer`) needs the component at event time,
+//! which only a list's rows are given (docs/deferred.md).
+//!
+//! **Order of routing** (section 16.2). A key goes to a focused canvas
+//! that takes keys before any shortcut: `.on_key` answering a command
+//! uses the key; answering none leaves it to the shortcuts and the window,
+//! as if the canvas were not there, which is this widget handing the event
+//! on (`Handled::No`). A pad's event goes to the focused canvas alone. A
+//! pointer event goes to the canvas under the pointer; one the canvas
+//! answers no command for goes on up, so hover and scrolling keep working
+//! around it.
+//!
+//! **Redrawing.** A canvas paints again whenever its component's view is
+//! rebuilt, and `.redraw_when(&key)` limits that to changes of `key`. It
+//! paints again anyway when its size changes or the look of the window
+//! does. Keeping what it drew as a layer needs element layers
+//! (docs/deferred.md).
+//!
+//! **What it says.** An interactive canvas needs `.describe(text)` or
+//! `.accessible(nodes)`, and a debug build says so the first time it shows
+//! (`log::bug`, section 22.2). A described canvas is one image node. The
+//! nodes of `.accessible` are the canvas's parts (`access::Node::add_part`):
+//! each its own node under the canvas's group, with its place, role,
+//! value and states, which the screen reader moves between, and a part
+//! with a command sends it for the reader's default action.
+
+use std::any::Any;
+use std::marker::PhantomData;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
+use std::time::Duration;
+
+pub use dukui_platform::CursorShape;
+use dukui_render::color::Color;
+use dukui_render::geometry::Transform;
+use dukui_render::geometry::{Point, Rect, Size, Vector};
+use dukui_text::TextStyle;
+use dukui_tokens::Token;
+
+use super::look::{Look, LookState};
+use crate::Text;
+use crate::access::{self, Action, Role, State};
+use crate::command::{Commands, Uses};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::log;
+use crate::render::Painter;
+use crate::widget::{
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyEvent, LayoutCx,
+    PadEvent, PaintCx, PenGesture, PointerButton, PointerEvent, PointerPhase, TextLayout, UpdateCx,
+};
+
+/// How wide a canvas is when its parent gives it room without end.
+const NATURAL: Size = Size::new(240.0, 160.0);
+
+/// The most parts a canvas's `.accessible` keeps.
+const MOST_NODES: usize = 4096;
+
+/// How long after a tap another is a double tap.
+const DOUBLE_TAP: Duration = Duration::from_millis(400);
+
+/// How far, in logical pixels, the second tap of a double tap may be from
+/// the first.
+const DOUBLE_TAP_REACH: f64 = 8.0;
+
+/// What a canvas's drawing function reads of the window it draws in.
+pub struct CanvasCx<'a, 'b> {
+    cx: &'a PaintCx<'b>,
+    size: Size,
+}
+
+impl CanvasCx<'_, '_> {
+    /// The canvas's size in logical pixels: what it draws within.
+    #[must_use]
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// The device pixels a logical pixel is, for a canvas that aligns
+    /// hairlines or picks an image's size.
+    #[must_use]
+    pub fn scale(&self) -> f64 {
+        self.cx.scale()
+    }
+
+    /// The color of `token` in the scheme the canvas shows in, which a
+    /// canvas that uses the theme's colors draws with:
+    /// `painter.fill(&bar, cx.color(Token::Accent))`.
+    #[must_use]
+    pub fn color(&self, token: Token) -> Color {
+        self.cx.color(token)
+    }
+
+    /// `text` laid out in `style`, wrapped at `width` when there is one,
+    /// measured before it is drawn, so a label can be centered or kept
+    /// from overlapping.
+    #[must_use]
+    pub fn layout_text(&self, text: &str, style: &TextStyle, width: Option<f64>) -> TextLayout {
+        self.cx.layout_text(text, style, width)
+    }
+
+    /// Draws `layout` with its top-left corner at `at`, in `color`
+    /// (`cx.color(Token::Text)` for the theme's text color).
+    pub fn draw_text(
+        &self,
+        painter: &mut Painter<'_>,
+        layout: &TextLayout,
+        at: Point,
+        color: Color,
+    ) {
+        self.cx.draw_text(painter, layout, at, color);
+    }
+
+    /// Lays out `text` on one line in `style` and draws it with its
+    /// top-left corner at `at`, in `color`.
+    pub fn text(
+        &self,
+        painter: &mut Painter<'_>,
+        text: &str,
+        style: &TextStyle,
+        at: Point,
+        color: Color,
+    ) {
+        let layout = self.layout_text(text, style, None);
+        self.draw_text(painter, &layout, at, color);
+    }
+
+    /// Whether the window shows in high contrast, where a canvas's golden
+    /// images show that what it draws still reads.
+    #[must_use]
+    pub fn high_contrast(&self) -> bool {
+        self.cx.high_contrast()
+    }
+
+    /// Whether the region reads from right to left.
+    #[must_use]
+    pub fn right_to_left(&self) -> bool {
+        self.cx.direction() == crate::window_tree::env::Direction::RightToLeft
+    }
+
+    /// Draws the standard look `look` in `rect`, as the catalog's controls
+    /// draw theirs.
+    pub fn control(&self, painter: &mut Painter<'_>, look: Look, state: LookState, rect: Rect) {
+        self.cx.control(painter, look, state, rect);
+    }
+
+    /// Draws a list item's hover or selection ground in `rect`.
+    pub fn item(&self, painter: &mut Painter<'_>, state: LookState, rect: Rect) {
+        self.cx.item(painter, state, rect);
+    }
+
+    /// Draws a field's sunken box in `rect`.
+    pub fn field(&self, painter: &mut Painter<'_>, state: LookState, rect: Rect) {
+        self.cx.field(painter, state, rect);
+    }
+
+    /// Draws the focus ring along `shape`.
+    pub fn focus_ring(
+        &self,
+        painter: &mut Painter<'_>,
+        shape: &impl dukui_render::geometry::Shape,
+    ) {
+        self.cx.focus_ring(painter, shape);
+    }
+}
+
+/// One part of what a canvas draws that the screen reader finds: a bar of
+/// a chart, a square of a board (section 22.2). It is a node of its own,
+/// with its place, role, name, value and states, and the commands the
+/// reader's actions on it send; `C` is the command group of the view the
+/// canvas is in.
+pub struct CanvasNode<C> {
+    part: Part,
+    _commands: PhantomData<fn() -> C>,
+}
+
+/// A canvas's part as the widget keeps it.
+#[derive(Clone)]
+struct Part {
+    rect: Rect,
+    role: Role,
+    name: Option<Text>,
+    value: Option<(f64, RangeInclusive<f64>)>,
+    value_text: Option<Text>,
+    states: Vec<State>,
+    /// The command each action the part offers sends.
+    actions: Vec<(Action, Act)>,
+    children: Vec<Part>,
+}
+
+impl<C> Clone for CanvasNode<C> {
+    fn clone(&self) -> CanvasNode<C> {
+        CanvasNode { part: self.part.clone(), _commands: PhantomData }
+    }
+}
+
+impl<C> std::fmt::Debug for CanvasNode<C> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CanvasNode")
+            .field("rect", &self.part.rect)
+            .field("role", &self.part.role)
+            .field("name", &self.part.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<C> CanvasNode<C> {
+    /// A node at `rect`, in the canvas's own pixels, with `role`.
+    #[must_use]
+    pub fn new(rect: Rect, role: Role) -> CanvasNode<C> {
+        let part = Part {
+            rect,
+            role,
+            name: None,
+            value: None,
+            value_text: None,
+            states: Vec::new(),
+            actions: Vec::new(),
+            children: Vec::new(),
+        };
+        CanvasNode { part, _commands: PhantomData }
+    }
+
+    /// What the node is called.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<Text>) -> CanvasNode<C> {
+        self.part.name = Some(name.into());
+        self
+    }
+
+    /// Its value within `range`, for a slider or a meter.
+    #[must_use]
+    pub fn value(mut self, value: f64, range: RangeInclusive<f64>) -> CanvasNode<C> {
+        self.part.value = Some((value, range));
+        self
+    }
+
+    /// Its value as words.
+    #[must_use]
+    pub fn value_text(mut self, text: impl Into<Text>) -> CanvasNode<C> {
+        self.part.value_text = Some(text.into());
+        self
+    }
+
+    /// The states it is in: checked, selected, expanded, disabled.
+    #[must_use]
+    pub fn states(mut self, states: impl IntoIterator<Item = State>) -> CanvasNode<C> {
+        self.part.states.extend(states);
+        self
+    }
+
+    /// The command its default action sends, as a press on it would: the
+    /// reader's "activate" on a bar selects it.
+    #[must_use]
+    pub fn command<G: Commands>(self, command: G) -> CanvasNode<C>
+    where
+        C: Uses<G>,
+    {
+        self.actions([(Action::Default, command)])
+    }
+
+    /// The commands the reader's actions on it send, one for each action
+    /// (`Action::Increment` and the rest).
+    #[must_use]
+    pub fn actions<G: Commands>(
+        mut self,
+        actions: impl IntoIterator<Item = (Action, G)>,
+    ) -> CanvasNode<C>
+    where
+        C: Uses<G>,
+    {
+        let route = C::route();
+        for (action, command) in actions {
+            self.part.actions.retain(|(had, _)| *had != action);
+            self.part.actions.push((action, Act::new(Rc::new(command), route)));
+        }
+        self
+    }
+
+    /// The nodes inside it, so a board's squares sit in its rows and a
+    /// chart's bars in their series.
+    #[must_use]
+    pub fn children(mut self, nodes: impl IntoIterator<Item = CanvasNode<C>>) -> CanvasNode<C> {
+        self.part.children.extend(nodes.into_iter().map(|node| node.part));
+        self
+    }
+
+    /// Where it is, in the canvas's own pixels.
+    #[must_use]
+    pub fn rect(&self) -> Rect {
+        self.part.rect
+    }
+
+    /// What it is.
+    #[must_use]
+    pub fn role(&self) -> Role {
+        self.part.role
+    }
+}
+
+impl Part {
+    /// Whether the reader reads `self` and `other` alike and their actions
+    /// send the same commands.
+    fn same(&self, other: &Part) -> bool {
+        self.rect == other.rect
+            && self.role == other.role
+            && self.name == other.name
+            && self.value == other.value
+            && self.value_text == other.value_text
+            && self.states == other.states
+            && self.actions.len() == other.actions.len()
+            && self
+                .actions
+                .iter()
+                .zip(&other.actions)
+                .all(|((one, act), (two, other))| one == two && act.command.same(&*other.command))
+            && self.children.len() == other.children.len()
+            && self.children.iter().zip(&other.children).all(|(one, two)| one.same(two))
+    }
+
+    /// Writes the part's node, keyed `*next` and on, and its children's
+    /// under it, into `parent`: `origin` is the canvas's top-left corner in
+    /// the window.
+    fn describe(&self, origin: Point, next: &mut u64, parent: &mut access::Node) {
+        let key = *next;
+        *next += 1;
+        let mut node = access::Node::default();
+        node.set_role(self.role);
+        if let Some(name) = &self.name {
+            node.set_name(name.clone());
+        }
+        if let Some((value, range)) = &self.value {
+            node.set_value(*value, range.clone());
+        }
+        if let Some(words) = &self.value_text {
+            node.set_value_text(words.clone());
+        }
+        for state in &self.states {
+            node.set_state(*state);
+        }
+        for (action, _) in &self.actions {
+            node.add_action(action.clone());
+        }
+        for child in &self.children {
+            child.describe(origin, next, &mut node);
+        }
+        let place =
+            Rect::new(origin + Vector::new(self.rect.left(), self.rect.top()), self.rect.size);
+        parent.add_part(key, place, node);
+    }
+
+    /// The part keyed `key` among `parts` and their children, keyed in
+    /// order from `*next`, as `describe` keys them.
+    fn find<'a>(parts: &'a [Part], key: u64, next: &mut u64) -> Option<&'a Part> {
+        for part in parts {
+            if *next == key {
+                return Some(part);
+            }
+            *next += 1;
+            if let Some(found) = Part::find(&part.children, key, next) {
+                return Some(found);
+            }
+        }
+        None
+    }
+}
+
+type Draw = Rc<dyn Fn(&mut Painter<'_>, &CanvasCx<'_, '_>)>;
+type OnPointer = Rc<dyn Fn(PointerEvent) -> Option<Act>>;
+type OnKey = Rc<dyn Fn(KeyEvent) -> Option<Act>>;
+type OnPad = Rc<dyn Fn(PadEvent) -> Option<Act>>;
+
+/// What decides whether a canvas draws again: a key and how two of it
+/// compare.
+#[derive(Clone)]
+struct Redraw {
+    key: Rc<dyn Any>,
+    same: fn(&dyn Any, &dyn Any) -> bool,
+}
+
+/// A gesture a canvas joins, as `.gesture(..)` takes it.
+pub struct Gesture<C> {
+    kind: GestureKind,
+    _commands: std::marker::PhantomData<fn() -> C>,
+}
+
+#[derive(Clone)]
+enum GestureKind {
+    DoubleTapAt(Rc<dyn Fn(Point) -> Act>),
+    Pen(Rc<dyn Fn(PenGesture) -> Option<Act>>),
+}
+
+/// A double tap or click, which sends the command `make` gives for the
+/// point it was at. The first press and the second are told apart from two
+/// separate presses by time and place.
+pub fn double_tap_at<C, G: Commands>(make: impl Fn(Point) -> G + 'static) -> Gesture<C>
+where
+    C: Uses<G>,
+{
+    let route = C::route();
+    let make = move |at| Act::new(Rc::new(make(at)), route);
+    Gesture { kind: GestureKind::DoubleTapAt(Rc::new(make)), _commands: std::marker::PhantomData }
+}
+
+/// A pen's own gesture, its double tap or its squeeze, where the pen
+/// reports one: `make` answers the command to send, or none to leave the
+/// gesture to the pointer function (a drawing app switches to the eraser).
+pub fn pen_gesture<C, G: Commands>(make: impl Fn(PenGesture) -> Option<G> + 'static) -> Gesture<C>
+where
+    C: Uses<G>,
+{
+    let route = C::route();
+    let make = move |gesture| make(gesture).map(|command| Act::new(Rc::new(command), route));
+    Gesture { kind: GestureKind::Pen(Rc::new(make)), _commands: std::marker::PhantomData }
+}
+
+/// A canvas, as `canvas(draw)` makes it.
+pub struct Canvas<C> {
+    parts: Parts,
+    _commands: std::marker::PhantomData<fn() -> C>,
+}
+
+#[derive(Clone)]
+struct Parts {
+    draw: Draw,
+    on_pointer: Option<OnPointer>,
+    on_key: Option<OnKey>,
+    on_pad: Option<OnPad>,
+    gestures: Vec<GestureKind>,
+    cursor: Option<CursorShape>,
+    focusable: bool,
+    describe: Option<Text>,
+    nodes: Option<Vec<Part>>,
+    redraw: Option<Redraw>,
+}
+
+/// A canvas that draws with `draw`, which gets the painter, with its
+/// origin at the canvas's top-left corner, and what it reads of the
+/// window.
+pub fn canvas<C>(draw: impl Fn(&mut Painter<'_>, &CanvasCx<'_, '_>) + 'static) -> Canvas<C> {
+    Canvas {
+        parts: Parts {
+            draw: Rc::new(draw),
+            on_pointer: None,
+            on_key: None,
+            on_pad: None,
+            gestures: Vec::new(),
+            cursor: None,
+            focusable: false,
+            describe: None,
+            nodes: None,
+            redraw: None,
+        },
+        _commands: std::marker::PhantomData,
+    }
+}
+
+impl<C> Canvas<C> {
+    /// Turns the pointer's events over the canvas, a pen's with every point
+    /// it reported, into commands: `f` answers the command to send, or
+    /// none, which leaves the event to what is above the canvas.
+    #[must_use]
+    pub fn on_pointer<G: Commands>(
+        mut self,
+        f: impl Fn(PointerEvent) -> Option<G> + 'static,
+    ) -> Canvas<C>
+    where
+        C: Uses<G>,
+    {
+        let route = C::route();
+        self.parts.on_pointer =
+            Some(Rc::new(move |event| f(event).map(|command| Act::new(Rc::new(command), route))));
+        self
+    }
+
+    /// Turns the keys a focused canvas gets, before any shortcut, into
+    /// commands: a key `f` answers none for goes on to the shortcuts and
+    /// the window. A canvas that takes keys takes the focus.
+    #[must_use]
+    pub fn on_key<G: Commands>(mut self, f: impl Fn(KeyEvent) -> Option<G> + 'static) -> Canvas<C>
+    where
+        C: Uses<G>,
+    {
+        let route = C::route();
+        self.parts.on_key =
+            Some(Rc::new(move |event| f(event).map(|command| Act::new(Rc::new(command), route))));
+        self
+    }
+
+    /// Turns a drawing tablet's pad (its buttons, rings and strips) into
+    /// commands while the canvas has the focus.
+    #[must_use]
+    pub fn on_pad<G: Commands>(mut self, f: impl Fn(PadEvent) -> Option<G> + 'static) -> Canvas<C>
+    where
+        C: Uses<G>,
+    {
+        let route = C::route();
+        self.parts.on_pad =
+            Some(Rc::new(move |event| f(event).map(|command| Act::new(Rc::new(command), route))));
+        self
+    }
+
+    /// Joins `gesture`: the pen's own, or a double tap. Gestures see an
+    /// event before `.on_pointer` does, and one that sends a command takes
+    /// the event.
+    #[must_use]
+    pub fn gesture(mut self, gesture: Gesture<C>) -> Canvas<C> {
+        self.parts.gestures.push(gesture.kind);
+        self
+    }
+
+    /// The pointer's shape while it is over the canvas.
+    #[must_use]
+    pub fn cursor(mut self, shape: CursorShape) -> Canvas<C> {
+        self.parts.cursor = Some(shape);
+        self
+    }
+
+    /// Lets the keyboard's focus come to the canvas, which a canvas that
+    /// takes keys does anyway.
+    #[must_use]
+    pub fn focusable(mut self) -> Canvas<C> {
+        self.parts.focusable = true;
+        self
+    }
+
+    /// Says what a canvas that is a picture shows: "Bar chart of downloads
+    /// by month; March is highest".
+    #[must_use]
+    pub fn describe(mut self, text: impl Into<Text>) -> Canvas<C> {
+        self.parts.describe = Some(text.into());
+        self
+    }
+
+    /// Says the parts of an interactive canvas, which the screen reader
+    /// moves between, each a node of its own under the canvas's.
+    #[must_use]
+    pub fn accessible(mut self, nodes: impl IntoIterator<Item = CanvasNode<C>>) -> Canvas<C> {
+        // A canvas with more parts than a person could move through is a
+        // picture; the nodes of a view this large are a bug nobody reads.
+        self.parts.nodes = Some(nodes.into_iter().take(MOST_NODES).map(|node| node.part).collect());
+        self
+    }
+
+    /// Draws again only when `key` changes, in place of every time the
+    /// component's view is rebuilt.
+    #[must_use]
+    pub fn redraw_when<K: PartialEq + Clone + 'static>(mut self, key: &K) -> Canvas<C> {
+        fn same<K: PartialEq + 'static>(one: &dyn Any, two: &dyn Any) -> bool {
+            matches!((one.downcast_ref::<K>(), two.downcast_ref::<K>()), (Some(one), Some(two)) if one == two)
+        }
+        self.parts.redraw = Some(Redraw { key: Rc::new(key.clone()), same: same::<K> });
+        self
+    }
+}
+
+impl<C> IntoElement<C> for Canvas<C> {
+    fn into_element(self) -> Element<C> {
+        Element::new(Kind::Widget(Rc::new(self.parts)), Vec::new(), false)
+    }
+}
+
+impl Parts {
+    fn interactive(&self) -> bool {
+        self.on_pointer.is_some()
+            || self.on_key.is_some()
+            || self.on_pad.is_some()
+            || !self.gestures.is_empty()
+            || self.focusable
+    }
+}
+
+impl ElementKind for Parts {
+    fn name(&self) -> &'static str {
+        "canvas"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        if self.interactive() && self.describe.is_none() && self.nodes.is_none() {
+            log::bug(format_args!(
+                "an interactive canvas says nothing of what it shows: give it `.describe(text)` \
+                 for a canvas that is a picture, or `.accessible(nodes)` for one whose parts the \
+                 screen reader should move between"
+            ));
+        }
+        Box::new(CanvasWidget { parts: self.clone(), last_tap: None })
+    }
+}
+
+struct CanvasWidget {
+    parts: Parts,
+    /// The last press, when it was and where, for a double tap.
+    last_tap: Option<(u64, Point)>,
+}
+
+impl CanvasWidget {
+    fn gestures(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) -> Handled {
+        for gesture in self.parts.gestures.clone() {
+            match gesture {
+                GestureKind::Pen(make) if pointer.phase() == PointerPhase::PenGesture => {
+                    if let Some(act) = pointer.pen_gesture().and_then(|gesture| make(gesture)) {
+                        cx.send(act);
+                        return Handled::Yes;
+                    }
+                }
+                GestureKind::DoubleTapAt(make) if is_press(pointer) => {
+                    let (time, at) = (pointer.time(), pointer.position());
+                    let second = self.last_tap.is_some_and(|(before, place)| {
+                        Duration::from_micros(time.saturating_sub(before)) <= DOUBLE_TAP
+                            && (place - at).x.hypot((place - at).y) <= DOUBLE_TAP_REACH
+                    });
+                    if second {
+                        self.last_tap = None;
+                        cx.send(make(at));
+                        return Handled::Yes;
+                    }
+                    self.last_tap = Some((time, at));
+                }
+                _ => {}
+            }
+        }
+        Handled::No
+    }
+}
+
+/// Whether `pointer` is a press of the primary button, or a touch or pen
+/// contact.
+fn is_press(pointer: &PointerEvent) -> bool {
+    pointer.phase() == PointerPhase::Down
+        && pointer.button().is_none_or(|button| button == PointerButton::Primary)
+}
+
+impl AnyWidget for CanvasWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(next) = element.downcast_ref::<Parts>() else { return };
+        let redraw = match (&self.parts.redraw, &next.redraw) {
+            (Some(was), Some(now)) => !(was.same)(&*was.key, &*now.key),
+            _ => true,
+        };
+        let same_nodes = match (&self.parts.nodes, &next.nodes) {
+            (Some(was), Some(now)) => {
+                was.len() == now.len() && was.iter().zip(now).all(|(one, two)| one.same(two))
+            }
+            (was, now) => was.is_none() && now.is_none(),
+        };
+        let said = self.parts.describe != next.describe || !same_nodes;
+        let focus = self.parts.interactive() != next.interactive();
+        self.parts = next.clone();
+        if redraw {
+            cx.repaint();
+        }
+        if said || focus {
+            cx.accessibility_changed();
+        }
+    }
+
+    fn layout(&mut self, _cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let finite = |given: f64, natural: f64| if given.is_finite() { given } else { natural };
+        room.fit(Size::new(
+            finite(room.max.width, NATURAL.width),
+            finite(room.max.height, NATURAL.height),
+        ))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let view = CanvasCx { cx, size: bounds.size };
+        let to_canvas = Transform::translate(Vector::new(bounds.left(), bounds.top()));
+        painter.clip(&bounds, |painter| {
+            painter.transform(to_canvas, |painter| (self.parts.draw)(painter, &view));
+        });
+    }
+
+    fn focus(&self) -> Focus {
+        if self.parts.focusable || self.parts.on_key.is_some() || self.parts.on_pad.is_some() {
+            Focus::Stop
+        } else {
+            Focus::None
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        match event {
+            Event::Pointer(pointer) => {
+                if let Some(shape) = self.parts.cursor {
+                    cx.set_cursor(shape);
+                }
+                if self.gestures(cx, pointer) == Handled::Yes {
+                    return Handled::Yes;
+                }
+                match self.parts.on_pointer.as_ref().and_then(|f| f(pointer.clone())) {
+                    Some(act) => {
+                        cx.send(act);
+                        Handled::Yes
+                    }
+                    None => Handled::No,
+                }
+            }
+            Event::Key(key) => {
+                match self.parts.on_key.as_ref().and_then(|f| f(key.clone())) {
+                    Some(act) => {
+                        cx.send(act);
+                        Handled::Yes
+                    }
+                    // The key goes on to the shortcuts and the window, as
+                    // if the canvas were not there.
+                    None => Handled::No,
+                }
+            }
+            Event::Pad(pad) => match self.parts.on_pad.as_ref().and_then(|f| f(*pad)) {
+                Some(act) => {
+                    cx.send(act);
+                    Handled::Yes
+                }
+                None => Handled::No,
+            },
+            Event::Action(action) => {
+                let (Some(key), Some(nodes)) = (cx.part(), &self.parts.nodes) else {
+                    return Handled::No;
+                };
+                let part = Part::find(nodes, key, &mut 0);
+                let act = part.and_then(|part| {
+                    part.actions.iter().find(|(offered, _)| offered == action).map(|(_, act)| act)
+                });
+                match act {
+                    Some(act) => {
+                        cx.send(act.clone());
+                        Handled::Yes
+                    }
+                    None => Handled::No,
+                }
+            }
+            _ => Handled::No,
+        }
+    }
+
+    fn accessibility(&self, cx: &AccessCx, node: &mut access::Node) {
+        match (&self.parts.nodes, &self.parts.describe) {
+            (Some(nodes), described) => {
+                node.set_role(Role::Group);
+                if let Some(described) = described {
+                    node.set_name(described.clone());
+                }
+                let mut next = 0;
+                for part in nodes {
+                    part.describe(cx.bounds().origin, &mut next, node);
+                }
+            }
+            (None, Some(described)) => {
+                node.set_role(Role::Image);
+                node.set_name(described.clone());
+            }
+            (None, None) => {}
+        }
+    }
+}

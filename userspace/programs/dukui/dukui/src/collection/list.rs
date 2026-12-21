@@ -15,7 +15,7 @@ use std::rc::Rc;
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
 use crate::style::Outline;
-use crate::widget::{BuildCx, Widget};
+use crate::widget::{AnyWidget, BuildCx};
 use crate::{Component, Keys, Text};
 
 use super::entries::Entry;
@@ -225,6 +225,16 @@ where
     pub fn empty(mut self, element: impl IntoElement<T::Command>) -> Self {
         self.source.empty = Some(element.into_element());
         self
+    }
+
+    /// While `loading`, shows `rows` rows of placeholder as the content of
+    /// an empty collection, each a row's height and never more than fill
+    /// the view (section 12). It comes after `.empty(..)`, which it
+    /// replaces while `loading` is true; the screen reader finds one
+    /// "Loading" node.
+    #[must_use]
+    pub fn placeholder_rows(self, loading: bool, rows: usize) -> Self {
+        if loading { self.empty(crate::controls::placeholder::rows(rows)) } else { self }
     }
 
     /// The name a person finds a row by, where it is not the row's first
@@ -484,7 +494,7 @@ impl ElementKind for ListKind {
         "list"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ListWidget::new(self))
     }
 }

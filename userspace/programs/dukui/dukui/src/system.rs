@@ -7,7 +7,7 @@
 //! An app asks for the feature and never for DukUI's version, because code
 //! that compares versions breaks when the version moves.
 //!
-//! The platform layer sets the answers it knows with [`Answers::set`] on
+//! The platform layer sets the answers it knows with `Answers::set` on
 //! the process-wide table; nothing tells DukUI yet of a touch screen, a
 //! GPU, a camera or the services, so every answer is false but
 //! [`Feature::SeveralWindows`]. Once the launch PR tracks system values, a
@@ -16,8 +16,10 @@
 pub use crate::clipboard::current as clipboard;
 pub use crate::time::settings::{now, time_settings, today};
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{PoisonError, RwLock};
+use std::time::Duration;
 
 use unic_langid::LanguageIdentifier;
 
@@ -103,6 +105,74 @@ impl Answers {
 /// What the platform layer reported, for the whole process.
 static REPORTED: RwLock<Answers> = RwLock::new(Answers(BTreeMap::new()));
 
+thread_local! {
+    /// What the person's accessibility settings are for the windows of this
+    /// thread: the UI thread, where the views run.
+    static ACCESSIBILITY: Cell<Accessibility> = const { Cell::new(Accessibility::PLAIN) };
+}
+
+/// The person's accessibility settings that an app's own drawing or timers
+/// must follow (sections 17.4 and 17.5 of the design).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Accessibility {
+    reduce_motion: bool,
+    reduce_transparency: bool,
+    /// How many times longer than DukUI's own the person asked things that
+    /// go by themselves to stay.
+    more_time: f64,
+}
+
+impl Accessibility {
+    /// No setting asked for.
+    const PLAIN: Accessibility =
+        Accessibility { reduce_motion: false, reduce_transparency: false, more_time: 1.0 };
+
+    /// Whether the person asked that nothing move or fade on the way: an
+    /// app that animates on its own draws the end state at once.
+    #[must_use]
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce_motion
+    }
+
+    /// Whether the person asked that translucent surfaces be solid: an app
+    /// that draws its own translucency, as a canvas does, draws it solid.
+    #[must_use]
+    pub fn reduce_transparency(&self) -> bool {
+        self.reduce_transparency
+    }
+
+    /// The time to use for something shown for `base`: `base` itself
+    /// unless the person asked for more time, which WCAG 2.2.1 asks for.
+    #[must_use]
+    pub fn timeout(&self, base: Duration) -> Duration {
+        if self.more_time <= 1.0 { base } else { base.mul_f64(self.more_time) }
+    }
+}
+
+/// The person's accessibility settings, for a view and for a timer an app
+/// keeps of its own. Every self-dismissing widget of DukUI's reads its time
+/// from [`Accessibility::timeout`].
+#[must_use]
+pub fn accessibility() -> Accessibility {
+    ACCESSIBILITY.with(Cell::get)
+}
+
+/// Records the settings the window server gave a window of this thread.
+pub(crate) fn set_accessibility(reduce_motion: bool, reduce_transparency: bool) {
+    ACCESSIBILITY.with(|settings| {
+        settings.set(Accessibility { reduce_motion, reduce_transparency, ..settings.get() });
+    });
+}
+
+/// Records how many times longer the person asked things to stay, from 1.
+/// The look carries no such setting yet, so only a test sets it.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn set_more_time(factor: f64) {
+    ACCESSIBILITY.with(|settings| {
+        settings.set(Accessibility { more_time: factor.max(1.0), ..settings.get() });
+    });
+}
+
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// The answers a test sets on this thread, which win over the process's.
@@ -160,6 +230,20 @@ mod tests {
         assert!(answers.get(Feature::Touch));
         assert!(!answers.get(Feature::SeveralWindows));
         assert!(!answers.get(Feature::Pen));
+    }
+
+    #[test]
+    fn more_time_lengthens_a_timeout_and_nothing_else_does() {
+        let base = Duration::from_secs(4);
+        set_accessibility(true, true);
+        assert_eq!(accessibility().timeout(base), base);
+        assert!(accessibility().reduce_motion() && accessibility().reduce_transparency());
+        set_more_time(2.5);
+        assert_eq!(accessibility().timeout(base), Duration::from_secs(10));
+        set_more_time(0.2);
+        assert_eq!(accessibility().timeout(base), base, "less time than DukUI's is never asked");
+        set_accessibility(false, false);
+        assert!(!accessibility().reduce_motion());
     }
 
     #[test]

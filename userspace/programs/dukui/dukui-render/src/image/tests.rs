@@ -167,3 +167,83 @@ fn a_clone_is_the_same_picture_and_one_that_looks_alike_is_not() {
     assert!(!one.is_clone_of(&alike));
     assert!(!one.is_clone_of(&one.clone().with_profile(display_p3())));
 }
+
+fn gradient(width: u16, height: u16) -> Image {
+    let mut bytes = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            bytes.extend_from_slice(&[(x * 7) as u8, (y * 5) as u8, 90, 200 + (x % 50) as u8]);
+        }
+    }
+    Image::new(width, height, bytes, Alpha::Straight).unwrap()
+}
+
+#[test]
+fn pixels_make_a_picture_in_either_layout_and_wrong_lengths_are_refused() {
+    let rgb = Image::from_pixels(2, 1, PixelFormat::Rgb8, Profile::Srgb, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(drawn(&rgb.unwrap()), [[1, 2, 3, 255], [4, 5, 6, 255]]);
+    let rgba = Image::from_pixels(1, 1, PixelFormat::Rgba8, display_p3(), vec![9, 8, 7, 255]);
+    assert_eq!(rgba.unwrap().width(), 1);
+    assert_eq!(
+        Image::from_pixels(2, 1, PixelFormat::Rgb8, Profile::Srgb, vec![0; 8]).unwrap_err(),
+        ImageError::Length { expected: 6, actual: 8 }
+    );
+    assert_eq!(
+        Image::from_pixels(0, 1, PixelFormat::Rgb8, Profile::Srgb, vec![]).unwrap_err(),
+        ImageError::Empty
+    );
+}
+
+#[test]
+fn a_thumbnail_keeps_the_shape_within_the_largest_side_and_never_enlarges() {
+    let image = gradient(200, 100);
+    let small = image.thumbnail(50);
+    assert_eq!((small.width(), small.height()), (50, 25));
+    let tall = gradient(30, 90).thumbnail(45);
+    assert_eq!((tall.width(), tall.height()), (15, 45));
+    assert!(image.thumbnail(500).is_clone_of(&image));
+    let thin = gradient(500, 3).thumbnail(10);
+    assert_eq!((thin.width(), thin.height()), (10, 1));
+}
+
+#[test]
+fn png_and_webp_files_decode_to_the_pixels_they_were_made_from() {
+    let image = gradient(40, 30);
+    for kind in [ImageKind::Png, ImageKind::WebP] {
+        let bytes = image.encode(kind).unwrap();
+        let back = Image::decode(&bytes).unwrap();
+        assert_eq!((back.width(), back.height()), (40, 30), "{kind:?}");
+        assert_eq!(drawn(&back), drawn(&image), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_picture_keeps_its_icc_profile_when_it_is_written() {
+    let image = gradient(8, 8).with_profile(display_p3());
+    for kind in [ImageKind::Png, ImageKind::WebP] {
+        let back = Image::decode(&image.encode(kind).unwrap()).unwrap();
+        assert!(matches!(back.profile, Profile::Icc(_)), "{kind:?}");
+        assert_eq!(drawn(&back), drawn(&image), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_cicp_picture_is_written_as_the_srgb_it_is_drawn_in() {
+    let cicp = Profile::Cicp { primaries: 12, transfer: 13, matrix: 0, full_range: true };
+    let image = gradient(8, 8).with_profile(cicp);
+    let back = Image::decode(&image.encode(ImageKind::Png).unwrap()).unwrap();
+    assert_eq!(back.profile, Profile::Srgb);
+    let (made, read) = (drawn(&image), drawn(&back));
+    for (a, b) in made.iter().zip(&read) {
+        for (x, y) in a.iter().zip(b) {
+            assert!(x.abs_diff(*y) <= 2, "{a:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn a_premultiplied_picture_is_written_straight() {
+    let image = picture(&[[100, 50, 25, 128]], Alpha::Premultiplied);
+    let back = Image::decode(&image.encode(ImageKind::Png).unwrap()).unwrap();
+    assert_eq!(drawn(&back), drawn(&image));
+}

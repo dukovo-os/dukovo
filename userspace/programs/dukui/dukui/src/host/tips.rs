@@ -1,0 +1,435 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Tooltips and hover cards (section 20.2 of the design), and the details
+//! a hover card opens from.
+//!
+//! The host decides when one shows, since it sees the pointer and the
+//! focus: an element with a `.tooltip`, a control placed with a command, a
+//! meter with thresholds, a failed picture's Retry button, or an element
+//! with a `.hover_card` under the pointer, or under the keyboard's focus
+//! while its ring shows, gets its tip after the rests of sheet 14 (500 ms
+//! for a tooltip and 700 ms for a card, at once for the next tooltip while
+//! one shows or within 500 ms of one leaving). A tip leaves 100 ms (a card
+//! 300 ms) after the pointer and the focus leave its element, a press hides
+//! it until the pointer or the focus is on another element, and Escape
+//! closes it and does nothing else. A tip is a popup that never has the
+//! keyboard. A tooltip takes no pointer either, which goes through it to
+//! the window; a card takes the pointer, so the person moves into it and
+//! uses its controls, and it stays while the pointer is over it. From the
+//! keyboard its controls are reached from Show Details, which opens the
+//! card as a popup that grabs and takes the focus, as a popover does
+//! (`WindowHost::show_details`).
+//!
+//! When a tip never shows, compare the element's path with the pointer's
+//! hovered paths and the time `due` answers; when one shows on the wrong
+//! element, compare `target` with the path of the node under the pointer.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use dukui_platform::Platform;
+
+use super::WindowHost;
+use super::keys::{command_keys, node_at};
+use crate::element::{Act, Kind, Node};
+use crate::keymap;
+use crate::layout::Rect;
+use crate::popover::{Ground, bubble, with_gap};
+use crate::widget::{Edge, Surface, SurfaceKind};
+use crate::window_tree::Declared;
+use crate::{IntoElement, Text, text};
+
+/// How long the pointer or the focus rests on an element before its
+/// tooltip shows.
+const TOOLTIP_REST: Duration = Duration::from_millis(500);
+
+/// How long after a tooltip left the next one shows at once.
+const NEXT_TOOLTIP: Duration = Duration::from_millis(500);
+
+/// How long a tooltip stays after the pointer and the focus left.
+const TOOLTIP_LEAVE: Duration = Duration::from_millis(100);
+
+/// The same for a hover card.
+const CARD_REST: Duration = Duration::from_millis(700);
+const CARD_LEAVE: Duration = Duration::from_millis(300);
+
+/// How far a tip is from its element, in logical pixels.
+const GAP: f64 = 2.0;
+
+/// What an element shows on its tip.
+#[derive(Clone)]
+enum Tip {
+    Words(String),
+    Card(Rc<Node>),
+}
+
+impl Tip {
+    fn is_card(&self) -> bool {
+        matches!(self, Tip::Card(_))
+    }
+
+    fn same(&self, other: &Tip) -> bool {
+        match (self, other) {
+            (Tip::Words(one), Tip::Words(other)) => one == other,
+            (Tip::Card(one), Tip::Card(other)) => Rc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+}
+
+/// An element a tip is wanted for, and since when.
+struct Target {
+    path: Vec<usize>,
+    tip: Tip,
+    since: u64,
+}
+
+/// The tip that shows.
+struct Shown {
+    path: Vec<usize>,
+    tip: Tip,
+    version: u64,
+    /// When the pointer and the focus left its element, while they have.
+    left: Option<u64>,
+}
+
+/// What a window keeps of its tips.
+#[derive(Default)]
+pub(super) struct Tips {
+    target: Option<Target>,
+    shown: Option<Shown>,
+    /// When the last tooltip left, for the next one to show at once.
+    gone: Option<u64>,
+    /// The element whose tip a press hid, which stays hidden until the
+    /// pointer or the focus is on another.
+    pressed: Option<Vec<usize>>,
+    /// The element whose hover card is open as details.
+    details: Option<(Vec<usize>, Rc<Node>)>,
+    version: u64,
+}
+
+fn nanos(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
+impl<P: Platform> WindowHost<P> {
+    /// The time the tips go by, in nanoseconds since the window opened: the
+    /// app's clock, which a test moves on.
+    pub(super) fn tip_now(&mut self) -> u64 {
+        nanos(self.runtime.time().since(self.started))
+    }
+
+    /// The tip the element at `path` has: its hover card, or its tooltip,
+    /// or its kind's own (a meter's, a Retry button's), or the tooltip of
+    /// the command it is placed with.
+    fn tip_of(&self, path: &[usize]) -> Option<Tip> {
+        let view = self.view.as_ref()?;
+        let node = node_at(view, path)?;
+        if let Some(card) = &node.modifiers.hover_card {
+            return Some(Tip::Card(Rc::clone(&card.content)));
+        }
+        if let Some(words) = &node.modifiers.tooltip {
+            return Some(Tip::Words(self.tree.env().text(words)));
+        }
+        let Kind::Widget(kind) = &node.kind else { return None };
+        if let Some(words) = kind.tooltip() {
+            return Some(Tip::Words(self.tree.env().text(&words)));
+        }
+        if !matches!(kind.name(), "button" | "toggle" | "split_button") {
+            return None;
+        }
+        self.command_tip(kind.command()?)
+    }
+
+    /// What a control placed with `act` says: its command's tooltip, or its
+    /// label, and its first shortcut.
+    fn command_tip(&self, act: &Act) -> Option<Tip> {
+        let command = &*act.command;
+        if command.attributes().internal || command.message().is_none() {
+            return None;
+        }
+        let env = self.tree.env();
+        let words = env.command_attribute(command, "tooltip").unwrap_or_else(|| env.label(command));
+        let keys = command_keys(&self.keys.keymap, command, command.attributes().shortcuts);
+        Some(Tip::Words(match keys.first() {
+            Some(keys) => format!("{words} ({})", keymap::spelled(keys)),
+            None => words,
+        }))
+    }
+
+    /// The element a tip is wanted for now, and its tip: under the
+    /// pointer, or else under the focus while its ring shows. An element
+    /// whose popover is open wants none.
+    fn tip_wanted(&self) -> Option<(Vec<usize>, Tip)> {
+        if let Some(shown) = &self.tips.shown
+            && self.hovers_card(shown)
+        {
+            return Some((shown.path.clone(), shown.tip.clone()));
+        }
+        let open = |path: &[usize]| {
+            self.view
+                .as_ref()
+                .and_then(|view| node_at(view, path))
+                .is_some_and(|node| node.modifiers.popover.is_some())
+                || self.tips.details.as_ref().is_some_and(|(shown, _)| shown == path)
+        };
+        let focused = self.tree.focus().filter(|_| self.tree.ring_shown());
+        let paths = self.pointer.hovered().iter().map(Vec::as_slice).chain(focused);
+        paths.filter(|path| !open(path)).find_map(|path| Some((path.to_vec(), self.tip_of(path)?)))
+    }
+
+    /// Moves the tips on to `now`: starts the rest of an element that
+    /// wants one, shows the tip whose rest is over, and hides the one whose
+    /// element was left. Returns whether what shows changed.
+    pub(super) fn tick_tips(&mut self, now: u64) -> bool {
+        let mut wanted = self.tip_wanted();
+        if let Some(pressed) = &self.tips.pressed {
+            if wanted.as_ref().is_some_and(|(path, _)| path == pressed) {
+                wanted = None;
+            } else {
+                self.tips.pressed = None;
+            }
+        }
+        let changed = match wanted {
+            Some((path, tip)) => self.tip_rests(path, tip, now),
+            None => self.tip_left(now),
+        };
+        if changed {
+            self.lay_out();
+        }
+        changed
+    }
+
+    /// `tip` is wanted for the element at `path`.
+    fn tip_rests(&mut self, path: Vec<usize>, tip: Tip, now: u64) -> bool {
+        if let Some(shown) = &mut self.tips.shown
+            && shown.path == path
+            && shown.tip.same(&tip)
+        {
+            shown.left = None;
+            self.tips.target = None;
+            return false;
+        }
+        let settled = self
+            .tips
+            .target
+            .as_ref()
+            .is_some_and(|target| target.path == path && target.tip.same(&tip));
+        if !settled {
+            self.tips.target = Some(Target { path: path.clone(), tip: tip.clone(), since: now });
+        }
+        let Some(target) = &self.tips.target else { return false };
+        if now < target.since.saturating_add(nanos(self.rest_of(&tip, now))) {
+            return false;
+        }
+        self.tips.version += 1;
+        self.tips.shown = Some(Shown { path, tip, version: self.tips.version, left: None });
+        self.tips.target = None;
+        true
+    }
+
+    /// Whether `shown` is a hover card the pointer is over, which keeps it
+    /// for as long as it is.
+    fn hovers_card(&self, shown: &Shown) -> bool {
+        let card = shown.tip.is_card().then(|| self.surface_layer_of(&shown.path, false));
+        card.flatten().is_some_and(|card| {
+            self.pointer.hovered().iter().any(|path| path.first() == Some(&card))
+        })
+    }
+
+    /// Whether the pointer event being handled is over the hover card that
+    /// shows, whose press is the card's controls' and leaves it showing.
+    pub(super) fn pointer_in_card(&self) -> bool {
+        let Some(shown) = self.tips.shown.as_ref().filter(|shown| shown.tip.is_card()) else {
+            return false;
+        };
+        let card = self.surface_layer_of(&shown.path, false);
+        card.is_some() && self.pointer_layer == card
+    }
+
+    /// How long the rest of an element with `tip` lasts at `now`: none
+    /// for a tooltip that follows another.
+    fn rest_of(&self, tip: &Tip, now: u64) -> Duration {
+        if tip.is_card() {
+            return CARD_REST;
+        }
+        let following = match (&self.tips.shown, self.tips.gone) {
+            (Some(shown), _) => !shown.tip.is_card(),
+            (None, Some(gone)) => now.saturating_sub(gone) <= nanos(NEXT_TOOLTIP),
+            (None, None) => false,
+        };
+        if following { Duration::ZERO } else { TOOLTIP_REST }
+    }
+
+    /// No element wants a tip: the one that shows leaves once the time to
+    /// read is over.
+    fn tip_left(&mut self, now: u64) -> bool {
+        self.tips.target = None;
+        let Some(shown) = &mut self.tips.shown else { return false };
+        let left = *shown.left.get_or_insert(now);
+        let stays = if shown.tip.is_card() { CARD_LEAVE } else { TOOLTIP_LEAVE };
+        let stays = crate::system::accessibility().timeout(stays);
+        if now.saturating_sub(left) < nanos(stays) {
+            return false;
+        }
+        self.hide_tip(now)
+    }
+
+    /// Takes the tip that shows away. Returns whether one did.
+    fn hide_tip(&mut self, now: u64) -> bool {
+        let Some(shown) = self.tips.shown.take() else { return false };
+        if !shown.tip.is_card() {
+            self.tips.gone = Some(now);
+        }
+        true
+    }
+
+    /// A press hides the tip of the element it is on, which stays hidden
+    /// until the pointer or the focus is on another element.
+    pub(super) fn tip_pressed(&mut self) {
+        self.tips.pressed = self
+            .tips
+            .shown
+            .as_ref()
+            .map(|shown| shown.path.clone())
+            .or_else(|| self.tips.target.as_ref().map(|target| target.path.clone()));
+        let now = self.tip_now();
+        self.tips.target = None;
+        if self.hide_tip(now) {
+            self.lay_out();
+        }
+    }
+
+    /// Escape closes the tip that shows. Returns whether one showed, and
+    /// so took the key: one Escape hides a tooltip and closes nothing
+    /// under it.
+    pub(super) fn tip_escaped(&mut self) -> bool {
+        let shown = self.tips.shown.is_some();
+        self.tip_pressed();
+        shown
+    }
+
+    /// When the next change of the tips is due, if one is, on the host's
+    /// clock.
+    pub(super) fn tips_due(&self) -> Option<u64> {
+        let rests = self.tips.target.as_ref().map(|target| {
+            target.since.saturating_add(nanos(self.rest_of(&target.tip, target.since)))
+        });
+        let leaves = self.tips.shown.as_ref().and_then(|shown| {
+            let stays = if shown.tip.is_card() { CARD_LEAVE } else { TOOLTIP_LEAVE };
+            let stays = crate::system::accessibility().timeout(stays);
+            shown.left.map(|left| left.saturating_add(nanos(stays)))
+        });
+        rests.into_iter().chain(leaves).min()
+    }
+
+    /// The surfaces the tips show now.
+    pub(super) fn tip_declared(&self) -> Vec<Declared> {
+        let mut found = Vec::new();
+        if let Some((path, content)) = &self.tips.details
+            && let Some(anchor) = self.tree.place_of(path)
+        {
+            let content = details(content);
+            found.push(declared(path, anchor, content, Grab::Yes, self.tips.version));
+        }
+        if let Some(shown) = &self.tips.shown
+            && let Some(anchor) = self.tree.place_of(&shown.path)
+        {
+            let (content, grab) = match &shown.tip {
+                Tip::Words(words) => (
+                    bubble(
+                        Ground::Tip,
+                        IntoElement::<()>::into_element(text(Text::data(words))).node,
+                    ),
+                    Grab::No,
+                ),
+                Tip::Card(card) => (bubble(Ground::Card, Rc::clone(card)), Grab::Pointer),
+            };
+            found.push(declared(&shown.path, anchor, content, grab, shown.version));
+        }
+        found
+    }
+
+    /// The window server or Escape closed the surface of `kind` the tips
+    /// showed for the element at `owner`. Returns whether it was theirs.
+    pub(super) fn dismiss_tip(&mut self, owner: &[usize], kind: SurfaceKind) -> bool {
+        let grabbed = matches!(kind, SurfaceKind::Popup { grab: true, .. });
+        if grabbed && self.tips.details.as_ref().is_some_and(|(path, _)| path == owner) {
+            self.tips.details = None;
+            return true;
+        }
+        if !grabbed && self.tips.shown.as_ref().is_some_and(|shown| shown.path == owner) {
+            self.tips.shown = None;
+            return true;
+        }
+        false
+    }
+
+    /// Whether the element at `path` has a hover card, which Show Details
+    /// in its context menu opens.
+    pub(crate) fn has_details(&self, path: &[usize]) -> bool {
+        self.view
+            .as_ref()
+            .and_then(|view| node_at(view, path))
+            .is_some_and(|node| node.modifiers.hover_card.is_some())
+    }
+
+    /// Opens the hover card of the element at `path` as a popup that
+    /// grabs and takes the focus, which closes with Escape or a press
+    /// outside; the way Show Details in a context menu opens one. Returns
+    /// false when the element has no hover card.
+    pub(crate) fn show_details(&mut self, path: &[usize]) -> bool {
+        let Some(card) = self
+            .view
+            .as_ref()
+            .and_then(|view| node_at(view, path))
+            .and_then(|node| node.modifiers.hover_card.as_ref())
+        else {
+            return false;
+        };
+        self.tips.details = Some((path.to_vec(), Rc::clone(&card.content)));
+        self.tips.version += 1;
+        self.tips.shown = None;
+        self.lay_out();
+        true
+    }
+}
+
+/// The content of an open hover card: the card's ground, so details look
+/// as the card does.
+fn details(content: &Rc<Node>) -> Rc<Node> {
+    bubble(Ground::Card, Rc::clone(content))
+}
+
+/// What of the person's input a tip's surface takes.
+#[derive(Clone, Copy, PartialEq)]
+enum Grab {
+    /// The keyboard and the pointer, as a hover card's details do.
+    Yes,
+    /// The pointer while it is over it, as a hover card does.
+    Pointer,
+    /// None, as a tooltip.
+    No,
+}
+
+/// A tip or the details at `path`, below `anchor`.
+fn declared(path: &[usize], anchor: Rect, content: Rc<Node>, grab: Grab, version: u64) -> Declared {
+    Declared {
+        owner: path.to_vec(),
+        // The gap is in the anchor, as the emoji picker's is.
+        anchor: with_gap(anchor, Edge::Bottom, GAP),
+        surface: Surface {
+            content,
+            version,
+            kind: SurfaceKind::Popup {
+                anchor: None,
+                anchor_edge: Edge::Bottom,
+                gravity: Edge::Bottom,
+                offset: (0.0, 0.0),
+                grab: grab == Grab::Yes,
+                pointer: grab != Grab::No,
+            },
+        },
+    }
+}

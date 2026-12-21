@@ -23,7 +23,7 @@ use crate::layout::{
     Children, Constraints, Layout, Length, Point, Rect, Size, Vector, layout, scroll,
 };
 use crate::style::{Border, ControlSize, Elevation, Outline, Scheme};
-use crate::widget::probe::{Probe, probe, reading};
+use crate::widget::probe::{Tracer, probe, reading};
 use crate::widget::{Event, KeyEvent, KeySet, PointerPhase, pointer, wheel};
 use crate::{Attributes, Commands, Text, col, row};
 
@@ -94,10 +94,10 @@ fn near(one: [u8; 4], other: [u8; 4]) -> bool {
 
 #[test]
 fn a_later_view_lays_out_only_what_changed() {
-    let still = Probe::new(20.0, 10.0);
-    let growing = Probe::new(20.0, 10.0);
+    let still = Tracer::new(20.0, 10.0);
+    let growing = Tracer::new(20.0, 10.0);
     let view = |width| {
-        col![still.element(), Probe { size: Size::new(width, 10.0), ..growing.clone() }.element()]
+        col![still.element(), Tracer { size: Size::new(width, 10.0), ..growing.clone() }.element()]
     };
     let mut window = shown(&view(20.0), 200.0, 100.0);
     assert_eq!((still.layouts.get(), growing.layouts.get()), (1, 1));
@@ -163,7 +163,7 @@ impl Layout for Twice {
 
 #[test]
 fn asking_again_under_the_same_constraints_costs_nothing() {
-    let child = Probe::new(20.0, 10.0);
+    let child = Tracer::new(20.0, 10.0);
     let window = shown(&layout(Twice, [child.element()]), 100.0, 100.0);
     assert_eq!(child.layouts.get(), 1);
     assert_eq!(
@@ -260,7 +260,7 @@ fn a_debug_build_hatches_the_clipped_edge() {
 
 /// A scroll over a wide child and a child scaled twice and turned a
 /// quarter about its center, scrolled to its end.
-fn scrolled_and_turned(target: &Probe) -> WindowTree {
+fn scrolled_and_turned(target: &Tracer) -> WindowTree {
     let turned = target.element().rotate(90.0).scale(2.0);
     let view: E = scroll(col![probe(150.0, 80.0), turned]).into_element();
     let mut window = shown(&view, 200.0, 100.0);
@@ -271,7 +271,7 @@ fn scrolled_and_turned(target: &Probe) -> WindowTree {
 
 #[test]
 fn hit_testing_follows_a_turned_scaled_and_scrolled_child() {
-    let target = Probe::new(40.0, 20.0);
+    let target = Tracer::new(40.0, 20.0);
     let view: E =
         scroll(col![probe(150.0, 80.0), target.element().rotate(90.0).scale(2.0)]).into_element();
     let window = shown(&view, 200.0, 100.0);
@@ -300,7 +300,8 @@ fn hit_testing_follows_a_turned_scaled_and_scrolled_child() {
 
 #[test]
 fn a_press_reaches_the_widget_in_its_own_points_and_sends_its_command() {
-    let target = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(40.0, 20.0) };
+    let target =
+        Tracer { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Tracer::new(40.0, 20.0) };
     let mut window = scrolled_and_turned(&target);
     let dispatched = window.event(&pointer(PointerPhase::Down, Point::new(20.0, 52.0)));
     assert!(dispatched.handled);
@@ -319,7 +320,8 @@ fn a_press_reaches_the_widget_in_its_own_points_and_sends_its_command() {
 
 #[test]
 fn keys_go_to_the_focus_and_up_and_actions_to_their_node() {
-    let target = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(40.0, 20.0) };
+    let target =
+        Tracer { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Tracer::new(40.0, 20.0) };
     let mut window = shown(&col![probe(10.0, 10.0), target.element()], 100.0, 100.0);
     window.set_focus(Some(vec![1]));
     let key = KeyEvent::new(
@@ -382,7 +384,8 @@ fn access_nodes_skip_layouts_and_read_a_group_as_one() {
 
 #[test]
 fn a_press_on_the_padding_is_not_a_press_on_the_control() {
-    let target = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(20.0, 20.0) };
+    let target =
+        Tracer { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Tracer::new(20.0, 20.0) };
     let mut window = shown(&col![target.element().padding(5.0)], 100.0, 100.0);
     let on_padding = window.event(&pointer(PointerPhase::Down, Point::new(2.0, 2.0)));
     assert!(on_padding.handled && on_padding.sent.is_empty());
@@ -392,7 +395,7 @@ fn a_press_on_the_padding_is_not_a_press_on_the_control() {
 
 #[test]
 fn a_control_size_holds_for_the_region_below_it() {
-    let (outer, inner) = (Probe::new(10.0, 10.0), Probe::new(10.0, 10.0));
+    let (outer, inner) = (Tracer::new(10.0, 10.0), Tracer::new(10.0, 10.0));
     let view = col![outer.element(), col![inner.element()].control_size(ControlSize::Large)]
         .control_size(ControlSize::Small);
     shown(&view, 100.0, 100.0);
@@ -449,7 +452,8 @@ fn a_widget_s_node_keeps_its_number_while_the_widget_lives() {
 
 #[test]
 fn after_the_whole_tree_only_what_changed_is_sent() {
-    let named = |name| col![Probe { name, ..Probe::new(10.0, 10.0) }.element(), probe(10.0, 10.0)];
+    let named =
+        |name| col![Tracer { name, ..Tracer::new(10.0, 10.0) }.element(), probe(10.0, 10.0)];
     let mut window = shown(&named("one"), 100.0, 100.0);
     let whole = window.access("Notes").expect("the first update holds the whole tree");
     assert!(whole.tree.is_some());
@@ -484,7 +488,8 @@ fn after_the_whole_tree_only_what_changed_is_sent() {
 
 #[test]
 fn a_reader_s_asks_reach_the_widget_and_the_commands_its_element_offers() {
-    let target = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(40.0, 20.0) };
+    let target =
+        Tracer { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Tracer::new(40.0, 20.0) };
     let view: Element<Save> = col![target.element::<Save>().offer(Save)];
     let mut window = WindowTree::new(Env::for_tests());
     window.show(&view.node);
@@ -522,7 +527,8 @@ fn a_reader_s_asks_reach_the_widget_and_the_commands_its_element_offers() {
 
 #[test]
 fn a_reader_s_ask_reaches_its_widget_after_a_view_moved_it_before_the_next_update() {
-    let saver = Probe { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Probe::new(40.0, 20.0) };
+    let saver =
+        Tracer { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Tracer::new(40.0, 20.0) };
     let view = |saver_first: bool| -> Element<Save> {
         let (still, saving) = (probe::<Save>(10.0, 10.0).key(1), saver.element::<Save>().key(2));
         if saver_first { col![saving, still] } else { col![still, saving.offer(Save)] }
@@ -547,10 +553,10 @@ fn a_reader_s_ask_reaches_its_widget_after_a_view_moved_it_before_the_next_updat
 
 #[test]
 fn a_group_read_as_one_offers_its_parts_commands_and_presses_its_controls() {
-    let keep = Probe {
+    let keep = Tracer {
         act: Some(Act::new(Rc::new(Save), Route::Own)),
         name: "Keep",
-        ..Probe::new(20.0, 10.0)
+        ..Tracer::new(20.0, 10.0)
     };
     let view: Element<Edit> = col![
         row![probe::<Edit>(10.0, 10.0).offer(Edit::Share), keep.element::<Edit>()].read_as_one()
@@ -598,6 +604,7 @@ fn a_command_the_reader_runs_through_the_platform_reaches_the_window() {
             app_id: "org.example.notes".into(),
             size: dukui_platform::Size { width: 100, height: 100 },
             min_size: None,
+            ..WindowOptions::default()
         })
         .unwrap();
     platform.listen(shown, true);

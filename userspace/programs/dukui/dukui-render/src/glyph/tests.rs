@@ -172,6 +172,8 @@ fn a_rasterization_that_ends_without_its_coverage_wakes_those_waiting() {
         coords: Arc::clone(&run.coords),
         phase: 0,
         antialias: Antialias::Gray,
+        color: false,
+        foreground: None,
     };
     let shard = cache.shard(&key);
     shard.state.lock().unwrap().entries.insert(key.clone(), Entry::Pending);
@@ -380,4 +382,339 @@ fn the_budget_stops_growing_at_the_largest_scale() {
     assert_eq!(f32::from_bits(cache.largest_scale.load(Ordering::Relaxed)), LARGEST_SCALE);
     cache.place(&run("a", 0.0, 30.0, Antialias::Gray), f64::NAN);
     assert_eq!(f32::from_bits(cache.largest_scale.load(Ordering::Relaxed)), LARGEST_SCALE);
+}
+
+static COLOR_DATA: &[u8] = include_bytes!("../../testdata/ColrV1-TestGlyphs.ttf");
+
+/// The COLR test face: its glyphs sit in a 1000-unit em, one pixel to
+/// ten units at the size the tests draw it.
+fn color_font() -> Font {
+    static FONT: std::sync::OnceLock<Font> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| Font::new(Arc::new(COLOR_DATA), 0).expect("the color font parses")).clone()
+}
+
+/// A run of the one glyph the color font maps `code` to, 100 pixels an em,
+/// its origin at (10, 150).
+fn color_run(code: u32, color: AlphaColor<Srgb>) -> Run {
+    let font = color_font();
+    let face = font.face();
+    let id = face
+        .charmap()
+        .map(char::from_u32(code).unwrap())
+        .expect("the color font has the glyph")
+        .to_u32();
+    Run {
+        font,
+        size: 100.0,
+        coords: Arc::from([]),
+        glyphs: Arc::from([Glyph { id, x: 10.0, y: 150.0 }]),
+        one_position: false,
+        color,
+        antialias: Antialias::Gray,
+    }
+}
+
+/// The strike's pixel at the font point (`x`, `y`), in units of a
+/// thousandth of an em, y up, for a glyph placed by `color_run`.
+fn at_point(placed: &Placed, x: f64, y: f64) -> [u8; 4] {
+    let pixmap = placed.coverage.rgba.as_ref().expect("a color strike");
+    let (px, py) = (10.0 + x / 10.0 - f64::from(placed.x), 150.0 - y / 10.0 - f64::from(placed.y));
+    assert!(px >= 0.0 && py >= 0.0, "({x}, {y}) lies outside the strike");
+    let pixel = pixmap.sample(px.floor() as u16, py.floor() as u16);
+    [pixel.r, pixel.g, pixel.b, pixel.a]
+}
+
+fn near(got: [u8; 4], want: [u8; 4], by: u8) {
+    assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= by), "{got:?}, not {want:?}");
+}
+
+const BLACK: AlphaColor<Srgb> = AlphaColor::BLACK;
+
+#[test]
+fn a_color_glyph_is_an_untinted_strike_of_its_layers() {
+    let cache = cache();
+    // colored_circles_v0: rings around (500, 600), red from 300 to 350
+    // units out, orange from 250 to 300, yellow from 200 to 250 (COLRv0).
+    let placed = cache.place(&color_run(0xf0e00, BLACK), 1.0).remove(0);
+    assert_eq!(placed.coverage.depth, 4);
+    assert!(placed.coverage.values.is_empty());
+    near(at_point(&placed, 500.0 + 325.0, 600.0), [255, 0, 0, 255], 0);
+    near(at_point(&placed, 500.0, 600.0 + 275.0), [255, 165, 0, 255], 0);
+    near(at_point(&placed, 500.0 - 225.0, 600.0), [255, 255, 0, 255], 0);
+    let outside = placed.coverage.rgba.as_ref().unwrap().sample(0, 0);
+    assert_eq!(outside.a, 0, "the strike is cropped to the circles, which leave its corner empty");
+
+    // The same glyph as a COLRv1 paint graph.
+    let v1 = cache.place(&color_run(0xf0e01, BLACK), 1.0).remove(0);
+    near(at_point(&v1, 500.0 + 325.0, 600.0), [255, 0, 0, 255], 0);
+}
+
+#[test]
+fn a_linear_gradient_glyph_blends_its_stops_and_pads_past_them() {
+    // Green at x = 0, white at 153, red from 307 on, along the x axis.
+    let placed = cache().place(&color_run(0xf0500, BLACK), 1.0).remove(0);
+    near(at_point(&placed, 10.0, 500.0), [25, 140, 25, 255], 6);
+    near(at_point(&placed, 153.0, 500.0), [255, 255, 255, 255], 8);
+    near(at_point(&placed, 230.0, 500.0), [255, 128, 128, 255], 10);
+    near(at_point(&placed, 700.0, 500.0), [255, 0, 0, 255], 0);
+    near(at_point(&placed, 990.0, 990.0), [255, 0, 0, 255], 0);
+}
+
+#[test]
+fn text_color_is_the_foreground_of_a_glyph_that_asks_for_it() {
+    let cache = cache();
+    let blue = AlphaColor::new([0.0, 0.0, 1.0, 1.0]);
+    let green = AlphaColor::new([0.0, 1.0, 0.0, 1.0]);
+    let (first, second) = (
+        cache.place(&color_run(0xf0b06, blue), 1.0).remove(0),
+        cache.place(&color_run(0xf0b06, green), 1.0).remove(0),
+    );
+    near(at_point(&first, 500.0, 500.0), [0, 0, 255, 255], 0);
+    near(at_point(&second, 500.0, 500.0), [0, 255, 0, 255], 0);
+    assert!(!Arc::ptr_eq(&first.coverage, &second.coverage), "kept apart by color");
+}
+
+#[test]
+fn a_glyph_without_color_layers_stays_coverage() {
+    let placed = cache().place(&run("H", 10.0, 20.0, Antialias::Gray), 1.0).remove(0);
+    assert!(placed.coverage.rgba.is_none());
+    assert_eq!(placed.coverage.depth, 1);
+    let color_face = font();
+    assert!(!color_face.paints_in_color(3));
+    assert!(
+        color_font()
+            .paints_in_color(color_font().face().charmap().map('\u{f0e00}').unwrap().to_u32())
+    );
+}
+
+#[test]
+fn a_color_strike_counts_its_four_bytes_a_pixel_against_the_budget() {
+    let cache = cache();
+    let placed = cache.place(&color_run(0xf0500, BLACK), 1.0).remove(0);
+    let coverage = &placed.coverage;
+    let pixels = usize::from(coverage.width) * usize::from(coverage.height);
+    assert!(pixels > 1000, "a glyph a hundred pixels across");
+    assert_eq!(coverage.bytes(), pixels * 4 + std::mem::size_of::<Coverage>());
+    let kept: usize = cache.shards.iter().map(|shard| shard.state.lock().unwrap().bytes).sum();
+    assert_eq!(kept, coverage.bytes());
+}
+
+#[test]
+fn color_strikes_are_evicted_by_the_same_budget() {
+    let cache = GlyphCache::with_budget(Level::fallback(), 256 << 10);
+    let first = cache.place(&color_run(0xf0500, BLACK), 1.0).remove(0);
+    let first_pixels = first.coverage.rgba.as_ref().unwrap().data_as_u8_slice().to_vec();
+    for size in 0..40u8 {
+        let mut run = color_run(0xf0500, BLACK);
+        run.size = 60.0 + f32::from(size);
+        cache.place(&run, 1.0);
+    }
+    for shard in &cache.shards {
+        assert!(shard.state.lock().unwrap().bytes <= (256 << 10) / SHARDS);
+    }
+    let again = cache.place(&color_run(0xf0500, BLACK), 1.0).remove(0);
+    assert_eq!(again.coverage.rgba.as_ref().unwrap().data_as_u8_slice(), first_pixels);
+}
+
+#[test]
+fn a_color_glyph_is_drawn_untinted_across_tiles_and_over_other_text() {
+    let (width, height) = (320u16, 180u16);
+    let mut scene = Scene::new(1.0);
+    let white = Brush::Solid(AlphaColor::WHITE);
+    let ground = vello_common::kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+    scene.fill(Fill { geometry: Geometry::Rect(ground), rule: FillRule::NonZero, brush: white });
+    let mut text = color_run(0xf0e00, BLACK);
+    text.glyphs = Arc::from([Glyph { id: text.glyphs[0].id, x: 190.0, y: 150.0 }]);
+    scene.glyphs(text.clone());
+    let mut data = vec![0u8; usize::from(width) * usize::from(height) * 4];
+    let mut pixels = Pixels::new(&mut data, width, height, usize::from(width) * 4).unwrap();
+    Renderer::with_level(Level::fallback()).draw(&scene, &mut pixels, None, &CallingThread);
+
+    let placed = cache().place(&text, 1.0).remove(0);
+    assert!(placed.x < 256 && placed.x + i32::from(placed.coverage.width) > 256, "across a tile");
+    let strike = placed.coverage.rgba.as_ref().unwrap();
+    let at = |x: i32, y: i32| {
+        let from = (y as usize * usize::from(width) + x as usize) * 4;
+        [data[from], data[from + 1], data[from + 2], data[from + 3]]
+    };
+    for row in 0..i32::from(placed.coverage.height) {
+        for column in 0..i32::from(placed.coverage.width) {
+            let pixel = strike.sample(column as u16, row as u16);
+            // Over white: premultiplied color plus what the white shows through.
+            let behind = 255 - u32::from(pixel.a);
+            let want =
+                [pixel.r, pixel.g, pixel.b].map(|c| u8::try_from(u32::from(c) + behind).unwrap());
+            let got = at(placed.x + column, placed.y + row);
+            near(got, [want[0], want[1], want[2], 255], 1);
+        }
+    }
+    near(at(placed.x + 5, 5), [255, 255, 255, 255], 0);
+}
+
+#[test]
+fn a_sweep_gradient_turns_counterclockwise_as_the_font_draws_it() {
+    // sweep_45_90_pad_narrow around (500, 600): linen up to 56 degrees
+    // counterclockwise from east, slate from 79 degrees on, which pads
+    // round the rest of the circle.
+    let placed = cache().place(&color_run(0xf0204, BLACK), 1.0).remove(0);
+    let on_circle = |degrees: f64| {
+        let radians = degrees.to_radians();
+        at_point(&placed, 500.0 + 250.0 * radians.cos(), 600.0 + 250.0 * radians.sin())
+    };
+    near(on_circle(20.0), [250, 240, 230, 255], 2);
+    near(on_circle(-20.0), [47, 79, 79, 255], 2);
+    near(on_circle(120.0), [47, 79, 79, 255], 2);
+}
+
+/// How a paint graph is broken.
+#[derive(Clone, Copy)]
+enum Damage {
+    /// The root paint's format is unknown.
+    UnknownFormat,
+    /// The root is a list of layers that starts past the layer list.
+    LayersPastTheList,
+}
+
+/// A copy of the color face whose paint graph for `glyph` skrifa refuses.
+fn color_data_with_broken_graph(glyph: u32, damage: Damage) -> Vec<u8> {
+    use skrifa::raw::TableProvider as _;
+    let mut data = COLOR_DATA.to_vec();
+    let face = FontRef::from_index(COLOR_DATA, 0).unwrap();
+    let colr = face.colr().unwrap();
+    let list = colr.base_glyph_list().unwrap().unwrap();
+    let record = list
+        .base_glyph_paint_records()
+        .iter()
+        .find(|record| record.glyph_id().to_u32() == glyph)
+        .expect("the glyph has a paint graph");
+    let table_at = face
+        .table_directory()
+        .table_records()
+        .iter()
+        .find(|record| record.tag() == skrifa::raw::types::Tag::new(b"COLR"))
+        .unwrap()
+        .offset() as usize;
+    let list_at = table_at + colr.base_glyph_list_offset().unwrap().offset().to_u32() as usize;
+    let root = list_at + record.paint_offset().to_u32() as usize;
+    match damage {
+        Damage::UnknownFormat => data[root] = 0xFF,
+        Damage::LayersPastTheList => {
+            assert_eq!(data[root], 1, "the glyph's root is a list of layers");
+            data[root + 2..root + 6].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xF0]);
+        }
+    }
+    data
+}
+
+#[test]
+fn a_glyph_whose_paint_graph_skrifa_refuses_is_drawn_from_its_outline() {
+    let font = color_font();
+    let id = font.face().charmap().map('\u{f0e01}').unwrap().to_u32();
+    for damage in [Damage::UnknownFormat, Damage::LayersPastTheList] {
+        let broken = Font::new(Arc::new(color_data_with_broken_graph(id, damage)), 0).unwrap();
+        assert!(!broken.paints_in_color(id));
+        let mut run = color_run(0xf0e01, BLACK);
+        run.font = broken;
+        let placed = cache().place(&run, 1.0).remove(0);
+        assert!(placed.coverage.rgba.is_none());
+        assert_eq!(placed.coverage.depth, 1);
+        assert!(placed.coverage.values.iter().any(|&c| c > 0), "the outline has coverage");
+    }
+    // The sound face still draws the glyph in color.
+    assert!(cache().place(&color_run(0xf0e01, BLACK), 1.0)[0].coverage.rgba.is_some());
+}
+
+#[test]
+fn a_glyphs_paint_graph_is_walked_once_for_all_its_placements() {
+    let font = Font::new(Arc::new(COLOR_DATA), 0).unwrap();
+    let cache = cache();
+    let mut color = color_run(0xf0e01, BLACK);
+    color.font = font.clone();
+    let id = color.glyphs[0].id;
+    // A glyph of the same face with no paint graph is remembered too.
+    let mut plain = color.clone();
+    plain.glyphs = Arc::from([Glyph { id: 1, x: 0.0, y: 50.0 }]);
+    assert!(font.face().color_glyphs().get(GlyphId::new(1)).is_none());
+    for _ in 0..3 {
+        cache.place(&color, 1.0);
+        cache.place(&plain, 1.0);
+        let mut moved = color.clone();
+        moved.glyphs = Arc::from([Glyph { id, x: 33.5, y: 150.0 }]);
+        cache.place(&moved, 1.0);
+    }
+    assert_eq!(font.inner.walks.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_strike_that_never_uses_the_text_color_is_kept_once() {
+    let cache = cache();
+    let blue = AlphaColor::new([0.0, 0.0, 1.0, 1.0]);
+    let green = AlphaColor::new([0.0, 1.0, 0.0, 1.0]);
+    // Rings from palette colors only.
+    let (first, second) = (
+        cache.place(&color_run(0xf0e00, blue), 1.0).remove(0),
+        cache.place(&color_run(0xf0e00, green), 1.0).remove(0),
+    );
+    assert!(Arc::ptr_eq(&first.coverage, &second.coverage));
+    let entries = |cache: &GlyphCache| -> usize {
+        cache.shards.iter().map(|shard| shard.state.lock().unwrap().entries.len()).sum()
+    };
+    assert_eq!(entries(&cache), 1);
+    // One that does is kept for each color.
+    cache.place(&color_run(0xf0b06, blue), 1.0);
+    cache.place(&color_run(0xf0b06, green), 1.0);
+    assert_eq!(entries(&cache), 3);
+}
+
+#[test]
+fn a_strike_past_the_largest_side_is_not_drawn() {
+    let cache = cache();
+    let mut run = color_run(0xf0e00, BLACK);
+    run.size = 400.0;
+    let placed = cache.place(&run, 1.0).remove(0);
+    assert!(placed.coverage.rgba.is_none());
+    assert_eq!((placed.coverage.width, placed.coverage.height), (0, 0));
+    assert!(placed.coverage.bytes() < 1024, "an empty entry holds no pixels");
+    // Below it the glyph is drawn.
+    run.size = 100.0;
+    assert!(cache.place(&run, 1.0)[0].coverage.rgba.is_some());
+}
+
+/// Draws the color face's glyph `code` at 100 pixels an em into a strike
+/// of its face's box, allowing the fills and layers `limit` pixels.
+fn strike_within(code: u32, limit: f64) -> (bool, f64) {
+    let cache = cache();
+    let font = color_font();
+    let id = font.face().charmap().map(char::from_u32(code).unwrap()).unwrap().to_u32();
+    let [left, top, right, bottom] = font.extent(100.0);
+    let (left, top, right, bottom) = (left.floor(), top.floor(), right.ceil(), bottom.ceil());
+    let (width, height) = ((right - left) as u16, (bottom - top) as u16);
+    let (mut context, mut resources, _) = cache.take_context(width, height);
+    let drawn = strike::draw(
+        &mut context,
+        &mut resources,
+        &font.face(),
+        id,
+        &strike::Place {
+            size: 100.0,
+            coords: &[],
+            origin: (f64::from(-left), f64::from(-top)),
+            width,
+            height,
+            foreground: [0, 0, 0, 255],
+            painted_at_most: limit,
+        },
+    );
+    (drawn.is_some(), f64::from(width) * f64::from(height))
+}
+
+#[test]
+fn fills_cover_the_glyphs_clip_and_the_strike_has_a_bound_on_all_of_them() {
+    let (_, canvas) = strike_within(0xf0e00, f64::INFINITY);
+    // Three rings, each filled inside its own clip: all of them together
+    // cover less than the strike once, where whole-strike fills would
+    // cover it three times.
+    assert!(strike_within(0xf0e00, canvas).0);
+    // A bound below what the glyph needs leaves it to its outline.
+    assert!(!strike_within(0xf0e00, 100.0).0);
 }

@@ -175,8 +175,8 @@ nearer wins. A touch hides the focus ring.
 While _Alt_ is held, a button shows one letter of its label underlined,
 and _Alt_ with that letter presses it. DukUI chooses the letters from
 the labels so that no two buttons of a window share one. A translation
-may name the letter it wants. Menus and dialogs show their access keys
-once they are drawn by DukUI.
+may name the letter it wants. The items of a menu show theirs while _Alt_
+is held; the buttons of a dialog do not yet (docs/deferred.md).
 
 # TEXT AND FORMS
 
@@ -343,6 +343,85 @@ marks by kind.
 An app moves a list or a scroll to a row or an edge with
 *cx.reveal*(name, key) and *cx.scroll_to*(name, edge). Revealing a row
 in a folded section opens the section first.
+
+# MENUS, DIALOGS AND POPUPS
+
+A menu, a tooltip, a popover and a hover card are windows of their own
+that the window server places beside what they belong to: one that would
+reach past the screen's edge is flipped to the other side or slid along
+the edge. A dialog is a window of its own that is attached to its window
+(*windowd*(1), *DIALOGS*). Their elements stay the window's: the focus,
+the commands and the screen reader's tree are the window's.
+
+## MENUS
+
+- _F10_, or _Alt_ pressed and let go alone, opens the first menu of the
+  window's menu bar, and a press on a title opens its menu below it. With
+  a menu open, _Left_ and _Right_ go to the menu beside it (swapped in a
+  window read from right to left), and _Escape_ closes it.
+- In a menu, _Up_ and _Down_ move among the items, _Home_ and _End_ go to
+  its ends, typed letters go to the next item that starts with them, and
+  _Enter_ runs the item. An item that opens a submenu does so with _Right_
+  (_Left_ in a window read from right to left) and the submenu closes with
+  the opposite arrow. A submenu is built when it opens.
+- An item that cannot run is shown dimmed and says why; one with a check
+  mark or a dot shows what is on, and running it sets the other value.
+- The context menu of the focused element opens with the menu key or
+  _Shift+F10_, and of the element under the pointer with a secondary
+  press. Menu buttons and split buttons open their menus from the button,
+  or from the arrow beside it.
+- The standard menus (File, Edit, View, Format, Window and Help) hold the
+  standard commands of the focused element; Edit offers the commands the
+  focused field handles.
+- Running an item closes every menu and puts the focus back where it was.
+  A press outside the menus closes them and does nothing else.
+
+## DIALOGS
+
+A modal dialog is attached under its window's title bar, the window is
+dimmed, and it takes no input until the dialog is answered. The focus
+goes to the dialog's first text field, else to its default button, and
+back to where it was when the dialog closes.
+
+- _Enter_ presses the default button, the first one the app lists or the
+  one it marks, unless the focus is on another button. A button for a
+  destructive command is never the default: a dialog whose only choices
+  are destructive has Cancel as its default.
+- _Escape_ and the dialog's close button answer as Cancel does.
+- A command that asks for confirmation shows a task dialog with the
+  question before it runs, and runs only on yes.
+- A task dialog shows its main instruction, its text, its buttons or
+  command links, a check box such as "Don't ask me again", details behind
+  "Show details", and a footer.
+
+## TOOLTIPS, POPOVERS AND HOVER CARDS
+
+- A tooltip shows after the pointer or the keyboard's focus rests on its
+  element for half a second, at once for the next one while a tooltip
+  shows, and goes a tenth of a second after both leave. A press hides it
+  until the pointer or the focus is on another element, and _Escape_
+  closes it. A hover card shows after 700 milliseconds and stays while the
+  pointer is over the element or the card. A tooltip takes no input; a
+  card takes the pointer, so the person moves into it and uses its
+  controls, and from the keyboard its controls are reached from Show
+  Details, which opens the card as a popover.
+- A popover opens from its button or its element, takes the focus and
+  closes with _Escape_ or a press outside it, and the focus goes back to
+  its element.
+- With the person's setting for reduced transparency on, a popup is
+  drawn opaque.
+
+## THE UNDO BAR AND NOTES
+
+A command that can be undone offers the undo in a bar at the window's
+foot, such as "3 notes moved to the trash" with an Undo button, and a
+command that changed nothing to undo may show a short note in the same
+bar, such as "Link copied", with at most one button. The bar stays for
+the time the person's accessibility setting gives, longer while the
+pointer or the focus is in it, and goes when another bar is shown or
+when the person does something that records an undo step. _F6_ moves the
+focus into the bar and back to where it was. The screen reader reads the
+bar's text as a polite status.
 
 # SEE ALSO
 

@@ -27,6 +27,7 @@
 //! [`Shell`](crate::shell::Shell)'s to say.
 
 pub mod desks;
+mod dialogs;
 mod glaze;
 mod known;
 pub use known::Known;
@@ -359,6 +360,13 @@ pub struct Framed {
     /// Counts the times a window was given the keyboard: the larger,
     /// the later.
     used: u64,
+    /// The window this one is a dialog of ([`dialogs`]).
+    parent: Option<Window>,
+    /// What the renderer knows the veil over the window's content by,
+    /// whether it shows, and the hatch it is in high contrast.
+    veil: Id,
+    veiled: bool,
+    hatch: Option<Picture>,
 }
 
 impl Framed {
@@ -865,6 +873,9 @@ impl Windows {
     /// would close, or in a row that is full.
     pub fn desk(&mut self, at: Point<f64, Logical>, change: Desk, along: Option<&Window>) -> bool {
         let Some(screen) = self.screen_name_at(at) else { return false };
+        // A window goes along with the windows fastened to it, or the
+        // window it is fastened to, and their dialogs.
+        let along = along.map_or_default(|window| self.family_of(&self.holder(window)));
         let mut row = self.row(&screen);
         let moved: fn(usize, usize) -> usize = match change {
             Desk::New => desks::after_add,
@@ -879,7 +890,7 @@ impl Windows {
         let Some(changed) = changed else { return false };
         for framed in self.framed.iter_mut().filter(|framed| framed.screen == screen) {
             framed.desk = moved(framed.desk, changed);
-            if along == Some(&framed.window) {
+            if along.contains(&framed.window) {
                 framed.desk = row.shown();
             }
         }
@@ -1155,8 +1166,10 @@ impl Windows {
     }
 
     /// Has `window` fill `fills` of the screen most of it is on: the
-    /// whole of it, a zone, or what it did before it filled either.
+    /// whole of it, a zone, or what it did before it filled either. An
+    /// attached dialog fills nothing: the window it is fastened to does.
     pub fn fill(&mut self, window: &Window, fills: Fills) {
+        let window = &self.holder(window);
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return;
         };
@@ -1414,8 +1427,10 @@ impl Windows {
     }
 
     /// Carries `window` to the screen after the one it is on, from
-    /// left to right, or to the one before it for `back`.
+    /// left to right, or to the one before it for `back`. An attached
+    /// dialog carries the window it is fastened to.
     pub fn next_screen(&mut self, window: &Window, back: bool) {
+        let window = &self.holder(window);
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return;
         };
@@ -1453,8 +1468,20 @@ impl Windows {
     }
 
     /// Puts the surface of the window at `index` where its frame has
-    /// it, without changing the order of the windows.
+    /// it, without changing the order of the windows, and the dialogs
+    /// attached to it under its title bar.
     fn put(&mut self, index: usize) {
+        self.lay(index);
+        let window = self.framed[index].window.clone();
+        for dialog in self.attached_to(&window) {
+            self.framed[dialog].at = self.attached_at(dialog);
+            self.put(dialog);
+        }
+    }
+
+    /// Puts the surface of the window at `index` where its frame has
+    /// it, without changing the order of the windows.
+    fn lay(&mut self, index: usize) {
         self.join(index);
         let framed = &self.framed[index];
         let window = framed.window.clone();
@@ -1504,10 +1531,18 @@ impl Windows {
     /// screen the pointer, at `pointer`, is on, in front. A window that
     /// is known again shows as `known` says ([`known`]): where it was,
     /// and for one that is put back on its desktop, which may not be
-    /// the one that shows, and minimized if it was.
-    pub fn show(&mut self, window: Window, pointer: Point<f64, Logical>, known: Option<Known<'_>>) {
+    /// the one that shows, and minimized if it was. A dialog of
+    /// `parent` shows over it ([`dialogs`]).
+    pub fn show(
+        &mut self,
+        window: Window,
+        pointer: Point<f64, Logical>,
+        known: Option<Known<'_>>,
+        parent: Option<Window>,
+    ) {
         let place = known.map(|known| known.place);
-        let shape = Framed::drawn_shape(&window);
+        let parent = parent.filter(|parent| self.framed(parent).is_some());
+        let shape = Windows::shape_of(&window, parent.is_some());
         let layout = Windows::layout_of(&self.dress.theme, &window, shape);
         // A window that first shows full screen does on the screen its
         // program named, if it named one that is there.
@@ -1515,20 +1550,32 @@ impl Windows {
         let named = named.filter(|_| shape == Shape::Full);
         let named = named.and_then(|name| self.screens().into_iter().find(|(on, _)| *on == name));
         let was_on = place.map(|place| self.screen_for(place, pointer));
-        let (on, screen) = named.or(was_on).unwrap_or_else(|| {
+        // A dialog that is new shows where its parent is, on the
+        // parent's desktop, whichever desktop the pointer is on.
+        let home = parent.as_ref().and_then(|parent| self.framed(parent));
+        let home = home.filter(|_| known.is_none()).map(|home| (home.screen.clone(), home.desk));
+        let beside = home
+            .as_ref()
+            .and_then(|(name, _)| self.screens().into_iter().find(|(on, _)| on == name));
+        let (on, screen) = named.or(was_on).or(beside).unwrap_or_else(|| {
             (self.screen_name_at(pointer).unwrap_or_default(), self.screen_at(pointer))
         });
         let at = match shape {
-            Shape::Maximized | Shape::Full => screen.loc,
+            // An attached dialog is placed once it is in the list.
+            Shape::Maximized | Shape::Full | Shape::Attached => screen.loc,
             Shape::Normal => {
                 let before = place.and_then(|place| self.corner_for(place, screen, layout.frame.w));
-                before.unwrap_or_else(|| {
+                let over = || self.over_parent(parent.as_ref()?, (layout.frame.w, layout.frame.h));
+                before.or_else(over).unwrap_or_else(|| {
                     self.first_place(screen, (layout.frame.w, layout.frame.h).into())
                 })
             }
         };
         let title = title_of(&window);
-        let desk = self.desk_for(known, &on);
+        let desk = match home {
+            Some((name, desk)) if name == on => desk,
+            _ => self.desk_for(known, &on),
+        };
         self.framed.push(Framed {
             window: window.clone(),
             at,
@@ -1558,6 +1605,10 @@ impl Windows {
             lit: Lit::NONE,
             fade: None,
             used: 0,
+            parent,
+            veil: Id::new(),
+            veiled: false,
+            hatch: None,
         });
         let within = Point::from((layout.surface.x, layout.surface.y));
         self.tell(&window);
@@ -1569,21 +1620,50 @@ impl Windows {
             self.framed[last].at = self.framed[last].full_at();
             self.put(last);
         }
+        if shape == Shape::Attached {
+            self.framed[last].at = self.attached_at(last);
+            self.put(last);
+        }
         if let Some(known) = known {
             self.settle_known(last, known, &(on, screen));
         }
     }
 
-    /// `window` is gone.
+    /// `window` is gone. Its dialogs are dialogs of the window it was a
+    /// dialog of, as xdg-shell has it.
     pub fn gone(&mut self, window: &Window) {
         self.space.unmap_elem(window);
+        let parent = self.parent(window).cloned();
         self.framed.retain(|framed| framed.window != *window);
+        for orphan in self.orphaned(window, parent.as_ref()) {
+            self.committed(&orphan);
+        }
     }
 
-    /// Lets go of the windows whose programs are gone.
+    /// Lets go of the windows whose programs are gone, and has their
+    /// dialogs be dialogs of the windows they were dialogs of.
     pub fn refresh(&mut self) {
         self.space.refresh();
+        let dead: Vec<(Window, Option<Window>)> = self
+            .framed
+            .iter()
+            .filter(|framed| !framed.window.alive())
+            .map(|framed| (framed.window.clone(), framed.parent.clone()))
+            .collect();
         self.framed.retain(|framed| framed.window.alive());
+        // The window a dead one was a dialog of may be dead too.
+        let alive = |parent: &Option<Window>| {
+            let mut up = parent.clone();
+            while let Some(window) = up.clone().filter(|window| !window.alive()) {
+                up = dead.iter().find(|(gone, _)| *gone == window).and_then(|(_, up)| up.clone());
+            }
+            up
+        };
+        for (window, parent) in &dead {
+            for orphan in self.orphaned(window, alive(parent).as_ref()) {
+                self.committed(&orphan);
+            }
+        }
     }
 
     /// The program of `window` drew it anew: the frame is as the
@@ -1599,10 +1679,16 @@ impl Windows {
         let framed = &mut self.framed[index];
         let Some(toplevel) = framed.window.toplevel().cloned() else { return false };
         framed.keep_within_limits();
-        let shape = Framed::drawn_shape(window);
+        let shape = Windows::shape_of(window, framed.parent.is_some());
         let before = framed.layout;
         framed.layout = Windows::layout_of(&theme, window, shape);
         if framed.layout == before && framed.resize.is_none() {
+            // An attached dialog of another window than before is under
+            // that window's title bar.
+            if shape == Shape::Attached && self.attached_at(index) != self.framed[index].at {
+                self.framed[index].at = self.attached_at(index);
+                self.put(index);
+            }
             return true;
         }
         let frame = Size::from((framed.layout.frame.w, framed.layout.frame.h));
@@ -1635,6 +1721,9 @@ impl Windows {
                 framed.resize = None;
             }
         }
+        if shape == Shape::Attached {
+            self.framed[index].at = self.attached_at(index);
+        }
         self.put(index);
         true
     }
@@ -1654,16 +1743,21 @@ impl Windows {
         if let Some(framed) = self.framed_mut(window) {
             framed.used = uses;
         }
-        self.space.raise_element(window, false);
+        // A dialog stays in front of its window, which comes forward
+        // with a dialog fastened to it.
+        self.raise_family(window);
     }
 
     /// What is under the place `at` of the desktop.
     pub fn under(&self, at: Point<f64, Logical>) -> Under {
         for framed in self.stacked() {
             let window = &framed.window;
+            // The content of a window that has a modal dialog showing,
+            // and its popups, hear no pointer: it is windowd's there.
+            let blocked = self.blocked(window);
             let origin = framed.surface_at().to_f64();
             let popups = WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE;
-            if let Some((surface, place)) = window.surface_under(at - origin, popups) {
+            if !blocked && let Some((surface, place)) = window.surface_under(at - origin, popups) {
                 let at = (place + framed.surface_at()).to_f64();
                 return Under::Surface { window: window.clone(), surface, at };
             }
@@ -1671,7 +1765,7 @@ impl Windows {
             let part = framed.layout.part_at(within.x, within.y);
             match part {
                 Part::Outside => continue,
-                Part::Content => {
+                Part::Content if !blocked => {
                     let own = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
                     if let Some((surface, place)) = window.surface_under(at - origin, own) {
                         let at = (place + framed.surface_at()).to_f64();
@@ -1687,23 +1781,46 @@ impl Windows {
 
     /// Moves `window` so that the corner of its frame's box is at
     /// `at`. A maximized window is moved to there once it is restored.
+    /// An attached dialog moves the window it is fastened to as far,
+    /// and a window's dialogs move with it.
     pub fn move_to(&mut self, window: &Window, at: Point<i32, Logical>) {
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return;
         };
+        let holder = self.holder(window);
+        if holder != *window {
+            let by = at - self.framed[index].at;
+            let Some(held) = self.framed(&holder) else { return };
+            let to = held.at + by;
+            self.move_to(&holder, to);
+            return;
+        }
         let framed = &mut self.framed[index];
         // Where the person puts it is where it stays.
         framed.home = None;
         if framed.layout.shape == Shape::Maximized {
             framed.restore.at = Some(at);
-        } else {
-            // A resize whose last size the program has yet to draw
-            // goes with the window.
-            if let Some(resize) = &mut framed.resize {
-                resize.moved(at - framed.at);
+            return;
+        }
+        // A resize whose last size the program has yet to draw goes
+        // with the window.
+        if let Some(resize) = &mut framed.resize {
+            resize.moved(at - framed.at);
+        }
+        let by = at - framed.at;
+        framed.at = at;
+        self.put(index);
+        // The dialogs that lie where the person put them go as far; an
+        // attached one went where its window did.
+        for dialog in self.family_of(window).into_iter().skip(1) {
+            let Some(index) = self.framed.iter().position(|framed| framed.window == dialog) else {
+                continue;
+            };
+            let framed = &mut self.framed[index];
+            if framed.layout.shape == Shape::Normal && framed.zone.is_none() {
+                framed.at += by;
+                self.put(index);
             }
-            framed.at = at;
-            self.put(index);
         }
     }
 
@@ -1726,16 +1843,21 @@ impl Windows {
         let kept = KEPT.min(width);
         // With no screen, or one narrower than what is kept, the left
         // end of the bar is the part that stays.
-        let (least, most) = (screen.loc.x + kept - width, screen.loc.x + screen.size.w - kept);
+        let least = screen.loc.x.saturating_add(kept).saturating_sub(width);
+        let most = screen.loc.x.saturating_add(screen.size.w).saturating_sub(kept);
         let x = at.x.clamp(least.min(most), most);
-        let y =
-            at.y.clamp(screen.loc.y, screen.loc.y + (screen.size.h - self.dress.theme.bar).max(0));
+        let y = at.y.clamp(
+            screen.loc.y,
+            screen.loc.y.saturating_add((screen.size.h - self.dress.theme.bar).max(0)),
+        );
         Point::from((x, y))
     }
 
     /// Asks the program of `window` to draw it maximized, to fill the
-    /// screen most of it is on.
+    /// screen most of it is on. For an attached dialog it asks that of
+    /// the window it is fastened to.
     pub fn maximize(&mut self, window: &Window) {
+        let window = &self.holder(window);
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return;
         };
@@ -1790,6 +1912,7 @@ impl Windows {
     /// before at once.
     pub fn restore(&mut self, window: &Window) {
         let theme = self.dress.theme;
+        let window = &self.holder(window);
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return;
         };
@@ -1853,8 +1976,10 @@ impl Windows {
 
     /// Asks the program of `window` to draw it full screen: to fill the
     /// screen named `screen` if that is there, and the one most of the
-    /// window is on otherwise, with no frame (ADR 0728).
+    /// window is on otherwise, with no frame (ADR 0728). For an attached
+    /// dialog it asks that of the window it is fastened to.
     pub fn full(&mut self, window: &Window, screen: Option<&str>) {
+        let window = &self.holder(window);
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return;
         };
@@ -1939,31 +2064,27 @@ impl Windows {
         Some(self.framed(window)?.restore.frame?.w)
     }
 
-    /// Takes `window` off the screens. It stays in the list.
+    /// Takes `window` off the screens, with its dialogs: an attached
+    /// dialog, with the window it is fastened to. They stay in the
+    /// list.
     pub fn minimize(&mut self, window: &Window) {
-        let Some(framed) = self.framed_mut(window) else { return };
-        framed.minimized = true;
-        self.space.unmap_elem(window);
+        self.minimize_family(window);
     }
 
-    /// Shows `window`, which is minimized, where it was, in front.
+    /// Shows `window`, which is minimized, where it was, in front, with
+    /// the windows it is a dialog of and their dialogs.
     pub fn unminimize(&mut self, window: &Window) {
-        let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
-            return;
-        };
-        if core::mem::take(&mut self.framed[index].minimized) {
-            self.put(index);
-        }
+        self.unminimize_family(window);
     }
 
     /// Starts a resize of `window` by `edge`: the sides `edge` does not
     /// name stay where they are until [`Windows::resize_done`]. Returns
-    /// whether the window can be resized now: one that is maximized
-    /// cannot. A snapped window is snapped no more: it is where it is,
+    /// whether the window can be resized now: one that is maximized or
+    /// attached cannot. A snapped window is snapped no more: it is where it is,
     /// as a window the person put there.
     pub fn resize_from(&mut self, window: &Window, edge: Edge) -> bool {
         let Some(framed) = self.framed_mut(window) else { return false };
-        if framed.maximized() || framed.minimized || framed.full {
+        if framed.maximized() || framed.minimized || framed.full || framed.attached() {
             return false;
         }
         if framed.zone.take().is_some() {
@@ -2043,7 +2164,7 @@ impl Windows {
             framed.light(hot, still);
             changed |= framed.draw(&dress, zoom, active, pressed) | framed.fade.is_some();
         }
-        changed
+        changed | self.settle_veils()
     }
 
     /// It is `now_ns`: the frames whose buttons fade are drawn as far

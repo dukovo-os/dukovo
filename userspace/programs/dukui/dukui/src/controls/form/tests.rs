@@ -17,8 +17,8 @@ use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::render::Painter;
 use crate::testing::TestApp;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
+    UpdateCx,
 };
 use crate::{Attributes, Commands, Component, Cx, Text, col};
 
@@ -40,7 +40,7 @@ impl ElementKind for StubKind {
         Some(Text::verbatim(self.label))
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(Stub { label: self.label })
     }
 }
@@ -49,7 +49,7 @@ struct Stub {
     label: &'static str,
 }
 
-impl Widget for Stub {
+impl AnyWidget for Stub {
     fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
 
     fn layout(&mut self, _cx: &mut LayoutCx<'_>, room: Constraints) -> Size {

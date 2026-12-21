@@ -28,8 +28,8 @@ use crate::render::Painter;
 use crate::style::{Border, Corner, Elevation, Outline};
 use crate::text::Text;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
+    UpdateCx,
 };
 
 /// How many rows of the list show at once.
@@ -59,13 +59,13 @@ pub(super) struct Row {
 
 /// The list: its name and how many choices it holds, for the screen
 /// reader, and the rows that show.
-pub(super) fn list(name: Text, count: usize, rows: Vec<Row>) -> Rc<Node> {
+pub(super) fn list(name: Text, count: usize, rows: Vec<Row>, least: f64) -> Rc<Node> {
     let children = rows
         .into_iter()
         .map(|row| Element::<()>::new(Kind::Widget(Rc::new(row)), Vec::new(), false))
         .collect();
     let how_many = Text::message("dukui-choice-count").arg("count", count);
-    Element::<()>::new(Kind::Widget(Rc::new(ListKind { name, how_many })), children, false)
+    Element::<()>::new(Kind::Widget(Rc::new(ListKind { name, how_many, least })), children, false)
         .border(Border::Strong)
         .shadow(Elevation::Floating)
         .clip(Outline::Rounded(Corner::Field))
@@ -76,6 +76,9 @@ pub(super) fn list(name: Text, count: usize, rows: Vec<Row>) -> Rc<Node> {
 struct ListKind {
     name: Text,
     how_many: Text,
+    /// The width of the box that opened the list, which the list is at
+    /// least.
+    least: f64,
 }
 
 impl ElementKind for ListKind {
@@ -83,7 +86,7 @@ impl ElementKind for ListKind {
         "choice list"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ListWidget { kind: self.clone() })
     }
 }
@@ -92,7 +95,7 @@ struct ListWidget {
     kind: ListKind,
 }
 
-impl Widget for ListWidget {
+impl AnyWidget for ListWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ListKind>() else { return };
@@ -104,7 +107,7 @@ impl Widget for ListWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let inner = (room.max.width - 2.0 * PADDING).max(0.0);
-        let mut widest = room.min.width;
+        let mut widest = room.min.width.max(self.kind.least);
         let mut sizes = Vec::new();
         for index in 0..cx.len() {
             let size = cx.measure(index, Constraints::loose(Size::new(inner, f64::INFINITY)));
@@ -143,7 +146,7 @@ impl ElementKind for Row {
         "choice row"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(RowWidget { row: self.clone(), text: None })
     }
 }
@@ -153,7 +156,7 @@ struct RowWidget {
     text: Option<Arc<Laid>>,
 }
 
-impl Widget for RowWidget {
+impl AnyWidget for RowWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(row) = element.downcast_ref::<Row>() else { return };

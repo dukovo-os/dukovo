@@ -34,7 +34,7 @@ use crate::command::AnyCommand;
 use crate::ids::Address;
 
 pub(crate) use data::{Tone, data};
-pub(crate) use layer::{Glyph, ListLine, overlay};
+pub(crate) use layer::{ANCHOR_GAP, Glyph, ListLine, overlay};
 pub(crate) use picker::{COLUMNS, Cell, LINES, Move, Picker, Row, Section};
 
 /// How many recent picks are kept: two lines of the list.

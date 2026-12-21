@@ -49,8 +49,8 @@ use crate::i18n::Translations;
 use crate::secret::Secret;
 use crate::standard::Standard;
 use crate::widget::{
-    AccessCx, BuildCx, Capitalize, Constraints, Content, Event, EventCx, Focus, Handled, LayoutCx,
-    PaintCx, PointerButton, PointerPhase, SubmitLabel, TextInputState, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Capitalize, Constraints, Content, Event, EventCx, Focus, Handled,
+    LayoutCx, PaintCx, PointerButton, PointerPhase, SubmitLabel, TextInputState, UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 use crate::{CommandState, render::Painter};
@@ -558,7 +558,7 @@ impl<V: Value> ElementKind for LineKind<V> {
         }
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(LineWidget::new(self.clone(), cx.env))
     }
 }
@@ -921,7 +921,7 @@ fn on_one_line_event(event: &Event) -> Cow<'_, Event> {
     }
 }
 
-impl<V: Value> Widget for LineWidget<V> {
+impl<V: Value> AnyWidget for LineWidget<V> {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<LineKind<V>>() else { return };

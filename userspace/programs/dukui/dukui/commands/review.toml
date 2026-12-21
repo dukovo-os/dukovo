@@ -1,0 +1,11 @@
+format = 1
+prefix = "review"
+
+[commands.rate]
+description = "Rates a review."
+args = [{ name = "review", type = "u32" }, { name = "stars", type = "u8" }]
+value = "stars"
+shortcut = ["Ctrl+R"]
+
+[commands.next]
+description = "Shows the other review."

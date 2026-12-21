@@ -694,6 +694,8 @@ _target/userspace/_).
 	*linuxd-netlink* (linuxd's netlink request parser),
 	*seccomp-profile* (Hull's seccomp profile compiler),
 	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB),
+	*dukui-image* (a picture file DukUI decodes: PNG, JPEG, GIF, WebP or
+	SVG),
 	*font-index* (the index of the system's fonts that text is set in),
 	*fluent-args* (a Fluent file and the arguments a DukUI message is
 	formatted with), *shortcut-parse* (a command's shortcut or two-chord

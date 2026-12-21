@@ -286,14 +286,16 @@ impl<P: Platform> WindowHost<P> {
         if sent.is_empty() && found.is_empty() {
             return;
         }
-        for (path, act) in &sent {
-            self.runtime.send_act(self.root, &view, path, act, Origin::App);
+        if !sent.is_empty() {
+            for (path, act) in &sent {
+                self.runtime.send_act(self.root, &view, path, act, Origin::App);
+            }
+            let ran = self.runtime.run_batch();
+            self.show_view(ran);
         }
-        for (path, act) in &found {
-            self.runtime.send_act(self.root, &view, path, act, Origin::Person);
-        }
-        let ran = self.runtime.run_batch();
-        self.show_view(ran);
+        // What typing to find sent is the person's: a command marked
+        // `confirm` is asked about.
+        self.send(&found);
     }
 
     /// Has each list `cx.reveal` named scroll to the row it named, at its
@@ -379,9 +381,7 @@ impl<P: Platform> WindowHost<P> {
             self.tree.set_focus(Some(list.clone()));
         }
         if let Some(act) = act {
-            self.runtime.send_act(self.root, &view, &list, &act, Origin::Person);
-            let ran = self.runtime.run_batch();
-            self.show_view(ran);
+            self.send(&[(list, act)]);
         }
     }
 

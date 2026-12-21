@@ -26,7 +26,7 @@ use crate::layout::{Point, Rect, Size, Space};
 use crate::log;
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 /// An arrangement of an app's own.
@@ -139,7 +139,7 @@ impl ElementKind for CustomKind {
         "layout"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(CustomWidget { layout: Rc::clone(&self.layout) })
     }
 }
@@ -170,7 +170,7 @@ impl ChildSource for LayoutCx<'_> {
     }
 }
 
-impl Widget for CustomWidget {
+impl AnyWidget for CustomWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<CustomKind>() {

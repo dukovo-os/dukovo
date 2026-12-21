@@ -20,8 +20,8 @@ use crate::render::Painter;
 use crate::standard::Standard;
 use crate::testing::{Direction, TestApp};
 use crate::widget::{
-    AccessCx, BuildCx, Capitalize, Constraints, Content, Event, EventCx, Focus, Handled, LayoutCx,
-    PaintCx, SubmitLabel, TextInputState, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Capitalize, Constraints, Content, Event, EventCx, Focus, Handled,
+    LayoutCx, PaintCx, SubmitLabel, TextInputState, UpdateCx,
 };
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Env;
@@ -51,14 +51,14 @@ impl ElementKind for StandIn {
         "stand-in"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(StandInWidget)
     }
 }
 
 struct StandInWidget;
 
-impl Widget for StandInWidget {
+impl AnyWidget for StandInWidget {
     fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
 
     fn layout(&mut self, _cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
@@ -539,4 +539,42 @@ fn the_picker_sits_beside_the_caret_of_the_focused_control() {
     let dispatched = window.deliver_focused(&Event::Commit("🙂".to_owned()));
     assert!(dispatched.handled);
     assert_eq!(committed(), ["🙂"]);
+}
+
+/// Opens the picker, and gives the place of its popup and of the caret of
+/// the control it was opened beside, in points.
+fn picker_and_caret(app: &mut TestApp) -> (dukui_platform::Area, Rect) {
+    let caret = app.caret().expect("the control has a caret");
+    open(app);
+    let (_, place) = app.surfaces()[0];
+    (place.expect("the popup was placed"), caret)
+}
+
+#[test]
+fn the_picker_goes_under_the_caret_from_its_start_edge() {
+    let mut app = app();
+    let (place, caret) = picker_and_caret(&mut app);
+    assert_eq!(f64::from(place.x), caret.left());
+    assert_eq!(f64::from(place.y), caret.bottom() + 6.0);
+}
+
+#[test]
+fn the_picker_goes_over_the_caret_when_there_is_no_room_under_it() {
+    let mut app = app();
+    // The window's top is 400 points down a screen 600 tall: the picker is
+    // 355 tall, and fits over the caret but not under it.
+    app.set_screen(0, 400, 1000, 600);
+    let (place, caret) = picker_and_caret(&mut app);
+    assert!(
+        f64::from(place.y) + f64::from(place.height) <= caret.top(),
+        "over the caret: {place:?} against {caret:?}"
+    );
+}
+
+#[test]
+fn a_picker_that_reads_right_to_left_ends_at_the_carets_far_edge() {
+    let mut app = app();
+    app.set_direction(Direction::RightToLeft);
+    let (place, caret) = picker_and_caret(&mut app);
+    assert_eq!(f64::from(place.x) + f64::from(place.width), caret.right());
 }

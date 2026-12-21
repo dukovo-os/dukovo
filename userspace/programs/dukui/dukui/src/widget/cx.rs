@@ -4,30 +4,43 @@
 //! What each of a widget's methods may do (section 22.3's table of
 //! contexts): build and update say what changed, layout measures and
 //! places the children, paint draws them, an event sends commands, and
-//! accessibility reads the widget's bounds.
+//! accessibility reads the widget's bounds and its commands' labels.
+//!
+//! The contexts are the same for DukUI's own widgets and a custom one
+//! (`custom`): the methods section 22.3 names are public with the
+//! `unstable-widget-api` feature, and the rest stay the crate's. A custom
+//! widget's [`EventCx`] names the commands it sends (`EventCx<C>`); DukUI's
+//! own send commands of any group, each with its route (`EventCx<()>`).
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dukui_platform::CursorShape;
 use dukui_render::color::Color;
-use dukui_text::Shaper;
+use dukui_render::glyph::Antialias;
+use dukui_text::{Laid, Options, Shaper, TextStyle};
 use dukui_tokens::Token;
 
-use crate::Text;
 use crate::clipboard::ClipboardData;
+use crate::command::{AnyCommand, Commands, Route, label_message};
+use crate::controls::look::{spoken_shortcut, text_options};
 use crate::element::{Act, RunMark};
 use crate::layout::{Align, Gap, Point, Rect, Size, Space};
 use crate::modifiers::Modifiers;
 use crate::reconcile::Retained;
 use crate::render::Painter;
 use crate::render::ScrollLayer;
+use crate::standard::Standard;
 use crate::style::ControlSize;
 use crate::widget::Constraints;
 use crate::window_tree::env::{Direction, Env, Inherited};
 use crate::window_tree::paint::{self as painting, PaintWalk};
 use crate::window_tree::pass::{self, Measure, Pass};
+use crate::{Text, icon};
 
 /// What must be done again for a node, or for a node below it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,13 +61,14 @@ impl Dirty {
     }
 }
 
-/// What building a widget reads.
-pub(crate) struct BuildCx<'a> {
+/// What building a widget reads: the window it is built in.
+pub struct BuildCx<'a> {
     pub(crate) env: &'a Env,
 }
 
-/// What a widget taking a later view's element says changed.
-pub(crate) struct UpdateCx<'a> {
+/// What a widget taking a later view's element says changed, so only a
+/// real change costs a layout, a paint or a new node for the screen reader.
+pub struct UpdateCx<'a> {
     pub(crate) dirty: &'a mut Dirty,
     /// What the update asks of the window beyond a new look.
     pub(crate) effects: &'a mut Vec<Effect>,
@@ -66,17 +80,18 @@ pub(crate) struct UpdateCx<'a> {
 impl UpdateCx<'_> {
     /// Its size or its children's places may change: lay it out again,
     /// and paint and describe it again.
-    pub(crate) fn relayout(&mut self) {
+    pub fn relayout(&mut self) {
         *self.dirty = Dirty::ALL;
     }
 
-    /// Its node of the accessibility tree changed.
-    pub(crate) fn accessibility_changed(&mut self) {
+    /// Its node of the accessibility tree changed: its value, its name, or
+    /// the command it acts with.
+    pub fn accessibility_changed(&mut self) {
         self.dirty.access = true;
     }
 
     /// It looks different, and is the same size.
-    pub(crate) fn repaint(&mut self) {
+    pub fn repaint(&mut self) {
         self.dirty.paint = true;
     }
 
@@ -90,7 +105,10 @@ impl UpdateCx<'_> {
 
 /// What laying out a widget's content reads and does: its children's
 /// sizes under constraints, and their places.
-pub(crate) struct LayoutCx<'a> {
+///
+/// A child is named by its place among the children the widget's element
+/// was given, from 0.
+pub struct LayoutCx<'a> {
     pub(crate) pass: &'a Pass<'a>,
     pub(crate) children: &'a mut [Retained],
     /// What the widget's content inherits.
@@ -98,9 +116,16 @@ pub(crate) struct LayoutCx<'a> {
     pub(crate) modifiers: &'a Modifiers,
     /// Whether the children's places mirror, in a right-to-left region.
     pub(crate) mirrors: bool,
+    /// The number of the widget's node, which it keeps while it lives.
+    pub(crate) serial: u64,
 }
 
 impl LayoutCx<'_> {
+    /// The number of the widget's node, which keys the work it waits on.
+    pub(crate) fn serial(&self) -> u64 {
+        self.serial
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.children.len()
     }
@@ -124,14 +149,82 @@ impl LayoutCx<'_> {
         pass::place(self.pass, &mut self.children[index], origin, size, self.inherited);
     }
 
+    /// How many children the widget holds.
+    #[cfg_attr(
+        not(feature = "unstable-widget-api"),
+        expect(dead_code, reason = "a custom widget's children are laid out through it")
+    )]
+    pub fn child_count(&self) -> usize {
+        self.children.len()
+    }
+
+    /// Lays out child `child` within `room` and returns the size it takes,
+    /// which meets `room`. Asking again with the same constraints in one
+    /// pass costs nothing, and a widget asks under two at most.
+    ///
+    /// # Panics
+    ///
+    /// If the widget holds no child `child`; and in a debug build, when it
+    /// asks the child under a third set of constraints in one layout, as
+    /// a layout that measures a child again and again would cost the
+    /// window a pass per ask.
+    #[cfg_attr(
+        not(feature = "unstable-widget-api"),
+        expect(dead_code, reason = "a custom widget's children are laid out through it")
+    )]
+    pub fn layout_child(&mut self, child: usize, room: Constraints) -> Size {
+        self.measure(child, room)
+    }
+
+    /// Places child `child` at `origin`, from the widget's top-left corner
+    /// (its top-right one in a right-to-left region, as the window mirrors
+    /// the places), at the size [`LayoutCx::layout_child`] last gave it in
+    /// this layout. A child not laid out in this layout takes no room, and
+    /// a child not placed does not show.
+    ///
+    /// # Panics
+    ///
+    /// If the widget holds no child `child`.
+    #[cfg_attr(
+        not(feature = "unstable-widget-api"),
+        expect(dead_code, reason = "a custom widget's children are laid out through it")
+    )]
+    pub fn place_child(&mut self, child: usize, origin: Point) {
+        let size = pass::last_measured(self.pass, &self.children[child]).unwrap_or_default();
+        self.place(child, origin, size);
+    }
+
+    /// The side of an icon beside the controls of this region: 16 pixels
+    /// beside small and regular controls, 24 beside large ones.
+    pub fn icon_size(&self) -> f64 {
+        icon::side(self.inherited.control_size)
+    }
+
+    /// `text` laid out in `style` for this region's direction and the
+    /// person's language, wrapped at `width` when there is one: what a
+    /// widget measures its text with, and draws with
+    /// [`PaintCx::draw_text`].
+    #[cfg_attr(
+        not(feature = "unstable-widget-api"),
+        expect(dead_code, reason = "a custom widget lays out its text through it")
+    )]
+    pub fn layout_text(&self, text: &str, style: &TextStyle, width: Option<f64>) -> TextLayout {
+        TextLayout::new(self.pass.env, self.inherited.direction, text, style, width)
+    }
+
     /// The modifiers of child `index`: its lengths and its alignment.
     pub(crate) fn child(&self, index: usize) -> &Modifiers {
         &self.children[index].modifiers
     }
 
     /// Where child `index`'s first line of text sits, from its top, as it
-    /// was last laid out.
-    pub(crate) fn child_baseline(&self, index: usize) -> Option<f64> {
+    /// was last laid out, for a widget that aligns its children by their
+    /// baselines.
+    ///
+    /// # Panics
+    ///
+    /// If the widget holds no child `index`.
+    pub fn child_baseline(&self, index: usize) -> Option<f64> {
         pass::baseline(&self.children[index])
     }
 
@@ -153,8 +246,9 @@ impl LayoutCx<'_> {
         Some(&*data.0)
     }
 
-    /// The size of `space` in the tokens of this region.
-    pub(crate) fn space(&self, space: Space) -> f64 {
+    /// The size of the spacing token `space` in this region, in logical
+    /// pixels.
+    pub fn space(&self, space: Space) -> f64 {
         space.px(self.inherited.tokens)
     }
 
@@ -173,8 +267,9 @@ impl LayoutCx<'_> {
         self.modifiers.align.unwrap_or(default)
     }
 
-    /// Device pixels a logical pixel.
-    pub(crate) fn scale(&self) -> f64 {
+    /// The device pixels a logical pixel is, for a widget that aligns its
+    /// lines to whole pixels.
+    pub fn scale(&self) -> f64 {
         self.pass.env.device_scale()
     }
 
@@ -198,8 +293,108 @@ impl LayoutCx<'_> {
     }
 }
 
+/// Text laid out by DukUI, measured before it is drawn (section 22.1): its
+/// size and baseline, so a label can be centered or kept from overlapping,
+/// the character under a point and where a caret goes. Sizes and places
+/// are in logical pixels from the text's top-left corner.
+#[derive(Clone, Debug)]
+pub struct TextLayout {
+    laid: Arc<Laid>,
+}
+
+impl TextLayout {
+    fn new(
+        env: &Env,
+        direction: Direction,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f64>,
+    ) -> TextLayout {
+        let options = text_options(env, direction, &Options::default());
+        let width = width.filter(|width| width.is_finite() && *width >= 0.0);
+        TextLayout { laid: env.shaper.layout(text, style, &options, width, env.device_scale()) }
+    }
+
+    /// How wide the text is: its widest line.
+    #[must_use]
+    pub fn width(&self) -> f64 {
+        self.laid.size().width
+    }
+
+    /// How tall the text is: all its lines.
+    #[must_use]
+    pub fn height(&self) -> f64 {
+        self.laid.size().height
+    }
+
+    /// Where its first line's baseline is, from its top.
+    #[must_use]
+    pub fn baseline(&self) -> f64 {
+        self.laid.first_baseline()
+    }
+
+    /// How many lines it was laid out in.
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        self.laid.lines().len()
+    }
+
+    /// The character under `point`: the byte offset in the text where it
+    /// starts, or none where no character is drawn.
+    #[must_use]
+    pub fn hit_test(&self, point: Point) -> Option<usize> {
+        let mut start = 0;
+        for end in self.laid.character_ends() {
+            if self.laid.range_rects(start..end).iter().any(|rect| rect.contains(point)) {
+                return Some(start);
+            }
+            start = end;
+        }
+        None
+    }
+
+    /// Where a caret before the character at byte `index` is drawn, a
+    /// logical pixel wide and its line's height; at the text's end, after
+    /// its last character. An index inside a character is taken to the
+    /// character's start.
+    #[must_use]
+    pub fn caret_rect(&self, index: usize) -> Rect {
+        let ends = self.laid.character_ends();
+        let mut start = 0;
+        let mut found = None;
+        for &end in &ends {
+            if index < end {
+                found = Some((start..end, true));
+                break;
+            }
+            found = Some((start..end, false));
+            start = end;
+        }
+        let rtl = self.laid.right_to_left();
+        let edge = |rect: &Rect, before: bool| {
+            if before != rtl { rect.left() } else { rect.right() }
+        };
+        let caret = found.and_then(|(range, before)| {
+            let rect = *self.laid.range_rects(range).first()?;
+            Some(Rect::new(
+                Point::new(edge(&rect, before), rect.top()),
+                Size::new(1.0, rect.height()),
+            ))
+        });
+        caret.unwrap_or_else(|| {
+            let height = self.laid.lines().first().map_or(self.height(), |line| line.height);
+            let x = if rtl { self.width() } else { 0.0 };
+            Rect::new(Point::new(x, 0.0), Size::new(1.0, height))
+        })
+    }
+}
+
 /// What painting a widget reads, and its children's painting.
-pub(crate) struct PaintCx<'a> {
+///
+/// A widget draws in the window's logical pixels, within
+/// [`PaintCx::bounds`]; the standard looks (`control`, `item`, `field` and
+/// `focus_ring`) follow the theme, the desktop style and high contrast.
+pub struct PaintCx<'a> {
     pub(crate) walk: &'a PaintWalk<'a>,
     pub(crate) children: &'a [Retained],
     /// Where the widget draws, in the window, on device pixels.
@@ -212,7 +407,9 @@ pub(crate) struct PaintCx<'a> {
 }
 
 impl PaintCx<'_> {
-    pub(crate) fn bounds(&self) -> Rect {
+    /// Where the widget draws, in the window's logical pixels: the place
+    /// its layout gave it, inside its padding.
+    pub fn bounds(&self) -> Rect {
         self.bounds
     }
 
@@ -238,8 +435,15 @@ impl PaintCx<'_> {
         self.ringed
     }
 
-    /// The color of `token` in this region's scheme.
-    pub(crate) fn color(&self, token: Token) -> Color {
+    /// Whether the person reduces transparency: a translucent ground is
+    /// drawn solid.
+    pub(crate) fn reduce_transparency(&self) -> bool {
+        self.walk.env.reduce_transparency
+    }
+
+    /// The color of `token` in this region's scheme, which follows the
+    /// person's scheme and high contrast.
+    pub fn color(&self, token: Token) -> Color {
         painting::color(self.inherited.tokens.color(token))
     }
 
@@ -248,9 +452,33 @@ impl PaintCx<'_> {
         painting::color_named(self.inherited.tokens, name)
     }
 
-    /// Which way this region reads.
-    pub(crate) fn direction(&self) -> Direction {
+    /// Which way this region reads, for a widget whose parts run the way
+    /// its text does.
+    pub fn direction(&self) -> Direction {
         self.inherited.direction
+    }
+
+    /// `text` laid out as [`LayoutCx::layout_text`] lays it out, for a
+    /// widget or a canvas that measures its text where it draws.
+    pub fn layout_text(&self, text: &str, style: &TextStyle, width: Option<f64>) -> TextLayout {
+        TextLayout::new(self.walk.env, self.inherited.direction, text, style, width)
+    }
+
+    /// Draws `layout` with its top-left corner at `at`, in the window's
+    /// logical pixels, in `color`: `cx.color(Token::Text)` for the theme's
+    /// text color, which follows the scheme.
+    #[cfg_attr(
+        not(feature = "unstable-widget-api"),
+        expect(clippy::unused_self, reason = "a method of the context, beside `layout_text`")
+    )]
+    pub fn draw_text(
+        &self,
+        painter: &mut Painter<'_>,
+        layout: &TextLayout,
+        at: Point,
+        color: Color,
+    ) {
+        layout.laid.paint(painter, at, color, Antialias::Gray);
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -283,8 +511,13 @@ impl PaintCx<'_> {
         }
     }
 
-    /// Paints child `index`, with what its modifiers draw around it.
-    pub(crate) fn paint_child(&self, index: usize, painter: &mut Painter<'_>) {
+    /// Paints child `index`, with what its modifiers draw around it, if
+    /// the last layout placed it.
+    ///
+    /// # Panics
+    ///
+    /// If the widget holds no child `index`.
+    pub fn paint_child(&self, index: usize, painter: &mut Painter<'_>) {
         let child = &self.children[index];
         if child.laid.placed {
             painting::paint_node(self.walk, child, painter, self.inherited);
@@ -312,10 +545,37 @@ pub(crate) enum Effect {
     /// person gave, which the list sends to the app, or with none when
     /// they kept the name or dropped the draft (`.edit_row`).
     Renamed(Option<String>),
+    /// The person answered the question a `confirm` command asked: `true`
+    /// runs the command, `false` drops it.
+    Confirmed(bool),
+    /// The person pressed the button of the bar at the window's foot.
+    BarPressed,
+    /// A menu item chose a standard command, which goes to the nearest
+    /// offer once the menu has closed and the focus is back.
+    Standard(Standard),
+    /// A menu item asks for the hover card of the element at this path of
+    /// the view, once the menu has closed and the focus is back.
+    Details(Vec<usize>),
+    /// A menu moves the keyboard's place to its child with this index.
+    FocusChild(usize),
+    /// A menu item moves the keyboard's place to the item of its menu with
+    /// this index.
+    FocusSibling(usize),
+    /// A menu runs its child with this index.
+    ActivateChild(usize),
+    /// A menu asks the bar it hangs from for the menu this many places
+    /// along.
+    StepBar(isize),
+    /// Load this picture again, as a failed picture's retry button asks.
+    Retry(crate::image::ImageSource),
 }
 
-/// What a widget handling an event may do.
-pub(crate) struct EventCx<'a> {
+/// What a widget handling an event may do: send commands of `C`, the
+/// group its element was made with, and ask for a new look.
+///
+/// DukUI's own widgets leave `C` out: they send commands of any group,
+/// each with where it goes.
+pub struct EventCx<'a, C = ()> {
     /// The widget's size, from the top-left corner its event's positions
     /// are measured from.
     pub(crate) size: Size,
@@ -332,14 +592,37 @@ pub(crate) struct EventCx<'a> {
     /// event was meant for, when the event comes up to this widget from
     /// inside it.
     pub(crate) below: &'a [usize],
+    /// Where the widget `below` leads to is, from this widget's top-left
+    /// corner; none when the event was meant for this widget.
+    pub(crate) target: Option<Rect>,
+    /// The key of the widget's part the event is for, as the reader's
+    /// action on a part's node is.
+    pub(crate) part: Option<u64>,
+    /// Where a custom widget's commands go, from the view its element is
+    /// in.
+    pub(crate) route: Route,
+    pub(crate) _commands: PhantomData<fn(C)>,
 }
 
 impl EventCx<'_> {
-    /// Has the pointer show as `shape` while it is over the widget: the
-    /// deepest widget under the pointer that names a shape has its way,
-    /// and the arrow shows where none does.
-    pub(crate) fn set_cursor(&mut self, shape: CursorShape) {
-        self.cursor.get_or_insert(shape);
+    /// This context, for a custom widget whose commands are `C` and go
+    /// where `route` says.
+    pub(crate) fn sending<C>(&mut self, route: Route) -> EventCx<'_, C> {
+        EventCx {
+            size: self.size,
+            direction: self.direction,
+            sent: &mut *self.sent,
+            effects: &mut *self.effects,
+            dirty: &mut *self.dirty,
+            cursor: &mut *self.cursor,
+            now: self.now,
+            reduce_motion: self.reduce_motion,
+            below: self.below,
+            target: self.target,
+            part: self.part,
+            route,
+            _commands: PhantomData,
+        }
     }
 
     /// Sends `act`'s command where its route says, after the event.
@@ -347,20 +630,40 @@ impl EventCx<'_> {
         self.sent.push(act);
     }
 
-    /// Sends `act`'s command as [`EventCx::send`] does, as the person's
+    /// Sends `act`'s command as `send` does, as the person's
     /// edit of the value the widget shows, whose undo steps merge while
     /// the person keeps editing.
     pub(crate) fn send_edit(&mut self, act: Act) {
         self.sent.push(Act { edit: true, ..act });
     }
 
-    /// Sends `act`'s command as [`EventCx::send`] does, as the person's
+    /// Sends `act`'s command as `send` does, as the person's
     /// edit of the text the widget shows, which `mark` says the editing
     /// core made: the edits of one run of typing, deleting or composing
     /// in the widget make one undo step, named by the kind of the edit
     /// that began it (section 9.10).
     pub(crate) fn send_text_edit(&mut self, act: Act, mark: RunMark) {
         self.sent.push(Act { edit: true, run: Some(mark), ..act });
+    }
+}
+
+impl<C: Commands> EventCx<'_, C> {
+    /// Sends `command` after the event, to the component or the model it
+    /// belongs to, as a control of the catalog sends its own: a value
+    /// widget sends its element's command with the new value in its value
+    /// field (`command.with_value(new)`).
+    pub fn send(&mut self, command: C) {
+        let command: Rc<dyn AnyCommand> = Rc::new(command);
+        self.sent.push(Act::new(command, self.route));
+    }
+}
+
+impl<C> EventCx<'_, C> {
+    /// Has the pointer show as `shape` while it is over the widget: the
+    /// deepest widget under the pointer that names a shape has its way,
+    /// and the arrow shows where none does.
+    pub fn set_cursor(&mut self, shape: CursorShape) {
+        self.cursor.get_or_insert(shape);
     }
 
     /// Puts `data` on the clipboard, as the person's copy or cut. It is
@@ -383,7 +686,7 @@ impl EventCx<'_> {
     /// Offers `text`, the person's selection, as the primary selection,
     /// which a middle click pastes, or takes the offer back with `None`.
     /// A field that holds a secret never offers its text.
-    pub(crate) fn set_primary_selection(&mut self, text: Option<String>) {
+    pub fn set_primary_selection(&mut self, text: Option<String>) {
         self.effects.push(Effect::PrimarySelection(text));
     }
 
@@ -405,9 +708,17 @@ impl EventCx<'_> {
         self.size
     }
 
-    /// Which way the widget's region reads.
-    pub(crate) fn direction(&self) -> Direction {
+    /// Which way the widget's region reads, which the arrow keys follow
+    /// ([`KeyEvent::is_forward`](crate::widget::KeyEvent::is_forward)).
+    pub fn direction(&self) -> Direction {
         self.direction
+    }
+
+    /// The part the event is for: the key the widget gave the part's node
+    /// (`access::Node::add_part`) when the screen reader acts on that
+    /// node, and none otherwise.
+    pub fn part(&self) -> Option<u64> {
+        self.part
     }
 
     /// The child the event comes up through: the one that holds the
@@ -424,10 +735,56 @@ impl EventCx<'_> {
         self.below
     }
 
+    /// Where the widget the event was meant for is, from this widget's
+    /// top-left corner, when it comes up from inside: a context menu
+    /// asked by key opens at the row that has the focus.
+    pub(crate) fn target(&self) -> Option<Rect> {
+        self.target
+    }
+
     /// Ends the renaming of the list row whose field this is, with the
     /// text to rename it to, or none to keep its name.
     pub(crate) fn renamed(&mut self, text: Option<String>) {
         self.effects.push(Effect::Renamed(text));
+    }
+
+    /// Has the nearest offer of the standard command `standard` run,
+    /// once the menu this widget is in has closed.
+    pub(crate) fn standard(&mut self, standard: Standard) {
+        self.effects.push(Effect::Standard(standard));
+    }
+
+    /// Opens the hover card of the element at `path`, once the menu this
+    /// widget is in has closed.
+    pub(crate) fn show_details(&mut self, path: Vec<usize>) {
+        self.effects.push(Effect::Details(path));
+    }
+
+    /// Moves the keyboard's place to this widget's child `index`.
+    pub(crate) fn focus_child(&mut self, index: usize) {
+        self.effects.push(Effect::FocusChild(index));
+    }
+
+    /// Moves the keyboard's place to the widget beside this one under the
+    /// same parent, at `index`.
+    pub(crate) fn focus_sibling(&mut self, index: usize) {
+        self.effects.push(Effect::FocusSibling(index));
+    }
+
+    /// Runs this widget's child `index`, as Enter on it would.
+    pub(crate) fn activate_child(&mut self, index: usize) {
+        self.effects.push(Effect::ActivateChild(index));
+    }
+
+    /// Asks the menu bar this menu hangs from for the menu `by` places
+    /// along.
+    pub(crate) fn step_bar(&mut self, by: isize) {
+        self.effects.push(Effect::StepBar(by));
+    }
+
+    /// Has the window load `source` again, the picture that failed.
+    pub(crate) fn retry(&mut self, source: crate::image::ImageSource) {
+        self.effects.push(Effect::Retry(source));
     }
 
     /// Whether the person reduces motion: a scroll stops at its ends
@@ -437,12 +794,12 @@ impl EventCx<'_> {
     }
 
     /// Its size or its children's places changed.
-    pub(crate) fn relayout(&mut self) {
+    pub fn relayout(&mut self) {
         *self.dirty = Dirty::ALL;
     }
 
     /// It looks different.
-    pub(crate) fn repaint(&mut self) {
+    pub fn repaint(&mut self) {
         self.dirty.paint = true;
     }
 
@@ -452,14 +809,44 @@ impl EventCx<'_> {
     }
 }
 
-/// What a widget writing its accessibility node reads.
-pub(crate) struct AccessCx {
+/// What a widget writing its accessibility node reads: where it is, and
+/// what its commands are called, so the screen reader says what the
+/// control, its menu and its tool say.
+pub struct AccessCx {
     /// Where the widget draws, in the window, before any transform.
     pub(crate) bounds: Rect,
 }
 
 impl AccessCx {
-    pub(crate) fn bounds(&self) -> Rect {
+    /// Where the widget draws, in the window's logical pixels, before any
+    /// transform: what the places of its parts' nodes are measured in
+    /// (`access::Node::add_part`).
+    pub fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    /// The label of `command`, the control's name for the screen reader.
+    #[cfg_attr(
+        not(feature = "unstable-widget-api"),
+        expect(
+            clippy::unused_self,
+            reason = "a method of the context, as section 22.3 names it, which reads no window yet"
+        )
+    )]
+    pub fn label<C: Commands>(&self, command: &C) -> Text {
+        label_message(command)
+    }
+
+    /// The keys of `command`'s first shortcut as the screen reader says
+    /// them ("Control+R"), or none for a command without one.
+    #[cfg_attr(
+        not(feature = "unstable-widget-api"),
+        expect(
+            clippy::unused_self,
+            reason = "a method of the context, as section 22.3 names it, which reads no window yet"
+        )
+    )]
+    pub fn shortcut<C: Commands>(&self, command: &C) -> Option<String> {
+        spoken_shortcut(command)
     }
 }

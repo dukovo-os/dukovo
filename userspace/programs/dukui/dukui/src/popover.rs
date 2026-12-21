@@ -1,0 +1,362 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Tooltips, popovers and hover cards (section 20.2 of the design): what
+//! `.tooltip`, `.popover`, `.hover_card` and `popover_button` set on an
+//! element, and the bubble that draws their content on a surface.
+//!
+//! The elements only describe what to show. The window tree reports the
+//! popover of an element as a surface of the element (`window_tree::surfaces`),
+//! and the host shows a tooltip or a hover card after the rests the mockup's
+//! sheet 14 sets (`host::tips`). Every one is drawn in a [`Bubble`], which
+//! holds the content, the ground and the arrow. When a bubble draws on the
+//! wrong ground, compare its [`Ground`] with the one the host asked for.
+
+use std::any::Any;
+use std::fmt;
+use std::rc::Rc;
+
+use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
+use dukui_render::stroke::StrokeStyle;
+use dukui_tokens::Token;
+
+use crate::access::{self, Role};
+use crate::command::SetsValue;
+use crate::controls::look::two_stops;
+use crate::controls::toggle;
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::render::Painter;
+use crate::widget::{
+    AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Handled, LayoutCx, PaintCx,
+    PopupEvent, UpdateCx,
+};
+use crate::{Commands, Uses};
+
+/// The widest a bubble is, in logical pixels.
+const WIDEST: f64 = 360.0;
+
+/// Room between a bubble's edge and its content: across and down.
+const TIP_ROOM: (f64, f64) = (11.0, 4.0);
+const PANEL_ROOM: (f64, f64) = (12.0, 12.0);
+
+/// How far the arrow reaches out of a bubble, and how wide its base is.
+const ARROW: f64 = 6.0;
+const ARROW_BASE: f64 = 12.0;
+
+/// The corner radius of a bubble.
+const RADIUS: f64 = 5.0;
+
+/// How much of the panel's ground shows through when it is translucent.
+const TRANSLUCENT: f32 = 0.88;
+
+/// The panel `.popover(..)` shows while it is open.
+#[derive(Clone)]
+pub(crate) struct Popover {
+    /// What it shows, as the method built it.
+    pub(crate) content: Rc<Node>,
+    /// The command a dismissal sends: `make(false)`.
+    pub(crate) dismiss: Act,
+    /// The side of the element it prefers.
+    pub(crate) placement: Edge,
+    /// Whether an arrow points at the element.
+    pub(crate) arrow: bool,
+}
+
+impl Popover {
+    /// A popover of `content`, below its element with an arrow, whose
+    /// dismissal sends `dismiss`.
+    pub(crate) fn new(content: Rc<Node>, dismiss: Act) -> Popover {
+        Popover { content, dismiss, placement: Edge::Bottom, arrow: true }
+    }
+}
+
+impl PartialEq for Popover {
+    fn eq(&self, other: &Popover) -> bool {
+        Rc::ptr_eq(&self.content, &other.content)
+            && self.dismiss.command.same(&*other.dismiss.command)
+            && self.placement == other.placement
+            && self.arrow == other.arrow
+    }
+}
+
+impl fmt::Debug for Popover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Popover")
+            .field("dismiss", &self.dismiss.command.id())
+            .field("placement", &self.placement)
+            .field("arrow", &self.arrow)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The card `.hover_card(..)` shows.
+#[derive(Clone)]
+pub(crate) struct HoverCard {
+    /// What it shows.
+    pub(crate) content: Rc<Node>,
+}
+
+impl HoverCard {
+    /// A card of `content`.
+    pub(crate) fn new(content: Rc<Node>) -> HoverCard {
+        HoverCard { content }
+    }
+}
+
+impl PartialEq for HoverCard {
+    fn eq(&self, other: &HoverCard) -> bool {
+        Rc::ptr_eq(&self.content, &other.content)
+    }
+}
+
+impl fmt::Debug for HoverCard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HoverCard").finish_non_exhaustive()
+    }
+}
+
+/// A toggle button whose popover shows while `open` is true: a press flips
+/// it, and the dismissal of the popover sends `make(false)`.
+///
+/// A component passes its method as `|| self.content()`.
+pub fn popover_button<C, G>(
+    open: bool,
+    make: impl Fn(bool) -> G,
+    content: impl FnOnce() -> Element<C>,
+) -> Element<C>
+where
+    C: Uses<G>,
+    G: Commands + SetsValue<bool>,
+{
+    toggle(open, &make).as_button().into_element().popover(open, make, content)
+}
+
+/// The ground a bubble is drawn on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Ground {
+    /// The tooltip's: the tip tokens.
+    Tip,
+    /// A hover card's: the tip tokens, with room for controls.
+    Card,
+    /// A popover's: the menu's ground, translucent unless the person
+    /// reduces transparency, with an arrow on the side that faces the
+    /// element when it has one.
+    Panel { toward: Option<Edge> },
+}
+
+/// `content` in a bubble on `ground`.
+pub(crate) fn bubble(ground: Ground, content: Rc<Node>) -> Rc<Node> {
+    let children = vec![Element::<()>::from_rc(content)];
+    Element::<()>::new(Kind::Widget(Rc::new(Bubble { ground })), children, false).node
+}
+
+/// `anchor` grown by `gap` on the sides a popup that prefers `edge` is
+/// placed beyond: the gap is in the anchor, not in an offset, which the
+/// window server would not turn over when it flips the popup.
+pub(crate) fn with_gap(anchor: Rect, edge: Edge, gap: f64) -> Rect {
+    match edge {
+        Edge::Left | Edge::Right => Rect::new(
+            Point::new(anchor.left() - gap, anchor.top()),
+            Size::new(anchor.width() + 2.0 * gap, anchor.height()),
+        ),
+        _ => Rect::new(
+            Point::new(anchor.left(), anchor.top() - gap),
+            Size::new(anchor.width(), anchor.height() + 2.0 * gap),
+        ),
+    }
+}
+
+/// Which side of a popover faces its element when it prefers `placement`:
+/// below the element, the arrow is on the popover's top.
+pub(crate) fn facing(placement: Edge) -> Edge {
+    match placement {
+        Edge::Top | Edge::TopLeft | Edge::TopRight => Edge::Bottom,
+        Edge::Left => Edge::Right,
+        Edge::Right => Edge::Left,
+        _ => Edge::Top,
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Bubble {
+    ground: Ground,
+}
+
+impl ElementKind for Bubble {
+    fn name(&self) -> &'static str {
+        "bubble"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(BubbleWidget { bubble: self.clone(), placed: None })
+    }
+}
+
+struct BubbleWidget {
+    bubble: Bubble,
+    /// The side of its element the window server placed the bubble's
+    /// surface on, once it said.
+    placed: Option<Edge>,
+}
+
+impl BubbleWidget {
+    /// The side the arrow is on, if it has one: the side that faces the
+    /// element from where the bubble is, which the screen's edge may have
+    /// flipped from the side asked for.
+    fn arrow(&self) -> Option<Edge> {
+        match self.bubble.ground {
+            Ground::Panel { toward } => toward.map(|asked| self.placed.map_or(asked, facing)),
+            _ => None,
+        }
+    }
+
+    /// How far the arrow takes the bubble's room on each side: left, top,
+    /// right, bottom.
+    fn reach(&self) -> (f64, f64, f64, f64) {
+        match self.arrow() {
+            Some(Edge::Top) => (0.0, ARROW, 0.0, 0.0),
+            Some(Edge::Bottom) => (0.0, 0.0, 0.0, ARROW),
+            Some(Edge::Left) => (ARROW, 0.0, 0.0, 0.0),
+            Some(Edge::Right) => (0.0, 0.0, ARROW, 0.0),
+            _ => (0.0, 0.0, 0.0, 0.0),
+        }
+    }
+
+    fn room(&self) -> (f64, f64) {
+        match self.bubble.ground {
+            Ground::Tip => TIP_ROOM,
+            _ => PANEL_ROOM,
+        }
+    }
+}
+
+impl AnyWidget for BubbleWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(bubble) = element.downcast_ref::<Bubble>() else { return };
+        if *bubble != self.bubble {
+            self.bubble = bubble.clone();
+            cx.relayout();
+        }
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let (across, down) = self.room();
+        let (left, top, right, bottom) = self.reach();
+        let (extra_x, extra_y) = (2.0 * across + left + right, 2.0 * down + top + bottom);
+        if cx.len() == 0 {
+            return room.fit(Size::new(extra_x, extra_y));
+        }
+        let widest = room.max.width.min(WIDEST);
+        let inner = Size::new((widest - extra_x).max(0.0), (room.max.height - extra_y).max(0.0));
+        let child = cx.measure(0, Constraints::loose(inner));
+        cx.place(0, Point::new(across + left, down + top), child);
+        room.fit(Size::new(child.width + extra_x, child.height + extra_y))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let (left, top, right, bottom) = self.reach();
+        let body = Rect::new(
+            Point::new(bounds.left() + left, bounds.top() + top),
+            Size::new(
+                (bounds.width() - left - right).max(0.0),
+                (bounds.height() - top - bottom).max(0.0),
+            ),
+        );
+        let shape = RoundedRect::new(body, RADIUS);
+        let edge = RoundedRect::new(body.inset(0.5), RADIUS);
+        let line = StrokeStyle::new(1.0);
+        match self.bubble.ground {
+            Ground::Tip | Ground::Card => {
+                let fill = two_stops(
+                    &body,
+                    cx.color_named("tooltip.fill.1"),
+                    cx.color_named("tooltip.fill.2"),
+                );
+                painter.fill(&shape, fill);
+                painter.stroke(&edge, cx.color(Token::Control), &line);
+            }
+            Ground::Panel { .. } => {
+                let area = cx.color(Token::Area);
+                let ground = if cx.reduce_transparency() || cx.high_contrast() {
+                    area.with_alpha(1.0)
+                } else {
+                    area.with_alpha(TRANSLUCENT)
+                };
+                painter.fill(&shape, ground);
+                painter.stroke(&edge, cx.color(Token::AreaBorder), &line);
+                if let Some(side) = self.arrow() {
+                    paint_arrow(cx, painter, body, side, ground);
+                }
+            }
+        }
+        cx.paint_children(painter);
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        let Event::Popup(PopupEvent::Placed(side)) = event else { return Handled::No };
+        if self.placed != Some(*side) {
+            self.placed = Some(*side);
+            // A flip turns the arrow to the opposite side, which takes the
+            // same room, so the bubble keeps its size and its content
+            // moves over to the arrow's other side.
+            cx.relayout();
+        }
+        Handled::Yes
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(match self.bubble.ground {
+            Ground::Panel { .. } => Role::Dialog,
+            Ground::Tip | Ground::Card => Role::Tooltip,
+        });
+    }
+}
+
+/// Draws the arrow on `side` of `body`, in the middle of it.
+fn paint_arrow(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    body: Rect,
+    side: Edge,
+    ground: dukui_render::color::Color,
+) {
+    let half = ARROW_BASE / 2.0;
+    let middle = body.center();
+    let (base_a, base_b, tip) = match side {
+        Edge::Top => (
+            Point::new(middle.x - half, body.top()),
+            Point::new(middle.x + half, body.top()),
+            Point::new(middle.x, body.top() - ARROW),
+        ),
+        Edge::Bottom => (
+            Point::new(middle.x - half, body.bottom()),
+            Point::new(middle.x + half, body.bottom()),
+            Point::new(middle.x, body.bottom() + ARROW),
+        ),
+        Edge::Left => (
+            Point::new(body.left(), middle.y - half),
+            Point::new(body.left(), middle.y + half),
+            Point::new(body.left() - ARROW, middle.y),
+        ),
+        _ => (
+            Point::new(body.right(), middle.y - half),
+            Point::new(body.right(), middle.y + half),
+            Point::new(body.right() + ARROW, middle.y),
+        ),
+    };
+    let mut path = Path::new();
+    path.move_to(base_a);
+    path.line_to(tip);
+    path.line_to(base_b);
+    painter.fill(
+        &{
+            let mut filled = path.clone();
+            filled.close();
+            filled
+        },
+        ground,
+    );
+    painter.stroke(&path, cx.color(Token::AreaBorder), &StrokeStyle::new(1.0));
+}

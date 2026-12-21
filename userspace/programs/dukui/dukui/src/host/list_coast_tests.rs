@@ -200,7 +200,7 @@ fn a_list_coasting_across_sections_while_the_ui_thread_is_held_keeps_each_header
     let handed = host.handed.take().expect("the host kept its frames");
     let mut rig = Rig::sized(WIDTH, HEIGHT);
     let mut now = 0;
-    for frame in handed {
+    for (_, frame) in handed {
         rig.window.frame(frame);
         rig.step(now);
         now += REFRESH;

@@ -418,7 +418,9 @@ mod tests {
     }
 
     /// The build scripts under `dir`, past the folders of builds, of the
-    /// crates `ob crates` patches and of the ports' toolchain.
+    /// crates `ob crates` patches and of the ports' toolchain. A build
+    /// script is the `build.rs` beside its crate's manifest; one deeper in
+    /// `src` is a module of that name.
     fn build_scripts(dir: &Path, scripts: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
@@ -426,7 +428,7 @@ mod tests {
             let skipped = name == "target" || name == "patched" || name.as_bytes()[0] == b'.';
             if entry.file_type().unwrap().is_dir() && !skipped {
                 build_scripts(&entry.path(), scripts);
-            } else if name == "build.rs" {
+            } else if name == "build.rs" && dir.join("Cargo.toml").is_file() {
                 scripts.push(entry.path());
             }
         }

@@ -37,6 +37,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::bar::BarAsk;
 use crate::chain::{self, Chain, ConsentRequest, Mark, Met, Refusal, add_mark};
 use crate::clipboard::{self, Exchange};
 use crate::command::{AnyCommand, ErasedKeyed, Returns, Route};
@@ -104,6 +105,14 @@ pub(crate) struct Runtime {
     /// The `cx.announce` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     announcements: Vec<(InstanceId, Text)>,
+    /// The bars `cx.offer_undo` and `cx.show_note` asked for, by the root
+    /// of the window they are for; the last of a window is the one shown.
+    bars: Vec<(InstanceId, BarAsk)>,
+    /// What the batch being run changed in the undo history, by the root of
+    /// the window: the step it recorded or merged into, which an offered
+    /// Undo needs, or none for an undo, a redo or a merge that left no step.
+    /// Any entry takes down the bar of an earlier step.
+    recorded: Vec<(Option<InstanceId>, Option<StepId>)>,
     /// The `cx.pick_emoji` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     emoji_asks: Vec<(InstanceId, Pick)>,
@@ -421,6 +430,8 @@ impl Runtime {
             edit_asks: Vec::new(),
             scroll_asks: Vec::new(),
             announcements: Vec::new(),
+            bars: Vec::new(),
+            recorded: Vec::new(),
             emoji_asks: Vec::new(),
             emoji: Remembered::default(),
             feedback: Vec::new(),
@@ -658,6 +669,19 @@ impl Runtime {
 
     /// Where `act`, held by the element at `path` of `view`, the window
     /// view of `root`, goes: from the component whose view holds it, by
+    /// its route. None when nothing receives it.
+    pub(crate) fn address_of(
+        &self,
+        root: InstanceId,
+        view: &Node,
+        path: &[usize],
+        act: &Act,
+    ) -> Option<Address> {
+        self.act_address(root, view, path, act)
+    }
+
+    /// Where `act`, held by the element at `path` of `view`, the window
+    /// view of `root`, goes: from the component whose view holds it, by
     /// its route.
     fn act_address(
         &self,
@@ -824,6 +848,39 @@ impl Runtime {
         std::mem::take(&mut self.feedback)
     }
 
+    /// Whether the batch just run changed the history of the window whose
+    /// root is `root` (a step recorded, merged, undone or redone), which
+    /// takes down the bar of an earlier step. Reads once per window.
+    pub(crate) fn recorded_step(&mut self, root: InstanceId) -> bool {
+        let before = self.recorded.len();
+        self.recorded.retain(|(window, _)| *window != Some(root));
+        self.recorded.len() != before
+    }
+
+    /// The step an Undo of the window whose root is `root` runs now.
+    pub(crate) fn next_undo(&self, root: InstanceId) -> Option<StepId> {
+        let at = self
+            .history
+            .iter()
+            .rposition(|step| !step.inverses.is_empty() && step.in_window(Some(root)))?;
+        Some(self.history[at].id)
+    }
+
+    /// The step the batch being run recorded or merged into in the window
+    /// whose root is `window`.
+    fn recorded_in(&self, window: InstanceId) -> Option<StepId> {
+        self.recorded.iter().rev().find(|(of, _)| *of == Some(window)).and_then(|(_, step)| *step)
+    }
+
+    /// The bar the window whose root is `root` was last asked to show.
+    pub(crate) fn take_bar(&mut self, root: InstanceId) -> Option<BarAsk> {
+        let (asked, kept) = std::mem::take(&mut self.bars)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(window, _)| *window == root);
+        self.bars = kept;
+        asked.into_iter().last().map(|(_, ask)| ask)
+    }
+
     /// What `cx.announce` was given for the window whose root is `root`, in
     /// order.
     pub(crate) fn take_announcements(&mut self, root: InstanceId) -> Vec<Text> {
@@ -987,6 +1044,7 @@ impl Runtime {
             self.rebuild_every_view();
         }
         self.clipboard.expire(self.now);
+        self.recorded.clear();
         let mut arrived = Outcome::default();
         self.tasks.arrived(&mut arrived);
         self.deliver(arrived);
@@ -1164,6 +1222,7 @@ impl Runtime {
         // Only an edit that changed the one place it was sent to merges, so
         // that no other change leaves the history with it.
         let one_place = matches!(step.as_slice(), [(to, _)] if *to == lead.0);
+        let before = self.history.len();
         let merges =
             edit_by.is_some() && one_place && opening == 0 && !lead.1.attributes().no_merge;
         let merged = merges
@@ -1175,6 +1234,10 @@ impl Runtime {
                 _ => self.merge(window, &lead),
             };
         if merged {
+            // A merge that took the step away leaves nothing to undo.
+            let kept = self.history.len() == before;
+            let id = self.history.last().filter(|_| kept).map(|top| top.id);
+            self.recorded.push((window, id));
             return;
         }
         let inverses = if changes_nothing { Vec::new() } else { step };
@@ -1196,6 +1259,7 @@ impl Runtime {
             edit,
             run,
         });
+        self.recorded.push((window, Some(self.step)));
     }
 
     /// The last step, when its run of edits may go on with a command sent
@@ -1277,6 +1341,7 @@ impl Runtime {
         step: Vec<(Address, Box<dyn AnyCommand>)>,
         replay: Replay,
     ) {
+        self.recorded.push((window, None));
         // Tasks the inverses spawned keep the step, empty, for their
         // results, as `record` does.
         let opening = std::mem::take(&mut self.opening);
@@ -2322,6 +2387,22 @@ impl Runtime {
                 self.announcements.push((found.window, text));
                 continue;
             }
+            if let UiCall::Bar(ask) = call {
+                let mut ask = ask;
+                if ask.undo {
+                    ask.step = self.recorded_in(found.window);
+                }
+                if ask.undo && ask.step.is_none() {
+                    log::debug(format_args!(
+                        "cx.offer_undo({:?}) came from a command that recorded no undo step, \
+                         so the bar is not shown",
+                        ask.text
+                    ));
+                    continue;
+                }
+                self.bars.push((found.window, ask));
+                continue;
+            }
             if let UiCall::PickEmoji(pick) = call {
                 let window = found.window;
                 self.take_pick(window, pick);
@@ -2340,7 +2421,7 @@ impl Runtime {
                     UiCall::EditRow { list, key } => {
                         self.edit_asks.push((found.window, instance, list, key));
                     }
-                    UiCall::Announce(_) | UiCall::PickEmoji(_) => {}
+                    UiCall::Announce(_) | UiCall::PickEmoji(_) | UiCall::Bar(_) => {}
                 }
                 continue;
             }
@@ -2349,7 +2430,7 @@ impl Runtime {
                 UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
                 UiCall::ScrollTo { name, edge } => format!("scroll_to({name:?}, {edge:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
-                UiCall::Announce(_) | UiCall::PickEmoji(_) => continue,
+                UiCall::Announce(_) | UiCall::PickEmoji(_) | UiCall::Bar(_) => continue,
             };
             log::debug(format_args!("cx.{what} in {} names nothing in its view", found.type_name));
         }

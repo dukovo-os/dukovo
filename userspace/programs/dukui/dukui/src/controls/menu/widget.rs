@@ -1,0 +1,683 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The widgets of an open menu: the menu, a column of items that is one
+//! stop of the keyboard whose arrows move among the items, and the item,
+//! which runs its command, opens its submenu, or draws a line.
+//!
+//! The menu takes what no item does: Left and Right between the menus of
+//! a bar or back out of a submenu, Home and End, the letter of an access
+//! key with Alt held, and typed letters, which move to the next item that
+//! starts with them. An item that runs closes the whole chain through the
+//! menus' [`Link`]; the element that opened them stops answering a
+//! surface, and the window gives the focus back. A submenu is the item's
+//! own surface, placed against the item. When a menu draws or answers
+//! wrongly, check the item's `spec` against `make.rs` first.
+
+use std::any::Any;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use dukui_platform::{Key, Named};
+use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
+use dukui_render::glyph::Antialias;
+use dukui_render::stroke::{Cap, Join, StrokeStyle};
+use dukui_text::{Laid, TextStyle};
+use dukui_tokens::Token;
+
+use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
+use super::spec::{Ask, Check, Link, Spec};
+use crate::access::{self, Action, Role, State};
+use crate::access_keys::{self, AccessKey};
+use crate::command::{AnyCommand, label_message};
+use crate::controls::look::{Shown, Touch, from_start, spoken_shortcut};
+use crate::element::{Element, ElementKind, Kind, Node};
+use crate::i18n::Translations;
+use crate::render::Painter;
+use crate::widget::{
+    AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
+    LayoutCx, PaintCx, PopupEvent, Surface, SurfaceKind, UpdateCx,
+};
+use crate::window_tree::env::Direction;
+
+/// Room around the items, inside the menu's edge.
+const PAD: f64 = 4.0;
+/// The room before a label for a check mark, a dot or an icon.
+const MARK: f64 = 24.0;
+/// The room at the end of an item for a submenu's arrow.
+const ARROW: f64 = 20.0;
+/// The room between a label and its shortcut.
+const GAP: f64 = 24.0;
+/// The room beside an item's text.
+const INSET: f64 = 8.0;
+/// The widest an item's label may be before it is cut.
+const MOST: f64 = 480.0;
+/// The height of a separator.
+const LINE: f64 = 9.0;
+/// How long typed letters wait for the next one before they start over.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// The element of the menu of `specs`, whose items share `link`. `top`
+/// is a menu a bar, a button or a context menu opens, whose Left and
+/// Right go to the bar.
+pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bool) -> Rc<Node> {
+    let labels: Vec<String> = specs.iter().map(|spec| spec.label(t)).collect();
+    let written: Vec<Option<String>> = specs
+        .iter()
+        .map(|spec| match spec {
+            Spec::Command { act, .. } => t.attribute(&label_message(&*act.command), "access-key"),
+            _ => None,
+        })
+        .collect();
+    let given: Vec<access_keys::Label<'_>> = labels
+        .iter()
+        .zip(&written)
+        .map(|(words, written)| access_keys::Label { words, written: written.as_deref() })
+        .collect();
+    let keys = access_keys::assign(&given);
+    let slots: Vec<Slot> = specs
+        .iter()
+        .zip(labels.iter().zip(&keys))
+        .map(|(spec, (label, key))| Slot {
+            label: label.clone(),
+            key: key.as_ref().map(|key| key.key),
+            selectable: match spec {
+                Spec::Separator | Spec::Group { .. } => false,
+                Spec::Command { state: Some(state), .. }
+                | Spec::Standard { state: Some(state), .. } => state.is_available(),
+                _ => true,
+            },
+        })
+        .collect();
+    let slots = Rc::new(slots);
+    let items: Vec<Element<()>> = specs
+        .iter()
+        .zip(labels.iter().zip(keys))
+        .enumerate()
+        .map(|(index, (spec, (label, access)))| {
+            let shortcut = match spec {
+                Spec::Command { act, .. } => spoken_shortcut(&*act.command),
+                Spec::Standard { standard, .. } => spoken_shortcut(standard),
+                _ => None,
+            };
+            let kind = ItemKind {
+                spec: spec.clone(),
+                label: label.clone(),
+                shortcut,
+                access,
+                index,
+                link: Rc::clone(link),
+                slots: Rc::clone(&slots),
+            };
+            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        })
+        .collect();
+    let kind = MenuKind { link: Rc::clone(link), top, slots };
+    Element::new(Kind::Widget(Rc::new(kind)), items, false).node
+}
+
+/// What a menu knows of an item to find it by letters.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Slot {
+    label: String,
+    key: Option<char>,
+    selectable: bool,
+}
+
+/// A menu: its items are its children.
+#[derive(Clone)]
+pub(crate) struct MenuKind {
+    link: Rc<Link>,
+    top: bool,
+    slots: Rc<Vec<Slot>>,
+}
+
+impl ElementKind for MenuKind {
+    fn name(&self) -> &'static str {
+        "menu"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(MenuWidget { kind: self.clone() })
+    }
+}
+
+struct MenuWidget {
+    kind: MenuKind,
+}
+
+impl AnyWidget for MenuWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        if let Some(kind) = element.downcast_ref::<MenuKind>() {
+            self.kind = kind.clone();
+            cx.relayout();
+        }
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let across = (room.max.width - 2.0 * PAD).max(0.0);
+        let loose = Constraints { min: Size::default(), max: Size::new(across, f64::INFINITY) };
+        let sizes: Vec<Size> = (0..cx.len()).map(|index| cx.measure(index, loose)).collect();
+        let width = sizes.iter().fold(0.0_f64, |most, size| most.max(size.width)).max(160.0);
+        let width = width.min(across.max(0.0));
+        let mut top = PAD;
+        for (index, size) in sizes.iter().enumerate() {
+            let tight = Size::new(width, size.height);
+            let fixed = Constraints { min: tight, max: tight };
+            let size = cx.measure(index, fixed);
+            cx.place(index, Point::new(PAD, top), size);
+            top += size.height;
+        }
+        room.fit(Size::new(width + 2.0 * PAD, top + PAD))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let radius = cx.token_size("corner.menu");
+        painter.fill(&RoundedRect::new(bounds, radius), cx.color(Token::Pane));
+        cx.paint_children(painter);
+        let edge = RoundedRect::new(bounds.inset(0.5), radius);
+        painter.stroke(&edge, cx.color(Token::AreaBorder), &StrokeStyle::new(1.0));
+    }
+
+    fn focus(&self) -> Focus {
+        Focus::Group
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        match event {
+            Event::Key(key) if key.phase() != KeyPhase::Up => {
+                let held = key.modifiers();
+                let rtl = cx.direction() == Direction::RightToLeft;
+                match key.key() {
+                    Key::Named(step @ (Named::Up | Named::Down)) => {
+                        let Some(from) = cx.via_child() else { return Handled::No };
+                        let slots = &self.kind.slots;
+                        let count = slots.len();
+                        let down = *step == Named::Down;
+                        let next = (1..count).map(|by| {
+                            if down { (from + by) % count } else { (from + count - by) % count }
+                        });
+                        if let Some(found) = next.into_iter().find(|at| slots[*at].selectable) {
+                            cx.focus_child(found);
+                        }
+                    }
+                    Key::Named(Named::Home) => {
+                        if let Some(first) = self.kind.slots.iter().position(|slot| slot.selectable)
+                        {
+                            cx.focus_child(first);
+                        }
+                    }
+                    Key::Named(Named::End) => {
+                        if let Some(last) = self.kind.slots.iter().rposition(|slot| slot.selectable)
+                        {
+                            cx.focus_child(last);
+                        }
+                    }
+                    Key::Named(side @ (Named::Left | Named::Right)) => {
+                        // The arrow that points the way the text runs goes
+                        // into a submenu, which an item took; the other
+                        // goes back, or to the bar's menu beside.
+                        let forward = (*side == Named::Right) != rtl;
+                        if self.kind.top {
+                            cx.step_bar(if forward { 1 } else { -1 });
+                        } else if !forward {
+                            self.kind.link.close();
+                        }
+                        cx.relayout();
+                    }
+                    Key::Character(typed) if held.alt && !held.control && !held.logo => {
+                        let Some(letter) = typed.chars().next().map(lower) else {
+                            return Handled::No;
+                        };
+                        let found = self
+                            .kind
+                            .slots
+                            .iter()
+                            .position(|slot| slot.selectable && slot.key == Some(letter));
+                        let Some(found) = found else { return Handled::No };
+                        cx.focus_child(found);
+                        cx.activate_child(found);
+                    }
+                    _ => return Handled::No,
+                }
+                Handled::Yes
+            }
+            _ => Handled::No,
+        }
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(Role::Menu);
+    }
+}
+
+/// Draws `command`'s icon at its own size in the middle of `place`,
+/// mirrored in a right-to-left window when it points; nothing when the
+/// command names none or the system's set lacks it.
+fn paint_icon(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    command: &dyn AnyCommand,
+    place: Rect,
+    direction: Direction,
+) {
+    let Some(icon) = command.attributes().icon.and_then(|name| cx.walk.env.icons.get(name)) else {
+        return;
+    };
+    let side = f64::from(icon.size());
+    let center = place.center();
+    let at = Rect::new(
+        Point::new((center.x - side / 2.0).round(), (center.y - side / 2.0).round()),
+        Size::new(side, side),
+    );
+    if direction == Direction::RightToLeft && icon.mirrors() {
+        painter.icon_mirrored(icon, at);
+    } else {
+        painter.icon(icon, at);
+    }
+}
+
+/// `letter` in lower case, as access keys are compared.
+fn lower(letter: char) -> char {
+    letter.to_lowercase().next().unwrap_or(letter)
+}
+
+/// An item of a menu.
+#[derive(Clone)]
+pub(crate) struct ItemKind {
+    spec: Spec,
+    label: String,
+    shortcut: Option<String>,
+    pub(crate) access: Option<AccessKey>,
+    /// Where it is among the menu's items.
+    index: usize,
+    link: Rc<Link>,
+    /// What the menu holds, for
+    /// the letters typed.
+    slots: Rc<Vec<Slot>>,
+}
+
+impl ItemKind {
+    /// The item the letters `wanted` (in lower case) lead to. The same
+    /// letter typed again goes to the next item with it, past this one and
+    /// round the end; other letters stay here while this item still
+    /// starts with them, else go to the first that does.
+    fn next_match(&self, wanted: &str) -> Option<usize> {
+        let slots = &self.slots;
+        let first = wanted.chars().next()?;
+        let repeated = wanted.chars().all(|letter| letter == first);
+        let prefix: String = if repeated { first.to_string() } else { wanted.to_string() };
+        let count = slots.len();
+        let from = if repeated { self.index + 1 } else { self.index };
+        (0..count).map(|by| (from + by) % count).find(|at| {
+            slots[*at].selectable && slots[*at].label.to_lowercase().starts_with(&prefix)
+        })
+    }
+}
+
+impl ElementKind for ItemKind {
+    fn name(&self) -> &'static str {
+        "menu_item"
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        let mut widget = ItemWidget {
+            kind: self.clone(),
+            shown: Shown { available: true, reason: None },
+            touch: Touch::default(),
+            text: None,
+            hint: None,
+            translations: Rc::clone(&cx.env.translations),
+            sub: None,
+            rtl: false,
+            versions: 0,
+        };
+        widget.read(cx.env);
+        Box::new(widget)
+    }
+}
+
+struct ItemWidget {
+    kind: ItemKind,
+    shown: Shown,
+    touch: Touch,
+    text: Option<Arc<Laid>>,
+    hint: Option<Arc<Laid>>,
+    translations: Rc<Translations>,
+    /// The submenu while it is open.
+    sub: Option<Panel>,
+    rtl: bool,
+    versions: u64,
+}
+
+impl ItemWidget {
+    fn read(&mut self, env: &crate::window_tree::env::Env) {
+        self.shown = match &self.kind.spec {
+            Spec::Command { act, state, .. } => match state {
+                Some(state) => {
+                    Shown { available: state.is_available(), reason: state.reason().cloned() }
+                }
+                None => Shown::of(env, act),
+            },
+            Spec::Standard { state: Some(state), .. } => {
+                Shown { available: state.is_available(), reason: state.reason().cloned() }
+            }
+            // A standard command nothing answers for is not asked yet.
+            _ => Shown { available: true, reason: None },
+        };
+        self.translations = Rc::clone(&env.translations);
+    }
+
+    fn separator(&self) -> bool {
+        matches!(self.kind.spec, Spec::Separator)
+    }
+
+    fn submenu(&self) -> bool {
+        matches!(self.kind.spec, Spec::Submenu { .. } | Spec::Lazy { .. })
+    }
+
+    fn entries(&self) -> Option<Entries> {
+        match &self.kind.spec {
+            Spec::Submenu { items, .. } => Some(Entries::Items(Rc::clone(items))),
+            Spec::Lazy { source, .. } => Some(Entries::Source(Rc::clone(source))),
+            _ => None,
+        }
+    }
+
+    fn open_submenu(&mut self) {
+        let Some(entries) = self.entries() else { return };
+        self.versions += VERSIONS_PER_OPEN;
+        let link = Link::child(&self.kind.link);
+        self.sub = Some(Panel::new(entries, link, false, self.versions, &self.translations));
+    }
+
+    /// Runs the item: sends its command, or opens its submenu.
+    fn run(&mut self, cx: &mut EventCx<'_>) {
+        if !self.shown.available {
+            if let Some(reason) = &self.shown.reason {
+                cx.announce(reason.clone());
+            }
+            return;
+        }
+        match &self.kind.spec {
+            Spec::Command { act, .. } => {
+                cx.send(act.clone());
+                self.kind.link.close_all();
+            }
+            Spec::Standard { standard, .. } => {
+                cx.standard(*standard);
+                self.kind.link.close_all();
+            }
+            Spec::Submenu { .. } | Spec::Lazy { .. } => {
+                self.rtl = cx.direction() == Direction::RightToLeft;
+                if self.sub.as_ref().is_none_or(Panel::closed) {
+                    self.open_submenu();
+                }
+            }
+            Spec::Details { path } => {
+                if let Some(path) = path {
+                    cx.show_details(path.clone());
+                }
+                self.kind.link.close_all();
+            }
+            Spec::Group { .. } | Spec::Separator => return,
+        }
+        cx.relayout();
+    }
+}
+
+impl AnyWidget for ItemWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<ItemKind>() else { return };
+        self.kind = kind.clone();
+        self.read(cx.env);
+        let entries = self.entries();
+        if let (Some(panel), Some(entries)) = (&mut self.sub, entries) {
+            panel.replace(entries, &self.translations);
+        }
+        cx.relayout();
+        cx.accessibility_changed();
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        if self.separator() {
+            return room.fit(Size::new(0.0, LINE));
+        }
+        let height = cx.token_size("control-size.row");
+        let label = cx.line(&self.kind.label, &TextStyle::body(), Some(MOST));
+        let mut width = INSET + MARK + label.size().width + INSET;
+        self.hint = self.kind.shortcut.as_deref().map(|keys| {
+            let hint = cx.line(keys, &TextStyle::body(), Some(MOST));
+            width += GAP + hint.size().width;
+            hint
+        });
+        if self.submenu() {
+            width += ARROW;
+        }
+        self.text = Some(label);
+        room.fit(Size::new(width, height))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let direction = cx.direction();
+        if self.separator() {
+            let middle = bounds.top() + (bounds.height() / 2.0).floor();
+            let line = Rect::new(
+                Point::new(bounds.left() + INSET, middle),
+                Size::new((bounds.width() - 2.0 * INSET).max(0.0), 1.0),
+            );
+            painter.fill(&line, cx.color(Token::AreaBorder));
+            return;
+        }
+        let lit = self.shown.available
+            && (self.touch.hovered
+                || cx.ringed()
+                || self.sub.as_ref().is_some_and(|s| !s.closed()));
+        if lit {
+            let outline = RoundedRect::new(bounds, cx.token_size("corner.field"));
+            painter.fill(&outline, cx.color_named("item.hover.1"));
+            let edge = RoundedRect::new(bounds.inset(0.5), cx.token_size("corner.field"));
+            painter.stroke(&edge, cx.color_named("item.hover.border"), &StrokeStyle::new(1.0));
+        }
+        let ink = if self.shown.available { Token::Text } else { Token::Muted };
+        let ink = cx.color(ink);
+        // The mark before the label.
+        let mark = Rect::new(
+            Point::new(
+                from_start(bounds, direction, INSET, 12.0),
+                bounds.top() + (bounds.height() - 12.0) / 2.0,
+            ),
+            Size::new(12.0, 12.0),
+        );
+        let slot = Rect::new(
+            Point::new(from_start(bounds, direction, INSET, MARK), bounds.top()),
+            Size::new(MARK, bounds.height()),
+        );
+        match &self.kind.spec {
+            Spec::Command { check: Check::Mark(true), .. } => {
+                let (x, y) = (mark.left(), mark.top());
+                let mut tick = Path::new();
+                tick.move_to(Point::new(x + 1.0, y + 6.5));
+                tick.line_to(Point::new(x + 4.5, y + 10.0));
+                tick.line_to(Point::new(x + 11.0, y + 2.5));
+                let style = StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round);
+                painter.stroke(&tick, ink, &style);
+            }
+            Spec::Command { check: Check::Radio(true), .. } => {
+                let dot = mark.inset(3.0);
+                painter.fill(&RoundedRect::new(dot, dot.width() / 2.0), ink);
+            }
+            // An item that is not a choice shows its command's icon in the
+            // place a mark would have.
+            Spec::Command { check: Check::None, act, .. } => {
+                paint_icon(cx, painter, &*act.command, slot, direction);
+            }
+            Spec::Standard { standard, .. } => {
+                paint_icon(cx, painter, standard, slot, direction);
+            }
+            _ => {}
+        }
+        if let Some(label) = &self.text {
+            let x = from_start(bounds, direction, INSET + MARK, label.size().width);
+            let top = bounds.top() + ((bounds.height() - label.size().height) / 2.0).round();
+            label.paint(painter, Point::new(x, top), ink, Antialias::Gray);
+            if cx.walk.env.access_keys_shown()
+                && let Some(range) = self.kind.access.as_ref().and_then(|key| key.underline.clone())
+            {
+                for rect in label.range_rects(range) {
+                    let line = Rect::new(
+                        Point::new(x + rect.left(), top + rect.bottom() - 1.0),
+                        Size::new(rect.width(), 1.0),
+                    );
+                    painter.fill(&line, ink);
+                }
+            }
+        }
+        let mut end = INSET;
+        if self.submenu() {
+            let arrow = Rect::new(
+                Point::new(
+                    from_start(bounds, direction, end + ARROW - INSET - 6.0, 6.0),
+                    bounds.top() + (bounds.height() - 10.0) / 2.0,
+                ),
+                Size::new(6.0, 10.0),
+            );
+            let (near, far) = match direction {
+                Direction::LeftToRight => (arrow.left(), arrow.right()),
+                Direction::RightToLeft => (arrow.right(), arrow.left()),
+            };
+            let mut chevron = Path::new();
+            chevron.move_to(Point::new(near, arrow.top()));
+            chevron.line_to(Point::new(far, arrow.top() + 5.0));
+            chevron.line_to(Point::new(near, arrow.bottom()));
+            let style = StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round);
+            painter.stroke(&chevron, ink, &style);
+            end += ARROW;
+        }
+        if let Some(hint) = &self.hint {
+            let x = from_start(bounds, direction, end, hint.size().width);
+            let top = bounds.top() + ((bounds.height() - hint.size().height) / 2.0).round();
+            let muted = cx.color(Token::Muted);
+            hint.paint(painter, Point::new(x, top), muted, Antialias::Gray);
+        }
+    }
+
+    fn focus(&self) -> Focus {
+        if self.separator() || !self.shown.available { Focus::None } else { Focus::Stop }
+    }
+
+    fn surface(&self) -> Option<Surface> {
+        let panel = self.sub.as_ref().filter(|panel| !panel.closed())?;
+        let (content, version) = panel.content()?;
+        let (edge, gravity) = if self.rtl {
+            (Edge::TopLeft, Edge::BottomLeft)
+        } else {
+            (Edge::TopRight, Edge::BottomRight)
+        };
+        Some(Surface {
+            content,
+            version,
+            kind: SurfaceKind::Popup {
+                anchor: None,
+                anchor_edge: edge,
+                gravity,
+                offset: (0.0, -PAD),
+                grab: true,
+                pointer: true,
+            },
+        })
+    }
+
+    fn menu_ask(&self) -> Option<Ask> {
+        self.sub.as_ref().filter(|panel| !panel.closed()).and_then(Panel::ask)
+    }
+
+    fn menu_give(&mut self, specs: Vec<Spec>) {
+        if let Some(panel) = &mut self.sub {
+            panel.give(specs, &self.translations);
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        if self.separator() {
+            return Handled::No;
+        }
+        if let Event::Popup(PopupEvent::Dismiss) = event {
+            self.sub = None;
+            cx.relayout();
+            return Handled::Yes;
+        }
+        if let Event::Text(typed) = event {
+            let wanted = self.kind.link.type_ahead(typed, cx.now(), PAUSE).to_lowercase();
+            return match self.kind.next_match(&wanted) {
+                Some(found) => {
+                    cx.focus_sibling(found);
+                    Handled::Yes
+                }
+                None => Handled::No,
+            };
+        }
+        // The arrow that points the way the text runs opens a submenu.
+        if let Event::Key(key) = event
+            && key.phase() == KeyPhase::Down
+            && self.submenu()
+        {
+            let into = match cx.direction() {
+                Direction::LeftToRight => Named::Right,
+                Direction::RightToLeft => Named::Left,
+            };
+            if *key.key() == Key::Named(into) {
+                self.run(cx);
+                return Handled::Yes;
+            }
+        }
+        let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
+        if touched.changed {
+            cx.repaint();
+        }
+        if touched.activated {
+            self.run(cx);
+        }
+        Handled::Yes
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        if self.separator() {
+            node.set_role(Role::Separator);
+            return;
+        }
+        node.set_role(match &self.kind.spec {
+            Spec::Command { check: Check::Mark(_), .. } => Role::CheckMenuItem,
+            Spec::Command { check: Check::Radio(_), .. } => Role::RadioMenuItem,
+            _ => Role::MenuItem,
+        });
+        node.set_name(crate::Text::from(self.kind.label.clone()));
+        if let Some(keys) = &self.kind.shortcut {
+            node.set_shortcut(keys.clone());
+        }
+        if matches!(
+            self.kind.spec,
+            Spec::Command { check: Check::Mark(true) | Check::Radio(true), .. }
+        ) {
+            node.set_state(State::Checked);
+        }
+        if self.submenu() {
+            node.set_state(if self.sub.as_ref().is_some_and(|panel| !panel.closed()) {
+                State::Expanded
+            } else {
+                State::Collapsed
+            });
+            node.add_action(Action::Expand);
+        }
+        match (&self.shown.reason, self.shown.available) {
+            (_, true) => node.add_action(Action::Default),
+            (Some(reason), false) => node.set_disabled(reason.clone()),
+            (None, false) => node.set_state(State::Disabled),
+        }
+    }
+}

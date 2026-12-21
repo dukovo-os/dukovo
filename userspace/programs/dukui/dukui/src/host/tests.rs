@@ -23,7 +23,7 @@ use crate::element::{Act, Element};
 use crate::i18n::Catalog;
 use crate::render::Record;
 use crate::runtime::Runtime;
-use crate::widget::probe::Probe;
+use crate::widget::probe::Tracer;
 use crate::widget::{Event as WidgetEvent, PointerPhase};
 use crate::window_tree::env::Shared;
 use crate::{Attributes, CommandState, Commands, Component, Cx, col};
@@ -78,8 +78,8 @@ impl Commands for CountCommand {
 /// that shows only while there is one to take.
 struct Counter {
     count: i64,
-    add: Probe,
-    take: Probe,
+    add: Tracer,
+    take: Tracer,
 }
 
 impl Component for Counter {
@@ -108,21 +108,21 @@ impl Component for Counter {
 }
 
 /// A button of 40 by 20 that sends `command`, and asks for a hand.
-fn button(command: CountCommand) -> Probe {
-    Probe {
+fn button(command: CountCommand) -> Tracer {
+    Tracer {
         act: Some(Act::new(Rc::new(command), Route::Own)),
         cursor: Some(CursorShape::Pointer),
-        ..Probe::new(40.0, 20.0)
+        ..Tracer::new(40.0, 20.0)
     }
 }
 
 /// The counter's window, after its first turn, with its add button.
-fn counter() -> (WindowHost<Headless>, Probe) {
+fn counter() -> (WindowHost<Headless>, Tracer) {
     counter_of(Size::default())
 }
 
 /// The counter's window of `size` points, or the default size.
-fn counter_of(size: Size) -> (WindowHost<Headless>, Probe) {
+fn counter_of(size: Size) -> (WindowHost<Headless>, Tracer) {
     let (mut host, add) = opened(size);
     host.turn().unwrap();
     (host, add)
@@ -130,14 +130,14 @@ fn counter_of(size: Size) -> (WindowHost<Headless>, Probe) {
 
 /// The counter's window of `size` points, or the default size, opened:
 /// what the platform said of it waits for the first turn.
-fn opened(size: Size) -> (WindowHost<Headless>, Probe) {
+fn opened(size: Size) -> (WindowHost<Headless>, Tracer) {
     let options =
         WindowOptions { app_id: "org.example.counter".into(), size, ..WindowOptions::default() };
     opened_as(options, Shared::for_tests())
 }
 
 /// The counter's window opened with `options` and `shared`.
-fn opened_as(options: WindowOptions, shared: Shared) -> (WindowHost<Headless>, Probe) {
+fn opened_as(options: WindowOptions, shared: Shared) -> (WindowHost<Headless>, Tracer) {
     at(10);
     ran();
     let add = button(CountCommand::Add);

@@ -30,7 +30,7 @@ use crate::render::Painter;
 use crate::style::ControlSize;
 use crate::text::Text;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 
@@ -39,7 +39,7 @@ use crate::window_tree::env::{Direction, Env};
 /// regular and small controls (24 and 20 pixels tall), and the next, 24,
 /// in a large one (30). An icon the set lacks takes the same room, so a
 /// layout does not move where the set is missing.
-fn side(size: ControlSize) -> f64 {
+pub(crate) fn side(size: ControlSize) -> f64 {
     match size {
         ControlSize::Small | ControlSize::Regular => 16.0,
         ControlSize::Large => 24.0,
@@ -84,7 +84,7 @@ impl ElementKind for IconKind {
         "icon"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(IconWidget { kind: self.clone() })
     }
 }
@@ -107,7 +107,7 @@ impl IconWidget {
     }
 }
 
-impl Widget for IconWidget {
+impl AnyWidget for IconWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn std::any::Any = element;
         let Some(kind) = element.downcast_ref::<IconKind>() else { return };

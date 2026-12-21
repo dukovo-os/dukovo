@@ -16,9 +16,10 @@
 //! selection at the place it put the caret, when windowd offers one, as
 //! it does while the person has middle-click paste on.
 
-use dukui_platform::{Button, CursorShape, Platform, PointerEvent, PointerKind};
+use dukui_platform::{Button, CursorShape, Platform, PointerEvent, PointerKind, WindowId};
 
 use super::WindowHost;
+use super::dock::Held;
 use crate::Origin;
 use crate::element::Act;
 use crate::layout::Point;
@@ -36,7 +37,7 @@ const FORETOLD_FROM: usize = 3;
 #[derive(Debug, Default)]
 pub(super) struct Pointer {
     /// The paths of the widgets under it, the deepest first.
-    hovered: Vec<Vec<usize>>,
+    pub(super) hovered: Vec<Vec<usize>>,
     /// The paths of the widgets its press went to, until the last of its
     /// buttons comes up: they have the pointer, wherever it goes.
     pressed: Option<Vec<Vec<usize>>>,
@@ -50,11 +51,23 @@ pub(super) struct Pointer {
     /// How far ahead of the input the frame it changes shows: the latch
     /// lead the window server told, which the foretold place is for.
     pub(super) lead: std::time::Duration,
-    /// The shape it shows.
-    pub(super) cursor: CursorShape,
+    /// The shape it shows, and the window or surface it shows it over,
+    /// once it was set.
+    pub(super) cursor: Option<(WindowId, CursorShape)>,
 }
 
 impl Pointer {
+    /// Whether a press holds the pointer, which its widgets keep until
+    /// its last button comes up.
+    pub(super) fn holds_press(&self) -> bool {
+        self.pressed.is_some() || self.touched.is_some()
+    }
+
+    /// The paths of the widgets under the pointer, the deepest first.
+    pub(super) fn hovered(&self) -> &[Vec<usize>] {
+        &self.hovered
+    }
+
     /// The widgets a press went to, and the cancel they are owed, when
     /// the pointer left with a button down, as `left` tells. A pointer
     /// leaves mid-press only when something took it (a window move, a
@@ -139,11 +152,26 @@ fn foretold(moves: &[PointerSample], lead: u64) -> Option<PointerSample> {
 impl<P: Platform> WindowHost<P> {
     /// Sends the pointer's `event` to the widgets it is for.
     pub(super) fn pointer(&mut self, event: &PointerEvent) {
-        if self.palette_pointer(event) || self.emoji_pointer(event) {
+        let in_window = self.pointer_layer.is_none();
+        if self.pointer_in_overlay() && (self.palette_pointer(event) || self.emoji_pointer(event)) {
             return;
         }
         self.lay_out();
-        if self.popup_pointer(event) {
+        if self.list_pointer(event) {
+            return;
+        }
+        if matches!(event.kind, PointerKind::Button { pressed: true, .. })
+            && !self.pointer_in_card()
+        {
+            self.tip_pressed();
+        }
+        // A press in the window outside the popups that grab closes them,
+        // as windowd leaves a press in the app's own window to the app.
+        if in_window
+            && matches!(event.kind, PointerKind::Button { pressed: true, .. })
+            && self.pointer.pressed.is_none()
+            && self.pressed_outside_surfaces()
+        {
             return;
         }
         let text_size = self.tree.env().text_size;
@@ -160,12 +188,12 @@ impl<P: Platform> WindowHost<P> {
                 None
             }
             PointerKind::Scroll { .. } => {
-                let chain = self.tree.hit(at);
+                let chain = self.hit_at(at);
                 Some(self.tree.deliver(&chain, &widget_event))
             }
             PointerKind::Button { pressed: true, button } => {
                 // A second button pressed goes where the first went.
-                let chain = self.pointer.pressed.clone().unwrap_or_else(|| self.tree.hit(at));
+                let chain = self.pointer.pressed.clone().unwrap_or_else(|| self.hit_at(at));
                 self.tree.show_ring(false);
                 self.tree.focus_pressed(&chain);
                 self.pressed_outside_field(&chain);
@@ -184,15 +212,15 @@ impl<P: Platform> WindowHost<P> {
                 } else {
                     self.pointer.pressed.clone()
                 };
-                let chain = captured.unwrap_or_else(|| self.tree.hit(at));
+                let chain = captured.unwrap_or_else(|| self.hit_at(at));
                 let dispatched = self.tree.deliver(&chain, &widget_event);
-                sent = self.hover(self.tree.hit(at), event);
+                sent = self.hover(self.hit_at(at), event);
                 Some(dispatched)
             }
             PointerKind::Enter | PointerKind::Move => match self.pointer.pressed.clone() {
                 Some(chain) => Some(self.tree.deliver(&chain, &widget_event)),
                 None => {
-                    let chain = self.tree.hit(at);
+                    let chain = self.hit_at(at);
                     sent = self.hover(chain.clone(), event);
                     let dispatched = self.tree.deliver(&chain, &widget_event);
                     self.set_cursor(dispatched.cursor.unwrap_or_default());
@@ -206,23 +234,43 @@ impl<P: Platform> WindowHost<P> {
         self.send(&sent);
     }
 
-    /// A finger touched the window at `at`, in points, at `time`, or
-    /// lifted from it when not `down`. The touch lands on the control
+    /// A finger touched the platform's window `window` at `(x, y)`, in
+    /// its points, at `time`, or lifted from it when not `down`: the
+    /// window itself, or one of its surfaces, in which the touch is
+    /// hit-tested alone, as the pointer is. The touch lands on the control
     /// whose touch target holds it, and the widgets it went to keep the
-    /// finger until it lifts. A touch hides the focus ring and gives no
-    /// focus: only text controls and lists take it from a touch, from PR
-    /// 3b (section 16.1).
-    pub(crate) fn touch(&mut self, (x, y): (f64, f64), down: bool, time: std::time::Duration) {
+    /// finger until it lifts, wherever it lifts. A touch on the window
+    /// while popups that grab are open closes them and goes no further,
+    /// as a press does. A touch hides the focus ring and gives no focus:
+    /// only text controls and lists take it from a touch, from PR 3b
+    /// (section 16.1).
+    pub(crate) fn touch(
+        &mut self,
+        window: WindowId,
+        (x, y): (f64, f64),
+        down: bool,
+        time: std::time::Duration,
+    ) {
         self.lay_out();
-        let text_size = self.tree.env().text_size;
-        let at = Point::new(x / text_size, y / text_size);
         self.tree.show_ring(false);
-        let (chain, landed) = if down {
-            let touched = self.tree.hit_touch(at);
-            self.pointer.touched = Some(touched.clone());
-            touched
-        } else {
-            self.pointer.touched.take().unwrap_or_else(|| self.tree.hit_touch(at))
+        let kept = if down { None } else { self.pointer.touched.take() };
+        let (chain, landed) = match kept {
+            Some(kept) => kept,
+            None => {
+                let Some((layer, corner)) = self.touched_surface(window, down) else { return };
+                let text_size = self.tree.env().text_size;
+                let at = Point::new(corner.x + x / text_size, corner.y + y / text_size);
+                if down && layer.is_none() && self.pressed_outside_surfaces() {
+                    // Its lift goes to no widget, as no widget had its touch.
+                    self.pointer.touched = Some((Vec::new(), at));
+                    return;
+                }
+                let touched = self.tree.hit_touch(at, layer);
+                if down {
+                    self.pointer.touched = Some(touched.clone());
+                }
+                touched
+            }
         };
         let (phase, held): (_, &[PointerButton]) = if down {
             (PointerPhase::Down, &[PointerButton::Primary])
@@ -252,11 +300,30 @@ impl<P: Platform> WindowHost<P> {
     /// Sends the commands widgets sent, each with the path of its widget,
     /// runs them in a batch, and shows the view they leave.
     pub(super) fn send(&mut self, sent: &[(Vec<usize>, Act)]) {
+        self.send_checked(sent);
+    }
+
+    /// [`WindowHost::send`], holding each command marked `confirm` for the
+    /// person's answer.
+    fn send_checked(&mut self, sent: &[(Vec<usize>, Act)]) {
         let Some(view) = self.view.clone() else { return };
         if sent.is_empty() {
             return;
         }
         for (path, act) in sent {
+            if act.command.attributes().confirm {
+                match self.runtime.address_of(self.root, &view, path, act) {
+                    Some(to) => {
+                        let held = Held { to, command: act.command.clone_command() };
+                        self.ask_confirm(held, &*act.command);
+                    }
+                    None => crate::log::debug(format_args!(
+                        "{} needs a confirmation, but nothing receives it; it is dropped",
+                        act.command.id()
+                    )),
+                }
+                continue;
+            }
             let edit_by = match (&act.run, act.edit) {
                 // A text control's edits merge while it is the same
                 // control, which its widget's serial names.

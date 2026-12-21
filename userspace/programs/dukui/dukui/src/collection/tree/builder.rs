@@ -166,6 +166,16 @@ where
         self
     }
 
+    /// While `loading`, shows `rows` rows of placeholder as the content of
+    /// an empty collection, each a row's height and never more than fill
+    /// the view (section 12). It comes after `.empty(..)`, which it
+    /// replaces while `loading` is true; the screen reader finds one
+    /// "Loading" node.
+    #[must_use]
+    pub fn placeholder_rows(self, loading: bool, rows: usize) -> Self {
+        if loading { self.empty(crate::controls::placeholder::rows(rows)) } else { self }
+    }
+
     /// The name a person finds an item by, where it is not its row's first
     /// text: typing to find searches the items shown by it.
     #[must_use]

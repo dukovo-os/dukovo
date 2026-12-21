@@ -18,7 +18,7 @@ use crate::collection::list;
 use crate::layout::ScrollPosition;
 use crate::render::{Arrived, Report};
 use crate::runtime::Runtime;
-use crate::widget::probe::Probe;
+use crate::widget::probe::Tracer;
 use crate::window_tree::env::Shared;
 use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Text, layout};
 
@@ -63,7 +63,7 @@ impl Component for Rows {
     type Command = Idle;
 
     fn view(&self) -> Element<Idle> {
-        let rows = (0..40).map(|_| Probe::new(100.0, 60.0).element());
+        let rows = (0..40).map(|_| Tracer::new(100.0, 60.0).element());
         layout::scroll(layout::arrange(layout::Arrangement::Col, rows)).into_element()
     }
 
@@ -290,13 +290,13 @@ impl Component for Watched {
     fn view(&self) -> Element<Heard> {
         if self.list {
             let items = |_: &Watched| (0..200_u32).collect::<Vec<_>>();
-            let row = |_: &Watched, _: &u32| Probe::new(100.0, 24.0).element();
+            let row = |_: &Watched, _: &u32| Tracer::new(100.0, 24.0).element();
             return list(items, row)
                 .on_scroll(Heard::of)
                 .accessible_name(Text::verbatim("Watched"))
                 .into_element();
         }
-        let rows = (0..40).map(|_| Probe::new(100.0, 60.0).element());
+        let rows = (0..40).map(|_| Tracer::new(100.0, 60.0).element());
         layout::scroll(layout::arrange(layout::Arrangement::Col, rows))
             .on_scroll(Heard::of)
             .into_element()

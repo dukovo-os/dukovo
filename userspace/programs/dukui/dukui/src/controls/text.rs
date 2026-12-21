@@ -32,7 +32,7 @@ use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::i18n::Translations;
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 use crate::window_tree::env::Env;
 
@@ -224,7 +224,11 @@ impl ElementKind for WordsKind {
         "text"
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn words(&self) -> Option<&Text> {
+        Some(&self.text)
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(WordsWidget::new(self.clone(), cx.env))
     }
 }
@@ -257,7 +261,7 @@ fn check_marks(string: &str, marks: &[(Range<usize>, Mark)]) {
     }
 }
 
-impl Widget for WordsWidget {
+impl AnyWidget for WordsWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<WordsKind>() else { return };
@@ -352,8 +356,9 @@ fn paint_marks(
     }
 }
 
-#[cfg(test)]
-pub(super) fn laid(widget: &dyn Widget) -> Option<Arc<Laid>> {
+/// The layout of `widget`, when it is a text's: a placeholder draws a bar
+/// for each of its lines.
+pub(super) fn laid(widget: &dyn AnyWidget) -> Option<Arc<Laid>> {
     let widget: &dyn Any = widget;
     widget.downcast_ref::<WordsWidget>().and_then(|words| words.laid.clone())
 }

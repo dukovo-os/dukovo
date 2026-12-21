@@ -95,6 +95,12 @@ impl ListWidget {
         self.source.sections_zoom() && self.entries.sections() > 0
     }
 
+    /// Whether Zoom Out would show the sections now: the list zooms, it
+    /// has sections, and it is not zoomed out already.
+    pub(crate) fn zooms_out(&self) -> bool {
+        self.can_zoom() && !self.index.zoom.out
+    }
+
     /// Zooms out to the sections, with the keyboard on the one in view.
     pub(crate) fn zoom_out(&mut self, cx: &mut EventCx<'_>) -> Handled {
         if !self.can_zoom() {

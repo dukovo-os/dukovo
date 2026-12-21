@@ -7,7 +7,7 @@
 //! fails ([`PasteError`]).
 //!
 //! `cx.copy` and `cx.paste` only record what they are asked: a copy is
-//! held to the person's own input by the chain's [`Origin`] and a paste
+//! held to the person's own input by the chain's [`Origin`](crate::Origin) and a paste
 //! likewise, and the runtime carries both out after `run` returns, through
 //! the platform's clipboard (`exchange`). A paste's bytes are read on the
 //! blocking pool and come back as a command, as a task's result does.

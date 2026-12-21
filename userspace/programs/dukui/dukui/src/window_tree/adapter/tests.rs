@@ -19,7 +19,7 @@ use crate::window_tree::access::AccessNode;
 use crate::window_tree::env::Env;
 
 /// Every role of DukUI's.
-const ROLES: [Role; 57] = [
+const ROLES: [Role; 58] = [
     Role::Window,
     Role::Dialog,
     Role::AlertDialog,
@@ -32,6 +32,7 @@ const ROLES: [Role; 57] = [
     Role::MenuItem,
     Role::CheckMenuItem,
     Role::RadioMenuItem,
+    Role::Separator,
     Role::Group,
     Role::Heading,
     Role::Label,
@@ -95,6 +96,7 @@ fn leaf(id: u32, node: Node) -> AccessNode {
         offers: Vec::new(),
         sends: None,
         children: Vec::new(),
+        part: None,
     }
 }
 
@@ -120,6 +122,7 @@ fn read(nodes: &[AccessNode], focus: Option<u32>) -> (Headless, WindowId) {
             app_id: "org.example.notes".into(),
             size: dukui_platform::Size { width: 320, height: 200 },
             min_size: None,
+            ..WindowOptions::default()
         })
         .unwrap();
     platform.listen(window, true);
@@ -157,6 +160,8 @@ fn every_role_reaches_the_reader_as_section_17_8_names_it() {
             "TextField" => "Field",
             "ListItem" => "Item",
             "TabList" => "Tabs",
+            // The reader has no role for a splitter and says nothing for it.
+            "Separator" => "Unknown",
             same => same,
         };
         let read = tree.node(id).map(|node| format!("{:?}", node.role));

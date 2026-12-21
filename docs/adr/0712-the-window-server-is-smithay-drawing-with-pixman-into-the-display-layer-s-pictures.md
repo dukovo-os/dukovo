@@ -39,12 +39,12 @@ on the processor.
   Linux backends. Its other name, `desktop`, is the command people type
   (ADR 0713). windowd has no `unsafe` of its own.
 - **It offers** wl_compositor and wl_subcompositor, wl_shm, xdg_wm_base,
-  wl_seat with a keyboard and a pointer, wl_output and
-  zxdg_output_manager_v1. A window shows as its program drew it, in the
-  middle of the screen the pointer is on, a step from the one before; a
-  click brings a window to the front and gives it the keyboard. Frames
-  of windowd's own around a window, and moving and resizing, are the
-  next step's.
+  wl_seat with a keyboard and a pointer, wl_output,
+  zxdg_output_manager_v1 and xdg_wm_dialog_v1 (ADR 1037). A window shows
+  as its program drew it, in the middle of the screen the pointer is on,
+  a step from the one before; a click brings a window to the front and
+  gives it the keyboard. Frames of windowd's own around a window, and
+  moving and resizing, are the next step's.
 - **A frame is drawn by pixman, on the processor, straight into a
   picture of the display layer.** A picture's pixels are the pages of a
   memory file (ADR 0701). windowd hands that file to Smithay as a

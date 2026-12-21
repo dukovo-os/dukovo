@@ -17,7 +17,7 @@ use crate::element::ElementKind;
 use crate::layout::{Align, Anchor, Point, Size};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 /// Children on top of each other, each the size of the largest unless it
@@ -25,7 +25,7 @@ use crate::widget::{
 /// `.align(..)`.
 pub(crate) struct Layers;
 
-impl Widget for Layers {
+impl AnyWidget for Layers {
     fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
@@ -82,7 +82,7 @@ impl ElementKind for OverlayKind {
         "overlay"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(Overlay { anchor: self.anchor })
     }
 }
@@ -91,7 +91,7 @@ struct Overlay {
     anchor: Anchor,
 }
 
-impl Widget for Overlay {
+impl AnyWidget for Overlay {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<OverlayKind>()

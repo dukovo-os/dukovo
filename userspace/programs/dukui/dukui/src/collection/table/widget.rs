@@ -28,7 +28,7 @@ use crate::layout::{Point, Rect, Size};
 use crate::reconcile::Retained;
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 use super::columns::{ColumnLayout, pixel_widths};
@@ -44,7 +44,7 @@ impl ElementKind for TableKind {
         "table"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(TableWidget {
             shared: Rc::clone(&self.shared),
             layout: ColumnLayout::new(),
@@ -128,7 +128,7 @@ pub(crate) fn list_of(node: &mut Retained) -> Option<&mut Retained> {
     node.children.last_mut()
 }
 
-impl Widget for TableWidget {
+impl AnyWidget for TableWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<TableKind>() else { return };

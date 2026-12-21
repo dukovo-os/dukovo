@@ -27,7 +27,8 @@ use toml::Table;
 
 use super::tests::{Cmd, E, locked};
 use super::{Mark, button, image, progress, swatch, text, toggle};
-use crate::image::{Alpha, Image, ImageSource};
+use crate::element::Element;
+use crate::image::{Alpha, DEFAULT_BUDGET, Image, ImageSource, Pictures};
 use crate::layout::{Length, Size};
 use crate::style::{Corner, Outline, Scheme};
 use crate::window_tree::WindowTree;
@@ -66,8 +67,28 @@ fn tokens(scheme: Scheme) -> Resolved {
 }
 
 /// The environment of one variant at `scale`.
-fn env(scheme: Scheme, text_size: f64, direction: Direction, scale: f64) -> Env {
-    let mut env = Env::new(scheme, Rc::new(tokens(scheme)), &Shared::for_tests());
+pub(crate) fn env(scheme: Scheme, text_size: f64, direction: Direction, scale: f64) -> Env {
+    env_with(scheme, text_size, direction, scale, false)
+}
+
+/// The test bundle, whose `images` the pictures of the golden images read.
+fn bundle() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/bundle")
+}
+
+/// `env`, with the person reducing motion where `reduce_motion`, and the
+/// test bundle's pictures.
+fn env_with(
+    scheme: Scheme,
+    text_size: f64,
+    direction: Direction,
+    scale: f64,
+    reduce_motion: bool,
+) -> Env {
+    let mut shared = Shared::for_tests();
+    shared.pictures = Rc::new(Pictures::new(Some(bundle()), DEFAULT_BUDGET));
+    let mut env = Env::new(scheme, Rc::new(tokens(scheme)), &shared);
+    env.reduce_motion = reduce_motion;
     env.scale = scale;
     env.text_size = text_size;
     env.direction = direction;
@@ -75,23 +96,70 @@ fn env(scheme: Scheme, text_size: f64, direction: Direction, scale: f64) -> Env 
 }
 
 /// The panel of `view` in one variant, `size` logical pixels across.
-fn panel(
-    view: &E,
+pub(crate) fn panel<C>(
+    view: &Element<C>,
     size: Size,
     variant: (Scheme, f64, Direction),
     scale: f64,
     workers: &dyn TileWorkers,
 ) -> Picture {
+    panel_with(view, size, variant, scale, false, workers)
+}
+
+/// `panel`, with the person reducing motion where `reduce_motion`. Every
+/// decode in view is waited for before the picture is drawn, as the design
+/// says of golden images (section 22.5).
+fn panel_with<C>(
+    view: &Element<C>,
+    size: Size,
+    variant: (Scheme, f64, Direction),
+    scale: f64,
+    reduce_motion: bool,
+    workers: &dyn TileWorkers,
+) -> Picture {
     let (scheme, text_size, direction) = variant;
-    let mut window = WindowTree::new(env(scheme, text_size, direction, scale));
+    let mut window = WindowTree::new(env_with(scheme, text_size, direction, scale, reduce_motion));
     window.show(&view.node);
     window.layout(size);
+    let pictures = Rc::clone(&window.env().pictures);
+    let start = std::time::Instant::now();
+    loop {
+        for serial in pictures.arrived() {
+            window.relayout_serial(serial);
+        }
+        window.layout(size);
+        window.paint();
+        if pictures.pending() == 0 {
+            break;
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "a picture never arrived");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    for serial in pictures.arrived() {
+        window.relayout_serial(serial);
+    }
+    window.layout(size);
+    // An animation's first frame is decoded a moment after it is asked
+    // for, and drawn at the draw after.
+    if reduce_motion {
+        let waited = std::time::Instant::now();
+        while pictures.awaiting_frames() || waited.elapsed() < std::time::Duration::from_millis(50)
+        {
+            window.paint();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     let scene = window.paint();
     golden::draw(&scene, size.width, size.height, &golden::scalar_renderer(), workers)
 }
 
 /// Every widget's sheet at every scale.
-fn sheets(name: &str, size: Size, view: &E) {
+pub(crate) fn sheets<C>(name: &str, size: Size, view: &Element<C>) {
+    sheets_with(name, size, view, false);
+}
+
+/// `sheets`, with the person reducing motion where `reduce_motion`.
+pub(crate) fn sheets_with<C>(name: &str, size: Size, view: &Element<C>, reduce_motion: bool) {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let mut goldens = Golden::new(folder, std::env::temp_dir().join("dukui-golden"));
     let schemes = [Scheme::Dark, Scheme::Light, Scheme::HighContrast];
@@ -108,7 +176,7 @@ fn sheets(name: &str, size: Size, view: &E) {
                 .flat_map(|&(text_size, direction)| {
                     schemes.map(|scheme| (scheme, text_size, direction))
                 })
-                .map(|variant| panel(view, size, variant, scale, workers))
+                .map(|variant| panel_with(view, size, variant, scale, reduce_motion, workers))
                 .collect();
             Picture::sheet(&panels, schemes.len())
         });

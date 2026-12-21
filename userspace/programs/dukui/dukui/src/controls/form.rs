@@ -31,7 +31,7 @@ use crate::layout::{Point, Size, Space};
 use crate::modifiers::Modifiers;
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 /// What each child of a form is.
@@ -58,7 +58,7 @@ impl ElementKind for FormKind {
         "form"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(FormWidget { kind: self.clone() })
     }
 }
@@ -278,7 +278,7 @@ impl FormWidget {
     }
 }
 
-impl Widget for FormWidget {
+impl AnyWidget for FormWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<FormKind>()

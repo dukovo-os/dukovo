@@ -1,0 +1,279 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Custom widgets (section 22.3 of the design): the [`Widget`] trait an
+//! app's widget author writes, and the adapter that keeps such a widget in
+//! the window tree as DukUI's own are kept.
+//!
+//! An author writes two halves. The element is a plain value a view
+//! builds, holding what the view gave it (a value, a command made with
+//! [`value_command`](super::value_command)); its `IntoElement` makes an
+//! [`Element`] with [`Widget::element`]. The widget is what DukUI keeps
+//! alive: built from the first element, it takes each later one in
+//! `update`, and lays out, paints, handles events and writes its node for
+//! the screen reader through the same contexts DukUI's own widgets use.
+//!
+//! The adapter (`Custom`) is a widget of the crate's own trait, which
+//! carries the commands the author's widget sends, typed `C`, to the
+//! component or model of the view the element is in (`Uses::route`). A
+//! custom widget that misbehaves in a view is looked for here first: its
+//! kind's name in a debug build's messages is the widget's type name.
+
+use std::any::Any;
+use std::marker::PhantomData;
+use std::rc::Rc;
+
+use super::{
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
+    UpdateCx,
+};
+use crate::access::Node;
+use crate::command::{Commands, Route, Uses};
+use crate::element::{Element, ElementKind, Kind};
+use crate::layout::Size;
+use crate::render::Painter;
+
+/// The half of a custom widget that DukUI keeps alive between views, for
+/// a widget whose commands are `C`.
+///
+/// The view builds the other half, [`Widget::Element`], every time it
+/// runs; the widget compares each new element with its own state in
+/// [`Widget::update`], so only a real change costs a layout, a paint or a
+/// new node for the screen reader. Its commands come from its element, so
+/// it follows every rule of the commands: one command per control, the
+/// label from the command, and a new value placed in the command's value
+/// field.
+///
+/// A widget is `Send`, since DukUI may measure a subtree on the CPU pool;
+/// its `layout` must not reach for anything on the UI thread.
+///
+/// # Example
+///
+/// A row of five stars for a rating, which sends the command its view
+/// made for the value shown, with the new value in its value field (the
+/// example compiles with `unstable-widget-api`, which opens this module):
+///
+#[cfg_attr(feature = "unstable-widget-api", doc = "```")]
+#[cfg_attr(not(feature = "unstable-widget-api"), doc = "```ignore")]
+/// use dukui::access::{Action, Node, Role};
+/// use dukui::layout::{Point, Rect, Size};
+/// use dukui::render::Painter;
+/// use dukui::style::Token;
+/// use dukui::widget::{
+///     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerPhase,
+///     UpdateCx, Widget, value_command,
+/// };
+/// use dukui::{Element, IntoElement, SetsValue, Uses};
+///
+/// /// A row of stars for a rating: the element half.
+/// pub struct Rating<C> {
+///     value: u8,
+///     command: C,
+/// }
+///
+/// /// A rating that shows `value` stars and sends `make`'s command for a new value.
+/// pub fn rating<C: SetsValue<u8>>(value: u8, make: impl Fn(u8) -> C) -> Rating<C> {
+///     Rating { value: value.min(5), command: value_command(value.min(5), make) }
+/// }
+///
+/// impl<V: Uses<C>, C: SetsValue<u8>> IntoElement<V> for Rating<C> {
+///     fn into_element(self) -> Element<V> {
+///         RatingWidget::element(self)
+///     }
+/// }
+///
+/// /// The widget half.
+/// pub struct RatingWidget<C> {
+///     value: u8,
+///     command: C,
+///     star: f64,
+/// }
+///
+/// impl<C: SetsValue<u8>> Widget<C> for RatingWidget<C> {
+///     type Element = Rating<C>;
+///
+///     fn build(element: &Rating<C>, _cx: &mut BuildCx<'_>) -> Self {
+///         RatingWidget { value: element.value, command: element.command.clone(), star: 16.0 }
+///     }
+///
+///     fn update(&mut self, element: &Rating<C>, cx: &mut UpdateCx<'_>) {
+///         if self.command != element.command {
+///             // A recycled row acts on its new item.
+///             self.command = element.command.clone();
+///             cx.accessibility_changed();
+///         }
+///         if self.value != element.value {
+///             self.value = element.value;
+///             cx.repaint();
+///             cx.accessibility_changed();
+///         }
+///     }
+///
+///     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+///         self.star = cx.icon_size();
+///         room.fit(Size::new(5.0 * self.star, self.star))
+///     }
+///
+///     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+///         let bounds = cx.bounds();
+///         for star in 0..5 {
+///             let left = bounds.left() + f64::from(star) * self.star;
+///             let cell = Rect::new(Point::new(left, bounds.top()), Size::new(self.star, self.star));
+///             let token = if star < self.value { Token::Accent } else { Token::Muted };
+///             painter.fill(&cell.inset(2.0), cx.color(token));
+///         }
+///     }
+///
+///     fn focusable(&self) -> bool {
+///         true
+///     }
+///
+///     fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled {
+///         let new = match event {
+///             Event::Key(key) if key.is_forward(cx.direction()) => self.value.saturating_add(1).min(5),
+///             Event::Key(key) if key.is_backward(cx.direction()) => self.value.saturating_sub(1),
+///             Event::Pointer(pointer) if pointer.phase() == PointerPhase::Down => {
+///                 (pointer.position().x / self.star).clamp(0.0, 4.0) as u8 + 1
+///             }
+///             Event::Action(Action::Increment) => self.value.saturating_add(1).min(5),
+///             Event::Action(Action::Decrement) => self.value.saturating_sub(1),
+///             _ => return Handled::No,
+///         };
+///         cx.send(self.command.clone().with_value(new));
+///         Handled::Yes
+///     }
+///
+///     fn accessibility(&self, cx: &AccessCx, node: &mut Node) {
+///         node.set_role(Role::Slider);
+///         node.set_name(cx.label(&self.command));
+///         node.set_value(f64::from(self.value), 0.0..=5.0);
+///         node.add_action(Action::Increment);
+///         node.add_action(Action::Decrement);
+///     }
+/// }
+/// ```
+pub trait Widget<C: Commands>: Send + Sized + 'static {
+    /// The element half: what a view builds and gives the widget, a plain
+    /// value holding the view's inputs.
+    type Element: 'static;
+
+    /// Makes the widget the first time its element shows.
+    fn build(element: &Self::Element, cx: &mut BuildCx<'_>) -> Self;
+
+    /// Takes the element of a later view, and says through `cx` what must
+    /// be laid out, painted or described again: only what really changed.
+    fn update(&mut self, element: &Self::Element, cx: &mut UpdateCx<'_>);
+
+    /// Chooses its size within `room`, and lays out and places its
+    /// children through `cx`. A size larger than the room is the smallest
+    /// the widget can take; the window cuts it to the room and clips it.
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size;
+
+    /// Where its first line of text sits, from its top, for
+    /// `Align::Baseline`; the default is none.
+    fn baseline(&self) -> Option<f64> {
+        None
+    }
+
+    /// Draws itself within `cx.bounds()`, and its children with
+    /// `cx.paint_child`.
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>);
+
+    /// Whether it is one stop of Tab's (section 16.1): a control that can
+    /// act now, which then gets the keys while it has the focus. The
+    /// default is not.
+    fn focusable(&self) -> bool {
+        false
+    }
+
+    /// Handles `event`, sending commands made from its element's through
+    /// `cx`. An event it does not handle goes on to its parent.
+    fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled;
+
+    /// Writes its node for the screen reader: its role, its name (the
+    /// label of its command, `cx.label`), its value and the actions it
+    /// takes. There is no default, so a widget without one does not
+    /// compile. Its children's nodes go under it.
+    fn accessibility(&self, cx: &AccessCx, node: &mut Node);
+
+    /// The element of a view, for the component or model `V`, that shows
+    /// this widget made from `element`: what the element half's
+    /// `IntoElement` returns. A widget does not write its own.
+    fn element<V: Uses<C>>(element: Self::Element) -> Element<V> {
+        Self::element_with(element, Vec::new())
+    }
+
+    /// The element as [`Widget::element`] makes it, for a widget that holds
+    /// `children`: the widget lays them out, places and paints them by
+    /// their place in this list, from 0. DukUI matches each view's
+    /// children with the last view's by key, as it does a layout's, so a
+    /// child's state follows it (section 8.7).
+    fn element_with<V: Uses<C>>(
+        element: Self::Element,
+        children: impl IntoIterator<Item = Element<V>>,
+    ) -> Element<V> {
+        let kind = CustomKind::<C, Self> { element, route: V::route(), _commands: PhantomData };
+        Element::new(Kind::Widget(Rc::new(kind)), children.into_iter().collect(), true)
+    }
+}
+
+/// The element of a custom widget `W` in the window's tree.
+struct CustomKind<C: Commands, W: Widget<C>> {
+    element: W::Element,
+    route: Route,
+    _commands: PhantomData<fn() -> C>,
+}
+
+impl<C: Commands, W: Widget<C>> ElementKind for CustomKind<C, W> {
+    fn name(&self) -> &'static str {
+        std::any::type_name::<W>()
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        let widget = W::build(&self.element, cx);
+        Box::new(Custom { widget, route: self.route, _commands: PhantomData::<fn() -> C> })
+    }
+}
+
+/// A custom widget `W`, kept in the window's tree.
+struct Custom<C, W> {
+    widget: W,
+    /// Where `W`'s commands go, from the view its last element was in.
+    route: Route,
+    _commands: PhantomData<fn() -> C>,
+}
+
+impl<C: Commands, W: Widget<C>> AnyWidget for Custom<C, W> {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        // The window tree matches a node only with one of the same kind,
+        // so another kind's element never reaches this widget.
+        let Some(kind) = element.downcast_ref::<CustomKind<C, W>>() else { return };
+        self.route = kind.route;
+        self.widget.update(&kind.element, cx);
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        self.widget.layout(cx, room)
+    }
+
+    fn baseline(&self) -> Option<f64> {
+        self.widget.baseline()
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        self.widget.paint(cx, painter);
+    }
+
+    fn focus(&self) -> Focus {
+        if self.widget.focusable() { Focus::Stop } else { Focus::None }
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        self.widget.event(&mut cx.sending(self.route), event)
+    }
+
+    fn accessibility(&self, cx: &AccessCx, node: &mut Node) {
+        self.widget.accessibility(cx, node);
+    }
+}

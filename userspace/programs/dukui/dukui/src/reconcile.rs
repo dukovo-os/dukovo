@@ -22,7 +22,7 @@ use crate::ids::InstanceId;
 use crate::key::ElementKey;
 use crate::log;
 use crate::modifiers::Modifiers;
-use crate::widget::{Dirty, Widget};
+use crate::widget::{AnyWidget, Dirty};
 use crate::window_tree::pass::Laid;
 
 /// A widget as the last view left it, with where the last layout put it.
@@ -36,7 +36,7 @@ pub(crate) struct Retained {
     /// Its kind's name, for a debug build's messages.
     pub(crate) name: &'static str,
     /// The widget, which the window tree builds on the node's first show.
-    pub(crate) state: Option<Box<dyn Widget>>,
+    pub(crate) state: Option<Box<dyn AnyWidget>>,
     pub(crate) children: Vec<Retained>,
     /// The modifiers of the element it last showed.
     pub(crate) modifiers: Rc<Modifiers>,
@@ -49,6 +49,9 @@ pub(crate) struct Retained {
     /// The number of its accessibility node, which it keeps while it
     /// lives, once it has one.
     pub(crate) access_id: Option<u32>,
+    /// The numbers of the nodes its widget wrote for its parts, by each
+    /// part's key, which a part keeps while the widget writes it.
+    pub(crate) part_ids: Vec<(u64, u32)>,
     /// Where it is in the window, in logical pixels on device pixels, as
     /// the layout placed it, before its transform.
     pub(crate) place: Rect,
@@ -78,6 +81,7 @@ impl Retained {
             offers: Vec::new(),
             sends: None,
             access_id: None,
+            part_ids: Vec::new(),
             place: Rect::default(),
             content: Rect::default(),
             transform: None,
@@ -170,8 +174,8 @@ fn children(last: Option<Vec<Retained>>, node: &Node, owner: &str) -> (Vec<Retai
         && new.iter().any(|child| child.key.is_none())
     {
         log::debug(format_args!(
-            "{owner}: the {} rows of a {} made from an iterator have no keys, and their number changed \
-             from {} to {}; key each with `.key(..)`",
+            "{owner}: the {} children of a {} made from an iterator have no keys, and their number \
+             changed from {} to {}; key each with `.key(..)`",
             new.len(),
             node.kind.name(),
             last.len(),

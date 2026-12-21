@@ -107,6 +107,9 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
     if let Some(elevation) = modifiers.shadow {
         draw_shadow(painter, &outline, node.place, inside.tokens.get(elevation.token()));
     }
+    if modifiers.glass {
+        draw_glass(walk, painter, node.place, inside.tokens);
+    }
     let content = |painter: &mut Painter<'_>| {
         match node.turn {
             Some(turn) => painter.transform(turn, |painter| widget(walk, node, painter, inside)),
@@ -151,6 +154,22 @@ fn widget(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, insi
         serial: node.serial,
     };
     widget.paint(&mut cx, painter);
+}
+
+/// How much of the pane's color the ground of `.extend_glass()` has, so the
+/// window's glass shows through.
+const GLASS_ALPHA: f32 = 0.55;
+
+/// Fills `place` with the pane's color: translucent over the window's
+/// glass, solid when the person reduces transparency.
+fn draw_glass(walk: &PaintWalk<'_>, painter: &mut Painter<'_>, place: Rect, tokens: &Resolved) {
+    let pane = color_named(tokens, Token::Pane.name());
+    let ground = if walk.env.reduce_transparency {
+        pane.with_alpha(1.0)
+    } else {
+        pane.with_alpha(GLASS_ALPHA)
+    };
+    painter.fill(&place, ground);
 }
 
 /// Draws `node`'s marker, in `color` lightened or darkened as far as 3:1

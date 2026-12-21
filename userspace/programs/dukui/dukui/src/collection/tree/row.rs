@@ -15,7 +15,7 @@ use dukui_tokens::Token;
 use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 use crate::window_tree::env::Direction;
 use crate::{Text, access, progress, text};
@@ -74,12 +74,12 @@ impl ElementKind for TreeRow {
         "tree_row"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(*self)
     }
 }
 
-impl Widget for TreeRow {
+impl AnyWidget for TreeRow {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(next) = element.downcast_ref::<TreeRow>()

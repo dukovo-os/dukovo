@@ -747,6 +747,9 @@ fn the_list_opens_under_the_box_at_least_as_wide_as_it() {
 fn the_list_opens_over_the_box_when_the_window_has_more_room_there() {
     let mut app = showing(Show::ZoneLow);
     app.resize(320, 400);
+    // The window server flips the list against the screen, which is the
+    // window's size here.
+    app.set_screen(0, 0, 320, 400);
     app.click(Role::ComboBox, "Time zone");
     let [_, box_y, _, _] = at(&mut app, Role::ComboBox, "Time zone");
     let [_, list_y, _, list_height] = at(&mut app, Role::List, "Time zone");
@@ -827,4 +830,23 @@ fn a_change_of_language_reads_the_choices_again() {
     window.set_env(Env::new(Scheme::Dark, tokens, &shared));
     window.layout(Size::new(600.0, 200.0));
     assert!(width(&window) > before, "the group is as wide as the French labels");
+}
+
+#[test]
+fn a_combo_boxs_list_hangs_from_the_edge_the_box_starts_at() {
+    use crate::widget::Edge;
+    for rtl in [false, true] {
+        let mut app = showing(Show::Zone);
+        if rtl {
+            app.set_direction(crate::testing::Direction::RightToLeft);
+        }
+        tab_to_control(&mut app);
+        app.press("Enter");
+        let (from, toward) = if rtl {
+            (Edge::BottomRight, Edge::BottomLeft)
+        } else {
+            (Edge::BottomLeft, Edge::BottomRight)
+        };
+        assert_eq!(app.declared_popups(), [(from, toward)], "rtl {rtl}");
+    }
 }

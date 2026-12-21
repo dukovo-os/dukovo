@@ -15,7 +15,7 @@ use crate::layout::{Point, Size};
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 /// The level of a section's header among the window's headings.
@@ -57,7 +57,7 @@ impl ElementKind for RowKind {
         "list_row"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(RowWidget { kind: *self })
     }
 }
@@ -67,7 +67,7 @@ struct RowWidget {
     kind: RowKind,
 }
 
-impl Widget for RowWidget {
+impl AnyWidget for RowWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<RowKind>()

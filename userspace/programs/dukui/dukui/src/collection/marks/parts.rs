@@ -24,8 +24,8 @@ use crate::layout::{Point, RoundedRect, Size};
 use crate::modifiers::{LayoutData, Modifiers};
 use crate::render::{Painter, StrokeStyle};
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyPhase, LayoutCx, PaintCx,
-    UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyPhase, LayoutCx,
+    PaintCx, UpdateCx,
 };
 use dukui_platform::{Key, Named};
 use dukui_tokens::Token;
@@ -125,7 +125,7 @@ impl ElementKind for GroupKind {
         "list_part"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(GroupWidget { kind: self.clone() })
     }
 }
@@ -134,7 +134,7 @@ struct GroupWidget {
     kind: GroupKind,
 }
 
-impl Widget for GroupWidget {
+impl AnyWidget for GroupWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<GroupKind>() {
@@ -191,7 +191,7 @@ impl ElementKind for Pick {
         "list_pick"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(PickWidget { kind: self.clone() })
     }
 }
@@ -212,7 +212,7 @@ impl PickWidget {
     }
 }
 
-impl Widget for PickWidget {
+impl AnyWidget for PickWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<Pick>() {
@@ -270,7 +270,7 @@ impl ElementKind for LabelKind {
         "list_label"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(LabelWidget)
     }
 }
@@ -280,7 +280,7 @@ const LABEL_PADDING: (f64, f64) = (8.0, 4.0);
 
 struct LabelWidget;
 
-impl Widget for LabelWidget {
+impl AnyWidget for LabelWidget {
     fn update(&mut self, _element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         cx.relayout();
     }

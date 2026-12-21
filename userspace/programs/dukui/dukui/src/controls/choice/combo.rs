@@ -9,7 +9,7 @@
 //! the rows, Enter or a press picks the lit one, Escape and a press
 //! outside close the list, and typing finds the first choice that starts
 //! with what was typed, or else holds it. The list is the window's layer
-//! (`host::popup`), which asks the box for it (`Widget::popup`) and sends
+//! (`host::popup`), which asks the box for it (`AnyWidget::surface`) and sends
 //! it what the person does there. The box sends the pick's command the
 //! way a radio button does, and shows what the state holds afterwards.
 
@@ -35,8 +35,8 @@ use crate::element::{Act, ElementKind};
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyEvent, KeyPhase, LayoutCx,
-    PaintCx, Popup, PopupEvent, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyEvent,
+    KeyPhase, LayoutCx, PaintCx, PopupEvent, Surface, SurfaceKind, UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 
@@ -71,7 +71,7 @@ impl ElementKind for ComboKind {
         Some(&self.shown)
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ComboWidget::new(self.clone(), cx.env))
     }
 }
@@ -102,6 +102,10 @@ struct ComboWidget {
     open: Option<Light>,
     /// Changes whenever the list does, for the window to show it again.
     version: u64,
+    /// How wide the box is, which the list is at least.
+    across: f64,
+    /// Whether the box reads right to left, which the list opens from.
+    rtl: bool,
 }
 
 impl ComboWidget {
@@ -116,6 +120,8 @@ impl ComboWidget {
             text: None,
             open: None,
             version: 0,
+            across: 0.0,
+            rtl: false,
         };
         widget.read(env);
         widget
@@ -290,6 +296,7 @@ impl ComboWidget {
         let least = cx.token_size("control-size.button-width");
         let width = (natural + 2.0 * ACROSS + ARROW).max(least);
         let size = room.fit(Size::new(width, height));
+        self.across = size.width;
         let inside = (size.width - 2.0 * ACROSS - ARROW).max(0.0);
         self.text = self
             .kind
@@ -322,7 +329,7 @@ impl ComboWidget {
     }
 }
 
-impl Widget for ComboWidget {
+impl AnyWidget for ComboWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ComboKind>() else { return };
@@ -403,13 +410,31 @@ impl Widget for ComboWidget {
         if self.shown.available { Focus::Stop } else { Focus::None }
     }
 
-    fn popup(&self) -> Option<Popup> {
+    fn surface(&self) -> Option<Surface> {
         let light = self.open.as_ref()?;
         let rows = self.rows(light);
-        Some(Popup { list: list(self.name.clone(), self.words.len(), rows), version: self.version })
+        // The list hangs from the edge the box starts at.
+        let (anchor_edge, gravity) = if self.rtl {
+            (Edge::BottomRight, Edge::BottomLeft)
+        } else {
+            (Edge::BottomLeft, Edge::BottomRight)
+        };
+        Some(Surface {
+            content: list(self.name.clone(), self.words.len(), rows, self.across),
+            version: self.version,
+            kind: SurfaceKind::Popup {
+                anchor: None,
+                anchor_edge,
+                gravity,
+                offset: (0.0, 0.0),
+                grab: true,
+                pointer: true,
+            },
+        })
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        self.rtl = cx.direction() == Direction::RightToLeft;
         match event {
             Event::Popup(PopupEvent::Hover(row)) => {
                 if let Some(top) = self.open.as_ref().map(|light| light.top) {

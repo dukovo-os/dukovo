@@ -21,6 +21,7 @@ use std::sync::atomic::AtomicBool;
 
 use futures_core::Stream;
 
+use crate::bar::BarAsk;
 use crate::chain::Chain;
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
@@ -191,6 +192,7 @@ pub(crate) enum UiCall {
     EditRow { list: ElementKey, key: ElementKey },
     Announce(Text),
     PickEmoji(Pick),
+    Bar(BarAsk),
 }
 
 impl UiCall {
@@ -202,7 +204,7 @@ impl UiCall {
             | UiCall::Reveal { list: name, .. }
             | UiCall::ScrollTo { name, .. }
             | UiCall::EditRow { list: name, .. } => Some(name),
-            UiCall::Announce(_) | UiCall::PickEmoji(_) => None,
+            UiCall::Announce(_) | UiCall::PickEmoji(_) | UiCall::Bar(_) => None,
         }
     }
 }
@@ -609,6 +611,24 @@ pub struct Cx<T> {
     _owner: PhantomData<fn() -> T>,
 }
 
+/// A note `cx.show_note` showed, which may be given its one button.
+pub struct Noting<'a, C> {
+    core: &'a mut CxCore,
+    index: usize,
+    me: Address,
+    _commands: PhantomData<fn() -> C>,
+}
+
+impl<C: Commands> Noting<'_, C> {
+    /// Gives the note one button that sends `command`, named by its
+    /// label, such as Show in Files.
+    pub fn command(self, command: C) {
+        if let Some(UiCall::Bar(ask)) = self.core.ui.get_mut(self.index) {
+            ask.command = Some((self.me, Box::new(command)));
+        }
+    }
+}
+
 /// What a model's `run` and `start` cause outside its state: every call of
 /// [`Cx`] that needs no window, and what the model touched.
 pub struct ModelCx<T> {
@@ -631,6 +651,44 @@ impl<T: Component> Cx<T> {
     /// (section 17.4).
     pub fn announce(&mut self, text: impl Into<Text>) {
         self.core.ui.push(UiCall::Announce(text.into()));
+    }
+
+    /// Offers the undo step this command records, in a bar at the window's
+    /// foot: `text` ("3 notes moved to the trash") with an Undo button,
+    /// which runs the step Ctrl+Z would. The bar stays for the time the
+    /// person's accessibility setting gives, longer while the pointer or
+    /// the focus is in it, and goes when the person does something else
+    /// that records a step; a newer offer replaces it. A command that
+    /// recorded no step shows no bar, which a debug build's log says.
+    ///
+    /// The screen reader reads `text` politely, and F6 reaches the bar.
+    /// Call it from a command that can be undone, as the better answer to
+    /// asking "Are you sure?" (section 20.3).
+    pub fn offer_undo(&mut self, text: impl Into<Text>) {
+        self.core.ui.push(UiCall::Bar(BarAsk {
+            text: text.into(),
+            undo: true,
+            step: None,
+            command: None,
+        }));
+    }
+
+    /// Shows `text` in the same bar with no Undo, for something the person
+    /// should see happen that changed nothing they would undo: "Link
+    /// copied", "Saved to Downloads". `.command(command)` gives it one
+    /// button. A note never asks a question and never holds an error,
+    /// which belongs in an info bar or a dialog; a newer note or offer
+    /// replaces it.
+    pub fn show_note(&mut self, text: impl Into<Text>) -> Noting<'_, T::Command> {
+        let me = self.core.me;
+        let index = self.core.ui.len();
+        self.core.ui.push(UiCall::Bar(BarAsk {
+            text: text.into(),
+            undo: false,
+            step: None,
+            command: None,
+        }));
+        Noting { core: &mut self.core, index, me, _commands: PhantomData }
     }
 
     /// Opens the emoji and symbols picker beside the focused control, once

@@ -16,7 +16,10 @@
 //! letter is committed with the accent on it, or after the accent when
 //! the two do not compose; the same dead key again commits the accent
 //! alone. Escape or Backspace takes the accent back, and any other key
-//! that types nothing takes it back and goes on as it would have. When
+//! that types nothing takes it back and goes on as it would have. Escape
+//! takes the input method's composition back too, and goes no further:
+//! `text-input-v3` has no request to cancel one, so the next composition
+//! the input method sends replaces it. When
 //! the focus moves, the control that loses it ends its composition, is
 //! sent the cancel of each key it was sent the press of and is told it
 //! lost the focus, and the one that gains it is told so.
@@ -27,6 +30,7 @@ use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, TextInputEve
 
 use super::WindowHost;
 use super::keys::is_modifier;
+use crate::layout::Point;
 use crate::log;
 use crate::widget::{Composition, Event};
 
@@ -41,6 +45,8 @@ pub(super) struct Typing {
     /// What the platform was last told of the focused control: none while
     /// no text control has the focus.
     told: Option<dukui_platform::TextInputState>,
+    /// The window or surface it was told on, once it was told.
+    told_in: Option<dukui_platform::WindowId>,
     /// The serial of the widget that had the focus when it was last
     /// looked at.
     focused: Option<u64>,
@@ -115,6 +121,17 @@ impl<P: Platform> WindowHost<P> {
         matches!(key.key, Key::Named(Named::Escape | Named::Backspace))
     }
 
+    /// Escape takes the input method's composition in the focused control
+    /// back, as it takes a dead key's accent back, before the control or
+    /// a surface it is in sees the key. Returns whether it did.
+    pub(super) fn composition_escaped(&mut self, key: &PlatformKey) -> bool {
+        if !key.pressed || key.key != Key::Named(Named::Escape) || !self.typing.composing {
+            return false;
+        }
+        self.end_composition();
+        true
+    }
+
     /// Commits `text` to the focused control as typed, in place of its
     /// composition.
     fn commit_typed(&mut self, text: String) {
@@ -174,6 +191,15 @@ impl<P: Platform> WindowHost<P> {
         }
     }
 
+    /// The surface `window` closed: what it was told of a field went with
+    /// it, so the next field is told anew.
+    pub(super) fn forget_text_input(&mut self, window: dukui_platform::WindowId) {
+        if self.typing.told_in == Some(window) {
+            self.typing.told_in = None;
+            self.typing.told = None;
+        }
+    }
+
     /// Tells the platform what the focused control holds for the input
     /// method, when it changed since the platform was last told, or that
     /// no text control has the focus. A window waiting for its layout is
@@ -183,15 +209,27 @@ impl<P: Platform> WindowHost<P> {
             return;
         }
         let text_size = self.tree.env().text_size;
-        let state =
-            self.tree.focused_text_input().map(|(state, origin)| state.platform(origin, text_size));
-        if state == self.typing.told {
+        // A field in a surface of the window's is told of on that surface,
+        // from its corner.
+        let (window, corner) = self.focus_surface();
+        let state = self.tree.focused_text_input().map(|(state, origin)| {
+            state.platform(Point::new(origin.x - corner.x, origin.y - corner.y), text_size)
+        });
+        let told_in = self.typing.told_in.unwrap_or(self.id);
+        if state == self.typing.told && window == told_in {
             return;
         }
-        if let Err(error) = self.platform.set_text_input(self.id, state.as_ref()) {
+        if window != told_in
+            && self.typing.told.is_some()
+            && let Err(error) = self.platform.set_text_input(told_in, None)
+        {
+            log::info(format_args!("the input method could not be told the field left: {error}"));
+        }
+        if let Err(error) = self.platform.set_text_input(window, state.as_ref()) {
             log::info(format_args!("the input method could not be told of the field: {error}"));
         }
         self.typing.told = state;
+        self.typing.told_in = Some(window);
     }
 }
 

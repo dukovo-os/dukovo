@@ -18,7 +18,8 @@
 //! timing and hints come from objects of `window-protocols` that hear on
 //! their own, and are told after the events read with them.
 //!
-//! The parts: `window` (a window's objects and scale), `present` (its
+//! The parts: `window` (a window's objects and scale), `popup` (a
+//! popup's placement and grab), `present` (its
 //! buffers and commits, on the render thread's own event queue once the
 //! render thread takes them), `access` (its tree for the screen reader),
 //! `seat` (the keyboard), `pointer`, `clipboard`, `primary` (the
@@ -29,6 +30,7 @@
 mod access;
 mod clipboard;
 mod pointer;
+mod popup;
 mod present;
 mod primary;
 mod seat;
@@ -44,7 +46,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
-use wayland_client::protocol::{wl_compositor, wl_registry, wl_seat, wl_shm, wl_surface};
+use wayland_client::protocol::{
+    wl_compositor, wl_region, wl_registry, wl_seat, wl_shm, wl_surface,
+};
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
 };
@@ -56,7 +60,8 @@ use wayland_protocols::wp::input_timestamps::zv1::client::zwp_input_timestamps_m
 use wayland_protocols::wp::presentation_time::client::wp_presentation;
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
-use wayland_protocols::xdg::shell::client::xdg_wm_base;
+use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
+use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
     Global, GlobalShortcuts, Look as LookObject, NotSent, ShortcutTold,
 };
@@ -69,9 +74,9 @@ use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
-    Clipboard, CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError,
-    Presenter, Scheme, Shortcut, Size, Spots, Subpixel, TextInputState, Why, WindowId,
-    WindowOptions,
+    Clipboard, CursorShape, Event, Frame, FrameTiming, Interest, Look, Placement, Platform,
+    PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel, TextInputState, Why,
+    WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -101,6 +106,14 @@ struct Told {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     shell: Option<xdg_wm_base::XdgWmBase>,
+    /// Where a dialog is told it is modal, when the window server
+    /// offers it.
+    dialogs: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
+    /// The serial of the last press of a key or a button the app's
+    /// windows were sent: what a popup's grab names.
+    pressed: Option<u32>,
+    /// The token of the last request to place a popup again.
+    repositions: u32,
     seat: Option<wl_seat::WlSeat>,
     viewporter: Option<wp_viewporter::WpViewporter>,
     fractions: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
@@ -439,6 +452,11 @@ impl Platform for Wayland {
         self.told.refit(window, size)
     }
 
+    fn reposition(&mut self, window: WindowId, placement: &Placement) -> Result<(), PlatformError> {
+        let handle = self.queue.handle();
+        self.told.replace(window, placement, &handle)
+    }
+
     fn set_cursor(&mut self, window: WindowId, shape: CursorShape) -> Result<(), PlatformError> {
         self.told.reshape(window, shape)
     }
@@ -585,6 +603,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "wl_shm" => told.shm = Some(registry.bind(name, 1, handle, ())),
             // Version 6 has `suspended`.
             "xdg_wm_base" => told.shell = Some(registry.bind(name, version.min(6), handle, ())),
+            "xdg_wm_dialog_v1" => told.dialogs = Some(registry.bind(name, 1, handle, ())),
             // Version 8 has `axis_value120`.
             "wl_seat" => told.seat = Some(registry.bind(name, version.min(8), handle, ())),
             "wp_viewporter" => told.viewporter = Some(registry.bind(name, 1, handle, ())),
@@ -692,6 +711,10 @@ impl Dispatch<wl_surface::WlSurface, WindowId> for Told {
 }
 
 delegate_noop!(Told: wl_compositor::WlCompositor);
+delegate_noop!(Told: wl_region::WlRegion);
+delegate_noop!(Told: xdg_positioner::XdgPositioner);
+delegate_noop!(Told: xdg_wm_dialog_v1::XdgWmDialogV1);
+delegate_noop!(Told: xdg_dialog_v1::XdgDialogV1);
 delegate_noop!(Told: ignore wl_shm::WlShm);
 delegate_noop!(Told: wp_viewporter::WpViewporter);
 delegate_noop!(Told: wp_viewport::WpViewport);

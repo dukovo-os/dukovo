@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The elements the palette and the shortcuts window are drawn from: a
-//! scrim over the window, a dialog on it, a search field, and a list of
-//! entries.
+//! sheet that gives the dialog its width, the dialog, a search field, and
+//! a list of entries.
 //!
 //! Each is a [`Piece`] with its own layout and drawing, since the window's
 //! catalog has no control for a search field with a choice list. The host
@@ -25,15 +25,26 @@ use crate::Text;
 use crate::access::{self, Role, State};
 use crate::controls::look::from_start;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
-use crate::layout::{Arrangement, arrange};
+use crate::layout::{Align, Arrangement, arrange};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
+    UpdateCx,
 };
 
 /// The widest the dialog is, in logical pixels.
 const DIALOG_WIDTH: f64 = 560.0;
+
+/// How wide the dialog is in a window `window` logical pixels across.
+pub(super) fn width(window: f64) -> f64 {
+    DIALOG_WIDTH.min((window - 2.0 * MARGIN).max(0.0))
+}
+
+/// How far below the window's top the dialog's surface is placed, in a
+/// window `window` logical pixels tall.
+pub(super) fn top(window: f64) -> f64 {
+    (window * TOP).max(MARGIN)
+}
 
 /// The room kept between the dialog and the window's edge.
 const MARGIN: f64 = 16.0;
@@ -79,8 +90,8 @@ pub(super) struct Entry {
 /// A part of the overlay.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Piece {
-    /// The window's dimmed ground, which holds the dialog.
-    Scrim,
+    /// What gives the dialog `width` to be as wide as.
+    Sheet { width: f64 },
     /// The dialog, named for the screen reader.
     Dialog(String),
     /// The search field: its name, what was typed, and what shows while
@@ -101,7 +112,7 @@ impl ElementKind for Piece {
         "palette"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(PieceWidget { piece: self.clone(), lines: Vec::new() })
     }
 }
@@ -117,20 +128,35 @@ pub(in crate::host) fn field(name: String, query: String, placeholder: String) -
     node(Piece::Field { name, query, placeholder }, Vec::new())
 }
 
-/// The whole overlay: a scrim holding a dialog of a field and a list. The
-/// field is the scrim's first child's first child, which the host gives the
-/// focus; the list's children are `rows`.
-pub(super) fn overlay(dialog: String, field: Piece, rows: Vec<Piece>) -> Rc<Node> {
+/// The whole overlay: a sheet holding a dialog of a field and a list, in a
+/// window `window` logical pixels across. The field is the sheet's first
+/// child's first child, which the surface gives the focus; the list's
+/// children are `rows`.
+pub(super) fn overlay(window: f64, dialog: String, field: Piece, rows: Vec<Piece>) -> Rc<Node> {
     let list = node(Piece::List, rows.into_iter().map(|row| node(row, Vec::new())).collect());
     let dialog = node(Piece::Dialog(dialog), vec![node(field, Vec::new()), list]);
-    node(Piece::Scrim, vec![dialog]).into_element().node
+    node(Piece::Sheet { width: width(window) }, vec![dialog]).into_element().node
 }
 
-/// `app`, alone or with `overlay` over it, in a stack that keeps the app's
-/// widgets where they are when the overlay comes and goes.
-pub(super) fn framed(app: &Rc<Node>, overlay: Option<Rc<Node>>) -> Rc<Node> {
+/// `app` in a stack, then the dock at the window's foot (`host::dock`),
+/// then the layers of the surfaces the window's widgets show
+/// (`host::surfaces`). The dock's slot is kept while surfaces show without
+/// it, empty and of no size so that the pointer passes it, and the app's
+/// widgets and the layers stay where they are when the dock or a surface
+/// comes and goes.
+pub(in crate::host) fn framed(
+    app: &Rc<Node>,
+    dock: Option<Rc<Node>>,
+    surfaces: Vec<Rc<Node>>,
+) -> Rc<Node> {
+    let dock = match dock {
+        Some(dock) => Some(Element::<()>::from_rc(dock)),
+        None if !surfaces.is_empty() => Some(Element::empty().align_self(Align::End)),
+        None => None,
+    };
     let children = std::iter::once(Element::<()>::from_rc(Rc::clone(app)))
-        .chain(overlay.map(Element::from_rc))
+        .chain(dock)
+        .chain(surfaces.into_iter().map(Element::from_rc))
         .collect::<Vec<_>>();
     arrange(Arrangement::Stack, children).node
 }
@@ -142,7 +168,7 @@ struct PieceWidget {
     lines: Vec<Arc<Laid>>,
 }
 
-impl Widget for PieceWidget {
+impl AnyWidget for PieceWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(piece) = element.downcast_ref::<Piece>() else { return };
@@ -155,7 +181,7 @@ impl Widget for PieceWidget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         self.lines.clear();
         match self.piece.clone() {
-            Piece::Scrim => lay_out_scrim(cx, room),
+            Piece::Sheet { width } => lay_out_sheet(cx, room, width),
             Piece::Dialog(_) => column(cx, room, PADDING, PADDING),
             Piece::List => column(cx, room, 0.0, 2.0),
             Piece::Field { query, placeholder, .. } => {
@@ -186,10 +212,7 @@ impl Widget for PieceWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         match &self.piece {
-            Piece::Scrim => {
-                painter.fill(&bounds, cx.color(Token::Text).with_alpha(0.3));
-                cx.paint_children(painter);
-            }
+            Piece::Sheet { .. } => cx.paint_children(painter),
             Piece::Dialog(_) => {
                 let shape = RoundedRect::new(bounds, RADIUS);
                 painter.fill(&shape, cx.color(Token::Area));
@@ -221,7 +244,7 @@ impl Widget for PieceWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         match &self.piece {
-            Piece::Scrim => {}
+            Piece::Sheet { .. } => {}
             Piece::Dialog(name) => {
                 node.set_role(Role::Dialog);
                 node.set_name(Text::data(name));
@@ -359,20 +382,17 @@ impl PieceWidget {
     }
 }
 
-/// The scrim takes the whole window and puts the dialog near its top,
-/// in the middle.
-fn lay_out_scrim(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-    let size = room.fit(Size::new(room.max.width, room.max.height));
+/// The sheet is as wide as `width` and as tall as the dialog it holds.
+fn lay_out_sheet(cx: &mut LayoutCx<'_>, room: Constraints, width: f64) -> Size {
     if cx.len() == 0 {
-        return size;
+        return room.fit(Size::new(width, 0.0));
     }
-    let width = DIALOG_WIDTH.min((size.width - 2.0 * MARGIN).max(0.0));
-    let height = (size.height - 2.0 * MARGIN).max(0.0);
-    let room = Constraints { min: Size::new(width, 0.0), max: Size::new(width, height) };
-    let dialog = cx.measure(0, room);
-    let top = (size.height * TOP).max(MARGIN);
-    cx.place(0, Point::new(((size.width - width) / 2.0).max(0.0), top), dialog);
-    size
+    let dialog = cx.measure(
+        0,
+        Constraints { min: Size::new(width, 0.0), max: Size::new(width, room.max.height) },
+    );
+    cx.place(0, Point::new(0.0, 0.0), dialog);
+    room.fit(dialog)
 }
 
 /// Lays the children out one under the other, `padding` from the edge and

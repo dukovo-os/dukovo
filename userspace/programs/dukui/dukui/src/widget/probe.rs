@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Test widgets. A stamp only keeps a number, so the tests of what a node
-//! keeps between views can tell which widget it kept. A probe is a tiny
+//! keeps between views can tell which widget it kept. A tracer is a tiny
 //! control that takes every path a widget takes: it asks for a size or
 //! measures a text, has a baseline, paints, sends a command, records the
 //! events it gets and describes itself to a screen reader.
@@ -14,8 +14,8 @@ use dukui_platform::CursorShape;
 use dukui_tokens::Token;
 
 use super::{
-    AccessCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerPhase, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerPhase,
+    UpdateCx,
 };
 use crate::access::{self, Role, TextRun};
 use crate::element::{Act, Element, ElementKind, Kind};
@@ -28,7 +28,7 @@ use crate::widget::BuildCx;
 /// A widget that keeps `0` and does nothing else.
 pub(crate) struct Stamp(pub(crate) u64);
 
-impl Widget for Stamp {
+impl AnyWidget for Stamp {
     fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
 
     fn layout(&mut self, _cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
@@ -79,9 +79,9 @@ fn fixed_measure(text: &str, width: Option<f64>) -> (Size, f64) {
 /// The events a probe got, for the test to read.
 pub(crate) type Seen = Rc<RefCell<Vec<Event>>>;
 
-/// A probe's element.
+/// A tracer's element; `probe(..)` makes one.
 #[derive(Clone)]
-pub(crate) struct Probe {
+pub(crate) struct Tracer {
     /// The size it asks for, when it measures no text.
     pub(crate) size: Size,
     /// A text it measures with the fixed measurer instead.
@@ -103,10 +103,10 @@ pub(crate) struct Probe {
     pub(crate) seen: Seen,
 }
 
-impl Probe {
+impl Tracer {
     /// A probe of `width` by `height` that handles presses.
-    pub(crate) fn new(width: f64, height: f64) -> Probe {
-        Probe {
+    pub(crate) fn new(width: f64, height: f64) -> Tracer {
+        Tracer {
             size: Size::new(width, height),
             text: None,
             name: "probe",
@@ -126,15 +126,15 @@ impl Probe {
 
 /// A probe of `width` by `height`.
 pub(crate) fn probe<C>(width: f64, height: f64) -> Element<C> {
-    Probe::new(width, height).element()
+    Tracer::new(width, height).element()
 }
 
 /// A probe that measures `text`.
 pub(crate) fn reading<C>(text: &'static str) -> Element<C> {
-    Probe { text: Some(text), ..Probe::new(0.0, 0.0) }.element()
+    Tracer { text: Some(text), ..Tracer::new(0.0, 0.0) }.element()
 }
 
-impl ElementKind for Probe {
+impl ElementKind for Tracer {
     fn name(&self) -> &'static str {
         "probe"
     }
@@ -143,20 +143,20 @@ impl ElementKind for Probe {
         self.act.as_ref()
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
-        Box::new(ProbeWidget { probe: self.clone(), baseline: None })
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(TracerWidget { probe: self.clone(), baseline: None })
     }
 }
 
-struct ProbeWidget {
-    probe: Probe,
+struct TracerWidget {
+    probe: Tracer,
     baseline: Option<f64>,
 }
 
-impl Widget for ProbeWidget {
+impl AnyWidget for TracerWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn std::any::Any = element;
-        let Some(probe) = element.downcast_ref::<Probe>() else { return };
+        let Some(probe) = element.downcast_ref::<Tracer>() else { return };
         if probe.size != self.probe.size || probe.text != self.probe.text {
             cx.relayout();
         }

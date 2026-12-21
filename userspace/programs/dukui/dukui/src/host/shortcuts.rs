@@ -10,7 +10,6 @@ use dukui_platform::{Platform, Shortcut};
 use super::WindowHost;
 use crate::global_shortcuts::Answer;
 use crate::log;
-use crate::origin::Origin;
 
 impl<P: Platform> WindowHost<P> {
     /// Proposes each command the app proposed since the last time, with
@@ -48,8 +47,6 @@ impl<P: Platform> WindowHost<P> {
         if state.is_some_and(|state| !state.is_available()) {
             return;
         }
-        self.runtime.send(to, command, Origin::Person);
-        let ran = self.runtime.run_batch();
-        self.show_view(ran);
+        self.send_to(to, command);
     }
 }

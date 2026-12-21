@@ -8,7 +8,7 @@
 //! [`Time`] are what a clock on a wall shows. `date.at(time)` joins them
 //! in the person's zone, which [`system::time_settings`] gives. A view that
 //! reads the date or the settings is built again when the day or a setting
-//! changes: [`settings::begin_batch`] tells the runtime at the start of each
+//! changes: `settings::begin_batch` tells the runtime at the start of each
 //! batch.
 //!
 //! Every type is written as ISO 8601 and read back from it, so commands,

@@ -148,6 +148,7 @@ impl ResizeWindow {
             app_id: APP_ID.to_owned(),
             size,
             min_size: None,
+            ..WindowOptions::default()
         };
         let id = platform.open(&options).map_err(|why| why.to_string())?;
         let presenter = platform.presenter().map_err(|why| why.to_string())?;

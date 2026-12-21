@@ -20,6 +20,13 @@
 //! screen with nothing around it is answered with the window as it is,
 //! in this step of Phase 20 (docs/deferred.md).
 //!
+//! A popup goes where its positioner asks, flipped, slid or made
+//! smaller as far as the positioner lets it to lie on the screen most
+//! of its window is on ([`Shell::place_popup`]). A window that is a
+//! dialog of another stays in front of it and goes with it; a modal one
+//! is fastened to it and holds its input ([`crate::windows`]'s
+//! `dialogs`).
+//!
 //! A popup that asks for the keyboard and the pointer has them until it
 //! goes. A press outside it and its program's other surfaces ends it,
 //! and so does whatever gives the keyboard to another window: the
@@ -48,7 +55,7 @@ use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::desktop::utils::{send_frames_surface_tree, with_surfaces_surface_tree};
 use smithay::desktop::{
     PopupGrab, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy,
-    Window, find_popup_root_surface,
+    Window, find_popup_root_surface, get_popup_toplevel_coords,
 };
 use smithay::input::keyboard::LedState;
 use smithay::input::pointer::{CursorImageStatus, Focus};
@@ -64,7 +71,7 @@ use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
-use smithay::utils::{Logical, Point, SERIAL_COUNTER, Serial};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, SurfaceData,
@@ -78,6 +85,7 @@ use smithay::wayland::presentation::{
 };
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
+use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     XdgToplevelSurfaceData,
@@ -89,7 +97,7 @@ use smithay::wayland::viewporter::ViewporterState;
 use smithay::{
     delegate_compositor, delegate_cursor_shape, delegate_fractional_scale, delegate_output,
     delegate_presentation, delegate_seat, delegate_single_pixel_buffer, delegate_viewporter,
-    delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_shell,
 };
 use sysapi::time::monotonic_ns;
 use window_frame::{Bar, Edge};
@@ -142,6 +150,9 @@ pub struct Shell {
     /// Kept for as long as programs may ask who draws a window's
     /// decorations.
     _decorations: XdgDecorationState,
+    /// Kept for as long as programs may say that a window is a modal
+    /// dialog of its parent.
+    _dialogs: XdgDialogState,
     _views: ViewporterState,
     /// Kept for as long as programs may make a buffer of one color,
     /// which a viewport shows at any size.
@@ -254,6 +265,7 @@ impl Shell {
             seats,
             _outputs: OutputManagerState::new_with_xdg_output::<Shell>(display),
             _decorations: XdgDecorationState::new::<Shell>(display),
+            _dialogs: XdgDialogState::new::<Shell>(display),
             _views: ViewporterState::new::<Shell>(display),
             _single_pixels: SinglePixelBufferState::new::<Shell>(display),
             _fractions: FractionalScaleManagerState::new::<Shell>(display),
@@ -491,8 +503,12 @@ impl Shell {
     }
 
     /// Gives the keyboard to `window`, in front of the others, or to no
-    /// window. A window that is minimized shows again.
+    /// window. A window that is minimized shows again. A window that
+    /// has a modal dialog attached gives it to the dialog, which comes
+    /// forward with it.
     pub fn focus(&mut self, window: Option<&Window>) {
+        let keys = window.map(|window| self.windows.keys_for(window));
+        let window = keys.as_ref();
         self.end_popups(window);
         if let Some(window) = window {
             self.windows.unminimize(window);
@@ -544,14 +560,65 @@ impl Shell {
         }
     }
 
-    /// Gives the keyboard to the window in front, if `window`, which
-    /// went or is off the screens, had it.
-    fn pass_on(&mut self, window: &Window) {
-        if self.active.as_ref() == Some(window) {
+    /// Gives the keyboard to the window in front, if the window that
+    /// had it is off the screens.
+    fn pass_on(&mut self) {
+        if self.active.as_ref().is_some_and(|had| !self.windows.showing(had)) {
             let front = self.windows.front();
             self.focus(front.as_ref());
         }
         self.changed.windows = true;
+    }
+
+    /// Gives the keyboard to the modal dialog attached to the window
+    /// that has it, if one is now.
+    fn keys_to_dialog(&mut self) {
+        let Some(active) = self.active.clone() else { return };
+        if self.windows.keys_for(&active) != active {
+            self.focus(Some(&active));
+        }
+    }
+
+    /// Where `popup`, which its positioner places as `positioner` has
+    /// it, goes: as the positioner asks, flipped, slid or resized as
+    /// it lets, to lie on the screen most of its window is on. The
+    /// place is from its parent's corner, as the program reckons it. A
+    /// popup of a window that has not shown yet goes as asked.
+    fn place_popup(
+        &self,
+        popup: &PopupSurface,
+        positioner: &PositionerState,
+    ) -> Rectangle<i32, Logical> {
+        let popup = PopupKind::Xdg(popup.clone());
+        let held = find_popup_root_surface(&popup).ok().and_then(|root| {
+            let window = self.windows.of_surface(&root)?;
+            let screen = self.windows.main_screen(window)?;
+            let area = self.windows.space.output_geometry(screen)?;
+            Some((self.windows.framed(window)?.geometry_at(), area))
+        });
+        let Some((corner, mut area)) = held else { return positioner.get_geometry() };
+        area.loc -= corner + get_popup_toplevel_coords(&popup);
+        positioner.get_unconstrained_geometry(area)
+    }
+
+    /// The window `toplevel` is a dialog of: the one its program named
+    /// its parent, or that one's parent if it has not shown or went,
+    /// and so on.
+    fn parent_of(&self, toplevel: &ToplevelSurface) -> Option<Window> {
+        let mut parent = toplevel.parent();
+        while let Some(surface) = parent {
+            if let Some(window) = self.windows.of_surface(&surface) {
+                return Some(window.clone());
+            }
+            if !surface.is_alive() {
+                return None;
+            }
+            parent = with_states(&surface, |states| {
+                let role = states.data_map.get::<XdgToplevelSurfaceData>()?;
+                role.lock().ok()?.parent.clone()
+            });
+        }
+        None
     }
 
     /// Changes the desktops of the screen the pointer is on as
@@ -569,11 +636,12 @@ impl Shell {
         }
     }
 
-    /// Takes `window` off the screens. If it had the keyboard, the
-    /// window then in front has it.
+    /// Takes `window` off the screens, with its dialogs: an attached
+    /// dialog, with its window. If one had the keyboard, the window
+    /// then in front has it.
     pub fn minimize(&mut self, window: &Window) {
         self.windows.minimize(window);
-        self.pass_on(window);
+        self.pass_on();
     }
 
     /// A program drew `surface` for the first time, if it is a window
@@ -612,7 +680,8 @@ impl Shell {
         let window = self.waiting.remove(at);
         let before = self.before(&window);
         let known = before.as_ref().map(|(place, back)| Known { place, back: *back });
-        self.windows.show(window.clone(), self.pointer_at(), known);
+        let parent = self.parent_of(&toplevel);
+        self.windows.show(window.clone(), self.pointer_at(), known, parent);
         // A window that is put back where the person is not, or
         // minimized, leaves the keyboard where it is.
         if self.windows.showing(&window) {
@@ -798,6 +867,9 @@ impl CompositorHandler for Shell {
         if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
             && !popup.is_initial_configure_sent()
         {
+            let positioner = popup.with_pending_state(|state| state.positioner);
+            let placed = self.place_popup(&popup, &positioner);
+            popup.with_pending_state(|state| state.geometry = placed);
             self.windows.tell_at(surface, self.pointer_at());
             // A popup that was destroyed meanwhile has nobody to
             // configure.
@@ -848,8 +920,25 @@ impl XdgShellHandler for Shell {
         let is = |window: &Window| window.toplevel().is_some_and(|its| *its == surface);
         self.waiting.retain(|window| !is(window));
         let Some(window) = self.window(&surface) else { return };
+        // The window it was a dialog of has the keyboard again, if it
+        // had it.
+        let parent = self.windows.parent(&window).cloned();
         self.windows.gone(&window);
-        self.pass_on(&window);
+        if self.active.as_ref() == Some(&window) {
+            self.active = None;
+            let to = parent.filter(|parent| self.windows.showing(parent));
+            let to = to.or_else(|| self.windows.front());
+            self.focus(to.as_ref());
+        }
+        self.changed.windows = true;
+    }
+
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        let Some(window) = self.window(&surface) else { return };
+        let parent = self.parent_of(&surface);
+        self.windows.set_parent(&window, parent);
+        self.keys_to_dialog();
+        self.changed.windows = true;
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
@@ -903,6 +992,9 @@ impl XdgShellHandler for Shell {
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         match self.window(&surface) {
+            // An attached dialog is not maximized, and its window is not
+            // for its program to maximize.
+            Some(window) if self.windows.attached(&window) => {}
             Some(window) => self.windows.maximize(&window),
             // A window that has not shown yet shows maximized.
             None => {
@@ -924,6 +1016,7 @@ impl XdgShellHandler for Shell {
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         match self.window(&surface) {
+            Some(window) if self.windows.attached(&window) => {}
             Some(window) => self.windows.unmaximize(&window),
             None => surface.with_pending_state(|state| {
                 state.states.unset(State::Maximized);
@@ -938,6 +1031,7 @@ impl XdgShellHandler for Shell {
     fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
         let named = output.as_ref().and_then(Output::from_resource).map(|screen| screen.name());
         match self.window(&surface) {
+            Some(window) if self.windows.attached(&window) => {}
             Some(window) => self.windows.full(&window, named.as_deref()),
             // A window that has not shown yet shows full screen, on the
             // screen its program named or the one the pointer is on.
@@ -1027,11 +1121,23 @@ impl XdgShellHandler for Shell {
         positioner: PositionerState,
         token: u32,
     ) {
+        let placed = self.place_popup(&surface, &positioner);
         surface.with_pending_state(|state| {
-            state.geometry = positioner.get_geometry();
+            state.geometry = placed;
             state.positioner = positioner;
         });
         surface.send_repositioned(token);
+    }
+}
+
+impl XdgDialogHandler for Shell {
+    fn modal_changed(&mut self, toplevel: ToplevelSurface, _modal: bool) {
+        // A window that has not shown yet is attached or not when it
+        // shows.
+        let Some(window) = self.window(&toplevel) else { return };
+        self.windows.committed(&window);
+        self.keys_to_dialog();
+        self.changed.windows = true;
     }
 }
 
@@ -1103,6 +1209,7 @@ delegate_xdg_shell!(Shell);
 delegate_seat!(Shell);
 delegate_output!(Shell);
 delegate_xdg_decoration!(Shell);
+delegate_xdg_dialog!(Shell);
 delegate_viewporter!(Shell);
 delegate_single_pixel_buffer!(Shell);
 delegate_presentation!(Shell);
