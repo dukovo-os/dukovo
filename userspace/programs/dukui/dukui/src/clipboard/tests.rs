@@ -145,3 +145,63 @@ fn a_paste_error_says_what_went_wrong_in_a_sentence() {
         "the clipboard holds nothing of the kinds asked for"
     );
 }
+
+#[test]
+fn bytes_in_a_mime_type_read_as_the_kind_it_names() {
+    let read = ClipboardData::from_mime("TEXT/PLAIN; charset=utf-8", b"hi".to_vec());
+    assert_eq!(read.expect("text reads").as_text(), Some("hi"));
+    let html = ClipboardData::from_mime("text/html", b"<p>a</p>".to_vec()).expect("html reads");
+    assert_eq!(html.as_rich(), Some("<p>a</p>"));
+    let png = ClipboardData::from_mime("image/png", vec![0x89, b'P', 0xff]).expect("a picture");
+    assert_eq!(png.as_image(), Some(&[0x89, b'P', 0xff][..]), "a picture is not text");
+}
+
+#[test]
+fn a_type_no_kind_is_read_from_and_text_that_is_not_utf_8_are_refused() {
+    let unknown = ClipboardData::from_mime("application/octet-stream", b"x".to_vec());
+    assert_eq!(unknown.err(), Some(PasteError::NothingFits));
+    let torn = ClipboardData::from_mime("text/plain", vec![0xff, 0xfe]);
+    assert_eq!(torn.err(), Some(PasteError::Unreadable));
+}
+
+#[test]
+fn a_list_of_files_gives_the_paths_of_its_file_lines_and_no_escape_is_lost() {
+    let list = b"# files\nfile:///home/a%20b.txt\nhttps://example.org/x\nfile:///tmp/%FF%00x\nfile:///tmp/%4\n";
+    let read = ClipboardData::from_mime("text/uri-list", list.to_vec()).expect("a list reads");
+    let paths = read.as_files().expect("it holds files");
+    assert_eq!(paths.len(), 2, "the web address and the torn escape are left out: {paths:?}");
+    assert_eq!(paths[0], PathBuf::from("/home/a b.txt"));
+    let again = ClipboardData::files(&paths);
+    assert_eq!(again.as_files(), Some(paths), "put into a list again, the same paths come back");
+}
+
+#[test]
+fn every_byte_pattern_in_every_type_reads_or_fails_with_its_reason() {
+    // A stand-in for the fuzz target `dukui-clipboard`, which libFuzzer
+    // runs: bytes from a fixed generator, in each MIME type it picks from.
+    let mimes = ["text/plain", "text/html", "image/png", "text/uri-list", "x/unknown", ""];
+    let mut state = 0x9e37_79b9_u32;
+    for round in 0..600_usize {
+        let bytes: Vec<u8> = (0..round % 48)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                // Escapes and line breaks are common in a list of files.
+                [b'%', b'\n', b'/', b'f', b':', 0xff][(state >> 24) as usize % 6]
+                    .max(if state & 1 == 0 { 0 } else { (state >> 16) as u8 })
+            })
+            .collect();
+        let mime = mimes[round % mimes.len()];
+        match ClipboardData::from_mime(mime, bytes.clone()) {
+            Ok(read) => {
+                assert!(read.kinds().iter().all(|kind| read.has(*kind)));
+                if let Some(paths) = read.as_files() {
+                    assert!(paths.len() <= bytes.split(|byte| *byte == b'\n').count());
+                    assert_eq!(ClipboardData::files(&paths).as_files(), Some(paths));
+                }
+            }
+            Err(error) => {
+                assert!(matches!(error, PasteError::NothingFits | PasteError::Unreadable));
+            }
+        }
+    }
+}

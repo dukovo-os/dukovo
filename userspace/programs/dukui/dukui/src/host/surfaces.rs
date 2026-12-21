@@ -36,8 +36,10 @@
 //! over one that takes input (`keys.rs` says who is sent Escape first),
 //! when the person presses outside a popup that grabs in the app's own
 //! windows (which the window server leaves to the app), and when the
-//! person closes a dialog. A popup closes at once; a dialog stays until
-//! its widget stops answering, as its `on_cancel` decides. While a modal
+//! person closes a dialog. A menu or a popover, a popup that grabs, fades
+//! in as it opens (section 19.1), its layer's opacity drawn over the whole
+//! surface. A popup closes at once; a dialog stays until its widget stops
+//! answering, as its `on_cancel` decides. While a modal
 //! dialog shows, the window and the surfaces opened before it take no
 //! input: windowd refuses it, and so does the host, for a platform that
 //! sends it anyway and for the screen reader's requests.
@@ -61,6 +63,7 @@ use crate::access;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::layout::{Point, Rect, Size, Space};
 use crate::log;
+use crate::motion::Transition;
 use crate::render::{Frame, Note, Painter};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx,
@@ -182,7 +185,11 @@ impl Layer {
             screen,
         };
         let children = vec![Element::<()>::from_rc(Rc::clone(&self.content))];
-        Element::<()>::new(Kind::Widget(Rc::new(kind)), children, false).key(self.id).node
+        let layer = Element::<()>::new(Kind::Widget(Rc::new(kind)), children, false).key(self.id);
+        // A menu or a popover fades in over `Motion::Medium` as it opens,
+        // over `Motion::Short` while the person reduces motion, and closes
+        // at once (section 19.1).
+        if self.grabs() { layer.transition(Transition::fade_in()).node } else { layer.node }
     }
 }
 
@@ -378,6 +385,9 @@ impl<P: Platform> WindowHost<P> {
             })
             .collect();
         let mut changed = false;
+        // A dialog's new content keeps the focus on the control it was on
+        // when that control is still there, as a keyed row that moved is.
+        let mut refocus = false;
         let mut old = std::mem::take(&mut self.surfaces.layers);
         let mut kept: Vec<Option<Layer>> = old.iter().map(|_| None).collect();
         let was_open: Vec<bool> = old.iter().map(Option::is_some).collect();
@@ -435,6 +445,7 @@ impl<P: Platform> WindowHost<P> {
                 // Content laid out again for a new size is measured again
                 // before the surface opens or moves; the size it had
                 // holds for content that did not change it.
+                refocus |= matches!(shown.surface.kind, SurfaceKind::Dialog { .. });
                 shown_layer.version = shown.surface.version;
                 shown_layer.kind = shown.surface.kind;
                 shown_layer.content = Rc::clone(&shown.surface.content);
@@ -462,6 +473,9 @@ impl<P: Platform> WindowHost<P> {
         self.surfaces.layers.extend(opening.into_iter().map(Some));
         if changed {
             self.restack();
+        }
+        if refocus {
+            self.tree.refocus();
         }
         changed
     }
@@ -1033,6 +1047,21 @@ impl<P: Platform> WindowHost<P> {
         let root = *path?.first()?;
         self.surfaces.get(root.checked_sub(FIRST)?)?;
         Some(root)
+    }
+
+    /// The path in the window's view of the widget that shows `path`'s
+    /// surface, or `path` itself when it is in the view: a widget of a
+    /// dialog or a popup belongs to the component of the widget that opened
+    /// it.
+    pub(super) fn view_path_of(&self, path: &[usize]) -> Option<Vec<usize>> {
+        let mut path = path.to_vec();
+        for _ in 0..=self.surfaces.layers.len() {
+            let Some(root) = path.first().and_then(|root| root.checked_sub(FIRST)) else {
+                return Some(path);
+            };
+            path.clone_from(&self.surfaces.get(root)?.owner);
+        }
+        None
     }
 
     /// The rectangle the surface of the root's child `root` shows of the

@@ -54,14 +54,14 @@ impl TestApp {
     /// What the Undo item reads, as a person reads it: "Undo Typing" for
     /// the next step, or "Undo" alone when there is none.
     pub fn undo_label(&mut self) -> String {
-        self.settle();
+        self.settle_work();
         super::found::as_read(&self.engine().host.undo_label(false))
     }
 
     /// What the Redo item reads, as a person reads it: "Redo Typing" for
     /// the next step, or "Redo" alone when there is none.
     pub fn redo_label(&mut self) -> String {
-        self.settle();
+        self.settle_work();
         super::found::as_read(&self.engine().host.undo_label(true))
     }
 
@@ -69,7 +69,7 @@ impl TestApp {
     /// person selects while middle-click paste is on; `None` when it holds
     /// none.
     pub fn primary_selection(&mut self) -> Option<String> {
-        self.settle();
+        self.settle_work();
         let offer = self.engine().host.platform().memory_primary_selection().contents()?;
         ClipboardData::from_offer(&offer).as_text().map(str::to_owned)
     }
@@ -93,7 +93,7 @@ impl TestApp {
     /// Hands `event` to the window as the input method's, and lets the
     /// window handle it.
     fn input_method(&mut self, event: TextInputEvent) {
-        self.settle();
+        self.settle_work();
         let engine = self.engine_mut();
         // The field is told on the window or the surface it is in.
         let windows = std::iter::once(engine.window).chain(engine.host.surface_windows());
@@ -104,14 +104,14 @@ impl TestApp {
             .unwrap_or(engine.window);
         let told = engine.host.platform_mut().push_text_input(window, event);
         assert!(told, "no text control has the focus for the input method to type into");
-        self.settle();
+        self.settle_work();
     }
 
     /// What the window last told the input method of its focused text
     /// control; `None` while no text control has the focus.
     #[cfg(test)]
     pub(crate) fn told_text_input(&mut self) -> Option<dukui_platform::TextInputState> {
-        self.settle();
+        self.settle_work();
         let engine = self.engine();
         engine.host.platform().text_input(engine.window).cloned()
     }
@@ -120,7 +120,7 @@ impl TestApp {
     /// cursor are, for a magnifier.
     #[cfg(test)]
     pub(crate) fn told_spots(&mut self) -> dukui_platform::Spots {
-        self.settle();
+        self.settle_work();
         let engine = self.engine();
         engine.host.platform().spots(engine.window)
     }
@@ -129,7 +129,7 @@ impl TestApp {
     /// are, once what it was doing settled.
     #[cfg(test)]
     pub(crate) fn times_spots_told(&mut self) -> usize {
-        self.settle();
+        self.settle_work();
         self.engine().host.platform().spots_told()
     }
 
@@ -145,7 +145,7 @@ impl TestApp {
         let state = WindowState { active: true, ..WindowState::default() };
         let configure = Event::Configure { window, size: Some(size), state, scale, serial: None };
         engine.host.platform_mut().push(configure);
-        self.settle();
+        self.settle_work();
     }
 
     /// Writes `state` over what the platform was last told of the focused
@@ -153,7 +153,7 @@ impl TestApp {
     /// whether the window tells it again.
     #[cfg(test)]
     pub(crate) fn overwrite_told_text_input(&mut self, state: &dukui_platform::TextInputState) {
-        self.settle();
+        self.settle_work();
         let engine = self.engine_mut();
         let window = engine.window;
         let platform = engine.host.platform_mut();

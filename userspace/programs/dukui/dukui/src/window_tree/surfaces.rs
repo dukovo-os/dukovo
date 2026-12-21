@@ -19,7 +19,7 @@ use dukui_render::geometry::{Point, Rect, Transform, Vector};
 use dukui_render::scene::Scene;
 
 use super::env::Inherited;
-use super::{WindowTree, focus, hit, paint, window_place};
+use super::{WindowTree, focus, hit, motion, paint, window_place};
 use crate::element::Act;
 use crate::popover::{Ground, Popover, bubble, facing, with_gap};
 use crate::render::Painter;
@@ -179,10 +179,22 @@ impl WindowTree {
             .map(|node| node.serial);
         // The surface draws every row of its lists itself: its scene has
         // no layers for the render thread to compose.
-        let walk = paint::PaintWalk { env: &self.env, ring, layers: None };
+        let walk = paint::PaintWalk {
+            env: &self.env,
+            ring,
+            layers: None,
+            elements: None,
+            motion: &self.motion,
+        };
         let to_corner = Transform::translate(Vector::new(-place.origin.x, -place.origin.y));
-        painter.transform(to_corner, |painter| {
-            paint::paint_node(&walk, node, painter, Inherited::root(&self.env));
+        // A surface's layer fades the whole surface as it opens.
+        let layer = path.first().and_then(|first| root.children.get(*first));
+        let faded = layer.and_then(|layer| motion::opacity(layer, self.motion.now));
+        painter.transform(to_corner, |painter| match faded {
+            Some(opacity) => painter.opacity(opacity as f32, |painter| {
+                paint::paint_node(&walk, node, painter, Inherited::root(&self.env));
+            }),
+            None => paint::paint_node(&walk, node, painter, Inherited::root(&self.env)),
         });
         Some(scene)
     }

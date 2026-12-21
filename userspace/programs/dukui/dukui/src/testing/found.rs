@@ -30,6 +30,7 @@ use crate::access::{Action, Role};
 use crate::element::Node as ViewNode;
 use crate::key::ElementKey;
 use crate::reconcile::Retained;
+use crate::window_tree::motion::Channel;
 
 /// The most lines of the tree a failed search prints.
 const OUTLINE_MOST: usize = 60;
@@ -545,6 +546,35 @@ fn is_checked(node: &Node) -> bool {
     node.is(State::Checked) || node.is(State::Pressed)
 }
 
+/// What moves an element, as [`Found::motion`] tells it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moving {
+    /// Which of its properties moves.
+    pub kind: MovingKind,
+    /// Where the motion takes it: logical pixels for a place within its
+    /// parent, a size and an offset, a fraction for an opacity and a scale,
+    /// degrees clockwise for a rotation.
+    pub target: f64,
+}
+
+/// A property of an element that `.animate(..)` and `.transition(..)` move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MovingKind {
+    /// Its place among its parent's content.
+    Place,
+    /// Its size, laid out at each frame.
+    Size,
+    /// Its opacity.
+    Opacity,
+    /// Its offset from its place.
+    Offset,
+    /// Its scale.
+    Scale,
+    /// Its rotation.
+    Rotation,
+}
+
 /// An element a test found, read and acted on as the screen reader does.
 /// Its own `find` and the rest search inside it.
 pub struct Found<'a> {
@@ -704,6 +734,34 @@ impl<'a> Found<'a> {
     #[must_use]
     pub fn place(&self) -> Option<[i32; 4]> {
         self.node().at
+    }
+
+    /// What moves it now, on the animation clock: the first of its
+    /// motions that has not arrived, in the order of [`MovingKind`]'s
+    /// variants (its place, then its size, opacity, offset, scale and
+    /// rotation), with where that motion goes; none when it is still. A
+    /// place's or an offset's target is the across one while that moves,
+    /// else the down one; a size's the width while that moves, else the
+    /// height. A test reads it after input, which leaves motions running,
+    /// and sees none after [`TestApp::settle`].
+    #[must_use]
+    pub fn motion(&self) -> Option<Moving> {
+        let tree = self.app.engine().host.tree();
+        let path = tree.path_of(accesskit::NodeId(u64::from(self.id)))?;
+        let motion = tree.node(&path)?.motion.as_deref()?;
+        let now = tree.motion().now;
+        Channel::ALL.into_iter().find_map(|channel| {
+            let moving = motion.running(channel, now)?;
+            let kind = match channel {
+                Channel::X | Channel::Y => MovingKind::Place,
+                Channel::Width | Channel::Height => MovingKind::Size,
+                Channel::Opacity => MovingKind::Opacity,
+                Channel::OffsetX | Channel::OffsetY => MovingKind::Offset,
+                Channel::Scale => MovingKind::Scale,
+                Channel::Rotation => MovingKind::Rotation,
+            };
+            Some(Moving { kind, target: moving.target() })
+        })
     }
 
     /// Its place among a list's rows, from 1, and how many there are, as

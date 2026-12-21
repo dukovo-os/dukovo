@@ -18,7 +18,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use dukui::layout::{
     Align, Arrangement, Children, Constraints, Layout, Length, Point, Rect, Size, Space, arrange,
-    grid, grid_auto, layout, scroll, spacer,
+    grid, grid_auto, layout, scroll, spacer, split,
 };
 use dukui::testing::lay_out_in_window;
 use dukui::{Element, IntoElement};
@@ -112,7 +112,7 @@ fn tree(draw: &mut Draw, depth: u32) -> E {
         0 => arrange(Arrangement::Row, children(draw, depth)),
         1 => arrange(Arrangement::Wrap, children(draw, depth)),
         2 => arrange(Arrangement::Stack, children(draw, depth)),
-        3 => arrange(Arrangement::Split, children(draw, depth)),
+        3 => split(children(draw, depth)).into_element(),
         4 => arrange(Arrangement::ButtonRow, children(draw, depth)),
         5 => {
             let columns: Vec<Length> = (0..=draw.below(3)).map(|_| draw.length()).collect();

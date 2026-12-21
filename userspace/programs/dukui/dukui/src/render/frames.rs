@@ -3,7 +3,8 @@
 
 //! The render thread's frames, over the platform with no screen: motion
 //! drawn while the UI thread is busy, hidden windows, the spare buffer,
-//! and resizes (section 45.7, PR 2f). Other tests hand the frames a real
+//! resizes, and an element lifted into a layer of its own while it moves
+//! (section 45.7, PRs 2f and 4b). Other tests hand the frames a real
 //! window built to the [`Rig`] here, to see what the screen shows.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -603,13 +604,14 @@ fn a_list_s_pinned_header_and_thumb_follow_its_coast_while_the_ui_thread_sends_n
         length: 4_000,
         recorded: 0..4_000,
         scroll,
+        offset: 0.0,
         headers: vec![header.clone()],
         thumb: Some(thumb.clone()),
         marks: Vec::new(),
         index: None,
     };
     let mut frame = based((320, 200));
-    frame.changes = layering.changes(vec![list(Scrolled::Kept)]);
+    frame.changes = layering.changes(vec![list(Scrolled::Kept)], Vec::new());
     rig.window.frame(frame);
     rig.step(0);
     assert_eq!(rig.shown_at(10, 5), 0xffff_0000, "the header holds the top");
@@ -620,7 +622,7 @@ fn a_list_s_pinned_header_and_thumb_follow_its_coast_while_the_ui_thread_sends_n
     let released =
         Scrolled::Released { motion: coast, from: None, target: 975.0, velocity: 3_000.0 };
     let mut flick = Frame::new((320, 200), 1.0, (REFRESH, REFRESH));
-    flick.changes = layering.changes(vec![list(released)]);
+    flick.changes = layering.changes(vec![list(released)], Vec::new());
     rig.window.frame(flick);
     let mut tops = Vec::new();
     let mut now = REFRESH;
@@ -689,4 +691,179 @@ fn a_stopped_coast_reports_where_the_screen_shows_it_and_the_frame_that_stopped_
 /// The color of row `y` of the striped rows at rest.
 fn striped_at(y: u32) -> u32 {
     if (y / 20).is_multiple_of(2) { 0xff28_2828 } else { 0xffdc_dcdc }
+}
+
+/// A window's tree and its layers, built into frames as the UI thread
+/// builds them for the rig's window, which is 100 by 100 pixels.
+struct Ui {
+    tree: crate::window_tree::WindowTree,
+    layering: super::Layering,
+}
+
+impl Ui {
+    /// A window that lifts elements moving at its top level, as a window on
+    /// a screen does.
+    fn new() -> Ui {
+        let mut tree =
+            crate::window_tree::WindowTree::new(crate::window_tree::env::Env::for_tests());
+        tree.set_layered(true);
+        tree.set_lifting(true);
+        Ui { tree, layering: super::Layering::default() }
+    }
+
+    /// The frame the UI thread builds at `now`, after showing `view` if one.
+    fn frame(&mut self, view: Option<&crate::Element<()>>, now: u64) -> Frame {
+        self.tree.set_motion_time(now);
+        if let Some(view) = view {
+            self.tree.show(&view.node);
+        }
+        self.tree.layout(crate::layout::Size::new(100.0, 100.0));
+        let scene = Arc::new(self.tree.paint());
+        let mut frame = Frame::new((100, 100), 1.0, (now, now));
+        frame.base = Some((scene, None));
+        let (scrolls, elements) = (self.tree.take_scroll_layers(), self.tree.take_element_layers());
+        frame.changes = self.layering.changes(scrolls, elements);
+        frame.serial = self.layering.frame();
+        frame
+    }
+
+    /// Hears the render thread's reports, as the UI thread does: an
+    /// element whose layer arrived is painted flat again. Returns whether
+    /// one did.
+    fn hear(&mut self, reports: &[Report]) -> bool {
+        let mut landed = false;
+        for report in reports {
+            let Report::Settled { frame, arrived, .. } = report else { continue };
+            for arrived in arrived {
+                let serial = self.layering.element_arrived(arrived.layer, arrived.property, *frame);
+                if let Some(serial) = serial {
+                    self.tree.element_arrived(serial);
+                    landed = true;
+                }
+            }
+        }
+        landed
+    }
+}
+
+/// A card 20 by 10 at the top left, moved `x` across with `Motion::Medium`.
+fn moved_card(x: f64) -> crate::Element<()> {
+    use crate::element::IntoElement;
+    let card = crate::widget::probe::probe::<()>(20.0, 10.0).offset_x(x);
+    crate::col![card.animate(crate::motion::Motion::Medium)]
+}
+
+/// Where the card's left edge shows on the rig's screen.
+fn card_left(rig: &Rig) -> Option<u32> {
+    let ground = rig.shown_at(95, 95);
+    (0..100).find(|x| rig.shown_at(*x, 5) != ground)
+}
+
+#[test]
+fn an_element_s_layer_is_set_animated_settled_and_removed_with_no_frame_of_the_ui_thread_between() {
+    let mut rig = Rig::sized(100, 100);
+    let mut ui = Ui::new();
+    rig.window.frame(ui.frame(Some(&moved_card(0.0)), 0));
+    rig.step(0);
+    assert_eq!(card_left(&rig), Some(0));
+    let moved = ui.frame(Some(&moved_card(40.0)), REFRESH);
+    assert!(moved.changes.iter().any(|change| matches!(change, Change::Set { .. })), "made");
+    assert!(
+        moved.changes.iter().any(|change| matches!(
+            change,
+            Change::Animate { property: Property::X, motion: Motion::Medium, .. }
+        )),
+        "{:?}",
+        moved.changes
+    );
+    rig.window.frame(moved);
+    let mut lefts = Vec::new();
+    let mut now = REFRESH;
+    let mut landed_at = None;
+    for _ in 0..20 {
+        rig.step(now);
+        lefts.push(card_left(&rig).expect("the card shows"));
+        ui.tree.set_motion_time(now);
+        assert!(!ui.tree.moving() && !ui.tree.needs_paint(), "no frame of the UI thread's");
+        let reports = std::mem::take(&mut rig.reports);
+        if ui.hear(&reports) {
+            landed_at = Some(now);
+            break;
+        }
+        now += REFRESH;
+    }
+    let landed_at = landed_at.expect("the layer arrived");
+    assert!(lefts.windows(2).all(|pair| pair[0] <= pair[1]), "it runs right: {lefts:?}");
+    assert_eq!(lefts.last(), Some(&40), "{lefts:?}");
+    assert!(ui.tree.needs_paint(), "the element is painted flat again");
+    let back = ui.frame(None, landed_at + REFRESH);
+    assert!(back.changes.iter().any(|change| matches!(change, Change::Remove(_))), "removed");
+    rig.window.frame(back);
+    rig.step(landed_at + REFRESH);
+    assert_eq!(card_left(&rig), Some(40), "the same pixels, from the window's scene");
+    assert_eq!(rig.records().last().map(|record| record.layers), Some(0), "no layer left");
+}
+
+#[test]
+fn an_element_s_layer_retargeted_mid_flight_moves_on_from_what_the_screen_shows() {
+    let mut rig = Rig::sized(100, 100);
+    let mut ui = Ui::new();
+    rig.window.frame(ui.frame(Some(&moved_card(0.0)), 0));
+    rig.step(0);
+    rig.window.frame(ui.frame(Some(&moved_card(60.0)), REFRESH));
+    let mut lefts = Vec::new();
+    let mut now = REFRESH;
+    for _ in 0..4 {
+        rig.step(now);
+        lefts.push(card_left(&rig).expect("the card shows"));
+        now += REFRESH;
+    }
+    let before = *lefts.last().unwrap();
+    assert!(before > 0 && before < 60, "part-way: {lefts:?}");
+    rig.window.frame(ui.frame(Some(&moved_card(0.0)), now));
+    let mut back = Vec::new();
+    for _ in 0..20 {
+        rig.step(now);
+        back.push(card_left(&rig).expect("the card shows"));
+        now += REFRESH;
+    }
+    let most = lefts.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap();
+    let first = back[0];
+    assert!(
+        first.abs_diff(before) <= most,
+        "no jump at the new target: {before} then {first}, at most {most} a frame"
+    );
+    assert!(back.windows(2).all(|pair| pair[0] >= pair[1]), "it runs back: {back:?}");
+    assert_eq!(back.last(), Some(&0), "{back:?}");
+}
+
+#[test]
+fn an_instant_change_handed_over_with_the_motion_it_ends_lands_the_element() {
+    use crate::element::IntoElement;
+    let mut rig = Rig::sized(100, 100);
+    let mut ui = Ui::new();
+    rig.window.frame(ui.frame(Some(&moved_card(0.0)), 0));
+    rig.step(0);
+    // The render thread takes the motion and the instant change that ends
+    // it in one hand-over.
+    rig.window.frame(ui.frame(Some(&moved_card(40.0)), REFRESH));
+    let at_once = crate::widget::probe::probe::<()>(20.0, 10.0).offset_x(60.0);
+    let at_once = crate::col![at_once.animate(crate::motion::Motion::None)];
+    rig.window.frame(ui.frame(Some(&at_once), 2 * REFRESH));
+    let mut now = 2 * REFRESH;
+    let mut landed = false;
+    for _ in 0..3 {
+        rig.step(now);
+        let reports = std::mem::take(&mut rig.reports);
+        if ui.hear(&reports) {
+            landed = true;
+            break;
+        }
+        now += REFRESH;
+    }
+    assert!(landed, "the render thread told the instant change's arrival");
+    rig.window.frame(ui.frame(None, now + REFRESH));
+    rig.step(now + REFRESH);
+    assert_eq!(card_left(&rig), Some(60), "painted flat where it rests");
+    assert_eq!(rig.records().last().map(|record| record.layers), Some(0), "no layer left");
 }

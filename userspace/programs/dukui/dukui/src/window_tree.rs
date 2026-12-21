@@ -37,10 +37,13 @@ pub(crate) mod focus;
 mod hit;
 mod lists;
 mod menus;
+pub(crate) mod motion;
 pub(crate) mod paint;
 pub(crate) mod pass;
+mod preview;
 mod scrolls;
 mod surfaces;
+mod waits;
 
 pub(crate) use surfaces::Declared;
 #[cfg(test)]
@@ -61,10 +64,11 @@ use crate::access::{Action, Politeness};
 use crate::access_keys::AccessKey;
 use crate::command::Route;
 use crate::element::{Act, Kind, Node};
+use crate::key::ElementKey;
 use crate::layout::Layers;
 use crate::modifiers::Modifiers;
-use crate::reconcile::{Retained, reconcile};
-use crate::render::Painter;
+use crate::reconcile::{Retained, StashKey, reconcile_keeping};
+use crate::render::{ElementLayer, Lift, Painter};
 use crate::style::{ControlSize, Scheme};
 use crate::widget::{
     AnyWidget, BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, Loop, TextInputState,
@@ -74,6 +78,7 @@ use access::{AccessNode, Numbers};
 use adapter::Adapter;
 use env::{CommandStates, Env, Inherited};
 use focus::Focus;
+use motion::MotionBook;
 use pass::Pass;
 
 /// A window's widgets.
@@ -100,6 +105,9 @@ pub(crate) struct WindowTree {
     said: Vec<(String, Politeness)>,
     /// What changed of the window's pixels since its last paint.
     damage: Damage,
+    /// Where moving elements were drawn, or are, since the last paint, each
+    /// with the root's child it is in, which `damage` does not hold.
+    moved: Vec<(Option<usize>, Rect)>,
     /// What the widgets' events asked of the host beyond their commands,
     /// each with the serial of the widget that asked, in order.
     effects: Vec<(u64, Effect)>,
@@ -109,6 +117,8 @@ pub(crate) struct WindowTree {
     layered: bool,
     /// The layers the last paint's lists drew into.
     scroll_layers: Vec<crate::render::ScrollLayer>,
+    /// The layers the last paint lifted moving elements into.
+    element_layers: Vec<crate::render::ElementLayer>,
     /// The first of the root's children that are drawn on surfaces of
     /// their own, if any are.
     surfaces_from: Option<usize>,
@@ -121,7 +131,22 @@ pub(crate) struct WindowTree {
     tips: Vec<(Vec<usize>, usize)>,
     /// The adapters of the window's dialogs, each by its window.
     dialogs: Vec<(WindowId, Adapter)>,
+    /// What its moving elements last showed, and the nodes leaving.
+    motion: MotionBook,
+    /// For each child a parent keeps out of the view, by the parent's
+    /// serial and the child's key: the serial of the widget in it that had
+    /// the focus when it left, kept while the child is stashed and after
+    /// it comes back, until it is stashed again or dropped.
+    stashed_focus: HashMap<StashKey, u64>,
+    /// Where a drag under way would drop, outlined over the window.
+    drop_highlight: Option<Rect>,
+    /// What a drag under way shows at the pointer.
+    preview: Option<Box<preview::Preview>>,
 }
+
+/// How thick the drop highlight is, in logical pixels: an insertion line
+/// between rows, an outline around a row or an element.
+pub(crate) const DROP_LINE: f64 = 2.0;
 
 /// What changed of a window's pixels.
 enum Damage {
@@ -181,10 +206,13 @@ pub(crate) struct Dispatched {
     pub(crate) sent: Vec<(Vec<usize>, Act)>,
     /// The pointer's shape the deepest widget that named one asked for.
     pub(crate) cursor: Option<CursorShape>,
+    /// The path of the widget that handled it, if one did.
+    pub(crate) by: Option<Vec<usize>>,
 }
 
 impl WindowTree {
     pub(crate) fn new(env: Env) -> WindowTree {
+        let motion = MotionBook::new(env.reduce_motion);
         WindowTree {
             env,
             root: None,
@@ -198,14 +226,20 @@ impl WindowTree {
             #[cfg(feature = "testing")]
             said: Vec::new(),
             damage: Damage::All,
+            moved: Vec::new(),
             effects: Vec::new(),
             time: Duration::ZERO,
             layered: false,
             scroll_layers: Vec::new(),
+            element_layers: Vec::new(),
             surfaces_from: None,
             read_apart: Vec::new(),
             tips: Vec::new(),
             dialogs: Vec::new(),
+            motion,
+            stashed_focus: HashMap::new(),
+            drop_highlight: None,
+            preview: None,
         }
     }
 
@@ -216,6 +250,10 @@ impl WindowTree {
     /// more, so each formats its words in the person's languages.
     pub(crate) fn set_env(&mut self, env: Env) {
         let retranslated = !Rc::ptr_eq(&self.env.translations, &env.translations);
+        self.motion.reduce = env.reduce_motion;
+        // Another text size, scale or direction moves every element: the
+        // layout that follows shows them where they go at once.
+        self.motion.instant = true;
         self.env = env;
         self.damage = Damage::All;
         let Some(root) = &mut self.root else { return };
@@ -269,14 +307,40 @@ impl WindowTree {
         std::mem::take(&mut self.scroll_layers)
     }
 
+    /// The layers the last paint lifted moving elements into, in paint
+    /// order.
+    pub(crate) fn take_element_layers(&mut self) -> Vec<crate::render::ElementLayer> {
+        std::mem::take(&mut self.element_layers)
+    }
+
+    /// Has an element that moves at the window's top level be lifted into
+    /// a layer of its own, which the render thread moves, or be painted
+    /// flat at each frame, as a test's animation clock has it.
+    pub(crate) fn set_lifting(&mut self, lifts: bool) {
+        self.motion.lifting = lifts;
+    }
+
     /// The environment the widgets read.
     pub(crate) fn env(&self) -> &Env {
         &self.env
     }
 
-    /// Shows the view whose root is `root`.
+    /// Shows the view whose root is `root`. The last view's nodes it no
+    /// longer has leave with their transitions.
     pub(crate) fn show(&mut self, root: &Rc<Node>) {
-        let mut retained = reconcile(self.root.take(), root, "the window");
+        let focused = self.focused_serial();
+        let mut left = Vec::new();
+        let (mut retained, kept) =
+            reconcile_keeping(self.root.take(), root, "the window", focused, &mut left);
+        for (key, serial) in kept.stashed {
+            match serial {
+                Some(serial) => self.stashed_focus.insert(key, serial),
+                None => self.stashed_focus.remove(&key),
+            };
+        }
+        for key in kept.dropped {
+            self.stashed_focus.remove(&key);
+        }
         let mut repainted = Vec::new();
         update(&mut retained, root, &self.env, &mut Vec::new(), &mut repainted, &mut self.effects);
         if let Damage::Widgets(paths) = &mut self.damage {
@@ -284,6 +348,8 @@ impl WindowTree {
         }
         self.root = Some(retained);
         self.view = Some(Rc::clone(root));
+        self.motion.leave(left, self.env.device_scale());
+        self.drop_orphans();
     }
 
     /// Whether a layout pass has work to do.
@@ -305,6 +371,9 @@ impl WindowTree {
             return false;
         }
         let resized = size != self.size;
+        // A resize is no change of view: what the new size moves, such as
+        // centered content and the wrap of text, goes there at once.
+        self.motion.instant |= resized;
         // Where the root placed each child that is not to be laid out
         // again, and the room it was given: one laid out again, given
         // other room or placed elsewhere may look different anywhere, and
@@ -318,13 +387,23 @@ impl WindowTree {
             .collect();
         self.size = size;
         self.pass += 1;
-        let pass = Pass { env: &self.env, number: self.pass };
+        let pass = Pass { env: &self.env, number: self.pass, motion: &self.motion };
         let around = Inherited::root(&self.env);
         let measure = pass::measure(&pass, root, Constraints::tight(size), around);
         let place = Rect::new(Point::new(0.0, 0.0), measure.size);
         root.laid.relative = place;
         root.laid.placed = true;
-        pass::settle(root, place, self.env.device_scale(), self.env.direction);
+        self.motion.running.clear();
+        let corner = Point::new(0.0, 0.0);
+        pass::settle(
+            &mut self.motion,
+            root,
+            (place, corner),
+            self.env.device_scale(),
+            self.env.direction,
+        );
+        self.motion.first_view = false;
+        self.motion.instant = false;
         if resized {
             self.damage = Damage::All;
         } else if let Damage::Widgets(paths) = &mut self.damage {
@@ -340,6 +419,56 @@ impl WindowTree {
     /// Records the window, its ground and its widgets, into a scene at the
     /// window's device scale.
     pub(crate) fn paint(&mut self) -> Scene {
+        self.motion.start_leaving(self.motion.now);
+        self.motion.keep_held_flat();
+        let (scene, layers, lifting) = self.paint_walk();
+        let covered = lifting.covered();
+        let (mut scene, layers, lifting) = if covered.is_empty() {
+            (scene, layers, lifting)
+        } else {
+            // A layer is drawn over all of the window's scene: an element
+            // that later content covers where it moves keeps its place
+            // among the content, painted flat until its motion ends.
+            self.motion.held_flat.extend(covered);
+            drop(scene);
+            self.paint_walk()
+        };
+        if let Some(root) = &mut self.root {
+            clear(root, |dirty| dirty.paint = false);
+        }
+        let mut elements = lifting.into_layers();
+        let window = Rect::new(Point::new(0.0, 0.0), self.size);
+        if self.layered && (self.drop_highlight.is_some() || self.preview.is_some()) {
+            // Over every scroll and element layer, as the render thread
+            // draws its layers over the window's scene, and under the
+            // surfaces the window's popups are drawn on.
+            let scale = self.env.device_scale();
+            let mut over = Scene::new(scale);
+            self.paint_over(&mut Painter::new(&mut over, window));
+            let still = |rest| Lift { rest, moving: None };
+            elements.push(ElementLayer {
+                serial: OVERLAY,
+                after: usize::MAX,
+                scene: std::sync::Arc::new(over),
+                corner: (0.0, 0.0),
+                size: (paint::side(window.width() * scale), paint::side(window.height() * scale)),
+                anchor: (0.0, 0.0),
+                lifts: [still(0.0), still(0.0), still(1.0), still(1.0), still(0.0)],
+            });
+        } else {
+            self.paint_over(&mut Painter::new(&mut scene, window));
+        }
+        self.scroll_layers = layers;
+        self.motion.layer_scenes =
+            elements.iter().map(|layer| (layer.serial, layer.clone())).collect();
+        self.element_layers = elements;
+        self.relift();
+        scene
+    }
+
+    /// Records the window's ground and its widgets: the scene, the scroll
+    /// layers and the elements lifted into layers of their own.
+    fn paint_walk(&self) -> (Scene, Vec<crate::render::ScrollLayer>, paint::Lifting) {
         let mut scene = Scene::new(self.env.device_scale());
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
@@ -351,14 +480,39 @@ impl WindowTree {
             _ => None,
         };
         let layers = std::cell::RefCell::new(Vec::new());
-        if let Some(root) = &mut self.root {
+        let lifting = paint::Lifting::default();
+        if let Some(root) = &self.root {
             let layers = self.layered.then_some(&layers);
-            let walk = paint::PaintWalk { env: &self.env, ring, layers };
+            let walk = paint::PaintWalk {
+                env: &self.env,
+                ring,
+                layers,
+                elements: Some(&lifting),
+                motion: &self.motion,
+            };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
-            clear(root, |dirty| dirty.paint = false);
         }
-        self.scroll_layers = layers.into_inner();
-        scene
+        (scene, layers.into_inner(), lifting)
+    }
+
+    /// Draws what a drag under way shows over the window's content: the
+    /// place a drop goes to, and the preview at the pointer.
+    fn paint_over(&self, painter: &mut Painter<'_>) {
+        if let Some(highlight) = self.drop_highlight {
+            // The outline follows the focus ring's look, in the accent
+            // color, so the place reads as the one a drop goes to. A place
+            // no thicker than the outline is a line between two rows, which
+            // is filled.
+            let tokens = self.env.tokens();
+            let color = paint::color_named(tokens, "focus");
+            if highlight.width().min(highlight.height()) <= DROP_LINE {
+                painter.fill(&highlight, color);
+            } else {
+                let style = dukui_render::stroke::StrokeStyle::new(DROP_LINE);
+                painter.stroke(&highlight.inset(1.0), color, &style);
+            }
+        }
+        self.paint_preview(painter);
     }
 
     /// What changed of the window's pixels since the last paint, in its
@@ -367,6 +521,7 @@ impl WindowTree {
     /// own and each surface's. The next change is counted from here.
     pub(crate) fn take_damage(&mut self) -> Damaged {
         let taken = std::mem::replace(&mut self.damage, Damage::Widgets(Vec::new()));
+        let moved = std::mem::take(&mut self.moved);
         let mut damaged = Damaged {
             all: true,
             first: self.surfaces_from.unwrap_or(usize::MAX),
@@ -377,6 +532,7 @@ impl WindowTree {
             return damaged;
         };
         damaged.all = false;
+        damaged.places.extend(moved);
         for path in paths {
             match path[..] {
                 [child] => damaged.whole.push(child),
@@ -603,7 +759,11 @@ impl WindowTree {
             let mut at = path.clone();
             match inside(group, &id, &mut at) {
                 Some(Inside::Offer(offer)) => {
-                    return Dispatched { handled: true, sent: vec![(at, offer)], cursor: None };
+                    return Dispatched {
+                        handled: true,
+                        sent: vec![(at, offer)],
+                        ..Dispatched::default()
+                    };
                 }
                 Some(Inside::Control) => {
                     return self.deliver(&above(&at), &Event::Action(Action::Default));
@@ -616,7 +776,11 @@ impl WindowTree {
             let offer = offers.iter().find(|offer| offer.command.id() == id).cloned()?;
             Some((path, offer))
         });
-        Dispatched { handled: offered.is_some(), sent: offered.into_iter().collect(), cursor: None }
+        Dispatched {
+            handled: offered.is_some(),
+            sent: offered.into_iter().collect(),
+            ..Dispatched::default()
+        }
     }
 
     /// Each widget's accessibility node, with its bounds and children.
@@ -802,6 +966,81 @@ impl WindowTree {
         self.adapter.restart();
     }
 
+    /// The serial of the widget that had the focus inside the child keyed
+    /// `key` when its parent, numbered `parent`, last kept it out of the
+    /// view, while that child is stashed and once it is back: what the
+    /// focus returns to as a page stack goes back (section 11.9).
+    pub(crate) fn stashed_focus(&self, parent: u64, key: &ElementKey) -> Option<u64> {
+        self.stashed_focus.get(&(parent, key.clone())).copied()
+    }
+
+    /// The widget at `path`, when it is a `W`.
+    pub(crate) fn widget_at<W: AnyWidget>(&self, path: &[usize]) -> Option<&W> {
+        let widget: &dyn std::any::Any = &**self.node(path)?.state.as_ref()?;
+        widget.downcast_ref::<W>()
+    }
+
+    /// `point`, in the window's logical pixels, from the corner of the
+    /// content of the widget at `path`.
+    pub(crate) fn local_point(&self, path: &[usize], point: Point) -> Option<Point> {
+        self.local(path, point)
+    }
+
+    /// Where the node at `path` is in the window, after every transform,
+    /// if the last layout placed it.
+    pub(crate) fn window_place(&self, path: &[usize]) -> Option<Rect> {
+        window_place(self.root.as_ref()?, path)
+    }
+
+    /// Where the content of the node at `path`, inside its padding and
+    /// border, is in the window, as [`WindowTree::window_place`].
+    pub(crate) fn window_content(&self, path: &[usize]) -> Option<Rect> {
+        window_rect(self.root.as_ref()?, path, |node| node.content)
+    }
+
+    /// The place a drop at `point`, from the corner of the widget at
+    /// `path`, goes to, as the widget says; none for the whole widget.
+    pub(crate) fn drop_place(
+        &self,
+        path: &[usize],
+        point: Point,
+    ) -> Option<crate::drag::DropPlace> {
+        self.node(path)?.state.as_ref()?.drop_place(point)
+    }
+
+    /// Has the widget at `path` open what a drag rested on at `point`,
+    /// from its corner. Returns whether it did.
+    pub(crate) fn spring_open(&mut self, path: &[usize], point: Point) -> bool {
+        let Some(root) = &mut self.root else { return false };
+        let Some(node) = node_at_mut(root, path) else { return false };
+        let opened = node.state.as_mut().is_some_and(|widget| widget.spring_open(point));
+        if opened {
+            mark_path(root, path, Dirty::ALL);
+        }
+        opened
+    }
+
+    /// The keys of the rows a drag from `point`, from the corner of the
+    /// widget at `path`, takes, as the widget says.
+    pub(crate) fn drag_keys(&self, path: &[usize], point: Point) -> Option<Rc<dyn std::any::Any>> {
+        self.node(path)?.state.as_ref()?.drag_keys(point)
+    }
+
+    /// The path, below the widget at `path`, of the node a drag from
+    /// `point`, from the corner of its content, shows, as the widget says.
+    pub(crate) fn drag_part(&self, path: &[usize], point: Point) -> Option<Vec<usize>> {
+        self.node(path)?.state.as_ref()?.drag_part(point)
+    }
+
+    /// Outlines `highlight`, in the window, where a drag would drop, or
+    /// nothing: the window is painted again.
+    pub(crate) fn set_drop_highlight(&mut self, highlight: Option<Rect>) {
+        if self.drop_highlight != highlight {
+            self.drop_highlight = highlight;
+            self.repaint_over();
+        }
+    }
+
     /// The node at `path`.
     pub(crate) fn node(&self, path: &[usize]) -> Option<&Retained> {
         let mut node = self.root.as_ref()?;
@@ -980,6 +1219,7 @@ impl WindowTree {
             dispatched.sent.extend(sent.into_iter().map(|act| (path.clone(), act)));
             if handled == Handled::Yes {
                 dispatched.handled = true;
+                dispatched.by = Some(path.clone());
                 break;
             }
         }
@@ -1170,10 +1410,11 @@ fn above(path: &[usize]) -> Vec<Vec<usize>> {
     (0..=path.len()).rev().map(|end| path[..end].to_vec()).collect()
 }
 
-/// Builds the widget of a node of `kind`.
-fn build(kind: &Kind, env: &Env) -> Box<dyn AnyWidget> {
+/// Builds the widget of a node of `kind`; what it asks of the window as
+/// it first shows goes to `effects`.
+fn build(kind: &Kind, env: &Env, effects: &mut Vec<Effect>) -> Box<dyn AnyWidget> {
     match kind {
-        Kind::Widget(kind) => kind.build(&mut BuildCx { env }),
+        Kind::Widget(kind) => kind.build(&mut BuildCx { env, effects }),
         Kind::Empty | Kind::Part(_) => Box::new(Layers),
     }
 }
@@ -1199,7 +1440,9 @@ fn update(
         }
         (Some(_), Kind::Empty | Kind::Part(_)) => {}
         (None, kind) => {
-            node.state = Some(build(kind, env));
+            let mut asked = Vec::new();
+            node.state = Some(build(kind, env, &mut asked));
+            effects.extend(asked.into_iter().map(|effect| (node.serial, effect)));
             dirty = Dirty::ALL;
         }
     }
@@ -1248,6 +1491,10 @@ fn same_offers(kept: &[Act], offered: &[Act]) -> bool {
 /// pixels (section 16.3).
 const TOUCH_TARGET: f64 = 40.0;
 
+/// The serial of the layer a drag's drop place and preview are drawn in,
+/// which no node has.
+const OVERLAY: u64 = u64::MAX;
+
 /// How far past a widget's place a change of its look may draw, in logical
 /// pixels: the spec's 2 px focus ring and its gap, and antialiasing.
 const AROUND: f64 = 4.0;
@@ -1255,6 +1502,12 @@ const AROUND: f64 = 4.0;
 /// Where the node at `path` is in the window after every transform, if the
 /// last layout placed it and every node above it.
 fn window_place(root: &Retained, path: &[usize]) -> Option<Rect> {
+    window_rect(root, path, |node| node.place)
+}
+
+/// Where the rectangle `rect` gives of the node at `path` is in the window,
+/// as [`window_place`].
+fn window_rect(root: &Retained, path: &[usize], rect: fn(&Retained) -> Rect) -> Option<Rect> {
     let mut node = root;
     let mut to_window = geometry::Transform::identity();
     for &index in path {
@@ -1263,7 +1516,7 @@ fn window_place(root: &Retained, path: &[usize]) -> Option<Rect> {
         node = node.children.get(index).filter(|child| child.laid.placed)?;
     }
     let own = node.transform.map_or(to_window, |transform| transform.then(&to_window));
-    Some(access::bounds(own, node.place))
+    Some(access::bounds(own, rect(node)))
 }
 
 /// Where the widget the event for `path` was meant for is, from the corner
@@ -1289,6 +1542,15 @@ fn target_place(root: &Retained, path: &[usize], below: &[usize]) -> Option<Rect
         None => window_place(root, &inner)?,
     };
     Some(Rect::new(Point::new(place.left() - own.left(), place.top() - own.top()), place.size))
+}
+
+/// The node at `path` under `root`.
+fn node_at_mut<'a>(root: &'a mut Retained, path: &[usize]) -> Option<&'a mut Retained> {
+    let mut node = root;
+    for &index in path {
+        node = node.children.get_mut(index)?;
+    }
+    Some(node)
 }
 
 /// Marks `dirty` on the nodes from `root` along `path`.

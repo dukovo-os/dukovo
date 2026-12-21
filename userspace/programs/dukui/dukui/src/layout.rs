@@ -16,18 +16,21 @@
 //! is the macro that made it), and a debug build's log, which names each
 //! element that does not fit, once.
 
+mod adaptive;
 mod custom;
 mod grid;
 mod layers;
 mod linear;
 mod scroll;
 mod space;
+mod split;
 mod transform;
 mod wrap;
 
 use std::any::Any;
 use std::rc::Rc;
 
+pub use adaptive::{Adaptive, Room, adaptive, responsive};
 #[cfg(feature = "testing")]
 pub(crate) use custom::ChildSource;
 pub use custom::{Children, Layout, layout};
@@ -42,6 +45,7 @@ pub(crate) use scroll::{
 };
 pub use scroll::{Edge, Scroll, ScrollPosition, Snap, scroll};
 pub use space::{Align, Anchor, Gap, Space};
+pub use split::{Pane, Split, pane, split};
 pub use transform::Transform;
 
 pub use crate::widget::{Constraints, Length};
@@ -54,9 +58,6 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 use linear::Axis;
-
-/// The width of the line between a split's panes.
-const DIVIDER: f64 = 1.0;
 
 /// How a layout node of the macros arranges its children.
 #[doc(hidden)]
@@ -73,8 +74,6 @@ pub enum Arrangement {
     Wrap,
     /// Children drawn on top of each other (`stack!`).
     Stack,
-    /// Panes side by side with handles between them (`split!`).
-    Split,
 }
 
 impl ElementKind for Arrangement {
@@ -85,7 +84,6 @@ impl ElementKind for Arrangement {
             Arrangement::ButtonRow => "button_row",
             Arrangement::Wrap => "wrap",
             Arrangement::Stack => "stack",
-            Arrangement::Split => "split",
         }
     }
 
@@ -136,14 +134,6 @@ impl AnyWidget for Arranged {
                 let line = line(Axis::Across, cx.align(Align::Center), true, reversed);
                 linear::lay_out(cx, room, &line)
             }
-            Arrangement::Split => {
-                let line = linear::Line {
-                    gap: DIVIDER,
-                    fills: true,
-                    ..line(Axis::Across, Align::Stretch, false, false)
-                };
-                linear::lay_out(cx, room, &line)
-            }
             Arrangement::Wrap => wrap::lay_out(cx, room),
             Arrangement::Stack => Layers.layout(cx, room),
         }
@@ -151,24 +141,6 @@ impl AnyWidget for Arranged {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         cx.paint_children(painter);
-        if self.kind == Arrangement::Split {
-            let color = cx.color(dukui_tokens::Token::Border);
-            let bounds = cx.bounds();
-            let places: Vec<Rect> =
-                (0..cx.len()).filter_map(|index| cx.child_place(index)).collect();
-            for pair in places.windows(2) {
-                let (left, right) = if pair[0].left() < pair[1].left() {
-                    (pair[0], pair[1])
-                } else {
-                    (pair[1], pair[0])
-                };
-                let divider = Rect::new(
-                    Point::new(left.right(), bounds.top()),
-                    Size::new((right.left() - left.right()).max(0.0), bounds.height()),
-                );
-                painter.fill(&divider, color);
-            }
-        }
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
@@ -199,12 +171,16 @@ pub fn spacer<C>() -> Element<C> {
         .height(Length::Fill)
 }
 
+/// The name of a spacer's node, which a row of items that draws lines
+/// between neighbors reads to leave a spacer without one.
+pub(crate) const SPACER: &str = "spacer";
+
 /// A spacer's node: nothing to draw.
 struct SpacerKind;
 
 impl ElementKind for SpacerKind {
     fn name(&self) -> &'static str {
-        "spacer"
+        SPACER
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -253,10 +229,14 @@ macro_rules! stack {
     ($($child:expr),* $(,)?) => { $crate::__layout!(Stack; $($child),*) };
 }
 
-/// Puts its children side by side as panes with handles between them.
+/// Puts its children side by side as panes with handles between them. A
+/// child is any element, or a `pane(..)` with its own minimum width and
+/// `.collapsible()`; the result takes `.id(..)` and `.compact_pane(..)`.
 #[macro_export]
 macro_rules! split {
-    ($($child:expr),* $(,)?) => { $crate::__layout!(Split; $($child),*) };
+    ($($child:expr),* $(,)?) => {
+        $crate::layout::split([$($crate::IntoElement::into_element($child)),*])
+    };
 }
 
 /// The node of the layout `$layout` holding `$child`ren, which the layout
@@ -291,16 +271,15 @@ mod macro_tests {
 
     #[test]
     fn each_macro_makes_a_node_of_its_kind_holding_its_children() {
-        let made: [Element<()>; 6] = [
+        let made: [Element<()>; 5] = [
             col![leaf("a"), leaf("b")],
             row![leaf("a"), leaf("b")],
             button_row![leaf("a"), leaf("b")],
             wrap![leaf("a"), leaf("b")],
             stack![leaf("a"), leaf("b")],
-            split![leaf("a"), leaf("b")],
         ];
         let kinds: Vec<&str> = made.iter().map(|element| shape(element).0).collect();
-        assert_eq!(kinds, ["col", "row", "button_row", "wrap", "stack", "split"]);
+        assert_eq!(kinds, ["col", "row", "button_row", "wrap", "stack"]);
         for element in &made {
             assert_eq!(shape(element).1, ["a", "b"]);
             assert!(!element.node.from_iterator);

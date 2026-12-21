@@ -14,6 +14,7 @@
 //! view that reads an answer is rebuilt when it changes.
 
 pub use crate::clipboard::current as clipboard;
+pub use crate::deferred::{Idiom, SizeClass};
 pub use crate::time::settings::{now, time_settings, today};
 
 use std::cell::Cell;
@@ -106,6 +107,14 @@ impl Answers {
 static REPORTED: RwLock<Answers> = RwLock::new(Answers(BTreeMap::new()));
 
 thread_local! {
+    /// Whether a view has read the window's class or idiom, which is when
+    /// a change of either builds every view again.
+    static READ: Cell<bool> = const { Cell::new(false) };
+
+    /// The size class and the idiom of the window whose view is being
+    /// built, as the window host last told its thread.
+    static WINDOW: Cell<(SizeClass, Idiom)> = const { Cell::new((SizeClass::Regular, Idiom::Desk)) };
+
     /// What the person's accessibility settings are for the windows of this
     /// thread: the UI thread, where the views run.
     static ACCESSIBILITY: Cell<Accessibility> = const { Cell::new(Accessibility::PLAIN) };
@@ -155,6 +164,60 @@ impl Accessibility {
 #[must_use]
 pub fn accessibility() -> Accessibility {
     ACCESSIBILITY.with(Cell::get)
+}
+
+/// The size class of the window the component shows in, by its width at
+/// the person's text size. A view that reads it is built again when the
+/// class changes, not at every pixel of a resize.
+#[must_use]
+pub fn size_class() -> SizeClass {
+    READ.with(|read| read.set(true));
+    WINDOW.with(|window| window.get().0)
+}
+
+/// How the person uses the machine: at a desk, which is every machine
+/// until the game session of Phase 45, or from the couch. A view that
+/// reads it is built again when it changes.
+#[must_use]
+pub fn idiom() -> Idiom {
+    READ.with(|read| read.set(true));
+    WINDOW.with(|window| window.get().1)
+}
+
+/// The idiom of the window of this thread, read by the window host, which
+/// is no view's reading.
+pub(crate) fn window_idiom() -> Idiom {
+    WINDOW.with(|window| window.get().1)
+}
+
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    /// The idiom a test chose for the windows of this thread.
+    static CHOSEN: Cell<Idiom> = const { Cell::new(Idiom::Desk) };
+}
+
+/// How the person uses the machine, which the windows of this thread
+/// show: always the desk until the game session of Phase 45, apart from
+/// the idiom a test chose.
+pub(crate) fn chosen_idiom() -> Idiom {
+    #[cfg(any(test, feature = "testing"))]
+    return CHOSEN.with(Cell::get);
+    #[cfg(not(any(test, feature = "testing")))]
+    Idiom::Desk
+}
+
+/// Makes the windows of this thread show `idiom`, as a person at the couch would.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn choose_idiom(idiom: Idiom) {
+    CHOSEN.with(|chosen| chosen.set(idiom));
+}
+
+/// Records the class and the idiom of the window of this thread, and
+/// whether they differ from the last ones and a view has read either, so
+/// that views are built again.
+pub(crate) fn set_window(class: SizeClass, idiom: Idiom) -> bool {
+    let changed = WINDOW.with(|window| window.replace((class, idiom)) != (class, idiom));
+    changed && READ.with(Cell::get)
 }
 
 /// Records the settings the window server gave a window of this thread.

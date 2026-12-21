@@ -391,6 +391,8 @@ fn a_golden_image_has_the_popup_drawn_over_the_window_past_its_edge() {
     let mut app = app();
     app.resize(160, 60);
     app.click(Role::Button, "Open");
+    // The menu fades in as it opens: the image is of where it ends.
+    app.settle();
     app.snapshot("popup-over-window");
 }
 

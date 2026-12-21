@@ -165,6 +165,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dukui-clipboard"
+path = "fuzz_targets/dukui-clipboard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dukui-image"
 path = "fuzz_targets/dukui-image.rs"
 test = false

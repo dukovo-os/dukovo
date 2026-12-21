@@ -35,8 +35,8 @@ pub use crate::{
     __menu_view as view, __menu_window as window,
 };
 
-pub(crate) use opener::context_menu_of;
-pub(crate) use spec::{Ask, Group, Need, Spec};
+pub(crate) use opener::{MenuArg, context_menu_of, flat_menu_button, fold_menu_button};
+pub(crate) use spec::{Ask, Check, Group, MenuSource, Need, Spec};
 
 #[cfg(test)]
 mod tests;

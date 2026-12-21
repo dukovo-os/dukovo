@@ -35,3 +35,22 @@ face-underline = Underline
 # The choices of the menu tests' `Order`.
 order-title = Title
 order-date = Date
+
+# The choices of the tab tests' `SettingsPage`.
+settings-page-general = General
+settings-page-network = Network
+settings-page-updates = Updates
+
+# The topics of the page stack tests' `Topic`.
+topic-home = Home
+topic-network = Network
+topic-wifi = Wi-Fi
+
+# The choices of the navigation pane tests' `Spot`.
+spot-network = Network
+spot-display = Display
+spot-sound = Sound
+spot-documents = Documents
+spot-projects = Projects
+spot-reports = Reports
+spot-music = Music

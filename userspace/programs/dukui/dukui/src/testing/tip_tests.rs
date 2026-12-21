@@ -483,6 +483,8 @@ fn golden(name: &str, window: Window, hover: Option<(Role, &str)>, settings: (bo
         app.hover(role, label);
         app.advance(MS(800));
     }
+    // A popover fades in as it opens: the images are of where it ends.
+    app.settle();
     app.snapshot_in(name, Variants::ALL);
 }
 
@@ -499,6 +501,61 @@ fn golden_images_of_a_hover_card() {
 #[test]
 fn golden_images_of_a_popover() {
     golden("popover", Window { open: true, ..Window::new() }, None, (false, false));
+}
+
+#[test]
+fn a_golden_image_of_a_popover_part_way_through_its_fade() {
+    let mut app = app();
+    app.run(Act::Open(true));
+    app.advance(MS(80));
+    app.snapshot_in("popover-fading", Variants::DEFAULT);
+}
+
+/// The opacity the newest surface's layer is drawn at now, at the
+/// animation clock: none at rest.
+fn surface_opacity(app: &mut TestApp) -> Option<f64> {
+    app.show();
+    let tree = app.engine().host.tree();
+    let layer = tree.node(&[])?.children.last()?;
+    crate::window_tree::motion::opacity(layer, tree.motion().now)
+}
+
+#[test]
+fn a_popover_fades_in_over_motion_medium_and_closes_at_once() {
+    let mut app = app();
+    app.run(Act::Open(true));
+    assert_eq!(surface_opacity(&mut app), Some(0.0), "it opens unseen");
+    app.advance(MS(80));
+    let half = surface_opacity(&mut app).expect("still fading in");
+    assert!(half > 0.0 && half < 1.0, "{half}");
+    // The animation clock is sampled at whole refreshes: the tenth is the
+    // first past 160 ms.
+    app.advance(MS(90));
+    assert_eq!(surface_opacity(&mut app), None, "160 ms on it shows whole");
+    app.run(Act::Open(false));
+    assert!(app.surfaces().is_empty(), "it closes at once");
+    assert!(app.engine().host.tree().motion().idle(), "with nothing left to draw");
+}
+
+#[test]
+fn with_reduce_motion_a_popover_fades_in_over_motion_short() {
+    let mut app = app();
+    app.set_reduce_motion(true);
+    app.run(Act::Open(true));
+    assert_eq!(surface_opacity(&mut app), Some(0.0));
+    app.advance(MS(84));
+    assert!(surface_opacity(&mut app).is_some_and(|opacity| opacity > 0.5), "most of the way");
+    app.advance(MS(17));
+    assert_eq!(surface_opacity(&mut app), None, "100 ms on it shows whole");
+}
+
+#[test]
+fn a_tooltip_shows_at_once_with_no_fade() {
+    let mut app = app();
+    app.hover(Role::Label, "Plain");
+    app.advance(MS(800));
+    assert_eq!(app.surfaces().len(), 1, "the tooltip shows");
+    assert_eq!(surface_opacity(&mut app), None);
 }
 
 #[test]
@@ -519,6 +576,7 @@ fn golden_images_of_a_popover_flipped_above_its_element_with_its_arrow_turned() 
     let (_, place) = app.surfaces()[0];
     let place = place.expect("placed");
     assert!(i32::try_from(place.height).unwrap() + place.y <= y, "flipped over the element");
+    app.settle();
     app.snapshot_in("popover-flipped", Variants::ALL);
 }
 

@@ -19,14 +19,14 @@ macro_rules! list_options {
         where
             T: $crate::Component,
             I: Clone + PartialEq + 'static,
-            K: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + 'static,
-            S: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + 'static,
+            K: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + Send + Sync + 'static,
+            S: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + Send + Sync + 'static,
         {
             /// Keys the items by `key_of`, as a list's `.key_by` does.
             #[must_use]
             pub fn key_by<K2>(self, key_of: impl Fn(&I) -> K2 + 'static) -> $builder<T, I, K2, S>
             where
-                K2: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + 'static,
+                K2: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + Send + Sync + 'static,
             {
                 $builder { list: self.list.key_by(key_of), $($extra: self.$extra),* }
             }
@@ -93,7 +93,7 @@ macro_rules! list_options {
             #[must_use]
             pub fn sections<S2, M, H, E>(self, sections: M, header: H) -> $builder<T, I, K, S2>
             where
-                S2: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + 'static,
+                S2: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + Send + Sync + 'static,
                 M: for<'a> $crate::SectionsMethod<'a, T, S2> + 'static,
                 H: Fn(&T, &S2) -> E + 'static,
                 E: $crate::IntoElement<T::Command>,
@@ -181,6 +181,47 @@ macro_rules! list_options {
             #[must_use]
             pub fn anchor(self, edge: $crate::layout::Edge) -> $builder<T, I, K, S> {
                 $builder { list: self.list.anchor(edge), $($extra: self.$extra),* }
+            }
+
+            /// Lets the person drag the rows, as a list's `.drag`.
+            #[must_use]
+            pub fn drag(
+                self,
+                method: impl Fn(&T, &$crate::Keys<K>) -> $crate::drag::DragData + 'static,
+            ) -> $builder<T, I, K, S> {
+                $builder { list: self.list.drag(method), $($extra: self.$extra),* }
+            }
+
+            /// Takes drops of `kinds`, as a list's `.drop`.
+            #[must_use]
+            pub fn drop<G, F>(self, kinds: &[$crate::drag::DataKind], make: F) -> $builder<T, I, K, S>
+            where
+                G: $crate::Commands,
+                T::Command: $crate::Uses<G>,
+                F: Fn($crate::drag::DropData) -> G + 'static,
+            {
+                $builder { list: self.list.drop(kinds, make), $($extra: self.$extra),* }
+            }
+
+            /// Asks which operation a drop at a place performs, as a
+            /// list's `.accepts`.
+            #[must_use]
+            pub fn accepts(
+                self,
+                method: impl Fn(&T, &$crate::drag::DropOffer) -> Option<$crate::drag::DropOperation>
+                    + 'static,
+            ) -> $builder<T, I, K, S> {
+                $builder { list: self.list.accepts(method), $($extra: self.$extra),* }
+            }
+
+            /// The operations it supports as a drop target, as a list's
+            /// `.operations`.
+            #[must_use]
+            pub fn operations(
+                self,
+                operations: &[$crate::drag::DropOperation],
+            ) -> $builder<T, I, K, S> {
+                $builder { list: self.list.operations(operations), $($extra: self.$extra),* }
             }
 
             /// Brings a coasting list to rest on an item's start or a

@@ -684,3 +684,135 @@ fn a_slider_for_an_open_ended_range_spans_to_the_end_of_the_type() {
     app.press("Home");
     assert_eq!(value(&mut app, "Floor"), "5");
 }
+
+// The value's tip.
+
+/// What the one surface a window shows says: its kind's name and, for a
+/// value tip, the words it shows.
+fn the_tip(window: &WindowTree) -> Option<(crate::widget::SurfaceKind, crate::Text)> {
+    let declared = window.surfaces();
+    assert!(declared.len() <= 1, "a slider shows one tip at most");
+    let declared = declared.into_iter().next()?;
+    let crate::element::Kind::Widget(kind) = &declared.surface.content.kind else { return None };
+    let any: &dyn std::any::Any = &**kind;
+    let tip = any.downcast_ref::<super::tip::ValueTip>()?;
+    Some((declared.surface.kind, tip.words.clone()))
+}
+
+#[test]
+fn a_drag_shows_the_value_over_the_thumb_in_the_sliders_format() {
+    let mut window = shown(20.0);
+    assert!(the_tip(&window).is_none(), "no tip at rest");
+    let place = place(&window);
+    window.event(&pointer(PointerPhase::Down, thumb_at(place, 0.2)));
+    assert!(the_tip(&window).is_none(), "a press that moves nothing shows none");
+    held(&mut window, &pointer(PointerPhase::Move, thumb_at(place, 0.7)));
+    let (kind, words) = the_tip(&window).expect("the tip shows while the thumb is dragged");
+    assert_eq!(words, crate::format::number(70.0));
+    let crate::widget::SurfaceKind::Popup {
+        anchor: Some(thumb), grab, pointer: takes_pointer, ..
+    } = kind
+    else {
+        panic!("the tip is a popup against the thumb: {kind:?}")
+    };
+    assert!(!grab && !takes_pointer, "a tip takes neither the keyboard nor the pointer");
+    let expected = thumb_at(place, 0.7).x - place.left();
+    assert!((thumb.center().x - expected).abs() < 1.0, "over the thumb: {thumb:?}");
+    held(&mut window, &pointer(PointerPhase::Move, thumb_at(place, 0.5)));
+    let (_, words) = the_tip(&window).expect("still showing");
+    assert_eq!(words, crate::format::number(50.0), "it follows the thumb");
+}
+
+#[test]
+fn a_click_on_the_track_shows_the_tip_for_where_the_thumb_went() {
+    let mut window = shown(20.0);
+    let at = thumb_at(place(&window), 0.5);
+    window.event(&pointer(PointerPhase::Down, at));
+    let (_, words) = the_tip(&window).expect("the tip shows");
+    assert_eq!(words, crate::format::number(50.0));
+}
+
+#[test]
+fn the_tip_goes_when_its_time_is_due_a_second_after_the_last_change() {
+    let mut window = shown(20.0);
+    window.set_time(Duration::from_millis(300));
+    window.event(&pointer(PointerPhase::Down, thumb_at(place(&window), 0.5)));
+    assert_eq!(window.widgets_due(), Some(Duration::from_millis(1_300)));
+    assert!(!window.tick_widgets(Duration::from_millis(1_299)), "not yet");
+    assert!(the_tip(&window).is_some());
+    assert!(window.tick_widgets(Duration::from_millis(1_300)));
+    assert!(the_tip(&window).is_none());
+    assert_eq!(window.widgets_due(), None);
+}
+
+#[test]
+fn a_key_shows_the_tip_and_each_change_starts_the_second_again() {
+    let mut app = focused(Shape::Volume);
+    assert!(app.surfaces().is_empty());
+    app.press("Right");
+    assert_eq!(app.surfaces().len(), 1);
+    app.advance(Duration::from_millis(900));
+    app.press("Right");
+    app.advance(Duration::from_millis(900));
+    assert_eq!(app.surfaces().len(), 1, "the second began again with the last change");
+    app.advance(Duration::from_millis(200));
+    assert!(app.surfaces().is_empty(), "gone a second after the last change");
+    assert_eq!(value(&mut app, "Volume"), "54");
+}
+
+#[test]
+fn a_key_that_changes_nothing_shows_no_tip() {
+    let mut app = focused(Shape::Volume);
+    app.press("Home");
+    app.advance(Duration::from_millis(1_100));
+    assert!(app.surfaces().is_empty());
+    app.press("Left");
+    assert!(app.surfaces().is_empty(), "the thumb is at the start already");
+}
+
+#[test]
+fn what_the_reader_does_shows_no_tip() {
+    let mut app = TestApp::showing(Mixer::new(Shape::Volume));
+    app.find(Role::Slider, "Volume").perform(Action::Increment);
+    app.find(Role::Slider, "Volume").perform(Action::SetValue(120.0));
+    assert_eq!(value(&mut app, "Volume"), "120");
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn the_tip_adds_nothing_for_the_reader_to_read() {
+    let mut app = focused(Shape::Volume);
+    app.press("Right");
+    assert_eq!(app.surfaces().len(), 1);
+    let id = app.find(Role::Slider, "Volume").id();
+    let tree = app.tree();
+    let tooltips = tree.order().into_iter().filter_map(|id| tree.node(id));
+    assert_eq!(tooltips.filter(|node| node.role == reading::tree::Role::Tooltip).count(), 0);
+    let node = tree.node(id).expect("the slider is read");
+    assert!(node.relations.described_by.is_empty(), "the value is read, not described");
+    assert_eq!(value(&mut app, "Volume"), "52");
+}
+
+#[test]
+fn a_disabled_slider_shows_no_tip() {
+    let mut app = TestApp::showing(Mixer::new(Shape::Muffled));
+    app.press("Tab");
+    app.press("Right");
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn a_duration_sliders_tip_says_the_time_as_the_reader_does() {
+    let mut app = focused(Shape::Seek);
+    app.press("Right");
+    assert_eq!(app.surfaces().len(), 1);
+    assert_eq!(value(&mut app, "Position"), "2 minutes 32 seconds");
+}
+
+#[test]
+fn golden_images_of_a_slider_with_its_tip() {
+    let mut app = focused(Shape::Volume);
+    app.resize(240, 90);
+    app.press("PageUp");
+    app.snapshot_in("slider-tip", crate::testing::Variants::ALL);
+}

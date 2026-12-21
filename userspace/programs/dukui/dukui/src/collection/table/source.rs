@@ -9,10 +9,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::access::Role;
+use crate::drag::PlaceAny;
 use crate::element::{Act, Node};
 use crate::key::ElementKey;
 use crate::text::Text;
 
+use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::Step;
@@ -87,6 +89,22 @@ impl ListSource for Rows {
         entries: &[Entry],
     ) -> Vec<(usize, Act)> {
         self.list.activations(owner, snapshot, entries)
+    }
+
+    fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
+        self.list.keys_of(snapshot, indices)
+    }
+
+    fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
+        self.list.place_of(snapshot, spot)
+    }
+
+    fn drops_on_rows(&self) -> bool {
+        self.list.drops_on_rows()
+    }
+
+    fn drags(&self) -> bool {
+        self.list.drags()
     }
 
     fn reorders(&self) -> Option<bool> {

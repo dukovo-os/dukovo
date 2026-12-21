@@ -21,10 +21,12 @@ use std::rc::Rc;
 
 use crate::access::Role;
 use crate::command::{Commands, Route};
+use crate::drag::PlaceAny;
 use crate::element::{Act, Node as Described};
 use crate::key::ElementKey;
 use crate::{Keys, Text};
 
+use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::{Move, Place, Step};
@@ -130,7 +132,7 @@ impl<T, C, K> TreeSource<T, C, K>
 where
     T: 'static,
     C: Commands,
-    K: Hash + Eq + Clone + Debug + 'static,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     pub(super) fn held(snapshot: &Snapshot) -> Option<&Held<K>> {
         snapshot.held.downcast_ref::<Held<K>>()
@@ -199,7 +201,7 @@ impl<T, C, K> ListSource for TreeSource<T, C, K>
 where
     T: 'static,
     C: Commands,
-    K: Hash + Eq + Clone + Debug + 'static,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     fn owner_type(&self) -> &'static str {
         std::any::type_name::<T>()
@@ -320,6 +322,37 @@ where
             .map_or_else(Vec::new, |held| self.inner.activations(owner, &held.inner, entries))
     }
 
+    fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
+        let rows = &Self::held(snapshot)?.rows;
+        let keys: Keys<K> = indices
+            .iter()
+            .filter_map(|index| rows.get(*index))
+            .map(|row| row.key.clone())
+            .collect();
+        Some(Rc::new(keys))
+    }
+
+    fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
+        let rows = &Self::held(snapshot)?.rows;
+        let key = |index: usize| rows.get(index).map(|row| row.key.clone());
+        let place: Place<K> = match spot {
+            Spot::Before(index) => Place::Before(key(index)?),
+            Spot::On(index) => Place::On(key(index)?),
+            Spot::End => Place::End,
+            // A tree has no sections to end.
+            Spot::EndOf(_) => return None,
+        };
+        Some(PlaceAny::of(place))
+    }
+
+    fn drops_on_rows(&self) -> bool {
+        true
+    }
+
+    fn drags(&self) -> bool {
+        self.inner.drags()
+    }
+
     fn reorders(&self) -> Option<bool> {
         self.reorder.as_ref().map(|_| false)
     }
@@ -387,7 +420,7 @@ impl<T, C, K> TreeSource<T, C, K>
 where
     T: 'static,
     C: Commands,
-    K: Hash + Eq + Clone + Debug + 'static,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     /// Where rows moved down go: past the row below them, which is the one
     /// after the last row of the moved subtrees, since an item takes its

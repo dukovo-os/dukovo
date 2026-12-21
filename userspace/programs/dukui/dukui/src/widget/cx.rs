@@ -25,13 +25,15 @@ use dukui_render::glyph::Antialias;
 use dukui_text::{Laid, Options, Shaper, TextStyle};
 use dukui_tokens::Token;
 
+use crate::access::Politeness;
 use crate::clipboard::ClipboardData;
 use crate::command::{AnyCommand, Commands, Route, label_message};
 use crate::controls::look::{spoken_shortcut, text_options};
 use crate::element::{Act, RunMark};
+use crate::key::ElementKey;
 use crate::layout::{Align, Gap, Point, Rect, Size, Space};
 use crate::modifiers::Modifiers;
-use crate::reconcile::Retained;
+use crate::reconcile::{Retained, Stashed};
 use crate::render::Painter;
 use crate::render::ScrollLayer;
 use crate::standard::Standard;
@@ -64,6 +66,17 @@ impl Dirty {
 /// What building a widget reads: the window it is built in.
 pub struct BuildCx<'a> {
     pub(crate) env: &'a Env,
+    /// What the widget asks of the window as it first shows.
+    pub(crate) effects: &'a mut Vec<Effect>,
+}
+
+impl BuildCx<'_> {
+    /// Has the screen reader say `text` as the widget first shows, as
+    /// soon as `politeness` says: what appears that a person who cannot
+    /// see it would miss, such as an info bar's words.
+    pub(crate) fn announce_as(&mut self, text: impl Into<Text>, politeness: Politeness) {
+        self.effects.push(Effect::Announce(text.into(), politeness));
+    }
 }
 
 /// What a widget taking a later view's element says changed, so only a
@@ -99,7 +112,13 @@ impl UpdateCx<'_> {
     /// that a person who cannot see it would miss, such as the error a
     /// field gains.
     pub(crate) fn announce(&mut self, text: impl Into<Text>) {
-        self.effects.push(Effect::Announce(text.into()));
+        self.announce_as(text, Politeness::Polite);
+    }
+
+    /// Has the screen reader say `text` as soon as `politeness` says: an
+    /// error a new view shows interrupts what the reader is saying.
+    pub(crate) fn announce_as(&mut self, text: impl Into<Text>, politeness: Politeness) {
+        self.effects.push(Effect::Announce(text.into(), politeness));
     }
 }
 
@@ -397,6 +416,8 @@ impl TextLayout {
 pub struct PaintCx<'a> {
     pub(crate) walk: &'a PaintWalk<'a>,
     pub(crate) children: &'a [Retained],
+    /// The children its kind keeps out of the view (`ElementKind::keeps`).
+    pub(crate) stash: &'a [Stashed],
     /// Where the widget draws, in the window, on device pixels.
     pub(crate) bounds: Rect,
     pub(crate) inherited: Inherited<'a>,
@@ -511,6 +532,21 @@ impl PaintCx<'_> {
         }
     }
 
+    /// Whether child `index`, or a child leaving from it, still moves at
+    /// the time the window is drawn for, as a page sliding in does.
+    pub(crate) fn moving(&self, index: usize) -> bool {
+        self.children.get(index).is_some_and(|child| self.walk.motion.moving(child))
+    }
+
+    /// Paints the child kept out of the view with `key`, at the place and
+    /// size it had when it left, as a page stack draws the page below the
+    /// one sliding in. Nothing when no child is kept with that key.
+    pub(crate) fn paint_stashed(&self, key: &ElementKey, painter: &mut Painter<'_>) {
+        if let Some(stashed) = self.stash.iter().find(|stashed| stashed.key == *key) {
+            painting::paint_node(self.walk, &stashed.node, painter, self.inherited);
+        }
+    }
+
     /// Paints child `index`, with what its modifiers draw around it, if
     /// the last layout placed it.
     ///
@@ -539,8 +575,8 @@ pub(crate) enum Effect {
     /// Offer this as the primary selection, which a middle click pastes
     /// in another program; none takes the offer back.
     PrimarySelection(Option<String>),
-    /// Have the screen reader say this, politely.
-    Announce(Text),
+    /// Have the screen reader say this, as soon as the politeness says.
+    Announce(Text, Politeness),
     /// The field of a list row being renamed ended: with the text the
     /// person gave, which the list sends to the app, or with none when
     /// they kept the name or dropped the draft (`.edit_row`).
@@ -568,6 +604,24 @@ pub(crate) enum Effect {
     StepBar(isize),
     /// Load this picture again, as a failed picture's retry button asks.
     Retry(crate::image::ImageSource),
+    /// Build the window's view again: what it reads changed outside the
+    /// app's state, as a command bar's layout does.
+    ViewDue,
+    /// A page stack shows another page. While the focus is in the stack,
+    /// it goes to the widget that had it in the page keyed `back` when
+    /// that page left, or else to the stop marked `.initial_focus()` in
+    /// the page shown, or else to the first stop at or after its child
+    /// `content`. When the focus does not land in the page, the screen
+    /// reader hears `title`.
+    FocusPage {
+        /// The key of the page the stack returns to, none for a new page.
+        back: Option<ElementKey>,
+        /// The index of the shown page's child that holds its content,
+        /// after the header.
+        content: usize,
+        /// The title of the page shown, none when the stack shows none.
+        title: Option<Text>,
+    },
 }
 
 /// What a widget handling an event may do: send commands of `C`, the
@@ -693,7 +747,14 @@ impl<C> EventCx<'_, C> {
     /// Has the screen reader say `text`, politely: what an edit did that
     /// does not show where the person's reader is, such as "Copied".
     pub(crate) fn announce(&mut self, text: impl Into<Text>) {
-        self.effects.push(Effect::Announce(text.into()));
+        self.effects.push(Effect::Announce(text.into(), Politeness::Polite));
+    }
+
+    /// Has the window's view built again, as a change the view reads that
+    /// came from no command asks: a command bar's children follow the
+    /// layout the person arranged.
+    pub(crate) fn view_due(&mut self) {
+        self.effects.push(Effect::ViewDue);
     }
 
     /// The app's clock when the event came, from the time the app

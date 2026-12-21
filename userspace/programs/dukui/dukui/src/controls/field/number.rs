@@ -413,6 +413,7 @@ impl LineKind<String> {
             focus: None,
             error: None,
             numbers: Some(numbers),
+            suggestions: None,
         }
     }
 }

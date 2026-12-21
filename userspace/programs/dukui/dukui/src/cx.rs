@@ -719,7 +719,8 @@ impl<T: Component> Cx<T> {
     }
 
     /// Scrolls the list named `list` to the row of `key`, in the rebuilt
-    /// view.
+    /// view, once it is laid out: the list may be one a deferred view
+    /// builds for the room that layout gives it.
     pub fn reveal<N, K>(&mut self, list: N, key: K)
     where
         N: Hash + Eq + fmt::Debug + 'static,
@@ -732,8 +733,9 @@ impl<T: Component> Cx<T> {
 
     /// Scrolls the scroll or the list named `name` to `edge`, in the
     /// rebuilt view. Like [`Cx::focus`], it applies after the views the
-    /// command rebuilds, so it may name a scroll the same command's new
-    /// view makes.
+    /// command rebuilds and their layout, so it may name a scroll the same
+    /// command's new view makes, or a deferred view builds for the room
+    /// that layout gives it.
     pub fn scroll_to<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N, edge: Edge) {
         self.core.ui.push(UiCall::ScrollTo { name: ElementKey::new(name), edge });
     }

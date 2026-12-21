@@ -40,6 +40,7 @@ mod value;
 use std::any::Any;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 pub use constraints::{Constraints, Length};
 #[cfg(feature = "unstable-widget-api")]
@@ -78,6 +79,7 @@ pub use crate::window_tree::env::Direction;
 use crate::CommandState;
 use crate::access;
 use crate::controls::menu;
+use crate::controls::{Offered, SuggestionsAsk, TokenLook};
 use crate::element::{ElementKind, Node};
 use crate::layout::{Rect, Size};
 use crate::render::Painter;
@@ -291,4 +293,68 @@ pub(crate) trait AnyWidget: Any {
     /// The window's answer to [`AnyWidget::menu_ask`]: the menu's entries
     /// with the standard commands settled.
     fn menu_give(&mut self, _entries: Vec<menu::Spec>) {}
+
+    /// While a drag is over it and its element takes drops: where a drop
+    /// at `point`, from its corner, goes, and what is highlighted for it,
+    /// as a list says a place between rows or on one (section 16.4).
+    /// None is the whole widget, at `Place::End`.
+    fn drop_place(&self, _point: crate::layout::Point) -> Option<crate::drag::DropPlace> {
+        None
+    }
+
+    /// For a widget whose rows are dragged, as a list's: the keys of the
+    /// rows a drag from `point` takes, with their type hidden as the
+    /// list's `Keys` are, which its `.drag` method is given. None drags
+    /// the whole element.
+    fn drag_keys(&self, _point: crate::layout::Point) -> Option<Rc<dyn Any>> {
+        None
+    }
+
+    /// For a widget whose rows are dragged: the path, from the widget, of
+    /// the node a drag from `point` shows under the pointer, a row's or a
+    /// grid's cell's. None shows the whole element.
+    fn drag_part(&self, _point: crate::layout::Point) -> Option<Vec<usize>> {
+        None
+    }
+
+    /// While a drag has rested at `point`, from the widget's corner, over
+    /// a place its `drop_place` marked `spring`: opens what is there, as
+    /// a tree opens a folder row. Returns whether it did, so the window is
+    /// laid out again.
+    fn spring_open(&mut self, _point: crate::layout::Point) -> bool {
+        false
+    }
+
+    /// What the list of suggestions it shows waits for from the window: the
+    /// component's method that makes them, and the text to call it with
+    /// (section 12). The host asks after each layout and answers with
+    /// [`AnyWidget::suggestions_give`].
+    fn suggestions_ask(&self) -> Option<SuggestionsAsk> {
+        None
+    }
+
+    /// The window's answer to [`AnyWidget::suggestions_ask`]: the
+    /// suggestions the method gave for the text it asked about. Returns
+    /// what the screen reader is to say, in order, such as how many there
+    /// are when the list opens.
+    fn suggestions_give(
+        &mut self,
+        _offered: Option<Vec<Offered>>,
+        _looks: Option<Vec<Option<TokenLook>>>,
+    ) -> Vec<crate::text::Text> {
+        Vec::new()
+    }
+
+    /// When, on the window's clock, it next needs the window to call
+    /// [`AnyWidget::tick`]: a surface that goes away on its own.
+    fn due(&self) -> Option<Duration> {
+        None
+    }
+
+    /// The window's clock reached `now`, which is not before
+    /// [`AnyWidget::due`]. Returns whether the widget changed what it
+    /// shows or says.
+    fn tick(&mut self, _now: Duration) -> bool {
+        false
+    }
 }

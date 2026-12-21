@@ -245,6 +245,23 @@ dukui-choice-count = { $count ->
    *[other] { $count } choices
 }
 
+# The list of suggestions under a search field, a combo field or a token
+# field (section 12).
+dukui-suggestions-count = { $count ->
+    [one] { $count } suggestion
+   *[other] { $count } suggestions
+}
+
+# The token field (section 12).
+dukui-token-added = Added { $name }
+dukui-tokens-added = { $count ->
+    [one] Added { $count } item
+   *[other] Added { $count } items
+}
+dukui-token-already = { $name } is already in the field
+dukui-token-removed = Removed { $name }
+dukui-token-most = This field holds at most { $count } items.
+
 # The emoji and symbols picker (section 14.6).
 dukui-emoji-title = Emoji & Symbols
 dukui-emoji-search = Search emoji and symbols
@@ -389,6 +406,41 @@ dukui-menu-find = Find
 dukui-menu-unhandled = Nothing here handles this now.
 dukui-menu-show-details = Show Details
 
+# Command bars (sections 12 and 20.1): the button that holds the entries
+# that do not fit, and the dialog that arranges a bar.
+
+dukui-bar-more = More
+dukui-bar-customize = Customize Toolbar
+dukui-bar-customize-shown = In the toolbar
+dukui-bar-customize-available = Available
+dukui-bar-customize-reset = Reset
+dukui-bar-customize-done = Done
+dukui-bar-customize-unavailable = Nothing to change here.
+dukui-bar-customize-add = Add
+dukui-bar-customize-add-entry = Add { $entry }
+dukui-bar-customize-remove = Remove
+dukui-bar-customize-remove-entry = Remove { $entry }
+dukui-bar-customize-up = Up
+dukui-bar-customize-up-entry = Move { $entry } up
+dukui-bar-customize-down = Down
+dukui-bar-customize-down-entry = Move { $entry } down
+
+# Breadcrumbs (section 12): the name of the region the screen reader moves
+# to, and of the button that holds the folded part of a path.
+
+dukui-breadcrumb = Path
+dukui-breadcrumb-folded = Earlier places
+
+# Page stacks and splits (sections 11.5, 11.7 and 11.9): the Back button that
+# names the page below, why Back or Forward cannot run at a stack's ends, a
+# split's handle, and the page of a pane without a title in a compact room.
+
+dukui-pages-back-to = Back to { $page }
+dukui-pages-first = This is the first page.
+dukui-pages-last = There is no page to go forward to.
+dukui-split-resize = Resize panes
+dukui-split-pane = Pane { $number }
+
 # Meters (section 12): what the screen reader says after a meter's value
 # outside the middle of its range, and what its color means.
 
@@ -424,3 +476,37 @@ dukui-image-play = Play
 dukui-image-pause = Pause
 dukui-image-playing = Playing
 dukui-image-paused = Paused
+
+# What the reader says of a drag (section 16.4).
+dukui-drag-started = { $count ->
+    [one] Dragging { $count } item
+   *[other] Dragging { $count } items
+}
+dukui-drag-copied = { $count ->
+    [one] Copied { $count } item to { $target }
+   *[other] Copied { $count } items to { $target }
+}
+dukui-drag-moved = { $count ->
+    [one] Moved { $count } item to { $target }
+   *[other] Moved { $count } items to { $target }
+}
+dukui-drag-linked = { $count ->
+    [one] Linked { $count } item in { $target }
+   *[other] Linked { $count } items in { $target }
+}
+dukui-drag-copied-nameless = { $count ->
+    [one] Copied { $count } item
+   *[other] Copied { $count } items
+}
+dukui-drag-moved-nameless = { $count ->
+    [one] Moved { $count } item
+   *[other] Moved { $count } items
+}
+dukui-drag-linked-nameless = { $count ->
+    [one] Linked { $count } item
+   *[other] Linked { $count } items
+}
+dukui-drag-canceled = Drag canceled
+dukui-drag-failed = The dropped items could not be made: { $reason }
+dukui-drag-not-made = The dropped items could not be made.
+dukui-drag-gone = The place the items were dropped on closed before they arrived.

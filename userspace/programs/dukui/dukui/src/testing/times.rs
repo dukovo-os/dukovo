@@ -94,14 +94,14 @@ impl TestApp {
     /// Settles, runs `work`, such as a scroll through 100,000 rows, settles
     /// again, and gives the times of the frames that made.
     pub fn frame_times(&mut self, work: impl FnOnce(&mut TestApp)) -> FrameTimes {
-        self.settle();
+        self.settle_work();
         let real_frames = self.real_frames;
         let engine = self.engine_mut();
         let before = engine.host.timeline().last().map_or(0, |record| record.number);
         engine.builds = Some(Vec::new());
         engine.recording = real_frames.then(BTreeMap::new);
         work(self);
-        self.settle();
+        self.settle_work();
         let engine = self.engine_mut();
         let builds: Vec<Duration> = (engine.builds.take().unwrap_or_default().into_iter())
             .map(|(start, end)| Duration::from_nanos(end.saturating_sub(start)))

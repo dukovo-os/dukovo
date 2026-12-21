@@ -34,13 +34,13 @@ impl TestApp {
     ///
     /// As [`press_global`](Self::press_global).
     pub fn hold_global(&mut self, key: &str) {
-        self.settle();
+        self.settle_work();
         assert!(
             self.engine_mut().host.platform_mut().press_shortcut_key(key),
             "no command has the global shortcut {key:?}: the app must propose it with \
              `cx.global_shortcut` and the window server must give it"
         );
-        self.settle();
+        self.settle_work();
     }
 
     /// Lets go of `key`, a global shortcut held down: the commands of a
@@ -54,14 +54,14 @@ impl TestApp {
             self.engine_mut().host.platform_mut().release_shortcut_key(key),
             "no command has the global shortcut {key:?}"
         );
-        self.settle();
+        self.settle_work();
     }
 
     /// The key the command `command` has as a global shortcut, after the
     /// app settled; `None` when it has none, whether it was refused or
     /// never proposed.
     pub fn global_shortcut_key(&mut self, command: &str) -> Option<String> {
-        self.settle();
+        self.settle_work();
         match self.engine().host.runtime().shortcuts.answer(command) {
             Answer::Key(key) => Some(key),
             Answer::Waiting | Answer::None(_) => None,
@@ -78,9 +78,9 @@ impl TestApp {
     /// The person chose `key` for `command` in place of the key the app
     /// proposed, and the app settles.
     pub fn choose_global_key(&mut self, command: &str, key: &str) {
-        self.settle();
+        self.settle_work();
         self.engine_mut().host.platform_mut().choose_shortcut_key(command, key);
-        self.settle();
+        self.settle_work();
     }
 }
 

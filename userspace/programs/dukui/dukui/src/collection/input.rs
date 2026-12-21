@@ -106,6 +106,9 @@ impl ListWidget {
         {
             return handled;
         }
+        if self.settle_pressed(cx, pointer) {
+            return Handled::Yes;
+        }
         if pointer.phase() == PointerPhase::Down
             && pointer.button() == Some(PointerButton::Secondary)
         {
@@ -152,12 +155,53 @@ impl ListWidget {
             Modifiers { control: true, .. } => Gesture::Toggle(index),
             _ => Gesture::Only(index),
         };
+        if self.waits_for_lift(gesture, index) {
+            // The press may begin a drag of the whole selection, so the
+            // selection changes only when the button lifts.
+            self.narrows_to = Some(gesture);
+            return Handled::Yes;
+        }
         if matches!(gesture, Gesture::Only(_)) {
             let due = nanos.saturating_add(DOUBLE_CLICK.saturating_mul(1_000));
             self.slow_click(index, due, cx.via());
         }
         self.select(cx, gesture);
         Handled::Yes
+    }
+
+    /// Whether a press on the item `index` changes the selection only
+    /// when the button lifts, as a drag of the selection may begin first:
+    /// a plain press on one of several selected items, and, in a list
+    /// whose rows drag, a Ctrl or Shift press on a selected one, since
+    /// those keys ask a drag for a copy or a move (section 16.4).
+    fn waits_for_lift(&self, gesture: Gesture, index: usize) -> bool {
+        let Some(snapshot) = &self.snapshot else { return false };
+        if !self.source.selected(snapshot, index) {
+            return false;
+        }
+        match gesture {
+            Gesture::Only(_) => self.source.selected_indices(snapshot).len() > 1,
+            _ => self.source.drags(),
+        }
+    }
+
+    /// Changes the selection as a press on the selection left it to, when
+    /// the button lifts; a press that is canceled, as by a drag, leaves the
+    /// selection. Returns whether `pointer` was that lift.
+    fn settle_pressed(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) -> bool {
+        let Some(gesture) = self.narrows_to else { return false };
+        match pointer.phase() {
+            PointerPhase::Up => {
+                self.narrows_to = None;
+                self.select(cx, gesture);
+                true
+            }
+            PointerPhase::Down | PointerPhase::Move | PointerPhase::Enter => false,
+            _ => {
+                self.narrows_to = None;
+                false
+            }
+        }
     }
 
     /// A secondary press on a row that is not in the selection selects it

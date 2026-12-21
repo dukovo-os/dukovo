@@ -233,6 +233,12 @@ pub enum CursorShape {
     Grab,
     /// Something is held.
     Grabbing,
+    /// What is dragged is copied where it is dropped.
+    Copy,
+    /// What is dragged is moved where it is dropped.
+    Move,
+    /// A link to what is dragged is made where it is dropped.
+    Link,
     /// A column's edge, moved left and right.
     ColumnResize,
     /// A row's edge, moved up and down.

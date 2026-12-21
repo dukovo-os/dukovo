@@ -15,10 +15,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::access::Role;
+use crate::drag::PlaceAny;
 use crate::element::{Act, Node};
 use crate::key::ElementKey;
 use crate::text::Text;
 
+use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::Step;
@@ -161,6 +163,22 @@ impl ListSource for Cells {
             })
             .collect();
         self.list.activations(owner, &held.items, &items)
+    }
+
+    fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
+        self.list.keys_of(&Self::held(snapshot)?.items, indices)
+    }
+
+    fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
+        self.list.place_of(&Self::held(snapshot)?.items, spot)
+    }
+
+    fn drops_on_rows(&self) -> bool {
+        true
+    }
+
+    fn drags(&self) -> bool {
+        self.list.drags()
     }
 
     fn reorders(&self) -> Option<bool> {

@@ -20,10 +20,12 @@ use std::rc::Rc;
 
 use crate::access::Role;
 use crate::command::{Commands, Route};
+use crate::drag::PlaceAny;
 use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
 use crate::{Keys, Text};
 
+use super::drag::{Dragger, Spot};
 use super::entries::Entry;
 use super::index::first_words;
 use super::marks::{Aids, AidsSource, ScrollMark};
@@ -253,6 +255,29 @@ pub(crate) trait ListSource {
     /// `text`.
     fn rename(&self, _key: &ElementKey, _text: String) -> Option<Act> {
         None
+    }
+
+    /// The keys of the items `indices`, a `Keys<K>` with its type hidden,
+    /// which a drag's method is given.
+    fn keys_of(&self, _snapshot: &Snapshot, _indices: &[usize]) -> Option<Rc<dyn Any>> {
+        None
+    }
+
+    /// The place a drop at `spot` goes, as a `Place<K, S>` with its types
+    /// hidden.
+    fn place_of(&self, _snapshot: &Snapshot, _spot: Spot) -> Option<PlaceAny> {
+        None
+    }
+
+    /// Whether a drop may land on a row, not only between rows: a tree's
+    /// and a grid's always, a list's where its `.accepts` decides.
+    fn drops_on_rows(&self) -> bool {
+        false
+    }
+
+    /// Whether the rows are dragged (`.drag`).
+    fn drags(&self) -> bool {
+        false
     }
 }
 
@@ -519,6 +544,7 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) empty: Option<Element<C>>,
     pub(crate) aids: AidsSource<T, C>,
     pub(crate) edit_row: Option<Renames<T, K, C>>,
+    pub(crate) drag: Dragger,
 }
 
 /// A list's sections, as `.sections` and the folding options gave them.
@@ -535,8 +561,8 @@ where
     T: 'static,
     C: Commands,
     I: Clone + PartialEq + 'static,
-    K: Hash + Eq + Clone + std::fmt::Debug + 'static,
-    S: Hash + Eq + Clone + std::fmt::Debug + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
 {
     /// The items `snapshot` holds; none when another kind of source made
     /// it, as when a view gives the list items of another type.
@@ -646,8 +672,8 @@ where
     T: 'static,
     C: Commands,
     I: Clone + PartialEq + 'static,
-    K: Hash + Eq + Clone + std::fmt::Debug + 'static,
-    S: Hash + Eq + Clone + std::fmt::Debug + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
 {
     fn owner_type(&self) -> &'static str {
         std::any::type_name::<T>()
@@ -965,6 +991,31 @@ where
 
     fn renames(&self) -> bool {
         self.edit_row.is_some()
+    }
+
+    fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
+        let held = Self::held(snapshot)?;
+        Some(Rc::new(self.keys_at(held, indices.iter().copied())))
+    }
+
+    fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
+        let held = Self::held(snapshot)?;
+        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
+        let place: Place<K, S> = match spot {
+            Spot::Before(index) => Place::Before(key(index)?),
+            Spot::On(index) => Place::On(key(index)?),
+            Spot::EndOf(section) => Place::EndOf(held.sections.get(section)?.clone()),
+            Spot::End => Place::End,
+        };
+        Some(PlaceAny::of(place))
+    }
+
+    fn drops_on_rows(&self) -> bool {
+        self.drag.asks()
+    }
+
+    fn drags(&self) -> bool {
+        self.drag.drags()
     }
 
     fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {

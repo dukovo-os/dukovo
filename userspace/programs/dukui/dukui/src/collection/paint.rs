@@ -76,6 +76,7 @@ impl ListWidget {
             length: rows(self.entries.total() * scale),
             recorded: rows(top * scale)..rows(bottom * scale),
             scroll: self.coasting.change(self.offset, scale),
+            offset: self.offset * scale,
             headers,
             thumb,
             marks: self.tick_layers(cx),

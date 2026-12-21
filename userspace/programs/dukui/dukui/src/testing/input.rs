@@ -425,7 +425,7 @@ impl TestApp {
     /// Presses the primary button at `from`, in points, moves the pointer
     /// `by` logical pixels with the button down, and lets it go, as a
     /// person drags a column's edge.
-    pub fn drag(&mut self, from: (f64, f64), by: Vector) {
+    pub fn drag_by(&mut self, from: (f64, f64), by: Vector) {
         let text_size = self.text_size();
         let to = (from.0 + by.x * text_size, from.1 + by.y * text_size);
         let held = Modifiers::NONE;
@@ -484,7 +484,7 @@ impl TestApp {
 
     /// The middle of the element of `role` named `name` on screen, in
     /// points.
-    fn middle_of(&mut self, role: Role, name: &str) -> (f64, f64) {
+    pub(crate) fn middle_of(&mut self, role: Role, name: &str) -> (f64, f64) {
         let found = self.find(role, name);
         let what = found.what().to_owned();
         let id = found.id();
@@ -507,7 +507,7 @@ impl TestApp {
     /// Has the platform report the pointer's `kind` at `at`, in the
     /// window's points: to the surface that takes input there, from that
     /// surface's corner, as windowd reports it, else to the window.
-    fn pointer(&mut self, kind: PointerKind, (x, y): (f64, f64), modifiers: Modifiers) {
+    pub(crate) fn pointer(&mut self, kind: PointerKind, (x, y): (f64, f64), modifiers: Modifiers) {
         self.start();
         let time = self.input_time();
         let engine = self.engine_mut();
