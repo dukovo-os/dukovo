@@ -47,6 +47,9 @@ form.
   override in `settings.d`, forgets Spark's last good copy and asks Spark
   to reload, as removing a bundle does (ADR 0591). The service's state
   folder, which holds its Podman store, stays unless `--forget` is given.
+  `--forget` removes that folder before the file, so that a removal that
+  fails halfway can be asked for again, and removes what an earlier removal
+  left when no service has the name.
 - **A container service's store can be read.** `hull image flaws` gains
   `--service NAME`, which takes the store from the service's file.
 

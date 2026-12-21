@@ -15,7 +15,7 @@ use super::podman::Podman;
 use super::rules::{self, Caller};
 use super::secrets::LABEL;
 use super::spec::SPEC_MAX;
-use crate::util::{Fail, usage};
+use crate::util::{Fail, fail, usage};
 
 /// A subnet of a network.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -263,8 +263,12 @@ pub fn create_volume(podman: &Podman, name: &str, json: bool) -> Result<(), Fail
     Change::new(true).print(json, &format!("created volume {name}"))
 }
 
-/// `containers volume remove NAME`.
+/// `containers volume remove NAME`, of the whole name: `volume rm` also
+/// takes the start of one.
 pub fn remove_volume(podman: &Podman, name: &str, json: bool) -> Result<(), Fail> {
+    if !podman.has("volume", name)? {
+        return Err(fail(format!("there is no volume called {name} (CTR-103)")));
+    }
     podman.output(&["volume", "rm", name])?;
     Change::new(true).print(json, &format!("removed volume {name}"))
 }
@@ -314,8 +318,8 @@ fn secret(mut inspected: InspectedSecret) -> Secret {
     }
 }
 
-/// `containers secrets`.
-pub fn secrets(podman: &Podman, json: bool) -> Result<(), Fail> {
+/// The store's secrets.
+fn every_secret(podman: &Podman) -> Result<Vec<Secret>, Fail> {
     // `secret ls` has no JSON form, so the IDs are inspected.
     let ids = podman.output(&["secret", "ls", "--quiet"])?;
     let ids = String::from_utf8_lossy(&ids);
@@ -323,7 +327,21 @@ pub fn secrets(podman: &Podman, json: bool) -> Result<(), Fail> {
     args.extend(ids.split_whitespace());
     let inspected: Vec<InspectedSecret> =
         if args.len() == 2 { Vec::new() } else { podman_rows(podman, "secret inspect", &args)? };
-    let secrets: Vec<Secret> = inspected.into_iter().map(secret).collect();
+    Ok(inspected.into_iter().map(secret).collect())
+}
+
+/// The names of the store's secrets, each with its ID.
+///
+/// # Errors
+///
+/// Podman's failure.
+pub fn secret_ids(podman: &Podman) -> Result<BTreeMap<String, String>, Fail> {
+    Ok(every_secret(podman)?.into_iter().map(|secret| (secret.name, secret.id)).collect())
+}
+
+/// `containers secrets`.
+pub fn secrets(podman: &Podman, json: bool) -> Result<(), Fail> {
+    let secrets = every_secret(podman)?;
     output::answer(json, &secrets, || {
         let rows: Vec<Vec<String>> = secrets
             .iter()

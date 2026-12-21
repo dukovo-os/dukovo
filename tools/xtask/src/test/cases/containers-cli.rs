@@ -16,7 +16,8 @@
 //! check is an answer, a follow of nginx's log sees a request's line within
 //! 5 seconds, a checkpoint goes to a file in her checkpoints folder and is
 //! restored under a new name, a checkpoints folder owned by root is refused
-//! (CTR-111), and so is a copy of the file whose spec.dump mounts /system.
+//! (CTR-111), and so are copies of the file whose dumps ask for a mount of
+//! /system, a hook or another secret.
 //!
 //! The second, through elevate, does the reads and changes on root's store,
 //! shows that a root container whose bound folder was swapped for a link to
@@ -37,7 +38,7 @@ const ROOT_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-cli",
-    about: "containers lists, inspects, measures, logs, follows, starts, stops, pauses, renames and removes a person's containers and, through elevate, root's, with JSON answers, changed false for a change that changes nothing, CTR IDs on errors, environment values left out of inspect, secrets from standard input byte for byte and none left by a failed run, checkpoints to and from the caller's checkpoints folder, a folder of another owner and a crafted archive refused, a root bind swapped for a link refused at the next start, and a service that service add --container writes, service starts and service remove takes away (ADRs 1152 and 1156)",
+    about: "containers lists, inspects, measures, logs, follows, starts, stops, pauses, renames and removes a person's containers and, through elevate, root's, with JSON answers, changed false for a change that changes nothing, CTR IDs on errors, environment values left out of inspect, secrets from standard input byte for byte and none left by a failed run, checkpoints to and from the caller's checkpoints folder, a folder of another owner and crafted archives refused, a secret kept while a restored copy has it, a root bind swapped for a link refused at the next start, and a service that service add --container writes, service starts and service remove takes away (ADRs 1152 and 1156)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -288,8 +289,8 @@ did web-remove
 # A checkpoints folder that is not the caller's is refused, then a checkpoint
 # to a file and a restore from it under a new name.
 seconds=300
-spec="{\"image\": \"$alpine\", \"name\": \"cck\", \"command\": [\"sh\", \"-c\", \"trap exit TERM; echo marked > /tmp/mark; while :; do sleep 1; done\"]}"
-ask ck-run containers run --spec "$spec" --json
+spec="{\"image\": \"$alpine\", \"name\": \"cck\", \"command\": [\"sh\", \"-c\", \"trap exit TERM; echo marked > /tmp/mark; while :; do sleep 1; done\"], \"secret_names\": [\"KEEP\"]}"
+ask ck-run sh -c 'printf "KEEP\000kept\000" | containers run --spec "$1" --json' sh "$spec"
 did ck-run
 sleep 2
 run folder-made elevate mkdir -m 700 "$HOME/checkpoints"
@@ -311,22 +312,50 @@ did ck-restore
 run ck-mark podman exec cck2 cat /tmp/mark
 check ck-state-kept '^marked$' "$out/ck-mark.out"
 
-# A crafted archive: the same checkpoint, with a mount of /system/settings in
-# its spec.dump.
+# Crafted archives: the same checkpoint with a mount of /system/settings, with
+# a hook, with a key that only Go takes for `mounts`, and in config.dump with
+# another of her secrets.
 crafted="$HOME/checkpoints/crafted.tar.gz"
+run craft-secret sh -c 'printf other | podman secret create other -'
+exits craft-secret 0
 mkdir -p "$out/craft"
 run craft-unpack tar -xf "$file" -C "$out/craft"
 exits craft-unpack 0
-jq '.mounts += [{"destination": "/mnt/settings", "type": "bind", "source": "/system/settings", "options": ["rbind"]}]' "$out/craft/spec.dump" > "$out/spec.edited" && mv "$out/spec.edited" "$out/craft/spec.dump"
-run craft-pack sh -c 'cd "$1" && tar -czf "$2" -- *' sh "$out/craft" "$crafted"
-exits craft-pack 0
-chmod 600 "$crafted"
-run craft-restore containers restore --from-file "$crafted" --name cck3 --json
-refuses craft-refused CTR-111
+# craft STEP DUMP WHY FILTER: the file with FILTER applied to DUMP is refused
+# with a message that has WHY in it.
+craft() {
+	cp "$out/craft/$2" "$out/$2.kept"
+	jq "$4" "$out/$2.kept" > "$out/craft/$2"
+	run "craft-$1-pack" sh -c 'cd "$1" && tar -czf "$2" -- *' sh "$out/craft" "$crafted"
+	exits "craft-$1-pack" 0
+	chmod 600 "$crafted"
+	run "craft-$1" containers restore --from-file "$crafted" --name cck3 --json
+	refuses "craft-$1-refused" CTR-111
+	check "craft-$1-why" "$3" "$out/craft-$1.out"
+	mv "$out/$2.kept" "$out/craft/$2"
+}
+settings='{"destination": "/mnt/settings", "type": "bind", "source": "/system/settings", "options": ["rbind"]}'
+craft mount spec.dump '/system/settings' ".mounts += [$settings]"
+craft hook spec.dump 'hooks' '.hooks = {"prestart": [{"path": "/system/commands/true"}]}'
+craft key spec.dump 'Mounts' ".Mounts = .mounts + [$settings]"
+craft secret config.dump 'other' '.secret_env.KEEP.name = "other"'
 run craft-none podman ps -a --format '{{.Names}}'
 lacks craft-no-container '^cck3$' "$out/craft-none.out"
-run ck-clean podman rm -f -t 2 cck cck2
-exits ck-clean 0
+
+# The restored copy has the secret of the first, so it stays until both are
+# gone.
+ask ck-remove containers remove cck --force --json
+did ck-remove
+ask ck-restart containers restart cck2 --json
+did ck-restart
+run ck-secret podman exec cck2 printenv KEEP
+check ck-secret-kept '^kept$' "$out/ck-secret.out"
+ask ck-remove2 containers remove cck2 --force --json
+did ck-remove2
+run ck-secrets podman secret ls --format '{{.Name}}'
+lacks ck-secret-gone '^cck-KEEP$' "$out/ck-secrets.out"
+run craft-clean podman secret rm other
+exits craft-clean 0
 "#;
 
 /// The steps on root's store and on a service's, as alice through elevate,

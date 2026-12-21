@@ -509,10 +509,14 @@ pub fn new(operands: &[String]) -> Result<i32, Fail> {
 }
 
 /// Writes `text` to a new service file at `path`, mode 644, never over a
-/// file that is there.
+/// file that is there. A write that fails leaves no part of one, which
+/// Spark would read.
 pub(crate) fn write_new(path: &Path, text: &str) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o644).open(path)?;
-    file.write_all(text.as_bytes())
+    file.write_all(text.as_bytes()).inspect_err(|_| {
+        // The write's failure is what is told, whether or not this works.
+        let _ = fs::remove_file(path);
+    })
 }
 
 /// What becomes of an edited copy that reads.

@@ -161,6 +161,27 @@ impl Podman {
         command
     }
 
+    /// Whether the store has a `kind`, `container` or `volume`, that `name`
+    /// names.
+    ///
+    /// # Errors
+    ///
+    /// CTR-114 if Podman does not say.
+    pub fn has(&self, kind: &str, name: &str) -> Result<bool, Fail> {
+        let status = self
+            .command(&[kind, "exists", name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| fail(format!("cannot run Podman: {error} (CTR-114)")))?;
+        match status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(fail(format!("Podman does not say if there is a {kind} {name} (CTR-114)"))),
+        }
+    }
+
     /// Runs Podman with `args`, `input` on its standard input, and gives
     /// its standard output.
     ///

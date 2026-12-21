@@ -14,6 +14,7 @@
 //! since Podman keeps a source's path and follows it again.
 
 use std::io;
+use std::path::Path;
 
 use sysapi::dir::Dir;
 
@@ -241,7 +242,9 @@ pub fn allowed_source(caller: &Caller, path: &str) -> Result<String, Fail> {
 pub fn source_rule(caller: &Caller, path: &str) -> Result<String, String> {
     let parts = parts(path)?;
     let clean = joined(&parts);
-    if let Some(why) = layout::refused_place(&clean, caller.home.as_deref()) {
+    let there = |path: &str| Path::new(path).symlink_metadata().is_ok();
+    let refused = layout::refused_place(&clean, caller.home.as_deref());
+    if let Some(why) = refused.or_else(|| layout::refused_volume(&clean, there)) {
         return Err(why);
     }
     let cannot = |at: &str, error: io::Error| match error.raw_os_error() {

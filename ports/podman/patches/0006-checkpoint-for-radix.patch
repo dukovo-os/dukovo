@@ -29,6 +29,13 @@ runs CRIU through runc. What changes:
   and saves it as stopped before it returns, so that the cleanup that
   follows deletes it from the runtime, as it does not for a paused
   container, and the restore leaves no frozen container behind.
+- pkg/checkpoint/places.go: an import forgets the paths of the storage the
+  container was exported from, another machine's or person's: the mounts of
+  the files and named volumes that Podman binds for it, all of those at such
+  a place where upstream takes out the first, the shared memory folder to
+  unmount when it goes, and its pid files. Podman makes each again here.
+  Upstream keeps those of a volume, /etc/passwd, /etc/group and
+  /etc/localtime, whose folders are gone, so the restore failed.
 - pkg/criu/hullstats: a test that go-criu's stats package reads the bytes
   Hull writes as stats-dump and stats-restore (the magics 0x55105940 at 0
   and 0x57093306 at 4, the payload's size at 8, a StatsEntry from 12), and
@@ -195,6 +202,138 @@ index 732b46f..ce7b303 100644
  		if restoreOptions.Pod != "" {
  			mountLabel := ctr.config.MountLabel
  			processLabel := ctr.config.ProcessLabel
+diff --git a/pkg/checkpoint/checkpoint_restore.go b/pkg/checkpoint/checkpoint_restore.go
+index 4f559a3..3749e9e 100644
+--- a/pkg/checkpoint/checkpoint_restore.go
++++ b/pkg/checkpoint/checkpoint_restore.go
+@@ -57,6 +57,8 @@ func CRImportCheckpoint(ctx context.Context, runtime *libpod.Runtime, restoreOpt
+ 		return nil, err
+ 	}
+ 
++	forgetPlaces(ctrConfig, dumpSpec)
++
+ 	if ctrConfig.Pod != "" && restoreOptions.Pod == "" {
+ 		return nil, errors.New("cannot restore pod container without --pod")
+ 	}
+diff --git a/pkg/checkpoint/places.go b/pkg/checkpoint/places.go
+new file mode 100644
+index 0000000..93d0239
+--- /dev/null
++++ b/pkg/checkpoint/places.go
+@@ -0,0 +1,60 @@
++//go:build !remote && (linux || freebsd || radix)
++
++package checkpoint
++
++import (
++	"slices"
++	"strings"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"go.podman.io/podman/v6/libpod"
++)
++
++// ownFiles are the places in a container where Podman binds files that it
++// makes for it, and makes again when it restores it.
++var ownFiles = []string{
++	"/dev/shm",
++	"/etc/hostname",
++	"/etc/hosts",
++	"/etc/resolv.conf",
++	"/run/.containerenv",
++	"/run/secrets",
++	"/var/run/.containerenv",
++	"/var/run/secrets",
++}
++
++// sharedFiles are the places where it binds a file of its own only for some
++// containers, by the file's name in the container's folder. A person may bind
++// a file of theirs there instead.
++var sharedFiles = map[string]string{
++	"/etc/group":     "group",
++	"/etc/localtime": "localtime",
++	"/etc/passwd":    "passwd",
++}
++
++// forgetPlaces takes out of an exported container what Podman makes for it
++// again when it restores it, whose paths are those of the storage that it was
++// exported from, here or on another machine: the mounts of Podman's own files
++// and of the named volumes, the folder of its shared memory, which Podman
++// unmounts when the container goes, and its pid files.
++func forgetPlaces(config *libpod.ContainerConfig, ctrSpec *spec.Spec) {
++	made := func(path, name string) bool {
++		return strings.HasSuffix(path, "/overlay-containers/"+config.ID+"/userdata/"+name)
++	}
++	ctrSpec.Mounts = slices.DeleteFunc(ctrSpec.Mounts, func(mount spec.Mount) bool {
++		at := mount.Destination
++		if name, ok := sharedFiles[at]; ok && made(mount.Source, name) {
++			return true
++		}
++		return slices.Contains(ownFiles, at) || slices.ContainsFunc(config.NamedVolumes, func(volume *libpod.ContainerNamedVolume) bool {
++			return volume.Dest == at
++		})
++	})
++	config.Mounts = nil
++	if made(config.ConmonPidFile, "conmon.pid") {
++		config.ConmonPidFile = ""
++	}
++	if made(config.PidFile, "pidfile") {
++		config.PidFile = ""
++	}
++}
+diff --git a/pkg/checkpoint/places_test.go b/pkg/checkpoint/places_test.go
+new file mode 100644
+index 0000000..4b26ca2
+--- /dev/null
++++ b/pkg/checkpoint/places_test.go
+@@ -0,0 +1,47 @@
++//go:build !remote && (linux || freebsd || radix)
++
++package checkpoint
++
++import (
++	"strings"
++	"testing"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/stretchr/testify/assert"
++	"go.podman.io/podman/v6/libpod"
++)
++
++func TestForgetPlaces(t *testing.T) {
++	id := strings.Repeat("0123456789abcdef", 4)
++	store := "/users/alice/.local/share/containers/storage"
++	made := func(name string) string { return store + "/overlay-containers/" + id + "/userdata/" + name }
++	bind := func(source, destination string) spec.Mount {
++		return spec.Mount{Destination: destination, Type: "bind", Source: source}
++	}
++	config := &libpod.ContainerConfig{ID: id}
++	config.Mounts = []string{made("shm")}
++	config.NamedVolumes = []*libpod.ContainerNamedVolume{{Name: "data", Dest: "/data"}}
++	config.ConmonPidFile = made("conmon.pid")
++	config.PidFile = "/users/alice/web.pid"
++	kept := []spec.Mount{
++		{Destination: "/proc", Type: "proc", Source: "proc"},
++		bind("/users/alice/localtime", "/etc/localtime"),
++		bind(made("passwd"), "/work"),
++		bind(made("group"), "/etc/passwd"),
++	}
++	ctrSpec := &spec.Spec{Mounts: append([]spec.Mount{
++		bind(made("hosts"), "/etc/hosts"),
++		bind("/system/settings", "/etc/hosts"),
++		bind(made("shm"), "/dev/shm"),
++		bind(made("passwd"), "/etc/passwd"),
++		bind(made("group"), "/etc/group"),
++		bind(store+"/volumes/data/_data", "/data"),
++	}, kept...)}
++
++	forgetPlaces(config, ctrSpec)
++
++	assert.Equal(t, kept, ctrSpec.Mounts)
++	assert.Empty(t, config.Mounts)
++	assert.Empty(t, config.ConmonPidFile)
++	assert.Equal(t, "/users/alice/web.pid", config.PidFile, "a file the person named")
++}
 diff --git a/pkg/criu/criu_radix.go b/pkg/criu/criu_radix.go
 new file mode 100644
 index 0000000..03e82f6

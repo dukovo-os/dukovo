@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sysapi::poll::{PollFd, poll};
+use sysapi::signal::{self, Caught};
 
 use super::logs::{self, Line, Stream};
 use super::output;
@@ -35,6 +36,9 @@ const STATE_EVERY: Duration = Duration::from_secs(1);
 
 /// How long the last lines of a stopped container's log are waited for.
 const LAST_LINES: Duration = Duration::from_secs(2);
+
+/// A signal that asks for the end of the follow.
+static STOP: Caught = Caught::new();
 
 /// What a follow shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,19 +214,26 @@ fn emit_stats(podman: &Podman, container: Option<&str>) -> Result<bool, Fail> {
     emit(&Event::Stats { at, rows: &rows })
 }
 
-/// `containers follow`.
+/// `containers follow`: until the container ends, the reader of its lines is
+/// gone, or a signal asks for its end.
 pub fn follow(podman: &Podman, asked: &Follow) -> Result<(), Fail> {
     let container = asked.container.as_deref();
     // A container that is not there fails before anything is printed.
     let found = container.map(|name| read::inspect_one(podman, name)).transpose()?;
     let running = found.is_none_or(|found| goes_on(&found.state.status));
+    // A signal that ended this program would leave its Podmans, of
+    // which one waits for as long as the container runs.
+    for number in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+        signal::catch(number, &STOP, 0)
+            .map_err(|error| fail(format!("cannot catch signal {number}: {error}")))?;
+    }
     let mut tail = match (container, asked.logs) {
         (Some(name), Some(count)) => Some(Tail::start(podman, name, count)?),
         _ => None,
     };
     let mut watch = container.map(|container| Watch { podman, container, waiting: None });
     let mut next_stats = Instant::now();
-    while !reader_gone() {
+    while !reader_gone() && !STOP.is_set() {
         if asked.stats && running && Instant::now() >= next_stats {
             match emit_stats(podman, container) {
                 Ok(true) => {}

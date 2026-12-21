@@ -10,24 +10,23 @@
 //! and `spec.dump` describe. So Podman is only given paths in the caller's
 //! own folder, mode 0700, reached from `/` with no link at any part, which
 //! no other account can change. A file Podman writes gets its name with
-//! `linkat`, which never replaces one, and a file to restore is copied
-//! through its descriptor into the work folder before it is checked, so
-//! that what was checked is what Podman reads.
+//! `linkat`, which never replaces one. A file to restore is written anew
+//! into the work folder from what was read of it ([`archive`]), so that
+//! what is checked ([`dumps`]) is what Podman reads.
 
+use std::collections::BTreeMap;
 use std::fs::{File, Permissions};
-use std::io::{self, BufReader, Read};
-use std::os::unix::ffi::OsStrExt;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use sysapi::dir::Dir;
 
+use super::dumps::Allowed;
 use super::podman::Podman;
 use super::rules::{self, Caller};
-use crate::hull::image::compress;
-use crate::hull::image::tar::{self, Archive};
-use crate::hull::plan::DEFAULT_DEVICES;
+use super::{archive, dumps, resources};
 use crate::util::{self, Fail, fail};
 
 /// A person's checkpoints folder, in their home folder.
@@ -46,18 +45,6 @@ const STAMP: &str = "%Y%m%d-%H%M%S";
 
 /// How many names a second apart a checkpoint tries when one is taken.
 const NAME_TRIES: u32 = 3;
-
-/// The most bytes of `config.dump` or `spec.dump` read: Podman writes a
-/// few tens of thousands.
-const DUMP_MAX: u64 = 16 << 20;
-
-/// The ids beside their own that a person's containers have (ADR 0641):
-/// 65536 from 100000, as the containers/storage patch for Radix gives.
-const SUBORDINATE: (u64, u64) = (100_000, 65_536);
-
-/// The fields of a container's configuration that name another container
-/// whose namespace it shares.
-const SHARED_SUFFIX: &str = "NsCtr";
 
 /// A CTR-111 failure.
 fn refused(why: impl std::fmt::Display) -> Fail {
@@ -256,7 +243,8 @@ fn name_in<'a>(folder: &str, file: &'a str) -> Result<&'a str, Fail> {
 
 /// Restores a container from the checkpoint file `file` in the caller's
 /// checkpoints folder, under the name `name` if one is given, once its
-/// dumps pass [`refusal`].
+/// dumps pass [`dumps::check`]. A restore that fails takes away the
+/// container and the volumes it made.
 ///
 /// # Errors
 ///
@@ -273,26 +261,25 @@ pub fn restore(
     }
     let folder = Folder::of(caller)?;
     let entry = name_in(&folder.path, file)?;
-    let mut source = own_file(&folder.dir, entry, caller.uid, file)?;
-    let work = WorkFile::new(&folder, format!("restore-{}.tar.gz", std::process::id()))?;
+    let source = own_file(&folder.dir, entry, caller.uid, file)?;
+    let work = WorkFile::new(&folder, format!("restore-{}.tar", std::process::id()))?;
     let path = work.path();
-    let mut copy = File::from(
-        folder
-            .work
-            .create_new(&work.name, 0o600)
-            .map_err(|error| refused(trouble(&path, &error)))?,
-    );
-    io::copy(&mut source, &mut copy).map_err(|error| refused(trouble(&path, &error)))?;
-    drop(copy);
-    let copied = own_file(&folder.work, &work.name, caller.uid, &path)?;
+    let copy = folder.work.create_new(&work.name, 0o600);
+    let copy = File::from(copy.map_err(|error| refused(trouble(&path, &error)))?);
     let not_restored = |why: String| refused(format!("{file} is not restored: {why}"));
-    let (config, spec) = read_dumps(copied).map_err(not_restored)?;
-    let store = store_folders(podman)?;
-    let own = (!caller.is_root()).then(|| (caller.uid, sysapi::process::gid()));
-    let source_rule = |path: &str| rules::source_rule(caller, path);
-    if let Some(why) = refusal(&config, &spec, &store, own, &source_rule) {
-        return Err(not_restored(why));
-    }
+    let read = archive::copy(source, copy).map_err(not_restored)?;
+    let config = &read.config;
+    let secrets = match &config["secret_env"] {
+        Value::Null => BTreeMap::new(),
+        _ => resources::secret_ids(podman)?,
+    };
+    let allowed = Allowed {
+        own: (!caller.is_root()).then(|| (caller.uid, sysapi::process::gid())),
+        source: &|path| rules::source_rule(caller, path),
+        secrets: &secrets,
+    };
+    dumps::check(&read, &allowed).map_err(not_restored)?;
+    let new = New::of(podman, name.or(config["name"].as_str()), &config["namedVolumes"])?;
     let mut args = vec!["container", "restore", "--import", &path];
     if let Some(name) = name {
         args.extend(["--name", name]);
@@ -300,180 +287,54 @@ pub fn restore(
     if tcp_established {
         args.push("--tcp-established");
     }
-    podman.output(&args)?;
-    Ok(())
+    podman.output(&args).map(drop).inspect_err(|_| new.remove(podman))
 }
 
-/// The folders of the caller's store that Podman binds into a container
-/// itself: its graph root, run root and volumes, as `podman info` gives.
-fn store_folders(podman: &Podman) -> Result<Vec<String>, Fail> {
-    let info = podman.output(&["info", "--format", "json"])?;
-    let info: Value = serde_json::from_slice(&info)
-        .map_err(|error| fail(format!("Podman's info is not JSON: {error} (CTR-114)")))?;
-    let store = &info["store"];
-    Ok(["graphRoot", "runRoot", "volumePath"]
-        .iter()
-        .filter_map(|key| store[key].as_str().and_then(rules::clean_path))
-        .collect())
+/// What a restore makes in the caller's store.
+struct New<'a> {
+    container: Option<&'a str>,
+    volumes: Vec<&'a str>,
 }
 
-/// An archive entry's name as Go's `filepath.Clean` makes it, which
-/// Podman's unpacking goes by, but with no leading `/`.
-fn clean_entry(name: &[u8]) -> String {
-    let mut parts: Vec<&[u8]> = Vec::new();
-    for part in name.split(|&b| b == b'/') {
-        match part {
-            b"" | b"." => {}
-            b".." if parts.last().is_some_and(|last| *last != b"..") => {
-                parts.pop();
-            }
-            part => parts.push(part),
+impl<'a> New<'a> {
+    /// The container `container` and the volumes that `named`, the file's
+    /// `namedVolumes`, names, but for what the store has already: Podman
+    /// then refuses the file, and what is there stays.
+    fn of(podman: &Podman, container: Option<&'a str>, named: &'a Value) -> Result<New<'a>, Fail> {
+        let is_new = |kind: &str, name: &&str| podman.has(kind, name).map(|has| !has);
+        let mut new = New { container: None, volumes: Vec::new() };
+        if let Some(name) = container
+            && is_new("container", &name)?
+        {
+            new.container = Some(name);
         }
-    }
-    String::from_utf8_lossy(&parts.join(&b'/')).into_owned()
-}
-
-/// The `config.dump` and `spec.dump` of a checkpoint archive read from
-/// `input`, gzip, zstd or plain: each a regular file, named once.
-///
-/// # Errors
-///
-/// What makes the archive unfit, as words that follow "is not restored:".
-fn read_dumps(input: impl Read) -> Result<(Value, Value), String> {
-    let unreadable = |error: io::Error| format!("it cannot be read as a checkpoint: {error}");
-    let mut input = BufReader::new(input);
-    let how = compress::sniff(&mut input).map_err(unreadable)?;
-    let mut archive = Archive::new(compress::reader(input, how).map_err(unreadable)?);
-    let (mut config, mut spec) = (None, None);
-    while let Some(header) = archive.next_header().map_err(unreadable)? {
-        let name = clean_entry(header.name.as_bytes());
-        let slot = match name.as_str() {
-            "config.dump" => &mut config,
-            "spec.dump" => &mut spec,
-            _ => continue,
-        };
-        if slot.is_some() {
-            return Err(format!("it holds {name} twice"));
-        }
-        if !matches!(header.kind, tar::TYPE_FILE | tar::TYPE_FILE_OLD) {
-            return Err(format!("its {name} is not a regular file"));
-        }
-        if header.size > DUMP_MAX {
-            return Err(format!("its {name} is larger than {DUMP_MAX} bytes"));
-        }
-        let mut bytes = Vec::new();
-        archive.copy_body(&mut bytes).map_err(unreadable)?;
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("its {name} is not JSON: {error}"))?;
-        *slot = Some(value);
-    }
-    match (config, spec) {
-        (Some(config), Some(spec)) => Ok((config, spec)),
-        _ => Err("it has no config.dump and spec.dump: it is no checkpoint file".into()),
-    }
-}
-
-/// Whether `path` is one of `folders` or beneath one.
-fn within(folders: &[String], path: &str) -> bool {
-    folders.iter().any(|folder| {
-        path == folder
-            || path.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))
-    })
-}
-
-/// The rule a checkpoint's dumps break, as words that follow "is not
-/// restored:", or `None` when a container restored from them is one
-/// containers(1) could have made:
-///
-/// - not `--privileged`, in `config.dump`;
-/// - sharing no other container's namespace, in `config.dump`, nor
-///   joining another process's, in `spec.dump`;
-/// - each bind mount in `spec.dump` from a folder of the caller's store
-///   (`store`), which Podman makes, or one `source_rule` takes: the folder
-///   rule of `run`;
-/// - no device beyond [`DEFAULT_DEVICES`];
-/// - for a person (`own`, their user and group), a user map onto their own
-///   ids and the 65536 of their containers alone.
-///
-/// Podman makes a restored container's specification from `spec.dump`,
-/// not from the copy in `config.dump`, so the mounts, devices and maps
-/// are read there.
-fn refusal(
-    config: &Value,
-    spec: &Value,
-    store: &[String],
-    own: Option<(u32, u32)>,
-    source_rule: &dyn Fn(&str) -> Result<String, String>,
-) -> Option<String> {
-    if config["privileged"].as_bool() == Some(true) {
-        return Some("it was made with --privileged".into());
-    }
-    if let Some(fields) = config.as_object() {
-        for (field, value) in fields {
-            if let Some(kind) = field.strip_suffix(SHARED_SUFFIX)
-                && value.as_str().is_some_and(|other| !other.is_empty())
-            {
-                return Some(format!("it shares the {kind} namespace of another container"));
+        let volumes = named.as_array().into_iter().flatten();
+        for name in volumes.filter_map(|volume| volume["volumeName"].as_str()) {
+            if is_new("volume", &name)? {
+                new.volumes.push(name);
             }
         }
+        Ok(new)
     }
-    for mount in spec["mounts"].as_array().into_iter().flatten() {
-        let options = mount["options"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        let binds = options.into_iter().any(|option| option == "bind" || option == "rbind");
-        if !binds && mount["type"].as_str() != Some("bind") {
-            continue;
+
+    /// Takes them away after a failure, which is what is told whether or
+    /// not this works. Each is looked for first: `rm` takes a name's start
+    /// for the name, which another may have.
+    fn remove(&self, podman: &Podman) {
+        let is_there = |kind: &str, name: &str| podman.has(kind, name).unwrap_or(false);
+        if let Some(name) = self.container.filter(|name| is_there("container", name)) {
+            let _ = podman.output(&["container", "rm", "--force", name]);
         }
-        let at = mount["destination"].as_str().unwrap_or("?");
-        let Some(source) = mount["source"].as_str() else {
-            return Some(format!("its bind mount at {at} has no source"));
-        };
-        if rules::clean_path(source).as_deref() == Some(source) && within(store, source) {
-            continue;
-        }
-        if let Err(why) = source_rule(source) {
-            return Some(format!("its mount at {at}: {why}"));
+        for name in self.volumes.iter().filter(|name| is_there("volume", name)) {
+            let _ = podman.output(&["volume", "rm", name]);
         }
     }
-    let linux = &spec["linux"];
-    for device in linux["devices"].as_array().into_iter().flatten() {
-        let path = device["path"].as_str().unwrap_or("?");
-        let default =
-            path.strip_prefix("/dev/").is_some_and(|name| DEFAULT_DEVICES.contains(&name));
-        if !default {
-            return Some(format!("it was made with the added device {path}"));
-        }
-    }
-    for namespace in linux["namespaces"].as_array().into_iter().flatten() {
-        if let Some(path) = namespace["path"].as_str().filter(|path| !path.is_empty()) {
-            let kind = namespace["type"].as_str().unwrap_or("?");
-            return Some(format!("it joins the {kind} namespace at {path}"));
-        }
-    }
-    let (user, group) = own?;
-    for (field, id) in [("uidMappings", user), ("gidMappings", group)] {
-        for range in linux[field].as_array().into_iter().flatten() {
-            let first = range["hostID"].as_u64().unwrap_or(u64::MAX);
-            let size = range["size"].as_u64().unwrap_or(0);
-            let last = first.saturating_add(size.max(1) - 1);
-            let (start, count) = SUBORDINATE;
-            let own_id = first == u64::from(id) && size == 1;
-            let subordinate = first >= start && last < start + count;
-            if !own_id && !subordinate {
-                return Some(format!(
-                    "its user map gives ids {first} to {last}, which are not the caller's"
-                ));
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Write;
     use std::os::unix::fs::MetadataExt;
-
-    use serde_json::json;
 
     use super::*;
 
@@ -568,188 +429,5 @@ mod tests {
         drop(work);
         assert!(folder.work.stat_at("stale").unwrap().is_none());
         std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    /// A tar archive of `entries`, each a name, a type and bytes.
-    fn archive(entries: &[(&str, u8, &[u8])]) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (name, kind, bytes) in entries {
-            let mut header = [0u8; 512];
-            header[..name.len()].copy_from_slice(name.as_bytes());
-            header[100..107].copy_from_slice(b"0000600");
-            header[108..115].copy_from_slice(b"0000000");
-            header[116..123].copy_from_slice(b"0000000");
-            header[124..135].copy_from_slice(format!("{:011o}", bytes.len()).as_bytes());
-            header[136..147].copy_from_slice(b"00000000000");
-            header[156] = *kind;
-            header[257..263].copy_from_slice(b"ustar\0");
-            header[263..265].copy_from_slice(b"00");
-            header[148..156].copy_from_slice(b"        ");
-            let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
-            header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
-            out.extend_from_slice(&header);
-            out.extend_from_slice(bytes);
-            out.resize(out.len().div_ceil(512) * 512, 0);
-        }
-        out.resize(out.len() + 1024, 0);
-        out
-    }
-
-    #[test]
-    fn the_dumps_are_read_once_each_as_regular_files() {
-        let (config, spec) =
-            (br#"{"privileged": false}"#.as_slice(), br#"{"mounts": []}"#.as_slice());
-        let good = archive(&[
-            ("./config.dump", b'0', config),
-            ("checkpoint/pages-1.img", b'0', b"pages"),
-            ("spec.dump", b'0', spec),
-        ]);
-        let (read_config, read_spec) = read_dumps(good.as_slice()).unwrap();
-        assert_eq!(
-            (read_config["privileged"].as_bool(), read_spec["mounts"].is_array()),
-            (Some(false), true)
-        );
-        for (entries, why) in [
-            (
-                vec![
-                    ("config.dump", b'0', config),
-                    ("spec.dump", b'0', spec),
-                    ("x/../spec.dump", b'0', spec),
-                ],
-                "holds spec.dump twice",
-            ),
-            (
-                vec![("config.dump", b'0', config), ("spec.dump", b'2', b"".as_slice())],
-                "not a regular file",
-            ),
-            (
-                vec![("config.dump", b'0', config), ("/spec.dump", b'5', b"".as_slice())],
-                "not a regular file",
-            ),
-            (vec![("config.dump", b'0', config)], "no checkpoint file"),
-            (
-                vec![("config.dump", b'0', b"{".as_slice()), ("spec.dump", b'0', spec)],
-                "is not JSON",
-            ),
-        ] {
-            let refused = read_dumps(archive(&entries).as_slice()).unwrap_err();
-            assert!(refused.contains(why), "{refused}");
-        }
-        assert_eq!(clean_entry(b"../config.dump"), "../config.dump");
-        assert_eq!(clean_entry(b"a/./b/../../spec.dump"), "spec.dump");
-    }
-
-    #[test]
-    fn a_gzip_checkpoint_is_read_too() {
-        let plain = archive(&[("config.dump", b'0', b"{}"), ("spec.dump", b'0', b"{}")]);
-        let mut gzip = Vec::new();
-        let mut encoder = miniz_oxide::deflate::compress_to_vec(&plain, 6);
-        gzip.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]);
-        gzip.append(&mut encoder);
-        let crc = crc32(&plain);
-        gzip.extend_from_slice(&crc.to_le_bytes());
-        gzip.extend_from_slice(&(plain.len() as u32).to_le_bytes());
-        assert!(read_dumps(gzip.as_slice()).is_ok());
-    }
-
-    fn crc32(bytes: &[u8]) -> u32 {
-        let mut crc = !0u32;
-        for &byte in bytes {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
-            }
-        }
-        !crc
-    }
-
-    const STORE: &[&str] =
-        &["/users/alice/.local/share/containers/storage", "/system/live/authd/run/1000/containers"];
-
-    fn check(config: &Value, spec: &Value, own: Option<(u32, u32)>) -> Option<String> {
-        let store: Vec<String> = STORE.iter().map(ToString::to_string).collect();
-        let rule = |path: &str| match rules::clean_path(path) {
-            Some(clean) if clean.starts_with("/users/alice/") => Ok(clean),
-            _ => Err(format!("{path} is in /system, the system's own")),
-        };
-        refusal(config, spec, &store, own, &rule)
-    }
-
-    #[test]
-    fn a_checkpoint_podman_made_for_a_person_is_restored() {
-        let spec = json!({
-            "mounts": [
-                {"destination": "/proc", "type": "proc", "source": "proc"},
-                {"destination": "/etc/hosts", "type": "bind", "source": format!("{}/overlay-containers/a/userdata/hosts", STORE[1]), "options": ["bind"]},
-                {"destination": "/data", "type": "bind", "source": "/users/alice/data", "options": ["rbind"]},
-                {"destination": "/v", "source": format!("{}/volumes/v/_data", STORE[0]), "options": ["rbind"]},
-            ],
-            "linux": {
-                "devices": [{"path": "/dev/null"}, {"path": "/dev/ptmx"}],
-                "namespaces": [{"type": "network"}, {"type": "mount", "path": ""}],
-                "uidMappings": [{"containerID": 0, "hostID": 1000, "size": 1}, {"containerID": 1, "hostID": 100000, "size": 65536}],
-                "gidMappings": [{"containerID": 0, "hostID": 1000, "size": 1}, {"containerID": 1, "hostID": 100000, "size": 65536}],
-            },
-        });
-        let config = json!({"privileged": false, "netNsCtr": "", "userVolumes": ["/data"]});
-        assert_eq!(check(&config, &spec, Some((1000, 1000))), None);
-    }
-
-    #[test]
-    fn a_crafted_checkpoint_is_refused() {
-        let plain = json!({"privileged": false});
-        for (config, spec, why) in [
-            (json!({"privileged": true}), json!({}), "--privileged"),
-            (json!({"netNsCtr": "0123abc"}), json!({}), "shares the net namespace"),
-            (
-                plain.clone(),
-                json!({"mounts": [{"destination": "/mnt/settings", "type": "bind", "source": "/system/settings", "options": ["rbind"]}]}),
-                "its mount at /mnt/settings: /system/settings is in /system",
-            ),
-            (
-                plain.clone(),
-                json!({"mounts": [{"destination": "/x", "type": "none", "source": format!("{}/../../../system", STORE[0]), "options": ["bind"]}]}),
-                "its mount at /x",
-            ),
-            (
-                plain.clone(),
-                json!({"mounts": [{"destination": "/x", "type": "bind"}]}),
-                "has no source",
-            ),
-            (
-                plain.clone(),
-                json!({"linux": {"devices": [{"path": "/dev/fuse"}]}}),
-                "added device /dev/fuse",
-            ),
-            (
-                plain.clone(),
-                json!({"linux": {"namespaces": [{"type": "network", "path": "/processes/1/ns/net"}]}}),
-                "joins the network namespace at /processes/1/ns/net",
-            ),
-            (
-                plain.clone(),
-                json!({"linux": {"uidMappings": [{"containerID": 0, "hostID": 0, "size": 1}]}}),
-                "ids 0 to 0",
-            ),
-            (
-                plain.clone(),
-                json!({"linux": {"gidMappings": [{"containerID": 1, "hostID": 100000, "size": 65537}]}}),
-                "ids 100000 to 165536",
-            ),
-            (
-                plain.clone(),
-                json!({"linux": {"uidMappings": [{"containerID": 0, "hostID": 1000, "size": 2}]}}),
-                "ids 1000 to 1001",
-            ),
-        ] {
-            let refused = check(&config, &spec, Some((1000, 1000))).unwrap_or_default();
-            assert!(refused.contains(why), "{why}: {refused}");
-        }
-    }
-
-    #[test]
-    fn roots_maps_are_its_own() {
-        let spec = json!({"linux": {"uidMappings": [{"containerID": 0, "hostID": 0, "size": 4294967295u64}]}});
-        assert_eq!(check(&json!({}), &spec, None), None);
     }
 }

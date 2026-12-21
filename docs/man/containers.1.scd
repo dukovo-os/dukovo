@@ -217,7 +217,8 @@ NAME\\0VALUE\\0 pairs, byte for byte, with no newline added. Each
 becomes a Podman secret _container_-_VAR_ and an environment variable _VAR_,
 so *run* with a secret needs a *name* (CTR-105). Podman reads a secret at
 every start, so it stays as long as its container does: *remove* removes the
-ones made for the container, also after a *rename*. *secrets* lists their
+ones made for the container, also after a *rename*, but for one that a copy
+restored from its checkpoint has too. *secrets* lists their
 names and containers, never their values.
 
 A *run* that fails, also at the container's start, leaves neither the
@@ -245,10 +246,11 @@ or false. See *hull-network*(8).
 
 A folder given to a container, by *run*, by a restored file or by *service
 add*, is an absolute, cleaned path that exists, reached with no symbolic link
-at any step. It is not _/_, _/users_, _/shared_ or _/shared/services_, and
-nothing under _/system_, _/kernel_, _/devices_, _/processes_,
-_/applications_, _/boot_, _/shared/services/\*_ or another person's
-_/users/_ folder. For root's containers every step is also owned by root or
+at any step. It is not _/_, _/users_, _/shared_, _/shared/services_ or
+_/volumes_, and nothing under _/system_, _/kernel_, _/devices_,
+_/processes_, _/applications_, _/boot_, _/snapshots_, _/shared/services/\*_
+or another person's _/users/_ folder. Nor is it a volume that holds a Dukovo
+system or a disk's snapshots. For root's containers every step is also owned by root or
 the administrator who asked and writable by no one else. A refused folder is
 CTR-110, which names the folder and the rule. *hull*(1) checks a root
 container's folders again at every start.
@@ -266,10 +268,14 @@ _/shared/checkpoints_ for root, and the command prints its path. It holds the
 container's memory, with any passwords in it. The folder is the caller's
 own, mode 0700; containers makes it when it is missing and refuses one that
 is not so (CTR-111). *restore --from-file* takes a regular file of the
-caller's directly in that folder. It refuses a file whose mounts the folder
-rule refuses, one made with *--privileged* or added devices, one that shares
-or joins another namespace, and one with a user map other than the caller's
-(CTR-111).
+caller's directly in that folder. The file must be one that *run* could have
+made for the caller, and anything else in it refuses it (CTR-111): a folder
+the rule above refuses, *--privileged*, added devices or capabilities, hooks,
+a namespace shared with or joined from elsewhere, a user map other than the
+caller's, or a setting that containers does not know. A container with
+secrets is restored only where the same secrets still are, as the file names
+them and does not hold them. A restore that fails leaves neither the
+container nor its volumes behind.
 
 # EXIT STATUS
 

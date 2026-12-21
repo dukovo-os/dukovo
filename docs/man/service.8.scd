@@ -475,8 +475,8 @@ sshd is running, and starts at each boot.
 	override in _settings.d_, and have Spark read the files again. A file
 	that *add* did not write, or that is not a container's, is refused.
 	The service's state folder, which holds its images and volumes, stays;
-	*--forget* removes it too. With *--json* it prints *changed*, *name*
-	and *forgot*.
+	*--forget* removes it too, also when the service was removed earlier.
+	With *--json* it prints *changed*, *name* and *forgot*.
 
 *secret* keeps the secrets a service's file names, such as a database's
 password, which Spark hands it as read-only files (*service.toml*(5),

@@ -715,9 +715,11 @@ every bind source at *create* and at each start (ADR 1156):
 - no part of the path is a symbolic link;
 - every part is owned by root or _NAME_, and writable by neither group nor
   others;
-- the path does not end at _/_, _/users_, _/shared_ or _/shared/services_,
-  nor under _/system_, _/kernel_, _/devices_, _/processes_,
-  _/applications_, _/boot_ or _/shared/services/\*_;
+- the path does not end at _/_, _/users_, _/shared_, _/shared/services_ or
+  _/volumes_, nor under _/system_, _/kernel_, _/devices_, _/processes_,
+  _/applications_, _/boot_, _/snapshots_ or _/shared/services/\*_;
+- it is no volume that holds a Dukovo system, nor under a volume's
+  _@_ subvolumes, such as its snapshots;
 - under _/users/X_, _X_ is _NAME_.
 
 The refusal names the folder and the rule. A root container without the

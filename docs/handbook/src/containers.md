@@ -403,7 +403,8 @@ Compose speaks the Docker API, which Podman answers on a socket from
 `podman system service`, and no service starts it at boot. `podman compose`
 starts it, and so does a connection over SSH (see [Dev
 Containers](#dev-containers)). `podman compose` does it so: if the socket, `$XDG_RUNTIME_DIR/podman/podman.sock`
-(`/system/live/podman/podman.sock` for root), refuses a connection, it
+(`/system/live/podman/podman-alice.sock` for root when alice asks with
+`elevate`), refuses a connection, it
 starts `podman system service --time 120` on it in the background, with its
 output in `service.log` beside the socket, and waits up to 10 seconds. The
 service ends after two minutes with no request, so the next `compose` after
@@ -462,8 +463,11 @@ the command line, and kept as a Podman secret.
 
 `containers checkpoint web --to-file` saves a running container's state to
 `~/checkpoints` (`/shared/checkpoints` for root), and `containers restore
---from-file` starts it again. The file holds the container's memory, with any
-passwords in it, so only you can read it.
+--from-file` starts it again, also on another machine. The file holds the
+container's memory, with any passwords in it, so only you can read it. A file
+that asks for more than `containers run` would give you is refused (CTR-111).
+A container with secrets needs the same secrets to be there still, so it is
+restored on the machine it came from.
 
 A root container that you make with `elevate`, with `containers` or `podman`,
 has its folders checked by Hull each time it starts: every part of each path

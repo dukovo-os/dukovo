@@ -245,6 +245,20 @@ fn remove_takes_only_a_file_that_add_wrote() {
     }
     assert_eq!(*stopped.borrow(), ["web", "web"]);
 
+    // What an earlier removal left is still there to forget, and no folder
+    // but one that a container service left.
+    fs::create_dir_all(state.join("storage")).unwrap();
+    assert!(remove_in(&places, "web", false, &stop).is_err());
+    let default = places.defaults.join("web.toml");
+    fs::write(&default, "").unwrap();
+    assert!(remove_in(&places, "web", true, &stop).is_err());
+    fs::remove_file(&default).unwrap();
+    remove_in(&places, "web", true, &stop).unwrap();
+    assert!(!state.exists());
+    fs::create_dir_all(places.states.join("alerts")).unwrap();
+    assert!(remove_in(&places, "alerts", true, &stop).is_err());
+    assert!(places.states.join("alerts").exists());
+
     // A service that does not stop keeps its file.
     fs::write(places.file("web"), &ours).unwrap();
     let busy = |_: &str| Err(fail("web goes on stopping".into()));

@@ -561,7 +561,8 @@ Anyone who reads service files reads the environment values in it.
 
 `service remove web` stops the service and removes its file. It removes only
 a file that `service add` made. The service's images and volumes stay;
-`--forget` removes them too. service(8) has the options.
+`--forget` removes them too, also later, once the service is gone. service(8)
+has the options.
 
 ## Commands you know from other Linux servers
 

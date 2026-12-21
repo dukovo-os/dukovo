@@ -182,11 +182,16 @@ pub const BINDS: &str = "io.dukovo.binds";
 
 /// The folders no container is given whole: each holds folders that no
 /// container may be given (ADR 1156).
-const WHOLE: [&str; 4] = ["/", "/users", "/shared", "/shared/services"];
+const WHOLE: [&str; 5] = ["/", "/users", "/shared", "/shared/services", "/volumes"];
 
 /// The system's own folders, nothing beneath which a container is given.
-const SYSTEMS: [&str; 6] =
-    ["/system", "/kernel", "/devices", "/processes", "/applications", "/boot"];
+/// The snapshots hold what the others held, `/system/state` too.
+const SYSTEMS: [&str; 7] =
+    ["/system", "/kernel", "/devices", "/processes", "/applications", "/boot", "/snapshots"];
+
+/// The subvolume of `/system/state`, which tells a system's partition from
+/// another volume (ADR 0137).
+const STATE: &str = "@state";
 
 /// One part of a path as `lstat` sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,13 +207,17 @@ pub struct Step {
 /// Why `path`, absolute and clean, may not be given to a container made
 /// for the person whose home is `home`, or `None` if it may (ADR 1156):
 /// the folders [`WHOLE`] lists, the system's folders and what is beneath
-/// them, the services' own folders, and other people's home folders.
+/// them, a system's subvolumes and a disk's snapshots where the volume is
+/// mounted, the services' own folders, and other people's home folders.
 pub fn refused_place(path: &str, home: Option<&str>) -> Option<String> {
     if WHOLE.contains(&path) {
         return Some(format!("{path} holds folders that no container may be given"));
     }
     if let Some(system) = SYSTEMS.iter().find(|system| path == **system || beneath(path, system)) {
         return Some(format!("{path} is in {system}, the system's own"));
+    }
+    if on_volume(path).is_some_and(|(_, rest)| rest.starts_with('@')) {
+        return Some(format!("{path} is in a subvolume that the system keeps on that disk"));
     }
     if beneath(path, "/shared/services") {
         return Some(format!("{path} is a service's own folder"));
@@ -218,6 +227,21 @@ pub fn refused_place(path: &str, home: Option<&str>) -> Option<String> {
         return Some(format!("{path} is in another person's home folder"));
     }
     None
+}
+
+/// The volume of `path`, a clean path in `/volumes`, and the rest of the
+/// path, empty for the volume itself.
+fn on_volume(path: &str) -> Option<(&str, &str)> {
+    let path = path.strip_prefix("/volumes/")?;
+    Some(path.split_once('/').unwrap_or((path, "")))
+}
+
+/// Why `path`, which [`refused_place`] takes, may not be given whole, or
+/// `None` if it may: it is a volume that holds a system, as `there` tells
+/// of a path in it.
+pub fn refused_volume(path: &str, there: impl Fn(&str) -> bool) -> Option<String> {
+    let (_, rest) = on_volume(path)?;
+    (rest.is_empty() && there(&join(path, STATE))).then(|| format!("{path} holds a Dukovo system"))
 }
 
 /// Why the part `at` of a root container's bind source, as `step` shows
@@ -261,7 +285,8 @@ pub fn check_root_binds(
         if !source.starts_with('/') || clean(source) != source {
             return Err(refused("give a full path with no `.` or `..`".into()));
         }
-        if let Some(why) = refused_place(source, home) {
+        let there = |path: &str| look.step(path).is_some();
+        if let Some(why) = refused_place(source, home).or_else(|| refused_volume(source, there)) {
             return Err(refused(why));
         }
         let mut at = String::from("/");
@@ -828,14 +853,21 @@ mod tests {
             .into_iter()
             .chain(["/kernel/x", "/devices/sda", "/processes/1", "/applications/a", "/boot/efi"])
             .chain(["/shared/services/web", "/users/bob", "/users/bob/web", "/users/alicex"])
+            .chain(["/snapshots", "/snapshots/state/monday/authd", "/volumes"])
+            .chain(["/volumes/sda5/@state/authd", "/volumes/sda5/@snapshots"])
         {
             assert!(refused_place(refused, home).is_some(), "{refused}");
         }
-        for allowed in
-            ["/users/alice", "/users/alice/web", "/shared/projects", "/srv", "/volumes/a"]
+        for allowed in ["/users/alice", "/users/alice/web", "/shared/projects", "/srv"]
+            .into_iter()
+            .chain(["/volumes/USB", "/volumes/USB/photos", "/volumes/USB/x/@y"])
         {
             assert_eq!(refused_place(allowed, home), None, "{allowed}");
+            assert_eq!(refused_volume(allowed, |_| false), None, "{allowed}");
         }
+        let system = |path: &str| path == "/volumes/sda5/@state";
+        assert!(refused_volume("/volumes/sda5", system).is_some());
+        assert_eq!(refused_volume("/volumes/USB", system), None);
         assert!(refused_place("/users/alice", None).is_some());
     }
 

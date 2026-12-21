@@ -3805,6 +3805,12 @@ mod owner_records {
         let maker = inside(&map, 1000, 0);
         assert!(maker.is_maker());
         assert!(!inside(&map, 0, ALL).is_maker() && !inside(&map, 1001, 0).is_maker());
+        // Nor are the person with another group, whose files show that group,
+        // and a caller in a map below, though it stands for the maker.
+        assert!(!InsideWho { group: 1001, ..maker }.is_maker());
+        let own = [(0, 0, 65536)];
+        let below = IdMap::new(ranges(&own), ranges(&own), PERSON, PERSON).unwrap();
+        assert!(!InsideWho { within: Some(&below), ..maker }.is_maker());
         // The default map's maker is the container's root, whose files keep
         // records.
         assert!(!inside(&self::map(), 0, ALL).is_maker());

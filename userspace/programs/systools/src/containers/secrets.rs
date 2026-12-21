@@ -232,7 +232,7 @@ fn made_among(inspected: &[u8], names: &[String]) -> Result<Vec<String>, Fail> {
 }
 
 /// Takes away those of the secrets `names`, a removed container's
-/// ([`super::record::Inspected::own_secrets`]), that [`make`] made. One
+/// ([`super::record::Inspected::unshared_secrets`]), that [`make`] made. One
 /// that is gone already is left out: `podman secret ls` prints no JSON
 /// and no labels, so it gives the IDs, and `secret inspect` the rest.
 ///

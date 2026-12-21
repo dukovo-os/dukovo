@@ -26,6 +26,10 @@ each remove it and start a service, one of them taking the other's socket.
   `$XDG_RUNTIME_DIR/podman/podman.sock` when the socket refuses a
   connection (Podman patch `0008-api-service-on-demand.patch`). The service
   ends after two minutes with no request.
+- **Root's service is one administrator's.** Under `elevate` the socket is
+  `/system/live/podman/podman-NAME.sock`, NAME the administrator, since the
+  service names who asked in the containers it makes and Hull holds their
+  folders to that person's (ADR 1156).
 - **One lock.** The check holds `flock` on
   `$XDG_RUNTIME_DIR/podman/service.lock`
   (`/system/live/podman/service.lock` for root) from before it tries the

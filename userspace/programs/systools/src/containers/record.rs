@@ -358,6 +358,20 @@ impl Inspected {
             .collect()
     }
 
+    /// Those of [`Inspected::own_secrets`] that none of `others`, the
+    /// store's other containers, is given: a copy restored from its
+    /// checkpoint shares them.
+    pub fn unshared_secrets(&self, others: &[Inspected]) -> Vec<String> {
+        let mut own = self.own_secrets();
+        own.retain(|own| {
+            let given = |other: &Inspected| {
+                other.environment_secrets().iter().any(|(secret, _)| secret == own)
+            };
+            !others.iter().any(given)
+        });
+        own
+    }
+
     /// The environment, each variable with its value, `None` for a secret.
     pub fn environment(&self) -> Vec<Variable> {
         let secrets: Vec<&str> =
@@ -537,6 +551,17 @@ pub mod tests {
         assert_eq!(inspected.own_secrets(), ["shop-TOKEN"]);
         inspected.config.create_command[2] = "--name=other".into();
         assert!(inspected.own_secrets().is_empty());
+    }
+
+    #[test]
+    fn a_secret_that_a_restored_copy_has_too_is_not_unshared() {
+        let (removed, mut copy) = (web(), web());
+        assert_eq!(removed.unshared_secrets(&[]), ["shop-TOKEN"]);
+        copy.name = "copy".into();
+        assert!(removed.unshared_secrets(&[copy]).is_empty());
+        let mut other = web();
+        other.config.create_command = vec!["podman".into(), "run".into(), "nginx".into()];
+        assert_eq!(removed.unshared_secrets(&[other]), ["shop-TOKEN"]);
     }
 
     #[test]

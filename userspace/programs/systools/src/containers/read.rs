@@ -73,15 +73,24 @@ fn ids(podman: &Podman) -> Result<(Vec<String>, BTreeMap<String, String>), Fail>
     Ok((rows.into_iter().map(|row| row.id).collect(), pods))
 }
 
-/// Every container as `list` shows it.
-fn every(podman: &Podman) -> Result<Vec<Listed>, Fail> {
+/// Every container, and the pods' names by ID.
+///
+/// # Errors
+///
+/// Podman's failure.
+pub fn inspect_store(podman: &Podman) -> Result<(Vec<Inspected>, BTreeMap<String, String>), Fail> {
     let read = || {
         let (found, pods) = ids(podman)?;
         Ok::<_, Fail>((inspect_all(podman, &found)?, pods))
     };
     // A container removed between the two reads fails the inspect, so
     // both are read once more.
-    let (inspected, pods) = read().or_else(|_| read())?;
+    read().or_else(|_| read())
+}
+
+/// Every container as `list` shows it.
+fn every(podman: &Podman) -> Result<Vec<Listed>, Fail> {
+    let (inspected, pods) = inspect_store(podman)?;
     let machine = machine(podman);
     Ok(inspected.iter().map(|container| container.listed(&pods, machine)).collect())
 }

@@ -8,13 +8,16 @@
 //! The command line is [`cli`]'s; each command is carried out by
 //! [`read`], [`logs`], [`follow`], [`images`], [`resources`] or
 //! [`change`], on the store [`podman`] opens. What a container may be
-//! given is [`rules`]' and [`spec`]'s. When an answer is wrong, run the
+//! given is [`rules`]' and [`spec`]'s, and what a checkpoint file may hold
+//! [`archive`]'s and [`dumps`]'. When an answer is wrong, run the
 //! matching `podman` command; the boot test `containers-cli` covers the
 //! whole command on a real machine.
 
+pub(crate) mod archive;
 pub(crate) mod change;
 pub(crate) mod checkpoint;
 pub(crate) mod cli;
+pub(crate) mod dumps;
 pub(crate) mod errors;
 pub(crate) mod follow;
 pub(crate) mod images;

@@ -57,6 +57,13 @@ impl Places {
     fn file(&self, name: &str) -> PathBuf {
         self.services.join(format!("{name}.toml"))
     }
+
+    /// Whether the state folder of `name` is one that a container service
+    /// left: it holds a Podman store, and no service has the name.
+    fn is_left(&self, name: &str) -> bool {
+        !self.defaults.join(format!("{name}.toml")).exists()
+            && self.states.join(name).join("storage").is_dir()
+    }
 }
 
 /// What `service add` was asked for.
@@ -402,6 +409,10 @@ fn stop(name: &str) -> Result<(), Fail> {
 /// Takes the service `name` that `service add` made out of `places`,
 /// stopping it with `stop` first. Spark reads a file as it starts its
 /// service, so it needs no word of one that is gone.
+///
+/// With `forget`, the state folder goes before the file, so that a removal
+/// that fails halfway can be asked for again. It may also be all that is
+/// left, of a service removed earlier without `forget`.
 fn remove_in(
     places: &Places,
     name: &str,
@@ -410,10 +421,15 @@ fn remove_in(
 ) -> Result<(), Fail> {
     service::check_name(name).map_err(usage)?;
     let path = places.file(name);
-    let text = fs::read_to_string(&path).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => fail(format!("there is no service called {name} (CTR-103)")),
-        _ => util::failed(&path.display(), error),
-    })?;
+    let state = places.states.join(name);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(util::failed(&path.display(), error));
+        }
+        Err(_) if forget && places.is_left(name) => return forget_state(&state),
+        Err(_) => return Err(fail(format!("there is no service called {name} (CTR-103)"))),
+    };
     let container = service::from_toml(&text).is_ok_and(|file| file.container.is_some());
     if !container || !text.lines().any(|line| line == MARK) {
         return Err(fail(format!(
@@ -422,6 +438,9 @@ fn remove_in(
         )));
     }
     stop(name)?;
+    if forget {
+        forget_state(&state)?;
+    }
     let over = places.services.join(service::OVERRIDES).join(format!("{name}.toml"));
     for file in [&path, &over] {
         match fs::remove_file(file) {
@@ -431,11 +450,7 @@ fn remove_in(
             _ => {}
         }
     }
-    servicefiles::forget_good_in(&places.good, name).map_err(fail)?;
-    if forget {
-        forget_state(&places.states.join(name))?;
-    }
-    Ok(())
+    servicefiles::forget_good_in(&places.good, name).map_err(fail)
 }
 
 /// Removes the state folder `state`, if it is there, with its Podman

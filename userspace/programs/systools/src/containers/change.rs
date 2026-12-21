@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::output::{Change, podman_rows};
 use super::podman::{Podman, Store};
-use super::read::inspect_one;
+use super::read::{inspect_one, inspect_store};
 use super::record::{Inspected, PROJECT_LABEL};
 use super::rules::Caller;
 use super::spec::Checked;
@@ -107,7 +107,8 @@ pub fn state(podman: &Podman, verb: Verb, container: &str, json: bool) -> Result
     Change::new(changed).print(json, &said)
 }
 
-/// `containers remove NAME`: the container, and the secrets made for it.
+/// `containers remove NAME`: the container, and the secrets made for it
+/// that no other container is given.
 pub fn remove(
     podman: &Podman,
     container: &str,
@@ -126,7 +127,10 @@ pub fn remove(
     }
     args.push(container);
     podman.output(&args)?;
-    secrets::remove(podman, &before.own_secrets())?;
+    if !before.own_secrets().is_empty() {
+        let (others, _) = inspect_store(podman)?;
+        secrets::remove(podman, &before.unshared_secrets(&others))?;
+    }
     Change::new(true).print(json, &format!("removed {name}"))
 }
 

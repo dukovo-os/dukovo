@@ -65,10 +65,12 @@ machine's own console.
 
 One rule serves `run`'s bind mounts, a restored file's mounts and
 `service add`'s volumes: an absolute, cleaned path that exists, opened part
-by part with no link followed; not `/`, `/users`, `/shared` or
-`/shared/services`, nor under `/system`, `/kernel`, `/devices`,
-`/processes`, `/applications`, `/boot`, `/shared/services/*` or another
-person's `/users/NAME`. For root's containers, every part is also owned by
+by part with no link followed; not `/`, `/users`, `/shared`,
+`/shared/services` or `/volumes`, nor under `/system`, `/kernel`,
+`/devices`, `/processes`, `/applications`, `/boot`, `/snapshots`,
+`/shared/services/*` or another person's `/users/NAME`. Neither is it a
+volume that holds a Dukovo system, nor in a subvolume of one or in a disk's
+snapshots (`/volumes/VOLUME/@NAME`). For root's containers, every part is also owned by
 root or the asking administrator and writable by neither group nor others,
 so that no other account can later put a link in it. A refusal is CTR-110
 and names the folder and the rule.
@@ -102,15 +104,39 @@ never gets a path another account could change. `checkpoint --to-file` has
 Podman export into the work folder `.work` in the checkpoints folder, held
 to the same rule and on the same file system, then links the file into the
 checkpoints folder as `NAME-YYYYMMDD-HHMMSS.tar.gz` (UTC) with `linkat`,
-which never replaces a name, mode 0600. `restore --from-file` takes a
-regular file of the caller's directly in that folder, copies it through its
-descriptor into the work folder, and checks the copy's `config.dump` and
-`spec.dump`, each a regular file named once: a bind mount the folder rule
-refuses (Podman's own, from the store's folders, excepted),
-`--privileged`, an added device, a namespace shared with another container
-or joined by path, or a person's user map onto ids other than their own and
-their containers' 65536 is CTR-111. Podman makes the restored container's
-specification from `spec.dump`, so that is where its mounts are read.
+which never replaces a name, mode 0600.
+
+`restore --from-file` takes a regular file of the caller's directly in that
+folder. The file may come from anyone, and Podman takes the restored
+container's configuration and specification from its `config.dump` and
+`spec.dump` and does as root what they say: run a hook, bind a folder, give
+a secret, remove a file. So:
+
+- **Podman gets a file written anew.** `containers` reads the file through
+  its descriptor and writes, into the work folder, only the parts Podman
+  writes in an export, each named once and in plain form, with no link or
+  device outside the root filesystem's part. The two dumps are written from
+  the JSON values that were checked, so no second reading of a repeated key
+  or an odd name can differ from the first.
+- **The dumps are read against lists.** A field in no list refuses the
+  file, also one that differs in case, which Go would take. Of the listed
+  ones, those that reach outside the container must be empty or have a
+  value that `run` could have given.
+- **A file is one that `run` could have made for the caller.** Refused with
+  CTR-111 are hooks, `--privileged`, added capabilities and devices, a
+  namespace shared or joined by path, a mount the folder rule refuses, a
+  mount or volume option that Podman acts on itself, unmasked system paths,
+  a missing system call filter, and a person's user map onto ids other than
+  their own and their containers' 65536.
+- **A secret must be the store's own,** of the same name and ID as when the
+  container was made, so that a file cannot ask for another container's by
+  name. A container with secrets is thus restored where its secrets are.
+- **The store's places are Podman's to give.** Patch
+  `0006-checkpoint-for-radix.patch` forgets the paths of the store that the
+  file came from (the container's own `hosts`, `passwd` and like files, its
+  volumes' folders, its process ID files) and makes them anew.
+
+A restore that fails takes away the container and the volumes it made.
 
 ### Secrets
 
@@ -120,7 +146,9 @@ Podman secret `CONTAINER-VAR`, labelled
 `io.dukovo.containers.for=CONTAINER`, given as an environment variable. A
 `run` that fails removes the container and the secrets it made. `remove
 NAME` removes the secrets made for that container: those its own creating
-command names that carry the label, so that a rename changes nothing.
+command names that carry the label, so that a rename changes nothing, and
+that no other container, such as a copy restored from its checkpoint, is
+given too.
 `secrets --json` lists names and containers, never values.
 
 ## Consequences

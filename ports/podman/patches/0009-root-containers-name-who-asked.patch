@@ -13,19 +13,49 @@ elevate(8) names in SUDO_USER, now says so:
   the bind mounts, a line each. A caller of `create` or `run` that gave
   them itself, as containers(1) does, keeps its own.
 - A restored container's are those of who restores it, whatever the export
-  says, as the export may come from another machine; mounts from Podman's
-  own storage folders are left out.
+  says, as the export may come from another machine.
+- The init program that --init binds is left out when it is the one that
+  Podman is configured with, and no other that a caller names.
+- The API service names the administrator it was started for, so each has a
+  service of their own, at podman-NAME.sock beside root's podman.sock.
 - Podman run by a person, or by root itself, is as before.
 
+diff --git a/cmd/podman/registry/registry.go b/cmd/podman/registry/registry.go
+index c51aef2..6a7c043 100644
+--- a/cmd/podman/registry/registry.go
++++ b/cmd/podman/registry/registry.go
+@@ -99,5 +99,10 @@ func DefaultAPIAddress() string {
+ 		}
+ 		return "unix://" + filepath.Join(xdg, "podman", "podman.sock")
+ 	}
++	// The service names who asked for it in the containers it makes, so each
++	// administrator has one of their own.
++	if asker := util.Asker(); asker != "" {
++		return "unix://" + filepath.Join(filepath.Dir(DefaultRootAPIPath), "podman-"+asker+".sock")
++	}
+ 	return DefaultRootAPIAddress
+ }
 diff --git a/pkg/checkpoint/checkpoint_restore.go b/pkg/checkpoint/checkpoint_restore.go
-index 4f559a3..17d1313 100644
+index 3749e9e..c659efc 100644
 --- a/pkg/checkpoint/checkpoint_restore.go
 +++ b/pkg/checkpoint/checkpoint_restore.go
-@@ -203,6 +203,10 @@ func CRImportCheckpoint(ctx context.Context, runtime *libpod.Runtime, restoreOpt
+@@ -20,6 +20,7 @@ import (
+ 	"go.podman.io/podman/v6/pkg/domain/entities"
+ 	"go.podman.io/podman/v6/pkg/specgen/generate"
+ 	"go.podman.io/podman/v6/pkg/specgenutil"
++	"go.podman.io/podman/v6/pkg/util"
+ )
+ 
+ // Prefixing the checkpoint/restore related functions with 'cr'
+@@ -205,6 +206,14 @@ func CRImportCheckpoint(ctx context.Context, runtime *libpod.Runtime, restoreOpt
  		return nil, err
  	}
  
-+	if err := generate.NameWhoRestored(dumpSpec, generate.Asker(), runtime.GraphRoot(), runtime.RunRoot()); err != nil {
++	rtc, err := runtime.GetConfigNoCopy()
++	if err != nil {
++		return nil, err
++	}
++	if err := generate.NameWhoRestored(dumpSpec, util.Asker(), generate.InitPath(rtc)); err != nil {
 +		return nil, err
 +	}
 +
@@ -34,25 +64,22 @@ index 4f559a3..17d1313 100644
  	if err != nil {
 diff --git a/pkg/specgen/generate/asker.go b/pkg/specgen/generate/asker.go
 new file mode 100644
-index 0000000..7f0cddd
+index 0000000..f6f0cf3
 --- /dev/null
 +++ b/pkg/specgen/generate/asker.go
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,84 @@
 +//go:build !remote && (linux || freebsd || radix)
 +
 +package generate
 +
 +import (
 +	"fmt"
-+	"os"
-+	"path/filepath"
-+	"runtime"
 +	"slices"
 +	"strings"
 +
 +	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"go.podman.io/common/pkg/config"
 +	"go.podman.io/podman/v6/libpod/define"
-+	"go.podman.io/podman/v6/pkg/rootless"
 +)
 +
 +const (
@@ -62,26 +89,16 @@ index 0000000..7f0cddd
 +	bindsAnnotation = "io.dukovo.binds"
 +)
 +
-+// Asker returns the administrator that root's Podman was run for, whom
-+// elevate(8) names in SUDO_USER on Dukovo; "" for a person's Podman, for root
-+// itself, and on other systems.
-+func Asker() string {
-+	asker := os.Getenv("SUDO_USER")
-+	if runtime.GOOS != "radix" || rootless.IsRootless() || asker == "root" {
-+		return ""
-+	}
-+	return asker
-+}
-+
 +// nameWhoAsked says in annotations who a container is made for and which
 +// bind mounts they gave it, unless its maker said so: Hull checks each time
 +// it makes a root container that no other account can change where those lead
-+// (Dukovo's ADR 1156).
-+func nameWhoAsked(annotations map[string]string, asker string, mounts []spec.Mount) error {
++// (Dukovo's ADR 1156). The mount of initPath, the init program that Podman is
++// configured with, is Podman's own.
++func nameWhoAsked(annotations map[string]string, asker, initPath string, mounts []spec.Mount) error {
 +	if asker == "" {
 +		return nil
 +	}
-+	binds, err := bindSources(mounts)
++	binds, err := bindSources(mounts, initPath)
 +	if err != nil {
 +		return err
 +	}
@@ -96,32 +113,35 @@ index 0000000..7f0cddd
 +
 +// NameWhoRestored gives the specification of a container restored from an
 +// export, made on this machine or another, the annotations of nameWhoAsked
-+// for asker, in place of those the export has. The mounts from beneath
-+// folders, Podman's storage, are Podman's own.
-+func NameWhoRestored(ctrSpec *spec.Spec, asker string, folders ...string) error {
-+	if asker == "" {
-+		return nil
-+	}
-+	given := slices.DeleteFunc(slices.Clone(ctrSpec.Mounts), func(mount spec.Mount) bool {
-+		return filepath.Clean(mount.Source) == mount.Source && slices.ContainsFunc(folders, func(folder string) bool {
-+			return folder != "" && strings.HasPrefix(mount.Source, folder+"/")
-+		})
-+	})
++// for asker, in place of those the export has. Podman's own mounts are out of
++// it by then, but for that of initPath.
++func NameWhoRestored(ctrSpec *spec.Spec, asker, initPath string) error {
++	delete(ctrSpec.Annotations, askerAnnotation)
++	delete(ctrSpec.Annotations, bindsAnnotation)
 +	if ctrSpec.Annotations == nil {
 +		ctrSpec.Annotations = make(map[string]string)
 +	}
-+	delete(ctrSpec.Annotations, askerAnnotation)
-+	delete(ctrSpec.Annotations, bindsAnnotation)
-+	return nameWhoAsked(ctrSpec.Annotations, asker, given)
++	return nameWhoAsked(ctrSpec.Annotations, asker, initPath, ctrSpec.Mounts)
++}
++
++// InitPath returns the init program that --init binds into a container, ""
++// if there is none.
++func InitPath(rtc *config.Config) string {
++	path, err := rtc.FindInitBinary()
++	if err != nil {
++		return ""
++	}
++	return path
 +}
 +
 +// bindSources gives the sources of the bind mounts among mounts, a line
-+// each and in order, leaving out the init program that --init binds.
-+func bindSources(mounts []spec.Mount) (string, error) {
++// each and in order, leaving out initPath where --init binds it.
++func bindSources(mounts []spec.Mount, initPath string) (string, error) {
 +	var sources []string
 +	for _, mount := range mounts {
 +		bind := mount.Type == define.TypeBind || slices.Contains(mount.Options, "bind") || slices.Contains(mount.Options, "rbind")
-+		if !bind || mount.Destination == define.ContainerInitPath {
++		own := mount.Destination == define.ContainerInitPath && mount.Source == initPath
++		if !bind || own {
 +			continue
 +		}
 +		if strings.Contains(mount.Source, "\n") {
@@ -134,10 +154,10 @@ index 0000000..7f0cddd
 +}
 diff --git a/pkg/specgen/generate/asker_test.go b/pkg/specgen/generate/asker_test.go
 new file mode 100644
-index 0000000..dfc390a
+index 0000000..7217b0c
 --- /dev/null
 +++ b/pkg/specgen/generate/asker_test.go
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,68 @@
 +//go:build !remote && (linux || freebsd || radix)
 +
 +package generate
@@ -150,20 +170,22 @@ index 0000000..dfc390a
 +	"go.podman.io/podman/v6/libpod/define"
 +)
 +
++const askerInit = "/applications/podman/libexec/catatonit"
++
 +var askerMounts = []spec.Mount{
 +	{Destination: "/work", Type: "bind", Source: "/users/alice/work", Options: []string{"rbind"}},
 +	{Destination: "/data", Type: "none", Source: "/shared/data", Options: []string{"bind", "ro"}},
 +	{Destination: "/again", Type: "bind", Source: "/shared/data"},
 +	{Destination: "/proc", Type: "proc", Source: "proc"},
-+	{Destination: "/etc/hosts", Type: "bind", Source: "/system/live/containers/storage/c/hosts"},
++	{Destination: define.ContainerInitPath, Type: "bind", Source: askerInit},
 +}
 +
 +func TestNameWhoAsked(t *testing.T) {
 +	annotations := map[string]string{"other": "kept"}
-+	assert.NoError(t, nameWhoAsked(annotations, "", askerMounts))
++	assert.NoError(t, nameWhoAsked(annotations, "", askerInit, askerMounts))
 +	assert.Equal(t, map[string]string{"other": "kept"}, annotations, "nobody asked")
 +
-+	assert.NoError(t, nameWhoAsked(annotations, "alice", askerMounts[:4]))
++	assert.NoError(t, nameWhoAsked(annotations, "alice", askerInit, askerMounts))
 +	assert.Equal(t, map[string]string{
 +		"other":         "kept",
 +		askerAnnotation: "alice",
@@ -171,49 +193,84 @@ index 0000000..dfc390a
 +	}, annotations)
 +
 +	given := map[string]string{askerAnnotation: "bob", bindsAnnotation: "/users/bob"}
-+	assert.NoError(t, nameWhoAsked(given, "alice", askerMounts))
++	assert.NoError(t, nameWhoAsked(given, "alice", askerInit, askerMounts))
 +	assert.Equal(t, map[string]string{askerAnnotation: "bob", bindsAnnotation: "/users/bob"}, given, "the maker said so")
 +}
 +
-+func TestNameWhoAskedOfTheInitProgramAndALineBreak(t *testing.T) {
++func TestNameWhoAskedOfAnotherInitProgramAndALineBreak(t *testing.T) {
 +	annotations := map[string]string{}
-+	initProgram := spec.Mount{Destination: define.ContainerInitPath, Type: "bind", Source: "/applications/x/init"}
-+	assert.NoError(t, nameWhoAsked(annotations, "alice", []spec.Mount{initProgram}))
-+	assert.Equal(t, "", annotations[bindsAnnotation])
++	mounts := []spec.Mount{
++		{Destination: define.ContainerInitPath, Type: "bind", Source: "/users/bob/init"},
++		{Destination: "/init", Type: "bind", Source: askerInit},
++	}
++	assert.NoError(t, nameWhoAsked(annotations, "alice", askerInit, mounts))
++	assert.Equal(t, askerInit+"\n/users/bob/init", annotations[bindsAnnotation])
 +
 +	split := spec.Mount{Destination: "/x", Type: "bind", Source: "/users/alice/a\n/users/alice/b"}
-+	assert.ErrorContains(t, nameWhoAsked(map[string]string{}, "alice", []spec.Mount{split}), "line break")
++	assert.ErrorContains(t, nameWhoAsked(map[string]string{}, "alice", askerInit, []spec.Mount{split}), "line break")
 +}
 +
 +func TestNameWhoRestored(t *testing.T) {
 +	restored := &spec.Spec{Mounts: askerMounts, Annotations: map[string]string{askerAnnotation: "carol", bindsAnnotation: ""}}
-+	assert.NoError(t, NameWhoRestored(restored, "", "/system/live/containers/storage"))
-+	assert.Equal(t, "carol", restored.Annotations[askerAnnotation], "nobody asked")
-+
-+	assert.NoError(t, NameWhoRestored(restored, "alice", "", "/system/live/containers/storage"))
++	assert.NoError(t, NameWhoRestored(restored, "alice", askerInit))
 +	assert.Equal(t, map[string]string{
 +		askerAnnotation: "alice",
 +		bindsAnnotation: "/shared/data\n/users/alice/work",
 +	}, restored.Annotations)
 +	assert.Len(t, restored.Mounts, len(askerMounts))
 +
-+	out := "/system/live/containers/storage/../../../../users/bob"
-+	restored.Mounts = []spec.Mount{{Destination: "/x", Type: "bind", Source: out}}
-+	assert.NoError(t, NameWhoRestored(restored, "alice", "/system/live/containers/storage"))
-+	assert.Equal(t, out, restored.Annotations[bindsAnnotation], "a path out of the storage is not Podman's")
++	assert.NoError(t, NameWhoRestored(restored, "", askerInit))
++	assert.Empty(t, restored.Annotations, "nobody asked, whatever the export says")
++
++	restored.Annotations = nil
++	assert.NoError(t, NameWhoRestored(restored, "alice", askerInit))
++	assert.Equal(t, "alice", restored.Annotations[askerAnnotation])
 +}
 diff --git a/pkg/specgen/generate/oci_radix.go b/pkg/specgen/generate/oci_radix.go
-index 3fdb610..2cc91ff 100644
+index 3fdb610..cbd289f 100644
 --- a/pkg/specgen/generate/oci_radix.go
 +++ b/pkg/specgen/generate/oci_radix.go
-@@ -366,6 +366,10 @@ func SpecGenToOCI(_ context.Context, s *specgen.SpecGenerator, rt *libpod.Runtim
+@@ -22,6 +22,7 @@ import (
+ 	"go.podman.io/podman/v6/libpod/define"
+ 	"go.podman.io/podman/v6/pkg/rootless"
+ 	"go.podman.io/podman/v6/pkg/specgen"
++	"go.podman.io/podman/v6/pkg/util"
+ 	"golang.org/x/sys/unix"
+ )
+ 
+@@ -366,6 +367,10 @@ func SpecGenToOCI(_ context.Context, s *specgen.SpecGenerator, rt *libpod.Runtim
  		configSpec.Annotations = make(map[string]string)
  	}
  
-+	if err := nameWhoAsked(configSpec.Annotations, Asker(), mounts); err != nil {
++	if err := nameWhoAsked(configSpec.Annotations, util.Asker(), InitPath(rtc), mounts); err != nil {
 +		return nil, err
 +	}
 +
  	if s.Remove != nil && *s.Remove {
  		configSpec.Annotations[define.InspectAnnotationAutoremove] = define.InspectResponseTrue
  	}
+diff --git a/pkg/util/asker.go b/pkg/util/asker.go
+new file mode 100644
+index 0000000..e2d67c6
+--- /dev/null
++++ b/pkg/util/asker.go
+@@ -0,0 +1,19 @@
++package util
++
++import (
++	"os"
++	"runtime"
++
++	"go.podman.io/podman/v6/pkg/rootless"
++)
++
++// Asker returns the administrator that root's Podman was run for, whom
++// elevate(8) names in SUDO_USER on Dukovo; "" for a person's Podman, for root
++// itself, and on other systems.
++func Asker() string {
++	asker := os.Getenv("SUDO_USER")
++	if runtime.GOOS != "radix" || rootless.IsRootless() || asker == "root" {
++		return ""
++	}
++	return asker
++}
