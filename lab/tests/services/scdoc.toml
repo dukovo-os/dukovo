@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# scdoc from the catalog: the bundle installs from nothing and its
+# program starts on the lab machine's C library, as the version it prints
+# says. It runs by its path, so that no question is asked. It turns a
+# page into roff dated as SOURCE_DATE_EPOCH says, and names the line and
+# column of a page that does not start with its name and section.
+about = "scdoc from the catalog installs and runs: its program prints its version, turns a page into roff dated as SOURCE_DATE_EPOCH says, and says where a page without its name and section goes wrong"
+time = "2m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh site.srht.sircmpwn.scdoc {machine} {machine-port:22}"
+expect = "copied: site.srht.sircmpwn.scdoc"
+# From nothing: a run before may have left it installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge site.srht.sircmpwn.scdoc > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/site.srht.sircmpwn.scdoc.dkv | tail -1'"
+root = true
+expect = "installed site.srht.sircmpwn.scdoc"
+[[step]]
+run = "/applications/scdoc/bin/scdoc -v"
+expect = "scdoc 1.11.5"
+[[step]]
+run = "sh -c 'cd /tmp && echo hello\\(1\\) > hello.1.scd && echo >> hello.1.scd && echo \\# NAME >> hello.1.scd && echo >> hello.1.scd && echo hello - greets >> hello.1.scd && SOURCE_DATE_EPOCH=0 /applications/scdoc/bin/scdoc < hello.1.scd > hello.1 && grep TH hello.1'"
+expect = ".TH \"hello\" \"1\" \"1970\\-01\\-01\""
+[[step]]
+run = "sh -c 'echo x | /applications/scdoc/bin/scdoc 2>&1; echo scdoc $?'"
+expect = ["Error at 2:0: Expected manual section", "scdoc 1"]
+[[step]]
+run = "bundle remove --for-everyone --purge site.srht.sircmpwn.scdoc"
+root = true
+expect = "removed site.srht.sircmpwn.scdoc"

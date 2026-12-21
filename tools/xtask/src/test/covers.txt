@@ -600,7 +600,7 @@ developer-tools ports/shfmt/ ports/git-lfs/ ports/gh/ ports/glab/ ports/go/ port
 developer-tools ports/git/ tools/xtask/src/ports.rs tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs
 developer-tools userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/rdisk.rs
 developer-tools userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
-developer-tools ports/pkgconf/ ports/m4/ ports/make/ ports/gawk/ ports/bison/ ports/flex/
+developer-tools ports/pkgconf/ ports/m4/ ports/make/ ports/gawk/ ports/bison/ ports/flex/ ports/scdoc/
 dhcp kernel/net/ userspace/posix/dhcp.c userspace/programs/systools/src/dhcp.rs
 dhcp userspace/programs/systools/src/dhcp6.rs userspace/programs/systools/src/ip.rs
 dhcp userspace/programs/systools/src/netd.rs userspace/spark/tests/services/dhcp/

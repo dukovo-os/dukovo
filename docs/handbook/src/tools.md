@@ -361,6 +361,30 @@ of the lines, `-w` matches whole words, and `-F` takes the pattern as
 plain text. `-uu` searches the hidden and ignored files too. Searching a
 folder that is not yours, such as a service's, takes `elevate`.
 
+<!-- guide: site.srht.sircmpwn.scdoc -->
+
+## scdoc
+
+scdoc turns a manual page written in its own small syntax, which reads
+much as Markdown does, into the roff that `man` reads: it reads the page
+on its standard input and writes the roff on its standard output. A page
+starts with its name and section, as `hello(1)`; `#` starts a heading,
+and `*bold*` and `_underlined_` mark words. Dukovo's own manual pages
+are written in it.
+
+```
+$ bundle install site.srht.sircmpwn.scdoc
+$ scdoc < hello.1.scd > hello.1
+$ man -l hello.1
+$ SOURCE_DATE_EPOCH=0 scdoc < hello.1.scd > hello.1
+```
+
+A page is dated with the day it is made, or with the day the variable
+`SOURCE_DATE_EPOCH` names, so that a build makes the same page each
+time. An error names the line and column where the page goes wrong.
+`scdoc -v` says its version; there is no `--version`. `man scdoc` tells
+how to run it, and `man 5 scdoc` describes its syntax.
+
 <!-- guide: io.github.mvdan.shfmt -->
 
 ## shfmt
