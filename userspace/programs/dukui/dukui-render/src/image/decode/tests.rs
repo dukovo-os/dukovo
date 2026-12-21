@@ -697,3 +697,24 @@ fn gif_frames_are_clipped_to_the_canvas_and_restore_what_they_covered() {
     // The green frame's area is red again under the blue pixel's frame.
     assert_eq!((pixel(&all[2], 0, 0), pixel(&all[2], 1, 1)), (BLUE, RED));
 }
+
+#[test]
+fn a_gif_frame_claiming_more_than_a_picture_is_refused_from_its_header() {
+    // A 4 by 4 picture whose second frame claims 65,533 by 63,741 pixels:
+    // the decoder would reserve about a gigabyte for it before reading it.
+    let mut out = Vec::new();
+    let mut encoder = gif::Encoder::new(&mut out, 4, 4, &[0, 0, 0, 255, 255, 255]).unwrap();
+    let first = gif::Frame {
+        width: 4,
+        height: 4,
+        buffer: Cow::Owned(vec![0; 16]),
+        ..gif::Frame::default()
+    };
+    encoder.write_frame(&first).unwrap();
+    drop(encoder);
+    assert_eq!(out.pop(), Some(0x3b), "the trailer");
+    let (width, height) = (65_533_u16.to_le_bytes(), 63_741_u16.to_le_bytes());
+    out.extend_from_slice(&[0x2c, 0, 0, 0, 0, width[0], width[1], height[0], height[1], 0]);
+    out.extend_from_slice(&[2, 2, 0x44, 0x01, 0, 0x3b]);
+    assert_eq!(probe(&out).map(|header| (header.width, header.height)), Err(ImageError::TooLarge));
+}

@@ -212,6 +212,20 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     }
     drop(encoder);
     seeds.push(("gif-animated", gif));
+    // A GIF whose second frame claims 65,533 by 63,741 pixels in its own
+    // header, which the decoder reserves room for before it reads it.
+    let mut claims = Vec::new();
+    let encoder = gif::Encoder::new(&mut claims, 4, 4, &[0, 0, 0, 255, 255, 255]);
+    let mut encoder = encoder.expect("a GIF");
+    let frame =
+        gif::Frame { width: 4, height: 4, buffer: vec![0; 16].into(), ..gif::Frame::default() };
+    encoder.write_frame(&frame).expect("a GIF");
+    drop(encoder);
+    claims.pop();
+    let (width, height) = (65_533_u16.to_le_bytes(), 63_741_u16.to_le_bytes());
+    claims.extend_from_slice(&[0x2c, 0, 0, 0, 0, width[0], width[1], height[0], height[1], 0]);
+    claims.extend_from_slice(&[2, 2, 0x44, 0x01, 0, 0x3b]);
+    seeds.push(("gif-frame-claims", claims));
     // An APNG of two frames, the second blended over the first.
     let mut apng = Vec::new();
     let mut encoder = png::Encoder::new(&mut apng, 2, 2);

@@ -155,10 +155,19 @@ pub fn probe(bytes: &[u8]) -> Result<Header, ImageError> {
             options.skip_frame_decoding(true);
             let mut decoder =
                 options.read_info(Cursor::new(bytes)).map_err(|error| gif_error(&error))?;
+            // Only the frames' headers are read: the decoder reserves room
+            // for a frame's compressed data by the size its header claims,
+            // outside the memory limit, so a frame past the still
+            // picture's limit is refused before any of it is read.
             let mut frames = 0;
-            while frames < 2
-                && decoder.read_next_frame().map_err(|error| gif_error(&error))?.is_some()
-            {
+            while frames < 2 {
+                let Some(frame) = decoder.next_frame_info().map_err(|error| gif_error(&error))?
+                else {
+                    break;
+                };
+                if u64::from(frame.width) * u64::from(frame.height) > Limits::PIXELS {
+                    return Err(ImageError::TooLarge);
+                }
                 frames += 1;
             }
             if frames == 0 {
