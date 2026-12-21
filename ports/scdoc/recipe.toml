@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# scdoc (ADR 0086), the manual page generator: it turns a page written in
+# its own small syntax, which reads much as Markdown does, into the roff
+# that man reads. Dukovo's own manual pages are written in it. A bundle
+# of the Dukovo catalog, not of the image (ADR 0370), whose one command is
+# scdoc: it reads a page on its standard input and writes the roff on its
+# standard output, dated as SOURCE_DATE_EPOCH says when that is set. scdoc
+# is Drew DeVault's, under the MIT license. Its command runs with the
+# access of whoever runs it, as command-line tools do.
+name = "scdoc"
+version = "1.11.5"
+summary = "scdoc, the manual page generator"
+license = "MIT"
+homepage = "https://git.sr.ht/~sircmpwn/scdoc"
+depends = ["mlibc"]
+notices = ["COPYING"]
+
+[source]
+git = "https://git.sr.ht/~sircmpwn/scdoc"
+commit = "24be30ef17d5ca0162f11b35258c8fa2413d556a"
+tag = "1.11.5"
+
+[bundle]
+id = "site.srht.sircmpwn.scdoc"
+name = "scdoc"
+commands = ["scdoc"]
+links = ["mlibc"]
