@@ -7,9 +7,9 @@
 //! click pastes; and the names the Undo and Redo items read.
 //!
 //! The input method works on what the window told the platform of the
-//! focused text control, as on windowd: a test that composes with no text
-//! control in focus fails, as the input method would have nothing to
-//! compose into.
+//! focused text control, on the window or the popup it is in, as on
+//! windowd: a test that composes with no text control in focus fails, as
+//! the input method would have nothing to compose into.
 
 use dukui_platform::TextInputEvent;
 
@@ -95,7 +95,13 @@ impl TestApp {
     fn input_method(&mut self, event: TextInputEvent) {
         self.settle();
         let engine = self.engine_mut();
-        let window = engine.window;
+        // The field is told on the window or the surface it is in.
+        let windows = std::iter::once(engine.window).chain(engine.host.surface_windows());
+        let platform = engine.host.platform();
+        let window = windows
+            .into_iter()
+            .find(|window| platform.text_input(*window).is_some())
+            .unwrap_or(engine.window);
         let told = engine.host.platform_mut().push_text_input(window, event);
         assert!(told, "no text control has the focus for the input method to type into");
         self.settle();

@@ -79,6 +79,16 @@ macro_rules! list_options {
                 $builder { list: self.list.empty(element), $($extra: self.$extra),* }
             }
 
+            /// While `loading`, shows `rows` rows of placeholder as the content of
+            /// an empty collection, each a row's height and never more than fill
+            /// the view (section 12). It comes after `.empty(..)`, which it
+            /// replaces while `loading` is true; the screen reader finds one
+            /// "Loading" node.
+            #[must_use]
+            pub fn placeholder_rows(self, loading: bool, rows: usize) -> $builder<T, I, K, S> {
+                $builder { list: self.list.placeholder_rows(loading, rows), $($extra: self.$extra),* }
+            }
+
             /// Groups the items into sections, as a list's `.sections`.
             #[must_use]
             pub fn sections<S2, M, H, E>(self, sections: M, header: H) -> $builder<T, I, K, S2>

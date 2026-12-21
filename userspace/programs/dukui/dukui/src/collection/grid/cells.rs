@@ -15,7 +15,7 @@ use crate::layout::{Point, Size};
 use crate::modifiers::Modifiers;
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 /// A row of a grid list, whose children are its cells.
@@ -46,7 +46,7 @@ impl ElementKind for RowKind {
         "grid_row"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(RowWidget { columns: self.columns })
     }
 }
@@ -55,7 +55,7 @@ struct RowWidget {
     columns: usize,
 }
 
-impl Widget for RowWidget {
+impl AnyWidget for RowWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<RowKind>()
@@ -121,7 +121,7 @@ impl ElementKind for CellKind {
         "grid_cell"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(CellWidget { kind: *self })
     }
 }
@@ -130,7 +130,7 @@ struct CellWidget {
     kind: CellKind,
 }
 
-impl Widget for CellWidget {
+impl AnyWidget for CellWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<CellKind>()

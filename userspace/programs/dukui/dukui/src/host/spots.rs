@@ -10,9 +10,14 @@
 //! which it does only while a magnifier follows the focus or the text
 //! cursor, so an app does nothing for a person who does not magnify. The
 //! text input's tests (`text_input/tests.rs`) check both places.
+//!
+//! A control in a popup or a dialog is told of on that surface, from its
+//! corner and within it, as the input method is told of a field there:
+//! the platform takes a popup's to its toplevel (windowd follows a
+//! toplevel's), and the window the focus left is told it has none.
 
 use dukui_platform::{Platform, Spots};
-use dukui_render::geometry::{Rect, Size};
+use dukui_render::geometry::{Point, Rect, Size};
 
 use super::WindowHost;
 use crate::log;
@@ -27,26 +32,39 @@ impl<P: Platform> WindowHost<P> {
             return;
         }
         let text_size = self.tree.env().text_size;
-        let window = self.tree.area();
-        let shown = |place: Rect| points(place.intersect(&window)?, text_size);
+        let (window, shown_in) = self.focus_area();
+        let corner = shown_in.origin;
+        let local = |place: Rect| {
+            Rect::new(Point::new(place.left() - corner.x, place.top() - corner.y), place.size)
+        };
+        let area = Rect::new(Point::default(), shown_in.size);
+        let shown = |place: Rect| points(local(place).intersect(&area)?, text_size);
         let spots = Spots {
             focus: self.tree.focused_place().and_then(shown),
             caret: self
                 .tree
                 .focused_caret()
-                .and_then(|caret| caret_spot(caret, &window, text_size)),
+                .and_then(|caret| caret_spot(local(caret), &area, text_size)),
         };
-        if spots == self.spots {
+        let (told_in, told) = self.spots;
+        if spots == told && window == told_in {
             return;
         }
-        if let Err(error) = self.platform.set_spots(self.id, &spots) {
+        if window != told_in && told != Spots::default() && self.shows_window(told_in) {
+            self.tell_spots_of(told_in, &Spots::default());
+        }
+        self.tell_spots_of(window, &spots);
+        self.spots = (window, spots);
+    }
+
+    fn tell_spots_of(&mut self, window: dukui_platform::WindowId, spots: &Spots) {
+        if let Err(error) = self.platform.set_spots(window, spots) {
             log::info(format_args!("the magnifier could not be told where the focus is: {error}"));
         }
-        self.spots = spots;
     }
 }
 
-/// `place`, in logical pixels inside the window, in the window's points,
+/// `place`, in logical pixels inside a surface, in the surface's points,
 /// which the person's text size is in: none if it is less than a point
 /// wide or high, as nothing then shows of it.
 fn points(place: Rect, text_size: f64) -> Option<dukui_platform::Rect> {
@@ -66,8 +84,8 @@ fn points(place: Rect, text_size: f64) -> Option<dukui_platform::Rect> {
     })
 }
 
-/// The text cursor `caret`, in logical pixels, in the window's points as
-/// the text input tells them, or none when it lies outside the window. A
+/// The text cursor `caret`, in logical pixels, in its surface's points as
+/// the text input tells them, or none when it lies outside `window`. A
 /// cursor is a line with no width: it shows if a point's width of it
 /// does.
 fn caret_spot(caret: Rect, window: &Rect, text_size: f64) -> Option<dukui_platform::Rect> {

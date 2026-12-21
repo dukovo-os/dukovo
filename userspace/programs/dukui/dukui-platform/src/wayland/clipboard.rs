@@ -105,9 +105,10 @@ impl Told {
     /// The app's windows were sent the event of `serial`: `input` went
     /// down if `pressed`, else up. A copy answers to the last press, a
     /// selection to the last press or release ([`super::primary`]).
-    pub(super) fn note_input(&self, serial: u32, input: Input, pressed: bool) {
+    pub(super) fn note_input(&mut self, serial: u32, input: Input, pressed: bool) {
         if pressed {
             locked(&self.data.shared).serial = Some(serial);
+            self.pressed = Some(serial);
         }
         self.primary.note_input(serial, input, pressed);
     }
@@ -309,11 +310,12 @@ mod tests {
     }
 
     #[test]
-    fn the_serial_of_the_last_press_is_kept_for_the_next_copy() {
-        let told = Told::default();
+    fn the_serial_of_the_last_press_is_kept_for_the_next_copy_and_popup() {
+        let mut told = Told::default();
         assert_eq!(locked(&told.data.shared).serial, None);
         told.note_input(41, Input::Key(30), true);
         told.note_input(42, Input::Key(30), false);
         assert_eq!(locked(&told.data.shared).serial, Some(41));
+        assert_eq!(told.pressed, Some(41));
     }
 }

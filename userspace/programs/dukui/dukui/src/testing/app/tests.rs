@@ -21,7 +21,7 @@ use crate::element::{Act, Element, IntoElement};
 use crate::image::{Alpha, Image};
 use crate::layout::{Arrangement, Length, Vector, arrange, scroll};
 use crate::testing::{Modifiers, Variants};
-use crate::widget::probe::Probe;
+use crate::widget::probe::Tracer;
 use crate::widget::{Event as WidgetEvent, PointerButton, PointerPhase};
 use crate::{Attributes, CommandState, Cx, Text, button, button_row, col, image, text};
 
@@ -224,7 +224,7 @@ fn a_chord_that_names_no_key_fails() {
 
 #[test]
 fn the_pointers_buttons_and_keys_reach_the_widget_under_it() {
-    let probe = Probe { name: "Mark", ..Probe::new(40.0, 30.0) };
+    let probe = Tracer { name: "Mark", ..Tracer::new(40.0, 30.0) };
     let seen = Rc::clone(&probe.seen);
     let mut app = TestApp::showing(Probed(probe));
     app.click_with(Role::Button, "Mark", Modifiers::CTRL | Modifiers::SHIFT);
@@ -252,7 +252,7 @@ fn the_pointers_buttons_and_keys_reach_the_widget_under_it() {
 #[test]
 fn hovering_shows_the_pointer_the_widget_asks_for() {
     let probe =
-        Probe { name: "Mark", cursor: Some(CursorShape::Pointer), ..Probe::new(40.0, 30.0) };
+        Tracer { name: "Mark", cursor: Some(CursorShape::Pointer), ..Tracer::new(40.0, 30.0) };
     let mut app = TestApp::showing(Probed(probe));
     app.hover(Role::Button, "Mark");
     let engine = app.engine();
@@ -260,7 +260,7 @@ fn hovering_shows_the_pointer_the_widget_asks_for() {
 }
 
 /// A window of one probe.
-struct Probed(Probe);
+struct Probed(Tracer);
 
 impl Component for Probed {
     type Command = TallyCommand;
@@ -445,6 +445,47 @@ fn the_look_the_test_sets_reaches_the_window() {
     assert_eq!(app.engine().host.tree().env().scheme, Scheme::HighContrast);
 }
 
+/// A busy bar, whose sweep shows that work goes on, over a placeholder,
+/// whose pulse only decorates the wait.
+struct Waiting;
+
+impl Component for Waiting {
+    type Command = TallyCommand;
+
+    fn view(&self) -> Element<TallyCommand> {
+        col![
+            crate::controls::progress::busy(),
+            text(Text::verbatim("Three notes from Ana")).placeholder_while(true),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, _command: TallyCommand, _cx: &mut Cx<Waiting>) {}
+}
+
+#[test]
+fn reduce_motion_is_one_setting_for_an_app_s_motion_and_dukui_s() {
+    let mut app = TestApp::showing(Waiting);
+    app.settle();
+    // The loops that run, and how many of them are decoration.
+    let running = |app: &mut TestApp| {
+        let loops = app.engine().host.tree().loops();
+        (loops.len(), loops.iter().filter(|motion| !motion.while_reduced).count())
+    };
+    let (all, decoration) = running(&mut app);
+    assert!(all > decoration && decoration > 0, "{all} loops, {decoration} of them decoration");
+    app.set_reduce_motion(true);
+    // What an app's own drawing reads, what DukUI's widgets read, and
+    // which loops run all follow the one setting the window was given.
+    assert!(crate::system::accessibility().reduce_motion());
+    assert!(app.engine().host.tree().env().reduce_motion);
+    assert_eq!(running(&mut app), (all - decoration, 0), "the busy bar sweeps on");
+    app.set_reduce_motion(false);
+    assert!(!crate::system::accessibility().reduce_motion());
+    assert!(!app.engine().host.tree().env().reduce_motion);
+    assert_eq!(running(&mut app), (all, decoration));
+}
+
 #[test]
 fn at_200_percent_text_the_reader_s_places_are_points_and_a_click_lands() {
     let mut app = TestApp::showing(Tally::default());
@@ -595,7 +636,7 @@ fn a_tally_passes_the_accessibility_rules() {
 
 #[test]
 fn an_unnamed_image_and_a_small_control_fail_the_rules() {
-    struct Bad(Probe);
+    struct Bad(Tracer);
 
     impl Component for Bad {
         type Command = TallyCommand;
@@ -612,10 +653,10 @@ fn an_unnamed_image_and_a_small_control_fail_the_rules() {
         fn run(&mut self, _command: TallyCommand, _cx: &mut Cx<Bad>) {}
     }
 
-    let tiny = Probe {
+    let tiny = Tracer {
         name: "Close",
         act: Some(Act::new(Rc::new(TallyCommand::Reset), Route::Own)),
-        ..Probe::new(16.0, 16.0)
+        ..Tracer::new(16.0, 16.0)
     };
     let mut app = TestApp::showing(Bad(tiny));
     let message = panic_of(|| app.check_accessibility());

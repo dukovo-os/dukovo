@@ -16,13 +16,14 @@
 //! on a text control reads the primary selection the same way.
 
 use std::mem;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use dukui_platform::Platform;
 
 use super::WindowHost;
 use crate::Priority;
-use crate::access::Politeness;
+use crate::access::{Action, Politeness};
 use crate::clipboard::{self, ClipboardData, DataKind, PasteError, Reading};
 use crate::log;
 use crate::pool::{self, BlockingKind};
@@ -61,6 +62,40 @@ impl<P: Platform> WindowHost<P> {
                     self.tree.say(words, Politeness::Polite);
                 }
                 Effect::Renamed(text) => self.renamed(serial, text),
+                Effect::Confirmed(yes) => self.answer_confirm(yes),
+                Effect::BarPressed => self.press_bar(),
+                Effect::Standard(standard) => self.surfaces.chosen = Some(standard),
+                Effect::Details(path) => self.details_chosen = Some(path),
+                Effect::FocusChild(index) => {
+                    if let Some(mut path) = self.tree.path_of_serial(serial) {
+                        path.push(index);
+                        self.tree.set_focus(Some(path));
+                        self.tree.show_ring(true);
+                    }
+                }
+                Effect::FocusSibling(index) => {
+                    if let Some(mut path) = self.tree.path_of_serial(serial)
+                        && path.pop().is_some()
+                    {
+                        path.push(index);
+                        self.tree.set_focus(Some(path));
+                        self.tree.show_ring(true);
+                    }
+                }
+                Effect::ActivateChild(index) => {
+                    if let Some(mut path) = self.tree.path_of_serial(serial) {
+                        path.push(index);
+                        let done = self.tree.deliver(&[path], &Event::Action(Action::Default));
+                        self.send(&done.sent);
+                        self.carry_out_effects();
+                    }
+                }
+                Effect::StepBar(by) => {
+                    if let Some(path) = self.tree.path_of_serial(serial) {
+                        self.step_bar(&path, by);
+                    }
+                }
+                Effect::Retry(source) => self.shared.pictures.retry(&source),
             }
         }
     }
@@ -113,6 +148,21 @@ impl<P: Platform> WindowHost<P> {
         }
         self.send(&sent);
         self.carry_out_effects();
+    }
+
+    /// Lays out again the widgets whose pictures arrived, and takes back
+    /// the decoding queued for widgets that are gone.
+    pub(super) fn deliver_pictures(&mut self) {
+        let pictures = Rc::clone(&self.shared.pictures);
+        for serial in pictures.arrived() {
+            self.tree.relayout_serial(serial);
+        }
+        for serial in pictures.frames_due(self.tree.time()) {
+            self.tree.repaint_serial(serial);
+        }
+        if pictures.pending() > 0 {
+            pictures.withdraw_unless(|serial| self.tree.path_of_serial(serial).is_some());
+        }
     }
 
     /// How many pastes are still being read.

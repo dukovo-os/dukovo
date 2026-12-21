@@ -32,7 +32,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dukui_platform::{Event, Headless, Look, Size, WindowId, WindowOptions, WindowState};
+use dukui_platform::{
+    Event, Headless, Look, Role as ShellRole, Size, WindowId, WindowOptions, WindowState,
+};
 use dukui_render::scene::Scene;
 
 use crate::feedback::{Feedback, Haptic, Sound};
@@ -42,7 +44,7 @@ use crate::rng::Rng;
 use crate::style::Scheme;
 use crate::system::Feature;
 use crate::time::{HourCycle, TimeZone, settings};
-use crate::window_tree::env::{self, Shared};
+use crate::window_tree::env::Shared;
 use crate::{App, Commands, Component, DateTime};
 
 use super::{Direction, Layout, SEED, fixed_clock};
@@ -331,6 +333,24 @@ impl TestApp {
         self.apply_look();
     }
 
+    /// Has the person reduce motion, or not.
+    pub fn set_reduce_motion(&mut self, reduce: bool) {
+        self.look.reduce_motion = reduce;
+        self.apply_look();
+    }
+
+    /// Has the person reduce transparency, or not.
+    pub fn set_reduce_transparency(&mut self, reduce: bool) {
+        self.look.reduce_transparency = reduce;
+        self.apply_look();
+    }
+
+    /// Has the person ask for `factor` times the time DukUI gives what goes
+    /// by itself (`system::accessibility().timeout(..)`); 1 is no asking.
+    pub fn set_more_time(&mut self, factor: f64) {
+        crate::system::set_more_time(factor);
+    }
+
     /// Sets the person's text size, in percent: 100, 125, 150 or 200.
     pub fn set_text_size(&mut self, percent: u32) {
         self.look.text_size = percent;
@@ -348,6 +368,53 @@ impl TestApp {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
         self.apply_look();
+    }
+
+    /// Has the screen the window is on be `width` by `height` points, with
+    /// the window's corner `left` and `top` points from the screen's: a
+    /// popup that would cross the screen's edge is flipped or slid to
+    /// stay on it, as windowd would. Popups open already keep their place.
+    pub fn set_screen(&mut self, left: i32, top: i32, width: u32, height: u32) {
+        self.start();
+        let screen = dukui_platform::Area { x: -left, y: -top, width, height };
+        self.engine_mut().host.platform_mut().set_screen(screen);
+    }
+
+    /// The popups and dialogs the window's widgets show, in the order
+    /// they opened: each one's window and where the window server put it
+    /// against its parent, if it is a popup.
+    #[cfg(test)]
+    pub(crate) fn surfaces(&mut self) -> Vec<(WindowId, Option<dukui_platform::Area>)> {
+        self.show();
+        let host = &self.engine().host;
+        let windows = host.surface_windows();
+        windows.into_iter().map(|window| (window, host.platform().place(window))).collect()
+    }
+
+    /// The size the popup or dialog `window` was last configured to, in
+    /// points: its width and height.
+    #[cfg(test)]
+    pub(crate) fn surface_size(&mut self, window: WindowId) -> Option<(u32, u32)> {
+        self.show();
+        let size = self.engine().host.surface_size(window)?;
+        Some((size.width, size.height))
+    }
+
+    /// Where the caret of the focused text control is in the window, in
+    /// logical pixels.
+    #[cfg(test)]
+    pub(crate) fn caret(&mut self) -> Option<dukui_render::geometry::Rect> {
+        self.start();
+        self.engine().host.tree().focused_caret()
+    }
+
+    /// The person presses in another program: the popups that grab are
+    /// dismissed by the window server.
+    #[cfg(test)]
+    pub(crate) fn press_elsewhere(&mut self) {
+        self.start();
+        self.engine_mut().host.platform_mut().press_elsewhere();
+        self.show();
     }
 
     /// Runs the app's work on a CPU pool of `workers`, so a test gives the
@@ -467,7 +534,7 @@ impl TestApp {
         // Middle-click paste is off on a new desktop.
         host.platform_mut().set_middle_click_paste(false);
         if let Some(direction) = self.direction {
-            host.set_direction(Some(env_direction(direction)));
+            host.set_direction(Some(direction));
         }
         self.engine = Some(Engine {
             host,
@@ -552,6 +619,20 @@ impl TestApp {
         let workers = self.workers;
         let engine = self.engine_mut();
         AHEAD.set(engine.ahead);
+        // The screen reader listens to each of the app's dialogs as to its
+        // window, as the desktop's reader listens to every window: from
+        // the turn after the dialog opened, which tells the host so.
+        let dialogs: Vec<WindowId> = engine
+            .host
+            .surface_windows()
+            .into_iter()
+            .filter(|window| {
+                matches!(engine.host.platform().role(*window), Some(ShellRole::Dialog { .. }))
+            })
+            .collect();
+        for dialog in dialogs {
+            engine.host.platform_mut().listen(dialog, true);
+        }
         let turned = match workers {
             Some(workers) => crate::pool::with_workers(workers, || engine.host.turn()),
             None => engine.host.turn(),
@@ -593,7 +674,7 @@ impl TestApp {
     /// test set, as the system's change would, and settles.
     pub(super) fn apply_look(&mut self) {
         let look = self.look.clone();
-        let direction = self.direction.map(env_direction);
+        let direction = self.direction;
         let (width, height) = self.size;
         let Some(engine) = &mut self.engine else { return };
         let window = engine.window;
@@ -674,14 +755,6 @@ impl Engine {
             self.host.platform_mut().tick(Duration::from_nanos(beat));
             self.host.wake_render();
         }
-    }
-}
-
-/// The environment's direction for a test's.
-fn env_direction(direction: Direction) -> env::Direction {
-    match direction {
-        Direction::LeftToRight => env::Direction::LeftToRight,
-        Direction::RightToLeft => env::Direction::RightToLeft,
     }
 }
 

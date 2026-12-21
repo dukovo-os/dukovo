@@ -15,6 +15,7 @@
 
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use dukui_platform::{PlatformError, Wayland, WindowOptions};
 use unic_langid::LanguageIdentifier;
@@ -24,6 +25,7 @@ use crate::error::{Error, Result};
 use crate::host::WindowHost;
 use crate::i18n::{self, Catalog, Translations};
 use crate::ids::InstanceId;
+use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::log;
 use crate::model::Model;
 use crate::rng::Rng;
@@ -45,6 +47,8 @@ pub struct App {
     id: String,
     models: Vec<(TypeId, MakeModel)>,
     window: Option<MakeWindow>,
+    /// The bytes the app's decoded pictures are kept to.
+    image_cache: usize,
 }
 
 /// Makes one of the app's models in its runtime.
@@ -57,7 +61,15 @@ impl App {
     /// An app whose ID is `id`, in reverse-DNS form: `org.dukovo.notes`.
     #[must_use]
     pub fn new(id: &str) -> App {
-        App { id: id.to_owned(), models: Vec::new(), window: None }
+        App { id: id.to_owned(), models: Vec::new(), window: None, image_cache: DEFAULT_BUDGET }
+    }
+
+    /// Keeps the app's decoded pictures to `bytes`, rather than 64 MB.
+    /// Pictures on screen are kept past it; of the rest, those shown
+    /// longest ago are dropped first.
+    #[must_use]
+    pub fn image_cache(self, bytes: usize) -> App {
+        App { image_cache: bytes, ..self }
     }
 
     /// Holds `model` as the app's one model of its type, in memory.
@@ -135,6 +147,7 @@ impl App {
             Err(_) => None,
         };
         let id = self.id.clone();
+        let image_cache = self.image_cache;
         let Some(make_window) = self.window.take() else {
             return Err(Error::new(
                 format!("{id} has no window to show"),
@@ -151,7 +164,8 @@ impl App {
             ..WindowOptions::default()
         };
         let shaper = dukui_text::Shaper::new(logged(dukui_text::Fonts::system()));
-        let shared = Shared::new(shaper, catalog);
+        let mut shared = Shared::new(shaper, catalog);
+        shared.pictures = Rc::new(Pictures::new(bundle, image_cache));
         let mut host =
             WindowHost::open(platform, runtime, root, options, shared, sysapi::time::monotonic_ns)
                 .map_err(|error| desktop_error(&id, &error))?;

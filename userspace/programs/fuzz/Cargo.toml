@@ -28,9 +28,13 @@ dukui-render = { path = "../dukui/dukui-render" }
 dukui-text = { path = "../dukui/dukui-text", features = ["testing"] }
 fatmap = { path = "../../../boot/fatmap" }
 font-index = { path = "../font-index" }
+# The seeds of `dukui-image`: animated GIF and APNG, as dukui-render
+# writes neither.
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
 libfuzzer-sys = "0.4.13"
 linuxd = { path = "../linuxd" }
 moxcms = { version = "0.9.3", default-features = false }
+png = "0.18.1"
 radix-bpf = { path = "../../../kernel/lib/bpf" }
 radix-linux = { path = "../../../kernel/lib/linux" }
 ring = "0.17.14"
@@ -156,6 +160,13 @@ bench = false
 [[bin]]
 name = "color-profile"
 path = "fuzz_targets/color-profile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dukui-image"
+path = "fuzz_targets/dukui-image.rs"
 test = false
 doc = false
 bench = false

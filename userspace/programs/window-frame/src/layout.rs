@@ -28,6 +28,17 @@ pub enum Shape {
     Maximized,
     /// Over the whole of its screen, with no frame at all: full screen.
     Full,
+    /// With no frame at all, fastened to the window it is a dialog of
+    /// and moved with it: a modal dialog.
+    Attached,
+}
+
+impl Shape {
+    /// Whether a window of this shape has a frame of windowd's: one
+    /// that is neither full screen nor attached does.
+    pub const fn framed(self) -> bool {
+        matches!(self, Shape::Normal | Shape::Maximized)
+    }
 }
 
 /// Whose the title bar is.
@@ -133,10 +144,10 @@ impl Margins {
     pub const fn of(theme: &Theme, shape: Shape, bar: Bar) -> Margins {
         let side = match shape {
             Shape::Normal => theme.border,
-            Shape::Maximized | Shape::Full => 0,
+            Shape::Maximized | Shape::Full | Shape::Attached => 0,
         };
         let top = match (shape, bar) {
-            (Shape::Full, _) | (_, Bar::Shared) => 0,
+            (Shape::Full | Shape::Attached, _) | (_, Bar::Shared) => 0,
             (_, Bar::Full) => theme.bar,
         };
         Margins { left: side, top, right: side, bottom: side }
@@ -198,7 +209,7 @@ impl Layout {
     /// sides for them to stand off from.
     const fn pulled_in(theme: &Theme, shape: Shape) -> i32 {
         match shape {
-            Shape::Normal | Shape::Full => 0,
+            Shape::Normal | Shape::Full | Shape::Attached => 0,
             Shape::Maximized => theme.border,
         }
     }
@@ -231,13 +242,13 @@ impl Layout {
         (parts - 2 * theme.border, rows)
     }
 
-    /// The layout of a full-screen window whose surface is `surface`
-    /// wide and high: the surface is the whole of it, and of a frame
-    /// there is nothing.
-    fn full(surface: (i32, i32), bar: Bar) -> Layout {
+    /// The layout of a window of `shape`, full screen or attached,
+    /// whose surface is `surface` wide and high: the surface is the
+    /// whole of it, and of a frame there is nothing.
+    fn bare(shape: Shape, surface: (i32, i32), bar: Bar) -> Layout {
         let all = Rect::new(0, 0, surface.0, surface.1);
         Layout {
-            shape: Shape::Full,
+            shape,
             bar,
             frame: all,
             surface: all,
@@ -268,8 +279,8 @@ impl Layout {
         bar: Bar,
         region: Option<Rect>,
     ) -> Layout {
-        if shape == Shape::Full {
-            return Layout::full(surface, bar);
+        if !shape.framed() {
+            return Layout::bare(shape, surface, bar);
         }
         let margins = Margins::of(theme, shape, bar);
         let (width, height) = margins.around(surface);
@@ -353,23 +364,23 @@ impl Layout {
         self.buttons[button as usize]
     }
 
-    /// The rows of the frame that are the title bar: none of a
-    /// full-screen window.
+    /// The rows of the frame that are the title bar: none of a window
+    /// with no frame.
     pub fn bar_rows(&self) -> i32 {
-        if self.shape == Shape::Full { 0 } else { self.title.h + self.hairline }
+        if self.shape.framed() { self.title.h + self.hairline } else { 0 }
     }
 
     /// The rectangles the frame is drawn in, which together hold every
     /// pixel of it and leave out the middle of the window: the strip
     /// with the title bar, and for a window that is not maximized the
     /// two sides and the bottom with its corners and the shadow. A
-    /// full-screen window has none.
+    /// window with no frame has none.
     pub fn strips(&self) -> Vec<Rect> {
         let (width, height, bar) = (self.frame.w, self.frame.h, self.bar_rows());
         match self.shape {
             Shape::Normal => {}
             Shape::Maximized => return vec![Rect::new(0, 0, width, bar)],
-            Shape::Full => return Vec::new(),
+            Shape::Full | Shape::Attached => return Vec::new(),
         }
         // The line outside the box is `edge` wide.
         let edge = self.edge;
@@ -409,7 +420,7 @@ impl Layout {
     /// surface.
     pub fn bounds(&self) -> Rect {
         match self.shape {
-            Shape::Maximized | Shape::Full => self.frame,
+            Shape::Maximized | Shape::Full | Shape::Attached => self.frame,
             Shape::Normal => {
                 let edge = self.edge;
                 let [left, top, right, bottom] = self.reach;
@@ -426,7 +437,7 @@ impl Layout {
     /// Which part of the window the point (`x`, `y`) is in.
     pub fn part_at(&self, x: i32, y: i32) -> Part {
         let inside = self.frame.contains(x, y);
-        if self.shape == Shape::Full {
+        if !self.shape.framed() {
             return if inside { Part::Content } else { Part::Outside };
         }
         if inside
@@ -489,10 +500,13 @@ mod tests {
     }
 
     #[test]
-    fn a_full_screen_window_is_its_surface_and_nothing_else() {
+    fn a_full_screen_or_attached_window_is_its_surface_and_nothing_else() {
         let theme = Theme::basic();
-        for bar in [Bar::Full, Bar::Shared] {
-            let layout = Layout::of(&theme, (800, 600), Shape::Full, bar, None);
+        for (shape, bar) in [Shape::Full, Shape::Attached]
+            .into_iter()
+            .flat_map(|shape| [(shape, Bar::Full), (shape, Bar::Shared)])
+        {
+            let layout = Layout::of(&theme, (800, 600), shape, bar, None);
             let all = Rect::new(0, 0, 800, 600);
             assert_eq!((layout.frame, layout.surface, layout.content), (all, all, all));
             assert_eq!(layout.bar_rows(), 0);
@@ -502,7 +516,7 @@ mod tests {
             assert_eq!(layout.part_at(799, 2), Part::Content);
             assert_eq!(layout.part_at(-1, 0), Part::Outside);
             assert_eq!(layout.part_at(400, 600), Part::Outside);
-            let margins = Margins::of(&theme, Shape::Full, bar);
+            let margins = Margins::of(&theme, shape, bar);
             assert_eq!(margins.around((800, 600)), (800, 600));
         }
     }

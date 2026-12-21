@@ -223,6 +223,12 @@ pub(crate) fn set_zone_for_test(zone: TimeZone) {
     TEST_SETTINGS.set(Some(TimeSettings { zone, ..time_settings() }));
 }
 
+/// Sets the first day of the week a test sees on this thread.
+#[cfg(test)]
+pub(crate) fn set_first_day_for_test(first_day: Weekday) {
+    TEST_SETTINGS.set(Some(TimeSettings { first_day, ..time_settings() }));
+}
+
 /// Sets the hour cycle a test sees on this thread.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_hour_cycle_for_test(hour_cycle: HourCycle) {

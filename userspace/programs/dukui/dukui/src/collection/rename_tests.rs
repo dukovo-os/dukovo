@@ -466,6 +466,30 @@ fn scrolling_the_list_keeps_the_field_and_its_draft() {
 }
 
 #[test]
+fn the_readers_cursor_moving_through_other_rows_keeps_the_draft() {
+    let mut app = showing_many(200);
+    app.press("F2");
+    app.type_text("Bre");
+    // The reader reads on down the list: each step brings the last row it
+    // knows into sight, which moves the list and not the keyboard's focus.
+    for _ in 0..12 {
+        let last = app.find(Role::List, "Tasks").items().pop().expect("the list describes rows");
+        app.find(Role::ListItem, &last).perform(crate::access::Action::ScrollIntoView);
+    }
+    let rows = app.find(Role::List, "Tasks").items();
+    assert!(!rows.iter().any(|name| name == "Eggs"), "the list moved far from where it began");
+    assert!(
+        rows.iter().any(|name| name == "Rename" || name == "Milk"),
+        "the row being renamed is still among the rows the list describes: {rows:?}"
+    );
+    assert_eq!(app.find(Role::TextField, "Rename").value(), "Bre");
+    assert!(focus_on(&mut app, Role::TextField, "Rename"), "the keyboard's focus did not move");
+    app.type_text("ad");
+    app.press("Enter");
+    assert_eq!(retitled(), [(1, "Bread".to_owned())]);
+}
+
+#[test]
 fn a_row_that_leaves_the_items_drops_its_draft() {
     let mut app = showing();
     app.press("F2");

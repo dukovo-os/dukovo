@@ -26,7 +26,7 @@ use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::render::Painter;
 use crate::style::{Color, DataColor, Outline};
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 /// How wide and tall the shape is, in logical pixels: 0.9 em of the spec's
@@ -72,7 +72,7 @@ impl ElementKind for Swatch {
         "swatch"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(self.clone())
     }
 }
@@ -85,7 +85,7 @@ fn pattern_of(color: Color) -> u32 {
     (byte(red) * 3 + byte(green) * 5 + byte(blue) * 7) % PATTERNS
 }
 
-impl Widget for Swatch {
+impl AnyWidget for Swatch {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(next) = element.downcast_ref::<Swatch>() else { return };

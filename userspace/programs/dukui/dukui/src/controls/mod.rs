@@ -3,14 +3,15 @@
 
 //! The widgets of the catalog that every app starts with (section 12 of
 //! the design): `text`, `image`, `button`, `toggle`, `choice`, `choices`,
-//! `slider`, `progress` and `swatch`, and the text controls `text_field`,
+//! `slider`, `progress`, `swatch`, `meter`, `avatar`, `avatar_stack`, `card`,
+//! `status_page`, `keys_label` and `calendar`, and the text controls `text_field`,
 //! `search_field`, `password_field`, `text_area`, `text_editor`,
 //! `number_field` and `stepper` (sections 10.2 and 14.6), drawn from the
 //! tokens of the approved canvas, and the `form!` and `section!` layouts that put a value
 //! control's label before it (section 10.3).
 //!
 //! Each is a builder that becomes an element (`IntoElement`), whose kind
-//! builds the widget the window tree keeps (`crate::widget::Widget`). A
+//! builds the widget the window tree keeps (`crate::widget::AnyWidget`). A
 //! control made from a command asks the window for what the command shows
 //! of itself: its label for its name, whether it can run (`command_state`)
 //! for its look, and the reason it cannot for its screen reader node
@@ -20,13 +21,21 @@
 //! the theme file's `[app]` table (windowd-theme(5)); when it reads wrong,
 //! compare the node of its `accessibility` with the tests of this module.
 
+mod avatar;
 pub(crate) mod badge;
 mod button;
+mod calendar;
+pub(crate) mod canvas;
+mod card;
 mod choice;
 mod field;
 mod form;
+mod keys_label;
 pub(crate) mod look;
+pub mod menu;
+mod meter;
 mod picture;
+pub(crate) mod placeholder;
 pub mod progress;
 mod slider;
 mod swatch;
@@ -34,11 +43,25 @@ mod text;
 mod toggle;
 
 #[cfg(test)]
-mod golden;
+mod display_golden;
 #[cfg(test)]
-mod tests;
+pub(crate) mod display_tests;
+#[cfg(test)]
+pub(crate) mod golden;
+#[cfg(test)]
+mod picture_golden;
+#[cfg(test)]
+mod picture_tests;
+#[cfg(test)]
+pub(crate) mod tests;
 
+pub use avatar::{Avatar, AvatarStack, Presence, avatar, avatar_stack};
 pub use button::{Button, button};
+pub use calendar::{Calendar, calendar};
+pub use canvas::{
+    Canvas, CanvasCx, CanvasNode, CursorShape, Gesture, canvas, double_tap_at, pen_gesture,
+};
+pub use card::{Card, StatusPage, card, status_page};
 pub use choice::{Choice, Several, choice, choices};
 pub(crate) use field::draft_field;
 pub use field::{
@@ -46,7 +69,10 @@ pub use field::{
     text_editor, text_field,
 };
 pub use form::{form, section};
-pub use picture::{Picture, image};
+pub use keys_label::{KeysLabel, keys_label};
+pub use meter::{Meter, meter};
+pub use picture::{Fit, Picture, image};
+pub(crate) use picture::{note_row, retry_button};
 pub use progress::{Bar, progress};
 pub use slider::{Slider, SliderValue, slider};
 pub use swatch::{Swatch, swatch};

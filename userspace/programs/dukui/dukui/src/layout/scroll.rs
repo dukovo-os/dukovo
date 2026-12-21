@@ -51,8 +51,8 @@ use crate::layout::{Point, Rect, Size, Vector};
 use crate::render::{Painter, ScrollLayer};
 use crate::style::Outline;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerButton,
-    PointerPhase, ScrollDelta, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx,
+    PointerButton, PointerPhase, ScrollDelta, UpdateCx,
 };
 use crate::window_tree::env::Direction;
 
@@ -158,7 +158,7 @@ impl ElementKind for ScrollKind {
         "scroll"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ScrollWidget {
             axes: self.axes,
             options: self.options.clone(),
@@ -209,7 +209,7 @@ pub(crate) struct ScrollWidget {
     moving_to: Option<Edge>,
 }
 
-impl Widget for ScrollWidget {
+impl AnyWidget for ScrollWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ScrollKind>() else { return };

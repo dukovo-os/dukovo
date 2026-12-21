@@ -10,6 +10,7 @@ mod appearance;
 mod checked;
 mod clipboard;
 mod desks;
+mod dialogs;
 mod direct;
 mod dukui;
 mod feedback;

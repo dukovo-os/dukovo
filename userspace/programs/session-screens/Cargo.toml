@@ -16,7 +16,8 @@ accounts = { path = "../accounts" }
 # run in sessiond's decoding child, never in sessiond itself.
 png = "0.18"
 window-frame = { path = "../window-frame" }
-zune-jpeg = { version = "0.5" }
+# Without its SIMD features, which are its only unsafe code.
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

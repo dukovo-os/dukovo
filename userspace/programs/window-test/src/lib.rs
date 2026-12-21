@@ -16,6 +16,7 @@
 mod appearance;
 mod clipboard;
 mod described;
+mod dialogs;
 mod paced;
 mod primary;
 mod text_input;
@@ -70,6 +71,7 @@ use window_protocols::client;
 pub use appearance::{LookSaid, WindowColor};
 pub use clipboard::KINDS;
 pub use described::ReaderTold;
+pub use dialogs::{Area, Surface};
 pub use paced::{Paced, Timing};
 pub use text_input::{ContentHint, ContentPurpose, TextSent};
 pub use window_protocols::accessibility::{Action, Spot};
@@ -258,6 +260,8 @@ pub enum Decoration {
 enum Role {
     Window,
     Popup,
+    /// The dialog of this number.
+    Dialog(usize),
 }
 
 /// A screen the window server told of.
@@ -376,6 +380,8 @@ struct Told {
     /// The interface of each global the window server offers the
     /// program.
     offered: Vec<String>,
+    /// What the program was told of its dialogs and its menu.
+    dialogs: dialogs::Kept,
     heard: VecDeque<Heard>,
 }
 
@@ -444,6 +450,8 @@ pub struct Client {
     told: Told,
     window: Option<Window>,
     popup: Option<Popup>,
+    /// The dialogs, by their numbers.
+    dialogs: Vec<dialogs::Dialog>,
     /// The pointer's picture over the window, and its pixels' file.
     pointer_shown: Option<(wl_surface::WlSurface, wl_buffer::WlBuffer, File)>,
     /// Whether the buffers say how much each pixel covers, and if so,
@@ -522,6 +530,7 @@ impl Client {
             told,
             window,
             popup,
+            dialogs: Vec::new(),
             pointer_shown,
             covers,
             asks_shown,
@@ -1773,6 +1782,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "zwp_text_input_manager_v3" => {
                     told.text_input.manager = Some(registry.bind(name, 1, handle, ()));
                 }
+                "xdg_wm_dialog_v1" => {
+                    told.dialogs.manager = Some(registry.bind(name, 1, handle, ()));
+                }
                 "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
                 "dukovo_session_manager_v1" => told.names = Some(name),
                 "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
@@ -1884,8 +1896,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
         match event {
             wl_keyboard::Event::Keymap { size, .. } => told.layout_bytes = Some(size),
             wl_keyboard::Event::RepeatInfo { rate, delay } => told.repeat = Some((delay, rate)),
-            wl_keyboard::Event::Enter { .. } => told.heard.push_back(Heard::Keyboard(true)),
-            wl_keyboard::Event::Leave { .. } => told.heard.push_back(Heard::Keyboard(false)),
+            wl_keyboard::Event::Enter { surface, .. } => {
+                told.dialogs.keyboard = Some(surface);
+                told.heard.push_back(Heard::Keyboard(true));
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                told.dialogs.keyboard = None;
+                told.heard.push_back(Heard::Keyboard(false));
+            }
             wl_keyboard::Event::Key { serial, key, state, .. } => {
                 told.input_serial = Some(serial);
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
@@ -1983,6 +2001,7 @@ impl Dispatch<xdg_surface::XdgSurface, Role> for Told {
                     told.configures += 1;
                 }
                 Role::Popup => told.popup_configured = Some(serial),
+                Role::Dialog(number) => dialogs::configured(told, *number, serial),
             }
         }
     }
@@ -1997,6 +2016,7 @@ impl Dispatch<xdg_popup::XdgPopup, ()> for Told {
         _connection: &Connection,
         _handle: &QueueHandle<Told>,
     ) {
+        dialogs::popup_told(told, &event);
         if let xdg_popup::Event::PopupDone = event {
             told.heard.push_back(Heard::PopupDone);
         }

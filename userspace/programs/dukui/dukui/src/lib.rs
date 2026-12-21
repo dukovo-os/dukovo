@@ -35,6 +35,7 @@ pub mod access;
 mod access_keys;
 mod app;
 mod arg;
+mod bar;
 mod carried;
 mod chain;
 mod changed;
@@ -46,6 +47,7 @@ mod component;
 mod context;
 mod controls;
 mod cx;
+pub mod dialog;
 pub mod document;
 mod element;
 mod emoji;
@@ -75,6 +77,7 @@ pub mod outbound;
 pub mod par;
 mod part;
 mod pool;
+mod popover;
 pub mod prelude;
 mod query;
 mod reconcile;
@@ -126,12 +129,17 @@ pub use collection::{
 };
 pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, SetsValue, Uses};
 pub use component::{Component, Declare};
+pub use controls::menu;
 pub use controls::{
-    Bar, Button, Choice, Editor, Field, Mark, NumberField, Picture, Several, Slider, SliderValue,
-    Swatch, Toggle, Words, button, choice, choices, image, number_field, password_field, progress,
-    search_field, slider, stepper, swatch, text, text_area, text_editor, text_field, toggle,
+    Avatar, AvatarStack, Bar, Button, Calendar, Canvas, CanvasCx, CanvasNode, Card, Choice,
+    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Mark, Meter, NumberField, Picture,
+    Presence, Several, Slider, SliderValue, StatusPage, Swatch, Toggle, Words, avatar,
+    avatar_stack, button, calendar, canvas, card, choice, choices, double_tap_at, image,
+    keys_label, meter, number_field, password_field, pen_gesture, progress, search_field, slider,
+    status_page, stepper, swatch, text, text_area, text_editor, text_field, toggle,
 };
-pub use cx::{Cx, ModelCx, Recipient, Sending};
+pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
+pub use dialog::{Dialog, dialog, task_dialog};
 pub use document::{Edit, EditKind, TextDocument};
 pub use dukui_macros::{CommandArg, Commands, QueryValue, Reason, library, prompts, queries, t};
 pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
@@ -146,6 +154,7 @@ pub use number::{
 };
 pub use origin::{ClientName, Origin};
 pub use part::{Part, PartCollection, PartElement, PartField, part};
+pub use popover::popover_button;
 pub use query::{DocumentId, Later, Names, Prompt, Query};
 pub use secret::Secret;
 pub use sorted::{Rebuilding, Sorted};

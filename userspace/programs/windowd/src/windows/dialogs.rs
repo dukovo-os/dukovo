@@ -1,0 +1,370 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The windows that are dialogs of others: a program names another of
+//! its windows a window's parent (xdg-shell's `set_parent`), and may
+//! say that the window is a modal dialog (xdg-dialog-v1).
+//!
+//! A dialog stays in front of its parent, and moves, minimizes, shows
+//! again and goes with it. When its parent goes first, it is a dialog
+//! of the window its parent was a dialog of, as xdg-shell has it.
+//!
+//! A modal dialog that has a parent is attached ([`Shape::Attached`]):
+//! it has no frame of windowd's, and lies under its parent's title bar
+//! in the middle of the parent's width, on the parent's screen. While
+//! it shows, the parent's content is veiled and hears neither the
+//! pointer nor the keys: a click on the parent gives the keyboard to
+//! the dialog, which the parent has again when the dialog goes. The
+//! parent's frame works as before. Nothing else is held up: windowd's
+//! own keys, and every other window, the parent's program's too.
+
+use smithay::backend::renderer::element::Id;
+use smithay::desktop::Window;
+use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
+use window_frame::theme::Scheme;
+use window_frame::{Canvas, Colour, Rect, Shape, Zoom};
+
+use super::{Framed, Windows};
+use crate::picture::Picture;
+
+/// How many points apart the stripes of the hatch that veils a window's
+/// content in high contrast are, and how wide each black stripe is.
+const HATCH_EVERY: i32 = 8;
+const HATCH_STRIPE: i32 = 2;
+
+/// Whether the program of `window` asked for it to be a modal dialog. It
+/// is one only while it has a parent.
+pub fn modal(window: &Window) -> bool {
+    let Some(surface) = window.wl_surface() else { return false };
+    with_states(&surface, |states| {
+        let role = states.data_map.get::<XdgToplevelSurfaceData>();
+        role.and_then(|role| Some(role.lock().ok()?.modal)).unwrap_or(false)
+    })
+}
+
+impl Framed {
+    /// Whether the window is a modal dialog fastened to its parent.
+    pub fn attached(&self) -> bool {
+        self.layout.shape == Shape::Attached
+    }
+
+    /// The veil over the window's content while a modal dialog of the
+    /// window shows: what the renderer knows it by, with the hatch that
+    /// it is in high contrast, or with none for a dim.
+    pub fn veil(&self) -> Option<(&Id, Option<&Picture>)> {
+        self.veiled.then_some((&self.veil, self.hatch.as_ref()))
+    }
+
+    /// Veils the window's content, or takes the veil away, for `on`: a
+    /// hatch for `hatched`, drawn for the frame's zoom and layout, and a
+    /// dim otherwise. Returns whether that changed what shows.
+    pub(super) fn veil_with(&mut self, on: bool, hatched: bool) -> bool {
+        let changed = self.veiled != on;
+        self.veiled = on;
+        if !(on && hatched) {
+            return self.hatch.take().is_some() || changed;
+        }
+        let (zoom, rect) = (self.zoom, self.drawn.content);
+        if self.hatch.as_ref().is_some_and(|hatch| hatch.is_of(zoom, rect)) {
+            return changed;
+        }
+        self.hatch.get_or_insert_default().draw(zoom, rect, |canvas| hatch(canvas, rect, zoom));
+        true
+    }
+}
+
+/// Draws over `rect` the hatch that veils a window's content in high
+/// contrast, for a screen at `zoom`: black stripes that run down to the
+/// left, each with a white line beside it, so that they show on any
+/// content, and leave most of it to be seen between them.
+fn hatch(canvas: &mut Canvas<'_>, rect: Rect, zoom: Zoom) {
+    canvas.clear();
+    let every = zoom.pixels(HATCH_EVERY).max(3);
+    let (black, white) = (zoom.pixels(HATCH_STRIPE).max(1), zoom.pixels(1).max(1));
+    for y in rect.y..rect.bottom() {
+        let mut x = rect.x - (rect.x + y).rem_euclid(every);
+        while x < rect.right() {
+            canvas.fill(Rect::new(x, y, black, 1), Colour::BLACK);
+            canvas.fill(Rect::new(x + black, y, white, 1), Colour::WHITE);
+            x += every;
+        }
+    }
+}
+
+/// Where the corner of a dialog `size` wide and high goes that is
+/// attached to a window whose frame's corner is `parent` and whose
+/// content is `content` from there: under the title bar, in the middle
+/// of the content's width, and all of it on `screen` if it fits. The
+/// size is the program's, and nothing it names overflows.
+fn attached_corner(
+    parent: Point<i32, Logical>,
+    content: Rect,
+    size: Size<i32, Logical>,
+    screen: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let x = parent.x.saturating_add(content.x).saturating_add(content.w.saturating_sub(size.w) / 2);
+    let y = parent.y.saturating_add(content.y);
+    // A dialog larger than the screen has its corner at the screen's.
+    let kept = |at: i32, from: i32, room: i32, taken: i32| {
+        at.min(from.saturating_add(room - taken.clamp(0, room.max(0)))).max(from)
+    };
+    Point::from((
+        kept(x, screen.loc.x, screen.size.w, size.w),
+        kept(y, screen.loc.y, screen.size.h, size.h),
+    ))
+}
+
+/// Where the corner of a frame `size` wide and high goes to be in the
+/// middle of `over`.
+fn centered(over: Rectangle<i32, Logical>, size: (i32, i32)) -> Point<i32, Logical> {
+    Point::from((
+        over.loc.x.saturating_add(over.size.w.saturating_sub(size.0) / 2),
+        over.loc.y.saturating_add(over.size.h.saturating_sub(size.1) / 2),
+    ))
+}
+
+impl Windows {
+    /// The window `window` is a dialog of, if it is one.
+    pub fn parent(&self, window: &Window) -> Option<&Window> {
+        self.framed(window)?.parent.as_ref()
+    }
+
+    /// The shape of `window` as its program has drawn it, with a parent
+    /// for `has_parent`: a modal dialog with a parent is attached.
+    pub(super) fn shape_of(window: &Window, has_parent: bool) -> Shape {
+        if has_parent && modal(window) { Shape::Attached } else { Framed::drawn_shape(window) }
+    }
+
+    /// Whether `window` is a modal dialog fastened to its parent.
+    pub fn attached(&self, window: &Window) -> bool {
+        self.framed(window).is_some_and(Framed::attached)
+    }
+
+    /// Makes `window` a dialog of `parent`, or of no window: its
+    /// program named that parent, or none. A parent that is `window`
+    /// itself or one of its dialogs is none. The window is attached or
+    /// framed again as it is now a modal dialog with a parent or not.
+    pub fn set_parent(&mut self, window: &Window, parent: Option<Window>) {
+        let parent = parent.filter(|parent| !self.family_of(window).contains(parent));
+        let Some(framed) = self.framed_mut(window) else { return };
+        if framed.parent == parent {
+            return;
+        }
+        framed.parent = parent;
+        self.committed(window);
+    }
+
+    /// The window `window` is fastened to, and the one that is fastened
+    /// to, and so on: the window that comes forward, moves and
+    /// minimizes for it. A window that is not attached is its own.
+    pub(super) fn holder(&self, window: &Window) -> Window {
+        let mut holder = window.clone();
+        while let Some(framed) = self.framed(&holder).filter(|framed| framed.attached()) {
+            let Some(parent) = framed.parent.clone() else { break };
+            holder = parent;
+        }
+        holder
+    }
+
+    /// The first of the windows that `window` is a dialog of, and is a
+    /// dialog of, and so on.
+    fn root(&self, window: &Window) -> Window {
+        let mut root = window.clone();
+        while let Some(parent) = self.parent(&root) {
+            root = parent.clone();
+        }
+        root
+    }
+
+    /// `window`, and the dialogs of it and of those: each dialog after
+    /// the window it is of, and the dialogs of a window in the order
+    /// they were last used.
+    pub(super) fn family_of(&self, window: &Window) -> Vec<Window> {
+        let mut family = vec![window.clone()];
+        let mut next = 0;
+        while next < family.len() {
+            let mut dialogs: Vec<&Framed> = self
+                .framed
+                .iter()
+                .filter(|framed| framed.parent.as_ref() == Some(&family[next]))
+                .collect();
+            dialogs.sort_by_key(|framed| framed.used);
+            let at = next + 1;
+            for (place, dialog) in dialogs.into_iter().enumerate() {
+                family.insert(at + place, dialog.window.clone());
+            }
+            next += 1;
+        }
+        family
+    }
+
+    /// The indices of the windows attached to `window`.
+    pub(super) fn attached_to(&self, window: &Window) -> Vec<usize> {
+        let of = |framed: &Framed| framed.attached() && framed.parent.as_ref() == Some(window);
+        (0..self.framed.len()).filter(|index| of(&self.framed[*index])).collect()
+    }
+
+    /// Whether a modal dialog attached to `window` shows: the window's
+    /// content then hears neither the pointer nor the keys, and is
+    /// veiled.
+    pub fn blocked(&self, window: &Window) -> bool {
+        self.attached_to(window).into_iter().any(|index| {
+            let framed = &self.framed[index];
+            !framed.minimized && self.on_shown_desk(framed)
+        })
+    }
+
+    /// The window that has the keyboard for `window`: the modal dialog
+    /// attached to it last used, or to that dialog, and so on, or the
+    /// window itself. A dialog on another desktop than the window it is
+    /// attached to is not one that has it.
+    pub fn keys_for(&self, window: &Window) -> Window {
+        let mut keys = window.clone();
+        loop {
+            let Some(held) = self.framed(&keys) else { return keys };
+            let dialogs = self.attached_to(&keys).into_iter().map(|index| &self.framed[index]);
+            let with =
+                |framed: &&Framed| (&framed.screen, framed.desk) == (&held.screen, held.desk);
+            let Some(dialog) = dialogs.filter(with).max_by_key(|framed| framed.used) else {
+                return keys;
+            };
+            keys = dialog.window.clone();
+        }
+    }
+
+    /// Where the corner of the attached dialog at `index` goes: under
+    /// its parent's title bar, in the middle of the parent's width, and
+    /// all of it on the screen most of the parent is on that it fits.
+    pub(super) fn attached_at(&self, index: usize) -> Point<i32, Logical> {
+        let dialog = &self.framed[index];
+        let Some(parent) = dialog.parent.as_ref().and_then(|parent| self.framed(parent)) else {
+            return dialog.at;
+        };
+        let screen = self.screen_of(parent.frame());
+        attached_corner(parent.at, parent.layout.content, dialog.frame().size, screen)
+    }
+
+    /// Where the corner of a frame `size` wide and high goes over the
+    /// window `parent`: in the middle of it, with some of its title bar
+    /// on a screen.
+    pub(super) fn over_parent(
+        &self,
+        parent: &Window,
+        size: (i32, i32),
+    ) -> Option<Point<i32, Logical>> {
+        let frame = self.framed(parent)?.frame();
+        Some(self.reachable(centered(frame, size), size.0))
+    }
+
+    /// `window` went: its dialogs are dialogs of the window it was a
+    /// dialog of. Returns them.
+    pub(super) fn orphaned(&mut self, window: &Window, parent: Option<&Window>) -> Vec<Window> {
+        let mut orphans = Vec::new();
+        for framed in &mut self.framed {
+            if framed.parent.as_ref() == Some(window) {
+                framed.parent = parent.cloned();
+                orphans.push(framed.window.clone());
+            }
+        }
+        orphans
+    }
+
+    /// Takes `window` off the screens, and the dialogs of it: for an
+    /// attached dialog, the window it is fastened to and that window's
+    /// dialogs.
+    pub(super) fn minimize_family(&mut self, window: &Window) {
+        for window in self.family_of(&self.holder(window)) {
+            if let Some(framed) = self.framed_mut(&window) {
+                framed.minimized = true;
+            }
+            self.space.unmap_elem(&window);
+        }
+    }
+
+    /// Shows `window` again, with the windows it is a dialog of and
+    /// their dialogs, each that is minimized where it was, the dialogs
+    /// in front of their windows.
+    pub(super) fn unminimize_family(&mut self, window: &Window) {
+        for window in self.family_of(&self.root(window)) {
+            let Some(index) = self.framed.iter().position(|framed| framed.window == window) else {
+                continue;
+            };
+            if core::mem::take(&mut self.framed[index].minimized) {
+                self.put(index);
+            }
+        }
+    }
+
+    /// Brings to the front the window `window` is fastened to, and its
+    /// dialogs in front of it.
+    pub(super) fn raise_family(&mut self, window: &Window) {
+        for window in self.family_of(&self.holder(window)) {
+            self.space.raise_element(&window, false);
+        }
+    }
+
+    /// Settles the veil over each window's content: one shows while a
+    /// modal dialog attached to the window shows, a hatch in high
+    /// contrast. Returns whether any changed.
+    pub(super) fn settle_veils(&mut self) -> bool {
+        let hatched = self.dress.scheme == Scheme::HighContrast;
+        let blocked: Vec<bool> =
+            self.framed.iter().map(|framed| self.blocked(&framed.window)).collect();
+        let mut changed = false;
+        for (framed, blocked) in self.framed.iter_mut().zip(blocked) {
+            changed |= framed.veil_with(blocked, hatched);
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen() -> Rectangle<i32, Logical> {
+        Rectangle::new((-100, -50).into(), (1024, 768).into())
+    }
+
+    #[test]
+    fn an_attached_dialog_is_in_the_middle_of_the_content_and_on_the_screen() {
+        let content = Rect::new(4, 30, 320, 200);
+        let at = |parent: (i32, i32), size: (i32, i32)| {
+            attached_corner(parent.into(), content, size.into(), screen())
+        };
+        assert_eq!(at((10, 10), (200, 100)), Point::from((74, 40)));
+        // One that would leave the screen is slid back onto it, and one
+        // that is larger than the screen has its corner at the screen's.
+        assert_eq!(at((900, 700), (200, 100)), Point::from((724, 618)));
+        assert_eq!(at((-500, -500), (200, 100)), Point::from((-100, -50)));
+        assert_eq!(at((10, 10), (2000, 1000)), Point::from((-100, -50)));
+    }
+
+    #[test]
+    fn a_dialog_of_any_size_a_program_names_is_placed_without_overflow() {
+        let extremes = [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX];
+        let sizes = [0, 1, 320, i32::MAX - 1, i32::MAX];
+        let screens = [
+            screen(),
+            Rectangle::new((i32::MIN, i32::MIN).into(), (i32::MAX, i32::MAX).into()),
+            Rectangle::new((i32::MAX, i32::MAX).into(), (i32::MAX, i32::MAX).into()),
+            Rectangle::new((0, 0).into(), (0, 0).into()),
+        ];
+        for screen in screens {
+            for x in extremes {
+                for y in extremes {
+                    for (w, h) in sizes.into_iter().flat_map(|w| sizes.map(|h| (w, h))) {
+                        for content in [Rect::new(x, y, x, y), Rect::new(0, 0, 320, 200)] {
+                            attached_corner((x, y).into(), content, (w, h).into(), screen);
+                        }
+                        centered(Rectangle::new((x, y).into(), (w, h).into()), (x, y));
+                        centered(screen, (w, h));
+                    }
+                }
+            }
+        }
+    }
+}

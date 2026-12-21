@@ -642,6 +642,10 @@ const DUKUI_INPUT_FILES: u8 = 68;
 /// test ([`cases::dukui_text::make_disk`]).
 const DUKUI_TEXT_FILES: u8 = 69;
 
+/// [`Disk::fat`] for the same programs with the script of the
+/// `dukui-widgets` test ([`cases::dukui_widgets::make_disk`]).
+const DUKUI_WIDGETS_FILES: u8 = 70;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -4171,7 +4175,7 @@ fn unit_tests(ctx: &Ctx) -> Result<()> {
     let mut cmd = userspace::host_cargo(ctx, "test")?;
     process::run(ctx, &mut cmd)?;
     for (package, feature) in userspace::TEST_FEATURES {
-        step(&format!("Running {package}'s unit tests with the feature {feature}"));
+        step(&format!("Running {package}'s unit tests with the features {feature}"));
         let mut cmd = userspace::host_cargo_of(ctx, "test", &[package])?;
         cmd.args(["--features", feature]);
         process::run(ctx, &mut cmd)?;
@@ -6199,6 +6203,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_TEXT_FILES {
             cases::dukui_text::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_WIDGETS_FILES {
+            cases::dukui_widgets::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

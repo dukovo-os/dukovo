@@ -18,7 +18,11 @@
 //!
 //! A widget's node takes a number the first time it is described, which
 //! it keeps while it lives (`Retained::access_id`): the reader names a
-//! node by it. A widget that reads its children in groups (`access_groups`,
+//! node by it. A widget that draws parts the reader moves between (a
+//! canvas's, a calendar's days) writes a node for each with a key
+//! (`Node::add_part`); each is numbered as a widget's is, keeps its number
+//! under its key (`Retained::part_ids`) and shares the widget's path, and
+//! the reader's action on it reaches the widget with the key. A widget that reads its children in groups (`access_groups`,
 //! as a list reads each section) has a group node made around each, named
 //! by the text of the first, which is numbered from its number (`group`).
 
@@ -27,7 +31,7 @@ use std::ops::Range;
 use dukui_render::geometry::{self, Point, Rect};
 
 use crate::Text;
-use crate::access::{Action, Node, Role};
+use crate::access::{Action, Node, PartNode, Role};
 use crate::command::label_message;
 use crate::element::Act;
 use crate::reconcile::Retained;
@@ -48,6 +52,9 @@ pub(crate) struct AccessNode {
     /// The command its widget sends when it is pressed.
     pub(crate) sends: Option<Act>,
     pub(crate) children: Vec<AccessNode>,
+    /// For a node its widget wrote for a part of what it draws, the part's
+    /// key: the node shares the widget's path.
+    pub(crate) part: Option<u64>,
 }
 
 /// The numbers a window gives its widgets' nodes, in turn.
@@ -91,7 +98,7 @@ impl Numbers {
     /// The number of the group node made around the node numbered
     /// `header` and the nodes after it, counted down from the largest
     /// number, which no widget's number reaches (`MOST`).
-    fn group(header: u32) -> u32 {
+    pub(crate) fn group(header: u32) -> u32 {
         u32::MAX - header
     }
 
@@ -137,6 +144,10 @@ pub(crate) fn describe(
     for run in written.text_runs_mut() {
         run.rect = bounds(inner, run.rect);
     }
+    let kept = std::mem::take(&mut node.part_ids);
+    for part in written.take_part_nodes() {
+        children.push(describe_part(part, inner, path, numbers, &kept, &mut node.part_ids));
+    }
     let modifiers = &node.modifiers;
     if let Some(name) = &modifiers.accessible_name {
         written.set_name(name.clone());
@@ -169,8 +180,25 @@ pub(crate) fn describe(
         offer_parts(&children, &mut written);
         children.clear();
     }
+    if node.modifiers.tooltip.is_some() || node.modifiers.hover_card.is_some() {
+        let mut words: Vec<Text> = node.modifiers.tooltip.iter().cloned().collect();
+        if let Some(card) = &node.modifiers.hover_card {
+            card_words(&card.content, &mut words);
+        }
+        if written.role().is_some() {
+            written.add_to_description(words);
+        } else if let Some(first) = children.first_mut() {
+            // A wrapper with no role of its own, as a context menu's is,
+            // passes what it describes to the control inside it.
+            first.node.add_to_description(words);
+        }
+    }
     if written.reads_content() {
-        written.set_value_parts(names(&children));
+        let mut parts = names(&children);
+        if written.named_by_title() && !parts.is_empty() {
+            written.set_name(parts.remove(0));
+        }
+        written.set_value_parts(parts);
         children.clear();
     }
     if written.role().is_none() {
@@ -185,7 +213,59 @@ pub(crate) fn describe(
         offers: node.offers.clone(),
         sends: node.sends.clone(),
         children,
+        part: None,
     });
+}
+
+/// The words a hover card's content shows, in reading order, which the
+/// reader gives as its element's description.
+fn card_words(node: &crate::element::Node, out: &mut Vec<Text>) {
+    if let crate::element::Kind::Widget(kind) = &node.kind
+        && let Some(words) = kind.words()
+    {
+        out.push(words.clone());
+    }
+    for child in &node.children {
+        card_words(child, out);
+    }
+}
+
+/// The node of `part`, which the widget at `path` wrote, and of its own
+/// parts below it. A part keeps the number it had under its key in `kept`,
+/// or takes one of `numbers`; `ids` gathers each part's number by its key.
+fn describe_part(
+    part: PartNode,
+    to_window: geometry::Transform,
+    path: &[usize],
+    numbers: &mut Numbers,
+    kept: &[(u64, u32)],
+    ids: &mut Vec<(u64, u32)>,
+) -> AccessNode {
+    let PartNode { key, rect, node: mut written } = part;
+    let had = kept.iter().find(|(had, _)| *had == key).map(|(_, id)| *id);
+    let id = match had {
+        Some(id) if !ids.iter().any(|(taken, _)| *taken == key) => id,
+        _ => numbers.take(),
+    };
+    ids.push((key, id));
+    for run in written.text_runs_mut() {
+        run.rect = bounds(to_window, run.rect);
+    }
+    let children = written
+        .take_part_nodes()
+        .into_iter()
+        .map(|child| describe_part(child, to_window, path, numbers, kept, ids))
+        .collect();
+    AccessNode {
+        id,
+        path: path.to_vec(),
+        node: written,
+        bounds: bounds(to_window, rect),
+        offers: Vec::new(),
+        sends: None,
+        children,
+        part: Some(key),
+    }
 }
 
 /// Names each node that follows a label by the label's node: a form's
@@ -249,6 +329,7 @@ fn group_node(members: Vec<AccessNode>, path: &[usize]) -> Vec<AccessNode> {
         offers: Vec::new(),
         sends: None,
         children: members,
+        part: None,
     }]
 }
 
@@ -280,6 +361,7 @@ fn offer_parts(parts: &[AccessNode], group: &mut Node) {
 /// numbers them anew.
 pub(crate) fn forget_numbers(node: &mut Retained) {
     node.access_id = None;
+    node.part_ids.clear();
     node.children.iter_mut().for_each(forget_numbers);
 }
 

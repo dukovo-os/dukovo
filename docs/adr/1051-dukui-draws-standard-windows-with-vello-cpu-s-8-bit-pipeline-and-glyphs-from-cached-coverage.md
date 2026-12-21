@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1051. DukUI draws standard windows with vello_cpu's 8-bit pipeline, and glyphs from cached coverage
 
-- Status: Accepted
+- Status: Accepted; a COLR color glyph is painted into an RGBA strike the cache holds beside coverage, and its key holds the text color only where a paint uses it (amended 2026-12-21; see Decision)
 - Date: 2026-12-12
 
 ## Context
@@ -117,4 +117,15 @@ sources. In brief:
   painting on fearless_simd).
 - Color glyphs come with bitmap strikes in PR 4b (amended 2026-12-12: PR
   2b draws a COLR glyph's outline, if it has one, and no emoji font ships
-  until then).
+  until then). Amended 2026-12-21: a COLR glyph, version 0
+  or 1, is painted through skrifa's `ColorPainter` on the same vello_cpu
+  pipeline into an RGBA strike at its size and quarter-pixel phase, and
+  the cache holds it as premultiplied pixels beside the coverage of other
+  glyphs, counted in the same budget at four bytes a pixel and evicted in
+  the same order. The text's color is part of the key of a color glyph whose
+  paint uses it (palette entry 0xFFFF), and of no other, which is cached
+  once. A strike is at most 512 pixels a side, or the glyph is not
+  drawn, and its fills and layers cover at most 16 million pixels in all,
+  each clipped to the glyph's own clips, or the glyph is drawn from its
+  outline. The tile painter composes a strike untinted, after the
+  run's mask. A glyph with no color table is cached and drawn as before.

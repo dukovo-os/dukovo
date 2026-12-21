@@ -41,13 +41,23 @@ libm = "0.2.16"
 usvg = { version = "0.50.0", default-features = false }
 # The fixed-capacity vectors of the stroker's root finders, as in kurbo.
 arrayvec = { version = "0.7.9", default-features = false }
-# The golden images' files, for the harness of the `testing` feature.
-png = { version = "0.18.1", optional = true }
+# Pictures' files (section 22.5 of the DukUI design), each decoder in safe
+# Rust. PNG also reads the golden images of the `testing` feature.
+png = "0.18.1"
+# Without its SIMD features, which are its only unsafe code; programs that
+# link both build it so.
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
+# Without palette quantizing, which only writing GIF needs.
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
+image-webp = "0.2.5"
+# SVG pictures, drawn without text, fonts or the raster pictures an SVG
+# may embed.
+resvg = { version = "0.50.0", default-features = false }
 
 [features]
 # The golden-image harness, for DukUI's tests and apps' own: it draws at
 # the scalar SIMD level, which needs fearless_simd to keep that path.
-testing = ["fearless_simd/force_support_fallback", "dep:png"]
+testing = ["fearless_simd/force_support_fallback"]
 
 [dev-dependencies]
 fearless_simd = { version = "1.3.0", default-features = false, features = ["std", "force_support_fallback"] }

@@ -662,13 +662,18 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 pub const STD_LOCK: &str = "userspace/programs/Cargo.lock";
 
 /// Features that a release build leaves out, each with its package: the
-/// package's host tests and Clippy run again with the feature on, so
-/// that code no release image holds is checked all the same. windowd's
-/// test input exists only in test images (ADR 1039), DukUI's `testing`
-/// module only in apps' tests, and dukui-text's test fonts only in
-/// DukUI's.
-pub const TEST_FEATURES: &[(&str, &str)] =
-    &[("dukui", "testing"), ("dukui-text", "testing"), ("windowd", "test-input")];
+/// package's host tests and Clippy run again with the features on (a
+/// comma-separated list, as Cargo's `--features` takes), so that code no
+/// release image holds is checked all the same. windowd's test input
+/// exists only in test images (ADR 1039), DukUI's `testing` module only in
+/// apps' tests and its widget API only in system apps (ADR 1091), and
+/// dukui-text's test fonts only in DukUI's. DukUI's two run together: the
+/// custom widget's test needs both, and every other test runs with them.
+pub const TEST_FEATURES: &[(&str, &str)] = &[
+    ("dukui", "testing,unstable-widget-api"),
+    ("dukui-text", "testing"),
+    ("windowd", "test-input"),
+];
 
 /// The programs on Rust's standard library whose unit tests run on the
 /// host: what they test does not need Radix.

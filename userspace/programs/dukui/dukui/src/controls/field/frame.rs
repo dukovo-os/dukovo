@@ -36,7 +36,7 @@ const NOTE_GAP: f64 = 3.0;
 /// Draws the sunken box of a field in `bounds`: darker at the top, as the
 /// spec draws it, with the focus color around it while it has the focus
 /// and the bad color while its value is refused.
-pub(super) fn paint_box(
+pub(crate) fn paint_box(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
     bounds: Rect,

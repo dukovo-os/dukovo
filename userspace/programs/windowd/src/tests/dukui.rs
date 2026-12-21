@@ -8,7 +8,9 @@
 //! The app is a thread that holds a [`Wayland`] and runs the jobs a
 //! test sends it, waiting for the desktop with the platform's own event
 //! loop; the test runs the desktop meanwhile, as it does for the
-//! programs of the other tests.
+//! programs of the other tests. A popup and an attached dialog the app
+//! opens are placed, shown and given input by the desktop as its
+//! popups and dialogs are.
 
 use std::collections::VecDeque;
 use std::os::unix::net::UnixStream;
@@ -20,23 +22,26 @@ use std::time::{Duration, Instant};
 use display_pattern::pattern;
 use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
-    Button, CursorShape, Event, EventLoop, Frame, Key, Platform, PointerKind, Rect, Scheme, Size,
-    Spots, Wayland, WindowId, WindowOptions, WindowState,
+    Area, Button, CursorShape, Edge, Event, EventLoop, Frame, Key, Placement, Platform,
+    PointerKind, Rect, Role, Scheme, Size, Spots, Wayland, WindowId, WindowOptions, WindowState,
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
-    KEY_A, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_UP,
+    KEY_A, KEY_D, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_UP,
 };
 use window_frame::theme::Scheme as FrameScheme;
 use window_test::{KINDS, ReaderTold};
 
 use super::clipboard::app as reader_kind;
+use super::desks::{SUPER_CTRL, chord};
+use super::dialogs::dimmed;
 use super::glass::dress;
 use super::screens::set;
 use super::seeing::shows_enlarged;
 use super::{PATIENCE, PERSON, World, middle};
 use crate::clients::{Kind, Who};
 use crate::clipboard::input::PASTE_WINDOW;
+use crate::screens::BACKGROUND;
 use crate::settings::Looks;
 
 /// The size of the windows' own pixels when they first show.
@@ -106,6 +111,7 @@ impl Pump {
             app_id: APP_ID.to_owned(),
             size: SIZE,
             min_size: Some(Size { width: 200, height: 100 }),
+            ..WindowOptions::default()
         };
         let window = self.platform.open(&options).unwrap();
         let configure = self.until(|event| matches!(event, Event::Configure { .. })).pop();
@@ -726,4 +732,179 @@ fn a_magnifier_that_follows_the_text_cursor_goes_where_the_app_said_it_is() {
     });
     world.settle();
     shows_enlarged(&mut world, corner, 4, centered_on(301, 68));
+}
+
+/// Whether `event` is a press of the pointer's button on `window`.
+fn pressed_on(event: &Event, window: WindowId) -> bool {
+    matches!(event, Event::Pointer(pointer)
+        if pointer.window == window
+            && matches!(pointer.kind, PointerKind::Button { pressed: true, .. }))
+}
+
+#[test]
+fn a_popup_flips_at_the_screen_s_edge_takes_a_press_and_a_press_elsewhere_dismisses_it() {
+    let (mut world, app, window) = with_window();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    // The grab names the app's last press, as a menu opened by a click.
+    world.click(left as i32 + 10, top as i32 + 20);
+    ask(&mut world, &app, move |pump| pump.until(|event| pressed_on(event, window)));
+    // Under a button at the window's foot, a menu taller than the room
+    // below shows above the button.
+    let size = Size { width: 100, height: 300 };
+    let placement = Placement {
+        anchor: Area { x: 10, y: 190, width: 20, height: 10 },
+        size,
+        anchor_edge: Edge::BottomLeft,
+        gravity: Edge::BottomRight,
+        flip: true,
+        slide: true,
+        ..Placement::default()
+    };
+    let (popup, placed) = ask(&mut world, &app, move |pump| {
+        let role = Role::Popup { parent: window, placement, grab: true, pointer: true };
+        let popup = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+        let popup = popup.expect("the desktop takes the popup");
+        let told = pump
+            .until(|event| matches!(event, Event::Configure { window, .. } if *window == popup));
+        let placed = told.iter().find_map(|event| match event {
+            Event::Placed { window, rect } if *window == popup => Some(*rect),
+            _ => None,
+        });
+        let pixels = pattern_of(size, 21);
+        assert!(pump.platform.present(popup, &whole(1, size, &pixels)).unwrap());
+        pump.send();
+        (popup, placed)
+    });
+    assert_eq!(placed, Some(Area { x: 10, y: 190 - 300, width: 100, height: 300 }));
+    world.settle();
+    let (x, y) = (left + 10, top - 110);
+    for (dx, dy) in [(0, 0), (99, 299), (50, 150)] {
+        assert_eq!(world.colour(x + dx, y + dy), pattern::colour(21, dx, dy), "({dx}, {dy})");
+    }
+    // A press in the popup is the app's, on the popup, from its corner.
+    world.click(x as i32 + 50, y as i32 + 150);
+    let told = ask(&mut world, &app, move |pump| pump.until(|event| pressed_on(event, popup)));
+    let Some(Event::Pointer(press)) = told.last() else { panic!("{told:?}") };
+    assert!((press.x - 50.5).abs() < 1.0 && (press.y - 150.5).abs() < 1.0, "{press:?}");
+    // A press on the desktop outside the app's windows dismisses it.
+    world.click(5, 5);
+    let told =
+        ask(&mut world, &app, |pump| pump.until(|event| matches!(event, Event::Dismissed { .. })));
+    assert_eq!(told.last(), Some(&Event::Dismissed { window: popup }));
+}
+
+#[test]
+fn an_attached_dialog_dims_its_window_which_hears_no_press_while_it_shows() {
+    let (mut world, app, window) = with_window();
+    let size = Size { width: 200, height: 100 };
+    let dialog = ask(&mut world, &app, move |pump| {
+        let role = Role::Dialog { parent: window, modal: true };
+        let options =
+            WindowOptions { title: "Save".into(), size, role, ..WindowOptions::default() };
+        let dialog = pump.platform.open(&options).expect("the desktop takes the dialog");
+        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == dialog));
+        let pixels = pattern_of(size, 30);
+        assert!(pump.platform.present(dialog, &whole(1, size, &pixels)).unwrap());
+        pump.send();
+        dialog
+    });
+    world.settle();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    // Under the window's title bar, in the middle of its width.
+    let (x, y) = (left + (SIZE.width - size.width) / 2, top);
+    assert_eq!(world.colour(x + 100, y + 50), pattern::colour(30, 100, 50));
+    let shows = world.colour(left + 8, top + 150);
+    assert!(dimmed(shows, pattern::colour(7, 8, 150)), "{shows:?}");
+    // A press on the window's content beside the dialog reaches nothing
+    // of the app's window; one on the dialog is the dialog's.
+    world.click(left as i32 + 8, top as i32 + 150);
+    world.click(x as i32 + 10, y as i32 + 10);
+    let told = ask(&mut world, &app, move |pump| pump.until(|event| pressed_on(event, dialog)));
+    assert!(!told.iter().any(|event| pressed_on(event, window)), "{told:?}");
+}
+
+/// Opens an attached dialog of `window` of `size` with the pattern of
+/// `seed`, and returns it with what its first configure said.
+fn open_attached(
+    world: &mut World,
+    app: &App,
+    window: WindowId,
+    size: Size,
+    seed: u32,
+) -> (WindowId, Option<Size>) {
+    ask(world, app, move |pump| {
+        let role = Role::Dialog { parent: window, modal: true };
+        let options =
+            WindowOptions { title: "Save".into(), size, role, ..WindowOptions::default() };
+        let dialog = pump.platform.open(&options).expect("the desktop takes the dialog");
+        let told = pump
+            .until(|event| matches!(event, Event::Configure { window, .. } if *window == dialog));
+        let Some(Event::Configure { size: asked, .. }) = told.last() else { panic!("{told:?}") };
+        let asked = *asked;
+        let pixels = pattern_of(size, seed);
+        assert!(pump.platform.present(dialog, &whole(1, size, &pixels)).unwrap());
+        pump.send();
+        (dialog, asked)
+    })
+}
+
+#[test]
+fn an_attached_dialog_is_configured_with_no_size_the_program_chooses_it() {
+    let (mut world, app, window) = with_window();
+    let (_, asked) = open_attached(&mut world, &app, window, Size { width: 200, height: 100 }, 30);
+    assert_eq!(asked, None);
+}
+
+#[test]
+fn a_dialog_opened_while_another_desktop_shows_is_on_its_window_s_desktop() {
+    let (mut world, app, window) = with_window();
+    let size = Size { width: 200, height: 100 };
+    // The person looks at a new desktop, where the app's window is not,
+    // when the app asks its question.
+    chord(&mut world, &SUPER_CTRL, KEY_D);
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    let (x, y) = (left + (SIZE.width - size.width) / 2, top);
+    open_attached(&mut world, &app, window, size, 30);
+    world.settle();
+    assert_eq!(world.colour(x + 100, y + 50), BACKGROUND);
+    // On the window's own desktop the dialog is under its title bar,
+    // and the window is dimmed.
+    chord(&mut world, &SUPER_CTRL, KEY_LEFT);
+    assert_eq!(world.colour(x + 100, y + 50), pattern::colour(30, 100, 50));
+    let shows = world.colour(left + 8, top + 150);
+    assert!(dimmed(shows, pattern::colour(7, 8, 150)), "{shows:?}");
+}
+
+#[test]
+fn a_popup_that_takes_no_pointer_lets_a_press_through_to_the_window_under_it() {
+    let (mut world, app, window) = with_window();
+    // A tooltip under a control near the window's top left corner.
+    let size = Size { width: 120, height: 30 };
+    let placement = Placement {
+        anchor: Area { x: 10, y: 10, width: 40, height: 20 },
+        size,
+        anchor_edge: Edge::BottomLeft,
+        gravity: Edge::BottomRight,
+        flip: true,
+        slide: true,
+        ..Placement::default()
+    };
+    let tip = ask(&mut world, &app, move |pump| {
+        let role = Role::Popup { parent: window, placement, grab: false, pointer: false };
+        let tip = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+        let tip = tip.expect("the desktop takes the popup");
+        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == tip));
+        let pixels = pattern_of(size, 21);
+        assert!(pump.platform.present(tip, &whole(1, size, &pixels)).unwrap());
+        pump.send();
+        tip
+    });
+    world.settle();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    assert_eq!(world.colour(left + 10 + 60, top + 30 + 15), pattern::colour(21, 60, 15));
+    world.click(left as i32 + 70, top as i32 + 45);
+    let told = ask(&mut world, &app, move |pump| pump.until(|event| pressed_on(event, window)));
+    let Some(Event::Pointer(press)) = told.last() else { panic!("{told:?}") };
+    assert!((press.x - 70.5).abs() < 1.0 && (press.y - 45.5).abs() < 1.0, "{press:?}");
+    assert!(!told.iter().any(|event| pressed_on(event, tip)), "{told:?}");
 }

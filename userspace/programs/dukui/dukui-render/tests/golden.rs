@@ -40,6 +40,7 @@ const WIDTH: f64 = 300.0;
 const HEIGHT: f64 = 200.0;
 
 static FONT_DATA: &[u8] = include_bytes!("../testdata/NotoSans-Ascii.ttf");
+static COLOR_FONT_DATA: &[u8] = include_bytes!("../testdata/ColrV1-TestGlyphs.ttf");
 
 fn font() -> Font {
     static FONT: std::sync::OnceLock<Font> = std::sync::OnceLock::new();
@@ -328,14 +329,60 @@ fn icons_right_to_left(painter: &mut Painter<'_>) {
     icons(painter, true);
 }
 
+/// A line of color glyphs of the COLR test face, in the text's color (the
+/// one that draws as itself where the glyph asks for it), beside plain
+/// text: layers (version 0), linear, radial and sweep gradients, a
+/// transform, clips, a composite mode and the text color as a paint.
+fn color_text(painter: &mut Painter<'_>) {
+    static COLOR: std::sync::OnceLock<Font> = std::sync::OnceLock::new();
+    let font = COLOR
+        .get_or_init(|| Font::new(Arc::new(COLOR_FONT_DATA), 0).expect("the color font parses"))
+        .clone();
+    let face = FontRef::new(COLOR_FONT_DATA).expect("the color font parses");
+    let charmap = face.charmap();
+    painter.fill(&whole(), Color::hex("#f4f1ea"));
+    let rows: [(&[u32], f32, f64, f64); 3] = [
+        (&[0xf0e00, 0xf0e01, 0xf0500, 0xf0503, 0xf0204, 0xf0b06], 40.0, 8.0, 46.0),
+        (&[0xf0300, 0xf0600, 0xf0803, 0xf0a0d, 0xf0c04, 0xf0c0a, 0xf0d00], 28.0, 8.0, 96.0),
+        (&[0xf0e00, 0xf0500, 0xf0b06, 0xf0e01], 17.0, 8.25, 134.0),
+    ];
+    for (codes, size, x, y) in rows {
+        let mut pen = x;
+        let glyphs = codes
+            .iter()
+            .map(|&code| {
+                let id = charmap
+                    .map(char::from_u32(code).expect("a code point"))
+                    .expect("the color face has the glyph");
+                let glyph = Glyph { id: id.to_u32(), x: pen as f32, y: y as f32 };
+                pen += f64::from(size) * 1.1;
+                glyph
+            })
+            .collect();
+        painter.glyphs(
+            &GlyphRun::new(font.clone(), size, glyphs),
+            Color::hex("#1d4ed8"),
+            Antialias::Gray,
+        );
+    }
+    painter.glyphs(
+        &words("Plain text beside color glyphs", 13.0, Point::new(8.0, 170.0)),
+        Color::hex("#202124"),
+        Antialias::Gray,
+    );
+    let lcd = words("LCD text takes gray strikes", 13.0, Point::new(8.0, 190.0));
+    painter.glyphs(&lcd, Color::hex("#202124"), Antialias::Lcd(Subpixel::HorizontalRgb));
+}
+
 type Draw = fn(&mut Painter<'_>);
 
 /// Each scene, with the scales its golden images are taken at. LCD text
 /// becomes gray at 1.5, which the window already shows.
-const SCENES: [(&str, Draw, &[f64]); 5] = [
+const SCENES: [(&str, Draw, &[f64]); 6] = [
     ("window", window, &[1.0, 1.25, 1.5, 2.0]),
     ("paint", paint, &[1.0, 1.25, 1.5, 2.0]),
     ("lcd", lcd, &[1.0, 1.25]),
+    ("color-text", color_text, &[1.0, 1.25, 1.5, 2.0]),
     ("icons-ltr", icons_left_to_right, &[1.0, 2.0]),
     ("icons-rtl", icons_right_to_left, &[1.0, 2.0]),
 ];

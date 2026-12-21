@@ -11,6 +11,11 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+# `dukui::widget`: the custom widget API (section 22.3 of the design), whose
+# parts are public only with this feature, since it is the part of DukUI's
+# API most likely to change until the SDK preview in Phase 24. System apps
+# enable it.
+unstable-widget-api = []
 # `dukui::testing`: running a component's or a model's command alone and
 # reading what it asked for, and a whole app run headless, found and
 # driven as the screen reader finds and drives it (sections 23.1 to 23.4
@@ -104,11 +109,18 @@ reading = { path = "../../reading" }
 window-protocols = { path = "../../window-protocols" }
 # The JSON the time types are written to and read from in the tests.
 serde_json = "1.0.140"
+# The animations the tests of playing them write.
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
 
 [[test]]
 name = "counter"
 path = "tests/counter.rs"
 required-features = ["testing"]
+
+[[test]]
+name = "custom_widget"
+path = "tests/custom_widget/main.rs"
+required-features = ["testing", "unstable-widget-api"]
 
 [[test]]
 name = "notes"

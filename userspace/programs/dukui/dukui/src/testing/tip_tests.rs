@@ -1,0 +1,556 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Tooltips, popovers, popover buttons and hover cards driven as a person
+//! drives them (section 20.2 of the design): the pointer rests on an
+//! element and its tip shows after the rest; the keyboard's focus shows
+//! one too; a popover opens from state and closes by Escape or a press
+//! outside; a hover card opens from its rest and, held, from Show Details;
+//! a meter's tooltip says what its color means, and a failed picture's
+//! Retry button's why it failed.
+//! Reduce transparency and the time to read are set as the person's
+//! settings are. The golden images are of each, in every variant.
+
+use std::cell::RefCell;
+use std::time::Duration;
+
+use dukui_platform::Role as Shell;
+
+use crate::access::Role;
+use crate::image::{ImageFailure, ImageSource, retry_button};
+use crate::testing::{TestApp, Variants};
+use crate::widget::Edge;
+use crate::{
+    Attributes, Commands, Component, Cx, Element, IntoElement, SetsValue, Text, button, col, image,
+    meter, popover_button, text,
+};
+
+thread_local! {
+    /// The commands that ran, in order.
+    static RAN: RefCell<Vec<Act>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Save,
+    Export,
+    Write,
+    Open(bool),
+    Menu(bool),
+}
+
+impl Commands for Act {
+    fn id(&self) -> &'static str {
+        match self {
+            Act::Save => "tip.save",
+            Act::Export => "tip.export",
+            Act::Write => "tip.write",
+            Act::Open(_) => "tip.open",
+            Act::Menu(_) => "tip.menu",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            Act::Save => Attributes::new().shortcuts(&["Ctrl+S"]),
+            Act::Open(_) | Act::Menu(_) => Attributes::new().view(),
+            Act::Export | Act::Write => Attributes::new(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(match self {
+            Act::Save => Text::message_in("tip-save", "tip-save = Save\n"),
+            Act::Export => Text::message_in(
+                "tip-export",
+                "tip-export = Export\n    .tooltip = Export the notes as a file\n",
+            ),
+            Act::Write => Text::message_in("tip-write", "tip-write = Write\n"),
+            Act::Open(_) => Text::message_in("tip-open", "tip-open = Open\n"),
+            Act::Menu(_) => Text::message_in("tip-menu", "tip-menu = Share\n"),
+        })
+    }
+}
+
+impl SetsValue<bool> for Act {
+    fn with_value(self, value: bool) -> Act {
+        match self {
+            Act::Open(_) => Act::Open(value),
+            Act::Menu(_) => Act::Menu(value),
+            other => panic!("{other:?} has no value field"),
+        }
+    }
+}
+
+/// What the window shows, which the tests switch.
+struct Window {
+    open: bool,
+    menu: bool,
+    placement: Edge,
+    arrow: bool,
+}
+
+impl Window {
+    fn new() -> Window {
+        Window { open: false, menu: false, placement: Edge::Bottom, arrow: true }
+    }
+
+    fn panel() -> Element<Act> {
+        col![text(Text::verbatim("Share with the team")), button(Act::Write)].into_element()
+    }
+
+    fn card() -> Element<Act> {
+        col![
+            text(Text::verbatim("Ana Silva")),
+            text(Text::verbatim("Last message two hours ago")),
+            button(Act::Write)
+        ]
+        .into_element()
+    }
+}
+
+impl Component for Window {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        col![
+            button(Act::Save),
+            button(Act::Export),
+            text(Text::verbatim("Plain")).tooltip(Text::verbatim("A note about it")),
+            text(Text::verbatim("Anchor"))
+                .popover(self.open, Act::Open, Window::panel)
+                .placement(self.placement)
+                .arrow(self.arrow),
+            popover_button(self.menu, Act::Menu, Window::panel),
+            text(Text::verbatim("Ana")).hover_card(Window::card),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, command: Act, _cx: &mut Cx<Window>) {
+        match &command {
+            Act::Open(open) => self.open = *open,
+            Act::Menu(open) => self.menu = *open,
+            Act::Save | Act::Export | Act::Write => {}
+        }
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+fn app_of(window: Window) -> TestApp {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(window);
+    app.resize(260, 200);
+    app
+}
+
+fn app() -> TestApp {
+    app_of(Window::new())
+}
+
+/// The path in the window's tree of the element of `role` named `name`.
+fn path_of(app: &mut TestApp, role: Role, name: &str) -> Vec<usize> {
+    let id = app.find(role, name).id();
+    let node = accesskit::NodeId(u64::from(id));
+    app.engine().host.tree().path_of(node).expect("the element is in the tree")
+}
+
+fn ran() -> Vec<Act> {
+    RAN.with_borrow(Clone::clone)
+}
+
+const MS: fn(u64) -> Duration = Duration::from_millis;
+
+#[test]
+fn a_tooltip_shows_after_the_rest_as_a_popup_that_takes_no_input() {
+    let mut app = app();
+    app.hover(Role::Button, "Save");
+    app.advance(MS(400));
+    assert!(app.surfaces().is_empty(), "the rest is 500 ms");
+    app.advance(MS(150));
+    let surfaces = app.surfaces();
+    assert_eq!(surfaces.len(), 1);
+    let shell = app.engine().host.platform().role(surfaces[0].0);
+    assert!(matches!(shell, Some(Shell::Popup { grab: false, .. })), "{shell:?}");
+    app.expect(Role::Label, "Save (Ctrl+S)");
+}
+
+#[test]
+fn a_command_with_a_tooltip_shows_it_and_one_without_shows_its_label() {
+    let mut app = app();
+    app.hover(Role::Button, "Export");
+    app.advance(MS(600));
+    app.expect(Role::Label, "Export the notes as a file");
+}
+
+#[test]
+fn an_element_is_described_by_the_tooltip_that_shows_for_it() {
+    let mut app = app();
+    app.hover(Role::Button, "Save");
+    app.advance(MS(800));
+    assert_eq!(app.surfaces().len(), 1);
+    let tree = app.tree();
+    let tip = tree.order().into_iter().filter_map(|id| tree.node(id));
+    let tip = tip.into_iter().find(|node| node.role == reading::tree::Role::Tooltip);
+    let tip = tip.expect("the tooltip is read in the window's tree").id;
+    let save = app.find(Role::Button, "Save").id();
+    let node = app.tree().node(save).expect("the button is read");
+    assert_eq!(node.relations.described_by, [tip]);
+}
+
+#[test]
+fn the_tooltip_of_an_element_shows_on_its_rest() {
+    let mut app = app();
+    app.hover(Role::Label, "Plain");
+    app.advance(MS(600));
+    app.expect(Role::Label, "A note about it");
+}
+
+#[test]
+fn the_keyboards_focus_shows_the_tooltip_after_the_same_rest() {
+    let mut app = app();
+    // The first control has the focus when the window opens, without its
+    // ring; Tab moves the focus on to the second and shows the ring.
+    app.press("Tab");
+    app.advance(MS(400));
+    assert!(app.surfaces().is_empty());
+    app.advance(MS(150));
+    app.expect(Role::Label, "Export the notes as a file");
+}
+
+#[test]
+fn the_next_tooltip_shows_at_once_while_one_shows() {
+    let mut app = app();
+    app.hover(Role::Button, "Save");
+    app.advance(MS(600));
+    app.hover(Role::Button, "Export");
+    app.advance(MS(1));
+    app.expect(Role::Label, "Export the notes as a file");
+    app.expect_none(Role::Label, "Save (Ctrl+S)");
+}
+
+#[test]
+fn a_tooltip_leaves_a_tenth_of_a_second_after_the_pointer_does() {
+    let mut app = app();
+    app.hover(Role::Button, "Save");
+    app.advance(MS(600));
+    app.hover(Role::Label, "Anchor");
+    app.advance(MS(50));
+    assert_eq!(app.surfaces().len(), 1, "it stays a moment");
+    app.advance(MS(100));
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn more_time_keeps_a_tooltip_longer() {
+    let mut app = app();
+    app.set_more_time(3.0);
+    app.hover(Role::Button, "Save");
+    app.advance(MS(600));
+    app.hover(Role::Label, "Anchor");
+    app.advance(MS(250));
+    assert_eq!(app.surfaces().len(), 1, "300 ms, not 100");
+    app.advance(MS(100));
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn a_press_hides_the_tooltip_and_it_stays_away_until_the_pointer_moves_on() {
+    let mut app = app();
+    app.hover(Role::Button, "Save");
+    app.advance(MS(600));
+    app.click(Role::Button, "Save");
+    assert!(app.surfaces().is_empty());
+    app.advance(MS(1000));
+    assert!(app.surfaces().is_empty(), "never after a click");
+    app.hover(Role::Button, "Export");
+    app.advance(MS(600));
+    assert_eq!(app.surfaces().len(), 1);
+}
+
+#[test]
+fn escape_closes_a_tooltip() {
+    let mut app = app();
+    app.hover(Role::Button, "Save");
+    app.advance(MS(600));
+    app.press("Escape");
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn an_open_popover_is_a_popup_that_grabs_and_escape_sends_its_dismissal() {
+    let mut app = app_of(Window { open: true, ..Window::new() });
+    let surfaces = app.surfaces();
+    assert_eq!(surfaces.len(), 1);
+    let shell = app.engine().host.platform().role(surfaces[0].0);
+    assert!(matches!(shell, Some(Shell::Popup { grab: true, .. })), "{shell:?}");
+    app.expect(Role::Label, "Share with the team");
+    app.press("Escape");
+    assert_eq!(ran(), [Act::Open(false)]);
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn a_press_outside_a_popover_dismisses_it_and_the_press_goes_no_further() {
+    let mut app = app_of(Window { open: true, ..Window::new() });
+    app.click(Role::Button, "Save");
+    assert_eq!(ran(), [Act::Open(false)], "Save did not run");
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn a_button_in_a_popover_sends_its_command_and_keeps_it_open() {
+    let mut app = app_of(Window { open: true, ..Window::new() });
+    app.click(Role::Button, "Write");
+    assert_eq!(ran(), [Act::Write]);
+    assert_eq!(app.surfaces().len(), 1);
+}
+
+#[test]
+fn a_popover_is_below_its_element_and_above_it_when_asked_to() {
+    let anchor = |app: &mut TestApp| {
+        let id = app.find(Role::Label, "Anchor").id();
+        app.tree().node(id).and_then(|node| node.at).expect("a place")
+    };
+    {
+        let mut below = app_of(Window { open: true, ..Window::new() });
+        let [_, y, _, height] = anchor(&mut below);
+        let (_, place) = below.surfaces()[0];
+        assert!(place.expect("placed").y >= y + height, "under the element");
+    }
+    let mut above = app_of(Window { open: true, placement: Edge::Top, ..Window::new() });
+    let [_, y, _, _] = anchor(&mut above);
+    let (_, place) = above.surfaces()[0];
+    let place = place.expect("placed");
+    assert!(i32::try_from(place.height).unwrap() + place.y <= y, "over the element");
+}
+
+#[test]
+fn the_arrow_takes_room_that_arrow_false_gives_back() {
+    let high = |window: Window| app_of(window).surfaces()[0].1.expect("placed").height;
+    let with = high(Window { open: true, ..Window::new() });
+    let without = high(Window { open: true, arrow: false, ..Window::new() });
+    assert!(with > without, "{with} against {without}");
+}
+
+#[test]
+fn a_popover_button_opens_and_closes_its_popover() {
+    let mut app = app();
+    app.click(Role::ToggleButton, "Share");
+    assert_eq!(ran(), [Act::Menu(true)]);
+    assert_eq!(app.surfaces().len(), 1);
+    app.press("Escape");
+    assert_eq!(ran(), [Act::Menu(true), Act::Menu(false)]);
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn a_hover_card_shows_after_a_longer_rest_and_grabs_nothing() {
+    let mut app = app();
+    app.hover(Role::Label, "Ana");
+    app.advance(MS(600));
+    assert!(app.surfaces().is_empty(), "the card's rest is 700 ms");
+    app.advance(MS(150));
+    let surfaces = app.surfaces();
+    assert_eq!(surfaces.len(), 1);
+    let shell = app.engine().host.platform().role(surfaces[0].0);
+    assert!(matches!(shell, Some(Shell::Popup { grab: false, .. })), "{shell:?}");
+    app.expect(Role::Label, "Ana Silva");
+    app.hover(Role::Label, "Anchor");
+    app.advance(MS(200));
+    assert_eq!(app.surfaces().len(), 1, "it stays 300 ms");
+    app.advance(MS(150));
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn show_details_opens_the_card_as_a_popup_that_grabs_and_has_the_focus() {
+    let mut app = app();
+    let path = path_of(&mut app, Role::Label, "Ana");
+    assert!(app.engine_mut().host.has_details(&path));
+    assert!(app.engine_mut().host.show_details(&path));
+    let surfaces = app.surfaces();
+    assert_eq!(surfaces.len(), 1);
+    let shell = app.engine().host.platform().role(surfaces[0].0);
+    assert!(matches!(shell, Some(Shell::Popup { grab: true, .. })), "{shell:?}");
+    assert_eq!(app.focused().map(|found| found.text()).as_deref(), Some("Write"));
+    app.press("Escape");
+    assert!(app.surfaces().is_empty());
+    let save = path_of(&mut app, Role::Button, "Save");
+    assert!(!app.engine_mut().host.show_details(&save));
+}
+
+#[test]
+fn the_palette_is_a_popup_of_the_window_that_a_press_outside_closes() {
+    let mut app = app();
+    app.press("Ctrl+Shift+P");
+    let surfaces = app.surfaces();
+    assert_eq!(surfaces.len(), 1);
+    let shell = app.engine().host.platform().role(surfaces[0].0);
+    assert!(matches!(shell, Some(Shell::Popup { grab: true, .. })), "{shell:?}");
+    app.press_elsewhere();
+    assert!(app.surfaces().is_empty());
+    app.press("Ctrl+Shift+P");
+    app.press("Escape");
+    assert!(app.surfaces().is_empty());
+}
+
+/// Two meters of a disk, whose best is to be nearly empty: one past its
+/// high threshold, and one with no threshold, which the accent colors.
+struct Disks;
+
+impl Component for Disks {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        col![
+            meter(91.0, 0.0..=100.0)
+                .low(20.0)
+                .high(80.0)
+                .optimum(0.0)
+                .accessible_name(Text::verbatim("System disk")),
+            meter(40.0, 0.0..=100.0).accessible_name(Text::verbatim("Backup disk")),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Disks>) {}
+}
+
+#[test]
+fn a_meter_s_tooltip_says_what_its_color_means() {
+    let mut app = TestApp::showing(Disks);
+    app.resize(260, 200);
+    app.hover(Role::Meter, "System disk");
+    app.advance(MS(400));
+    assert!(app.surfaces().is_empty(), "the rest is a tooltip's");
+    app.advance(MS(150));
+    app.expect(Role::Label, "Needs attention");
+    let described = app.find(Role::Meter, "System disk").description();
+    assert_eq!(described, "Needs attention", "the reader hears it once");
+    app.hover(Role::Meter, "Backup disk");
+    app.advance(MS(800));
+    assert!(app.surfaces().is_empty(), "the accent means nothing to say");
+}
+
+/// A picture whose file is not there, with a button to load it again.
+struct Gone;
+
+impl Component for Gone {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        col![
+            image(ImageSource::asset("gone"), Text::verbatim("Gone"))
+                .size_hint(40.0, 20.0)
+                .failed(|failure: &ImageFailure| retry_button(failure)),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Gone>) {}
+}
+
+#[test]
+fn a_failed_picture_s_retry_button_says_why_in_its_tooltip() {
+    let mut app = TestApp::showing(Gone);
+    app.resize(260, 200);
+    app.settle();
+    app.hover(Role::Button, "Try Again");
+    app.advance(MS(600));
+    app.expect(Role::Label, "The picture was not found.");
+    let described = app.find(Role::Button, "Try Again").description();
+    assert_eq!(described, "The picture was not found.");
+}
+
+#[test]
+fn the_view_reads_the_settings_the_person_made() {
+    let mut app = app();
+    app.settle();
+    app.set_reduce_motion(true);
+    app.set_reduce_transparency(true);
+    let settings = crate::system::accessibility();
+    assert!(settings.reduce_motion() && settings.reduce_transparency());
+    app.set_reduce_transparency(false);
+    assert!(!crate::system::accessibility().reduce_transparency());
+}
+
+fn golden(name: &str, window: Window, hover: Option<(Role, &str)>, settings: (bool, bool)) {
+    let mut app = app_of(window);
+    app.set_reduce_motion(settings.0);
+    app.set_reduce_transparency(settings.1);
+    if let Some((role, label)) = hover {
+        app.hover(role, label);
+        app.advance(MS(800));
+    }
+    app.snapshot_in(name, Variants::ALL);
+}
+
+#[test]
+fn golden_images_of_a_tooltip() {
+    golden("tooltip", Window::new(), Some((Role::Button, "Save")), (false, false));
+}
+
+#[test]
+fn golden_images_of_a_hover_card() {
+    golden("hover-card", Window::new(), Some((Role::Label, "Ana")), (false, false));
+}
+
+#[test]
+fn golden_images_of_a_popover() {
+    golden("popover", Window { open: true, ..Window::new() }, None, (false, false));
+}
+
+#[test]
+fn golden_images_of_a_popover_with_no_arrow_above_its_element() {
+    let window = Window { open: true, placement: Edge::Top, arrow: false, ..Window::new() };
+    golden("popover-above", window, None, (false, false));
+}
+
+#[test]
+fn golden_images_of_a_popover_flipped_above_its_element_with_its_arrow_turned() {
+    let mut app = app();
+    // The screen ends under the window's last row, so a popover below
+    // the anchor would cross it, and the window server flips it above.
+    app.set_screen(0, 0, 260, 120);
+    app.run(Act::Open(true));
+    let id = app.find(Role::Label, "Anchor").id();
+    let [_, y, _, _] = app.tree().node(id).and_then(|node| node.at).expect("a place");
+    let (_, place) = app.surfaces()[0];
+    let place = place.expect("placed");
+    assert!(i32::try_from(place.height).unwrap() + place.y <= y, "flipped over the element");
+    app.snapshot_in("popover-flipped", Variants::ALL);
+}
+
+#[test]
+fn golden_images_of_a_popover_button_with_its_popover_open() {
+    golden("popover-button", Window { menu: true, ..Window::new() }, None, (false, false));
+}
+
+#[test]
+fn golden_images_of_a_popover_with_transparency_reduced() {
+    golden("popover-solid", Window { open: true, ..Window::new() }, None, (false, true));
+}
+
+#[test]
+fn golden_images_of_glass_with_transparency_reduced_and_not() {
+    for (name, reduced) in [("glass", false), ("glass-solid", true)] {
+        let mut app = TestApp::showing(Glass);
+        app.resize(160, 80);
+        app.set_reduce_transparency(reduced);
+        app.snapshot_in(name, Variants::ALL);
+    }
+}
+
+/// A window with a ground that extends the glass.
+struct Glass;
+
+impl Component for Glass {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        col![text(Text::verbatim("Glass")).padding(16.0)].extend_glass().into_element()
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Glass>) {}
+}

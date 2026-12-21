@@ -31,3 +31,7 @@ shade-violet = Violet
 face-bold = Bold
 face-italic = Italic
 face-underline = Underline
+
+# The choices of the menu tests' `Order`.
+order-title = Title
+order-date = Date

@@ -61,6 +61,7 @@ impl ListWidget {
             Event::Key(key) if key.phase() != KeyPhase::Up => self.keyed(cx, key),
             Event::Action(action) => self.acted(cx, action),
             Event::Standard(Standard::Rename) => self.rename_cursor(cx),
+            Event::Standard(Standard::ZoomOut) => self.zoom_out(cx),
             Event::Key(_)
             | Event::Text(_)
             | Event::Commit(_)
@@ -69,6 +70,7 @@ impl ListWidget {
             | Event::Pasted(_)
             | Event::Standard(_)
             | Event::Popup(_)
+            | Event::Pad(_)
             | Event::Focus(_) => Handled::No,
         }
     }
@@ -103,6 +105,12 @@ impl ListWidget {
             self.bar_pointer(cx, pointer).or_else(|| self.index_pointer(cx, pointer))
         {
             return handled;
+        }
+        if pointer.phase() == PointerPhase::Down
+            && pointer.button() == Some(PointerButton::Secondary)
+        {
+            self.select_pointed_for_menu(cx, pointer);
+            return Handled::No;
         }
         if pointer.phase() != PointerPhase::Down || pointer.button() != Some(PointerButton::Primary)
         {
@@ -150,6 +158,21 @@ impl ListWidget {
         }
         self.select(cx, gesture);
         Handled::Yes
+    }
+
+    /// A secondary press on a row that is not in the selection selects it
+    /// alone, so the context menu that the press goes on to open acts on
+    /// what the person pointed at (section 16.6 of the design). A row
+    /// that is selected keeps the selection it is part of.
+    fn select_pointed_for_menu(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) {
+        let Some(Entry::Item(row)) = self.entry_at(pointer.position().y) else { return };
+        let Some(snapshot) = &self.snapshot else { return };
+        let index = self.item_at(row);
+        self.cursor = Some(Entry::Item(row));
+        cx.repaint();
+        if !self.source.selected_indices(snapshot).contains(&index) {
+            self.select(cx, Gesture::Only(index));
+        }
     }
 
     /// Moves, selects, activates, reorders, folds or finds as `key` says.

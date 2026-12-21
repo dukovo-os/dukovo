@@ -96,6 +96,12 @@ impl Default for Picture {
 }
 
 impl Picture {
+    /// Whether the picture was last drawn in `rect`, for a screen at
+    /// `zoom`.
+    pub fn is_of(&self, zoom: Zoom, rect: Rect) -> bool {
+        self.zoom == zoom && self.rect == rect
+    }
+
     /// The picture of what `draw` draws in `rect`, for a screen at
     /// `zoom`.
     pub fn of(zoom: Zoom, rect: Rect, draw: impl FnOnce(&mut Canvas<'_>)) -> Picture {

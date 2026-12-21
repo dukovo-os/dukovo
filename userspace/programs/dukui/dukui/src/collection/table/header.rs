@@ -23,8 +23,8 @@ use crate::layout::{Point, Rect, Size, Space};
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyEvent, KeyPhase, LayoutCx,
-    PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyEvent, KeyPhase,
+    LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx,
 };
 use crate::window_tree::env::Direction;
 
@@ -86,7 +86,7 @@ impl ElementKind for HeaderKind {
         "table_header"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(HeaderWidget {
             shared: Rc::clone(&self.shared),
             column: self.column,
@@ -194,7 +194,7 @@ impl HeaderWidget {
     }
 }
 
-impl Widget for HeaderWidget {
+impl AnyWidget for HeaderWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<HeaderKind>() else { return };

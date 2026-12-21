@@ -29,7 +29,7 @@ use crate::window_tree::{Dispatched, WindowTree, paint};
 use crate::{Attributes, CommandState, Commands, SetsValue, Text, col, row};
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Cmd {
+pub(crate) enum Cmd {
     Save,
     Locked(bool),
     Pin(bool),
@@ -62,15 +62,15 @@ impl SetsValue<bool> for Cmd {
     }
 }
 
-pub(super) type E = Element<Cmd>;
+pub(crate) type E = Element<Cmd>;
 
 /// An environment in which `editor.locked` cannot run.
-pub(super) fn env() -> Env {
+pub(crate) fn env() -> Env {
     locked(Env::for_tests())
 }
 
 /// `env`, in which `editor.locked` cannot run.
-pub(super) fn locked(mut env: Env) -> Env {
+pub(crate) fn locked(mut env: Env) -> Env {
     env.set_command_states(Rc::new(|command: &dyn AnyCommand| {
         if command.id() == "editor.locked" {
             CommandState::unavailable(Text::verbatim("The note is locked"))
@@ -81,14 +81,14 @@ pub(super) fn locked(mut env: Env) -> Env {
     env
 }
 
-pub(super) fn shown_in(env: Env, element: &E, width: f64, height: f64) -> WindowTree {
+pub(crate) fn shown_in(env: Env, element: &E, width: f64, height: f64) -> WindowTree {
     let mut window = WindowTree::new(env);
     window.show(&element.node);
     window.layout(Size::new(width, height));
     window
 }
 
-fn shown(element: &E) -> WindowTree {
+pub(crate) fn shown(element: &E) -> WindowTree {
     shown_in(env(), element, 300.0, 200.0)
 }
 
@@ -96,11 +96,11 @@ fn shown(element: &E) -> WindowTree {
 /// reading order.
 /// Sends `action` to the window's first widget, as a reader's action on
 /// its node is sent.
-fn act(window: &mut WindowTree, action: Action) -> Dispatched {
+pub(crate) fn act(window: &mut WindowTree, action: Action) -> Dispatched {
     window.deliver(&[vec![0], Vec::new()], &Event::Action(action))
 }
 
-fn nodes(window: &mut WindowTree) -> Vec<AccessNode> {
+pub(crate) fn nodes(window: &mut WindowTree) -> Vec<AccessNode> {
     fn flat(node: AccessNode, out: &mut Vec<AccessNode>) {
         let children = node.children.clone();
         out.push(node);
@@ -111,11 +111,11 @@ fn nodes(window: &mut WindowTree) -> Vec<AccessNode> {
     out
 }
 
-fn place(window: &WindowTree, path: &[usize]) -> Rect {
+pub(crate) fn place(window: &WindowTree, path: &[usize]) -> Rect {
     window.node(path).unwrap().place
 }
 
-fn pixels(window: &mut WindowTree, width: u16, height: u16) -> Vec<u8> {
+pub(crate) fn pixels(window: &mut WindowTree, width: u16, height: u16) -> Vec<u8> {
     let scene = window.paint();
     golden::draw(
         &scene,
@@ -127,32 +127,32 @@ fn pixels(window: &mut WindowTree, width: u16, height: u16) -> Vec<u8> {
     .data
 }
 
-fn pixel(data: &[u8], width: u16, x: u16, y: u16) -> [u8; 4] {
+pub(crate) fn pixel(data: &[u8], width: u16, x: u16, y: u16) -> [u8; 4] {
     let at = (usize::from(y) * usize::from(width) + usize::from(x)) * 4;
     [data[at], data[at + 1], data[at + 2], data[at + 3]]
 }
 
-fn token(tokens: &Resolved, name: &str) -> [u8; 4] {
+pub(crate) fn token(tokens: &Resolved, name: &str) -> [u8; 4] {
     let color = tokens.color_named(name).unwrap();
     [color.red, color.green, color.blue, color.alpha]
 }
 
 /// `color` as the pixels of a drawing hold it.
-fn rgba(color: Color) -> [u8; 4] {
+pub(crate) fn rgba(color: Color) -> [u8; 4] {
     let [red, green, blue] = color.srgb_channels().map(|channel| (channel * 255.0).round() as u8);
     [red, green, blue, (color.alpha() * 255.0).round() as u8]
 }
 
-fn near(one: [u8; 4], other: [u8; 4]) -> bool {
+pub(crate) fn near(one: [u8; 4], other: [u8; 4]) -> bool {
     one.iter().zip(other).all(|(a, b)| a.abs_diff(b) <= 3)
 }
 
-fn inside(window: &WindowTree, path: &[usize]) -> Point {
+pub(crate) fn inside(window: &WindowTree, path: &[usize]) -> Point {
     place(window, path).center()
 }
 
 /// Presses and lets go of the widget at `path`, and returns what it sent.
-fn click(window: &mut WindowTree, path: &[usize]) -> Vec<Cmd> {
+pub(crate) fn click(window: &mut WindowTree, path: &[usize]) -> Vec<Cmd> {
     let at = inside(window, path);
     window.event(&pointer(PointerPhase::Move, at));
     window.event(&pointer(PointerPhase::Down, at));
@@ -384,7 +384,7 @@ fn a_highlight_is_drawn_behind_the_marked_letters() {
 
 // Images.
 
-fn picture(width: u16, height: u16) -> Image {
+pub(crate) fn picture(width: u16, height: u16) -> Image {
     Image::new(
         width,
         height,

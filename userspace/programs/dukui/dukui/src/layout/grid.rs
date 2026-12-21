@@ -21,8 +21,8 @@ use crate::element::{Element, ElementKind, Kind};
 use crate::layout::{Align, Point, Size, Space};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, Length, PaintCx, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, Length, PaintCx,
+    UpdateCx,
 };
 
 /// A grid being described: its columns, and its rows of children.
@@ -94,7 +94,7 @@ impl ElementKind for GridKind {
         }
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(GridWidget { kind: self.clone() })
     }
 }
@@ -312,7 +312,7 @@ fn lay_out_auto(cx: &mut LayoutCx<'_>, room: Constraints, least: f64) -> Size {
     room.grow(Size::new(across, down))
 }
 
-impl Widget for GridWidget {
+impl AnyWidget for GridWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<GridKind>()

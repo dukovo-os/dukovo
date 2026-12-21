@@ -80,6 +80,11 @@
 //! says each text it makes in one line, `name=TEXT`, `arabic=TEXT` or
 //! `notes=TEXT`. It is described in `text.rs`, and takes no socket.
 //!
+//! `dukui-test widgets` runs one whole DukUI app for the `dukui-widgets`
+//! test: a window with a menu bar and a button, a menu opened by keys and
+//! by the pointer, an item that runs, and a dialog attached to the window
+//! that is answered. It is described in `widgets.rs`, and takes no socket.
+//!
 //! The program ends with status 1 when the window server does not take
 //! a request for a size, or gives no configure for one within 5 seconds.
 //! The same socket as the other modes' takes `timeline` and `quit`.
@@ -115,6 +120,7 @@ mod resize;
 mod socket;
 mod text;
 mod told;
+mod widgets;
 mod window;
 
 use std::process::ExitCode;
@@ -124,7 +130,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier\n       dukui-test text";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +146,8 @@ enum Mode {
     Input(input::Which),
     /// The app of the `dukui-text` test, run whole.
     Text,
+    /// The app of the `dukui-widgets` test, run whole.
+    Widgets,
 }
 
 /// What the command line asks for: the mode and the window's name.
@@ -155,6 +163,9 @@ fn command_of(words: &[String]) -> Result<(Mode, String), String> {
     }
     if words == ["text"] {
         return Ok((Mode::Text, "text".to_owned()));
+    }
+    if words == ["widgets"] {
+        return Ok((Mode::Widgets, "widgets".to_owned()));
     }
     let mut mode = match words.first().map(String::as_str) {
         Some("window") => Mode::Window,
@@ -229,6 +240,7 @@ fn main() -> ExitCode {
         Mode::Resize(screen) => resize::run(&name, screen),
         Mode::Input(which) => input::run(which),
         Mode::Text => text::run(),
+        Mode::Widgets => widgets::run(),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -311,6 +323,14 @@ mod tests {
     fn the_text_mode_takes_nothing_else_and_names_the_window_for_it() {
         assert_eq!(command_of(&words("text")), Ok((Mode::Text, "text".to_owned())));
         for line in ["text --name t", "text pad", "text text"] {
+            assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_widgets_mode_takes_nothing_else_and_names_the_window_for_it() {
+        assert_eq!(command_of(&words("widgets")), Ok((Mode::Widgets, "widgets".to_owned())));
+        for line in ["widgets --name w", "widgets menu", "widgets widgets"] {
             assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
         }
     }

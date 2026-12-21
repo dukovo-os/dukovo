@@ -5,7 +5,10 @@
 //! and reads them (section 23.2 of the design).
 //!
 //! The tree searched is the one the platform's screen reader keeps for
-//! the window: what the window described, carried as windowd carries it.
+//! the window the person is in: what the window described, carried as
+//! windowd carries it, or, while a modal dialog shows over the window,
+//! the dialog's, which is a window of its own that takes the person until
+//! it closes.
 //! Nothing here reads a widget, so a test sees only what a person using
 //! the screen reader would. A search that finds nothing, or more than
 //! one, fails with the part of the tree it searched printed, so the
@@ -230,10 +233,24 @@ impl TestApp {
         self.tree()
     }
 
-    /// The screen reader's tree of the window, as it is.
+    /// The screen reader's tree of the window the person is in, as it
+    /// is.
     pub(crate) fn tree(&self) -> &Tree {
+        let window = self.reader_window();
+        self.engine().host.platform().tree(window).expect("the app's window is open")
+    }
+
+    /// The window the person is in: the modal dialog over the app's
+    /// window, the last opened, once the screen reader has its tree, or
+    /// else the app's window.
+    pub(super) fn reader_window(&self) -> dukui_platform::WindowId {
         let engine = self.engine();
-        engine.host.platform().tree(engine.window).expect("the app's window is open")
+        let platform = engine.host.platform();
+        let modal = |window: &dukui_platform::WindowId| {
+            matches!(platform.role(*window), Some(dukui_platform::Role::Dialog { modal: true, .. }))
+                && platform.tree(*window).is_some_and(|tree| tree.root().is_some())
+        };
+        engine.host.surface_windows().into_iter().rev().find(modal).unwrap_or(engine.window)
     }
 
     /// The window's node, which a search of the whole window starts from.
@@ -400,6 +417,9 @@ impl TestApp {
             Action::ShowMenu => (Asked::ShowMenu, Some(Offered::ShowMenu), String::new()),
             Action::Expand => (Asked::Expand, Some(Offered::Expand), String::new()),
             Action::Collapse => (Asked::Collapse, Some(Offered::Collapse), String::new()),
+            // Named actions, as a command is: the node's own name for them.
+            Action::Play => (Asked::Run, None, crate::access::PLAY_ID.to_owned()),
+            Action::Pause => (Asked::Run, None, crate::access::PAUSE_ID.to_owned()),
         };
         // The screen reader offers the focus and showing for every node,
         // and the rest only where the node says it takes them.
@@ -410,8 +430,8 @@ impl TestApp {
                 node.actions
             );
         }
+        let window = self.reader_window();
         let engine = self.engine_mut();
-        let window = engine.window;
         assert!(
             engine.host.platform_mut().ask(window, id, asked, &argument),
             "the screen reader could not ask {asked:?} of {what}"
@@ -472,8 +492,8 @@ fn selection(rows: &[String], bytes: std::ops::Range<usize>) -> Option<String> {
     Some(format!("{row} {at} {end_row} {end}"))
 }
 
-/// The names of the rows of `node` in `tree`, in order: its items, rows
-/// and tree items, and those of what holds them, but not those inside a
+/// The names of the rows of `node` in `tree`, in order: its items, rows,
+/// menu items and tree items, and those of what holds them, but not those inside a
 /// row.
 fn items_of(tree: &Tree, node: &Node) -> Vec<String> {
     let mut names = Vec::new();
@@ -481,7 +501,15 @@ fn items_of(tree: &Tree, node: &Node) -> Vec<String> {
     let mut walk: Vec<u32> = node.children.iter().rev().copied().collect();
     while let Some(id) = walk.pop() {
         let Some(node) = tree.node(id).filter(|_| seen.insert(id)) else { continue };
-        if matches!(node.role, Reader::Item | Reader::Row | Reader::TreeItem) {
+        if matches!(
+            node.role,
+            Reader::Item
+                | Reader::Row
+                | Reader::TreeItem
+                | Reader::MenuItem
+                | Reader::CheckMenuItem
+                | Reader::RadioMenuItem
+        ) {
             names.push(as_read(&node.name));
         } else {
             walk.extend(node.children.iter().rev());
@@ -650,6 +678,13 @@ impl<'a> Found<'a> {
     #[must_use]
     pub fn description(&self) -> String {
         as_read(&self.node().description)
+    }
+
+    /// Why it cannot be used, as the reader says it after its state: the
+    /// reason a grayed item or button gives.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        as_read(&self.node().reason)
     }
 
     /// Whether it is selected, as a list's row is.

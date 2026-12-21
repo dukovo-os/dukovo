@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The elements the picker is drawn from: a transparent backdrop that
-//! holds the panel beside its anchor, the panel, a row of skin tones, and
-//! the lines of the list, each holding cells.
+//! The elements the picker is drawn from: a backdrop that gives the panel
+//! its width, the panel, a row of skin tones, and the lines of the list,
+//! each holding cells.
 //!
 //! The panel's search field is the command palette's (`host::palette`),
 //! given to [`overlay`] by the host, so both read and draw alike. Each
@@ -15,7 +15,7 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
+use dukui_render::geometry::{Point, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, TextStyle};
@@ -27,10 +27,9 @@ use crate::access::{self, Role, State};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
+    UpdateCx,
 };
-use crate::window_tree::env::Direction;
 
 /// How wide and tall a cell is, in logical pixels.
 const CELL: f64 = 38.0;
@@ -45,7 +44,7 @@ const SWATCH: f64 = 30.0;
 const PADDING: f64 = 10.0;
 
 /// Room between the anchor and the panel.
-const ANCHOR_GAP: f64 = 6.0;
+pub(crate) const ANCHOR_GAP: f64 = 6.0;
 
 /// The room kept between the panel and the window's edge.
 const MARGIN: f64 = 8.0;
@@ -81,9 +80,9 @@ pub(crate) enum ListLine {
 /// A part of the overlay.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Piece {
-    /// The window's transparent ground, which puts the panel beside
-    /// `anchor`, a rectangle of the window in logical pixels.
-    Backdrop { anchor: Rect },
+    /// What gives the panel its width: as wide as the panel's columns,
+    /// or `window` less the margins when the window is narrower.
+    Backdrop { window: f64 },
     /// The panel, named for the screen reader.
     Panel(String),
     /// The row of skin tones, named for the screen reader.
@@ -107,7 +106,7 @@ impl ElementKind for Piece {
         "emoji picker"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(PieceWidget { piece: self.clone(), lines: Vec::new() })
     }
 }
@@ -120,7 +119,7 @@ fn node(piece: Piece, children: Vec<Element<()>>) -> Element<()> {
 /// `tones` and the `lines` of the list. The field is the panel's first
 /// child, which the host gives the focus.
 pub(crate) fn overlay(
-    anchor: Rect,
+    window: f64,
     names: (String, String),
     field: Element<()>,
     tones: Vec<Glyph>,
@@ -143,24 +142,7 @@ pub(crate) fn overlay(
         Piece::Panel(panel),
         vec![field, node(Piece::Tones(tones_name), swatches), node(Piece::List, lines)],
     );
-    node(Piece::Backdrop { anchor }, vec![panel]).into_element().node
-}
-
-/// Where a panel of `panel` size goes in a window of `window` size, beside
-/// `anchor`: under it, or over it when there is no room under, and from its
-/// start edge, which is its right edge when `reading_left`; the window's
-/// edge, less the margin, holds it in the end.
-pub(crate) fn place(anchor: Rect, panel: Size, window: Size, reading_left: bool) -> Point {
-    let under = anchor.bottom() + ANCHOR_GAP;
-    let over = anchor.top() - ANCHOR_GAP - panel.height;
-    let down =
-        if under + panel.height + MARGIN <= window.height || over < MARGIN { under } else { over };
-    let across = if reading_left { anchor.right() - panel.width } else { anchor.left() };
-    let most = |window: f64, panel: f64| (window - panel - MARGIN).max(MARGIN);
-    Point::new(
-        across.clamp(MARGIN, most(window.width, panel.width)),
-        down.clamp(MARGIN, most(window.height, panel.height)),
-    )
+    node(Piece::Backdrop { window }, vec![panel]).into_element().node
 }
 
 /// A piece's widget: its text, laid out at the last layout.
@@ -170,7 +152,7 @@ struct PieceWidget {
     lines: Vec<Arc<Laid>>,
 }
 
-impl Widget for PieceWidget {
+impl AnyWidget for PieceWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(piece) = element.downcast_ref::<Piece>() else { return };
@@ -183,7 +165,7 @@ impl Widget for PieceWidget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         self.lines.clear();
         match self.piece.clone() {
-            Piece::Backdrop { anchor } => lay_out_backdrop(cx, room, anchor),
+            Piece::Backdrop { window } => lay_out_backdrop(cx, room, window),
             Piece::Panel(_) => column(cx, room, PADDING, PADDING),
             Piece::List => column(cx, room, 0.0, 0.0),
             Piece::Tones(_) => side_by_side(cx, room, SWATCH),
@@ -309,21 +291,18 @@ impl PieceWidget {
     }
 }
 
-/// The backdrop takes the whole window and puts its panel beside `anchor`.
-fn lay_out_backdrop(cx: &mut LayoutCx<'_>, room: Constraints, anchor: Rect) -> Size {
-    let size = room.fit(Size::new(room.max.width, room.max.height));
+/// The backdrop is as wide as the panel and as tall as it.
+fn lay_out_backdrop(cx: &mut LayoutCx<'_>, room: Constraints, window: f64) -> Size {
+    let width = PANEL_WIDTH.min((window - 2.0 * MARGIN).max(0.0));
     if cx.len() == 0 {
-        return size;
+        return room.fit(Size::new(width, 0.0));
     }
-    let width = PANEL_WIDTH.min((size.width - 2.0 * MARGIN).max(0.0));
-    let height = (size.height - 2.0 * MARGIN).max(0.0);
-    let panel =
-        cx.measure(0, Constraints { min: Size::new(width, 0.0), max: Size::new(width, height) });
-    let reading_left = cx.inherited.direction == Direction::RightToLeft;
-    let at = place(anchor, panel, size, reading_left);
-    cx.keep_places();
-    cx.place(0, at, panel);
-    size
+    let panel = cx.measure(
+        0,
+        Constraints { min: Size::new(width, 0.0), max: Size::new(width, room.max.height) },
+    );
+    cx.place(0, Point::new(0.0, 0.0), panel);
+    room.fit(panel)
 }
 
 /// Lays the children out one under the other, `padding` from the edge and

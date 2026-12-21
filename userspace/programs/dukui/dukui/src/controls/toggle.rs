@@ -33,8 +33,8 @@ use crate::command::{Commands, SetsValue, Uses, label_message};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::{Paint, Painter};
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
+    UpdateCx,
 };
 use crate::window_tree::env::Env;
 
@@ -147,7 +147,7 @@ impl ElementKind for ToggleKind {
         Some(&self.change)
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ToggleWidget::new(self.clone(), cx.env))
     }
 }
@@ -157,6 +157,8 @@ struct ToggleWidget {
     label: String,
     /// The command's first shortcut, as the screen reader says it.
     shortcut: Option<String>,
+    /// The command's `.tooltip`, which the reader hears as a description.
+    tooltip: Option<String>,
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
@@ -173,6 +175,7 @@ impl ToggleWidget {
             kind,
             label: String::new(),
             shortcut: None,
+            tooltip: None,
             shown: Shown { available: true, reason: None },
             touch: Touch::default(),
             text: None,
@@ -187,6 +190,7 @@ impl ToggleWidget {
     fn read(&mut self, env: &Env) {
         self.label = env.label(&*self.kind.shown.command);
         self.shortcut = spoken_shortcut(&*self.kind.shown.command);
+        self.tooltip = env.command_attribute(&*self.kind.shown.command, "tooltip");
         self.shown = Shown::of(env, &self.kind.change);
     }
 
@@ -234,7 +238,7 @@ impl ToggleWidget {
     }
 }
 
-impl Widget for ToggleWidget {
+impl AnyWidget for ToggleWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ToggleKind>() else { return };
@@ -300,6 +304,9 @@ impl Widget for ToggleWidget {
         node.set_name(label_message(&*self.kind.shown.command));
         if let Some(keys) = &self.shortcut {
             node.set_shortcut(keys.clone());
+        }
+        if let Some(tooltip) = &self.tooltip {
+            node.add_to_description([crate::text::Text::data(tooltip)]);
         }
         if self.kind.value {
             node.set_state(State::Checked);

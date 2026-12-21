@@ -12,6 +12,15 @@
 //! draw it twice. A run is painted a whole tile at a time from that
 //! coverage, in its color, in the scene's order (`tiles`).
 //!
+//! A glyph the font paints in color (COLR, version 0 or 1) is kept as
+//! the pixels of a strike instead: premultiplied RGBA, drawn by the same
+//! pipeline from the font's own paint graph (`strike`) at the glyph's size
+//! and quarter-pixel phase, and composed untinted. Its entry weighs its
+//! four bytes a pixel against the same budget and is evicted like any
+//! other. A strike is keyed by the text's color only where its paint graph
+//! uses it. A glyph with no color layers, or whose graph skrifa refuses,
+//! is cached as coverage, as before.
+//!
 //! LCD text covers each of a pixel's three stripes on its own: the glyph
 //! is rasterized at three times the resolution across the stripes and
 //! passed through FreeType's default LCD filter, in integers, so it is
@@ -22,7 +31,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::vec::Vec;
 
 use skrifa::instance::{LocationRef, Size};
@@ -41,6 +50,8 @@ use vello_cpu::{RenderContext, RenderSettings, Resources};
 
 use crate::scene::Bounds;
 
+mod strike;
+
 /// Bytes of coverage the cache keeps at scale 1; at scale `s` it keeps
 /// `s²` times as many, since each glyph has that many more pixels. The
 /// speed gate tunes it.
@@ -58,6 +69,11 @@ const HINTING_KEPT: usize = 32;
 /// broken font or one whose hinting throws a point far away, and is not
 /// drawn rather than cost its pixels' memory.
 const LARGEST_SIDE: f64 = 1024.0;
+
+/// The largest side of a color glyph's strike, in device pixels. A paint
+/// graph fills once for each of its nodes, and a strike costs four bytes a
+/// pixel, so it is held below the side of coverage.
+const COLOR_LARGEST_SIDE: f64 = 512.0;
 
 /// The cache's shards, each with its own lock, so threads drawing tiles
 /// rarely wait for one another.
@@ -85,6 +101,25 @@ struct FontInner {
     units_per_em: u16,
     /// The box every glyph of the face fits in, in font units, y up.
     bounds: [i16; 4],
+    /// Whether the face has a `COLR` table, so that a glyph may paint in color.
+    has_colr: bool,
+    /// What each glyph asked about so far paints as: the paint graph is
+    /// walked once for a glyph, not at every placement.
+    paints: RwLock<HashMap<u32, Paint>>,
+    /// Paint graphs walked, for the tests that check a glyph is asked once.
+    #[cfg(test)]
+    walks: AtomicU64,
+}
+
+/// How a glyph of a font is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Paint {
+    /// From its outline, as coverage in the text's color.
+    Outline,
+    /// From its `COLR` paint graph, as a strike; `foreground` where the
+    /// graph uses the text's color (palette entry 0xFFFF), so the strike
+    /// depends on it.
+    Color { foreground: bool },
 }
 
 impl fmt::Debug for Font {
@@ -131,14 +166,55 @@ impl Font {
             return Err(FontError);
         }
         let bounds = [head.x_min(), head.y_min(), head.x_max(), head.y_max()];
+        let has_colr = face.colr().is_ok();
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Ok(Self { inner: Arc::new(FontInner { id, data, index, units_per_em, bounds }) })
+        Ok(Self {
+            inner: Arc::new(FontInner {
+                id,
+                data,
+                index,
+                units_per_em,
+                bounds,
+                has_colr,
+                paints: RwLock::default(),
+                #[cfg(test)]
+                walks: AtomicU64::new(0),
+            }),
+        })
     }
 
     /// The face, which `new` checked parses.
     fn face(&self) -> FontRef<'_> {
         FontRef::from_index((*self.inner.data).as_ref(), self.inner.index)
             .expect("a font's face parsed when it was made")
+    }
+
+    /// How `glyph` is drawn: in color where the face has color layers or a
+    /// paint graph skrifa can walk for it, else from its outline. The
+    /// answer is kept per glyph, so a glyph's table is parsed once.
+    fn paint(&self, glyph: u32) -> Paint {
+        if !self.inner.has_colr {
+            return Paint::Outline;
+        }
+        let kept = self.inner.paints.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&paint) = kept.get(&glyph) {
+            return paint;
+        }
+        drop(kept);
+        #[cfg(test)]
+        self.inner.walks.fetch_add(1, Ordering::Relaxed);
+        let paint = match strike::foreground_use(&self.face(), glyph) {
+            Some(foreground) => Paint::Color { foreground },
+            None => Paint::Outline,
+        };
+        self.inner.paints.write().unwrap_or_else(PoisonError::into_inner).insert(glyph, paint);
+        paint
+    }
+
+    /// Whether `glyph` is drawn in color.
+    #[cfg(test)]
+    fn paints_in_color(&self, glyph: u32) -> bool {
+        matches!(self.paint(glyph), Paint::Color { .. })
     }
 
     /// The box a glyph is drawn in at `size` pixels an em, around the
@@ -280,25 +356,31 @@ impl Run {
 
 /// A glyph's coverage: its pixels' coverage, one byte each in gray and
 /// three in LCD (red, green and blue), and where its top left lies from
-/// the glyph's pixel on the baseline.
-#[derive(Debug, PartialEq, Eq)]
+/// the glyph's pixel on the baseline. A glyph painted in color holds its
+/// pixels in `rgba` instead, and no coverage.
+#[derive(Debug)]
 pub(crate) struct Coverage {
     pub(crate) left: i32,
     pub(crate) top: i32,
     pub(crate) width: u16,
     pub(crate) height: u16,
-    /// Bytes a pixel: 1 for gray, 3 for LCD.
+    /// Bytes a pixel: 1 for gray, 3 for LCD, 4 for a color glyph's `rgba`.
     pub(crate) depth: u8,
     pub(crate) values: Box<[u8]>,
+    /// The pixels of a glyph painted in color, premultiplied, to be
+    /// composed as they are; `values` is empty then.
+    pub(crate) rgba: Option<Arc<Pixmap>>,
 }
 
 impl Coverage {
     fn empty(depth: u8) -> Self {
-        Self { left: 0, top: 0, width: 0, height: 0, depth, values: Box::new([]) }
+        Self { left: 0, top: 0, width: 0, height: 0, depth, values: Box::new([]), rgba: None }
     }
 
-    fn bytes(&self) -> usize {
-        self.values.len() + std::mem::size_of::<Self>()
+    /// The bytes the cache counts for the entry.
+    pub(crate) fn bytes(&self) -> usize {
+        let pixels = self.rgba.as_ref().map_or(0, |pixmap| pixmap.data_as_u8_slice().len());
+        self.values.len() + pixels + std::mem::size_of::<Self>()
     }
 }
 
@@ -320,6 +402,12 @@ struct Key {
     /// Quarters of a pixel the glyph's origin lies past a whole pixel.
     phase: u8,
     antialias: Antialias,
+    /// Whether the glyph is painted in color, as a strike.
+    color: bool,
+    /// For a glyph painted in color whose paint graph uses the text's
+    /// color: that color as 8-bit RGBA. Strikes that do not use it are kept
+    /// once, whatever the text's color.
+    foreground: Option<[u8; 4]>,
 }
 
 /// What a hinting instance is kept by.
@@ -468,13 +556,20 @@ impl GlyphCache {
                 #[expect(clippy::cast_possible_truncation, reason = "held below 4")]
                 #[expect(clippy::cast_sign_loss, reason = "a remainder by a positive number")]
                 let phase = (steps - whole * positions) as u8;
+                let paint = run.font.paint(glyph.id);
+                let color = matches!(paint, Paint::Color { .. });
                 let key = Key {
                     font: run.font.inner.id,
                     glyph: glyph.id,
                     size: run.size.to_bits(),
                     coords: Arc::clone(&run.coords),
                     phase,
-                    antialias: run.antialias,
+                    // A color glyph has no stripes of its own to cover.
+                    antialias: if color { Antialias::Gray } else { run.antialias },
+                    color,
+                    // Only a strike that uses the text's color depends on it.
+                    foreground: matches!(paint, Paint::Color { foreground: true })
+                        .then(|| run.color.to_rgba8().to_u8_array()),
                 };
                 let coverage = self.get(&run.font, key);
                 #[expect(clippy::cast_possible_truncation, reason = "device pixels fit an i32")]
@@ -599,6 +694,12 @@ impl GlyphCache {
         };
         let depth = if lcd.is_some() { 3 } else { 1 };
         let size = f32::from_bits(key.size);
+        if key.color
+            && let Some(painted) =
+                self.rasterize_color(font, key, size, key.foreground.unwrap_or([0, 0, 0, 255]))
+        {
+            return painted;
+        }
         let Some(path) = self.outline(font, key.glyph, size, &key.coords) else {
             return Coverage::empty(depth);
         };
@@ -643,7 +744,7 @@ impl GlyphCache {
         };
         #[expect(clippy::cast_possible_truncation, reason = "a glyph's place fits an i32")]
         let (left, top) = (left as i32, top as i32);
-        Coverage { left, top, width, height, depth, values: values.into_boxed_slice() }
+        Coverage { left, top, width, height, depth, values: values.into_boxed_slice(), rgba: None }
     }
 
     /// The glyph's outline at `size` pixels an em, with light hinting where
@@ -668,9 +769,9 @@ impl GlyphCache {
         drawn.ok().map(|_| pen.0)
     }
 
-    /// The coverage of `path` over `width` by `height` grid cells whose top
-    /// left is at `origin`, one byte a cell, row by row.
-    fn fill(&self, path: &BezPath, origin: (f64, f64), width: u16, height: u16) -> Vec<u8> {
+    /// A reset context and its resources for drawing `width` by `height`
+    /// pixels: a pooled one where the size fits, which `put_back` returns.
+    fn take_context(&self, width: u16, height: u16) -> (RenderContext, Resources, bool) {
         let fits = width <= RASTER && height <= RASTER;
         let pooled = if fits {
             self.contexts.lock().unwrap_or_else(PoisonError::into_inner).pop()
@@ -678,20 +779,87 @@ impl GlyphCache {
             None
         };
         let settings = RenderSettings { level: self.level, num_threads: 0 };
-        let (mut context, mut resources) = pooled.unwrap_or_else(|| {
+        let (mut context, resources) = pooled.unwrap_or_else(|| {
             let (w, h) = if fits { (RASTER, RASTER) } else { (width, height) };
             (RenderContext::new_with(w, h, settings), Resources::new())
         });
         context.reset();
+        (context, resources, fits)
+    }
+
+    /// Keeps a context `take_context` made for another glyph, if it is of
+    /// the pooled size.
+    fn put_back(&self, context: RenderContext, resources: Resources, fits: bool) {
+        if fits {
+            self.contexts.lock().unwrap_or_else(PoisonError::into_inner).push((context, resources));
+        }
+    }
+
+    /// The coverage of `path` over `width` by `height` grid cells whose top
+    /// left is at `origin`, one byte a cell, row by row.
+    fn fill(&self, path: &BezPath, origin: (f64, f64), width: u16, height: u16) -> Vec<u8> {
+        let (mut context, mut resources, fits) = self.take_context(width, height);
         context.set_transform(Affine::translate((-origin.0, -origin.1)));
         context.set_paint(PaintType::Solid(AlphaColor::<Srgb>::WHITE));
         context.fill_path(path);
         let mut pixmap = Pixmap::new(width, height);
         context.render(&mut pixmap, &mut resources);
-        if fits {
-            self.contexts.lock().unwrap_or_else(PoisonError::into_inner).push((context, resources));
-        }
+        self.put_back(context, resources, fits);
         pixmap.data().iter().map(|pixel| pixel.a).collect()
+    }
+
+    /// The strike of a glyph painted in color, or `None` where the font's
+    /// paint graph is broken, which leaves the glyph to its outline.
+    fn rasterize_color(
+        &self,
+        font: &Font,
+        key: &Key,
+        size: f32,
+        foreground: [u8; 4],
+    ) -> Option<Coverage> {
+        // The glyph's box: the face's, as for coverage, on the pixel grid.
+        let [left, top, right, bottom] = font.extent(size);
+        let shift = f64::from(key.phase) / 4.0;
+        let (left, top) = ((f64::from(left) + shift).floor(), f64::from(top).floor());
+        let (right, bottom) = ((f64::from(right) + shift).ceil(), f64::from(bottom).ceil());
+        let largest = (4.0 * f64::from(size) + 16.0).min(COLOR_LARGEST_SIDE);
+        if !(right - left <= largest && bottom - top <= largest) {
+            return Some(Coverage::empty(1));
+        }
+        let (Ok(width), Ok(height)) = (pixels(right - left), pixels(bottom - top)) else {
+            return Some(Coverage::empty(1));
+        };
+        let (mut context, mut resources, fits) = self.take_context(width, height);
+        let drawn = strike::draw(
+            &mut context,
+            &mut resources,
+            &font.face(),
+            key.glyph,
+            &strike::Place {
+                size,
+                coords: &key.coords,
+                // Where the glyph's origin lies in the strike, in pixels.
+                origin: (shift - left, -top),
+                width,
+                height,
+                foreground,
+                painted_at_most: strike::MOST_PIXELS_PAINTED,
+            },
+        );
+        self.put_back(context, resources, fits);
+        let (pixmap, x, y) = drawn?;
+        #[expect(clippy::cast_possible_truncation, reason = "a glyph's place fits an i32")]
+        let (left, top) = (left as i32 + x, top as i32 + y);
+        let Some(pixmap) = pixmap else { return Some(Coverage::empty(1)) };
+        Some(Coverage {
+            left,
+            top,
+            width: pixmap.width(),
+            height: pixmap.height(),
+            depth: 4,
+            values: Box::new([]),
+            rgba: Some(Arc::new(pixmap)),
+        })
     }
 }
 

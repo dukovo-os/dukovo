@@ -1,0 +1,1498 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The surfaces of their own the window's widgets show: popups placed
+//! against a widget (menus, popovers, tooltips; section 20.2 of the
+//! design) and dialogs (section 20.3).
+//!
+//! A widget answers [`AnyWidget::surface`](crate::widget::AnyWidget::surface)
+//! while one is open. After each layout the host asks the tree which
+//! widgets answer, and keeps a surface layer for each: a child of the
+//! window's root stack, after the app's view and the dock's slot, that
+//! holds the content, so the content's state, focus, commands and
+//! screen-reader nodes stay the window's. The layers are stacked in the
+//! order their surfaces opened, the newest last, and each keeps its
+//! place in the stack while it is open: one that closes while a later
+//! one is open leaves an empty place, so the paths into the later ones,
+//! which the focus and their owners are, still hold. The layer lays its content out
+//! once with no bound to learn its size, the host opens a platform surface
+//! of that size placed against the widget, and the window server says
+//! where it went; the layer then lays the content out at that size and
+//! place, in the window's coordinates, which are where the surface is on
+//! the screen against the window, so the reader's bounds are right as
+//! they are. Each surface is painted from its layer alone and handed to
+//! the render thread as a window of its own; a popup draws on its
+//! parent's frame clock, as windowd times only toplevels.
+//!
+//! The pointer over a surface is hit-tested in its layer alone; a tooltip
+//! takes none, so the window server sends it on to the window under the
+//! tooltip, and a hover card takes it without the keyboard. A key goes to
+//! the focus, which a popup that grabs and a dialog take into their layer
+//! and give back when they close; a surface that closes while a later
+//! one holds the focus hands where it would give it back to on to that
+//! one. A surface closes when its widget no longer answers one; the
+//! widget is told to close it ([`PopupEvent::Dismiss`]) when the window
+//! server dismisses a popup, when an Escape no widget took is pressed
+//! over one that takes input (`keys.rs` says who is sent Escape first),
+//! when the person presses outside a popup that grabs in the app's own
+//! windows (which the window server leaves to the app), and when the
+//! person closes a dialog. A popup closes at once; a dialog stays until
+//! its widget stops answering, as its `on_cancel` decides. While a modal
+//! dialog shows, the window and the surfaces opened before it take no
+//! input: windowd refuses it, and so does the host, for a platform that
+//! sends it anyway and for the screen reader's requests.
+//!
+//! When a surface shows in the wrong place, compare its layer's place with
+//! the platform's `Placed`; when the pointer reaches the wrong widget,
+//! compare the layer's index among the root's children with `FIRST`.
+
+use std::any::Any;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use dukui_platform::{
+    Area, Edge, Event as PlatformEvent, FrameTiming, Placement, Platform, PointerEvent,
+    PointerKind, Role, Size as Points, WindowId, WindowOptions, WindowState,
+};
+
+use super::WindowHost;
+use crate::access;
+use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
+use crate::layout::{Point, Rect, Size, Space};
+use crate::log;
+use crate::render::{Frame, Note, Painter};
+use crate::widget::{
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx,
+    PopupEvent, Surface, SurfaceKind, UpdateCx,
+};
+use crate::window_tree::{Damaged, Declared};
+
+/// The index of the first surface layer among the root stack's children:
+/// after the app's view and the dock's slot (`layer::framed`).
+pub(super) const FIRST: usize = 2;
+
+/// The largest side a surface's content is measured at, in logical
+/// pixels, where the screen's size is not known: content that fills what
+/// it is given takes this. A popup is placed against its widget, not
+/// within the window, so the window does not bound it; the screen does.
+const MOST: f64 = 8192.0;
+
+/// A surface a widget shows, as the host keeps it.
+pub(super) struct Layer {
+    /// The path of the widget that shows it.
+    owner: Vec<usize>,
+    /// Its number, unique in the window, which keys its layer in the
+    /// stack so the layer keeps its widgets whatever closes before it.
+    id: u64,
+    version: u64,
+    kind: SurfaceKind,
+    content: Rc<Node>,
+    /// The rectangle it is placed against, in the window's logical
+    /// pixels.
+    anchor: Rect,
+    /// The place of the layer it is placed against, when its widget is in
+    /// another surface: a submenu's menu, a list's dialog.
+    parent: Option<usize>,
+    /// The size its content asks, in logical pixels, once laid out.
+    measured: Rc<Cell<Option<Size>>>,
+    /// Its window on the platform, once opened.
+    window: Option<WindowId>,
+    /// The placement it was last opened or moved with.
+    asked: Option<Placement>,
+    /// Where it is, in the window's logical pixels, once the window
+    /// server said.
+    place: Option<Point>,
+    /// Its size in points, as last configured. It is drawn at the
+    /// window's scale, as its content is laid out in the window's tree.
+    size: Option<Points>,
+    /// The size a dialog last asked the window server for.
+    asked_size: Option<Points>,
+    /// The side of its anchor the window server placed it on, once it
+    /// said, as its content was told.
+    side: Option<Edge>,
+    /// The configure its next frame answers.
+    configure: Option<u32>,
+    /// It is to be drawn.
+    due: bool,
+    /// The number of its last frame.
+    serial: u64,
+    /// Its next frame draws all of it: its first, or one after a change
+    /// it could not draw.
+    whole: bool,
+    /// The focus that goes back where it was when it closes, if it took
+    /// the focus.
+    restore: Option<Option<Vec<usize>>>,
+    /// Whether a screen reader listens to a dialog's window.
+    reader: bool,
+}
+
+impl Layer {
+    /// Whether it takes the keyboard and pointer.
+    fn takes_input(&self) -> bool {
+        match self.kind {
+            SurfaceKind::Popup { grab, .. } => grab,
+            SurfaceKind::Dialog { .. } => true,
+        }
+    }
+
+    /// Whether the widget that shows it keeps the keyboard's focus and
+    /// is sent the keys, as a combo box does for its list.
+    fn keeps_focus(&self) -> bool {
+        self.content.kind.name() == super::popup::LIST
+    }
+
+    /// Whether the pointer over it reaches its content: one that takes
+    /// input does, and so does a hover card; a tooltip lets it through.
+    fn takes_pointer(&self) -> bool {
+        self.takes_input() || matches!(self.kind, SurfaceKind::Popup { pointer: true, .. })
+    }
+
+    /// Whether it is a popup that grabs, which a press outside it in
+    /// the app's windows dismisses.
+    fn grabs(&self) -> bool {
+        matches!(self.kind, SurfaceKind::Popup { grab: true, .. })
+    }
+
+    /// Whether it is a dialog that keeps the person from the window
+    /// while it is open.
+    fn modal(&self) -> bool {
+        matches!(self.kind, SurfaceKind::Dialog { modal: true })
+    }
+
+    /// Whether, while it has the keyboard, a key reaches only the
+    /// commands in it: a modal dialog's or a popup's that grabs.
+    fn holds_keys(&self) -> bool {
+        self.modal() || self.grabs()
+    }
+
+    /// Its layer's element, at the window's `text_size` points to a
+    /// logical pixel, laid out in a room no larger than `screen`.
+    fn node(&self, text_size: f64, screen: Option<Points>) -> Rc<Node> {
+        let place = match self.kind {
+            SurfaceKind::Popup { .. } => self.place,
+            SurfaceKind::Dialog { .. } => Some(Point::default()),
+        };
+        let logical = |points: u32| f64::from(points) / text_size;
+        let kind = LayerKind {
+            place,
+            size: self.size.map(|size| Size::new(logical(size.width), logical(size.height))),
+            measured: Rc::clone(&self.measured),
+            dialog: matches!(self.kind, SurfaceKind::Dialog { .. }),
+            screen,
+        };
+        let children = vec![Element::<()>::from_rc(Rc::clone(&self.content))];
+        Element::<()>::new(Kind::Widget(Rc::new(kind)), children, false).key(self.id).node
+    }
+}
+
+/// The surfaces the window's widgets show, and what the window server
+/// said of them.
+#[derive(Default)]
+pub(super) struct Surfaces {
+    /// The open ones, in the order they opened, each at its place in the
+    /// stack: the root's child `FIRST` and on. A place whose surface
+    /// closed while a later one is open is empty until the later ones
+    /// close.
+    layers: Vec<Option<Layer>>,
+    /// The number the next layer opened is given.
+    next_id: u64,
+    /// The app's window or surface that has the keyboard, as the
+    /// platform last said.
+    keyboard: Option<WindowId>,
+    /// The keyboard left one of the app's windows since the platform's
+    /// events were last handled: unless another of them has it once they
+    /// are, it left the app.
+    keyboard_leaving: bool,
+    /// The surfaces dismissed whose widgets still answer them, by widget
+    /// and version: they stay closed until the widget answers another.
+    dismissed: Vec<(Vec<usize>, u64)>,
+    /// The window's frame timing, which its popups are drawn by.
+    timing: Option<FrameTiming>,
+    /// The standard command a menu item chose, which runs once the menus
+    /// have closed and the focus is back (`host/menus.rs`).
+    pub(super) chosen: Option<crate::standard::Standard>,
+    /// What the palette or the emoji picker shows, while one is open: a
+    /// surface the host itself owns, whose owner is the empty path.
+    pub(super) overlay: Option<Overlay>,
+    /// The number of the overlay's content, which differs whenever the
+    /// content does.
+    pub(super) overlay_version: u64,
+}
+
+/// The surface of the palette, the shortcuts window or the emoji picker.
+pub(super) struct Overlay {
+    pub(super) content: Rc<Node>,
+    /// What it is placed against, in the window's logical pixels.
+    pub(super) anchor: Rect,
+    /// The root's child of the surface it opens over, a dialog or a
+    /// popup the focus was in; none for the window.
+    pub(super) within: Option<usize>,
+    pub(super) kind: SurfaceKind,
+}
+
+impl Surfaces {
+    /// The layer at place `index`, if it is open.
+    fn get(&self, index: usize) -> Option<&Layer> {
+        self.layers.get(index)?.as_ref()
+    }
+
+    /// The layer at place `index`, if it is open, to change.
+    fn get_mut(&mut self, index: usize) -> Option<&mut Layer> {
+        self.layers.get_mut(index)?.as_mut()
+    }
+
+    /// The open layers with their places, the first opened first.
+    fn open(&self) -> impl DoubleEndedIterator<Item = (usize, &Layer)> {
+        self.layers.iter().enumerate().filter_map(|(index, layer)| Some((index, layer.as_ref()?)))
+    }
+
+    /// The root's children that hold the open surfaces.
+    pub(super) fn roots(&self) -> Vec<usize> {
+        self.open().map(|(index, _)| FIRST + index).collect()
+    }
+
+    /// Whether a surface that takes the keyboard is open: a dialog, or a
+    /// popup that grabs. A tooltip or a hover card is not one.
+    pub(super) fn takes_input(&self) -> bool {
+        self.open().any(|(_, layer)| layer.takes_input())
+    }
+
+    /// Whether a popup that grabs is open, as a menu is.
+    pub(super) fn grabbing(&self) -> bool {
+        self.open().any(|(_, layer)| layer.grabs())
+    }
+
+    /// The focus the window had when the first surface that took the
+    /// keyboard opened.
+    pub(super) fn restore(&self) -> Option<Vec<usize>> {
+        self.open().find_map(|(_, layer)| layer.restore.clone().flatten())
+    }
+
+    /// The path of the widget whose surface the surface that the widget
+    /// at `asker`, in a layer, is in hangs from at the bottom of its
+    /// chain: a menu's bar.
+    pub(super) fn bar_of(&self, asker: &[usize]) -> Option<Vec<usize>> {
+        let mut layer = self.get(asker.first()?.checked_sub(FIRST)?)?;
+        // A chain of layers is no longer than the layers there are.
+        for _ in 0..self.layers.len() {
+            let Some(parent) = layer.parent else { break };
+            layer = self.get(parent)?;
+        }
+        Some(layer.owner.clone())
+    }
+
+    /// Whether the layer at `index` is placed against the one at
+    /// `within`, or against one that is, and so on.
+    fn placed_within(&self, index: usize, within: usize) -> bool {
+        let mut at = self.get(index).and_then(|layer| layer.parent);
+        for _ in 0..self.layers.len() {
+            match at {
+                Some(parent) if parent == within => return true,
+                Some(parent) => at = self.get(parent).and_then(|layer| layer.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// The place of the last modal dialog opened, while one is open: the
+    /// window and the surfaces opened before it take no input.
+    fn modal(&self) -> Option<usize> {
+        self.open().rev().find(|(_, layer)| layer.modal()).map(|(index, _)| index)
+    }
+
+    /// Whether the widget at `path` is kept from the person by a modal
+    /// dialog: it is in the window, or in a surface opened before the
+    /// dialog.
+    pub(super) fn blocked(&self, path: &[usize]) -> bool {
+        let Some(modal) = self.modal() else { return false };
+        path.first().and_then(|root| root.checked_sub(FIRST)).is_none_or(|index| index < modal)
+    }
+
+    /// The root's child whose commands alone a key reaches, while a
+    /// surface that holds the keys has the keyboard: the last opened,
+    /// but for the palette's, which takes its keys first.
+    pub(super) fn key_scope(&self) -> Option<usize> {
+        let (index, _) =
+            self.open().rev().find(|(_, layer)| layer.holds_keys() && !layer.owner.is_empty())?;
+        Some(FIRST + index)
+    }
+
+    /// Whether the root's child `root` holds a dialog.
+    pub(super) fn is_dialog(&self, root: usize) -> bool {
+        let layer = root.checked_sub(FIRST).and_then(|index| self.get(index));
+        layer.is_some_and(|layer| matches!(layer.kind, SurfaceKind::Dialog { .. }))
+    }
+
+    /// The root's child whose commands alone are reached as if the focus
+    /// were at `focus`: the surface it is in, if that holds the keys,
+    /// or else the last modal dialog.
+    pub(super) fn scope_of(&self, focus: &[usize]) -> Option<usize> {
+        let index = focus.first().and_then(|root| root.checked_sub(FIRST));
+        if let Some(index) = index
+            && self.get(index).is_some_and(|layer| layer.holds_keys() && !layer.owner.is_empty())
+        {
+            return Some(FIRST + index);
+        }
+        let modal = self.modal()?;
+        // A layer opened after the dialog, as its own popups are, is
+        // within reach of it.
+        Some(
+            FIRST
+                + index
+                    .filter(|index| *index > modal && self.get(*index).is_some())
+                    .unwrap_or(modal),
+        )
+    }
+}
+
+impl<P: Platform> WindowHost<P> {
+    /// The layers to stack after the app's view and the dock's slot, an
+    /// empty element in the place of each that closed before a later one.
+    pub(super) fn surface_layers(&self) -> Vec<Rc<Node>> {
+        let text_size = self.tree.env().text_size;
+        let screen = self.platform.screen();
+        let empty = || Element::<()>::empty().node;
+        let layers = self.surfaces.layers.iter();
+        layers
+            .map(|layer| layer.as_ref().map_or_else(empty, |layer| layer.node(text_size, screen)))
+            .collect()
+    }
+
+    /// Learns which widgets show a surface, and keeps a layer for each:
+    /// new ones are stacked after the open ones, to be laid out, and gone
+    /// ones closed. Returns whether the stack changed.
+    pub(super) fn sync_surfaces(&mut self) -> bool {
+        let mut declared = self.tree.surfaces();
+        declared.extend(self.host_declared());
+        self.surfaces.dismissed.retain(|(owner, version)| {
+            declared.iter().any(|shown| shown.owner == *owner && shown.surface.version == *version)
+        });
+        let wanted: Vec<Declared> = declared
+            .into_iter()
+            .filter(|shown| {
+                !self.surfaces.dismissed.iter().any(|(owner, version)| {
+                    *owner == shown.owner && *version == shown.surface.version
+                })
+            })
+            .collect();
+        let mut changed = false;
+        let mut old = std::mem::take(&mut self.surfaces.layers);
+        let mut kept: Vec<Option<Layer>> = old.iter().map(|_| None).collect();
+        let was_open: Vec<bool> = old.iter().map(Option::is_some).collect();
+        let mut opening = Vec::new();
+        for shown in wanted {
+            // A widget in a surface is under that surface's layer, which
+            // keeps its place while it is open.
+            let within = match shown.owner.first() {
+                Some(root) => Some(*root),
+                None => self.surfaces.overlay.as_ref().and_then(|overlay| overlay.within),
+            };
+            let parent = within
+                .and_then(|root| root.checked_sub(FIRST))
+                .filter(|index| was_open.get(*index).copied().unwrap_or(false));
+            let same = old.iter().position(|layer| {
+                layer.as_ref().is_some_and(|layer| {
+                    layer.owner == shown.owner
+                        && std::mem::discriminant(&layer.kind)
+                            == std::mem::discriminant(&shown.surface.kind)
+                })
+            });
+            let mut layer = match same.and_then(|at| old[at].take().map(|layer| (at, layer))) {
+                Some(found) => Ok(found),
+                None => {
+                    changed = true;
+                    self.surfaces.next_id += 1;
+                    Err(Layer {
+                        owner: shown.owner.clone(),
+                        id: self.surfaces.next_id,
+                        version: shown.surface.version,
+                        kind: shown.surface.kind,
+                        content: Rc::clone(&shown.surface.content),
+                        anchor: shown.anchor,
+                        parent: None,
+                        measured: Rc::default(),
+                        window: None,
+                        asked: None,
+                        place: None,
+                        size: None,
+                        asked_size: None,
+                        side: None,
+                        configure: None,
+                        due: false,
+                        serial: 0,
+                        whole: true,
+                        restore: None,
+                        reader: false,
+                    })
+                }
+            };
+            let shown_layer = match &mut layer {
+                Ok((_, layer)) | Err(layer) => layer,
+            };
+            if shown_layer.version != shown.surface.version {
+                // Content laid out again for a new size is measured again
+                // before the surface opens or moves; the size it had
+                // holds for content that did not change it.
+                shown_layer.version = shown.surface.version;
+                shown_layer.kind = shown.surface.kind;
+                shown_layer.content = Rc::clone(&shown.surface.content);
+                changed = true;
+            }
+            shown_layer.anchor = shown.anchor;
+            shown_layer.parent = parent;
+            match layer {
+                Ok((at, layer)) => kept[at] = Some(layer),
+                Err(layer) => opening.push(layer),
+            }
+        }
+        self.surfaces.layers = kept;
+        // What is left closes, the last opened first, as a popup's
+        // children close before it; the layers kept see it close.
+        for (index, layer) in old.into_iter().enumerate().rev() {
+            if let Some(layer) = layer {
+                changed = true;
+                self.surfaces.layers[index] = None;
+                self.close_layer(index, layer);
+            }
+        }
+        // New ones open after every open one, in the order they opened.
+        self.trim_layers();
+        self.surfaces.layers.extend(opening.into_iter().map(Some));
+        if changed {
+            self.restack();
+        }
+        changed
+    }
+
+    /// Drops the empty places after the last open layer.
+    fn trim_layers(&mut self) {
+        while self.surfaces.layers.last().is_some_and(Option::is_none) {
+            self.surfaces.layers.pop();
+        }
+    }
+
+    /// Opens a platform surface for each layer whose content was laid out
+    /// and whose parent is open, and moves the open popups whose anchor
+    /// or size changed.
+    pub(super) fn open_surfaces(&mut self) {
+        let text_size = self.tree.env().text_size;
+        for index in 0..self.surfaces.layers.len() {
+            let parent = self.parent_of(index);
+            let Some(layer) = self.surfaces.get(index) else { continue };
+            let Some(measured) = layer.measured.get() else { continue };
+            let Some((parent_window, parent_origin)) = parent else { continue };
+            let size = points_of(measured, text_size);
+            let options = match layer.kind {
+                SurfaceKind::Popup { anchor_edge, gravity, offset, grab, pointer, .. } => {
+                    let anchor = Rect::new(
+                        Point::new(
+                            layer.anchor.origin.x - parent_origin.x,
+                            layer.anchor.origin.y - parent_origin.y,
+                        ),
+                        layer.anchor.size,
+                    );
+                    let placement = Placement {
+                        anchor: area_of(anchor, text_size),
+                        size,
+                        anchor_edge,
+                        gravity,
+                        offset: (rounded(offset.0 * text_size), rounded(offset.1 * text_size)),
+                        flip: true,
+                        slide: true,
+                    };
+                    if layer.asked == Some(placement) {
+                        continue;
+                    }
+                    if let Some(window) = layer.window {
+                        match self.platform.reposition(window, &placement) {
+                            Ok(()) => {
+                                if let Some(layer) = self.surfaces.get_mut(index) {
+                                    layer.asked = Some(placement);
+                                }
+                                continue;
+                            }
+                            Err(error) => {
+                                // A window server that cannot move a popup
+                                // has it closed and opened again where it
+                                // now goes.
+                                log::info(format_args!("a popup could not be moved: {error}"));
+                                self.reopen(index);
+                            }
+                        }
+                    }
+                    if self.surfaces.get(index).is_some_and(|layer| layer.window.is_some()) {
+                        continue;
+                    }
+                    let role = Role::Popup { parent: parent_window, placement, grab, pointer };
+                    if let Some(layer) = self.surfaces.get_mut(index) {
+                        layer.asked = Some(placement);
+                    }
+                    WindowOptions { size, role, ..WindowOptions::default() }
+                }
+                SurfaceKind::Dialog { modal } => {
+                    if let Some(window) = layer.window {
+                        // A dialog whose content grew or shrank, as a task
+                        // dialog's details do, asks for the size it needs.
+                        if layer.size != Some(size) && layer.asked_size != Some(size) {
+                            if let Some(layer) = self.surfaces.get_mut(index) {
+                                layer.asked_size = Some(size);
+                            }
+                            if let Err(error) = self.platform.resize(window, size) {
+                                log::info(format_args!("a dialog could not be resized: {error}"));
+                            }
+                        }
+                        continue;
+                    }
+                    let role = Role::Dialog { parent: self.id, modal };
+                    WindowOptions { title: self.title.clone(), size, role, ..Default::default() }
+                }
+            };
+            match self.platform.open(&options) {
+                Ok(window) => self.opened(index, window),
+                Err(error) => log::info(format_args!("a surface could not be opened: {error}")),
+            }
+        }
+    }
+
+    /// Closes the platform's surface of the popup of layer `index`, which
+    /// the window server could not move, and has it opened again at once
+    /// where it now goes; the layer, its content and the focus in it stay.
+    fn reopen(&mut self, index: usize) {
+        let Some(layer) = self.surfaces.get_mut(index) else { return };
+        let Some(window) = layer.window.take() else { return };
+        layer.asked = None;
+        layer.place = None;
+        layer.side = None;
+        layer.size = None;
+        layer.configure = None;
+        layer.whole = true;
+        self.platform.close(window);
+        self.render.note(Note::Closed(window));
+        self.forget_text_input(window);
+        // Its popups were placed against the window that closed.
+        let later: Vec<usize> = (index + 1..self.surfaces.layers.len())
+            .filter(|later| self.surfaces.placed_within(*later, index))
+            .collect();
+        for later in later.into_iter().rev() {
+            self.reopen(later);
+        }
+    }
+
+    /// The layer `index` opened as `window`: it is drawn on its parent's
+    /// clock, and takes the focus if it takes input, unless it opened
+    /// again in the place of its own surface.
+    fn opened(&mut self, index: usize, window: WindowId) {
+        let timing = self.surfaces.timing;
+        let Some(layer) = self.surfaces.get_mut(index) else { return };
+        let again = layer.restore.is_some();
+        layer.window = Some(window);
+        if matches!(layer.kind, SurfaceKind::Popup { .. })
+            && let Some(timing) = timing
+        {
+            self.render.note(Note::Timing(window, timing));
+        }
+        if layer.takes_input() && !layer.keeps_focus() && !again {
+            // The palette and the picker give the focus back themselves.
+            if !layer.owner.is_empty() {
+                // A surface that closed in the same turn (the menu whose item
+                // opened this dialog) has not given its focus back yet: where
+                // that was is where this one gives it back to, and the dialog
+                // keeps the focus it takes now.
+                let before = self.focus_back.take();
+                layer.restore =
+                    Some(before.unwrap_or_else(|| self.tree.focus().map(<[usize]>::to_vec)));
+            }
+            if matches!(layer.kind, SurfaceKind::Dialog { .. }) {
+                self.tree.focus_dialog(&[FIRST + index]);
+            } else {
+                self.tree.focus_within(&[FIRST + index]);
+            }
+        }
+    }
+
+    /// The platform's window a layer is placed against and where that
+    /// window's content is in the window, in logical pixels, if it is
+    /// open and placed: a popup's place, or a dialog's corner.
+    fn parent_of(&self, index: usize) -> Option<(WindowId, Point)> {
+        let layer = self.surfaces.get(index)?;
+        let Some(parent) = layer.parent else { return Some((self.id, Point::default())) };
+        let window = self.surfaces.get(parent)?.window?;
+        Some((window, self.layer_place(parent)?))
+    }
+
+    /// Closes the surface of `layer`, which was at place `index`, and
+    /// gives the focus it took back: to where it was when it opened, or,
+    /// while a later surface that takes input holds the focus, to that
+    /// one, which then gives it back there when it closes.
+    fn close_layer(&mut self, index: usize, layer: Layer) {
+        if let Some(window) = layer.window {
+            self.platform.close(window);
+            self.render.note(Note::Closed(window));
+            // What its field was told ends with it, and what its reader
+            // was.
+            self.forget_text_input(window);
+            self.tree.forget_dialog(window);
+        }
+        let Some(restore) = layer.restore else { return };
+        let inside = |path: &Option<Vec<usize>>| {
+            path.as_ref().and_then(|path| path.first()) == Some(&(FIRST + index))
+        };
+        // A surface that took the focus from this one gives it back where
+        // this one would have.
+        for (_, later) in self.surfaces.layers.iter_mut().enumerate().skip(index + 1) {
+            if let Some(later) = later
+                && later.restore.as_ref().is_some_and(inside)
+            {
+                later.restore = Some(restore.clone());
+            }
+        }
+        let held = self
+            .tree
+            .focus()
+            .and_then(|path| path.first()?.checked_sub(FIRST))
+            .filter(|at| *at > index && self.surfaces.get(*at).is_some_and(Layer::takes_input));
+        if held.is_none() {
+            self.focus_back = Some(restore);
+        }
+    }
+
+    /// Shows the stack again with the layers as they are now, and has the
+    /// tree pass them by when it hit-tests the window.
+    fn restack(&mut self) {
+        let first = (!self.surfaces.layers.is_empty()).then_some(FIRST);
+        self.tree.set_surfaces_from(first);
+        self.show_stack();
+    }
+
+    /// The layer of the platform's window `window`, if it is one.
+    fn layer_of(&self, window: WindowId) -> Option<usize> {
+        self.surfaces.open().find(|(_, layer)| layer.window == Some(window)).map(|(index, _)| index)
+    }
+
+    /// Whether the person's input to `window`, the window's own or one of
+    /// its surfaces', is refused, as a modal dialog shows over it.
+    fn window_blocked(&self, window: WindowId) -> bool {
+        let Some(modal) = self.surfaces.modal() else { return false };
+        window == self.id || self.layer_of(window).is_some_and(|index| index < modal)
+    }
+
+    /// Whether the pointer's `event` is refused, as it is over a window a
+    /// modal dialog keeps the person from: all but what ends a press that
+    /// began before the dialog opened.
+    fn pointer_refused(&self, event: &PointerEvent) -> bool {
+        let ends =
+            matches!(event.kind, PointerKind::Leave | PointerKind::Button { pressed: false, .. });
+        self.window_blocked(event.window) && !ends && !self.pointer.holds_press()
+    }
+
+    /// Whether the screen reader's `request`, made of `window`, is refused:
+    /// it acts on a widget a modal dialog keeps the person from, as the
+    /// pointer's press there is.
+    fn act_refused(&self, window: WindowId, request: &accesskit::ActionRequest) -> bool {
+        if !self.shows_window(window) || self.surfaces.modal().is_none() {
+            return false;
+        }
+        self.tree.path_of(request.target_node).is_none_or(|path| self.surfaces.blocked(&path))
+    }
+
+    /// After the platform's events were handled: the keyboard that left
+    /// one of the app's windows and went to none of them left the app,
+    /// which ends what it held (`keys.rs`).
+    pub(super) fn keyboard_settled(&mut self) {
+        if std::mem::take(&mut self.surfaces.keyboard_leaving) && self.surfaces.keyboard.is_none() {
+            self.keyboard_left();
+        }
+    }
+
+    /// Handles a platform event for one of the window's surfaces. Returns
+    /// the event when it is not for one.
+    pub(super) fn surface_event(&mut self, event: PlatformEvent) -> Option<PlatformEvent> {
+        match event {
+            PlatformEvent::Timing { window, timing } if window == self.id => {
+                self.surfaces.timing = Some(timing);
+                for (_, layer) in self.surfaces.open() {
+                    if let (Some(popup), SurfaceKind::Popup { .. }) = (layer.window, layer.kind) {
+                        self.render.note(Note::Timing(popup, timing));
+                    }
+                }
+                Some(event)
+            }
+            PlatformEvent::Focus { window, focused } if self.shows_window(window) => {
+                // The keyboard moves among the app's windows, as from the
+                // window to a popup that grabs, which keeps the focused
+                // widget for it: only once none has it did it leave.
+                if focused {
+                    self.surfaces.keyboard = Some(window);
+                } else if self.surfaces.keyboard.is_none_or(|had| had == window) {
+                    self.surfaces.keyboard = None;
+                    self.surfaces.keyboard_leaving = true;
+                }
+                None
+            }
+            PlatformEvent::Pointer(pointer) if self.pointer_refused(&pointer) => None,
+            PlatformEvent::Act { window, request } if self.act_refused(window, &request) => None,
+            PlatformEvent::Placed { window, rect } => {
+                self.surface_placed(window, rect);
+                None
+            }
+            PlatformEvent::Dismissed { window } => {
+                if let Some(index) = self.layer_of(window) {
+                    self.dismiss(index);
+                }
+                None
+            }
+            PlatformEvent::Configure { window, size, state, serial, .. } if window != self.id => {
+                self.surface_configured(window, size, state, serial);
+                None
+            }
+            PlatformEvent::Close(window) if window != self.id => {
+                if let Some(index) = self.layer_of(window) {
+                    self.dismiss(index);
+                }
+                None
+            }
+            PlatformEvent::Pointer(pointer) if pointer.window != self.id => {
+                self.surface_pointer(&pointer).map(PlatformEvent::Pointer)
+            }
+            PlatformEvent::Timing { window, timing } => {
+                // A dialog has a clock of its own.
+                self.render.note(Note::Timing(window, timing));
+                None
+            }
+            PlatformEvent::TreeWanted { window, wanted } if window != self.id => {
+                if let Some(index) = self.layer_of(window)
+                    && let Some(layer) = self.surfaces.get_mut(index)
+                {
+                    layer.reader = wanted;
+                    if wanted {
+                        self.tree.restart_dialog_access(window);
+                    }
+                }
+                None
+            }
+            // A dialog's node is a widget of the window's one tree, which
+            // its number names, so the reader's ask of it is the window's.
+            PlatformEvent::Act { window, .. } if window != self.id => Some(event),
+            PlatformEvent::AboutToShow(window) | PlatformEvent::ShowCanceled(window)
+                if window != self.id =>
+            {
+                let note = match event {
+                    PlatformEvent::AboutToShow(_) => Note::AboutToShow(window),
+                    _ => Note::ShowCanceled(window),
+                };
+                self.render.note(note);
+                None
+            }
+            event => Some(event),
+        }
+    }
+
+    /// The window server placed the popup `window` at `rect` against its
+    /// parent.
+    fn surface_placed(&mut self, window: WindowId, rect: Area) {
+        let Some(index) = self.layer_of(window) else { return };
+        let Some((_, origin)) = self.parent_of(index) else { return };
+        let text_size = self.tree.env().text_size;
+        let place = Point::new(
+            origin.x + f64::from(rect.x) / text_size,
+            origin.y + f64::from(rect.y) / text_size,
+        );
+        let Some(layer) = self.surfaces.get_mut(index) else { return };
+        let side = layer.asked.and_then(|asked| side_of(rect, &asked));
+        let turned = side.filter(|side| layer.side != Some(*side));
+        layer.side = side.or(layer.side);
+        let moved = layer.place != Some(place);
+        if moved {
+            layer.place = Some(place);
+            layer.due = true;
+        }
+        if let Some(side) = turned {
+            let content = vec![FIRST + index, 0];
+            self.tree.deliver(&[content], &Event::Popup(PopupEvent::Placed(side)));
+        }
+        if moved {
+            self.show_stack();
+        }
+    }
+
+    /// The window server has the surface `window` be `size`, or leaves its
+    /// size to the app.
+    fn surface_configured(
+        &mut self,
+        window: WindowId,
+        size: Option<Points>,
+        state: WindowState,
+        serial: Option<u32>,
+    ) {
+        let Some(index) = self.layer_of(window) else { return };
+        let text_size = self.tree.env().text_size;
+        let Some(layer) = self.surfaces.get_mut(index) else { return };
+        let size = size
+            .or(layer.size)
+            .or_else(|| layer.measured.get().map(|measured| points_of(measured, text_size)));
+        let resized = size != layer.size;
+        layer.size = size;
+        layer.configure = serial.or(layer.configure);
+        layer.due = true;
+        self.render.note(Note::State(window, state, serial));
+        if resized {
+            self.show_stack();
+        }
+    }
+
+    /// The pointer's `event` over the surface `event.window`, as an event
+    /// of the window's, from where the surface is in it: it is hit-tested
+    /// in the surface's layer alone while the host handles it. A press
+    /// there dismisses the popups opened after it.
+    fn surface_pointer(&mut self, event: &PointerEvent) -> Option<PointerEvent> {
+        let index = self.layer_of(event.window)?;
+        if matches!(event.kind, PointerKind::Button { pressed: true, .. }) {
+            self.dismiss_after(index);
+        }
+        let place = self.layer_place(index)?;
+        let text_size = self.tree.env().text_size;
+        self.pointer_layer = Some(FIRST + index);
+        Some(PointerEvent {
+            window: self.id,
+            x: event.x + place.x * text_size,
+            y: event.y + place.y * text_size,
+            ..*event
+        })
+    }
+
+    /// A press or a touch on the surface of layer `index` dismisses the
+    /// popups opened after it, the last first: a dialog opened after it
+    /// stays, as only its own `on_cancel` closes it.
+    fn dismiss_after(&mut self, index: usize) {
+        for later in (index + 1..self.surfaces.layers.len()).rev() {
+            let popup = self
+                .surfaces
+                .get(later)
+                .is_some_and(|layer| matches!(layer.kind, SurfaceKind::Popup { .. }));
+            if popup {
+                self.dismiss(later);
+            }
+        }
+    }
+
+    /// The root's child a finger's touch on the platform's window `window`
+    /// is hit-tested in, none for the window itself, and where that
+    /// window's corner is in the window, in logical pixels. A touch down
+    /// on a surface dismisses the popups opened after it, as a press
+    /// does. None for a window that is neither the window nor one of its
+    /// surfaces, and for one a modal dialog keeps the person from.
+    pub(super) fn touched_surface(
+        &mut self,
+        window: WindowId,
+        down: bool,
+    ) -> Option<(Option<usize>, Point)> {
+        // A touch that began before a modal dialog opened keeps its
+        // widgets (`touch`); any other touch on what the dialog keeps the
+        // person from is refused.
+        if self.window_blocked(window) {
+            return None;
+        }
+        if window == self.id {
+            return Some((None, Point::default()));
+        }
+        let index = self.layer_of(window)?;
+        if down {
+            self.dismiss_after(index);
+        }
+        Some((Some(FIRST + index), self.layer_place(index)?))
+    }
+
+    /// Where the layer `index`'s content is in the window, in logical
+    /// pixels.
+    fn layer_place(&self, index: usize) -> Option<Point> {
+        let layer = self.surfaces.get(index)?;
+        match layer.kind {
+            SurfaceKind::Popup { .. } => layer.place,
+            SurfaceKind::Dialog { .. } => Some(Point::default()),
+        }
+    }
+
+    /// A press in the window itself: the popups that grab are dismissed,
+    /// the last opened first, and the press goes no further. Returns
+    /// whether it was taken.
+    pub(super) fn pressed_outside_surfaces(&mut self) -> bool {
+        let grabbing: Vec<usize> = self
+            .surfaces
+            .open()
+            .filter(|(_, layer)| layer.grabs())
+            .map(|(index, _)| index)
+            .collect();
+        for index in grabbing.iter().rev() {
+            self.dismiss(*index);
+        }
+        !grabbing.is_empty()
+    }
+
+    /// Whether a surface that takes input is open, which an Escape no
+    /// widget takes closes.
+    pub(super) fn escape_closes_surface(&self) -> bool {
+        self.surfaces.takes_input()
+    }
+
+    /// The place of the last opened surface that takes input.
+    fn last_taking_input(&self) -> Option<usize> {
+        self.surfaces.open().rev().find(|(_, layer)| layer.takes_input()).map(|(index, _)| index)
+    }
+
+    /// Whether the focused widget is sent Escape before the last opened
+    /// surface that takes input closes: when the focus is in that
+    /// surface, or stays with the widget that shows it, as a combo box's
+    /// does. A surface that has the keyboard while the focus is
+    /// elsewhere (a popover with nothing to focus) closes first, so
+    /// Escape never reaches a widget the person cannot see is typed to.
+    pub(super) fn escape_reaches_focus(&self) -> bool {
+        let Some(index) = self.last_taking_input() else { return true };
+        let in_layer = self.tree.focus().and_then(<[usize]>::first) == Some(&(FIRST + index));
+        in_layer || self.surfaces.get(index).is_some_and(Layer::keeps_focus)
+    }
+
+    /// Escape over a surface that takes input dismisses the last opened.
+    /// Returns whether one was open: a dialog with no `on_cancel` takes
+    /// the Escape and stays.
+    pub(super) fn escape_surface(&mut self) -> bool {
+        let Some(index) = self.last_taking_input() else { return false };
+        self.dismiss(index);
+        true
+    }
+
+    /// Tells the widget of layer `index` to close its surface. A popup
+    /// closes at once and stays closed until the widget answers another;
+    /// a dialog stays until its widget stops answering, as its
+    /// `on_cancel` may keep it open or there may be none.
+    fn dismiss(&mut self, index: usize) {
+        if self.surfaces.get(index).is_none() {
+            return;
+        }
+        // The surfaces placed against it, or against those, go first.
+        for later in (index + 1..self.surfaces.layers.len()).rev() {
+            if self.surfaces.placed_within(later, index) {
+                self.dismiss(later);
+            }
+        }
+        let Some(slot) = self.surfaces.layers.get_mut(index) else { return };
+        if let Some(Layer { kind: SurfaceKind::Dialog { .. }, owner, .. }) = slot.as_ref() {
+            let owner = owner.clone();
+            let dispatched =
+                self.tree.deliver(std::slice::from_ref(&owner), &Event::Popup(PopupEvent::Dismiss));
+            self.send(&dispatched.sent);
+            self.lay_out();
+            return;
+        }
+        let Some(layer) = slot.take() else { return };
+        self.trim_layers();
+        let owner = layer.owner.clone();
+        let kind = layer.kind;
+        self.surfaces.dismissed.push((owner.clone(), layer.version));
+        self.close_layer(index, layer);
+        if owner.is_empty() {
+            self.close_overlay_surface();
+        } else if self.dismiss_tip(&owner, kind) {
+            self.restack();
+        } else {
+            let popover = self.tree.popover_dismissal(&owner);
+            let dispatched =
+                self.tree.deliver(std::slice::from_ref(&owner), &Event::Popup(PopupEvent::Dismiss));
+            self.send(&dispatched.sent);
+            if let Some(act) = popover {
+                self.send(&[(owner, act)]);
+            }
+            self.restack();
+        }
+        self.lay_out();
+    }
+
+    /// The surfaces the host shows itself: the palette's or the emoji
+    /// picker's, then the tip or the details of an element.
+    fn host_declared(&self) -> Vec<Declared> {
+        let mut found = Vec::new();
+        if let Some(overlay) = &self.surfaces.overlay {
+            found.push(Declared {
+                owner: Vec::new(),
+                anchor: overlay.anchor,
+                surface: Surface {
+                    content: Rc::clone(&overlay.content),
+                    version: self.surfaces.overlay_version,
+                    kind: overlay.kind,
+                },
+            });
+        }
+        found.extend(self.tip_declared());
+        found
+    }
+
+    /// The root's child of the open surface the widget at `path` is in, a
+    /// dialog's or a popup's; none for one in the window.
+    pub(super) fn surface_of(&self, path: Option<&[usize]>) -> Option<usize> {
+        let root = *path?.first()?;
+        self.surfaces.get(root.checked_sub(FIRST)?)?;
+        Some(root)
+    }
+
+    /// The rectangle the surface of the root's child `root` shows of the
+    /// window's tree, in its logical pixels, once it has a size.
+    pub(super) fn surface_area(&self, root: usize) -> Option<Rect> {
+        let index = root.checked_sub(FIRST)?;
+        let size = self.surfaces.get(index)?.size?;
+        let text_size = self.tree.env().text_size;
+        let logical = |points: u32| f64::from(points) / text_size;
+        Some(Rect::new(
+            self.layer_place(index)?,
+            Size::new(logical(size.width), logical(size.height)),
+        ))
+    }
+
+    /// The root's child that holds the overlay's surface, if it is open.
+    pub(super) fn overlay_layer(&self) -> Option<usize> {
+        let (at, _) = self.surfaces.open().find(|(_, layer)| layer.owner.is_empty())?;
+        Some(FIRST + at)
+    }
+
+    /// The paths of the widgets at `at` in the overlay's surface, as paths
+    /// under the overlay's sheet: its first element is `palette::OVERLAY`
+    /// where the surface's own child is.
+    pub(super) fn overlay_hits(&self, at: Point) -> Vec<Vec<usize>> {
+        let Some(layer) = self.overlay_layer() else { return Vec::new() };
+        self.tree
+            .hit_layer(layer, at)
+            .into_iter()
+            .filter(|path| path.starts_with(&[layer, 0]))
+            .map(|path| {
+                std::iter::once(super::palette::OVERLAY).chain(path[2..].iter().copied()).collect()
+            })
+            .collect()
+    }
+
+    /// Whether the pointer event being handled is over the overlay's
+    /// surface.
+    pub(super) fn pointer_in_overlay(&self) -> bool {
+        self.pointer_layer.is_some() && self.pointer_layer == self.overlay_layer()
+    }
+
+    /// The root's child that holds the surface the widget at `owner`
+    /// shows, a popup that grabs or one that does not: a hover card and
+    /// its details have one owner.
+    pub(super) fn surface_layer_of(&self, owner: &[usize], grabs: bool) -> Option<usize> {
+        let (at, _) = self.surfaces.open().find(|(_, layer)| {
+            layer.owner == owner
+                && matches!(layer.kind, SurfaceKind::Popup { grab, .. } if grab == grabs)
+        })?;
+        Some(FIRST + at)
+    }
+
+    /// Whether the pointer event being handled is over the list a combo
+    /// box shows, which is its layer.
+    pub(super) fn pointer_list(&self) -> Option<(usize, Vec<usize>)> {
+        let layer = self.pointer_layer?;
+        let shown = self.surfaces.get(layer.checked_sub(FIRST)?)?;
+        shown.keeps_focus().then(|| (layer, shown.owner.clone()))
+    }
+
+    /// Gives the focus back where a closed surface took it from, once the
+    /// window is laid out without it.
+    pub(super) fn give_focus_back(&mut self) {
+        if self.tree.needs_layout() {
+            return;
+        }
+        let Some(restore) = self.focus_back.take() else { return };
+        match restore {
+            Some(path) if self.tree.node(&path).is_some() => {
+                self.tree.set_focus(Some(path));
+            }
+            _ => {
+                self.tree.set_focus(None);
+            }
+        }
+    }
+
+    /// The pointer's hits at `at` in the window's logical pixels: in the
+    /// surface it is over, or in the window without its surfaces.
+    pub(super) fn hit_at(&self, at: Point) -> Vec<Vec<usize>> {
+        match self.pointer_layer {
+            Some(layer) => self.tree.hit_layer(layer, at),
+            None => self.tree.hit(at),
+        }
+    }
+
+    /// The platform's window the pointer event being handled is over: a
+    /// surface's, or the window's own.
+    pub(super) fn pointer_window(&self) -> WindowId {
+        self.pointer_layer
+            .and_then(|layer| self.surfaces.get(layer.checked_sub(FIRST)?)?.window)
+            .unwrap_or(self.id)
+    }
+
+    /// The platform's window the focus is in, a surface's or the window's
+    /// own, and where its corner is in the window, in logical pixels.
+    pub(super) fn focus_surface(&self) -> (WindowId, Point) {
+        let index = self.tree.focus().and_then(|path| path.first()?.checked_sub(FIRST));
+        index
+            .and_then(|index| {
+                let window = self.surfaces.get(index)?.window?;
+                Some((window, self.layer_place(index)?))
+            })
+            .unwrap_or((self.id, Point::default()))
+    }
+
+    /// The platform's window the focus is in, a surface's or the window's
+    /// own, and the rectangle that window shows of the window's tree, in
+    /// its logical pixels: a surface's place and size.
+    pub(super) fn focus_area(&self) -> (WindowId, Rect) {
+        let (window, corner) = self.focus_surface();
+        if window == self.id {
+            return (window, self.tree.area());
+        }
+        let text_size = self.tree.env().text_size;
+        let size = self.layer_of(window).and_then(|index| self.surfaces.get(index)?.size);
+        let logical = |points: u32| f64::from(points) / text_size;
+        let size = size.map_or_else(Size::default, |size| {
+            Size::new(logical(size.width), logical(size.height))
+        });
+        (window, Rect::new(corner, size))
+    }
+
+    /// Whether `window` is the window's own or one of its open surfaces.
+    pub(super) fn shows_window(&self, window: WindowId) -> bool {
+        window == self.id || self.layer_of(window).is_some()
+    }
+
+    /// Has the window's own tree for the screen reader leave out the
+    /// dialogs, which are read as windows of their own, and the popups
+    /// not placed yet, which are nowhere yet; and has each element whose
+    /// tooltip shows be described by it. A popup that is placed is read
+    /// in the window's tree, at its place against the window, as
+    /// `dukovo_accessibility_v1` describes a toplevel with its popups.
+    pub(super) fn read_layers(&mut self) {
+        let mut apart = Vec::new();
+        let mut tips = Vec::new();
+        for (index, layer) in self.surfaces.open() {
+            let placed = layer.window.is_some() && self.layer_place(index).is_some();
+            match layer.kind {
+                SurfaceKind::Dialog { .. } => apart.push(FIRST + index),
+                _ if !placed => apart.push(FIRST + index),
+                SurfaceKind::Popup { grab: false, .. } if !layer.owner.is_empty() => {
+                    tips.push((layer.owner.clone(), FIRST + index));
+                }
+                SurfaceKind::Popup { .. } => {}
+            }
+        }
+        self.tree.set_layers_read(apart, tips);
+    }
+
+    /// Hands the screen reader of each dialog's window what changed of
+    /// the dialog's tree, while one listens to it: a dialog is read as a
+    /// window of its own, in its own points.
+    pub(super) fn describe_dialogs(&mut self) {
+        for index in 0..self.surfaces.layers.len() {
+            let Some(layer) = self.surfaces.get(index) else { continue };
+            let (Some(window), SurfaceKind::Dialog { modal }) = (layer.window, layer.kind) else {
+                continue;
+            };
+            if !layer.reader {
+                continue;
+            }
+            let shown = (self.title.as_str(), modal);
+            let Some(update) = self.tree.dialog_access(window, FIRST + index, shown) else {
+                continue;
+            };
+            if let Err(error) = self.platform.access(window, update) {
+                log::info(format_args!("the screen reader could not be told of a dialog: {error}"));
+            }
+        }
+    }
+
+    /// Closes every surface, the last opened first, as the window closes.
+    pub(super) fn close_surfaces(&mut self) {
+        while let Some(layer) = self.surfaces.layers.pop() {
+            if let Some(layer) = layer {
+                let index = self.surfaces.layers.len();
+                self.close_layer(index, layer);
+            }
+        }
+        self.focus_back = None;
+    }
+
+    /// Whether a surface waits for a frame.
+    pub(super) fn surfaces_due(&self) -> bool {
+        self.surfaces
+            .open()
+            .any(|(_, layer)| layer.window.is_some() && layer.due && layer.size.is_some())
+    }
+
+    /// Paints each open surface whose content changed, or that waits for
+    /// a frame, and hands it to the render thread as its window's frame,
+    /// built from `start` to `end`, with what `damaged` says changed of
+    /// it: a surface draws only that, as the window does, and one in which
+    /// nothing changed is neither painted nor drawn.
+    pub(super) fn draw_surfaces(&mut self, (start, end): (u64, u64), damaged: &Damaged) {
+        for index in 0..self.surfaces.layers.len() {
+            let Some(layer) = self.surfaces.get(index) else { continue };
+            let (Some(window), Some(size)) = (layer.window, layer.size) else { continue };
+            let changed = if layer.whole { None } else { damaged.surface(FIRST + index) };
+            if changed.as_ref().is_some_and(Vec::is_empty) && !layer.due {
+                continue;
+            }
+            let drawn = self.draw_surface(index, (window, size), changed, (start, end));
+            if let Some(layer) = self.surfaces.get_mut(index) {
+                layer.whole = !drawn;
+            }
+        }
+    }
+
+    /// Hands the render thread a frame of layer `index`, whose surface is
+    /// `window` of `size`, that draws `changed` of it, in the window's
+    /// logical pixels, or all of it with none. Returns whether it could:
+    /// a popup not yet placed is not drawn.
+    fn draw_surface(
+        &mut self,
+        index: usize,
+        (window, size): (WindowId, Points),
+        changed: Option<Vec<Rect>>,
+        built: (u64, u64),
+    ) -> bool {
+        if self.layer_place(index).is_none() {
+            return false;
+        }
+        let pixels = size.pixels(self.scale);
+        let side = |pixels: u32| u16::try_from(pixels).ok().filter(|side| *side > 0);
+        let (Some(width), Some(height)) = (side(pixels.width), side(pixels.height)) else {
+            return false;
+        };
+        let content = [FIRST + index, 0];
+        let (Some(scene), Some(place)) =
+            (self.tree.paint_surface(&content), self.tree.place_of(&content))
+        else {
+            return false;
+        };
+        // The surface's pixels are counted from its content's corner.
+        let damage = changed.map(|rects| {
+            let from_corner: Vec<Rect> = rects
+                .iter()
+                .map(|rect| {
+                    let x = rect.origin.x - place.origin.x;
+                    Rect::new(Point::new(x, rect.origin.y - place.origin.y), rect.size)
+                })
+                .collect();
+            super::device_damage(&from_corner, self.tree.env().device_scale())
+        });
+        let Some(layer) = self.surfaces.get_mut(index) else { return false };
+        let mut frame = Frame::new((width, height), self.scale, built);
+        frame.base = Some((Arc::new(scene), damage));
+        frame.configure = layer.configure.take();
+        layer.serial += 1;
+        frame.serial = layer.serial;
+        layer.due = false;
+        #[cfg(test)]
+        if let Some(handed) = &mut self.handed {
+            handed.push((window, frame.clone()));
+        }
+        self.render.put(window, frame);
+        true
+    }
+
+    /// The scenes of the open surfaces, each with where it is in the
+    /// window in logical pixels, for `TestApp`'s pictures.
+    #[cfg(feature = "testing")]
+    pub(crate) fn surface_scenes(&self) -> Vec<(dukui_render::scene::Scene, Rect)> {
+        self.surfaces
+            .open()
+            .filter_map(|(index, layer)| {
+                let place = self.tree.place_of(&[FIRST + index, 0])?;
+                layer.window?;
+                Some((self.tree.paint_surface(&[FIRST + index, 0])?, place))
+            })
+            .collect()
+    }
+
+    /// The size the surface `window` was last configured to, in points,
+    /// for `TestApp`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn surface_size(&self, window: WindowId) -> Option<Points> {
+        self.surfaces.get(self.layer_of(window)?)?.size
+    }
+
+    /// The platform's windows of the open surfaces, in the order they
+    /// opened, for `TestApp`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn surface_windows(&self) -> Vec<WindowId> {
+        self.surfaces.open().filter_map(|(_, layer)| layer.window).collect()
+    }
+
+    /// The surface that takes the pointer at `(x, y)` in the window's
+    /// points, the last opened first, with its corner in those points:
+    /// where windowd would send the pointer there, through a tooltip.
+    #[cfg(feature = "testing")]
+    pub(crate) fn surface_at(&self, (x, y): (f64, f64)) -> Option<(WindowId, (f64, f64))> {
+        let text_size = self.tree.env().text_size;
+        self.surfaces.open().rev().find_map(|(index, layer)| {
+            let (window, size) = (layer.window?, layer.size?);
+            let place = self.layer_place(index).filter(|_| layer.takes_pointer())?;
+            let (left, top) = (place.x * text_size, place.y * text_size);
+            let across = (left..left + f64::from(size.width)).contains(&x);
+            let down = (top..top + f64::from(size.height)).contains(&y);
+            (across && down).then_some((window, (left, top)))
+        })
+    }
+}
+
+/// `size` in logical pixels as points at `text_size`, a part of a point
+/// rounded up so the content fits.
+fn points_of(size: Size, text_size: f64) -> Points {
+    let side = |logical: f64| {
+        let points = (logical * text_size).ceil();
+        if points >= f64::from(u32::MAX) { u32::MAX } else { points.max(1.0) as u32 }
+    };
+    Points { width: side(size.width), height: side(size.height) }
+}
+
+/// `rect` in logical pixels as an area of points at `text_size`.
+fn area_of(rect: Rect, text_size: f64) -> Area {
+    Area {
+        x: rounded(rect.origin.x * text_size),
+        y: rounded(rect.origin.y * text_size),
+        width: points_of(rect.size, text_size).width,
+        height: points_of(rect.size, text_size).height,
+    }
+}
+
+/// The side of its anchor that `rect`, where the window server placed a
+/// popup asked for as `asked`, is on, both in the parent's points: the
+/// side asked for or the one opposite, which a flip gives. None where the
+/// popup lies over its anchor, slid there, and has no side.
+fn side_of(rect: Area, asked: &Placement) -> Option<Edge> {
+    let anchor = asked.anchor;
+    let (top, left) = (i64::from(rect.y), i64::from(rect.x));
+    let (bottom, right) = (top + i64::from(rect.height), left + i64::from(rect.width));
+    let below = top >= i64::from(anchor.y) + i64::from(anchor.height);
+    let above = bottom <= i64::from(anchor.y);
+    let after = left >= i64::from(anchor.x) + i64::from(anchor.width);
+    let before = right <= i64::from(anchor.x);
+    match asked.anchor_edge {
+        Edge::Top | Edge::Bottom => {
+            if below {
+                Some(Edge::Bottom)
+            } else if above {
+                Some(Edge::Top)
+            } else {
+                None
+            }
+        }
+        Edge::Left | Edge::Right => {
+            if after {
+                Some(Edge::Right)
+            } else if before {
+                Some(Edge::Left)
+            } else {
+                None
+            }
+        }
+        // A popup placed from a corner or the middle has no one side.
+        _ => None,
+    }
+}
+
+/// A coordinate in points, to the nearest.
+fn rounded(points: f64) -> i32 {
+    points.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+}
+
+/// A surface layer: the whole window, with its one child, the content,
+/// at `place` in the window and `size`, or laid out in the room its kind
+/// has to learn its size while it has none.
+#[derive(Clone)]
+struct LayerKind {
+    place: Option<Point>,
+    size: Option<Size>,
+    measured: Rc<Cell<Option<Size>>>,
+    /// Whether it is a dialog's, which is measured within its window.
+    dialog: bool,
+    /// The screen's size in points, which no surface is larger than,
+    /// where the platform knows it.
+    screen: Option<Points>,
+}
+
+impl PartialEq for LayerKind {
+    fn eq(&self, other: &LayerKind) -> bool {
+        self.place == other.place
+            && self.size == other.size
+            && self.dialog == other.dialog
+            && self.screen == other.screen
+            && Rc::ptr_eq(&self.measured, &other.measured)
+    }
+}
+
+impl ElementKind for LayerKind {
+    fn name(&self) -> &'static str {
+        "surface"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(LayerWidget { layer: self.clone() })
+    }
+}
+
+struct LayerWidget {
+    layer: LayerKind,
+}
+
+impl AnyWidget for LayerWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(layer) = element.downcast_ref::<LayerKind>() else { return };
+        if *layer != self.layer {
+            self.layer = layer.clone();
+            cx.relayout();
+        }
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let window = room.fit(room.max);
+        if cx.len() == 0 {
+            return window;
+        }
+        // The surface's place is in the window's own coordinates, so the
+        // content is placed in them too, whichever way the window reads.
+        cx.keep_places();
+        let text_size = cx.env().text_size;
+        let screen = self.layer.screen.map_or(Size::new(MOST, MOST), |screen| {
+            let logical = |points: u32| (f64::from(points) / text_size).min(MOST);
+            Size::new(logical(screen.width), logical(screen.height))
+        });
+        let reach = if self.layer.dialog {
+            // An attached dialog shows over its window, under the title
+            // bar, so it is no wider than the window less the margin a
+            // window's content keeps from its sides: text in it wraps
+            // there, and a dialog's own width shrinks to fit. It is as
+            // tall as its content asks, which windowd keeps on the
+            // screen; squeezed to the window, its parts would overlap.
+            let margins = 2.0 * cx.space(Space::Margin);
+            Size::new((window.width - margins).max(0.0), screen.height)
+        } else {
+            screen
+        };
+        let wanted = cx.measure(0, Constraints::loose(reach));
+        self.layer.measured.set(Some(wanted));
+        let size = match self.layer.size {
+            Some(size) => cx.measure(0, Constraints { min: size, max: size }),
+            None => wanted,
+        };
+        cx.place(0, self.layer.place.unwrap_or_default(), size);
+        window
+    }
+
+    fn paint(&self, _cx: &mut PaintCx<'_>, _painter: &mut Painter<'_>) {
+        // The content is drawn on its surface, not in the window.
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
+}

@@ -48,8 +48,8 @@ use crate::log;
 use crate::render::Painter;
 use crate::standard::Standard;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Content, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
-    TextInputState, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Content, Event, EventCx, Focus, Handled, LayoutCx,
+    PaintCx, TextInputState, UpdateCx,
 };
 use crate::{CommandState, Text};
 
@@ -169,7 +169,7 @@ impl ElementKind for EditorKind {
         Some(&self.shown)
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         let input = Input::new(cx.env.shaper.clone(), TextStyle::body(), cx.env.device_scale());
         Box::new(EditorWidget {
             work: self.document.clone(),
@@ -330,7 +330,7 @@ fn changes_of(edit: &Edit) -> Changes {
     Changes { changes, kind: ChangeKind::Replace, starts_new_step: edit.starts_new_step() }
 }
 
-impl Widget for EditorWidget {
+impl AnyWidget for EditorWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<EditorKind>() else { return };

@@ -307,39 +307,64 @@ pub(crate) fn spoken_shortcut(command: &dyn AnyCommand) -> Option<String> {
     command.attributes().shortcuts.first().and_then(|keys| spoken(keys))
 }
 
+/// One part of a shortcut: a modifier, by the short name a key cap shows
+/// and the whole name the screen reader says, or the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutPart {
+    Modifier { cap: &'static str, spoken: &'static str },
+    Key(String),
+}
+
+impl ShortcutPart {
+    /// What a key cap shows.
+    pub(crate) fn cap(&self) -> &str {
+        match self {
+            ShortcutPart::Modifier { cap, .. } => cap,
+            ShortcutPart::Key(key) => key,
+        }
+    }
+
+    /// What the screen reader says.
+    pub(crate) fn spoken(&self) -> &str {
+        match self {
+            ShortcutPart::Modifier { spoken, .. } => spoken,
+            ShortcutPart::Key(key) => key,
+        }
+    }
+}
+
 /// `shortcut`, as `#[command(shortcut = ..)]` writes it (`Ctrl+Up`,
-/// `Ctrl++`), with each modifier by its whole name and a letter in
-/// capitals; none for a shortcut that names no key, or a modifier there is
-/// not.
-fn spoken(shortcut: &str) -> Option<String> {
+/// `Ctrl++`), cut into its modifiers and its key, a letter in capitals;
+/// none for a shortcut that names no key, or a modifier there is not.
+pub(crate) fn shortcut_parts(shortcut: &str) -> Option<Vec<ShortcutPart>> {
     let shortcut = shortcut.replace(' ', "");
     // `Ctrl++` presses the `+` key.
     let (modifiers, key) = match shortcut.strip_suffix("++") {
         Some(modifiers) => (modifiers, "+"),
         None => shortcut.rsplit_once('+').unwrap_or(("", shortcut.as_str())),
     };
-    let mut words = Vec::new();
+    let mut parts = Vec::new();
     for modifier in modifiers.split('+').filter(|modifier| !modifier.is_empty()) {
-        words.push(match modifier.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => "Control".to_owned(),
-            "alt" => "Alt".to_owned(),
-            "shift" => "Shift".to_owned(),
-            "super" | "meta" => "Super".to_owned(),
+        let (cap, spoken) = match modifier.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => ("Ctrl", "Control"),
+            "alt" => ("Alt", "Alt"),
+            "shift" => ("Shift", "Shift"),
+            "super" | "meta" => ("Super", "Super"),
             _ => return None,
-        });
+        };
+        parts.push(ShortcutPart::Modifier { cap, spoken });
     }
     let mut letters = key.chars();
     let first = letters.next()?;
-    words.push(first.to_uppercase().chain(letters).collect());
-    Some(words.join("+"))
+    parts.push(ShortcutPart::Key(first.to_uppercase().chain(letters).collect()));
+    Some(parts)
 }
 
-/// How `dukui_text` names the way a region reads.
-pub(crate) fn text_direction(reading: Direction) -> dukui_text::Direction {
-    match reading {
-        Direction::LeftToRight => dukui_text::Direction::LeftToRight,
-        Direction::RightToLeft => dukui_text::Direction::RightToLeft,
-    }
+/// `shortcut` with each modifier by its whole name, as the screen reader
+/// says it (`Control+Up`).
+fn spoken(shortcut: &str) -> Option<String> {
+    let parts = shortcut_parts(shortcut)?;
+    Some(parts.iter().map(ShortcutPart::spoken).collect::<Vec<_>>().join("+"))
 }
 
 /// `options` for text in a region that reads `reading`, in the person's
@@ -352,7 +377,7 @@ pub(crate) fn text_options(
     options: &dukui_text::Options,
 ) -> dukui_text::Options {
     dukui_text::Options {
-        direction: text_direction(reading),
+        direction: reading,
         language: options.language.clone().or_else(|| env.language()),
         ..options.clone()
     }
@@ -380,6 +405,170 @@ impl LayoutCx<'_> {
             }
             None => first,
         }
+    }
+}
+
+/// The standard looks a custom widget or a canvas draws with (section
+/// 22.1): they follow the theme, the desktop style and high contrast,
+/// while the tokens behind them stay private.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Look {
+    /// A button's ground.
+    Button,
+    /// The default button's ground, with its glow.
+    PrimaryButton,
+    /// A toggle button's ground: held in while `selected`.
+    Toggle,
+    /// A small rounded chip, such as a tag.
+    Chip,
+    /// The track of a bar, slider or meter.
+    ProgressTrack,
+}
+
+/// What a standard look is drawn for: each flag changes the look as the
+/// controls of the catalog change theirs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LookState {
+    /// The pointer is over it.
+    pub hovered: bool,
+    /// It is held down.
+    pub pressed: bool,
+    /// It is chosen, or a toggle that is on.
+    pub selected: bool,
+    /// It has the keyboard's focus.
+    pub focused: bool,
+    /// It cannot be used now: drawn dim.
+    pub disabled: bool,
+}
+
+impl LookState {
+    /// Under the pointer.
+    #[must_use]
+    pub fn hovered(mut self) -> LookState {
+        self.hovered = true;
+        self
+    }
+
+    /// Held down.
+    #[must_use]
+    pub fn pressed(mut self) -> LookState {
+        self.pressed = true;
+        self
+    }
+
+    /// Chosen.
+    #[must_use]
+    pub fn selected(mut self) -> LookState {
+        self.selected = true;
+        self
+    }
+
+    /// With the keyboard's focus.
+    #[must_use]
+    pub fn focused(mut self) -> LookState {
+        self.focused = true;
+        self
+    }
+
+    /// Unavailable.
+    #[must_use]
+    pub fn disabled(mut self) -> LookState {
+        self.disabled = true;
+        self
+    }
+
+    fn face(self) -> Face {
+        match (self.disabled, self.pressed, self.selected, self.hovered) {
+            (true, ..) => Face::Rest,
+            (false, true, ..) | (false, _, true, _) => Face::Pressed,
+            (false, false, false, true) => Face::Hover,
+            (false, false, false, false) => Face::Rest,
+        }
+    }
+}
+
+/// The standard looks a custom widget draws itself with (section 22.1):
+/// they follow the theme, the desktop style and high contrast, while the
+/// tokens behind them stay the crate's.
+impl PaintCx<'_> {
+    /// Draws the look `look` in `rect`, as the catalog's controls draw
+    /// theirs, with the focus ring around it while `state` has the focus.
+    pub fn control(&self, painter: &mut Painter<'_>, look: Look, state: LookState, rect: Rect) {
+        let dim = if state.disabled { 0.6 } else { 1.0 };
+        painter.opacity(dim, |painter| match look {
+            Look::Button | Look::Toggle => button_face(self, painter, rect, state.face(), false),
+            Look::PrimaryButton => button_face(self, painter, rect, state.face(), !state.disabled),
+            Look::Chip => {
+                let outline = RoundedRect::new(rect, rect.height() / 2.0);
+                let ground = if state.selected || state.pressed {
+                    "item.selected.1"
+                } else {
+                    "item.hover.1"
+                };
+                let ground = if state.selected || state.pressed || state.hovered {
+                    self.color_named(ground)
+                } else {
+                    self.color(dukui_tokens::Token::Sunken)
+                };
+                painter.fill(&outline, ground);
+                painter.stroke(
+                    &RoundedRect::new(rect.inset(0.5), rect.height() / 2.0),
+                    self.color(dukui_tokens::Token::Border),
+                    &StrokeStyle::new(1.0),
+                );
+            }
+            Look::ProgressTrack => super::progress::paint_track(self, painter, rect),
+        });
+        if state.focused {
+            self.focus_ring(painter, &RoundedRect::new(rect, self.token_size("corner.button")));
+        }
+    }
+
+    /// Draws a list item's hover or selection ground in `rect`: nothing
+    /// for an item with neither.
+    pub fn item(&self, painter: &mut Painter<'_>, state: LookState, rect: Rect) {
+        let names = match (state.selected, state.hovered) {
+            (true, _) => Some(("item.selected.1", "item.selected.2", "item.selected.border")),
+            (false, true) => Some(("item.hover.1", "item.hover.2", "item.hover.border")),
+            (false, false) => None,
+        };
+        let radius = self.token_size("corner.field");
+        let outline = RoundedRect::new(rect, radius);
+        if let Some((top, bottom, border)) = names {
+            let (top, bottom) = (self.color_named(top), self.color_named(bottom));
+            if self.high_contrast() {
+                painter.fill(&outline, top);
+            } else {
+                painter.fill(&outline, two_stops(&rect, top, bottom));
+            }
+            painter.stroke(
+                &RoundedRect::new(rect.inset(0.5), radius),
+                self.color_named(border),
+                &StrokeStyle::new(1.0),
+            );
+        }
+        if state.focused {
+            self.focus_ring(painter, &outline);
+        }
+    }
+
+    /// Draws a text field's sunken box in `rect`, with the focus color
+    /// around it while `state` has the focus.
+    pub fn field(&self, painter: &mut Painter<'_>, state: LookState, rect: Rect) {
+        let dim = if state.disabled { 0.6 } else { 1.0 };
+        painter.opacity(dim, |painter| {
+            super::field::frame::paint_box(self, painter, rect, state.focused, false);
+        });
+    }
+
+    /// Draws the 2 px focus ring along `shape`.
+    pub fn focus_ring(
+        &self,
+        painter: &mut Painter<'_>,
+        shape: &impl dukui_render::geometry::Shape,
+    ) {
+        painter.stroke(shape, self.color_named("focus"), &StrokeStyle::new(2.0));
     }
 }
 

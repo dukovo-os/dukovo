@@ -13,7 +13,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use dukui_platform::{Key, Modifiers};
+use dukui_platform::{Key, Modifiers, Named};
+
+use crate::window_tree::env::Direction;
 
 macro_rules! key_codes {
     ($($name:ident = $evdev:literal,)*) => {
@@ -313,6 +315,35 @@ impl KeyEvent {
     #[must_use]
     pub fn keys_down(&self) -> &KeySet {
         &self.keys_down
+    }
+
+    /// Whether this is the arrow key toward the end of a line of text
+    /// reading `direction`, going down or repeating: Right where text
+    /// reads from the left, Left where it reads from the right. A widget
+    /// whose parts run the way its text does steps forward on it.
+    #[must_use]
+    pub fn is_forward(&self, direction: Direction) -> bool {
+        let forward = match direction {
+            Direction::LeftToRight => Named::Right,
+            Direction::RightToLeft => Named::Left,
+        };
+        self.is_arrow(forward)
+    }
+
+    /// Whether this is the arrow key toward the start of a line of text
+    /// reading `direction`, going down or repeating.
+    #[must_use]
+    pub fn is_backward(&self, direction: Direction) -> bool {
+        let backward = match direction {
+            Direction::LeftToRight => Named::Left,
+            Direction::RightToLeft => Named::Right,
+        };
+        self.is_arrow(backward)
+    }
+
+    fn is_arrow(&self, arrow: Named) -> bool {
+        matches!(self.phase, KeyPhase::Down | KeyPhase::Repeat)
+            && matches!(&self.key, Key::Named(named) if *named == arrow)
     }
 }
 

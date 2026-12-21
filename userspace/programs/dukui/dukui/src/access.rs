@@ -50,6 +50,8 @@ pub enum Role {
     CheckMenuItem,
     /// One item of a menu's group of choices.
     RadioMenuItem,
+    /// The line between groups of a menu's items.
+    Separator,
     /// A section, a form row, a button row, a page, a group read as one,
     /// several choices.
     Group,
@@ -176,7 +178,18 @@ pub enum Action {
     Expand,
     /// Close what it holds.
     Collapse,
+    /// Start playing what it shows, as an animated picture does.
+    Play,
+    /// Stop playing what it shows.
+    Pause,
 }
+
+/// The named action that offers [`Action::Play`], which AccessKit has no
+/// action for.
+pub(crate) const PLAY_ID: &str = "dukui.image.play";
+
+/// The named action that offers [`Action::Pause`].
+pub(crate) const PAUSE_ID: &str = "dukui.image.pause";
 
 /// A state an element is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -298,11 +311,17 @@ pub struct Node {
     /// which the adapter joins in the person's language.
     parts: Vec<Text>,
     reads_content: bool,
+    /// Whether, reading its content, it is named by the first of its
+    /// parts' names, its title, in place of the name it was given.
+    named_by_title: bool,
     value_parts: Vec<Text>,
     /// Whether the node labels the one after it in its parent.
     labels_next: bool,
     /// The number of the node whose text names this one.
     labelled_by: Option<u32>,
+    /// The number of the node that describes this one: the tooltip that
+    /// shows for it.
+    described_by: Option<u32>,
     /// The selection in its text: its anchor and its head, in bytes.
     text_selection: Option<(usize, usize)>,
     /// Whether its text has several lines, as a text area's does.
@@ -318,9 +337,42 @@ pub struct Node {
     /// For a node with no description of its own: the words it is
     /// described by, which the adapter joins in the person's language.
     description_parts: Vec<Text>,
+    /// The nodes of the parts of what the widget draws, each read as a
+    /// node of its own under this one.
+    part_nodes: Vec<PartNode>,
+}
+
+/// A node a widget writes for a part of what it draws, which has no widget
+/// of its own: a bar of a chart, a day of a month (section 22.2).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartNode {
+    /// What names the part from view to view, so it keeps its number.
+    pub(crate) key: u64,
+    /// Where it is, in the window before any transform, in logical pixels.
+    pub(crate) rect: Rect,
+    pub(crate) node: Node,
 }
 
 impl Node {
+    /// Adds a node of its own for a part of what the widget draws, which
+    /// the screen reader moves between as it moves between widgets: a bar
+    /// of a chart, a square of a board, a day of a month (section 22.2).
+    /// `rect` is where the part is, in the window's logical pixels as
+    /// `AccessCx::bounds` gives the widget's own; `node` says the rest, its
+    /// own parts included. `key` names the part from view to view, so the
+    /// reader keeps its place on it while the widget draws it again. An
+    /// action the reader asks of the part reaches the widget as
+    /// `Event::Action`, with `key` in `EventCx::part`.
+    pub fn add_part(&mut self, key: u64, rect: Rect, node: Node) {
+        self.part_nodes.push(PartNode { key, rect, node });
+    }
+
+    /// The nodes of the widget's parts, which the window numbers and
+    /// places under the widget's own.
+    pub(crate) fn take_part_nodes(&mut self) -> Vec<PartNode> {
+        std::mem::take(&mut self.part_nodes)
+    }
+
     /// Says what the element is.
     pub fn set_role(&mut self, role: Role) {
         self.role = Some(role);
@@ -476,13 +528,15 @@ impl Node {
     }
 
     /// Gives the keys that run it, as the screen reader says them after
-    /// its role (`Control+Up`).
-    pub(crate) fn set_shortcut(&mut self, keys: String) {
+    /// its role (`Control+Up`): a custom widget's come from
+    /// [`AccessCx::shortcut`](crate::widget::AccessCx::shortcut).
+    pub fn set_shortcut(&mut self, keys: String) {
         self.shortcut = Some(keys);
     }
 
-    /// The keys that run it.
-    pub(crate) fn shortcut(&self) -> Option<&str> {
+    /// The keys that run it, as [`Node::set_shortcut`] gave them.
+    #[must_use]
+    pub fn shortcut(&self) -> Option<&str> {
         self.shortcut.as_deref()
     }
 
@@ -551,6 +605,18 @@ impl Node {
         self.row
     }
 
+    /// Adds `words` after what the node already says of itself, so a
+    /// tooltip or a hover card's text reads after the description a
+    /// control has.
+    pub(crate) fn add_to_description(&mut self, words: impl IntoIterator<Item = Text>) {
+        let mut parts: Vec<Text> = match self.description.take() {
+            Some(own) => vec![own],
+            None => std::mem::take(&mut self.description_parts),
+        };
+        parts.extend(words);
+        self.description_parts = parts;
+    }
+
     pub(crate) fn set_description_parts(&mut self, parts: Vec<Text>) {
         self.description_parts = parts;
     }
@@ -572,6 +638,17 @@ impl Node {
         self.reads_content
     }
 
+    /// Has a node that reads its content take the first of its parts'
+    /// names, its title, as its name, and the rest as its value; the name
+    /// it was given stays where it shows no text.
+    pub(crate) fn name_by_title(&mut self) {
+        self.named_by_title = true;
+    }
+
+    pub(crate) fn named_by_title(&self) -> bool {
+        self.named_by_title
+    }
+
     /// Says that the node is the label of the node after it, which the
     /// window tree links once it has numbered both.
     pub(crate) fn set_labels_next(&mut self) {
@@ -589,6 +666,15 @@ impl Node {
     /// The number of the node whose text names this one.
     pub(crate) fn labelled_by(&self) -> Option<u32> {
         self.labelled_by
+    }
+
+    pub(crate) fn set_described_by(&mut self, tip: u32) {
+        self.described_by = Some(tip);
+    }
+
+    /// The number of the node that describes this one.
+    pub(crate) fn described_by(&self) -> Option<u32> {
+        self.described_by
     }
 
     pub(crate) fn set_value_parts(&mut self, parts: Vec<Text>) {

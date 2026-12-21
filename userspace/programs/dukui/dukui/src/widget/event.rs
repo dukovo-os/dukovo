@@ -31,6 +31,7 @@ pub use dukui_text::edit::Composition;
 use crate::access::Action;
 use crate::layout::{Point, Vector};
 use crate::standard::Standard;
+use crate::widget::Edge;
 
 /// How many lines of body text a wheel's notch scrolls.
 const LINES_PER_NOTCH: f64 = 3.0;
@@ -57,7 +58,10 @@ pub enum Event {
     /// key: what a text control inserts.
     Text(String),
     /// Text the input method, a dead key, the emoji picker or the password
-    /// manager committed, in place of the composition.
+    /// manager committed, in place of the composition. It reaches a widget
+    /// that tells the input method its text, which a custom widget cannot
+    /// yet.
+    #[doc(hidden)]
     Commit(String),
     /// The input method's composition so far, which a text control shows
     /// at its caret, underlined, and keeps out of its value; an empty one
@@ -68,24 +72,33 @@ pub enum Event {
     DeleteAround(usize, usize),
     /// The clipboard's text, answering the widget's own paste: the
     /// clipboard is read away from the UI thread, as the program that
-    /// holds it may be slow.
+    /// holds it may be slow. Only DukUI's own text controls paste.
+    #[doc(hidden)]
     Pasted(String),
     /// An edit command (Cut, Copy, Paste, Select All and the rest) that a
     /// key, a menu or the palette reached on the focused widget, which
-    /// offered it.
+    /// offered it. Only DukUI's own widgets offer edit commands.
+    #[doc(hidden)]
     Standard(Standard),
     /// The person did something in the list it shows over the window.
+    /// Only DukUI's own widgets show one.
+    #[doc(hidden)]
     Popup(PopupEvent),
     /// The widget gained the keyboard's focus (`true`) or lost it
     /// (`false`), whether by a key, a click or the app's own view.
     Focus(bool),
+    /// A drawing tablet's pad did something (a button, a ring or a strip),
+    /// which goes to the focused widget alone, as the keyboard's events do
+    /// (section 16.3).
+    Pad(PadEvent),
 }
 
-/// What the person did in the list a widget shows over the window
-/// ([`Widget::popup`](crate::widget::Widget)): the window sends it to the
+/// What the person did in the list a widget shows over the window, as a
+/// combo box shows its choices: the window sends it to the
 /// widget, which owns the list's state. Rows are counted from the first
 /// that shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum PopupEvent {
     /// The pointer is over a row.
     Hover(usize),
@@ -94,8 +107,22 @@ pub enum PopupEvent {
     /// The wheel moved the list by this many rows, a positive number
     /// toward its end.
     Scroll(isize),
-    /// A press outside the list and the widget, which closes it.
+    /// A menu of a menu bar asks the bar for the menu this many places
+    /// along it, after it: Right in the last item column, as the arrow
+    /// keys of a menu bar do.
+    Step(isize),
+    /// Alt was pressed with this letter: a menu bar opens the menu whose
+    /// title has it as its access key.
+    AccessKey(char),
+    /// The list or the surface is to close: a press outside it and the
+    /// widget, Escape over a surface, the window server's dismissal of a
+    /// popup, or the person closing a dialog.
     Dismiss,
+    /// The window server placed the popup on this side of what it is
+    /// placed against, which differs from the side the popup asked for
+    /// when the screen's edge flipped it. The popup's content is told,
+    /// so a bubble's arrow points at its element from where it is.
+    Placed(Edge),
 }
 
 impl Event {
@@ -155,6 +182,7 @@ impl Event {
             | Event::Pasted(_)
             | Event::Standard(_)
             | Event::Popup(_)
+            | Event::Pad(_)
             | Event::Focus(_) => None,
         }
     }
@@ -189,6 +217,7 @@ impl Event {
             | Event::Pasted(_)
             | Event::Standard(_)
             | Event::Popup(_)
+            | Event::Pad(_)
             | Event::Focus(_) => self.clone(),
         }
     }

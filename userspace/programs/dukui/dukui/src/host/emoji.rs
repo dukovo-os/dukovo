@@ -3,8 +3,8 @@
 
 //! The emoji and symbols picker in a window (section 14.6 of the design):
 //! opened by the standard `EmojiAndSymbols` command a focused text control
-//! handles, from its key or the palette, or by `cx.pick_emoji`, and drawn
-//! over the window's view as the command palette is, beside the caret.
+//! handles, from its key or the palette, or by `cx.pick_emoji`, and shown
+//! on a popup of its own as the command palette is, beside the caret.
 //!
 //! While the picker is open it takes every key first (`emoji_key`) and
 //! every press of the pointer (`emoji_pointer`); the focus, which it moves
@@ -21,19 +21,20 @@ use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, PointerEvent
 
 use super::WindowHost;
 use super::palette::layer::field;
+use super::surfaces::Overlay;
+use crate::Text;
 use crate::access::Politeness;
 use crate::element::Node;
 use crate::emoji::{
-    Cell, Glyph, LINES, ListLine, Move, Pick, Picker, Row, Section, Tone, data, overlay,
+    ANCHOR_GAP, Cell, Glyph, LINES, ListLine, Move, Pick, Picker, Row, Section, Tone, data, overlay,
 };
 use crate::keymap;
 use crate::layout::{Point, Rect, Size};
-use crate::widget::Event;
+use crate::popover::with_gap;
+use crate::widget::{Edge, Event, SurfaceKind};
 use crate::window_tree::env::Direction;
-use crate::{Origin, Text};
 
-/// Where the overlay sits among the stack's children, as the palette's.
-const OVERLAY: usize = 1;
+use super::palette::OVERLAY;
 
 /// The ID of the standard command that opens the picker in the keymap,
 /// whose key closes it too.
@@ -55,6 +56,9 @@ struct Open {
     /// The serial of the widget that had the focus, which stays its own
     /// when the view changes while the picker is open.
     restore: Option<u64>,
+    /// The root's child of the surface the focus was in, which the picker
+    /// opens over: a dialog's field's picker is placed against the dialog.
+    within: Option<usize>,
 }
 
 /// What picking an emoji does.
@@ -66,10 +70,34 @@ enum Purpose {
 }
 
 impl<P: Platform> WindowHost<P> {
-    /// The window's view in the stack, with the picker over it while it is
-    /// open.
-    pub(super) fn emoji_node(&self) -> Option<Rc<Node>> {
+    /// The picker's surface while it is open: below its anchor, from its
+    /// start edge.
+    pub(super) fn emoji_surface(&self) -> Option<Overlay> {
         let open = self.emoji.open.as_ref()?;
+        let content = self.emoji_node(open);
+        let (below, from) = match self.tree.env().direction {
+            Direction::LeftToRight => (Edge::BottomLeft, Edge::BottomRight),
+            Direction::RightToLeft => (Edge::BottomRight, Edge::BottomLeft),
+        };
+        Some(Overlay {
+            content,
+            // The gap is in the anchor, not in an offset, which the window
+            // server would not turn over when it flips the popup.
+            anchor: with_gap(open.anchor, Edge::Bottom, ANCHOR_GAP),
+            within: open.within,
+            kind: SurfaceKind::Popup {
+                anchor: None,
+                anchor_edge: below,
+                gravity: from,
+                offset: (0.0, 0.0),
+                grab: true,
+                pointer: true,
+            },
+        })
+    }
+
+    /// The picker's elements for what `open` holds.
+    fn emoji_node(&self, open: &Open) -> Rc<Node> {
         let env = self.tree.env();
         let message = |name: &str| env.text(&Text::message(format!("dukui-emoji-{name}")));
         let picker = &open.picker;
@@ -82,13 +110,13 @@ impl<P: Platform> WindowHost<P> {
                 chosen: tone == picker.tone(),
             })
             .collect();
-        Some(overlay(
-            open.anchor,
+        overlay(
+            self.window_size().width,
             (message("title"), message("tones")),
             field,
             tones,
             self.lines(open),
-        ))
+        )
     }
 
     /// The lines of the list that show.
@@ -176,12 +204,12 @@ impl<P: Platform> WindowHost<P> {
     }
 
     fn open_emoji(&mut self, purpose: Purpose) {
-        let Some(view) = self.app_view() else {
+        if self.app_view().is_none() {
             if let Purpose::Ask(ask) = purpose {
                 self.answer_ask(ask, None);
             }
             return;
-        };
+        }
         self.lay_out();
         let anchor = self
             .tree
@@ -189,14 +217,12 @@ impl<P: Platform> WindowHost<P> {
             .or_else(|| self.tree.focused_place())
             .unwrap_or_else(|| self.middle());
         let restore = self.tree.focused_serial();
+        let within = self.surface_of(self.tree.focus());
         let remembered = self.runtime.remembered_emoji();
         let picker = Picker::new(remembered.recent().to_vec(), remembered.tone());
-        self.emoji.open = Some(Open { picker, anchor, purpose, restore });
-        let shown = self.frame(&view);
-        self.tree.show(&shown);
-        self.view = Some(shown);
+        self.emoji.open = Some(Open { picker, anchor, purpose, restore, within });
+        self.reshow();
         self.lay_out();
-        self.tree.focus_within(&[OVERLAY, 0, 0]);
         self.tree.show_ring(true);
     }
 
@@ -207,14 +233,6 @@ impl<P: Platform> WindowHost<P> {
         let width = f64::from(self.size.width) / text_size;
         let height = f64::from(self.size.height) / text_size;
         Rect::new(Point::new(width / 2.0, height / 3.0), Size::new(0.0, 0.0))
-    }
-
-    /// Shows the stack again, with the picker as it is now.
-    fn reshow_emoji(&mut self) {
-        let Some(app) = self.app_view() else { return };
-        let view = self.frame(&app);
-        self.tree.show(&view);
-        self.view = Some(view);
     }
 
     /// Takes `key` while the picker is open. Returns whether it was taken.
@@ -258,7 +276,7 @@ impl<P: Platform> WindowHost<P> {
             Key::Named(Named::Backspace) => picker.backspace(),
             _ => picker.type_in(key.text.as_deref().filter(|_| !commands).unwrap_or_default()),
         }
-        self.reshow_emoji();
+        self.reshow();
         self.say_chosen_emoji(was.as_ref());
         true
     }
@@ -287,10 +305,7 @@ impl<P: Platform> WindowHost<P> {
         let PointerKind::Button { pressed: true, .. } = event.kind else { return true };
         self.lay_out();
         let text_size = self.tree.env().text_size;
-        let chain = self.tree.hit(Point::new(event.x / text_size, event.y / text_size));
-        if !chain.iter().any(|path| path.len() >= 2 && path[..2] == [OVERLAY, 0]) {
-            return self.finish_emoji(None);
-        }
+        let chain = self.overlay_hits(Point::new(event.x / text_size, event.y / text_size));
         let under = |depth: usize, list: usize| {
             chain.iter().find(|path| path.len() == depth && path[..3] == [OVERLAY, 0, list])
         };
@@ -304,7 +319,7 @@ impl<P: Platform> WindowHost<P> {
             let text = cell.text.clone();
             return self.finish_emoji(Some(text));
         }
-        self.reshow_emoji();
+        self.reshow();
         true
     }
 
@@ -320,9 +335,9 @@ impl<P: Platform> WindowHost<P> {
     /// what its purpose says with `text`, the emoji picked or none.
     /// Always returns true, so a key or a press that ends the picker is
     /// taken.
-    fn finish_emoji(&mut self, text: Option<String>) -> bool {
+    pub(super) fn finish_emoji(&mut self, text: Option<String>) -> bool {
         let Some(open) = self.emoji.open.take() else { return true };
-        self.reshow_emoji();
+        self.reshow();
         self.lay_out();
         let opener = open.restore.and_then(|serial| self.tree.path_of_serial(serial));
         let restored = opener.is_some();
@@ -354,9 +369,7 @@ impl<P: Platform> WindowHost<P> {
     /// Sends the command `ask` builds from `text`, as the person's own.
     fn answer_ask(&mut self, ask: Pick, text: Option<String>) {
         let (to, command) = ask.answer(text);
-        self.runtime.send(to, command, Origin::Person);
-        let ran = self.runtime.run_batch();
-        self.show_view(ran);
+        self.send_to(to, command);
     }
 
     /// Whether the picker is open.

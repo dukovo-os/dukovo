@@ -26,6 +26,7 @@ use crate::Text;
 use crate::access_keys::AccessKey;
 use crate::command::{AnyCommand, label_message};
 use crate::i18n::{self, Catalog, Translations};
+use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::style::{ControlSize, Scheme};
 
 /// Answers whether a command can run now, as the component holding it
@@ -43,6 +44,8 @@ pub(crate) struct Shared {
     pub(crate) catalog: Rc<Catalog>,
     pub(crate) translations: Rc<Translations>,
     pub(crate) icons: Rc<IconSet>,
+    /// The app's pictures and their cache.
+    pub(crate) pictures: Rc<Pictures>,
 }
 
 impl Shared {
@@ -58,6 +61,7 @@ impl Shared {
             catalog: Rc::new(catalog),
             translations: Rc::new(Translations::english()),
             icons: Rc::new(icons),
+            pictures: Rc::new(Pictures::new(None, DEFAULT_BUDGET)),
         }
     }
 
@@ -69,6 +73,7 @@ impl Shared {
             catalog: Rc::new(Catalog::new()),
             translations: Rc::new(Translations::english()),
             icons: Rc::new(IconSet::for_tests()),
+            pictures: Rc::new(Pictures::new(None, DEFAULT_BUDGET)),
         }
     }
 
@@ -108,15 +113,10 @@ impl Shared {
     }
 }
 
-/// Which way text and rows run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Direction {
-    /// English, and most scripts.
-    #[default]
-    LeftToRight,
-    /// Arabic, Hebrew, and the others written from the right.
-    RightToLeft,
-}
+/// Which way text and rows run in a region of the window: the text
+/// shaper's own type, so a region's direction is the one its text is set
+/// in.
+pub use dukui_text::Direction;
 
 /// The desktop's style (section 15.4), which orders a row of buttons.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -158,6 +158,8 @@ pub(crate) struct Env {
     pub(crate) translations: Rc<Translations>,
     /// The icons `icon(..)` names.
     pub(crate) icons: Rc<IconSet>,
+    /// The app's pictures and their cache.
+    pub(crate) pictures: Rc<Pictures>,
     states: Option<CommandStates>,
     /// The access key of each button's command, by its ID.
     access_keys: Rc<HashMap<&'static str, AccessKey>>,
@@ -165,6 +167,8 @@ pub(crate) struct Env {
     access_keys_shown: bool,
     /// Whether the person reduces motion (section 19).
     pub(crate) reduce_motion: bool,
+    /// Translucent surfaces draw solid.
+    pub(crate) reduce_transparency: bool,
 }
 
 impl Env {
@@ -183,10 +187,12 @@ impl Env {
             shaper: shared.shaper.clone(),
             translations: Rc::clone(&shared.translations),
             icons: Rc::clone(&shared.icons),
+            pictures: Rc::clone(&shared.pictures),
             states: None,
             access_keys: Rc::new(HashMap::new()),
             access_keys_shown: false,
             reduce_motion: false,
+            reduce_transparency: false,
         }
     }
 

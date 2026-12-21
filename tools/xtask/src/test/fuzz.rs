@@ -11,8 +11,10 @@
 //!
 //! Each target runs for `--seconds` (60 without it) on the corpus kept in
 //! `.cache/fuzz/<target>/`, which starts from the seeds in git under
-//! `userspace/programs/fuzz/corpus/<target>/` and grows with each run. A
-//! crash fails the run and leaves its input in `out/fuzz/<target>/`;
+//! `userspace/programs/fuzz/corpus/<target>/` and grows with each run. An
+//! input that makes one allocation past `MALLOC_LIMIT_MB` fails the run
+//! as a crash does. A crash fails the run and leaves its input in
+//! `out/fuzz/<target>/`;
 //! `cargo fuzz run` with that file as its argument runs the crash again.
 //! The fuzz crate builds with cargo-fuzz's sanitizers into
 //! `target/fuzz`, apart from every other build.
@@ -27,7 +29,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 20] = [
+pub const TARGETS: [&str; 21] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -44,6 +46,7 @@ pub const TARGETS: [&str; 20] = [
     "bpf-filter",
     "seccomp-profile",
     "color-profile",
+    "dukui-image",
     "font-index",
     "fluent-args",
     "shortcut-parse",
@@ -55,6 +58,16 @@ const FUZZ_DIR: &str = "userspace/programs/fuzz";
 
 /// How long a target runs without `--seconds`.
 const DEFAULT_SECONDS: u64 = 60;
+
+/// The most memory a target may hold, in MiB: libFuzzer's own default,
+/// given so that it is seen.
+const RSS_LIMIT_MB: u64 = 2048;
+
+/// The largest one allocation a target may make, in MiB. A parser that
+/// sizes a buffer from what its input claims, rather than from what it
+/// checked, passes it on a few bytes; the largest a target needs is a
+/// still picture's 256 MiB.
+const MALLOC_LIMIT_MB: u64 = 512;
 
 /// The names libFuzzer gives the input of a run that failed.
 const CRASH_PREFIXES: [&str; 4] = ["crash-", "oom-", "timeout-", "leak-"];
@@ -165,6 +178,8 @@ fn fuzz(ctx: &Ctx, target: &str, seconds: u64) -> Result<Option<PathBuf>> {
     // libFuzzer takes the folder of the crash's input as a prefix, so it
     // ends in a slash.
     cmd.arg(format!("-max_total_time={seconds}"))
+        .arg(format!("-rss_limit_mb={RSS_LIMIT_MB}"))
+        .arg(format!("-malloc_limit_mb={MALLOC_LIMIT_MB}"))
         .arg(format!("-artifact_prefix={}/", out.display()));
     let status = process::status(ctx, &mut cmd)?;
     if status.success() {

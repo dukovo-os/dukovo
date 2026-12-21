@@ -5,11 +5,11 @@
 //! between views (section 22.3 of the design).
 //!
 //! A view's element is a plain description; the first time it shows, its
-//! kind builds a `Widget`, which then lives in the window tree's
+//! kind builds an `AnyWidget`, which then lives in the window tree's
 //! `Retained` node and takes each later view's element in `update`. The
-//! window tree lays widgets out (`LayoutCx`), paints them (`PaintCx`),
-//! sends them events (`EventCx`) and asks them for their accessibility
-//! nodes (`AccessCx`). The element's modifiers (padding, lengths,
+//! window tree lays widgets out ([`LayoutCx`]), paints them ([`PaintCx`]),
+//! sends them events ([`EventCx`]) and asks them for their accessibility
+//! nodes ([`AccessCx`]). The element's modifiers (padding, lengths,
 //! transforms, clips, borders) are the window tree's, so a widget sees
 //! only the room and the place its content has.
 //!
@@ -17,24 +17,47 @@
 //! method needs (`text_input`) and which edit commands it takes
 //! (`standards`), which the host offers before any other.
 //!
-//! The trait is the crate's own and is not public. The room a parent
-//! gives ([`Constraints`]), the lengths an element asks for ([`Length`])
-//! and the events are public, since layouts of an app's own and tests
-//! name them.
+//! An app's own widget implements [`Widget`] (`custom`), which the window
+//! keeps through an adapter onto the crate's own trait; [`value_command`]
+//! keeps the command a value widget sends. That trait, its contexts and
+//! `value_command` are public with the `unstable-widget-api` feature,
+//! which system apps enable until the SDK preview in Phase 24. What a
+//! canvas names is public either way (sections 22.1 and 22.2): the events
+//! its functions take, the standard looks ([`Look`], [`LookState`]) and
+//! the direction a region reads in; so are the room a parent gives
+//! ([`Constraints`]), the lengths an element asks for ([`Length`]) and the
+//! text input's types, which layouts of an app's own and fields name.
 
 mod constraints;
+mod custom;
 mod cx;
 mod event;
 #[cfg(test)]
 pub(crate) mod probe;
 mod text_input;
+mod value;
 
 use std::any::Any;
 use std::ops::Range;
 use std::rc::Rc;
 
 pub use constraints::{Constraints, Length};
-pub(crate) use cx::{AccessCx, BuildCx, Dirty, Effect, EventCx, LayoutCx, PaintCx, UpdateCx};
+#[cfg(feature = "unstable-widget-api")]
+pub use custom::Widget;
+#[cfg(feature = "unstable-widget-api")]
+pub use cx::{AccessCx, BuildCx, EventCx, LayoutCx, PaintCx, TextLayout, UpdateCx};
+#[cfg(not(feature = "unstable-widget-api"))]
+pub(crate) use cx::{AccessCx, BuildCx, EventCx, LayoutCx, PaintCx, TextLayout, UpdateCx};
+pub(crate) use cx::{Dirty, Effect};
+// Without the feature the crate's own golden images of the rating example
+// still name the trait, as `dukui::widget`'s.
+#[cfg(not(feature = "unstable-widget-api"))]
+#[cfg_attr(
+    not(test),
+    expect(unused_imports, reason = "the rating example's golden images name it")
+)]
+pub(crate) use custom::Widget;
+pub use dukui_platform::Edge;
 pub use event::{
     Composition, Event, KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture,
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPhase,
@@ -44,9 +67,17 @@ pub use event::{
 pub(crate) use event::{pointer, wheel};
 pub use text_input::{Capitalize, Content, SubmitLabel};
 pub(crate) use text_input::{TextInputState, caret_points};
+#[cfg(not(feature = "unstable-widget-api"))]
+pub(crate) use value::value_command;
+#[cfg(feature = "unstable-widget-api")]
+pub use value::{Probe, value_command};
+
+pub use crate::controls::look::{Look, LookState};
+pub use crate::window_tree::env::Direction;
 
 use crate::CommandState;
 use crate::access;
+use crate::controls::menu;
 use crate::element::{ElementKind, Node};
 use crate::layout::{Rect, Size};
 use crate::render::Painter;
@@ -77,21 +108,71 @@ pub(crate) struct Loop {
     pub(crate) to: f64,
     /// How long a round takes.
     pub(crate) period: std::time::Duration,
+    /// Whether it runs while the person reduces motion: a busy bar's sweep
+    /// shows that work is going on and does, while a placeholder's pulse
+    /// only decorates the wait and holds still on its first frame.
+    pub(crate) while_reduced: bool,
 }
 
-/// What a widget shows over the window while it is open: the list of a
-/// combo box. The window stacks it over the app's view, and sends the
-/// widget the person's doing in it as [`Event::Popup`].
-pub(crate) struct Popup {
-    /// The list's element, which the window places by the widget's place.
-    pub(crate) list: Rc<Node>,
-    /// Differs from the last answer's whenever `list` does, so the window
-    /// shows the stack again only when it must.
+/// What a widget shows on a surface of its own while it is open: a menu,
+/// a popover, a tooltip or a dialog. The window lays `content` out in its
+/// own tree, so the content's state, focus and commands stay the
+/// window's, opens a platform surface its size, and draws the content
+/// there. The widget is sent [`Event::Popup`]`(`[`PopupEvent::Dismiss`]`)`
+/// when the surface is to close: a press outside it, Escape, the window
+/// server's dismissal, or a dialog's close; it closes the surface by no
+/// longer answering one.
+#[derive(Clone)]
+pub(crate) struct Surface {
+    /// What the surface shows.
+    pub(crate) content: Rc<Node>,
+    /// Differs from the last answer's whenever `content` or `kind` does,
+    /// so the window lays the surface out again only when it must.
     pub(crate) version: u64,
+    /// What kind of surface it is.
+    pub(crate) kind: SurfaceKind,
 }
 
-/// The widget half of a control or a layout.
-pub(crate) trait Widget: Any {
+/// What kind of surface a widget shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SurfaceKind {
+    /// A popup placed against the widget, or against the rectangle
+    /// `anchor` of it, in logical pixels from its corner: the point a
+    /// context menu was asked for. It hangs from the anchor's
+    /// `anchor_edge` toward its `gravity`, moved by `offset`, and the
+    /// window server flips and slides it to keep it on the screen.
+    Popup {
+        /// The rectangle it is placed against, from the widget's corner;
+        /// none for the whole widget.
+        anchor: Option<Rect>,
+        /// The point of the anchor it hangs from.
+        anchor_edge: Edge,
+        /// The way it lies from that point.
+        gravity: Edge,
+        /// How far it is moved from there, in logical pixels.
+        offset: (f64, f64),
+        /// Whether it takes the keyboard and pointer until it is
+        /// dismissed, as a menu does; one that does not never has the
+        /// keyboard.
+        grab: bool,
+        /// Whether one that does not grab takes the pointer while it is
+        /// over it, as a hover card the person moves into does; one that
+        /// does not, a tooltip, lets the pointer through to the window
+        /// under it. One that grabs takes the pointer whatever this says.
+        pointer: bool,
+    },
+    /// A window of its own that belongs to the window, sized to its
+    /// content: the window server keeps it above the window, and keeps
+    /// the person from the window while it is open when it is `modal`.
+    Dialog {
+        /// Whether the window takes no input while it is open.
+        modal: bool,
+    },
+}
+
+/// The widget half of a control or a layout, as the window tree keeps it:
+/// DukUI's own, and an app's [`Widget`] through its adapter.
+pub(crate) trait AnyWidget: Any {
     /// Takes a later view's element, and says through `cx` what must be
     /// laid out, painted or described again.
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>);
@@ -117,14 +198,21 @@ pub(crate) trait Widget: Any {
         Focus::None
     }
 
+    /// Whether it is a region of the window that F6 moves the focus to
+    /// and from, as the bar at the window's foot is (section 11.5): the
+    /// focus lands on its first stop. A split's panes are regions too.
+    fn region(&self) -> bool {
+        false
+    }
+
     /// Whether it is the chosen one of the items of its group, which the
     /// group lands the focus on (section 16.1): the checked radio button.
     fn selected(&self) -> bool {
         false
     }
 
-    /// The list it shows over the window while it is open.
-    fn popup(&self) -> Option<Popup> {
+    /// The surface of its own it shows while it is open.
+    fn surface(&self) -> Option<Surface> {
         None
     }
 
@@ -132,12 +220,12 @@ pub(crate) trait Widget: Any {
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled;
 
     /// The motions it runs over and over on the render thread, without
-    /// the UI thread's help: a busy bar's sweep, a ring's turn. Each is
-    /// drawn at its start in `paint`. The window tree gathers them, and
-    /// nothing moves them yet: each needs a layer of its own, which the
-    /// window's one scene does not make (docs/deferred.md). Motions of
-    /// this kind show that work is going on, so they are meant to run when
-    /// the person reduces motion too.
+    /// the UI thread's help: a busy bar's sweep, a ring's turn, a
+    /// placeholder's pulse. Each is drawn at its start in `paint`, which is
+    /// what shows while the person reduces motion and the loop is not
+    /// [`Loop::while_reduced`]. The window tree gathers them, and nothing
+    /// moves them yet: each needs a layer of its own, which the window's
+    /// one scene does not make (docs/deferred.md).
     fn loops(&self, _bounds: Rect) -> Vec<Loop> {
         Vec::new()
     }
@@ -191,4 +279,16 @@ pub(crate) trait Widget: Any {
     fn standards(&self) -> Vec<(Standard, CommandState)> {
         Vec::new()
     }
+
+    /// What the menu it shows while it is open waits for from the window:
+    /// the answer to the standard commands in it, or the entries a
+    /// component's method builds (section 20.1). The host asks after each
+    /// layout and answers with [`AnyWidget::menu_give`].
+    fn menu_ask(&self) -> Option<menu::Ask> {
+        None
+    }
+
+    /// The window's answer to [`AnyWidget::menu_ask`]: the menu's entries
+    /// with the standard commands settled.
+    fn menu_give(&mut self, _entries: Vec<menu::Spec>) {}
 }

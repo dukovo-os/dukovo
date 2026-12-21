@@ -18,7 +18,10 @@
 //! The same `wanted` asks for the window's spots while a magnifier follows
 //! the focus or the text cursor (ADR 1170): the app says where they are
 //! whenever they move, and they go to windowd only while it asks, the
-//! last said once more when it begins to.
+//! last said once more when it begins to. A popup has no accessible
+//! object of its own, as the protocol describes a toplevel with its
+//! popups: the spots the app says of a popup go to its toplevel's object,
+//! moved by where the popup is against the toplevel.
 
 use std::fs::File;
 use std::io::Write;
@@ -32,13 +35,21 @@ use super::Told;
 use crate::access::{Listener, PIECE_MOST, WHOLE_MOST, pieces};
 use crate::{Event, PlatformError, Rect, Spots, WindowId};
 
+/// A spot as `spot` takes it: left, top, width and height, in the
+/// toplevel's points.
+type Place = (i32, i32, i32, i32);
+
+/// The focus's place and the text cursor's, where there is each.
+type Placed = [Option<Place>; 2];
+
 /// A window's accessible object, and what its reader was sent.
 #[derive(Debug)]
 pub(super) struct Access {
     object: Accessible,
     listener: Listener,
-    /// Where the app last said the focus and the text cursor are.
-    spots: Spots,
+    /// Where the app last said the focus and the text cursor are, in the
+    /// toplevel or in one of its popups, in the toplevel's points.
+    spots: Placed,
     /// Whether windowd asked for the spots when last heard, and so has
     /// been sent them since.
     spots_wanted: bool,
@@ -48,14 +59,14 @@ impl Access {
     /// Sends each spot that differs from `before`: all of them when
     /// `before` is nowhere, since windowd forgets none when it stops
     /// asking but may have moved its view since.
-    fn send_spots(&self, before: &Spots) -> Result<(), NotSent> {
-        let all = *before == Spots::default();
-        for (spot, now, then) in [
-            (Spot::Focus, self.spots.focus, before.focus),
-            (Spot::Caret, self.spots.caret, before.caret),
-        ] {
+    fn send_spots(&self, before: &Placed) -> Result<(), NotSent> {
+        let all = *before == [None, None];
+        for (spot, now, then) in
+            [(Spot::Focus, self.spots[0], before[0]), (Spot::Caret, self.spots[1], before[1])]
+        {
             if all || now != then {
-                self.object.spot(spot, area(now))?;
+                // A place of no size is nowhere.
+                self.object.spot(spot, now.unwrap_or_default())?;
             }
         }
         Ok(())
@@ -88,13 +99,18 @@ fn filled(bytes: &[u8]) -> Result<File, PlatformError> {
     Ok(file)
 }
 
-/// The place of a spot as `spot` takes it: left, top, width and height,
-/// with nowhere as a place of no size. No place of a window's points
+/// The place of a spot `place` of a window whose corner is `corner` in
+/// its toplevel, in the toplevel's points. No place of a window's points
 /// reaches past what an `int` holds.
-fn area(place: Option<Rect>) -> (i32, i32, i32, i32) {
-    let Some(Rect { x, y, width, height }) = place else { return (0, 0, 0, 0) };
+fn area(place: Option<Rect>, corner: (i32, i32)) -> Option<Place> {
+    let Rect { x, y, width, height } = place?;
     let int = |points: u32| i32::try_from(points).unwrap_or(i32::MAX);
-    (int(x), int(y), int(width), int(height))
+    Some((
+        int(x).saturating_add(corner.0),
+        int(y).saturating_add(corner.1),
+        int(width),
+        int(height),
+    ))
 }
 
 /// `bytes`'s length as a request names it: no piece is longer than
@@ -118,7 +134,7 @@ impl Told {
         Some(Access {
             object,
             listener: Listener::default(),
-            spots: Spots::default(),
+            spots: [None, None],
             spots_wanted: false,
         })
     }
@@ -136,7 +152,7 @@ impl Told {
             let spots_wanted = access.object.wants_spot();
             if spots_wanted && !access.spots_wanted {
                 // A gone connection is found when it is read.
-                let _ = access.send_spots(&Spots::default());
+                let _ = access.send_spots(&[None, None]);
             }
             access.spots_wanted = spots_wanted;
             for asked in access.object.asked() {
@@ -152,11 +168,14 @@ impl Told {
     }
 
     /// Keeps where the focus and the text cursor of the window `id` are,
-    /// and sends what changed of them while windowd asks for them.
+    /// and sends what changed of them while windowd asks for them: a
+    /// popup's to its toplevel.
     pub(super) fn set_spots(&mut self, id: WindowId, spots: &Spots) -> Result<(), PlatformError> {
-        let window = self.windows.get_mut(&id).ok_or(PlatformError::NoWindow(id))?;
+        let (toplevel, corner) = self.toplevel_of(id).ok_or(PlatformError::NoWindow(id))?;
+        let window = self.windows.get_mut(&toplevel).ok_or(PlatformError::NoWindow(id))?;
         let Some(access) = &mut window.access else { return Ok(()) };
-        let before = std::mem::replace(&mut access.spots, *spots);
+        let placed = [area(spots.focus, corner), area(spots.caret, corner)];
+        let before = std::mem::replace(&mut access.spots, placed);
         if !access.spots_wanted {
             return Ok(());
         }
@@ -179,5 +198,19 @@ impl Told {
             access.object.update_part(filled(piece)?.as_fd(), length(piece)).map_err(not_sent)?;
         }
         access.object.update(filled(last)?.as_fd(), length(last)).map_err(not_sent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_popup_s_spot_is_moved_by_its_corner_in_the_toplevel_and_may_lie_above_it() {
+        let field = Rect { x: 4, y: 2, width: 80, height: 20 };
+        assert_eq!(area(Some(field), (10, -40)), Some((14, -38, 80, 20)));
+        assert_eq!(area(None, (10, -40)), None);
+        let far = Rect { x: u32::MAX, y: 0, width: 1, height: 1 };
+        assert_eq!(area(Some(far), (5, 0)), Some((i32::MAX, 0, 1, 1)));
     }
 }

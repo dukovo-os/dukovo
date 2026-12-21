@@ -1,0 +1,965 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The elements that open menus: the menu bar, `menu_button`,
+//! `split_button` and `.context_menu(method)` (sections 12, 16.6 and 20.1
+//! of the design).
+//!
+//! Each keeps a [`Panel`] while its menu is open and answers the menu as
+//! its surface, a grabbing popup placed against it (against the pressed
+//! point for a context menu). The menu's items close the chain through
+//! the panel's link, and the window server's dismissal, Escape and a press
+//! outside arrive as `PopupEvent::Dismiss`. The bar also takes F10 (the
+//! window sends it `PopupEvent::Pick(0)`) and `PopupEvent::Step`, with
+//! which a menu asks for the menu beside it. When a menu opens in the
+//! wrong place, check the anchor each of them gives in `surface`.
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use dukui_platform::{Key, Named};
+use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
+use dukui_render::glyph::Antialias;
+use dukui_render::stroke::{Cap, Join, StrokeStyle};
+use dukui_text::{Laid, TextStyle};
+use dukui_tokens::Token;
+
+use super::make::{Menu, MenuBar};
+use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
+use super::spec::{Ask, Link, Method, Spec};
+use crate::access::{self, Action, Role, State};
+use crate::access_keys::{self, AccessKey};
+use crate::command::{AnyCommand, Commands, Uses, label_message};
+use crate::controls::look::{
+    Face, Shown, Touch, button_face, control_height, from_start, same_act,
+};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::i18n::Translations;
+use crate::render::Painter;
+use crate::widget::{
+    AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
+    LayoutCx, PaintCx, PointerButton, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
+};
+use crate::window_tree::env::Direction;
+use crate::{Component, Text};
+
+/// Room between a title's or a button's edge and its label.
+const PADDING: f64 = 10.0;
+/// The width of the arrow of a menu button.
+const ARROW: f64 = 18.0;
+
+/// The menu an element shows while it is open, and the state every
+/// element that opens one shares.
+#[derive(Default)]
+struct Shell {
+    panel: Option<Panel>,
+    versions: u64,
+    rtl: bool,
+}
+
+impl Shell {
+    fn open(&mut self, entries: Entries, t: &Translations) {
+        self.versions += VERSIONS_PER_OPEN;
+        self.panel = Some(Panel::new(entries, Link::new(), true, self.versions, t));
+    }
+
+    fn is_open(&self) -> bool {
+        self.panel.as_ref().is_some_and(|panel| !panel.closed())
+    }
+
+    fn surface(&self, anchor: Option<Rect>, below: bool) -> Option<Surface> {
+        let panel = self.panel.as_ref().filter(|panel| !panel.closed())?;
+        let (content, version) = panel.content()?;
+        let (edge, gravity) = match (below, self.rtl) {
+            (true, false) => (Edge::BottomLeft, Edge::BottomRight),
+            (true, true) => (Edge::BottomRight, Edge::BottomLeft),
+            (false, false) => (Edge::TopLeft, Edge::BottomRight),
+            (false, true) => (Edge::TopRight, Edge::BottomLeft),
+        };
+        Some(Surface {
+            content,
+            version,
+            kind: SurfaceKind::Popup {
+                anchor,
+                anchor_edge: edge,
+                gravity,
+                offset: (0.0, 0.0),
+                grab: true,
+                pointer: true,
+            },
+        })
+    }
+
+    fn ask(&self) -> Option<Ask> {
+        self.panel.as_ref().filter(|panel| !panel.closed()).and_then(Panel::ask)
+    }
+
+    fn give(&mut self, specs: Vec<Spec>, t: &Translations) {
+        if let Some(panel) = &mut self.panel {
+            panel.give(specs, t);
+        }
+    }
+
+    /// Notes that the surface was dismissed.
+    fn close(&mut self) {
+        self.panel = None;
+    }
+}
+
+/// The commands of `specs` and what they hold, for the element to offer.
+fn offers(menus: &[&[Spec]]) -> Vec<Act> {
+    let mut acts = Vec::new();
+    for specs in menus {
+        specs.iter().for_each(|spec| spec.acts(&mut acts));
+    }
+    acts
+}
+
+fn with_offers<C>(kind: impl ElementKind + 'static, acts: Vec<Act>) -> Element<C> {
+    let mut element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false);
+    Rc::make_mut(&mut element.node).offers = acts;
+    element
+}
+
+// ---------------------------------------------------------------- the bar
+
+impl<C> IntoElement<C> for MenuBar<C> {
+    fn into_element(self) -> Element<C> {
+        let menus: Vec<(Text, Rc<Vec<Spec>>)> = self
+            .menus
+            .into_iter()
+            .map(|menu| (menu.title.unwrap_or_else(|| Text::verbatim("")), Rc::new(menu.specs)))
+            .collect();
+        let acts = offers(&menus.iter().map(|(_, specs)| specs.as_slice()).collect::<Vec<_>>());
+        let marks = Rc::new(Marks::default());
+        let titles: Vec<Element<C>> = menus
+            .iter()
+            .enumerate()
+            .map(|(index, (title, _))| {
+                let kind = TitleKind { title: title.clone(), index, marks: Rc::clone(&marks) };
+                Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            })
+            .collect();
+        let mut bar = Element::new(
+            Kind::Widget(Rc::new(BarKind { menus: Rc::new(menus), marks })),
+            titles,
+            false,
+        );
+        Rc::make_mut(&mut bar.node).offers = acts;
+        bar
+    }
+}
+
+/// What the bar tells its titles, which have no state of their own to
+/// find it in: which menu is open, and each title's access key. A view
+/// makes a new one with its bar, and the bar fills it again.
+#[derive(Default)]
+struct Marks {
+    /// The title whose menu shows.
+    open: Cell<Option<usize>>,
+    /// Each title's access key.
+    keys: RefCell<Vec<Option<AccessKey>>>,
+}
+
+/// A title of the bar: the words of a menu, which the bar lights and
+/// presses.
+#[derive(Clone)]
+struct TitleKind {
+    title: Text,
+    index: usize,
+    marks: Rc<Marks>,
+}
+
+impl ElementKind for TitleKind {
+    fn name(&self) -> &'static str {
+        "menu_title"
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(TitleWidget { kind: self.clone(), words: cx.env.text(&self.title), laid: None })
+    }
+}
+
+struct TitleWidget {
+    kind: TitleKind,
+    words: String,
+    laid: Option<Arc<Laid>>,
+}
+
+impl AnyWidget for TitleWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        if let Some(kind) = element.downcast_ref::<TitleKind>() {
+            self.kind = kind.clone();
+            self.words = cx.env.text(&kind.title);
+            cx.relayout();
+        }
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let height = control_height(cx.inherited.tokens, cx.control_size());
+        let laid = cx.line(&self.words, &TextStyle::body(), None);
+        let width = laid.size().width + 2.0 * PADDING;
+        self.laid = Some(laid);
+        room.fit(Size::new(width, height))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let Some(laid) = &self.laid else { return };
+        let bounds = cx.bounds();
+        let x = from_start(bounds, cx.direction(), PADDING, laid.size().width);
+        let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
+        laid.paint(painter, Point::new(x, top), cx.color(Token::Text), Antialias::Gray);
+        if cx.walk.env.access_keys_shown()
+            && let Some(Some(AccessKey { underline: Some(range), .. })) =
+                self.kind.marks.keys.borrow().get(self.kind.index)
+        {
+            for rect in laid.range_rects(range.clone()) {
+                let line = Rect::new(
+                    Point::new(x + rect.left(), top + rect.bottom() - 1.0),
+                    Size::new(rect.width(), 1.0),
+                );
+                painter.fill(&line, cx.color(Token::Text));
+            }
+        }
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(Role::MenuItem);
+        node.set_name(Text::from(self.words.clone()));
+        let open = self.kind.marks.open.get() == Some(self.kind.index);
+        node.set_state(if open { State::Expanded } else { State::Collapsed });
+        node.add_action(Action::Expand);
+    }
+}
+
+#[derive(Clone)]
+struct BarKind {
+    menus: Rc<Vec<(Text, Rc<Vec<Spec>>)>>,
+    marks: Rc<Marks>,
+}
+
+impl ElementKind for BarKind {
+    fn name(&self) -> &'static str {
+        "menu_bar"
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        let widget = BarWidget {
+            kind: self.clone(),
+            shell: Shell::default(),
+            open: None,
+            places: Vec::new(),
+            width: 0.0,
+            hovered: None,
+            translations: Rc::clone(&cx.env.translations),
+        };
+        widget.assign_keys(cx.env);
+        Box::new(widget)
+    }
+}
+
+struct BarWidget {
+    kind: BarKind,
+    shell: Shell,
+    /// The title whose menu is open.
+    open: Option<usize>,
+    /// Where each title is, from the bar's start corner.
+    places: Vec<Rect>,
+    /// How wide the bar is, to mirror a title's place in a region that
+    /// reads right to left.
+    width: f64,
+    hovered: Option<usize>,
+    translations: Rc<Translations>,
+}
+
+impl BarWidget {
+    fn entries(&self, index: usize) -> Option<Entries> {
+        self.kind.menus.get(index).map(|(_, specs)| Entries::Items(Rc::clone(specs)))
+    }
+
+    fn open_menu(&mut self, index: usize) {
+        let Some(entries) = self.entries(index) else { return };
+        self.open = Some(index);
+        self.shell.open(entries, &self.translations);
+        self.sync();
+    }
+
+    /// Tells the titles which menu is open. The window asks for the
+    /// surface after each event and layout, which is where a menu that an
+    /// item closed shows as closed.
+    fn sync(&self) {
+        self.kind.marks.open.set(self.open.filter(|_| self.shell.is_open()));
+    }
+
+    /// Gives each title its access key, among the bar's titles alone: a
+    /// translator's `.access-key` wins, else the first letter no earlier
+    /// title has taken.
+    fn assign_keys(&self, env: &crate::window_tree::env::Env) {
+        let words: Vec<String> = self.kind.menus.iter().map(|(title, _)| env.text(title)).collect();
+        let written: Vec<Option<String>> = self
+            .kind
+            .menus
+            .iter()
+            .map(|(title, _)| env.translations.attribute(title, "access-key"))
+            .collect();
+        let labels: Vec<access_keys::Label<'_>> = words
+            .iter()
+            .zip(&written)
+            .map(|(words, written)| access_keys::Label { words, written: written.as_deref() })
+            .collect();
+        *self.kind.marks.keys.borrow_mut() = access_keys::assign(&labels);
+    }
+
+    /// The title whose access key is `letter`.
+    fn titled(&self, letter: char) -> Option<usize> {
+        let letter = letter.to_lowercase().next().unwrap_or(letter);
+        let keys = self.kind.marks.keys.borrow();
+        keys.iter().position(|key| key.as_ref().is_some_and(|key| key.key == letter))
+    }
+}
+
+impl AnyWidget for BarWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<BarKind>() else { return };
+        self.kind = kind.clone();
+        self.translations = Rc::clone(&cx.env.translations);
+        self.assign_keys(cx.env);
+        self.sync();
+        if let Some(index) = self.open
+            && let Some(entries) = self.entries(index)
+            && let Some(panel) = &mut self.shell.panel
+        {
+            panel.replace(entries, &self.translations);
+        }
+        cx.relayout();
+        cx.accessibility_changed();
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let mut at = 0.0;
+        let mut height = 0.0_f64;
+        self.places.clear();
+        for index in 0..cx.len() {
+            let size = cx.measure(index, Constraints { min: Size::default(), max: room.max });
+            cx.place(index, Point::new(at, 0.0), size);
+            self.places.push(Rect::new(Point::new(at, 0.0), size));
+            at += size.width;
+            height = height.max(size.height);
+        }
+        let size = room.fit(Size::new(at, height));
+        self.width = size.width;
+        size
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let direction = cx.direction();
+        for (index, place) in self.places.iter().enumerate() {
+            let lit =
+                self.hovered == Some(index) || (self.open == Some(index) && self.shell.is_open());
+            if !lit {
+                continue;
+            }
+            let left = from_start(bounds, direction, place.left(), place.width());
+            let area = Rect::new(Point::new(left, bounds.top()), place.size);
+            let outline = RoundedRect::new(area, cx.token_size("corner.field"));
+            painter.fill(&outline, cx.color_named("item.hover.1"));
+        }
+        cx.paint_children(painter);
+    }
+
+    fn focus(&self) -> Focus {
+        Focus::None
+    }
+
+    fn surface(&self) -> Option<Surface> {
+        self.sync();
+        let place = *self.places.get(self.open?)?;
+        // The places are from the start corner; the window server wants
+        // the title's own, which `paint` mirrors the same way.
+        let left = if self.shell.rtl { self.width - place.right() } else { place.left() };
+        let anchor = Rect::new(Point::new(left, place.top()), place.size);
+        self.shell.surface(Some(anchor), true)
+    }
+
+    fn menu_ask(&self) -> Option<Ask> {
+        self.shell.ask()
+    }
+
+    fn menu_give(&mut self, specs: Vec<Spec>) {
+        self.shell.give(specs, &self.translations);
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        self.shell.rtl = cx.direction() == Direction::RightToLeft;
+        let title = cx.via_child();
+        match event {
+            Event::Pointer(pointer) if pointer.phase() == PointerPhase::Leave => {
+                self.hovered = None;
+                cx.repaint();
+                Handled::Yes
+            }
+            Event::Pointer(pointer) => {
+                let Some(index) = title else { return Handled::No };
+                let pressed = pointer.phase() == PointerPhase::Down
+                    && pointer.button() == Some(PointerButton::Primary);
+                if pressed {
+                    if self.shell.is_open() && self.open == Some(index) {
+                        self.shell.close();
+                    } else {
+                        self.open_menu(index);
+                    }
+                } else if pointer.phase() == PointerPhase::Move
+                    && self.shell.is_open()
+                    && self.open != Some(index)
+                {
+                    self.open_menu(index);
+                }
+                self.hovered = Some(index);
+                cx.relayout();
+                Handled::Yes
+            }
+            Event::Action(Action::Expand | Action::Default) => {
+                let Some(index) = title else { return Handled::No };
+                self.open_menu(index);
+                cx.relayout();
+                Handled::Yes
+            }
+            Event::Popup(PopupEvent::Pick(index)) => {
+                self.open_menu(*index);
+                cx.relayout();
+                Handled::Yes
+            }
+            Event::Popup(PopupEvent::AccessKey(letter)) => {
+                let Some(index) = self.titled(*letter) else { return Handled::No };
+                self.open_menu(index);
+                cx.relayout();
+                Handled::Yes
+            }
+            Event::Popup(PopupEvent::Step(by)) => {
+                let count = self.kind.menus.len();
+                if let (Some(open), true) = (self.open, count > 0) {
+                    let count = count as isize;
+                    let next = (open as isize + by).rem_euclid(count) as usize;
+                    self.open_menu(next);
+                    cx.relayout();
+                }
+                Handled::Yes
+            }
+            Event::Popup(PopupEvent::Dismiss) => {
+                self.shell.close();
+                self.open = None;
+                cx.relayout();
+                Handled::Yes
+            }
+            _ => Handled::No,
+        }
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(Role::MenuBar);
+    }
+}
+
+// ------------------------------------------------ menu button and split button
+
+/// What a menu button or a context menu takes as its menu: a [`Menu`], or
+/// a method of the component that builds it when it opens.
+pub trait IntoMenuSource<C, M> {
+    /// The menu's entries source.
+    #[doc(hidden)]
+    fn into_source(self) -> MenuArg;
+}
+
+/// What `IntoMenuSource` makes.
+#[doc(hidden)]
+pub struct MenuArg(MenuInner);
+
+enum MenuInner {
+    /// Entries a view built.
+    Items(Rc<Vec<Spec>>),
+    /// A component's method.
+    Method(Rc<dyn super::spec::MenuSource>),
+}
+
+/// Marks a menu given as a value.
+#[doc(hidden)]
+pub struct AsValue;
+
+/// Marks a menu given as a method.
+#[doc(hidden)]
+pub struct AsMethod<T>(PhantomData<fn(&T)>);
+
+impl<C> IntoMenuSource<C, AsValue> for Menu<C> {
+    fn into_source(self) -> MenuArg {
+        MenuArg(MenuInner::Items(Rc::new(self.specs)))
+    }
+}
+
+impl<C, T, F> IntoMenuSource<C, AsMethod<T>> for F
+where
+    T: Component<Command = C>,
+    F: Fn(&T) -> Menu<C> + 'static,
+{
+    fn into_source(self) -> MenuArg {
+        let source = Method { method: move |owner: &T| self(owner).specs, _owner: PhantomData };
+        MenuArg(MenuInner::Method(Rc::new(source)))
+    }
+}
+
+impl MenuArg {
+    fn entries(&self) -> Entries {
+        match &self.0 {
+            MenuInner::Items(items) => Entries::Items(Rc::clone(items)),
+            MenuInner::Method(source) => Entries::Source(Rc::clone(source)),
+        }
+    }
+
+    /// The menu with Show Details after its entries.
+    fn with_details(&self) -> MenuArg {
+        let details = [Spec::Separator, Spec::Details { path: None }];
+        MenuArg(match &self.0 {
+            MenuInner::Items(items) => {
+                MenuInner::Items(Rc::new(items.iter().cloned().chain(details).collect()))
+            }
+            MenuInner::Method(source) => {
+                MenuInner::Method(Rc::new(WithDetails { source: Rc::clone(source) }))
+            }
+        })
+    }
+
+    fn offers(&self) -> Vec<Act> {
+        match &self.0 {
+            MenuInner::Items(items) => offers(&[items.as_slice()]),
+            MenuInner::Method(_) => Vec::new(),
+        }
+    }
+}
+
+/// A component's menu method, and Show Details after what it builds.
+struct WithDetails {
+    source: Rc<dyn super::spec::MenuSource>,
+}
+
+impl super::spec::MenuSource for WithDetails {
+    fn owner_type(&self) -> &'static str {
+        self.source.owner_type()
+    }
+
+    fn build(&self, owner: &dyn Any) -> Option<Vec<Spec>> {
+        let mut specs = self.source.build(owner)?;
+        specs.extend([Spec::Separator, Spec::Details { path: None }]);
+        Some(specs)
+    }
+}
+
+impl Clone for MenuArg {
+    fn clone(&self) -> MenuArg {
+        MenuArg(match &self.0 {
+            MenuInner::Items(items) => MenuInner::Items(Rc::clone(items)),
+            MenuInner::Method(source) => MenuInner::Method(Rc::clone(source)),
+        })
+    }
+}
+
+/// A button that opens a menu (section 12).
+pub struct PopupButton<C> {
+    label: Text,
+    menu: MenuArg,
+    split: Option<Act>,
+    _commands: PhantomData<fn() -> C>,
+}
+
+/// A button labeled `label` that opens `menu`, a [`Menu`] or a method of
+/// the component that builds one when it opens.
+pub fn menu_button<C, M>(
+    label: impl Into<Text>,
+    menu: impl IntoMenuSource<C, M>,
+) -> PopupButton<C> {
+    PopupButton {
+        label: label.into(),
+        menu: menu.into_source(),
+        split: None,
+        _commands: PhantomData,
+    }
+}
+
+/// A button that sends `command` where it is pressed, and opens `menu`
+/// from the arrow beside it.
+pub fn split_button<C, G, M>(command: G, menu: impl IntoMenuSource<C, M>) -> PopupButton<C>
+where
+    C: Uses<G>,
+    G: Commands,
+{
+    let label = label_message(&command as &dyn AnyCommand);
+    PopupButton {
+        label,
+        menu: menu.into_source(),
+        split: Some(Act::new(Rc::new(command), C::route())),
+        _commands: PhantomData,
+    }
+}
+
+impl<C> IntoElement<C> for PopupButton<C> {
+    fn into_element(self) -> Element<C> {
+        let mut acts = self.menu.offers();
+        acts.extend(self.split.clone());
+        with_offers(ButtonKind { label: self.label, menu: self.menu, split: self.split }, acts)
+    }
+}
+
+#[derive(Clone)]
+struct ButtonKind {
+    label: Text,
+    menu: MenuArg,
+    split: Option<Act>,
+}
+
+impl ElementKind for ButtonKind {
+    fn name(&self) -> &'static str {
+        if self.split.is_some() { "split_button" } else { "menu_button" }
+    }
+
+    fn command(&self) -> Option<&Act> {
+        self.split.as_ref()
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        let shown = match &self.split {
+            Some(act) => Shown::of(cx.env, act),
+            None => Shown { available: true, reason: None },
+        };
+        Box::new(ButtonWidget {
+            kind: self.clone(),
+            shell: Shell::default(),
+            touch: Touch::default(),
+            arrow: Touch::default(),
+            text: None,
+            label: String::new(),
+            shown,
+            translations: Rc::clone(&cx.env.translations),
+            size: Size::default(),
+        })
+    }
+}
+
+struct ButtonWidget {
+    kind: ButtonKind,
+    shell: Shell,
+    /// The main part of a split button, or the whole of a menu button.
+    touch: Touch,
+    /// The arrow of a split button.
+    arrow: Touch,
+    text: Option<Arc<Laid>>,
+    label: String,
+    shown: Shown,
+    translations: Rc<Translations>,
+    size: Size,
+}
+
+impl ButtonWidget {
+    fn arrow_width() -> f64 {
+        ARROW
+    }
+
+    /// Where the arrow is: all of a menu button's width is its own.
+    fn on_arrow(&self, point: Point, rtl: bool) -> bool {
+        if self.kind.split.is_none() {
+            return true;
+        }
+        let edge = Self::arrow_width();
+        if rtl { point.x <= edge } else { point.x >= self.size.width - edge }
+    }
+
+    fn open_menu(&mut self) {
+        self.shell.open(self.kind.menu.entries(), &self.translations);
+    }
+}
+
+impl AnyWidget for ButtonWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<ButtonKind>() else { return };
+        let changed = match (&kind.split, &self.kind.split) {
+            (Some(new), Some(old)) => !same_act(new, old),
+            (None, None) => false,
+            _ => true,
+        };
+        self.kind = kind.clone();
+        self.translations = Rc::clone(&cx.env.translations);
+        self.label = cx.env.text(&kind.label);
+        if let Some(act) = &kind.split {
+            self.shown = Shown::of(cx.env, act);
+        }
+        if let Some(panel) = &mut self.shell.panel {
+            panel.replace(self.kind.menu.entries(), &self.translations);
+        }
+        if changed || self.text.is_none() {
+            cx.relayout();
+        }
+        cx.accessibility_changed();
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let height = control_height(cx.inherited.tokens, cx.control_size());
+        let least = cx.token_size("control-size.button-width");
+        if self.label.is_empty() {
+            self.label = cx.env().text(&self.kind.label);
+        }
+        let laid = cx.line(&self.label, &TextStyle::body(), None);
+        let width = (laid.size().width + 2.0 * PADDING + ARROW).max(least);
+        self.text = Some(laid);
+        self.size = room.fit(Size::new(width, height));
+        self.size
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let direction = cx.direction();
+        let open = self.shell.is_open();
+        let face = |touch: Touch| if open { Face::Pressed } else { touch.face() };
+        let edge = Self::arrow_width();
+        let ink = cx.color(if self.shown.available { Token::Text } else { Token::Muted });
+        let arrow_left = from_start(bounds, direction, bounds.width() - edge, edge);
+        if self.kind.split.is_some() {
+            let main_left = from_start(bounds, direction, 0.0, bounds.width() - edge);
+            let main = Rect::new(
+                Point::new(main_left, bounds.top()),
+                Size::new(bounds.width() - edge, bounds.height()),
+            );
+            let arrow =
+                Rect::new(Point::new(arrow_left, bounds.top()), Size::new(edge, bounds.height()));
+            button_face(cx, painter, main, face(self.touch), false);
+            button_face(cx, painter, arrow, face(self.arrow), false);
+        } else {
+            button_face(cx, painter, bounds, face(self.touch), false);
+        }
+        if let Some(laid) = &self.text {
+            let x = from_start(bounds, direction, PADDING, laid.size().width);
+            let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
+            laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
+        }
+        let middle = Point::new(arrow_left + edge / 2.0, bounds.center().y);
+        let mut chevron = Path::new();
+        chevron.move_to(Point::new(middle.x - 3.5, middle.y - 1.5));
+        chevron.line_to(Point::new(middle.x, middle.y + 2.0));
+        chevron.line_to(Point::new(middle.x + 3.5, middle.y - 1.5));
+        let style = StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round);
+        painter.stroke(&chevron, ink, &style);
+    }
+
+    fn focus(&self) -> Focus {
+        Focus::Stop
+    }
+
+    fn surface(&self) -> Option<Surface> {
+        self.shell.surface(None, true)
+    }
+
+    fn menu_ask(&self) -> Option<Ask> {
+        self.shell.ask()
+    }
+
+    fn menu_give(&mut self, specs: Vec<Spec>) {
+        self.shell.give(specs, &self.translations);
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        let rtl = cx.direction() == Direction::RightToLeft;
+        self.shell.rtl = rtl;
+        match event {
+            Event::Popup(PopupEvent::Dismiss) => {
+                self.shell.close();
+                cx.relayout();
+                return Handled::Yes;
+            }
+            Event::Key(key) if key.phase() == KeyPhase::Down => {
+                let down = matches!(key.key(), Key::Named(Named::Down)) && key.modifiers().alt;
+                if down {
+                    self.open_menu();
+                    cx.relayout();
+                    return Handled::Yes;
+                }
+            }
+            Event::Action(Action::Expand) => {
+                self.open_menu();
+                cx.relayout();
+                return Handled::Yes;
+            }
+            _ => {}
+        }
+        let on_arrow = event.position().is_some_and(|point| self.on_arrow(point, rtl));
+        let touch = if on_arrow { &mut self.arrow } else { &mut self.touch };
+        let Some(touched) = touch.event(event, cx.size()) else { return Handled::No };
+        if touched.changed {
+            cx.repaint();
+        }
+        if touched.activated {
+            match (&self.kind.split, on_arrow) {
+                (Some(act), false) if self.shown.available => cx.send(act.clone()),
+                (Some(_), false) => {}
+                _ => {
+                    if self.shell.is_open() {
+                        self.shell.close();
+                    } else {
+                        self.open_menu();
+                    }
+                }
+            }
+            cx.relayout();
+        }
+        Handled::Yes
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(Role::PopupButton);
+        node.set_name(Text::from(self.label.clone()));
+        node.set_state(if self.shell.is_open() { State::Expanded } else { State::Collapsed });
+        node.add_action(Action::Expand);
+        if self.kind.split.is_some() {
+            node.add_action(Action::Default);
+        }
+    }
+}
+
+// ----------------------------------------------------------- context menus
+
+/// Opens `menu` as the context menu of `element` (section 16.6).
+///
+/// The menu ends with Show Details, which the window drops when the
+/// element has no hover card.
+pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element<C> {
+    let kind = ContextKind { menu: menu.with_details() };
+    let mut wrapper = Element::new(Kind::Widget(Rc::new(kind)), vec![element], false);
+    Rc::make_mut(&mut wrapper.node).offers = menu.offers();
+    wrapper
+}
+
+#[derive(Clone)]
+struct ContextKind {
+    menu: MenuArg,
+}
+
+impl ElementKind for ContextKind {
+    fn name(&self) -> &'static str {
+        "context_menu"
+    }
+
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(ContextWidget {
+            kind: self.clone(),
+            shell: Shell::default(),
+            at: Rect::default(),
+            size: Size::default(),
+            translations: Rc::clone(&cx.env.translations),
+        })
+    }
+}
+
+struct ContextWidget {
+    kind: ContextKind,
+    shell: Shell,
+    /// The point the menu was asked at, from the widget's corner.
+    at: Rect,
+    size: Size,
+    translations: Rc<Translations>,
+}
+
+impl ContextWidget {
+    /// Where a menu asked by key opens: the bottom start corner of what
+    /// has the focus inside (a list's row), else of the element.
+    fn keyed_at(&self, cx: &EventCx<'_>) -> Point {
+        let place = cx.target().unwrap_or_else(|| Rect::new(Point::default(), self.size));
+        let x = if self.shell.rtl { place.right() } else { place.left() };
+        Point::new(x, place.bottom())
+    }
+}
+
+impl AnyWidget for ContextWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<ContextKind>() else { return };
+        self.kind = kind.clone();
+        self.translations = Rc::clone(&cx.env.translations);
+        if let Some(panel) = &mut self.shell.panel {
+            panel.replace(self.kind.menu.entries(), &self.translations);
+        }
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        if cx.len() == 0 {
+            return room.fit(Size::default());
+        }
+        let size = cx.measure(0, room);
+        cx.place(0, Point::new(0.0, 0.0), size);
+        self.size = size;
+        size
+    }
+
+    fn baseline(&self) -> Option<f64> {
+        None
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        cx.paint_children(painter);
+    }
+
+    fn surface(&self) -> Option<Surface> {
+        self.shell.surface(Some(self.at), false)
+    }
+
+    fn menu_ask(&self) -> Option<Ask> {
+        self.shell.ask()
+    }
+
+    fn menu_give(&mut self, specs: Vec<Spec>) {
+        self.shell.give(specs, &self.translations);
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        self.shell.rtl = cx.direction() == Direction::RightToLeft;
+        let asked = match event {
+            Event::Popup(PopupEvent::Dismiss) => {
+                self.shell.close();
+                cx.relayout();
+                return Handled::Yes;
+            }
+            Event::Pointer(pointer)
+                if pointer.phase() == PointerPhase::Down
+                    && pointer.button() == Some(PointerButton::Secondary) =>
+            {
+                Some(pointer.position())
+            }
+            Event::Key(key) if key.phase() == KeyPhase::Down => {
+                let held = key.modifiers();
+                let menu_key = matches!(key.key(), Key::Named(Named::ContextMenu));
+                // Shift+F10 is the chord; with Ctrl, Alt or Super held it is
+                // another command's.
+                let shifted = matches!(key.key(), Key::Named(Named::F(10)))
+                    && held.shift
+                    && !(held.control || held.alt || held.logo || held.alt_graph);
+                (menu_key || shifted).then(|| self.keyed_at(cx))
+            }
+            Event::Action(Action::ShowMenu) => Some(self.keyed_at(cx)),
+            _ => None,
+        };
+        let Some(point) = asked else { return Handled::No };
+        self.at = Rect::new(point, Size::default());
+        self.shell.open(self.kind.menu.entries(), &self.translations);
+        cx.relayout();
+        Handled::Yes
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.add_action(Action::ShowMenu);
+    }
+}

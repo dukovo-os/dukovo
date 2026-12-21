@@ -4,10 +4,7 @@
 //! The picker's data, its search, its choice and what it remembers; the
 //! window's side is tested in `host/emoji/tests.rs`.
 
-use dukui_render::geometry::{Point, Rect, Size};
-
 use super::data::{Group, Tone, data};
-use super::layer::place;
 use super::picker::{COLUMNS, LINES, Move, Picker, Row, Section};
 use super::{RECENT_MOST, Remembered};
 
@@ -284,50 +281,6 @@ fn the_skin_tone_is_kept() {
     assert_eq!(remembered.tone(), Tone::Plain);
     remembered.set_tone(Tone::MediumDark);
     assert_eq!(remembered.tone(), Tone::MediumDark);
-}
-
-fn window() -> Size {
-    Size::new(640.0, 480.0)
-}
-
-fn caret() -> Rect {
-    Rect::new(Point::new(100.0, 50.0), Size::new(1.0, 20.0))
-}
-
-#[test]
-fn the_panel_goes_under_the_anchor_from_its_start_edge() {
-    let at = place(caret(), Size::new(300.0, 200.0), window(), false);
-    assert_eq!(at, Point::new(100.0, 76.0));
-}
-
-#[test]
-fn the_panel_goes_over_the_anchor_when_there_is_no_room_under_it() {
-    let anchor = Rect::new(Point::new(100.0, 400.0), Size::new(1.0, 20.0));
-    let at = place(anchor, Size::new(300.0, 200.0), window(), false);
-    assert_eq!(at, Point::new(100.0, 194.0));
-}
-
-#[test]
-fn the_panel_stays_under_the_anchor_when_there_is_no_room_over_it_either() {
-    let anchor = Rect::new(Point::new(100.0, 100.0), Size::new(1.0, 20.0));
-    let at = place(anchor, Size::new(300.0, 400.0), window(), false);
-    assert_eq!(at, Point::new(100.0, 72.0));
-}
-
-#[test]
-fn the_panel_is_held_inside_the_window_by_a_margin() {
-    let anchor = Rect::new(Point::new(600.0, 0.0), Size::new(1.0, 20.0));
-    let at = place(anchor, Size::new(300.0, 200.0), window(), false);
-    assert_eq!(at, Point::new(332.0, 26.0));
-    let corner = Rect::new(Point::new(-50.0, -50.0), Size::new(1.0, 20.0));
-    assert_eq!(place(corner, Size::new(300.0, 200.0), window(), false), Point::new(8.0, 8.0));
-}
-
-#[test]
-fn a_panel_that_reads_right_to_left_ends_at_the_anchors_far_edge() {
-    let anchor = Rect::new(Point::new(500.0, 50.0), Size::new(1.0, 20.0));
-    let at = place(anchor, Size::new(300.0, 200.0), window(), true);
-    assert_eq!(at, Point::new(201.0, 76.0));
 }
 
 mod marks {

@@ -54,6 +54,17 @@ impl PersonName {
         }
     }
 
+    /// The given name, as the app gave it: what an avatar's color is drawn
+    /// from, with the family name.
+    pub(crate) fn given(&self) -> &str {
+        &self.given
+    }
+
+    /// The family name, as the app gave it.
+    pub(crate) fn family(&self) -> &str {
+        &self.family
+    }
+
     /// A name an app holds as one string, which is shown as it is: the
     /// string is kept whole and no order is guessed from it.
     #[must_use]

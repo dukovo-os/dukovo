@@ -17,7 +17,7 @@ use crate::element::{Element, ElementKind, Kind};
 use crate::layout::{Point, Size};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 use super::shared::Shared;
@@ -39,7 +39,7 @@ impl ElementKind for HeadKind {
         "table_head"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(HeadWidget { shared: Rc::clone(&self.shared) })
     }
 }
@@ -48,7 +48,7 @@ struct HeadWidget {
     shared: Rc<Shared>,
 }
 
-impl Widget for HeadWidget {
+impl AnyWidget for HeadWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<HeadKind>() else { return };

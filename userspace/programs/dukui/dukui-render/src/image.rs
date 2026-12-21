@@ -4,9 +4,14 @@
 //! Pictures with their color profiles (section 36.3 of the DukUI design).
 //!
 //! An [`Image`] holds decoded 8-bit pixels and the profile they are coded
-//! in. The renderer draws sRGB only, so the first time a picture is drawn
-//! its pixels are converted once to premultiplied sRGB and kept. Decoders
-//! hand over pixels already decoded; this module reads no file format.
+//! in. The renderer draws sRGB only, so the first time a picture is drawn,
+//! or when [`Image::prepare`] asks, its pixels are converted once to
+//! premultiplied sRGB and kept.
+//!
+//! [`Image::decode`] and [`Frames`] read PNG, JPEG, GIF, WebP and SVG files,
+//! checked against [`Limits`] before any pixel is decoded. Pictures come
+//! upright from their Exif orientation, and shrunk to the size they are
+//! shown at where [`Image::decode_within`] says it.
 //!
 //! The conversion is in `convert`: it never takes a path that depends on
 //! the processor, so a picture has the same bytes everywhere. A profile that
@@ -23,8 +28,16 @@ use vello_common::pixmap::{PixelMetadata, Pixmap};
 use crate::effects;
 
 mod convert;
+mod decode;
+mod encode;
+mod exif;
+mod frames;
+mod scale;
 
 use convert::Route;
+pub use decode::{Format, Header, Limits, probe};
+pub use encode::{ImageKind, PixelFormat};
+pub use frames::{Frame, Frames, Plays};
 
 /// How a picture's color channels relate to its alpha.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +84,15 @@ pub enum ImageError {
         /// The bytes given.
         actual: usize,
     },
+    /// The file is in no format DukUI reads.
+    Unknown,
+    /// The file is in a format that needs the extra codecs, such as AVIF,
+    /// HEIC or JPEG XL.
+    ExtraCodecs,
+    /// The file is damaged or cut short.
+    Damaged,
+    /// The picture is past the [`Limits`].
+    TooLarge,
 }
 
 impl fmt::Display for ImageError {
@@ -80,6 +102,10 @@ impl fmt::Display for ImageError {
             Self::Length { expected, actual } => {
                 write!(f, "pixels are {actual} bytes, but the picture's size takes {expected}")
             }
+            Self::Unknown => f.write_str("the file is not a picture in a format DukUI reads"),
+            Self::ExtraCodecs => f.write_str("the picture's format needs the extra codecs"),
+            Self::Damaged => f.write_str("the picture's file is damaged"),
+            Self::TooLarge => f.write_str("the picture is larger than pictures may be"),
         }
     }
 }
@@ -171,6 +197,20 @@ impl Image {
     #[must_use]
     pub fn profile_used(&self) -> Profile {
         self.converted().used.clone()
+    }
+
+    /// Converts the pixels for drawing now, on the calling thread, so the
+    /// first draw need not; a decoder's worker calls it before handing a
+    /// picture over.
+    pub fn prepare(&self) {
+        self.converted();
+    }
+
+    /// The bytes the picture holds once drawn: its pixels and the copy the
+    /// renderer draws.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.pixels.len() * 2
     }
 
     /// The pixels as the renderer draws them: premultiplied sRGB, converted

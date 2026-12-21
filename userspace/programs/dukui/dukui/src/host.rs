@@ -29,6 +29,7 @@
 //! window tree's places with its view; when frames come late, read the
 //! render thread's frame timeline beside `plan`.
 
+mod dock;
 mod effects;
 mod emoji;
 mod input;
@@ -37,6 +38,7 @@ mod keys;
 mod list_coast_tests;
 mod lists;
 mod look;
+mod menus;
 mod palette;
 mod plan;
 mod popup;
@@ -44,9 +46,11 @@ mod popup;
 mod scroll_tests;
 mod shortcuts;
 mod spots;
+mod surfaces;
 #[cfg(test)]
 mod tests;
 mod text_input;
+mod tips;
 
 use std::io;
 use std::mem;
@@ -133,17 +137,31 @@ pub(crate) struct WindowHost<P: Platform> {
     keys: keys::Keys,
     /// The command palette and the shortcuts window, while one is open.
     palette: palette::Palette,
-    /// The list a widget shows over the window, while one is open.
-    popup: Option<popup::Open>,
+    /// The tooltips and hover cards, and the details a card opens.
+    tips: tips::Tips,
     /// The emoji and symbols picker, while it is open.
     emoji: emoji::Emoji,
+    /// The surfaces of their own the window's widgets show.
+    surfaces: surfaces::Surfaces,
+    /// Where the focus goes back to once a surface that took it closed:
+    /// nowhere when it was nowhere.
+    focus_back: Option<Option<Vec<usize>>>,
+    /// The element whose hover card a menu's Show Details chose, to open
+    /// once the menus have closed.
+    details_chosen: Option<Vec<usize>>,
+    /// The root's child whose surface the pointer event being handled is
+    /// over, if it is over one.
+    pointer_layer: Option<usize>,
     /// What is typed into the focused control other than by its keys.
     typing: text_input::Typing,
     /// Where the platform was last told the focus and the text cursor
-    /// are, for a magnifier.
-    spots: dukui_platform::Spots,
+    /// are, for a magnifier, and on which of the window's surfaces.
+    spots: (WindowId, dukui_platform::Spots),
     /// The pastes the widgets asked for that are still being read.
     pastes: Vec<effects::Paste>,
+    /// The bar at the window's foot and the question a `confirm` command
+    /// asks.
+    dock: dock::Dock,
     /// The focus is placed once the view next lays out: on the first stop
     /// when this is true, as the window first shows.
     focus_due: Option<bool>,
@@ -170,10 +188,10 @@ pub(crate) struct WindowHost<P: Platform> {
     /// built, by which `TestApp` times it.
     #[cfg(feature = "testing")]
     last_frame: Option<(Arc<Scene>, (u64, u64))>,
-    /// The frames handed over, while a test keeps them to hand to a render
-    /// thread of its own.
+    /// The frames handed over, each with the window or surface it is of,
+    /// while a test keeps them to hand to a render thread of its own.
     #[cfg(test)]
-    handed: Option<Vec<Frame>>,
+    handed: Option<Vec<(WindowId, Frame)>>,
     /// The sounds and haptics the app asked for, in order, which
     /// `TestApp` reads.
     #[cfg(feature = "testing")]
@@ -210,6 +228,7 @@ impl<P: Platform> WindowHost<P> {
             RenderThread::start(platform.presenter()?, Box::new(tell))?
         };
         runtime.wake_with(event_loop.waker());
+        shared.pictures.attach(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
         let started = runtime.time();
         let size = if options.size == Size::default() { DEFAULT_SIZE } else { options.size };
@@ -243,11 +262,16 @@ impl<P: Platform> WindowHost<P> {
             pointer: input::Pointer::default(),
             keys: keys::Keys::default(),
             palette: palette::Palette::default(),
-            popup: None,
+            tips: tips::Tips::default(),
             emoji: emoji::Emoji::default(),
+            surfaces: surfaces::Surfaces::default(),
+            focus_back: None,
+            details_chosen: None,
+            pointer_layer: None,
             typing: text_input::Typing::default(),
-            spots: dukui_platform::Spots::default(),
+            spots: (id, dukui_platform::Spots::default()),
             pastes: Vec::new(),
+            dock: dock::Dock::default(),
             focus_due: None,
             render,
             reports,
@@ -296,15 +320,27 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// How long the loop may sleep: until the next frame is due, the copy
-    /// expires, a slow click renames a list's row, or the person's day
-    /// ends, which each need a batch to run with no event to bring one.
+    /// expires, a slow click renames a list's row, a tooltip shows or
+    /// hides, the bar at the window's foot goes, a moving picture's next
+    /// frame is due, or the person's day ends, which each need a batch to
+    /// run with no event to bring one.
     pub(crate) fn wake_in(&mut self) -> Duration {
         let now = (self.clock)();
         let until = |due: u64| Duration::from_nanos(due.saturating_sub(now));
         let frame = self.due.map(until);
         let slow_click = self.slow_click_due().map(until);
+        let tipped = self.tip_now();
+        let tip = self.tips_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
+        let bar = self.bar_left();
+        let animation = self.shared.pictures.next_frame_in();
         let mut left = self.runtime.midnight_in();
-        for sooner in frame.into_iter().chain(slow_click).chain(self.runtime.clipboard_expires_in())
+        for sooner in frame
+            .into_iter()
+            .chain(slow_click)
+            .chain(tip)
+            .chain(bar)
+            .chain(animation)
+            .chain(self.runtime.clipboard_expires_in())
         {
             left = left.min(sooner);
         }
@@ -321,9 +357,11 @@ impl<P: Platform> WindowHost<P> {
         for event in self.platform.events() {
             self.handle(event);
         }
+        self.keyboard_settled();
         self.read_reports()?;
         if self.open {
             self.deliver_pastes();
+            self.deliver_pictures();
             let ran = self.runtime.run_batch();
             self.show_view(ran);
             // A widget given a new view may ask the reader to say something.
@@ -331,6 +369,9 @@ impl<P: Platform> WindowHost<P> {
         }
         let now = (self.clock)();
         self.rename_slow_clicks(now);
+        let tipped = self.tip_now();
+        self.tick_tips(tipped);
+        self.retire_bar();
         // A list or a scroll the render thread moves is followed at each
         // frame, which lays it out again where the motion has it.
         self.tree.follow_lists(now);
@@ -367,7 +408,10 @@ impl<P: Platform> WindowHost<P> {
     /// widgets asked beyond their commands, and what the focus leaving a
     /// widget ends.
     fn handle(&mut self, event: Event) {
-        self.handle_event(event);
+        if let Some(event) = self.surface_event(event) {
+            self.handle_event(event);
+        }
+        self.pointer_layer = None;
         self.carry_out_effects();
         self.focus_moved();
     }
@@ -427,7 +471,9 @@ impl<P: Platform> WindowHost<P> {
             Event::Focus { focused: true, .. }
             | Event::Presented { .. }
             | Event::Discarded { .. }
-            | Event::Free(_) => {}
+            | Event::Free(_)
+            | Event::Placed { .. }
+            | Event::Dismissed { .. } => {}
         }
     }
 
@@ -469,9 +515,13 @@ impl<P: Platform> WindowHost<P> {
     /// Gives the window tree the environment of the look and the scale.
     fn retheme(&mut self) {
         let translations = Rc::clone(&self.shared.translations);
+        let settings = crate::system::accessibility();
         let mut env = look::env(&self.look, self.scale, &mut self.shared);
-        if !Rc::ptr_eq(&translations, &self.shared.translations) {
-            // A view may have read `system::locale()`.
+        if !Rc::ptr_eq(&translations, &self.shared.translations)
+            || settings != crate::system::accessibility()
+        {
+            // A view may have read `system::locale()` or
+            // `system::accessibility()`.
             self.runtime.rebuild_every_view();
         }
         #[cfg(feature = "testing")]
@@ -502,6 +552,7 @@ impl<P: Platform> WindowHost<P> {
 
     /// The person closed the window: it and its components end.
     fn close(&mut self) {
+        self.close_surfaces();
         self.runtime.close_root(self.root);
         self.platform.close(self.id);
         self.render.note(Note::Closed(self.id));
@@ -537,13 +588,14 @@ impl<P: Platform> WindowHost<P> {
             let words = self.tree.env().text(&text);
             self.tree.say(words, Politeness::Polite);
         }
+        let dock_changed = self.take_bar();
         let taken = self.runtime.take_window_view(self.root);
-        if taken.is_none() && !ran {
+        if taken.is_none() && !ran && !dock_changed {
             return;
         }
         let Some(app) = taken.clone().or_else(|| self.app_view()) else { return };
         let states = self.ask_states(&app);
-        if taken.is_none() && same_states(&states, &self.states) {
+        if taken.is_none() && !dock_changed && same_states(&states, &self.states) {
             return;
         }
         self.states = Rc::new(states);
@@ -594,10 +646,20 @@ impl<P: Platform> WindowHost<P> {
         }
         // A row whose renaming began has its field once it is filled.
         self.focus_fields();
-        // A list a widget opened is placed by where the widget is.
-        if self.sync_popup() {
+        // Menus that wait for the window's answer to their standard
+        // commands, or for a component's method, get it.
+        if self.answer_menus() {
             relaid |= self.tree.layout(size);
         }
+        // A surface a widget shows is laid out in the window to learn its
+        // size, then opened.
+        if self.sync_surfaces() {
+            relaid |= self.tree.layout(size);
+        }
+        self.open_surfaces();
+        self.give_focus_back();
+        self.run_chosen_standard();
+        self.run_chosen_details();
         // What shows may have changed, and access keys go only to the
         // buttons that show.
         if (relaid || std::mem::take(&mut self.keys.access_due))
@@ -629,7 +691,8 @@ impl<P: Platform> WindowHost<P> {
             && (self.resized
                 || self.configure.is_some()
                 || self.tree.needs_layout()
-                || self.tree.needs_paint())
+                || self.tree.needs_paint()
+                || self.surfaces_due())
     }
 
     /// Builds the window's frame, begun at `start`, and hands it to the
@@ -638,17 +701,10 @@ impl<P: Platform> WindowHost<P> {
         self.due = None;
         let Some((width, height)) = self.pixels() else { return };
         self.lay_out();
-        let damage = self.tree.take_damage().map(|rects| {
-            let scale = self.tree.env().device_scale();
-            let mut damage = Damage::new();
-            for rect in rects {
-                damage.add(device_pixels(rect, scale));
-            }
-            damage
-        });
-        // An overlay draws over the window's scene, so the lists under it
-        // draw there too while it is open.
-        self.tree.set_layered(self.layered && !self.overlay_open());
+        let damaged = self.tree.take_damage();
+        let scale = self.tree.env().device_scale();
+        let damage = damaged.window().map(|rects| device_damage(&rects, scale));
+        self.tree.set_layered(self.layered);
         let scene = Arc::new(self.tree.paint());
         let changes = self.layering.changes(self.tree.take_scroll_layers());
         let end = (self.clock)();
@@ -664,10 +720,11 @@ impl<P: Platform> WindowHost<P> {
         frame.serial = self.layering.frame();
         #[cfg(test)]
         if let Some(handed) = &mut self.handed {
-            handed.push(frame.clone());
+            handed.push((self.id, frame.clone()));
         }
         self.resized = false;
         self.render.put(self.id, frame);
+        self.draw_surfaces((start, end), &damaged);
         self.planner.built((start, end));
     }
 
@@ -676,13 +733,17 @@ impl<P: Platform> WindowHost<P> {
     /// laid out, so a window waiting for its frame is described once that
     /// frame is built.
     fn describe(&mut self) {
-        if !self.reader || !self.open || self.tree.needs_layout() {
+        if !self.open || self.tree.needs_layout() {
             return;
         }
-        let Some(update) = self.tree.access(&self.title) else { return };
-        if let Err(error) = self.platform.access(self.id, update) {
+        self.read_layers();
+        if self.reader
+            && let Some(update) = self.tree.access(&self.title)
+            && let Err(error) = self.platform.access(self.id, update)
+        {
             log::info(format_args!("the screen reader could not be told of the window: {error}"));
         }
+        self.describe_dialogs();
     }
 
     /// Reads what the render thread reported.
@@ -716,12 +777,14 @@ impl<P: Platform> WindowHost<P> {
         Ok(())
     }
 
-    /// Has the pointer show as `shape` over the window.
+    /// Has the pointer show as `shape` over the window, or over the
+    /// surface it is over.
     fn set_cursor(&mut self, shape: CursorShape) {
-        if mem::replace(&mut self.pointer.cursor, shape) == shape {
+        let window = self.pointer_window();
+        if self.pointer.cursor.replace((window, shape)) == Some((window, shape)) {
             return;
         }
-        if let Err(error) = self.platform.set_cursor(self.id, shape) {
+        if let Err(error) = self.platform.set_cursor(window, shape) {
             log::info(format_args!("the pointer's shape could not be set: {error}"));
         }
     }
@@ -761,9 +824,10 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// The work still going on off the UI thread that the window will
-    /// hear of: the app's tasks, and the pastes being read.
+    /// hear of: the app's tasks, the pastes being read and the pictures
+    /// being decoded.
     pub(crate) fn tasks_left(&self) -> usize {
-        self.runtime.tasks_left() + self.pastes_left()
+        self.runtime.tasks_left() + self.pastes_left() + self.shared.pictures.pending()
     }
 
     /// The app's runtime, which a test's `run` sends a command through.
@@ -801,6 +865,20 @@ impl<P: Platform> WindowHost<P> {
     /// When the next frame starts to be built, if one is wanted.
     pub(crate) fn due(&self) -> Option<u64> {
         self.due
+    }
+
+    /// Keeps the frames handed to the render thread from now on, the
+    /// window's and its surfaces', for a test to draw on a render rig.
+    #[cfg(test)]
+    pub(crate) fn keep_frames(&mut self) {
+        self.handed = Some(Vec::new());
+    }
+
+    /// The frames kept since [`WindowHost::keep_frames`] or the last look,
+    /// each with the window or surface it is of, oldest first.
+    #[cfg(test)]
+    pub(crate) fn kept_frames(&mut self) -> Vec<(WindowId, Frame)> {
+        self.handed.as_mut().map_or_else(Vec::new, std::mem::take)
     }
 
     /// The scene of the last frame handed to the render thread.
@@ -889,6 +967,16 @@ fn answers(states: &Rc<Vec<(Act, CommandState)>>) -> CommandStates {
             .find(|(act, _)| act.command.same(command))
             .map_or_else(CommandState::available, |(_, state)| state.clone())
     })
+}
+
+/// `rects`, in logical pixels, as the device pixels they touch at
+/// `scale`.
+fn device_damage(rects: &[Rect], scale: f64) -> Damage {
+    let mut damage = Damage::new();
+    for rect in rects {
+        damage.add(device_pixels(*rect, scale));
+    }
+    damage
 }
 
 /// The device pixels `rect`, in logical pixels at `scale` device pixels

@@ -1,0 +1,150 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# 1054. Pictures decode off the UI thread at the size they show into one bounded cache, formats a patent covers are read only by the extra codecs package, and a picture's place needs the Location permission
+
+- Status: Accepted; built in part: pictures from the bundle and held by the app, the decoders for PNG, JPEG, GIF, WebP and SVG, decoding at the size shown, the cache, animated pictures and encoding (Phase 23a, 4b-3). Pictures from files wait for the windows pull request (5a), the trim of the cache when memory is low for the subscriptions pull request (5b), metadata and the other formats for Phase 26, and pictures from the web for Phase 27
+- Date: 2026-12-21
+
+## Context
+
+A picture is the largest thing most apps read from outside themselves,
+and the least trusted: a file the person was sent, an avatar from a
+server, a photo of 48 megapixels. A list of them must scroll without a
+missed frame, hold a screen's worth of pixels and not a folder's, and
+survive a file that claims to be a hundred thousand pixels across.
+Decoders are also where memory-safety bugs of other systems' desktops have
+lived for years, so each one is written in safe Rust or sandboxed.
+
+## Decision
+
+- **A source is a handle that compares by what it names.**
+  `ImageSource::asset(name)` names a picture in the bundle's `images`
+  folder, by its file name or by its name without an extension (looked
+  for as SVG, PNG, WebP, JPEG, then GIF), and `ImageSource::held(image)`
+  wraps pixels the app holds. Cloning one takes constant time, and two are
+  equal when they name the same bundle picture or share the same pixels,
+  so a view makes its sources again on every view and nothing reloads.
+  Every other kind of source reads its bytes through one loading seam in
+  `image.rs`, which the file chooser's `FileRef` plugs into for
+  `ImageSource::file` and the platform library's fetch for
+  `ImageSource::url`.
+- **Every decode runs on the CPU pool, at the size shown.** A widget asks
+  for its source's header to lay itself out, then for the picture at the
+  box it paints, in device pixels. The work is queued at the priority of
+  what shows: a picture in view is user-initiated work, one laid out
+  within a screen of the view is utility work, and the work of a widget
+  that left the window is taken back before it starts; work already
+  running finishes and is kept. A picture in a list row asks for its
+  pixels as the row is laid out, so the rows a list builds ahead of the
+  view are decoded before they scroll in. A header read once is not read
+  again for the decode. The host lays out again the widgets whose
+  pictures arrived. While a picture is decoded the widget shows the same
+  picture at another size if the cache has one, and otherwise its
+  placeholder.
+- **Decoders are safe Rust, and SVG is drawn from nothing but its own
+  file.** `png` reads PNG and APNG, `zune-jpeg` (without its SIMD
+  features, which hold its only `unsafe`) reads JPEG, `gif` reads GIF,
+  `image-webp` reads lossy and lossless WebP with its animation, and
+  `resvg` draws SVG with no scripts, no animation and no reference to
+  another file, font or address. A photo's orientation comes from a small
+  reader of DukUI's own that reads the orientation tag of the first Exif
+  directory and nothing else. A picture keeps its color profile, an ICC
+  profile or CICP code points, and is converted when it is drawn. A
+  profile the converter cannot read is drawn as sRGB. `zune-jpeg` has no
+  scaled decoding, so a JPEG is decoded whole and scaled down on the CPU
+  pool. A PNG and a WebP are decoded whole too, their rows made RGBA in
+  the decoder's own buffer, and then scaled down. `.fit(Fit::Fill)`
+  decodes at the size that covers its box.
+- **Limits are checked from the header, before any pixel buffer is made.**
+  `probe(bytes)` reads a file's header and gives its format, upright size
+  and whether it animates, or an `ImageError`; `decode_within(bytes,
+  width, height)` then decodes at the largest size within the box that
+  keeps the picture's shape, never larger than the picture itself. A file
+  has at most 256 MiB, a still picture at most 64 megapixels (256 MiB
+  decoded) with each side at most 65,535, and an animation's canvas at
+  most 16 megapixels, since each frame decoded ahead is a picture of that
+  size; a larger animation shows its first frame as a still picture, and
+  a GIF of one frame has a still picture's limit. Each WebP frame's own
+  header must give the size of its place on the canvas, before the
+  decoder makes a buffer of that size. An ICC profile of more than 4 MiB
+  is dropped and the picture drawn as sRGB: a WebP's is not read, and a
+  PNG's is inflated within a budget of 9 MiB. A WebP's Exif is read
+  only up to 64 KiB, and neither is read past the end of the file. An SVG
+  has no pixels of its own, so past the pixel cap it is drawn smaller
+  rather than refused; one whose entities would expand to more than
+  1 MiB is refused as `TooLarge`, and one nested more than 128 deep as
+  `Damaged`. A picture past a limit fails with `TooLarge` and shows its
+  placeholder. These limits are `Limits`' constants, and the
+  fuzz target `dukui-image` runs every decoder, the Exif reader, the
+  profile reader and the conversion on arbitrary bytes under them, with
+  any one allocation of more than 512 MiB failing the run.
+- **One cache, bounded, per app.** Decoded pictures are kept by source and
+  decoded size, 64 MB by default (`App::image_cache(bytes)` sets another).
+  Each picture handed to a widget comes with a lease that marks it on
+  screen while the widget holds it. Past the budget the picture shown
+  longest ago without a lease is dropped first, and a picture on screen
+  never is, so the cache may pass its budget while more is on screen than
+  fits. An animation counts in the budget with its canvas and the frames
+  decoded ahead, and past the budget an animation out of sight gives up
+  its frames ahead before a still picture is dropped. A trim of the app's
+  memory drops every picture not on screen, or every picture at the
+  hidden level, and each one is decoded again when it next shows.
+- **Animated pictures** play from frames decoded a few ahead on the CPU
+  pool. Each frame marks only the picture's widget to be painted again,
+  with no layout. A frame that is due but not yet decoded waits, and the
+  host is woken when it arrives; a decoder that fails stops the animation
+  on the last frame it gave. It stops when it leaves the screen or its
+  window cannot be seen. With reduce motion it shows the first frame
+  under a play button, which plays it once; Play and Pause are named
+  actions of the picture's node; and `.autoplay(false)` keeps a picture
+  still until the person plays it.
+- **Failures have kinds.** `ImageError` is `Unknown` (no format DukUI
+  reads), `ExtraCodecs` (a format that needs the extra codecs package),
+  `Damaged`, `TooLarge`, and, for pixels an app made, `Empty` and
+  `Length`. A picture that cannot be shown reads as not found,
+  unreadable, or the error, and `.failed(..)` makes the element shown
+  instead, with `image::retry_button` to try again. Without it the
+  placeholder stays and a debug build logs why.
+- **A picture's box does not move when it arrives.** `.size_hint(w, h)`
+  keeps a box from the start, and a debug build logs a picture in a list
+  row with neither a fixed size nor a hint.
+- **Making and saving pictures.** `Image::decode`, `from_pixels`,
+  `thumbnail` and `encode` run in a task on the CPU pool, never in `view`.
+  `encode` writes PNG and lossless WebP; JPEG with a quality, lossy
+  WebP and the CICP code points of a picture are listed in
+  docs/deferred.md. A
+  picture keeps its ICC profile when it is written.
+- **Formats a patent covers are never read by DukUI.** HEIC and HEIF are
+  read only by the extra codecs package outside `/system`, in its
+  sandbox; AVIF, whose decoder is C, is read by the media service's
+  sandboxed decoder. Both come in Phase 26, and until then such a file
+  fails with `ExtraCodecs`.
+- **Pictures from the web come through the platform library's fetch**, as
+  an `https` request with the app's own rights, kept in the app's cache
+  folder as the server's headers allow, and decoded under the same limits.
+  A picture's metadata (`image::metadata`) is read from its header by a
+  reader that decodes no pixel, and its place is given only to an app that
+  holds the Location permission. A video's file shows its poster frame
+  and an audio file the picture in its tags, both decoded by the media
+  service and cached with the pictures. These are Phase 26 and 27.
+
+## Consequences
+
+- A list of 48-megapixel photos holds a screen's worth of pixels, and a
+  scroll never waits on a decode.
+- A hostile file costs at most what the limits allow: every size the file
+  gives, a frame's, a profile's, its metadata's and an SVG's entities and
+  nesting among them, is checked before the allocation it sizes.
+- A JPEG, PNG or WebP is decoded whole before it is scaled, so its peak
+  memory is its own decoded size, within the 64 megapixel limit, until a
+  JPEG decoder with scaled decoding is used and PNG and WebP rows are
+  scaled as they are read.
+- A picture from a file needs `FileRef`, and a picture from the web the
+  fetch, so apps cannot show either yet.
+- A decoder with a memory-safety bug is the app's bug, not the system's,
+  for the formats read in the app, and is fixed by updating the crate.
+- The decoders add `png`, `zune-jpeg`, `gif`, `image-webp` and `resvg`
+  to every DukUI app, all under MIT or Apache-2.0 licenses.

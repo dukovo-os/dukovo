@@ -10,7 +10,7 @@
 //! sunken box and the notes under it.
 
 mod editor;
-mod frame;
+pub(crate) mod frame;
 mod input;
 mod line;
 mod number;

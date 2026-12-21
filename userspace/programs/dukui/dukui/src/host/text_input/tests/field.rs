@@ -27,8 +27,8 @@ use crate::element::{Act, ElementKind, RunMark};
 use crate::render::Painter;
 use crate::standard::Standard;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Content, Event, EventCx, Focus, Handled, KeyCode, KeyPhase,
-    LayoutCx, PaintCx, PointerButton, PointerPhase, TextInputState, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Content, Event, EventCx, Focus, Handled, KeyCode,
+    KeyPhase, LayoutCx, PaintCx, PointerButton, PointerPhase, TextInputState, UpdateCx,
 };
 use crate::{CommandState, Text};
 
@@ -73,7 +73,7 @@ impl ElementKind for FieldKind {
         "test-field"
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         let layouts =
             Stacked::new(cx.env.shaper.clone(), TextStyle::body(), Options::default(), None, 1.0);
         let mut field = Field {
@@ -153,7 +153,7 @@ impl Field {
     }
 }
 
-impl Widget for Field {
+impl AnyWidget for Field {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<FieldKind>() else { return };

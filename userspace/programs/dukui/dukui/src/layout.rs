@@ -51,7 +51,7 @@ use crate::access;
 use crate::element::{Element, ElementKind, Kind};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 use linear::Axis;
 
@@ -89,7 +89,7 @@ impl ElementKind for Arrangement {
         }
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(Arranged { kind: *self })
     }
 }
@@ -99,7 +99,7 @@ struct Arranged {
     kind: Arrangement,
 }
 
-impl Widget for Arranged {
+impl AnyWidget for Arranged {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<Arrangement>()
@@ -207,7 +207,7 @@ impl ElementKind for SpacerKind {
         "spacer"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(Layers)
     }
 }

@@ -304,6 +304,33 @@ impl TestApp {
         self.show();
     }
 
+    /// Presses the Alt key and lets it go with no other key between.
+    #[cfg(test)]
+    pub(crate) fn tap_alt(&mut self) {
+        self.start();
+        let time = self.input_time();
+        let engine = self.engine_mut();
+        let window = engine.window;
+        for pressed in [true, false] {
+            let key = KeyEvent {
+                window,
+                key: Key::Named(Named::Alt),
+                code: 56,
+                text: None,
+                latin: None,
+                pressed,
+                repeat: false,
+                modifiers: dukui_platform::Modifiers {
+                    alt: pressed,
+                    ..dukui_platform::Modifiers::default()
+                },
+                time,
+            };
+            engine.host.platform_mut().push(Event::Key(key));
+        }
+        self.show();
+    }
+
     /// Types `text` as the person does, one character after another: each
     /// is the key that types it on the test's layout, with Shift held
     /// for a capital letter or a mark above a digit, and the window
@@ -381,12 +408,16 @@ impl TestApp {
 
     /// Has a finger tap the window at `at`, in points, as section 16.3's
     /// touch targets take it: beside a small control, the tap is the
-    /// nearest control's.
-    pub fn tap_at(&mut self, at: (f64, f64)) {
+    /// nearest control's. A tap where a popup that takes the pointer is
+    /// lands on the popup, from its corner, as windowd sends it there.
+    pub fn tap_at(&mut self, (x, y): (f64, f64)) {
         self.start();
         for down in [true, false] {
             let time = self.input_time();
-            self.engine_mut().host.touch(at, down, time);
+            let engine = self.engine_mut();
+            let (window, (left, top)) =
+                engine.host.surface_at((x, y)).unwrap_or((engine.window, (0.0, 0.0)));
+            engine.host.touch(window, (x - left, y - top), down, time);
         }
         self.show();
     }
@@ -473,14 +504,17 @@ impl TestApp {
         self.show();
     }
 
-    /// Has the platform report the pointer's `kind` at `at`, in points.
+    /// Has the platform report the pointer's `kind` at `at`, in the
+    /// window's points: to the surface that takes input there, from that
+    /// surface's corner, as windowd reports it, else to the window.
     fn pointer(&mut self, kind: PointerKind, (x, y): (f64, f64), modifiers: Modifiers) {
         self.start();
         let time = self.input_time();
         let engine = self.engine_mut();
-        let window = engine.window;
+        let (window, (left, top)) =
+            engine.host.surface_at((x, y)).unwrap_or((engine.window, (0.0, 0.0)));
         let modifiers = modifiers.platform();
-        let event = PointerEvent { window, kind, x, y, modifiers, time };
+        let event = PointerEvent { window, kind, x: x - left, y: y - top, modifiers, time };
         engine.host.platform_mut().push(Event::Pointer(event));
     }
 

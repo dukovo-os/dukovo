@@ -36,8 +36,8 @@ use crate::log;
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
-    Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
+    UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 
@@ -149,7 +149,7 @@ impl ElementKind for ButtonKind {
         Some(&self.act)
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ButtonWidget::new(self.clone(), cx.env))
     }
 }
@@ -159,6 +159,8 @@ struct ButtonWidget {
     label: String,
     /// The command's first shortcut, as the screen reader says it.
     shortcut: Option<String>,
+    /// The command's `.tooltip`, which the reader hears as a description.
+    tooltip: Option<String>,
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
@@ -172,6 +174,7 @@ impl ButtonWidget {
             kind,
             label: String::new(),
             shortcut: None,
+            tooltip: None,
             shown: Shown { available: true, reason: None },
             touch: Touch::default(),
             text: None,
@@ -186,6 +189,7 @@ impl ButtonWidget {
     fn read(&mut self, env: &Env) {
         self.label = env.label(&*self.kind.act.command);
         self.shortcut = spoken_shortcut(&*self.kind.act.command);
+        self.tooltip = env.command_attribute(&*self.kind.act.command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
     }
 
@@ -194,7 +198,7 @@ impl ButtonWidget {
     }
 }
 
-impl Widget for ButtonWidget {
+impl AnyWidget for ButtonWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ButtonKind>() else { return };
@@ -310,6 +314,9 @@ impl Widget for ButtonWidget {
         }
         if let Some(count) = self.kind.badge {
             node.set_description(badge::spoken(count, self.kind.badge_label.as_ref()));
+        }
+        if let Some(tooltip) = &self.tooltip {
+            node.add_to_description([Text::data(tooltip)]);
         }
         if self.has_content {
             node.read_content_as_value();

@@ -20,6 +20,21 @@
 //! and the text of a key no widget or shortcut took is typed into it.
 //! A dead key's accent waits at its caret for the letter it goes on
 //! (`text_input.rs`).
+//!
+//! While a modal dialog or a popup that grabs has the keyboard, a key
+//! reaches only the commands in it: the window behind a modal dialog
+//! takes no input (section 20.3), so neither its shortcuts, its access
+//! keys nor DukUI's own commands that act on it (Undo, Redo, Quit) run,
+//! and its access keys do not show. The palette and the shortcuts window
+//! still open, and list what the keys reach there.
+//!
+//! Escape first hides the tooltip that shows, and is taken by that. Else
+//! it takes back a composition the focused control shows, then goes to
+//! the focus path like any key, and only when no widget took it closes
+//! the last surface opened that takes input (`surfaces.rs`): a field in
+//! a popover clears its search or drops its draft before the popover
+//! closes. A surface that has the keyboard while the focus is not in it
+//! closes first.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -38,10 +53,10 @@ use crate::key::ElementKey;
 use crate::keymap::{self, Keymap, Shortcut};
 use crate::runtime::{StepName, Undone};
 use crate::standard::Standard;
-use crate::widget::{Event, KeyCode, KeyEvent, KeySet};
+use crate::widget::{Event, KeyCode, KeyEvent, KeySet, PopupEvent};
 use crate::window_tree::WindowTree;
 use crate::window_tree::focus::Step;
-use crate::{CommandState, Origin, Text};
+use crate::{CommandState, Text};
 
 /// The keyboard as a window sees it.
 #[derive(Debug, Default)]
@@ -62,6 +77,9 @@ pub(super) struct Keys {
     pub(super) last: Duration,
     /// Which keys reach which commands.
     pub(super) keymap: Keymap,
+    /// Alt was pressed and nothing else since, so letting go opens the
+    /// menu bar.
+    pub(super) alt_alone: bool,
     /// The buttons' access keys: each with the path of the first button
     /// of its command in the window's view that shows.
     access: Vec<(char, Vec<usize>)>,
@@ -127,9 +145,21 @@ impl<P: Platform> WindowHost<P> {
         }
         let alt =
             self.keys.down.contains(KeyCode::AltLeft) || self.keys.down.contains(KeyCode::AltRight);
-        let paths: Vec<Vec<usize>> =
+        let mut paths: Vec<Vec<usize>> =
             self.keys.access.iter().map(|(_, path)| path.clone()).collect();
+        // The menus' items and the menu bar's titles show their access keys
+        // too: those in reach.
+        let from = self.surfaces.key_scope().unwrap_or(0);
+        paths.extend(
+            self.surfaces.roots().into_iter().filter(|root| *root >= from).map(|root| vec![root]),
+        );
+        if from == 0 {
+            paths.extend(self.tree.menu_bar_path());
+        }
         self.tree.show_access_keys(alt, &paths);
+        if self.menu_bar_key(key, code) {
+            return;
+        }
         // A key a sequence took is its own until it comes up, the palette
         // it may have opened notwithstanding: its repeats and its release
         // go nowhere.
@@ -148,6 +178,25 @@ impl<P: Platform> WindowHost<P> {
         if self.palette_key(key) || self.emoji_key(key) {
             return;
         }
+        let escape = key.pressed && key.key == Key::Named(Named::Escape);
+        // An Escape that hid a tooltip did what the person saw it do.
+        if escape && self.tip_escaped() {
+            self.keys.taken.push(code);
+            return;
+        }
+        if escape && !self.escape_reaches_focus() && self.escape_surface() {
+            self.keys.taken.push(code);
+            return;
+        }
+        let plain = !(key.modifiers.control || key.modifiers.alt || key.modifiers.logo);
+        if key.pressed
+            && plain
+            && key.key == Key::Named(Named::F(6))
+            && self.region_f6(key.modifiers.shift)
+        {
+            self.keys.taken.push(code);
+            return;
+        }
         let begins = key.pressed && !is_modifier(&key.key);
         if begins && self.keys.pending.is_some() {
             // The key after a sequence's first chord only finishes one. A
@@ -159,7 +208,7 @@ impl<P: Platform> WindowHost<P> {
             }
             return;
         }
-        if self.dead_key(key) {
+        if self.dead_key(key) || self.composition_escaped(key) {
             self.keys.taken.push(code);
             return;
         }
@@ -171,6 +220,13 @@ impl<P: Platform> WindowHost<P> {
             if begins && moves_the_place(&key.key) {
                 self.tree.show_ring(true);
             }
+            return;
+        }
+        // An Escape the focused widget and those around it left closes the
+        // last surface opened that takes input.
+        if escape && self.escape_closes_surface() {
+            self.take_sent_key(code);
+            self.escape_surface();
             return;
         }
         if !begins {
@@ -193,6 +249,45 @@ impl<P: Platform> WindowHost<P> {
         }
     }
 
+    /// F10, and Alt pressed and let go alone, open the menu bar's first
+    /// menu (section 16.2). Returns whether the key was taken.
+    fn menu_bar_key(&mut self, key: &PlatformKey, code: KeyCode) -> bool {
+        let alt = key.key == Key::Named(Named::Alt);
+        if key.pressed {
+            if alt && !key.repeat {
+                self.keys.alt_alone = true;
+            } else if !alt {
+                self.keys.alt_alone = false;
+            }
+            let held = key.modifiers;
+            let plain = !(held.control || held.alt || held.logo || held.shift);
+            if key.key == Key::Named(Named::F(10))
+                && plain
+                && !key.repeat
+                && !self.surfaces.takes_input()
+                && self.open_menu_bar_over_tips()
+            {
+                self.keys.taken.push(code);
+                return true;
+            }
+            return false;
+        }
+        alt && std::mem::take(&mut self.keys.alt_alone)
+            && !self.surfaces.takes_input()
+            && self.open_menu_bar_over_tips()
+    }
+
+    /// Opens the menu bar's first menu, first hiding the tip that shows,
+    /// which takes no input and so keeps no key from the bar. Returns
+    /// whether the window has a menu bar.
+    fn open_menu_bar_over_tips(&mut self) -> bool {
+        if self.tree.menu_bar_path().is_none() {
+            return false;
+        }
+        self.tip_pressed();
+        self.open_menu_bar()
+    }
+
     /// Types the text of `key`, which no widget took, into the widget with
     /// the focus. Returns whether that widget took it.
     fn typed(&mut self, key: &PlatformKey) -> bool {
@@ -207,9 +302,14 @@ impl<P: Platform> WindowHost<P> {
     /// presses. Two buttons of one command share the command's key.
     pub(super) fn assign_access_keys(&mut self, view: &Node) {
         let mut buttons = access_keys::buttons(view);
-        // A key never presses a button the person cannot see.
+        // A key never presses a button the person cannot see, nor one in
+        // a window a modal dialog or a menu keeps the keys from.
         let tree = &self.tree;
-        buttons.retain(|(path, _)| (0..=path.len()).all(|depth| shown(tree, &path[..depth])));
+        let scope = self.surfaces.key_scope();
+        buttons.retain(|(path, _)| {
+            scope.is_none_or(|scope| path.first() == Some(&scope))
+                && (0..=path.len()).all(|depth| shown(tree, &path[..depth]))
+        });
         let mut seen = Vec::new();
         buttons.retain(|(_, act)| {
             let new = !seen.contains(&act.command.id());
@@ -256,6 +356,9 @@ impl<P: Platform> WindowHost<P> {
         let Some(typed) = typed.map(|typed| typed.to_lowercase().next().unwrap_or(typed)) else {
             return false;
         };
+        if self.menu_title_key(typed) {
+            return true;
+        }
         let Some(path) =
             self.keys.access.iter().find(|(key, _)| *key == typed).map(|(_, p)| p.clone())
         else {
@@ -272,11 +375,30 @@ impl<P: Platform> WindowHost<P> {
         true
     }
 
-    /// The window lost the keyboard: each key held is canceled to the
-    /// widgets, which then act on none of them, a sequence begun ends, and
-    /// so does a dead key's accent waiting for its letter.
+    /// Opens the menu of the menu bar whose title has `letter` as its
+    /// access key. Returns whether one did.
+    fn menu_title_key(&mut self, letter: char) -> bool {
+        if self.surfaces.takes_input() {
+            return false;
+        }
+        let Some(bar) = self.tree.menu_bar_path() else { return false };
+        let sent = self.tree.deliver(&[bar], &Event::Popup(PopupEvent::AccessKey(letter)));
+        self.send(&sent.sent);
+        sent.handled
+    }
+
+    /// The app's windows lost the keyboard: each key held is canceled to
+    /// the widgets, which then act on none of them, a sequence begun ends,
+    /// and so does a dead key's accent waiting for its letter; the access
+    /// keys Alt showed go, and Alt let go elsewhere opens no menu.
     pub(super) fn keyboard_left(&mut self) {
         self.keys.pending = None;
+        self.keys.alt_alone = false;
+        let mut paths: Vec<Vec<usize>> =
+            self.keys.access.iter().map(|(_, path)| path.clone()).collect();
+        paths.extend(self.surfaces.roots().into_iter().map(|root| vec![root]));
+        paths.extend(self.tree.menu_bar_path());
+        self.tree.show_access_keys(false, &paths);
         let taken = std::mem::take(&mut self.keys.taken);
         let canceled = std::mem::take(&mut self.keys.canceled);
         self.end_composition();
@@ -315,6 +437,20 @@ impl<P: Platform> WindowHost<P> {
             sent.extend(self.tree.deliver(&chain, &Event::Key(cancel)).sent);
         }
         self.send(&sent);
+    }
+
+    /// Takes the key at `code`, whose press the widgets on the focus path
+    /// were sent and left, for the window itself: they are sent its
+    /// cancel, since its repeats and its release go to no widget.
+    fn take_sent_key(&mut self, code: KeyCode) {
+        let chain =
+            self.tree.focused_serial().map_or_else(Vec::new, |at| self.tree.chain_of_serial(at));
+        if !chain.is_empty() {
+            let cancel = KeyEvent::cancel(code, self.keys.down.clone(), self.keys.last);
+            let sent = self.tree.deliver(&chain, &Event::Key(cancel)).sent;
+            self.send(&sent);
+        }
+        self.keys.taken.push(code);
     }
 
     /// Runs the nearest command whose shortcut `key` is, or keeps `key` as
@@ -364,15 +500,36 @@ impl<P: Platform> WindowHost<P> {
         true
     }
 
-    /// The commands a key may reach now, the nearest first.
+    /// The commands a key may reach now, the nearest first: those in the
+    /// surface that holds the keys while one has the keyboard.
     pub(super) fn reachable(&mut self, view: &Node) -> Vec<Reachable> {
         let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
+        let scope = self.surfaces.key_scope().or_else(|| self.surfaces.scope_of(&focus));
+        self.reachable_within(view, &focus, scope)
+    }
+
+    /// The commands reachable as if the focus were at `focus`, the
+    /// nearest first: what the menus list while they have the focus.
+    pub(super) fn reachable_from(&mut self, view: &Node, focus: &[usize]) -> Vec<Reachable> {
+        let scope = self.surfaces.scope_of(focus);
+        self.reachable_within(view, focus, scope)
+    }
+
+    /// The commands reachable as if the focus were at `focus`, the
+    /// nearest first, in the root's child `scope` alone when there is
+    /// one: a modal dialog's or a popup's that grabs.
+    fn reachable_within(
+        &mut self,
+        view: &Node,
+        focus: &[usize],
+        scope: Option<usize>,
+    ) -> Vec<Reachable> {
         let keymap = &self.keys.keymap;
+        let within = |path: &[usize]| scope.is_none_or(|scope| path.first() == Some(&scope));
         // The focused widget's edit commands are the nearest offers of
         // all.
-        let mut reachable: Vec<Reachable> = self
-            .tree
-            .focused_standards()
+        let standards = if within(focus) { self.tree.standards_at(focus) } else { Vec::new() };
+        let mut reachable: Vec<Reachable> = standards
             .into_iter()
             .map(|(standard, state)| Reachable {
                 keys: keymap.style_keys(standard.id()),
@@ -384,16 +541,37 @@ impl<P: Platform> WindowHost<P> {
             let path = &focus[..depth];
             if let Some(node) = node_at(view, path)
                 && shown(&self.tree, path)
+                && !path.is_empty()
+                && within(path)
             {
                 held_by(node, path, &mut held);
             }
         }
-        shown_rest(view, &self.tree, &focus, &mut Vec::new(), &mut held);
+        if scope.is_none()
+            && let Some(node) = node_at(view, &[])
+        {
+            held_by(node, &[], &mut held);
+        }
+        match scope {
+            Some(scope) => {
+                if let Some(node) = view.children.get(scope) {
+                    shown_rest(node, &self.tree, focus, &mut vec![scope], &mut held);
+                }
+            }
+            None => shown_rest(view, &self.tree, focus, &mut Vec::new(), &mut held),
+        }
         reachable.extend(held.iter().map(|(path, act)| Reachable {
             keys: command_keys(keymap, &*act.command, act.command.attributes().shortcuts),
             reached: Reached::Act(path.clone(), act.clone()),
         }));
-        for (to, keyed) in self.runtime.keyed_along(self.root, view, &focus) {
+        // In a surface that holds the keys, the components and models
+        // whose elements are in it answer, and not the window's.
+        let inside = scope.map(|scope| answering_within(view, focus, scope));
+        let keyed = self.runtime.keyed_along(self.root, view, focus);
+        let keyed = keyed
+            .into_iter()
+            .filter(|(to, _)| inside.as_ref().is_none_or(|inside| inside.contains(to)));
+        for (to, keyed) in keyed {
             let reached = match keyed.make {
                 ErasedMake::Whole(command) => {
                     let keys = if keyed.keys == command.attributes().shortcuts {
@@ -418,8 +596,19 @@ impl<P: Platform> WindowHost<P> {
                 reachable.push(Reachable { keys: written(keyed.keys), reached });
             }
         }
+        let dialog = scope.is_some_and(|scope| self.surfaces.is_dialog(scope));
         for (own, id) in Own::ALL {
-            reachable.push(Reachable { keys: keymap.style_keys(id), reached: Reached::Own(own) });
+            // Undo, Redo and Quit act on the window, which a modal dialog
+            // or a menu keeps the keys from; the palette and the
+            // shortcuts window list what the keys reach in a dialog.
+            let reaches = match own {
+                Own::Palette | Own::ShowShortcuts => scope.is_none() || dialog,
+                Own::Undo | Own::Redo | Own::Quit => scope.is_none(),
+            };
+            if reaches {
+                reachable
+                    .push(Reachable { keys: keymap.style_keys(id), reached: Reached::Own(own) });
+            }
         }
         reachable
     }
@@ -452,9 +641,7 @@ impl<P: Platform> WindowHost<P> {
                     self.runtime.state_at(to, &*command).unwrap_or_else(CommandState::available)
                 };
                 if !self.refused(&state) {
-                    self.runtime.send(to, command, Origin::Person);
-                    let ran = self.runtime.run_batch();
-                    self.show_view(ran);
+                    self.send_to(to, command);
                 }
             }
             Reached::Own(Own::Undo) => self.replay(false),
@@ -562,7 +749,15 @@ impl<P: Platform> WindowHost<P> {
     /// the element that took the place of one that went; then on each
     /// element `cx.focus` named, the last one asked winning.
     pub(super) fn place_focus(&mut self, first: bool) {
-        if first {
+        let in_surface = self
+            .tree
+            .focus()
+            .is_some_and(|path| path.first().is_some_and(|layer| *layer >= super::surfaces::FIRST));
+        if first && in_surface {
+            // A dialog open as the window first shows took its own initial
+            // focus (`focus_dialog`), which the window's first stop must
+            // not override.
+        } else if first {
             self.tree.focus_first();
         } else {
             self.tree.refocus();
@@ -646,7 +841,7 @@ pub(super) fn is_modifier(key: &Key) -> bool {
 }
 
 /// The keys that reach `command`, whose own shortcuts are `own`.
-fn command_keys(
+pub(super) fn command_keys(
     keymap: &Keymap,
     command: &dyn AnyCommand,
     own: &[&'static str],
@@ -670,6 +865,30 @@ fn held_by(node: &Node, path: &[usize], into: &mut Vec<(Vec<usize>, Act)>) {
     for act in own.into_iter().chain(&node.offers) {
         into.push((path.to_vec(), act.clone()));
     }
+}
+
+/// The components and the models that answer to keys from the elements
+/// on the focus path `focus` within the root's child `scope` of `view`.
+fn answering_within(view: &Node, focus: &[usize], scope: usize) -> Vec<Address> {
+    let mut found = Vec::new();
+    if focus.first() != Some(&scope) {
+        return found;
+    }
+    let mut node = view;
+    for (depth, &index) in focus.iter().enumerate() {
+        let Some(child) = node.children.get(index) else { break };
+        if depth > 0
+            && let Kind::Part(part) = &node.kind
+        {
+            found.push(Address::Instance(part.id));
+        }
+        node = child;
+        found.extend(node.models.iter().map(|route| Address::Model(route.id)));
+    }
+    if let Kind::Part(part) = &node.kind {
+        found.push(Address::Instance(part.id));
+    }
+    found
 }
 
 /// The commands held in `node`'s subtree, at `path`, that is shown, in
@@ -700,8 +919,25 @@ fn shown(tree: &WindowTree, path: &[usize]) -> bool {
 }
 
 /// The node at `path` under `node`.
-fn node_at<'a>(node: &'a Node, path: &[usize]) -> Option<&'a Node> {
+pub(super) fn node_at<'a>(node: &'a Node, path: &[usize]) -> Option<&'a Node> {
     path.iter().try_fold(node, |node, &index| node.children.get(index).map(|child| &**child))
+}
+
+/// The component whose view holds the element at `path` of `node`, the
+/// window's view of `root`.
+pub(super) fn owner_at(node: &Node, root: InstanceId, path: &[usize]) -> InstanceId {
+    let mut owner = root;
+    let mut node = node;
+    for &index in path {
+        if let Kind::Part(part) = &node.kind {
+            owner = part.id;
+        }
+        match node.children.get(index) {
+            Some(child) => node = child,
+            None => break,
+        }
+    }
+    owner
 }
 
 /// The path, under `node` at `path`, of the element named `name` in the

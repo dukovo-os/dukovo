@@ -40,6 +40,7 @@ pub mod global_shortcuts;
 pub mod headless;
 pub mod keys;
 mod ledger;
+pub mod placement;
 pub mod present;
 pub mod text_input;
 pub mod wayland;
@@ -56,6 +57,7 @@ pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
+pub use placement::{Area, Edge, Placement};
 pub use present::{Canvas, Commit, Held, Presenter};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
@@ -127,6 +129,49 @@ pub struct WindowOptions {
     pub size: Size,
     /// The least size its content can be laid out in, if it has one.
     pub min_size: Option<Size>,
+    /// What kind of window it is.
+    pub role: Role,
+}
+
+/// What kind of window a window is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    /// A window of its own, which the person moves and sizes.
+    #[default]
+    Toplevel,
+    /// A surface placed against another of the app's windows, its
+    /// parent: a menu, a popover, a list a control opened, a tooltip.
+    /// Its size is its placement's, and the window server says where it
+    /// went ([`Event::Placed`]) and when it is to go away
+    /// ([`Event::Dismissed`]). It is drawn on its parent's frame clock:
+    /// windowd times only windows of their own.
+    Popup {
+        /// The window it is placed against: a toplevel, a dialog, or the
+        /// popup of the menu a submenu is of.
+        parent: WindowId,
+        /// Where it goes.
+        placement: Placement,
+        /// Whether it takes the keyboard and the pointer from the press
+        /// or key that opened it until it is dismissed, which a press in
+        /// another program does. A popup with no grab never has the
+        /// keyboard, and the pointer only as `pointer` says.
+        grab: bool,
+        /// Whether a popup with no grab takes the pointer while the
+        /// pointer is over it, as a hover card the person moves into to
+        /// use its controls does. One that does not, a tooltip, has the
+        /// pointer go through it to what is under it. A popup that grabs
+        /// takes the pointer whatever this says.
+        pointer: bool,
+    },
+    /// A window of its own that belongs to another, its parent: the
+    /// window server keeps it above the parent and, when it is `modal`,
+    /// keeps the person from the parent until it closes.
+    Dialog {
+        /// The window it belongs to.
+        parent: WindowId,
+        /// Whether the parent takes no input while it is open.
+        modal: bool,
+    },
 }
 
 /// How the window server has a window be, beside its size.
@@ -386,6 +431,22 @@ pub enum Event {
     },
     /// The person asked to close the window.
     Close(WindowId),
+    /// The window server placed the popup at `rect`, in its parent's
+    /// points: where it is, which its placement may not have said once
+    /// the screen's edge flipped or slid it. It comes before the
+    /// configure that sizes the popup, and again when the popup moves.
+    Placed {
+        /// The popup.
+        window: WindowId,
+        /// Where it is against its parent.
+        rect: Area,
+    },
+    /// The window server took the popup's grab away, as a press in
+    /// another program does: the app closes it.
+    Dismissed {
+        /// The popup.
+        window: WindowId,
+    },
     /// A key, for the window with the keyboard.
     Key(KeyEvent),
     /// The window has the keyboard, or lost it.
@@ -587,12 +648,34 @@ pub trait Platform {
         Err(PlatformError::Lacks("a request for a window's size"))
     }
 
+    /// Has the popup `window` placed as `placement` says, against the
+    /// parent it was opened with: [`Event::Placed`] says where it went,
+    /// and a configure follows when its size changed.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open popup, the window server is gone,
+    /// or it cannot move a popup.
+    fn reposition(
+        &mut self,
+        _window: WindowId,
+        _placement: &Placement,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a popup's new place"))
+    }
+
     /// Has the pointer show as `shape` while it is over the window.
     ///
     /// # Errors
     ///
     /// When the window is not open.
     fn set_cursor(&mut self, window: WindowId, shape: CursorShape) -> Result<(), PlatformError>;
+
+    /// The size of the screen the app's windows show on, in points, if
+    /// the platform knows it: no popup is larger.
+    fn screen(&self) -> Option<Size> {
+        None
+    }
 
     /// Hands over the window's next frame, drawn for the window's last
     /// configure. Returns whether it was taken: with no buffer free, it

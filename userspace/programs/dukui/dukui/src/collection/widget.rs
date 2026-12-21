@@ -26,7 +26,7 @@ use crate::layout::{
 use crate::render::Painter;
 use crate::standard::Standard;
 use crate::widget::{
-    AccessCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 use super::entries::{Entries, Entry};
@@ -412,7 +412,13 @@ impl ListWidget {
             .map(Entry::Header)
             .chain(self.cursor)
             .filter_map(|entry| self.entries.index_of(entry));
-        for at in extra {
+        // The row being renamed keeps its place among the rows described,
+        // wherever the reader's cursor goes, so its field and draft stay.
+        let renamed = self
+            .renamed_key()
+            .and_then(|key| self.find_key(&EntryKey::Item(key.clone())))
+            .and_then(|entry| self.entries.index_of(entry));
+        for at in extra.chain(renamed) {
             if let Err(place) = wanted.binary_search(&at) {
                 wanted.insert(place, at);
             }
@@ -709,7 +715,7 @@ pub(crate) enum EntryKey {
     Header(ElementKey),
 }
 
-impl Widget for ListWidget {
+impl AnyWidget for ListWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<ListKind>() {
@@ -804,12 +810,16 @@ impl Widget for ListWidget {
         }
     }
 
-    /// Rename, for the keyboard's row of a list that renames its rows.
+    /// Rename, for the keyboard's row of a list that renames its rows, and
+    /// Zoom Out, for a list that zooms out to its sections.
     fn standards(&self) -> Vec<(Standard, CommandState)> {
+        let mut offered = Vec::new();
         if self.renames_cursor() {
-            vec![(Standard::Rename, CommandState::available())]
-        } else {
-            Vec::new()
+            offered.push((Standard::Rename, CommandState::available()));
         }
+        if self.zooms_out() {
+            offered.push((Standard::ZoomOut, CommandState::available()));
+        }
+        offered
     }
 }

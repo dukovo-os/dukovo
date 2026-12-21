@@ -6,7 +6,7 @@
 //!
 //! [`compare`] and [`SortKey`] order text by the person's language, through
 //! ICU4X's collator: "ä" sorts with "a" in German and after "z" in Swedish,
-//! and "10" sorts as the letters it is made of. [`fold`] is what
+//! and "10" sorts as the letters it is made of. `fold` is what
 //! `text::contains` matches by: composed, case folded, and accents dropped
 //! except where the language counts a letter with a mark as a letter of
 //! its own.

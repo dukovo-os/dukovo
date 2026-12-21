@@ -94,7 +94,7 @@ pub fn lint(ctx: &Ctx) -> Result<()> {
     cmd.args(["--all-targets", "--", "-D", "warnings"]);
     process::run(ctx, &mut cmd)?;
     for (package, feature) in userspace::TEST_FEATURES {
-        step(&format!("Running Clippy on {package} with the feature {feature}"));
+        step(&format!("Running Clippy on {package} with the features {feature}"));
         let mut cmd = userspace::host_cargo_of(ctx, "clippy", &[package])?;
         cmd.args(["--all-targets", "--features", feature, "--", "-D", "warnings"]);
         process::run(ctx, &mut cmd)?;

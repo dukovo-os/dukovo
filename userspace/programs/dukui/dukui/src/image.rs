@@ -2,28 +2,94 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Pictures (section 22.5): decoded pixels and the color profile they
-//! keep, and the `ImageSource` that `image(source, description)` and
-//! [`decorative`] take. Of the sources only a picture the app holds is
-//! here; a picture in the bundle, a file the person chose and a picture
-//! on the web come with the decoders and the image cache.
+//! keep, the `ImageSource` that `image(source, description)` and
+//! [`decorative`] take, and the app's decoding and cache of pictures.
+//!
+//! A source the app holds is drawn as it is. Every other source is read
+//! and decoded on the CPU pool at the size it is shown, kept in the app's
+//! one cache, and its waiting widgets laid out again once it arrives. A
+//! file the person chose comes with Files (Phase 26) and a picture on the
+//! web with Phase 27, through the loading seam here.
 
-pub use dukui_render::image::{Alpha, Image, ImageError, Profile};
+use std::fmt;
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub use dukui_render::image::{Alpha, Image, ImageError, ImageKind, PixelFormat, Profile};
+pub(crate) use dukui_render::image::{Frame, Frames, Header, Limits, Plays, probe};
 
 use crate::controls::Picture;
+use crate::{Reason, Text};
 
-/// Where a picture comes from.
+mod animation;
+mod pictures;
+
+pub(crate) use animation::{Animation, Play};
+pub(crate) use pictures::{DEFAULT_BUDGET, Failure, Lookup, Nearness, Pictures, Shown};
+
+/// Where a picture comes from. Two sources are equal when they name the
+/// same picture: the same held pixels, or the same name.
 #[derive(Clone, Debug)]
-pub struct ImageSource(Image);
+pub struct ImageSource(Source);
+
+#[derive(Clone, Debug)]
+pub(crate) enum Source {
+    /// Pixels the app holds.
+    Held(Image),
+    /// A picture in the app bundle's `images` folder, by its name.
+    Asset(Arc<str>),
+    /// A picture another part of DukUI reads, such as a file the person
+    /// chose.
+    #[expect(dead_code, reason = "the seam 5a's `FileRef` plugs into, a row of docs/deferred.md")]
+    Loaded(Rc<dyn Load>),
+}
+
+/// The loading seam: how DukUI reads a source that is neither held nor
+/// in the bundle.
+pub(crate) trait Load: fmt::Debug {
+    /// What the source names, which equal sources share.
+    fn key(&self) -> &str;
+
+    /// Reads the picture's file, on a pool thread.
+    fn reader(&self) -> Box<dyn FnOnce() -> Result<Vec<u8>, Failure> + Send>;
+}
 
 impl ImageSource {
     /// A picture the app holds, drawn at the size its element has.
     #[must_use]
     pub fn held(image: Image) -> ImageSource {
-        ImageSource(image)
+        ImageSource(Source::Held(image))
     }
 
-    pub(crate) fn image(&self) -> &Image {
+    /// The picture `name` in the app bundle's `images` folder: a file name,
+    /// or a name without its extension, which finds the file with the
+    /// first of SVG, PNG, WebP, JPEG and GIF's extensions.
+    #[must_use]
+    pub fn asset(name: &str) -> ImageSource {
+        ImageSource(Source::Asset(name.into()))
+    }
+
+    pub(crate) fn source(&self) -> &Source {
         &self.0
+    }
+
+    /// The pixels of a held picture.
+    pub(crate) fn held_image(&self) -> Option<&Image> {
+        match &self.0 {
+            Source::Held(image) => Some(image),
+            Source::Asset(_) | Source::Loaded(_) => None,
+        }
+    }
+}
+
+impl PartialEq for ImageSource {
+    fn eq(&self, other: &ImageSource) -> bool {
+        match (&self.0, &other.0) {
+            (Source::Held(a), Source::Held(b)) => a.is_clone_of(b),
+            (Source::Asset(a), Source::Asset(b)) => a == b,
+            (Source::Loaded(a), Source::Loaded(b)) => a.key() == b.key(),
+            _ => false,
+        }
     }
 }
 
@@ -37,6 +103,66 @@ impl From<Image> for ImageSource {
 /// picture that carries meaning is `image(source, description)`: there is
 /// no third way to make one.
 #[must_use]
-pub fn decorative(source: impl Into<ImageSource>) -> Picture {
+pub fn decorative<C>(source: impl Into<ImageSource>) -> Picture<C> {
     Picture::decorative(source.into())
+}
+
+impl Reason for ImageError {
+    fn reason(&self) -> Text {
+        Text::message(match self {
+            ImageError::Empty | ImageError::Length { .. } => "dukui-image-invalid",
+            ImageError::Unknown => "dukui-image-unknown",
+            ImageError::ExtraCodecs => "dukui-image-extra-codecs",
+            ImageError::Damaged => "dukui-image-damaged",
+            ImageError::TooLarge => "dukui-image-too-large",
+            // A kind added later reads as a damaged file until it has words.
+            _ => "dukui-image-damaged",
+        })
+    }
+}
+
+/// Why a picture is not shown, which `.failed(..)` gets and
+/// [`retry_button`] loads again.
+#[derive(Clone, Debug)]
+pub struct ImageFailure {
+    source: ImageSource,
+    failure: Failure,
+}
+
+impl ImageFailure {
+    pub(crate) fn new(source: ImageSource, failure: Failure) -> ImageFailure {
+        ImageFailure { source, failure }
+    }
+
+    /// The picture that failed.
+    #[must_use]
+    pub fn source(&self) -> &ImageSource {
+        &self.source
+    }
+
+    /// What is wrong with the file, where it was read and does not
+    /// decode; `None` where there is no file or it could not be read.
+    #[must_use]
+    pub fn error(&self) -> Option<ImageError> {
+        match self.failure {
+            Failure::Image(error) => Some(error),
+            Failure::Missing | Failure::Unreadable => None,
+        }
+    }
+}
+
+impl Reason for ImageFailure {
+    fn reason(&self) -> Text {
+        match self.failure {
+            Failure::Missing => Text::message("dukui-image-missing"),
+            Failure::Unreadable => Text::message("dukui-image-unreadable"),
+            Failure::Image(error) => error.reason(),
+        }
+    }
+}
+
+/// A button that loads the picture of `failure` again, for the element
+/// `.failed(..)` gives; the reason is its tooltip.
+pub fn retry_button<C>(failure: &ImageFailure) -> crate::Element<C> {
+    crate::controls::retry_button(failure)
 }

@@ -361,3 +361,66 @@ dukui-list-marks-matches =
 # sections as a list of links.
 
 dukui-list-index = Sections
+
+# Dialogs and the undo bar (sections 20.3 and 17.4): DukUI's own Cancel,
+# the task dialog's details, and the bar at a window's foot.
+
+dukui-dialog-cancel = Cancel
+dukui-dialog-show-details = Show details
+dukui-dialog-hide-details = Hide details
+dukui-bar-undo = Undo
+
+# Menus (section 20.1): the standard menus' titles, the Find submenu, and
+# the reason of a standard item that nothing in the window handles.
+
+dukui-menu-file = File
+    .access-key = F
+dukui-menu-edit = Edit
+    .access-key = E
+dukui-menu-view = View
+    .access-key = V
+dukui-menu-format = Format
+    .access-key = o
+dukui-menu-window = Window
+    .access-key = W
+dukui-menu-help = Help
+    .access-key = H
+dukui-menu-find = Find
+dukui-menu-unhandled = Nothing here handles this now.
+dukui-menu-show-details = Show Details
+
+# Meters (section 12): what the screen reader says after a meter's value
+# outside the middle of its range, and what its color means.
+
+dukui-meter-low = { $value }, low
+dukui-meter-high = { $value }, high
+dukui-meter-good = Good
+dukui-meter-fair = Could be better
+dukui-meter-poor = Needs attention
+
+# Avatars (section 12): where a person is, which the screen reader says
+# after their name.
+
+dukui-presence-online = Online
+dukui-presence-away = Away
+dukui-presence-busy = Busy
+dukui-presence-offline = Offline
+
+# What the screen reader finds in place of content that is loading
+# (`.placeholder_while`, section 12).
+
+dukui-loading = Loading
+
+# Pictures (section 22.5): why one is not shown, and what an animated one says.
+dukui-image-missing = The picture was not found.
+dukui-image-unreadable = The picture's file could not be read.
+dukui-image-invalid = The picture's size or pixels are not valid.
+dukui-image-unknown = The file is not a picture in a format this system reads.
+dukui-image-extra-codecs = The picture's format needs the extra codecs, which are not installed.
+dukui-image-damaged = The picture's file is damaged.
+dukui-image-too-large = The picture is larger than pictures may be.
+dukui-image-retry = Try Again
+dukui-image-play = Play
+dukui-image-pause = Pause
+dukui-image-playing = Playing
+dukui-image-paused = Paused

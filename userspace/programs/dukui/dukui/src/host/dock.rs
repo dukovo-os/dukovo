@@ -1,0 +1,284 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the window shows at its foot and in a dialog of its own that its
+//! widgets did not ask for: the bar `cx.offer_undo` and `cx.show_note`
+//! show (`bar.rs`), and the question DukUI asks before a command marked
+//! `confirm` runs (section 20.3 of the design).
+//!
+//! Both live in one element, the dock, in the root stack's place for an
+//! overlay (`palette::frame`), so neither moves a widget of the app's.
+//!
+//! The bar goes when its time ends (`system::accessibility().timeout(..)`
+//! of the bar's five seconds; it starts again while the pointer or the
+//! focus is in the bar),
+//! when another is shown, and when the person does something that records
+//! or undoes a step. The bar is a region, one stop of F6's round (`region_f6`). A command that
+//! is `confirm` is held when a control sends it; yes sends it again as it
+//! was, no drops it. When a bar or a question looks wrong, compare
+//! `Dock` with what `frame` stacks.
+
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::Duration;
+
+use dukui_platform::Platform;
+
+use super::WindowHost;
+use crate::Origin;
+use crate::access::Politeness;
+use crate::bar::{self, BASE, BarAsk};
+use crate::command::{AnyCommand, label_message};
+use crate::dialog::{self, Open, Press};
+use crate::element::{Element, Node};
+use crate::ids::{Address, StepId};
+use crate::text::Text;
+
+/// The root stack's child the dock fills.
+const SLOT: usize = 1;
+
+/// What the dock holds.
+#[derive(Default)]
+pub(super) struct Dock {
+    bar: Option<Shown>,
+    /// The questions asked, the first showing; a command held while one
+    /// is open waits its turn.
+    confirm: VecDeque<Asked>,
+    /// Where the focus was when F6 moved it into the bar.
+    back: Option<Option<Vec<usize>>>,
+}
+
+/// The bar that shows.
+struct Shown {
+    text: Text,
+    undo: bool,
+    /// The step its Undo undoes.
+    step: Option<StepId>,
+    command: Option<(Address, Box<dyn AnyCommand>)>,
+    /// When it goes, on the app's clock, from when the window opened.
+    expires: Duration,
+}
+
+/// A command waiting for the person's answer.
+struct Asked {
+    open: Open,
+    held: Held,
+}
+
+/// What was sent, to send again on yes: the command and where it goes,
+/// settled when it was asked, since the element that sent it, a menu's
+/// item as often as not, may be gone by the answer.
+pub(super) struct Held {
+    pub(super) to: Address,
+    pub(super) command: Box<dyn AnyCommand>,
+}
+
+impl<P: Platform> WindowHost<P> {
+    /// The dock for the root stack, when there is a bar or a question.
+    pub(super) fn dock_node(&self) -> Option<Rc<Node>> {
+        if self.dock.bar.is_none() && self.dock.confirm.is_empty() {
+            return None;
+        }
+        let bar: Element<()> = match &self.dock.bar {
+            Some(shown) => {
+                let label = if shown.undo {
+                    Some(Text::message("dukui-bar-undo"))
+                } else {
+                    shown.command.as_ref().map(|(_, command)| label_message(&**command))
+                };
+                bar::bar(shown.text.clone(), label.map(|label| (label, Press::Bar)))
+            }
+            None => Element::empty(),
+        };
+        let question =
+            dialog::hosting::<()>(None, self.dock.confirm.front().map(|asked| asked.open.clone()));
+        Some(bar::dock(bar, question).node)
+    }
+
+    /// Shows the bar the batch asked for, and takes the bar down when the
+    /// person's command recorded a step of its own. Returns whether the
+    /// dock changed, which the view must show.
+    pub(super) fn take_bar(&mut self) -> bool {
+        let recorded = self.runtime.recorded_step(self.root);
+        let ask = self.runtime.take_bar(self.root);
+        match ask {
+            Some(ask) => {
+                self.show_bar(ask);
+                true
+            }
+            None if recorded && self.dock.bar.is_some() => {
+                self.dock.bar = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn show_bar(&mut self, ask: BarAsk) {
+        let BarAsk { text, undo, step, command } = ask;
+        let now = self.app_now();
+        let words = self.tree.env().text(&text);
+        self.tree.say(words, Politeness::Polite);
+        let expires = now + crate::system::accessibility().timeout(BASE);
+        self.dock.bar = Some(Shown { text, undo, step, command, expires });
+        self.dock.back = None;
+    }
+
+    /// What the bar shows, as a test reads it: the message, whether it
+    /// offers Undo, and its button's label.
+    #[cfg(feature = "testing")]
+    pub(crate) fn shown_bar(&self) -> Option<(String, bool, Option<String>)> {
+        let shown = self.dock.bar.as_ref()?;
+        let env = self.tree.env();
+        let button = if shown.undo {
+            Some(env.text(&Text::message("dukui-bar-undo")))
+        } else {
+            shown.command.as_ref().map(|(_, command)| env.label(&**command))
+        };
+        Some((env.text(&shown.text), shown.undo, button))
+    }
+
+    /// Whether the pointer or the focus is in the bar.
+    fn bar_held(&self) -> bool {
+        let bar = [SLOT, 0];
+        self.pointer.hovered.iter().any(|path| path.starts_with(&bar))
+            || self.tree.focus().is_some_and(|path| path.starts_with(&bar))
+    }
+
+    /// The app's clock, from when the window opened.
+    fn app_now(&mut self) -> Duration {
+        self.runtime.time().since(self.started)
+    }
+
+    /// How long until the bar goes, unless it is held.
+    pub(super) fn bar_left(&mut self) -> Option<Duration> {
+        let expires = self.dock.bar.as_ref()?.expires;
+        Some(expires.saturating_sub(self.app_now()))
+    }
+
+    /// Takes the bar down once its time is over; while the pointer or the
+    /// focus is in it, its time starts again.
+    pub(super) fn retire_bar(&mut self) {
+        let held = self.bar_held();
+        let now = self.app_now();
+        let Some(shown) = &mut self.dock.bar else { return };
+        if held {
+            shown.expires = now + crate::system::accessibility().timeout(BASE);
+            return;
+        }
+        if shown.expires > now {
+            return;
+        }
+        self.dock.bar = None;
+        self.shown_again();
+    }
+
+    /// The person pressed the bar's button: Undo runs the step Ctrl+Z
+    /// would, and a note's button sends its command.
+    pub(super) fn press_bar(&mut self) {
+        let Some(shown) = self.dock.bar.take() else { return };
+        self.shown_again();
+        if shown.undo {
+            // Another step may have come since, which the bar did not offer.
+            if shown.step.is_some() && shown.step == self.runtime.next_undo(self.root) {
+                self.replay(false);
+            }
+        } else if let Some((to, command)) = shown.command {
+            self.send_to(to, command);
+        }
+    }
+
+    /// F6: the focus goes round the window's regions (`AnyWidget::region`:
+    /// the bar at the foot, later a split's panes) and the app's own place between
+    /// them, which it goes back to where it was; Shift+F6 goes the other
+    /// way. Returns whether the window has a region to go to.
+    pub(super) fn region_f6(&mut self, back: bool) -> bool {
+        let regions = self.tree.regions();
+        if regions.is_empty() {
+            return false;
+        }
+        // The app's own place is the first stop of the round.
+        let held = self.tree.focus().map(<[usize]>::to_vec);
+        let at = held.as_deref().and_then(|focus| {
+            regions.iter().rposition(|(whole, _)| focus.starts_with(whole)).map(|at| at + 1)
+        });
+        let count = regions.len() + 1;
+        let here = at.unwrap_or(0);
+        let next = if back { (here + count - 1) % count } else { (here + 1) % count };
+        if here == 0 {
+            self.dock.back = Some(held);
+        }
+        if next == 0 {
+            match self.dock.back.take() {
+                Some(Some(path)) if self.tree.node(&path).is_some() => {
+                    self.tree.set_focus(Some(path));
+                }
+                _ => {
+                    self.tree.focus_first();
+                }
+            }
+        } else {
+            self.tree.set_focus(Some(regions[next - 1].1.clone()));
+        }
+        self.tree.show_ring(true);
+        true
+    }
+
+    /// Sends `command` to `to` as the person's own, a command marked
+    /// `confirm` after the person says yes: the one place a command that
+    /// has no control sends from, so none is run unasked.
+    pub(super) fn send_to(&mut self, to: Address, command: Box<dyn AnyCommand>) {
+        if command.attributes().confirm {
+            let held = Held { to, command: command.clone_command() };
+            self.ask_confirm(held, &*command);
+            return;
+        }
+        self.send_to_confirmed(to, command);
+    }
+
+    /// Sends `command` to `to` as the person's own and runs the batch.
+    fn send_to_confirmed(&mut self, to: Address, command: Box<dyn AnyCommand>) {
+        self.runtime.send(to, command, Origin::Person);
+        let ran = self.runtime.run_batch();
+        self.show_view(ran);
+    }
+
+    /// Holds `held`, a command marked `confirm`, and asks the person
+    /// about it with its message's `.confirm` attribute. One question
+    /// shows at a time: one asked while another is open waits for the
+    /// answer to that.
+    pub(super) fn ask_confirm(&mut self, held: Held, command: &dyn AnyCommand) {
+        let env = self.tree.env();
+        let question = match env.command_attribute(command, "confirm") {
+            Some(words) => Text::data(&words),
+            None => label_message(command),
+        };
+        let asked = Asked { open: dialog::confirm_open(question, command), held };
+        self.dock.confirm.push_back(asked);
+        if self.dock.confirm.len() > 1 {
+            crate::log::debug(format_args!(
+                "{} asks for a confirmation while another question is open; it waits",
+                command.id()
+            ));
+            return;
+        }
+        self.shown_again();
+    }
+
+    /// The person answered the question: yes sends the held command as it
+    /// was, no drops it. The next question waiting shows after.
+    pub(super) fn answer_confirm(&mut self, yes: bool) {
+        let Some(asked) = self.dock.confirm.pop_front() else { return };
+        self.shown_again();
+        if !yes {
+            return;
+        }
+        self.send_to_confirmed(asked.held.to, asked.held.command);
+    }
+
+    /// Shows the stack again with the dock as it is, and lays it out.
+    fn shown_again(&mut self) {
+        self.reshow();
+        self.lay_out();
+    }
+}

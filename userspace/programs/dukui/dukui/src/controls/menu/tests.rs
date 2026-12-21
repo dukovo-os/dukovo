@@ -1,0 +1,525 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Menus driven as a person drives them: a window with a menu bar, a
+//! text field and a row with a context menu, whose menus are opened by
+//! the pointer and by keys, and whose items are run, grayed, searched by
+//! letters and read back through the screen reader's nodes. The golden
+//! images are in `golden`.
+
+use std::cell::RefCell;
+
+use crate::access::Role;
+use crate::element::{Element, IntoElement};
+use crate::testing::TestApp;
+use crate::{
+    Attributes, CommandArg, CommandState, Commands, Component, Cx, Standard, Text, col, menu,
+    text_field,
+};
+use crate::{button, menu_bar};
+
+#[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
+pub(super) enum Order {
+    Title,
+    Date,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum NoteCommand {
+    Pin(bool),
+    Sort(Order),
+    MoveTo(u32),
+    EmptyTrash,
+    Archive,
+    Name(String),
+    Cut,
+    Share,
+}
+
+impl Commands for NoteCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            NoteCommand::Pin(_) => "note.pin",
+            NoteCommand::Sort(_) => "note.sort",
+            NoteCommand::MoveTo(_) => "note.move-to",
+            NoteCommand::EmptyTrash => "note.empty-trash",
+            NoteCommand::Archive => "note.archive",
+            NoteCommand::Name(_) => "note.name",
+            NoteCommand::Cut => "note.cut",
+            NoteCommand::Share => "note.share",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            NoteCommand::Cut => Attributes::new().standard("edit.cut"),
+            _ => Attributes::new(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(match self {
+            NoteCommand::Pin(_) => Text::message_in("note-pin", "note-pin = Pin\n"),
+            NoteCommand::Sort(_) => Text::message_in("note-sort", "note-sort = Sort\n"),
+            NoteCommand::MoveTo(1) => Text::verbatim("Folder One"),
+            NoteCommand::MoveTo(_) => Text::verbatim("Folder Two"),
+            NoteCommand::EmptyTrash => {
+                Text::message_in("note-empty-trash", "note-empty-trash = Empty Trash\n")
+            }
+            NoteCommand::Archive => Text::message_in("note-archive", "note-archive = Archive\n"),
+            NoteCommand::Name(_) => Text::verbatim("Name"),
+            NoteCommand::Cut => Text::message_in("note-cut", "note-cut = Cut Note\n"),
+            NoteCommand::Share => Text::message_in(
+                "note-share",
+                "note-share = Share\n    .tooltip = Share the note with the team\n",
+            ),
+        })
+    }
+}
+
+impl crate::SetsValue<String> for NoteCommand {
+    fn with_value(self, value: String) -> NoteCommand {
+        match self {
+            NoteCommand::Name(_) => NoteCommand::Name(value),
+            other => panic!("{other:?} has no value field"),
+        }
+    }
+}
+
+thread_local! {
+    /// The commands the window ran, in order.
+    static RAN: RefCell<Vec<NoteCommand>> = const { RefCell::new(Vec::new()) };
+    /// How many times the folders' method was called.
+    static BUILT: RefCell<usize> = const { RefCell::new(0) };
+}
+
+pub(super) fn ran() -> Vec<NoteCommand> {
+    RAN.with_borrow(Clone::clone)
+}
+
+fn built() -> usize {
+    BUILT.with_borrow(|built| *built)
+}
+
+pub(super) struct Notes {
+    pub(super) pinned: bool,
+    pub(super) order: Order,
+    pub(super) name: String,
+    /// Whether the trash cannot be emptied.
+    pub(super) locked: bool,
+}
+
+impl Notes {
+    #[allow(clippy::unused_self)]
+    fn folders(&self) -> menu::Menu<NoteCommand> {
+        BUILT.with_borrow_mut(|built| *built += 1);
+        crate::menu![
+            Text::verbatim("Folders"),
+            menu::item(NoteCommand::MoveTo(1)),
+            menu::item(NoteCommand::MoveTo(2)),
+        ]
+    }
+
+    #[allow(clippy::unused_self)]
+    fn row_menu(&self) -> menu::ContextMenu<NoteCommand> {
+        crate::context_menu![menu::item(NoteCommand::Archive), menu::item(Standard::Copy)]
+    }
+}
+
+impl Component for Notes {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let bar = menu_bar![
+            crate::menu![
+                Text::message_in("menu-note", "menu-note = Note\n"),
+                menu::check_item(self.pinned, NoteCommand::Pin),
+                crate::submenu![
+                    Text::message_in("menu-sort", "menu-sort = Sort By\n"),
+                    menu::radio_items(self.order, NoteCommand::Sort)
+                ],
+                menu::submenu(Text::verbatim("Move To"), Notes::folders),
+                menu::separator(),
+                menu::item(NoteCommand::EmptyTrash),
+                None::<menu::Entry<NoteCommand>>
+            ],
+            menu::edit![menu::item(NoteCommand::Cut)],
+        ];
+        col![
+            bar,
+            text_field(&self.name, NoteCommand::Name),
+            button(NoteCommand::Archive).context_menu(Notes::row_menu),
+            crate::prelude::split_button(
+                NoteCommand::Share,
+                crate::menu![Text::verbatim("More"), menu::item(NoteCommand::Archive)]
+            )
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Notes>) {
+        RAN.with_borrow_mut(|ran| ran.push(command.clone()));
+        match command {
+            NoteCommand::Pin(pinned) => self.pinned = pinned,
+            NoteCommand::Sort(order) => self.order = order,
+            NoteCommand::Name(name) => self.name = name,
+            _ => {}
+        }
+    }
+
+    fn command_state(&self, command: &NoteCommand) -> CommandState {
+        match command {
+            NoteCommand::EmptyTrash if self.locked => {
+                CommandState::unavailable(Text::verbatim("The trash is locked"))
+            }
+            _ => CommandState::available(),
+        }
+    }
+}
+
+pub(super) fn app_with(locked: bool) -> TestApp {
+    RAN.with_borrow_mut(Vec::clear);
+    BUILT.with_borrow_mut(|built| *built = 0);
+    TestApp::showing(Notes { pinned: false, order: Order::Title, name: "Groceries".into(), locked })
+}
+
+fn app() -> TestApp {
+    app_with(false)
+}
+
+fn focused(app: &mut TestApp) -> Option<String> {
+    app.focused().map(|found| found.text())
+}
+
+#[test]
+fn a_press_on_a_title_opens_its_menu_below_it_and_an_item_runs_its_command() {
+    let mut app = app();
+    app.expect_none(Role::MenuItem, "Empty Trash");
+    app.click(Role::MenuItem, "Note");
+    let surfaces = app.surfaces();
+    assert_eq!(surfaces.len(), 1, "{surfaces:?}");
+    app.expect(Role::MenuItem, "Empty Trash");
+    app.click(Role::MenuItem, "Empty Trash");
+    assert_eq!(ran(), vec![NoteCommand::EmptyTrash]);
+    assert!(app.surfaces().is_empty(), "running an item closes the menu");
+    app.expect_none(Role::MenuItem, "Empty Trash");
+}
+
+#[test]
+fn a_check_item_shows_its_value_and_sends_the_other_one() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    assert!(!app.find(Role::CheckMenuItem, "Pin").is_checked());
+    app.click(Role::CheckMenuItem, "Pin");
+    assert_eq!(ran(), vec![NoteCommand::Pin(true)]);
+    app.click(Role::MenuItem, "Note");
+    assert!(app.find(Role::CheckMenuItem, "Pin").is_checked());
+}
+
+#[test]
+fn radio_items_show_the_choice_made_and_send_the_one_pressed() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.click(Role::MenuItem, "Sort By");
+    app.expect(Role::RadioMenuItem, "order-date");
+    assert!(app.find(Role::RadioMenuItem, "order-title").is_checked());
+    assert!(!app.find(Role::RadioMenuItem, "order-date").is_checked());
+    app.click(Role::RadioMenuItem, "order-date");
+    assert_eq!(ran(), vec![NoteCommand::Sort(Order::Date)]);
+    assert!(app.surfaces().is_empty(), "an item of a submenu closes every menu");
+}
+
+#[test]
+fn f10_opens_the_first_menu_and_the_arrows_move_among_the_menus_and_items() {
+    let mut app = app();
+    app.press("F10");
+    assert_eq!(app.surfaces().len(), 1);
+    app.expect(Role::MenuItem, "Empty Trash");
+    assert_eq!(focused(&mut app).as_deref(), Some("Pin"));
+    app.press("Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("Sort By"));
+    app.press("Right");
+    // Right on a submenu opens it and the keyboard goes into it.
+    assert_eq!(app.surfaces().len(), 2);
+    assert_eq!(focused(&mut app).as_deref(), Some("order-title"));
+    app.press("Left");
+    assert_eq!(app.surfaces().len(), 1, "Left closes the submenu alone");
+    assert_eq!(focused(&mut app).as_deref(), Some("Sort By"));
+    app.press("Right");
+    app.press("Escape");
+    app.press("Escape");
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn right_and_left_in_a_menu_go_to_the_menu_beside_it() {
+    let mut app = app();
+    app.press("F10");
+    app.press("Up");
+    // Up from the first item wraps to the last.
+    assert_eq!(focused(&mut app).as_deref(), Some("Empty Trash"));
+    app.press("Right");
+    assert_eq!(app.surfaces().len(), 1);
+    app.expect(Role::MenuItem, "Cut");
+    app.expect_none(Role::MenuItem, "Empty Trash");
+    app.press("Left");
+    app.expect(Role::MenuItem, "Empty Trash");
+}
+
+#[test]
+fn escape_closes_the_menu_and_the_focus_goes_back() {
+    let mut app = app();
+    app.press("Tab");
+    let before = focused(&mut app);
+    app.press("F10");
+    assert_eq!(app.surfaces().len(), 1);
+    app.press("Escape");
+    assert!(app.surfaces().is_empty());
+    assert_eq!(focused(&mut app), before);
+}
+
+#[test]
+fn enter_runs_the_item_with_the_keyboard() {
+    let mut app = app();
+    app.press("F10");
+    app.press("Enter");
+    assert_eq!(ran(), vec![NoteCommand::Pin(true)]);
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn alt_pressed_and_let_go_alone_opens_the_menu_bar() {
+    let mut app = app();
+    app.tap_alt();
+    assert_eq!(app.surfaces().len(), 1);
+    app.expect(Role::MenuItem, "Empty Trash");
+}
+
+#[test]
+fn alt_with_another_key_does_not_open_the_menu_bar() {
+    let mut app = app();
+    app.press("Alt+x");
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn typing_letters_moves_to_the_item_that_starts_with_them() {
+    let mut app = app();
+    app.press("F10");
+    app.type_text("e");
+    assert_eq!(focused(&mut app).as_deref(), Some("Empty Trash"));
+    app.type_text("m");
+    assert_eq!(focused(&mut app).as_deref(), Some("Empty Trash"));
+    app.type_text("x");
+    // No item starts with "emx": the place stays.
+    assert_eq!(focused(&mut app).as_deref(), Some("Empty Trash"));
+}
+
+#[test]
+fn the_same_letter_typed_again_goes_on_to_the_next_item_that_starts_with_it() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.press("Down");
+    app.press("Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("Move To"));
+    app.press("Right");
+    assert_eq!(focused(&mut app).as_deref(), Some("Folder One"));
+    app.type_text("f");
+    assert_eq!(focused(&mut app).as_deref(), Some("Folder Two"), "the next F, not the first");
+    app.type_text("f");
+    assert_eq!(focused(&mut app).as_deref(), Some("Folder One"), "round the end");
+}
+
+#[test]
+fn a_submenu_built_when_it_opens_is_not_built_before() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    assert_eq!(built(), 0, "opening the menu does not build its lazy submenu");
+    app.expect_none(Role::MenuItem, "Folder One");
+    app.click(Role::MenuItem, "Move To");
+    assert!(built() >= 1);
+    app.expect(Role::MenuItem, "Folder Two");
+    app.click(Role::MenuItem, "Folder One");
+    assert_eq!(ran(), vec![NoteCommand::MoveTo(1)]);
+}
+
+#[test]
+fn an_unavailable_item_is_grayed_with_its_reason_and_does_nothing() {
+    let mut app = app_with(true);
+    app.click(Role::MenuItem, "Note");
+    let item = app.find(Role::MenuItem, "Empty Trash");
+    assert!(!item.is_enabled());
+    assert_eq!(item.reason(), "The trash is locked", "the reader hears why it is grayed");
+    app.click(Role::MenuItem, "Empty Trash");
+    let said = app.announcements();
+    assert!(
+        said.iter().any(|said| said.text == "The trash is locked"),
+        "pressing it says the reason: {said:?}"
+    );
+    assert!(ran().is_empty());
+    assert_eq!(app.surfaces().len(), 1, "an item that cannot run leaves the menu open");
+}
+
+#[test]
+fn the_edit_menu_offers_what_the_focused_field_handles_and_select_all_runs_on_it() {
+    let mut app = app();
+    app.click(Role::TextField, "Name");
+    app.press("F10");
+    app.press("Right");
+    app.expect(Role::MenuItem, "Select All");
+    assert!(app.find(Role::MenuItem, "Select All").is_enabled());
+    assert!(!app.find(Role::MenuItem, "Copy").is_enabled(), "nothing is selected");
+    app.click(Role::MenuItem, "Select All");
+    assert!(app.surfaces().is_empty());
+    assert_eq!(focused(&mut app).as_deref(), Some("Name"), "the field has the focus again");
+    app.press("F10");
+    app.press("Right");
+    assert!(app.find(Role::MenuItem, "Copy").is_enabled(), "the field's text is selected now");
+}
+
+#[test]
+fn a_secondary_press_opens_the_elements_context_menu_and_a_standard_item_reaches_its_command() {
+    let mut app = app();
+    app.right_click(Role::Button, "Archive");
+    app.expect(Role::MenuItem, "Archive");
+    app.expect(Role::MenuItem, "Copy");
+    app.click(Role::MenuItem, "Archive");
+    assert_eq!(ran(), vec![NoteCommand::Archive]);
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn the_menu_key_and_shift_f10_open_the_context_menu_of_the_focused_element() {
+    for menu_key in [true, false] {
+        let mut app = app();
+        app.find(Role::Button, "Archive").perform(crate::access::Action::Focus);
+        if menu_key {
+            app.press_key(&dukui_platform::Key::Named(dukui_platform::Named::ContextMenu), 127);
+        } else {
+            app.press("Shift+F10");
+        }
+        app.expect(Role::MenuItem, "Copy");
+        app.press("Escape");
+        assert!(app.surfaces().is_empty(), "menu key: {menu_key}");
+    }
+}
+
+#[test]
+fn the_arrows_that_open_and_close_a_submenu_swap_in_a_right_to_left_window() {
+    let mut app = app();
+    app.set_direction(crate::testing::Direction::RightToLeft);
+    app.click(Role::MenuItem, "Note");
+    app.press("Down");
+    app.press("Left");
+    app.expect(Role::RadioMenuItem, "order-title");
+    app.press("Right");
+    app.expect_none(Role::RadioMenuItem, "order-title");
+}
+
+/// Where the one popup the window shows is, as `[left, top, right, bottom]`.
+fn popup_edges(app: &mut TestApp) -> [i32; 4] {
+    let surfaces = app.surfaces();
+    assert_eq!(surfaces.len(), 1, "{surfaces:?}");
+    let area = surfaces[0].1.expect("the window server placed it");
+    let (width, height) = (i32::try_from(area.width).unwrap(), i32::try_from(area.height).unwrap());
+    [area.x, area.y, area.x + width, area.y + height]
+}
+
+#[test]
+fn a_menu_opens_under_its_title_whichever_way_the_window_reads() {
+    for rtl in [false, true] {
+        for title in ["Note", "Edit"] {
+            let mut app = app();
+            if rtl {
+                app.set_direction(crate::testing::Direction::RightToLeft);
+            }
+            let [left, top, width, height] =
+                app.find(Role::MenuItem, title).place().expect("laid out");
+            app.click(Role::MenuItem, title);
+            let [popup_left, popup_top, popup_right, _] = popup_edges(&mut app);
+            assert_eq!(popup_top, top + height, "{title}, rtl {rtl}: under the title");
+            // The menu starts at the title's start edge and runs on from it.
+            let (at, title_edge) =
+                if rtl { (popup_right, left + width) } else { (popup_left, left) };
+            assert!(at.abs_diff(title_edge) <= 1, "{title}, rtl {rtl}: {at} for {title_edge}");
+        }
+    }
+}
+
+#[test]
+fn a_context_menu_opened_by_key_starts_at_the_elements_bottom_start_corner() {
+    for rtl in [false, true] {
+        let mut app = app();
+        if rtl {
+            app.set_direction(crate::testing::Direction::RightToLeft);
+        }
+        let [left, top, width, height] =
+            app.find(Role::Button, "Archive").place().expect("laid out");
+        app.find(Role::Button, "Archive").perform(crate::access::Action::Focus);
+        app.press("Shift+F10");
+        let [popup_left, popup_top, popup_right, _] = popup_edges(&mut app);
+        assert_eq!(popup_top, top + height, "rtl {rtl}");
+        let (at, edge) = if rtl { (popup_right, left + width) } else { (popup_left, left) };
+        assert!(at.abs_diff(edge) <= 1, "rtl {rtl}: {at} for {edge}");
+    }
+}
+
+#[test]
+fn shift_f10_with_another_modifier_held_opens_no_context_menu() {
+    for chord in ["Ctrl+Shift+F10", "Alt+Shift+F10", "Super+Shift+F10"] {
+        let mut app = app();
+        app.find(Role::Button, "Archive").perform(crate::access::Action::Focus);
+        app.press(chord);
+        assert!(app.surfaces().is_empty(), "{chord}");
+    }
+}
+
+#[test]
+fn alt_and_a_titles_letter_open_its_menu() {
+    for (chord, shown) in [("Alt+n", "Empty Trash"), ("Alt+e", "Select All")] {
+        let mut app = app();
+        app.press(chord);
+        assert_eq!(app.surfaces().len(), 1, "{chord}");
+        app.expect(Role::MenuItem, shown);
+    }
+    let mut app = app();
+    app.press("Alt+z");
+    assert!(app.surfaces().is_empty(), "no title has Z");
+}
+
+#[test]
+fn a_title_reads_expanded_while_its_menu_is_open_and_collapsed_after() {
+    let mut app = app();
+    assert!(!app.find(Role::MenuItem, "Note").is_expanded());
+    app.click(Role::MenuItem, "Note");
+    assert!(app.find(Role::MenuItem, "Note").is_expanded());
+    assert!(!app.find(Role::MenuItem, "Edit").is_expanded(), "only the open one");
+    app.press("Escape");
+    assert!(!app.find(Role::MenuItem, "Note").is_expanded());
+    app.click(Role::MenuItem, "Note");
+    app.click(Role::MenuItem, "Empty Trash");
+    assert!(!app.find(Role::MenuItem, "Note").is_expanded(), "an item ran and closed it");
+}
+
+#[test]
+fn a_separator_is_read_as_one() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.expect(Role::Separator, "");
+}
+
+#[test]
+fn an_entry_that_repeats_a_standard_item_of_its_menu_is_shown_once() {
+    let mut app = app();
+    app.press("Alt+e");
+    app.expect(Role::MenuItem, "Cut");
+    app.expect_none(Role::MenuItem, "Cut Note");
+}
+
+#[test]
+fn a_split_buttons_command_shows_its_tooltip_on_the_rest() {
+    let mut app = app();
+    app.hover(Role::PopupButton, "Share");
+    app.advance(std::time::Duration::from_millis(600));
+    app.expect(Role::Label, "Share the note with the team");
+}

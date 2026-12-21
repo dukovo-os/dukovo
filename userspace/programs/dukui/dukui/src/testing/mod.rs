@@ -42,8 +42,14 @@ mod effects;
 mod emoji;
 mod found;
 mod global_shortcuts;
+#[cfg(test)]
+mod glue_tests;
 // The test programs' own, which `dukui-test` draws through: no app's
 // test uses them, so an app's documentation does not list them.
+#[cfg(test)]
+mod confirm_tests;
+#[cfg(test)]
+mod dialog_tests;
 #[doc(hidden)]
 pub mod frames;
 mod input;
@@ -53,18 +59,30 @@ mod keys_tests;
 mod layout;
 #[cfg(test)]
 mod locale_tests;
+#[cfg(test)]
+mod modal_tests;
+mod notes;
 mod owner;
 mod pictures;
+mod popups;
 #[doc(hidden)]
 pub mod standin;
+#[cfg(test)]
+mod surface_input_tests;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod time_tests;
 mod times;
 #[cfg(test)]
+mod tip_tests;
+#[cfg(test)]
 mod touch_tests;
 mod typing;
+#[cfg(test)]
+mod undo_bar_tests;
 mod voice;
 
 use std::sync::Arc;
@@ -77,6 +95,7 @@ pub use found::Found;
 pub use input::Modifiers;
 pub use keyboard::Layout;
 pub use layout::layout_of;
+pub use notes::ShownNote;
 pub use pictures::Variants;
 pub use times::{FrameTimes, budget};
 pub use voice::{Announcement, ScanStop};

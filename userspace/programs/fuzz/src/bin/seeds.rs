@@ -23,6 +23,7 @@ use std::process::Command;
 use authenticode::esl::{self, CERT_SHA256, CERT_X509, Entry as ListEntry, Guid};
 use authenticode::key::KeyFile;
 use authenticode::{pe as signed_pe, pkcs7};
+use dukui_render::image::{Alpha, Image, ImageKind as PictureKind, Profile};
 use font_index::{Face, Index, Style};
 use moxcms::ColorProfile;
 use radix_bpf::seccomp::AUDIT_ARCH_X86_64;
@@ -65,6 +66,190 @@ const TEST_FONTS: [(&str, &[u8]); 3] = [
         include_bytes!("../../../dukui/dukui-text/testdata/JetBrainsMono-Subset.ttf"),
     ),
 ];
+
+/// A 16-by-8 JPEG, red on the left and blue on the right, whose Exif says
+/// to turn it a quarter clockwise, as dukui-render's tests have it.
+const TURNED_JPEG: &[u8] = &[
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+    0x00, 0x01, 0x00, 0x00, 0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x4d, 0x4d,
+    0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02,
+    0x03, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04,
+    0x04, 0x05, 0x0a, 0x07, 0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d,
+    0x0e, 0x12, 0x10, 0x0d, 0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15,
+    0x15, 0x15, 0x0c, 0x0f, 0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff, 0xdb, 0x00,
+    0x43, 0x01, 0x03, 0x04, 0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14, 0x0d, 0x0b, 0x0d,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x08, 0x00, 0x10, 0x03, 0x01, 0x22, 0x00, 0x02,
+    0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xc4, 0x00, 0x16, 0x00, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x08, 0xff, 0xc4, 0x00,
+    0x14, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xff, 0xc4, 0x00, 0x15, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x08, 0xff, 0xc4, 0x00, 0x18, 0x11, 0x00,
+    0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x08, 0x45, 0x83, 0xc3, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00,
+    0x3f, 0x00, 0xce, 0x88, 0x10, 0x1c, 0x16, 0x59, 0x8a, 0x36, 0x28, 0xd6, 0x1a, 0x2a, 0xec, 0x8f,
+    0xff, 0xd9,
+];
+
+/// A RIFF chunk of `kind` holding `payload`, padded to an even length.
+fn riff_chunk(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = kind.to_vec();
+    out.extend_from_slice(&u32::try_from(payload.len()).expect("a small chunk").to_le_bytes());
+    out.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        out.push(0);
+    }
+    out
+}
+
+/// A WebP file of `chunks`.
+fn webp_file(chunks: &[Vec<u8>]) -> Vec<u8> {
+    let body = chunks.concat();
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&u32::try_from(body.len() + 4).expect("a small file").to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Three little-endian bytes of `value`.
+fn u24(value: u32) -> [u8; 3] {
+    let [a, b, c, _] = value.to_le_bytes();
+    [a, b, c]
+}
+
+/// The extended WebP header of a canvas of `width` by `height`.
+fn vp8x(flags: u8, width: u32, height: u32) -> Vec<u8> {
+    let mut payload = vec![flags, 0, 0, 0];
+    payload.extend_from_slice(&u24(width - 1));
+    payload.extend_from_slice(&u24(height - 1));
+    riff_chunk(*b"VP8X", &payload)
+}
+
+/// The lossless image chunk of `width` by `height` RGBA `pixels`, as
+/// dukui-render writes it.
+fn vp8l(width: u16, height: u16, pixels: &[u8]) -> Vec<u8> {
+    let image = Image::new(width, height, pixels.to_vec(), Alpha::Straight).expect("pixels");
+    let file = image.encode(PictureKind::WebP).expect("the picture is written");
+    file[12..].to_vec()
+}
+
+/// An animation frame of `image` at `x`, `y`, `width` by `height`.
+fn anmf(x: u32, y: u32, width: u32, height: u32, milliseconds: u32, image: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    for value in [x / 2, y / 2, width - 1, height - 1, milliseconds] {
+        payload.extend_from_slice(&u24(value));
+    }
+    payload.push(0);
+    payload.extend_from_slice(image);
+    riff_chunk(*b"ANMF", &payload)
+}
+
+/// A little-endian TIFF block whose first directory holds orientation 6.
+const TURNED_EXIF: &[u8] = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+
+/// The seeds of `dukui-image`: a whole file of each format and each kind
+/// of animation, and the files that once made a decoder allocate what
+/// their header did not allow, which now fail at once.
+fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let (red, blue) = ([255u8, 0, 0, 255], [0u8, 0, 255, 128]);
+    let pixels = [red, blue, blue, red].concat();
+    let still = Image::new(2, 2, pixels.clone(), Alpha::Straight).expect("pixels");
+    let with_profile = still.clone().with_profile(Profile::Icc(profile.into()));
+    let mut seeds = vec![
+        ("png", with_profile.encode(PictureKind::Png).expect("the picture is written")),
+        ("webp-lossless", still.encode(PictureKind::WebP).expect("the picture is written")),
+        ("jpeg", TURNED_JPEG.to_vec()),
+    ];
+    // An extended WebP with its profile and Exif.
+    seeds.push((
+        "webp-extended",
+        webp_file(&[
+            vp8x(0x20 | 0x10 | 0x08, 2, 2),
+            riff_chunk(*b"ICCP", profile),
+            vp8l(2, 2, &pixels),
+            riff_chunk(*b"EXIF", TURNED_EXIF),
+        ]),
+    ));
+    // An animated WebP whose second frame covers part of the canvas.
+    seeds.push((
+        "webp-animated",
+        webp_file(&[
+            vp8x(0x10 | 0x02, 4, 4),
+            riff_chunk(*b"ANIM", &[0, 0, 0, 0, 0, 0]),
+            anmf(0, 0, 4, 4, 50, &vp8l(4, 4, &[red; 16].concat())),
+            anmf(2, 2, 2, 2, 70, &vp8l(2, 2, &pixels)),
+        ]),
+    ));
+    // An animated GIF with each disposal, a frame reaching past the canvas.
+    let mut gif = Vec::new();
+    let mut encoder =
+        gif::Encoder::new(&mut gif, 4, 4, &[255, 0, 0, 0, 255, 0, 0, 0, 255]).expect("a GIF");
+    encoder.set_repeat(gif::Repeat::Finite(2)).expect("a GIF");
+    for (index, dispose) in
+        [gif::DisposalMethod::Keep, gif::DisposalMethod::Background, gif::DisposalMethod::Previous]
+            .into_iter()
+            .enumerate()
+    {
+        let side = 2 + u16::try_from(index).expect("three frames");
+        let frame = gif::Frame {
+            left: 1,
+            top: 1,
+            width: side,
+            height: side,
+            delay: 5,
+            dispose,
+            buffer: std::borrow::Cow::Owned(vec![
+                u8::try_from(index).expect("three");
+                usize::from(side * side)
+            ]),
+            ..gif::Frame::default()
+        };
+        encoder.write_frame(&frame).expect("a GIF");
+    }
+    drop(encoder);
+    seeds.push(("gif-animated", gif));
+    // An APNG of two frames, the second blended over the first.
+    let mut apng = Vec::new();
+    let mut encoder = png::Encoder::new(&mut apng, 2, 2);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_animated(2, 0).expect("an APNG");
+    let mut writer = encoder.write_header().expect("an APNG");
+    writer.write_image_data(&pixels).expect("an APNG");
+    writer.set_frame_dimension(1, 2).expect("an APNG");
+    writer.set_frame_position(1, 0).expect("an APNG");
+    writer.set_blend_op(png::BlendOp::Over).expect("an APNG");
+    writer.set_dispose_op(png::DisposeOp::Previous).expect("an APNG");
+    writer.write_image_data(&[red, blue].concat()).expect("an APNG");
+    writer.finish().expect("an APNG");
+    seeds.push(("apng", apng));
+    // Exif that claims four gigabytes in a file of a few dozen bytes.
+    let mut exif = b"EXIF".to_vec();
+    exif.extend_from_slice(&0xffff_fff0u32.to_le_bytes());
+    seeds.push(("webp-exif-claims", webp_file(&[vp8x(0x10 | 0x08, 1, 1), vp8l(1, 1, &red), exif])));
+    // A one-pixel canvas whose lossy frame claims 16,383 pixels a side.
+    let mut lossy = vec![0, 0, 0, 0x9d, 0x01, 0x2a, 0xff, 0x3f, 0xff, 0x3f];
+    lossy.extend_from_slice(&[0; 16]);
+    seeds.push(("webp-frame-claims", webp_file(&[vp8x(0, 1, 1), riff_chunk(*b"VP8 ", &lossy)])));
+    // Entities that expand a few kilobytes to megabytes.
+    let entity = "x".repeat(3000);
+    let references = "&a;".repeat(250);
+    let svg = format!(
+        r#"<!DOCTYPE svg [<!ENTITY a "{entity}"><!ENTITY b "{references}">]><svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><title>&b;&b;&b;</title></svg>"#
+    );
+    seeds.push(("svg-entities", svg.into_bytes()));
+    // Groups nested deeper than a pool thread's stack draws.
+    let nested = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2">{}<rect width="2" height="2"/>{}</svg>"#,
+        r#"<g opacity="0.9">"#.repeat(1000),
+        "</g>".repeat(1000)
+    );
+    seeds.push(("svg-nested", nested.into_bytes()));
+    seeds
+}
 
 fn put(target: &str, name: &str, bytes: &[u8]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus").join(target);
@@ -449,6 +634,22 @@ fn main() {
         &ColorProfile::new_adobe_rgb().encode().expect("the profile encodes"),
     );
     put("color-profile", "header-only", &p3[..128]);
+
+    put(
+        "dukui-image",
+        "svg",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"><rect width="4" height="4" fill="#f00"/></svg>"##,
+    );
+    put(
+        "dukui-image",
+        "gif-header",
+        b"GIF89a\x02\x00\x02\x00\x80\x00\x00\xff\x00\x00\x00\xff\x00;",
+    );
+    put("dukui-image", "png-signature", b"\x89PNG\r\n\x1a\n");
+    put("dukui-image", "jpeg-start", &[0xff, 0xd8, 0xff, 0xe0]);
+    for (name, seed) in picture_seeds(&p3) {
+        put("dukui-image", name, &seed);
+    }
 
     put("font-index", "empty", &Index::default().write());
     let faces = TEST_FONTS

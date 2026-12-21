@@ -17,7 +17,7 @@ use crate::element::{Element, ElementKind, Kind};
 use crate::layout::{Align, Point, Size, Space};
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
 use super::columns::pixel_widths;
@@ -47,7 +47,7 @@ impl ElementKind for RowKind {
         "table_row"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(RowWidget { shared: Rc::clone(&self.shared), columns: self.columns.clone() })
     }
 }
@@ -57,7 +57,7 @@ struct RowWidget {
     columns: Vec<usize>,
 }
 
-impl Widget for RowWidget {
+impl AnyWidget for RowWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<RowKind>() else { return };
@@ -125,7 +125,7 @@ impl ElementKind for CellKind {
         "table_cell"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(CellWidget {
             align: self.align,
             row_header: self.row_header,
@@ -140,7 +140,7 @@ struct CellWidget {
     title: crate::Text,
 }
 
-impl Widget for CellWidget {
+impl AnyWidget for CellWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<CellKind>() else { return };

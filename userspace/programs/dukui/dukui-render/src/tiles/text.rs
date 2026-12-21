@@ -10,13 +10,17 @@
 //! once: translucent text does not darken where glyphs touch. The mask
 //! becomes strips of the fine stage's shape, four rows high, which the
 //! context fills in the run's color, in order with everything else; LCD
-//! text keeps each pixel's three coverages beside the strips.
+//! text keeps each pixel's three coverages beside the strips. A glyph the
+//! cache holds as color pixels is not part of the mask: it is composed
+//! untinted, as a picture, after the run's mask.
 
 use std::sync::Arc;
 use std::vec::Vec;
 
 use vello_common::encode::ComponentCoverage;
-use vello_common::paint::PaintType;
+use vello_common::kurbo::{Affine, Rect};
+use vello_common::paint::{Image, ImageSource, PaintType};
+use vello_common::peniko::{Extend, Fill as FillRule, ImageQuality, ImageSampler};
 use vello_common::strip::Strip;
 use vello_cpu::RenderContext;
 
@@ -72,6 +76,66 @@ pub(super) fn paint(
     origin: (i32, i32),
     tools: &mut TextTools,
 ) {
+    paint_mask(context, run, bounds, placed, origin, tools);
+    paint_color(context, bounds, placed, origin);
+}
+
+/// Composes the run's color glyphs as they are, each where it lies, if it
+/// meets `bounds`.
+fn paint_color(context: &mut RenderContext, bounds: Bounds, placed: &[Placed], origin: (i32, i32)) {
+    let mut set = false;
+    for glyph in placed {
+        let Some(pixmap) = &glyph.coverage.rgba else { continue };
+        let at = Bounds {
+            x0: glyph.x,
+            y0: glyph.y,
+            x1: glyph.x.saturating_add(i32::from(glyph.coverage.width)),
+            y1: glyph.y.saturating_add(i32::from(glyph.coverage.height)),
+        };
+        let area = Bounds {
+            x0: origin.0,
+            y0: origin.1,
+            x1: origin.0.saturating_add(i32::from(context.width())),
+            y1: origin.1.saturating_add(i32::from(context.height())),
+        };
+        if !at.meets(bounds) || !at.meets(area) {
+            continue;
+        }
+        if !set {
+            context.set_fill_rule(FillRule::NonZero);
+            set = true;
+        }
+        let sampler = ImageSampler {
+            x_extend: Extend::Pad,
+            y_extend: Extend::Pad,
+            quality: ImageQuality::Low,
+            alpha: 1.0,
+        };
+        let image = Image { image: ImageSource::Pixmap(Arc::clone(pixmap)), sampler };
+        let (x, y) = (f64::from(glyph.x), f64::from(glyph.y));
+        context.set_paint_transform(Affine::translate((x, y)));
+        context.set_paint(PaintType::Image(image));
+        context.fill_rect(&Rect::new(
+            x,
+            y,
+            x + f64::from(glyph.coverage.width),
+            y + f64::from(glyph.coverage.height),
+        ));
+    }
+    if set {
+        context.reset_paint_transform();
+    }
+}
+
+/// Paints the run's coverage glyphs in its color.
+fn paint_mask(
+    context: &mut RenderContext,
+    run: &Run,
+    bounds: Bounds,
+    placed: &[Placed],
+    origin: (i32, i32),
+    tools: &mut TextTools,
+) {
     let canvas =
         Bounds { x0: 0, y0: 0, x1: i32::from(context.width()), y1: i32::from(context.height()) };
     let inside = Bounds {
@@ -87,7 +151,10 @@ pub(super) fn paint(
         x1: glyph.x.saturating_sub(origin.0).saturating_add(i32::from(glyph.coverage.width)),
         y1: glyph.y.saturating_sub(origin.1).saturating_add(i32::from(glyph.coverage.height)),
     };
-    let touched = placed.iter().fold(Bounds::EMPTY, |all, glyph| all.union(local(glyph)));
+    let touched = placed
+        .iter()
+        .filter(|glyph| glyph.coverage.rgba.is_none())
+        .fold(Bounds::EMPTY, |all, glyph| all.union(local(glyph)));
     let touched = touched.intersect(inside);
     if touched.is_empty() {
         return;
@@ -108,7 +175,7 @@ pub(super) fn paint(
     let TextTools { mask, strips, alphas, lcd } = tools;
     mask.clear();
     mask.resize(width * height * depth, 0);
-    for glyph in placed {
+    for glyph in placed.iter().filter(|glyph| glyph.coverage.rgba.is_none()) {
         add(mask, width, depth, area, local(glyph).intersect(inside), local(glyph), glyph);
     }
     strips.clear();
@@ -178,6 +245,7 @@ fn add(
     if meet.is_empty() {
         return;
     }
+    debug_assert_eq!(usize::from(glyph.coverage.depth), depth, "a run's glyphs share its depth");
     let glyph_width = usize::from(glyph.coverage.width);
     let columns = meet.width() as usize * depth;
     for y in meet.y0..meet.y1 {

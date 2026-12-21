@@ -30,6 +30,11 @@
 //! Wayland platform writes it, read back as the reader reads it, and kept
 //! ([`Headless::tree`]); a test asks the reader's actions of its nodes
 //! with [`Headless::ask`].
+//!
+//! Popups are placed by windowd's rule against a screen a test sets
+//! ([`Headless::set_screen`]), with the app's windows at its corner; a
+//! press in another program, which dismisses every popup that grabs, is
+//! [`Headless::press_elsewhere`] (`popups`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -46,9 +51,12 @@ use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::{
-    Clipboard, CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, Shortcut, Size,
-    Spots, TextInputEvent, TextInputState, Why, WindowId, WindowOptions, WindowState,
+    Area, Clipboard, CursorShape, Event, Frame, Interest, Placement, Platform, PlatformError, Rect,
+    Role, Shortcut, Size, Spots, TextInputEvent, TextInputState, Why, WindowId, WindowOptions,
+    WindowState,
 };
+
+mod popups;
 
 /// A frame the platform was handed, as the screen would have it.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +84,9 @@ struct Screenless {
     listener: Listener,
     /// The window's tree as a reader that listens keeps it.
     tree: Tree,
+    role: Role,
+    /// Where a popup is against its parent.
+    place: Option<Area>,
 }
 
 /// A window's frames as the screen has them.
@@ -227,6 +238,12 @@ pub struct Headless {
     labels: BTreeMap<String, String>,
     /// The keys that proposals are refused for.
     kept_keys: Vec<String>,
+    /// The screen's area in points, which popups are kept within: the
+    /// app's toplevels have their corner at its origin.
+    screen_area: Area,
+    /// Whether a popup open is moved when asked, as a window server
+    /// with `xdg_wm_base` version 3 or later does.
+    moves_popups: bool,
 }
 
 impl Default for Headless {
@@ -256,6 +273,8 @@ impl Headless {
             proposed: Vec::new(),
             labels: BTreeMap::new(),
             kept_keys: Vec::new(),
+            screen_area: popups::SCREEN,
+            moves_popups: true,
         }
     }
 
@@ -507,6 +526,7 @@ impl Platform for Headless {
     }
 
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
+        self.check_role(options.role)?;
         let window = WindowId(self.next_window);
         self.next_window += 1;
         let screenless = Screenless {
@@ -514,9 +534,15 @@ impl Platform for Headless {
             cursor: CursorShape::default(),
             listener: Listener::default(),
             tree: Tree::default(),
+            role: options.role,
+            place: None,
         };
         self.windows.insert(window, screenless);
         locked(&self.screen).windows.insert(window, Glass::default());
+        if let Role::Popup { placement, .. } = options.role {
+            self.place_popup(window, &placement);
+            return Ok(window);
+        }
         let state = WindowState { active: true, ..WindowState::default() };
         let (size, scale) = (Some(options.size), self.scale);
         self.events.push_back(Event::Configure { window, size, state, scale, serial: None });
@@ -549,9 +575,25 @@ impl Platform for Headless {
         Ok(())
     }
 
+    fn reposition(&mut self, window: WindowId, placement: &Placement) -> Result<(), PlatformError> {
+        if !self.moves_popups {
+            return Err(PlatformError::Lacks("a popup's new place"));
+        }
+        let Role::Popup { placement: placed, .. } = &mut self.window_mut(window)?.role else {
+            return Err(refused("only a popup is placed"));
+        };
+        *placed = *placement;
+        self.place_popup(window, placement);
+        Ok(())
+    }
+
     fn set_cursor(&mut self, window: WindowId, shape: CursorShape) -> Result<(), PlatformError> {
         self.window_mut(window)?.cursor = shape;
         Ok(())
+    }
+
+    fn screen(&self) -> Option<Size> {
+        Some(Size { width: self.screen_area.width, height: self.screen_area.height })
     }
 
     fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError> {
@@ -864,6 +906,7 @@ mod tests {
             app_id: "org.example.notes".into(),
             size: Size { width: 320, height: 200 },
             min_size: None,
+            ..WindowOptions::default()
         }
     }
 

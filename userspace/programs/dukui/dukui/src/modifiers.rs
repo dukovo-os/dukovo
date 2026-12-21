@@ -70,6 +70,15 @@ pub(crate) struct Modifiers {
     /// Whether the element is the label of the one after it, for the
     /// screen reader (a form's label before its control).
     pub(crate) labels_next: bool,
+    /// What `.tooltip(..)` says.
+    pub(crate) tooltip: Option<Text>,
+    /// The panel `.popover(..)` shows while it is open.
+    pub(crate) popover: Option<crate::popover::Popover>,
+    /// The card `.hover_card(..)` shows when the pointer rests.
+    pub(crate) hover_card: Option<crate::popover::HoverCard>,
+    /// Whether the element's ground is the window's glass, translucent
+    /// unless the person reduces transparency (`.extend_glass()`).
+    pub(crate) glass: bool,
 }
 
 impl Modifiers {

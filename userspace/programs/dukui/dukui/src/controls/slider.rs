@@ -41,8 +41,8 @@ use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::log;
 use crate::render::{Paint, Painter};
 use crate::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyEvent, KeyPhase, LayoutCx,
-    PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyEvent, KeyPhase,
+    LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 
@@ -347,7 +347,7 @@ impl ElementKind for SliderKind {
         Some(&self.shown)
     }
 
-    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn Widget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(SliderWidget::new(self.clone(), cx.env))
     }
 }
@@ -502,7 +502,7 @@ impl SliderWidget {
     }
 }
 
-impl Widget for SliderWidget {
+impl AnyWidget for SliderWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<SliderKind>() else { return };

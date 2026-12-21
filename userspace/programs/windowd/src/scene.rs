@@ -248,6 +248,10 @@ impl RenderElement<PixmanRenderer> for Cut {
 const PREVIEW_INSET: i32 = 8;
 const PREVIEW_LINE: i32 = 2;
 
+/// How much of a window's content the dim over it covers while a modal
+/// dialog of the window shows, of 255.
+const VEIL_COVER: u8 = 110;
+
 /// How much of what is under a preview its inside covers, of 255.
 const PREVIEW_COVER: u8 = 110;
 
@@ -595,6 +599,19 @@ fn window(
     // box: among the strips or after them is all one.
     for strip in framed.strips().iter().chain(framed.halo()).filter(|_| line.is_some()) {
         pieces.push(Piece::Own(strip.laid(renderer, corner, onto.zoom)?));
+    }
+    // While a modal dialog of the window shows, its content is veiled:
+    // dimmed, or hatched in high contrast.
+    match framed.veil() {
+        Some((_, Some(hatch))) => pieces.push(Piece::Own(hatch.laid(renderer, corner, onto.zoom)?)),
+        Some((id, None)) => pieces.push(Piece::Solid(SolidColorRenderElement::new(
+            id.clone(),
+            fit.rect(drawn.content),
+            CommitCounter::default(),
+            solid(Colour::BLACK.covering(VEIL_COVER)),
+            Kind::Unspecified,
+        ))),
+        None => {}
     }
     // A full-screen window shows on its screen alone, whatever size
     // its program drew.

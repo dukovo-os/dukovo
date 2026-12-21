@@ -106,6 +106,21 @@ path = "userspace/programs/dukui/dukui-render/testdata/NotoSans-Ascii.ttf"
 SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/)"
 SPDX-License-Identifier = "OFL-1.1"
 
+# The COLRv1 static test font of the googlefonts/color-fonts repository
+# (fonts/test_glyphs-glyf_colr_1.ttf, built there by
+# config/test_glyphs-glyf_colr_1.py; the fontations repository's
+# font-test-data holds a copy), whose glyphs exercise layers, solid and
+# gradient fills, transforms, clips and composite modes: the face of DukUI's
+# color glyph tests and golden image. The repository's LICENSE is the
+# unmodified Apache License 2.0 and its README names no other license for
+# the font; neither the repository nor the font (its name table has no
+# copyright or license record) names a copyright holder, so the credit names
+# the project.
+[[annotations]]
+path = "userspace/programs/dukui/dukui-render/testdata/ColrV1-TestGlyphs.ttf"
+SPDX-FileCopyrightText = "The color-fonts contributors (https://github.com/googlefonts/color-fonts)"
+SPDX-License-Identifier = "Apache-2.0"
+
 # Noto Sans Arabic Regular 2.013, the hinted file of the project's
 # NotoSansArabic-v2.013 release, cut with fontTools' subsetter (hinting and
 # every layout feature kept) to the Arabic letters, harakat and digits, a
@@ -529,6 +544,13 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # (userspace/programs/dukui/dukui/src/controls/golden.rs).
 [[annotations]]
 path = "userspace/programs/dukui/dukui/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The pictures a golden image of DukUI's picture widget reads from a test
+# bundle (userspace/programs/dukui/dukui/src/controls/picture_golden.rs).
+[[annotations]]
+path = "userspace/programs/dukui/dukui/tests/bundle/images/*"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
