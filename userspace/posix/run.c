@@ -10,9 +10,9 @@
 // dynamic/, the test of Rust's standard library
 // (std-test, userspace/programs), the shell's (shell), the C library's
 // own tests (libc),
-// libc-test's (libc-test) and Lua's test suite (lua); libc:<name> and
-// libc-test:<name> run only that suite's test <name>, with its output as
-// it goes. It prints "posix: <test> passed" or
+// libc-test's (libc-test), Lua's test suite (lua) and libuv's (libuv);
+// libc:<name> and libc-test:<name> run only that suite's test <name>,
+// with its output as it goes. It prints "posix: <test> passed" or
 // "FAILED" for each, and exits with 0 only if every test passed
 // (radix-posix(7)).
 
@@ -47,6 +47,10 @@ static const char *const LIBC[] = {"/system/tests/libc/run", NULL};
 // libc-test's functional and regression tests, the same way
 // (ports/libc-test).
 static const char *const LIBC_TEST[] = {"/system/tests/libc-test/run", NULL};
+
+// libuv's own tests, by the script that runs them in a folder of their
+// own (ports/libuv).
+static const char *const LIBUV[] = {"/system/tests/libuv/run", NULL};
 
 // Every test, in the order they run.
 static const struct test TESTS[] = {
@@ -86,6 +90,7 @@ static const struct test TESTS[] = {
 		{"libc", NULL, LIBC},
 		{"libc-test", NULL, LIBC_TEST},
 		{"lua", "/system/tests/lua/testes", LUA},
+		{"libuv", NULL, LIBUV},
 		// Memory files and their seals (ADR 0614).
 		{"memfd", NULL, NULL},
 		// inotify's watch files (ADR 0615).
