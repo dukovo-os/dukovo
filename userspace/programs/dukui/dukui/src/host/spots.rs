@@ -19,15 +19,15 @@
 use dukui_platform::{Platform, Spots};
 use dukui_render::geometry::{Point, Rect, Size};
 
-use super::WindowHost;
+use super::{Common, WindowHost};
 use crate::log;
 use crate::widget::caret_points;
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// Tells the platform where the focus and the text cursor are, when
     /// either moved since it was last told. A window waiting for its layout
     /// is told once it is laid out, as both places come from it.
-    pub(super) fn tell_spots(&mut self) {
+    pub(super) fn tell_spots<P: Platform>(&mut self, app: &mut Common<P>) {
         if !self.open || self.tree.needs_layout() {
             return;
         }
@@ -51,14 +51,18 @@ impl<P: Platform> WindowHost<P> {
             return;
         }
         if window != told_in && told != Spots::default() && self.shows_window(told_in) {
-            self.tell_spots_of(told_in, &Spots::default());
+            Self::tell_spots_of(app, told_in, &Spots::default());
         }
-        self.tell_spots_of(window, &spots);
+        Self::tell_spots_of(app, window, &spots);
         self.spots = (window, spots);
     }
 
-    fn tell_spots_of(&mut self, window: dukui_platform::WindowId, spots: &Spots) {
-        if let Err(error) = self.platform.set_spots(window, spots) {
+    fn tell_spots_of<P: Platform>(
+        app: &mut Common<P>,
+        window: dukui_platform::WindowId,
+        spots: &Spots,
+    ) {
+        if let Err(error) = app.platform.set_spots(window, spots) {
             log::info(format_args!("the magnifier could not be told where the focus is: {error}"));
         }
     }

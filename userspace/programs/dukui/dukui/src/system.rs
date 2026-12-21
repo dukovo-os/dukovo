@@ -25,6 +25,7 @@ use std::time::Duration;
 use unic_langid::LanguageIdentifier;
 
 use crate::i18n;
+use crate::window::WindowId;
 
 #[cfg(any(test, feature = "testing"))]
 use std::cell::RefCell;
@@ -112,7 +113,8 @@ thread_local! {
     static READ: Cell<bool> = const { Cell::new(false) };
 
     /// The size class and the idiom of the window whose view is being
-    /// built, as the window host last told its thread.
+    /// built or laid out, as the runtime or the window host last put in
+    /// place.
     static WINDOW: Cell<(SizeClass, Idiom)> = const { Cell::new((SizeClass::Regular, Idiom::Desk)) };
 
     /// What the person's accessibility settings are for the windows of this
@@ -184,6 +186,14 @@ pub fn idiom() -> Idiom {
     WINDOW.with(|window| window.get().1)
 }
 
+/// Whether the window `id` is open, which `cx.open_window` returned: a
+/// view that reads it is built again when a window opens or closes,
+/// so a Show Inspector item can carry a check mark (section 7.2).
+#[must_use]
+pub fn window_is_open(id: WindowId) -> bool {
+    crate::context::window_is_open(id)
+}
+
 /// The idiom of the window of this thread, read by the window host, which
 /// is no view's reading.
 pub(crate) fn window_idiom() -> Idiom {
@@ -212,12 +222,16 @@ pub(crate) fn choose_idiom(idiom: Idiom) {
     CHOSEN.with(|chosen| chosen.set(idiom));
 }
 
-/// Records the class and the idiom of the window of this thread, and
-/// whether they differ from the last ones and a view has read either, so
-/// that views are built again.
-pub(crate) fn set_window(class: SizeClass, idiom: Idiom) -> bool {
-    let changed = WINDOW.with(|window| window.replace((class, idiom)) != (class, idiom));
-    changed && READ.with(Cell::get)
+/// Puts the class and the idiom of the window whose view is built, laid
+/// out or handed input next in place for what reads them.
+pub(crate) fn enter_window(class: SizeClass, idiom: Idiom) {
+    WINDOW.with(|window| window.set((class, idiom)));
+}
+
+/// Whether a view has read a window's class or idiom, which is when a
+/// change of either builds that window's views again.
+pub(crate) fn window_class_read() -> bool {
+    READ.with(Cell::get)
 }
 
 /// Records the settings the window server gave a window of this thread.

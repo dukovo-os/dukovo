@@ -16,6 +16,7 @@ impl TestApp {
         self.show();
         self.engine()
             .host
+            .shown()
             .tree()
             .surfaces()
             .into_iter()

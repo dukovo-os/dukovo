@@ -294,7 +294,7 @@ fn a_press_opens_a_popup_below_the_widget_whose_button_takes_a_press() {
     let surfaces = app.surfaces();
     assert_eq!(surfaces.len(), 1, "{surfaces:?}");
     let (popup, place) = surfaces[0];
-    let window = app.engine().window;
+    let window = app.engine().window();
     let shell = app.engine().host.platform().role(popup);
     assert!(matches!(shell, Some(Shell::Popup { parent, grab: true, .. }) if parent == window));
     let anchor = opener(&mut app);
@@ -373,7 +373,7 @@ fn a_dialog_is_a_window_of_its_own_that_has_the_focus_until_it_is_closed() {
     let surfaces = app.surfaces();
     let (dialog, place) = surfaces[0];
     assert_eq!(place, None, "a dialog is not placed against the window");
-    let window = app.engine().window;
+    let window = app.engine().window();
     let shell = app.engine().host.platform().role(dialog);
     assert_eq!(shell, Some(Shell::Dialog { parent: window, modal: true }));
     assert_eq!(focused(&mut app).as_deref(), Some("Pick"));
@@ -459,7 +459,7 @@ fn a_field_in_the_popup_is_told_to_the_input_method_and_shapes_the_pointer_on_th
     let (popup, _) = app.surfaces()[0];
     assert_eq!(focused(&mut app).as_deref(), Some("Find"));
     app.hover(Role::TextField, "Find");
-    let window = app.engine().window;
+    let window = app.engine().window();
     let platform = app.engine().host.platform();
     assert_eq!(platform.cursor(popup), Some(CursorShape::Text));
     assert_eq!(platform.cursor(window), Some(CursorShape::Default));
@@ -481,7 +481,7 @@ fn the_magnifier_is_told_of_a_popup_s_focus_on_the_popup_though_it_is_past_the_w
     app.click(Role::Button, "Open");
     let (popup, _) = app.surfaces()[0];
     assert_eq!(focused(&mut app).as_deref(), Some("Find"));
-    let window = app.engine().window;
+    let window = app.engine().window();
     let platform = app.engine().host.platform();
     let field = dukui_platform::Rect { x: 0, y: 0, width: 80, height: 20 };
     let caret = dukui_platform::Rect { x: 4, y: 2, width: 1, height: 16 };
@@ -513,12 +513,12 @@ fn drawn(rig: &mut Rig, frames: Vec<crate::render::Frame>, now: &mut u64) -> Vec
 fn a_popup_draws_only_what_changed_in_it_and_nothing_when_only_the_window_changed() {
     let mut app = TestApp::showing(Beside);
     app.settle();
-    app.engine_mut().host.keep_frames();
+    app.engine_mut().host.shown_mut().keep_frames();
     app.click(Role::Button, "Open");
     let (popup, place) = app.surfaces()[0];
     let place = place.expect("the popup was placed");
     let of_popup = |app: &mut TestApp| {
-        let kept = app.engine_mut().host.kept_frames();
+        let kept = app.engine_mut().host.shown_mut().kept_frames();
         kept.into_iter().filter(|(window, _)| *window == popup).map(|(_, frame)| frame).collect()
     };
     let mut rig = Rig::sized(place.width, place.height);

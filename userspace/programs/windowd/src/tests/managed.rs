@@ -44,7 +44,7 @@ pub(super) fn on(layout: &Layout, button: Button) -> (i32, i32) {
 }
 
 /// The window menu's lines for a window that is maximized or not.
-pub(super) fn menu(maximized: bool) -> [Entry<'static>; 7] {
+pub(super) fn menu(maximized: bool) -> [Entry<'static>; 8] {
     let line = |words, key, off| Entry::Line { words, key, mark: Mark::None, off };
     [
         line("Restore", "", !maximized),
@@ -52,6 +52,7 @@ pub(super) fn menu(maximized: bool) -> [Entry<'static>; 7] {
         line("Size", "", maximized),
         line("Minimize", "", false),
         line("Maximize", "", maximized),
+        line("Keep Above", "", false),
         Entry::Gap,
         line("Close", "Alt+F4", false),
     ]
@@ -685,7 +686,7 @@ fn the_window_menu_does_what_the_buttons_do_and_has_the_keys_move_and_resize() {
     world.shows_panel(MENU_WIDTH, &menu(false), Some(1), under_bar);
     world.tap(KEY_UP);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(6), under_bar);
+    world.shows_panel(MENU_WIDTH, &menu(false), Some(7), under_bar);
     for _ in 0..4 {
         world.tap(KEY_DOWN);
     }

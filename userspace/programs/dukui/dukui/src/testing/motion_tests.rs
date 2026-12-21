@@ -107,9 +107,9 @@ fn a_leaving_row_is_gone_from_find_at_once_but_drawn_until_settled() {
     let mut app = drawer();
     app.click(Role::Button, "Drop");
     app.expect_none(Role::Label, "Row 2");
-    assert!(app.engine().host.tree().moving(), "the row is still drawn, fading");
+    assert!(app.engine().host.shown().tree().moving(), "the row is still drawn, fading");
     app.settle();
-    assert!(!app.engine().host.tree().moving());
+    assert!(!app.engine().host.shown().tree().moving());
     app.expect(Role::Label, "Row 1");
 }
 
@@ -117,14 +117,14 @@ fn a_leaving_row_is_gone_from_find_at_once_but_drawn_until_settled() {
 fn a_hidden_window_changes_at_once() {
     let mut app = drawer();
     app.start();
-    let window = app.engine().window;
+    let window = app.engine().window();
     let hidden = WindowState { suspended: true, ..WindowState::default() };
     let configure =
         Event::Configure { window, size: None, state: hidden, scale: 1.0, serial: None };
     app.engine_mut().host.platform_mut().push(configure);
     app.settle_work();
     app.run(DrawerCommand::Toggle);
-    assert!(!app.engine().host.tree().moving(), "nothing moves in a window nobody sees");
+    assert!(!app.engine().host.shown().tree().moving(), "nothing moves in a window nobody sees");
     let shown = WindowState { active: true, ..WindowState::default() };
     let configure = Event::Configure { window, size: None, state: shown, scale: 1.0, serial: None };
     app.engine_mut().host.platform_mut().push(configure);
@@ -155,5 +155,5 @@ impl Component for Lines {
 fn an_animated_scroll_content_follows_the_wheel_at_once() {
     let mut app = TestApp::showing(Lines);
     app.scroll(Role::Label, "Line 1", crate::layout::Vector::new(0.0, 3.0));
-    assert!(!app.engine().host.tree().moving(), "a scroll follows the person, unanimated");
+    assert!(!app.engine().host.shown().tree().moving(), "a scroll follows the person, unanimated");
 }

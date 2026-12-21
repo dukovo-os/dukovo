@@ -306,9 +306,31 @@ clipboard:
 
 When the source is destroyed or its program ends, the clipboard is
 empty and the devices are told. Of a source's types the first 128 are
-kept, and none longer than 255 bytes. A drag (*wl_data_device.start_drag*) is not carried out: its
-source is canceled at once. A control device is told that no primary
-selection is held, and cancels the primary selection it sets.
+kept, and none longer than 255 bytes. A control device is told that no
+primary selection is held, and cancels the primary selection it sets.
+
+A drag (*wl_data_device.start_drag*) goes between the windows of the
+program that starts it, and no other program hears of it. It starts
+only from a pointer button press of that program's that is still
+held, with that press's serial and from one of its windows; otherwise,
+or while another drag runs, its source is canceled at once and the log
+says why. The drag then holds the pointer: every window hears the
+pointer leave, a window of the program's that the pointer comes over
+is entered with an offer of the source's types and actions, and any
+other program's window is told nothing. Let go over a window of the
+program's whose offer accepted a type and an action, the drag is
+dropped there (*drop*, then *dnd_drop_performed* and, once the offer
+is finished, *dnd_finished*); let go anywhere else, at Escape, which
+reaches no window, or when the window it started from, its source or
+its program goes, the source is canceled. The keyboard stays where it
+is. A drag's offer is never the clipboard's, and the program reads it
+from its own source. While a drag runs no window has the pointer to set
+its shape, so windowd does, by what a drop would do: the shape of a
+move over a window that takes one, that of a copy over one that copies
+or asks, and that of no drop anywhere else (the shapes a program asks
+for by the names *move*, *copy* and *not-allowed*; a copy has no drawing
+of its own and shows as the arrow). A drag's icon is not drawn, and a drag with no
+source is the program's own, which it follows by the pointer's events.
 
 # PRIMARY SELECTION
 
@@ -412,6 +434,10 @@ the first answer about the bar, and again whenever the person chooses
 another scheme, theme or window color; a program draws its own words
 and edges in the bar by it, from its next configure on. A program of
 version 1 hears nothing of it and draws as for the dark scheme.
+
+From version 3 a program also says what windowd is to keep of its
+window (*KEPT ABOVE, SHAPE AND HINTS*). One that draws no part of the
+bar says so (_keep_full_) and keeps the full title bar.
 
 # LOOKS
 
@@ -549,6 +575,35 @@ Such a window may say that its frames need not wait for the screen's
 beat (*wp_tearing_control_v1*, the hint *async*): each then shows at
 once, and the screen may show two frames in parts for one beat. For
 every other window the hint changes nothing.
+
+# KEPT ABOVE, SHAPE AND HINTS
+
+Through _dukovo_title_bar_v1_ version 3 (ADR 1055), each from the
+window's next commit:
+
+A window can be kept above the others: its program asks, or the person
+chooses Keep Above in the window's menu, which any window has. It lies
+above ordinary windows and below windowd's menus, cards and banners,
+keeps that across minimizing, and is not given the keyboard for it: one
+that is kept above when it first shows leaves the keyboard with the
+window that has it, unless that one is kept above too or the new window
+is a dialog of it, and when the window with the keyboard goes, one that
+is not kept above has it next. The program is told whether its window is
+kept above. What the program asked for ends with its title bar object;
+the person's choice stays.
+
+A program can name the shape its content keeps, width over height, from
+0.05 to 20. windowd keeps it, with the program's least and greatest
+size, while the person resizes by any edge or corner, maximizes or
+tiles. A window that cannot fill its screen or zone in that shape takes
+the largest size that fits and lies in the middle.
+
+The hints say that the window has changes not saved, which puts a dot on
+its close button until the pointer is on it; that it is private, so
+neither it nor a dialog of it is told to a test driver (*TEST INPUT*),
+nor is its field's text, and what is selected in it is not the primary
+selection; its kind; and whether its glass goes on behind the command
+bar. windowd keeps the kind and the glass and draws nothing for them yet.
 
 # KEYBOARD AND POINTER
 

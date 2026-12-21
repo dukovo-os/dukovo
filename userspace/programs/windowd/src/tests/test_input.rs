@@ -288,6 +288,32 @@ fn a_driver_is_told_of_the_mapped_windows_when_it_binds_and_of_each_change_after
 }
 
 #[test]
+fn a_private_window_is_in_no_driver_s_list_of_windows() {
+    let (mut world, program, tester) = with_window();
+    world.ask(&program, |client| {
+        let private = window_protocols::title_bar::bar::PRIVATE;
+        let kind = window_protocols::title_bar::Kind::Normal;
+        client.hint(|object| object.hints(private, kind)).unwrap();
+    });
+    let said = windows_of(&mut world, &tester, 0);
+    assert_eq!(said.active, 0);
+}
+
+#[test]
+fn a_dialog_of_a_private_window_is_in_no_driver_s_list_of_windows() {
+    let (mut world, program, tester) = with_window();
+    world.ask(&program, |client| {
+        let private = window_protocols::title_bar::bar::PRIVATE;
+        let kind = window_protocols::title_bar::Kind::Normal;
+        client.hint(|object| object.hints(private, kind)).unwrap();
+        client.dialog((200, 100), 30, None, false).unwrap();
+    });
+    world.settle();
+    let said = windows_of(&mut world, &tester, 0);
+    assert_eq!(said.active, 0);
+}
+
+#[test]
 fn a_wheel_turned_by_more_clicks_than_fit_turns_as_far_as_fits_either_way() {
     let (mut world, program, tester) = with_window();
     send(&mut world, &tester, |driver| {

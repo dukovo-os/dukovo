@@ -31,7 +31,7 @@ use crate::ids::ModelId;
 use crate::key::ElementKey;
 use crate::layout::{Align, Anchor, Gap, Length, OverlayKind, Point, Transform, Vector};
 use crate::model::{Model, Shared};
-use crate::modifiers::{LayoutData, Modifiers};
+use crate::modifiers::{FullScreen, LayoutData, Modifiers, TitleBar};
 use crate::motion::{Motion, Transition};
 use crate::part::PartNode;
 use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
@@ -643,6 +643,54 @@ pub trait IntoElement<C>: Sized {
     /// solid when the person reduces transparency.
     fn extend_glass(self) -> Element<C> {
         self.into_element().modified(|m| m.glass = true)
+    }
+
+    /// The window's title; without one, the app's name. A window modifier:
+    /// it may be anywhere in the window's tree, and of several the one
+    /// nearest the keyboard focus on the focus path wins, else the one
+    /// nearest the window's root (section 7.3).
+    fn window_title(self, title: impl Into<Option<Text>>) -> Element<C> {
+        let title = title.into();
+        self.into_element().modified(|m| m.window_title = Some(title))
+    }
+
+    /// Shows the unsaved-changes dot on the close button and in the taskbar
+    /// while `edited` is true. A window modifier: the window shows unsaved
+    /// changes if any element of its tree says so (section 7.3).
+    fn edited(self, edited: bool) -> Element<C> {
+        self.into_element().modified(|m| m.edited = Some(edited))
+    }
+
+    /// Makes whether the window fills its screen the app's state: `value`
+    /// says whether it does, and when the person asks for a change DukUI
+    /// sends `make(new)`, as `.expanded(value, make)` does for a tree. A
+    /// window modifier, as `.window_title` is (sections 7.3 and 7.8).
+    fn full_screen<G: Commands>(self, value: bool, make: impl Fn(bool) -> G) -> Element<C>
+    where
+        C: Uses<G>,
+    {
+        let toggle = Act::new(Rc::new(make(!value)), C::route());
+        let full_screen = FullScreen { full: value, toggle };
+        self.into_element().modified(|m| m.full_screen = Some(full_screen))
+    }
+
+    /// Draws `content` in the window's own region of the title bar, such as
+    /// tabs or a search box, or in a strip under the title bar when the
+    /// person has turned shared title bars off. A window modifier, as
+    /// `.window_title` is (section 7.3).
+    fn title_bar(self, content: impl IntoElement<C>) -> Element<C> {
+        let title_bar = TitleBar(content.into_element().node);
+        self.into_element().modified(|m| m.title_bar = Some(title_bar))
+    }
+
+    /// Shows a fraction from 0 to 1 as a bar on the window's taskbar button
+    /// and its preview; `None` shows none. A fraction outside 0 to 1 is
+    /// taken to the nearer end, and one that is not a number to `None`. A
+    /// window modifier, as `.window_title` is (section 7.3).
+    fn taskbar_progress(self, fraction: Option<f64>) -> Element<C> {
+        let fraction =
+            fraction.filter(|fraction| !fraction.is_nan()).map(|fraction| fraction.clamp(0.0, 1.0));
+        self.into_element().modified(|m| m.taskbar_progress = Some(fraction))
     }
 
     /// Draws the element as a placeholder while `loading` is true, as Mail
