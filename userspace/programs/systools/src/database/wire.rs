@@ -29,8 +29,8 @@ use std::time::Duration;
 
 use rustls::RootCertStore;
 
-use crate::deadline::Quiet;
 use crate::tls;
+use sysapi::deadline::Quiet;
 
 /// The protocol's version 3.0, as the startup message names it.
 const VERSION: i32 = 3 << 16;

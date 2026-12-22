@@ -41,10 +41,12 @@ use crate::title_bar::{self, Mode, Scheme, bar};
 
 mod global_shortcuts;
 mod power;
+mod session_object;
 mod test_input;
 
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use power::{Power, Told as PowerTold};
+pub use session_object::{Session, Told as SessionTold};
 pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 
 /// The number of `wl_registry.bind` among the registry's requests.

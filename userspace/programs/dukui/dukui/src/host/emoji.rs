@@ -12,7 +12,7 @@
 //! ends it: the text is committed to the control that had the focus, or
 //! sent as the answer of `cx.pick_emoji`; closing it any other way answers
 //! `None`. What the person picked and their skin tone are kept by the
-//! runtime (`emoji::Remembered`). When the picker opens in the wrong
+//! runtime (`emoji::Remembered`), but for a private window's. When the picker opens in the wrong
 //! place, compare its anchor with `WindowTree::focused_caret`.
 
 use std::rc::Rc;
@@ -44,6 +44,13 @@ const COMMAND: &str = "edit.emoji-and-symbols";
 #[derive(Default)]
 pub(super) struct Emoji {
     open: Option<Open>,
+}
+
+impl Emoji {
+    #[cfg(feature = "testing")]
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
 }
 
 /// The picker while it is open.
@@ -336,7 +343,10 @@ impl WindowHost {
         if let Some(open) = &mut self.emoji.open {
             open.picker.set_tone(tone);
         }
-        app.runtime.remembered_emoji().set_tone(tone);
+        // Nothing of a private window is kept.
+        if !self.hints.private {
+            app.runtime.remember_emoji(|remembered| remembered.set_tone(tone));
+        }
     }
 
     /// Closes the picker, gives the focus back to where it was, and does
@@ -361,8 +371,10 @@ impl WindowHost {
                 self.tree.focus_first();
             }
         }
-        if let Some(text) = &text {
-            app.runtime.remembered_emoji().picked(text);
+        if let Some(text) = &text
+            && !self.hints.private
+        {
+            app.runtime.remember_emoji(|remembered| remembered.picked(text));
         }
         match (open.purpose, text) {
             (Purpose::Ask(ask), text) => self.answer_ask(app, ask, text),
@@ -378,10 +390,16 @@ impl WindowHost {
         true
     }
 
-    /// Sends the command `ask` builds from `text`, as the person's own.
+    /// Sends the command `ask` builds from `text`, as the person's own when
+    /// their command asked, and else in the chain that asked.
     fn answer_ask<P: Platform>(&mut self, app: &mut Common<P>, ask: Pick, text: Option<String>) {
-        let (to, command) = ask.answer(text);
-        self.send_to(app, to, command);
+        let (to, command, chain) = ask.answer(text);
+        if chain.origin().is_person() {
+            self.send_to(app, to, command);
+        } else {
+            app.runtime.send_answer(to, command, chain);
+            self.run_batch(app);
+        }
     }
 
     /// Whether the picker is open.

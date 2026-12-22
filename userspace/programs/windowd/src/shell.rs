@@ -93,6 +93,7 @@ use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::wayland::viewporter::ViewporterState;
+use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::{
     delegate_compositor, delegate_cursor_shape, delegate_fractional_scale, delegate_output,
     delegate_presentation, delegate_seat, delegate_single_pixel_buffer, delegate_viewporter,
@@ -102,6 +103,7 @@ use sysapi::time::monotonic_ns;
 use window_frame::{Bar, Edge};
 
 use crate::access;
+use crate::activation::Forward;
 use crate::appearance::{self, Appearance};
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
@@ -226,6 +228,8 @@ pub struct Shell {
     pub places: Places,
     /// What a program copied, for another to paste.
     pub clipboard: Clipboard,
+    /// The tokens by which programs bring their windows forward.
+    pub activation: XdgActivationState,
     /// The programs' text inputs, and the window they are entered for.
     pub text_input: TextInput,
     /// What the desktop's screen reader is told, and asks for.
@@ -298,6 +302,7 @@ impl Shell {
             held: None,
             places: Places::default(),
             clipboard: Clipboard::offer(display),
+            activation: XdgActivationState::new::<Shell>(display),
             text_input: TextInput::offer(display),
             sessions: Sessions::new(display),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
@@ -698,8 +703,11 @@ impl Shell {
         self.windows.show(window.clone(), self.pointer_at(), known, parent);
         // A window that is put back where the person is not, or
         // minimized, leaves the keyboard where it is, and so does one
-        // that is kept above while the person works in another.
-        if self.windows.showing(&window)
+        // that is kept above while the person works in another. One that
+        // no input of theirs asked for shows behind theirs.
+        if self.first_shows(&window) == Some(Forward::Behind) {
+            self.keep_in_front();
+        } else if self.windows.showing(&window)
             && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())
         {
             self.focus(Some(&window));

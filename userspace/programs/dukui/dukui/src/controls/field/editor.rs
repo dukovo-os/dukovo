@@ -44,6 +44,7 @@ use crate::command::{Commands, SetsValue, Uses};
 use crate::controls::look::{Shown, control_height, same_act};
 use crate::document::{Edit, EditKind, TextDocument};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, RunMark};
+use crate::keep::Kept;
 use crate::log;
 use crate::render::Painter;
 use crate::standard::Standard;
@@ -331,6 +332,16 @@ fn changes_of(edit: &Edit) -> Changes {
 }
 
 impl AnyWidget for EditorWidget {
+    fn kept(&self) -> Option<Kept> {
+        Some(Kept { text: Some(self.input.place()), ..Kept::default() })
+    }
+
+    fn take_kept(&mut self, kept: &Kept) {
+        if let Some(place) = kept.text {
+            self.input.return_to(place);
+        }
+    }
+
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<EditorKind>() else { return };

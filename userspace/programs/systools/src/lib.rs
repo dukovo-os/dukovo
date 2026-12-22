@@ -146,7 +146,6 @@ mod column;
 mod containers;
 mod crontab;
 mod database;
-mod deadline;
 mod devbox;
 mod device;
 mod device_changes;

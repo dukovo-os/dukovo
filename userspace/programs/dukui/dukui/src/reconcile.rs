@@ -114,6 +114,16 @@ impl Retained {
             motion: None,
         }
     }
+
+    /// The key of the element it last showed.
+    pub(crate) fn key(&self) -> Option<&ElementKey> {
+        self.key.as_ref()
+    }
+
+    /// The `.id` of the element it last showed.
+    pub(crate) fn id(&self) -> Option<&ElementKey> {
+        self.id.as_ref()
+    }
 }
 
 impl fmt::Debug for Retained {
@@ -167,7 +177,7 @@ fn next_serial() -> u64 {
 
 /// The serial the next new node takes: every node made after this has
 /// this serial or a higher one.
-fn coming_serial() -> u64 {
+pub(crate) fn coming_serial() -> u64 {
     NEXT_SERIAL.with(std::cell::Cell::get)
 }
 

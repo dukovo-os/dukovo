@@ -49,6 +49,7 @@ use crate::access_keys;
 use crate::command::{AnyCommand, ErasedMake};
 use crate::document::EditKind;
 use crate::element::{Act, Kind, Node};
+use crate::holders::{Holders, component_in};
 use crate::ids::{Address, InstanceId};
 use crate::key::ElementKey;
 use crate::keymap::{self, Keymap, Shortcut};
@@ -112,12 +113,15 @@ pub(super) enum Own {
     Quit,
     NewWindow,
     Preferences,
+    About,
     Close,
     FullScreen,
+    /// Offered once a newer version is installed.
+    Restart,
 }
 
 impl Own {
-    const ALL: [(Own, &'static str); 9] = [
+    const ALL: [(Own, &'static str); 11] = [
         (Own::Undo, "edit.undo"),
         (Own::Redo, "edit.redo"),
         (Own::Palette, keymap::PALETTE),
@@ -125,8 +129,10 @@ impl Own {
         (Own::Quit, "app.quit"),
         (Own::NewWindow, "app.new-window"),
         (Own::Preferences, "app.preferences"),
+        (Own::About, "app.about"),
         (Own::Close, "app.close"),
         (Own::FullScreen, "view.full-screen"),
+        (Own::Restart, "app.restart"),
     ];
 
     /// The ID of the command in the keymap.
@@ -645,7 +651,10 @@ impl WindowHost {
                 Own::Palette | Own::ShowShortcuts => scope.is_none() || dialog,
                 Own::NewWindow => scope.is_none() && app.new_window,
                 Own::Preferences => scope.is_none() && app.preferences,
-                Own::Undo | Own::Redo | Own::Quit | Own::Close | Own::FullScreen => scope.is_none(),
+                Own::Restart => scope.is_none() && app.notices.installed(),
+                Own::Undo | Own::Redo | Own::Quit | Own::About | Own::Close | Own::FullScreen => {
+                    scope.is_none()
+                }
             };
             if reaches {
                 reachable
@@ -700,8 +709,10 @@ impl WindowHost {
             Reached::Own(Own::Quit) => app.asks.push(AppAsk::Quit),
             Reached::Own(Own::NewWindow) => app.asks.push(AppAsk::NewWindow),
             Reached::Own(Own::Preferences) => app.asks.push(AppAsk::Preferences),
+            Reached::Own(Own::About) => app.asks.push(AppAsk::About),
             Reached::Own(Own::Close) => self.ask_close(app),
             Reached::Own(Own::FullScreen) => self.toggle_full_screen(app),
+            Reached::Own(Own::Restart) => app.asks.push(AppAsk::Restart),
         }
     }
 
@@ -963,9 +974,11 @@ fn shown_rest(
     }
 }
 
-/// Whether the element at `path` shows.
+/// Whether the element at `path` shows. One of a window that has not been
+/// laid out yet counts, so that a window asked to close before its first
+/// frame still runs its Close command.
 fn shown(tree: &WindowTree, path: &[usize]) -> bool {
-    tree.node(path).is_some_and(|node| node.laid.placed)
+    tree.node(path).is_some_and(|node| node.laid.placed || !tree.is_laid_out())
 }
 
 /// The node at `path` under `node`.
@@ -976,18 +989,7 @@ pub(super) fn node_at<'a>(node: &'a Node, path: &[usize]) -> Option<&'a Node> {
 /// The component whose view holds the element at `path` of `node`, the
 /// window's view of `root`.
 pub(super) fn owner_at(node: &Node, root: InstanceId, path: &[usize]) -> InstanceId {
-    let mut owner = root;
-    let mut node = node;
-    for &index in path {
-        if let Kind::Part(part) = &node.kind {
-            owner = part.id;
-        }
-        match node.children.get(index) {
-            Some(child) => node = child,
-            None => break,
-        }
-    }
-    owner
+    Holders::along(root, node, path).0.component()
 }
 
 /// The path, under `node` at `path`, of the element named `name` in the
@@ -1002,10 +1004,7 @@ pub(super) fn named_path(
     if owner == instance && node.name.as_ref() == Some(name) {
         return Some(path.clone());
     }
-    let owner = match &node.kind {
-        Kind::Part(part) => part.id,
-        Kind::Empty | Kind::Widget(_) => owner,
-    };
+    let owner = component_in(node, owner);
     for (index, child) in node.children.iter().enumerate() {
         path.push(index);
         let found = named_path(child, owner, instance, name, path);

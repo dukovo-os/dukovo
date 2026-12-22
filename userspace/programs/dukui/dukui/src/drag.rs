@@ -22,7 +22,6 @@ use std::any::Any;
 use std::fmt;
 use std::io;
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,7 +31,7 @@ use crate::collection::Place;
 use crate::command::{AnyCommand, Route};
 use crate::element::{Act, Element, Node};
 use crate::layout::{Point, Rect};
-use crate::{CommandArg, Commands, Component, Uses};
+use crate::{CommandArg, Commands, Component, FileRef, Uses};
 
 /// What a drop does with what is dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -104,13 +103,13 @@ impl DragData {
         DragData::of(Some(ClipboardData::image(png)))
     }
 
-    /// Files, by their paths; the count the preview and the reader give
-    /// is how many there are.
+    /// Files, ones the app was given or its own by [`FileRef::at`]; the
+    /// count the preview and the reader give is how many there are.
     #[must_use]
-    pub fn files<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> DragData {
-        let paths: Vec<P> = paths.into_iter().collect();
-        let count = paths.len();
-        DragData::of(Some(ClipboardData::files(paths))).count(count)
+    pub fn files(files: impl IntoIterator<Item = impl Into<FileRef>>) -> DragData {
+        let files: Vec<FileRef> = files.into_iter().map(Into::into).collect();
+        let count = files.len();
+        DragData::of(Some(ClipboardData::files(files))).count(count)
     }
 
     /// A value of the app's own, any [`CommandArg`], such as the keys of
@@ -460,9 +459,11 @@ impl DropData {
         self.shared.as_ref()?.as_image()
     }
 
-    /// The paths of the files, if it holds files.
+    /// The files, if it holds files, as [`ClipboardData::as_files`] gives
+    /// them: making them reads nothing, since a drop is handled on the UI
+    /// thread.
     #[must_use]
-    pub fn files(&self) -> Option<Vec<PathBuf>> {
+    pub fn files(&self) -> Option<Vec<FileRef>> {
         self.shared.as_ref()?.as_files()
     }
 

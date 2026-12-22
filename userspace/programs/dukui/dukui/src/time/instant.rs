@@ -7,7 +7,7 @@
 use std::fmt;
 use std::ops::{Add, Sub};
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
 use jiff::civil;
@@ -32,6 +32,22 @@ impl DateTime {
     /// The instant now, by the system's clock.
     pub(crate) fn now() -> DateTime {
         DateTime(Timestamp::now())
+    }
+
+    /// 1970 began: a time that was never told.
+    pub(crate) const UNIX_EPOCH: DateTime = DateTime(Timestamp::UNIX_EPOCH);
+
+    /// The instant of a file's time, held within the instants there are.
+    pub(crate) fn of_system(time: SystemTime) -> DateTime {
+        let before = time < SystemTime::UNIX_EPOCH;
+        let end = if before { Timestamp::MIN } else { Timestamp::MAX };
+        DateTime(Timestamp::try_from(time).unwrap_or(end))
+    }
+
+    /// This instant as a file's time.
+    #[cfg(feature = "testing")]
+    pub(crate) fn to_system(self) -> SystemTime {
+        SystemTime::from(self.0)
     }
 
     /// The instant the clocks of `zone` show `time` on `date`; a time they

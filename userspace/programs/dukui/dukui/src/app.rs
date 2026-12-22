@@ -18,20 +18,30 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use dukui_platform::{PlatformError, Wayland, WindowOptions};
+use manifest::bundle::Manifest;
 use unic_langid::LanguageIdentifier;
 
+use crate::about::{About, Facts};
 use crate::component::Component;
+use crate::context;
 use crate::error::{Error, Result};
-use crate::host::{AppHost, OwnWindow, OwnWindows};
+use crate::host::{AppHost, Opens, OwnWindow, OwnWindows};
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
+use crate::launch::single::{self, Joined};
+use crate::launch::{self, Request};
 use crate::log;
 use crate::model::Model;
+use crate::notification::Outbox;
+use crate::opened::Opened;
+use crate::restore::{Restore, Restorer};
 use crate::rng::Rng;
 use crate::runtime::Runtime;
+use crate::stored::{StoredFile, StoredStatus};
+use crate::task;
 use crate::window::{IntoWindow, WindowKind};
 use crate::window_tree::env::Shared;
-use crate::{DateTime, Text};
+use crate::{Commands, DateTime, FileRef, Text};
 
 /// The priority of the line an app that cannot start writes to the
 /// system's log (logd(8)): the user facility's error, `<11>`.
@@ -45,18 +55,121 @@ const APP_NAME: &str = "app-name";
 /// first window.
 pub struct App {
     id: String,
+    /// The models kept in files, which are read before any other is made.
+    stored: Vec<Stored>,
     models: Vec<(TypeId, MakeModel)>,
     window: Option<OwnWindow>,
     /// Whether the app has one window of its first kind at most.
     single_window: bool,
     /// The app's Preferences window, if it has one.
     preferences: Option<OwnWindow>,
+    /// What the app does with the files and links it is opened with.
+    opens: Opens,
     /// The bytes the app's decoded pictures are kept to.
     image_cache: usize,
+    /// The components whose windows open again.
+    restorers: Vec<Restorer>,
 }
 
 /// Makes one of the app's models in its runtime.
 type MakeModel = Box<dyn FnOnce(&mut Runtime)>;
+
+/// A model kept in a file.
+struct Stored {
+    model: TypeId,
+    file: &'static str,
+    make: MakeModel,
+}
+
+/// Where the app keeps its files.
+#[derive(Clone, Debug)]
+pub(crate) struct Folders {
+    pub(crate) data: PathBuf,
+    pub(crate) cache: PathBuf,
+}
+
+impl Folders {
+    /// The folders of the app `id`, whose person's home is `home`. An app
+    /// in a bundle runs with its data folder as its home (ADR 0225); one
+    /// that is part of the system, or that a developer runs, has the folder
+    /// of its ID beside those.
+    fn of(id: &str, home: &Path, in_bundle: bool) -> Folders {
+        let data = if in_bundle { home.to_path_buf() } else { home.join("app-data").join(id) };
+        Folders::in_data(data)
+    }
+
+    pub(crate) fn in_data(data: PathBuf) -> Folders {
+        Folders { cache: data.join("cache"), data }
+    }
+
+    /// Folders for a test that reads and writes no file.
+    #[cfg(test)]
+    pub(crate) fn nowhere() -> Folders {
+        Folders::in_data("/nonexistent".into())
+    }
+
+    /// The folders of the app that runs: on its UI thread, or in one of
+    /// its tasks.
+    fn of_running_app(call: &str) -> Folders {
+        context::folders().or_else(|| task::current_inbox()?.folders().cloned()).unwrap_or_else(
+            || {
+                panic!(
+                    "`{call}` was called before the app runs, or on a thread that is not the \
+                     app's: make the model that needs the folder with `.model_with(|| ..)`, \
+                     which is called once the app runs"
+                )
+            },
+        )
+    }
+}
+
+/// The folder for the app's own files, such as a notes app's one file for
+/// each note, which it reads and writes in tasks without asking. DukUI
+/// keeps the app's stored models here too, each as `NAME.toml`.
+///
+/// # Panics
+///
+/// Before the app runs, as in `main`: a model that needs the folder is made
+/// with [`App::model_with`]. And on a thread the app started for itself.
+#[must_use]
+pub fn data_folder() -> PathBuf {
+    made(Folders::of_running_app("app::data_folder()").data)
+}
+
+/// The folder for what the app can make again, such as thumbnails.
+///
+/// # Panics
+///
+/// As [`data_folder`].
+#[must_use]
+pub fn cache_folder() -> PathBuf {
+    made(Folders::of_running_app("app::cache_folder()").cache)
+}
+
+/// `folder`, made if it is not there.
+fn made(folder: PathBuf) -> PathBuf {
+    // What cannot be made fails where the app uses it, with the reason.
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        log::info(format_args!("{} could not be made: {error}", folder.display()));
+    }
+    folder
+}
+
+/// How the last write of the app's stored model `M` went. A view that
+/// reads it is built again when it changes.
+///
+/// # Panics
+///
+/// When the app stores no such model with [`App::stored`].
+#[must_use]
+pub fn stored_status<M: Model + StoredFile>() -> StoredStatus {
+    context::stored_status(TypeId::of::<M>()).unwrap_or_else(|| {
+        panic!(
+            "the app stores no model of type {0}: add `.stored::<{0}>()` to `App::new` in main",
+            std::any::type_name::<M>()
+        )
+    })
+}
 
 impl App {
     /// An app whose ID is `id`, in reverse-DNS form: `org.dukovo.notes`.
@@ -64,11 +177,14 @@ impl App {
     pub fn new(id: &str) -> App {
         App {
             id: id.to_owned(),
+            stored: Vec::new(),
             models: Vec::new(),
             window: None,
             single_window: false,
             preferences: None,
+            opens: Opens::default(),
             image_cache: DEFAULT_BUDGET,
+            restorers: Vec::new(),
         }
     }
 
@@ -94,16 +210,51 @@ impl App {
     /// If the app has a model of that type already.
     #[must_use]
     pub fn model_with<M: Model>(mut self, make: impl FnOnce() -> M + 'static) -> App {
-        let name = std::any::type_name::<M>();
-        assert!(
-            !self.models.iter().any(|(model, _)| *model == TypeId::of::<M>()),
-            "the app has a model of type {name} already; one made more than once is made with `Shared::new`"
-        );
+        self.check_new_model::<M>();
         self.models.push((
             TypeId::of::<M>(),
-            Box::new(move |runtime: &mut Runtime| runtime.add_app_model(make())),
+            Box::new(move |runtime: &mut Runtime| {
+                runtime.add_app_model(make());
+            }),
         ));
         self
+    }
+
+    /// Keeps the app's one model of type `M` in a file of the app's data
+    /// folder, which its `#[stored(name = "..")]` names. It is read before
+    /// the first window is made, and written, off the UI thread, half a
+    /// second after a command changed it. Without a file, or with one that
+    /// cannot be read, the model is its `Default`.
+    ///
+    /// # Panics
+    ///
+    /// If the app has a model of that type already, or another in a file of
+    /// that name.
+    #[must_use]
+    pub fn stored<M: Model + StoredFile>(mut self) -> App {
+        self.check_new_model::<M>();
+        assert!(
+            !self.stored.iter().any(|stored| stored.file == M::NAME),
+            "the app stores two models in {}.toml: give each its own name in `#[stored(..)]`",
+            M::NAME
+        );
+        self.stored.push(Stored {
+            model: TypeId::of::<M>(),
+            file: M::NAME,
+            make: Box::new(Runtime::add_stored_model::<M>),
+        });
+        self
+    }
+
+    fn check_new_model<M: Model>(&self) {
+        let model = TypeId::of::<M>();
+        let made = self.models.iter().map(|(model, _)| *model);
+        assert!(
+            !made.chain(self.stored.iter().map(|stored| stored.model)).any(|had| had == model),
+            "the app has a model of type {} already; one made more than once is made with \
+             `Shared::new`",
+            std::any::type_name::<M>()
+        );
     }
 
     /// Makes the app's first window with `make`, which returns the
@@ -132,6 +283,69 @@ impl App {
         self
     }
 
+    /// Makes a window with `open` for each file the person opens with the
+    /// app: named on the command line, or opened while the app runs, which
+    /// this process is handed. `open` is most often the component's own
+    /// function that takes a file: `.opens_files(Editor::open)`. With
+    /// [`Window::unique`](crate::window::Window::unique) and the file as
+    /// its key, a file that is open already comes forward instead. An app
+    /// started with files opens their windows and not its first.
+    ///
+    /// An app that keeps several files in one window, or that opens links,
+    /// takes them with [`App::on_open`].
+    #[must_use]
+    pub fn opens_files<C: Component, W: IntoWindow<C>>(
+        mut self,
+        open: impl Fn(FileRef) -> W + 'static,
+    ) -> App {
+        self.opens.files_with(move |file| open(file).into_window());
+        self
+    }
+
+    /// Makes a command with `make` of the files and links the app is
+    /// opened with, one for each request, and sends it to the component of
+    /// [`App::window`], in the window the person used last, or to a model
+    /// of the app: `.on_open(NotesCommand::Opened)`. A command that starts
+    /// the app comes once the window has started. In an app with
+    /// [`App::opens_files`] too, only the links come here.
+    ///
+    /// The command is `#[command(internal)]`: only the system sends it. It
+    /// belongs to the person's chain, but for a link that was followed in
+    /// a client's or a page's, which comes as the app's own work
+    /// ([`Origin::App`](crate::Origin::App)) and leaves their mark on what
+    /// it changes. Read a link as a request to show something, and ask the
+    /// person before you change anything for one.
+    ///
+    /// The arguments that begin with `-` are the app's own to read, with
+    /// `std::env::args`.
+    #[must_use]
+    pub fn on_open<G: Commands>(mut self, make: impl Fn(Opened) -> G + 'static) -> App {
+        self.opens.command_with(make);
+        self
+    }
+
+    /// Opens the windows of the component `C` again, each with what its
+    /// [`Restore`] kept, after the person signs in again, after a restart
+    /// for an update, and after a crash. A window that was closed, or
+    /// that was open as the person quit the app, does not come back.
+    ///
+    /// # Panics
+    ///
+    /// If the app restores a component of that name already, as what was
+    /// saved of a window names its component.
+    #[must_use]
+    pub fn restores<C: Restore>(mut self) -> App {
+        let restorer = Restorer::of::<C>();
+        assert!(
+            !self.restorers.iter().any(|had| had.kind == restorer.kind),
+            "the app restores a component named {} already: `.restores` takes each component \
+             once, and two components it takes have different names",
+            restorer.kind
+        );
+        self.restorers.push(restorer);
+        self
+    }
+
     /// Has the app one window of its first kind at most: New Window is not
     /// offered, as for a game or a calculator.
     #[must_use]
@@ -153,13 +367,23 @@ impl App {
     /// returns once the window is closed and the app's last writes have
     /// ended.
     ///
+    /// One process is the app. When it runs already, this one gives it what
+    /// it was started with and returns at once: the app that runs opens the
+    /// files and links, or a new window, or for an
+    /// [`App::single_window`] brings its window forward.
+    ///
     /// # Errors
     ///
     /// When the app's ID is not the one the manifest of the bundle it runs
     /// from gives, when the app has no window, when there is no desktop
-    /// or it lacks what a window needs, and when the desktop goes while
-    /// the app runs. The error's message and cause go to the system's log
+    /// or it lacks what a window needs, when the desktop goes while the app
+    /// runs, and when the app runs already and does not answer for half a
+    /// minute. The error's message and cause go to the system's log
     /// too.
+    ///
+    /// An app in a bundle that the person restarts for an update does not
+    /// return: its process ends once its last writes have, and the new
+    /// version starts.
     pub fn launch(self) -> Result {
         let id = self.id.clone();
         let launched = self.run();
@@ -179,17 +403,35 @@ impl App {
             Ok(program) => checked_bundle(&self.id, &program)?,
             Err(_) => None,
         };
+        let catalog =
+            bundle.as_ref().map_or_else(Catalog::new, |(bundle, _)| Catalog::read(bundle));
+        let named =
+            name_in(&Translations::new(&["en-US"], &catalog)).map(|_| Text::message(APP_NAME));
+        let facts = match &bundle {
+            Some((bundle, manifest)) => Facts::of_bundle(named, bundle, manifest),
+            None => Facts::of_system(named.unwrap_or_else(|| Text::data(&self.id))),
+        };
+        let bundle = bundle.map(|(bundle, _)| bundle);
+        let in_bundle = bundle.is_some();
         let id = self.id.clone();
         let image_cache = self.image_cache;
-        let Some(windows) = self.take_windows() else {
+        let Some(windows) = self.take_windows(facts) else {
             return Err(Error::new(
                 format!("{id} has no window to show"),
                 "`App::window` names the function that makes the app's first window",
             ));
         };
+        let request = Request::of_this_process();
+        let serving = match joined(&id, &request) {
+            Ok(Some(Joined::HandedOver)) => return Ok(()),
+            Ok(Some(Joined::App(serving))) => Some(serving),
+            Ok(None) => None,
+            Err(error) => return Err(Error::new(format!("{id} could not start"), error)),
+        };
         let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
-        let runtime = self.start_on_system();
-        let catalog = bundle.as_deref().map_or_else(Catalog::new, Catalog::read);
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let folders = Folders::of(&id, &home, in_bundle);
+        let runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
         let options = WindowOptions {
             title: opening_title(&id, &catalog),
             app_id: id.clone(),
@@ -201,34 +443,53 @@ impl App {
         let mut host =
             AppHost::start(platform, runtime, shared, options, sysapi::time::monotonic_ns)
                 .map_err(|error| desktop_error(&id, &error))?;
-        host.open_first(windows).map_err(|error| desktop_error(&id, &error))?;
-        host.run()
-            .map_err(|error| Error::new(format!("{id} stopped: its window could not go on"), error))
+        host.open_first(windows, request).map_err(|error| desktop_error(&id, &error))?;
+        host.send_notifications(Outbox::to_notifyd());
+        if let Some(serving) = serving {
+            host.serve(serving);
+        }
+        let ran = host.run();
+        let again = host.starts_again();
+        // With it go the app's lock and its last notifications.
+        drop(host);
+        if again {
+            start_again(in_bundle);
+        }
+        ran.map_err(|error| Error::new(format!("{id} stopped: its window could not go on"), error))
     }
 
-    /// The windows `main` described, if it named the first.
-    fn take_windows(&mut self) -> Option<OwnWindows> {
+    /// The windows `main` described, if it named the first, and the About
+    /// window, which shows `about`.
+    fn take_windows(&mut self, about: Facts) -> Option<OwnWindows> {
         Some(OwnWindows {
             first: self.window.take()?,
             single: self.single_window,
             preferences: self.preferences.take(),
+            about: OwnWindow::new(move || About::window(about.clone())),
+            opens: std::mem::take(&mut self.opens),
+            restorers: std::mem::take(&mut self.restorers),
         })
     }
 
-    /// Starts the app's runtime on this thread: its models are made and
-    /// started, in the order `main` gave them.
-    pub(crate) fn start(self, clock: Box<dyn FnMut() -> DateTime>, rng: Rng) -> Runtime {
+    /// Starts the app's runtime on this thread: its stored models are read,
+    /// its other models are made, in the order `main` gave them, and then
+    /// each is started.
+    pub(crate) fn start(
+        self,
+        clock: Box<dyn FnMut() -> DateTime>,
+        rng: Rng,
+        folders: Folders,
+    ) -> Runtime {
         log::name_app(&self.id);
-        let mut runtime = Runtime::new(clock, rng);
+        let mut runtime = Runtime::new(clock, rng, folders);
+        for stored in self.stored {
+            (stored.make)(&mut runtime);
+        }
         for (_, make) in self.models {
             make(&mut runtime);
         }
+        runtime.start_app_models();
         runtime
-    }
-
-    /// Starts the app with the system's clock and random bytes.
-    pub(crate) fn start_on_system(self) -> Runtime {
-        self.start(Box::new(DateTime::now), Rng::from_system())
     }
 
     /// Starts the app as `launch` does, with `clock` and `rng`: the app's
@@ -239,11 +500,44 @@ impl App {
         mut self,
         clock: Box<dyn FnMut() -> DateTime>,
         rng: Rng,
+        folders: Folders,
     ) -> (String, Runtime, Option<OwnWindows>) {
-        let windows = self.take_windows();
+        let windows = self.take_windows(Facts::of_system(Text::data(&self.id)));
         let id = self.id.clone();
-        let runtime = self.start(clock, rng);
+        let runtime = self.start(clock, rng, folders);
         (id, runtime, windows)
+    }
+}
+
+/// Has the program start again as it is installed now, without the files
+/// and links it was started with: the windows that show them open again as
+/// they were.
+fn start_again(in_bundle: bool) {
+    if in_bundle {
+        // The sandbox holds the version that it was made for, so what made
+        // it makes another for the new one.
+        std::process::exit(manifest::bundle::START_AGAIN);
+    }
+    let started = std::env::current_exe().and_then(|program| {
+        std::process::Command::new(program).args(launch::own_arguments()).spawn()
+    });
+    // The child is left to run on: this process ends at once.
+    if let Err(error) = started {
+        log::info(format_args!("the app could not be started again: {error}"));
+    }
+}
+
+/// Finds out whether this process is the app `id`, or hands `request` to
+/// the one that is. None where nothing can tell, as outside a session: the
+/// app then runs beside any other of its ID.
+fn joined(id: &str, request: &Request) -> std::io::Result<Option<Joined>> {
+    match single::folder() {
+        Ok(Some(folder)) => single::join(&folder, id, request, single::PATIENCE).map(Some),
+        Ok(None) => Ok(None),
+        Err(error) => {
+            log::info(format_args!("the app cannot tell whether it runs already: {error}"));
+            Ok(None)
+        }
     }
 }
 
@@ -287,7 +581,7 @@ fn logged(fonts: dukui_text::Fonts) -> dukui_text::Fonts {
 /// The bundle `program` runs from, if it runs from one, its manifest
 /// checked to give `id`: a bundle holds its programs in `bin/`, beside its
 /// `manifest.json` (manifest.json(5)).
-fn checked_bundle(id: &str, program: &Path) -> Result<Option<PathBuf>> {
+fn checked_bundle(id: &str, program: &Path) -> Result<Option<(PathBuf, Manifest)>> {
     let Some(bundle) = program
         .parent()
         .filter(|bin| bin.file_name().is_some_and(|name| name == "bin"))
@@ -317,7 +611,7 @@ fn checked_bundle(id: &str, program: &Path) -> Result<Option<PathBuf>> {
             ),
         ));
     }
-    Ok(Some(bundle.to_path_buf()))
+    Ok(Some((bundle.to_path_buf(), manifest)))
 }
 
 /// The line `launch` writes to the system's log for `error`, at
@@ -379,7 +673,8 @@ mod tests {
         let program = folder.join("bin/counter");
         let checked = checked_bundle("org.example.counter", &program);
         std::fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(checked.unwrap(), Some(folder));
+        let (found, manifest) = checked.unwrap().expect("the program is in a bundle");
+        assert_eq!((found, manifest.name.0.as_str()), (folder, "Counter"));
     }
 
     #[test]
@@ -412,7 +707,7 @@ mod tests {
             "org.example.counter cannot start: its bundle's manifest cannot be read"
         );
         let elsewhere = std::env::temp_dir().join("target/debug/counter");
-        assert_eq!(checked_bundle("org.example.counter", &elsewhere).unwrap(), None);
+        assert!(checked_bundle("org.example.counter", &elsewhere).unwrap().is_none());
     }
 
     #[test]

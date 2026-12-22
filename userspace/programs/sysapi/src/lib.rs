@@ -28,6 +28,7 @@
 //! the programs run: there it calls Linux's C library, and the kernel's
 //! own calls fail with no_such_syscall.
 
+pub mod deadline;
 pub mod device;
 pub mod dir;
 pub mod domain;

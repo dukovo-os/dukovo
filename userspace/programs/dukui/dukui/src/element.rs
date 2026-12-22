@@ -27,6 +27,7 @@ use crate::command::{AnyCommand, Route};
 use crate::context;
 use crate::controls;
 use crate::document::EditKind;
+use crate::holders::Holders;
 use crate::ids::ModelId;
 use crate::key::ElementKey;
 use crate::layout::{Align, Anchor, Gap, Length, OverlayKind, Point, Transform, Vector};
@@ -119,6 +120,12 @@ pub(crate) trait ElementKind: Any {
     /// back. A child with another key that leaves is dropped, as is a kept
     /// one once its key leaves this list.
     fn keeps(&self) -> Option<&[ElementKey]> {
+        None
+    }
+
+    /// For a surface's layer, whose view the element that shows the
+    /// surface is in, which is whose view its content is in too.
+    fn holders(&self) -> Option<&Holders> {
         None
     }
 
@@ -264,6 +271,41 @@ impl<C> Clone for Element<C> {
 impl<C> fmt::Debug for Element<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&*self.node, f)
+    }
+}
+
+impl Node {
+    /// What the element shows in a dialog, a popover and a hover card: part
+    /// of the view that holds the element, though none is among its
+    /// children.
+    pub(crate) fn surfaces(&self) -> impl Iterator<Item = &Rc<Node>> {
+        let dialog = crate::dialog::open_of(self).map(|open| &open.content);
+        let popover = self.modifiers.popover.as_ref().map(|popover| &popover.content);
+        let card = self.modifiers.hover_card.as_ref().map(|card| &card.content);
+        dialog.into_iter().chain(popover).chain(card)
+    }
+
+    /// Puts `contents` in the place of what [`Node::surfaces`] gives, in
+    /// the same order.
+    pub(crate) fn set_surfaces(&mut self, contents: Vec<Rc<Node>>) {
+        let mut contents = contents.into_iter();
+        if let Some(open) = crate::dialog::open_of(self)
+            && let Some(content) = contents.next()
+        {
+            self.kind = crate::dialog::showing(crate::dialog::Open { content, ..open.clone() });
+        }
+        if self.modifiers.popover.is_some()
+            && let Some(content) = contents.next()
+            && let Some(popover) = &mut Rc::make_mut(&mut self.modifiers).popover
+        {
+            popover.content = content;
+        }
+        if self.modifiers.hover_card.is_some()
+            && let Some(content) = contents.next()
+            && let Some(card) = &mut Rc::make_mut(&mut self.modifiers).hover_card
+        {
+            card.content = content;
+        }
     }
 }
 

@@ -45,6 +45,7 @@ pub(crate) use scroll::{
 };
 pub use scroll::{Edge, Scroll, ScrollPosition, Snap, scroll};
 pub use space::{Align, Anchor, Gap, Space};
+pub(crate) use split::Splits;
 pub use split::{Pane, Split, pane, split};
 pub use transform::Transform;
 
