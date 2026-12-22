@@ -69,6 +69,8 @@ struct State {
     sqs: HashMap<u16, Queue>,
     cqs: HashMap<u16, Queue>,
     spaces: Vec<Space>,
+    /// The digit its serial number ends in.
+    serial: u8,
     /// The version it says it implements.
     version: u32,
     /// MDTS and the queue pairs it grants.
@@ -268,6 +270,7 @@ impl State {
                     cns::CONTROLLER => {
                         data[0..2].copy_from_slice(&0x1b36u16.to_le_bytes());
                         data[4..24].copy_from_slice(b"SIM0001             ");
+                        data[10] = b'0' + self.serial;
                         data[24..64].fill(b' ');
                         data[24..37].copy_from_slice(b"Simulated SSD");
                         data[64..72].copy_from_slice(b"1.0     ");
@@ -594,6 +597,7 @@ fn setup_with(change: impl FnOnce(&mut State)) -> (Arc<Sim>, Nvme) {
     let sim = Arc::new(Sim::default());
     {
         let mut state = sim.state();
+        state.serial = 1;
         state.version = 0x0001_0400;
         state.mdts = 5;
         state.grants = 16;
@@ -1038,6 +1042,15 @@ fn a_controller_that_does_not_come_back_kills_its_lanes() {
     assert_eq!(next(&mut lane), (1, Outcome::Failed));
     assert!(lane.dead());
     assert_eq!(lane.submit(1, Op::Read, 1, 512, 0, &[(page, 512)], true), Err(Error::Dead));
+}
+
+#[test]
+fn a_disk_changed_for_another_is_told_apart() {
+    let (sim, mut nvme) = setup();
+    nvme.restart(&mut |_| {}).unwrap();
+    assert!(nvme.is_the_same(&mut |_| {}));
+    sim.state().serial = 2;
+    assert!(!nvme.is_the_same(&mut |_| {}));
 }
 
 #[test]

@@ -523,6 +523,8 @@ impl Slot {
         socket.switch_on(&port.entry.function);
         match self.set_up() {
             Ok(count) => {
+                // An error of the port before was of the card before.
+                port.entry.failed.store(false, Ordering::Relaxed);
                 info!(
                     "PCIe: slot {self}: a card with {count} function{} is in",
                     if count == 1 { "" } else { "s" }

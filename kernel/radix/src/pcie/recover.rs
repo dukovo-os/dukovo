@@ -35,33 +35,44 @@ pub(super) fn mark_below(port: &Entry) -> usize {
     below.len()
 }
 
-/// Resets the function `entry`, if a fatal error marked it failed, and all
-/// that is behind the same port, and has their drivers set them up again,
-/// if they all can. From the `pcie-aer` thread.
+/// After a fatal error that marked the function `entry` failed: resets the
+/// link it is behind, or that it is the port of, and has the drivers of
+/// all that is behind the port set them up again, if they all can. From
+/// the `pcie-aer` thread.
 pub(super) fn after_fatal(entry: &EntryRef) {
-    if !entry.failed.load(Ordering::Relaxed) || !disk::revives(entry.address()) {
+    let failed = || entry.failed.load(Ordering::Relaxed);
+    if !failed() {
         return;
     }
-    let Some(port) = port::above(entry.address()) else { return };
+    let Some(port) = port::at(entry.address()).or_else(|| port::above(entry.address())) else {
+        return;
+    };
     let _card = port.card.lock();
+    let below = entries(|other| other.is_below(&port.entry));
     // One that is contained is the containment's to bring back.
-    if port.is_containing() || !entry.failed.load(Ordering::Relaxed) {
+    if below.is_empty() || port.is_containing() || !failed() {
         return;
     }
-    let below = entries(|other| other.is_below(&port.entry));
-    let stuck = below.iter().find(|other| !disk::revives(other.address()));
-    if let Some(stuck) = stuck {
+    if let Some(stuck) = below.iter().find(|other| !disk::revives(other.address())) {
         warn!(
-            "PCIe: {} is not reset: the driver of {} beside it could not set it up again",
-            entry.address(),
+            "PCIe: the link of {} is not reset: the driver of {} could not set it up again",
+            port.entry.address(),
             stuck.address()
         );
         return;
     }
     if port.reset_link() && revive(port) {
-        warn!("PCIe: {} was reset after its fatal error, and runs again", entry.address());
+        entry.failed.store(false, Ordering::Relaxed);
+        warn!(
+            "PCIe: the link of {} was reset after the fatal error, and what is behind it runs again",
+            port.entry.address()
+        );
     } else {
-        error!("PCIe: {} was reset after its fatal error, and did not come back", entry.address());
+        error!(
+            "PCIe: the link of {} was reset after the fatal error, and what is behind it did not \
+             come back",
+            port.entry.address()
+        );
     }
 }
 

@@ -70,6 +70,12 @@ pub(super) fn ports() -> &'static [Port] {
     PORTS.get().map_or(&[], |ports| ports.as_slice())
 }
 
+/// The downstream port at `address`, if the kernel watches it.
+pub(super) fn at(address: Address) -> Option<&'static Port> {
+    let mut downstream = ports().iter().filter(|port| port.entry.port.is_downstream());
+    downstream.find(|port| port.entry.address() == address)
+}
+
 /// The port right above the function at `address`, if the kernel watches
 /// it: a card is on the first bus behind its slot's.
 pub(super) fn above(address: Address) -> Option<&'static Port> {
