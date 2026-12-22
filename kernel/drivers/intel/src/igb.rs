@@ -20,7 +20,7 @@
 //! for link changes, at most 20,000 times a second.
 
 use radix_hw::{Dma, Mmio};
-use radix_nic::{Error, wait_for};
+use radix_nic::{Error, MAX_FRAME, wait_for};
 
 use crate::lanes::{self, Layout};
 use crate::rings::{self, Format, Receiver, Transmitter};
@@ -86,6 +86,7 @@ mod reg {
     pub use crate::shared::reg::*;
     pub const EEMNGCTL: usize = 0x1010;
     pub const GPIE: usize = 0x1514;
+    pub const RLPML: usize = 0x5004;
     pub const EITR0: usize = 0x1680;
     pub const IVAR0: usize = 0x1700;
     pub const SRRCTL0: usize = 0x280c;
@@ -241,7 +242,9 @@ pub(crate) fn start_family(
         regs.write32(reg::EITR0, EITR);
     }
     regs.write32(reg::TCTL, tctl::EN | tctl::PSP | tctl::CT | tctl::COLD | tctl::RTLC);
-    regs.write32(reg::RCTL, rctl::EN | rctl::BAM | rctl::MPE | rctl::SECRC);
+    // Long frames are always allowed, and RLPML says how long.
+    set_longest(&regs, MAX_FRAME);
+    regs.write32(reg::RCTL, rctl::EN | rctl::BAM | rctl::MPE | rctl::SECRC | rctl::LPE);
     let _ = regs.read32(family.icr);
     match interrupt {
         Interrupt::Polled => {}
@@ -251,6 +254,12 @@ pub(crate) fn start_family(
     let mut card = Card::new(model, address, regs, rings, interrupt, family.ops);
     card.unmask_room = family.lanes.unmask;
     Ok(card)
+}
+
+/// Has the card drop frames longer than `bytes`: RLPML counts the check
+/// sequence too, and a VLAN tag. It may be written while frames come in.
+pub(crate) fn set_longest(regs: &Mmio, bytes: usize) {
+    regs.write32(reg::RLPML, (bytes + shared::CHECK_SEQUENCE) as u32);
 }
 
 /// Sets up receive queue 0, off meanwhile, and turns it on.
@@ -329,7 +338,7 @@ impl Mac {
 /// The igc family's: 16 (`IGC_RAR_ENTRIES`).
 pub(crate) static IGC_FILTERS: shared::Filters = filters(16);
 
-static OPS: Ops = Ops { icr: reg::ICR, link: shared::link, halt };
+static OPS: Ops = Ops { icr: reg::ICR, link: shared::link, halt, set_longest: Some(set_longest) };
 
 fn halt(regs: &Mmio) {
     halt_family(regs, &IGB);

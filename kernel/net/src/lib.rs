@@ -78,6 +78,7 @@ pub mod ipv6;
 mod large;
 pub mod layer2;
 mod loopback;
+pub mod mtu;
 mod phy;
 pub mod ports;
 #[cfg(kani)]
@@ -384,6 +385,31 @@ pub struct Memory {
     pub mtu: usize,
     /// A slot for each socket the stack can have.
     pub sockets: &'static mut [SocketStorage<'static>],
+}
+
+/// Longer buffers for [`Stack::set_mtu`].
+#[derive(Default)]
+pub struct Longer {
+    /// One to take the place of [`Memory::frame`].
+    pub frame: Option<&'static mut [u8]>,
+    /// One to take the place of [`Memory::ahead`].
+    pub ahead: Option<&'static mut [u8]>,
+}
+
+/// Which buffers are too short for an MTU: see [`Stack::shorter`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shorter {
+    /// Whether [`Memory::frame`] is.
+    pub frame: bool,
+    /// Whether [`Memory::ahead`] is, if the stack has one.
+    pub ahead: bool,
+}
+
+impl Shorter {
+    /// Whether there is one.
+    pub fn any(self) -> bool {
+        self.frame || self.ahead
+    }
 }
 
 /// One network interface: a card and the stack on it.
@@ -947,6 +973,31 @@ impl<L: Link> Stack<L> {
     /// The longest IP packet the interface sends, its MTU.
     pub fn mtu(&self) -> usize {
         self.mtu
+    }
+
+    /// Has the interface send packets of up to `mtu` bytes from now on, and
+    /// its TCP ask for as long ones. `longer` takes the place of the buffers
+    /// it has, where they are too short for a frame of such a packet
+    /// ([`Stack::shorter`]). Without it the MTU stays as it is, and false is
+    /// returned.
+    pub fn set_mtu(&mut self, mtu: usize, longer: Longer) -> bool {
+        let Longer { frame, ahead } = longer;
+        self.packets.grow(frame, ahead);
+        if self.shorter(mtu).any() {
+            return false;
+        }
+        self.mtu = mtu;
+        let mut phy = Phy::new(&mut self.link, &mut self.packets, mtu, &self.counted);
+        self.iface.look_at_capabilities(&mut phy);
+        true
+    }
+
+    /// Which of the stack's buffers are too short for the frame of a packet
+    /// of `mtu` bytes.
+    pub fn shorter(&self, mtu: usize) -> Shorter {
+        let needed = mtu + ETHERNET_HEADER + layer2::VLAN_TAG;
+        let ahead = self.packets.ahead.len();
+        Shorter { frame: self.packets.frame.len() < needed, ahead: ahead > 0 && ahead < needed }
     }
 
     /// The card under the stack.

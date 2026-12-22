@@ -274,6 +274,10 @@ For connections whose buffers change (ADR 0679):
   trip. All of it is lost then, and goes again as the congestion window
   allows.
 
+The MTU of an interface can change while it runs (ADR 0676), but Interface
+read its device's capabilities once. `look_at_capabilities` reads them
+again.
+
 To be offered upstream.
 
 --- a/src/iface/interface/tcp.rs
@@ -5772,3 +5776,21 @@ To be offered upstream.
      /// Query whether the buffer is empty.
      pub fn is_empty(&self) -> bool {
          self.len() == 0
+--- a/src/iface/interface/mod.rs
++++ b/src/iface/interface/mod.rs
+@@ -313,6 +313,15 @@
+         }
+     }
+ 
++    /// Look at the capabilities of the device again, after its MTU changed.
++    ///
++    /// Its medium must be the same as it was.
++    pub fn look_at_capabilities(&mut self, device: &mut (impl Device + ?Sized)) {
++        let caps = device.capabilities();
++        assert_eq!(caps.medium, self.inner.caps.medium);
++        self.inner.caps = caps;
++    }
++
+     /// Get the socket context.
+     ///
+     /// The context is needed for some socket methods.

@@ -50,7 +50,9 @@ mod shared;
 
 use radix_hw::{Dma, Mmio};
 pub use radix_nic::Interrupt;
-use radix_nic::{Error, Filtered, Info, Link, Nic, Offloads, Receive, Spread, Taken, Work};
+use radix_nic::{
+    Error, Filtered, Info, Link, MAX_FRAME, Nic, Offloads, Receive, Spread, Taken, Work,
+};
 
 pub use crate::lanes::Lane;
 use crate::rings::{Receiver, Transmitter};
@@ -173,6 +175,10 @@ struct Ops {
     link: fn(&Mmio) -> Link,
     /// Stops the card: its interrupts off, then its DMA.
     halt: fn(&Mmio),
+    /// Has the card drop received frames longer than this, a VLAN tag
+    /// counted and the check sequence not: only on cards that have jumbo
+    /// frames.
+    set_longest: Option<fn(&Mmio, usize)>,
 }
 
 /// A card set up and running.
@@ -294,6 +300,21 @@ impl Nic for Card {
 
     fn send(&mut self, frame: &[u8]) -> bool {
         !self.stopped && self.transmitter.send(frame, None)
+    }
+
+    fn longest(&self) -> usize {
+        self.ops.set_longest.map_or(MAX_FRAME, |_| self.transmitter.longest())
+    }
+
+    fn set_longest(&mut self, bytes: usize) -> Result<(), Error> {
+        if bytes > self.longest() {
+            return Err(Error::Unsupported("such long frames"));
+        }
+        if let Some(set) = self.ops.set_longest.filter(|_| !self.stopped) {
+            set(&self.regs, bytes);
+            self.transmitter.set_longest(bytes);
+        }
+        Ok(())
     }
 
     fn offloads(&self) -> Offloads {

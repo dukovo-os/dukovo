@@ -30,8 +30,8 @@
 
 use radix_hw::{Dma, Mmio, device_barrier};
 use radix_nic::{
-    Error, LARGE, MAX_FRAME, MIN_FRAME, Note, Offloads, PAGE, SLOT, Slots, Taken, Transport, Work,
-    next,
+    BESIDES, Error, LARGE, MAX_FRAME, MIN_FRAME, Note, Offloads, PAGE, SLOT, Slots, Taken,
+    Transport, Work, next,
 };
 
 /// The bytes of a descriptor.
@@ -169,6 +169,18 @@ impl Format {
         match self {
             Format::Legacy => Offloads::default(),
             Format::Advanced | Format::Ixgbe => Offloads { checksums: true, cut: LARGE },
+        }
+    }
+
+    /// The longest frame a card with these descriptors sends and takes,
+    /// without its check sequence: igb's datasheets allow 9.5 KiB, of which
+    /// every system uses an MTU of 9,216; ixgbe's 15.5 KiB, of which 9,710,
+    /// the most that all its members take.
+    pub fn longest(self) -> usize {
+        match self {
+            Format::Legacy => MAX_FRAME,
+            Format::Advanced => 9_216 + BESIDES,
+            Format::Ixgbe => 9_710 + BESIDES,
         }
     }
 }
@@ -349,7 +361,7 @@ impl Receiver {
             ring,
             next: 0,
             tail: (0, count - 1),
-            longest: MAX_FRAME,
+            longest: format.longest(),
             dropped: 0,
             interlock,
             broken: false,
@@ -539,6 +551,17 @@ impl Transmitter {
     /// What the card does to a packet it sends.
     pub fn offloads(&self) -> Offloads {
         self.format.offloads()
+    }
+
+    /// The longest frame the card can be told to send.
+    pub fn longest(&self) -> usize {
+        self.format.longest()
+    }
+
+    /// Sends frames of up to `bytes` from now on, at most
+    /// [`Transmitter::longest`].
+    pub fn set_longest(&mut self, bytes: usize) {
+        self.longest = bytes.min(self.longest());
     }
 
     /// Takes back the descriptors of packets the card has sent. It reports

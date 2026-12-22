@@ -45,7 +45,7 @@ use radix_mm::Kmalloc;
 use radix_net::layer2::{self, Target};
 use radix_net::queue::Packet;
 use radix_net::subnet::MEMBERS_MAX;
-use radix_net::{IpAddress, Ipv4Address, Ipv6Address, Note, Taken};
+use radix_net::{IpAddress, Ipv4Address, Ipv6Address, Longer, Note, Taken};
 
 use super::{
     ANY, LinkError, MAX_INTERFACES, QUEUE_BYTES, Queue, Role, STATE, State, kmalloc, queue,
@@ -125,6 +125,8 @@ pub(in crate::net) struct Port {
     mac: [u8; 6],
     v4: Option<Ipv4Address>,
     v6: Option<Ipv6Address>,
+    /// The MTU it was made with, which is as much as it has.
+    mtu: usize,
     /// The frames for its stack.
     up: Queue,
     /// Its stack, which its thread polls, and that thread.
@@ -504,7 +506,8 @@ fn make_room() -> Result<(), LinkError> {
 }
 
 /// Makes a port on interface `parent`, whose MAC address is `parent_mac`,
-/// in `mode`, with the MAC address `mac` (`parent_mac` on ipvlan): its id.
+/// in `mode`, with the MAC address `mac` (`parent_mac` on ipvlan), whose
+/// packets are of `mtu` bytes at most: its id.
 /// It takes frames once it has addresses ([`set_port_addresses`]) or, on
 /// macvlan, at once; its stack is given with [`attach_port`].
 ///
@@ -519,6 +522,7 @@ pub fn add_port(
     parent_mac: [u8; 6],
     mode: LanMode,
     mac: [u8; 6],
+    mtu: usize,
 ) -> Result<PortId, LinkError> {
     if parent >= MAX_INTERFACES {
         return Err(LinkError::NoDevice);
@@ -567,6 +571,7 @@ pub fn add_port(
             mac,
             v4: None,
             v6: None,
+            mtu,
             up,
             stack: Weak::new_in(kmalloc()),
             thread: None,
@@ -647,6 +652,37 @@ pub fn attach_port(id: PortId, stack: &Arc<Interface, Kmalloc>, thread: ThreadRe
     if let Some(port) = state.port_mut(id) {
         port.stack = Arc::downgrade(stack);
         port.thread = Some(thread);
+    }
+    drop(state);
+    // The parent's MTU may have changed since the stack was made.
+    settle_port(id.slot.into());
+}
+
+/// Gives the port in slot `slot` its MTU, no more than its parent's: false
+/// past the last slot.
+fn settle_port(slot: usize) -> bool {
+    let stack = match STATE.lock().ports.get(slot) {
+        Some(port) => port.as_ref().and_then(|port| port.stack.upgrade()),
+        None => return false,
+    };
+    if let Some(interface) = stack {
+        let mut stack = interface.stack.lock();
+        let state = STATE.lock();
+        let port = state.ports.get(slot).and_then(Option::as_ref);
+        if let Some(port) = port.filter(|port| port.stack.as_ptr() == Arc::as_ptr(&interface)) {
+            let mtu = port.mtu.min(state.mtus.now(port.parent) as usize);
+            drop(state);
+            stack.set_mtu(mtu, Longer::default());
+        }
+    }
+    true
+}
+
+/// Gives every port its MTU, after an interface's changed.
+pub(super) fn settle_ports() {
+    let mut slot = 0;
+    while settle_port(slot) {
+        slot += 1;
     }
 }
 

@@ -19,7 +19,7 @@ use radix_abi::network::{
     InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind, MakeSegmentArgs,
     MakeSpaceArgs, OpenCaptureArgs, OpenSegmentArgs, OpenTunnelArgs, PortsArgs, PortsResults,
     RemoveLinkArgs, RestrictArgs, SegmentFlags, SegmentKind, SegmentOptions, SetMasterArgs,
-    SocketArgs, SocketType,
+    SetMtuArgs, SocketArgs, SocketType,
 };
 use radix_abi::startup;
 use radix_cap::{Capability, Derivation, ObjectKind, Rights, SlotRef};
@@ -167,6 +167,13 @@ pub fn method(
                 bridge => Some(number_of(bridge)?),
             };
             links::set_master(port, bridge).map_err(link_error)?;
+            answer(label, 0, [0; 8])
+        }
+        abi::SET_MTU => {
+            let a = SetMtuArgs::decode(args)?;
+            cap.check(ObjectKind::Network, Rights::CONTROL).map_err(cap_error)?;
+            let mtu = (a.mtu != 0).then_some(a.mtu);
+            links::set_mtu(number_of(a.interface)?, mtu).map_err(link_error)?;
             answer(label, 0, [0; 8])
         }
         abi::REMOVE_LINK => {
@@ -502,6 +509,7 @@ fn number_of(index: u32) -> Result<usize> {
 fn link_error(err: LinkError) -> radix_abi::Status {
     match err {
         LinkError::Name | LinkError::Vlan => error(Kernel::InvalidArgument),
+        LinkError::Mtu => error(Kernel::OutOfRange),
         LinkError::Taken => error(Kernel::Occupied),
         LinkError::NoDevice => File::NoDevice.status(0),
         LinkError::NotSupported => error(Kernel::NotSupported),

@@ -60,10 +60,16 @@ pub mod rctl {
     /// Takes every unicast frame.
     pub const UPE: u32 = 1 << 3;
     pub const MPE: u32 = 1 << 4;
+    /// Takes frames longer than 1522 bytes, with their check sequences.
+    pub const LPE: u32 = 1 << 5;
     pub const BAM: u32 = 1 << 15;
     /// Strips the frame check sequence. Buffers of 2048 bytes are BSIZE 0.
     pub const SECRC: u32 = 1 << 26;
 }
+
+/// The bytes of a frame's check sequence, which registers count that say
+/// how long a frame may be.
+pub const CHECK_SEQUENCE: usize = 4;
 
 /// TCTL's bits.
 pub mod tctl {

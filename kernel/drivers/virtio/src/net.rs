@@ -40,7 +40,7 @@
 //! ([`Net::set_receive`]).
 
 use radix_hw::{Dma, device_barrier};
-use radix_nic::{Filtered, LARGE, Note, Offloads, Receive, Taken, Work};
+use radix_nic::{BESIDES, Filtered, LARGE, MAX_FRAME, Note, Offloads, Receive, Taken, Work};
 use radix_packet::{ip_at, sum};
 
 use crate::queue::{Buffer, Queue};
@@ -53,6 +53,8 @@ pub mod feature {
     /// The driver takes packets whose checksums are not made, or were
     /// checked.
     pub const GUEST_CSUM: u64 = 1 << 1;
+    /// The card says how long a packet the network takes.
+    pub const MTU: u64 = 1 << 3;
     /// The card has a MAC address in its configuration.
     pub const MAC: u64 = 1 << 5;
     /// The driver takes TCP packets of more than a frame, over IPv4 and
@@ -75,8 +77,8 @@ pub const HEADER: usize = 12;
 /// The bytes of a frame's slot: a header and an Ethernet frame of up to
 /// 1514 bytes, with a VLAN tag, and room to spare.
 pub const SLOT: usize = 2048;
-/// The longest frame, without its header, that a slot holds.
-pub const MAX_FRAME: usize = SLOT - HEADER;
+/// How much of a packet its first slot holds, after the header.
+const FIRST: usize = SLOT - HEADER;
 /// The shortest Ethernet frame worth taking: its two addresses and its
 /// type.
 pub const MIN_FRAME: usize = 14;
@@ -89,6 +91,10 @@ const LINK_UP: u16 = 1;
 /// Where the configuration keeps the MAC address and the status.
 const CONFIG_MAC: usize = 0;
 const CONFIG_STATUS: usize = 6;
+/// And the MTU.
+const CONFIG_MTU: usize = 10;
+/// The least MTU that is believed: IPv6's.
+const MTU_LEAST: u16 = 1280;
 
 const RECEIVE: u16 = 0;
 const TRANSMIT: u16 = 1;
@@ -236,6 +242,8 @@ pub struct Info {
     /// Whether the card says whether its link is up; without it, the link
     /// is taken to be up.
     pub link_status: bool,
+    /// How long a packet the host says its network takes, if it does.
+    pub mtu: Option<u16>,
     /// How many frames the card holds for the driver at once.
     pub receive_slots: u16,
     /// How many frames the driver can have waiting to be sent.
@@ -258,6 +266,10 @@ pub struct Net {
     joins: bool,
     /// How many slots the longest packet to send takes.
     most: usize,
+    /// The longest frame to send now, and the longest that it can be told to
+    /// be.
+    sends: usize,
+    longest: usize,
     /// Frames received that were not whole or not a frame's length, and
     /// dropped.
     dropped: u64,
@@ -316,6 +328,16 @@ impl Net {
         let filtering = feature::CTRL_VQ | feature::CTRL_RX;
         if offered & filtering == filtering && transport.queues() > CONTROL {
             wanted |= filtering;
+        }
+        // Frames longer than a slot need several each way. A host whose
+        // network takes longer packets than the driver can receive is told
+        // that the driver does not know its MTU.
+        let jumbo = joins && roomy(TRANSMIT);
+        let mtu = (offered & feature::MTU != 0)
+            .then(|| transport.read_config(|config| config.read16(CONFIG_MTU)))
+            .filter(|&mtu| mtu >= MTU_LEAST && (jumbo || usize::from(mtu) + BESIDES <= MAX_FRAME));
+        if mtu.is_some() {
+            wanted |= feature::MTU;
         }
         let features = common_feature::VERSION_1 | (offered & wanted);
         if let Err(err) = transport.set_driver_features(features) {
@@ -379,6 +401,7 @@ impl Net {
         let info = Info {
             mac,
             link_status: features & feature::STATUS != 0,
+            mtu,
             receive_slots: receive.size(),
             transmit_slots: transmit.size(),
         };
@@ -394,6 +417,12 @@ impl Net {
             offloads,
             joins,
             most: if cuts { PIECES } else { 1 },
+            sends: MAX_FRAME,
+            longest: match mtu {
+                Some(mtu) => usize::from(mtu) + BESIDES,
+                None if jumbo => LARGE,
+                None => MAX_FRAME,
+            },
             dropped: 0,
             control,
         })
@@ -432,6 +461,29 @@ impl Net {
     /// bytes.
     pub fn joins(&self) -> bool {
         self.joins
+    }
+
+    /// The longest frame the driver can be told to send
+    /// ([`Net::set_longest`]): as the host's network takes, if it says so.
+    pub fn longest(&self) -> usize {
+        self.longest
+    }
+
+    /// Sends frames of up to `bytes` from now on, which is
+    /// [`radix_nic::MAX_FRAME`] until this is called. Frames as long as
+    /// [`Net::longest`] are received whatever it is.
+    ///
+    /// # Errors
+    ///
+    /// [`radix_nic::Error::Unsupported`] past [`Net::longest`].
+    pub fn set_longest(&mut self, bytes: usize) -> Result<(), radix_nic::Error> {
+        if bytes > self.longest {
+            return Err(radix_nic::Error::Unsupported("such long frames"));
+        }
+        self.sends = bytes;
+        let whole = (HEADER + bytes).div_ceil(SLOT);
+        self.most = if self.offloads.cut > 0 { PIECES } else { whole };
+        Ok(())
     }
 
     /// Copies the next frame the card received into `frame`, without its
@@ -508,7 +560,7 @@ impl Net {
     /// transmit slot and hands it to the card. Call [`Net::notify`] after
     /// the frames of a batch, so that the card takes them together.
     pub fn send(&mut self, frame: &[u8]) -> Result<(), Error> {
-        if frame.len() > MAX_FRAME {
+        if frame.len() > self.sends {
             return Err(Error::BadRequest);
         }
         self.put(frame, Header::default(), None)
@@ -517,7 +569,7 @@ impl Net {
     /// As [`Net::send`], for a packet that the card is to do `work` for,
     /// within what [`Net::offloads`] says.
     pub fn send_with(&mut self, packet: &[u8], work: Work) -> Result<(), Error> {
-        let longest = if work.cut > 0 { self.offloads.cut } else { MAX_FRAME };
+        let longest = if work.cut > 0 { self.offloads.cut } else { self.sends };
         if !self.offloads.checksums || packet.len() > longest {
             return Err(Error::BadRequest);
         }
@@ -547,7 +599,7 @@ impl Net {
         let start = |desc: u16| usize::from(desc) * SLOT;
         let head = self.transmit.next_free();
         self.sending.write(start(head), &header.bytes());
-        let (first, rest) = packet.split_at(packet.len().min(MAX_FRAME));
+        let (first, rest) = packet.split_at(packet.len().min(FIRST));
         self.sending.write(start(head) + HEADER, first);
         // The headers are in the first slot.
         if let Some((at, sum)) = sum

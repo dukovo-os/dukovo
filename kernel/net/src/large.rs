@@ -43,6 +43,17 @@ pub(crate) struct Packets {
 }
 
 impl Packets {
+    /// Has `frame` and `ahead` take the place of the buffers of those names,
+    /// if given and longer, with what those hold.
+    pub fn grow(&mut self, frame: Option<&'static mut [u8]>, ahead: Option<&'static mut [u8]>) {
+        for (old, new) in [(&mut self.frame, frame), (&mut self.ahead, ahead)] {
+            if let Some(new) = new.filter(|new| new.len() > old.len()) {
+                new[..old.len()].copy_from_slice(old);
+                *old = new;
+            }
+        }
+    }
+
     /// Sends what is left of the packet that waits: whether `transmit` is
     /// free for another.
     pub fn send_rest<L: Link>(&mut self, link: &mut L, counted: &Counted) -> bool {

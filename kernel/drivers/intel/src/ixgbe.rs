@@ -26,7 +26,7 @@
 //! the sequences.
 
 use radix_hw::{Dma, Mmio};
-use radix_nic::{Error, Link, wait_for};
+use radix_nic::{Error, Link, MAX_FRAME, VLAN_TAG, wait_for};
 
 use crate::lanes::{self, Layout};
 use crate::rings::{Format, Queues, Receiver, Transmitter};
@@ -50,6 +50,7 @@ mod reg {
     pub const RXPBSIZE0: usize = 0x0_3c00;
     pub const RXCTRL: usize = 0x0_3000;
     pub const HLREG0: usize = 0x0_4240;
+    pub const MAXFRS: usize = 0x0_4268;
     pub const AUTOC: usize = 0x0_42a0;
     pub const LINKS: usize = 0x0_42a4;
     pub const AUTOC2: usize = 0x0_42a8;
@@ -98,7 +99,8 @@ const STATUS_LAN_ID_SHIFT: u32 = 2;
 /// RXCTRL's receive enable.
 const RXEN: u32 = 1 << 0;
 /// HLREG0's bits: add the frame check sequence to frames sent, strip it
-/// from frames received, and pad short frames.
+/// from frames received, take frames as long as MAXFRS says, and pad short
+/// frames.
 const HLREG0_TXCRCEN: u32 = 1 << 0;
 const HLREG0_RXCRCSTRP: u32 = 1 << 1;
 const HLREG0_JUMBOEN: u32 = 1 << 2;
@@ -236,14 +238,15 @@ pub fn start(
     shared::set_address(&regs, address);
     // The address belongs to pool 0, the one there is.
     regs.write32(reg::MPSAR_LO0, 1);
-    // Frames of up to 1518 bytes, their check sequences added and
+    // Frames as long as MAXFRS says, their check sequences added and
     // stripped, short ones padded; every multicast frame and broadcasts;
     // one queue, until lanes are set up.
+    set_longest(&regs, MAX_FRAME);
     shared::update(
         &regs,
         reg::HLREG0,
-        HLREG0_TXCRCEN | HLREG0_RXCRCSTRP | HLREG0_TXPADEN,
-        HLREG0_JUMBOEN,
+        HLREG0_TXCRCEN | HLREG0_RXCRCSTRP | HLREG0_JUMBOEN | HLREG0_TXPADEN,
+        0,
     );
     shared::update(
         &regs,
@@ -334,13 +337,21 @@ static FILTERS: shared::Filters = shared::Filters {
     promiscuous: (reg::FCTRL, FCTRL_UPE),
 };
 
-static OPS: Ops = Ops { icr: reg::EICR, link, halt };
-static OPS_SHARED_PHY: Ops = Ops { icr: reg::EICR, link, halt: halt_shared_phy };
+static OPS: Ops = Ops { icr: reg::EICR, link, halt, set_longest: Some(set_longest) };
+static OPS_SHARED_PHY: Ops = Ops { halt: halt_shared_phy, ..OPS };
 
 impl Mac {
     fn ops(self) -> &'static Ops {
         if self.shares_phy() { &OPS_SHARED_PHY } else { &OPS }
     }
+}
+
+/// Has the card drop frames longer than `bytes`, in MAXFRS's upper half.
+/// It counts the check sequence but not a VLAN tag, each of 4 bytes, so the
+/// number is the same.
+fn set_longest(regs: &Mmio, bytes: usize) {
+    const { assert!(shared::CHECK_SEQUENCE == VLAN_TAG) };
+    regs.write32(reg::MAXFRS, (bytes as u32) << 16);
 }
 
 /// The link, as LINKS says: always full duplex.

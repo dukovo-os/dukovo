@@ -19,8 +19,8 @@ use smoltcp::wire::IpEndpoint;
 
 use crate::tests::{memory, udp_memory};
 use crate::{
-    FRAME, Hooks, Ipv4Address, Ipv4Cidr, LARGE, Link, Medium, Note, Offloads, STUCK_NS, Stack,
-    Taken, Tap, TcpMemory, filter,
+    FRAME, Hooks, Ipv4Address, Ipv4Cidr, LARGE, Link, Longer, Medium, Note, Offloads, STUCK_NS,
+    Stack, Taken, Tap, TcpMemory, filter,
 };
 
 const MS: u64 = 1_000_000;
@@ -42,6 +42,10 @@ struct Card {
     /// The packets it was handed, as they were, and with what work.
     handed: Handed,
     lane: Option<Lane>,
+    /// The longest frame it can send.
+    most: usize,
+    /// How long the longest frame was that it sent.
+    longest: usize,
 }
 
 /// What joins the frames a card received before its stack takes them, and
@@ -65,7 +69,8 @@ impl Lane {
 
 impl Card {
     fn wire(&mut self, frame: &[u8]) {
-        assert!(frame.len() <= FRAME, "{} bytes", frame.len());
+        assert!(frame.len() <= self.most, "{} bytes", frame.len());
+        self.longest = self.longest.max(frame.len());
         assert!(is_sound(frame, 14));
         self.out.borrow_mut().push_back(frame.to_vec());
     }
@@ -83,6 +88,7 @@ impl Link for Card {
     }
 
     fn receive_into(&mut self, buffer: &mut &'static mut [u8]) -> Option<Taken> {
+        let most = self.most;
         let Some(Lane { gather, reading }) = &mut self.lane else { return self.receive(buffer) };
         loop {
             if let Some(taken) = reading.as_mut().and_then(|batch| batch.take(buffer)) {
@@ -93,7 +99,7 @@ impl Link for Card {
             }
             let mut inbox = self.inbox.borrow_mut();
             while !inbox.is_empty()
-                && let Some(room) = gather.room(FRAME)
+                && let Some(room) = gather.room(most)
             {
                 let frame = inbox.pop_front().unwrap();
                 room[..frame.len()].copy_from_slice(&frame);
@@ -135,7 +141,7 @@ impl Link for Card {
         }
         assert!(packet.len() <= self.offloads.cut);
         let mut cutter = Cutter::new(packet, work).unwrap();
-        let mut frame = [0; FRAME];
+        let mut frame = std::vec![0; self.most];
         while let Some(len) = cutter.next(packet, &mut frame, true) {
             self.wire(&frame[..len]);
         }
@@ -172,6 +178,8 @@ fn pair(offloads: Offloads) -> Pair {
         room: room.clone(),
         handed: Rc::clone(&handed),
         lane: None,
+        most: FRAME,
+        longest: 0,
     };
     let b = Card {
         mac: [2, 0, 0, 0, 0, 2],
@@ -181,6 +189,8 @@ fn pair(offloads: Offloads) -> Pair {
         room: Rc::new(Cell::new(usize::MAX)),
         handed: Rc::default(),
         lane: None,
+        most: FRAME,
+        longest: 0,
     };
     let mut a = Stack::new(a, memory(), 1, 0);
     let mut b = Stack::new(b, memory(), 2, 0);
@@ -454,6 +464,41 @@ fn admit(_: usize, _: &filter::Inbound, _: u64) -> bool {
 }
 
 const HOOKS: Hooks = Hooks { number: 1, sift, next, admit, divert, inward };
+
+#[test]
+fn frames_are_as_long_as_an_interface_is_told() {
+    let bytes = |len: usize| &mut *Box::leak(std::vec![0; len].into_boxed_slice());
+    for (offloads, lanes) in [(SOFTWARE, false), (SUMS, false), (CUTS, false), (CUTS, true)] {
+        let mut pair = pair(offloads);
+        for (mtu, told) in [(9000, true), (1280, true), (4000, true), (9001, false)] {
+            for stack in [&mut pair.a, &mut pair.b] {
+                stack.link().lane = lanes.then(Lane::new);
+                stack.link().most = mtu + 14;
+                stack.link().longest = 0;
+                let shorter = stack.shorter(mtu);
+                assert_eq!(shorter.any(), mtu >= 9000, "{mtu}");
+                if shorter.any() {
+                    // Buffers that are long enough, but for one of them.
+                    let frame = Some(bytes(9018));
+                    assert!(!stack.set_mtu(mtu, Longer { frame, ahead: None }));
+                    assert_ne!(stack.mtu(), mtu);
+                }
+                let longer = Longer { frame: None, ahead: Some(bytes(9018)) };
+                assert_eq!(stack.set_mtu(mtu, longer), told);
+            }
+            if !told {
+                assert_eq!((pair.a.mtu(), pair.b.mtu()), (4000, 4000));
+                break;
+            }
+            let ends = pair.connect(40_000 + mtu as u16);
+            let sent = data(300_000);
+            assert!(pair.carry(ends, &sent, |_| {}) == sent, "{mtu}");
+            assert_eq!(pair.a.link().longest, mtu + 14, "{offloads:?}");
+            assert!(pair.a.remove_tcp(ends.0).is_some());
+            assert!(pair.b.remove_tcp(ends.1).is_some());
+        }
+    }
+}
 
 /// The longest packet the hook that `seen` belongs to was shown.
 fn longest(seen: &'static std::thread::LocalKey<Seen>) -> (Vec<u8>, Note) {

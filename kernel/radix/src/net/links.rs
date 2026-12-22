@@ -36,14 +36,18 @@
 //! ([`super::tunnel`]), not through other interfaces.
 //!
 //! The LAN ports of network spaces (ADR 0944) are on interfaces' links by
-//! the same hooks, in a table of their own ([`lan`]).
+//! the same hooks, in a table of their own ([`lan`]). How long a packet
+//! each interface takes, no longer than those beneath it, is [`mod@mtu`]
+//! (ADR 0676).
 
 mod lan;
+mod mtu;
 
 pub use lan::{
     Lan, LanMode, PortId, Wanted, add_port, announce, attach_port, filters_due, log_filter,
     port_stack, remove_port, set_port_addresses,
 };
+pub use mtu::{add_card as add_card_mtu, mtu_most, set_mtu, settle as settle_mtus};
 
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -52,6 +56,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use radix_klog::{TextBuf, info};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::layer2::{self, FDB_ENTRIES, Fdb, Heard};
+use radix_net::mtu::{Beneath, Mtus};
 use radix_net::queue::{Packet, Place};
 use radix_net::{Hooks, Note, Taken};
 use radix_sync::Mutex;
@@ -143,6 +148,9 @@ struct State {
     demux: [Option<lan::Demux>; MAX_INTERFACES],
     /// The frames each interface's ports send its own stack.
     inward: [Option<Queue>; MAX_INTERFACES],
+    /// Each interface's MTU, and what a card or tunnel says of its own.
+    mtus: Mtus<MAX_INTERFACES>,
+    own_mtu: [Option<Beneath>; MAX_INTERFACES],
     /// The serial of the last port made.
     serial: u64,
 }
@@ -158,6 +166,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     ports: Vec::new_in(HEAP.with(Flags::MAY_SLEEP)),
     demux: [const { None }; MAX_INTERFACES],
     inward: [const { None }; MAX_INTERFACES],
+    mtus: Mtus::new(),
+    own_mtu: [None; MAX_INTERFACES],
     serial: 0,
 });
 
@@ -357,6 +367,8 @@ pub enum LinkError {
     /// It cannot be done: a bridge in a bridge, `lo`, or taking a card
     /// away.
     NotSupported,
+    /// The MTU is not one that the interface can have.
+    Mtu,
     /// No room for another interface.
     NoRoom,
     /// No memory for its stack or queues.
@@ -516,6 +528,7 @@ fn make_link(asked: &Asked) -> Result<usize, LinkError> {
         }
     }
     ANY.store(true, Ordering::Relaxed);
+    settle_mtus();
     match asked.role {
         Role::Bridge => info!("Net: {} is a bridge", interface.name),
         Role::Vlan { parent, id } => info!(
@@ -535,7 +548,12 @@ fn make_tunnel(name: &TextBuf<16>) -> Result<usize, LinkError> {
     let pipe = super::tunnel::Pipe::new().ok_or(LinkError::NoMemory)?;
     let interface = super::add_tunnel(name).map_err(|_| LinkError::NoRoom)?;
     let number = interface.number;
-    STATE.lock().roles[number] = Some(Role::Tunnel);
+    {
+        let mut state = STATE.lock();
+        state.roles[number] = Some(Role::Tunnel);
+        state.own_mtu[number] = Some(super::tunnel::MTUS);
+    }
+    settle_mtus();
     super::tunnel::install(number, pipe);
     info!("Net: {} is a tunnel", interface.name);
     super::run_thread(interface).map_err(|_| LinkError::NoMemory)?;
@@ -625,6 +643,7 @@ pub fn set_master(port: usize, bridge: Option<usize>) -> Result<(), LinkError> {
         (Some(_), None) => info!("Net: {} is a port of no bridge", interface.name),
         (None, None) => {}
     }
+    settle_mtus();
     super::changed();
     Ok(())
 }
@@ -682,6 +701,7 @@ pub fn remove(number: usize) -> Result<(), LinkError> {
             }
         }
         state.roles[number] = None;
+        state.own_mtu[number] = None;
         state.up[number] = None;
         state.fdb[number] = None;
         if let Some(master) = state.master[number].take()
@@ -696,6 +716,7 @@ pub fn remove(number: usize) -> Result<(), LinkError> {
         stack.configure_ipv6(None, &[], None);
     }
     interface.go();
+    settle_mtus();
     super::capture::gone(number);
     info!("Net: {} was taken away", interface.name);
     super::changed();

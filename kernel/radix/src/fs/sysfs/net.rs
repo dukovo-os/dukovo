@@ -8,7 +8,8 @@
 //! Each interface (`lo`, `net0`...) has Linux's files: `ifindex` and
 //! `iflink`, its number (radix-network(2)); `address` and `broadcast`,
 //! its MAC address and the one that reaches every card (all zeros for
-//! `lo`), and `addr_len`; `mtu`; `type`, ARPHRD_ETHER (1),
+//! `lo`), and `addr_len`; `mtu`, and Radix's `min_mtu` and `max_mtu`,
+//! the range it can be told (ADR 0676); `type`, ARPHRD_ETHER (1),
 //! ARPHRD_LOOPBACK (772) or for a tunnel ARPHRD_NONE (65534), as Linux's
 //! WireGuard interfaces are; `flags`, IFF_UP with IFF_BROADCAST for a
 //! card, IFF_LOOPBACK for `lo`, or IFF_POINTOPOINT and IFF_NOARP for a
@@ -55,6 +56,7 @@ use core::fmt::{self, Write};
 
 use radix_net::Counters;
 use radix_net::ipv6::Kind as Ipv6Kind;
+use radix_net::mtu;
 use radix_vfs::synthetic::{FixedDir, ListedDir, Listing};
 use radix_vfs::{Error, Kind, NodeRef, Result, Text, mem, next_id};
 
@@ -118,7 +120,7 @@ fn write_address(interface: &Interface, text: &mut Text, mac: [u8; 6]) -> fmt::R
 }
 
 /// An interface's files, as Linux's.
-const FILES: [(&str, Field); 16] = [
+const FILES: [(&str, Field); 18] = [
     ("ifindex", |i, t| writeln!(t, "{}", i.index())),
     ("iflink", |i, t| match links::role(i.number) {
         Some(Role::Vlan { parent, .. }) => writeln!(t, "{}", parent + 1),
@@ -128,6 +130,16 @@ const FILES: [(&str, Field); 16] = [
     ("broadcast", |i, t| write_address(i, t, if i.is_loopback() { [0; 6] } else { [0xff; 6] })),
     ("addr_len", |i, t| writeln!(t, "{}", if is_tunnel(i) { 0 } else { 6 })),
     ("mtu", |i, t| writeln!(t, "{}", i.stack.lock().mtu())),
+    // The range it can be told (ADR 0676): Linux says it over netlink
+    // alone, and has no files of it.
+    ("min_mtu", |i, t| match links::mtu_most(i.number) {
+        Some(_) => writeln!(t, "{}", mtu::LEAST),
+        None => writeln!(t, "{}", i.stack.lock().mtu()),
+    }),
+    ("max_mtu", |i, t| match links::mtu_most(i.number) {
+        Some(most) => writeln!(t, "{most}"),
+        None => writeln!(t, "{}", i.stack.lock().mtu()),
+    }),
     ("type", |i, t| {
         let kind = if i.is_loopback() {
             LOOPBACK

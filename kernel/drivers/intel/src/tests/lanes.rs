@@ -60,6 +60,14 @@ impl Sim {
         }
     }
 
+    /// Writes the register that says how long a frame may be.
+    fn allow(&self, bytes: u32) {
+        match self {
+            Sim::Igb(card, _) => card.state.lock().unwrap().regs[igb::RLPML / 4] = bytes,
+            Sim::Ixgbe(card) => card.state.lock().unwrap().regs[ixgbe::MAXFRS / 4] = bytes << 16,
+        }
+    }
+
     fn sent(&self) -> Vec<Vec<u8>> {
         match self {
             Sim::Igb(card, _) => card.sent(),
@@ -148,7 +156,7 @@ fn frames(packet: &[u8], work: Work) -> Vec<Vec<u8>> {
         return std::vec![frame];
     }
     let mut cutter = Cutter::new(packet, work).unwrap();
-    let mut out = [0; 2048];
+    let mut out = std::vec![0; LARGE];
     let mut frames = Vec::new();
     while let Some(len) = cutter.next(packet, &mut out, true) {
         frames.push(out[..len].to_vec());
@@ -268,11 +276,58 @@ fn a_frame_longer_than_any_is_dropped_whole() {
     for sim in Sim::all() {
         let (_card, mut lanes) = sim.start(1);
         let mut into = std::vec![0; LARGE];
-        assert!(sim.deliver_to(0, &[7; 5000], 0));
+        // A card that takes what it was not told to.
+        sim.allow(16_000);
+        assert!(sim.deliver_to(0, &[7; 10_000], 0));
         assert!(sim.deliver_to(0, &igb::frame(9), 0));
         let taken = lanes[0].take(&mut into).unwrap();
         assert_eq!(into[..taken.len], igb::frame(9));
         assert_eq!(lanes[0].dropped(), 1);
+    }
+}
+
+#[test]
+fn a_card_takes_and_sends_frames_as_long_as_it_is_told() {
+    for sim in Sim::all() {
+        let (mut card, mut lanes) = sim.start(1);
+        let longest = card.longest();
+        assert_eq!(longest, if matches!(sim, Sim::Igb(..)) { 9_234 } else { 9_728 });
+        let mut into = std::vec![0; LARGE];
+        for now in [1_518, longest, 4_018, 1_298, 1_518] {
+            card.set_longest(now).unwrap();
+            // As long as allowed, with a VLAN tag, and one byte longer.
+            for (len, fits) in [(now, true), (now + 1, false)] {
+                let (frame, _) = packet(true, false, true, len - 70);
+                assert_eq!(frame.len(), len);
+                assert_eq!(sim.deliver_to(0, &frame, 0), fits, "{len} of {now}");
+                if fits {
+                    let taken = lanes[0].take(&mut into).unwrap();
+                    assert_eq!(into[..taken.len], frame);
+                    lanes[0].flush();
+                }
+                assert!(card.can_send());
+                assert_eq!(card.send(&frame), fits, "{len} of {now}");
+                card.flush();
+                assert_eq!(sim.sent(), if fits { std::vec![frame] } else { Vec::new() });
+            }
+        }
+        assert_eq!(lanes[0].dropped(), 0);
+        assert_eq!(card.set_longest(longest + 1), Err(Error::Unsupported("such long frames")));
+    }
+}
+
+#[test]
+fn a_long_packet_is_cut_into_long_frames() {
+    for sim in Sim::all() {
+        let (mut card, _lanes) = sim.start(1);
+        card.set_longest(9_018).unwrap();
+        let (packet, ip) = packet(false, false, true, 60_000);
+        let work = Work::of(&packet, ip, 8_948).unwrap();
+        assert!(card.can_send() && card.send_with(&packet, work));
+        card.flush();
+        let sent = sim.sent();
+        assert_eq!(sent.iter().map(Vec::len).max(), Some(8_948 + 66));
+        assert_eq!(sent, frames(&packet, work));
     }
 }
 

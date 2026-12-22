@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
 use radix_hw::{Mmio, Registers, fake_memory, fake_memory_write};
-use radix_nic::{Filtered, LARGE, Note, Receive, Taken, Work};
+use radix_nic::{Filtered, LARGE, MAX_FRAME, Note, Receive, Taken, Work};
 use radix_packet::{Cutter, Headers, is_sound};
 
-use crate::net::{HEADER, MAX_FRAME, Net, SLOT, feature};
+use crate::net::{HEADER, Net, SLOT, feature};
 use crate::tests::{BAR_SIZE, alloc, function};
 use crate::{Error, Transport, feature as common_feature, status};
 
@@ -50,6 +50,8 @@ struct State {
     /// The answer the card gives them, and whether it gives none.
     control_answer: u8,
     control_silent: bool,
+    /// What it says the network's MTU is.
+    mtu: u16,
 }
 
 /// Buffers the driver handed over: the head of their chain, the address and
@@ -208,6 +210,7 @@ impl Registers for Card {
             (0x1a, 2) => 0,
             (0x2000..0x2006, 1) => u64::from(MAC[offset - 0x2000]),
             (0x2006, 2) => u64::from(s.link_up),
+            (0x200a, 2) => u64::from(s.mtu),
             _ => 0,
         }
     }
@@ -297,7 +300,13 @@ const LARGE_FEATURES: u64 = FEATURES
     | feature::MRG_RXBUF;
 
 fn setup(features: u64) -> (Arc<Card>, Net) {
+    setup_on(features, 0)
+}
+
+/// As [`setup`], for a card on a network whose MTU is `mtu`.
+fn setup_on(features: u64, mtu: u16) -> (Arc<Card>, Net) {
     let card = Card::new(features);
+    card.state.lock().unwrap().mtu = mtu;
     let f = function(1, 0x1041);
     let regs = card.clone();
     let transport =
@@ -645,6 +654,40 @@ fn a_large_packet_goes_to_the_card_in_one() {
     net.send(&frame(1, 60)).unwrap();
     net.notify();
     assert_eq!(card.state.lock().unwrap().sent, [frame(1, 60)]);
+}
+
+#[test]
+fn frames_are_as_long_as_the_card_is_told() {
+    let whole = LARGE_FEATURES | feature::MTU;
+    // Without what it takes to receive or send a frame in several slots,
+    // its frames stay as they are, and so does what the host is told.
+    let plain = FEATURES | feature::MTU;
+    for (features, mtu, longest) in [
+        (LARGE_FEATURES, 9000, LARGE),
+        (whole, 9000, 9018),
+        (whole, 1400, 1418),
+        (whole, 65_535, LARGE),
+        (whole, 1279, LARGE),
+        (plain, 1400, 1418),
+        (plain, 1500, 1518),
+        (plain, 9000, 1518),
+    ] {
+        let (card, mut net) = setup_on(features, mtu);
+        let believed = features & feature::MTU != 0 && longest == usize::from(mtu) + 18;
+        assert_eq!(net.info().mtu, believed.then_some(mtu));
+        let told = card.state.lock().unwrap().driver_features & feature::MTU != 0;
+        assert_eq!((told, net.longest()), (believed, longest), "{mtu}");
+        for now in [longest, 1298, longest.min(1518)] {
+            net.set_longest(now).unwrap();
+            assert_eq!(net.send(&frame(0, now + 1)), Err(Error::BadRequest));
+            assert_eq!(net.send(&frame(0, now)), Ok(()));
+            net.notify();
+            let sent = core::mem::take(&mut card.state.lock().unwrap().sent);
+            assert_eq!(sent, [frame(0, now)]);
+        }
+        let error = radix_nic::Error::Unsupported("such long frames");
+        assert_eq!(net.set_longest(longest + 1), Err(error));
+    }
 }
 
 #[test]

@@ -78,12 +78,13 @@ use radix_klog::{TextBuf, error, info, warn};
 use radix_mm::lease::{self, Lease};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::ipv6::{self, Event, Kind};
+use radix_net::mtu::{self, Beneath};
 use radix_net::smoltcp::iface::{SocketHandle, SocketStorage};
 use radix_net::smoltcp::socket::{AnySocket, icmp, tcp};
 use radix_net::subnet::Prefixes;
 use radix_net::{
-    FRAME, IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr, LARGE, Link, Loopback, Medium,
-    Memory, Note, Offloads, PingMemory, Pinger, Reporter, Stack, TAGGED_FRAME, Taken,
+    IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr, LARGE, Link, Loopback, Medium, Memory,
+    Note, Offloads, PingMemory, Pinger, Reporter, Stack, TAGGED_FRAME, Taken,
 };
 use radix_nic::{Filtered, Nic, Receive};
 use radix_packet::Work;
@@ -253,6 +254,30 @@ impl Card {
             Card::Virtio { .. } | Card::Nic { .. } | Card::Program(_) | Card::Tunnel(_) => {
                 TAGGED_FRAME
             }
+        }
+    }
+
+    /// The most that a packet can have, by the card's longest frame, and
+    /// the MTU it has until it is told another: its host's word, on a
+    /// virtual machine, or Ethernet's.
+    fn mtus(&self) -> Beneath {
+        let (longest, usual) = match self {
+            Card::Virtio { net, .. } => (net.longest(), net.info().mtu),
+            Card::Nic { nic, .. } => (nic.longest(), None),
+            _ => (radix_nic::MAX_FRAME, None),
+        };
+        let most = (longest - radix_nic::BESIDES) as u32;
+        Beneath::Own { most, usual: usual.map_or(mtu::USUAL, u32::from) }
+    }
+
+    /// Has the card send and take the frames of packets of up to `mtu`
+    /// bytes. A link that is no card's takes any.
+    fn set_mtu(&mut self, mtu: usize) -> Result<(), radix_nic::Error> {
+        let longest = mtu + radix_nic::BESIDES;
+        match self {
+            Card::Virtio { net, .. } => net.set_longest(longest),
+            Card::Nic { nic, .. } => nic.set_longest(longest),
+            _ => Ok(()),
         }
     }
 
@@ -1490,7 +1515,7 @@ fn space_stack(segment: Option<(&str, usize)>) -> Option<Arc<Interface, Kmalloc>
 pub fn lan_stack(name: &str, lan: links::Lan, mtu: usize) -> Option<Arc<Interface, Kmalloc>> {
     let (receive_loan, receive) = Loan::of(radix_mm::bytes::zeroed(LARGE, kmalloc()).ok()?);
     let (transmit_loan, transmit) = Loan::of(radix_mm::bytes::zeroed(LARGE, kmalloc()).ok()?);
-    let (frame_loan, frame) = Loan::of(radix_mm::bytes::zeroed(FRAME, kmalloc()).ok()?);
+    let (frame_loan, frame) = Loan::of(radix_mm::bytes::zeroed(TAGGED_FRAME, kmalloc()).ok()?);
     let (slots, sockets) = slots(SPACE_SOCKETS)?;
     let mtu = mtu.min(SEGMENT_MTU);
     // Its frames were joined as its parent took them.
@@ -2424,7 +2449,9 @@ fn add_interface(index: usize, card: Card) -> Result<&'static Interface, Failure
         return Err(Failure::Other("its slot is taken"));
     }
     COUNT.fetch_max(index + 1, Ordering::AcqRel);
-    INTERFACES[index].get().ok_or(Failure::Other("its slot is empty"))
+    let interface = INTERFACES[index].get().ok_or(Failure::Other("its slot is empty"))?;
+    links::add_card_mtu(interface);
+    Ok(interface)
 }
 
 /// An interface named `name` in place `index` among the cards, of `card`,

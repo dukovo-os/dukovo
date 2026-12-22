@@ -28,6 +28,7 @@ pub const EECD: usize = 0x0010;
 pub const CTRL_EXT: usize = 0x0018;
 pub const MDIC: usize = 0x0020;
 pub const RCTL: usize = 0x0100;
+pub const RLPML: usize = 0x5004;
 /// RCTL's bit that takes every unicast frame.
 const UPE: u32 = 1 << 3;
 pub const TCTL: usize = 0x0400;
@@ -174,7 +175,10 @@ impl Card {
         let count = state.regs[at(RDLEN)] as usize / 16;
         let (head, tail) = (state.regs[at(RDH)] as usize, state.regs[at(RDT)] as usize);
         let on = state.regs[at(RXDCTL)] & QUEUE_ENABLE != 0 && state.regs[RCTL / 4] & 2 != 0;
-        if !on || !state.link_up || count == 0 {
+        // RLPML counts the check sequence, and any VLAN tag.
+        let long = state.regs[RCTL / 4] & (1 << 5) != 0;
+        let longest = if long { state.regs[RLPML / 4] as usize } else { 1522 };
+        if !on || !state.link_up || count == 0 || frame.len() + 4 > longest {
             return false;
         }
         assert_eq!(state.regs[at(SRRCTL)] >> 25 & 7, 1, "advanced, one buffer");

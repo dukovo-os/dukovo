@@ -43,6 +43,7 @@ const RDRXCTL: usize = 0x0_2f00;
 const RXCTRL: usize = 0x0_3000;
 const RXPBSIZE0: usize = 0x0_3c00;
 const HLREG0: usize = 0x0_4240;
+pub const MAXFRS: usize = 0x0_4268;
 const AUTOC: usize = 0x0_42a0;
 const LINKS: usize = 0x0_42a4;
 const AUTOC2: usize = 0x0_42a8;
@@ -69,7 +70,7 @@ const DRV_LOAD: u32 = 1 << 28;
 const REGSMP: u32 = 1 << 31;
 
 pub struct State {
-    regs: Vec<u32>,
+    pub regs: Vec<u32>,
     eicr: u32,
     mac: Mac,
     link_up: bool,
@@ -142,7 +143,11 @@ impl Card {
         let count = state.regs[at(RDLEN)] as usize / 16;
         let (head, tail) = (state.regs[at(RDH)] as usize, state.regs[at(RDT)] as usize);
         let on = state.regs[at(RXDCTL)] & QUEUE_ENABLE != 0 && state.regs[RXCTRL / 4] & 1 != 0;
-        if !on || !state.link_up || count == 0 {
+        // MAXFRS counts the check sequence, but no VLAN tag.
+        let long = state.regs[HLREG0 / 4] & (1 << 2) != 0;
+        let longest = if long { state.regs[MAXFRS / 4] as usize >> 16 } else { 1518 };
+        let tag = if frame[12..14] == [0x81, 0] { 4 } else { 0 };
+        if !on || !state.link_up || count == 0 || frame.len() + 4 - tag > longest {
             return false;
         }
         assert_eq!(state.regs[SRRCTL / 4 + queue] >> 25 & 7, 1, "advanced, one buffer");
@@ -315,7 +320,11 @@ fn an_x540_starts_at_10_gigabits() {
     assert_ne!(card.reg(CTRL_EXT) & DRV_LOAD, 0, "the firmware told");
     assert_eq!(card.reg(RXPBSIZE0), 384 << 10);
     assert_eq!(card.reg(SRRCTL), 0x0200_0402, "advanced, one 2 KiB buffer");
-    assert_eq!(card.reg(HLREG0) & 0x407, 0x403, "CRC added, stripped, frames padded");
+    assert_eq!(
+        card.reg(HLREG0) & 0x407,
+        0x407,
+        "CRC added, stripped, frames padded, as long as MAXFRS says"
+    );
     assert_ne!(card.reg(RDRXCTL) & 2, 0, "CRC stripped");
     assert_eq!(card.reg(FCTRL), (1 << 10) | (1 << 8), "broadcasts, every multicast");
     assert_eq!(card.reg(MPSAR_LO0), 1, "pool 0");

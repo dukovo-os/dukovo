@@ -42,9 +42,15 @@ pub use spread::Spread;
 /// with a VLAN tag, and its checksum, with room to spare. Cards that
 /// write received frames in buffers of a fixed size are told this one.
 pub const SLOT: usize = 2048;
-/// The longest frame a driver sends or takes: 1514 bytes and a VLAN tag,
-/// without the frame check sequence, which the cards add and strip.
-pub const MAX_FRAME: usize = 1518;
+/// The longest frame a driver sends or takes until it is told of longer
+/// ones ([`Nic::set_longest`]): 1514 bytes and a VLAN tag, without the
+/// frame check sequence, which the cards add and strip.
+pub const MAX_FRAME: usize = 1500 + BESIDES;
+/// What a frame has besides its packet: its Ethernet header and a VLAN
+/// tag, which are counted whether it has one or not.
+pub const BESIDES: usize = 14 + VLAN_TAG;
+/// The bytes of a VLAN tag.
+pub const VLAN_TAG: usize = 4;
 /// The shortest frame worth taking or sending: its two addresses and its
 /// type. Cards pad a shorter one to Ethernet's 60 bytes as they send it.
 pub const MIN_FRAME: usize = 14;
@@ -171,9 +177,21 @@ pub trait Nic: Send {
     /// back the slots of frames it sent.
     fn can_send(&mut self) -> bool;
     /// Copies `frame` into a slot to send: false, and the frame is lost,
-    /// as on a wire, if no slot is free or its length is not
-    /// [`MIN_FRAME`]..=[`MAX_FRAME`].
+    /// as on a wire, if no slot is free or its length is not from
+    /// [`MIN_FRAME`] to the longest ([`Nic::set_longest`]).
     fn send(&mut self, frame: &[u8]) -> bool;
+    /// The longest frame the card can be told to send and take, counted as
+    /// [`MAX_FRAME`] is: longer than that for a card that has jumbo frames.
+    fn longest(&self) -> usize {
+        MAX_FRAME
+    }
+    /// Has the card send and take frames of up to `bytes`, which is
+    /// [`MAX_FRAME`] until this is called, and drop longer ones. A frame on
+    /// its way meanwhile may be lost. `Err(Unsupported)` past
+    /// [`Nic::longest`].
+    fn set_longest(&mut self, bytes: usize) -> Result<(), Error> {
+        if bytes > MAX_FRAME { Err(Error::Unsupported("jumbo frames")) } else { Ok(()) }
+    }
     /// What the card does to the packets handed to [`Nic::send_with`].
     fn offloads(&self) -> Offloads {
         Offloads::default()

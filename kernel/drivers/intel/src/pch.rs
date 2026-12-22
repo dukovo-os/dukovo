@@ -589,6 +589,7 @@ static OPS: Ops = Ops {
         regs.write32(reg::RCTL, 0);
         regs.write32(reg::TCTL, tctl::PSP);
     },
+    set_longest: None,
 };
 
 /// The MAC's registers, with the 82579's write interlock when its ME

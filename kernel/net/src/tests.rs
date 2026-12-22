@@ -17,8 +17,8 @@ use smoltcp::wire::{IpAddress, IpEndpoint, IpVersion, Ipv6Address, Ipv6Cidr};
 
 use crate::{
     Across, ConnectError, FRAME, Ipv4Address, Ipv4Cidr, LARGE, Link, Loopback, Medium, Memory,
-    Note, OtherEnd, PingError, PingMemory, Pinger, Stack, Taken, Tap, TcpMemory, UdpMemory,
-    parse_cidr,
+    Note, OtherEnd, PingError, PingMemory, Pinger, Stack, TAGGED_FRAME, Taken, Tap, TcpMemory,
+    UdpMemory, parse_cidr,
 };
 
 pub(crate) type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
@@ -74,9 +74,9 @@ fn leak<T: Clone>(value: T, len: usize) -> &'static mut [T] {
 pub(crate) fn memory() -> Memory {
     Memory {
         receive: leak(0u8, LARGE),
-        ahead: leak(0u8, FRAME),
+        ahead: leak(0u8, TAGGED_FRAME),
         transmit: leak(0u8, LARGE),
-        frame: leak(0u8, FRAME),
+        frame: leak(0u8, TAGGED_FRAME),
         mtu: 1500,
         sockets: Box::leak(Box::new([SocketStorage::EMPTY; 4])),
     }

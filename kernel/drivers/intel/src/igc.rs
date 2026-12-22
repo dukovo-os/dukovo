@@ -74,7 +74,7 @@ static IGC: Family = Family {
     lanes: &igb::LANES,
 };
 
-static OPS: Ops = Ops { icr: ICR, link, halt };
+static OPS: Ops = Ops { icr: ICR, link, halt, set_longest: Some(igb::set_longest) };
 
 /// Resets the card, a `model`, and sets it running: see [`crate::start`].
 #[inline(never)]

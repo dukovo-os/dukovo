@@ -1089,13 +1089,14 @@ fn join_lan(
     };
     let counters =
         Arc::try_new_in(LinkCounters::default(), kmalloc()).map_err(|_| JoinError::NoMemory)?;
-    let port = links::add_port(lan.parent, parent_mac, lan.mode, mac).map_err(|err| match err {
+    let mtu = usize::try_from(segment.made.mtu).unwrap_or(SEGMENT_MTU).min(SEGMENT_MTU);
+    let port = links::add_port(lan.parent, parent_mac, lan.mode, mac, mtu);
+    let port = port.map_err(|err| match err {
         LinkError::Taken => JoinError::Occupied,
         LinkError::NoRoom => JoinError::NoRoom,
         LinkError::NoMemory => JoinError::NoMemory,
         _ => JoinError::Invalid,
     })?;
-    let mtu = usize::try_from(segment.made.mtu).unwrap_or(SEGMENT_MTU);
     let link = links::Lan { id: port, mac };
     let interface = super::lan_stack(segment.name(), link, mtu);
     let Some(interface) = interface.filter(|interface| super::start_port(port, interface)) else {
