@@ -25,7 +25,6 @@ use super::hostif;
 use super::i2c::I2CCTL_X550;
 use super::iosf::Kr;
 use super::mdio::{self, Mdio};
-use super::seen::Seen;
 use super::sync::{PHY_SEMAPHORES, SHARED_I2C_SEMAPHORE, Semaphores};
 use super::wires::Wires;
 use super::{link, reg};
@@ -87,17 +86,12 @@ pub(crate) struct Copper {
     follows: bool,
     /// Whether it runs at 10 Gb/s, once set.
     ten: Option<bool>,
-    /// Whether the copper has a link: the MAC's own link is to the X557,
-    /// and stays up without a cable.
-    up: Seen,
+    /// The copper's link: the MAC's own is to the X557, and stays up
+    /// without a cable.
+    pub(super) link: Link,
 }
 
 impl Copper {
-    /// The MAC's link, while the copper has one.
-    pub(crate) fn link(self, regs: &Mmio) -> Link {
-        if self.up.link().up { link(regs) } else { Link::default() }
-    }
-
     /// Looks at the copper's link and has the internal one follow.
     pub(crate) fn tend(&mut self, regs: &Mmio, delay: &mut Delay<'_>) {
         // The link's bit latches low: the second read says how it is now.
@@ -127,7 +121,7 @@ impl Copper {
         if !up {
             self.ten = None;
         }
-        self.up.set(u32::from(up));
+        self.link = if up { link(regs) } else { Link::default() };
     }
 }
 
@@ -270,7 +264,7 @@ fn x557(
     if port.x553 {
         return Ok(());
     }
-    let mut copper = Copper { phy, kr, follows, ten: None, up: Seen::new() };
+    let mut copper = Copper { phy, kr, follows, ten: None, link: Link::default() };
     copper.tend(regs, delay);
     *tended = Tended::Copper(copper);
     Ok(())

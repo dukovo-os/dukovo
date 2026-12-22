@@ -43,17 +43,17 @@ fn module() -> [u8; 256] {
 fn the_firmware_brings_the_link_up_and_says_how_fast() {
     let card = card(Port::Fixed);
     set(&card, |aci| aci.speed = Some(AT_10000));
-    let (nic, mut jack) = start(&card);
+    let (mut nic, mut jack) = start(&card);
     assert_eq!(card.state.lock().unwrap().beyond.aci.commands, [0x605, 0x607]);
     assert_eq!(nic.link().mbps, 10_000);
     assert!(jack.tends() && !jack.is_cage());
     assert!(matches!(jack.light(Light::On), Err(Error::Unsupported(_))));
     set(&card, |aci| aci.speed = Some(AT_2500));
     assert_eq!(nic.link().mbps, 10_000, "until it is looked at");
-    jack.tend(&mut no_delay);
+    nic.set_link(jack.tend(&mut no_delay).0.unwrap());
     assert_eq!(nic.link().mbps, 2_500);
     set(&card, |aci| aci.speed = None);
-    jack.tend(&mut no_delay);
+    nic.set_link(jack.tend(&mut no_delay).0.unwrap());
     assert!(!nic.link().up);
 }
 
@@ -73,17 +73,17 @@ fn a_module_is_named_once_and_its_memory_read() {
     set(&card, |aci| aci.module = Some(module()));
     let (_nic, mut jack) = start(&card);
     assert!(jack.is_cage());
-    let said = std::format!("{}", jack.tend(&mut no_delay).unwrap());
+    let said = std::format!("{}", jack.tend(&mut no_delay).1.unwrap());
     assert_eq!(said, "a 10GBASE-LR module from Some Maker, part PART-1");
-    assert!(jack.tend(&mut no_delay).is_none());
+    assert!(jack.tend(&mut no_delay).1.is_none());
     let mut out = [0; 40];
     assert_eq!(jack.read(0x50, 20, &mut out, &mut no_delay), Ok(true));
     assert_eq!(out, module()[20..60]);
     assert_eq!(jack.read(0x51, 0, &mut out, &mut no_delay), Ok(false), "no second memory");
     set(&card, |aci| aci.module = None);
-    assert!(jack.tend(&mut no_delay).is_none());
+    assert!(jack.tend(&mut no_delay).1.is_none());
     set(&card, |aci| aci.module = Some(module()));
-    assert!(jack.tend(&mut no_delay).is_some(), "the same one put back is named again");
+    assert!(jack.tend(&mut no_delay).1.is_some(), "the same one put back is named again");
 }
 
 #[test]

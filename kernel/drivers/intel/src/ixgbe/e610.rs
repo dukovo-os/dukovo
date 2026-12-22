@@ -15,7 +15,6 @@ use radix_nic::{Delay, Error, Link, Module};
 
 use super::aci::{self, Command};
 use super::module::{CABLE_SPEC, KIND_BYTES, Kind, PART_NUMBER, VENDOR_NAME};
-use super::seen::Seen;
 
 const RESTART_LINK: u16 = 0x605;
 const LINK_STATUS: u16 = 0x607;
@@ -92,7 +91,8 @@ pub(crate) fn read_memory(
 pub(crate) struct Watch {
     /// Whether it has a cage.
     pub(crate) cage: bool,
-    seen: Seen,
+    /// Its link, when it was last asked for.
+    pub(super) link: Link,
     /// The first bytes of the module last told of.
     module: Option<[u8; KIND_BYTES]>,
     /// What was found and not yet told.
@@ -107,13 +107,9 @@ impl Watch {
         if !aci::run(regs, command, &mut [], 0, delay) {
             return Err(Error::Device("its firmware does not bring the link up"));
         }
-        let mut watch = Watch { cage, seen: Seen::new(), module: None, unsaid: None };
+        let mut watch = Watch { cage, link: Link::default(), module: None, unsaid: None };
         watch.unsaid = watch.look(regs, delay);
         Ok(watch)
-    }
-
-    pub(crate) fn link(self) -> Link {
-        self.seen.link()
     }
 
     /// Sees to the port: see [`radix_nic::Jack::tend`].
@@ -126,7 +122,8 @@ impl Watch {
     fn look(&mut self, regs: &Mmio, delay: &mut Delay<'_>) -> Option<Module> {
         // With no answer the link stays as last seen.
         let status = status(regs, delay)?;
-        self.seen.set(status.mbps);
+        let mbps = status.mbps;
+        self.link = Link { up: mbps > 0, mbps, full_duplex: mbps > 0 };
         if !self.cage {
             return None;
         }

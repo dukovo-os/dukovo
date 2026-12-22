@@ -17,7 +17,7 @@ use radix_mm::{Kmalloc, bytes};
 use radix_nic::{Error, Light, MODULE, read_module};
 use radix_sync::Mutex;
 
-use super::{Interface, delay, kmalloc};
+use super::{Card, Interface, delay, kmalloc};
 use crate::sched;
 
 /// How long the lights are on, and then off, as they blink.
@@ -106,7 +106,12 @@ impl Interface {
             return;
         }
         jack.tend_at.store(now + TEND_NS, Ordering::Relaxed);
-        let found = jack.driver.lock().tend(&mut |us| delay(us));
+        let (link, found) = jack.driver.lock().tend(&mut |us| delay(us));
+        if let Some(link) = link
+            && let Card::Nic { nic, .. } = self.stack.lock().link()
+        {
+            nic.set_link(link);
+        }
         if let Some(module) = found {
             info!("Net: {}: {module} in its cage", self.name);
         }

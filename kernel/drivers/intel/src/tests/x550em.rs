@@ -124,16 +124,17 @@ fn x557(card: &Card, address: u32, speed: u16) {
 fn an_x552s_internal_link_follows_the_copper() {
     let card = card(Mac::X552(Phy::X557), 0);
     x557(&card, 5, 7);
-    let (nic, mut jack) = start(&card);
+    let (mut nic, mut jack) = start(&card);
     assert_eq!(mdio(&card, 5, 0x1e, 0xc479), Some(1), "let go after power");
     assert_eq!(kr(&card, LINK_CTRL_1) & (0x7 << 8), 0x4 << 8, "forced to 10 Gb/s");
     assert!(jack.tends() && !jack.is_cage());
     assert!(nic.link().up);
     set_mdio(&card, 5, 7, 0xc800, 5);
-    assert!(jack.tend(&mut no_delay).is_none());
+    assert!(jack.tend(&mut no_delay).1.is_none());
     assert_eq!(kr(&card, LINK_CTRL_1) & (0x7 << 8), 0x2 << 8, "then to 1 Gb/s");
     set_mdio(&card, 5, 7, 1, 0);
-    jack.tend(&mut no_delay);
+    let (link, _) = jack.tend(&mut no_delay);
+    nic.set_link(link.unwrap());
     assert!(!nic.link().up, "no cable, though the MAC's link to the X557 stays");
 }
 
@@ -183,7 +184,7 @@ fn an_x552_resets_its_retimer_and_sets_it_for_a_cable() {
         let pulses = card.state.lock().unwrap().wires.expander.len();
         assert_eq!(pulses, 4, "the line driven, up, down and up");
         assert_eq!(retimer_register(&card, 0x12b0 + (port as u16) * 0x1000), (2 << 1) | 1);
-        let said = jack.tend(&mut no_delay).unwrap();
+        let said = jack.tend(&mut no_delay).1.unwrap();
         assert_eq!(said.trouble, None);
         assert_eq!(card.reg(ESDP) & 2, 0, "the multiplexer back to port 0");
         assert_eq!(held(&card, 0x1_0160), 0);
@@ -219,7 +220,7 @@ fn an_x553_drives_optics_itself_and_selects_their_rate() {
     assert_eq!(flex & (7 << 28), 3 << 28, "10 Gb/s");
     let written = card.state.lock().unwrap().wires.diagnostics.clone();
     assert_eq!(written, Some(std::vec![(0x6e, 8), (0x76, 8)]), "the rate selected");
-    assert_eq!(jack.tend(&mut no_delay).unwrap().kind, "10GBASE-SR");
+    assert_eq!(jack.tend(&mut no_delay).1.unwrap().kind, "10GBASE-SR");
 }
 
 #[test]
@@ -229,7 +230,7 @@ fn a_copper_module_is_named_as_one_an_x553_cannot_drive() {
     memory[6] = 1 << 3;
     card.state.lock().unwrap().wires.module = Some(memory);
     let (_nic, mut jack) = start(&card);
-    let said = jack.tend(&mut no_delay).unwrap();
+    let said = jack.tend(&mut no_delay).1.unwrap();
     assert_eq!(said.trouble, Some("the controller cannot drive this kind"));
 }
 

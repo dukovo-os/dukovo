@@ -206,8 +206,10 @@ pub struct Card {
     /// Where its family keeps the addresses it takes besides its own: none
     /// on a chip in the chipset, whose management engine shares them.
     filters: Option<&'static shared::Filters>,
-    /// What its jack tends, on a 10 gigabit card.
+    /// What its jack tends, on a 10 gigabit card, as it was at the start.
     tended: ixgbe::Tended,
+    /// The link as its jack last saw it, where the registers do not say.
+    told: Option<Link>,
     /// The register that unmasks the vector for room to send, on a card
     /// with lanes.
     unmask_room: usize,
@@ -251,6 +253,7 @@ impl Card {
             pch: None,
             filters: None,
             tended: ixgbe::Tended::default(),
+            told: None,
             unmask_room: 0,
             errors: Errors::default(),
             stopped: false,
@@ -269,7 +272,11 @@ impl Nic for Card {
     }
 
     fn link(&self) -> Link {
-        self.tended.link(&self.regs).unwrap_or_else(|| (self.ops.link)(&self.regs))
+        self.told.unwrap_or_else(|| (self.ops.link)(&self.regs))
+    }
+
+    fn set_link(&mut self, link: Link) {
+        self.told = Some(link);
     }
 
     fn failed(&self) -> bool {

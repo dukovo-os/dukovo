@@ -64,7 +64,7 @@ fn put_in(card: &Card, memory: Option<&[u8; 256]>) {
 }
 
 fn tend(jack: &mut CardJack) -> Option<std::string::String> {
-    jack.tend(&mut no_delay).map(|module| std::format!("{module}"))
+    jack.tend(&mut no_delay).1.map(|module| std::format!("{module}"))
 }
 
 #[test]

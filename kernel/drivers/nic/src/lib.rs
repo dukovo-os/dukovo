@@ -171,6 +171,11 @@ pub trait Nic: Send {
     fn info(&self) -> Info;
     /// Its link, as the card says now.
     fn link(&self) -> Link;
+    /// Tells it the link that its [`Jack`] found, for one whose link its own
+    /// registers do not say.
+    fn set_link(&mut self, link: Link) {
+        let _ = link;
+    }
     /// Whether the card stopped with an error, so that it does nothing
     /// more until it is set up again.
     fn failed(&self) -> bool;

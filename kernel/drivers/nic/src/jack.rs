@@ -10,7 +10,7 @@
 
 use core::fmt::{self, Write};
 
-use crate::Error;
+use crate::{Error, Link};
 
 /// What the lights of a jack show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,10 +99,12 @@ pub trait Jack: Send {
 
     /// Sees to a module put in or taken out, and to a link that a module
     /// needs help with: a cage's is to be called about once a second, by
-    /// one that may sleep. The module it newly found, once.
-    fn tend(&mut self, delay: &mut Delay<'_>) -> Option<Module> {
+    /// one that may sleep. The link, if the card cannot say it itself, which
+    /// is then told so ([`Nic::set_link`](crate::Nic::set_link)); and the
+    /// module it newly found, once.
+    fn tend(&mut self, delay: &mut Delay<'_>) -> (Option<Link>, Option<Module>) {
         let _ = delay;
-        None
+        (None, None)
     }
 
     /// Has the upper half of a QSFP module's memory be page `page`.

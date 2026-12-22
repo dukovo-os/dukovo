@@ -41,7 +41,6 @@ mod iosf;
 mod mdio;
 mod module;
 mod nvm;
-mod seen;
 mod sfp;
 mod sync;
 mod wires;
@@ -78,11 +77,12 @@ pub(crate) enum Tended {
 }
 
 impl Tended {
-    /// The port's link, where the MAC's registers do not say it.
-    pub fn link(&self, regs: &Mmio) -> Option<Link> {
+    /// The port's link as it was last asked for, where the MAC's registers
+    /// do not say it, or say another's.
+    pub fn link(&self) -> Option<Link> {
         match self {
-            Tended::Watch(watch) => Some(watch.link()),
-            Tended::Copper(copper) => Some(copper.link(regs)),
+            Tended::Watch(watch) => Some(watch.link),
+            Tended::Copper(copper) => Some(copper.link),
             Tended::Nothing | Tended::Cage(_) => None,
         }
     }
@@ -421,6 +421,7 @@ fn finish(
     unmask(&regs, interrupt);
     let mut card = Card::new(model, address, regs, rings, interrupt, mac.ops());
     card.filters = Some(&FILTERS);
+    card.told = tended.link();
     card.tended = tended;
     card.unmask_room = LANES.unmask;
     Ok(card)

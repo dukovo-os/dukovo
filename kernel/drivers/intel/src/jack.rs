@@ -8,7 +8,7 @@
 //! copper, and an E610's firmware.
 
 use radix_hw::Mmio;
-use radix_nic::{Delay, Error, Light, Module};
+use radix_nic::{Delay, Error, Light, Link, Module};
 
 use crate::ixgbe::{Tended, read_memory};
 
@@ -79,8 +79,8 @@ impl radix_nic::Jack for Jack {
         !matches!(self.tended, Tended::Nothing)
     }
 
-    fn tend(&mut self, delay: &mut Delay<'_>) -> Option<Module> {
-        match &mut self.tended {
+    fn tend(&mut self, delay: &mut Delay<'_>) -> (Option<Link>, Option<Module>) {
+        let found = match &mut self.tended {
             Tended::Nothing => None,
             Tended::Cage(cage) => cage.tend(&self.regs, delay),
             Tended::Copper(copper) => {
@@ -88,6 +88,7 @@ impl radix_nic::Jack for Jack {
                 None
             }
             Tended::Watch(watch) => watch.tend(&self.regs, delay),
-        }
+        };
+        (self.tended.link(), found)
     }
 }
