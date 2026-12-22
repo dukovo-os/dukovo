@@ -150,7 +150,7 @@ export function makeMemoryMap(ctx) {
     if (chosen !== null && !buttons.has(chosen)) chosen = null;
     if (active) buttons.get(active)?.focus();
     drawPanel();
-    fill(advice, (map.advice ?? []).map((one) => h('li', { class: one.tone === 'ok' ? 'ok' : 'warn' },
+    fill(advice, (map.advice ?? []).map((one) => h('li', { class: one.tone === 'ok' ? 'hw-fine' : 'hw-todo' },
       icon(one.tone === 'ok' ? 'check' : 'warn'),
       h('p', {}, h('span', { class: 'sr-only' }, one.tone === 'ok' ? 'Fine: ' : 'Advice: '), one.words,
         one.problem && [' ', h('a', { class: 'mono small', href: `/help/errors/${encodeURIComponent(one.problem)}` }, one.problem)]))));

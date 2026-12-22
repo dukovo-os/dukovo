@@ -117,6 +117,8 @@ export function drawErrors(ctx, card, answer) {
   mine.row.hidden = false;
   mine.toggle.hidden = !more;
   mine.toggle.textContent = mine.all ? 'Show the last ten' : `Show all ${kept}`;
+  // A server's part names are links with a card's name, which a half-width card cannot hold.
+  card.element.classList.toggle('hw-wide', answer.errors.some((error) => error.place));
   const summary = summaryOf(answer);
   card.head(summary.pill);
   const groups = errorGroups(answer, { up: data.about?.up, now: Math.floor(Date.now() / 1000), time: view.time }, mine.all);

@@ -15,15 +15,17 @@
 .hw-figures b { font-size: 1.571rem; }
 .hw .chart line.limit { stroke: var(--bad); stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
 .hw .legend .key.limit { border-top: 2px dashed var(--bad); background: none; height: 0; }
-.hw .bar.over { fill: var(--warn); }
+.hw .hw-bars .bar { fill: var(--accent); }
+.hw .hw-bars .bar.over { fill: var(--warn); }
 .hw-board { border-collapse: separate; border-spacing: .286rem; width: 100%; table-layout: fixed; }
-.hw-board thead td { width: 4.5rem; }
-.hw-board th { font-size: .857rem; color: var(--muted); font-weight: 600; }
+.hw-board thead td { width: 3.5rem; }
+.hw-board th { font-size: .786rem; color: var(--muted); font-weight: 600; }
 .hw-board td { height: 1px; }
 .hw-dimm { display: flex; flex-direction: column; align-items: flex-start; width: 100%; height: 100%; min-height: 3.714rem; padding: .357rem .429rem; font: inherit; color: var(--text); text-align: left; background: var(--sel-1); border: 1px solid var(--sel-b); border-radius: .286rem; cursor: pointer; overflow-wrap: anywhere; }
 .hw-dimm.empty { background: var(--sunken); border: 1px dashed var(--muted); color: var(--muted); }
-.hw-dimm.warn { background: var(--warn-soft); border: 2px solid var(--warn); }
-.hw-dimm.bad { background: var(--bad-soft); border: 2px solid var(--bad); }
+.hw-dimm.ok { color: var(--text); }
+.hw-dimm.warn { color: var(--text); background: var(--warn-soft); border: 2px solid var(--warn); }
+.hw-dimm.bad { color: var(--text); background: var(--bad-soft); border: 2px solid var(--bad); }
 .hw-dimm[aria-pressed="true"] { outline: 3px solid var(--focus); outline-offset: 1px; }
 .hw-slots { list-style: none; margin: 0; padding: 0; display: grid; gap: .286rem; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
 .hw-slot-head { display: flex; flex-wrap: wrap; gap: .714rem; align-items: center; margin-bottom: .571rem; }
@@ -31,8 +33,8 @@
 .hw-bars .axis { display: flex; justify-content: space-between; }
 .hw-advice { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .429rem; }
 .hw-advice li { display: flex; gap: .571rem; align-items: flex-start; }
-.hw-advice li.warn > .ic { color: var(--warn); }
-.hw-advice li.ok > .ic { color: var(--ok); }
+.hw-advice li.hw-todo > .ic { color: var(--warn); }
+.hw-advice li.hw-fine > .ic { color: var(--ok); }
 .hw-advice:empty { display: none; }
 @container (min-width: 51.5rem) {
   .hw-cpus, .hw-maps { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -33,14 +33,16 @@ export function buttonLines(slot) {
   let words = 'Not counted';
   if (errors) {
     if (errors.uncorrected > 0) words = counted(errors.uncorrected, 'uncorrected error');
-    else words = errors.today > 0 ? `${counted(errors.today, 'error')} today` : 'No errors today';
+    else words = errors.today > 0 ? counted(errors.today, 'error') : 'No errors';
   }
   return [slot.slot, amountWords(slot.module.bytes) ?? 'Module', words];
 }
 
 /** The button's name for a screen reader: "A1, 16 GiB, 31 errors today, channel 1". */
 export function buttonName(slot) {
-  return [...buttonLines(slot), slot.channel ? `channel ${slot.channel}` : null].filter(Boolean).join(', ');
+  const [name, size, state] = buttonLines(slot);
+  const today = slot.errors && !(slot.errors.uncorrected > 0) ? `${state} today` : state;
+  return [name, size, today, slot.channel ? `channel ${slot.channel}` : null].filter(Boolean).join(', ');
 }
 
 export const groupTitle = (group) => [
@@ -72,6 +74,8 @@ export function stateOf(slot, limit) {
 
 /** The facts of the chosen slot, `[[label, value, mono]]`. */
 export function factsOf(slot, since) {
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(since ?? '');
+  const from = day ? dayLabel(Date.UTC(day[1], day[2] - 1, day[3], 12), 0, 'UTC') : since;
   const { module, errors } = slot;
   if (!module) return [['Module', 'None', false]];
   const made = [amountWords(module.bytes), module.kind, module.speed > 0 ? `${module.speed} MT/s` : null].filter(Boolean).join(' ');
@@ -83,7 +87,7 @@ export function factsOf(slot, since) {
   ];
   if (errors) {
     rows.push(['Corrected', `${errors.today} today, ${errors.month} in 30 days`, false]);
-    rows.push(['Uncorrected', errors.uncorrected > 0 ? `${errors.uncorrected} in 30 days` : `None since ${since}`, false]);
+    rows.push(['Uncorrected', errors.uncorrected > 0 ? `${errors.uncorrected} in 30 days` : `None since ${from}`, false]);
   }
   return rows;
 }
