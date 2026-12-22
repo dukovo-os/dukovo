@@ -28,7 +28,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_core::Stream;
 
-pub(crate) use shared::{Event, Inbox, TaskId, TaskShared, current_inbox, current_work};
+pub(crate) use shared::{
+    CurrentWork, Event, Inbox, TaskId, TaskShared, current_inbox, current_work,
+};
 pub(crate) use tasks::TaskLook;
 
 use crate::chain::Chain;

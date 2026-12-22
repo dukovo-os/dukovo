@@ -46,7 +46,8 @@ use std::time::{Duration, Instant};
 use crate::app::Folders;
 use crate::bar::BarAsk;
 use crate::chain::{
-    self, Chain, ConsentRequest, DialogKind, Mark, Met, Refusal, SavedMark, WorkOf, add_mark,
+    self, Chain, ChainAge, ConsentRequest, DialogKind, Mark, Met, Refusal, SavedMark, Terms,
+    WorkOf, add_mark, age_now,
 };
 use crate::clipboard::{self, Exchange};
 use crate::command::{AnyCommand, ErasedKeyed, Returns, Route, uses};
@@ -258,6 +259,8 @@ struct Instance {
     watches_window: bool,
     offers: Vec<Offer>,
     subscriptions: Vec<ErasedSubscription>,
+    /// The models its subscriptions were made of.
+    subscription_reads: Vec<ModelId>,
     marks: Vec<Mark>,
     /// Why its view is to be built again, while an inspector is open.
     because: Vec<Because>,
@@ -288,6 +291,7 @@ impl Instance {
             watches_window: false,
             offers: Vec::new(),
             subscriptions: Vec::new(),
+            subscription_reads: Vec::new(),
             marks: Vec::new(),
             because: Vec::new(),
         }
@@ -299,6 +303,8 @@ struct ModelEntry {
     model: Weak<dyn AnyModel>,
     reports_touched: bool,
     subscriptions: Vec<ErasedSubscription>,
+    /// The models its subscriptions were made of.
+    subscription_reads: Vec<ModelId>,
     /// Who follows this model's changes, by which of their subscriptions.
     subscribers: Vec<(Address, SubscriptionIdentity)>,
     /// Marks on the whole model.
@@ -306,9 +312,81 @@ struct ModelEntry {
     /// Marks on single keys, by the keys' text, in a model that reports
     /// them.
     key_marks: BTreeMap<String, Vec<Mark>>,
+    /// The marks of removed keys: an undo may bring a key back, and a chain
+    /// that met it before may still send what it held.
+    gone: BTreeMap<String, Gone>,
+}
+
+/// What a command says it changed in a model.
+struct Changes<'a> {
+    /// The keys it touched, those it removed among them.
+    touched: &'a [ModelKey],
+    touched_all: bool,
+    removed: &'a [ModelKey],
+}
+
+/// The marks of a key that was removed.
+struct Gone {
+    marks: Vec<Mark>,
+    /// The chains older than this one may have met the key.
+    at: ChainAge,
 }
 
 impl ModelEntry {
+    /// Marks the key whose text is `key`, or the whole model when as many
+    /// keys as are told apart are marked.
+    fn mark_key(&mut self, key: String, mark: Mark) {
+        if self.key_marks.len() < MOST_MARKED_KEYS || self.key_marks.contains_key(&key) {
+            add_mark(self.key_marks.entry(key).or_default(), mark);
+        } else {
+            add_mark(&mut self.marks, mark);
+        }
+    }
+
+    /// Adds the marks `left` by a chain that made `changes`. A key it
+    /// removed holds nothing of it.
+    fn mark(&mut self, left: Vec<Mark>, changes: &Changes<'_>) {
+        let changed = || changes.touched.iter().filter(|key| !changes.removed.contains(key));
+        let keys: Vec<String> = changed().filter_map(ModelKey::text).collect();
+        let whole = !self.reports_touched
+            || changes.touched_all
+            || keys.len() < changed().count()
+            || self.key_marks.len() + keys.len() > MOST_MARKED_KEYS;
+        if whole {
+            left.into_iter().for_each(|mark| add_mark(&mut self.marks, mark));
+        } else {
+            for key in keys {
+                left.iter().for_each(|mark| self.mark_key(key.clone(), mark.clone()));
+            }
+        }
+    }
+
+    /// Ends the marks of the keys `removed`, and brings back those of the
+    /// keys `touched` that had been: the item is there again as it was.
+    /// Says whether what the model's file keeps changed.
+    fn follow_keys(&mut self, touched: &[ModelKey], removed: &[ModelKey]) -> bool {
+        // Most models have no mark at all.
+        if self.key_marks.is_empty() && self.gone.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for key in touched {
+            let Some(text) = key.text() else { continue };
+            if !removed.contains(key) {
+                let back = self.gone.remove(&text).map_or_else(Vec::new, |gone| gone.marks);
+                changed |= !back.is_empty();
+                back.into_iter().for_each(|mark| self.mark_key(text.clone(), mark));
+            } else if self.gone.len() < MOST_MARKED_KEYS
+                // Past it, the key's marks stay, which holds back as much.
+                && let Some(marks) = self.key_marks.remove(&text)
+            {
+                self.gone.insert(text, Gone { marks, at: age_now() });
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// The model's marks as its file keeps them.
     fn saved_marks(&self) -> Vec<SavedMark> {
         let whole = self.marks.iter().map(|mark| SavedMark::of(mark, None));
@@ -793,7 +871,7 @@ impl Runtime {
         for mark in loaded.marks.into_iter().chain(foreign) {
             let (key, mark) = mark.into_mark();
             match key {
-                Some(key) => add_mark(entry.key_marks.entry(key).or_default(), mark),
+                Some(key) => entry.mark_key(key, mark),
                 None => add_mark(&mut entry.marks, mark),
             }
         }
@@ -1025,7 +1103,7 @@ impl Runtime {
             self.window_used(root);
         }
         let command = act.command.clone_command();
-        let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
+        let chain = Arc::new(Chain::begun(origin, &*command));
         let via = self.arrives_from(view, path);
         let queued = Queued { window: Some(root), edit_by, via, ..Queued::new(to, command, chain) };
         self.input.push_back(vec![queued]);
@@ -1150,7 +1228,7 @@ impl Runtime {
         origin: Origin,
         window: Option<InstanceId>,
     ) -> Arc<Chain> {
-        let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
+        let chain = Arc::new(Chain::begun(origin, &*command));
         let via = self.arriving;
         let queued = Queued { window, via, ..Queued::new(to, command, Arc::clone(&chain)) };
         self.input.push_back(vec![queued]);
@@ -1349,25 +1427,34 @@ impl Runtime {
     }
 
     /// Opens `url` outside the app, as `to` asked in `chain`, unless the
-    /// chain may not send anything there. The person is to see a client's
-    /// or a page's address first, and those its marks led to, on a card
-    /// that the actions service shows; until it does, such an address does
-    /// not open.
-    fn open_link(&mut self, to: Address, chain: &Arc<Chain>, work: WorkOf, url: Url) {
-        chain.note_use(work, uses::LINK_OPEN);
-        let attributes = Attributes::new().uses(&[uses::LINK_OPEN]);
-        let refused = chain.refusal(&attributes).is_some()
-            || self.marks_refusal(chain, work.id, &attributes).is_some()
-            || chain.leaves_marks();
-        if refused {
+    /// chain may not send anything there: then the chain fails, and the
+    /// reason is answered. The person is to see a client's or a page's
+    /// address first, and those its marks led to, on a card that the
+    /// actions service shows; until it does, such an address does not open.
+    fn open_link(
+        &mut self,
+        to: Address,
+        chain: &Arc<Chain>,
+        work: WorkOf,
+        url: Url,
+    ) -> Option<Text> {
+        let used = uses::LINK_OPEN;
+        chain.note_use(work, used);
+        let refusal = chain
+            .use_refusal(work, used)
+            .or_else(|| self.marks_refusal(chain, work.id, &[used]))
+            .or_else(|| chain.leaves_marks().then_some(Refusal::Marked(used)));
+        if let Some(refusal) = refusal {
             log::info(format_args!(
-                "{} does not open a link to {}: its chain, begun by {:?} with {}, may not",
+                "{} does not open a link to {} ({used}) in the chain that {:?} began with {}: \
+                 {refusal}",
                 work.id,
                 url.origin().as_str(),
                 chain.origin(),
                 chain.first()
             ));
-            return;
+            chain.fail();
+            return Some(refusal.reason());
         }
         #[cfg(feature = "testing")]
         self.opened_links.push(OpenedLink { url: url.clone(), origin: chain.origin().clone() });
@@ -1375,6 +1462,7 @@ impl Runtime {
             Some(window) => self.links.push((window, url)),
             None => log::info(format_args!("{} opens a link with no window open", work.id)),
         }
+        None
     }
 
     /// The sounds and haptics asked for since the last call, in order.
@@ -1714,8 +1802,7 @@ impl Runtime {
             }
         }
         for ask in outcome.asks {
-            let attributes = crate::outbound::attributes_of(ask.identifier);
-            let refusal = self.marks_refusal(&ask.chain, ask.work.id, &attributes);
+            let refusal = self.marks_refusal(&ask.chain, ask.work.id, &[ask.identifier]);
             // A task that stopped waiting has nothing to hear.
             let _ = ask.answer.send(refusal);
         }
@@ -2190,11 +2277,21 @@ impl Runtime {
             Address::Instance(instance) => item.chain.note_instance(instance),
         }
         let attributes = item.command.attributes();
-        if let Some(refusal) = item
-            .chain
-            .refusal(&attributes)
-            .or_else(|| self.marks_refusal(&item.chain, id, &attributes))
-        {
+        let terms = Terms::of(&*item.command);
+        item.chain.note_reached(id, &terms);
+        let refusal = item.chain.refusal(&terms);
+        if let Some(refusal) = refusal {
+            log::info(format_args!(
+                "{id} may not run in the chain that {:?} began with {}: {refusal}",
+                item.chain.origin(),
+                item.chain.first()
+            ));
+        }
+        let refusal = refusal.or_else(|| self.marks_refusal(&item.chain, id, attributes.uses));
+        if let Some(refusal) = refusal {
+            // One that never ran still tells a test of the marks it met.
+            #[cfg(feature = "testing")]
+            self.list_chain(&item.chain);
             item.chain.fail();
             self.refuse(item, refusal.reason(), false, queue);
             return;
@@ -2321,7 +2418,8 @@ impl Runtime {
                 "{id} is dropped: its part is no longer where its holder keeps it"
             ));
             if let Some((sender, then)) = then {
-                let answer = answer(id, None, then, None, Some(crate::text::no_answer()));
+                let answer =
+                    chain.making(|| answer(id, None, then, None, Some(crate::text::no_answer())));
                 queue.push_back(Queued {
                     window,
                     reports: true,
@@ -2341,6 +2439,7 @@ impl Runtime {
             failed,
             touched,
             touched_all,
+            removed,
             ui,
             tasks,
             cancels,
@@ -2409,8 +2508,9 @@ impl Runtime {
                 task.label = Some(label.clone());
             }
         }
+        let mut unopened = None;
         for link in links {
-            self.open_link(to, &chain, work, link);
+            unopened = unopened.or(self.open_link(to, &chain, work, link));
         }
         for call in permission_calls {
             self.permission_call(call);
@@ -2418,7 +2518,7 @@ impl Runtime {
         let asked = tasks::in_order(tasks, cancels);
         self.take_tasks(to, &chain, work, task_priority, holds, asked);
         // One that failed may have changed something before it did.
-        self.mark(to, &chain, id, &touched, touched_all);
+        self.mark(to, &chain, id, &Changes { touched: &touched, touched_all, removed: &removed });
         self.apply_notifications(to, &chain, notices);
         self.take_sign_ins(to, &chain, Some(work), sign_ins);
 
@@ -2444,12 +2544,15 @@ impl Runtime {
             self.model_changed(model, &touched, touched_all, &chain, window, undo, queue);
         }
         if let Some((sender, then)) = then {
-            let answer = answer(id, returns.map(Returns::name), then, reply, failed.clone());
+            // Its chain ends with an address that did not open.
+            let failed = failed.clone().or(unopened);
+            let answer =
+                chain.making(|| answer(id, returns.map(Returns::name), then, reply, failed));
             let via = Via::Answer(id);
             queue.push_back(Queued { undo: false, reports: true, via, ..next(sender, answer) });
         }
         if let (Some(hear), Some(heard), None) = (on_command, heard, &failed)
-            && let Some(answer) = hear(&*heard)
+            && let Some(answer) = chain.making(|| hear(&*heard))
             && let Address::Instance(instance) = to
             && let Some(holder) = self.instances.get(&instance).and_then(|found| found.parent)
         {
@@ -2550,22 +2653,22 @@ impl Runtime {
 
     // Chains and marks.
 
-    /// Why `chain` may not reach a command declaring `attributes`' `uses`:
-    /// a chain of the app's own that met a mark whose first command did
-    /// not declare an identifier the command uses is held for the marks'
-    /// card, and fails when the card is not allowed.
+    /// Why `chain` may not go on to `used`, the identifiers that `command`
+    /// declares or its work uses: a chain of the app's own that met a mark
+    /// whose first command did not declare one of them is held for the
+    /// marks' card, and fails when the card is not allowed.
     fn marks_refusal(
         &mut self,
         chain: &Chain,
         command: &'static str,
-        attributes: &Attributes,
+        used: &[&'static str],
     ) -> Option<Refusal> {
         // Only the app's own chains meet marks; a client's or a page's is
         // held to its first command's `uses` (section 8.4).
         if *chain.origin() != Origin::App {
             return None;
         }
-        for &identifier in attributes.uses.iter().filter(|identifier| chain::guarded(identifier)) {
+        for &identifier in used.iter().filter(|identifier| chain::guarded(identifier)) {
             let met = chain.met();
             let mut marks: Vec<(Option<String>, Mark)> =
                 chain.carried().into_iter().map(|mark| (None, mark)).collect();
@@ -2638,13 +2741,19 @@ impl Runtime {
     }
 
     /// Calls `visit` with each mark a chain met on the app's state, once,
-    /// and the text of the key it is on.
+    /// and the text of the key it is on: a key's marks that ended with it
+    /// since, too.
     fn visit_marks(&mut self, met: &Met, visit: &mut dyn FnMut(Option<&str>, &mut Mark)) {
         for model in &met.models {
             if let Some(entry) = self.models.get_mut(model) {
                 entry.marks.iter_mut().for_each(|mark| visit(None, mark));
                 for (key, marks) in &mut entry.key_marks {
                     marks.iter_mut().for_each(|mark| visit(Some(key), mark));
+                }
+                for (key, gone) in &mut entry.gone {
+                    if met.began_before(gone.at) {
+                        gone.marks.iter_mut().for_each(|mark| visit(Some(key), mark));
+                    }
                 }
             }
         }
@@ -2659,10 +2768,14 @@ impl Runtime {
             if whole.insert(*model) {
                 entry.marks.iter_mut().for_each(|mark| visit(None, mark));
             }
-            if let Some(key) = key.text()
-                && let Some(marks) = entry.key_marks.get_mut(&key)
-            {
+            let Some(key) = key.text() else { continue };
+            if let Some(marks) = entry.key_marks.get_mut(&key) {
                 marks.iter_mut().for_each(|mark| visit(Some(&key), mark));
+            }
+            if let Some(gone) = entry.gone.get_mut(&key)
+                && met.began_before(gone.at)
+            {
+                gone.marks.iter_mut().for_each(|mark| visit(Some(&key), mark));
             }
         }
         // A component's mark covers its parts: a chain that ran in a part
@@ -2683,36 +2796,21 @@ impl Runtime {
     /// Marks what `command` changed in a chain that leaves marks: each key
     /// it touched in a model that reports keys, a model without keys
     /// whole, a component with its parts whole. A key with no text, which
-    /// no file could name, marks its model whole.
-    fn mark(
-        &mut self,
-        to: Address,
-        chain: &Chain,
-        command: &'static str,
-        touched: &[ModelKey],
-        touched_all: bool,
-    ) {
+    /// no file could name, marks its model whole. A key it removed loses
+    /// the marks it had, whoever's the chain is.
+    fn mark(&mut self, to: Address, chain: &Chain, command: &'static str, changes: &Changes<'_>) {
         let left = chain.leaves(command, self.now);
-        if left.is_empty() {
-            return;
-        }
         match to {
             Address::Model(model) => {
                 let Some(entry) = self.models.get_mut(&model) else { return };
-                let keys: Vec<String> = touched.iter().filter_map(ModelKey::text).collect();
-                let whole = !entry.reports_touched
-                    || touched_all
-                    || keys.len() < touched.len()
-                    || entry.key_marks.len() + keys.len() > MOST_MARKED_KEYS;
-                if whole {
-                    left.into_iter().for_each(|mark| add_mark(&mut entry.marks, mark));
-                } else {
-                    for key in keys {
-                        let marks = entry.key_marks.entry(key).or_default();
-                        left.iter().for_each(|mark| add_mark(marks, mark.clone()));
-                    }
+                let mut changed = entry.follow_keys(changes.touched, changes.removed);
+                if !left.is_empty() {
+                    entry.mark(left, changes);
+                    changed = true;
                 }
-                self.marks_changed(model);
+                if changed {
+                    self.marks_changed(model);
+                }
             }
             Address::Instance(instance) => {
                 if let Some(found) = self.instances.get_mut(&instance) {
@@ -2723,10 +2821,13 @@ impl Runtime {
     }
 
     /// The marks of the window whose root is `root`, those of its parts
-    /// among them, as its file keeps them.
+    /// among them, as its file keeps them: the oldest first, and those of
+    /// one instant in the order the parts were made.
     pub(crate) fn window_marks(&self, root: InstanceId) -> Vec<SavedMark> {
-        let held = self.instances.values().filter(|found| found.window == root);
-        let mut found: Vec<&Mark> = held.flat_map(|found| &found.marks).collect();
+        let held = self.instances.iter().filter(|(_, found)| found.window == root);
+        let mut held: Vec<_> = held.map(|(id, found)| (*id, &found.marks)).collect();
+        held.sort_by_key(|(id, _)| *id);
+        let mut found: Vec<&Mark> = held.into_iter().flat_map(|(_, marks)| marks).collect();
         found.sort_by_key(|mark| mark.at);
         let mut marks = Vec::new();
         found.into_iter().for_each(|mark| add_mark(&mut marks, mark.clone()));
@@ -2797,8 +2898,10 @@ impl Runtime {
                     );
                 }
                 _ => {
-                    if let Some(command) = self.make(subscriber, identity, Delivery::Change(change))
+                    if let Some((command, reads)) =
+                        self.make(subscriber, identity, Delivery::Change(change))
                     {
+                        chain.note_models(&reads);
                         queue.push_back(Queued {
                             window,
                             reports: true,
@@ -2841,7 +2944,9 @@ impl Runtime {
     }
 
     fn held_command(&self, held: Held) -> Option<Queued> {
-        let command = self.make(held.to, &held.identity, Delivery::Change(held.change))?;
+        let change = Delivery::Change(held.change);
+        let (command, reads) = self.make(held.to, &held.identity, change)?;
+        held.chain.note_models(&reads);
         let via = match held.identity.what {
             What::Changes(model) | What::ChangedKeys(model) => {
                 Via::Change(self.type_name(Address::Model(model)))
@@ -2892,10 +2997,12 @@ impl Runtime {
                 model: Rc::downgrade(model),
                 reports_touched: model.reports_touched(),
                 subscriptions: Vec::new(),
+                subscription_reads: Vec::new(),
                 subscribers: Vec::new(),
                 // What a client's command makes is the client's.
                 marks: self.making.clone(),
                 key_marks: BTreeMap::new(),
+                gone: BTreeMap::new(),
             },
         );
     }
@@ -3431,6 +3538,7 @@ impl Drop for Runtime {
         // Nothing takes what its tasks hand back from now on: they end, but
         // the `.latest` writes.
         self.tasks.quit(&mut Outcome::default());
+        self.tasks.inbox().end();
         // The context goes first, so the parts and models dropped with the
         // runtime tell no one.
         context::end();
@@ -3675,7 +3783,8 @@ impl Runtime {
 /// What a test reads of the chains.
 #[cfg(feature = "testing")]
 impl Runtime {
-    /// Lists `chain`, as it runs its first command or a `start` begins it.
+    /// Lists `chain`, as its first command runs or is refused, or a `start`
+    /// begins it.
     fn list_chain(&mut self, chain: &Arc<Chain>) {
         if chain.is_new() {
             self.chains.push(Arc::clone(chain));
@@ -3702,6 +3811,8 @@ mod looking;
 #[cfg(test)]
 mod marks_tests;
 mod notifications;
+#[cfg(test)]
+mod reach_tests;
 mod recording;
 
 use recording::keep_reason;

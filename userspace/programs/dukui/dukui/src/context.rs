@@ -128,6 +128,15 @@ pub(crate) fn stop_reads() -> Vec<ModelId> {
     with(|context| context.reads.take()).flatten().unwrap_or_default()
 }
 
+/// Calls `work`, and gives the models it read apart from those a caller
+/// notes around it.
+pub(crate) fn reads_of<T>(work: impl FnOnce() -> T) -> (T, Vec<ModelId>) {
+    let around = with(|context| context.reads.replace(Vec::new())).flatten();
+    let made = work();
+    let reads = with(|context| std::mem::replace(&mut context.reads, around)).flatten();
+    (made, reads.unwrap_or_default())
+}
+
 pub(crate) fn set_memos(memos: Option<Memos>) -> Option<Memos> {
     with(|context| std::mem::replace(&mut context.memos, memos)).flatten()
 }

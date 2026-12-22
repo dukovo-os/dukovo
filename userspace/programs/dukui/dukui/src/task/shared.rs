@@ -69,9 +69,10 @@ pub(crate) enum Event {
     Leftover(Box<dyn Any + Send>),
     /// A `Sender`'s command.
     Sent { owner: Address, command: Box<dyn AnyCommand>, chain: Option<Arc<Chain>> },
-    /// `dukui::outbound` asks whether the marks `chain` met allow it to
-    /// use `identifier`; the runtime answers with its refusal, if any.
-    Outbound {
+    /// A task's work asks whether the marks `chain` met allow it to use
+    /// `identifier`, as `dukui::outbound` does; the runtime answers with
+    /// its refusal, if any.
+    MayUse {
         chain: Arc<Chain>,
         work: WorkOf,
         identifier: &'static str,
@@ -86,6 +87,8 @@ pub(crate) enum Event {
 pub(crate) struct Inbox {
     events: Mutex<VecDeque<Event>>,
     arrived: Condvar,
+    /// The runtime ended, so nothing takes what comes back.
+    ended: AtomicBool,
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
     folders: OnceLock<Folders>,
     /// What the inspector shows of the app's sends.
@@ -110,6 +113,9 @@ impl Inbox {
 
     pub(crate) fn push(&self, event: Event) {
         let mut events = self.lock();
+        if self.has_ended() {
+            return;
+        }
         let first = events.is_empty();
         events.push_back(event);
         drop(events);
@@ -117,6 +123,22 @@ impl Inbox {
         if first && let Some(wake) = self.wake.get() {
             wake();
         }
+    }
+
+    /// The runtime ends: what no one took is dropped, so a task that waits
+    /// for an answer hears that there is none, and so is what comes after.
+    pub(crate) fn end(&self) {
+        let mut events = self.lock();
+        self.ended.store(true, Ordering::Release);
+        let left = std::mem::take(&mut *events);
+        // What it drops may be the app's own, and reach the inbox.
+        drop(events);
+        drop(left);
+    }
+
+    /// Whether the runtime ended.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 
     /// Everything that came back, oldest first.
@@ -365,9 +387,12 @@ thread_local! {
     static CURRENT: RefCell<Option<Arc<TaskShared>>> = const { RefCell::new(None) };
 }
 
-/// The chain of the task whose work runs on this thread now, the command
-/// it is the work of, and its runtime's inbox.
-pub(crate) fn current_work() -> Option<(Arc<Chain>, WorkOf, Arc<Inbox>)> {
+/// The chain of a task whose work runs on a thread, the command it is the
+/// work of, and its runtime's inbox.
+pub(crate) type CurrentWork = (Arc<Chain>, WorkOf, Arc<Inbox>);
+
+/// The one whose work runs on this thread now.
+pub(crate) fn current_work() -> Option<CurrentWork> {
     CURRENT.with(|current| {
         let current = current.borrow();
         let task = current.as_ref()?;

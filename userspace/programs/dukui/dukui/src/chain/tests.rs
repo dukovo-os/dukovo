@@ -5,7 +5,9 @@
 
 #[cfg(feature = "testing")]
 use super::WorkOf;
-use super::{Chain, MOST_ALIKE, MOST_NAMED, Mark, Refusal, add_mark};
+use super::{
+    Chain, MOST_ALIKE, MOST_NAMED, Mark, Refusal, SavedMark, Terms, add_mark, age_now, window_marks,
+};
 use crate::command::uses;
 use crate::ids::ModelId;
 use crate::key::ModelKey;
@@ -23,15 +25,18 @@ fn mark_of(chain: &Chain, command: &'static str, at: DateTime) -> Mark {
 #[test]
 fn a_client_reaches_only_what_its_first_command_declared() {
     let declared = Chain::new(Origin::client("Terminal"), "mail.send", &SEND);
-    assert_eq!(declared.refusal(&SEND), None);
+    assert_eq!(declared.refusal(&Terms::of_attributes(&SEND)), None);
     let undeclared = Chain::new(Origin::client("Terminal"), "mail.set-subject", &Attributes::new());
-    assert_eq!(undeclared.refusal(&SEND), Some(Refusal::Undeclared(uses::MAIL_SEND)));
     assert_eq!(
-        undeclared.refusal(&Attributes::new().not_scriptable()),
+        undeclared.refusal(&Terms::of_attributes(&SEND)),
+        Some(Refusal::Undeclared(uses::MAIL_SEND))
+    );
+    assert_eq!(
+        undeclared.refusal(&Terms::of_attributes(&Attributes::new().not_scriptable())),
         Some(Refusal::NotScriptable)
     );
     let person = Chain::new(Origin::Person, "mail.set-subject", &Attributes::new());
-    assert_eq!(person.refusal(&SEND.not_scriptable()), None);
+    assert_eq!(person.refusal(&Terms::of_attributes(&SEND.not_scriptable())), None);
 }
 
 #[test]
@@ -163,4 +168,58 @@ fn a_chain_held_for_a_client_that_calls_again_and_again_stops_growing() {
         assert!(held.covers(&apart));
     }
     assert_eq!(held.carried().len(), MOST_ALIKE);
+}
+
+#[test]
+fn a_chain_met_what_the_oldest_one_before_it_did() {
+    let model = ModelId::new();
+    let timer = Chain::of_app("tick");
+    timer.note_model(model);
+    let removed = age_now();
+    let later = Chain::of_app("tick");
+    assert!(timer.met().began_before(removed));
+    assert!(!later.met().began_before(removed), "the key was gone before it began");
+    let apart = timer.apart("send", &SEND, "tick", DateTime::UNIX_EPOCH);
+    assert!(apart.met().began_before(removed), "it may hold what the timer read");
+    assert!(!later.covers(&apart) && later.joined(&apart).met().began_before(removed));
+}
+
+#[test]
+fn a_mark_that_comes_back_is_alike_whatever_order_its_uses_had() {
+    const ONE: Attributes = Attributes::new().uses(&[uses::MAIL_SEND, uses::NETWORK_OUTBOUND]);
+    const OTHER: Attributes = Attributes::new().uses(&[uses::NETWORK_OUTBOUND, uses::MAIL_SEND]);
+    let mut marks = Vec::new();
+    for minute in 0..3 * MOST_ALIKE {
+        let first = if minute % 2 == 0 { &ONE } else { &OTHER };
+        let at = format!("2026-12-12T11:{minute:02}:00Z").parse().unwrap();
+        let client = Chain::new(Origin::client("Terminal"), "outbox.add", first);
+        // Every other one is of an earlier run.
+        let mark = mark_of(&client, "outbox.add", at);
+        let mark = if minute % 3 == 0 { SavedMark::of(&mark, None).into_mark().1 } else { mark };
+        add_mark(&mut marks, mark);
+    }
+    assert_eq!(marks.len(), MOST_ALIKE);
+}
+
+#[test]
+fn each_call_of_an_earlier_run_keeps_its_mark_and_its_place() {
+    let mut marks = Vec::new();
+    for minute in 0..MOST_ALIKE {
+        let at = format!("2026-12-12T11:{minute:02}:00Z").parse().unwrap();
+        let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+        add_mark(&mut marks, mark_of(&client, "outbox.add", at));
+    }
+    let saved: Vec<SavedMark> = marks.iter().map(|mark| SavedMark::of(mark, None)).collect();
+    let back = window_marks(saved.clone());
+    let instants = |marks: &[Mark]| marks.iter().map(|mark| mark.at).collect::<Vec<_>>();
+    assert_eq!(instants(&back), instants(&marks));
+    // The next run says the same of them again.
+    let again: Vec<SavedMark> = back.iter().map(|mark| SavedMark::of(mark, None)).collect();
+    assert_eq!(again, saved);
+    // One mark stands for all that other programs changed.
+    let foreign = |minute| {
+        let at = format!("2026-12-12T12:{minute:02}:00Z").parse().unwrap();
+        SavedMark::of_another_program("outbox", Some(at))
+    };
+    assert_eq!(window_marks((0..4).map(foreign).collect()).len(), 1);
 }

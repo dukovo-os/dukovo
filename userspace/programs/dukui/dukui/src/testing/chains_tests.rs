@@ -9,9 +9,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use futures_core::Stream;
 
+use super::recorded::take_asked;
 use super::{Ending, TestApp, run_as};
 use crate::access::Role;
 use crate::command::uses;
@@ -20,7 +22,8 @@ use crate::ids::Address;
 use crate::outbound::{OutboundError, outbound};
 use crate::{
     App, Attributes, Commands, Component, Cx, Model, ModelCommands, ModelCx, Origin, Restore,
-    Shared, Stored, Subscriptions, Text, Url, button, col, subscription, subscriptions, text,
+    Shared, Stored, Subscriptions, Text, Url, button, col, every, subscription, subscriptions,
+    text,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +34,8 @@ enum DraftCommand {
     SendUnsaid(u64),
     /// Sends, though it says it stays on this computer.
     SendLocal(u64),
+    /// Removes the draft for good.
+    Discard(u64),
     Sent,
 }
 
@@ -41,6 +46,7 @@ impl Commands for DraftCommand {
             DraftCommand::Send(_) => "draft.send",
             DraftCommand::SendUnsaid(_) => "draft.send-unsaid",
             DraftCommand::SendLocal(_) => "draft.send-local",
+            DraftCommand::Discard(_) => "draft.discard",
             DraftCommand::Sent => "draft.sent",
         }
     }
@@ -50,6 +56,7 @@ impl Commands for DraftCommand {
         match self {
             DraftCommand::Send(_) => Attributes::new().uses(SENDS),
             DraftCommand::SendLocal(_) => Attributes::new().uses(SENDS).local(),
+            DraftCommand::Discard(_) => Attributes::new().destructive(),
             DraftCommand::Sent => Attributes::new().internal(),
             _ => Attributes::new(),
         }
@@ -83,6 +90,10 @@ impl Model for Drafts {
                 let to = Url::parse("https://mail.example/send").expect("an address");
                 cx.spawn(async move { outbound(&to).await.is_ok() }, |_: bool| DraftCommand::Sent);
             }
+            DraftCommand::Discard(key) => {
+                self.drafts.remove(&key.to_string());
+                cx.removed(key);
+            }
             DraftCommand::Sent => {}
         }
     }
@@ -98,6 +109,12 @@ enum MailCommand {
     Note(u32),
     Site,
     SiteUnsaid,
+    /// Opens the site by a command that says nothing of it.
+    Help,
+    /// Opens the site as a timer does, and says nothing of it.
+    News,
+    /// Removes the draft of the key.
+    Clean(u64),
 }
 
 impl Commands for MailCommand {
@@ -109,14 +126,17 @@ impl Commands for MailCommand {
             MailCommand::Note(_) => "mail.note",
             MailCommand::Site => "mail.site",
             MailCommand::SiteUnsaid => "mail.site-unsaid",
+            MailCommand::Help => "mail.help",
+            MailCommand::News => "mail.news",
+            MailCommand::Clean(_) => "mail.clean",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
             MailCommand::Send(_) => Attributes::new().uses(&[uses::NETWORK_OUTBOUND]),
-            MailCommand::Retry(_) => Attributes::new().internal(),
-            MailCommand::Site => Attributes::new().uses(&[uses::LINK_OPEN]),
+            MailCommand::Retry(_) | MailCommand::News => Attributes::new().internal(),
+            MailCommand::Site | MailCommand::Help => Attributes::new().uses(&[uses::LINK_OPEN]),
             _ => Attributes::new(),
         }
     }
@@ -158,7 +178,11 @@ impl Component for Mail {
                 cx.send(&self.drafts, DraftCommand::Send(key));
             }
             MailCommand::Note(note) => self.note = note,
-            MailCommand::Site | MailCommand::SiteUnsaid => {
+            MailCommand::Help => cx.run_next(MailCommand::SiteUnsaid),
+            MailCommand::Clean(key) => {
+                cx.send(&self.drafts, DraftCommand::Discard(key));
+            }
+            MailCommand::Site | MailCommand::SiteUnsaid | MailCommand::News => {
                 cx.open_url(&Url::parse("https://mail.example/help").expect("an address"));
             }
         }
@@ -248,9 +272,80 @@ fn a_local_command_that_sends_fails_the_test() {
 }
 
 #[test]
+#[should_panic(expected = "`mail.site-unsaid` used \"link.open\" and leaves it out of its `uses`")]
+fn a_later_command_s_own_work_is_held_to_its_own_uses() {
+    let mut app = TestApp::new(mail_app());
+    app.run(MailCommand::Help);
+    app.settle();
+}
+
+#[test]
+#[should_panic(expected = "`mail.news` used \"link.open\" and leaves it out of its `uses`")]
+fn so_is_that_of_an_internal_first_command() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(MailCommand::News, Origin::App);
+    app.settle();
+}
+
+#[test]
+fn a_chain_s_record_has_the_commands_it_was_not_asked_about() {
+    let mut app = TestApp::new(mail_app());
+    app.run(DraftCommand::Write(1));
+    app.send_as(MailCommand::Clean(1), terminal());
+    let refused = app.last_chain().unwrap();
+    assert_eq!((refused.commands, refused.stricter), (vec!["mail.clean"], vec!["draft.discard"]));
+    app.run(MailCommand::Clean(1));
+    let ran = app.last_chain().unwrap();
+    assert_eq!(ran.commands, ["mail.clean", "draft.discard"]);
+    assert_eq!(ran.stricter, ["draft.discard"], "a client would be refused it");
+    app.run(DraftCommand::Discard(1));
+    assert!(app.last_chain().unwrap().stricter.is_empty());
+}
+
+#[test]
+fn a_draft_s_mark_ends_with_it_in_the_file_too() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(DraftCommand::Write(3), terminal());
+    app.send_as(DraftCommand::Write(4), terminal());
+    app.run(DraftCommand::Discard(3));
+    let keys = |app: &mut TestApp| -> Vec<Option<String>> {
+        app.marks::<Drafts>().into_iter().map(|mark| mark.key).collect()
+    };
+    assert_eq!(keys(&mut app), [Some("4".to_owned())]);
+    let mut app = app.restarted(Ending::Quit, mail_app());
+    assert_eq!(keys(&mut app), [Some("4".to_owned())]);
+}
+
+#[test]
 #[should_panic(expected = "`mail.site-unsaid` leaves \"link.open\" out of its `uses`")]
 fn a_test_that_ends_before_it_settles_fails_too() {
     TestApp::new(mail_app()).run(MailCommand::SiteUnsaid);
+}
+
+#[test]
+fn every_test_leaves_a_record_of_its_chains() {
+    take_asked();
+    let mut window = Mail { drafts: Shared::new(Drafts::default()), note: 0 };
+    run_as(terminal(), &mut window, MailCommand::Note(1));
+    assert_eq!(take_asked(), ["mail.note"]);
+    let mut app = TestApp::new(mail_app());
+    app.run(MailCommand::Note(1));
+    app.settle();
+    assert!(take_asked().is_empty(), "its chains may go on");
+    drop(app.restarted(Ending::Quit, mail_app()));
+    assert_eq!(take_asked(), ["mail.note"]);
+    // One that fails too, which has the most to tell.
+    let failed = std::panic::catch_unwind(|| {
+        TestApp::new(mail_app()).run(MailCommand::SiteUnsaid);
+    });
+    assert!(failed.is_err());
+    assert_eq!(take_asked(), ["mail.site-unsaid"]);
+    let failed = std::panic::catch_unwind(|| {
+        let mut window = Mail { drafts: Shared::new(Drafts::default()), note: 0 };
+        run_as(terminal(), &mut window, MailCommand::SiteUnsaid);
+    });
+    assert!(failed.is_err());
+    assert_eq!(take_asked(), ["mail.site-unsaid"]);
 }
 
 /// A model whose `start` sends, and a window that sends what others change.
@@ -319,6 +414,14 @@ fn a_client_s_draft_sent_in_a_later_chain_fails_the_test() {
     let mut app = TestApp::new(mail_app());
     app.send_as(DraftCommand::Write(3), terminal());
     app.send_as(MailCommand::Retry(3), Origin::App);
+}
+
+#[test]
+#[should_panic(expected = "met a mark of Client(\"Terminal\"), and `draft.write`, which began")]
+fn so_does_one_whose_first_command_is_the_one_that_sends() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(DraftCommand::Write(3), terminal());
+    app.send_as(DraftCommand::Send(3), Origin::App);
 }
 
 #[test]
@@ -486,4 +589,93 @@ fn the_effects_of_one_command_have_what_it_used() {
     assert_eq!(effects.chain(), ["mail.site"]);
     assert_eq!(effects.permissions(), [uses::LINK_OPEN]);
     assert_eq!(*effects.opened_links()[0].origin(), terminal());
+}
+
+/// A window that sends each draft a minute after it is written, as its
+/// subscriptions or the answer of its task name it.
+struct Courier {
+    drafts: Shared<Drafts>,
+    /// Whether the draft is named only when the task has ended.
+    late: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum CourierCommand {
+    Look,
+    Take(Option<String>),
+}
+
+impl Commands for CourierCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            CourierCommand::Look => "courier.look",
+            CourierCommand::Take(_) => "courier.take",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            CourierCommand::Look => Attributes::new().internal(),
+            CourierCommand::Take(_) => Attributes::new().internal().uses(&[uses::LINK_OPEN]),
+        }
+    }
+}
+
+/// The draft to send next, by the text of its key.
+fn next(drafts: &Shared<Drafts>) -> Option<String> {
+    drafts.get().drafts.keys().next().cloned()
+}
+
+impl Component for Courier {
+    type Command = CourierCommand;
+
+    fn view(&self) -> Element<CourierCommand> {
+        text(Text::data(&next(&self.drafts).unwrap_or_default())).into_element()
+    }
+
+    fn subscriptions(&self) -> Subscriptions<CourierCommand> {
+        const MINUTE: Duration = Duration::from_secs(60);
+        if self.late {
+            return subscriptions![every(MINUTE, |_| CourierCommand::Look)];
+        }
+        let next = next(&self.drafts);
+        subscriptions![every(MINUTE, move |_| CourierCommand::Take(next.clone()))]
+    }
+
+    fn run(&mut self, command: CourierCommand, cx: &mut Cx<Courier>) {
+        match command {
+            CourierCommand::Look => {
+                let drafts = self.drafts.clone();
+                cx.spawn(async {}, move |()| CourierCommand::Take(next(&drafts)));
+            }
+            CourierCommand::Take(None) => {}
+            CourierCommand::Take(Some(key)) => {
+                // A command that names no model of its own, so its chain has
+                // met the drafts only where the key came from.
+                let to = Url::parse(&format!("https://mail.example/{key}")).expect("an address");
+                cx.open_url(&to);
+            }
+        }
+    }
+}
+
+fn couriers_app(late: bool) -> TestApp {
+    let courier = move || Courier { drafts: Shared::of_app(), late };
+    TestApp::new(App::new("org.example.mail").stored::<Drafts>().window(courier))
+}
+
+#[test]
+#[should_panic(expected = "met a mark of Client(\"Terminal\"), and `draft.write`, which began")]
+fn a_timer_s_command_meets_the_marks_of_what_its_subscription_was_made_of() {
+    let mut app = couriers_app(false);
+    app.send_as(DraftCommand::Write(3), terminal());
+    app.advance(Duration::from_secs(61));
+}
+
+#[test]
+#[should_panic(expected = "met a mark of Client(\"Terminal\"), and `draft.write`, which began")]
+fn a_task_s_command_meets_the_marks_of_what_it_was_made_of() {
+    let mut app = couriers_app(true);
+    app.send_as(DraftCommand::Write(3), terminal());
+    app.advance(Duration::from_secs(61));
 }

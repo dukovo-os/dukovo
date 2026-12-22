@@ -70,6 +70,8 @@ pub(crate) struct CxCore {
     pub(crate) failed: Option<Text>,
     pub(crate) touched: Vec<ModelKey>,
     pub(crate) touched_all: bool,
+    /// The keys among those touched whose items are gone.
+    pub(crate) removed: Vec<ModelKey>,
     pub(crate) ui: Vec<UiCall>,
     pub(crate) tasks: Vec<TaskRecord>,
     /// Each `cancel`, after how many of `tasks` it was asked.
@@ -130,6 +132,7 @@ impl CxCore {
             failed: None,
             touched: Vec::new(),
             touched_all: false,
+            removed: Vec::new(),
             ui: Vec::new(),
             tasks: Vec::new(),
             cancels: Vec::new(),
@@ -905,9 +908,25 @@ impl<T: Model> ModelCx<T> {
         K: Hash + Eq + fmt::Debug + Clone + Serialize + Send + Sync + 'static,
     {
         let key = ModelKey::of_item(key);
+        self.core.removed.retain(|removed| *removed != key);
         if !self.core.touched.contains(&key) {
             self.core.touched.push(key);
         }
+    }
+
+    /// Says this command removed the item of `key` for good, which is a
+    /// change of it as [`touched`](ModelCx::touched) says, and that the
+    /// marks clients and web pages left on the item end with it (section
+    /// 8.4). An item in the app's own trash is still there: the command
+    /// that empties the trash removes it. An undo that brings the item
+    /// back touches its key, which has its marks again, and the work that
+    /// read the item before is still held to them.
+    pub fn removed<K>(&mut self, key: K)
+    where
+        K: Hash + Eq + fmt::Debug + Clone + Serialize + Send + Sync + 'static,
+    {
+        self.touched(key.clone());
+        self.core.removed.push(ModelKey::of_item(key));
     }
 
     /// Says this command may have changed every item, as a load that

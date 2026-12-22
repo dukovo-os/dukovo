@@ -342,11 +342,12 @@ An error names the file and the line to add.
 
 # TEST RECORDS
 
-The tests of an app leave in _commands/.tests_ what they saw its commands
-do, one file for each kind of chain, named by 16 hex digits and *.toml*. The
-bundle build holds the marks of the commands to them. A repository leaves
-the folder out (*dukui new* writes a _.gitignore_ that does), since any run
-of the tests makes it again, and the folder's own test does not look at it.
+Each kind of chain that an app's tests run (*testing::run*,
+*testing::run_as* and a *TestApp*) leaves a file in _commands/.tests_,
+whether its test passes or fails. The bundle build holds the marks of the
+commands to what the files say. A repository leaves the folder out (*dukui
+new* writes a _.gitignore_ that does), since any run of the tests makes it
+again, and the folder's own test does not look at it.
 
 ```
 format = 1
@@ -360,18 +361,25 @@ command = "draft.sent"
 uses = ["network.outbound"]
 ```
 
+*format =* _1_
+	The version of the record's format.
+
 *folder =* _"digest"_
 	The digest of the commands folder the test ran with. A record with
-	another is passed over: it was made before the commands changed.
+	another was made before the commands changed: it is passed over, and
+	removed when the tests leave the next record.
 
 *first =* _"id"_
-	The command that began the chain.
+	The command that began the chain, or what began one that no command
+	did: *start*, *subscription*, *undo*, *redo*, or *link.open* for what
+	another app had this one open. Only *own* says anything of the app's
+	commands in such a chain, as in one whose first command is internal.
 
 *ran =* _["id", ..]_
 	The commands of the chain in order from the first, each once.
 
 *uses =* _["network.outbound", ..]_
-	What the work of the whole chain used.
+	What the work of the whole chain used, its tasks among it.
 
 *[[own]]*
 	A *command* whose own work used something, and what it *uses*. A
@@ -382,6 +390,12 @@ hex, of the folder's _\*.toml_ files in the order of their names' bytes: for
 each its name, a zero byte, its length in decimal, a zero byte and its
 bytes. The digest above is that of a folder with _a.toml_, which holds *one*
 and a line's end, and _b.toml_, which holds *two* and a line's end.
+
+A file is named by the first 16 hexadecimal digits of the SHA-256 of its
+text, and is written whole or not at all. No record is written for an app
+without a _commands/_ folder, for a chain that ran none of the app's
+commands, or with *CI* set (to anything but *false*, *0* or nothing) unless
+*DUKUI_RECORD=1*. A folder that cannot be written fails no test.
 
 # THE LAST RELEASE
 
@@ -516,8 +530,8 @@ the build, a *warning* or a *note* does not.
 _commands/<prefix>.toml_
 	A group's file.
 
-_commands/.tests/_
-	What the app's tests saw.
+_commands/.tests/<16 digits>.toml_
+	What the tests saw of one kind of chain.
 
 _commands/.released/_
 	The folder of the app's last release.

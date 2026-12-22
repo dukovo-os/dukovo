@@ -69,7 +69,8 @@ impl Runtime {
     /// the system for them. Returns whether one waited.
     pub(crate) fn answer_sign_in(&mut self, answer: Result<String, Text>) -> bool {
         let Some(SigningIn { call, owner, chain }) = self.signing_in.take() else { return false };
-        self.send_answer(owner, (call.answer)(answer), chain);
+        let command = chain.making(|| (call.answer)(answer));
+        self.send_answer(owner, command, chain);
         true
     }
 }

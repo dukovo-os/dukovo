@@ -70,14 +70,17 @@ impl Runtime {
             known
         });
         let old = match owner {
-            Address::Instance(instance) => {
-                self.instances.get_mut(&instance).map(|found| &mut found.subscriptions)
-            }
-            Address::Model(model) => {
-                self.models.get_mut(&model).map(|entry| &mut entry.subscriptions)
-            }
+            Address::Instance(instance) => self
+                .instances
+                .get_mut(&instance)
+                .map(|found| (&mut found.subscriptions, &mut found.subscription_reads)),
+            Address::Model(model) => self
+                .models
+                .get_mut(&model)
+                .map(|entry| (&mut entry.subscriptions, &mut entry.subscription_reads)),
         };
-        let Some(old) = old else { return };
+        let Some((old, made_of)) = old else { return };
+        made_of.clone_from(&reads);
         let old = std::mem::replace(old, new.clone());
         for subscription in &old {
             if !new.iter().any(|kept| kept.identity == subscription.identity) {
@@ -163,14 +166,31 @@ impl Runtime {
     }
 
     /// The command `subscriber`'s subscription `identity` makes for
-    /// `delivery`, with the subscription's latest `make`.
+    /// `delivery`, with the subscription's latest `make`, and the models it
+    /// may hold something of, which its chain has met: those `make` read,
+    /// and those the subscription is made of.
     pub(super) fn make(
         &self,
         subscriber: Address,
         identity: &SubscriptionIdentity,
         delivery: Delivery,
-    ) -> Option<Box<dyn AnyCommand>> {
-        (self.subscription(subscriber, identity)?.make)(delivery)
+    ) -> Option<(Box<dyn AnyCommand>, Vec<ModelId>)> {
+        let make = &self.subscription(subscriber, identity)?.make;
+        let (command, mut reads) = context::reads_of(|| make(delivery));
+        reads.extend(self.subscription_reads(subscriber));
+        Some((command?, reads))
+    }
+
+    /// The models `owner`'s subscriptions were made of when last read.
+    fn subscription_reads(&self, owner: Address) -> &[ModelId] {
+        match owner {
+            Address::Instance(instance) => {
+                self.instances.get(&instance).map_or(&[], |found| &found.subscription_reads)
+            }
+            Address::Model(model) => {
+                self.models.get(&model).map_or(&[], |entry| &entry.subscription_reads)
+            }
+        }
     }
 
     /// A system value changed that subscriptions may be made of: those no
@@ -273,8 +293,9 @@ impl Runtime {
             Delivery::Item(_) | Delivery::Connection(_) => Via::Stream,
             Delivery::Change(_) => Via::App,
         };
-        let Some(command) = self.make(owner, identity, delivery) else { return };
-        let chain = Chain::new(Origin::App, command.id(), &command.attributes());
+        let Some((command, reads)) = self.make(owner, identity, delivery) else { return };
+        let chain = Chain::begun(Origin::App, &*command);
+        chain.note_models(&reads);
         self.input.push_back(vec![Queued {
             window: self.window_of(owner),
             reports: true,

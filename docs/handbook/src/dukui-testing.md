@@ -52,6 +52,22 @@ command)` returns the effects the command asked for:
 and `trim(level)` try what a machine does. `set_text_size`, `set_scheme`,
 `set_languages` and `resize` try what a person sets.
 
+## What a command uses
+
+A test fails by itself when a command's work uses an app permission that
+the command leaves out of `#[command(uses(..))]`, or when the chain of a
+command that scripts and AI clients can send does. No assertion is needed.
+
+`chains()` gives a record of each chain: its commands, the `permissions`
+it used, the `marks` it met and the `stricter` commands it reached, which a
+client's chain is refused because the person is asked about them apart from
+the first. `testing::run_as(origin, ..)` runs one command as a client or a
+web page sends it, and its effects have `chain()` and `permissions()`.
+
+The tests leave what they saw in `commands/.tests/`, where the bundle build
+reads it (dukui-commands(5)). Keep that folder out of version control.
+With `CI` set, `DUKUI_RECORD=1` writes it too.
+
 ## Golden images and accessibility
 
 `snapshot("name")` compares the window with a stored image, and
@@ -66,5 +82,7 @@ a window that a test reaches.
 ## Troubleshooting
 
 - A result is not there yet: call `settle()` before the check.
+- "leaves out of its `uses`": add the permission the failure names to that
+  command's `#[command(uses(..))]`.
 - A name is not found: the failure names what was there; names are the
   English messages unless the test sets other languages.

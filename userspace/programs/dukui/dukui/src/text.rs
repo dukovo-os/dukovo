@@ -23,6 +23,12 @@
 use std::borrow::Cow;
 
 use crate::collate;
+use crate::i18n::Translations;
+
+thread_local! {
+    /// What the log and an MCP client read.
+    static ENGLISH: Translations = Translations::english();
+}
 
 /// Something a person reads: a translated message, data, or words that
 /// are never translated.
@@ -124,10 +130,12 @@ impl Text {
     /// (section 14.2 of the design).
     #[must_use]
     pub fn in_english(&self) -> String {
-        thread_local! {
-            static ENGLISH: crate::i18n::Translations = crate::i18n::Translations::english();
-        }
         ENGLISH.with(|english| english.format(self))
+    }
+
+    /// The attribute `name` of the message the text is, in English.
+    pub(crate) fn english_attribute(&self, name: &str) -> Option<String> {
+        ENGLISH.with(|english| english.attribute(self, name))
     }
 
     /// The message with the argument `name` set to `value`, for `t!`.

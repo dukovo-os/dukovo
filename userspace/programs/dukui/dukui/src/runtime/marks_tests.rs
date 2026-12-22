@@ -364,6 +364,35 @@ fn changes_held_for_a_hidden_window_are_told_apart_by_what_their_chains_declared
 }
 
 #[test]
+fn changes_held_for_a_hidden_window_are_told_apart_by_what_the_person_was_asked() {
+    let (mut runtime, drafts, to) = mail();
+    let root = runtime.open_root(window(&drafts));
+    runtime.set_hidden(root, true);
+    let plain = Attributes::new();
+    for (key, first) in [(1, plain), (2, plain.destructive()), (3, plain), (4, plain.view())] {
+        let origin = if key == 4 { Origin::App } else { terminal() };
+        let chain = Arc::new(Chain::new(origin, "draft.put", &first));
+        runtime.send_in(to, Box::new(DraftCommand::Put(key, false)), chain);
+        runtime.run_until_idle();
+    }
+    // What the app's own chains began with asks the person nothing.
+    let chain = Arc::new(Chain::new(Origin::App, "draft.put", &plain.destructive()));
+    runtime.send_in(to, Box::new(DraftCommand::Put(5, false)), chain);
+    runtime.run_until_idle();
+    take_trace();
+    runtime.set_hidden(root, false);
+    runtime.run_until_idle();
+    assert_eq!(
+        take_trace(),
+        [
+            "changed [1, 3] by Client(\"Terminal\")",
+            "changed [2] by Client(\"Terminal\")",
+            "changed [4, 5] by App",
+        ]
+    );
+}
+
+#[test]
 fn a_held_change_meets_the_marks_every_chain_it_tells_of_met() {
     let (mut runtime, drafts, to) = mail();
     let root = runtime.open_root(Window { sends_changes: true, ..window(&drafts) });

@@ -104,6 +104,7 @@ mod power;
 mod power_tests;
 #[cfg(test)]
 mod reconnect_tests;
+mod recorded;
 mod restarted;
 #[cfg(test)]
 mod restore_tests;
@@ -265,7 +266,7 @@ fn run_with<K, T: Owner<K>>(
             state.reason()
         );
     }
-    let chain = Arc::new(Chain::new(origin, command.id(), &attributes));
+    let chain = Arc::new(Chain::begun(origin, &command));
     let seam = TaskSeam {
         priority: chain_priority(&chain),
         inbox: Arc::new(Inbox::default()),
@@ -279,6 +280,15 @@ fn run_with<K, T: Owner<K>>(
     for _ in &core.links {
         core.chain.note_use(work, uses::LINK_OPEN);
     }
+    // A client's or a page's chain opens no sign-in, so it sends nothing.
+    for _ in &core.sign_ins {
+        if core.chain.is_outside() {
+            core.chain.note_canceled(DialogKind::SignIn);
+        } else {
+            core.chain.note_use(work, uses::NETWORK_OUTBOUND);
+        }
+    }
+    recorded::leave_records([&core.chain]);
     let faults = std::mem::take(&mut core.chain.seen().faults);
     assert!(faults.is_empty(), "{}", faults.join("; "));
     Effects::of(core, priority)

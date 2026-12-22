@@ -15,13 +15,20 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
-use super::Mark;
-use crate::command::uses;
+use super::terms::guarded_uses;
+use super::{Mark, add_mark};
 use crate::{DateTime, Origin, Url};
 
 /// Whom the marks name that no one can tell: those on a stored file that
 /// another program wrote, and one that cannot be read.
 const ANOTHER_PROGRAM: &str = "Another program";
+
+impl Mark {
+    /// Whether no one can tell who made the change.
+    pub(super) fn is_another_program_s(&self) -> bool {
+        self.origin == Origin::client(ANOTHER_PROGRAM)
+    }
+}
 
 /// One mark as a file holds it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -48,8 +55,7 @@ pub(crate) struct SavedMark {
 
 /// The identifiers of `names` that this build knows.
 fn known(names: &[String]) -> Vec<&'static str> {
-    let all = uses::SENDING.iter().chain(&uses::ALWAYS_ASKED);
-    all.copied().filter(|&known| names.iter().any(|name| name == known)).collect()
+    guarded_uses().filter(|&known| names.iter().any(|name| name == known)).collect()
 }
 
 impl SavedMark {
@@ -105,6 +111,16 @@ impl SavedMark {
         };
         (self.key, mark)
     }
+}
+
+/// The marks that `saved` holds for a whole window, without their keys and
+/// as few as [`add_mark`] keeps.
+pub(crate) fn window_marks(saved: Vec<SavedMark>) -> Vec<Mark> {
+    let mut marks = Vec::new();
+    for saved in saved {
+        add_mark(&mut marks, saved.into_mark().1);
+    }
+    marks
 }
 
 /// The marks `value` holds, which a file named `name` had among its keys.

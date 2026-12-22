@@ -54,7 +54,7 @@ pub(crate) struct Outcome {
     /// Owners whose tasks ended with a result that needs no command: their
     /// views are built again.
     pub(crate) refreshed: Vec<Address>,
-    /// `dukui::outbound`'s questions for the marks a chain met.
+    /// What tasks ask of the marks a chain met, as `dukui::outbound` does.
     pub(crate) asks: Vec<Ask>,
     /// What the subscriptions' streams told, oldest first.
     pub(crate) flowed: Vec<(TaskId, Flowed)>,
@@ -482,7 +482,7 @@ impl Tasks {
             {
                 out.deliveries.push(Delivery {
                     owner: landing.owner,
-                    command: on_end(end.clone()),
+                    command: landing.chain.making(|| on_end(end.clone())),
                     chain: landing.chain,
                     priority: Some(landing.priority),
                     joins: None,
@@ -530,7 +530,7 @@ impl Tasks {
         {
             out.deliveries.push(Delivery {
                 owner: live.owner,
-                command: on_end(end),
+                command: live.chain.making(|| on_end(end)),
                 chain: live.chain,
                 priority: Some(live.priority),
                 joins: None,
@@ -666,9 +666,8 @@ impl Tasks {
                     if !self.is_alive(owner) {
                         continue;
                     }
-                    let chain = chain.unwrap_or_else(|| {
-                        Arc::new(Chain::new(Origin::App, command.id(), &command.attributes()))
-                    });
+                    let chain =
+                        chain.unwrap_or_else(|| Arc::new(Chain::begun(Origin::App, &*command)));
                     out.deliveries.push(Delivery {
                         owner,
                         command,
@@ -678,7 +677,7 @@ impl Tasks {
                         task: None,
                     });
                 }
-                Event::Outbound { chain, work, identifier, answer } => {
+                Event::MayUse { chain, work, identifier, answer } => {
                     out.asks.push(Ask { chain, work, identifier, answer });
                 }
                 Event::Stored { file, written } => out.stored.push((file, written)),
@@ -693,7 +692,7 @@ impl Tasks {
         self.forget_key(&live, task);
         let made = match std::mem::replace(&mut live.make, Make::Made) {
             Make::Once(make) if self.is_alive(live.owner) => {
-                let command = make(output);
+                let command = live.chain.making(|| make(output));
                 if command.is_none() {
                     out.refreshed.push(live.owner);
                 }
@@ -744,7 +743,7 @@ impl Tasks {
                 live.coming += 1;
                 out.deliveries.push(Delivery {
                     owner: live.owner,
-                    command: make(item),
+                    command: live.chain.making(|| make(item)),
                     chain: Arc::clone(&live.chain),
                     priority: Some(live.priority),
                     joins: None,
@@ -768,7 +767,7 @@ impl Tasks {
             live.coming += 1;
             out.deliveries.push(Delivery {
                 owner: live.owner,
-                command: make(report),
+                command: live.chain.making(|| make(report)),
                 chain: Arc::clone(&live.chain),
                 priority: Some(live.priority),
                 joins: None,
