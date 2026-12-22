@@ -98,12 +98,13 @@ fn window(function: &Function, index: usize) -> Option<Range> {
 /// the scan.
 #[inline(never)]
 pub fn bind(function: &Function, root: u8, controllers: &mut usize, functions: &mut usize) {
-    if let Err(why) = try_bind(function, root, controllers, functions) {
-        warn!(
-            "Disk: could not set up the Intel VMD at {}: {why}; the disks behind it are not seen \
-             (setting the firmware's storage to AHCI shows them)",
-            function.address()
-        );
+    let address = function.address();
+    match try_bind(function, root, controllers, functions) {
+        Ok(()) => super::set_driver(address, "radix-vmd"),
+        Err(why) => warn!(
+            "Disk: could not set up the Intel VMD at {address}: {why}; the disks behind it are \
+             not seen (setting the firmware's storage to AHCI shows them)"
+        ),
     }
 }
 

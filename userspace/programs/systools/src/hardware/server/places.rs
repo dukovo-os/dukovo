@@ -22,6 +22,7 @@ use std::fs;
 use serde::Serialize;
 
 use super::super::devices::pci_name;
+use super::super::pci_place::{card_label, device_of, parse_slots};
 use crate::admin_about::Sources;
 use crate::lspci::{self, Function, Names};
 
@@ -82,11 +83,6 @@ struct Card {
     speed: Option<u64>,
 }
 
-/// The device of a PCI address: `0000:3b:00`, whichever function it is.
-fn device_of(address: &str) -> &str {
-    address.rsplit_once('.').map_or(address, |(device, _)| device)
-}
-
 /// The function of a PCI address, 0 to 7.
 fn function_of(address: &str) -> u8 {
     address.rsplit_once('.').and_then(|(_, function)| function.parse().ok()).unwrap_or(0)
@@ -135,52 +131,6 @@ fn cards_on<'a>(cards: &'a [Card], key: &str) -> Vec<&'a Card> {
             .then_with(|| by_name(&a.name, &b.name))
     });
     found
-}
-
-/// A line of the slots file.
-struct Line {
-    name: Option<String>,
-    width: Option<String>,
-    usage: String,
-    address: Option<String>,
-}
-
-/// The lines of the slots file `text`: five fields split by tabs, `-` for
-/// what the tables leave out.
-fn parse_slots(text: &str) -> Vec<Line> {
-    text.lines()
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let fields: Vec<&str> = line.split('\t').collect();
-            let told = |at: usize| {
-                fields
-                    .get(at)
-                    .filter(|word| !word.is_empty() && **word != "-")
-                    .map(|word| (*word).to_string())
-            };
-            Line {
-                name: told(0),
-                width: told(2).filter(|width| width != "unknown"),
-                usage: told(3).unwrap_or_else(|| "unknown".to_string()),
-                address: told(4).map(|address| address.to_lowercase()),
-            }
-        })
-        .collect()
-}
-
-/// What `label` says without the port number the maker adds to it:
-/// `Integrated NIC 1 Port 1-1` is the card `Integrated NIC 1`.
-fn card_label(label: &str) -> String {
-    // ASCII's lower case keeps each byte where it was, so `at` is a place
-    // in `label` too.
-    let lower = label.to_ascii_lowercase();
-    if let Some(at) = lower.rfind(" port ") {
-        let number = &label[at + " port ".len()..];
-        if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit() || byte == b'-') {
-            return label[..at].to_string();
-        }
-    }
-    label.to_string()
 }
 
 /// Gives the ports of `on`, named `name, port N` by their order.

@@ -16,11 +16,25 @@ import {
 export function makeCheck(ctx) {
   const card = makeCard('check', 'Last check');
 
+  /** Where a problem the check found is fixed, for the problems that have such a place: a link, or null. */
+  function fixOf(id) {
+    if (/^HW-19[123]$/.test(id)) {
+      const link = h('a', { href: '#memorymap' }, 'See the memory map');
+      link.addEventListener('click', (event) => {
+        event.preventDefault();
+        ctx.openMemory();
+      });
+      return link;
+    }
+    if (/^HW-20[123]$/.test(id)) return h('a', { href: '/server' }, 'See the Server page');
+    return /^HW-21[12]$/.test(id) ? h('a', { href: '/server#power' }, 'See Power on the Server page') : null;
+  }
+
   /** A check as a list item that starts with its result in words, and whose ID leads to its page. */
   const itemOf = (row) => h('li', { class: 'hw-check' },
     h('p', {}, h('span', { class: `st ${row.tone}` }, row.word), ' ', h('b', {}, row.name), h('span', { class: 'muted' }, ` · ${row.area}`)),
     row.detail && h('p', { class: row.result === 'skipped' ? 'muted small' : 'small' }, row.detail),
-    row.id && h('p', { class: 'small' }, h('a', { class: 'mono', href: `/help/errors/${encodeURIComponent(row.id)}` }, row.id), row.advice && ` ${row.advice}`));
+    row.id && h('p', { class: 'small' }, h('a', { class: 'mono', href: `/help/errors/${encodeURIComponent(row.id)}` }, row.id), row.advice && ` ${row.advice}`, fixOf(row.id) && [' ', fixOf(row.id)]));
 
   function draw() {
     const { data, admin, view } = ctx;

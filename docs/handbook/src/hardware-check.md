@@ -357,6 +357,14 @@ waits.
 | HW-183 | A person saw uneven color or brightness | Reset the screen's own picture settings |
 | HW-184 | A person saw a picture cut off at an edge | Turn off overscan in the screen's own menu |
 | HW-185 | The panel did not get darker and brighter when the backlight was set | Try the other backlight, `backlight=video` or `backlight=native` |
+| HW-191 | A processor has no memory of its own | Move some modules to its slots |
+| HW-192 | A processor has empty memory channels | Add modules to them when you next open the case |
+| HW-193 | The memory is spread unevenly | Fill both processors alike |
+| HW-201 | The BMC does not answer | Check metricsd, then restart the BMC |
+| HW-202 | The BMC's event log is nearly full | Read it, then clear it |
+| HW-203 | A BMC account has the factory password | Give it a password of its own |
+| HW-211 | A power supply failed or has no power | Check the cord, then replace the supply |
+| HW-212 | The power supplies are not redundant | Check that each supply is in and has power |
 
 Most of these say the same first thing: **back up what is on the disk, now**.
 A disk that is failing may be readable today and not tomorrow, and a

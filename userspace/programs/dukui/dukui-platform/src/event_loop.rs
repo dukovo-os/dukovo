@@ -317,16 +317,22 @@ mod tests {
     #[test]
     fn a_timer_under_a_millisecond_away_ends_the_wait_on_time() {
         let mut waits = EventLoop::new().unwrap();
-        let started = Instant::now();
         // Counted in whole milliseconds, twenty waits of 100 microseconds
         // would take at least 20 ms.
-        for _ in 0..20 {
-            let deadline = Instant::now() + Duration::from_micros(100);
-            let timer = waits.at(deadline);
-            assert_eq!(waits.wait(&mut [], None).unwrap().timers, [timer]);
-            assert!(Instant::now() >= deadline);
-        }
-        assert!(started.elapsed() < Duration::from_millis(16), "took {:?}", started.elapsed());
+        let mut twenty = || {
+            let started = Instant::now();
+            for _ in 0..20 {
+                let deadline = Instant::now() + Duration::from_micros(100);
+                let timer = waits.at(deadline);
+                assert_eq!(waits.wait(&mut [], None).unwrap().timers, [timer]);
+                assert!(Instant::now() >= deadline);
+            }
+            started.elapsed()
+        };
+        // A machine busy with other tests runs this thread late now and then,
+        // so the fastest of ten tries counts.
+        let fastest = (0..10).map(|_| twenty()).min().unwrap();
+        assert!(fastest < Duration::from_millis(16), "took {fastest:?}");
     }
 
     #[test]

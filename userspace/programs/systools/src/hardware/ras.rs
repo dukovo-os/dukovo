@@ -112,6 +112,16 @@ pub(crate) struct Error {
     /// The part by the name the kernel knows it by; empty if it has none.
     pub(crate) part: String,
     pub(crate) what: String,
+    /// Where the part is on the machine, which `hardware errors` works out.
+    pub(crate) place: Option<Place>,
+}
+
+/// A part of an error as a person finds it: `slot`, `Slot 3: Intel X710`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Place {
+    /// `dimm`, `slot`, `processor` or `board`.
+    pub(crate) kind: &'static str,
+    pub(crate) name: String,
 }
 
 impl Error {
@@ -209,6 +219,9 @@ pub(crate) struct Counts {
     pub(crate) dimms: Vec<Dimm>,
     /// Errors in memory devices the tables do not list.
     pub(crate) other_dimms: Tally,
+    /// Each processor package's own errors, by the kernel's package id.
+    #[serde(skip)]
+    pub(crate) packages: Vec<(u32, Tally)>,
 }
 
 /// The record: its lines, its counts, and how many lines were left out
@@ -306,6 +319,7 @@ pub(crate) fn parse_line(line: &str) -> Option<Error> {
     };
     let part = if part == "-" { "" } else { part };
     Some(Error {
+        place: None,
         seq,
         seconds,
         source,
@@ -355,6 +369,15 @@ fn count_line(counts: &mut Counts, line: &str) -> bool {
             }
             _ => false,
         },
+        ["package", id, "corrected", c, "uncorrected", u] => {
+            match (id.parse(), number(c), number(u)) {
+                (Ok(id), Some(corrected), Some(uncorrected)) => {
+                    counts.packages.push((id, Tally { corrected, uncorrected }));
+                    true
+                }
+                _ => false,
+            }
+        }
         ["dimm", "other", "corrected", c, "uncorrected", u] => match (number(c), number(u)) {
             (Some(corrected), Some(uncorrected)) => {
                 counts.other_dimms = Tally { corrected, uncorrected };

@@ -7,6 +7,10 @@
 //! of the last 30 days, the devices; and the memory test at the next start.
 //! The area is `hardware`, the scope a token needs.
 //!
+//! `hardware.processors` says each processor, and `hardware.memory`, which
+//! runs as an administrator, the memory's slots and what would make them
+//! better.
+//!
 //! `hardware.show`, `hardware.last` and `hardware.history` run as the
 //! person: what they print is what everyone may read. `hardware.inventory`
 //! is the same command as `hardware.show` run as an administrator, and
@@ -74,17 +78,28 @@ const MEMTEST_TESTS: Tests = Tests {
 };
 
 /// The areas `hardware check` has, in the order it checks them.
-const AREAS: [&str; 8] =
-    ["memory", "disks", "cpu", "sensors", "battery", "network", "errors", "raid"];
+const AREAS: [&str; 11] = [
+    "memory",
+    "disks",
+    "cpu",
+    "sensors",
+    "battery",
+    "network",
+    "errors",
+    "raid",
+    "bmc",
+    "power",
+    "population",
+];
 
 /// What a list of areas is made of: the words of [`AREAS`], with one space
 /// between them. That each is there once is the rule that only `check`
 /// says.
-const AREAS_PATTERN: &str = "^(memory|disks|cpu|sensors|battery|network|errors|raid)\
-                             ( (memory|disks|cpu|sensors|battery|network|errors|raid))*$";
+const AREAS_PATTERN: &str = "^(memory|disks|cpu|sensors|battery|network|errors|raid|bmc|power|population)\
+                             ( (memory|disks|cpu|sensors|battery|network|errors|raid|bmc|power|population))*$";
 
-/// The most characters of a list of areas: all eight, with their spaces.
-const AREAS_MAX: usize = 52;
+/// The most characters of a list of areas: all eleven, with their spaces.
+const AREAS_MAX: usize = 73;
 
 /// What a disk's name is made of: the schema's words, which the rule
 /// [`is_disk_name`] says exactly.
@@ -224,7 +239,7 @@ impl Args for Areas {
     const FIELDS: &'static [Field] = &[
         Field::text(
             "areas",
-            "What to check, as words with a space between: memory, disks, cpu, sensors, battery, network and errors. Left out, all of them.",
+            "What to check, as words with a space between: memory, disks, cpu, sensors, battery, network, errors, raid, bmc, power and population. Left out, all of them.",
             1,
             AREAS_MAX,
             Some(AREAS_PATTERN),
@@ -341,6 +356,53 @@ impl Action for Check {
             ],
             undo: None,
         }
+    }
+}
+
+/// `hardware processors --json`: each processor with its speed, its memory,
+/// its temperature, its power limit and the errors of the last 30 days.
+pub struct Processors;
+
+impl Action for Processors {
+    const ID: &'static str = "hardware.processors";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/processors";
+    const RUNS: Runs = Runs::AsThePerson;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Show the processors";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["hardware", "processors", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
+    }
+}
+
+/// `hardware memory --json`, as an administrator, which the firmware's
+/// tables need: each slot with its module and its errors, and what would
+/// make the memory faster or safer.
+pub struct Memory;
+
+impl Action for Memory {
+    const ID: &'static str = "hardware.memory";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/memory";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Show the memory map";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["hardware", "memory", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
     }
 }
 
@@ -796,7 +858,7 @@ mod tests {
 
     /// Each action of the page: its id, its address, whether it changes
     /// anything, who runs it, and the command its first example makes.
-    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 18] = [
+    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 20] = [
         (
             "hardware.show",
             "/api/1/hardware",
@@ -923,10 +985,26 @@ mod tests {
             Runs::AsThePerson,
             &["hardware", "memtest", "--status", "--json"],
         ),
+        (
+            "hardware.processors",
+            "/api/1/hardware/processors",
+            false,
+            Runs::AsThePerson,
+            &["hardware", "processors", "--json"],
+        ),
+        (
+            "hardware.memory",
+            "/api/1/hardware/memory",
+            false,
+            Runs::AsAdministrator,
+            &["hardware", "memory", "--json"],
+        ),
     ];
 
     /// The reads that take nothing.
-    const READS: [&str; 14] = [
+    const READS: [&str; 16] = [
+        "hardware.processors",
+        "hardware.memory",
         "hardware.show",
         "hardware.inventory",
         "hardware.bmc-sensors",
@@ -1114,7 +1192,8 @@ mod tests {
     fn an_area_that_is_not_one_or_is_named_twice_is_refused_in_words_the_page_shows() {
         let end = "Nothing was done.";
         let unknown = format!(
-            "The areas are memory, disks, cpu, sensors, battery, network, errors, raid. {end}"
+            "The areas are memory, disks, cpu, sensors, battery, network, errors, raid, bmc, \
+             power, population. {end}"
         );
         for areas in [
             "gpu",
@@ -1263,6 +1342,8 @@ mod tests {
             ("/api/1/hardware/screens", "hardware.screens"),
             ("/api/1/hardware/inputs", "hardware.inputs"),
             ("/api/1/hardware/memtest", "hardware.memtest-status"),
+            ("/api/1/hardware/processors", "hardware.processors"),
+            ("/api/1/hardware/memory", "hardware.memory"),
             ("/api/1/hardware/bmc/sensors", "hardware.bmc-sensors"),
             ("/api/1/hardware/bmc/events", "hardware.bmc-events"),
         ] {
@@ -1338,6 +1419,8 @@ mod tests {
             ("hardware.screens", true, true, true),
             ("hardware.inputs", true, true, true),
             ("hardware.memtest-status", true, true, true),
+            ("hardware.processors", true, true, true),
+            ("hardware.memory", false, true, false),
             ("hardware.inventory", false, true, false),
             ("hardware.check", false, true, false),
             ("hardware.memtest", false, true, false),
@@ -1386,6 +1469,7 @@ mod tests {
             "hardware.screens",
             "hardware.inputs",
             "hardware.memtest-status",
+            "hardware.processors",
         ] {
             for list in ["hardware", "hardware:read", "*"] {
                 assert!(call(list, id).is_ok(), "{id} {list}");
@@ -1396,6 +1480,7 @@ mod tests {
         }
         for id in [
             "hardware.inventory",
+            "hardware.memory",
             "hardware.check",
             "hardware.memtest",
             "hardware.memtest-cancel",
@@ -1423,7 +1508,7 @@ mod tests {
         assert_eq!(schema["required"], json!([]));
         assert_eq!(schema["additionalProperties"], false);
         let areas = &schema["properties"]["areas"];
-        assert_eq!((&areas["minLength"], &areas["maxLength"]), (&json!(1), &json!(52)));
+        assert_eq!((&areas["minLength"], &areas["maxLength"]), (&json!(1), &json!(73)));
         assert_eq!(areas["pattern"], AREAS_PATTERN);
         let disk = &schema["properties"]["disk"];
         assert_eq!((&disk["minLength"], &disk["maxLength"]), (&json!(1), &json!(32)));

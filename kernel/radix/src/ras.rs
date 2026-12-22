@@ -5,7 +5,8 @@
 //! [`radix_mca::record::RING_ENTRIES`] errors reported, by the CPUs'
 //! machine-check banks ([`crate::mce`]), the firmware ([`crate::apei`])
 //! or PCIe devices, with the counts of them by severity, by kind and by
-//! memory device, and how much of the log they may take.
+//! memory device and processor package, and how much of the log they may
+//! take.
 //!
 //! Every error is recorded and counted. The log is limited to
 //! [`radix_mca::record::LOGGED_PER_WINDOW`] lines a minute for each part
@@ -32,8 +33,8 @@ use radix_mca::record::{
 use radix_sync::SpinLock;
 use radix_vfs::Text as FileText;
 
-use crate::dmi;
-use crate::sched;
+use crate::packages::{self, MAX_PACKAGES};
+use crate::{dmi, sched};
 
 struct Record {
     ring: Ring,
@@ -45,6 +46,9 @@ struct Record {
     /// that named a memory device, and those that did not.
     memory_placed: Counts,
     memory_unplaced: Counts,
+    /// Each processor package's errors, by its place in
+    /// [`packages::all`].
+    packages: [Counts; MAX_PACKAGES],
 }
 
 static RECORD: SpinLock<Record> = SpinLock::new(Record {
@@ -54,6 +58,7 @@ static RECORD: SpinLock<Record> = SpinLock::new(Record {
     dimms: Dimms::new(),
     memory_placed: Counts { corrected: 0, uncorrected: 0 },
     memory_unplaced: Counts { corrected: 0, uncorrected: 0 },
+    packages: [Counts { corrected: 0, uncorrected: 0 }; MAX_PACKAGES],
 });
 
 // What a reporter keys the log's limit by when no memory device is
@@ -79,6 +84,9 @@ pub struct Report<'a> {
     pub count: u64,
     /// The SMBIOS handle of the memory device it came from, if known.
     pub dimm: Option<u16>,
+    /// The processor package it was in, if it was in a processor and the
+    /// report says which.
+    pub package: Option<u32>,
     /// The part, by the name on the board where it is known.
     pub part: &'a dyn fmt::Display,
     /// What it was.
@@ -100,11 +108,15 @@ pub fn record(report: &Report<'_>) -> Log {
     let _ = write!(text, "{}", report.what);
     let now = sched::now_ns();
     let key = report.dimm.map_or(report.key, u64::from);
+    let package = report.package.and_then(packages::index);
     let mut record = RECORD.lock_irq();
     let corrected = report.severity.corrected();
     record.totals.add(report.severity, report.kind, report.count);
     if let Some(handle) = report.dimm {
         record.dimms.count(handle, corrected, report.count);
+    }
+    if let Some(index) = package {
+        record.packages[index].add(corrected, report.count);
     }
     if report.kind == Kind::Memory && report.source != Source::MachineCheck {
         let counts = if report.dimm.is_some() {
@@ -164,7 +176,8 @@ pub fn write_errors(out: &mut FileText) -> fmt::Result {
 /// by kind, how many the record has recorded and dropped, and for each
 /// memory device the tables list as populated, and any other that an
 /// error named: its SMBIOS handle, its locator and size if the tables
-/// say, and its counts.
+/// say, and its counts; and for each processor package, its number and
+/// its counts.
 pub fn write_counts(out: &mut FileText) -> fmt::Result {
     let (totals, total, kept, other) = {
         let record = RECORD.lock_irq();
@@ -216,6 +229,14 @@ pub fn write_counts(out: &mut FileText) -> fmt::Result {
             out,
             "dimm other corrected {} uncorrected {}",
             other.corrected, other.uncorrected
+        )?;
+    }
+    for (index, (package, _)) in packages::all().take(MAX_PACKAGES).enumerate() {
+        let counts = RECORD.lock_irq().packages[index];
+        writeln!(
+            out,
+            "package {package} corrected {} uncorrected {}",
+            counts.corrected, counts.uncorrected
         )?;
     }
     Ok(())

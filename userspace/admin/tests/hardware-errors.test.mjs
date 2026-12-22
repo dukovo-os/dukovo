@@ -180,7 +180,7 @@ test('a machine with no error has the card with its one line, no table and no pi
   assert.equal(text(card.querySelector('.hw-body')), NO_ERRORS);
   assert.equal(card.querySelector('table'), null);
   assert.equal(card.querySelector('.pill'), null);
-  assert.deepEqual(card.querySelectorAll('button').filter((one) => !one.hidden).map(text), ['Save as a file']);
+  assert.deepEqual(card.querySelectorAll('button').filter((one) => !one.hidden).map(text).filter((words) => words !== 'Record'), ['Save as a file']);
   assert.ok(world.calls.includes(ROUTE));
   assert.equal(world.problems.length, 0);
 });
@@ -205,9 +205,9 @@ test('a machine with errors has a visible caption, group rows, the five columns 
   assert.deepEqual(headers.map((one) => one.querySelector('th').getAttribute('colspan')), ['5', '5']);
   const cells = (row) => row.querySelectorAll('td').map(text);
   const before = groups[0].querySelectorAll('tr').filter((one) => !one.classes.has('hw-grp'));
-  assert.deepEqual(cells(before[0]), ['', 'PCIe 0000:3b:00.0', 'PCIe error: device 0000:3b:00.0 (8086:1533), port root port', 'Fatal', 'The firmware']);
+  assert.deepEqual(cells(before[0]), [' Record', 'PCIe 0000:3b:00.0', 'PCIe error: device 0000:3b:00.0 (8086:1533), port root port', 'Fatal', 'The firmware']);
   const since = groups[1].querySelectorAll('tr').filter((one) => !one.classes.has('hw-grp'));
-  assert.deepEqual(cells(since[0]), [time.when(Math.floor(NOW / 1000) - 17_520 + 7300), '0000:00:1c.0', 'bad TLP', 'Not corrected', 'The kernel']);
+  assert.deepEqual(cells(since[0]), [`${time.when(Math.floor(NOW / 1000) - 17_520 + 7300)} Record`, '0000:00:1c.0', 'bad TLP', 'Not corrected', 'The kernel']);
   assert.deepEqual(cells(since[1]).slice(1), ['CPU 3 bank 7 channel 1', 'corrected error4 times', 'Corrected', 'The kernel']);
   assert.deepEqual(cells(since[2]).slice(3), ['Corrected', 'The firmware']);
   const states = [...before, ...since].map((row) => [...row.querySelectorAll('td')[3].querySelector('span').classes].join(' '));
@@ -218,7 +218,7 @@ test('a machine with errors has a visible caption, group rows, the five columns 
   assert.match(body, /Memory devices with errorsDIMM_A116 GiB5 correctedMemory device 0x11022 not corrected, 1 corrected$/);
   assert.equal(card.querySelector('.pill').textContent, 'Not corrected');
   assert.ok(!/DIMM_B1/.test(body), 'a device with none is not listed');
-  assert.deepEqual(card.querySelectorAll('button').filter((one) => !one.hidden).map(text), ['Save as a file']);
+  assert.deepEqual(card.querySelectorAll('button').filter((one) => !one.hidden).map(text).filter((words) => words !== 'Record'), ['Save as a file']);
 });
 
 test('Show all lists every error the record keeps in place and then reads Show the last ten', async (context) => {
@@ -270,7 +270,7 @@ test('errors that cannot be read say so, once, and the rest of the page is drawn
 test('a reader sees the card too, and its only button saves a file', async (context) => {
   const world = await openHardware(context, { session: { admin: false }, world: { reads: { [ROUTE]: someErrors() } } });
   assert.equal(dataRows(world.card('errors')).length, 4);
-  assert.deepEqual(world.card('errors').querySelectorAll('button').filter((one) => !one.hidden).map(text), ['Save as a file']);
+  assert.deepEqual(world.card('errors').querySelectorAll('button').filter((one) => !one.hidden).map(text).filter((words) => words !== 'Record'), ['Save as a file']);
 });
 
 test('the page reads the errors again every minute, and the newest answer is drawn', async (context) => {

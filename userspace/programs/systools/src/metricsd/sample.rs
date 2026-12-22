@@ -30,8 +30,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::sockets::Energy;
 use crate::diskhealth::{self, Live};
 use crate::hardware::ras::Record;
+use crate::hardware::topology::Topology;
 use crate::proc::{self, CpuTimes, Memory, Process};
 use crate::raid;
 use crate::sensors::{self, Kind};
@@ -223,6 +225,10 @@ pub struct Snapshot {
     pub volumes: Vec<Volume>,
     /// The kernel's record of hardware errors; empty where it keeps none.
     pub ras: Record,
+    /// The processors and NUMA nodes.
+    pub(crate) topology: Topology,
+    /// Each package's energy counter.
+    pub(crate) energy: Vec<Energy>,
     /// The RAID controllers, from `/kernel/raid`.
     pub raid: Vec<raid::Controller>,
 }
@@ -250,7 +256,10 @@ impl Reader {
         let in_text = |name: &str| fs::read(processes.join(name)).unwrap_or_default();
         let names = service_names(&self.sources.services);
         let running = read_processes(processes, &mut self.buffer);
+        let topology = Topology::read(kernel);
         Snapshot {
+            energy: super::sockets::read_energy(kernel, &topology),
+            topology,
             monotonic_ns,
             at,
             boot_time_ns: stat.boot_time_ns,
@@ -617,6 +626,7 @@ pub fn series(before: Option<&Snapshot>, now: &Snapshot) -> Vec<(String, f32)> {
     }
     service_levels(before, now, seconds, &mut row);
     super::ras::levels(before, now, &mut row);
+    super::sockets::levels(before, now, seconds, &mut row);
     for volume in &now.volumes {
         row.push((named("btrfs.missing", volume.name()), volume.missing as f64));
         row.push((named("btrfs.behind", volume.name()), volume.behind as f64));

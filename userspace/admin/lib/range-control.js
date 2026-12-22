@@ -8,8 +8,8 @@ import { h } from '../dom.js';
 import { RANGES } from './chart-model.js';
 
 /** The control with `current` chosen; `pick(id)` is called with the word of the range each time one is chosen. */
-export function rangeControl(current, pick) {
-  const buttons = RANGES.map((range) => h('button', {
+export function rangeControl(current, pick, ranges = RANGES) {
+  const buttons = ranges.map((range) => h('button', {
     type: 'button', role: 'radio', 'aria-checked': String(range.id === current), tabindex: range.id === current ? '0' : '-1',
     class: range.id === current ? 'on' : '', 'data-range': range.id,
   }, range.label));

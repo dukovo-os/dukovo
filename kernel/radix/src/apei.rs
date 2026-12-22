@@ -58,9 +58,9 @@ use radix_sync::Once;
 use radix_uacpi::Node;
 
 use crate::Arch;
-use crate::dmi;
 use crate::ras::{self, Report};
 use crate::sched::{self, Options, Policy, ThreadRef};
+use crate::{dmi, packages};
 
 /// The most bytes of a block read: the HEST's length past it is cut.
 const MAX_BLOCK: usize = 64 * 1024;
@@ -727,6 +727,7 @@ fn unreadable(origin: Origin, severity: Severity, what: &What<'_>) {
         kind: Kind::Other,
         count: 1,
         dimm: None,
+        package: None,
         part: &part,
         what,
         key: origin.key(),
@@ -786,12 +787,17 @@ fn one(origin: Origin, entry: &ErrorEntry<'_>) {
         }
         Section::Unknown { .. } => (Kind::Other, None, origin.key(), None),
     };
+    let package = match part {
+        Part::Processor(apic) => apic.and_then(packages::of_apic),
+        _ => None,
+    };
     let report = Report {
         source: origin.reporter(),
         severity,
         kind,
         count: 1,
         dimm,
+        package,
         part: &part,
         what: &what,
         key,
