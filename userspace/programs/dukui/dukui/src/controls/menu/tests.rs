@@ -8,8 +8,9 @@
 //! images are in `golden`.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
-use crate::access::Role;
+use crate::access::{Action, Role};
 use crate::element::{Element, IntoElement};
 use crate::testing::TestApp;
 use crate::{
@@ -522,4 +523,157 @@ fn a_split_buttons_command_shows_its_tooltip_on_the_rest() {
     app.hover(Role::PopupButton, "Share");
     app.advance(std::time::Duration::from_millis(600));
     app.expect(Role::Label, "Share the note with the team");
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Change {
+    Grow,
+    Pick(&'static str),
+}
+
+impl Commands for Change {
+    fn id(&self) -> &'static str {
+        match self {
+            Change::Grow => "change.grow",
+            Change::Pick(id) => id,
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Change::Grow => "Grow",
+            Change::Pick(id) => id,
+        }))
+    }
+}
+
+/// A window whose menus gain an entry, and lose a submenu for a command,
+/// once it has grown.
+#[derive(Default)]
+struct Growing {
+    grown: bool,
+    picked: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Growing {
+    fn menu(&self) -> menu::ContextMenu<Change> {
+        let first = self.grown.then(|| menu::item(Change::Pick("x.first")));
+        let deep = (!self.grown)
+            .then(|| crate::submenu![Text::verbatim("Deep"), menu::item(Change::Pick("x.deep"))]);
+        let shallow = self.grown.then(|| menu::item(Change::Pick("x.shallow")));
+        crate::context_menu![
+            first,
+            menu::item(Change::Pick("x.a")),
+            menu::item(Change::Pick("x.b")),
+            deep,
+            shallow
+        ]
+    }
+}
+
+impl Component for Growing {
+    type Command = Change;
+
+    fn view(&self) -> Element<Change> {
+        let one = self
+            .grown
+            .then(|| crate::menu![Text::verbatim("New"), menu::item(Change::Pick("x.new"))]);
+        let mut menus =
+            vec![crate::menu![Text::verbatim("Old"), menu::item(Change::Pick("x.old"))]];
+        if let Some(one) = one {
+            menus.insert(0, one);
+        }
+        col![menu::MenuBar::of(menus), button(Change::Grow).context_menu(Growing::menu)]
+            .into_element()
+    }
+
+    fn run(&mut self, command: Change, _: &mut Cx<Growing>) {
+        match command {
+            Change::Grow => self.grown = true,
+            Change::Pick(id) => self.picked.borrow_mut().push(id),
+        }
+    }
+}
+
+fn growing() -> (TestApp, Rc<RefCell<Vec<&'static str>>>) {
+    let component = Growing::default();
+    let picked = Rc::clone(&component.picked);
+    let mut app = TestApp::showing(component);
+    app.settle();
+    (app, picked)
+}
+
+#[test]
+fn an_item_keeps_the_focus_when_an_entry_appears_above_it_in_an_open_menu() {
+    let (mut app, picked) = growing();
+    app.right_click(Role::Button, "Grow");
+    app.press("Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("x.b"));
+    app.run(Change::Grow);
+    app.settle();
+    assert_eq!(focused(&mut app).as_deref(), Some("x.b"));
+    app.press("Enter");
+    assert_eq!(*picked.borrow(), ["x.b"]);
+}
+
+#[test]
+fn an_open_submenu_closes_when_its_item_gives_way_to_a_command() {
+    let (mut app, _) = growing();
+    app.right_click(Role::Button, "Grow");
+    app.click(Role::MenuItem, "Deep");
+    assert_eq!(app.surfaces().len(), 2);
+    app.run(Change::Grow);
+    app.settle();
+    assert_eq!(app.surfaces().len(), 1, "the submenu hangs from another item");
+}
+
+#[test]
+fn the_bar_keeps_its_open_menu_when_a_menu_appears_before_it() {
+    let (mut app, _) = growing();
+    app.click(Role::MenuItem, "Old");
+    app.expect(Role::MenuItem, "x.old");
+    app.run(Change::Grow);
+    app.settle();
+    app.expect(Role::MenuItem, "x.old");
+    app.expect_none(Role::MenuItem, "x.new");
+}
+
+/// A window with a split button whose own command cannot run.
+struct Locked;
+
+impl Component for Locked {
+    type Command = Change;
+
+    fn view(&self) -> Element<Change> {
+        let more = crate::menu![Text::verbatim("More"), menu::item(Change::Pick("x.more"))];
+        col![crate::prelude::split_button(Change::Pick("x.locked"), more)].into_element()
+    }
+
+    fn run(&mut self, _: Change, _: &mut Cx<Locked>) {}
+
+    fn command_state(&self, command: &Change) -> CommandState {
+        match command {
+            Change::Pick("x.locked") => CommandState::unavailable(Text::verbatim("It is locked")),
+            _ => CommandState::available(),
+        }
+    }
+}
+
+#[test]
+fn a_split_button_whose_command_cannot_run_says_why_and_still_opens_its_menu() {
+    let mut app = TestApp::showing(Locked);
+    app.settle();
+    let button = app.find(Role::PopupButton, "x.locked");
+    assert!(!button.is_enabled(), "the button reads as enabled");
+    assert_eq!(button.reason(), "It is locked");
+    app.click(Role::PopupButton, "x.locked");
+    let said: Vec<String> = app.announcements().into_iter().map(|said| said.text).collect();
+    assert_eq!(said, ["It is locked"]);
+    app.find(Role::PopupButton, "x.locked").perform(Action::Expand);
+    app.settle();
+    app.expect(Role::MenuItem, "x.more");
 }

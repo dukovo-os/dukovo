@@ -11,11 +11,14 @@ use std::cell::RefCell;
 use super::KeepVisible;
 use crate::access::Role;
 use crate::controls::menu::item;
-use crate::controls::menu::{check_item, separator};
+use crate::controls::menu::{check_item, radio_items, separator};
 use crate::element::{Element, IntoElement};
 use crate::testing::TestApp;
 use crate::window_tree::env::Direction;
-use crate::{Attributes, CommandState, Commands, Component, Cx, SetsValue, Text, col, command_bar};
+use crate::{
+    Attributes, CommandArg, CommandState, Commands, Component, Cx, SetsValue, Text, col,
+    command_bar,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Cmd {
@@ -590,4 +593,144 @@ fn a_customized_bar_keeps_an_entry_whose_command_names_another_target() {
     app.click(Role::Button, "Open");
     assert_eq!(ran(), [Cmd::Open(0), Cmd::Open(1)]);
     assert_eq!(shown(&mut app), ["New folder", "Open", "Pin"]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
+enum Order {
+    Title,
+    Date,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Shelve {
+    Add,
+    Extra,
+    Open,
+    /// The order of the folder it names.
+    Sort(Order, u32),
+    /// Brings the entry that is left out at first.
+    Grow,
+    /// Goes to the next folder.
+    Move,
+}
+
+impl Commands for Shelve {
+    fn id(&self) -> &'static str {
+        match self {
+            Shelve::Add => "shelf.add",
+            Shelve::Extra => "shelf.extra",
+            Shelve::Open => "shelf.open",
+            Shelve::Sort(..) => "shelf.sort",
+            Shelve::Grow => "shelf.grow",
+            Shelve::Move => "shelf.move",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Shelve::Add => "Add",
+            Shelve::Extra => "Extra",
+            Shelve::Open => "Open",
+            _ => "Sort",
+        }))
+    }
+}
+
+/// A bar with an entry that is there only once the shelf has grown, and
+/// entries whose commands name the folder that shows.
+struct Shelf {
+    name: &'static str,
+    grown: bool,
+    folder: u32,
+}
+
+impl Component for Shelf {
+    type Command = Shelve;
+
+    fn view(&self) -> Element<Shelve> {
+        let folder = self.folder;
+        command_bar![
+            item(Shelve::Add),
+            self.grown.then(|| item(Shelve::Extra)),
+            separator(),
+            item(Shelve::Open),
+            radio_items(Order::Title, move |order| Shelve::Sort(order, folder)),
+        ]
+        .customizable(self.name)
+        .into_element()
+    }
+
+    fn run(&mut self, command: Shelve, _cx: &mut Cx<Shelf>) {
+        match command {
+            Shelve::Grow => self.grown = true,
+            Shelve::Move => self.folder += 1,
+            _ => {}
+        }
+    }
+}
+
+fn shelf(name: &'static str) -> TestApp {
+    let mut app = TestApp::showing(Shelf { name, grown: false, folder: 0 });
+    app.resize(800, 400);
+    app.settle();
+    app
+}
+
+#[test]
+fn an_entry_left_out_while_the_bar_is_arranged_shows_in_its_place_when_it_comes() {
+    let mut app = shelf("shelf-absent");
+    customize(&mut app);
+    app.click(Role::Button, "Move Open up");
+    app.click(Role::Button, "Done");
+    app.run(Shelve::Grow);
+    app.settle();
+    let entries = shown(&mut app);
+    assert_eq!(entries[..2], ["Open", "Add"], "{entries:?}");
+    assert_eq!(entries[2], "Extra", "{entries:?}");
+    // The line has no node: it shows as the room it takes between the
+    // entries of the two groups.
+    let extra = app.find(Role::Button, "Extra").place().expect("a place");
+    let next = app.find(Role::ToggleButton, "order-title").place().expect("a place");
+    assert!(next[0] - (extra[0] + extra[2]) > 4, "the line is gone: {extra:?} {next:?}");
+}
+
+#[test]
+fn an_entry_the_person_removed_stays_out_of_the_bar() {
+    let mut app = shelf("shelf-removed");
+    app.run(Shelve::Grow);
+    app.settle();
+    customize(&mut app);
+    app.click(Role::Button, "Remove Extra");
+    app.click(Role::Button, "Done");
+    app.run(Shelve::Move);
+    app.settle();
+    let entries = shown(&mut app);
+    assert!(!entries.contains(&"Extra".to_owned()), "{entries:?}");
+}
+
+#[test]
+fn a_radio_item_stays_in_an_arranged_bar_when_its_target_changes() {
+    let mut app = shelf("shelf-target");
+    customize(&mut app);
+    app.click(Role::Button, "Remove Add");
+    app.click(Role::Button, "Done");
+    let before = shown(&mut app);
+    app.run(Shelve::Move);
+    app.settle();
+    assert_eq!(shown(&mut app), before);
+    assert_eq!(before.len(), 3, "{before:?}");
+}
+
+#[test]
+fn the_open_dialog_lists_an_entry_the_view_gains() {
+    let mut app = shelf("shelf-open-dialog");
+    customize(&mut app);
+    app.expect_none(Role::Button, "Remove Extra");
+    app.run(Shelve::Grow);
+    app.settle();
+    app.expect(Role::Button, "Remove Extra");
 }

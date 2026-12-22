@@ -286,6 +286,10 @@ impl AnyWidget for PictureWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        // A change of the person's settings lays every widget out again.
+        if let Some((animation, _)) = self.animation.borrow().as_ref() {
+            animation.set_reduce_motion(cx.env().reduce_motion);
+        }
         let held = self.kind.source.held_image();
         let (header, failure) = match held {
             Some(_) => (None, None),
@@ -581,6 +585,9 @@ impl PictureWidget {
                 self.kind.autoplay,
                 pictures.waker(),
             ));
+            if let Some((old, _)) = self.animation.borrow().as_ref() {
+                animation.resume(old);
+            }
             self.animation.replace(Some((animation, wanted)));
         }
         let now = pictures.time();

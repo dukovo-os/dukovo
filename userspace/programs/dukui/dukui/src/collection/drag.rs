@@ -346,8 +346,15 @@ impl ListWidget {
     }
 
     /// The spot just after the item `row`: before the next one in its
-    /// section, or the end of the section or of the list.
+    /// section, or the end of the section or of the list. In a tree, past
+    /// the last row of a folder it is on the folder, since before the next
+    /// row would be beside that one, outside the folder.
     fn after(&self, row: usize) -> Spot {
+        if let (Some(snapshot), Some(tree)) = (&self.snapshot, self.source.tree())
+            && let Some(folder) = tree.folder_ended_by(snapshot, row)
+        {
+            return Spot::On(folder);
+        }
         match self.entries.section_of(row) {
             Some(section) if row + 1 >= self.entries.section_items(section).end => {
                 Spot::EndOf(section)

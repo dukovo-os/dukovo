@@ -418,6 +418,18 @@ fn a_tree_drops_on_a_row_and_between_rows() {
 }
 
 #[test]
+fn a_drop_past_the_last_row_of_a_folder_goes_on_the_folder() {
+    let mut app = Shelves::showing(Shown::Tree);
+    app.click(Role::TreeItem, "Alpha");
+    app.press("Right");
+    let at = down_row(&mut app, Role::TreeItem, "Delta", 0.9);
+    hold(&mut app, Role::TreeItem, "Bravo", at);
+    release(&mut app, at);
+    // Before Bravo, the next row, would be beside Alpha, not in it.
+    assert_eq!(dropped()[0].place::<u32, ()>(), Place::On(1));
+}
+
+#[test]
 fn a_drop_on_a_grid_cell_is_on_the_item_in_it() {
     let mut app = Shelves::showing(Shown::Grid);
     let to = app.middle_of(Role::GridCell, "Bravo");

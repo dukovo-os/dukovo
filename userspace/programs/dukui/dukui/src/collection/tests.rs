@@ -8,6 +8,8 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
+use dukui_platform::{Button, PointerKind};
+
 use super::{List, Move, Place, Selection, SelectionChange, Visible, list};
 use crate::access::{Action, Role};
 use crate::controls::button;
@@ -63,6 +65,10 @@ enum Note {
     SelectAll,
     /// Adds the note after the last.
     Add,
+    /// Keeps only the first notes of this number.
+    Keep(u32),
+    /// Selects the note, as the app does.
+    Pick(u32),
 }
 
 impl Commands for Note {
@@ -80,6 +86,8 @@ impl Commands for Note {
             Note::Reveal(_) => "note.reveal",
             Note::SelectAll => "note.select-all",
             Note::Add => "note.add",
+            Note::Keep(_) => "note.keep",
+            Note::Pick(_) => "note.pick",
         }
     }
 
@@ -276,6 +284,8 @@ impl Component for Notes {
             Note::NearEnd => HELD.with_borrow_mut(|held| held.near_end += 1),
             Note::Reveal(id) => cx.reveal("notes", id),
             Note::SelectAll => self.selection.select_all(),
+            Note::Keep(count) => self.ids = (1..=count).collect(),
+            Note::Pick(id) => self.selection.select(id),
             Note::Add => {
                 let next = self.ids.len() as u32 + 1;
                 self.ids = self.ids.iter().copied().chain([next]).collect();
@@ -767,6 +777,71 @@ fn what_is_in_view_and_the_end_coming_near_reach_the_app() {
     assert_eq!(held().near_end, 1, "the end comes near once");
     let seen = held().seen.last().cloned().expect("the end is reported");
     assert_eq!(seen.last(), Some(&1000));
+}
+
+#[test]
+fn the_end_coming_near_is_told_again_after_a_shorter_list_replaced_the_items() {
+    let mut app = showing(500, Options { reports: true, ..Options::default() });
+    app.press("Tab");
+    app.press("End");
+    assert_eq!(held().near_end, 1);
+    // As another folder's fewer messages do.
+    app.run(Note::Keep(100));
+    app.settle();
+    // The view, far past the new end, is at once at the end of the 100.
+    assert_eq!(held().near_end, 2, "not told near the end of the 100 that replaced them");
+    app.press("Home");
+    app.press("End");
+    assert_eq!(held().near_end, 2, "told once for them");
+    app.run(Note::Hide(50));
+    app.settle();
+    assert_eq!(held().near_end, 2, "one that goes from among them brings no other end near");
+}
+
+#[test]
+fn the_row_that_takes_a_removed_row_s_place_takes_the_keyboard() {
+    let mut app = showing(100, Options::default());
+    app.click(Role::ListItem, "Note 5");
+    // As Delete does.
+    app.run(Note::Hide(5));
+    assert_eq!(selected(&mut app), [0; 0], "nothing is selected for the person");
+    app.press("Down");
+    assert_eq!(selected(&mut app), [7], "on from Note 6, which is where Note 5 was");
+}
+
+#[test]
+fn the_keyboard_goes_to_the_last_row_when_the_last_one_is_removed() {
+    let mut app = showing(5, Options::default());
+    app.click(Role::ListItem, "Note 5");
+    app.run(Note::Hide(5));
+    app.press("Up");
+    assert_eq!(selected(&mut app), [3]);
+}
+
+#[test]
+fn the_arrows_start_from_a_selection_the_app_set() {
+    let mut app = showing(100, Options::default());
+    app.press("Tab");
+    app.run(Note::Pick(40));
+    app.press("Down");
+    assert_eq!(selected(&mut app), [41]);
+}
+
+#[test]
+fn a_press_on_a_selection_narrows_to_the_item_pressed_when_the_items_move() {
+    let mut app = showing(10, Options::default());
+    app.click(Role::ListItem, "Note 3");
+    app.click_with(Role::ListItem, "Note 4", Modifiers::CTRL);
+    let at = app.middle_of(Role::ListItem, "Note 3");
+    let button = |pressed| PointerKind::Button { button: Button::Primary, pressed };
+    app.pointer(PointerKind::Move, at, Modifiers::NONE);
+    app.pointer(button(true), at, Modifiers::NONE);
+    // As a sync does while the button is down.
+    app.run(Note::Hide(1));
+    app.settle();
+    app.pointer(button(false), at, Modifiers::NONE);
+    app.settle();
+    assert_eq!(selected(&mut app), [3]);
 }
 
 #[test]

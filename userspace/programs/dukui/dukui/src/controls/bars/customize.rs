@@ -5,11 +5,14 @@
 //! layouts kept under a bar's name, and the context menu and the dialog
 //! that change them.
 //!
-//! A layout is the keys of the entries a bar shows, in order. It lasts for
-//! the app's life, on the thread of the window, and is keyed by the name
-//! given to `.customizable(name)`; the file the window's state is saved in
-//! comes with the window's second life (`docs/deferred.md`). A key the bar
-//! no longer has drops out when the layout is read.
+//! A layout is the keys of the entries a bar shows, in order, and the
+//! keys the person removed. It lasts for the app's life, on the thread of
+//! the window, and is keyed by the name given to `.customizable(name)`;
+//! the file the window's state is saved in comes with the window's second
+//! life (`docs/deferred.md`). A key the bar does not have now is passed
+//! over when the layout is read, and keeps its place for when it does. An
+//! entry of the app's that is in neither list, as one that a view leaves
+//! out while the person arranges the bar, shows at the app's place for it.
 //!
 //! The menu and the dialog are surfaces of the bar's widget. Their buttons
 //! change the layout through a [`Session`] they share with the widget,
@@ -52,22 +55,60 @@ const PADDING: f64 = 10.0;
 
 thread_local! {
     /// The layouts, by the name of the bar they belong to.
-    static LAYOUTS: RefCell<HashMap<String, Vec<String>>> = RefCell::default();
+    static LAYOUTS: RefCell<HashMap<String, Layout>> = RefCell::default();
 }
 
-/// The keys the person left in the bar named `name`, in order; none while
-/// the bar has the layout its app gave it.
-pub(super) fn stored(name: &str) -> Option<Vec<String>> {
-    LAYOUTS.with_borrow(|layouts| layouts.get(name).cloned())
+/// What the person made of a bar.
+#[derive(Clone, Default)]
+struct Layout {
+    /// The keys of the entries in the bar, in order.
+    shown: Vec<String>,
+    /// The keys the person removed.
+    removed: Vec<String>,
 }
 
-/// Keeps `keys` as the layout of `name`.
-fn store(name: &str, mut keys: Vec<String>) {
-    keys.truncate(MOST_ENTRIES);
-    LAYOUTS.with_borrow_mut(|layouts| {
-        if layouts.len() < MOST_LAYOUTS || layouts.contains_key(name) {
-            layouts.insert(name.to_owned(), keys);
+impl Layout {
+    /// The keys of the bar, in order, when the app gives it `defaults`:
+    /// each of those that the person neither placed nor removed goes after
+    /// the one the app puts before it.
+    fn keys(&self, defaults: &[String]) -> Vec<String> {
+        let mut keys = self.shown.clone();
+        let mut after = 0;
+        for key in defaults {
+            if let Some(at) = keys.iter().position(|held| held == key) {
+                after = at + 1;
+            } else if !self.removed.contains(key) {
+                keys.insert(after, key.clone());
+                after += 1;
+            }
         }
+        keys
+    }
+}
+
+/// The keys of the bar named `name`, in order: the person's layout over
+/// `defaults`, the app's own.
+pub(super) fn keys(name: &str, defaults: &[String]) -> Vec<String> {
+    LAYOUTS.with_borrow(|layouts| {
+        layouts.get(name).map_or_else(|| defaults.to_vec(), |layout| layout.keys(defaults))
+    })
+}
+
+/// Keeps what `change` makes of the keys of `name`, whose app gives
+/// `defaults`. A key it takes out is one the person removed.
+fn rearrange(name: &str, defaults: &[String], change: impl FnOnce(Vec<String>) -> Vec<String>) {
+    let was = keys(name, defaults);
+    let mut shown = change(was.clone());
+    shown.truncate(MOST_ENTRIES);
+    LAYOUTS.with_borrow_mut(|layouts| {
+        if layouts.len() >= MOST_LAYOUTS && !layouts.contains_key(name) {
+            return;
+        }
+        let layout = layouts.entry(name.to_owned()).or_default();
+        layout.removed.retain(|key| !shown.contains(key));
+        layout.removed.extend(was.into_iter().filter(|key| !shown.contains(key)));
+        layout.removed.truncate(MOST_ENTRIES);
+        layout.shown = shown;
     });
 }
 
@@ -179,8 +220,7 @@ pub(super) fn dialog_content(
     let change = |make: Rc<dyn Fn(Vec<String>) -> Vec<String>>| -> Rc<dyn Fn()> {
         let (name, session, defaults) = (Rc::clone(name), Rc::clone(session), Rc::clone(defaults));
         Rc::new(move || {
-            let now = stored(&name).unwrap_or_else(|| defaults.as_ref().clone());
-            store(&name, make(now));
+            rearrange(&name, &defaults, &*make);
             session.changes.set(session.changes.get() + 1);
         })
     };

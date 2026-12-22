@@ -77,13 +77,16 @@ widgets whose behavior follows from their section of the design.
   the person's settings name, and weekday names and digits in their
   language. A press on a day or an arrow key sends the command `make`
   gives for that day, as a slider sends its value; the header's chevrons,
-  Page Up and Page Down move by a month. Today comes from DukUI's clock
+  Page Up and Page Down move by a month, and Home and End go to the
+  ends of the week. A calendar whose command cannot run is dimmed, takes
+  no focus and says why. Today comes from DukUI's clock
   when the view is described, so the mark moves at midnight by itself and
   an app passes no "today". `.marked(days)` puts a dot under each day with
   something on it; only the days its grid can show are kept. The screen
   reader finds a grid whose value is the chosen day in full and may move
   it by a day, and in it a grid cell for each day, named by its date, the
-  chosen one selected, whose default action chooses the day.
+  chosen one selected, whose default action chooses the day. Today's
+  cell and a marked day's say so in their description.
 - **Placeholders keep the window's shape while content loads.**
   `.placeholder_while(loading)` lays the element out, notes where each of
   its leaves lies and then draws a soft bar for each line of text and a
@@ -120,7 +123,9 @@ widgets whose behavior follows from their section of the design.
   `.accessible(nodes)`, and a debug build says so when it first shows.
   Each `CanvasNode` of `.accessible` is a node of its own under the
   canvas's, with its place, role, name, value, states and children, and
-  the commands it gives for the reader's actions on it.
+  the commands it gives for the reader's actions on it. A part that can
+  move, come or go between views takes a `CanvasNode::key`, under which it
+  keeps its node; the others are told apart by their order.
 - **The custom widget API is behind `unstable-widget-api`.** The feature
   opens the `Widget` trait in `dukui::widget`, the contexts of a widget's
   build, update, layout, paint, event and accessibility calls (with

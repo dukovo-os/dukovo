@@ -13,7 +13,7 @@ use crate::key::ElementKey;
 use crate::layout::{Length, Vector};
 use crate::testing::TestApp;
 use crate::widget::Direction;
-use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, text};
+use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Cmd {
@@ -576,7 +576,7 @@ fn a_split_of_no_panes_in_a_compact_room_shows_nothing() {
 }
 
 #[test]
-fn audit_c3_the_screen_readers_default_action_opens_a_folded_pane() {
+fn the_screen_readers_default_action_opens_a_folded_pane() {
     let mut app = Window::showing(Layout { collapsible: true, ..with_id("rail-act") });
     focus_handle(&mut app);
     app.press("Enter");
@@ -587,7 +587,7 @@ fn audit_c3_the_screen_readers_default_action_opens_a_folded_pane() {
 }
 
 #[test]
-fn audit_c3_control_a_click_opens_the_folded_pane() {
+fn a_click_opens_the_folded_pane() {
     let mut app = Window::showing(Layout { collapsible: true, ..with_id("rail-click") });
     focus_handle(&mut app);
     app.press("Enter");
@@ -618,7 +618,7 @@ impl Component for Nested {
 }
 
 #[test]
-fn audit_c2_the_handle_of_a_nested_split_moves_its_own_panes_alone() {
+fn the_handle_of_a_nested_split_moves_its_own_panes_alone() {
     let mut app = TestApp::showing(Nested);
     app.resize(801, 300);
     app.settle();
@@ -632,4 +632,40 @@ fn audit_c2_the_handle_of_a_nested_split_moves_its_own_panes_alone() {
     let (outer_after, inner_after) = (place(&mut app, "Open note"), place(&mut app, "Open detail"));
     assert_eq!(outer_after, outer, "the outer divider stays");
     assert_eq!(inner_after, inner + 20, "the inner divider follows the pointer");
+}
+
+/// Two splits of one shape, one above the other and the lower one narrower.
+struct Stacked;
+
+impl Component for Stacked {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let two = |first, second| {
+            split([
+                pane(button(first)).min_width(60.0).into_element(),
+                pane(button(second)).min_width(60.0).into_element(),
+            ])
+        };
+        col![
+            two(Cmd::Folders, Cmd::Notes),
+            two(Cmd::Detail, Cmd::Show(0)).into_element().width(Length::Fixed(401.0))
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, _: Cmd, _: &mut Cx<Stacked>) {}
+}
+
+#[test]
+fn a_handle_moves_from_its_own_splits_widths_not_from_another_of_its_shape() {
+    let mut app = TestApp::showing(Stacked);
+    app.resize(801, 300);
+    app.settle();
+    let handles =
+        |app: &mut TestApp| app.find(Role::Button, "Open note").place().expect("the pane shows")[0];
+    let before = handles(&mut app);
+    app.drag_by((f64::from(before) - 1.0, 20.0), Vector::new(20.0, 0.0));
+    app.settle();
+    assert_eq!(handles(&mut app), before + 20, "the upper handle follows the pointer");
 }

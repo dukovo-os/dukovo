@@ -4,7 +4,7 @@
 //! `text_field`, `search_field` and `text_area`: what each sends, what a
 //! person can do in them, and what the screen reader finds.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Account, Command, account, node, ran, said, showing};
 use crate::access::Role;
@@ -456,4 +456,42 @@ fn a_drag_offers_the_primary_selection_once_as_it_ends() {
     assert_eq!(offers(&mut window), 0);
     window.event(&pointer(PointerPhase::Up, at(place.right() - 2.0)));
     assert_eq!(offers(&mut window), 1);
+}
+
+/// The median time from a key to its frame, typing at the end of a text
+/// area that holds `lines` lines.
+fn key_in_a_text_area_of(lines: usize) -> Duration {
+    let mut app = showing(Account { bio: "A line\n".repeat(lines), ..Account::default() });
+    app.click(Role::TextField, "Bio");
+    app.press("Ctrl+End");
+    let mut times: Vec<Duration> = (0..15)
+        .map(|_| {
+            let started = Instant::now();
+            app.type_text("x");
+            started.elapsed()
+        })
+        .collect();
+    times.sort();
+    times[times.len() / 2]
+}
+
+#[test]
+fn typing_in_a_long_text_area_lays_out_no_more_than_in_a_short_one() {
+    let short = key_in_a_text_area_of(100);
+    let long = key_in_a_text_area_of(5_000);
+    // The whole string still crosses on each key, which costs little
+    // beside shaping every line of it again, seconds in a debug build.
+    assert!(long <= short + Duration::from_secs(1), "{long:?} a key, against {short:?}");
+}
+
+#[test]
+fn a_paste_into_a_field_keeps_only_its_first_part() {
+    let mut app = account();
+    app.click(Role::TextField, "Name");
+    app.set_clipboard(&ClipboardData::text("é".repeat(100_000)));
+    said(&mut app);
+    app.press("Ctrl+V");
+    app.settle();
+    assert_eq!(name_is(&mut app).len(), 64 * 1024);
+    assert!(said(&mut app).iter().any(|said| said == "Only the first part was pasted"));
 }

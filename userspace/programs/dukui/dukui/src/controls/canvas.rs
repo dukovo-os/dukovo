@@ -41,9 +41,14 @@
 //! nodes of `.accessible` are the canvas's parts (`access::Node::add_part`):
 //! each its own node under the canvas's group, with its place, role,
 //! value and states, which the screen reader moves between, and a part
-//! with a command sends it for the reader's default action.
+//! with a command sends it for the reader's default action. Parts that
+//! can move, come or go from one view to the next take a `CanvasNode::key`,
+//! so the reader stays on the same one; the others are told apart by their
+//! order.
 
 use std::any::Any;
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -71,8 +76,13 @@ use crate::widget::{
 /// How wide a canvas is when its parent gives it room without end.
 const NATURAL: Size = Size::new(240.0, 160.0);
 
-/// The most parts a canvas's `.accessible` keeps.
-const MOST_NODES: usize = 4096;
+/// The most parts a canvas's `.accessible` keeps, those inside other parts
+/// among them.
+pub(super) const MOST_NODES: usize = 4096;
+
+/// The bit that sets a given key's number apart from the numbers parts
+/// without one take from their order.
+const GIVEN_KEY: u64 = 1 << 63;
 
 /// How long after a tap another is a double tap.
 const DOUBLE_TAP: Duration = Duration::from_millis(400);
@@ -195,6 +205,10 @@ pub struct CanvasNode<C> {
 /// A canvas's part as the widget keeps it.
 #[derive(Clone)]
 struct Part {
+    /// The key the view gave the part, if it gave one.
+    key: Option<u64>,
+    /// What names the part's node, set by `number`.
+    id: u64,
     rect: Rect,
     role: Role,
     name: Option<Text>,
@@ -228,6 +242,8 @@ impl<C> CanvasNode<C> {
     #[must_use]
     pub fn new(rect: Rect, role: Role) -> CanvasNode<C> {
         let part = Part {
+            key: None,
+            id: 0,
             rect,
             role,
             name: None,
@@ -238,6 +254,19 @@ impl<C> CanvasNode<C> {
             children: Vec::new(),
         };
         CanvasNode { part, _commands: PhantomData }
+    }
+
+    /// What tells the part from the others from one view to the next, so
+    /// that the reader stays on it, and its actions stay its own, when
+    /// parts before it come or go: the month of a bar, the file of a tile.
+    /// No two parts of a canvas take the same key; a part without one, or
+    /// with one a part before it has, is told apart by its order.
+    #[must_use]
+    pub fn key(mut self, key: impl Hash) -> CanvasNode<C> {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        self.part.key = Some(hasher.finish() | GIVEN_KEY);
+        self
     }
 
     /// What the node is called.
@@ -321,7 +350,8 @@ impl Part {
     /// Whether the reader reads `self` and `other` alike and their actions
     /// send the same commands.
     fn same(&self, other: &Part) -> bool {
-        self.rect == other.rect
+        self.id == other.id
+            && self.rect == other.rect
             && self.role == other.role
             && self.name == other.name
             && self.value == other.value
@@ -337,12 +367,24 @@ impl Part {
             && self.children.iter().zip(&other.children).all(|(one, two)| one.same(two))
     }
 
-    /// Writes the part's node, keyed `*next` and on, and its children's
-    /// under it, into `parent`: `origin` is the canvas's top-left corner in
-    /// the window.
-    fn describe(&self, origin: Point, next: &mut u64, parent: &mut access::Node) {
-        let key = *next;
-        *next += 1;
+    /// Keeps the first [`MOST_NODES`] of `parts` and their children in
+    /// reading order, and names each: by its given key, else by its place
+    /// in that order, counted in `next`.
+    fn number(parts: &mut Vec<Part>, next: &mut usize, given: &mut HashSet<u64>) {
+        parts.retain_mut(|part| {
+            if *next == MOST_NODES {
+                return false;
+            }
+            part.id = part.key.filter(|key| given.insert(*key)).unwrap_or(*next as u64);
+            *next += 1;
+            Part::number(&mut part.children, next, given);
+            true
+        });
+    }
+
+    /// Writes the part's node and its children's under it into `parent`:
+    /// `origin` is the canvas's top-left corner in the window.
+    fn describe(&self, origin: Point, parent: &mut access::Node) {
         let mut node = access::Node::default();
         node.set_role(self.role);
         if let Some(name) = &self.name {
@@ -361,26 +403,18 @@ impl Part {
             node.add_action(action.clone());
         }
         for child in &self.children {
-            child.describe(origin, next, &mut node);
+            child.describe(origin, &mut node);
         }
         let place =
             Rect::new(origin + Vector::new(self.rect.left(), self.rect.top()), self.rect.size);
-        parent.add_part(key, place, node);
+        parent.add_part(self.id, place, node);
     }
 
-    /// The part keyed `key` among `parts` and their children, keyed in
-    /// order from `*next`, as `describe` keys them.
-    fn find<'a>(parts: &'a [Part], key: u64, next: &mut u64) -> Option<&'a Part> {
-        for part in parts {
-            if *next == key {
-                return Some(part);
-            }
-            *next += 1;
-            if let Some(found) = Part::find(&part.children, key, next) {
-                return Some(found);
-            }
-        }
-        None
+    /// The part named `id` among `parts` and their children.
+    fn find(parts: &[Part], id: u64) -> Option<&Part> {
+        parts.iter().find_map(|part| {
+            if part.id == id { Some(part) } else { Part::find(&part.children, id) }
+        })
     }
 }
 
@@ -557,7 +591,10 @@ impl<C> Canvas<C> {
     pub fn accessible(mut self, nodes: impl IntoIterator<Item = CanvasNode<C>>) -> Canvas<C> {
         // A canvas with more parts than a person could move through is a
         // picture; the nodes of a view this large are a bug nobody reads.
-        self.parts.nodes = Some(nodes.into_iter().take(MOST_NODES).map(|node| node.part).collect());
+        let mut parts: Vec<Part> =
+            nodes.into_iter().take(MOST_NODES).map(|node| node.part).collect();
+        Part::number(&mut parts, &mut 0, &mut HashSet::new());
+        self.parts.nodes = Some(parts);
         self
     }
 
@@ -738,7 +775,7 @@ impl AnyWidget for CanvasWidget {
                 let (Some(key), Some(nodes)) = (cx.part(), &self.parts.nodes) else {
                     return Handled::No;
                 };
-                let part = Part::find(nodes, key, &mut 0);
+                let part = Part::find(nodes, key);
                 let act = part.and_then(|part| {
                     part.actions.iter().find(|(offered, _)| offered == action).map(|(_, act)| act)
                 });
@@ -761,9 +798,8 @@ impl AnyWidget for CanvasWidget {
                 if let Some(described) = described {
                     node.set_name(described.clone());
                 }
-                let mut next = 0;
                 for part in nodes {
-                    part.describe(cx.bounds().origin, &mut next, node);
+                    part.describe(cx.bounds().origin, node);
                 }
             }
             (None, Some(described)) => {

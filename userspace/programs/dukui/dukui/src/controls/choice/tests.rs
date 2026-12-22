@@ -563,6 +563,17 @@ fn the_list_shows_eight_choices_with_the_chosen_one_marked_and_lit() {
 }
 
 #[test]
+fn a_row_says_its_place_among_all_the_choices() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Down");
+    assert_eq!(app.find(Role::ListItem, ZONES[2]).position(), Some((3, ZONES.len())));
+    app.press("End");
+    let last = ZONES[ZONES.len() - 1];
+    assert_eq!(app.find(Role::ListItem, last).position(), Some((ZONES.len(), ZONES.len())));
+}
+
+#[test]
 fn up_and_down_move_the_light_and_enter_picks_the_lit_choice() {
     let mut app = showing(Show::Zone);
     tab_to_control(&mut app);

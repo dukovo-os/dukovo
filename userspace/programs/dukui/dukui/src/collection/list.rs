@@ -426,7 +426,8 @@ where
     }
 
     /// Sends `command` once when the view comes within two screens of the
-    /// end, and again only after more items have arrived.
+    /// end, and again only once more items have arrived or others
+    /// have replaced them.
     #[must_use]
     pub fn on_near_end(mut self, command: T::Command) -> Self {
         self.source.on_near_end = Some(command);

@@ -216,7 +216,13 @@ struct EditorWidget {
 
 impl EditorWidget {
     fn rules(&self) -> Rules {
-        Rules { multiline: true, read_only: self.kind.read_only, secret: false, max_length: None }
+        Rules {
+            multiline: true,
+            read_only: self.kind.read_only,
+            secret: false,
+            max_length: None,
+            paste_most: None,
+        }
     }
 
     /// Makes the editor's own edit `changes`, which the input made, to its
@@ -271,8 +277,12 @@ impl EditorWidget {
             } else {
                 // The edits the editor sent that have not come back never
                 // will, as their text is gone; the undo and redo it knows
-                // stay, as an undo of this edit puts their text back.
-                self.own.clear();
+                // stay, as an undo of this edit puts their text back. The
+                // layouts follow a text that holds them.
+                if !self.own.is_empty() {
+                    followed = None;
+                    self.own.clear();
+                }
                 self.input.editing.rebased(std::slice::from_ref(&changes));
             }
             followed = followed.filter(|_| self.own.is_empty()).and_then(|mut text| {

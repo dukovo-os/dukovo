@@ -26,7 +26,6 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -231,28 +230,20 @@ struct Known {
     keep: bool,
 }
 
-/// The command `act` holds, written as `Debug` writes it.
-struct Written<'a>(&'a dyn AnyCommand);
-
-impl fmt::Debug for Written<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt_command(f)
-    }
-}
-
 /// The keys of `specs`, each different from the others: a command's id,
-/// with its value for a radio item, which is the choice it stands for,
-/// and the place of a separator. A check item's value and a command's
-/// target change from view to view, so they are no part of its key.
+/// with the choice's label for a radio item, and for a separator the key
+/// of the entry before it, which an entry that comes or goes elsewhere
+/// does not move. A check item's value and a command's target change from
+/// view to view, so they are no part of its key.
 fn keys_of(specs: &[Spec]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::with_capacity(specs.len());
-    for (at, spec) in specs.iter().enumerate() {
+    for spec in specs {
         let mut key = match spec {
-            Spec::Command { act, check: Check::Radio(_), .. } => {
-                format!("{:?}", Written(&*act.command))
+            Spec::Command { act, label, check: Check::Radio(_), .. } => {
+                format!("{} {label:?}", act.command.id())
             }
             Spec::Command { act, .. } => act.command.id().to_owned(),
-            _ => format!("-{at}"),
+            _ => format!("-{}", keys.last().map_or("", String::as_str)),
         };
         while keys.contains(&key) {
             key.push('+');
@@ -284,7 +275,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
         // The children follow the person's layout, the entries it leaves
         // out after the rest, so Tab, the arrows and the screen reader
         // meet the entries in the order the bar shows them (section 20.1).
-        let layout = self.name.as_deref().and_then(customize::stored);
+        let layout = self.name.as_deref().map(|name| customize::keys(name, &defaults));
         let shown = places_of(&in_app_order, layout.as_ref().unwrap_or(&defaults));
         let order: Vec<usize> = shown
             .iter()
@@ -422,7 +413,8 @@ impl BarWidget {
     /// view was built is followed here until the view that follows it
     /// comes.
     fn present(&self) -> Vec<usize> {
-        let layout = self.kind.name.as_deref().and_then(customize::stored);
+        let defaults = &self.kind.defaults;
+        let layout = self.kind.name.as_deref().map(|name| customize::keys(name, defaults));
         places_of(&self.kind.known, layout.as_ref().unwrap_or(&self.kind.defaults))
     }
 
@@ -535,6 +527,10 @@ impl AnyWidget for BarWidget {
         let Some(kind) = element.downcast_ref::<BarKind>() else { return };
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
+        // The open dialog lists the new view's entries, in its words.
+        if self.session.mode.get() == Mode::Dialog {
+            self.session.changes.set(self.session.changes.get() + 1);
+        }
         cx.relayout();
         cx.accessibility_changed();
     }

@@ -53,6 +53,11 @@ const MULTI_CLICK: u64 = 500_000;
 /// How far a second press may be from the first, in logical pixels.
 const MULTI_CLICK_REACH: f64 = 4.0;
 
+/// The most bytes of a paste a field takes: the size a text area's text
+/// goes up to (section 14.6), and far more than a line can be read at. A
+/// longer one, as of a whole file, would be shaped again on every key.
+pub(super) const PASTE_MOST: usize = 64 * 1024;
+
 /// The width of the caret, in logical pixels.
 const CARET: f64 = 1.0;
 
@@ -68,6 +73,9 @@ pub(super) struct Rules {
     pub(super) secret: bool,
     /// The most characters (grapheme clusters) the text holds.
     pub(super) max_length: Option<usize>,
+    /// The most bytes one paste puts in, where the text is a string that
+    /// crosses whole on each change.
+    pub(super) paste_most: Option<usize>,
 }
 
 /// What an event came to, for the control that owns the text.
@@ -84,6 +92,17 @@ pub(super) enum Outcome {
     Submit,
     /// Escape.
     Cancel,
+}
+
+/// The whole characters of `text` in its first `most` bytes.
+fn first_part(text: &str, most: usize) -> &str {
+    if text.len() <= most {
+        return text;
+    }
+    // Cut a little further on, so that the last cluster within `most` is
+    // seen whole.
+    let ends = graphemes(&text[..text.floor_char_boundary(most.saturating_add(64))]);
+    &text[..ends[ends.partition_point(|end| *end <= most) - 1]]
 }
 
 /// A run of presses on one place: a click, a double click, a triple click.
@@ -191,14 +210,20 @@ impl Input {
     }
 
     /// The height `source` takes laid out in a box as wide as `view`,
-    /// wrapped: every paragraph is laid out, as a text area's text is,
-    /// which is short.
-    pub(super) fn height_for(&mut self, cx: &LayoutCx<'_>, source: &dyn Source, view: Rect) -> f64 {
+    /// wrapped. Paragraphs are laid out until they are `most` tall, which
+    /// is all a box no taller than that shows; the rest count a line each.
+    pub(super) fn height_for(
+        &mut self,
+        cx: &LayoutCx<'_>,
+        source: &dyn Source,
+        view: Rect,
+        most: f64,
+    ) -> f64 {
         let options = text_options(cx.env(), cx.inherited.direction, &Options::default());
         self.layouts.set_format(options, Some(view.width()), cx.scale());
         let splice = self.editing.splice();
         let mut layouts = self.layouts.over(source, &splice);
-        layouts.band(0.0..f64::INFINITY);
+        layouts.band(0.0..most);
         layouts.size().height
     }
 
@@ -405,12 +430,12 @@ impl Input {
         match event {
             Event::Text(text) => self.insert(cx, source, rules, text, Intent::Type),
             Event::Pasted(text) => {
-                // The primary selection a middle press asked for goes where
-                // the press landed.
-                if let Some(at) = self.middle.take() {
-                    self.act(cx, source, rules, Intent::Place { at, extend: false });
+                self.place_middle(cx, source, rules);
+                let fits = rules.paste_most.map_or(&text[..], |most| first_part(text, most));
+                if fits.len() < text.len() && !rules.read_only {
+                    cx.announce(Text::message("dukui-field-paste-cut"));
                 }
-                self.insert(cx, source, rules, text, Intent::Paste)
+                self.insert(cx, source, rules, fits, Intent::Paste)
             }
             Event::Commit(text) => {
                 let kind = ChangeKind::InputMethod;
@@ -436,6 +461,14 @@ impl Input {
                 Outcome::Handled
             }
             _ => Outcome::Ignored,
+        }
+    }
+
+    /// Puts the caret where a middle press landed, once the primary
+    /// selection it asked for comes to be pasted there.
+    pub(super) fn place_middle(&mut self, cx: &mut EventCx<'_>, source: &dyn Source, rules: Rules) {
+        if let Some(at) = self.middle.take() {
+            self.act(cx, source, rules, Intent::Place { at, extend: false });
         }
     }
 

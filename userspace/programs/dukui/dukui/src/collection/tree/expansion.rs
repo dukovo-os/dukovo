@@ -28,13 +28,13 @@ where
     C: Commands,
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
-    /// The change that selects item `index` alone, when a selected item
-    /// lies under it, which collapsing hides.
+    /// The change that selects item `index` in place of the selected items
+    /// under it, which collapsing hides, if there are any.
     fn select_for_collapse(&self, held: &Held<K>, index: usize) -> Option<Act> {
         let end = end_of_subtree(&held.rows, index);
         let selected = self.inner.selected_indices(&held.inner);
         selected.iter().any(|at| *at > index && *at < end).then_some(())?;
-        self.inner.select(&held.inner, Gesture::Only(index))
+        self.inner.select(&held.inner, Gesture::Collapse { folder: index, end })
     }
 }
 
@@ -95,6 +95,15 @@ where
 
     fn parent(&self, snapshot: &Snapshot, index: usize) -> Option<usize> {
         parent(&Self::held(snapshot)?.rows, index)
+    }
+
+    fn folder_ended_by(&self, snapshot: &Snapshot, index: usize) -> Option<usize> {
+        let rows = &Self::held(snapshot)?.rows;
+        let level = rows.get(index)?.level;
+        if rows.get(index + 1).is_some_and(|next| next.level >= level) {
+            return None;
+        }
+        parent(rows, index)
     }
 
     fn first_child(&self, snapshot: &Snapshot, index: usize) -> Option<usize> {

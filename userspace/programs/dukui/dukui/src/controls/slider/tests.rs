@@ -6,6 +6,7 @@
 //! reach them and through a window tree where a test must hold the
 //! pointer's path.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_render::golden;
@@ -401,6 +402,27 @@ fn near(volume: f64, expected: f64) -> bool {
 /// wherever the pointer is.
 fn held(window: &mut WindowTree, event: &Event) -> Vec<(f64, bool)> {
     sent(&window.deliver(&[vec![0]], event))
+}
+
+#[test]
+fn a_slider_given_no_number_stands_at_the_start_of_its_range() {
+    let mut window = shown(f64::NAN);
+    let at = thumb_at(place(&window), 0.0);
+    assert!(sent(&window.event(&pointer(PointerPhase::Down, at))).is_empty());
+    let to = thumb_at(place(&window), 0.5);
+    assert!(near(held(&mut window, &pointer(PointerPhase::Move, to))[0].0, 50.0));
+}
+
+#[test]
+fn a_drag_sends_nothing_once_the_command_cannot_run() {
+    let mut window = shown(20.0);
+    let place = place(&window);
+    window.event(&pointer(PointerPhase::Down, thumb_at(place, 0.2)));
+    window.set_command_states(Rc::new(|_| {
+        CommandState::unavailable(Text::verbatim("The mixer is muted"))
+    }));
+    window.show(&element(slider(20.0, Gauge::Volume).range(0.0..=100.0)).node);
+    assert!(held(&mut window, &pointer(PointerPhase::Move, thumb_at(place, 0.9))).is_empty());
 }
 
 #[test]

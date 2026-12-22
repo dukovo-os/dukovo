@@ -15,6 +15,7 @@
 //! wrongly, check the item's `spec` against `make.rs` first.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,7 +33,7 @@ use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{Shown, Touch, from_start, spoken_shortcut};
-use crate::element::{Element, ElementKind, Kind, Node};
+use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
 use crate::render::Painter;
 use crate::widget::{
@@ -91,6 +92,7 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         })
         .collect();
     let slots = Rc::new(slots);
+    let mut seen = HashMap::new();
     let items: Vec<Element<()>> = specs
         .iter()
         .zip(labels.iter().zip(keys))
@@ -110,11 +112,33 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
                 link: Rc::clone(link),
                 slots: Rc::clone(&slots),
             };
-            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            let (name, words) = identity(spec, label);
+            let occurrence = seen.entry((name, words.clone())).or_insert(0_usize);
+            *occurrence += 1;
+            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).key((
+                name,
+                words,
+                *occurrence,
+            ))
         })
         .collect();
     let kind = MenuKind { link: Rc::clone(link), top, slots };
     Element::new(Kind::Widget(Rc::new(kind)), items, false).node
+}
+
+/// What an item is known by while its menu is built again, so that the
+/// focus and an open submenu stay with it when entries appear or go above:
+/// its command and its words. A standard command's words follow what is
+/// done ("Undo Typing"), so its command alone names it.
+fn identity(spec: &Spec, label: &str) -> (&'static str, String) {
+    match spec {
+        Spec::Command { act, .. } => (act.command.id(), label.to_owned()),
+        Spec::Standard { standard, .. } => (standard.id(), String::new()),
+        Spec::Submenu { .. } | Spec::Lazy { .. } => ("submenu", label.to_owned()),
+        Spec::Separator => ("separator", String::new()),
+        Spec::Group { .. } => ("group", String::new()),
+        Spec::Details { .. } => ("details", String::new()),
+    }
 }
 
 /// What a menu knows of an item to find it by letters.

@@ -112,6 +112,15 @@ impl ListSource for Cells {
         held.rows.row_of(self.list.position(&held.items, key)?)
     }
 
+    fn item_key(&self, snapshot: &Snapshot, item: usize) -> ElementKey {
+        Self::held(snapshot)
+            .map_or_else(|| ElementKey::new(item), |held| self.list.key(&held.items, item))
+    }
+
+    fn item_position(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
+        self.list.position(&Self::held(snapshot)?.items, key)
+    }
+
     fn section_key(&self, snapshot: &Snapshot, section: usize) -> Option<ElementKey> {
         self.list.section_key(&Self::held(snapshot)?.items, section)
     }
@@ -128,6 +137,10 @@ impl ListSource for Cells {
 
     fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize> {
         Self::held(snapshot).map_or_else(Vec::new, |held| self.list.selected_indices(&held.items))
+    }
+
+    fn anchor(&self, snapshot: &Snapshot) -> Option<usize> {
+        self.list.anchor(&Self::held(snapshot)?.items)
     }
 
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {

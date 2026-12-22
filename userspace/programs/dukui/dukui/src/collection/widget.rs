@@ -54,6 +54,13 @@ const SLACK: f64 = 1e-6;
 /// How many screens from the end `.on_near_end` sends its command.
 const NEAR_END_SCREENS: f64 = 2.0;
 
+/// A gesture that waits for the button to lift, and the key of the item
+/// pressed, which may move meanwhile.
+type Deferred = (fn(usize) -> Gesture, ElementKey);
+
+/// How many items a list has, and the last one's key.
+type ItemsEnd = (usize, Option<ElementKey>);
+
 /// A list's widget.
 pub(crate) struct ListWidget {
     pub(super) source: Rc<dyn ListSource>,
@@ -96,13 +103,14 @@ pub(crate) struct ListWidget {
     pub(super) folded: Vec<ElementKey>,
     pub(crate) find: Find,
     reports: Reports,
-    /// How many items there were when `.on_near_end` last sent.
-    near_end_at: Option<usize>,
+    /// How the items ended when `.on_near_end` last sent, until more have
+    /// arrived or others replaced them.
+    near_end_at: Option<ItemsEnd>,
     /// When `.on_scroll` tells the app where the list is next.
     position_told: Told,
-    /// When the primary button last went down on an item, and which, for
-    /// a double-click.
-    pub(super) last_press: Option<(u64, usize)>,
+    /// When the primary button last went down on an item, and its key,
+    /// for a double-click.
+    pub(super) last_press: Option<(u64, ElementKey)>,
     /// The commands it sends once the host next asks.
     pub(super) outbox: Vec<Act>,
     /// Whether a tree's own state changed, so the host reads its items
@@ -132,7 +140,7 @@ pub(crate) struct ListWidget {
     pub(super) direction: Direction,
     /// What a press on a selected row does to the selection when the
     /// button lifts, unless a drag of the selection began meanwhile.
-    pub(super) narrows_to: Option<Gesture>,
+    pub(super) narrows_to: Option<Deferred>,
 }
 
 impl ListWidget {
@@ -283,7 +291,9 @@ impl ListWidget {
         let top = self
             .top_entry()
             .and_then(|(entry, within)| Some((entry, self.entry_key(entry)?, within)));
-        let cursor = self.cursor.and_then(|entry| Some((entry, self.entry_key(entry)?)));
+        let cursor = self
+            .cursor
+            .and_then(|entry| Some((entry, self.entry_key(entry)?, self.entries.index_of(entry)?)));
         let first = self.snapshot.is_none();
         let resized = self.snapshot.as_ref().is_none_or(|last| last.len != snapshot.len);
         // Changed items forget every measured height, but for the rows at
@@ -295,6 +305,7 @@ impl ListWidget {
             }
         }
         self.snapshot = Some(snapshot);
+        self.find_marked(true);
         self.read_sections(first);
         self.settle_zoom();
         if let Some((was, key, within)) = top
@@ -303,10 +314,19 @@ impl ListWidget {
         {
             self.offset = self.entries.top(at) + within;
         }
-        self.cursor = cursor.and_then(|(was, key)| self.find_since(&key, was));
+        // A row that takes the place of the keyboard's, as after Delete,
+        // takes the keyboard without being selected, so the next arrow
+        // goes on from there, as in a file manager: Down to the row after
+        // it.
+        self.cursor = cursor
+            .and_then(|(was, key, at)| self.find_since(&key, was).or_else(|| self.item_near(at)));
         self.keep_renaming();
         let Some(snapshot) = &self.snapshot else { return };
-        if self.near_end_at.is_some_and(|at| at < snapshot.len) {
+        // More items end somewhere else, and so do ones that replaced those
+        // there were, however few they are. An item gone from among them
+        // leaves the end where it was.
+        let (len, last) = self.items_end(snapshot);
+        if self.near_end_at.as_ref().is_some_and(|(was, end)| len > *was || last != *end) {
             self.near_end_at = None;
         }
         // A selected key the items lost leaves the selection before the
@@ -317,6 +337,11 @@ impl ListWidget {
         if let Some(tree) = self.source.tree() {
             self.outbox.extend(tree.sends(snapshot));
         }
+    }
+
+    fn items_end(&self, snapshot: &Snapshot) -> ItemsEnd {
+        let last = snapshot.len.checked_sub(1).map(|at| self.source.key(snapshot, at));
+        (snapshot.len, last)
     }
 
     /// Sets the sections the snapshot names, each folded or not.
@@ -378,6 +403,17 @@ impl ListWidget {
             }
             _ => self.find_key(key),
         }
+    }
+
+    /// The item at the position `at` among the entries, or the first one
+    /// past it, or the last one before it.
+    fn item_near(&self, at: usize) -> Option<Entry> {
+        let count = self.entries.len();
+        let at = at.min(count);
+        (at..count)
+            .chain((0..at).rev())
+            .map(|at| self.entries.entry(at))
+            .find(|entry| matches!(entry, Entry::Item(_)))
     }
 
     /// The entry `key` names in the snapshot.
@@ -491,7 +527,7 @@ impl ListWidget {
         }
         let near = self.limit - self.offset <= NEAR_END_SCREENS * self.viewport.height;
         if near && self.near_end_at.is_none() && self.viewport.height > 0.0 {
-            self.near_end_at = Some(snapshot.len);
+            self.near_end_at = Some(self.items_end(snapshot));
             sends.extend(self.source.near_end());
         }
         if let Some(make) = &self.scrolling.on_scroll

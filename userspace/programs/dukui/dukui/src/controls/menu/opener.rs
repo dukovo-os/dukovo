@@ -335,6 +335,14 @@ impl AnyWidget for BarWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<BarKind>() else { return };
+        // The open menu stays its title's when menus appear or go before it.
+        if let Some(open) = self.open {
+            let title = self.kind.menus.get(open).map(|(title, _)| title);
+            self.open = kind.menus.iter().position(|(other, _)| Some(other) == title);
+            if self.open.is_none() {
+                self.shell.close();
+            }
+        }
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
         self.assign_keys(cx.env);
@@ -875,7 +883,11 @@ impl AnyWidget for ButtonWidget {
         if touched.activated {
             match (&self.kind.split, on_arrow) {
                 (Some(act), false) if self.shown.available => cx.send(act.clone()),
-                (Some(_), false) => {}
+                (Some(_), false) => {
+                    if let Some(reason) = &self.shown.reason {
+                        cx.announce(reason.clone());
+                    }
+                }
                 _ => {
                     if self.shell.is_open() {
                         self.shell.close();
@@ -894,8 +906,13 @@ impl AnyWidget for ButtonWidget {
         node.set_name(Text::from(self.label.clone()));
         node.set_state(if self.shell.is_open() { State::Expanded } else { State::Collapsed });
         node.add_action(Action::Expand);
+        // The arrow opens the menu though the button's own command cannot
+        // run, so the node says why and still expands.
         if self.kind.split.is_some() {
-            node.add_action(Action::Default);
+            match &self.shown.reason {
+                Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
+                _ => node.add_action(Action::Default),
+            }
         }
     }
 }
@@ -907,7 +924,12 @@ impl AnyWidget for ButtonWidget {
 /// The menu ends with Show Details, which the window drops when the
 /// element has no hover card.
 pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element<C> {
-    let kind = ContextKind { menu: menu.with_details() };
+    // A form reads the label off the element, which is now this wrapper.
+    let form_label = match &element.node.kind {
+        Kind::Widget(kind) => kind.form_label(),
+        _ => None,
+    };
+    let kind = ContextKind { menu: menu.with_details(), form_label };
     let mut wrapper = Element::new(Kind::Widget(Rc::new(kind)), vec![element], false);
     Rc::make_mut(&mut wrapper.node).offers = menu.offers();
     wrapper
@@ -916,11 +938,17 @@ pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element
 #[derive(Clone)]
 struct ContextKind {
     menu: MenuArg,
+    /// The label of the control it wraps.
+    form_label: Option<Text>,
 }
 
 impl ElementKind for ContextKind {
     fn name(&self) -> &'static str {
         "context_menu"
+    }
+
+    fn form_label(&self) -> Option<Text> {
+        self.form_label.clone()
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {

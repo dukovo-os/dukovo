@@ -5,13 +5,17 @@
 //! it sends, and what it never lets out: a copy, a primary selection, the
 //! text in a `Debug`.
 
+use std::borrow::Cow;
+
 use dukui_platform::{ContentPurpose, Key, Named};
 
+use super::super::line::on_one_line_event;
 use super::{Command, account, node, ran, said};
 use crate::Secret;
 use crate::access::Role;
 use crate::clipboard::ClipboardData;
 use crate::testing::TestApp;
+use crate::widget::Event;
 
 fn typed(app: &mut TestApp, text: &str) {
     app.click(Role::PasswordField, "Password");
@@ -203,4 +207,12 @@ fn a_composition_whose_cursor_is_outside_its_text_is_shown_as_dots() {
     let field = window.access_nodes().into_iter().next().expect("the field has a node").node;
     let shown: String = field.text_runs().iter().map(|run| run.text.as_str()).collect();
     assert_eq!(shown, "••");
+}
+
+#[test]
+fn a_password_with_no_line_break_is_not_copied_on_its_way_in() {
+    let pasted = Event::Pasted("correct horse".to_owned());
+    assert!(matches!(on_one_line_event(&pasted), Cow::Borrowed(_)));
+    let broken = Event::Pasted("correct\nhorse".to_owned());
+    assert_eq!(*on_one_line_event(&broken), Event::Pasted("correct horse".to_owned()));
 }

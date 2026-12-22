@@ -100,6 +100,10 @@ pub(super) struct Held<K> {
     pub(super) rows: Keys<Node<K>>,
     /// The items the widget keeps expanded, when it does.
     opened: HashSet<K>,
+    /// The items the app keeps expanded, when it does.
+    app_opened: Option<HashSet<K>>,
+    /// `.version`, as the walk that made `rows` had it.
+    version: Option<u64>,
     /// The expanded items waiting for their children.
     loading: HashSet<K>,
     /// What the rows described since asked of collapsed items.
@@ -126,6 +130,7 @@ pub(crate) struct TreeSource<T, C, K> {
     pub(super) expansion: Kept<K, C>,
     pub(super) on_expand: Option<Make<K, C>>,
     pub(super) reorder: Option<Make<Move<K>, C>>,
+    pub(super) version: Option<u64>,
 }
 
 impl<T, C, K> TreeSource<T, C, K>
@@ -212,28 +217,41 @@ where
         let last = last.and_then(Self::held);
         let (opened, told) = self.opened_after(component, last);
         let app_opened = self.app_opened();
-        let is_open = |key: &K| app_opened.as_ref().unwrap_or(&opened).contains(key);
-        let flat = flatten::flatten(
-            (self.roots)(component),
-            &|key| (self.children)(component, key),
-            &is_open,
-            self.owner_type(),
-        );
         let mut sends: Vec<Act> = told.into_iter().collect();
-        if let Some(make) = &self.on_expand {
-            // An item that was not waiting at the last read has just been
-            // expanded, or has just come into view expanded.
-            let fresh = |key: &&K| last.is_none_or(|last| !last.loading.contains(*key));
-            sends.extend(
-                flat.rows
-                    .iter()
-                    .map(|row| &row.key)
-                    .filter(|key| flat.loading.contains(*key))
-                    .filter(fresh)
-                    .map(|key| Self::act(make(key.clone()))),
-            );
-        }
-        let rows = Keys::from(flat.rows);
+        // With the version and the expansion of the last walk, `children`
+        // answers as it did then.
+        let kept = last.filter(|last| {
+            self.version.is_some()
+                && self.version == last.version
+                && opened == last.opened
+                && app_opened == last.app_opened
+        });
+        let (rows, loading, asked) = match kept {
+            Some(last) => (last.rows.clone(), last.loading.clone(), Rc::clone(&last.asked)),
+            None => {
+                let is_open = |key: &K| app_opened.as_ref().unwrap_or(&opened).contains(key);
+                let flat = flatten::flatten(
+                    (self.roots)(component),
+                    &|key| (self.children)(component, key),
+                    &is_open,
+                    self.owner_type(),
+                );
+                if let Some(make) = &self.on_expand {
+                    // An item that was not waiting at the last read has just
+                    // been expanded, or has just come into view expanded.
+                    let fresh = |key: &&K| last.is_none_or(|last| !last.loading.contains(*key));
+                    sends.extend(
+                        flat.rows
+                            .iter()
+                            .map(|row| &row.key)
+                            .filter(|key| flat.loading.contains(*key))
+                            .filter(fresh)
+                            .map(|key| Self::act(make(key.clone()))),
+                    );
+                }
+                (Keys::from(flat.rows), flat.loading, Rc::default())
+            }
+        };
         self.handoff.replace(Some(rows.clone()));
         let inner = self.inner.read(owner, last.map(|last| &last.inner));
         self.handoff.replace(None);
@@ -243,12 +261,14 @@ where
             inner,
             rows,
             opened,
-            loading: flat.loading,
-            asked: Rc::default(),
+            app_opened,
+            version: self.version,
+            loading,
+            asked,
             pending: RefCell::new(Vec::new()),
             sends,
         };
-        // A tree's rows are walked anew each time, so any may have changed.
+        // Rows walked anew may have changed anywhere.
         Some(Snapshot { held: Rc::new(held), len, sections: None, changed, changes: None })
     }
 
@@ -298,6 +318,10 @@ where
 
     fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize> {
         Self::held(snapshot).map_or_else(Vec::new, |held| self.inner.selected_indices(&held.inner))
+    }
+
+    fn anchor(&self, snapshot: &Snapshot) -> Option<usize> {
+        self.inner.anchor(&Self::held(snapshot)?.inner)
     }
 
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {
@@ -425,16 +449,23 @@ where
     /// Where rows moved down go: past the row below them, which is the one
     /// after the last row of the moved subtrees, since an item takes its
     /// descendants along. Below an expanded item with children they go
-    /// into it; otherwise they go after its whole subtree. None where
-    /// nothing is below.
+    /// into it; otherwise they go after its whole subtree, as its sibling.
+    /// None where nothing is below.
     fn below(rows: &Keys<Node<K>>, moved: &[usize]) -> Option<Place<K>> {
         let below = moved.iter().map(|index| end_of_subtree(rows, *index)).max()?;
         let row = rows.get(below)?;
         if Self::holds_children(rows, below) {
             return Some(Place::On(row.key.clone()));
         }
-        let after = end_of_subtree(rows, below);
-        Some(rows.get(after).map_or(Place::End, |next| Place::Before(next.key.clone())))
+        // A place before a row is beside it, so only a sibling says "after
+        // the row below": past the last one, a row at a higher level would
+        // take the moved rows out of their folder.
+        let sibling = rows.get(end_of_subtree(rows, below)).filter(|next| next.level == row.level);
+        if let Some(next) = sibling {
+            return Some(Place::Before(next.key.clone()));
+        }
+        let folder = flatten::parent(rows, below).and_then(|at| rows.get(at));
+        Some(folder.map_or(Place::End, |folder| Place::On(folder.key.clone())))
     }
 
     /// Whether the row `index` is expanded with children under it.

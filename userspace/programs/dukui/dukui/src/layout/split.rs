@@ -17,12 +17,14 @@
 //!
 //! The widths the person chose last for the life of the app, in a table
 //! of this thread keyed by the split's `.id(..)`; a split without one is
-//! keyed by the shape of its panes. A table never holds more than
-//! [`MOST_SPLITS`] splits of [`MOST_PANES`] panes; a split past that
-//! takes the place of the one laid out longest ago.
+//! keyed by the shape of its panes and by the panes of other splits it
+//! stands in. A table never holds more than [`MOST_SPLITS`] splits of
+//! [`MOST_PANES`] panes; a split past that takes the place of the one
+//! laid out longest ago. The widths a layout gave are each split's own
+//! (`Instance`), since splits that share their sizes need not be as wide.
 //!
 //! When the panes sit wrong, read the widths the last layout wrote
-//! (`Sizes::laid`) against the specs the split was built with: a pane
+//! (`Instance::laid`) against the specs the split was built with: a pane
 //! takes its stored width, else its own `Length`, else a share of what is
 //! left.
 
@@ -211,7 +213,8 @@ impl<C> Split<C> {
     /// Names the split: its sizes last for the app's life under `name`,
     /// which `cx.focus` finds it by as well. Two splits of an app take
     /// different names. A split without a name keeps its sizes under its
-    /// panes' shape, which another unnamed split of the same shape shares.
+    /// panes' shape and its place in other splits, which another unnamed
+    /// split of the same shape and place shares.
     #[must_use]
     pub fn id<N: Hash + Eq + std::fmt::Debug + 'static>(mut self, name: N) -> Split<C> {
         self.id = Some(ElementKey::new(name));
@@ -238,18 +241,23 @@ impl<C: 'static> Split<C> {
 impl<C: 'static> IntoElement<C> for Split<C> {
     fn into_element(self) -> Element<C> {
         let specs: Rc<[PaneSpec]> = self.panes.iter().map(|(spec, _)| spec.clone()).collect();
-        let key = self.id.clone().unwrap_or_else(|| shape_key(&specs));
+        let instance = Instance {
+            nest: Vec::new(),
+            key: key_of(self.id.as_ref(), &specs, &[]),
+            laid: Vec::new(),
+        };
+        let here = Here { instance: Rc::new(RefCell::new(instance)), specs: Rc::clone(&specs) };
         let count = specs.len();
         let mut children = Vec::with_capacity(count * 2);
         for (index, (spec, content)) in self.panes.iter().enumerate() {
-            let kind = PaneKind { key: key.clone(), index, spec: spec.clone() };
+            let kind = PaneKind { here: here.clone(), index, spec: spec.clone() };
             children.push(Element::new(Kind::Widget(Rc::new(kind)), vec![content.clone()], false));
         }
         for index in 1..count {
-            let kind = HandleKind { key: key.clone(), index: index - 1, specs: Rc::clone(&specs) };
+            let kind = HandleKind { here: here.clone(), index: index - 1 };
             children.push(Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false));
         }
-        let kind = SplitKind { key, specs };
+        let kind = SplitKind { id: self.id.clone(), here };
         let mut element = Element::new(Kind::Widget(Rc::new(kind)), children, false);
         if let Some(name) = self.id {
             let mut node = Node::clone(&element.node);
@@ -269,10 +277,51 @@ impl<C: 'static> From<Split<C>> for Element<C> {
     }
 }
 
-/// The key of a split without a name: the shape of its panes.
-fn shape_key(specs: &[PaneSpec]) -> ElementKey {
-    let mins: Vec<u64> = specs.iter().map(|spec| spec.min.to_bits()).collect();
-    ElementKey::new(("split", mins))
+/// The key of a split's sizes: its name, else the shape of its panes and
+/// `nest`, the panes of other splits it stands in, so that a split inside
+/// one of the same shape keeps sizes of its own.
+fn key_of(id: Option<&ElementKey>, specs: &[PaneSpec], nest: &[usize]) -> ElementKey {
+    id.cloned().unwrap_or_else(|| {
+        let mins: Vec<u64> = specs.iter().map(|spec| spec.min.to_bits()).collect();
+        ElementKey::new(("split", mins, nest.to_vec()))
+    })
+}
+
+/// What one split of a window holds of itself.
+struct Instance {
+    /// The pane of each split around it that it stands in, outermost
+    /// first.
+    nest: Vec<usize>,
+    /// The key of its sizes in the table.
+    key: ElementKey,
+    /// The widths of its last layout, which its handles move from.
+    laid: Vec<f64>,
+}
+
+/// A split's own state, which it, its panes and its handles share.
+#[derive(Clone)]
+struct Here {
+    instance: Rc<RefCell<Instance>>,
+    specs: Rc<[PaneSpec]>,
+}
+
+impl Here {
+    fn key(&self) -> ElementKey {
+        self.instance.borrow().key.clone()
+    }
+
+    /// The sizes its handles work from: what the table keeps for it, with
+    /// its own widths.
+    fn sizes(&self) -> Sizes {
+        let instance = self.instance.borrow();
+        Sizes { laid: instance.laid.clone(), ..sizes(&instance.key) }
+    }
+}
+
+thread_local! {
+    /// While a split measures a pane: that pane's place among the splits
+    /// around it, which a split inside takes its own from.
+    static NEST: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What the person changed in a split, kept for the life of the app.
@@ -283,7 +332,8 @@ struct Sizes {
     wanted: Vec<Option<f64>>,
     /// Which panes are folded to a rail.
     collapsed: Vec<bool>,
-    /// The widths of the last layout, which a handle moves from.
+    /// The widths of the asking split's last layout, which a handle moves
+    /// from; the table keeps none.
     laid: Vec<f64>,
 }
 
@@ -323,7 +373,7 @@ fn keep(key: &ElementKey, change: impl FnOnce(&mut Sizes)) {
         change(&mut sizes);
         sizes.wanted.truncate(MOST_PANES);
         sizes.collapsed.truncate(MOST_PANES);
-        sizes.laid.truncate(MOST_PANES);
+        sizes.laid.clear();
         table.sizes.insert(key.clone(), (table.writes, sizes));
     });
 }
@@ -452,8 +502,8 @@ fn distribute(room: f64, specs: &[PaneSpec], sizes: &Sizes) -> Vec<f64> {
 /// The split: its panes, then the handles between them.
 #[derive(Clone)]
 struct SplitKind {
-    key: ElementKey,
-    specs: Rc<[PaneSpec]>,
+    id: Option<ElementKey>,
+    here: Here,
 }
 
 impl ElementKind for SplitKind {
@@ -474,23 +524,50 @@ impl AnyWidget for SplitWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<SplitKind>() {
-            if kind.specs != self.kind.specs || kind.key != self.kind.key {
+            if kind.here.specs != self.kind.here.specs || kind.id != self.kind.id {
                 cx.relayout();
+            }
+            // The new view's panes and handles read the state this split
+            // has, which no layout may follow to write again.
+            if !Rc::ptr_eq(&kind.here.instance, &self.kind.here.instance) {
+                let old = self.kind.here.instance.borrow();
+                let mut new = kind.here.instance.borrow_mut();
+                new.nest.clone_from(&old.nest);
+                new.laid.clone_from(&old.laid);
+                new.key = key_of(kind.id.as_ref(), &kind.here.specs, &new.nest);
             }
             self.kind = kind.clone();
         }
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let specs = Rc::clone(&self.kind.specs);
+        let specs = Rc::clone(&self.kind.here.specs);
         let count = specs.len();
-        let stored = sizes(&self.kind.key);
+        let nest = {
+            let mut instance = self.kind.here.instance.borrow_mut();
+            // A split laid out on its own keeps the place the splits
+            // around it gave it.
+            let around = NEST.with_borrow(Clone::clone);
+            if !around.is_empty() {
+                instance.nest = around;
+                instance.key = key_of(self.kind.id.as_ref(), &specs, &instance.nest);
+            }
+            instance.nest.clone()
+        };
+        let measure = |cx: &mut LayoutCx<'_>, index: usize, room: Constraints| {
+            let outer = NEST.replace([nest.as_slice(), &[index]].concat());
+            let size = cx.measure(index, room);
+            NEST.set(outer);
+            size
+        };
+        let key = self.kind.here.key();
+        let stored = sizes(&key);
         let finite = room.max.width.is_finite();
         let widths = if finite {
             distribute(room.max.width, &specs, &stored)
         } else {
             let loose = Constraints::loose(Size::new(f64::INFINITY, room.max.height));
-            (0..count).map(|index| cx.measure(index, loose).width).collect()
+            (0..count).map(|index| measure(cx, index, loose).width).collect()
         };
         let height = if room.max.height.is_finite() { room.max.height } else { 0.0 };
         let mut x = 0.0;
@@ -501,7 +578,7 @@ impl AnyWidget for SplitWidget {
                 min: Size::new(*width, height),
                 max: Size::new(*width, room.max.height),
             };
-            let size = cx.measure(index, fit);
+            let size = measure(cx, index, fit);
             tallest = tallest.max(size.height);
             places.push((x, size));
             x += width + DIVIDER;
@@ -517,7 +594,10 @@ impl AnyWidget for SplitWidget {
             cx.place(count + handle, origin, strip);
         }
         let total = (x - DIVIDER).max(0.0);
-        keep(&self.kind.key, |kept| kept.laid.clone_from(&widths));
+        // A layout counts as a write, so a split on screen is not the one a
+        // full table gives up.
+        keep(&key, |_| {});
+        self.kind.here.instance.borrow_mut().laid = widths;
         room.fit(Size::new(total, tallest))
     }
 
@@ -535,7 +615,7 @@ impl AnyWidget for SplitWidget {
 /// A pane: its content, or a rail while it is collapsed.
 #[derive(Clone)]
 struct PaneKind {
-    key: ElementKey,
+    here: Here,
     index: usize,
     spec: PaneSpec,
 }
@@ -558,7 +638,14 @@ struct PaneWidget {
 
 impl PaneWidget {
     fn collapsed(&self) -> bool {
-        sizes(&self.kind.key).is_collapsed(self.kind.index)
+        sizes(&self.kind.here.key()).is_collapsed(self.kind.index)
+    }
+
+    /// Opens the folded pane.
+    fn open(&self, cx: &mut EventCx<'_>) {
+        keep(&self.kind.here.key(), |kept| kept.set_collapsed(self.kind.index, false));
+        cx.relayout();
+        cx.accessibility_changed();
     }
 }
 
@@ -614,6 +701,10 @@ impl AnyWidget for PaneWidget {
         if !self.collapsed() {
             return Handled::No;
         }
+        if let Event::Action(Action::Default) = event {
+            self.open(cx);
+            return Handled::Yes;
+        }
         let Event::Pointer(pointer) = event else { return Handled::No };
         let hot = !matches!(pointer.phase(), PointerPhase::Leave | PointerPhase::Cancel);
         if hot != self.hot {
@@ -626,9 +717,7 @@ impl AnyWidget for PaneWidget {
         let opens = pointer.phase() == PointerPhase::Down
             && pointer.button().is_none_or(|button| button == PointerButton::Primary);
         if opens {
-            keep(&self.kind.key, |kept| kept.set_collapsed(self.kind.index, false));
-            cx.relayout();
-            cx.accessibility_changed();
+            self.open(cx);
         }
         Handled::Yes
     }
@@ -649,9 +738,8 @@ impl AnyWidget for PaneWidget {
 /// The handle after pane `index`: the divider and its grab strip.
 #[derive(Clone)]
 struct HandleKind {
-    key: ElementKey,
+    here: Here,
     index: usize,
-    specs: Rc<[PaneSpec]>,
 }
 
 impl ElementKind for HandleKind {
@@ -694,13 +782,16 @@ impl HandleWidget {
     /// Moves the handle by `by` along the reading direction, folding the
     /// pane a drag pushed far enough past its smallest width.
     fn move_by(&mut self, cx: &mut EventCx<'_>, by: f64) {
-        let HandleKind { key, index, specs } = &self.kind;
+        let HandleKind { here, index } = &self.kind;
+        let (key, specs) = (here.key(), &here.specs);
+        let laid = here.instance.borrow().laid.clone();
         let mut over = 0.0;
         let mut folded = false;
-        keep(key, |kept| {
+        keep(&key, |kept| {
             if kept.folds_beside(*index) {
                 return;
             }
+            kept.laid = laid;
             over = kept.moved(specs, *index, by);
             self.overshoot = if over == 0.0 { 0.0 } else { self.overshoot + over };
             let pane = if self.overshoot < -COLLAPSE_PAST {
@@ -725,12 +816,12 @@ impl HandleWidget {
 
     /// Folds a pane beside the handle, or opens the folded one.
     fn toggle(&mut self, cx: &mut EventCx<'_>) {
-        let HandleKind { key, index, specs } = &self.kind;
-        keep(key, |kept| {
+        let HandleKind { here, index } = &self.kind;
+        keep(&here.key(), |kept| {
             if kept.folds_beside(*index) {
                 kept.open_beside(*index);
             } else {
-                kept.fold_beside(specs, *index);
+                kept.fold_beside(&here.specs, *index);
             }
         });
         cx.relayout();
@@ -750,9 +841,9 @@ impl HandleWidget {
                 cx.set_cursor(CursorShape::ColumnResize);
                 if let Some(grab) = self.grab {
                     let by = along - grab;
-                    if sizes(&self.kind.key).folds_beside(self.kind.index) {
+                    if sizes(&self.kind.here.key()).folds_beside(self.kind.index) {
                         if by.abs() >= OPEN_DRAG {
-                            keep(&self.kind.key, |kept| kept.open_beside(self.kind.index));
+                            keep(&self.kind.here.key(), |kept| kept.open_beside(self.kind.index));
                             cx.relayout();
                             cx.accessibility_changed();
                         }
@@ -801,8 +892,8 @@ impl HandleWidget {
         match *named {
             Named::Right | Named::Left => {
                 let by = if *named == forward { KEY_STEP } else { -KEY_STEP };
-                if sizes(&self.kind.key).folds_beside(self.kind.index) {
-                    keep(&self.kind.key, |kept| kept.open_beside(self.kind.index));
+                if sizes(&self.kind.here.key()).folds_beside(self.kind.index) {
+                    keep(&self.kind.here.key(), |kept| kept.open_beside(self.kind.index));
                     cx.relayout();
                     cx.accessibility_changed();
                 } else {
@@ -821,7 +912,7 @@ impl HandleWidget {
             Action::Increment => self.move_by(cx, KEY_STEP),
             Action::Decrement => self.move_by(cx, -KEY_STEP),
             Action::SetValue(width) => {
-                let by = *width - sizes(&self.kind.key).width_of(self.kind.index);
+                let by = *width - self.kind.here.sizes().width_of(self.kind.index);
                 self.move_by(cx, by);
             }
             Action::Expand | Action::Collapse => self.toggle(cx),
@@ -832,11 +923,12 @@ impl HandleWidget {
 
     /// The range of the left pane's width the handle moves it through.
     fn range(&self) -> (f64, f64) {
-        let stored = sizes(&self.kind.key);
+        let stored = self.kind.here.sizes();
         let (left, right) = (self.kind.index, self.kind.index + 1);
         let total = stored.width_of(left) + stored.width_of(right);
-        let least = self.kind.specs[left].min.min(total);
-        (least, (total - self.kind.specs[right].min).max(least))
+        let specs = &self.kind.here.specs;
+        let least = specs[left].min.min(total);
+        (least, (total - specs[right].min).max(least))
     }
 }
 
@@ -844,7 +936,7 @@ impl AnyWidget for HandleWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<HandleKind>() {
-            if kind.specs != self.kind.specs {
+            if kind.here.specs != self.kind.here.specs {
                 cx.accessibility_changed();
             }
             self.kind = kind.clone();
@@ -914,7 +1006,7 @@ impl AnyWidget for HandleWidget {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
-        let stored = sizes(&self.kind.key);
+        let stored = self.kind.here.sizes();
         let (least, most) = self.range();
         node.set_role(Role::Separator);
         node.set_name(Text::message("dukui-split-resize"));
@@ -925,7 +1017,7 @@ impl AnyWidget for HandleWidget {
         if stored.folds_beside(self.kind.index) {
             node.set_state(State::Collapsed);
             node.add_action(Action::Expand);
-        } else if self.kind.specs[self.kind.index..=self.kind.index + 1]
+        } else if self.kind.here.specs[self.kind.index..=self.kind.index + 1]
             .iter()
             .any(|spec| spec.collapsible)
         {

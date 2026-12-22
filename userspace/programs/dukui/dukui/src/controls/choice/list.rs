@@ -63,6 +63,10 @@ pub(crate) struct Row {
     pub(crate) lit: bool,
     /// The one the box holds.
     pub(crate) held: bool,
+    /// Its place among all the list holds, from 1, and how many those
+    /// are, of which only `ROWS` show; none for a row that stands for no
+    /// choice.
+    pub(crate) place: Option<(usize, usize)>,
 }
 
 /// The list: its name and what it says of how many it holds, for the
@@ -169,7 +173,10 @@ impl AnyWidget for RowWidget {
         let Some(row) = element.downcast_ref::<Row>() else { return };
         if row.words != self.row.words {
             cx.relayout();
-        } else if row.lit != self.row.lit || row.held != self.row.held || row.icon != self.row.icon
+        } else if row.lit != self.row.lit
+            || row.held != self.row.held
+            || row.icon != self.row.icon
+            || row.place != self.row.place
         {
             cx.repaint();
             cx.accessibility_changed();
@@ -228,6 +235,9 @@ impl AnyWidget for RowWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::ListItem);
         node.set_name(Text::data(&self.row.words));
+        if let Some((position, count)) = self.row.place {
+            node.set_position(position, count);
+        }
         if self.row.lit {
             node.set_state(State::Selected);
         }
