@@ -30,6 +30,7 @@ use crate::draw::{shield, tick};
 use crate::letters::{Face, Letters, middle, words};
 use crate::panel::{cast, with_shadow};
 use crate::theme::Theme;
+pub use parts::DETAILS;
 use parts::{Column, Item, Set, plain};
 
 /// The mark in the card's strip.
@@ -192,6 +193,16 @@ pub enum State {
     Withdrawn,
 }
 
+/// A button of a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Button<'a> {
+    /// What it says.
+    pub words: &'a str,
+    /// Whether it cannot be pressed while the others can, and looks as
+    /// each does while the card is held.
+    pub off: bool,
+}
+
 /// What a card shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Card<'a> {
@@ -203,9 +214,9 @@ pub struct Card<'a> {
     pub icon: Icon<'a>,
     /// What it says.
     pub parts: &'a [Part<'a>],
-    /// The buttons' words, in their order. They take another row where
-    /// one is too short for them.
-    pub buttons: &'a [&'a str],
+    /// The buttons, in their order. They take another row where one is
+    /// too short for them.
+    pub buttons: &'a [Button<'a>],
     /// Which button is the default, which has the default's look.
     pub default: usize,
     /// The line at its foot.
@@ -240,7 +251,7 @@ pub struct Lit {
 
 /// How large a card is, and where what can be pressed lies, from its
 /// own top left corner.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Placed {
     /// The card's width and height, with the edges behind it.
     pub size: (i32, i32),
@@ -263,6 +274,12 @@ impl Placed {
     /// The furthest the parts can be scrolled.
     pub fn most_scrolled(&self) -> i32 {
         (self.whole - self.view.h).max(0)
+    }
+
+    /// Every spot, shown or scrolled away, in the order the keyboard goes
+    /// through them.
+    pub fn every_spot(&self) -> impl Iterator<Item = Spot> + '_ {
+        self.inside.iter().chain(&self.buttons).map(|(spot, _)| *spot)
     }
 
     /// The spots that show while the parts are scrolled `scrolled`
@@ -317,7 +334,7 @@ struct Layout<'s, 'a> {
 
 /// The rows of the buttons: each takes as many as fit, and each row
 /// ends where the band does.
-fn button_rows(set: Set<'_>, width: i32, aside: i32, buttons: &[&str]) -> (Vec<Rect>, i32) {
+fn button_rows(set: Set<'_>, width: i32, aside: i32, buttons: &[Button<'_>]) -> (Vec<Rect>, i32) {
     let face = set.body();
     let height = set.em(185).max(set.letters.rows(face) + 2 * set.em(30));
     let gap = set.em(45);
@@ -328,8 +345,8 @@ fn button_rows(set: Set<'_>, width: i32, aside: i32, buttons: &[&str]) -> (Vec<R
         let over = width - aside - (right - gap);
         rects.iter_mut().for_each(|rect| rect.x += over);
     };
-    for words in buttons {
-        let across = wide(words);
+    for button in buttons {
+        let across = wide(button.words);
         if rects.len() > first && right + across > width - aside {
             end_row(&mut rects[first..], right);
             (first, right, top) = (rects.len(), aside, top + height + set.em(50));
@@ -345,10 +362,10 @@ fn button_rows(set: Set<'_>, width: i32, aside: i32, buttons: &[&str]) -> (Vec<R
 }
 
 /// The card's width: 33 em, or as much more as its widest button needs.
-fn width_of(set: Set<'_>, buttons: &[&str]) -> i32 {
+fn width_of(set: Set<'_>, buttons: &[Button<'_>]) -> i32 {
     let widest = buttons
         .iter()
-        .map(|words| set.letters.width(set.body(), words) + 2 * set.em(95))
+        .map(|button| set.letters.width(set.body(), button.words) + 2 * set.em(95))
         .max()
         .unwrap_or(0);
     set.em(3300).max(widest + 2 * (set.em(60) + set.frame(1)))
@@ -381,11 +398,15 @@ fn layout<'s, 'a>(set: Set<'s>, card: &Card<'a>, most: i32, lit: Lit) -> Layout<
     let column = Column::of(set, width - column_x - frame - pad, card.parts, lit);
     let whole = set.em(100) + column.height().max(side) + set.em(90);
 
-    let behind = card.behind.min(2) as i32 * set.em(65);
-    let chrome = strip.bottom() + band_rows + foot_rows + frame + behind;
+    let edge = set.em(65);
+    let behind = card.behind.min(2) as i32 * edge;
+    // A foot's row and two edges have their room whether they show or
+    // not: the buttons do not move as other cards come and go.
+    let foot_kept = foot_rows.max(hairline + 2 * set.em(45) + set.letters.rows(set.small()));
+    let kept = strip.bottom() + band_rows + foot_kept + frame + 2 * edge;
     // A screen too low even for a line of the parts is given one, so
     // that no card is answered without any of it shown.
-    let view_rows = whole.min((most - chrome).max(set.em(300)));
+    let view_rows = whole.min((most - kept).max(set.em(300)));
     let view = Rect::new(frame, strip.bottom(), width - 2 * frame, view_rows);
     let band = Rect::new(frame, view.bottom(), view.w, band_rows);
     let around = Rect::new(0, 0, width, band.bottom() + foot_rows + frame);
@@ -682,11 +703,11 @@ fn draw_bottom(
     let below = Rect::new(band.x, band.y, band.w, laid.around.bottom() - laid.frame - band.y);
     canvas.round(below, [0, 0, corner, corner], |_| colors.area);
     canvas.fill(Rect::new(band.x, band.y, band.w, line), colors.area_border);
-    let held = card.state == State::Held;
-    for ((spot, rect), said) in laid.placed.buttons.iter().zip(card.buttons) {
+    for ((spot, rect), button) in laid.placed.buttons.iter().zip(card.buttons) {
+        let held = card.state == State::Held || button.off;
         let default = *spot == Spot::Button(card.default);
         let hot = lit.hot == Some(*spot);
-        draw_button(set, *rect, said, (default, hot, held), canvas);
+        draw_button(set, *rect, button.words, (default, hot, held), canvas);
         if lit.keyed == Some(*spot) {
             focus_ring(set, rect.grown(2 * line), 5 * line, canvas);
         }

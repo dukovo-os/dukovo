@@ -643,6 +643,7 @@ where
         // done, and show with the frame after these.
         let banners = Banners::default();
         let scene = Scene {
+            card: None,
             windows: &shell.windows,
             over: None,
             help: None,

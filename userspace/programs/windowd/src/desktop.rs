@@ -120,6 +120,9 @@ enum Kept {
     /// A key the global shortcut card took, or an app's global
     /// shortcut, whose program was sent `pressed` (ADR 1087).
     Shortcut,
+    /// A key while the card has the keyboard, with Shift held or not (ADR
+    /// 1048).
+    Card { shift: bool },
 }
 
 /// A thing the magnifier's view is brought to: a rectangle of a
@@ -409,7 +412,9 @@ where
     pub fn set(&mut self, settings: &Settings) -> Result<(), Failed> {
         self.curve.set_speed(settings.pointer_speed);
         self.stick_curve.set_speed(settings.pads.stick.speed);
-        self.manager.double_click_ns = u64::from(settings.double_click_ms) * 1_000_000;
+        let double_click_ns = u64::from(settings.double_click_ms) * 1_000_000;
+        self.manager.double_click_ns = double_click_ns;
+        self.shell.cards.set_double_click(double_click_ns);
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             // The ranges a setting is held to fit both.
             let (rate, delay) = (settings.repeat_rate as i32, settings.repeat_delay_ms as i32);
@@ -487,7 +492,7 @@ where
             return;
         }
         self.banners.dress_in(&dress);
-        self.shell.shortcuts.dress_in(&dress);
+        self.shell.cards.dress_in(&dress);
         self.shell.appearance.dressed(&dress);
         self.help = None;
         self.shell.windows.dress_in(dress);
@@ -644,6 +649,8 @@ where
         self.put_pointer();
         let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
         self.banners.on(&dress, screen);
+        let (windows, cards) = (&self.shell.windows, &mut self.shell.cards);
+        cards.screens(&dress, |at| windows.on_at(at));
         Ok(())
     }
 
@@ -669,10 +676,11 @@ where
         self.shell.windows.on_at(self.shell.pointer_at())
     }
 
-    /// What is under the place `at` of the desktop: nothing where a
-    /// banner is, which is over the windows and is none itself.
+    /// What is under the place `at` of the desktop: nothing where a card
+    /// or a banner is, which are over the windows and are none themselves.
     fn under_at(&self, at: Point<f64, Logical>) -> Under {
-        if self.banners.holds(at) { Under::Nothing } else { self.shell.windows.under(at) }
+        let covered = self.shell.cards.holds(at) || self.banners.holds(at);
+        if covered { Under::Nothing } else { self.shell.windows.under(at) }
     }
 
     /// The notification `notice` came at `now_ns`: it shows as a
@@ -811,6 +819,10 @@ where
             Aid::Notices { close: false } => self.shell.reader.key(KEY_N, false),
             Aid::Notices { close: true } => self.close_notices(now_ns),
             Aid::Touchpads => self.pads_turned = true,
+            Aid::Card => {
+                let dress = self.shell.windows.dress().clone();
+                self.shell.changed.windows |= self.shell.cards.take_keyboard(&dress);
+            }
         }
     }
 
@@ -1120,7 +1132,7 @@ where
             }
         }
         self.manager.check(&mut self.shell);
-        self.settle_shortcuts();
+        self.settle_cards();
         #[cfg(feature = "test-input")]
         test_input::settle(&mut self.shell);
         let (listens, views) = (self.shell.reader.listens(), self.screens.views());
@@ -1295,6 +1307,8 @@ where
             let dress = self.shell.windows.dress().clone();
             let screen = self.shell.windows.on_at(self.banners.screen_at().to_f64());
             self.banners.on(&dress, screen);
+            let (windows, cards) = (&self.shell.windows, &mut self.shell.cards);
+            cards.screens(&dress, |at| windows.on_at(at));
         }
         let mut changed = self.shell.windows.redraw(active.as_ref(), hot, pressed);
         let own = if programs { None } else { self.manager.picture(&self.under) };
@@ -1597,12 +1611,14 @@ where
                     Kept::Aid(aid)
                 } else if keys::turns_mouse_keys(held, code, left_shift) {
                     Kept::Aid(Aid::MouseKeys)
-                } else if shell.shortcuts.takes_keys() && shell.shortcuts.key(&dress, held, code) {
+                } else if shell.shortcuts.key(&dress, &mut shell.cards, held, code) {
                     // The card asks for the key the person wants: it is
                     // no program's.
                     Kept::Shortcut
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
+                } else if shell.cards.takes_keys() {
+                    Kept::Card { shift: held.shift }
                 } else if takes && !(offers && keys::ask(held, code).is_some()) {
                     Kept::Key { ctrl: held.ctrl, shift: held.shift }
                 } else if let Some(ask) = keys::ask(held, code) {
@@ -1655,6 +1671,10 @@ where
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
             None if tapped => self.ask(Ask::List, at),
             Some(Kept::Shortcut) => self.shell.changed.windows = true,
+            Some(Kept::Card { shift }) => {
+                self.shell.cards.key(&dress, time_ns, code, shift);
+                self.shell.changed.windows = true;
+            }
             Some(Kept::Secure) | None => {}
         }
         if !keyboard.modifier_state().alt {
@@ -1664,20 +1684,31 @@ where
         self.settle();
     }
 
-    /// Has the global shortcuts fire only while the session is unlocked
-    /// and in front, shows the next card they ask, and keeps what the
-    /// person chose on one.
-    fn settle_shortcuts(&mut self) {
+    /// Has the cards ask what waits for the person, and hands each answer
+    /// to whoever asked. No card shows and no global shortcut fires while
+    /// the session is locked or not in front.
+    fn settle_cards(&mut self) {
         let (locked, front) = (self.locked, self.screens.front());
         let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
-        let shortcuts = &mut self.shell.shortcuts;
+        let now_ns = monotonic_ns();
+        let Shell { cards, shortcuts, changed, .. } = &mut self.shell;
         shortcuts.set_session(locked, front);
-        let before = shortcuts.area();
-        shortcuts.settle(monotonic_ns(), &dress, on);
-        let changed = shortcuts.area() != before;
-        let chose = shortcuts.take_chose();
-        self.chose.extend(chose);
-        self.shell.changed.windows |= changed;
+        cards.set_away(locked || !front);
+        let mut told = cards.take_told();
+        // An answer can have the next card asked for, which shows before
+        // the others that wait.
+        loop {
+            for (id, told) in told {
+                shortcuts.told(&dress, cards, id, told);
+            }
+            shortcuts.settle(now_ns, &dress, cards);
+            changed.windows |= cards.settle(now_ns, &dress, on, self.banners.areas());
+            told = cards.take_told();
+            if told.is_empty() {
+                break;
+            }
+        }
+        self.chose.extend(shortcuts.take_chose());
     }
 
     /// A key or a button of a real device went down, and is given to
@@ -1742,10 +1773,14 @@ where
         self.super_alone = false;
         self.ctrl_tap.spoil();
         let dress = self.shell.windows.dress().clone();
+        let cards = &mut self.shell.cards;
         let card = if pressed {
-            self.shell.shortcuts.press(at, code)
+            // A press while another button is held belongs with that one,
+            // and one while a program holds the pointer is the program's.
+            let holds = matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. }));
+            cards.press(&dress, time_ns, code, self.held.is_empty() && !holds)
         } else {
-            self.shell.shortcuts.release(&dress, at, code)
+            cards.release(&dress, time_ns, code)
         };
         if card {
             // The card's press and release are no window's.
@@ -1861,7 +1896,7 @@ where
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = self.screens.within(at);
         let dress = self.shell.windows.dress().clone();
-        if self.shell.shortcuts.point(&dress, at) {
+        if self.shell.cards.point(&dress, at) {
             self.shell.changed.windows = true;
         }
         self.manager.motion(&mut self.shell, at);
@@ -1896,6 +1931,10 @@ where
             self.enlarge(vertical < 0);
             return self.settle();
         }
+        // Three rows of text for a notch, where the card has the wheel.
+        if self.card_scrolls(f64::from(-vertical) * 3.0 * NOTCH / 120.0) {
+            return;
+        }
         let mut frame = AxisFrame::new(ms(time_ns)).source(AxisSource::Wheel);
         // The protocol's vertical axis grows towards the person.
         for (axis, turned) in [(Axis::Vertical, -vertical), (Axis::Horizontal, horizontal)] {
@@ -1907,6 +1946,18 @@ where
         pointer.axis(&mut self.shell, frame);
         pointer.frame(&mut self.shell);
         self.settle();
+    }
+
+    /// Scrolls the card by `rows` of the desktop, if the pointer is on it.
+    /// Returns whether it is: no program hears of it then.
+    fn card_scrolls(&mut self, rows: f64) -> bool {
+        let dress = self.shell.windows.dress().clone();
+        if !self.shell.cards.scroll(&dress, rows) {
+            return false;
+        }
+        self.shell.changed.windows = true;
+        self.settle();
+        true
     }
 
     /// A touchpad's finger moved the pointer `dx` logical pixels right
@@ -1936,6 +1987,9 @@ where
     /// notches are counted, which would have a program scroll in steps.
     pub fn scrolled(&mut self, time_ns: u64, source: AxisSource, dx: f64, dy: f64) {
         self.ctrl_tap.spoil();
+        if self.card_scrolls(dy) {
+            return;
+        }
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let mut frame = AxisFrame::new(ms(time_ns)).source(source);
         for (at, (axis, by)) in
@@ -2181,12 +2235,13 @@ where
     /// were open under the window server before are awaited no more, a
     /// notification's time is over, or the list of windows has rested
     /// on a window long enough to hint it, or the hours of the screen
-    /// tint begin or end, on the monotonic clock, if any is due.
+    /// tint begin or end, or something of a card is due, on the monotonic
+    /// clock, if any is due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
             self.manager.due(),
-            self.shell.shortcuts.due(),
+            self.shell.cards.due(now_ns),
             self.shell.places.due(now_ns),
             self.shell.places.awaited_until(),
             self.banners.due(),
@@ -2240,6 +2295,9 @@ where
             self.shell.changed.windows = true;
             self.settle();
         }
+        if self.shell.cards.due(now_ns).is_some_and(|due| due <= now_ns) {
+            self.settle();
+        }
         if self.level.as_ref().is_some_and(|level| level.until() <= now_ns) {
             self.level = None;
             self.shell.changed.windows = true;
@@ -2277,7 +2335,8 @@ where
         let marked = self.shell.reader.mark(&self.shell.windows).filter(|_| self.marks);
         let scene = Scene {
             windows: &self.shell.windows,
-            over: self.shell.shortcuts.over().or_else(|| self.manager.over()),
+            card: self.shell.cards.over(),
+            over: self.manager.over(),
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
@@ -2299,6 +2358,9 @@ where
             }
             drawn => {
                 self.spoiled = 0;
+                if drawn.is_ok() {
+                    self.shell.cards.drawn(now_ns);
+                }
                 drawn
             }
         }

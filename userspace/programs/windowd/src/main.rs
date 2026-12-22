@@ -37,6 +37,7 @@ mod appearance;
 mod apps;
 mod banners;
 mod came_up;
+mod cards;
 mod clients;
 mod clipboard;
 mod constraints;

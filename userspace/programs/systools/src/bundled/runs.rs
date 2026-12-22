@@ -23,14 +23,13 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::time::Instant;
 
 use super::{Shared, new_name, readable, runnable};
 use crate::bundles::folder::Dir;
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::{
-    APP_SOCKET, Answer, LINE_MAX, Request, RunOf, STARTED_MAX, Started, started_process,
+    Answer, LINE_MAX, Request, RunOf, STARTED_MAX, Started, app_socket, started_process,
 };
 use crate::bundles::registry::Place;
 use crate::{signin, util};
@@ -197,7 +196,7 @@ fn reach(shared: &Shared, uid: u32, id: &str) -> Result<UnixStream, String> {
     let name = new_name(shared, &shared.lock(), id);
     let folder = Dir::open(&format!("{}/{uid}/{name}", signin::APPS_TMP));
     let folder = folder.map_err(|_| format!("{id} has not run since the system started"))?;
-    sysapi::net::connect_beneath(&folder, Path::new(APP_SOCKET))
+    sysapi::net::connect_beneath(&folder, &app_socket(id))
         .map_err(|e| format!("{id} takes nothing now: {}", util::strip_os_error(&e)))
 }
 

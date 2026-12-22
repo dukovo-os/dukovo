@@ -63,8 +63,9 @@ start of them answers it.
   folder above the person's is root's with mode 0700, so no program of
   theirs walks to it. authd attaches it to the runner's view, and it is
   still `/tmp` to the app. An app that takes what others hand it listens at
-  `$XDG_RUNTIME_DIR/app` there, and bundled gives a connection to it
-  (`reach`). Only the app can have bound it, so the place proves the app.
+  `$XDG_RUNTIME_DIR/dukui/ID.sock` there, where ID is its bundle's, and
+  bundled gives a connection to it (`reach`). Only the app can have bound
+  it, so the place proves the app.
 - **The desktop's own starts.** `screen-app` starts an app for a session's
   window server, noted as launched, in front or quietly: a quiet app's
   windows open behind the one in front, without the keyboard, until the

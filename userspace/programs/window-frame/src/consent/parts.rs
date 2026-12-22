@@ -16,7 +16,7 @@ use crate::theme::Theme;
 const BOLD: u16 = 700;
 
 /// The word before a card's details.
-const DETAILS: &str = "Details";
+pub const DETAILS: &str = "Details";
 
 /// The sizes a card is set in, which all follow the size of the body's
 /// letters: 1 em.

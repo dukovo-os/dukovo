@@ -7898,6 +7898,7 @@ name = "windowd"
 version = "1.0.0-alpha.1"
 dependencies = [
  "aids",
+ "consent",
  "desktop-reader",
  "display",
  "display-pattern",

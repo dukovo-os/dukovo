@@ -49,9 +49,15 @@ const EVERY: &[Part<'static>] = &[
     Part::Details { open: true, lines: &[("Command line", "node agent.js --watch")] },
 ];
 
-const BUTTONS: &[&str] = &["Allow", "Always allow", "Cancel", "Don't allow, and stop asking"];
+const BUTTONS: &[Button<'static>] =
+    &[on("Allow"), on("Always allow"), on("Cancel"), on("Don't allow, and stop asking")];
 
-fn card<'a>(parts: &'a [Part<'a>], buttons: &'a [&'a str]) -> Card<'a> {
+/// A button that can be pressed.
+const fn on(words: &str) -> Button<'_> {
+    Button { words, off: false }
+}
+
+fn card<'a>(parts: &'a [Part<'a>], buttons: &'a [Button<'a>]) -> Card<'a> {
     Card {
         about: "AI client",
         locked: false,
@@ -130,7 +136,7 @@ fn the_buttons_take_another_row_and_each_row_ends_at_the_same_side() {
 #[test]
 fn a_card_is_wider_only_where_a_button_does_not_fit() {
     let long = "Allow ".repeat(20);
-    let buttons = [long.as_str()];
+    let buttons = [on(&long)];
     let placed = place(&Theme::basic(), &Fixed::new(), &card(&[], &buttons), TALL);
     let (_, button) = placed.spots[0];
     assert!(placed.size.0 > 446);
@@ -326,6 +332,41 @@ fn held_buttons_are_dimmed_and_dashed_in_high_contrast() {
             assert!(lit > button.w / 4 && lit < button.w * 3 / 4, "{lit} of {}", button.w);
         }
     }
+}
+
+#[test]
+fn the_buttons_stay_where_they_are_as_other_cards_come_and_go() {
+    let (theme, letters) = (Theme::basic(), Fixed::new());
+    for most in [250, 500, TALL] {
+        let card = card(EVERY, BUTTONS);
+        let spots = |behind, foot| {
+            let placed = place(&theme, &letters, &Card { behind, foot, ..card }, most);
+            assert!(placed.size.1 <= most.max(400), "{} of {most}", placed.size.1);
+            (placed.spots, placed.view)
+        };
+        let alone = spots(0, None);
+        assert_eq!(alone, spots(1, Some("1 more waiting")));
+        assert_eq!(alone, spots(9, Some("9 more waiting")));
+    }
+}
+
+#[test]
+fn a_button_that_is_off_by_itself_looks_held_and_leaves_the_others() {
+    let theme = Theme::basic();
+    let some = [Button { words: "Allow", off: true }, on("Cancel")];
+    let every = [on("Allow"), on("Cancel")];
+    let (one, other) = (card(&[], &every), card(&[], &some));
+    let (placed, all) = drawn(&theme, &one, TALL, Lit::default(), 0);
+    let (_, off) = drawn(&theme, &other, TALL, Lit::default(), 0);
+    let (_, held) = drawn(&theme, &Card { state: State::Held, ..one }, TALL, Lit::default(), 0);
+    let bounds = placed.bounds(&theme);
+    let same = |a: &[u8], b: &[u8], spot: usize| {
+        let (_, rect) = placed.spots[spot];
+        let row = rect.y + rect.h / 2;
+        (rect.x..rect.right()).all(|x| at(a, bounds, x, row) == at(b, bounds, x, row))
+    };
+    assert!(same(&off, &held, 0) && !same(&off, &all, 0));
+    assert!(same(&off, &all, 1) && !same(&off, &held, 1));
 }
 
 #[test]

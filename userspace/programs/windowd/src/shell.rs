@@ -104,6 +104,7 @@ use window_frame::{Bar, Edge};
 
 use crate::access;
 use crate::appearance::{self, Appearance};
+use crate::cards::Cards;
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
 use crate::constraints::{self, Held};
@@ -236,8 +237,9 @@ pub struct Shell {
     pub test_input: TestInput,
     /// The programs' session objects, and what is asked through them.
     pub sessions: Sessions,
-    /// The shortcuts that work from anywhere, and the card where the
-    /// person decides on them.
+    /// The cards the person is asked with (ADR 1048).
+    pub cards: Cards,
+    /// The shortcuts that work from anywhere.
     pub shortcuts: Shortcuts,
     /// Which shells the Enter the person pressed went to.
     pub typed: Typed,
@@ -297,6 +299,7 @@ impl Shell {
             clipboard: Clipboard::offer(display),
             text_input: TextInput::offer(display),
             sessions: Sessions::new(display),
+            cards: Cards::new(0),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             typed: Typed::new(display),
             display: display.clone(),

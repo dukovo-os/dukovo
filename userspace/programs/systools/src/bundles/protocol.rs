@@ -11,6 +11,7 @@
 //! the person takes away while the app runs.
 
 use std::io::{self, BufRead, Read};
+use std::path::PathBuf;
 
 use super::catalogs::Kind;
 use super::grants::{self, Grant, Said};
@@ -156,7 +157,7 @@ pub enum Request {
     /// app's first, of a run of the account's.
     RunOf { process: u64 },
     /// A connection to the socket on which app `id` of the account's, which
-    /// runs, takes what other programs hand it ([`APP_SOCKET`]).
+    /// runs, takes what other programs hand it ([`app_socket`]).
     Reach { id: String },
 }
 
@@ -186,10 +187,16 @@ impl Started {
     }
 }
 
-/// The socket in an app's own `/tmp` on which it takes what other programs
-/// hand it, as `$XDG_RUNTIME_DIR/app` names it to the app. Only what runs
-/// in the app's sandbox can listen there.
-pub const APP_SOCKET: &str = "runtime/app";
+/// The socket in an app's own `/tmp` on which the app `id` takes what
+/// other programs hand it, which it knows as
+/// `$XDG_RUNTIME_DIR/dukui/ID.sock`. Two lines of an app name it alike,
+/// each in its own `/tmp`. Only what runs in the app's sandbox can listen
+/// there.
+#[must_use]
+pub fn app_socket(id: &str) -> PathBuf {
+    let base = id.split_once('@').map_or(id, |(base, _)| base);
+    PathBuf::from(format!("runtime/dukui/{base}.sock"))
+}
 
 /// The longest line of a runner's ([`started_line`]).
 pub const STARTED_MAX: usize = 32;
@@ -1308,6 +1315,13 @@ mod tests {
         let mut random = [9u8; 40];
         random[0] = 1;
         SecretKey::generate(&random).unwrap().public()
+    }
+
+    #[test]
+    fn an_apps_socket_is_named_after_its_id_without_its_line() {
+        let named = PathBuf::from("runtime/dukui/org.example.notes.sock");
+        assert_eq!(app_socket("org.example.notes"), named);
+        assert_eq!(app_socket("org.example.notes@2"), named);
     }
 
     #[test]
