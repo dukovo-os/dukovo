@@ -111,10 +111,8 @@ pub fn of(stream: impl AsFd) -> io::Result<Lineage> {
 fn process(entry: &[u8; LineageEntry::SIZE]) -> Process {
     let long = |at: usize| u64::from_le_bytes(std::array::from_fn(|n| entry[at + n]));
     let word = |at: usize| u32::from_le_bytes(std::array::from_fn(|n| entry[at + n]));
-    let file = FileId {
-        mount: long(LineageEntry::OFFSET_MOUNT),
-        file: long(LineageEntry::OFFSET_FILE),
-    };
+    let file =
+        FileId { mount: long(LineageEntry::OFFSET_MOUNT), file: long(LineageEntry::OFFSET_FILE) };
     let terminal = long(LineageEntry::OFFSET_TERMINAL);
     let path = &entry[LineageEntry::OFFSET_PATH..];
     let len = usize::from(entry[LineageEntry::OFFSET_PATH_LEN]).min(path.len());

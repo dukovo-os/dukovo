@@ -913,7 +913,8 @@ fn replace_own(
 /// A process `create` made, whose capability is in `user`'s slot `slot`,
 /// runs the new program, at `path`: it gets `space`, its own process in
 /// SLOT_PROCESS if that slot is empty, a place in the tree as the caller's
-/// child, and a thread at `start`.
+/// child, and a thread at `start`. What a child has of its parent's it has
+/// of the caller's, or of the process it starts beside (`start_beside`).
 #[allow(clippy::too_many_arguments)]
 fn start_created(
     user: &UserRef,
@@ -930,21 +931,26 @@ fn start_created(
         let how = Derivation { rights: Rights::READ.union(Rights::CONTROL), ..Derivation::COPY };
         caps::derive(SlotRef::new(me.cspace(), slot), own, how).map_err(cap_error)?;
     }
-    with_tree(|tree| -> Result<()> {
+    let beside = match process.posix.lock().beside {
+        0 => me.number(),
+        number => number,
+    };
+    let beside = with_tree(|tree| -> Result<ProcessRef> {
         super::join(tree, me)?;
-        tree.insert_child(process.number(), me.number(), process.clone())
+        tree.insert_child_beside(process.number(), me.number(), beside, process.clone())
             .map_err(super::tree_error)?;
         // Its own number space, which may be below its maker's (ADR 0631).
         tree.set_space(process.number(), process.space_first());
         if let Some(member) = tree.get_mut(process.number()) {
             member.execed = true;
         }
-        Ok(())
+        let beside = tree.get(beside).ok_or(error(Kernel::NoSuchProcess))?;
+        Ok(beside.handle.clone())
     })?;
     process.make_posix_child();
     start.runs.note(process);
     {
-        let parent = me.posix.lock();
+        let parent = beside.posix.lock();
         // The new process is not in use yet: nothing else takes its lock.
         let mut posix = process.posix.lock_nested(1);
         posix.in_tree = true;
@@ -952,7 +958,7 @@ fn start_created(
         posix.inherit(&parent);
         process.set_file_size_limit(posix.limits.get(LimitKind::FileSize).current);
     }
-    let (class, level) = me.io_priority();
+    let (class, level) = beside.io_priority();
     process.set_io_priority(class, level);
     process.set_name(name);
     crate::fs::trace::forked(me, process);

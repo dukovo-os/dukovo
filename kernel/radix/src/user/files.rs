@@ -33,9 +33,7 @@ use radix_abi::directory::{
     MountFlags, OpenFlags, PathFlags,
 };
 use radix_abi::errors::{File as FileError, Kernel};
-use radix_abi::file::{
-    DescriptionFlags, LineageEntry, LockKind, LockOwner, SocketFlags, Whence,
-};
+use radix_abi::file::{DescriptionFlags, LineageEntry, LockKind, LockOwner, SocketFlags, Whence};
 use radix_abi::process::{LimitKind, MAX_SLOTS, UNLIMITED};
 use radix_abi::signal::SIGXFSZ;
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_ROOT};

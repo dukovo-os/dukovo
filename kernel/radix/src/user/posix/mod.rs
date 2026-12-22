@@ -169,6 +169,9 @@ pub struct PosixState {
     /// Its resource limits, by LimitKind (on the heap: the kernel's stack
     /// frames are too small for them).
     pub limits: Box<limits::Limits, Kmalloc>,
+    /// The process it starts beside, once `exec` starts it, in place of
+    /// its maker (`start_beside`); 0 for its maker.
+    pub beside: u64,
     /// The limits its maker set with `start_limit` before it started, a
     /// bit for each LimitKind: `exec` keeps them where it takes the
     /// maker's others (ADR 0476).
@@ -262,6 +265,7 @@ impl PosixState {
             posix_timers: Vec::new_in(kmalloc()),
             terminal: None,
             limits: Box::try_new_in(limits::Limits::DEFAULT, kmalloc()).ok()?,
+            beside: 0,
             started_limits: 0,
             file_mask: 0o022,
             directory: None,
@@ -280,8 +284,8 @@ impl PosixState {
         // in the tree as it is restored into one; its timers are written
         // by `timer::save`, which reads them here; its terminal and
         // program are open files, the files part's; its firewall program
-        // is the keeper's to set again; and the limits its maker set
-        // before it started are its own once it runs.
+        // is the keeper's to set again; and what its maker said before it
+        // started, its limits and what it started beside, is done.
         let PosixState {
             actions,
             pending,
@@ -293,6 +297,7 @@ impl PosixState {
             posix_timers: _,
             terminal: _,
             limits,
+            beside: _,
             started_limits: _,
             file_mask,
             directory,
@@ -342,7 +347,8 @@ impl PosixState {
     }
 
     /// Takes what a child has of its parent's `parent` (`fork`, or `exec`
-    /// on a created process): its resource limits but those its maker
+    /// on a created process, whose maker's it is or that of the process it
+    /// starts beside): its resource limits but those its maker
     /// set before it started, file mode mask and, unless `exec` noted its
     /// own, working directory and program.
     pub fn inherit(&mut self, parent: &PosixState) {

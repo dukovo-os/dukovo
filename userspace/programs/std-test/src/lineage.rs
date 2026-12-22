@@ -35,9 +35,7 @@ pub fn child(steps: &[String]) -> ! {
         // Connects, and ends.
         Some("connect") => UnixStream::connect(SOCKET).is_ok(),
         // Runs a child for the rest, and waits for it.
-        Some("spawn") => {
-            started(EXE, &steps[1..]).status().is_ok_and(|status| status.success())
-        }
+        Some("spawn") => started(EXE, &steps[1..]).status().is_ok_and(|status| status.success()),
         // Becomes the program that does the rest.
         Some("exec") => {
             eprintln!("exec: {}", started(EXE, &steps[1..]).exec());
