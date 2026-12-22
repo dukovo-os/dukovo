@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 # 0367. tmpfs looks names up without the directory's lock
 
 - Status: Accepted; the map holds its nodes weakly; the map finds the
-  entries, which are kept in pieces
+  entries, which are kept in pieces; a rename replaces a name in one store
 - Date: 2026-11-04
 
 ## Context
@@ -40,8 +40,16 @@ at.
   grace period, and a strong reference in it would keep the node alive
   that long, with the bytes its file is charged for, where Linux gives
   the space back when `unlink` returns. The entries and the open files own
-  the nodes. `lookup` upgrades the reference it finds, and a failed
-  upgrade is a name removed after the lookup: not found.
+  the nodes. `lookup` upgrades the reference it finds.
+- **A rename over a name leaves no moment without it.** POSIX asks that a
+  name another file is renamed over exist throughout, and programs that
+  save by writing a new file and renaming it over the old one rely on
+  that. The map replaces the value of a name with one store (`put`),
+  where it took the old link out before the new one went in, and a
+  lookup in between found nothing. The entry replaced keeps its node
+  until the map leads to the new one. A lookup whose upgrade fails met a
+  name on its way out, which may lead to another node by now, so it looks
+  again rather than answer that there is none.
 - **The map finds the entries, and they are kept in pieces.** A
   directory kept its entries in one array in the order they were made,
   with an index sorted by name. The array outgrew the heap's largest
