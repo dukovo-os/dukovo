@@ -1114,7 +1114,8 @@ posix ports/ipmitool/ ports/less/ ports/libarchive/ ports/libc-test/ ports/libev
 posix ports/locales/
 posix ports/lua/ ports/lz4/ ports/mandoc/ ports/mlibc-tests/ ports/mtr/ ports/nano/ ports/ncurses/
 posix ports/netcat/ ports/nvi/ ports/onetrueawk/ ports/openssh/ ports/openssl/ ports/patch/
-posix ports/pciids/ ports/sed/ ports/tcpdump/ ports/tmux/ ports/tzdata/ ports/usbids/
+posix ports/pciids/ ports/sed/ ports/tcpdump/ ports/tmux/ ports/tree-sitter/ ports/tzdata/
+posix ports/usbids/
 posix ports/uutils-coreutils/ ports/uutils-findutils/ ports/xz/ ports/zip/ ports/zstd/
 posix userspace/posix/admin.c userspace/posix/cancel.c userspace/posix/commands.c
 posix userspace/posix/cxx.cpp userspace/posix/datagram.c userspace/posix/dynamic/ userspace/posix/events.c
