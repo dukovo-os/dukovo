@@ -241,6 +241,10 @@ pub trait Cpu {
     /// Intel's digital thermal sensors, which Linux's `coretemp` shows.
     fn core_temperature() -> Option<radix_sensors::coretemp::Sample>;
 
+    /// What the package of the running CPU counts of the energy it has used
+    /// (ADR 1186), if it does.
+    fn energy() -> Option<radix_sensors::energy::Counts>;
+
     /// What kind of core the running CPU is, on a processor whose cores
     /// differ (ADR 0740).
     fn core_kind() -> CoreKind;

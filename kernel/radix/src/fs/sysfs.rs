@@ -175,6 +175,11 @@
 //!   `temp<k>_input`, `temp<k>_fault` and `temp<k>_label`.
 //!   Each `name` says which, and a sensor that gives no reading fails to
 //!   read (EIO);
+//! - `/kernel/class/powercap/intel-rapl:<n>`, for each processor package
+//!   that counts the energy it uses (ADR 1186), and `intel-rapl:<n>:<m>` for
+//!   its cores, graphics, memory and platform, as Linux names them for
+//!   AMD's processors too: a `name`, the `energy_uj` used since the counter
+//!   last came back to 0, and the `max_energy_range_uj` where it does;
 //! - `/kernel/class/tty/ttyS<n>`, for each serial port (ADR 0480), as
 //!   Linux's `tty` class shows them: its first I/O `port` (`0x2F8`) and
 //!   whether it is a `console` (`Y` or `N`), here whether it carries the
@@ -225,9 +230,10 @@ use radix_hal::cmdline::CommandLine;
 use radix_hal::lockdown::{self, Lockdown};
 use radix_hal::{Cpu, Devices, MemoryKind, MemoryRegion, Smp, Watchdog};
 use radix_klog::TextBuf;
+use radix_sensors::energy::Domain;
 use radix_sync::Once;
 use radix_vfs::synthetic::{FixedDir, Generated, Generator, Link, ListedDir, Listing, SyntheticFs};
-use radix_vfs::{Error, FsKind, FsRef, KArc, Kind, NodeRef, Result, Text, mem, next_id};
+use radix_vfs::{Access, Error, FsKind, FsRef, KArc, Kind, NodeRef, Result, Text, mem, next_id};
 
 use radix_uacpi::thermal::STEPS;
 
@@ -241,7 +247,7 @@ mod net;
 mod raid;
 mod usb;
 use crate::pcie::{self, Class};
-use crate::{Arch, hwmon, i2c, pstate, serial};
+use crate::{Arch, energy, hwmon, i2c, pstate, serial};
 
 static COMMAND_LINE: Once<&'static str> = Once::new();
 static ROOT: Once<KArc<FixedDir>> = Once::new();
@@ -316,6 +322,8 @@ pub fn make() -> Result<FsRef> {
     let thermal = thermal::zones().next().is_some();
     let mut monitors = false;
     hwmon::devices(&mut |_| monitors = true);
+    let mut counters = false;
+    energy::zones(&mut |_| counters = true);
     let dmi = crate::dmi::found();
     // Every machine has `lo`, so `class` has `net` at least.
     let class = root.add_dir("class", next_id())?;
@@ -345,6 +353,9 @@ pub fn make() -> Result<FsRef> {
     }
     if monitors {
         hwmon_class(&class)?;
+    }
+    if counters {
+        powercap_class(&class)?;
     }
     let serial = crate::serial::ports();
     if serial.iter().any(Option::is_some) {
@@ -822,6 +833,55 @@ fn hwmon_device(dir: &FixedDir, index: usize, device: hwmon::Device) -> Result<(
         }
     });
     result
+}
+
+/// `/kernel/class/powercap`: the processor packages' energy counters. Only
+/// root reads them: how fast they go up tells of what other programs compute
+/// (Platypus, CVE-2020-8694).
+fn powercap_class(class: &FixedDir) -> Result<()> {
+    let dir = class.add_dir("powercap", next_id())?;
+    let root = Access { owner: 0, group: 0, mode: 0o400 };
+    let mut result = Ok(());
+    // What is in a package is numbered from 0.
+    let mut inner = 0;
+    energy::zones(&mut |zone| {
+        if result.is_err() {
+            return;
+        }
+        let mut name = TextBuf::<24>::new();
+        let _ = match zone.domain {
+            Domain::Package => {
+                inner = 0;
+                write!(name, "intel-rapl:{}", zone.package)
+            }
+            _ => {
+                inner += 1;
+                write!(name, "intel-rapl:{}:{}", zone.package, inner - 1)
+            }
+        };
+        result = powercap_zone(&dir, name.as_str(), zone, root);
+    });
+    result
+}
+
+/// `name` in `/kernel/class/powercap`, for `zone`.
+fn powercap_zone(dir: &FixedDir, name: &str, zone: energy::Zone, access: Access) -> Result<()> {
+    let files = dir.add_dir(name, next_id())?;
+    files.add(
+        "name",
+        value(move |text| {
+            energy::write_name(zone, text)?;
+            writeln!(text)
+        })?,
+    )?;
+    let used = move |text: &mut Text| {
+        let count = energy::read(zone).ok_or(fmt::Error)?;
+        writeln!(text, "{}", count.microjoules)
+    };
+    files.add("energy_uj", Generated::with_access(next_id(), mem::boxed(used)?, access)?)?;
+    let range =
+        move |text: &mut Text| writeln!(text, "{}", energy::read(zone).ok_or(fmt::Error)?.range);
+    files.add("max_energy_range_uj", value(range)?)
 }
 
 /// `/kernel/devices/system/cpu`: the CPUs' lists, each CPU's frequency's

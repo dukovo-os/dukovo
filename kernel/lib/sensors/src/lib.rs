@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The CPUs' temperature sensors (Phase 11e, ADR 0205), as Linux's
-//! `k10temp` and `coretemp` drivers read them:
+//! `k10temp` and `coretemp` drivers read them, and their energy counters:
 //!
 //! - [`k10temp`]: AMD's Zen processors, whose System Management Unit
 //!   (SMU) keeps the control temperature (Tctl) and each core complex
@@ -13,6 +13,8 @@
 //!   each core's and each package's temperature in degrees below the
 //!   temperature their thermal control starts at (TjMax), in model-specific
 //!   registers each CPU reads for itself.
+//! - [`energy`]: what a package, its cores and its memory have used, as
+//!   Intel's and AMD's processors count it (RAPL).
 //!
 //! Temperatures are in thousandths of a degree Celsius, as Linux's hwmon
 //! files give them. References: AMD's Processor Programming Reference for
@@ -23,12 +25,13 @@
 //! (no code taken).
 //!
 //! The crate has no `unsafe` code: the kernel gives it bus 0's
-//! configuration space for [`k10temp`] and reads [`coretemp`]'s registers
-//! on each CPU. Its tests run on the host, [`k10temp`]'s against a
+//! configuration space for [`k10temp`] and reads [`coretemp`]'s and
+//! [`energy`]'s registers on each CPU. Its tests run on the host, [`k10temp`]'s against a
 //! simulated root complex and data fabric.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 pub mod coretemp;
+pub mod energy;
 pub mod k10temp;

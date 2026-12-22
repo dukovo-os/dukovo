@@ -293,6 +293,10 @@ impl Cpu for Arch {
         sensors::core_sample()
     }
 
+    fn energy() -> Option<radix_sensors::energy::Counts> {
+        sensors::energy()
+    }
+
     fn core_kind() -> radix_hal::CoreKind {
         cpu::core_kind()
     }

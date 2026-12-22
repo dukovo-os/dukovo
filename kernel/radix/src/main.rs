@@ -64,6 +64,7 @@ mod debug_console;
 mod display;
 mod dmi;
 mod domains;
+mod energy;
 mod fs;
 mod gpio;
 mod hid;
@@ -357,6 +358,7 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     settings::init();
     acpi::thermal::start();
     hwmon::find();
+    energy::find();
     check_timers(online);
     if flags.value("tick") == Some("always") {
         info!("Timer: idle CPUs keep their tick (tick=always)");
