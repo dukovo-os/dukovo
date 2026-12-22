@@ -139,10 +139,7 @@ pub(super) fn start_anew(port: &Entry) {
 
 /// The functions at the other end of `port`'s link: device 0 of the bus
 /// below it, all its functions.
-fn far_end<'a>(
-    entries: &'a [EntryRef],
-    port: &Entry,
-) -> impl Iterator<Item = &'a Entry> + Clone {
+fn far_end<'a>(entries: &'a [EntryRef], port: &Entry) -> impl Iterator<Item = &'a Entry> + Clone {
     let segment = port.address().segment;
     let bus = port.below.map(|(first, _)| first);
     entries.iter().map(|entry| &**entry).filter(move |entry| {

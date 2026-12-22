@@ -776,9 +776,13 @@ fn add_named(
         if info.discard_sectors > 0 { ", TRIM" } else { "" },
         if info.rotational { "" } else { ", solid state" },
     );
-    if *LINKS_REST.lock() {
-        // One that came while the machine runs rests as the others do.
-        set_link_rests(&disk, true);
+    {
+        // One that came while the machine runs rests as the others do. A
+        // change of the setting that did not see it ends first.
+        let rest = LINKS_REST.lock();
+        if *rest {
+            set_link_rests(&disk, true);
+        }
     }
     let volume = Volume::new(disk, 0, info).ok_or("out of memory")?;
     let device: DeviceRef =
