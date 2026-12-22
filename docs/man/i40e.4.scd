@@ -20,7 +20,7 @@ were found, which *netd*(8) sets up by DHCP or as its settings say, and *ip*(8)
 shows. The kernel log names the port as it starts:
 
 ```
-Net: net2 is an Intel X710 SFP+ network card at 0000:5e:00.0, MAC 24:6e:96:00:00:01, 4095 receive and 511 transmit slots
+Net: net2 is an Intel X710 SFP+ network card at 0000:5e:00.0, MAC 24:6e:96:00:00:01, 4095 receive and 511 transmit slots, MSI-X, 8 receive queues
 ```
 
 A port has a receive queue with an interrupt of its own for each of up to eight

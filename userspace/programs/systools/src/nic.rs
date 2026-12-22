@@ -6,14 +6,14 @@
 //! rings, its offloads and its counts.
 //!
 //! It reads `/kernel/class/net`: Linux's `speed`, `duplex`, `carrier`,
-//! `address` and `statistics`, and Radix's `card` and `link`. `nic NAME`
-//! shows the link's settings as `ethtool NAME` does, `-i` the driver,
-//! `-g` the rings, `-k` the offloads, `-S` the counts and `-P` the MAC
-//! address, each in ethtool's words, so that what reads ethtool's output
-//! reads nic's. `nic` alone shows a line for each interface. The kernel
-//! uses none of a card's offloads, and its drivers take the link the card
-//! negotiates, so `-s` and `-K`, which change them on Linux, say so and
-//! change nothing.
+//! `address` and `statistics`, and Radix's `card`, `link`, `features` and
+//! `queues`. `nic NAME` shows the link's settings as `ethtool NAME` does,
+//! `-i` the driver, `-g` the rings, `-k` the offloads, `-S` the counts and
+//! `-P` the MAC address, each in ethtool's words, so that what reads
+//! ethtool's output reads nic's. `nic` alone shows a line for each
+//! interface. The kernel uses the offloads a card has, and its drivers
+//! take the link the card negotiates, so `-s` and `-K`, which change them
+//! on Linux, say so and change nothing.
 
 use std::fs;
 use std::io::{self, Write};
@@ -203,14 +203,26 @@ const FEATURES: [&str; 12] = [
     "receive-hashing",
 ];
 
-/// `-k`: the offloads, as `ethtool -k`. The kernel uses none of a card's
-/// and does none in software; the loopback link alone needs no
-/// checksums, as Linux's `lo` says.
+/// `-k`: the offloads, as `ethtool -k`: what the card does, as `features`
+/// says, and what the kernel does beside it for every interface but the
+/// loopback one, whose packets are never cut and need no checksums, as
+/// Linux's `lo` says (ADR 0674). A card with several receive queues
+/// spreads what it takes over them by a hash of its addresses (ADR 0675).
 fn features(interface: &Interface, out: &mut dyn Write) -> io::Result<()> {
+    let does = read(&interface.dir, "features").unwrap_or_default();
+    let card = |what: &str| does.lines().any(|line| line.strip_suffix(" card") == Some(what));
+    let loopback = matches!(interface.kind, Kind::Loopback);
+    let queues = read(&interface.dir, "queues").is_some_and(|queues| !queues.trim().is_empty());
     writeln!(out, "Features for {}:", interface.name)?;
     for feature in FEATURES {
-        let on = matches!(interface.kind, Kind::Loopback)
-            && matches!(feature, "rx-checksumming" | "tx-checksumming");
+        let on = match feature {
+            // The cards that make checksums check them too.
+            "rx-checksumming" | "tx-checksumming" => loopback || card("checksum-send"),
+            "tcp-segmentation-offload" => card("cut"),
+            "generic-segmentation-offload" | "generic-receive-offload" => !loopback,
+            "receive-hashing" => queues,
+            _ => false,
+        };
         writeln!(out, "{feature}: {} [fixed]", if on { "on" } else { "off" })?;
     }
     Ok(())
@@ -316,11 +328,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
                 ));
             }
             Arg::Short('K') => {
-                return Err(fail("-K: the offloads are fixed: the kernel uses none".into()));
+                return Err(fail("-K: the offloads are fixed: the kernel uses all it can".into()));
             }
             Arg::Long(name) if name == "features" || name == "offload" => {
                 return Err(fail(format!(
-                    "--{name}: the offloads are fixed: the kernel uses none"
+                    "--{name}: the offloads are fixed: the kernel uses all it can"
                 )));
             }
             Arg::Short('h') => {
@@ -374,7 +386,7 @@ Shows what a network card says of itself, as ethtool(8) does.
   NAME                     the link's speed and duplex, and whether it is up
   -i, --driver             its driver, model and PCI address
   -g, --show-ring          its rings: how many frames it holds each way
-  -k, --show-features      its offloads, which the kernel does not use
+  -k, --show-features      what the card, and the kernel, do for its packets
   -S, --statistics         what it sent and received
   -P, --show-permaddr      its MAC address
 ";
@@ -484,6 +496,36 @@ mod tests {
         let lines = shown(|out| summary(&all(&root).unwrap(), out).unwrap());
         assert_eq!(lines.lines().count(), 4, "{lines}");
         assert!(open(&root, "../etc").is_err() && open(&root, "eth9").is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_offloads_are_those_of_the_card_and_of_the_kernel() {
+        let root = root(
+            "offloads",
+            &[
+                ("net0", "link", "card\n"),
+                ("net0", "features", "checksum-send card\ncut card\nblink card\n"),
+                ("net0", "queues", "rx0 frames 7 dropped 0\nrx1 frames 9 dropped 0\n"),
+                ("net1", "link", "card\n"),
+                ("net1", "features", "checksum-send kernel\ncut kernel\n"),
+                ("net1", "queues", ""),
+                ("lo", "link", "loopback\n"),
+            ],
+        );
+        let on = |name: &str| {
+            let interface = open(&root, name).unwrap();
+            let text = shown(|out| features(&interface, out).unwrap());
+            assert_eq!(text.lines().count(), 1 + FEATURES.len(), "{text}");
+            let on = text.lines().filter_map(|line| line.strip_suffix(": on [fixed]"));
+            on.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let kernel = ["generic-segmentation-offload", "generic-receive-offload"];
+        assert_eq!(on("net1"), kernel);
+        let checksums = ["rx-checksumming", "tx-checksumming"];
+        assert_eq!(on("lo"), checksums);
+        let card = [&checksums[..], &["tcp-segmentation-offload"], &kernel, &["receive-hashing"]];
+        assert_eq!(on("net0"), card.concat());
         let _ = fs::remove_dir_all(root);
     }
 

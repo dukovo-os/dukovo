@@ -2126,10 +2126,11 @@ The PCI scan hands each virtio network card to its driver, which gives
 it a kernel thread, _net0_, _net1_ and on, up to eight cards. Each card
 has a TCP/IP stack of its own in the kernel, on smoltcp (ADR 0180). The
 driver copies each frame between the stack and slots of DMA memory that
-belong to the card, 256 for receiving and 256 for sending, and asks for
-no offloads (ADR 0181). The card's queues raise one MSI-X interrupt,
-which wakes the thread; the thread also wakes when the stack has a timer
-due, and every 10 ms otherwise.
+belong to the card, 256 for receiving and 256 for sending (ADR 0181), and
+lets the host make checksums and cut and join large packets if it can
+(ADR 0674). The card's queues raise one MSI-X interrupt, which wakes the
+thread; the thread also wakes when the stack has a timer due, and every
+10 ms otherwise.
 
 	Net: net0 is a virtio network card at 0000:00:03.0, MAC 52:54:00:12:34:56, 256 receive and 256 transmit slots, MSI-X vector 0x52
 	Net: net0 has the address 10.0.2.15/24, through the router 10.0.2.2

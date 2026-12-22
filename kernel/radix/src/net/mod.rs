@@ -2383,7 +2383,7 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
     let _ = write!(about.what, "{article} {} network card", about.model);
     let kind = if card.msix() { "MSI-X" } else { "MSI" };
     let _ = match (&lanes, interrupt) {
-        (Some(lanes), _) => write!(about.how, "MSI-X, {} lanes", lanes.count()),
+        (Some(lanes), _) => write!(about.how, "MSI-X, {} receive queues", lanes.count()),
         (None, Some(vector)) => write!(about.how, "{kind} vector {vector:#x}"),
         (None, None) => about.how.write_str("polled"),
     };
