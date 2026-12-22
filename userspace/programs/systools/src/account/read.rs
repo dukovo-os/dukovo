@@ -18,7 +18,7 @@
 //! managed, and by whom, is root's to read in the list, as whether it is
 //! disabled is, so that the list is the same for every person; one account
 //! shown says what authd tells the caller of its rules, null where it tells
-//! nothing.
+//! nothing, which is what a person reads of their own account too.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -70,14 +70,16 @@ pub(super) enum Managing {
     Managed(Vec<String>),
     /// It is a Standard or an administrator's account.
     Standard,
-    /// authd does not tell the caller: only root, the account and its
-    /// managers read its rules.
+    /// authd does not tell the caller: only root, the system's own
+    /// accounts and its managers read its rules.
     Unknown,
 }
 
-/// What authd says of whether `name` is managed: to root, the account and
-/// its managers, it is managed or refused as not managed (ACC-106); anyone
-/// else has one refusal for both, and learns nothing.
+/// What authd says of whether `name` is managed: to root, the system's own
+/// accounts and a manager whose pane is unlocked, it is managed or refused
+/// as not managed (ACC-106); anyone else, the account's person too, has one
+/// refusal for both, and learns nothing. A manager is not asked for a
+/// password here.
 pub(super) fn managing(name: &str) -> Managing {
     let request = Request::Rules { name: name.into(), change: None, password: None, ask: false };
     managing_in(ask(&request).ok())
@@ -580,14 +582,15 @@ mod tests {
     #[test]
     fn authd_s_answer_says_whether_an_account_is_managed() {
         let rules = r#"{"format":1,"account":"bob","managers":["alice","carol"],"preset":"light",
-            "installs":"allowed","places":["screen"],"hours":[],"more_until_ms":null,
+            "installs":"allowed","ai_actions":"allowed",
+            "places":["screen"],"hours":[],"more_until_ms":null,
             "allowed_until_ms":null,"next_start_ms":null,"frozen":false,"approved":[]}"#;
         let done = Some(Answer::Done(rules.into()));
         assert_eq!(managing_in(done), Managing::Managed(vec!["alice".into(), "carol".into()]));
         let not_managed = "bob is not managed: user set bob --managers NAME makes it managed \
                            (ACC-106)";
         assert_eq!(managing_in(Some(Answer::Refused(not_managed.into()))), Managing::Standard);
-        let not_yours = "only bob, its managers and root read its rules";
+        let not_yours = "only root and an account's managers read and change its rules";
         assert_eq!(managing_in(Some(Answer::Refused(not_yours.into()))), Managing::Unknown);
         assert_eq!(managing_in(Some(Answer::Done("not json".into()))), Managing::Unknown);
         assert_eq!(managing_in(None), Managing::Unknown);

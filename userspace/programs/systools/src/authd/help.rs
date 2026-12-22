@@ -331,6 +331,10 @@ impl Authd {
             | Request::HelpStart { .. }
             | Request::HelpAllowElevate { .. }
             | Request::Rules { change: Some(_), .. }
+            | Request::Rules { password: Some(_), .. }
+            | Request::Rules { ask: true, .. }
+            | Request::Asks { password: Some(_), .. }
+            | Request::Asks { ask: true, .. }
             | Request::AnswerAsk { .. } => HELP_NO_PASSWORDS,
             Request::Passwd { .. } => HELP_NO_PASSWORDS,
             Request::KeyringSet { .. }

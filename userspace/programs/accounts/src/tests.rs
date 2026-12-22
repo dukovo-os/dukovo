@@ -3,7 +3,7 @@
 
 use super::group::Members;
 use super::lifecycle::{Day, Expiry, LifecycleChange};
-use super::managed::{Installs, Places, RulesChange, Window};
+use super::managed::{AiActions, Installs, Places, RulesChange, Window};
 use super::request::{
     Answer, BlockedEntry, CONTINUE, Choice, HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted,
     INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Mode, PROMPT_SHOWN_MAX,
@@ -1510,6 +1510,7 @@ fn managed_requests() -> Vec<Request> {
     let change = RulesChange {
         installs: Some(Installs::Never),
         places: Some(Places::parse("screen ssh").unwrap()),
+        ai_actions: Some(AiActions::Ask),
         hours: Some(vec![
             Window::parse("mon-fri 07:00-20:00").unwrap(),
             Window::parse("sat,sun 08:00-21:30").unwrap(),
@@ -1563,7 +1564,27 @@ fn managed_requests() -> Vec<Request> {
             asks_for: Vec::new(),
             ..install_check()
         }),
-        Request::Asks,
+        Request::Asks { password: None, ask: false },
+        Request::Asks { password: None, ask: true },
+        Request::Asks { password: Some(b"s3cret".to_vec()), ask: false },
+        Request::Rules { name: "dana".into(), change: None, password: None, ask: true },
+        Request::Rules {
+            name: "dana".into(),
+            change: None,
+            password: Some(b"s3cret".to_vec()),
+            ask: false,
+        },
+        Request::Rules {
+            name: "dana".into(),
+            change: Some(RulesChange {
+                ai_actions: Some(AiActions::Never),
+                ..RulesChange::default()
+            }),
+            password: None,
+            ask: false,
+        },
+        Request::AiActions { number: 1002 },
+        Request::AskAiActions { number: 1002, client: "python3 export.py".into() },
         Request::AnswerAsk { id: 7, yes: true, password: None, ask: true },
         Request::AnswerAsk { id: 8, yes: false, password: Some(b"s3cret".to_vec()), ask: false },
     ]
@@ -1596,6 +1617,8 @@ fn managed_requests_are_written_as_their_man_page_shows() {
         Request::AnswerAsk { id: 7, yes: true, password: None, ask: false }.encode(),
         b"answer\x007\0yes\0none\0\0"
     );
+    assert_eq!(Request::Asks { password: None, ask: false }.encode(), b"asks\0");
+    assert_eq!(Request::AiActions { number: 1002 }.encode(), b"ai-actions\x001002\0");
 }
 
 #[test]
@@ -1606,6 +1629,11 @@ fn malformed_managed_requests_are_refused() {
         b"rules\0dana\0none\0\0installs\0ask\0installs\0never\0",
         // A rule that is no rule, a window across midnight, too many minutes.
         b"rules\0dana\0none\0\0installs\0sometimes\0",
+        b"rules\0dana\0none\0\0ai-actions\0sometimes\0",
+        b"asks\0none\0\0",
+        b"ai-actions\0dana\0",
+        b"ask-ai-actions\x001002\0\0",
+        b"ask-ai-actions\x001002\0cl\x1baw\0",
         b"rules\0dana\0none\0\0hours\0mon 20:00-07:00\0",
         b"rules\0dana\0none\0\0more\x00241\0",
         b"ask-time\x000\0",

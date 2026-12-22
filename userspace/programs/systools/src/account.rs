@@ -236,8 +236,9 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
                 user policy off\n       \
                 user rules [--json] [name]\n       \
                 user rules [--preset strict | balanced | light] [--installs allowed | ask | never]\n                \
-                           [--places screen,ssh,shares] [--hours WINDOW]... [--no-hours]\n                \
-                           [--more MINUTES] name\n       \
+                           [--ai-actions allowed | ask | never] [--places screen,ssh,shares]\n                \
+                           [--hours WINDOW]... [--no-hours] [--more MINUTES] name\n       \
+                user rules name ai-actions allowed | ask | never\n       \
                 user picture name file\n       \
                 user picture name --remove\n       \
                 user ask time MINUTES\n       \

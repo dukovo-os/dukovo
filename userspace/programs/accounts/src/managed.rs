@@ -7,9 +7,10 @@
 //! A managed account is a Standard account with one to [`MANAGERS_MAX`]
 //! managers, who set its rules and answer its asks. Its rules here are
 //! those enforced now: what it may install ([`Installs`]), where it signs
-//! in ([`Places`]) and when ([`Window`]). A preset ([`Preset`]) is a way
-//! to fill them, named for what a person needs, never for an age: Dukovo
-//! asks for, estimates and keeps no age (ADR 0126).
+//! in ([`Places`]) and when ([`Window`]); and whether an AI client may act
+//! for its person ([`AiActions`]). A preset ([`Preset`]) is a way to fill
+//! them, named for what a person needs, never for an age: Dukovo asks for,
+//! estimates and keeps no age (ADR 0126).
 //!
 //! authd's file of these rules, and what it does at their limits, are in
 //! authd(8); `user rules` shows and changes them.
@@ -52,6 +53,38 @@ impl Installs {
             Installs::Allowed => "allowed",
             Installs::Ask => "ask",
             Installs::Never => "never",
+        }
+    }
+}
+
+/// Whether an AI client may take actions on a person's behalf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiActions {
+    /// The person decides, as on an account with no managers.
+    Allowed,
+    /// A manager is asked first. What a managed account has with no rule.
+    Ask,
+    /// None.
+    Never,
+}
+
+impl AiActions {
+    /// The rule named `word`.
+    pub fn parse(word: &str) -> Option<AiActions> {
+        match word {
+            "allowed" => Some(AiActions::Allowed),
+            "ask" => Some(AiActions::Ask),
+            "never" => Some(AiActions::Never),
+            _ => None,
+        }
+    }
+
+    /// Its name.
+    pub fn word(self) -> &'static str {
+        match self {
+            AiActions::Allowed => "allowed",
+            AiActions::Ask => "ask",
+            AiActions::Never => "never",
         }
     }
 }
@@ -306,6 +339,8 @@ pub struct RulesChange {
     pub hours: Option<Vec<Window>>,
     /// Minutes more from now, past its hours; 0 ends what was given.
     pub more: Option<u32>,
+    /// Whether an AI client may act for its person.
+    pub ai_actions: Option<AiActions>,
 }
 
 impl RulesChange {
@@ -348,28 +383,38 @@ impl Preset {
     /// Its rules, as one change that sets each.
     pub fn rules(self) -> RulesChange {
         let every_day = Window { days: [true; 7], from: 7 * 60, to: 20 * 60 };
-        let (installs, places, hours) = match self {
-            Preset::Strict => (Installs::Ask, Places::DEFAULT, vec![every_day]),
-            Preset::Balanced => (Installs::Ask, Places::DEFAULT, Vec::new()),
-            Preset::Light => {
-                (Installs::Allowed, Places(Place::Screen.bit() | Place::Ssh.bit()), Vec::new())
-            }
+        let (installs, places, hours, ai_actions) = match self {
+            Preset::Strict => (Installs::Ask, Places::DEFAULT, vec![every_day], AiActions::Never),
+            Preset::Balanced => (Installs::Ask, Places::DEFAULT, Vec::new(), AiActions::Ask),
+            Preset::Light => (
+                Installs::Allowed,
+                Places(Place::Screen.bit() | Place::Ssh.bit()),
+                Vec::new(),
+                AiActions::Allowed,
+            ),
         };
         RulesChange {
             installs: Some(installs),
             places: Some(places),
             hours: Some(hours),
             more: None,
+            ai_actions: Some(ai_actions),
         }
     }
 
     /// The preset whose rules these are, if any.
-    pub fn of(installs: Installs, places: Places, hours: &[Window]) -> Option<Preset> {
+    pub fn of(
+        installs: Installs,
+        places: Places,
+        hours: &[Window],
+        ai_actions: AiActions,
+    ) -> Option<Preset> {
         Preset::ALL.into_iter().find(|preset| {
             let rules = preset.rules();
             rules.installs == Some(installs)
                 && rules.places == Some(places)
                 && rules.hours.as_deref() == Some(hours)
+                && rules.ai_actions == Some(ai_actions)
         })
     }
 }
@@ -446,6 +491,14 @@ mod tests {
     }
 
     #[test]
+    fn ai_actions_reads_back_its_three_words() {
+        for rule in [AiActions::Allowed, AiActions::Ask, AiActions::Never] {
+            assert_eq!(AiActions::parse(rule.word()), Some(rule));
+        }
+        assert_eq!(AiActions::parse("sometimes"), None);
+    }
+
+    #[test]
     fn presets_are_found_from_their_rules() {
         for preset in Preset::ALL {
             let rules = preset.rules();
@@ -453,9 +506,12 @@ mod tests {
                 rules.installs.unwrap(),
                 rules.places.unwrap(),
                 rules.hours.as_deref().unwrap(),
+                rules.ai_actions.unwrap(),
             );
             assert_eq!(found, Some(preset));
         }
-        assert_eq!(Preset::of(Installs::Never, Places::DEFAULT, &[]), None);
+        let of = |installs, ai| Preset::of(installs, Places::DEFAULT, &[], ai);
+        assert_eq!(of(Installs::Never, AiActions::Ask), None);
+        assert_eq!(of(Installs::Ask, AiActions::Allowed), None);
     }
 }

@@ -584,10 +584,8 @@ fn managed_check(uid: u32, wanted: &Wanted<'_>) -> Result<(), String> {
     match answer {
         Said::Done(text) if text == request::INSTALL_ALLOWED => Ok(()),
         Said::Done(text) => match request::asked(&text) {
-            Some(id) => Err(format!(
-                "{MANAGER_WAITS}ask {id} is with your managers, and once one says yes, install it \
-                 again"
-            )),
+            // Its number is for those who answer: the person reads no ask.
+            Some(_) => Err(format!("{MANAGER_WAITS}Sent. Once it is allowed, install it again.")),
             None => Err(format!("not installed: authd said {text}")),
         },
         Said::Refused(why) => Err(format!("not installed: {why}")),

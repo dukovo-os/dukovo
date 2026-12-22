@@ -10,8 +10,10 @@
 //! keeps the last 64 in memory and sends each to the programs that
 //! follow them: consoled(8) shows it on the console's bottom line, and a
 //! desktop shows those of its person and of the system as banners
-//! (ADR 0845). `notify-send` sends one, and `notifications` lists or
-//! follows them. Nothing of a notification is written to the disk or to
+//! (ADR 0845). One that root addresses to some accounts goes to them and
+//! to root alone, as authd(8) does with what tells that an account is
+//! managed (ADR 1110). `notify-send` sends one, and `notifications` lists
+//! or follows them. Nothing of a notification is written to the disk or to
 //! the log.
 //!
 //! notifyd answers on one thread: each connection sends one request and
@@ -19,6 +21,7 @@
 //! does not read in time ends its connection, so no program can hold
 //! notifyd up.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
@@ -120,6 +123,10 @@ pub struct Request {
     /// shown (ADR 0263).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// send: the accounts, by number, that alone are shown it, besides
+    /// root; everyone when empty. Root's to set.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<u32>,
     /// list: the newest this many of those kept; all if not given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
@@ -162,9 +169,23 @@ pub struct Notification {
     /// The terminal the sender said it runs on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// The accounts it is addressed to; everyone when empty. A reader is
+    /// not told who else has it.
+    #[serde(skip)]
+    pub to: Vec<u32>,
 }
 
 impl Notification {
+    /// It as the account `reader` is sent it, if it is. One addressed to
+    /// the reader says it is theirs, so that their desktop shows it.
+    pub fn for_reader(&self, reader: Option<u32>) -> Option<Cow<'_, Notification>> {
+        if self.to.is_empty() || reader == Some(0) {
+            return Some(Cow::Borrowed(self));
+        }
+        let reader = reader.filter(|reader| self.to.contains(reader))?;
+        Some(Cow::Owned(Notification { user: Some(reader), ..self.clone() }))
+    }
+
     /// Who sent it, for showing: the program's name, then the name it
     /// said it goes by if that is another.
     pub fn from(&self) -> String {
@@ -233,6 +254,9 @@ pub fn notification(
         (_, None) => SECONDS_DEFAULT,
         (_, Some(seconds)) => seconds.min(SECONDS_MAX),
     };
+    if !request.to.is_empty() && sender.user != Some(0) {
+        return Err("only root addresses a notification to accounts".into());
+    }
     let app = request.app.as_deref().map(|app| clean(app, 64, false)).filter(|a| !a.is_empty());
     Ok(Notification {
         id,
@@ -251,6 +275,7 @@ pub fn notification(
             .as_deref()
             .map(|t| clean(t, 32, false))
             .filter(|t| !t.is_empty()),
+        to: request.to.clone(),
     })
 }
 
@@ -445,9 +470,12 @@ impl Notifyd {
             "send" => self.send(i, &request, now),
             "list" => {
                 let client = &mut self.clients[i];
-                let skip = request.count.map_or(0, |n| self.kept.len().saturating_sub(n));
-                for notification in self.kept.iter().skip(skip) {
-                    client.queue(notification, now);
+                let reader = client.sender.user;
+                let theirs = self.kept.iter().filter_map(|n| n.for_reader(reader)).count();
+                let skip = request.count.map_or(0, |n| theirs.saturating_sub(n));
+                for notification in self.kept.iter().filter_map(|n| n.for_reader(reader)).skip(skip)
+                {
+                    client.queue(&*notification, now);
                 }
                 // A follower waits as long as it likes, but must keep up.
                 client.following = request.follow;
@@ -485,8 +513,10 @@ impl Notifyd {
         client.closing = true;
         client.flush();
         for client in self.clients.iter_mut().filter(|c| c.following && !c.done) {
-            client.queue(&notification, now);
-            client.flush();
+            if let Some(theirs) = notification.for_reader(client.sender.user) {
+                client.queue(&*theirs, now);
+                client.flush();
+            }
         }
         if self.kept.len() == KEPT {
             self.kept.pop_front();
@@ -631,7 +661,20 @@ pub fn ask(
 ///
 /// If notifyd is not running, or does not take it.
 pub fn send(app: &str, title: &str, body: &str, urgency: Urgency) -> Result<(), Fail> {
+    send_to(app, title, body, urgency, &[])
+}
+
+/// As [`send`], to the accounts numbered `to` alone when there are some,
+/// which is root's to ask.
+pub fn send_to(
+    app: &str,
+    title: &str,
+    body: &str,
+    urgency: Urgency,
+    to: &[u32],
+) -> Result<(), Fail> {
     let request = Request {
+        to: to.to_vec(),
         ask: "send".into(),
         title: title.into(),
         body: body.into(),
@@ -882,11 +925,42 @@ mod tests {
             seconds: 0,
             timed: false,
             terminal: None,
+            to: Vec::new(),
         };
         assert_eq!(
             show(&notification),
             "2026-10-30 23:40:01  notify-send [critical]: Disk full\n    /volumes/usb\n    is full\n"
         );
+    }
+
+    #[test]
+    fn one_addressed_to_accounts_goes_to_them_and_root_alone() {
+        let root = Sender { process: 3, name: "authd".into(), user: Some(0) };
+        let request = Request {
+            ask: "send".into(),
+            title: "Time is up for sam".into(),
+            to: vec![1001, 1000],
+            ..Request::default()
+        };
+        let sent = notification(&request, 1, "t".into(), &root).unwrap();
+        // Root's readers have it as it came.
+        assert_eq!(sent.for_reader(Some(0)).unwrap().user, Some(0));
+        for reader in [1000, 1001] {
+            let theirs = sent.for_reader(Some(reader)).unwrap();
+            assert_eq!(theirs.user, Some(reader));
+            let line = serde_json::to_string(&*theirs).unwrap();
+            assert!(!line.contains(r#""to""#), "{line}");
+        }
+        // Another person, a service and a reader the kernel says nothing of.
+        for reader in [Some(1002), Some(100), None] {
+            assert_eq!(sent.for_reader(reader), None, "{reader:?}");
+        }
+        // A person's program addresses nothing.
+        assert!(notification(&request, 2, "t".into(), &sender(57, "claw")).is_err());
+        // With no one named, everyone has it.
+        let request = Request { to: Vec::new(), ..request };
+        let open = notification(&request, 3, "t".into(), &root).unwrap();
+        assert!(open.for_reader(Some(1002)).is_some());
     }
 
     #[test]

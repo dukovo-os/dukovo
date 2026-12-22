@@ -1612,22 +1612,43 @@ A managed account (ADR 1110) is a Standard account with one to eight
 managers and rules, which authd keeps in _/system/state/authd/managed_;
 *user*(8) says what they are. These requests read and change them:
 
-*rules* _name_
+No app and no AI client learns whether an account has managers: the rules
+and the asks are told to root, to the system's own accounts (numbers 100
+to 999, as *admind*(8), *sessiond*(8) and *notifyd*(8) are) and to a
+manager who gives their password. Anyone else, the account's own person
+too, has one refusal for each request, the same on every account.
+
+*rules* _name_ [*password*|*ask* _password_]
 	The account's rules, as JSON (*user rules --json*). Root, the
-	account and its managers may ask.
+	system's own accounts and the account's managers may ask. A manager
+	who is not root gives their password, or *ask* lets the console's
+	prompt ask for it, unless their pane typed it in the last 15 minutes,
+	as for *unlock*; the _password_ field is empty after *ask*. Answers
+	*ok password* when one is needed.
 
 *rules* _name_ *password*|*ask*|*none* _password_ _key_ _value_...
-	Changes them: _key_ is *installs*, *places*, *hours* (windows with
-	*;* between them, or empty for any time) or *more* (minutes).
-	Root and the account's managers may; a manager who is not root
-	gives their password, or *ask* lets the console's prompt ask for
-	it, unless their pane typed it in the last 15 minutes, as for
-	*unlock*; the _password_ field is empty but after *password*.
-	Answers *ok password* when one is needed.
+	Changes them: _key_ is *installs*, *ai-actions*, *places*, *hours*
+	(windows with *;* between them, or empty for any time) or *more*
+	(minutes). Root and the account's managers may, a manager with their
+	password as above; the _password_ field is empty but after
+	*password*.
+
+*ai-actions* _number_
+	The *ai-actions* rule of the person _number_: *ok allowed*, *ok ask*
+	or *ok never*. A person with managers and no such rule has *ask*; one
+	with no managers, and a number of no account, has *allowed*. Root and
+	the system's own accounts may ask.
 
 *ask-time* _minutes_
-	Asks the managers of the account that asks for more time (ADR 1111):
-	*ok asked* _N_.
+	Asks the managers of the account that asks for more time (ADR 1111).
+	The answer is *ok sent* on every account, whether or not there was
+	an ask to file; why one was not filed is in the log.
+
+*ask-ai-actions* _number_ _client_
+	Files an ask for a manager's yes to the AI client _client_ acting for
+	the person _number_: *ok asked* _N_ where their rule is to ask, and
+	otherwise *ok* and the rule's word. Root and the system's own
+	accounts may ask.
 
 *install-check* _number_ *first*|*update* _id_ _key_ _name_ _version_ _publisher_ _asks-for_
 	Whether the person _number_ may install the bundle for themselves,
@@ -1635,12 +1656,15 @@ managers and rules, which authd keeps in _/system/state/authd/managed_;
 	after it filed an ask for their managers, or *no* _why_. Only root
 	may.
 
-*asks*
-	The asks the one who asks may see, as JSON (*user asks --json*).
+*asks* [*password*|*ask* _password_]
+	The asks, as JSON (*user asks --json*): every one for root and the
+	system's own accounts, and those of the accounts they manage for a
+	manager, with their password as for *rules*.
 
 *answer* _id_ *yes*|*no* *password*|*ask*|*none* _password_
 	Answers an ask: root, or a manager of the account that asked, with
-	their password as for *rules*.
+	their password as for *rules*. Anyone else has one refusal, whether
+	or not there is such an ask.
 
 A managed person signs in where their rules allow and within their
 hours, at a console, in the desktop, over SSH and to the shared folders:

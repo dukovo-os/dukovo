@@ -7,7 +7,8 @@
 //! [`MANAGED`] has a line for each fact, `NUMBER KEY VALUE`, as the jobs
 //! file has: an account is managed while a `manager` line names a manager
 //! for its number, and a rule it has no line for has its default
-//! ([`Installs::Ask`], [`Places::DEFAULT`], any hour). Numbers are never
+//! ([`Installs::Ask`], [`Places::DEFAULT`], any hour,
+//! [`AiActions::Ask`]), which are the balanced ones. Numbers are never
 //! given again (ADR 0220), so a rename keeps the lines and nothing else
 //! can take them. A key is never given a new meaning: a later rule is a
 //! new key, and a line whose key this does not know is kept as it is when
@@ -23,7 +24,7 @@
 
 use std::fmt::Write as _;
 
-use accounts::managed::{Installs, Places, RulesChange, Window, windows_text};
+use accounts::managed::{AiActions, Installs, Places, Preset, RulesChange, Window, windows_text};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -48,6 +49,8 @@ pub(super) enum Fact {
     Manager(u32),
     /// What it may install.
     Installs(Installs),
+    /// Whether an AI client may act for its person.
+    AiActions(AiActions),
     /// Where it signs in.
     Places(Places),
     /// One of its sign-in windows.
@@ -67,6 +70,7 @@ impl Fact {
         Some(match key {
             "manager" => Fact::Manager(value.parse().ok()?),
             "installs" => Fact::Installs(Installs::parse(value)?),
+            "ai-actions" => Fact::AiActions(AiActions::parse(value)?),
             "places" => Fact::Places(Places::parse(value).ok()?),
             "hours" => Fact::Hours(Window::parse(value).ok()?),
             "more-until" => Fact::MoreUntil(value.parse().ok()?),
@@ -82,6 +86,7 @@ impl Fact {
         match self {
             Fact::Manager(_) => "manager",
             Fact::Installs(_) => "installs",
+            Fact::AiActions(_) => "ai-actions",
             Fact::Places(_) => "places",
             Fact::Hours(_) => "hours",
             Fact::MoreUntil(_) => "more-until",
@@ -94,6 +99,7 @@ impl Fact {
         match self {
             Fact::Manager(number) => number.to_string(),
             Fact::Installs(installs) => installs.word().into(),
+            Fact::AiActions(ai_actions) => ai_actions.word().into(),
             Fact::Places(places) => places.to_string(),
             Fact::Hours(window) => window.to_string(),
             Fact::MoreUntil(until) => until.to_string(),
@@ -133,6 +139,8 @@ pub(super) struct Rules {
     pub managers: Vec<u32>,
     /// What it may install.
     pub installs: Installs,
+    /// Whether an AI client may act for its person.
+    pub ai_actions: AiActions,
     /// Where it signs in.
     pub places: Places,
     /// When it signs in: any time when there are none.
@@ -238,6 +246,7 @@ impl Managed {
         let mut rules = Rules {
             managers: Vec::new(),
             installs: Installs::Ask,
+            ai_actions: AiActions::Ask,
             places: Places::DEFAULT,
             hours: Vec::new(),
             more_until: None,
@@ -248,6 +257,7 @@ impl Managed {
             match fact {
                 Fact::Manager(manager) => rules.managers.push(*manager),
                 Fact::Installs(installs) => rules.installs = *installs,
+                Fact::AiActions(ai_actions) => rules.ai_actions = *ai_actions,
                 Fact::Places(places) => rules.places = *places,
                 Fact::Hours(window) => rules.hours.push(*window),
                 Fact::MoreUntil(until) => rules.more_until = Some(*until),
@@ -328,6 +338,14 @@ impl Managed {
             self.add(number, Fact::Installs(installs));
             changed.push(format!("installs {} -> {}", before.installs.word(), installs.word()));
         }
+        if let Some(ai_actions) = change.ai_actions
+            && ai_actions != before.ai_actions
+        {
+            self.drop_facts(number, |fact| matches!(fact, Fact::AiActions(_)));
+            self.add(number, Fact::AiActions(ai_actions));
+            let (was, is) = (before.ai_actions.word(), ai_actions.word());
+            changed.push(format!("ai-actions {was} -> {is}"));
+        }
         if let Some(places) = change.places
             && places != before.places
         {
@@ -404,8 +422,16 @@ impl Managed {
 }
 
 /// The keys this reads: a line of one of them that cannot be read is said.
-const KNOWN: [&str; 7] =
-    ["manager", "installs", "places", "hours", "more-until", "approved", "approved-version"];
+const KNOWN: [&str; 8] = [
+    "manager",
+    "installs",
+    "ai-actions",
+    "places",
+    "hours",
+    "more-until",
+    "approved",
+    "approved-version",
+];
 
 /// A line's number, key and value, when it has them.
 fn split(line: &str) -> Option<(u32, &str, &str)> {
@@ -532,6 +558,7 @@ mod tests {
             places: Some(Places::parse("screen ssh").unwrap()),
             hours: Some(Vec::new()),
             more: None,
+            ai_actions: None,
         };
         let said = managed.change(1002, &change);
         assert_eq!(
@@ -584,6 +611,32 @@ mod tests {
         assert_eq!(managed.text(), "");
         managed.set_managers(1002, &[1000]);
         assert_eq!(managed.text(), format!("{HEADER}\n1002 manager 1000\n"));
+    }
+
+    #[test]
+    fn the_ai_actions_rule_is_read_and_written_and_is_to_ask_without_a_line() {
+        let mut managed = Managed::parse("1002 manager 1000\n");
+        assert_eq!(managed.rules(1002).unwrap().ai_actions, AiActions::Ask);
+        let never = RulesChange { ai_actions: Some(AiActions::Never), ..RulesChange::default() };
+        assert_eq!(managed.change(1002, &never), ["ai-actions ask -> never"]);
+        assert_eq!(managed.rules(1002).unwrap().ai_actions, AiActions::Never);
+        assert!(managed.text().contains("1002 ai-actions never\n"), "{}", managed.text());
+        assert!(managed.change(1002, &never).is_empty());
+        // A change of managers leaves the rule as it is.
+        managed.set_managers(1002, &[1001]);
+        assert_eq!(managed.rules(1002).unwrap().ai_actions, AiActions::Never);
+    }
+
+    #[test]
+    fn a_value_of_ai_actions_it_does_not_know_is_kept_as_it_is() {
+        let file = "# Kept.\n1002 manager 1000\n1002 ai-actions later-word\n";
+        let mut managed = Managed::parse(file);
+        assert_eq!(managed.rules(1002).unwrap().ai_actions, AiActions::Ask);
+        assert_eq!(managed.text(), file);
+        let allowed = Some(AiActions::Allowed);
+        managed.change(1002, &RulesChange { ai_actions: allowed, ..RulesChange::default() });
+        assert!(managed.text().contains("1002 ai-actions later-word\n"));
+        assert_eq!(managed.rules(1002).unwrap().ai_actions, AiActions::Allowed);
     }
 
     #[test]

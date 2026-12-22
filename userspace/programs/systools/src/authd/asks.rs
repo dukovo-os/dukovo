@@ -57,6 +57,13 @@ pub(super) enum What {
         /// The bundle, as bundled said it.
         install: Install,
     },
+    /// A manager's yes to an AI client acting for the person. A yes only
+    /// marks the ask.
+    #[serde(rename = "ai-actions")]
+    AiActions {
+        /// The client's name, as the system account that asked said it.
+        client: String,
+    },
     /// More minutes past the person's hours.
     Time {
         /// How many.
@@ -291,6 +298,7 @@ fn same_subject(a: &What, b: &What) -> bool {
             a.id == b.id && a.key == b.key && a.version == b.version
         }
         (What::Time { .. }, What::Time { .. }) => true,
+        (What::AiActions { client: a }, What::AiActions { client: b }) => a == b,
         _ => false,
     }
 }
@@ -322,6 +330,18 @@ mod tests {
         assert!(text.starts_with("next 3\n"));
         assert!(text.contains(r#""kind":"install","install":{"id":"org.example.meander""#));
         assert!(text.contains(r#""kind":"time","minutes":30"#));
+        assert_eq!(Asks::parse(&text), asks);
+    }
+
+    #[test]
+    fn an_ask_for_a_client_is_one_for_each_name_and_reads_back() {
+        let client = |name: &str| What::AiActions { client: name.into() };
+        let mut asks = Asks::default();
+        let first = asks.file(1002, client("claw"), 100).unwrap();
+        assert_eq!(asks.file(1002, client("claw"), 110).unwrap(), first);
+        assert_ne!(asks.file(1002, client("other"), 120).unwrap(), first);
+        let text = asks.text();
+        assert!(text.contains(r#""kind":"ai-actions","client":"claw""#), "{text}");
         assert_eq!(Asks::parse(&text), asks);
     }
 

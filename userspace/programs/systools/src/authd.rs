@@ -833,6 +833,9 @@ impl Authd {
             }
             Request::Elevate { password: Some(_), .. }
             | Request::Unlock { password: Some(_), .. }
+            | Request::Rules { password: Some(_), .. }
+            | Request::Asks { password: Some(_), .. }
+            | Request::AnswerAsk { password: Some(_), .. }
             | Request::KeyringUnlock { .. } => Some((util::user_name(peer.user), peer.source())),
             // A PC's tries are counted for its address, whatever smbd's
             // connection says, and an SSH client's for its own.
@@ -1131,7 +1134,13 @@ impl Authd {
                 }
                 Request::AskTime { minutes } => (managing::ask_time(&files, *minutes, peer), now),
                 Request::InstallCheck(check) => (managing::install_check(&files, check, peer), now),
-                Request::Asks => (managing::asks(&files, peer), now),
+                Request::Asks { password, ask } => {
+                    self.asks(&files, password.as_deref(), *ask, peer, now)
+                }
+                Request::AiActions { number } => (managing::ai_actions(*number, peer), now),
+                Request::AskAiActions { number, client } => {
+                    (managing::ask_ai_actions(&files, *number, client, peer), now)
+                }
                 Request::AnswerAsk { id, yes, password, ask } => {
                     self.answer_ask(&files, *id, *yes, password.as_deref(), *ask, peer, now)
                 }
@@ -1358,6 +1367,7 @@ impl Authd {
                 if let Request::Elevate { password, ask, .. }
                 | Request::Unlock { password, ask }
                 | Request::Rules { password, ask, .. }
+                | Request::Asks { password, ask }
                 | Request::AnswerAsk { password, ask, .. } = &mut request
                 {
                     *password = Some(typed.clone());

@@ -96,8 +96,8 @@ them from there, keeping the version each update replaced to go back to
 The person of a managed account (*user*(8)) installs for themselves what
 their managers allow. Where the rule is to ask, the first install of an
 app, and an update that asks for more than the version before, stop
-with *waits for a manager's yes* and the number of the ask that went to
-their managers; once one says yes, the install works (ADR 1113).
+with *waits for a manager's yes* as the ask goes to their managers; once
+one says yes, the install works (ADR 1113).
 
 A signed bundle has _files.sha256_, the SHA-256 of each of its other
 files as *sha256sum*(1) writes them, and _signature_, minisign's Ed25519
