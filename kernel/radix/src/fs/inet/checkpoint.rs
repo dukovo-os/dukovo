@@ -482,7 +482,7 @@ fn repaired_part(
 ) -> Result<Part, Status> {
     let (leases, memory) = memory::lend_tcp().ok_or(status(Kernel::NoMemory))?;
     let mut socket = tcp_socket(memory);
-    options.apply(&mut socket, true);
+    options.apply(&mut socket, &interface, true);
     let mut stack = interface.stack.lock();
     let handle = match interface.add_socket(&mut stack, socket) {
         Ok(handle) => handle,

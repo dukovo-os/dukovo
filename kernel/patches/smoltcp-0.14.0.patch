@@ -203,7 +203,11 @@ calls that pass octets straight across wake the receiving end's receive
 waker and, when a read tells the window across, the sending end's send
 waker, as a segment carrying them would; and `wake` on the TCP, UDP and
 ICMP sockets wakes both, for a change to the interface that no socket
-sees.
+sees. A segment that opens a window that was shut wakes the send
+waker too, not only one that acknowledges octets: a sender that passes
+its octets across waits for room with none of its own unacknowledged,
+and slept on when the window came to it in a segment, as it does while a
+capture watches the interface.
 
 An interface sending what its sockets hold passes over a socket that
 certainly has nothing to send before it works out anything else for it:
@@ -5291,3 +5295,18 @@ To be offered upstream.
 +        assert!(!fresh.timestamp_enabled());
 +    }
  }
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -2871,6 +2871,12 @@
+         };
+         let new_remote_win_len = (repr.window_len as usize) << (scale as usize);
+         let is_window_update = new_remote_win_len != self.remote_win_len;
++        // A task that passes octets across waits for the window to open, with
++        // none of its own to be acknowledged.
++        #[cfg(feature = "async")]
++        if self.remote_win_len == 0 && is_window_update {
++            self.tx_waker.wake();
++        }
+         self.remote_win_len = new_remote_win_len;
+ 
+         self.congestion_controller

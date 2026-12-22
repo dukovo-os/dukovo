@@ -144,8 +144,8 @@ const KEEP_COUNT: u8 = 9;
 const KEEP_SECS_MAX: u64 = 32_767;
 const KEEP_COUNT_MAX: u64 = 127;
 /// How long a connection may wait to acknowledge what came, for an
-/// answer to carry the acknowledgement, unless TCP_QUICKACK is set:
-/// smoltcp's default.
+/// answer to carry the acknowledgement, unless TCP_QUICKACK is set or it
+/// is on a loopback link: smoltcp's default.
 const ACK_DELAY_MS: u64 = 10;
 /// The linger option's value for SO_LINGER's 0 seconds: its close resets
 /// the connection (ADR 0496).
@@ -610,12 +610,18 @@ impl Options {
         socket.set_multicast_hop_limit(Some(self.multicast_hops.max(1)));
     }
 
-    /// Sets what they say on `socket`, a stream socket's connection.
-    fn apply(&self, socket: &mut tcp::Socket<'static>, connected: bool) {
+    /// Sets what they say on `socket`, a stream socket's connection, of
+    /// `interface`'s stack.
+    fn apply(&self, socket: &mut tcp::Socket<'static>, interface: &Interface, connected: bool) {
         socket.set_nagle_enabled(!self.no_delay);
         socket.set_hop_limit(Some(self.time_to_live));
-        let delay = (!self.quick_ack).then(|| Duration::from_millis(ACK_DELAY_MS));
-        socket.set_ack_delay(delay);
+        // On a loopback link an ACK goes in the poll that delivers what it
+        // answers, and saves nothing by waiting. One that waited held up a
+        // sender whose next packet was not of the longest, which there is
+        // as long as a window, so that nearly none is: Nagle's algorithm
+        // sends one only once all before it is acknowledged (ADR 0186).
+        let waits = !self.quick_ack && !interface.polled_here();
+        socket.set_ack_delay(waits.then(|| Duration::from_millis(ACK_DELAY_MS)));
         // Probes that go unanswered reset the connection after their count,
         // as on Linux; the wait for an answer to data is the timeout's.
         if self.keep_alive {
@@ -1033,7 +1039,7 @@ impl State {
         let interface = &way.interface;
         let (leases, tcp_memory) = memory::lend_tcp().ok_or(status(Kernel::NoMemory))?;
         let mut socket = tcp_socket(tcp_memory);
-        self.options.apply(&mut socket, false);
+        self.options.apply(&mut socket, interface, false);
         let mut stack = interface.stack.lock();
         let handle = match interface.add_socket(&mut stack, socket) {
             Ok(handle) => handle,
@@ -1172,7 +1178,7 @@ impl State {
                 Err(failure)
             }
             _ => {
-                self.options.apply(socket, true);
+                self.options.apply(socket, &part.interface, true);
                 if self.shown.is_none()
                     && let Some(local) = socket.local_endpoint()
                 {
@@ -1734,7 +1740,7 @@ impl InetSocket {
                 let mut stack = part.interface.stack.lock();
                 let socket = stack.socket_mut::<tcp::Socket<'static>>(part.handle);
                 let ends = socket.map(|socket| {
-                    state.options.apply(socket, true);
+                    state.options.apply(socket, &part.interface, true);
                     (socket.local_endpoint(), socket.remote_endpoint())
                 });
                 ends.unwrap_or((None, None))
@@ -2470,7 +2476,7 @@ impl InetSocket {
                 if let Some(socket) =
                     part.interface.stack.lock().socket_mut::<tcp::Socket<'static>>(part.handle)
                 {
-                    options.apply(socket, true);
+                    options.apply(socket, &part.interface, true);
                 }
                 part.interface.kick();
             }
@@ -2920,7 +2926,7 @@ impl ListenPool {
         let mut socket = tcp_socket(tcp_memory);
         // Its handshake has a minute, as a connection being made has:
         // `accept` gives it the connected socket's timeout.
-        options.apply(&mut socket, false);
+        options.apply(&mut socket, &self.interface, false);
         socket.set_listen_version(version);
         if socket.listen(IpListenEndpoint { addr: address, port }).is_err() {
             memory::give_back_tcp(leases, socket);

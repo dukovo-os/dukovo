@@ -17,7 +17,8 @@
 // data, IPV6_V6ONLY, and an IPv4 client reaching a socket bound to ::
 // as ::ffff:127.0.0.1. All zeros as a destination, for TCP and UDP, a
 // connected UDP socket's name, and the reset of a connection closed with
-// bytes unread or receiving after its close (ADR 0355). And
+// bytes unread or receiving after its close (ADR 0355), and one that goes
+// on one way at full speed once an end finished sending. And
 // the interfaces' names and numbers (if_nametoindex, if_indextoname,
 // if_nameindex) and SO_BINDTODEVICE, of lo, the only interface this boot
 // has; the interfaces boot test binds to a card. And
@@ -1151,6 +1152,36 @@ static void waiting_for_reset(int fd) {
 	CHECK_ERROR(getpeername(fd, (struct sockaddr *)&peer, &len), ENOTCONN);
 }
 
+// Once one end has finished sending, what the other sends goes in packets
+// (ADR 0186). A piece sent right after another, short of the longest
+// packet, goes once the first is acknowledged, which the end that reads
+// does at once: were it to wait for an answer to carry the ACK, 10 ms,
+// each round would take as long.
+static void half_closed_in_pieces(void) {
+	enum { ROUNDS = 300, PIECE = 10000 };
+	static char piece[PIECE], got[2 * PIECE];
+	int server = listener();
+	int client = connected(port_of(server));
+	int accepted = accept(server, NULL, NULL);
+	CHECK(accepted >= 0);
+	CHECK(shutdown(client, SHUT_WR) == 0);
+	CHECK(recv(accepted, got, sizeof(got), 0) == 0);
+	long long start = check_now_ns();
+	for(int round = 0; round < ROUNDS; round++) {
+		memset(piece, round, sizeof(piece));
+		CHECK(send(accepted, piece, sizeof(piece), 0) == PIECE);
+		CHECK(send(accepted, piece, sizeof(piece), 0) == PIECE);
+		CHECK(recv(client, got, sizeof(got), MSG_WAITALL) == 2 * PIECE);
+		CHECK(!memcmp(got, piece, PIECE) && !memcmp(got + PIECE, piece, PIECE));
+	}
+	long long took = (check_now_ns() - start) / 1000000;
+	printf("inet: %d rounds took %lld ms\n", ROUNDS, took);
+	CHECK(took < ROUNDS * 10 / 2);
+	close(client);
+	close(accepted);
+	close(server);
+}
+
 // A close with bytes received and not read resets the connection, and so
 // does a byte that reaches it after its close, as on Linux (ADR 0355):
 // the other end, still writing, learns at once that no one reads.
@@ -1944,6 +1975,7 @@ int main(void) {
 	RUN(icmp_errors);
 	RUN(ipv6);
 	RUN(all_zeros);
+	RUN(half_closed_in_pieces);
 	RUN(close_unread);
 	RUN(interfaces);
 	RUN(ping_sockets);

@@ -770,7 +770,7 @@ fn a_connection_on_the_loopback_link_ends_without_waiting() {
 
 /// A loopback stack with a connection from 127.0.0.1:49152 to a server
 /// at port 80, made: the stack, the client's handle and the server's.
-fn connected() -> (Stack<Loopback>, SocketHandle, SocketHandle) {
+pub(crate) fn connected() -> (Stack<Loopback>, SocketHandle, SocketHandle) {
     let mut lo = loopback();
     let local = Ipv4Address::new(127, 0, 0, 1);
     let server = lo.add_socket(tcp_memory().socket()).ok().unwrap();

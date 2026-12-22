@@ -587,6 +587,13 @@ impl Interface {
         }
     }
 
+    /// Whether whoever gives its stack work polls it at once, as the
+    /// loopback link's is: what is sent on it is received, and answered,
+    /// in that poll.
+    pub fn polled_here(&self) -> bool {
+        self.here
+    }
+
     /// Polls its stack now, in the calling thread, as the loopback
     /// interface's work is done: for what a socket about to close has
     /// waiting, which its thread would find gone. Called without its

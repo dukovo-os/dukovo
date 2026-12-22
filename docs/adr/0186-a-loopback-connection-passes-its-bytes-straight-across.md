@@ -56,8 +56,19 @@ for programs that ask for it.
   expects the next byte, has acknowledged every one it received and has
   none out of order, and `lo`'s ring holds no packet. Otherwise the
   bytes go in packets, as they did. A connection whose bytes went in
-  packets goes across again once their ACK has come, after the
-  receiver's delayed-ACK timer at most (10 ms).
+  packets goes across again once their ACK has come.
+- **A packet on `lo` is acknowledged in the poll that delivers it.** An
+  end that has sent its FIN takes bytes in packets: a poll delivers
+  them, after which the kernel finds those that reach a closed socket
+  and resets its connection. So a program that sends a request, says it
+  is done and reads the answer reads all of it in packets. With the ACK
+  held back for up to 10 ms, for an answer to carry, piece after piece
+  of a long answer waited that long: Nagle's algorithm sends a packet
+  that is not of the longest only once all before it is acknowledged,
+  and the longest on `lo` is as long as a window, so that nearly none
+  is. 123 MB that took 0.1 seconds across took 12 in packets. On a link
+  that is polled by whoever sends on it, an ACK costs no wire and no
+  interrupt, and holding it back saves nothing.
 - **A read tells the other end straight of the window it opened**, in no
   packet, when the two are in step in the same way, and wakes a sender
   waiting for it when the window had shut to half the buffer or less,
@@ -93,3 +104,6 @@ for programs that ask for it.
   open; others check that bytes wait for room, that the window goes
   across, that queued bytes go first, and that a connection that passed
   bytes across ends as any does, with no reset.
+- The `posix` boot test's `inet` program has one end of a connection
+  finish sending and the other send on in pieces, and checks that no
+  round waits for a timer.
