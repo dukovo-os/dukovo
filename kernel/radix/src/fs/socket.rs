@@ -1301,10 +1301,9 @@ fn connect_to(
     let listener = binding.listener.lock().clone().ok_or(Kernel::Refused.status(0))?;
     let ours = (name, Peer::of(process));
     let (process_there, payer) = listener.process.lock().clone();
+    let lineage = payer.map(|account| Lineage::of(process, &account)).transpose()?;
     let (end, mut theirs) = End::pair(socket.records, (listener.name, process_there), ours)?;
-    if let Some(account) = payer {
-        theirs.lineage = Some(Lineage::of(process, &account)?);
-    }
+    theirs.lineage = lineage;
     // Once the other side is queued, it can be accepted and write to the
     // pipe this end reads.
     socket.state.lock().connecting = Some(end.rx.clone());

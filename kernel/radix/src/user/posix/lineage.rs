@@ -99,7 +99,10 @@ pub type Record = [u8; LineageEntry::SIZE];
 const MOST: usize = LINEAGE_MAX as usize;
 
 impl Lineage {
-    /// `process`'s lineage as it is now, charged to `account`.
+    /// `process`'s lineage as it is now, charged to `account`. Its own
+    /// frame, so that what it is made of is off the stack of the connection
+    /// it is made for.
+    #[inline(never)]
     pub fn of(process: &ProcessRef, account: &AccountRef) -> Result<KArc<Lineage>> {
         let room = Account::charge(account, (MOST * size_of::<Entry>()) as u64)?;
         let mut entries = Vec::new_in(kmalloc());
