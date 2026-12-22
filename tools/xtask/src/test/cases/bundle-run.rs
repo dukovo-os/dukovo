@@ -7,12 +7,12 @@
 //! sandbox: its home is its data folder, which it may change; it sees
 //! only its own folders of alice's home, not her files; it cannot change
 //! the system's settings; and it holds no network capability, so it
-//! cannot make a socket (netgrant none). authd starts it, beside the
-//! `bundle run` that asked (ADR 1098), and it is a job of her shell's all
-//! the same: it takes a pipe, Ctrl+Z stops it, *fg* and its next line go
-//! on, its exit status is the command's, and Ctrl+C ends it. A signal sent
-//! to the process beside the `bundle run` alone reaches the command, and a
-//! `bundle run` that is killed has it hung up. The second asks to connect out
+//! cannot make a socket (netgrant none). authd starts it, beside the run
+//! that asked (ADR 1098), and it is a job of her shell's all the same: it
+//! takes a pipe, Ctrl+Z stops it, *fg* and its next line go on, its exit
+//! status is the command's, and Ctrl+C ends it. A signal sent to the
+//! process beside the `bundle run` alone reaches the command, and killing
+//! that `bundle run` hangs the command up. The second asks to connect out
 //! and to listen on ports 8000 to 8009 and 9000, and gets exactly that,
 //! without the inbound right that would let other machines reach its
 //! ports through the firewall (netgrant bundle, ADR 0334), or the local
