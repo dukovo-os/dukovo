@@ -19,11 +19,11 @@ export const slotsOf = (map) => groupsOf(map).flatMap((group) => list(group.slot
 /** Whether the machine has slots to show: a machine with none has no card. */
 export const hasSlots = (map) => slotsOf(map).length > 0;
 
-/** How bad a slot is: `bad` for an uncorrected error, `warn` over the limit or with errors today, `ok` for a module with neither, `empty` without one. */
-export function toneOf(slot, limit) {
+/** How bad a slot is: `bad` for an uncorrected error, `warn` with errors today, `ok` for a module with neither, `empty` without one. */
+export function toneOf(slot) {
   if (!slot.module) return 'empty';
   if (slot.errors?.uncorrected > 0) return 'bad';
-  return slot.errors && (slot.errors.today > limit || slot.errors.today > 0) ? 'warn' : 'ok';
+  return slot.errors?.today > 0 ? 'warn' : 'ok';
 }
 
 /** The lines on a slot's button: `[name, size, state]`; an empty one says so. */

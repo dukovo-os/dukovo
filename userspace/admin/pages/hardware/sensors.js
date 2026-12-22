@@ -96,7 +96,8 @@ export function makeTemps(ctx, card) {
       noRecord && h('p', { class: 'small muted' }, noRecord),
       fans.length > 0
         ? h('dl', { class: 'rows' }, fans.flatMap((fan) => [h('dt', {}, fan.name), h('dd', {}, fan.tone === 'ok' ? fan.words : h('span', { class: `st ${fan.tone}` }, fan.words))]))
-        : h('p', {}, NO_FAN));
+        : h('p', {}, NO_FAN),
+      data.sensors?.bmc && fans.length > 0 && h('p', { class: 'small muted' }, "The fans' history and redundancy are on the ", h('a', { href: '/server' }, 'Server page'), '.'));
     if (kept) toggle.focus();
   }
 

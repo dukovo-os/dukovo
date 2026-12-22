@@ -7,7 +7,9 @@
 import assert from 'node:assert/strict';
 import test, { afterEach, beforeEach } from 'node:test';
 
-import { combine } from '../lib/chart-model.js';
+import {
+  CHARTS, combine, modelOf, statOf,
+} from '../lib/chart-model.js';
 import { boardOf } from '../pages/hardware/devices-model.js';
 import { barsOf, buttonLines, buttonName, move, toneOf } from '../pages/hardware/memory-map-model.js';
 import { nodeWords } from '../pages/hardware/model.js';
@@ -71,6 +73,20 @@ test('a row of the errors opens the record as the command gave it, and its butto
   assert.equal(card.querySelector('pre'), null);
 });
 
+test('processors that could not be read at first are drawn once they are', async (context) => {
+  const route = '/api/1/hardware/processors';
+  const reads = serverReads();
+  const one = { ...processors(), processors: processors().processors.slice(0, 1) };
+  const world = await openHardware(context, { world: { reads: { ...reads, [route]: undefined } } });
+  await settle();
+  assert.match(text(world.card('processors')), /The processors could not be read/);
+  world.answers[route] = one;
+  await world.tick(60_000);
+  await settle();
+  assert.doesNotMatch(text(world.card('processors')), /could not be read/);
+  assert.match(text(world.card('processors')), /Processor 1/);
+});
+
 test('a machine of one processor with no slots has none of the server\'s cards or words', async (context) => {
   const world = await openHardware(context);
   for (const id of ['processors', 'memorymap', 'firmware']) assert.equal(world.card(id), null, id);
@@ -87,13 +103,17 @@ test('a socket\'s series is part of the whole, never added to it', () => {
   const chart = { id: 'cpu', lines: [{ series: 'cpu' }] };
   assert.deepEqual(bySocket(chart, answer).lines.map((line) => line.series), ['cpu{socket0}', 'cpu{socket1}']);
   assert.equal(bySocket(chart, answer.slice(0, 2)), chart);
+  const usage = CHARTS.find((one) => one.id === 'cpu');
+  const model = modelOf(bySocket(usage, answer), answer, { range: { span: 60, every: 1 }, now: 20 });
+  assert.equal(model.lines.length, 2);
+  assert.equal(statOf(model, time).value, '1%', 'the whole, not 2% and 3% added');
 });
 
 test('the slots say their state in words, and the arrows stay inside the map', () => {
   const slot = memoryMap().groups[0].slots[0];
   assert.deepEqual(buttonLines(slot), ['A1', '16 GiB', '31 errors']);
   assert.equal(buttonName(slot), 'A1, 16 GiB, 31 errors today, channel 1');
-  assert.equal(toneOf(slot, 24), 'warn');
+  assert.equal(toneOf(slot), 'warn');
   assert.deepEqual(move([['a', 'b'], ['c']], 0, 1, 'ArrowDown'), [1, 0]);
   assert.equal(move([['a']], 0, 0, 'x'), null);
   const bars = barsOf(slot.errors.days, 24, NOW, 'UTC');

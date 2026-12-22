@@ -10,6 +10,7 @@ import { fill, h, sheet } from '../../dom.js';
 import { makeChart } from '../../lib/chart.js';
 import { modelOf } from '../../lib/chart-model.js';
 import { rangeControl } from '../../lib/range-control.js';
+import { usageDue } from '../overview/refresh.js';
 import { makeCard } from './cards.js';
 import {
   chartsOf, chartsPath, DEFAULT_RANGE, factsOf, figuresOf, headWords, listOf, NOT_READ, rangeOf, RANGES,
@@ -23,6 +24,7 @@ export function makeProcessors(ctx) {
   card.element.classList.add('hw-wide');
   let range = DEFAULT_RANGE;
   let latest = 0;
+  let readAt = -Infinity;
   const panels = new Map();
   const grid = h('div', { class: 'hw-cpus' });
   const control = rangeControl(range, (id) => {
@@ -66,8 +68,8 @@ export function makeProcessors(ctx) {
       fill(panel.facts, factsOf(processor).flatMap(([label, value]) => [h('dt', {}, label), h('dd', { class: label === 'Microcode' ? 'mono' : null }, value)]));
       return panel.element;
     });
-    if (grid.children.length !== drawn.length) fill(grid, drawn);
-    readSeries();
+    if (drawn.some((element) => element.parentNode !== grid) || grid.children.length !== drawn.length) fill(grid, drawn);
+    if (usageDue(readAt, Date.now(), range)) readSeries();
   }
 
   /** Reads the series of every processor over the range; only the last read to ask is drawn. */
@@ -75,6 +77,7 @@ export function makeProcessors(ctx) {
     const chosen = rangeOf(range);
     const path = chartsPath(ctx.data.processors, chosen);
     if (path === null) return;
+    readAt = Date.now();
     latest += 1;
     const mine = latest;
     const answer = await ctx.view.api.get(path).catch(() => null);

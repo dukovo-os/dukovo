@@ -141,7 +141,7 @@ export const serverErrors = () => plain({
       seq: 1, seconds: 12, source: 'bert', severity: 'fatal', kind: 'pcie', count: 1, dimm: null, part: '0000:3b:00.0', what: 'An uncorrected PCIe error stopped the machine, and it started again.', place: { kind: 'slot', name: 'Slot 2: Mellanox ConnectX-4 Lx' },
     },
     {
-      seq: 2, seconds: 9000, source: 'ghes0', severity: 'corrected', kind: 'memory', count: 31, dimm: 4352, part: 'DIMM A1', what: 'A corrected memory error.', place: { kind: 'dimm', name: 'DIMM A1' },
+      seq: 2, seconds: 9000, source: 'ghes0', severity: 'corrected', kind: 'memory', count: 31, dimm: 4352, part: 'A1', what: 'A corrected memory error.', place: { kind: 'dimm', name: 'A1' },
     },
     {
       seq: 3, seconds: 9500, source: 'mce', severity: 'corrected', kind: 'processor', count: 1, dimm: null, part: 'CPU 3 bank 1', what: 'A corrected cache error.', place: { kind: 'processor', name: 'Processor 1' },

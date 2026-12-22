@@ -41,9 +41,9 @@ export function makeMemoryMap(ctx) {
 
   const slotNamed = (name) => slotsOf(ctx.data.map).find((one) => one.slot === name);
 
-  function slotButton(slot, map) {
+  function slotButton(slot) {
     const one = h('button', {
-      class: `hw-dimm ${toneOf(slot, map.limit)}`, type: 'button', 'data-slot': slot.slot, 'aria-label': buttonName(slot), 'aria-pressed': String(slot.slot === chosen), tabindex: '-1',
+      class: `hw-dimm ${toneOf(slot)}`, type: 'button', 'data-slot': slot.slot, 'aria-label': buttonName(slot), 'aria-pressed': String(slot.slot === chosen), tabindex: '-1',
     }, buttonLines(slot).map((words, at) => h(at === 0 ? 'b' : 'span', { 'aria-hidden': 'true' }, words)));
     one.addEventListener('click', () => choose(slot.slot === chosen ? null : slot.slot));
     one.addEventListener('focus', () => stop(slot.slot));
@@ -57,7 +57,7 @@ export function makeMemoryMap(ctx) {
   }
 
   /** A board's group: a table of rows (tab colors) and columns (channels). */
-  function boardOf(group, map) {
+  function boardOf(group) {
     const channels = group.channels ?? Math.max(...group.slots.map((one) => one.channel ?? 1));
     return h('table', { class: 'hw-board' },
       h('thead', {}, h('tr', {}, h('td', {}), Array.from({ length: channels }, (_, at) => h('th', { scope: 'col' }, h('span', { class: 'hw-long' }, 'Channel '), String(at + 1))))),
@@ -65,11 +65,11 @@ export function makeMemoryMap(ctx) {
         h('th', { scope: 'row' }, name),
         Array.from({ length: channels }, (_, at) => {
           const slot = group.slots.find((one) => one.row === row + 1 && one.channel === at + 1);
-          return h('td', {}, slot && slotButton(slot, map));
+          return h('td', {}, slot && slotButton(slot));
         })))));
   }
 
-  const listOf = (group, map) => h('ul', { class: 'hw-slots' }, group.slots.map((slot) => h('li', {}, slotButton(slot, map))));
+  const listOf = (group) => h('ul', { class: 'hw-slots' }, group.slots.map((slot) => h('li', {}, slotButton(slot))));
 
   /** The buttons as rows, for the arrow keys: a board's rows across processors, and a list one to a row. */
   function grid(map) {
@@ -145,7 +145,7 @@ export function makeMemoryMap(ctx) {
     buttons.clear();
     fill(maps, groupsOf(map).map((group) => h('section', { class: 'hw-map', 'aria-label': groupTitle(group) },
       h('h3', {}, groupTitle(group)),
-      map.layout === 'board' ? boardOf(group, map) : listOf(group, map))));
+      map.layout === 'board' ? boardOf(group) : listOf(group))));
     stop(buttons.has(focused) ? focused : slotsOf(map)[0]?.slot);
     if (chosen !== null && !buttons.has(chosen)) chosen = null;
     if (active) buttons.get(active)?.focus();

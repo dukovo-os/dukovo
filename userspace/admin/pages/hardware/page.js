@@ -131,7 +131,7 @@ export async function show(view) {
     },
     /** Shows the card of a part that an error names: its `place`, or the card `#kind` the address asked for. */
     openPart(kind, name = null) {
-      if (kind === 'dimm' || kind === 'memorymap') return ctx.openMemory(name?.replace(/^DIMM[ _]/, '') ?? null);
+      if (kind === 'dimm' || kind === 'memorymap') return ctx.openMemory(name);
       if (kind === 'processor' || kind === 'processors') return ctx.show('processors');
       return ctx.openDevices();
     },

@@ -77,10 +77,11 @@ export const FORMATS = Object.freeze({
 // ---- series ---------------------------------------------------------------
 
 /**
- * The points of `base` in `answer`, summed over its instances, as `[{at,
- * value}]` oldest first. `base` is `cpu` or `disk.read`; `disk.read{vda}`
- * and `disk.read{vdb}` are its instances. A time at which no instance has a
- * value has no point.
+ * The points of `base` in `answer` as `[{at, value}]`, oldest first: its own
+ * where it has any, as `cpu` has, else those of its instances added, as of
+ * `disk.read{vda}` and `disk.read{vdb}` for `disk.read`. The instances of a
+ * series that has its own are parts of it, as `cpu{socket0}` is. A time at
+ * which nothing has a value has no point.
  */
 export function combine(answer, base) {
   const all = Array.isArray(answer) ? answer : [];
@@ -151,23 +152,27 @@ export function totalMemory(answer, about) {
 /**
  * The model of one chart for `answer`, over `range` (see `rangeOf`) ending
  * at `now`, in Unix seconds: `{chart, range, from, to, floor, ceiling,
- * lines: [{label, series, points, runs, summary}], limit, empty}`; `limit`
- * is `{value, label}` for a line marking an alert value, or null.
+ * lines: [{label, series, points, runs, summary}], whole, limit, empty}`;
+ * `limit` is `{value, label}` for a line marking an alert value, or null.
+ * A chart whose lines are parts of one series names it (`whole`), and the
+ * big number is then that series', as `whole` of the model, not the lines
+ * added.
  */
 export function modelOf(chart, answer, {
   range, now, total = null, limit = null,
 }) {
-  const lines = chart.lines.map((line) => {
+  const read = (line) => {
     const points = combine(answer, line.series);
     return { ...line, points, runs: runs(points, range.every), summary: summarize(points) };
-  });
+  };
+  const lines = chart.lines.map(read);
   const highest = Math.max(0, ...lines.map((line) => line.summary.peak?.value ?? 0));
   let ceiling = highest > 0 ? highest * 1.1 : 1;
   if (chart.scale === 'percent') ceiling = 100;
   if (chart.scale === 'total' && total) ceiling = Math.max(total, highest);
   if (limit !== null) ceiling = Math.max(ceiling, limit.value * 1.1);
   return {
-    chart, range, from: now - range.span, to: now, floor: 0, ceiling, lines, total, limit,
+    chart, range, from: now - range.span, to: now, floor: 0, ceiling, lines, whole: chart.whole ? read(chart.whole) : null, total, limit,
     empty: lines.every((line) => line.points.length === 0),
   };
 }
@@ -237,10 +242,12 @@ export function labelOf(model, time) {
 export function statOf(model, time) {
   const format = FORMATS[model.chart.kind];
   if (model.empty) return { value: '–', note: `${model.chart.now ?? model.chart.name} · no numbers yet` };
-  const latest = model.lines.reduce((sum, line) => sum + (line.summary.last?.value ?? 0), 0);
-  const peaks = model.lines.filter((line) => line.summary.peak);
+  const lines = model.whole ? [model.whole] : model.lines;
+  const latest = lines.reduce((sum, line) => sum + (line.summary.last?.value ?? 0), 0);
+  const peaks = lines.filter((line) => line.summary.peak);
+  if (peaks.length === 0) return { value: '–', note: `${model.chart.now ?? model.chart.name} · no numbers yet` };
   const top = peaks.reduce((best, line) => (line.summary.peak.value > best.summary.peak.value ? line : best));
-  const who = model.lines.length > 1 ? ` ${top.label.toLowerCase()}` : '';
+  const who = lines.length > 1 ? ` ${top.label.toLowerCase()}` : '';
   const peak = `peak ${format(top.summary.peak.value)}${who} at ${time.when(top.summary.peak.at)}`;
   let note = `${model.chart.now} · ${peak}`;
   if (model.chart.scale === 'total') {

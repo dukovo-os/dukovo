@@ -25,7 +25,9 @@ function partOf(ctx, row, error) {
   const place = error?.place;
   if (!place) return row.part;
   const target = { dimm: 'memorymap', processor: 'processors' }[place.kind] ?? 'devices';
-  const link = h('a', { href: `#${target}` }, place.name ?? row.part);
+  // A board may name its slots by a letter and a number alone.
+  const name = place.kind === 'dimm' && !/dimm/i.test(place.name) ? `DIMM ${place.name}` : place.name;
+  const link = h('a', { href: `#${target}` }, name);
   link.addEventListener('click', (event) => {
     event.preventDefault();
     ctx.openPart(place.kind, place.name);
@@ -62,7 +64,9 @@ function rowsOf(ctx, row, error, opened, record) {
     h('td', { 'data-label': COLUMNS[3] }, h('span', { class: `st ${row.severity.tone}` }, row.severity.word)),
     h('td', { 'data-label': COLUMNS[4] }, row.found));
   line.addEventListener('click', (event) => {
-    if (!event.target?.closest?.('a')) flip();
+    // A press that ends the selecting of a text is not one on the row.
+    const selecting = globalThis.getSelection?.()?.isCollapsed === false;
+    if (!event.target?.closest?.('a') && !selecting) flip();
   });
   return detail ? [line, detail] : [line];
 }
