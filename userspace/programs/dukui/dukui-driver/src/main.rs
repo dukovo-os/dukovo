@@ -71,6 +71,10 @@
 //!   many bytes of the text before the cursor and after it, as
 //!   text-input-v3 counts them; a count that ends inside a character takes
 //!   the whole character in.
+//! - `power mains|battery [saving]`: has every program told that the
+//!   machine runs on mains or on its battery, and that it saves power or,
+//!   without `saving`, that it does not. Ends with status 1 if the window
+//!   server's test input is older than version 4.
 //! - `text-input [wait SECONDS]`: says what the program of the window that
 //!   has the keyboard last told of its text input, in one line: `text-input
 //!   purpose P hints H cursor C text "TEXT"`, the content purpose and the
@@ -123,6 +127,7 @@ usage: dukui-driver windows
        dukui-driver compose TEXT
        dukui-driver commit TEXT
        dukui-driver delete-around BEFORE AFTER
+       dukui-driver power mains|battery [saving]
        dukui-driver text-input [wait SECONDS]
        dukui-driver pointer X Y
        dukui-driver click [left|right|middle]

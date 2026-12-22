@@ -12,6 +12,9 @@
 //! - the app says a tick each second, with the frames the display showed
 //!   it, and holds the kernel's count of the power supplies' changes open;
 //! - a file it follows is written, renamed and removed, and it says each;
+//! - the driver says that the machine runs on its battery and saves power,
+//!   as sessiond would (ADR 1183), then that it is on mains again: the app
+//!   hears both;
 //! - its window is minimized: the ticks stop, and the app uses next to no
 //!   processor time;
 //! - the helper sets the clock to 2031: the app hears that the clock was
@@ -69,6 +72,11 @@ echo two, longer >$H/plans.txt
 heard '^file changed' && mv $H/plans.txt $H/notes.txt &&
 heard '^file renamed notes.txt' && rm $H/notes.txt &&
 heard '^file removed' && echo 'dukui-time: followed the file' >$L
+phase battery
+$D/dukui-driver power battery saving >$L 2>&1
+heard '^power Battery saving true' && echo 'dukui-time: on battery' >$L
+$D/dukui-driver power mains >$L 2>&1
+heard '^power Mains saving false' && echo 'dukui-time: on mains' >$L
 phase minimize
 $D/dukui-driver keys super+down >$L 2>&1
 sleep 3
@@ -105,7 +113,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "dukui-time",
-    about: "a DukUI app that follows the machine around it: dukui-test time says a tick each second and what became of a file that is written, renamed and removed; with its window minimized the ticks stop and it uses next to no processor time, and it hears the clock set to another day and the time zone changed all the same; the ticks go on once Alt+Tab brings it back; it hears the network cable pulled and plugged in, which netd says in /system/live/network/state (ADR 1174); Alt+F4 closes it",
+    about: "a DukUI app that follows the machine around it: dukui-test time says a tick each second and what became of a file that is written, renamed and removed; it hears that the machine runs on its battery and saves power, and that it is on mains again; with its window minimized the ticks stop and it uses next to no processor time, and it hears the clock set to another day and the time zone changed all the same; the ticks go on once Alt+Tab brings it back; it hears the network cable pulled and plugged in, which netd says in /system/live/network/state (ADR 1174); Alt+F4 closes it",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -166,6 +174,11 @@ fn dukui_time(vm: &mut Vm, case: &Case) -> Result<(), String> {
         vm.expect_anywhere(&format!("dukui-time: {marker}"))?;
     }
 
+    // What the window server says of the power reaches it.
+    for marker in ["battery", "on battery", "on mains"] {
+        vm.expect_anywhere(&format!("dukui-time: {marker}"))?;
+    }
+
     // Nobody can see it, and it does nothing.
     for marker in ["minimize", "rests"] {
         vm.expect_anywhere(&format!("dukui-time: {marker}"))?;
@@ -212,7 +225,7 @@ mod tests {
     fn the_host_waits_for_all_the_script_says_went_well() {
         let said = SCRIPT.split("&& echo 'dukui-time: ").skip(1);
         let markers: Vec<&str> = said.filter_map(|rest| rest.split('\'').next()).collect();
-        assert_eq!(markers.len(), 10, "{markers:?}");
+        assert_eq!(markers.len(), 12, "{markers:?}");
         let host = THIS.split("fn dukui_time(").nth(1).expect("the test's function");
         for marker in markers {
             assert!(host.contains(marker), "{marker}");
@@ -221,8 +234,15 @@ mod tests {
 
     #[test]
     fn the_script_waits_for_lines_the_app_says() {
-        for line in ["tick ", "network ", "file changed", "file renamed ", "file removed", "clock "]
-        {
+        for line in [
+            "tick ",
+            "network ",
+            "power ",
+            "file changed",
+            "file renamed ",
+            "file removed",
+            "clock ",
+        ] {
             assert!(SCRIPT.contains(&format!("'^{line}")), "{line}");
             assert!(APP.contains(&format!("\"{line}")), "{line}");
         }

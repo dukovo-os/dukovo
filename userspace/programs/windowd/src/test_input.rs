@@ -37,6 +37,9 @@
 //! private window ([`Windows::private`]) is told to no test, and while
 //! it has the keyboard the text input is told as disabled.
 //!
+//! Version 4 lets a test say what powers the machine
+//! ([`Input::Power`]), as sessiond does.
+//!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
@@ -50,6 +53,7 @@ use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
+use window_protocols::power::State;
 use window_protocols::test_input::{
     Axis, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST, event, request,
 };
@@ -79,6 +83,8 @@ pub enum Input {
     Commit(String),
     /// An input method deletes text around the cursor there.
     DeleteAround { before: u32, after: u32 },
+    /// The machine's power is as this says.
+    Power(State),
 }
 
 /// A window a test was told of, and what it was told.
@@ -163,6 +169,16 @@ fn code_and_state(code: u32, pressed: u32) -> Option<(u16, bool)> {
         1 => Some((code, true)),
         _ => None,
     }
+}
+
+/// The power that `battery` and `saving` say, each 0 or 1.
+fn power_state(battery: u32, saving: u32) -> Option<State> {
+    let is = |number| match number {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    Some(State { on_battery: is(battery)?, saving: is(saving)? })
 }
 
 /// Ends the connection of `object`'s test with the error `invalid`.
@@ -455,6 +471,13 @@ impl TestInput {
             }
             (request::DELETE_AROUND, &[Argument::Uint(before), Argument::Uint(after)]) => {
                 Some(Input::DeleteAround { before, after })
+            }
+            (request::POWER, &[Argument::Uint(battery), Argument::Uint(saving)]) => {
+                let Some(state) = power_state(battery, saving) else {
+                    invalid(handle, object, c"what the power says of battery and saving is 0 or 1");
+                    return;
+                };
+                Some(Input::Power(state))
             }
             _ => None,
         };

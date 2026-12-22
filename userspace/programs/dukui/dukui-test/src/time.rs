@@ -15,7 +15,7 @@
 //! - `heard EVENT`: each change of the system, as `system::events` names
 //!   it, and after it the line it changed:
 //!   `clock ZONE DATE`, `network STATE metered BOOL` or `power SOURCE
-//!   CHARGE`, each said once at the start too;
+//!   saving BOOL CHARGE`, each said once at the start too;
 //! - `file changed`, `file renamed NAME` or `file removed`: what became of
 //!   the file.
 //!
@@ -94,7 +94,7 @@ impl Machine {
     fn power(&self) {
         let power = system::power();
         let charge = power.charge().map_or("no battery".to_owned(), |charge| charge.to_string());
-        (self.say)(&format!("power {:?} {charge}", power.source()));
+        (self.say)(&format!("power {:?} saving {} {charge}", power.source(), power.saving()));
     }
 }
 
@@ -261,11 +261,11 @@ mod tests {
             said[1..],
             [
                 "network Online metered false",
-                "power Mains no battery",
+                "power Mains saving false no battery",
                 "heard Network",
                 "network Offline metered false",
                 "heard Power",
-                "power Battery 0.5",
+                "power Battery saving false 0.5",
             ]
         );
     }

@@ -72,6 +72,7 @@ where
                 Input::DeleteAround { before, after } => {
                     self.shell.text_input.delete_around(before, after);
                 }
+                Input::Power(state) => self.power(state),
             }
         }
     }

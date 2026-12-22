@@ -12,7 +12,10 @@ use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind_with, request, string, text, version};
-use crate::test_input::{Axis, TEST_INPUT, TEXT_INPUT_SINCE, TREE_SINCE, event, request as asks};
+use crate::power::State;
+use crate::test_input::{
+    Axis, POWER_SINCE, TEST_INPUT, TEXT_INPUT_SINCE, TREE_SINCE, event, request as asks,
+};
 
 /// A window the window server told of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,6 +279,29 @@ impl TestInput {
         self.ask_text(asks::DELETE_AROUND, [Argument::Uint(before), Argument::Uint(after)])
     }
 
+    /// Has the programs told that the machine's power is as `state` says.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone, or the window server speaks a version
+    /// before the power.
+    pub fn power(&self, state: State) -> Result<(), NotSent> {
+        self.power_numbered(state.on_battery.into(), state.saving.into())
+    }
+
+    /// Sends the power request with `battery` and `saving` as they are: a
+    /// number that is neither 0 nor 1 is the protocol's `invalid`.
+    ///
+    /// # Errors
+    ///
+    /// As [`TestInput::power`].
+    pub fn power_numbered(&self, battery: u32, saving: u32) -> Result<(), NotSent> {
+        if version(&self.backend, &self.object) < POWER_SINCE {
+            return Err(NotSent::Older);
+        }
+        self.ask(asks::POWER, [Argument::Uint(battery), Argument::Uint(saving)])
+    }
+
     /// Sends the request `opcode` of version 3 with `args`.
     fn ask_text(
         &self,
@@ -536,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_input_of_a_server_of_version_two_cannot_be_played() {
+    fn what_an_older_server_does_not_know_is_not_sent() {
         let (ours, _theirs) = UnixStream::pair().unwrap();
         let backend = Backend::connect(ours).unwrap();
         let object = ObjectId::null();
@@ -544,6 +570,7 @@ mod tests {
         assert_eq!(input.compose("e", 0, 1), Err(NotSent::Older));
         assert_eq!(input.commit("é"), Err(NotSent::Older));
         assert_eq!(input.delete_around(1, 0), Err(NotSent::Older));
+        assert_eq!(input.power(State::default()), Err(NotSent::Older));
     }
 
     #[test]
