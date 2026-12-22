@@ -642,6 +642,42 @@ impl<'a> Files<'a> {
         Ok(slot)
     }
 
+    /// The container's console: the keeper's slot of the new one, a standard
+    /// descriptor of the new runtime's, and the place in the image's files of
+    /// the old one, that standard descriptor of process 1's.
+    fn console(&self, records: &[FileRecord<'_>]) -> Option<(u32, usize)> {
+        let mut files = self.image.files.iter().zip(records).enumerate();
+        files.find_map(|(index, (file, record))| {
+            let n = file.stdio.filter(|_| is_slave(record))?;
+            Some((*self.stdio.get(n as usize)?, index))
+        })
+    }
+
+    /// Gives the new console the old one's settings and window, and has it
+    /// control the session the old one did, which process 1 leads (ADR 1158).
+    /// The kernel takes that from the terminal's record on a file that no one
+    /// else holds, so the console is opened again for it.
+    fn restore_console(
+        &self,
+        calls: &mut dyn Calls,
+        records: &[FileRecord<'_>],
+    ) -> Result<(), String> {
+        let Some((side, index)) = self.console(records) else { return Ok(()) };
+        // One that controls no session of the container's is the terminal of
+        // whoever ran the container, which has settings of its own.
+        if records[index].terminal.is_none_or(|terminal| terminal.session == 0) {
+            return Ok(());
+        }
+        let file = &self.image.files[index];
+        let named = |why: String| format!("the container's console: {why}");
+        let rights = Rights::READ.bits() | Rights::WRITE.bits();
+        let slot = calls.make(&Make::Console { side, rights }).map_err(named)?;
+        let data = (self.data(), file.data.map_or(0, |data| data.offset));
+        let restored = calls.restore_file(slot, &file.record, data, &[]).map_err(named);
+        calls.system().close(slot);
+        restored
+    }
+
     /// Restores each file made, in [`restore_order`]: a file in flight
     /// before the sockets that carry it, and a terminal's master before its
     /// other side, which is opened then.
@@ -652,6 +688,7 @@ impl<'a> Files<'a> {
         waiting: &BTreeSet<u64>,
     ) -> Result<(), String> {
         let files = &self.image.files;
+        self.restore_console(calls, records)?;
         for index in restore_order(files, records)? {
             let (file, record) = (&files[index], &records[index]);
             // An event queue is no file, and takes no restore: what its
@@ -664,8 +701,16 @@ impl<'a> Files<'a> {
             let named =
                 |why: String| format!("{}: the file {:#x}: {why}", image::FILES, file.token);
             if is_slave(record) {
-                let path = record.path.ok_or_else(|| named("no path".into()))?.to_vec();
-                let open = Make::Open { path, rights: record.status.rights, directory: false };
+                let rights = record.status.rights;
+                let open = if file.console {
+                    let (side, _) = self.console(records).ok_or_else(|| {
+                        named("no standard descriptor of process 1 is a terminal".into())
+                    })?;
+                    Make::Console { side, rights }
+                } else {
+                    let path = record.path.ok_or_else(|| named("no path".into()))?.to_vec();
+                    Make::Open { path, rights, directory: false }
+                };
                 let slot = calls.make(&open).map_err(named)?;
                 self.made.insert(file.token, slot);
             }

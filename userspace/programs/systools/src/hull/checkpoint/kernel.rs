@@ -26,7 +26,7 @@ use radix_abi::file::{self, Seals};
 use radix_abi::network::SocketType;
 use radix_abi::number_space::{self, NumberPair};
 use radix_abi::process::{self, ClockKind, CounterFlags, MemoryFileFlags, PipeFlags};
-use radix_abi::{Status, network_space, resource_domain, startup};
+use radix_abi::{Status, network_space, resource_domain, startup, terminal};
 use radix_checkpoint::file::QueueWatch;
 use radix_checkpoint::memory::{read_region, read_run};
 use sysapi::kernel::{new_descriptor, slot_of};
@@ -658,6 +658,20 @@ impl Calls for Keeping<'_> {
                 self.kernel.make(&format!("opening {text}"), |to| {
                     let path = relative(&text);
                     directory::open(&SYS, view, path, OpenFlags(flags), Rights(*rights), to, 0)
+                        .map(drop)
+                })
+            }
+            Make::Console { side, rights } => {
+                let mut number = [0u8; 4];
+                let (at, size) = (number.as_mut_ptr() as u64, number.len() as u64);
+                let opening = "opening the console again";
+                file::control(&SYS, *side, terminal::GET_PTY_NUMBER, 0, at, size)
+                    .map_err(failed(opening))?;
+                let path = format!("devices/pts/{}", u32::from_le_bytes(number));
+                let flags = OpenFlags::NO_TERMINAL.bits() | OpenFlags::NON_BLOCKING.bits();
+                self.kernel.make(opening, |to| {
+                    let (flags, rights) = (OpenFlags(flags), Rights(*rights));
+                    directory::open(&SYS, startup::SLOT_ROOT, path.as_bytes(), flags, rights, to, 0)
                         .map(drop)
                 })
             }

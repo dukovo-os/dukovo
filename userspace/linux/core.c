@@ -4313,6 +4313,79 @@ static void clone_newpid(void) {
 	in_child(clone_newpid_body);
 }
 
+// Process 1 of a PID namespace, which leads a session on a terminal of its
+// own: the terminal's process group and session are the numbers getpgrp and
+// getsid give there, which a shell compares before it prompts, and the group
+// a shell puts in the foreground is one of the namespace's. It ends with 0,
+// or 1 if a check failed.
+static int terminal_numbers_child(void) {
+	case_failures = 0;
+	const char *devices = on_dukovo ? "/devices" : "/dev";
+	char path[64];
+	snprintf(path, sizeof(path), "%s/ptmx", devices);
+	int master = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+	unsigned number = 0;
+	int unlock = 0;
+	CHECK(ioctl(master, TIOCGPTN, &number) == 0);
+	CHECK(ioctl(master, TIOCSPTLCK, &unlock) == 0);
+	CHECK(setsid() == 1);
+	snprintf(path, sizeof(path), "%s/pts/%u", devices, number);
+	int slave = open(path, O_RDWR | O_CLOEXEC);
+	CHECK(slave >= 0);
+	CHECK(getpgrp() == 1 && tcgetpgrp(slave) == 1);
+	CHECK(tcgetsid(slave) == 1);
+	// The other side is told of any terminal it holds.
+	CHECK(tcgetpgrp(master) == 1);
+
+	int hold[2];
+	CHECK(pipe(hold) == 0);
+	fflush(stdout);
+	pid_t job = fork();
+	if(job == 0) {
+		char byte;
+		close(hold[1]);
+		_exit(read(hold[0], &byte, 1) == 0 ? 0 : 1);
+	}
+	close(hold[0]);
+	CHECK(job == 2);
+	CHECK(setpgid(job, job) == 0);
+	CHECK(tcsetpgrp(slave, job) == 0);
+	CHECK(tcgetpgrp(slave) == job);
+	// From the background now, which SIGTTOU would stop.
+	signal(SIGTTOU, SIG_IGN);
+	CHECK(tcsetpgrp(slave, 1) == 0);
+	CHECK(tcgetpgrp(slave) == 1);
+	pid_t none = 4000000, negative = -2;
+	CHECK_ERROR(ioctl(slave, TIOCSPGRP, &none), ESRCH);
+	CHECK_ERROR(ioctl(slave, TIOCSPGRP, &negative), EINVAL);
+	close(hold[1]);
+	CHECK_EXITED(job, 0);
+	fflush(stdout);
+	return case_failures ? 1 : 0;
+}
+
+static void terminal_numbers_body(void) {
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	fflush(stdout);
+	long child = syscall(SYS_clone, (long)(CLONE_NEWPID | SIGCHLD), 0L, 0L, 0L, 0L);
+	if(child == 0)
+		_exit(terminal_numbers_child());
+	CHECK(child > 1);
+	if(child > 0)
+		CHECK_EXITED((pid_t)child, 0);
+}
+
+// A terminal's process numbers, in a PID namespace.
+static void terminal_numbers(void) {
+	if(!namespaces_allowed())
+		return;
+	if(access(on_dukovo ? "/devices/ptmx" : "/dev/ptmx", R_OK | W_OK) != 0) {
+		skip("no pseudo-terminals");
+		return;
+	}
+	in_child(terminal_numbers_body);
+}
+
 // What a child that is process 1 of a PID namespace of its own does at the
 // socket `addr`, root of this program's user namespace still: it connects,
 // reads the listening process outside its PID namespace as process 0 and
@@ -4988,6 +5061,7 @@ static const struct test_case CASES[] = {
 	{"net_namespace_sockets", net_namespace_sockets},
 	{"setns_errors", setns_errors},
 	{"clone_newpid", clone_newpid},
+	{"terminal_numbers", terminal_numbers},
 	{"peer_numbers", peer_numbers},
 	{"mount_rules", mount_rules},
 	{"unshare_nested", unshare_nested},

@@ -21,8 +21,9 @@
 //! as containers(1) and devbox(1) do, marks the process with [`HANGS_UP`],
 //! which `hull exec` takes out of its environment. hull-monitor reads the
 //! mark too and sends the stand-in SIGHUP once its last client has gone,
-//! and for a marked process the keeper is then asked to hang it up
-//! ([`Session::hang_up`]).
+//! and for a marked process the keeper is then asked to hang its session up
+//! ([`Session::hang_up`]). The keeper also does so as a marked process ends,
+//! so that nothing it left in the background goes on.
 //!
 //! When an exec hangs or ends oddly, `keeper.log` in the state folder
 //! says what the keeper started and when its caller left.
@@ -97,7 +98,7 @@ pub fn descriptors<'a>(
 /// `resize`, the leader of the process's terminal, SIGWINCH gives that
 /// terminal the size of this one's instead, which signals the process.
 /// With `marked`, the session of a process that had [`HANGS_UP`], SIGHUP
-/// has the keeper hang up the process and what it started.
+/// has the keeper hang up every process of it.
 pub fn pass_on(pid: Pid, resize: Option<OwnedFd>, marked: Option<Session>) {
     // A process whose signals cannot be passed on still runs and ends; the
     // wait does not depend on the thread.

@@ -57,9 +57,11 @@ id, and root has no devboxes: run devbox without *elevate*(8) (CTR-114).
 	the current folder when that is inside the home folder, else in the
 	home folder. With *--root* the shell is the container's root. The
 	shell ends when its terminal goes, as when the window is closed: it
-	and what it started are sent SIGHUP, and a shell that has not ended 5
-	seconds later is killed. The devbox goes on. Every key is the
-	shell's, Ctrl+P too, so nothing typed detaches from it.
+	is sent SIGHUP, and killed if it has not ended 5 seconds later. When
+	the shell ends, by itself too, what it started and left in the
+	background is sent SIGHUP; a program that is to go on is started with
+	*setsid*. The devbox goes on. Every key is the shell's, Ctrl+P too,
+	so nothing typed detaches from it.
 
 *run* _name_ [*--root*] *--* _command_ [_argument_...]
 	Runs a command in the devbox as *enter* runs the shell, with a terminal

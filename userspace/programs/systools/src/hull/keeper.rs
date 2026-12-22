@@ -33,9 +33,11 @@
 //!   sends `exited STATUS`, the wait status, when the process ends. A
 //!   process whose caller leaves first is killed: no one else can wait
 //!   for it, as the keeper is its parent. A caller that sends `hangup`
-//!   has the process hung up, with what it started: when a terminal
-//!   goes, the kernel hangs up its foreground process group alone, and a
-//!   shell that waits for a program is not in it;
+//!   has every process of the session it leads hung up, and one that is
+//!   marked to end with its terminal has what is left of that session hung
+//!   up as it ends: when a terminal goes, the kernel hangs up its foreground
+//!   process group alone, which a shell that waits for a program is not in,
+//!   and a program in the background is not either;
 //! - `signal N`: it sends signal N to process 1 (`kill`), which is its
 //!   child, and which the person's session may not signal itself: a
 //!   process may signal its own user's only in its session or domain, or
@@ -180,6 +182,9 @@ pub enum Request {
 pub struct ExecRequest {
     pub process: Process,
     pub descriptors: Vec<u32>,
+    /// Whether it had the mark `exec::HANGS_UP`: its session ends with it.
+    #[serde(default)]
+    pub hangs_up: bool,
 }
 
 /// What `checkpoint` asks of the keeper. The image folder and the work
@@ -670,7 +675,7 @@ pub fn exec(
     let said = answer_of(&stream)?;
     let machine =
         machine_of(&said).ok_or_else(|| Some(format!("the keeper answered ok {said:?}")))?;
-    Ok(Session { stream, machine, hangs_up: false })
+    Ok(Session { stream, machine, hangs_up: request.hangs_up })
 }
 
 /// Sends `exec`'s request and its descriptors.
@@ -1190,16 +1195,16 @@ mod running {
         }
     }
 
-    /// Hangs up the process `exec` started as `pid`, and what it started:
-    /// SIGHUP, and SIGCONT for one that is stopped, as the kernel sends
-    /// both when a session's terminal goes.
+    /// Hangs up the process `exec` started as `pid`, and the others of the
+    /// session it leads on its terminal: SIGHUP, and SIGCONT for one that is
+    /// stopped, as the kernel sends both when a session's terminal goes.
     fn hang_up(pid: u64) {
-        eprintln!("hull keeper: the terminal of exec's {pid} has gone; hanging it up");
+        eprintln!("hull keeper: hanging up the session of exec's {pid}");
         let processes = Kernel::domain_statuses(startup::SLOT_DOMAIN).unwrap_or_else(|why| {
-            eprintln!("hull keeper: what {pid} started: {why}");
+            eprintln!("hull keeper: the session of {pid}: {why}");
             Vec::new()
         });
-        for number in top::started_from(&processes, pid) {
+        for number in top::session_of(&processes, pid) {
             let Ok(number) = libc::pid_t::try_from(number) else { continue };
             for signal in [libc::SIGHUP, libc::SIGCONT] {
                 // One may have ended since the list was read.
@@ -1217,6 +1222,8 @@ mod running {
         /// Readable once it has ended; none when the process had ended
         /// before it could be had, which each turn then looks for.
         end: Option<OwnedFd>,
+        /// Whether what is left of its session is hung up as it ends.
+        hangs_up: bool,
     }
 
     /// `hull keeper`: holds the container whose state folder is `dir`
@@ -1354,8 +1361,14 @@ mod running {
                 if pair[1] && session.caller_hangs_up() {
                     hang_up(session.pid);
                 }
-                if (pair[0] || session.end.is_none()) && session.ended() {
-                    self.sessions.remove(index);
+                if pair[0] || session.end.is_none() {
+                    // Before it is waited for, while its number is its own.
+                    if session.hangs_up {
+                        hang_up(session.pid);
+                    }
+                    if session.ended() {
+                        self.sessions.remove(index);
+                    }
                 }
             }
             if ready[0] {
@@ -1862,7 +1875,7 @@ mod running {
             drop(fds);
             let end = Kernel::process_file(pid).ok();
             eprintln!("hull keeper: started {} for exec as {local} ({pid})", process.args[0]);
-            Ok((local, Session { caller: None, pid, end }))
+            Ok((local, Session { caller: None, pid, end, hangs_up: request.hangs_up }))
         }
 
         /// Sends `signal` to process 1, once it runs.
@@ -2016,7 +2029,7 @@ mod tests {
             cwd: "/".into(),
             ..Process::default()
         };
-        ExecRequest { process, descriptors }
+        ExecRequest { process, descriptors, hangs_up: false }
     }
 
     #[test]
@@ -2112,7 +2125,7 @@ mod tests {
         assert!(Request::parse("first 0 one").is_err());
         let exec = Request::Exec(Box::new(exec_request(vec![0]))).line().unwrap();
         assert!(exec.starts_with(r#"exec {"process":{"user":{"uid":0,"gid":0},"args":["sh""#));
-        assert!(exec.ends_with(r#""descriptors":[0]}"#), "{exec}");
+        assert!(exec.ends_with(r#""descriptors":[0],"hangs_up":false}"#), "{exec}");
         assert!(Request::parse("kill TERM").is_err());
         assert!(Request::parse("exec {}").is_err());
         assert!(Request::parse("checkpoint {}").is_err());
@@ -2220,7 +2233,8 @@ mod tests {
     fn a_marked_process_is_hung_up_through_the_keeper_and_still_waited_for() {
         let dir = folder("hang-up");
         let server = keeper(&dir, 1, |stream| {
-            request_of(stream).unwrap();
+            let (request, _) = request_of(stream).unwrap();
+            assert!(matches!(request, Request::Exec(asked) if asked.hangs_up));
             answer(stream, &Ok("7 5007".into()));
             let mut record = [0u8; 16];
             let read =
@@ -2229,8 +2243,8 @@ mod tests {
             // A process that SIGHUP ended.
             sysapi::net::send_with_fds(stream, b"exited 1", &[]).unwrap();
         });
-        let mut session = exec(&dir, &exec_request(Vec::new()), &[]).unwrap();
-        session.hangs_up = true;
+        let marked = ExecRequest { hangs_up: true, ..exec_request(Vec::new()) };
+        let session = exec(&dir, &marked, &[]).unwrap();
         let passing_on = session.marked().expect("another hold of it");
         passing_on.hang_up().unwrap();
         assert_eq!(session.wait().unwrap(), 1);

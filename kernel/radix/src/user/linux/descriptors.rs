@@ -23,6 +23,8 @@ use radix_abi::errors::Kernel;
 use radix_abi::file::{self, DescriptionFlags, LockOwner, OwnerKind, Whence};
 use radix_abi::process;
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_PROCESS};
+use radix_abi::terminal;
+use radix_cap::ObjectKind;
 use radix_linux::descriptors::{self, CloneRange, FILE_CLONE_RANGE_SIZE, OwnerEx, Rwf};
 use radix_linux::errno::{EBADF, EBUSY, EINVAL, EIO, ENOLCK, ENOMEM, ENOTTY, ENXIO, EPERM};
 use radix_linux::flags::{self, Seek};
@@ -35,6 +37,7 @@ use super::paths;
 use super::{Error, Result, copy_in, copy_out, fail, is, kmalloc, method, results, state};
 use crate::sched::ThreadRef;
 use crate::user::UserRef;
+use crate::user::objects::{self, Object};
 
 /// The most buffers one `readv` or `writev` takes: Linux's UIO_MAXIOV.
 const IOV_MAX: u64 = 1024;
@@ -761,7 +764,8 @@ fn new_pipe(me: &ThreadRef, user: &UserRef, pipe_flags: process::PipeFlags) -> R
 /// `control` for a terminal's, which are Linux's numbers, with the size
 /// of the record each moves; FIONBIO, FIOCLEX and FIONCLEX, which are the
 /// descriptor's flags; FIOASYNC, which is taken as `F_SETFL`'s `O_ASYNC`
-/// is; FICLONE, whose argument is a descriptor, which the
+/// is; a terminal's three that move a process number
+/// ([`terminal_number`]); FICLONE, whose argument is a descriptor, which the
 /// native request wants as a slot; and FICLONERANGE, which has one in a
 /// record. Any other request is the native `control`'s to answer (FIONREAD
 /// among them, which a regular file answers too), and a descriptor that is
@@ -781,7 +785,10 @@ pub fn ioctl(me: &ThreadRef, user: &UserRef, fd: u64, request: u64, argument: u6
         flags::FIOASYNC => signal_driven(me, user, slot, argument),
         // tcdrain's, or a break, which none of Radix's lines sends: either
         // way the output drains first.
-        flags::TCSBRK => control(me, user, slot, radix_abi::terminal::DRAIN, 0, 0, 0),
+        flags::TCSBRK => control(me, user, slot, terminal::DRAIN, 0, 0, 0),
+        terminal::GET_FOREGROUND | terminal::SET_FOREGROUND | terminal::GET_SESSION => {
+            terminal_number(user, slot, request, argument)
+        }
         file::CLONE => {
             let source = paths::slot_of(argument)?;
             control(me, user, slot, request, u64::from(source), 0, 0)
@@ -789,6 +796,37 @@ pub fn ioctl(me: &ThreadRef, user: &UserRef, fd: u64, request: u64, argument: u6
         file::CLONE_RANGE => clone_range(user, slot, argument),
         _ => control(me, user, slot, request, argument, argument, flags::ioctl_size(request)),
     }
+}
+
+/// A terminal's requests that move a process number, as a `pid_t` at
+/// `address`: TIOCGPGRP, TIOCSPGRP and TIOCGSID. The numbers are those of
+/// the caller's number space, as `getpgrp` gives them (ADR 0631); the
+/// native requests move the machine's. A shell compares the two, and stops
+/// itself until they agree.
+fn terminal_number(user: &UserRef, slot: u32, request: u32, address: u64) -> Result<u64> {
+    let file = match objects::lookup(user.cspace, slot, ObjectKind::File, radix_cap::Rights::NONE) {
+        Ok((_, Object::File(file))) => file,
+        Ok(_) => return fail(ENOTTY),
+        Err(status) if files::other_kind(status) => return fail(ENOTTY),
+        Err(status) => return Err(status.into()),
+    };
+    let Some(side) = file.tty_handle() else { return fail(ENOTTY) };
+    file.touch();
+    let machine = match request {
+        terminal::SET_FOREGROUND => {
+            side.tty().set_foreground(user, || {
+                let mut bytes = [0u8; 4];
+                copy_in(address, &mut bytes)?;
+                let group = u64::try_from(i32::from_le_bytes(bytes));
+                state::machine_number(user, group.map_err(|_| Error::Errno(EINVAL))?)
+            })?;
+            return Ok(0);
+        }
+        terminal::GET_SESSION => side.tty().session_for(side.master, &user.process)?,
+        _ => side.tty().foreground_for(side.master, &user.process)?,
+    };
+    copy_out(address, &(state::own_number(user, machine) as u32).to_le_bytes())?;
+    Ok(0)
 }
 
 /// FICLONERANGE: the native clone request, with the `struct

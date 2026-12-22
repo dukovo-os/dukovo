@@ -866,23 +866,28 @@ interface file = 0x000c version 16 {
     /// or socket included. A terminal takes its state through its master,
     /// before its other side is opened (busy after), with its number in its
     /// folder: occupied if another terminal there has it, gone if the
-    /// folder is. Its other side's `restore` sets none of it. A named pipe
-    /// takes bytes only from a caller who may open it to write (denied). A
-    /// Unix socket's peers must act for the caller's user and group, as
-    /// every process of a container acts for its maker (not_permitted): a
-    /// restore never has a socket say that another user is at its other
-    /// end. Their Linux ids, which the record gives as the container's
-    /// user map numbers them, are taken through the map of process 1 of
-    /// the number space: an id it does not hold is invalid_argument, and
-    /// where its outside ids are the machine's, or there is no map, any id
-    /// but the caller's is not_permitted. A Unix socket takes the name its
-    /// record gives only if it is bound to that name already
-    /// (radix-directory(2)'s `bind_socket`) or is a connected stream
-    /// socket, as each of radix-process(2)'s `socket_pair` is
-    /// (not_permitted): any other would show the socket it connects or
-    /// sends to a name it was never bound to, where replies would go. A
-    /// pipe size past the most a pipe holds is not_permitted, as
-    /// `pipe_size` refuses it.
+    /// folder is. Its other side's `restore` then sets none of it. On a
+    /// pseudo-terminal that no `restore` gave its state, whose master is no
+    /// part of the checkpoint, as a restored container's new console is, the
+    /// other side's needs the read right, and sets the settings, the window
+    /// and, by the rule for a session's leader that opens a terminal
+    /// (not_permitted if it has another, or the terminal controls another
+    /// session), the session and its foreground process group (ADR 1158);
+    /// what was queued there is not given. A named pipe takes bytes only from a
+    /// caller who may open it to write (denied). A Unix socket's peers must act
+    /// for the caller's user and group, as every process of a container acts
+    /// for its maker (not_permitted): a restore never has a socket say that
+    /// another user is at its other end. Their Linux ids, which the record
+    /// gives as the container's user map numbers them, are taken through the
+    /// map of process 1 of the number space: an id it does not hold is
+    /// invalid_argument, and where its outside ids are the machine's, or there
+    /// is no map, any id but the caller's is not_permitted. A Unix socket takes
+    /// the name its record gives only if it is bound to that name already
+    /// (radix-directory(2)'s `bind_socket`) or is a connected stream socket, as
+    /// each of radix-process(2)'s `socket_pair` is (not_permitted): any other
+    /// would show the socket it connects or sends to a name it was never bound
+    /// to, where replies would go. A pipe size past the most a pipe holds is
+    /// not_permitted, as `pipe_size` refuses it.
     ///
     /// A TCP or UDP socket is made whole, connection and queues included,
     /// by radix-network-space(2)'s `restore_socket` from the socket record

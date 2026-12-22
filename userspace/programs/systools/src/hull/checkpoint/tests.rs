@@ -26,7 +26,8 @@ use radix_abi::startup::{self, SLOT_FD_BASE};
 use radix_checkpoint::Writer;
 use radix_checkpoint::check::{FS_BASE, REGISTERS, RIP, RSP};
 use radix_checkpoint::file::{
-    Counter, FileKind, FileRecord, Lock, NodeState, PipeEnd, QueueWatch, Status, Way, may_take_name,
+    Counter, FileKind, FileRecord, Lock, NodeState, PipeEnd, QueueWatch, Status, Terminal, Way,
+    may_take_name,
 };
 use radix_checkpoint::ipc::{SegmentState, write_pages};
 use radix_checkpoint::process::{Numbers, write_numbers};
@@ -129,6 +130,32 @@ fn pipe_end(token: u64, pipe: u64, way: Way) -> Vec<u8> {
     file_record(token, FileKind::Pipe, |writer| {
         PipeEnd { token: pipe, way, size: 65_536, bytes: 0 }.write(writer);
     })
+}
+
+/// The terminal side of terminal `terminal`, which controls `session`.
+fn terminal_side(token: u64, terminal: u64, session: u32) -> Vec<u8> {
+    file_record(token, FileKind::Terminal, |writer| {
+        writer.bytes(tags::file::PATH, b"/dev/tty");
+        Terminal {
+            token: terminal,
+            master: false,
+            number: 4,
+            locked: false,
+            session,
+            foreground: session,
+            window: [24, 80, 0, 0],
+        }
+        .write(writer);
+    })
+}
+
+/// `container()`, whose process 1 has terminal 0x99 as its standard input
+/// and holds the pipe as descriptor 9.
+fn container_with_a_terminal(session: u32) -> Vec<Proc> {
+    let mut processes = container();
+    processes[1].files[0].0 = 9;
+    processes[1].files.push((0, terminal_side(0x70, 0x99, session)));
+    processes
 }
 
 /// The file of linuxd's netlink socket `id`, which linuxd opened beneath
@@ -1129,6 +1156,54 @@ fn an_outside_end_held_as_process_1s_standard_descriptor_is_carried_as_it() {
 }
 
 #[test]
+fn a_shell_s_own_opening_of_its_console_is_the_new_console_s_and_its_session_too() {
+    // The terminal create was given, and /dev/tty as a shell opens it,
+    // which a program it started holds too.
+    let mut processes = container_with_a_terminal(1);
+    processes[1].files.push((1, terminal_side(0x70, 0x99, 1)));
+    processes[1].files.push((10, terminal_side(0x71, 0x99, 1)));
+    processes[2].files.push((11, terminal_side(0x71, 0x99, 1)));
+    let (image, dir) = image_of("console", processes);
+    let marks = |token| {
+        let file = image.files.iter().find(|file| file.token == token).unwrap();
+        (file.stdio, file.console)
+    };
+    assert_eq!((marks(0x70), marks(0x71)), ((Some(0), false), (None, true)));
+
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let open = format!("make Console {{ side: {}, rights: 3 }} -> ", STDIO[0]);
+    let slot = |call: usize| fake.calls()[call].rsplit(' ').next().unwrap().to_string();
+    // First the session, on a file of the keeper's own, then the shell's.
+    let first = fake.at(&open);
+    let given = fake.after(first, &format!("restore_file {} 0x70 ", slot(first)));
+    let closed = fake.after(given, &format!("close {}", slot(first)));
+    let again = fake.after(closed, &open);
+    let shells = fake.after(again, &format!("restore_file {} 0x71 ", slot(again)));
+    let process = fake.calls()[fake.at("restore 1 in")].split(' ').nth(3).unwrap().to_string();
+    fake.after(shells, &format!("share {process} {} {} ", slot(again), SLOT_FD_BASE + 10));
+    assert!(fake.has(&format!("share {process} {} {} ", STDIO[0], SLOT_FD_BASE)));
+    assert!(!fake.has("make open /dev/tty"), "{:#?}", fake.calls());
+}
+
+#[test]
+fn a_terminal_that_is_no_console_of_the_container_s_is_not_taken_for_it() {
+    // One that controls no session of the container's is the terminal of
+    // whoever ran it, whose settings stay as they are.
+    let (image, dir) = image_of("console-outside", container_with_a_terminal(0));
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    assert!(!fake.has("make Console"), "{:#?}", fake.calls());
+    // Another terminal from outside is still refused.
+    let mut processes = container_with_a_terminal(1);
+    processes[1].files.push((10, terminal_side(0x71, 0x98, 0)));
+    let mut fake = Fake::new(processes);
+    let (done, _) = checkpoint(&mut fake, &request(Options::default()), "console-other");
+    let why = done.unwrap_err();
+    assert!(why.contains("descriptor 10 of process 1: a terminal whose other end"), "{why}");
+}
+
+#[test]
 fn a_file_of_the_machines_held_as_process_1s_standard_descriptor_is_carried_as_it() {
     let mut processes = container();
     // A shell's `>` opened the first for `create`, by the machine's path,
@@ -1855,6 +1930,7 @@ fn a_restore_refuses_what_it_was_not_asked_to_take() {
         content: None,
         holders: Vec::new(),
         stdio: None,
+        console: false,
         name_access: None,
         opener: None,
     });

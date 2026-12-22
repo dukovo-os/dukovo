@@ -210,27 +210,15 @@ fn seccomp_mode(threads: &[u8]) -> u8 {
     }
 }
 
-/// The process numbered `root` on the machine and every one started from it
-/// that is in its session, `root` first: those a terminal's end is for. One
-/// that made a session of its own, as a service that puts itself in the
-/// background does, is not among them.
+/// The process numbered `leader` on the machine, whether it is among
+/// `processes` still or not, and every other of the session it leads: those
+/// its terminal's end is for. One that made a session of its own, as a
+/// service that puts itself in the background does, is not among them; one
+/// whose parent has ended, as a shell's background program, is.
 #[must_use]
-pub fn started_from(processes: &[proc::Process], root: u64) -> Vec<u64> {
-    let session = processes.iter().find(|process| process.number == root).map(|p| p.session);
-    let mut found = vec![root];
-    let mut at = 0;
-    while let Some(&parent) = found.get(at) {
-        for process in processes {
-            if process.parent == parent
-                && Some(process.session) == session
-                && !found.contains(&process.number)
-            {
-                found.push(process.number);
-            }
-        }
-        at += 1;
-    }
-    found
+pub fn session_of(processes: &[proc::Process], leader: u64) -> Vec<u64> {
+    let others = processes.iter().filter(|p| p.session == leader && p.number != leader);
+    std::iter::once(leader).chain(others.map(|process| process.number)).collect()
 }
 
 /// The records as batches of JSON lines, each batch of at most `limit`
@@ -351,7 +339,7 @@ mod tests {
         b"number=212 run=sleeping cpu=0 seccomp=filter:2 no_new_privs=yes name=sh\n";
 
     #[test]
-    fn what_a_process_started_is_what_shares_its_session() {
+    fn a_session_is_its_leader_and_whoever_stayed_in_it_whatever_their_parent() {
         let process = |number, parent, session| proc::Process {
             number,
             parent,
@@ -361,18 +349,22 @@ mod tests {
         let processes = [
             process(210, 200, 200),
             // The shell, a pipeline it runs and that one's child.
-            process(300, 200, 200),
-            process(301, 300, 200),
-            process(302, 300, 200),
-            process(303, 302, 200),
+            process(300, 200, 300),
+            process(301, 300, 300),
+            process(302, 300, 300),
+            process(303, 302, 300),
             // One the shell started in a session of its own, and its child.
             process(304, 300, 304),
             process(305, 304, 304),
+            // One in the background whose parent has ended.
+            process(306, 210, 300),
             // Another `exec`'s.
-            process(310, 200, 200),
+            process(310, 200, 310),
         ];
-        assert_eq!(started_from(&processes, 300), [300, 301, 302, 303]);
-        assert_eq!(started_from(&processes, 999), [999]);
+        assert_eq!(session_of(&processes, 300), [300, 301, 302, 303, 306]);
+        // The leader has been waited for, or no list could be read.
+        assert_eq!(session_of(&processes[2..], 300), [300, 301, 302, 303, 306]);
+        assert_eq!(session_of(&[], 300), [300]);
     }
 
     /// The container's numbers: its process 1 is machine process 210.

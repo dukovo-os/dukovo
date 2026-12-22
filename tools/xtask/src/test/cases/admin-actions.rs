@@ -593,6 +593,9 @@ fn seen(document: &Value, name: &str) -> Result<Seen, String> {
 ///   guest, started from a USB stick, has none of: sysupdate ends with its
 ///   own words, ADM-123, 422. `admin-updates` reads them on an installed
 ///   system.
+/// - The reads of a person's own containers need Podman, an app this guest
+///   has not installed: CTR-101, 422. `admin-containers` installs it, and
+///   reads each.
 fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
     match id {
         "checks.last" | "metrics.usage" | "metrics.around" | "service.usage" | "storage.usage" => {
@@ -614,6 +617,7 @@ fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
         "apps.show" | "updates.slots" => &[(422, "ADM-123")],
         "apps.sheet" => &[(422, "APP-101"), (422, "APP-103")],
         "reports.redact" => &[(422, "RPT-101")],
+        id if id.starts_with("containers.") => &[(422, "CTR-101")],
         _ => &[],
     }
 }

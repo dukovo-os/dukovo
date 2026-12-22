@@ -45,8 +45,10 @@ anything as the person or as root.
   process, `HULL_EXEC_HANGS_UP=1`, which hull takes out of the shell's
   environment. When the last client of a session with it has gone, the monitor
   closes the terminal, which hangs up the program in its foreground (ADR 1158),
-  and the container's keeper sends SIGHUP to the shell and to what it started
-  in its session; a shell that is there 5 seconds later is killed. Podman
+  and the container's keeper sends SIGHUP to every process of the shell's
+  session; a shell that is there 5 seconds later is killed. The keeper does the
+  same once the shell has ended, by its terminal or by itself, for what it
+  left in the background, which the kernel's hang-up does not reach. Podman
   is left as it is, and so is every other exec session. The two commands also
   give Podman no keys that detach, so that Ctrl+P is the shell's own.
 

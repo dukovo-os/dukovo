@@ -164,6 +164,10 @@ const PANE_SHELL: &str = "/bin/sh";
 /// A program that shell runs and waits for, which goes with the pane too.
 const PANE_PROGRAM: &str = "sleep 301";
 
+/// One it runs in the background, as a person starts a server and forgets
+/// it: in a process group of its own, which no terminal's end reaches.
+const PANE_BACKGROUND: &str = "sleep 302";
+
 /// How long a container may still run the shell of a pane that has ended:
 /// Hull hangs the shell up at once and kills what ignores that 5 s later.
 const SHELL_ENDS: Duration = Duration::from_secs(15);
@@ -974,20 +978,34 @@ fn task_events(test: &mut Test) -> Result<(), String> {
     let task = test.change(Owner::Mine, "health", &name)?;
     let task = task["id"].as_i64().ok_or_else(|| format!("health's task has no id: {task}"))?;
     event(&bobs, "task", 30, |told| told["id"] == task && told["state"] == "done")?;
-    let journal = test.get(Who::Alice, "/api/1/changes?limit=200")?.must("the journal", 200)?;
-    let journal = journal.json()?;
-    let row = journal["changes"].as_array().and_then(|rows| {
-        rows.iter().find(|row| row["task"] == task && row["who"] == "bob")?["id"].as_i64()
-    });
-    let row = row.ok_or_else(|| format!("alice's journal has no row of task {task}: {journal}"))?;
-    // Every tab is told of a row, and a stream tells a task's events before
-    // the rows that came with them: once carol's has the row, an event of
-    // bob's task would be there too.
-    carols.change(row, 30)?;
-    if events_named(&carols.text(), "task").iter().any(|told| told["id"] == task) {
-        return Err(format!("carol's page is told of bob's task {task}: {:?}", carols.text()));
+    let row = journal_row(test, |row| row["task"] == task && row["who"] == "bob")?;
+    // Carol's stream is told of every row that she may read, in their
+    // order, and of a task before the rows that came with it: once it has a
+    // later row, one of bob's task or its row would be there too.
+    test.unlocked()?;
+    let restart = json!({"name": "diskhealth"});
+    test.call(Who::Alice, "service.restart", &restart)?.must("service.restart", 200)?;
+    let later = journal_row(test, |other| {
+        other["action"] == "service.restart" && other["id"].as_i64() > Some(row)
+    })?;
+    carols.change(later, 30)?;
+    let told = carols.text();
+    if events_named(&told, "task").iter().any(|told| told["id"] == task)
+        || events_named(&told, "change").iter().any(|told| told["id"] == row)
+    {
+        return Err(format!("carol's page is told of bob's task {task} or its row {row}: {told:?}"));
     }
     Ok(())
+}
+
+/// The number of the newest row that `is` finds in the journal, as alice
+/// reads it.
+fn journal_row(test: &mut Test, is: impl Fn(&Value) -> bool) -> Result<i64, String> {
+    let journal = test.get(Who::Alice, "/api/1/changes?limit=200")?.must("the journal", 200)?;
+    let journal = journal.json()?;
+    let rows = journal["changes"].as_array();
+    rows.and_then(|rows| rows.iter().find(|row| is(row))?["id"].as_i64())
+        .ok_or_else(|| format!("alice's journal has no such row: {journal}"))
 }
 
 /// Checkpoints of `owner`: kept by Podman and restored, then to a file in
@@ -1469,6 +1487,7 @@ fn terminals(vm: &Vm, test: &mut Test) -> Result<(), String> {
     test.unlocked()?;
     let (mut socket, pane) = pane_in(vm, test, Owner::Machine, name, "#")?;
     shell_runs(test, name)?;
+    socket.type_in(pane, &format!("{PANE_BACKGROUND} &\r"))?;
     socket.type_in(pane, &format!("echo; echo going; {PANE_PROGRAM}\r"))?;
     socket.wait_output(pane, "\r\ngoing\r\n", 30)?;
     test.lock()?;
@@ -1479,14 +1498,15 @@ fn terminals(vm: &Vm, test: &mut Test) -> Result<(), String> {
     shell_is_gone(test, name, "the console locked")
 }
 
-/// Whether the machine's container `name` runs the shell of a pane, or the
+/// Whether the machine's container `name` runs the shell of a pane, or a
 /// program typed there, and its processes as they were read.
 fn pane_shell(test: &mut Test, name: &str) -> Result<(bool, Value), String> {
     let processes = test.read(Owner::Machine, "processes", &json!({"name": name}))?;
     let rows = processes.as_array().ok_or_else(|| format!("no processes: {processes}"))?;
     let runs = rows
         .iter()
-        .any(|row| row["command"] == PANE_SHELL || row["command"] == PANE_PROGRAM);
+        .filter_map(|row| row["command"].as_str())
+        .any(|command| [PANE_SHELL, PANE_PROGRAM, PANE_BACKGROUND].contains(&command));
     Ok((runs, processes))
 }
 

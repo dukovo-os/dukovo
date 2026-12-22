@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1158. A process's maker gives it a session on a terminal before it runs
 
-- Status: Accepted; amends [0634](0634-the-linux-table-answers-system-v-ipc-host-names-credentials-and-namespace-links-as-a-container-has-them.md)
+- Status: Accepted; amends [0634](0634-the-linux-table-answers-system-v-ipc-host-names-credentials-and-namespace-links-as-a-container-has-them.md) and [0957](0957-an-open-file-is-saved-as-a-record-under-an-identity-token-and-made-again-by-the-call-that-makes-it.md)
 - Date: 2026-12-22
 
 ## Context
@@ -34,15 +34,30 @@ window size, and `/dev/tty` did not open.
   opens one: a terminal that another session has by then stays that one's.
 - **Hull joins a process with a terminal to it,** process 1 and those of
   `exec` alike. A process with no terminal stays in the keeper's session.
+- **A Linux program's terminal requests move its own numbers.** TIOCGPGRP,
+  TIOCSPGRP and TIOCGSID give and take process numbers of the caller's number
+  space, as the rest of the Linux table does (ADR 0631). A shell compares its
+  terminal's process group with its own before it prompts, and would stop
+  itself for ever on a machine's number.
+- **A restored container's console has its session again.** The console's
+  other end is outside the container, so a checkpoint carries its record and
+  not the terminal, and Hull makes a new one (ADR 0957). radix-file(2)'s
+  `restore` now takes that record on the terminal side of a terminal that no
+  restore made: with the read right it sets the settings and the window, and
+  gives the terminal to the session's leader by the rule above, with the
+  foreground group. It types nothing and prints nothing there. A shell opens
+  its terminal again through `/dev/tty`; a checkpoint marks such a file as
+  the console's, and a restore opens the new console for it.
 
 ## Consequences
 
 - Ctrl+C, Ctrl+Z, job control, a new window size and `/dev/tty` work in a
   container's terminal, in the web console's too (ADR 1151).
 - When the terminal goes, the kernel hangs up its foreground process group, as
-  for any terminal.
-- The process's number in the container is its session's too, and a checkpoint
-  keeps both.
+  for any terminal. A program in the background is in a group of its own, and
+  goes on; ADR 1151 says what Hull does about it where the shell is to end
+  with its terminal.
+- What was typed at the console and not read yet is not in a checkpoint.
 - `join` keeps its form, so no program is built again for it.
 
 ## Alternatives considered

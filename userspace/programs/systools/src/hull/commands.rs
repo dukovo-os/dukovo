@@ -563,13 +563,12 @@ impl Context {
         };
         let (fds, numbers) =
             exec::descriptors(terminal.as_ref().map(|pty| &pty.terminal), &preserved);
-        let request = ExecRequest { process: process.process(), descriptors: numbers };
+        let request = ExecRequest { process: process.process(), descriptors: numbers, hangs_up };
         // Blocked before the process starts, so that none is lost before
         // the wait passes them on.
         sysapi::signal::block(&PASSED_ON).map_err(|e| failed("its signals", &e))?;
-        let mut session = keeper::exec(container.dir(), &request, &fds)
+        let session = keeper::exec(container.dir(), &request, &fds)
             .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
-        session.hangs_up = hangs_up;
         drop(fds);
         drop(preserved);
         let leader = terminal.map(|pty| {
