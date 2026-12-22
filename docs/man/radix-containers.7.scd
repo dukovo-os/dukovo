@@ -216,11 +216,17 @@ reaches is the person's. Through it:
 - *chown* and *chmod* are refused unless the file's real owner is the
   person, are checked inside the map as Linux's *chown_ok*, *chgrp_ok* and
   *setattr_prepare* check them (an id the map does not hold is EINVAL), and
-  write the record, never the real owner. A new mode sets the real one to
+  write the record, never the real owner (but see the maker, below). A new mode sets the real one to
   0700 for a directory and 0600 for a file, or 0700 if any execute bit is
   asked for, so that the person can always read and write what a container
   made; a link's stays 0777.
-- A node made through it gets a record of the caller's file-system ids (a
+- The map's maker standing as themselves makes their own files (ADR 1157):
+  a caller whose file-system user and group are the inside ids the map gives
+  the maker's real ones, where that user is not 0 and it acts from no map
+  below. What it makes keeps no record and gets the mode asked for, less the
+  *umask*, as outside, and its *chmod* of a node with no record sets the
+  real mode. Podman's *keep-id* puts a person there (*devbox*(1)).
+- A node made through it by anyone else gets a record of the caller's file-system ids (a
   set-group-ID directory's group, as Linux's *inode_init_owner* gives it)
   and the mode asked for less the *umask*. If the record cannot be written
   the node goes again. A filesystem that keeps no attributes keeps no

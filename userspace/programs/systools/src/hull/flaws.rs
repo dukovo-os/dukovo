@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `hull image flaws IMAGE|FOLDER [--json] [--refresh] [--osv FILE]`: which
-//! known flaws the packages inside an image have (ADR 0647).
+//! `hull image flaws IMAGE|FOLDER [--json] [--refresh] [--osv FILE]
+//! [--service NAME]`: which known flaws the packages inside an image have
+//! (ADR 0647).
 //!
 //! The image's root folder is read for its release (`etc/os-release`) and
 //! its package database: Alpine's `lib/apk/db/installed`, or Debian's and
@@ -37,8 +38,9 @@ use serde::Serialize;
 use sysapi::dir::Dir;
 
 use super::cli::ImageFlaws;
+use crate::containers::podman::Store;
 use crate::json;
-use crate::util::{self, Fail, fail};
+use crate::util::{self, Fail, fail, usage};
 
 /// Where OSV keeps its exports, a folder for each ecosystem.
 const OSV: &str = "https://osv-vulnerabilities.storage.googleapis.com";
@@ -65,9 +67,16 @@ const FLAWED: i32 = 3;
 /// `hull image flaws`.
 pub(super) fn run(options: &ImageFlaws) -> Result<i32, Fail> {
     let folder = if is_folder(&options.target) {
+        if options.service.is_some() {
+            return Err(usage("--service goes with an image's name, not a folder".into()));
+        }
         PathBuf::from(&options.target)
     } else {
-        image_folder(&options.target).map_err(fail)?
+        let store = match &options.service {
+            Some(name) => Store::service(name)?,
+            None => Store::Own,
+        };
+        image_folder(&store, &options.target).map_err(fail)?
     };
     let image = read_image(&folder).map_err(|why| fail(format!("{}: {why}", folder.display())))?;
     let copy = match &options.osv {
@@ -110,12 +119,18 @@ fn is_folder(target: &str) -> bool {
         || target == ".."
 }
 
-/// The top layer's folder of `image`, as Podman gives it: the one place
-/// Hull runs Podman.
-fn image_folder(image: &str) -> Result<PathBuf, String> {
+/// Podman's arguments that describe `image` in `store`.
+fn inspect_words(store: &Store, image: &str) -> Vec<String> {
+    let mut words = store.words();
+    words.extend(["image", "inspect", "--format", "json", "--", image].map(String::from));
+    words
+}
+
+/// The top layer's folder of `image` in `store`, as Podman gives it: the
+/// one place Hull runs Podman.
+fn image_folder(store: &Store, image: &str) -> Result<PathBuf, String> {
     let output = Command::new("podman")
-        .args(["image", "inspect", "--format", "json", "--"])
-        .arg(image)
+        .args(inspect_words(store, image))
         .stdin(Stdio::null())
         .output()
         .map_err(|why| match why.kind() {

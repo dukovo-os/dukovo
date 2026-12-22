@@ -62,7 +62,7 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
           [--no-subreaper] [--no-pivot] [--no-new-keyring] [--lsm-profile P]
           [--lsm-mount-context C] ID
   image unpack LAYOUT[:TAG] DIR
-  image flaws IMAGE|FOLDER [--json] [--refresh] [--osv FILE]
+  image flaws IMAGE|FOLDER [--json] [--refresh] [--osv FILE] [--service NAME]
   layer create DIR [--parent PARENT]
   layer apply DIR
   layer remove DIR
@@ -191,6 +191,8 @@ pub struct ImageFlaws {
     pub refresh: bool,
     /// `--osv`: OSV's zip to read, instead of the copy kept or fetched.
     pub osv: Option<String>,
+    /// `--service`: the container service whose store holds the image.
+    pub service: Option<String>,
 }
 
 /// What `create` and `run` take.
@@ -1144,19 +1146,20 @@ fn layer(args: &mut Args) -> Result<LayerCommand, Fail> {
 
 /// `image flaws`'s options and its one operand.
 fn image_flaws(args: &mut Args) -> Result<ImageFlaws, Fail> {
-    let (mut json, mut refresh, mut osv) = (false, false, None);
+    let (mut json, mut refresh, mut osv, mut service) = (false, false, None, None);
     let mut operands = Vec::new();
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(long) if long == "json" => json = true,
             Arg::Long(long) if long == "refresh" => refresh = true,
             Arg::Long(long) if long == "osv" => osv = Some(args.text()?),
+            Arg::Long(long) if long == "service" => service = Some(args.text()?),
             Arg::Operand(operand) => operands.push(text(&operand)),
             other => return Err(mistake(args, &other)),
         }
     }
     match <[String; 1]>::try_from(operands) {
-        Ok([target]) => Ok(ImageFlaws { target, json, refresh, osv }),
+        Ok([target]) => Ok(ImageFlaws { target, json, refresh, osv, service }),
         Err(_) => Err(wrong("image flaws needs an IMAGE or a FOLDER")),
     }
 }
@@ -1663,7 +1666,7 @@ mod tests {
     }
 
     #[test]
-    fn image_flaws_takes_a_target_and_three_options() {
+    fn image_flaws_takes_a_target_and_four_options() {
         assert_eq!(
             command(&["image", "flaws", "alpine:3.22"]),
             Command::ImageFlaws(ImageFlaws {
@@ -1671,6 +1674,7 @@ mod tests {
                 json: false,
                 refresh: false,
                 osv: None,
+                service: None,
             })
         );
         assert_eq!(
@@ -1680,6 +1684,17 @@ mod tests {
                 json: true,
                 refresh: true,
                 osv: Some("/t/a.zip".into()),
+                service: None,
+            })
+        );
+        assert_eq!(
+            command(&["image", "flaws", "--service", "web", "nginx"]),
+            Command::ImageFlaws(ImageFlaws {
+                target: "nginx".into(),
+                json: false,
+                refresh: false,
+                osv: None,
+                service: Some("web".into()),
             })
         );
         assert!(parsed(&["image", "flaws"]).is_err());

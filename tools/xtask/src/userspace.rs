@@ -219,8 +219,10 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/chown", "systools"),
     ("system/commands/cloud-setup", "systools"),
     ("system/commands/column", "systools"),
+    ("system/commands/containers", "systools"),
     ("system/commands/crontab", "systools"),
     ("system/commands/database", "systools"),
+    ("system/commands/devbox", "systools"),
     ("system/commands/df", "systools"),
     ("system/commands/device", "systools"),
     ("system/commands/dig", "systools"),
@@ -419,6 +421,11 @@ pub const TROUBLESHOOT_DIR: &str = "system/resources/troubleshoot";
 /// boot archive they go, beside the rest of the signed system.
 pub const TUNE: &str = "userspace/tune";
 pub const TUNE_DIR: &str = "system/resources/tune";
+
+/// A devbox's init (devbox(1), ADR 1154), and where in the boot archive it
+/// goes: devbox create gives it to each devbox, read only.
+pub const DEVBOX: &str = "userspace/devbox";
+pub const DEVBOX_DIR: &str = "system/resources/devbox";
 
 /// The desktop's themes (windowd-theme(5), ADR 0870), and where in the
 /// boot archive they go: where windowd looks for a theme the person
@@ -927,6 +934,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, FEATURES, FEATURES_DIR, &[], &mut files)?;
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
+    install_tree(ctx, DEVBOX, DEVBOX_DIR, &[], &mut files)?;
     install_tree(ctx, REPORT, REPORT_DIR, &[], &mut files)?;
     install_tree(ctx, BUNDLED, BUNDLED_DIR, &[], &mut files)?;
     install_tree(ctx, THEMES, THEMES_DIR, &[], &mut files)?;

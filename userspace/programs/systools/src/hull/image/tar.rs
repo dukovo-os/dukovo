@@ -9,10 +9,13 @@
 //! The reader goes entry by entry and never holds a file's bytes: the
 //! caller copies them out with [`Archive::copy_body`], or leaves them and
 //! the next call skips them.
+//!
+//! [`Writer`] writes such an archive, for a checkpoint file that is checked
+//! entry by entry and written anew.
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::time::Duration;
 
 const BLOCK: usize = 512;
@@ -34,6 +37,11 @@ const TYPE_PAX_GLOBAL: u8 = b'g';
 const TYPE_LONG_NAME: u8 = b'L';
 const TYPE_LONG_LINK: u8 = b'K';
 const TYPE_SPARSE: u8 = b'S';
+
+/// The bytes of a header's name, its ids and its size.
+const NAME_FIELD: usize = 100;
+const ID_FIELD: usize = 8;
+const SIZE_FIELD: usize = 12;
 
 /// The prefix of the pax keys that carry extended attributes.
 const XATTR_PREFIX: &str = "SCHILY.xattr.";
@@ -246,6 +254,162 @@ impl<R: Read> Archive<R> {
     }
 }
 
+/// A tar archive being written: ustar, with a pax header before an entry
+/// that ustar has no room for (a long name, 8 GiB and more, an id above
+/// 2097151).
+pub(crate) struct Writer<W> {
+    out: W,
+}
+
+impl<W: Write> Writer<W> {
+    pub(crate) fn new(out: W) -> Writer<W> {
+        Writer { out }
+    }
+
+    /// Writes `header`, but for its link, device numbers and extended
+    /// attributes, and the `size` bytes that `body` gives.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `body` gives another number of bytes than `size`, or it
+    /// or the output fails.
+    pub(crate) fn entry(
+        &mut self,
+        header: &Header,
+        body: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let extra = pax_records(header);
+        if !extra.is_empty() {
+            let block = header_block(b"PaxHeader", TYPE_PAX, 0o600, 0, 0, extra.len() as u64, 0);
+            self.out.write_all(&block)?;
+            self.out.write_all(&extra)?;
+            self.pad(extra.len() as u64)?;
+        }
+        self.out.write_all(&header_block(
+            header.name.as_bytes(),
+            header.kind,
+            header.mode,
+            header.uid,
+            header.gid,
+            header.size,
+            header.modified.as_secs(),
+        ))?;
+        let mut counted = Counted { out: &mut self.out, count: 0 };
+        body(&mut counted)?;
+        if counted.count != header.size {
+            return Err(invalid(format!(
+                "{} has {} bytes, and its header says {}",
+                header.name.display(),
+                counted.count,
+                header.size
+            )));
+        }
+        self.pad(header.size)
+    }
+
+    /// Ends the archive with its two empty blocks and gives back the output.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the output does.
+    pub(crate) fn finish(mut self) -> io::Result<W> {
+        self.out.write_all(&[0; 2 * BLOCK])?;
+        self.out.flush()?;
+        Ok(self.out)
+    }
+
+    /// Fills the last block of `size` bytes with zeros.
+    fn pad(&mut self, size: u64) -> io::Result<()> {
+        let over = (size % BLOCK as u64) as usize;
+        self.out.write_all(&[0; BLOCK][..(BLOCK - over) % BLOCK])
+    }
+}
+
+/// An output that counts the bytes written to it.
+struct Counted<'a> {
+    out: &'a mut dyn Write,
+    count: u64,
+}
+
+impl Write for Counted<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = self.out.write(bytes)?;
+        self.count += count as u64;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// The most a header field of `width` bytes holds: octal digits and a NUL.
+fn field_max(width: usize) -> u64 {
+    (1 << (3 * (width - 1))) - 1
+}
+
+/// The pax records for what `header`'s ustar fields have no room for.
+fn pax_records(header: &Header) -> Vec<u8> {
+    let name = header.name.as_bytes();
+    let mut records = Vec::new();
+    if name.len() > NAME_FIELD {
+        pax_record(&mut records, "path", name);
+    }
+    for (key, value, width) in [
+        ("size", header.size, SIZE_FIELD),
+        ("uid", u64::from(header.uid), ID_FIELD),
+        ("gid", u64::from(header.gid), ID_FIELD),
+    ] {
+        if value > field_max(width) {
+            pax_record(&mut records, key, value.to_string().as_bytes());
+        }
+    }
+    records
+}
+
+/// Adds the record `LENGTH KEY=VALUE\n`, whose length counts its own digits.
+fn pax_record(records: &mut Vec<u8>, key: &str, value: &[u8]) {
+    let rest = key.len() + value.len() + " =\n".len();
+    let mut length = rest;
+    while length != rest + length.to_string().len() {
+        length = rest + length.to_string().len();
+    }
+    records.extend_from_slice(format!("{length} {key}=").as_bytes());
+    records.extend_from_slice(value);
+    records.push(b'\n');
+}
+
+/// A ustar header; a value that its field has no room for is cut short, as
+/// the pax header before it gives the whole.
+fn header_block(
+    name: &[u8],
+    kind: u8,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    size: u64,
+    modified: u64,
+) -> [u8; BLOCK] {
+    let mut block = [0u8; BLOCK];
+    let name = &name[..name.len().min(NAME_FIELD)];
+    block[..name.len()].copy_from_slice(name);
+    let mut octal = |at: usize, width: usize, value: u64| {
+        let text = format!("{:0digits$o}", value.min(field_max(width)), digits = width - 1);
+        block[at..at + width - 1].copy_from_slice(text.as_bytes());
+    };
+    octal(100, 8, u64::from(mode & 0o7777));
+    octal(108, ID_FIELD, u64::from(uid));
+    octal(116, ID_FIELD, u64::from(gid));
+    octal(124, SIZE_FIELD, size);
+    octal(136, 12, modified);
+    block[156] = kind;
+    block[257..265].copy_from_slice(b"ustar\x0000");
+    block[148..156].fill(b' ');
+    let sum: u64 = block.iter().map(|&byte| u64::from(byte)).sum();
+    block[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+    block
+}
+
 impl Extra {
     /// Applies pax records, each `LENGTH KEY=VALUE\n` with the length of
     /// the whole record in decimal.
@@ -401,5 +565,84 @@ mod tests {
     fn an_archive_cut_short_is_an_error() {
         let mut archive = Archive::new(&[1u8; 100][..]);
         assert!(archive.next_header().is_err());
+    }
+
+    fn plain(name: &str, kind: u8, size: u64) -> Header {
+        Header {
+            name: name.into(),
+            link: OsString::new(),
+            kind,
+            mode: 0o640,
+            uid: 1000,
+            gid: 100,
+            major: 0,
+            minor: 0,
+            size,
+            modified: Duration::from_secs(1_700_000_000),
+            xattrs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn what_is_written_reads_back_the_same() {
+        let long = format!("volumes/{}.tar", "v".repeat(250));
+        let bodies: [(Header, &[u8]); 4] = [
+            (plain("checkpoint/", TYPE_DIR, 0), b""),
+            (Header { uid: 4_000_000, ..plain(&long, TYPE_FILE, 5) }, b"bytes"),
+            (plain(&"n".repeat(NAME_FIELD), TYPE_FILE, 512), &[7; 512]),
+            (plain("last", TYPE_FILE, 513), &[8; 513]),
+        ];
+        let mut writer = Writer::new(Vec::new());
+        for (header, body) in &bodies {
+            writer.entry(header, &mut |out| out.write_all(body)).unwrap();
+        }
+        let bytes = writer.finish().unwrap();
+        assert!(bytes.len().is_multiple_of(BLOCK));
+        let mut archive = Archive::new(bytes.as_slice());
+        for (wanted, wanted_body) in &bodies {
+            let read = archive.next_header().unwrap().unwrap();
+            assert_eq!(
+                (&read.name, read.kind, read.mode, read.uid, read.gid, read.size, read.modified),
+                (
+                    &wanted.name,
+                    wanted.kind,
+                    wanted.mode,
+                    wanted.uid,
+                    wanted.gid,
+                    wanted.size,
+                    wanted.modified
+                )
+            );
+            let mut body = Vec::new();
+            archive.copy_body(&mut body).unwrap();
+            assert_eq!(body, *wanted_body);
+        }
+        assert!(archive.next_header().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_body_of_another_size_than_its_header_says_is_refused() {
+        for size in [4, 6] {
+            let mut writer = Writer::new(Vec::new());
+            let wrong = writer
+                .entry(&plain("x", TYPE_FILE, size), &mut |out| out.write_all(b"bytes"))
+                .unwrap_err();
+            assert_eq!(wrong.to_string(), format!("x has 5 bytes, and its header says {size}"));
+        }
+    }
+
+    #[test]
+    fn a_size_of_8_gib_is_a_pax_record_whose_length_counts_itself() {
+        let big = plain("big", TYPE_FILE, 1 << 33);
+        assert_eq!(pax_records(&big), b"19 size=8589934592\n");
+        assert_eq!(pax_records(&plain("big", TYPE_FILE, (1 << 33) - 1)), b"");
+        let mut extra = Extra::default();
+        extra.apply_pax(&pax_records(&big)).unwrap();
+        assert_eq!(extra.size, Some(1 << 33));
+        for name in ["n".repeat(101), "n".repeat(990)] {
+            let mut extra = Extra::default();
+            extra.apply_pax(&pax_records(&plain(&name, TYPE_FILE, 0))).unwrap();
+            assert_eq!(extra.name.as_deref(), Some(name.as_bytes()));
+        }
     }
 }

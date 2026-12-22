@@ -87,6 +87,14 @@ In this order, each a kernel call through the systools module
    `maskedPaths` and `readonlyPaths`. A view attaches nothing beneath a
    place, so a place with places beneath it goes under the view's folder
    there in the same way, before them, and takes new files as on Linux.
+   Each place is opened as Hull reaches it, not through the map, which
+   would check it as the container too: root may give its container a
+   folder within a private one, and a person who keeps their own id inside
+   (ADR 1153) the files Podman makes for the container's root. The
+   container may have put a link into a folder that is bound: a masked or
+   read-only path follows links within the container, as a mount's
+   destination does, and a place beneath a bind's folder is opened from
+   that folder, which the kernel lets no link lead out of.
    `/dev/tty` and `/dev/ptmx` are links into the person's `/devices`
    shown with those names alone (`attach_names`), as an open of them
    makes one anew.
