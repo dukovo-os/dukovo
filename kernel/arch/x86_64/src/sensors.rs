@@ -4,11 +4,13 @@
 //! The CPUs' temperature sensors (ADR 0205), through `radix-sensors`:
 //! AMD's, which the root complex on bus 0 reaches over the SMN
 //! (`k10temp`), and Intel's digital thermal sensors, which each CPU reads
-//! in its own MSRs (`coretemp`).
+//! in its own MSRs (`coretemp`). And the energy each package counts
+//! (ADR 0668), in MSRs too (`rapl`).
 
 use radix_hw::pci;
 use radix_sensors::coretemp::{self, Sample};
 use radix_sensors::k10temp::{self, K10temp, Sensor};
+use radix_sensors::rapl;
 use radix_sync::{Once, SpinLock};
 
 use crate::cpu::{self, cpuid, rdmsr_safe};
@@ -53,8 +55,9 @@ struct Registers;
 impl coretemp::Msrs for Registers {
     fn read(&mut self, msr: u32) -> Option<u64> {
         // SAFETY: `coretemp` reads only its thermal status and target
-        // registers, which reading does not change; one the CPU lacks
-        // faults, which `rdmsr_safe` turns into `None`.
+        // registers, and `rapl` its unit, energy and rated power ones,
+        // which reading does not change; one the CPU lacks faults, which
+        // `rdmsr_safe` turns into `None`.
         unsafe { rdmsr_safe(msr) }
     }
 }
@@ -65,4 +68,20 @@ pub fn core_sample() -> Option<Sample> {
         return None;
     }
     coretemp::sample(cpuid(6, 0).eax, &mut Registers)
+}
+
+/// The energy the running CPU's package has counted, if it counts any.
+pub fn package_energy() -> Option<rapl::Reading> {
+    let maker = if cpu::is_intel() {
+        let (family, model, _) = cpu::family_model_stepping();
+        rapl::Maker::Intel { family, model }
+    } else if cpu::is_amd()
+        && cpu::max_extended_leaf() >= 0x8000_0007
+        && cpuid(0x8000_0007, 0).edx & rapl::AMD_LEAF7_RAPL != 0
+    {
+        rapl::Maker::Amd
+    } else {
+        return None;
+    };
+    rapl::read(maker, &mut Registers)
 }

@@ -164,8 +164,10 @@ pub(super) fn lights_changed() {
 
 /// Sets up the virtio input device `function`.
 pub fn bind(function: &Function) {
-    if let Err(why) = try_bind(function) {
-        warn!("Input: could not set up the virtio input device at {}: {why}", function.address());
+    let address = function.address();
+    match try_bind(function) {
+        Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
+        Err(why) => warn!("Input: could not set up the virtio input device at {address}: {why}"),
     }
 }
 
