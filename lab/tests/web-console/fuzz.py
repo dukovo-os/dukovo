@@ -220,8 +220,12 @@ RAID = {
     "storage.raid-unspare", "storage.raid-disk", "storage.raid-remove", "storage.raid-patrol", "storage.raid-import",
     "storage.raid-clear", "storage.raid-test",
 }
+# Lets a disk go until someone puts it back in or asks for it to be looked for: the example's name may be a
+# disk of the machine.
+DISKS = {"storage.disk-remove"}
 LEFT_ALONE = (
     {"certificate.renew"} | CATALOG_CHANGES | TRIED | SET_UP | DATABASES | WEBSITES | ACCOUNTS | OTHERS_SET_UP | RAID
+    | DISKS
 )
 # The reads the second run leaves alone: lab.missing, which a lab machine offers, runs a command
 # no image has, and is answered 501 (ADM-129) by design, which Schemathesis takes for a server error.

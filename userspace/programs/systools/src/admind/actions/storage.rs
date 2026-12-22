@@ -29,6 +29,12 @@
 //! comparing the sizes of the disk's partitions and of the volumes that
 //! use them.
 //!
+//! `storage.disk-blink` is `storage blink [--off] DISK`, the light at the
+//! disk's bay; `storage.disk-remove` is `storage remove DISK`, which lets a
+//! disk go so that it can be taken out; and `storage.rescan` is `storage
+//! rescan`, which looks for disks put in. The last two wait for the kernel
+//! for up to a minute, so they are tasks.
+//!
 //! The log's three are `logtrim`'s: `storage.log` shows the room the log
 //! takes and its limits (`logtrim --show --json`, which asks logd, so it is
 //! root's), `storage.log-set` writes limits into `/system/settings/log`
@@ -81,6 +87,9 @@ const SIZE_MAX: usize = 24;
 
 /// The most days the log's keys take.
 const DAYS_MOST: i64 = 3650;
+
+/// Whether a light is turned on or off.
+const ON_OFF: [&str; 2] = ["on", "off"];
 
 /// Each range the usage chart offers: its word, the series it draws, and
 /// the `--since` and `--every` that make it. The disks' reads and writes
@@ -228,14 +237,17 @@ pub struct Disk {
     pub disk: String,
 }
 
+/// The field a disk is named by.
+const DISK: Field = Field::text(
+    "disk",
+    "The disk's name, as storage show gives it: vda, sda or nvme0n1.",
+    1,
+    DISK_MAX,
+    Some(DISK_PATTERN),
+);
+
 impl Args for Disk {
-    const FIELDS: &'static [Field] = &[Field::text(
-        "disk",
-        "The disk's name, as storage show gives it: vda, sda or nvme0n1.",
-        1,
-        DISK_MAX,
-        Some(DISK_PATTERN),
-    )];
+    const FIELDS: &'static [Field] = &[DISK];
 
     fn check(&self) -> Result<(), Bad> {
         if is_disk_name(&self.disk) {
@@ -455,6 +467,124 @@ impl Action for Grow {
     /// The boot test grows the disk image before it asks.
     fn examples() -> Examples<Disk> {
         disk_examples()
+    }
+}
+
+/// A disk whose bay's light to turn on or off.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskLight {
+    pub disk: String,
+    /// `on` or `off`.
+    pub to: String,
+}
+
+impl Args for DiskLight {
+    const FIELDS: &'static [Field] =
+        &[DISK, Field::one_of("to", "Whether the bay's light blinks.", &ON_OFF)];
+
+    fn check(&self) -> Result<(), Bad> {
+        Disk { disk: self.disk.clone() }.check()?;
+        if ON_OFF.contains(&self.to.as_str()) {
+            return Ok(());
+        }
+        Err(Bad { field: "to", why: refusal("The light is on or off") })
+    }
+}
+
+/// `storage blink [--off] DISK`: the light at the disk's bay.
+pub struct DiskBlink;
+
+impl Action for DiskBlink {
+    const ID: &'static str = "storage.disk-blink";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/storage/disks/{disk}/blink";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const ERRORS: &'static [&'static str] = &["DSK-101"];
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Blink a disk's bay light";
+    type Args = DiskLight;
+
+    fn argv(args: &DiskLight) -> Vec<String> {
+        let mut argv = vec!["storage".to_string(), "blink".into()];
+        if args.to == "off" {
+            argv.push("--off".into());
+        }
+        argv.push(args.disk.clone());
+        argv
+    }
+
+    fn subject(args: &DiskLight) -> Option<String> {
+        Some(args.disk.clone())
+    }
+
+    fn examples() -> Examples<DiskLight> {
+        Examples {
+            good: vec![DiskLight { disk: "vdb".into(), to: "on".into() }],
+            bad: vec![
+                json!({ "disk": "vdb" }),
+                json!({ "disk": "vdb", "to": "maybe" }),
+                json!({ "disk": "--off", "to": "on" }),
+                json!({ "disk": "vdb", "to": "on", "all": true }),
+                json!({}),
+            ],
+            undo: Some(Undo {
+                action: "storage.disk-blink",
+                args: json!({ "disk": "vdb", "to": "off" }),
+            }),
+        }
+    }
+}
+
+/// `storage remove DISK`: lets the disk go, so that it can be taken out.
+pub struct DiskRemove;
+
+impl Action for DiskRemove {
+    const ID: &'static str = "storage.disk-remove";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/storage/disks/{disk}/remove";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const LONG: bool = true;
+    const ERRORS: &'static [&'static str] = &["DSK-101"];
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Take a disk out";
+    type Args = Disk;
+
+    fn argv(args: &Disk) -> Vec<String> {
+        ["storage", "remove", args.disk.as_str()].map(String::from).to_vec()
+    }
+
+    fn subject(args: &Disk) -> Option<String> {
+        Some(args.disk.clone())
+    }
+
+    fn examples() -> Examples<Disk> {
+        disk_examples()
+    }
+}
+
+/// `storage rescan`: looks for disks that were put in.
+pub struct Rescan;
+
+impl Action for Rescan {
+    const ID: &'static str = "storage.rescan";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/storage/rescan";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const LONG: bool = true;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Look for disks";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["storage", "rescan"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        Examples { good: vec![Nothing {}], bad: vec![json!({ "disk": "vdb" })], undo: None }
     }
 }
 
@@ -681,7 +811,7 @@ mod tests {
 
     /// Each action of the page: its id, its address, whether it changes
     /// anything, who runs it, and the command its first example makes.
-    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 9] = [
+    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 12] = [
         (
             "storage.show",
             "/api/1/storage",
@@ -733,6 +863,27 @@ mod tests {
             true,
             Runs::AsAdministrator,
             &["storage", "grow", "vdb"],
+        ),
+        (
+            "storage.disk-blink",
+            "/api/1/storage/disks/{disk}/blink",
+            true,
+            Runs::AsAdministrator,
+            &["storage", "blink", "vdb"],
+        ),
+        (
+            "storage.disk-remove",
+            "/api/1/storage/disks/{disk}/remove",
+            true,
+            Runs::AsAdministrator,
+            &["storage", "remove", "vdb"],
+        ),
+        (
+            "storage.rescan",
+            "/api/1/storage/rescan",
+            true,
+            Runs::AsAdministrator,
+            &["storage", "rescan"],
         ),
         (
             "storage.log",
@@ -790,14 +941,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_scrub_is_a_task_and_each_says_which_statuses_and_errors_are_its_own() {
+    fn what_waits_is_a_task_and_each_says_which_statuses_and_errors_are_its_own() {
         for (id, ..) in ACTIONS {
             let action = action(id);
-            assert_eq!(action.long(), id == "storage.scrub", "{id}");
+            let waits = matches!(id, "storage.scrub" | "storage.disk-remove" | "storage.rescan");
+            assert_eq!(action.long(), waits, "{id}");
             let (errors, answers): (&[&str], &[i32]) = match id {
                 "storage.health" => (&["DSK-101"], &[0, 2, 4, 6, 8, 10, 12, 14]),
                 "storage.scrub" => (&["DSK-102"], &[0, 3]),
-                "storage.grow" => (&["DSK-101"], &[0]),
+                "storage.grow" | "storage.disk-blink" | "storage.disk-remove" => {
+                    (&["DSK-101"], &[0])
+                }
                 _ => (&[], &[0]),
             };
             assert_eq!((action.errors(), action.answers()), (errors, answers), "{id}");
@@ -920,6 +1074,20 @@ mod tests {
             argv("storage.health", json!({ "disk": "vda" })),
             ["diskhealth", "--json", "vda"]
         );
+    }
+
+    #[test]
+    fn a_disk_s_light_is_turned_on_or_off() {
+        assert_eq!(
+            argv("storage.disk-blink", json!({ "disk": "nvme0n1", "to": "off" })),
+            ["storage", "blink", "--off", "nvme0n1"]
+        );
+        for (args, field) in [
+            (json!({ "disk": "vda", "to": "blue" }), "to"),
+            (json!({ "disk": "../x", "to": "on" }), "disk"),
+        ] {
+            assert_eq!(refused("storage.disk-blink", args).1, Some(field));
+        }
     }
 
     #[test]
@@ -1189,6 +1357,9 @@ mod tests {
             ("/api/1/storage/disks/vdb/grow", "storage.grow", Some("disk"), Some("vdb")),
             ("/api/1/storage/log/limits", "storage.log-set", None, None),
             ("/api/1/storage/log/trim", "storage.log-trim", None, None),
+            ("/api/1/storage/disks/vdb/blink", "storage.disk-blink", Some("disk"), Some("vdb")),
+            ("/api/1/storage/disks/vdb/remove", "storage.disk-remove", Some("disk"), Some("vdb")),
+            ("/api/1/storage/rescan", "storage.rescan", None, None),
         ] {
             let found = find(REGISTRY, true, path);
             let Found::Action(action, params) = found else { panic!("{path}: {found:?}") };
@@ -1230,6 +1401,9 @@ mod tests {
             ("storage.health", false, true, false),
             ("storage.scrub", false, true, false),
             ("storage.grow", false, true, false),
+            ("storage.disk-blink", false, true, false),
+            ("storage.disk-remove", false, true, false),
+            ("storage.rescan", false, true, false),
             ("storage.log", false, true, false),
             ("storage.log-set", false, true, false),
             ("storage.log-trim", false, true, false),
@@ -1270,6 +1444,9 @@ mod tests {
             "storage.health",
             "storage.scrub",
             "storage.grow",
+            "storage.disk-blink",
+            "storage.disk-remove",
+            "storage.rescan",
             "storage.log",
             "storage.log-set",
             "storage.log-trim",
@@ -1346,7 +1523,8 @@ mod tests {
             let action = action(id);
             let (good, bad, undo) = action.example_values();
             assert!(!bad.is_empty(), "{id}");
-            assert_eq!(undo.is_some(), id == "storage.log-set", "{id}: only a limit is put back");
+            let put_back = matches!(id, "storage.log-set" | "storage.disk-blink");
+            assert_eq!(undo.is_some(), put_back, "{id}: only a limit and a light are put back");
             for args in &good {
                 assert!(action.prepare(args.clone()).is_ok(), "{id}");
             }

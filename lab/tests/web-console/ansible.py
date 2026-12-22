@@ -220,8 +220,8 @@ from console import (
 # Hardware, Report, Databases, Websites, Alerts and AI clients pages whose
 # examples need what only their tests set up, or that no machine can take
 # back (SET_UP);
-# the grow of a second disk (ON_A_SECOND_DISK); and the actions on a RAID controller,
-# which a lab machine has none of (NO_CONTROLLER).
+# the grow of a second disk (ON_A_SECOND_DISK); the actions on a disk in a bay (NO_BAY);
+# and the actions on a RAID controller, which a lab machine has none of (NO_CONTROLLER).
 TRIED = {
     "network.set", "network.keep", "network.undo",
     "firewall.add", "firewall.replace", "firewall.remove", "firewall.keep", "firewall.undo",
@@ -323,10 +323,12 @@ NO_CONTROLLER = {
     "storage.raid-set", "storage.raid-spare", "storage.raid-unspare", "storage.raid-disk", "storage.raid-remove",
     "storage.raid-patrol", "storage.raid-import", "storage.raid-clear", "storage.raid-test",
 }
+# The light and the removal of a disk in a bay: their example names vdb, which a lab machine has not.
+NO_BAY = {"storage.disk-blink", "storage.disk-remove"}
 LEFT_ALONE = {
     "certificate.renew", "checks.last", "checks.run", "lab.missing", "metrics.usage", "metrics.around", "service.usage",
     "storage.usage",
-} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK | NO_CONTROLLER
+} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK | NO_CONTROLLER | NO_BAY
 # The reads whose example names a disk of the boot tests, vda, which ask after this machine's own disk instead.
 ON_THIS_MACHINE = {"storage.health"}
 

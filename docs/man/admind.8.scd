@@ -1098,6 +1098,23 @@ All but the first two are changes that run as an administrator. _confirm_
 is given to the command on its input, so no MCP client is offered
 *storage.raid-delete* or *storage.raid-clear*.
 
+## Disks that come and go
+
+The area *storage* has these actions on the disks in NVMe slots and SATA
+bays, each running a command of *storage*(8) as an administrator, which
+says what is refused and why.
+
+*storage.disk-blink* (*POST* _/api/1/storage/disks/{disk}/blink_)
+	_to_: *on* or *off*, the light at the disk's bay. The other state
+	puts it back.
+
+*storage.disk-remove* (*POST* _/api/1/storage/disks/{disk}/remove_)
+	Lets the disk go, so that it can be taken out. It runs as a task, as
+	it may take a minute.
+
+*storage.rescan* (*POST* _/api/1/storage/rescan_)
+	Looks for disks that were put in. It runs as a task.
+
 ## Secrets
 
 An action that takes a password or a key takes it as a secret argument

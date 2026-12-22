@@ -911,6 +911,42 @@ compares = true
 tests = { checks = "admind::actions::storage::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
 
 [[action]]
+id = "storage.disk-blink"
+title = "Blink a disk's bay light"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/disks/{disk}/blink"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.disk-remove"
+title = "Take a disk out"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/disks/{disk}/remove"
+runs = "as-administrator"
+long = true
+compares = false
+tests = { checks = "admind::actions::storage::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.rescan"
+title = "Look for disks"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/rescan"
+runs = "as-administrator"
+long = true
+compares = false
+tests = { checks = "admind::actions::storage::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
 id = "storage.log"
 title = "Show the log's space"
 area = "storage"

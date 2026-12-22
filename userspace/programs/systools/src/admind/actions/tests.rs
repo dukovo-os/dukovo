@@ -970,6 +970,11 @@ const GENERIC_BROWSER_TEST: &str = "web-console/actions";
 const NO_CONTROLLER: &str = "a RAID controller of QEMU's keeps no volume, and what a lab machine has \
      on its own is not a test's to change";
 
+/// Why no scenario drives the actions on a disk's bay, and the look for
+/// disks, which the Storage page offers only where a disk has a bay.
+const NO_BAY: &str = "a lab test's machine has no disk in a slot or on a SATA port that it may \
+     take out";
+
 /// The actions no page can drive, each with why: the scenario test of an
 /// action left out here need not name it.
 const NO_PAGE_DRIVES: &[(&str, &str)] = &[
@@ -987,6 +992,9 @@ const NO_PAGE_DRIVES: &[(&str, &str)] = &[
     ("storage.raid-import", NO_CONTROLLER),
     ("storage.raid-clear", NO_CONTROLLER),
     ("storage.raid-test", NO_CONTROLLER),
+    ("storage.disk-blink", NO_BAY),
+    ("storage.disk-remove", NO_BAY),
+    ("storage.rescan", NO_BAY),
 ];
 
 /// Whether `text` names the action `id` as a whole word: `updates.check`
