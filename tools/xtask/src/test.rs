@@ -8502,6 +8502,27 @@ fn screen_log(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["Timer: all 2 CPUs take timer interrupts", "Boot complete."])
 }
 
+/// The line in which Spark counts the services of the image. They are the
+/// files in the tree, so one that is added there needs no change here.
+fn services_counted() -> Result<String, String> {
+    let folder =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userspace/defaults/spark/services");
+    let unread = |error: std::io::Error| format!("{}: {error}", folder.display());
+    let (mut all, mut enabled) = (0, 0);
+    for entry in std::fs::read_dir(&folder).map_err(unread)? {
+        let path = entry.map_err(unread)?.path();
+        if path.extension().is_none_or(|extension| extension != "toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(unread)?;
+        let service: toml::Table =
+            text.parse().map_err(|error| format!("{}: {error}", path.display()))?;
+        all += 1;
+        enabled += usize::from(service.get("enabled") != Some(&toml::Value::Boolean(false)));
+    }
+    Ok(format!("spark: {all} services in /system/settings/spark/services, {enabled} enabled"))
+}
+
 /// A normal boot: Spark starts consoled, which takes the screen and shows
 /// a shell on tty1. Types a command on the PS/2 keyboard and reads its
 /// answer off the screen, reads `/etc/os-release`, which scripts read to
@@ -8512,7 +8533,7 @@ fn consoles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect("Boot complete.")?;
     vm.expect("spark: Spark v2 is process ")?;
     vm.expect("spark: listening at /system/live/spark/control")?;
-    vm.expect("spark: 44 services in /system/settings/spark/services, 38 enabled")?;
+    vm.expect(&services_counted()?)?;
     vm.expect("spark: started consoled (/system/commands/consoled) as process ")?;
     vm.expect("consoled: console of ")?;
     vm.expect("consoled: started /system/commands/nukesh on tty1 as process ")?;
@@ -12341,7 +12362,7 @@ fn principals(vm: &mut Vm, case: &Case) -> Result<(), String> {
 fn services(vm: &mut Vm, case: &Case) -> Result<(), String> {
     boot_report(vm, case)?;
     vm.expect("Boot complete.")?;
-    vm.expect_anywhere("spark: 44 services in /system/settings/spark/services, 38 enabled")?;
+    vm.expect_anywhere(&services_counted()?)?;
     vm.expect_ahead("spark: started /system/tests/posix/servicetest as process ")?;
     let code = program_line(vm, "(/system/tests/posix/servicetest) exited with code ")?;
     let log = vm.log();
@@ -13340,6 +13361,19 @@ mod tests {
         assert_eq!(
             complaint(stack, true).as_deref(),
             Some("[ 2.0] radix: 3 KiB kernel stack left")
+        );
+    }
+
+    #[test]
+    fn the_images_services_are_counted_from_their_files() {
+        let line = services_counted().unwrap();
+        let counts: Vec<usize> = line.split(' ').filter_map(|word| word.parse().ok()).collect();
+        let [all, enabled] = counts[..] else { panic!("no two counts in {line}") };
+        // Some are shipped disabled.
+        assert!(0 < enabled && enabled < all, "{line}");
+        assert_eq!(
+            line,
+            format!("spark: {all} services in /system/settings/spark/services, {enabled} enabled")
         );
     }
 
