@@ -923,7 +923,7 @@ _/kernel/class/powercap/intel-rapl:_*package*_/name_, _energy_uj_, _max_energy_r
 	*metricsd*(8) keeps each package's power, and *power*(8)'s *usage*
 	shows what the packages use together.
 
-_/kernel/class/powercap/intel-rapl:_*package*_:_*n*_/name_, _energy_uj_, _max_energy_range_uj_
+_/kernel/class/powercap/intel-rapl:_*package*:*n*_/name_, _energy_uj_, _max_energy_range_uj_
 	The same for each part of a package that counts its own, on Intel's
 	processors: *core*, *uncore* (on most, the graphics), *dram* (the
 	memory) and *psys* (the whole machine but its screen and disks).
