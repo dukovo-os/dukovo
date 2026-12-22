@@ -33,7 +33,7 @@ pub(crate) struct Function {
     /// Class, subclass and programming interface.
     class: u32,
     revision: u8,
-    subsystem: Option<(u16, u16)>,
+    pub(crate) subsystem: Option<(u16, u16)>,
     /// The NUMA node, when the kernel knows it (`numa_node` reads -1 when
     /// it does not).
     numa_node: Option<u32>,

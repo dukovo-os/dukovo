@@ -5,14 +5,7 @@
 //! for the person who asked, so that what is sent is that text and not
 //! one a page sends back.
 //!
-//! A draft is kept by a random 128-bit ID, for its owner's user ID alone,
-//! with the SHA-256 of its text as it stands. `send`, `text` and an edit
-//! name both: an ID that is not the asker's, or has ended, is RPT-101;
-//! a hash that is not the text's now is RPT-102, the text having changed
-//! since the page read it. reportd keeps at most [`EACH`] drafts for a
-//! person and [`ALL`] in all, each for [`MINUTES`] minutes from its last
-//! change; a newer draft past either limit pushes out the oldest, and a
-//! restart forgets them all.
+//! [`Keeper`] keeps them, each by an ID and the hash of its text.
 //!
 //! A person changes a draft with a list of edits ([`Edits`]), never with a
 //! text: the edits are applied to the draft as reportd drafted it, so that
@@ -26,10 +19,8 @@
 //! answers with the rest.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
 
-use ring::rand::{SecureRandom, SystemRandom};
-
+use super::keeper::{Answer, Keeper};
 use super::server::hex;
 use crate::reports::draft::{self, Section};
 use crate::reports::protocol::{
@@ -37,15 +28,6 @@ use crate::reports::protocol::{
 };
 use crate::reports::redact::{self, Redactor};
 
-/// How long a draft is kept after it was made or last changed.
-pub const MINUTES: u64 = 60;
-/// The most drafts kept for one person.
-pub const EACH: usize = 8;
-/// The most drafts kept in all.
-pub const ALL: usize = 64;
-
-/// The refusal for a draft that is not kept for the asker.
-pub const ENDED: &str = "That draft has ended: draft it again (RPT-101)";
 /// The refusal for a hash that is not the draft's text's now.
 pub const NOT_READ: &str =
     "The report is not the one you read: read it again, then send it (RPT-102)";
@@ -75,38 +57,24 @@ impl Base {
     }
 }
 
-/// A draft kept.
-#[derive(Debug)]
-struct Kept {
-    id: String,
-    user: u32,
-    /// The order it was made in, to push out the oldest.
-    made: u64,
-    /// When it ends, in seconds since 1970.
-    until: u64,
-    base: Base,
-    /// The answer for the text as it stands, with its text and hash.
-    answer: Drafted,
-}
+impl Answer for Drafted {
+    const NOT_READ: &'static str = NOT_READ;
 
-/// The drafts reportd keeps.
-#[derive(Debug, Default)]
-pub struct Drafts {
-    kept: Mutex<Vec<Kept>>,
-    /// How many drafts were made, for their order.
-    made: Mutex<u64>,
-}
+    fn name(&mut self, id: &str) {
+        self.draft = Some(id.to_string());
+    }
 
-/// A draft taken out to be sent, which is put back if it cannot be.
-#[derive(Debug)]
-pub struct Taken(Kept);
+    fn sha256(&self) -> &str {
+        self.sha256.as_deref().unwrap_or_default()
+    }
 
-impl Taken {
-    /// The text it holds.
-    pub fn text(&self) -> &str {
-        &self.0.answer.text
+    fn text(&self) -> &str {
+        &self.text
     }
 }
+
+/// The reports' drafts reportd keeps.
+pub type Drafts = Keeper<Base, Drafted>;
 
 impl Drafts {
     /// Keeps a new draft of `base` for `user`, and answers it as `draft`
@@ -122,28 +90,8 @@ impl Drafts {
         redactor: &Redactor,
         now: u64,
     ) -> Result<Drafted, String> {
-        let mut bytes = [0u8; 16];
-        SystemRandom::new()
-            .fill(&mut bytes)
-            .map_err(|_| String::from("reportd cannot make a draft's ID: no random bytes"))?;
-        let id = hex(&bytes);
-        let mut answer = apply(&base, &Edits::default(), redactor)?;
-        answer.draft = Some(id.clone());
-        let made = {
-            let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
-            *made += 1;
-            *made
-        };
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|draft| draft.until > now);
-        while kept.iter().filter(|draft| draft.user == user).count() >= EACH {
-            drop_oldest(&mut kept, Some(user));
-        }
-        while kept.len() >= ALL {
-            drop_oldest(&mut kept, None);
-        }
-        kept.push(Kept { id, user, made, until: now + MINUTES * 60, base, answer: answer.clone() });
-        Ok(answer)
+        let answer = apply(&base, &Edits::default(), redactor)?;
+        self.add(user, base, answer, now)
     }
 
     /// Applies `edits` to `user`'s draft `id`, whose text's hash must be
@@ -162,94 +110,7 @@ impl Drafts {
         redactor: &Redactor,
         now: u64,
     ) -> Result<Drafted, String> {
-        // Applied with the lock let go, since it reads up to a report's
-        // whole text; a change made meanwhile is a hash that no longer
-        // matches, as a page that read an older text gets.
-        let base = self.with(user, id, sha256, now, |kept| kept.base.clone())?;
-        let mut answer = apply(&base, edits, redactor)?;
-        answer.draft = Some(id.to_string());
-        self.with(user, id, sha256, now, |kept| {
-            kept.answer = answer.clone();
-            kept.until = now + MINUTES * 60;
-        })?;
-        Ok(answer)
-    }
-
-    /// The text of `user`'s draft `id`, whose hash must be `sha256`.
-    ///
-    /// # Errors
-    ///
-    /// RPT-101 and RPT-102.
-    pub fn text(&self, user: u32, id: &str, sha256: &str, now: u64) -> Result<String, String> {
-        self.with(user, id, sha256, now, |kept| kept.answer.text.clone())
-    }
-
-    /// Takes `user`'s draft `id`, whose hash must be `sha256`, out of those
-    /// kept, to send it: it is put back with [`Drafts::put_back`] if it
-    /// cannot be queued, so that a second send of it is RPT-101 only once
-    /// it is.
-    ///
-    /// # Errors
-    ///
-    /// RPT-101 and RPT-102.
-    pub fn take(&self, user: u32, id: &str, sha256: &str, now: u64) -> Result<Taken, String> {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|draft| draft.until > now);
-        let at = find(&kept, user, id, sha256)?;
-        Ok(Taken(kept.remove(at)))
-    }
-
-    /// Puts back a draft that was taken and could not be queued.
-    pub fn put_back(&self, taken: Taken) {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner).push(taken.0);
-    }
-
-    /// Does `then` with `user`'s draft `id`, whose hash must be `sha256`.
-    fn with<T>(
-        &self,
-        user: u32,
-        id: &str,
-        sha256: &str,
-        now: u64,
-        then: impl FnOnce(&mut Kept) -> T,
-    ) -> Result<T, String> {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|draft| draft.until > now);
-        let at = find(&kept, user, id, sha256)?;
-        Ok(then(&mut kept[at]))
-    }
-
-    /// How many drafts are kept, ended or not.
-    #[cfg(test)]
-    fn count(&self) -> usize {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner).len()
-    }
-}
-
-/// Where `user`'s draft `id` is in `kept`, if its hash is `sha256`. A
-/// draft of another person is not told from one that is not kept.
-fn find(kept: &[Kept], user: u32, id: &str, sha256: &str) -> Result<usize, String> {
-    let at = kept
-        .iter()
-        .position(|draft| draft.user == user && draft.id == id)
-        .ok_or_else(|| ENDED.to_string())?;
-    if kept[at].answer.sha256.as_deref() == Some(sha256) {
-        Ok(at)
-    } else {
-        Err(NOT_READ.to_string())
-    }
-}
-
-/// Drops the oldest draft of `user`, or of anyone.
-fn drop_oldest(kept: &mut Vec<Kept>, user: Option<u32>) {
-    let oldest = kept
-        .iter()
-        .enumerate()
-        .filter(|(_, draft)| user.is_none_or(|user| draft.user == user))
-        .min_by_key(|(_, draft)| draft.made)
-        .map(|(at, _)| at);
-    if let Some(at) = oldest {
-        kept.remove(at);
+        self.change(user, (id, sha256), now, |base| apply(base, edits, redactor))
     }
 }
 
@@ -491,6 +352,7 @@ fn checked<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::keeper::{ALL, EACH, ENDED};
     use super::*;
     use crate::reports::draft::Parts;
     use crate::reports::facts::Facts;

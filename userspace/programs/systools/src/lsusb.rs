@@ -70,6 +70,8 @@ pub(crate) struct Device {
     pub(crate) ports: Vec<u8>,
     pub(crate) vendor: u16,
     pub(crate) product: u16,
+    /// The class of the whole device; 0 when each interface has its own.
+    pub(crate) class: u8,
     pub(crate) speed: String,
     /// A hub's ports.
     pub(crate) hub_ports: u8,
@@ -154,6 +156,7 @@ pub(crate) fn read_devices(dir: &Path) -> io::Result<(Vec<RootHub>, Vec<Device>)
                     ports,
                     vendor,
                     product,
+                    class: read_hex(&path, "bDeviceClass").unwrap_or(0) as u8,
                     speed: read(&path, "speed").unwrap_or_default(),
                     hub_ports: read_decimal(&path, "maxchild").unwrap_or(0),
                     removable: match read(&path, "removable").as_deref() {
@@ -572,6 +575,7 @@ HID 00  Undefined
             ports: vec![1],
             vendor,
             product,
+            class: 0,
             speed: "12".into(),
             hub_ports: 0,
             removable: None,

@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::admin_about;
 use crate::lspci::{self, Function, Ids, vendor_device};
 use crate::lsusb::{self, Device as UsbDevice, RootHub};
 
@@ -69,15 +70,20 @@ pub(crate) struct Sources {
 impl Sources {
     /// Where the system keeps them.
     pub(crate) fn system() -> Sources {
+        Sources::of(&admin_about::Sources::machine())
+    }
+
+    /// Where `machine` keeps them.
+    pub(crate) fn of(machine: &admin_about::Sources) -> Sources {
         Sources {
-            pci: PathBuf::from(lspci::DEVICES),
-            usb: PathBuf::from(lsusb::DEVICES),
-            net: PathBuf::from(NET),
-            blocks: PathBuf::from(BLOCKS),
-            pci_ids: PathBuf::from(lspci::IDS),
-            usb_ids: PathBuf::from(lsusb::IDS),
-            slots: PathBuf::from("/kernel/firmware/slots"),
-            raid: PathBuf::from(crate::raid::ROOT),
+            pci: machine.at(lspci::DEVICES),
+            usb: machine.at(lsusb::DEVICES),
+            net: machine.at(NET),
+            blocks: machine.at(BLOCKS),
+            pci_ids: machine.at(lspci::IDS),
+            usb_ids: machine.at(lsusb::IDS),
+            slots: machine.at("/kernel/firmware/slots"),
+            raid: machine.at(crate::raid::ROOT),
         }
     }
 }
@@ -103,7 +109,7 @@ enum Group {
 
 /// How a device is doing, where that can be told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-enum State {
+pub(crate) enum State {
     /// Its driver took it, and it is in use.
     #[serde(rename = "working")]
     Working,
@@ -419,8 +425,17 @@ fn usb_device(d: &UsbDevice, names: &lsusb::Names) -> Device {
     }
 }
 
-/// What the machine's devices are, read from `sources`.
-pub(crate) fn gather(sources: &Sources) -> Devices {
+/// The PCI functions and USB devices the kernel lists, what the databases
+/// call them, and what else is known of the machine.
+struct Lists {
+    functions: Vec<Function>,
+    pci_names: lspci::Names,
+    usb: Vec<UsbDevice>,
+    usb_names: lsusb::Names,
+    known: Known,
+}
+
+fn read(sources: &Sources) -> Lists {
     let functions = lspci::functions(&sources.pci).unwrap_or_default();
     let (roots, usb) = lsusb::read_devices(&sources.usb).unwrap_or_default();
     let pci_names =
@@ -440,6 +455,77 @@ pub(crate) fn gather(sources: &Sources) -> Devices {
             .any(|interface| matches!(interface.driver.as_deref(), Some("usb-storage" | "uas"))),
         roots,
     };
+    Lists { functions, pci_names, usb, usb_names, known }
+}
+
+/// The bus a [`Part`] is on, with what a profile says of a device there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Bus {
+    Pci {
+        /// The vendor and device of the card or machine it is part of.
+        subsystem: Option<(u16, u16)>,
+        class: (u8, u8),
+    },
+    Usb {
+        /// Its class, and its interfaces' where they have their own.
+        classes: Vec<u8>,
+        /// Whether it can be unplugged, where its port or hub says.
+        removable: Option<bool>,
+    },
+}
+
+/// A PCI function or a USB device as a hardware profile lists it (ADR
+/// 0750): the driver and the state are those `hardware devices` says, and
+/// there is no address, no serial number and no name of an interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Part {
+    pub(crate) bus: Bus,
+    pub(crate) vendor: u16,
+    pub(crate) device: u16,
+    pub(crate) driver: Option<String>,
+    /// None for a bridge without a driver, which needs none.
+    pub(crate) state: Option<State>,
+    /// What it is called, what kind of thing it is, and why its driver
+    /// could not set it up: for the person who reads the profile, and not
+    /// part of it.
+    pub(crate) name: String,
+    pub(crate) class: Option<String>,
+    pub(crate) error: Option<String>,
+}
+
+/// The PCI functions and USB devices of `sources`, without the root hubs,
+/// which are their controllers' own.
+pub(crate) fn parts(sources: &Sources) -> Vec<Part> {
+    let lists = read(sources);
+    let part = |bus, vendor, device, driver, shown: Device| Part {
+        bus,
+        vendor,
+        device,
+        driver,
+        state: shown.state,
+        name: shown.name,
+        class: shown.class,
+        error: shown.error,
+    };
+    let pci = lists.functions.iter().map(|f| {
+        let shown = pci_device(f, &lists.pci_names, &lists.known);
+        let bus = Bus::Pci { subsystem: f.subsystem, class: (f.base_class(), f.subclass()) };
+        part(bus, f.vendor, f.device, shown.driver.clone(), shown)
+    });
+    let usb = lists.usb.iter().map(|d| {
+        let own = Some(d.class).filter(|&class| class != 0);
+        let classes = own.into_iter().chain(d.interfaces.iter().map(|i| i.class)).collect();
+        let bus = Bus::Usb { classes, removable: d.removable };
+        // The first interface's driver stands for a device of several.
+        let driver = d.interfaces.iter().find_map(|interface| interface.driver.clone());
+        part(bus, d.vendor, d.product, driver, usb_device(d, &lists.usb_names))
+    });
+    pci.chain(usb).collect()
+}
+
+/// What the machine's devices are, read from `sources`.
+pub(crate) fn gather(sources: &Sources) -> Devices {
+    let Lists { functions, pci_names, usb, usb_names, known } = read(sources);
     let places = Places::read(&sources.pci, &sources.slots);
     let mut devices: Vec<Device> = functions
         .iter()

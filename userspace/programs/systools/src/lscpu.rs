@@ -584,6 +584,43 @@ pub(crate) fn summary(cpuid: Cpuid<'_>) -> Summary {
     }
 }
 
+/// Which processor it is, for a hardware profile (ADR 0750).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Identity {
+    /// `GenuineIntel`, `AuthenticAMD`.
+    pub(crate) vendor: String,
+    pub(crate) family: u32,
+    pub(crate) model: u32,
+    pub(crate) stepping: u32,
+    /// The brand string, as [`model_name`] gives it.
+    pub(crate) name: Option<String>,
+    /// The logical CPUs a core runs: 1 or more.
+    pub(crate) threads_per_core: u32,
+    /// Whether its cores are of more than one kind.
+    pub(crate) hybrid: bool,
+    /// What the machine runs on, when it is a virtual one: `KVM`, `VMware`,
+    /// or what the host calls itself.
+    pub(crate) hypervisor: Option<String>,
+}
+
+/// Which processor `cpuid` reads.
+pub(crate) fn identity(cpuid: Cpuid<'_>) -> Identity {
+    let processor = Processor::read(cpuid);
+    let [highest, ..] = cpuid(0, 0);
+    // Leaf 7's EDX has a bit for a processor of more than one kind of core.
+    let hybrid = highest >= 7 && cpuid(7, 0)[3] & (1 << 15) != 0;
+    Identity {
+        vendor: processor.vendor,
+        family: processor.family,
+        model: processor.model,
+        stepping: processor.stepping,
+        name: processor.model_name,
+        threads_per_core: processor.threads_per_core.max(1),
+        hybrid,
+        hypervisor: processor.hypervisor,
+    }
+}
+
 /// The CPUs the kernel runs.
 pub(crate) fn cpus() -> Result<u32, Fail> {
     let text = std::fs::read_to_string("/kernel/cpus")

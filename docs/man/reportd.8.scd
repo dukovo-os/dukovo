@@ -5,8 +5,8 @@ reportd(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-reportd - keep a record of each crash, and send the problem reports that
-people approve
+reportd - keep a record of each crash, and send the problem reports and
+hardware profiles that people approve
 
 # SYNOPSIS
 
@@ -28,6 +28,10 @@ has no setting that sends reports by itself. A report goes to the server
 that *report.toml*(5) names, which is the project's own unless the file
 says otherwise. *dukovo-privacy*(7) lists what a report holds and what is
 never sent.
+
+It also makes and sends the hardware profiles of *hardware share*
+(*hardware*(8)): lists of the machine's parts and whether each works, which
+an administrator reads and sends (*Hardware profiles*).
 
 ## What a crash is
 
@@ -208,6 +212,42 @@ the server, only when it is run, how each of the person's reports stands:
 *wont-fix* with a reason. *report delete* asks the server to delete one and
 forgets it here.
 
+## Hardware profiles
+
+A hardware profile (ADR 0750) is a JSON document with a fixed list of
+fields, *dukovo-hardware-profile 1*, which *dukovo-privacy*(7) names in full.
+reportd reads the machine for it, as root, only when an administrator asks
+for a draft, and keeps the draft as it keeps a report's: a send names the
+draft and the SHA-256 of its text, and reportd sends those bytes. A text
+that has one of the machine's serial numbers, MAC addresses, names, accounts
+or Wi-Fi networks in it, or its ID, is left out. A part the machine has
+several of is in it once.
+
+A profile is one request, over a TLS connection of its own that resumes no
+earlier one:
+
+```
+POST /v1/profiles
+Content-Type: application/json
+Profile-Key-Hash: <the SHA-256 of a key made for this profile, in lowercase hexadecimal>
+User-Agent: dukovo-report/<version>
+Accept: application/json
+```
+
+The server answers *201* and *{"id": "<32 digits>", "counted_from":
+"YYYY-MM-DD"}*, the first day whose totals can count it. *DELETE
+/v1/profiles/ID*, with the key in *Profile-Key*, deletes it; no request
+reads one back. A profile that cannot be sent waits in
+_/system/state/reports/profiles/waiting_ and is tried as a report is, for
+30 days. One that was sent is kept, with its key and its text, in
+_/system/state/reports/profiles/sent_ until *hardware share delete* has the
+server delete it. When the answer to a try was lost, the server may have a
+profile that waits: deleting it sends it again with the same key, which the
+server answers with the ID it has, and deletes that.
+
+The log says that a profile was sent and never its ID, since a problem
+report may take those lines along.
+
 ## The socket
 
 reportd answers on _/system/live/reports/socket_, which every user may
@@ -318,6 +358,49 @@ closes the connection. Every request has an *ask*:
 	Puts the crash away: it is not offered again and *report crash*
 	skips it. It answers *{"ok":true}*.
 
+The rest are about hardware profiles and answer an administrator alone:
+
+*{"ask":"profile"}*
+	Drafts a profile with every part in it, and keeps the draft:
+	*draft* and *sha256*, its ID and its text's hash; *server*, the host
+	it would go to; *text*; *parts*, each with its *number*, *group*
+	(*device*, *plugged-in*, *disk* or *monitor*), *name*, *count*,
+	whether it is *included* and marked with *problems*, and for a
+	device *class*, *id*, *driver*, *state* and *error*; *matched*, the
+	fields left out because they had something private in them;
+	*health*, how many devices for personal health were left out; and
+	*past_limits*, how many parts were past the most a profile takes.
+
+*{"ask":"profile-change","draft":"ID","sha256":"HEX","choice":{...}}*
+	Makes the draft's text again, and answers as *profile* does. *choice*
+	is the whole choice each time: *leave_out*, the numbers of the parts
+	to leave out, and *problems*, those of the devices to mark.
+
+*{"ask":"profile-send","draft":"ID","sha256":"HEX"}*
+	Queues the draft and tries to send it at once. The answer has the
+	profile's *id* and *counted_from* when it was sent, and the *id* it
+	has here and *waiting*, the reason, when it waits.
+
+*{"ask":"profiles"}*
+	What was shared: whether *report.toml*(5) lets profiles be sent
+	(*enabled*), the *server*, the *version* that runs, the profiles
+	*sent* and *waiting*, and *offer*, whether there is a reason to ask
+	for one: *{"why":"first"}* on a system that never shared one, and
+	*{"why":"changed","changes":[...]}* when a device of the last one
+	works or stopped working since an update.
+
+*{"ask":"profile-text","profile":"ID"}*
+	The text of a profile that was sent or waits, as *{"text":"..."}*.
+	Eight digits of an ID name it when no other starts with them.
+
+*{"ask":"profile-delete","profile":"ID"}*
+	Has the server delete a profile, and forgets it here once it says
+	so. It answers *{"ok":true}*.
+
+A draft that has ended is RPT-101, a hash that is not the text's RPT-102, a
+server that takes no profiles RPT-106, and a report.toml that keeps them
+here RPT-107.
+
 A request reportd does not take is answered with *{"error":"..."}* and the
 reason.
 
@@ -372,6 +455,10 @@ _/system/state/reports/sent_
 	The reports that were sent, with the keys that ask the server about
 	them.
 
+_/system/state/reports/profiles_
+	The hardware profiles sent and waiting, with the keys that delete
+	them, and _shared-before_, which is there once one was sent.
+
 _/system/live/sign-in/reportd_
 	The notice the next sign-in shows.
 
@@ -386,6 +473,6 @@ socket.
 
 # SEE ALSO
 
-*report*(1), *report.toml*(5), *radix-crashes*(4), *dumps*(8),
+*report*(1), *hardware*(8), *report.toml*(5), *radix-crashes*(4), *dumps*(8),
 *alertd*(8), *notifyd*(8), *login*(1), *service*(8), *spark*(8), *log*(1),
 *dukovo-boot*(7), *dukovo-privacy*(7)

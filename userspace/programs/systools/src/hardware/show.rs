@@ -136,16 +136,16 @@ struct Memory {
 
 /// A memory module in a slot.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct Module {
+pub(crate) struct Module {
     /// The slot, as the board names it: `DIMM A1`.
     slot: String,
     /// Its size in bytes, when the firmware says.
-    bytes: Option<u64>,
+    pub(crate) bytes: Option<u64>,
     /// The kind of memory: `DDR4`.
-    kind: String,
+    pub(crate) kind: String,
     /// The speed it runs at, in MT/s: what is set, else what it is
     /// rated for.
-    speed: Option<u32>,
+    pub(crate) speed: Option<u32>,
     /// Who made it.
     maker: Option<String>,
     /// Its part number.
@@ -163,7 +163,7 @@ struct Firmware {
 
 /// The sockets the tables list with a processor in them, if they list
 /// any that has one.
-fn sockets(tables: &Tables) -> Option<u32> {
+pub(crate) fn sockets(tables: &Tables) -> Option<u32> {
     let entry = Entry::parse(&tables.entry)?;
     let table = Table::new(&tables.structures, entry.count);
     let populated = table
@@ -175,10 +175,10 @@ fn sockets(tables: &Tables) -> Option<u32> {
 }
 
 /// What the tables say of the memory.
-struct Installed {
-    ecc: Option<bool>,
+pub(crate) struct Installed {
+    pub(crate) ecc: Option<bool>,
     slots: usize,
-    modules: Vec<Module>,
+    pub(crate) modules: Vec<Module>,
 }
 
 /// What this machine says of itself: `sources` for the firmware's strings
@@ -276,7 +276,7 @@ fn said(text: Option<radix_smbios::Str<'_>>) -> Option<String> {
 /// first memory array tells whether errors are corrected, as hwinfo says
 /// it; each memory device is a slot, and a module is a slot that is not
 /// empty.
-fn installed(tables: &Tables) -> Option<Installed> {
+pub(crate) fn installed(tables: &Tables) -> Option<Installed> {
     let entry = Entry::parse(&tables.entry)?;
     let table = Table::new(&tables.structures, entry.count);
     let ecc = table.of(kind::MEMORY_ARRAY).find_map(|s| MemoryArray::parse(&s)).and_then(|array| {
@@ -453,7 +453,7 @@ impl Show {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::path::PathBuf;
 
@@ -518,7 +518,7 @@ mod tests {
     }
 
     /// A structure of type `kind`, as the firmware lays it out.
-    fn structure(kind: u8, fields: &[u8], strings: &[&str]) -> Vec<u8> {
+    pub(crate) fn structure(kind: u8, fields: &[u8], strings: &[&str]) -> Vec<u8> {
         let mut bytes = vec![kind, (4 + fields.len()) as u8, 0, 0];
         bytes.extend_from_slice(fields);
         for string in strings {
@@ -533,7 +533,7 @@ mod tests {
     }
 
     /// A 64-bit entry point of SMBIOS 3.0.0.
-    fn entry() -> Vec<u8> {
+    pub(crate) fn entry() -> Vec<u8> {
         let mut e = b"_SM3_".to_vec();
         e.extend_from_slice(&[0, 0x18, 3, 0, 0, 1, 0]);
         e.extend_from_slice(&0x1000u32.to_le_bytes());
@@ -559,7 +559,7 @@ mod tests {
 
     /// The tables of a board with four slots, two of them filled, and
     /// memory that corrects `ecc` errors in the way of the byte.
-    fn tables(ecc: u8) -> Tables {
+    pub(crate) fn tables(ecc: u8) -> Tables {
         let mut t = Vec::new();
         let mut array = vec![3, 3, ecc];
         array.extend_from_slice(&(64u32 << 20).to_le_bytes());

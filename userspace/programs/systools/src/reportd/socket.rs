@@ -27,7 +27,7 @@ use sysapi::signal::Caught;
 
 use super::parts::Asker;
 use super::{CONNECTIONS_MAX, Reportd};
-use crate::reports::protocol::{Done, End, REQUEST_MAX, Refusal, Request, SOCKET};
+use crate::reports::protocol::{Done, End, KeptText, REQUEST_MAX, Refusal, Request, SOCKET};
 use crate::sys;
 use crate::util::{self, Fail};
 use crate::wake::Wake;
@@ -266,6 +266,39 @@ fn answer(
         "forget" => {
             let id = request.crash.as_deref().ok_or("forget needs a crash's ID")?;
             reportd.forget(asker, id)?;
+            one(out, &Done { ok: true })
+        }
+        ask if ask == "profiles" || ask.starts_with("profile-") || ask == "profile" => {
+            profile_answer(reportd, asker, request, out)
+        }
+        other => Err(format!("reportd does not know '{other}'")),
+    }
+}
+
+/// Does what `request` asks of the machine's hardware profiles, which only
+/// an administrator may.
+fn profile_answer(
+    reportd: &Reportd,
+    asker: Asker,
+    request: &Request,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    if !asker.admin {
+        return Err("only an administrator shares this machine's hardware profile".into());
+    }
+    let draft = || kept(request)?.ok_or_else(|| "it needs a draft and its sha256".to_string());
+    let named = || request.profile.as_deref().ok_or_else(|| "it needs a profile's ID".to_string());
+    match request.ask.as_str() {
+        "profiles" => one(out, &reportd.profiles()),
+        "profile" => one(out, &reportd.draft_profile(asker)?),
+        "profile-change" => {
+            let choice = request.choice.as_ref().ok_or("profile-change needs a choice")?;
+            one(out, &reportd.change_profile(asker, draft()?, choice)?)
+        }
+        "profile-send" => one(out, &reportd.send_profile(asker, draft()?)?),
+        "profile-text" => one(out, &KeptText { text: reportd.profile_text(named()?)? }),
+        "profile-delete" => {
+            reportd.delete_profile(named()?)?;
             one(out, &Done { ok: true })
         }
         other => Err(format!("reportd does not know '{other}'")),

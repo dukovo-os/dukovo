@@ -75,6 +75,14 @@ that is not listed is a bug.
 	or 30 days have passed. The person's reports are theirs: *report
 	list* shows a user only their own.
 
+*Hardware profiles*
+	In _/system/state/reports/profiles_, by *reportd*(8), in files that
+	root alone reads: for each profile an administrator sent, its text,
+	the ID the server gave it, the day it counts from and the key that
+	deletes it, until *hardware share delete* (*hardware*(8)) deletes it;
+	and those that wait for the network, for 30 days at most. A file
+	with nothing in it says that a profile was sent once, and stays.
+
 *Notifications*
 	In *notifyd*(8)'s memory only, the last 64, until it stops.
 
@@ -240,7 +248,8 @@ Planned, each to be described here in full before it ships:
 	is made for the report, which lets only the sender ask the server
 	where the report stands and delete it.
 
-	_reports.dukovo.org_ keeps no sender's address. Its web server
+	_reports.dukovo.org_ keeps no sender's address, of a report or of a
+	hardware profile. Its web server
 	writes no access log and leaves addresses out of its other logs, and
 	the limit on how often one sender may send knows a sender only as a
 	keyed hash of the address, under a key made at random every 10
@@ -265,6 +274,55 @@ Planned, each to be described here in full before it ships:
 	that cannot be sent waits in a queue on the machine and is tried
 	again for 30 days (*reportd*(8)).
 
+	A *hardware profile*, only when an administrator sends it, with
+	*hardware share* (*hardware*(8)) or from the web console's Hardware
+	page, after the preview shows every byte of it (ADR 0750). It goes to
+	the same server over a connection of its own. It tells the project
+	which parts the machine has and whether each one works, and holds
+
+	- whether this system shared a profile before;
+	- the Dukovo version, channel and edition;
+	- the maker, model and family of the machine, what kind it is (a
+	  desktop, a laptop, a server) and, in a virtual machine, which
+	  hypervisor runs it; the maker and name of its board;
+	- the firmware's maker, version and year, whether it starts the
+	  system by UEFI, whether Secure Boot is on, and the version of
+	  its TPM;
+	- the processor's vendor, family, model, stepping, microcode and
+	  name, and how many sockets, cores and threads there are;
+	- how much memory there is, its kind and speed, in how many
+	  modules, and whether it corrects errors;
+	- for each PCI and USB device, its vendor and device IDs, its
+	  class, for a USB device whether it is built in, its driver,
+	  whether it works, and a mark if the person ticked that it has
+	  problems;
+	- for each disk that is not plugged in by USB, how it is connected,
+	  its model, its firmware's version, its size and whether it is a
+	  solid state disk;
+	- for each monitor, its maker, product code, model name and the
+	  mode it prefers.
+
+	It never holds the name of the machine or of an account, an address
+	of the network or of a card, a Wi-Fi network, a serial number, the
+	machine's ID, where a device is plugged in, how many there are of
+	one device, the time zone, the language, what is installed, a line of
+	the log or anything typed. A text that has one of the names or serial
+	numbers in it is left out, and the preview says which. USB devices
+	for personal health are always left out. The person may leave out
+	any other part.
+
+	Nothing ties a profile to the machine or to another profile: the
+	server gives each a random ID, and the machine makes a new key for
+	each, which only deletes that one. The server refuses anything else
+	in a profile, and keeps the day it came, not the time, and no
+	address, for 365 days or until it is deleted, with the
+	copies described above. _https://dukovo.org/hardware/_ shows totals of single
+	facts that at least 5 profiles share, in multiples of 5, and never a
+	profile. The project gives single profiles to nobody and does not
+	try to find out whose one is, nor tie one to a problem report.
+	*profiles = false* in *report.toml*(5) takes the offer away and
+	refuses to send one.
+
 	reportd sends nothing else. *report forget* puts a crash away, and
 	*enabled = false* in its service file, *service edit reportd*
 	(*service*(8)), turns the service off.
@@ -277,7 +335,7 @@ public issue.
 
 # SEE ALSO
 
-*alertd*(8), *alerts.toml*(5), *database*(8), *logd*(8), *log*(5),
+*alertd*(8), *alerts.toml*(5), *database*(8), *hardware*(8), *logd*(8), *log*(5),
 *logforward*(8), *metrics*(1), *metricsd*(8), *metrics.toml*(5),
 *netd*(8), *netlog*(8), *notifyd*(8), *radix-crashes*(4),
 *radix-debug*(7), *report*(1), *report.toml*(5), *reportd*(8),

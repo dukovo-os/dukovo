@@ -217,13 +217,13 @@ impl Queue {
 }
 
 /// How long to wait after the `tries`th failed try.
-pub fn wait_after(tries: u32) -> u64 {
+pub(super) fn wait_after(tries: u32) -> u64 {
     let at = (tries.max(1) as usize - 1).min(WAITS.len() - 1);
     WAITS[at]
 }
 
 /// Every `.json` in `dir` that reads as a `T`.
-fn read_all<T: serde::de::DeserializeOwned>(dir: &Path) -> Vec<T> {
+pub(super) fn read_all<T: serde::de::DeserializeOwned>(dir: &Path) -> Vec<T> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     entries
         .flatten()

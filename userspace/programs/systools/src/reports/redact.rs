@@ -34,7 +34,10 @@ use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
+use radix_smbios::{Entry, Ids, Table, kind};
+
 use super::protocol::CutBy;
+use crate::hwinfo::Tables;
 use crate::{diskhealth, hwinfo, lsusb};
 
 const USER: &str = "[user]";
@@ -105,6 +108,21 @@ pub struct Lists {
     pub machine: Option<String>,
 }
 
+impl Lists {
+    /// This machine's: see [`Redactor::from_system`].
+    pub fn from_system() -> Lists {
+        let passwd = fs::read_to_string(accounts::PASSWD).unwrap_or_default();
+        let hosts = fs::read_to_string(HOSTS).unwrap_or_default();
+        Lists {
+            users: person_names(&passwd),
+            hosts: host_names(&crate::util::hostname(), &hosts),
+            wifi: wifi_names(),
+            serials: serial_numbers(),
+            machine: machine_id(),
+        }
+    }
+}
+
 /// A name to cut and the mark that replaces it, in lowercase ASCII for the
 /// comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,15 +174,7 @@ impl Redactor {
     /// numbers and its machine ID. It reads files only root reads, so it
     /// runs in reportd.
     pub fn from_system() -> Redactor {
-        let passwd = fs::read_to_string(accounts::PASSWD).unwrap_or_default();
-        let hosts = fs::read_to_string(HOSTS).unwrap_or_default();
-        Redactor::new(Lists {
-            users: person_names(&passwd),
-            hosts: host_names(&crate::util::hostname(), &hosts),
-            wifi: wifi_names(),
-            serials: serial_numbers(),
-            machine: machine_id(),
-        })
+        Redactor::new(Lists::from_system())
     }
 
     /// `text` with each piece that names someone replaced by its mark, and
@@ -527,21 +537,12 @@ fn is_secret(value: &str) -> bool {
         && !PLACEHOLDERS.contains(&value.to_ascii_lowercase().as_str())
 }
 
-/// The serial numbers the machine has: the firmware's (SMBIOS) for the
-/// machine, its board and its chassis, and the serial numbers of its disks
-/// and USB devices.
+/// The serial numbers the machine has: the firmware's (SMBIOS), and those
+/// of its disks and USB devices. The firmware's are in its tables alone,
+/// which take the platform capability reportd's service has: the kernel
+/// gives none of them in `/kernel/class/dmi/id`.
 fn serial_numbers() -> Vec<String> {
-    let mut serials = Vec::new();
-    for field in [
-        "product_serial",
-        "board_serial",
-        "chassis_serial",
-        "product_uuid",
-        "board_asset_tag",
-        "chassis_asset_tag",
-    ] {
-        serials.extend(read_line(&Path::new(hwinfo::DMI).join(field)));
-    }
+    let mut serials = hwinfo::read_tables().map_or_else(|_| Vec::new(), |t| firmware_serials(&t));
     for disk in diskhealth::disks().unwrap_or_default() {
         serials.push(diskhealth::device_text(&disk, "serial"));
     }
@@ -551,6 +552,36 @@ fn serial_numbers() -> Vec<String> {
     serials.retain(|serial| is_secret(serial));
     serials.sort();
     serials.dedup();
+    serials
+}
+
+/// Where SMBIOS keeps serial numbers and asset tags: the type of structure
+/// and the offsets of its strings. The machine, its boards, its chassis,
+/// its processors, its memory modules, a laptop's battery, and the power
+/// supplies.
+const SERIALS: [(u8, &[usize]); 7] = [
+    (kind::SYSTEM, &[0x07]),
+    (kind::BOARD, &[0x07, 0x08]),
+    (kind::CHASSIS, &[0x07, 0x08]),
+    (kind::PROCESSOR, &[0x20, 0x21]),
+    (kind::MEMORY_DEVICE, &[0x18, 0x19]),
+    (22, &[0x07]),
+    (39, &[0x08, 0x09]),
+];
+
+/// The serial numbers, the asset tags and the machine's UUID in the
+/// firmware's tables.
+fn firmware_serials(tables: &Tables) -> Vec<String> {
+    let Some(entry) = Entry::parse(&tables.entry) else { return Vec::new() };
+    let table = Table::new(&tables.structures, entry.count);
+    let uuid = Ids::read(&table, entry.version()).product_uuid.map(|uuid| uuid.to_string());
+    let mut serials: Vec<String> = uuid.into_iter().collect();
+    for (kind, offsets) in SERIALS {
+        for structure in table.of(kind) {
+            let texts = offsets.iter().filter_map(|&offset| structure.string(offset));
+            serials.extend(texts.map(|text| text.to_string().trim().to_string()));
+        }
+    }
     serials
 }
 
@@ -568,6 +599,7 @@ fn read_line(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hardware::show::tests::{entry, structure};
 
     fn names(users: &[&str], hosts: &[&str]) -> Redactor {
         let own = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect();
@@ -749,6 +781,51 @@ mod tests {
                 ("ABC12345XYZ1", "ABC12345XYZ1", 0),
             ],
         );
+    }
+
+    /// Every kind of part whose serial number or asset tag the firmware
+    /// tells, at the offsets of the SMBIOS specification 3.7, 7.2 to 7.40.
+    #[test]
+    fn the_firmwares_serial_numbers_and_asset_tags_are_found() {
+        let part = |kind: u8, length: usize, strings: &[(usize, &str)]| {
+            let mut fields = vec![0u8; length - 4];
+            for (number, (offset, _)) in (1u8..).zip(strings) {
+                fields[offset - 4] = number;
+            }
+            let texts: Vec<&str> = strings.iter().map(|(_, text)| *text).collect();
+            structure(kind, &fields, &texts)
+        };
+        let structures = [
+            part(1, 0x1b, &[(0x04, "Dell Inc."), (0x07, "MACHINE-1"), (0x19, "06B9")]),
+            part(2, 0x0f, &[(0x05, "0Y7WYT"), (0x07, "/BOARD-1/CN/"), (0x08, "BOARD-TAG")]),
+            part(3, 0x15, &[(0x06, "A00"), (0x07, "CHASSIS-1"), (0x08, "OFFICE 12 ")]),
+            part(4, 0x2a, &[(0x10, "Intel(R) Core(TM)"), (0x20, "CPU-1"), (0x21, "CPU-TAG")]),
+            part(17, 0x28, &[(0x17, "Samsung"), (0x18, "DIMM-1"), (0x19, "DIMM-TAG")]),
+            part(17, 0x28, &[(0x18, "DIMM-2"), (0x1a, "M378A1K43BB2-CRC")]),
+            part(22, 0x1a, &[(0x05, "SMP"), (0x07, "BATTERY-1"), (0x08, "DELL 42JTY")]),
+            part(39, 0x16, &[(0x06, "PWR SPLY"), (0x08, "SUPPLY-1"), (0x09, "SUPPLY-TAG")]),
+            structure(127, &[], &[]),
+        ];
+        let found = firmware_serials(&Tables { entry: entry(), structures: structures.concat() });
+        assert_eq!(
+            found,
+            [
+                "MACHINE-1",
+                "/BOARD-1/CN/",
+                "BOARD-TAG",
+                "CHASSIS-1",
+                "OFFICE 12",
+                "CPU-1",
+                "CPU-TAG",
+                "DIMM-1",
+                "DIMM-TAG",
+                "DIMM-2",
+                "BATTERY-1",
+                "SUPPLY-1",
+                "SUPPLY-TAG",
+            ]
+        );
+        assert!(firmware_serials(&Tables { entry: vec![], structures: vec![] }).is_empty());
     }
 
     #[test]

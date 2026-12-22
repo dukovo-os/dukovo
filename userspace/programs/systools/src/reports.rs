@@ -29,6 +29,7 @@ pub mod draft;
 pub mod facts;
 mod forms;
 pub mod preview;
+pub mod profiles;
 pub mod protocol;
 pub mod qr;
 pub mod redact;
