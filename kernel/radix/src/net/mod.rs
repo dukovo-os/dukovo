@@ -2645,6 +2645,7 @@ fn serve(interface: &Interface, machine: bool) {
     let mut moved = 0;
     loop {
         if machine {
+            crate::sleep::devices::stay("net");
             set_filters(interface);
             links::tend(interface.number);
             lldp::say(interface);

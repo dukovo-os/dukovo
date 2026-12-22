@@ -63,6 +63,8 @@ for program in libgit2_tests util_tests; do
 	# The image's copy without symbols; the build's keeps them, for a debugger.
 	"$STRIP" -o "$out/$program" "$program"
 done
-tar -C "$PORT_SRC/tests" --sort=name --owner=0 --group=0 --numeric-owner \
+# The sources have the permissions that the umask of who unpacked them left;
+# the archive's are the same whoever builds it.
+tar -C "$PORT_SRC/tests" --sort=name --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
 	--mtime="@$SOURCE_DATE_EPOCH" -cf - resources | gzip -n -9 >"$out/resources.tar.gz"
 install -m 0755 "$PORT_DIR/run.sh" "$out/run"

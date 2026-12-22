@@ -399,6 +399,8 @@ pub enum Control {
     Battery,
     /// The power button, bottom right.
     Power,
+    /// Sleep, the open power menu's first item.
+    Sleep,
     /// An item of the open power menu.
     PowerItem(PowerItem),
 }
@@ -566,7 +568,14 @@ impl Aid {
     }
 }
 
-/// An item of the power menu.
+/// The power menu's items and their words, from the top.
+pub const POWER_MENU: [(Control, &str); 3] = [
+    (Control::Sleep, "Sleep"),
+    (Control::PowerItem(PowerItem::ShutDown), PowerItem::ShutDown.words()),
+    (Control::PowerItem(PowerItem::Restart), PowerItem::Restart.words()),
+];
+
+/// An item of the power menu that ends every session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerItem {
     /// The machine powers off.
@@ -577,7 +586,7 @@ pub enum PowerItem {
 
 impl PowerItem {
     /// Its words.
-    pub fn words(self) -> &'static str {
+    pub const fn words(self) -> &'static str {
         match self {
             PowerItem::ShutDown => "Shut down",
             PowerItem::Restart => "Restart",
@@ -627,7 +636,7 @@ impl View {
         }
         controls.push(Control::Power);
         if self.corners.power_menu {
-            controls.extend([PowerItem::ShutDown, PowerItem::Restart].map(Control::PowerItem));
+            controls.extend(POWER_MENU.map(|(control, _)| control));
         }
         controls
     }
@@ -865,8 +874,12 @@ mod tests {
         assert_eq!(controls[aids + 5], Control::Aid(Aid::StickyKeys));
         assert_eq!(controls[aids + 6], Control::Layout);
         assert_eq!(
-            controls[controls.len() - 2..],
-            [Control::PowerItem(PowerItem::ShutDown), Control::PowerItem(PowerItem::Restart)]
+            controls[controls.len() - 3..],
+            [
+                Control::Sleep,
+                Control::PowerItem(PowerItem::ShutDown),
+                Control::PowerItem(PowerItem::Restart)
+            ]
         );
     }
 

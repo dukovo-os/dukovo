@@ -208,6 +208,8 @@ impl InterruptController for Arch {
     }
 }
 
+impl radix_hal::Standstill for Arch {}
+
 impl Timer for Arch {
     fn now_ns() -> u64 {
         0

@@ -65,6 +65,11 @@ pub struct Controller {
     pub warning_kelvin: u16,
     /// See `warning_kelvin`.
     pub critical_kelvin: u16,
+    /// How many power states it has (NPSS, which counts from 0).
+    pub power_states: u8,
+    /// Whether it rests by itself while it is idle, given a table of its
+    /// power states (APSTA).
+    pub idle_rest: bool,
 }
 
 /// What a namespace is (Identify Namespace).
@@ -128,6 +133,8 @@ impl Controller {
         extended_test_minutes: 0,
         warning_kelvin: 0,
         critical_kelvin: 0,
+        power_states: 0,
+        idle_rest: false,
     };
 }
 
@@ -162,6 +169,8 @@ pub fn controller(data: &[u8; HEAD]) -> Controller {
         extended_test_minutes: u16_at(data, 316),
         warning_kelvin: u16_at(data, 266),
         critical_kelvin: u16_at(data, 268),
+        power_states: data[263].saturating_add(1),
+        idle_rest: data[265] & 1 != 0,
     }
 }
 

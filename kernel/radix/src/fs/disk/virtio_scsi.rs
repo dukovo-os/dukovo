@@ -163,7 +163,12 @@ impl Controller for ScsiLun {
                 (cdb.ok_or(Error::OutOfRange)?, direction)
             }
             Op::Flush => (Cdb::synchronize_cache(), Direction::ToDevice),
-            Op::Query(_) | Op::Smart(..) | Op::Discard(_) | Op::PowerMode => {
+            Op::Query(_)
+            | Op::Smart(..)
+            | Op::Discard(_)
+            | Op::PowerMode
+            | Op::Standby
+            | Op::LinkRest(_) => {
                 let cdb = scsi_health::question(op, data).ok_or(Error::Unsupported)?;
                 (cdb, if data.is_empty() { Direction::ToDevice } else { Direction::FromDevice })
             }

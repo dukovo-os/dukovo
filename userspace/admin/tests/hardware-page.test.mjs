@@ -601,11 +601,11 @@ test('Temperatures and fans is a table of the processor, the disks and the zones
   assert.equal(world.card('temps').getAttribute('aria-labelledby'), 'temps-h');
 });
 
-test('the cards come in the order of the phone, with the temperatures, the devices, the screens, the input devices and the restart across both columns', async (context) => {
+test('the cards come in the order of the phone, with the temperatures, the devices, the screens, the input devices, the power use, the sleep and the restart across both columns', async (context) => {
   const world = await openHardware(context);
   const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section');
-  assert.deepEqual(cards.map((one) => one.id), ['machine', 'check', 'errors', 'temps', 'supplies', 'disks', 'memory', 'devices', 'screens', 'inputs', 'power']);
-  assert.deepEqual(cards.filter((one) => one.classes.has('hw-wide')).map((one) => one.id), ['temps', 'devices', 'screens', 'inputs', 'power']);
+  assert.deepEqual(cards.map((one) => one.id), ['machine', 'check', 'errors', 'temps', 'supplies', 'disks', 'memory', 'devices', 'screens', 'inputs', 'use', 'sleep', 'power']);
+  assert.deepEqual(cards.filter((one) => one.classes.has('hw-wide')).map((one) => one.id), ['temps', 'devices', 'screens', 'inputs', 'use', 'sleep', 'power']);
 });
 
 test('the choice of Fahrenheit changes every temperature at once, is kept, and is the unit the page opens with next time', async (context) => {
@@ -919,7 +919,7 @@ test('a machine with no BMC has no BMC card, and asks for none of its reads', as
 test('a server has a BMC card after the temperatures, with the BMC, its address, what is not well, the rest to open and the last ten entries', async (context) => {
   const world = await openHardware(context, { world: server() });
   const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section').map((one) => one.id);
-  assert.deepEqual(cards, ['machine', 'check', 'errors', 'temps', 'bmc', 'supplies', 'disks', 'memory', 'devices', 'screens', 'inputs', 'power']);
+  assert.deepEqual(cards, ['machine', 'check', 'errors', 'temps', 'bmc', 'supplies', 'disks', 'memory', 'devices', 'screens', 'inputs', 'use', 'sleep', 'power']);
   const card = world.card('bmc');
   assert.match(text(card), /Maker\s*Dell/);
   assert.match(text(card), /LAN address\s*10\.1\.2\.3/);

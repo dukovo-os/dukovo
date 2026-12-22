@@ -13,6 +13,11 @@
 //! for a path that names no node, and with an I/O error for a method that
 //! fails or does not finish in [`ANSWER_WAIT_NS`]. The file is the root's:
 //! mode 0200. Each method that runs is in the log.
+//!
+//! With a number of milliseconds after the path, as `\_SB.TEST.LIDO 3000`,
+//! the write ends at once, and the method runs that much later if the
+//! machine sleeps then, or else once it sleeps: no program runs while it
+//! does, to open its lid.
 
 use core::any::Any;
 use core::ffi::CStr;
@@ -47,6 +52,31 @@ static WRITES: AtomicU64 = AtomicU64::new(0);
 /// method that ran past the wait of the write before is not taken for
 /// the next's.
 static ANSWER: AtomicU64 = AtomicU64::new(0);
+
+/// The path to run while the machine sleeps, and when, on the boot time
+/// clock.
+static LATER: SpinLock<Option<(u64, TextBuf<PATH_MAX>)>> = SpinLock::new(None);
+
+/// When [`run_due`] next has a method to run, on the boot time clock.
+pub fn due_ns() -> Option<u64> {
+    LATER.lock().as_ref().map(|&(due, _)| due)
+}
+
+/// Has the thread `acpi-notify` run the method a write left for a machine
+/// that sleeps, if it is due. Called by the thread that sleeps.
+pub fn run_due() {
+    let due = {
+        let mut later = LATER.lock();
+        if later.as_ref().is_none_or(|&(due, _)| crate::sleep::boot_ns() < due) {
+            return;
+        }
+        later.take()
+    };
+    if let Some((_, path)) = due {
+        *ASKED.lock() = Some((WRITES.fetch_add(1, Ordering::AcqRel) + 1, path));
+        super::wake_work();
+    }
+}
 
 /// Allows the file, for `/kernel/test` to hold it: `selftest=acpi-method`.
 pub fn allow() {
@@ -104,7 +134,17 @@ impl Node for Hook {
         let text = bytes.get_mut(..len).ok_or(Error::NameTooLong)?;
         data.get(0, text)?;
         let path = core::str::from_utf8(text).map_err(|_| Error::BadName)?;
-        ask(path.strip_suffix('\n').unwrap_or(path))?;
+        let path = path.strip_suffix('\n').unwrap_or(path);
+        match path.split_once(' ') {
+            None => ask(path)?,
+            Some((path, after_ms)) => {
+                let after_ms: u32 = after_ms.parse().map_err(|_| Error::BadName)?;
+                let due = crate::sleep::boot_ns() + u64::from(after_ms) * 1_000_000;
+                let mut later = TextBuf::new();
+                later.push_str(path);
+                *LATER.lock() = Some((due, later));
+            }
+        }
         Ok(len)
     }
 

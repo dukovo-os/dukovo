@@ -43,11 +43,17 @@
 //! checks that a frozen domain settles while its server answers, and that
 //! no thread sleeps on once marked.
 //!
+//! A machine that goes to sleep freezes every domain at once
+//! ([`freeze_all`], ADR 1180), and thaws them as it wakes; a domain frozen
+//! on its own account stays so. Servers run on: those they answer are
+//! frozen, so they have nothing to do.
+//!
 //! A parked thread shows as sleeping, its wait `held`, in
 //! `/processes/PID/threads`; the `containers-pause` boot test covers
 //! freezing, thawing, new threads, stops and signals, and
 //! `containers-checkpoint` settling.
 
+use radix_klog::TextBuf;
 use radix_sync::barrier;
 
 use crate::domains::{Domain, DomainRef};
@@ -134,6 +140,64 @@ pub(super) fn freeze(domain: &DomainRef, wait_ns: u64) -> Result<bool, Interrupt
         }
     });
     poll(wait_ns, || (all_frozen(domain), ())).map(|(frozen, ())| frozen)
+}
+
+/// The name of a process, as the log has it.
+pub(crate) type ProcessName = TextBuf<32>;
+
+/// Freezes the threads of every program but the running one's caller, for
+/// a machine that goes to sleep (ADR 1180), and waits up to `wait_ns`
+/// until they are, or until `give_up` says so. The domains stay frozen
+/// either way, until [`thaw_all`].
+///
+/// Unlike [`freeze`] it takes no notice of the caller's signals: whoever
+/// would act on them is frozen too.
+///
+/// # Errors
+///
+/// The name of a process that runs on.
+pub(crate) fn freeze_all(wait_ns: u64, give_up: impl Fn() -> bool) -> Result<(), ProcessName> {
+    let root = crate::domains::root();
+    root.set_frozen(true);
+    let me = sched::running().map(|me| me.token());
+    sched::for_each_thread(|thread| {
+        if thread.user().is_some() && me != Some(thread.token()) && !is_server(thread) {
+            thread.set_held();
+            sched::interrupt_running(thread);
+        }
+    });
+    let deadline = sched::now_ns().saturating_add(wait_ns);
+    while let Some(name) = still_running() {
+        let now = sched::now_ns();
+        if now >= deadline || give_up() {
+            return Err(name);
+        }
+        sched::block_until(now.saturating_add(FREEZE_POLL_NS).min(deadline), "freezing");
+    }
+    Ok(())
+}
+
+/// Thaws what [`freeze_all`] froze.
+pub(crate) fn thaw_all() {
+    thaw(&crate::domains::root());
+}
+
+/// The name of a process with a thread that is not frozen, as
+/// [`all_frozen`] has it, if there is one: of any domain, servers and the
+/// caller aside. The kernel's own threads do not count.
+fn still_running() -> Option<ProcessName> {
+    let me = sched::running().map(|me| me.token());
+    let mut found = None;
+    sched::for_each_thread(|thread| {
+        let Some(user) = thread.user().filter(|_| found.is_none()) else { return };
+        let waits = matches!(thread.run(), Run::New | Run::Blocked(_) | Run::Dead);
+        if !waits && me != Some(thread.token()) && !is_server(thread) {
+            let mut name = ProcessName::new();
+            name.push_str(user.process.name().as_str());
+            found = Some(name);
+        }
+    });
+    found
 }
 
 /// Settles `domain`, frozen, and the domains below it (ADR 0953): marks

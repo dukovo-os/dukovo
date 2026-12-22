@@ -32,6 +32,7 @@ pub mod devices;
 pub mod hook;
 mod pci;
 pub mod processor;
+pub mod sleep;
 pub mod thermal;
 pub mod ucsi;
 pub mod video;
@@ -219,10 +220,15 @@ pub fn wake_work() -> bool {
 fn run(index: usize) {
     let queue = if index == 0 { Queue::Events } else { Queue::Notify };
     loop {
-        while radix_uacpi::run_work(queue) {}
-        if index == 1 {
-            hook::serve();
-            crate::backlight::apply();
+        {
+            // The clock of a machine that sleeps does not stop in the middle
+            // of AML that waits for its embedded controller.
+            let _busy = crate::sleep::Busy::new();
+            while radix_uacpi::run_work(queue) {}
+            if index == 1 {
+                hook::serve();
+                crate::backlight::apply();
+            }
         }
         sched::block("acpi");
     }

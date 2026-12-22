@@ -75,7 +75,8 @@ use core::fmt;
 use core::sync::atomic::{self, AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use radix_hal::{
-    Cpu, CpuLocal, InterruptController, Ipi, MAX_CPUS, PageTable, Smp, Threads, Timer, UserMode,
+    Cpu, CpuLocal, InterruptController, Ipi, MAX_CPUS, PageTable, Smp, Standstill, Threads, Timer,
+    UserMode,
 };
 use radix_klog::{error, info, warn};
 use radix_mm::{FRAMES, Flags, HEAP, Kmalloc};
@@ -2501,7 +2502,10 @@ fn idle_loop(cpu: usize) -> ! {
             // it: it pauses, at once where the CPU's recent halts say this
             // one is long, else when it has come once more (ADR 0812).
             // The boot CPU's comes back to sample the load.
-            if TICKS_PAUSE.load(Ordering::Relaxed) {
+            // While the machine goes to sleep, the CPU that leads the round
+            // keeps its tick, to see when its time to gather is up.
+            let gathers = Arch::standstill_gathers();
+            if TICKS_PAUSE.load(Ordering::Relaxed) && !(gathers && Arch::leads_standstill()) {
                 let until = if cpu == 0 { NEXT_LOAD_NS.load(Ordering::Relaxed) } else { u64::MAX };
                 Arch::tick_pause(until, tick_pause.at_once());
             }
@@ -2513,7 +2517,14 @@ fn idle_loop(cpu: usize) -> ! {
             let halted = Arch::now_ns();
             polled_until = Some(halted);
             let sleep_ns = Arch::next_interrupt_ns().saturating_sub(halted);
-            let state = governor.choose(states, |_| true, u64::MAX, sleep_ns);
+            // A CPU of a machine that sleeps rests as deeply as it can,
+            // however short its idle periods were: the clock is about to
+            // stop, and stands when the rest ends (`crate::sleep`).
+            let state = if gathers {
+                states.len() - 1
+            } else {
+                governor.choose(states, |_| true, u64::MAX, sleep_ns)
+            };
             // Only a state that watches the word (MWAIT's) ends on the
             // write alone; HLT and an I/O port's need the interrupt, so a
             // waker must send one.
@@ -2540,14 +2551,23 @@ fn idle_loop(cpu: usize) -> ! {
                     rcu::wake_waiters();
                     Arch::rest(true);
                 }
-                Arch::idle_until(slot.resched.word(), state);
+                let joined = gathers && crate::sleep::join();
+                // A round given up just now needs its sleeper woken, below.
+                if joined || gathers == Arch::standstill_gathers() {
+                    Arch::idle_until(slot.resched.word(), state);
+                }
                 Arch::rest(false);
                 Arch::preempt_enable();
                 let stayed = Arch::now_ns().saturating_sub(halted);
                 bump(&slot.state_entries[state], 1);
                 bump(&slot.state_ns[state], stayed);
-                governor.record(states, stayed, sleep_ns);
-                tick_pause.record(TickPause::is_long(stayed, TICK_NS.load(Ordering::Relaxed)));
+                if gathers {
+                    crate::sleep::look();
+                } else {
+                    governor.record(states, stayed, sleep_ns);
+                    let tick_ns = TICK_NS.load(Ordering::Relaxed);
+                    tick_pause.record(TickPause::is_long(stayed, tick_ns));
+                }
             }
             if watches {
                 slot.resched.unwatch();

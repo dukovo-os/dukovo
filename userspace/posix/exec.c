@@ -4,8 +4,9 @@
 // exec: the program, its arguments and environment, the search path,
 // what a process keeps across it (its number, parent, working directory,
 // descriptors without close-on-exec, ignored signals, its mask and
-// pending signals), scripts, how it fails, and the pages of programs'
-// files, which every process that maps them shares.
+// pending signals), that the new program is alone in its process,
+// scripts, how it fails, and the pages of programs' files, which every
+// process that maps them shares.
 
 #include <fcntl.h>
 #include <limits.h>
@@ -127,6 +128,28 @@ static void keeps(void) {
 	CHECK_CHILD(pid);
 }
 
+// The new program is its process's one thread from its first instruction,
+// each of the many times it looks, while every CPU has other work, so that
+// the new program can take the CPU of the thread that called exec before
+// that one has ended.
+static void alone(void) {
+	pid_t busy[16];
+	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	int count = cpus > 0 && cpus < 16 ? (int)cpus : 16;
+	for(int i = 0; i < count; i++) {
+		busy[i] = check_fork();
+		if(busy[i] == 0)
+			for(;;) {
+			}
+	}
+	char *argv[] = {HELPER, "alone", "400", NULL};
+	run(argv);
+	for(int i = 0; i < count; i++) {
+		CHECK(kill(busy[i], SIGKILL) == 0);
+		CHECK(waitpid(busy[i], NULL, 0) == busy[i]);
+	}
+}
+
 static void scripts(void) {
 	int fd = open("/tmp/script", O_WRONLY | O_CREAT | O_TRUNC, 0755);
 	CHECK(fd >= 0);
@@ -231,6 +254,7 @@ int main(void) {
 	check_start("exec");
 	RUN(arguments);
 	RUN(keeps);
+	RUN(alone);
 	RUN(scripts);
 	RUN(failures);
 	RUN(shared_pages);

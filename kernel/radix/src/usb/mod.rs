@@ -22,7 +22,8 @@
 //! own threads ([`storage`], ADR 0161), carries the bytes of the
 //! serial ports among them for their terminals ([`serial`], ADR 0246),
 //! and plays the sound of the speakers and headsets among them for their
-//! outputs' workers ([`audio`], ADR 0323). With the
+//! outputs' workers ([`audio`], ADR 0323). A device that nothing uses can
+//! be suspended ([`unused`], ADR 1184). With the
 //! `dbc` flag, the first controller with a Debug Capability carries the
 //! console to a second computer ([`dbc`], ADR 0160). Bus numbers
 //! count controllers from 1, and a device is named as Linux names one, by
@@ -57,6 +58,7 @@ mod net;
 mod serial;
 pub mod shown;
 pub mod storage;
+pub mod unused;
 
 /// The most controllers driven.
 const MAX_CONTROLLERS: usize = 16;
@@ -423,6 +425,11 @@ pub fn wait_for_handoff(ns: u64) {
 /// The keyboards' lock lights are to change: wakes every controller's
 /// thread, which lights its keyboards' (`crate::input::lights`).
 pub fn lights_changed() {
+    wake_threads();
+}
+
+/// Wakes every controller's thread, for a change that each looks at.
+fn wake_threads() {
     for thread in THREADS.iter().filter_map(Once::get) {
         sched::wake(thread);
     }

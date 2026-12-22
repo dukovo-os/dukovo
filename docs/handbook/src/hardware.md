@@ -133,7 +133,7 @@ the exact chips.
 | Touchpads on I2C-HID (Precision Touchpads): taps, two-finger scrolling, gestures, palm and typing rejection | Works | i2c-hid |
 | Synaptics and Elantech touchpads and TrackPoints on PS/2 | Works | i8042 |
 | ALPS touchpads and touchscreens | Planned | |
-| A laptop's lid and brightness keys | Works | acpi |
+| A laptop's lid, brightness keys and sleep key | Works | acpi |
 | Fingerprint readers and the Fingerprint app | Planned | |
 
 ### Graphics and displays
@@ -163,7 +163,8 @@ the exact chips.
 | Printers and scanners: driverless IPP Everywhere, AirPrint and eSCL, and drivers for older models | Planned | |
 | UPSes on USB (the HID power device class of APC, CyberPower, Eaton and Tripp Lite): charge, run time, and a clean shutdown when the battery is low | Works | usb-hid |
 | Laptop batteries and chargers: the charge, the time left, and warnings when it runs low | Works | acpi |
-| Sleep, hibernation, battery health and charge limits | Planned | |
+| Sleep, woken by the power button, a key, the lid or a time (suspend to idle) | Works | power(8) |
+| Hibernation, S3 sleep, battery health and charge limits | Planned | |
 
 ### Platform
 

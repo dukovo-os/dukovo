@@ -139,12 +139,14 @@ LINKS = {
 # machine that restarts afterwards would run; and the Report page's send, retry and delete, which
 # send a person's report to a reports server or take one off it. The boot tests memory-test-start
 # and admin-reports run them. hardware.identify blinks the BMC's identify light, which a machine
-# without a BMC refuses (ADM-123); hardware/bmc blinks it where there is one.
+# without a BMC refuses (ADM-123); hardware/bmc blinks it where there is one. power.sleep would put the
+# lab machine to sleep under the run; the boot test admin-hardware and the browser test
+# web-console/hardware sleep for a minute.
 SET_UP = {
     "snapshots.browse", "snapshots.browse-all", "snapshots.take", "snapshots.restore", "snapshots.restore-all",
     "backups.show", "backups.key", "backups.run", "backups.verify", "backups.add", "backups.remove", "backups.restore",
     "move.plan", "move.stage", "move.cancel",
-    "hardware.memtest", "hardware.memtest-cancel", "hardware.identify",
+    "hardware.memtest", "hardware.memtest-cancel", "hardware.identify", "power.sleep",
     "reports.send", "reports.retry", "reports.delete",
 }
 # apps.install installs an app from the catalogs, and its example names an app that no catalog of this

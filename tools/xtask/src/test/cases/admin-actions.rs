@@ -694,12 +694,12 @@ fn projection(id: &str, answer: &Value) -> Value {
             .iter()
             .all(|one| one["series"].is_string() && one["points"].is_array()))),
         // What these say moves from one moment to the next: counters,
-        // connections, log lines, starts, times, sessions and sign-ins. Their
-        // shape holds.
+        // connections, log lines, starts, times, sessions, sign-ins and what
+        // programs do. Their shape holds.
         "account.show" | "accounts.last" | "accounts.show" | "firewall.dropped"
         | "firewall.status" | "lab.log" | "logs.read" | "logs.read-all" | "metrics.around"
         | "network.bonds" | "network.connections" | "network.optics" | "network.ports"
-        | "network.show" | "reliability.alerts" | "reliability.dumps"
+        | "network.show" | "power.usage" | "reliability.alerts" | "reliability.dumps"
         | "reliability.failed" | "reliability.start" | "reliability.starts" | "service.status"
         | "service.timers" | "service.usage" | "storage.health" | "storage.log" | "storage.show"
         | "storage.usage" => shape(answer),

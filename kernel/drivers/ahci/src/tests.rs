@@ -53,6 +53,10 @@ struct Disk {
     /// What CHECK POWER MODE answers in the Count register; `None` aborts
     /// it.
     power_mode: Option<u8>,
+    /// Whether it puts its link to rest itself.
+    rests_link: bool,
+    /// Whether it aborts the command that asks it to.
+    refuses_rest: bool,
 }
 
 /// What sector `sector` holds before it is written.
@@ -82,6 +86,8 @@ impl Disk {
             smart: Vec::new(),
             drive: None,
             power_mode: Some(0xff),
+            rests_link: false,
+            refuses_rest: false,
         }
     }
 }
@@ -200,6 +206,7 @@ impl PortRegs {
                 // A link reset clears what the disk held, and its error.
                 disk.ncq_error = None;
                 disk.held.clear();
+                disk.rests_link = false;
                 self.ssts = 0x113;
                 self.tfd = 0x50;
                 self.sig = disk.signature;
@@ -326,6 +333,20 @@ impl PortRegs {
             }
             command::FLUSH_CACHE_EXT => disk.flushes += 1,
             command::STANDBY_IMMEDIATE => assert!(buffers.is_empty(), "it moves no data"),
+            command::SET_FEATURES => {
+                assert!(buffers.is_empty(), "it moves no data");
+                assert_eq!(count, 3, "only the link's rest is ever set");
+                assert_ne!(self.sctl >> 8 & 3, 3, "the controller refuses the link's rest");
+                if disk.refuses_rest {
+                    self.fail(slot);
+                    return;
+                }
+                disk.rests_link = match features {
+                    0x10 => true,
+                    0x90 => false,
+                    other => panic!("no such feature: {other:#x}"),
+                };
+            }
             command::SMART => {
                 assert_eq!(lba & !0xff, ata::smart::SIGNATURE);
                 assert_eq!(flags & (1 << 6), 0, "SMART reads");
@@ -525,13 +546,15 @@ impl Registers for Sim {
                             port.tfd &= !0x88;
                             cmd &= !(1 << 3);
                         }
-                        port.cmd = cmd;
+                        // The link's wake-up (ICC) is done at once.
+                        port.cmd = cmd & !(0xf << 28);
                     }
                     0x2c => {
+                        let reset = port.sctl & 0xf == 1;
                         port.sctl = value;
                         if value & 0xf == 1 {
                             port.link_down();
-                        } else {
+                        } else if reset {
                             port.link_up();
                         }
                     }
@@ -982,6 +1005,129 @@ fn the_power_mode_goes_alone_and_its_count_is_kept_until_the_next_is_asked() {
 }
 
 #[test]
+fn standby_goes_alone_and_moves_no_data() {
+    let mut disk = Disk::new();
+    disk.hold = true;
+    let sim = Sim::new(std::vec![(0, disk)]);
+    let (_, mut port) = one_port(&sim);
+    let (_memory, list) = buffers(1);
+    assert_eq!(port.submit(Op::Standby, 0, &list), Err(Error::BadRequest));
+    port.submit(Op::Read, 0, &list).unwrap();
+    assert!(!port.room(Op::Standby));
+    sim.finish(0, None);
+    wait_all(&mut port);
+    let slot = port.submit(Op::Standby, 0, &[]).unwrap();
+    assert!(!port.room(Op::Read));
+    sim.finish(0, None);
+    assert_eq!(wait_all(&mut port), [(slot, Outcome::Done)]);
+    let last = sim.disk(0, |disk| disk.commands.last().map(|command| command.0));
+    assert_eq!(last, Some(ata::command::STANDBY_IMMEDIATE));
+}
+
+/// A controller whose links can rest, and on its first port a disk that
+/// takes part from both sides, named `model`.
+fn resting(model: &str) -> Arc<Sim> {
+    let mut disk = Disk::new();
+    let mut name = [b' '; 40];
+    name[..model.len()].copy_from_slice(model.as_bytes());
+    for (word, pair) in disk.identify[27..47].iter_mut().zip(name.as_chunks::<2>().0) {
+        *word = u16::from_be_bytes(*pair);
+    }
+    disk.identify[76] |= 1 << 9;
+    disk.identify[78] |= 1 << 3;
+    checksum(&mut disk.identify);
+    let sim = Sim::new(std::vec![(0, disk)]);
+    sim.with(|s| s.cap |= (1 << 26) | (1 << 14) | (1 << 13));
+    sim
+}
+
+/// PxIS and PxIE: the link's PhyRdy signal changed.
+const PHY_CHANGED: u32 = 1 << 22;
+/// PxCMD: the controller puts the link to rest, in Slumber with the second.
+const LINK_RESTS: u32 = 1 << 26;
+const IN_SLUMBER: u32 = 1 << 27;
+
+#[test]
+fn a_link_rests_and_its_changes_are_no_errors_until_it_is_woken() {
+    let sim = resting("Simulated SSD");
+    let (_, mut port) = one_port(&sim);
+    let (_memory, list) = buffers(1);
+    assert_eq!(port.submit(Op::LinkRest(true), 0, &[]), Err(Error::BadRequest));
+    assert!(sim.with(|s| s.ports[0].ie) & PHY_CHANGED != 0);
+
+    assert!(port.let_link_rest());
+    let (cmd, sctl, ie) = sim.with(|s| (s.ports[0].cmd, s.ports[0].sctl, s.ports[0].ie));
+    assert_eq!(cmd & (LINK_RESTS | IN_SLUMBER), LINK_RESTS);
+    assert_eq!(sctl, 0x400, "every state but DevSleep");
+    assert_eq!(ie & PHY_CHANGED, 0);
+    port.submit(Op::LinkRest(true), 0, &[]).unwrap();
+    assert_eq!(wait_all(&mut port), [(0, Outcome::Done)]);
+    assert!(sim.disk(0, |disk| disk.rests_link));
+
+    sim.with(|s| s.ports[0].is |= PHY_CHANGED);
+    port.submit(Op::Read, 0, &list).unwrap();
+    assert_eq!(wait_all(&mut port), [(0, Outcome::Done)]);
+    assert!(!port.stopped());
+
+    // A link reset has the disk forget, and the port tells it again.
+    port.reset(&mut no_delay);
+    assert!(sim.disk(0, |disk| disk.rests_link));
+    let (cmd, sctl, ie) = sim.with(|s| (s.ports[0].cmd, s.ports[0].sctl, s.ports[0].ie));
+    assert_eq!((cmd & LINK_RESTS, sctl, ie & PHY_CHANGED), (LINK_RESTS, 0x400, 0));
+
+    port.submit(Op::LinkRest(false), 0, &[]).unwrap();
+    assert_eq!(wait_all(&mut port), [(0, Outcome::Done)]);
+    assert!(!sim.disk(0, |disk| disk.rests_link));
+    port.wake_link();
+    let (cmd, sctl) = sim.with(|s| (s.ports[0].cmd, s.ports[0].sctl));
+    assert_eq!((cmd & LINK_RESTS, sctl), (0, 0x300));
+    sim.with(|s| s.ports[0].is &= !PHY_CHANGED);
+    port.watch_link();
+    assert!(!port.link_rests());
+    assert!(sim.with(|s| s.ports[0].ie) & PHY_CHANGED != 0);
+    // An error again, which the port recovers from.
+    sim.with(|s| s.ports[0].is |= PHY_CHANGED);
+    assert_eq!(port.complete(), None);
+    assert!(port.stopped());
+}
+
+#[test]
+fn a_disk_that_refuses_to_rest_its_link_goes_on_after_a_reset() {
+    let sim = resting("Simulated SSD");
+    let (_, mut port) = one_port(&sim);
+    let (_memory, list) = buffers(1);
+    sim.disk(0, |disk| disk.refuses_rest = true);
+    assert!(port.let_link_rest());
+
+    port.reset(&mut no_delay);
+    assert!(port.link_rests());
+    port.submit(Op::Read, 0, &list).unwrap();
+    assert_eq!(wait_all(&mut port), [(0, Outcome::Done)]);
+    assert!(!sim.disk(0, |disk| disk.rests_link));
+}
+
+#[test]
+fn a_link_stays_awake_where_its_rest_would_harm() {
+    // The disk cannot stand it.
+    let sim = resting("Crucial_CT512MX100SSD1");
+    let (_, mut port) = one_port(&sim);
+    assert!(!port.let_link_rest() && !port.link_rests());
+    // Disks come and go at the port: hot-plug, then external SATA.
+    for external in [1 << 18, 1 << 21] {
+        let sim = resting("Simulated SSD");
+        let (_, mut port) = one_port(&sim);
+        sim.with(|s| s.ports[0].cmd |= external);
+        assert!(!port.let_link_rest());
+        assert_eq!(sim.with(|s| s.ports[0].sctl), 0x300);
+    }
+    // The controller has no such states.
+    let sim = resting("Simulated SSD");
+    sim.with(|s| s.cap &= !((1 << 14) | (1 << 13)));
+    let (_, mut port) = one_port(&sim);
+    assert!(!port.let_link_rest());
+}
+
+#[test]
 fn self_tests_start_alone_and_move_no_data() {
     let mut disk = Disk::new();
     disk.hold = true;
@@ -1285,6 +1431,17 @@ fn a_disk_let_go_of_stops_and_its_port_is_the_next_ones() {
     assert_eq!(sim.with(|s| (s.ports[0].cmd, s.ports[0].ie)), running);
     new.submit(Op::Read, 0, &list).unwrap();
     assert_eq!(wait_all(&mut new), [(0, Outcome::Done)]);
+}
+
+#[test]
+fn the_link_of_a_disk_let_go_of_wakes_to_tell_of_the_next() {
+    let sim = resting("Simulated SSD");
+    let (_, mut port) = one_port(&sim);
+    assert!(port.let_link_rest());
+    port.let_go(&mut no_delay);
+    assert!(!port.link_rests());
+    let (cmd, sctl) = sim.with(|s| (s.ports[0].cmd, s.ports[0].sctl));
+    assert_eq!((cmd & (LINK_RESTS | IN_SLUMBER), sctl), (0, 0x300));
 }
 
 #[test]

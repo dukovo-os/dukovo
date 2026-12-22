@@ -175,9 +175,10 @@ pub(super) fn prepare(
 
     let mut lines: Vec<String> = GRAPHICAL_LINES.iter().map(|line| (*line).to_string()).collect();
     lines.push(": > /system/settings/session.toml".to_string());
-    lines.extend(
-        session_toml.iter().map(|line| format!("echo \"{line}\" >> /system/settings/session.toml")),
-    );
+    // The shell reads each line in double quotes; TOML's own are to be kept.
+    lines.extend(session_toml.iter().map(|line| {
+        format!("echo \"{}\" >> /system/settings/session.toml", line.replace('"', "\\\""))
+    }));
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     write_script(vm, "~/graphical.sh", &lines)?;
     answer_prompt(

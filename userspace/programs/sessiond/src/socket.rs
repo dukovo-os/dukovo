@@ -127,6 +127,9 @@ pub enum Request {
     /// person in front, root): `brightness`, `brightness up`, `brightness
     /// down`, `brightness 60`.
     Brightness(Option<Brighten>),
+    /// session.toml was changed: what it says of idle, sleep and shutting
+    /// down counts from now on (root, `session settings`).
+    Settings,
 }
 
 /// How a `brightness` request changes the brightness.
@@ -153,6 +156,7 @@ impl Request {
             ("list", "") => Request::List,
             ("show", "") => Request::Show,
             ("follow", "") => Request::Follow,
+            ("settings", "") => Request::Settings,
             ("start", rest) if !rest.is_empty() => {
                 let mut words = rest.split('\t');
                 let name = words.next().unwrap_or_default();
@@ -426,6 +430,7 @@ mod tests {
             ("end 4021", Request::End(4021)),
             ("show", Request::Show),
             ("follow", Request::Follow),
+            ("settings", Request::Settings),
             ("start ana", Request::Start { name: "ana".into(), command: Vec::new() }),
             (
                 "start ana\tterminal\t--title\tTwo words",
