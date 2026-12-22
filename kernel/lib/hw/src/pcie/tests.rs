@@ -9,7 +9,7 @@ use std::string::{String, ToString};
 use super::aer::{self, Counters, Names};
 use super::dpc::{self, Reason};
 use super::osc::{self, Granted};
-use super::{PortType, express};
+use super::{PortType, aspm, express};
 
 fn names(bits: u32, correctable: bool) -> String {
     Names { bits, correctable }.to_string()
@@ -247,11 +247,39 @@ fn dpc_reasons_are_named() {
 }
 
 #[test]
+fn a_links_power_states_and_latencies_are_read_from_its_capabilities() {
+    // A solid-state disk's: L1 alone, which it leaves within 64 us.
+    let disk = 0x0047_6843;
+    assert_eq!(aspm::supported(disk), aspm::L1);
+    assert_eq!(aspm::l1_exit_us(disk), Some(64));
+    // A root port's: both states, L1 left within 16 us.
+    let port = 0x7212_4c12;
+    assert_eq!(aspm::supported(port), aspm::STATES);
+    assert_eq!(aspm::l1_exit_us(port), Some(16));
+    assert_eq!(aspm::l1_exit_us(7 << 15), None);
+    assert_eq!(aspm::l1_accepted_us(0), Some(1));
+    assert_eq!(aspm::l1_accepted_us(6 << 9), Some(64));
+    assert_eq!(aspm::l1_accepted_us(7 << 9), None);
+}
+
+#[test]
+fn a_link_may_use_l1_only_if_the_endpoint_can_wait_for_it() {
+    assert!(aspm::l1_fits(Some(64), Some(64), 0));
+    assert!(!aspm::l1_fits(Some(32), Some(64), 0));
+    // The switch in between needs its own microsecond.
+    assert!(!aspm::l1_fits(Some(64), Some(64), 1));
+    assert!(aspm::l1_fits(Some(64), Some(32), 1));
+    // No bound on what it accepts, and none on what the link takes.
+    assert!(aspm::l1_fits(None, None, 3));
+    assert!(!aspm::l1_fits(Some(64), None, 0));
+}
+
+#[test]
 fn osc_calls_carry_the_support_and_control_dwords() {
-    assert_eq!(osc::SUPPORT, 0b11001);
+    assert_eq!(osc::SUPPORT, 0b11011);
     assert_eq!(osc::ASKED, 0x98);
-    assert_eq!(osc::dwords(true, osc::ASKED), [1, 0b11001, 0x98]);
-    assert_eq!(osc::dwords(false, 0x18), [0, 0b11001, 0x18]);
+    assert_eq!(osc::dwords(true, osc::ASKED), [1, 0b11011, 0x98]);
+    assert_eq!(osc::dwords(false, 0x18), [0, 0b11011, 0x18]);
     assert_eq!(
         osc::UUID,
         [

@@ -59,7 +59,7 @@ impl Controller for Virtio {
             Op::Discard(count) => {
                 blk::Op::Discard(u32::try_from(count).map_err(|_| Error::OutOfRange)?)
             }
-            Op::Smart(..) | Op::PowerMode | Op::Standby | Op::Query(_) => {
+            Op::Smart(..) | Op::PowerMode | Op::Standby | Op::LinkRest(_) | Op::Query(_) => {
                 return Err(Error::Unsupported);
             }
         };

@@ -317,7 +317,7 @@ impl Lane for StorLun {
             Op::Smart(feature @ (SMART_READ_DATA | SMART_READ_THRESHOLDS), _) => {
                 (Cdb::smart_read(feature), Direction::In)
             }
-            Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Standby => {
+            Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Standby | Op::LinkRest(_) => {
                 return Err(Error::Unsupported);
             }
         };

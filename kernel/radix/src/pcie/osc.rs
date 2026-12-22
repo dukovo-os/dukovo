@@ -8,7 +8,8 @@
 //! supports and ask for the features it wants to drive: first as a query,
 //! which changes nothing, then for real, for what the query offered. The
 //! kernel asks for AER, the PCIe capability (which AER's device control
-//! writes need) and DPC; native hot-plug waits for step 10, and PME and
+//! writes and the links' power states need, [`super::link`]) and DPC;
+//! native hot-plug waits for step 10, and PME and
 //! LTR for the power work that drives them. Whether the firmware keeps
 //! AER is the bridge's `_OSC`'s answer alone, as in Linux since 5.8: a
 //! bridge with no `_OSC` keeps it, and its errors arrive as the
@@ -18,7 +19,7 @@ use core::fmt::Display;
 
 use radix_hw::pcie::osc::{self, Granted};
 
-pub use radix_hw::pcie::osc::{AER, DPC};
+pub use radix_hw::pcie::osc::{AER, CAPABILITY, DPC};
 use radix_klog::{info, warn};
 use radix_sync::SpinLock;
 use radix_uacpi::Node;

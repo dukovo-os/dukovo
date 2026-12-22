@@ -16,7 +16,7 @@ use radix_hw::{Dma, Mmio, Registers, fake_memory, fake_memory_write};
 use crate::command::{self, COMMAND_SIZE, PAGE, Status, admin, cns, nvm};
 use crate::identify::{self, Unusable};
 use crate::shadow::passes;
-use crate::{DEPTH, Error, Lane, MEMORY_PAGES, Nvme, Op, Outcome, Shadow};
+use crate::{DEPTH, Error, Lane, MEMORY_PAGES, Nvme, Op, Outcome, Shadow, power};
 
 /// Its registers' length: the controller's, and doorbells for 17 queues.
 const REGS: usize = 0x1000 + 17 * 8;
@@ -102,6 +102,10 @@ struct State {
     /// Whether it takes scatter gather lists, and how many data blocks
     /// each I/O command that came with one had.
     offers_sgl: bool,
+    /// Whether it rests while it is idle, given a table, and the table it
+    /// has.
+    rests: bool,
+    rest_table: Option<Vec<u64>>,
     sgl_blocks: Vec<usize>,
     /// Each I/O completion queue's head, as the controller last heard of
     /// it: from its register or its shadow doorbell.
@@ -281,6 +285,14 @@ impl State {
                         data[316..318].copy_from_slice(&25u16.to_le_bytes());
                         // Too warm at 70 °C, in danger at 85 °C.
                         data[266..268].copy_from_slice(&343u16.to_le_bytes());
+                        // Three power states, the last one for resting,
+                        // which it takes 3 ms to enter and 8 to leave.
+                        data[263] = 2;
+                        data[265] = u8::from(self.rests);
+                        let deepest = power::DESCRIPTORS + 2 * power::DESCRIPTOR_SIZE;
+                        data[deepest + 3] = 1 << 1;
+                        data[deepest + 4..deepest + 8].copy_from_slice(&3_000u32.to_le_bytes());
+                        data[deepest + 8..deepest + 12].copy_from_slice(&8_000u32.to_le_bytes());
                         data[268..270].copy_from_slice(&358u16.to_le_bytes());
                         data[516..520].copy_from_slice(&8u32.to_le_bytes());
                         data[520..522].copy_from_slice(&(1u16 << 2).to_le_bytes());
@@ -350,6 +362,14 @@ impl State {
                 let wanted = (cdw11 & 0xffff) as u16 + 1;
                 let granted = wanted.min(self.grants);
                 result = u32::from(granted - 1) | (u32::from(granted - 1) << 16);
+                0
+            }
+            admin::SET_FEATURES if cdw10 == 0x0c && self.rests => {
+                let mut table = [0u8; power::TABLE_SIZE];
+                fake_memory(prp1, &mut table);
+                let targets =
+                    table.as_chunks::<8>().0.iter().map(|&entry| u64::from_le_bytes(entry));
+                self.rest_table = (cdw11 == 1).then(|| targets.collect());
                 0
             }
             admin::CREATE_CQ => {
@@ -530,6 +550,7 @@ impl Registers for Sim {
                 state.cc = value32;
                 if was & 1 == 0 && value32 & 1 != 0 {
                     state.enables += 1;
+                    state.rest_table = None;
                     if state.fatal {
                         state.csts |= 2;
                         return;
@@ -992,6 +1013,26 @@ fn completions_come_out_of_order_and_strays_are_ignored() {
     sim.finish();
     assert_eq!(next(&mut lane), (0, Outcome::Done));
     assert_eq!(next(&mut lane), (1, Outcome::Done));
+}
+
+#[test]
+fn an_idle_controller_rests_when_told_to_also_after_a_reset() {
+    let (sim, mut nvme) = setup_with(|state| state.rests = true);
+    nvme.request_queues(1, &mut |_| {}).unwrap();
+    assert_eq!(nvme.set_idle_rest(true, &mut |_| {}), Ok(true));
+    let after = 2 << 3 | 100 << 8;
+    let table = sim.state().rest_table.take().unwrap();
+    assert_eq!(table[..3], [after, after, 0]);
+    // The reset has the controller forget the table.
+    nvme.restart(&mut |_| {}).unwrap();
+    assert_eq!(sim.state().rest_table.as_ref(), Some(&table));
+    assert_eq!(nvme.set_idle_rest(false, &mut |_| {}), Ok(false));
+    assert_eq!(sim.state().rest_table, None);
+    nvme.restart(&mut |_| {}).unwrap();
+    assert_eq!(sim.state().rest_table, None);
+    // One that cannot is not asked to.
+    let (_, mut awake) = setup();
+    assert_eq!(awake.set_idle_rest(true, &mut |_| {}), Ok(false));
 }
 
 #[test]

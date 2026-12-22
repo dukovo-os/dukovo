@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The register layouts and texts of PCI Express error handling: the PCI
-//! Express capability, Advanced Error Reporting (AER), Downstream Port
+//! The register layouts and texts of PCI Express error handling and of
+//! its links' power saving: the PCI Express capability, Active State Power
+//! Management (ASPM), Advanced Error Reporting (AER), Downstream Port
 //! Containment (DPC) and the `_OSC` call that tells whether the firmware
 //! or the kernel handles them.
 //!
@@ -18,12 +19,16 @@
 pub mod express {
     /// The PCI Express capabilities register (16 bits).
     pub const CAPABILITIES: usize = 0x02;
+    /// Device capabilities (32 bits).
+    pub const DEVICE_CAPABILITIES: usize = 0x04;
     /// Device control (16 bits).
     pub const DEVICE_CONTROL: usize = 0x08;
     /// Device status (16 bits); bits 0 to 3 are write-1-to-clear.
     pub const DEVICE_STATUS: usize = 0x0a;
     /// Link capabilities (32 bits).
     pub const LINK_CAPABILITIES: usize = 0x0c;
+    /// Link control (16 bits); [`aspm`](super::aspm) has its lowest two.
+    pub const LINK_CONTROL: usize = 0x10;
     /// Link status (16 bits).
     pub const LINK_STATUS: usize = 0x12;
     /// Root control (16 bits; root ports and event collectors).
@@ -116,6 +121,56 @@ impl PortType {
     /// DPC: a root port or a switch's downstream port.
     pub fn is_downstream(self) -> bool {
         matches!(self, PortType::RootPort | PortType::Downstream)
+    }
+}
+
+/// Active State Power Management: the power states a link enters by itself
+/// while it carries nothing (PCIe 6.0, 5.4.1). In both, the two ends stop
+/// sending: L0s one way at a time, for well under a microsecond; L1 both
+/// ways, for microseconds, and saves much more.
+pub mod aspm {
+    /// Link control: the port enters L0s.
+    pub const L0S: u16 = 1 << 0;
+    /// Link control: the port enters L1.
+    pub const L1: u16 = 1 << 1;
+    /// Link control: both.
+    pub const STATES: u16 = L0S | L1;
+    /// Device capabilities: role-based error reporting, which every
+    /// function has since PCIe 1.1. One without it is of the first
+    /// revision, whose links lose their way back from the power states.
+    pub const ROLE_BASED_ERRORS: u32 = 1 << 15;
+
+    /// The power states that a port with the link capabilities
+    /// `capabilities` has.
+    pub fn supported(capabilities: u32) -> u16 {
+        ((capabilities >> 10) & 0x3) as u16
+    }
+
+    /// The most microseconds that a port with the link capabilities
+    /// `capabilities` takes to leave L1; `None` when it is over 64.
+    pub fn l1_exit_us(capabilities: u32) -> Option<u32> {
+        microseconds((capabilities >> 15) & 0x7)
+    }
+
+    /// The most microseconds that an endpoint with the device
+    /// capabilities `capabilities` can wait for its links to leave L1;
+    /// `None` when any time will do.
+    pub fn l1_accepted_us(capabilities: u32) -> Option<u32> {
+        microseconds((capabilities >> 9) & 0x7)
+    }
+
+    /// Whether an endpoint that accepts `accepted` microseconds can wait
+    /// for a link that takes `exit` to leave L1, with `switches` switches
+    /// between the two, each of which needs up to one more to pass the
+    /// wake-up on. Both are as the functions above give them.
+    pub fn l1_fits(accepted: Option<u32>, exit: Option<u32>, switches: u32) -> bool {
+        accepted.is_none_or(|accepted| exit.is_some_and(|exit| exit + switches <= accepted))
+    }
+
+    /// What a latency field of three bits says: each value is twice the
+    /// one before, from 1 microsecond, and the last has no bound.
+    fn microseconds(field: u32) -> Option<u32> {
+        (field < 7).then(|| 1 << field)
     }
 }
 
@@ -548,9 +603,9 @@ pub mod osc {
     pub const SEGMENTS: u32 = 1 << 3;
     /// Support: message-signalled interrupts.
     pub const MSI: u32 = 1 << 4;
-    /// What the kernel supports: extended configuration space, segments
-    /// and MSI.
-    pub const SUPPORT: u32 = EXTENDED_CONFIG | SEGMENTS | MSI;
+    /// What the kernel supports: extended configuration space, ASPM,
+    /// segments and MSI.
+    pub const SUPPORT: u32 = EXTENDED_CONFIG | ASPM | SEGMENTS | MSI;
     /// Control: native PCIe hot-plug.
     pub const HOTPLUG: u32 = 1 << 0;
     /// Control: SHPC hot-plug.

@@ -192,6 +192,8 @@ pub(super) struct Attached {
     pub(super) ethernet: Option<Ethernet>,
     /// Its sound output, if it has one that plays (ADR 0323).
     pub(super) audio: Option<Box<Sound, Kmalloc>>,
+    /// Whether [`super::unused`] was last asked to suspend it.
+    pub(super) suspended: bool,
 }
 
 /// A controller, as its thread runs it.
@@ -419,7 +421,8 @@ pub fn run(index: usize) {
             | controller.serial()
             | controller.net()
             | controller.audio()
-            | controller.upses();
+            | controller.upses()
+            | controller.unused();
         if controller.xhci.failed() {
             if controller.dbc {
                 super::dbc::stop();
@@ -914,6 +917,7 @@ impl Controller {
             serials: serial::none(),
             ethernet: None,
             audio: None,
+            suspended: false,
         };
         let _ = self.devices.push_within_capacity(attached);
         if let Some(shown) = &shown
@@ -1249,6 +1253,7 @@ pub(super) fn read_device(
         interfaces: listed,
         listed: listed_count as u8,
         hub_ports: 0,
+        suspended: false,
         manufacturer: maker,
         product,
         serial,

@@ -63,6 +63,9 @@ pub struct Fadt {
     /// Whether an i8042 keyboard controller is present (IAPC_BOOT_ARCH).
     /// Many laptops leave this clear although they have one.
     pub has_8042: bool,
+    /// Whether the firmware wants the power states of the PCI Express links
+    /// left as it set them (IAPC_BOOT_ARCH, PCIe ASPM Controls).
+    pub keeps_pcie_links: bool,
     /// Whether the machine has no ACPI fixed hardware (HW_REDUCED_ACPI).
     pub hardware_reduced: bool,
     /// Physical address of the DSDT.
@@ -108,6 +111,7 @@ const FLAG_RESET_REG_SUP: u32 = 1 << 10;
 const FLAG_HW_REDUCED_ACPI: u32 = 1 << 20;
 const FLAG_LOW_POWER_S0_IDLE: u32 = 1 << 21;
 const BOOT_ARCH_8042: u16 = 1 << 1;
+const BOOT_ARCH_NO_ASPM: u16 = 1 << 4;
 
 impl Fadt {
     /// Frequency of the ACPI power-management timer.
@@ -176,10 +180,12 @@ impl Fadt {
             Some(RegisterBlock { address, length })
         };
 
+        let boot_arch = u16_at(t, 109).unwrap_or(0);
         Ok(Fadt {
             pm_timer,
             reset,
-            has_8042: u16_at(t, 109).is_some_and(|arch| arch & BOOT_ARCH_8042 != 0),
+            has_8042: boot_arch & BOOT_ARCH_8042 != 0,
+            keeps_pcie_links: boot_arch & BOOT_ARCH_NO_ASPM != 0,
             hardware_reduced: flags & FLAG_HW_REDUCED_ACPI != 0,
             dsdt: u64_at(t, 140)
                 .filter(|&x| x != 0)
@@ -244,6 +250,7 @@ mod tests {
         let (reset, value) = fadt.reset.unwrap();
         assert_eq!((reset.space, reset.address, value), (GenericAddress::IO, 0xcf9, 0x06));
         assert!(fadt.has_8042);
+        assert!(!fadt.keeps_pcie_links);
         assert!(!fadt.hardware_reduced);
         assert_eq!(fadt.dsdt, 0x7fe0_0000);
         let control = fadt.pm1a_control.unwrap();
@@ -275,6 +282,7 @@ mod tests {
         let flags = u32::from_le_bytes(body[112 - 36..116 - 36].try_into().unwrap());
         let flags = flags | FLAG_PWR_BUTTON | FLAG_LOW_POWER_S0_IDLE;
         body[112 - 36..116 - 36].copy_from_slice(&flags.to_le_bytes());
+        body[109 - 36] = BOOT_ARCH_NO_ASPM as u8;
         body[148 - 36] = GenericAddress::MEMORY;
         body[148 - 36 + 1] = 32;
         body[148 - 36 + 4..148 - 36 + 12].copy_from_slice(&0xfed8_0800u64.to_le_bytes());
@@ -284,6 +292,7 @@ mod tests {
         assert_eq!((event.address.space, event.address.address), (0, 0xfed8_0800));
         assert!(!fadt.fixed_power_button);
         assert!(fadt.idles_in_s0);
+        assert!(fadt.keeps_pcie_links && !fadt.has_8042);
 
         // An odd length is no block.
         let mut body = fadt_body(276 - 36);

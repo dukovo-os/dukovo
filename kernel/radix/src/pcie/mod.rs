@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! PCI Express errors (Phase 19, ADR 0663): who handles them, the kernel
-//! or the firmware, and what each function has had.
+//! PCI Express: the power states of its links ([`link`]) and its errors
+//! (Phase 19, ADR 0663): who handles them, the kernel or the firmware, and
+//! what each function has had.
 //!
 //! Each PCI host bridge's `_OSC` says whether the kernel takes AER
 //! ([`osc`]). Where it does, [`start`] turns on every function's error
@@ -28,6 +29,7 @@
 
 mod aer;
 mod dpc;
+pub mod link;
 pub mod osc;
 
 use alloc::boxed::Box;
@@ -38,7 +40,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use radix_hal::Devices;
 use radix_hw::pci::{self, Address, Function};
 use radix_hw::pcie::aer::{self as regs, Counters};
-use radix_hw::pcie::{PortType, express, extended};
+use radix_hw::pcie::{PortType, aspm, express, extended};
 use radix_klog::warn;
 use radix_mca::record::Severity;
 use radix_mm::{Flags, HEAP, Kmalloc};
@@ -47,8 +49,7 @@ use radix_sync::{Once, SpinLock};
 use crate::Arch;
 use crate::fs::disk;
 
-/// A PCIe function the kernel knows of: one whose errors it handles, or
-/// one with an AER capability whose counts its files show.
+/// A PCIe function the kernel knows of.
 struct Entry {
     /// Its configuration space.
     function: Function,
@@ -65,6 +66,8 @@ struct Entry {
     control: u32,
     /// A bridge's secondary and subordinate bus: the buses below it.
     below: Option<(u8, u8)>,
+    /// The power states that the firmware let its end of its link use.
+    link_start: u16,
     /// It had a fatal error, or a port contained one below it: its
     /// driver cannot rely on it until it is recovered.
     failed: AtomicBool,
@@ -114,8 +117,7 @@ pub fn config(address: Address) -> Option<Function> {
 }
 
 /// What the kernel knows of the function the PCI scan found as `found`,
-/// if it is a PCIe function the kernel handles the errors of, or one with
-/// an AER capability.
+/// if it is a PCIe function.
 fn entry_of(found: &disk::PciFunction) -> Option<Entry> {
     let function = config(found.address)?;
     let express = function.find_capability(pci::capability::EXPRESS)?;
@@ -123,15 +125,13 @@ fn entry_of(found: &disk::PciFunction) -> Option<Entry> {
     let (segment, root) = found.numa_root;
     let control = osc::control(segment, root);
     let aer = function.find_extended_capability(extended::AER);
-    if control & osc::AER == 0 && aer.is_none() {
-        return None;
-    }
     let heap = HEAP.with(Flags::MAY_SLEEP);
     let aer = match aer {
         Some(at) => Some((at, Box::try_new_in(SpinLock::new(Counters::new()), heap).ok()?)),
         None => None,
     };
     let below = function.secondary_bus().zip(function.subordinate_bus());
+    let link_start = function.read16(express + express::LINK_CONTROL) & aspm::STATES;
     Some(Entry {
         function,
         ids: (found.vendor, found.device),
@@ -140,6 +140,7 @@ fn entry_of(found: &disk::PciFunction) -> Option<Entry> {
         aer,
         control,
         below,
+        link_start,
         failed: AtomicBool::new(false),
         received: [const { AtomicU64::new(0) }; 3],
     })

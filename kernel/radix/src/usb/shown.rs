@@ -103,6 +103,8 @@ pub struct Shown {
     pub listed: u8,
     /// A hub's ports; 0 for any other device.
     pub hub_ports: u8,
+    /// Whether it is suspended, as nothing uses it ([`super::unused`]).
+    pub suspended: bool,
     /// Its strings, empty where it has none.
     pub manufacturer: TextBuf<64>,
     pub product: TextBuf<64>,
@@ -268,6 +270,11 @@ pub fn of(bus: usize, path: Path) -> Option<Shown> {
 /// Says that the hub at `path` has `ports` ports.
 pub fn set_hub_ports(bus: usize, path: Path, ports: u8) {
     change(bus, path, |shown| shown.hub_ports = ports);
+}
+
+/// Says that the device at `path` is suspended, or no longer.
+pub fn set_suspended(bus: usize, path: Path, suspended: bool) {
+    change(bus, path, |shown| shown.suspended = suspended);
 }
 
 /// The device shown in place `at`, from 0, if there is one: each place

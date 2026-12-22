@@ -178,6 +178,10 @@ pub enum Op {
     /// STANDBY IMMEDIATE on a SATA disk, with no buffer: it stops its
     /// platters until a request needs them. Other drivers have none.
     Standby,
+    /// SET FEATURES on a SATA disk, with no buffer: it puts its link to rest
+    /// itself, or no longer. Only [`super::ahci::set_links_rest`] asks for
+    /// it.
+    LinkRest(bool),
     /// A query of a SCSI disk's health, which reads its answer into the
     /// one buffer, as many bytes as the buffer holds: LOG SENSE of a page,
     /// or READ DEFECT DATA of the grown defect list's header. Only the
@@ -1085,6 +1089,11 @@ impl<C: Controller> Disk<C> {
         self.lanes.first()?.queue.lock_irq().as_deref().map(f)
     }
 
+    /// [`Disk::controller`], for what changes how the device works.
+    pub(super) fn controller_mut<R>(&self, f: impl FnOnce(&mut C) -> R) -> Option<R> {
+        self.lanes.first()?.queue.lock_irq().as_deref_mut().map(f)
+    }
+
     /// Carries out `request` in this CPU's lane and waits for it, again
     /// as long as the device hands it back to go again, up to [`TRIES`]
     /// times.
@@ -1317,6 +1326,7 @@ impl<C: Controller> Disk<C> {
             Op::Smart(..) => what.write_str("a SMART command"),
             Op::PowerMode => what.write_str("a check of the power mode"),
             Op::Standby => what.write_str("a standby"),
+            Op::LinkRest(_) => what.write_str("a change of its link's power saving"),
             Op::Query(_) => what.write_str("a health query"),
         };
         let mut after = TextBuf::<16>::new();

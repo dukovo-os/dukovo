@@ -83,10 +83,16 @@ mod hba {
     pub const CAP_S64A: u32 = 1 << 31;
     /// CAP: native command queuing.
     pub const CAP_SNCQ: u32 = 1 << 30;
+    /// CAP: the controller puts an idle port's link to rest by itself.
+    pub const CAP_SALP: u32 = 1 << 26;
     /// CAP: command list override (clears a stuck busy bit).
     pub const CAP_SCLO: u32 = 1 << 24;
     /// CAP: the controller has only AHCI mode.
     pub const CAP_SAM: u32 = 1 << 18;
+    /// CAP: links can rest in Slumber.
+    pub const CAP_SSC: u32 = 1 << 14;
+    /// CAP: links can rest in Partial.
+    pub const CAP_PSC: u32 = 1 << 13;
 
     /// GHC: AHCI enable.
     pub const GHC_AE: u32 = 1 << 31;

@@ -52,12 +52,12 @@ use self::removable::Drive;
 use crate::Arch;
 
 pub mod account;
-mod ahci;
+pub mod ahci;
 mod floppy;
 mod handed;
 mod ide;
 pub mod megaraid;
-mod nvme;
+pub mod nvme;
 mod optical;
 mod optical_port;
 mod pvscsi;

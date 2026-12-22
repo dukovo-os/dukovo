@@ -1108,6 +1108,12 @@ pub trait Aml {
         false
     }
 
+    /// Whether the firmware wants the power states of the PCI Express links
+    /// left as it set them (the FADT's PCIe ASPM Controls).
+    fn keeps_pcie_links() -> bool {
+        false
+    }
+
     /// Maps `len` bytes of physical memory from `phys`, readable and
     /// writable, until [`Aml::unmap_firmware`]: RAM as RAM, anything
     /// else uncached, as it may be device registers. Returns the address

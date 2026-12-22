@@ -85,7 +85,7 @@ impl Controller for NvmeLane {
             Op::WriteThrough => radix_nvme::Op::WriteThrough,
             Op::Flush => radix_nvme::Op::Flush,
             Op::Discard(count) => radix_nvme::Op::Deallocate(count / request.unit),
-            Op::Smart(..) | Op::PowerMode | Op::Standby | Op::Query(_) => {
+            Op::Smart(..) | Op::PowerMode | Op::Standby | Op::LinkRest(_) | Op::Query(_) => {
                 return Err(Error::Unsupported);
             }
         };
@@ -507,6 +507,37 @@ fn add(
     };
     register(Entry { name: name.clone(), device: device.clone(), place: None, ident: Some(ident) });
     partitions(&name, &device);
+}
+
+/// Whether the controllers rest by themselves while they are idle (ADR 1184),
+/// which the kernel setting `nvme.idle_power` says. Held while it changes. As
+/// it starts, each does as its maker had it do.
+static IDLE_REST: Mutex<bool> = Mutex::new(false);
+
+/// Whether the controllers rest while they are idle.
+pub fn idle_rest() -> bool {
+    *IDLE_REST.lock()
+}
+
+/// Has the controllers rest by themselves while they are idle
+/// ([`radix_nvme::power`]), or stay awake. From a thread that may sleep.
+pub fn set_idle_rest(rest: bool) {
+    let mut now = IDLE_REST.lock();
+    if *now == rest {
+        return;
+    }
+    let (mut resting, mut controllers) = (0, 0);
+    for host in HOSTS.iter().filter_map(Once::get) {
+        controllers += 1;
+        match host.nvme.lock().set_idle_rest(rest, &mut queue::delay) {
+            Ok(rests) => resting += usize::from(rests),
+            Err(err) => warn!("Disk: {}: its power saving could not be set: {err}", host.name),
+        }
+    }
+    *now = rest;
+    if controllers > 0 {
+        info!("Disk: {resting} of {controllers} NVMe controllers rest while they are idle");
+    }
 }
 
 /// Tells every controller to shut down, once its namespaces' caches are

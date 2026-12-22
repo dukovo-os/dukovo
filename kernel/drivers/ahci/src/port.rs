@@ -86,6 +86,17 @@ mod cmd {
     pub const CR: u32 = 1 << 15;
     /// Where the slot the controller works on (CCS) starts.
     pub const CCS_SHIFT: u32 = 8;
+    /// Hot-plug capable: a disk can come and go while the machine runs.
+    pub const HPCP: u32 = 1 << 18;
+    /// External SATA port.
+    pub const ESP: u32 = 1 << 21;
+    /// The controller puts the link to rest itself when the port has no
+    /// command in flight...
+    pub const ALPE: u32 = 1 << 26;
+    /// ...in Slumber, or without this bit, in Partial.
+    pub const ASP: u32 = 1 << 27;
+    /// Wakes the link (interface communication control: active).
+    pub const ICC_ACTIVE: u32 = 1 << 28;
 }
 
 /// PxIS and PxIE bits.
@@ -132,6 +143,11 @@ const DET_PRESENT: u32 = 1;
 /// (IPM = 3), and DET as given: 1 resets the link (COMRESET), 0 lets it
 /// come up.
 const SCTL_NO_POWER_SAVING: u32 = 3 << 8;
+/// PxSCTL's IPM bits, each of which turns the transitions to one state off:
+/// Partial, Slumber and DevSleep.
+const SCTL_NO_PARTIAL: u32 = 1 << 8;
+const SCTL_NO_SLUMBER: u32 = 1 << 9;
+const SCTL_NO_DEVSLEEP: u32 = 1 << 10;
 
 /// Signatures the disk sends after a link reset (PxSIG).
 const SIG_ATA: u32 = 0x0000_0101;
@@ -233,6 +249,11 @@ pub enum Op {
     /// STANDBY IMMEDIATE, with no buffer: the disk writes its cache back
     /// and stops its platters, until the next request that needs them.
     Standby,
+    /// SET FEATURES, with no buffer: the disk puts the link to rest itself
+    /// from now on, or no longer. Only for a disk that can
+    /// ([`Identity::rests_link`]), and only while the port lets the link
+    /// rest ([`Port::let_link_rest`]).
+    LinkRest(bool),
 }
 
 /// How a request ended.
@@ -305,6 +326,10 @@ pub struct Port {
     done: u32,
     failed: u32,
     retry: u32,
+    /// Whether the link may rest while it carries nothing. The changes of
+    /// its PhyRdy signal are then no errors, and the port does not look at
+    /// them.
+    link_rests: bool,
     /// The interrupt status that stopped the port, until it recovers.
     stopped: Option<u32>,
     /// Whether the disk is gone.
@@ -354,6 +379,7 @@ impl Port {
             done: 0,
             failed: 0,
             retry: 0,
+            link_rests: false,
             stopped: None,
             dead: false,
             errors: 0,
@@ -532,21 +558,33 @@ impl Port {
         out: &mut [u8; BUFFER_SIZE],
     ) -> Option<()> {
         let buffer = self.mem().phys() + BUFFER as u64;
-        self.fill(0, taskfile, &[(buffer, BUFFER_SIZE as u32)], false);
-        device_barrier();
-        self.regs.write32(reg::CI, 1);
-        let mut failed = false;
-        let finished = wait_for(delay, COMMAND_US, COMMAND_POLL_US, || {
-            failed = self.regs.read32(reg::IS) & irq::STOPS != 0;
-            failed || self.regs.read32(reg::CI) & 1 == 0
-        });
-        self.regs.write32(reg::IS, u32::MAX);
-        if !finished || failed || self.status() & ata::STATUS_ERR != 0 {
+        if !self.send_waited(taskfile, &[(buffer, BUFFER_SIZE as u32)], delay) {
             return None;
         }
         device_barrier();
         self.mem().read(BUFFER, out);
         Some(())
+    }
+
+    /// Carries out a command, alone, on slot 0, that reads into `data`, and
+    /// waits for it; returns whether it worked. Nothing else may be in
+    /// flight.
+    fn send_waited(
+        &mut self,
+        taskfile: Taskfile,
+        data: &[(u64, u32)],
+        delay: &mut dyn FnMut(u32),
+    ) -> bool {
+        self.fill(0, taskfile, data, false);
+        device_barrier();
+        self.regs.write32(reg::CI, 1);
+        let mut failed = false;
+        let finished = wait_for(delay, COMMAND_US, COMMAND_POLL_US, || {
+            failed = self.regs.read32(reg::IS) & self.watched() & irq::STOPS != 0;
+            failed || self.regs.read32(reg::CI) & 1 == 0
+        });
+        self.regs.write32(reg::IS, u32::MAX);
+        finished && !failed && self.status() & ata::STATUS_ERR == 0
     }
 
     /// Fills in slot `slot`: its command table's register frame and
@@ -607,7 +645,15 @@ impl Port {
     /// is in flight.
     pub fn alone(&self, op: Op) -> bool {
         !self.info.queued
-            || matches!(op, Op::Flush | Op::Trim(_) | Op::Smart(..) | Op::PowerMode | Op::Standby)
+            || matches!(
+                op,
+                Op::Flush
+                    | Op::Trim(_)
+                    | Op::Smart(..)
+                    | Op::PowerMode
+                    | Op::Standby
+                    | Op::LinkRest(_)
+            )
     }
 
     /// Starts a request: `op` on the disk's logical sectors from `sector`,
@@ -658,6 +704,7 @@ impl Port {
                 self.fill(slot, Taskfile::check_power_mode(), &[], false);
             }
             Op::Standby => self.fill(slot, Taskfile::standby(), &[], false),
+            Op::LinkRest(on) => self.fill(slot, Taskfile::link_rest(on), &[], false),
             Op::Trim(length) => {
                 let memory = self.mem();
                 let mut entries = [0u8; BUFFER_SIZE];
@@ -718,6 +765,14 @@ impl Port {
                     Err(Error::BadRequest)
                 }
             }
+            Op::LinkRest(_) => {
+                let can = self.identity.as_ref().is_some_and(|id| id.rests_link);
+                if can && self.link_rests && data.is_empty() {
+                    Ok(0)
+                } else {
+                    Err(Error::BadRequest)
+                }
+            }
             Op::Smart(feature, _) => {
                 let on = self.identity.as_ref().and_then(|id| id.smart) == Some(true);
                 match data {
@@ -771,7 +826,7 @@ impl Port {
     /// Takes in the slots that finished since it last looked, or the
     /// error that stopped the port.
     fn collect(&mut self) {
-        let status = self.regs.read32(reg::IS);
+        let status = self.regs.read32(reg::IS) & self.watched();
         if status != 0 {
             self.regs.write32(reg::IS, status);
         }
@@ -834,6 +889,84 @@ impl Port {
         (self.errors, self.soft_errors)
     }
 
+    /// Whether the disk puts the link to rest itself when asked
+    /// ([`Op::LinkRest`]).
+    pub fn disk_rests_link(&self) -> bool {
+        self.identity.as_ref().is_some_and(|id| id.rests_link)
+    }
+
+    /// Whether the link may rest ([`Port::let_link_rest`]).
+    pub fn link_rests(&self) -> bool {
+        self.link_rests
+    }
+
+    /// Lets the link rest whenever it carries nothing: the controller puts
+    /// it in Partial, which takes microseconds to leave, and a disk told to
+    /// ([`Op::LinkRest`], next) in Slumber, which takes up to 10 ms and
+    /// saves more. Returns whether it may: not on a port that disks come to
+    /// and leave from while the machine runs, whose link tells of that, and
+    /// not with a disk that cannot stand it.
+    pub fn let_link_rest(&mut self) -> bool {
+        let external = self.regs.read32(reg::CMD) & (cmd::HPCP | cmd::ESP) != 0;
+        let sound = self.identity.as_ref().is_some_and(Identity::link_may_rest);
+        let states = self.cap & (hba::CAP_PSC | hba::CAP_SSC) != 0;
+        if external || !sound || !states || self.dead {
+            return false;
+        }
+        self.link_rests = true;
+        if self.interrupts.is_some_and(|on| on != 0) {
+            self.set_interrupts(irq::ENABLED & self.watched());
+        }
+        self.start_resting();
+        true
+    }
+
+    /// Wakes the link and keeps it awake, once a disk that puts it to rest
+    /// itself has been told not to. [`Port::watch_link`], 10 ms later, ends
+    /// it.
+    pub fn wake_link(&mut self) {
+        self.stop_resting();
+    }
+
+    /// Goes back to taking a change of the link's PhyRdy signal for an
+    /// error, now that it stays awake.
+    pub fn watch_link(&mut self) {
+        self.regs.write32(reg::SERR, u32::MAX);
+        self.link_rests = false;
+        if self.interrupts.is_some_and(|on| on != 0) {
+            self.set_interrupts(irq::ENABLED);
+        }
+    }
+
+    /// The interrupts and errors the port looks at now.
+    fn watched(&self) -> u32 {
+        if self.link_rests { !irq::PRCS } else { u32::MAX }
+    }
+
+    /// Has the controller let the link rest, in the states that it has.
+    fn start_resting(&mut self) {
+        let mut control = SCTL_NO_DEVSLEEP;
+        if self.cap & hba::CAP_PSC == 0 {
+            control |= SCTL_NO_PARTIAL;
+        }
+        if self.cap & hba::CAP_SSC == 0 {
+            control |= SCTL_NO_SLUMBER;
+        }
+        self.regs.write32(reg::SCTL, control);
+        let goes_along = self.identity.as_ref().is_some_and(|id| id.link_rests);
+        if self.cap & hba::CAP_SALP != 0 && self.cap & hba::CAP_PSC != 0 && goes_along {
+            let command = self.regs.read32(reg::CMD) & !cmd::ASP;
+            self.regs.write32(reg::CMD, command | cmd::ALPE);
+        }
+    }
+
+    /// Has the controller wake the link, and let it rest no longer.
+    fn stop_resting(&mut self) {
+        let command = self.regs.read32(reg::CMD) & !(cmd::ALPE | cmd::ASP);
+        self.regs.write32(reg::CMD, command | cmd::ICC_ACTIVE);
+        self.regs.write32(reg::SCTL, SCTL_NO_POWER_SAVING);
+    }
+
     /// Restarts a port an error stopped: stops the command engine, clears
     /// the error, clears a stuck busy bit or resets the link when it must,
     /// and starts the engine again. The command the disk failed is handed
@@ -853,7 +986,7 @@ impl Port {
     fn interrupts_on(&mut self) {
         if !self.dead {
             self.regs.write32(reg::IS, u32::MAX);
-            self.set_interrupts(irq::ENABLED);
+            self.set_interrupts(irq::ENABLED & self.watched());
         }
     }
 
@@ -949,6 +1082,9 @@ impl Port {
             if !stopped && !self.stop_engine(delay) {
                 return false;
             }
+            if self.link_rests {
+                self.stop_resting();
+            }
             self.begin_link_reset();
             delay(COMRESET_US);
             self.end_link_reset();
@@ -963,7 +1099,17 @@ impl Port {
             }
             self.regs.write32(reg::IS, u32::MAX);
         }
-        self.start_engine()
+        if !self.start_engine() {
+            return false;
+        }
+        if relink && self.link_rests {
+            self.start_resting();
+            // The reset may have the disk forget that it was told to.
+            if self.disk_rests_link() {
+                self.send_waited(Taskfile::link_rest(true), &[], delay);
+            }
+        }
+        true
     }
 
     /// Clears a busy bit the disk left set (command list override); false

@@ -791,7 +791,12 @@ impl Controller for RaidDisk {
             {
                 (Cdb::smart_read(feature), Direction::FromDevice)
             }
-            Op::Query(_) | Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Standby => {
+            Op::Query(_)
+            | Op::Discard(_)
+            | Op::Smart(..)
+            | Op::PowerMode
+            | Op::Standby
+            | Op::LinkRest(_) => {
                 return Err(Error::Unsupported);
             }
         };

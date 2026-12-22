@@ -828,6 +828,10 @@ impl Aml for Arch {
         acpi::get().and_then(|acpi| acpi.fadt).is_some_and(|fadt| fadt.idles_in_s0)
     }
 
+    fn keeps_pcie_links() -> bool {
+        acpi::get().and_then(|acpi| acpi.fadt).is_some_and(|fadt| fadt.keeps_pcie_links)
+    }
+
     fn map_firmware(phys: u64, len: usize) -> Option<usize> {
         firmware::map(phys, len)
     }

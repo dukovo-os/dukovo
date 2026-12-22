@@ -49,6 +49,8 @@ pub mod command {
     /// STANDBY IMMEDIATE: the disk writes its cache back and stops its
     /// platters.
     pub const STANDBY_IMMEDIATE: u8 = 0xe0;
+    /// SET FEATURES: changes how the disk works, by a feature code.
+    pub const SET_FEATURES: u8 = 0xef;
     /// IDENTIFY DEVICE: 512 bytes of what the disk is.
     pub const IDENTIFY_DEVICE: u8 = 0xec;
     /// PACKET: an ATAPI device's command, a SCSI command descriptor block
@@ -117,6 +119,15 @@ pub const DEVICE_LBA: u8 = 1 << 6;
 pub const DEVICE_FUA: u8 = 1 << 7;
 /// Feature bit 0 of DATA SET MANAGEMENT: the ranges are to be trimmed.
 pub const DSM_TRIM: u16 = 1;
+
+/// SET FEATURES's features codes that turn a Serial ATA feature on and off
+/// (ACS-4, 7.43), and the feature, in the count register, that is the disk
+/// putting the link to rest itself.
+pub const ENABLE_SATA_FEATURE: u16 = 0x10;
+/// See [`ENABLE_SATA_FEATURE`].
+pub const DISABLE_SATA_FEATURE: u16 = 0x90;
+/// See [`ENABLE_SATA_FEATURE`].
+pub const DEVICE_INITIATED_POWER: u16 = 0x03;
 
 /// The status register's error bit.
 pub const STATUS_ERR: u8 = 1 << 0;
@@ -287,6 +298,17 @@ impl Taskfile {
     pub fn standby() -> Taskfile {
         Taskfile { command: command::STANDBY_IMMEDIATE, ..Taskfile::default() }
     }
+
+    /// SET FEATURES, which moves no data: has the disk put the link to rest
+    /// itself whenever it has nothing to send, or no longer.
+    pub fn link_rest(on: bool) -> Taskfile {
+        Taskfile {
+            command: command::SET_FEATURES,
+            features: if on { ENABLE_SATA_FEATURE } else { DISABLE_SATA_FEATURE },
+            count: DEVICE_INITIATED_POWER,
+            ..Taskfile::default()
+        }
+    }
 }
 
 /// One TRIM range entry: `sectors` sectors (1 to [`TRIM_RANGE_MAX`]) from
@@ -376,6 +398,36 @@ pub struct Identity {
     /// Whether it is a CompactFlash card in True IDE mode: its word 0 is
     /// 848Ah (*CF+ and CompactFlash Specification* 6.0, 6.2.1.6.1).
     pub cfa: bool,
+    /// Whether it goes along when the controller puts the link to rest.
+    pub link_rests: bool,
+    /// Whether it can put the link to rest itself
+    /// ([`Taskfile::link_rest`]).
+    pub rests_link: bool,
+}
+
+/// The models, by how their names start, that lose data or their link when
+/// the link rests, as users of Linux found.
+const LINK_STAYS_AWAKE: [&[u8]; 13] = [
+    b"Apacer AS340",
+    b"CT500BX100SSD1",
+    b"Crucial_CT480M500",
+    b"Crucial_CT512MX100",
+    b"Crucial_CT960M500",
+    b"MD619GXCLDE3TC",
+    b"MD619HXCLDE3TC",
+    b"R3SL240G",
+    b"SAMSUNG MZ7TD256HAFV-000L9",
+    b"SAMSUNG MZ7TE512HMHP-000L1",
+    b"SAMSUNG MZMPC128HBFU-000MV",
+    b"SAMSUNG SSD PM830 mSATA",
+    b"ST1000LM024 HN-M101MBB",
+];
+
+impl Identity {
+    /// Whether the disk's link may rest while it carries nothing.
+    pub fn link_may_rest(&self) -> bool {
+        !LINK_STAYS_AWAKE.iter().any(|start| self.model.starts_with(start))
+    }
 }
 
 /// A CompactFlash card's word 0 in IDENTIFY DEVICE.
@@ -492,6 +544,8 @@ pub fn identify(id: &[u16; 256]) -> Result<Identity, Unsupported> {
         firmware: string(id, 23),
         lba48,
         cfa,
+        link_rests: sata && bit(id, 76, 9),
+        rests_link: sata && bit(id, 78, 3),
     })
 }
 
