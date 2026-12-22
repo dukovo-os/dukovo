@@ -6,7 +6,7 @@
 //! room, and a second disk holds the `.dkv` files `ob ports` packed, PHP's
 //! among them. The bundle has a service, PHP-FPM (ADR 0520), so it installs
 //! only for everyone: Alice does it through elevate. `php` asks, with a
-//! warning, whether it may run with her access, then says it is PHP 8.5.12
+//! warning, whether it may run with her access, then says it is PHP 8.5.14
 //! and lists its extensions, each built in. Its php.ini is the one beside
 //! its program in /applications, and PHP_BINARY is its program's path
 //! there, which the kernel gave it, as the folder is not one a search of
@@ -26,7 +26,7 @@ const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
 /// PHP's bundle file.
-const FILE: &str = "net.php.php-8.5.12.dkv";
+const FILE: &str = "net.php.php-8.5.14.dkv";
 
 /// How many modules `php -m` lists under "PHP Modules": Core and the
 /// forty-four the bundle builds in, libxml among them, which the XML ones
@@ -99,7 +99,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "php",
-    about: "PHP, the catalog's PHP, runs (ADR 0499): installed for everyone through elevate from its .dkv file on a root grown over its disk, php asks whether it may run with her access and says it is 8.5.12; php -m lists its extensions, all built in; its php.ini and PHP_BINARY are in /applications, where the kernel's path to the program puts them; a script checks its XML, multibyte, JSON, hash, OpenSSL, regular expression, time zone, compression, file, process, socket, System V and shared memory, opcache, curl and PostgreSQL code",
+    about: "PHP, the catalog's PHP, runs (ADR 0499): installed for everyone through elevate from its .dkv file on a root grown over its disk, php asks whether it may run with her access and says it is 8.5.14; php -m lists its extensions, all built in; its php.ini and PHP_BINARY are in /applications, where the kernel's path to the program puts them; a script checks its XML, multibyte, JSON, hash, OpenSSL, regular expression, time zone, compression, file, process, socket, System V and shared memory, opcache, curl and PostgreSQL code",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -262,7 +262,7 @@ fn php(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["installed 1"])?;
     // php runs with the access of whoever runs it: its first run asks,
     // with a warning.
-    run_answering_until(vm, "clear; php -v | head -n 1", "PHP 8.5.12 (cli)", 120)?;
+    run_answering_until(vm, "clear; php -v | head -n 1", "PHP 8.5.14 (cli)", 120)?;
     // The extensions, all built in: some by name, and all by their number.
     answer_prompt(
         vm,

@@ -26,7 +26,7 @@ const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
 /// Valkey's bundle file.
-const FILE: &str = "io.valkey.valkey-9.1.3.dkv";
+const FILE: &str = "io.valkey.valkey-9.1.5.dkv";
 
 /// Its data folder, in its account's.
 const DATA: &str = "/shared/services/io.valkey.valkey/valkey/data";
@@ -73,7 +73,7 @@ fn valkey(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&[
         "valkey, as the account valkey, starting once an administrator enables it",
         // The line goes on past the screen's edge.
-        "installed io.valkey.valkey 9.1.3, for everyone; its service valkey starts",
+        "installed io.valkey.valkey 9.1.5, for everyone; its service valkey starts",
     ])?;
     // The first service number, 100, is the account `session` of sessiond,
     // which authd makes at its first start.

@@ -10,7 +10,7 @@
 # PHP-FPM is under the BSD 2-Clause license of its author, Andrei
 # Nigmatulin, which the license expression has already.
 name = "php"
-version = "8.5.12"
+version = "8.5.14"
 summary = "the PHP language for web applications"
 # PHP's own code is under the PHP License 3.01 and the Zend Engine
 # License 2.00. README.REDIST.BINS in its tree lists what it bundles, and
@@ -54,12 +54,12 @@ notices = [
 
 # From git, as php.net, which serves PHP's release archives, is not
 # reachable from the build machines; a tree from git has no generated
-# configure, parsers or scanners (see build.sh). The tag php-8.5.12 is an
+# configure, parsers or scanners (see build.sh). The tag php-8.5.14 is an
 # annotated tag: this is the commit it points to.
 [source]
 git = "https://github.com/php/php-src.git"
-commit = "136e049ac10b032c83018e65b63b6df858943750"
-tag = "php-8.5.12"
+commit = "190cfe4561e2cb241c255bb77e81eb51312faf2b"
+tag = "php-8.5.14"
 
 # re2c 4.6, which writes PHP's scanners and runs only on the build
 # machine: the scanners it writes are PHP's code, under PHP's licenses.

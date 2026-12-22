@@ -10,7 +10,7 @@
 # machine itself; its settings and data are in its data folder, and its
 # log in the system's.
 name = "valkey"
-version = "9.1.3"
+version = "9.1.5"
 summary = "in-memory key-value store, cache and message broker"
 # Valkey's and Redis's own code is BSD-3-Clause; it carries Lua (MIT),
 # linenoise (BSD-2-Clause), libvalkey (BSD-3-Clause), fpconv
@@ -23,8 +23,8 @@ notices = ["COPYING", "deps/lua/COPYRIGHT", "deps/libvalkey/COPYING", "deps/fpco
 
 [source]
 git = "https://github.com/valkey-io/valkey.git"
-commit = "29173b67508b2de4c0f0ed551f3b47cf19fc3ca8"
-tag = "9.1.3"
+commit = "0c5bff54799b795a4c8c960a93a54febaa907ed2"
+tag = "9.1.5"
 
 [bundle]
 id = "io.valkey.valkey"
