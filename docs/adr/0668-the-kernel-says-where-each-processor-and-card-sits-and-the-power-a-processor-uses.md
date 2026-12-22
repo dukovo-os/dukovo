@@ -63,8 +63,8 @@ registers the kernel did not read.
   none, and no longer guesses from the class.
 - Reading the energy interrupts one CPU of each package, for some
   microseconds.
-- A device a program drives through `/devices` (ADR 0341) has no `driver`
-  link: no kernel driver has it.
+- A card left to a program (ADR 0341) has the driver `program`, as its
+  `card` file says.
 - The kernel keeps the counts and the energy of the first 16 packages, twice
   as many as the largest x86-64 machines have.
 

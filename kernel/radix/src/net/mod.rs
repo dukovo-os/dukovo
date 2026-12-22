@@ -1872,6 +1872,7 @@ fn leave_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
     let left = crate::user::device::leave(function, index).ok_or("too many cards are left")?;
     let interface =
         add_interface(index, Card::Program(program::Program::new(left, fallback_mac())))?;
+    crate::fs::disk::set_driver(function.address(), "program");
     info!(
         "Net: {} is {} {card} network card at {}, left for a driver program (e1000=program)",
         interface.name,

@@ -182,8 +182,8 @@ fn board(sources: &Sources, slots: &[Listed]) -> Option<&'static Board> {
     (slots.len() == all && named.len() == all).then_some(found)
 }
 
-/// The processor a slot's name tells: `P1-DIMMA1`, `CPU1_DIMM_A1`, `Proc 1
-/// DIMM 1`.
+/// The number of the processor a slot's name tells: `P1-DIMMA1`,
+/// `CPU1_DIMM_A1`, `Proc 1 DIMM 1`.
 fn told_processor(locator: &str) -> Option<usize> {
     let upper = locator.to_ascii_uppercase();
     let rest = ["CPU", "PROC", "P"].iter().find_map(|word| upper.strip_prefix(word))?;
@@ -234,11 +234,12 @@ fn bare_processors(topology: &Topology) -> Vec<usize> {
     (0..bytes.len()).filter(|&at| bytes[at] == 0).map(|at| at + 1).collect()
 }
 
-/// HW-192 and HW-193 for a checked board.
-fn channel_advice(channels: &[[u64; CHANNELS]; 2], bare: &[usize]) -> Vec<Advice> {
+/// HW-192 and HW-193 for a checked board, from the bytes in each channel of
+/// each processor that is there.
+fn channel_advice(channels: &[[u64; CHANNELS]], bare: &[usize]) -> Vec<Advice> {
     let mut found = Vec::new();
     let mut uneven = Vec::new();
-    let totals = channels.map(|c| c.iter().sum::<u64>());
+    let totals: Vec<u64> = channels.iter().map(|c| c.iter().sum()).collect();
     for (at, held) in channels.iter().enumerate() {
         let processor = at + 1;
         let used: Vec<usize> = (0..CHANNELS).filter(|&c| held[c] > 0).collect();
@@ -269,17 +270,16 @@ fn channel_advice(channels: &[[u64; CHANNELS]; 2], bare: &[usize]) -> Vec<Advice
     if !bare.is_empty() {
         return found;
     }
-    if totals[0] != totals[1] {
-        found.push(warning(
-            "HW-193",
-            format!("Processor 1 has {} and processor 2 has {}.", gib(totals[0]), gib(totals[1])),
-        ));
-    } else if !uneven.is_empty() {
-        found.push(warning(
-            "HW-193",
-            format!("The channels hold different amounts: {}.", uneven.join("; ")),
-        ));
-    }
+    let words = match totals[..] {
+        [first, second] if first != second => {
+            format!("Processor 1 has {} and processor 2 has {}.", gib(first), gib(second))
+        }
+        _ if !uneven.is_empty() => {
+            format!("The channels hold different amounts: {}.", uneven.join("; "))
+        }
+        _ => return found,
+    };
+    found.push(warning("HW-193", words));
     found
 }
 
@@ -305,13 +305,16 @@ fn advise_parts(topology: &Topology, board: Option<&[[u64; CHANNELS]; 2]>) -> Ve
         })
         .collect();
     if let Some(channels) = board {
-        found.extend(channel_advice(channels, &bare));
+        // The slots of a processor that is not there stay empty.
+        let installed = match topology.packages.len() {
+            0 => channels.len(),
+            some => some.min(channels.len()),
+        };
+        found.extend(channel_advice(&channels[..installed], &bare));
         if found.is_empty() {
-            found.push(Advice {
-                tone: "ok",
-                problem: None,
-                words: "Every channel of both processors has the same memory.".into(),
-            });
+            let of = if installed == 1 { "the processor" } else { "both processors" };
+            let words = format!("Every channel of {of} has the same memory.");
+            found.push(Advice { tone: "ok", problem: None, words });
         }
     }
     found
@@ -341,70 +344,106 @@ fn errors(ledger: Option<&Ledger>, locator: &str, days: &[String]) -> Option<Err
     })
 }
 
-/// The map of the memory of the machine under `sources`, with `tables`,
-/// `now` seconds after 1970.
-fn gather(sources: &Sources, tables: &Tables, now: i64) -> Map {
-    let slots = listed(tables);
-    let topology = Topology::read(&sources.at("/kernel"));
-    let ledger = Ledger::read(&sources.at(ledger_file())).ok().flatten();
-    let days = ledger::days(now, DAYS);
-    let found = board(sources, &slots);
-    let channels = found.map(|_| channel_bytes(&slots));
-    let modules: Vec<&Module> = slots.iter().filter_map(|s| s.module.as_ref()).collect();
-    let slot = |listed: &Listed, channel, row| Slot {
-        errors: errors(ledger.as_ref(), &listed.locator, &days),
-        slot: listed.locator.clone(),
-        channel,
-        row,
-        module: listed.module.clone(),
-    };
-    let nodes_of = |processor: usize| {
-        topology.packages.get(processor.wrapping_sub(1)).map_or_else(Vec::new, |p| p.nodes.clone())
-    };
-    let every_node = || topology.nodes.iter().map(|n| n.id).collect();
-    let groups = if found.is_some() {
+/// What the slots of a map are made from.
+struct Parts<'a> {
+    slots: &'a [Listed],
+    topology: &'a Topology,
+    ledger: Option<&'a Ledger>,
+    days: Vec<String>,
+}
+
+impl Parts<'_> {
+    fn slot(&self, listed: &Listed, channel: Option<usize>, row: Option<usize>) -> Slot {
+        Slot {
+            errors: errors(self.ledger, &listed.locator, &self.days),
+            slot: listed.locator.clone(),
+            channel,
+            row,
+            module: listed.module.clone(),
+        }
+    }
+
+    /// The nodes of the processor `number`, from 1.
+    fn nodes_of(&self, number: usize) -> Vec<u32> {
+        let package = self.topology.packages.get(number.wrapping_sub(1));
+        package.map_or_else(Vec::new, |p| p.nodes.clone())
+    }
+
+    /// The groups of a checked board: a processor's slots by number.
+    fn board_groups(&self) -> Vec<Group> {
         (0..LETTERS.len())
             .map(|processor| {
-                let mut held: Vec<(usize, Slot)> = slots
+                let mut held: Vec<(usize, Slot)> = self
+                    .slots
                     .iter()
                     .filter_map(|listed| {
                         let (letter, number) = board_slot(&listed.locator)?;
                         let channel = (number - 1) % CHANNELS + 1;
                         let row = (number - 1) / CHANNELS + 1;
                         (letter == processor)
-                            .then(|| (number, slot(listed, Some(channel), Some(row))))
+                            .then(|| (number, self.slot(listed, Some(channel), Some(row))))
                     })
                     .collect();
                 held.sort_by_key(|(number, _)| *number);
                 Group {
                     processor: Some(processor + 1),
-                    nodes: nodes_of(processor + 1),
+                    nodes: self.nodes_of(processor + 1),
                     rows: vec!["White tabs", "Black tabs"],
                     channels: Some(CHANNELS),
                     slots: held.into_iter().map(|(_, slot)| slot).collect(),
                 }
             })
             .collect()
-    } else {
-        let told: Option<Vec<usize>> = slots.iter().map(|s| told_processor(&s.locator)).collect();
-        let mut numbers: Vec<Option<usize>> =
-            told.map_or_else(|| vec![None], |t| t.into_iter().map(Some).collect());
+    }
+
+    /// The groups of any other machine, in the firmware's order: one for
+    /// each processor when every slot's name tells one, else one for all.
+    fn firmware_groups(&self) -> Vec<Group> {
+        let told: Option<Vec<usize>> =
+            self.slots.iter().map(|slot| told_processor(&slot.locator)).collect();
+        let Some(told) = told else {
+            let slots = self.slots.iter().map(|listed| self.slot(listed, None, None)).collect();
+            let nodes = self.topology.nodes.iter().map(|node| node.id).collect();
+            return vec![Group { processor: None, nodes, rows: Vec::new(), channels: None, slots }];
+        };
+        // Some boards count their processors from 0.
+        let shift = usize::from(told.contains(&0));
+        let mut numbers = told.clone();
         numbers.sort_unstable();
         numbers.dedup();
         numbers
             .into_iter()
-            .map(|processor| Group {
-                processor,
-                nodes: processor.map_or_else(every_node, nodes_of),
+            .map(|number| Group {
+                processor: Some(number + shift),
+                nodes: self.nodes_of(number + shift),
                 rows: Vec::new(),
                 channels: None,
-                slots: slots
+                slots: self
+                    .slots
                     .iter()
-                    .filter(|s| processor.is_none() || told_processor(&s.locator) == processor)
-                    .map(|listed| slot(listed, None, None))
+                    .zip(&told)
+                    .filter(|(_, told)| **told == number)
+                    .map(|(listed, _)| self.slot(listed, None, None))
                     .collect(),
             })
             .collect()
+    }
+}
+
+/// The map of the memory of the machine under `sources`, with `tables`,
+/// `now` seconds after 1970.
+fn gather(sources: &Sources, tables: &Tables, now: i64) -> Map {
+    let slots = listed(tables);
+    let topology = Topology::read(&sources.at("/kernel"));
+    let ledger = Ledger::read(&sources.at(ledger_file())).ok().flatten();
+    let found = board(sources, &slots);
+    let channels = found.map(|_| channel_bytes(&slots));
+    let modules: Vec<&Module> = slots.iter().filter_map(|s| s.module.as_ref()).collect();
+    let parts = Parts {
+        slots: &slots,
+        topology: &topology,
+        ledger: ledger.as_ref(),
+        days: ledger::days(now, DAYS),
     };
     let about = match found {
         Some(board) => format!(
@@ -426,7 +465,7 @@ fn gather(sources: &Sources, tables: &Tables, now: i64) -> Map {
         about,
         limit: LIMIT,
         since: ledger.as_ref().map(|l| l.since.clone()),
-        groups,
+        groups: if found.is_some() { parts.board_groups() } else { parts.firmware_groups() },
         advice: advise_parts(&topology, channels.as_ref()),
     }
 }
@@ -622,6 +661,34 @@ mod tests {
             [(Some("HW-193"), "Processor 1 has 224 GiB and processor 2 has 192 GiB.")]
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_board_with_one_processor_is_judged_by_that_one_alone() {
+        let root = machine("one-processor", [1000, 0]);
+        let system = root.join("kernel/devices/system");
+        fs::remove_dir_all(system.join("node/node1")).unwrap();
+        for cpu in (1..88).step_by(2) {
+            fs::remove_dir_all(system.join(format!("cpu/cpu{cpu}"))).unwrap();
+        }
+        let filled = ["A1", "A2", "A3", "A4", "A5", "A6"];
+        let map = gather(&Sources::under(&root), &tables(&filled), 0);
+        assert_eq!(words(&map), [(None, "Every channel of the processor has the same memory.")]);
+        let map = gather(&Sources::under(&root), &tables(&filled[..5]), 0);
+        assert_eq!(words(&map).iter().map(|s| s.0).collect::<Vec<_>>(), [Some("HW-192")]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn slot_names_that_count_processors_from_0_are_numbered_from_1() {
+        let slots: Vec<Listed> = ["P0_DIMM_A", "P1_DIMM_A"]
+            .map(|name| Listed { locator: name.into(), module: None })
+            .into();
+        let topology = Topology::default();
+        let parts = Parts { slots: &slots, topology: &topology, ledger: None, days: Vec::new() };
+        let groups = parts.firmware_groups();
+        assert_eq!(groups.iter().map(|g| g.processor).collect::<Vec<_>>(), [Some(1), Some(2)]);
+        assert_eq!(groups[0].slots[0].slot, "P0_DIMM_A");
     }
 
     #[test]

@@ -18,15 +18,15 @@
 //! answers; their temperature; the machine checks), the hardware
 //! monitors' temperatures and fans, the battery's capacity, the network
 //! cards' links, the hardware errors the kernel has heard of (`hardware
-//! errors` lists them), and the RAID controllers (their volumes, the disks
+//! errors` lists them), the RAID controllers (their volumes, the disks
 //! behind them, their batteries; the disks area reads those disks' health
-//! too), and on a server the BMC, its
-//! power supplies and how the memory is spread over the processors
-//! (`chassis`, ADR 0669). A quick check takes about three minutes; a full one, which
-//! `--full` asks for, takes hours, mostly for the disks. One more, the
-//! screens, is checked only when it is named, since it asks a person what
-//! they see: `hardware check screens` starts screen-check(8) in the
-//! desktop and makes a check of each answer (ADR 0890).
+//! too), and on a server the BMC, its power supplies and how the memory is
+//! spread over the processors (`chassis`, ADR 0669). A quick check takes
+//! about three minutes; a full one, which `--full` asks for, takes hours,
+//! mostly for the disks. One more, the screens, is checked only when it is
+//! named, since it asks a person what they see: `hardware check screens`
+//! starts screen-check(8) in the desktop and makes a check of each answer
+//! (ADR 0890).
 //!
 //! Where to look: `check` holds a check's result and its exit status,
 //! and the IDs of what it finds (HW-101 to HW-212, each with a page in

@@ -158,7 +158,7 @@ is the place its locator names in the firmware's tables, such as
 
 The kernel forgets its counts of errors when the machine starts again, so
 metricsd also keeps them by local day, for each memory device
-(_dimm:DIMM_A1_) and processor (_processor:1_), in
+(_dimm:DIMM A1_) and processor (_processor:1_), in
 _errors-by-day.json_, which *hardware memory* and *hardware processors*
 read. It is written when a count grew, and once when there is none, so
 that it says since when no error has been seen. A day's growth of the

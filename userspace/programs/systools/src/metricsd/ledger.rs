@@ -215,12 +215,14 @@ impl Keeper {
         let Some(ledger) = &mut self.ledger else { return Ok(()) };
         self.unwritten |= ledger.add(counts, today);
         if self.unwritten {
-            ledger.write(&self.file)?;
-            self.unwritten = false;
+            // The mark goes first: a stop between the two writes then leaves
+            // a ledger of another start, which has none of this one's counts.
             if let Some(dir) = self.marker.parent() {
                 fs::create_dir_all(dir)?;
             }
             fs::write(&self.marker, format!("{}\n", ledger.boot))?;
+            ledger.write(&self.file)?;
+            self.unwritten = false;
         }
         Ok(())
     }
@@ -271,6 +273,26 @@ mod tests {
         keeper(&dir).take(&counts(7), "2026-12-22", 1050).unwrap();
         assert_eq!(part(&dir).corrected, 12);
         assert_eq!(part(&dir).days["2026-12-22"], [12, 0]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stop_between_the_two_writes_after_a_reboot_counts_nothing_twice() {
+        let dir = folder("between");
+        let live = dir.join("live");
+        keeper(&dir).take(&counts(5), "2026-12-22", 1000).unwrap();
+        fs::remove_dir_all(&live).unwrap();
+        // The ledger cannot be written, and metricsd stops there.
+        let blocked = dir.join("state").join(FILE).with_extension("new");
+        fs::create_dir(&blocked).unwrap();
+        assert!(keeper(&dir).take(&counts(7), "2026-12-22", 1050).is_err());
+        assert_eq!(fs::read_to_string(live.join(BOOT)).unwrap(), "1050\n");
+        fs::remove_dir(blocked).unwrap();
+        keeper(&dir).take(&counts(7), "2026-12-22", 1050).unwrap();
+        assert_eq!(part(&dir).corrected, 12);
+        // And with both written, the next start of metricsd adds nothing.
+        keeper(&dir).take(&counts(7), "2026-12-22", 1050).unwrap();
+        assert_eq!(part(&dir).corrected, 12);
         let _ = fs::remove_dir_all(dir);
     }
 

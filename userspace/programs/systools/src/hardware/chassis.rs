@@ -39,15 +39,18 @@ fn has_bmc(sources: &Sources, tables: Option<&Tables>) -> bool {
         })
 }
 
+/// The snapshot metricsd wrote, when it is not older than [`FRESH`].
+fn fresh(sources: &Sources) -> Option<snapshot::Snapshot> {
+    let file = sources.at(SNAPSHOT);
+    let at = file.metadata().and_then(|metadata| metadata.modified()).ok()?;
+    let age = SystemTime::now().duration_since(at).unwrap_or_default();
+    (age <= FRESH).then(|| snapshot::read_at(&file)).flatten()
+}
+
 /// The BMC's checks. `factory` names the accounts that keep the factory
 /// password, when the caller could ask.
 fn bmc(sources: &Sources, factory: Option<Vec<String>>) -> Vec<Check> {
-    let file = sources.at(SNAPSHOT);
-    let fresh = file
-        .metadata()
-        .and_then(|metadata| metadata.modified())
-        .is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age <= FRESH));
-    let Some(seen) = snapshot::read_at(&file).filter(|_| fresh) else {
+    let Some(seen) = fresh(sources) else {
         let detail = "nothing has been read from it in the last 5 minutes".into();
         return vec![Check::warning(Area::Bmc, "bmc", Problem::BmcSilent, detail)];
     };
@@ -72,9 +75,10 @@ fn bmc(sources: &Sources, factory: Option<Vec<String>>) -> Vec<Check> {
     checks
 }
 
-/// The power supplies' checks.
+/// The power supplies' checks: none while the BMC does not answer, which
+/// its own area says.
 fn power(sources: &Sources) -> Vec<Check> {
-    let Some(seen) = snapshot::read_at(&sources.at(SNAPSHOT)) else { return Vec::new() };
+    let Some(seen) = fresh(sources) else { return Vec::new() };
     let picture = seen.picture();
     if picture.supplies.is_empty() {
         return Vec::new();
@@ -198,6 +202,10 @@ mod tests {
         let found = run(Area::Power, false, &sources, None, || None);
         let ids: Vec<&str> = found.iter().filter_map(|c| c.id.as_deref()).collect();
         assert_eq!(ids, ["HW-211", "HW-212"]);
+        // What the BMC said an hour ago is not what the supplies do now.
+        let snapshot = fs::File::options().write(true).open(sources.at(SNAPSHOT)).unwrap();
+        snapshot.set_modified(SystemTime::now() - Duration::from_hours(1)).unwrap();
+        assert!(run(Area::Power, false, &sources, None, || None).is_empty());
         let _ = fs::remove_dir_all(root);
     }
 }

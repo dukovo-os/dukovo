@@ -293,8 +293,9 @@ _/kernel/bus/pci/devices/_*address*_/driver_, _/kernel/bus/pci/drivers/_*name*_/
 	The kernel's driver that took the function, as Linux has it: a link to
 	the driver's directory, which has a link back to each function it
 	took. A driver has its crate's name, *radix-nvme* or *radix-ahci*, as
-	in _/kernel/class/net/_*name*_/card_. A function no driver took, or
-	whose driver could not set it up, has no _driver_ (ADR 0668).
+	in _/kernel/class/net/_*name*_/card_, and a card left to a program
+	has *program*. A function no driver took, or whose driver could not
+	set it up, has no _driver_ (ADR 0668).
 
 _/kernel/bus/pci/devices/_*address*_/current_link_speed_, _current_link_width_, _max_link_speed_, _max_link_width_
 	The PCIe link of the function, as Linux's files: the speed of a lane
