@@ -14,6 +14,7 @@ use crate::*;
 mod health;
 mod mmc;
 mod recording;
+mod selftest;
 
 /// A simulated logical unit, answering as a USB stick's firmware does.
 struct Sim {

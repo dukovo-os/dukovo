@@ -4,8 +4,9 @@
 //! The early warnings of metricsd(8): what the owner is told before a
 //! disk is full, a volume has lost its second copy, a certificate has
 //! ended or a sensor has overheated (ADR 0484), and when a RAID volume is
-//! degraded, a disk behind a RAID controller has failed, its battery has
-//! failed or the controller is in fault (ADR 0664).
+//! degraded, a disk behind a RAID controller has failed or failed its own
+//! self-test, its battery has failed, the controller is in fault or its disks
+//! hold another controller's setup (ADR 0664, ADR 0671).
 //!
 //! After each step [`Warnings::check`] works out the whole set of problems
 //! the reading shows, and [`Warnings::report`] sends it to alertd(8) as
@@ -26,8 +27,9 @@
 //! one line. When a warning is missing, `log metricsd` says whether
 //! alertd took the last set.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -42,6 +44,7 @@ use super::store::{self, Selector};
 use crate::alerts::protocol::{About, Alert, DETAIL_MAX, KEY_MAX, Severity, TITLE_MAX};
 use crate::logd;
 use crate::raid::{self, Battery, Controller, Disk};
+use crate::selftest;
 
 /// The folder of the system's certificates, where `*.pem` and `*.crt`
 /// files are checked.
@@ -73,6 +76,9 @@ const STEPS_IN_A_ROW: u32 = 5;
 
 /// A certificate is critical when it ends within this many days.
 const CERTIFICATE_CRITICAL_DAYS: i64 = 3;
+/// How often the self-test logs of the disks behind RAID controllers are
+/// read, which asks each disk.
+const SELF_TESTS_EVERY: Duration = Duration::from_secs(3600);
 /// How often the certificates are read.
 const CERTIFICATES_EVERY: Duration = Duration::from_secs(3600);
 
@@ -93,6 +99,8 @@ const RAID_VOLUME: &str = "MET-111";
 const RAID_DISK: &str = "MET-112";
 const RAID_BATTERY: &str = "MET-113";
 const RAID_CONTROLLER: &str = "MET-114";
+const RAID_FOREIGN: &str = "MET-115";
+const RAID_SELF_TEST: &str = "MET-116";
 
 /// How bad a check finds a thing, which it keeps from one step to the
 /// next for its hysteresis.
@@ -306,6 +314,12 @@ pub struct Warnings {
     sensors: HashMap<String, SensorState>,
     /// The certificates' alerts, and when they were read.
     certificates: Option<(Vec<Alert>, Instant)>,
+    /// Where the RAID controllers' files are.
+    raid: PathBuf,
+    /// The disks, by controller and ID, whose last self-test failed, and
+    /// when their logs were read.
+    failed_tests: HashSet<(u32, u32)>,
+    tests_read: Option<Instant>,
     /// The hardware errors' alerts, and the last error alerted.
     ras: Watch,
     sender: Sender,
@@ -321,6 +335,9 @@ impl Warnings {
             memory: MemoryState::default(),
             sensors: HashMap::new(),
             certificates: None,
+            raid: PathBuf::from(raid::ROOT),
+            failed_tests: HashSet::new(),
+            tests_read: None,
             ras: Watch::default(),
             sender: Sender::default(),
         }
@@ -362,6 +379,7 @@ impl Warnings {
         let mut alerts = self.filesystem_alerts(snapshot);
         alerts.extend(volume_alerts(&snapshot.volumes));
         alerts.extend(raid_alerts(&snapshot.raid));
+        alerts.extend(self.self_test_alerts(&snapshot.raid, now));
         alerts.extend(self.memory_alerts(snapshot));
         alerts.extend(self.temperature_alerts(&snapshot.temperatures));
         alerts.extend(self.certificate_alerts(snapshot.at, now));
@@ -541,6 +559,40 @@ impl Warnings {
         alerts
     }
 
+    /// The alerts of the disks behind RAID controllers that failed their
+    /// last self-test, from their logs, read again once an hour.
+    fn self_test_alerts(&mut self, controllers: &[Controller], now: Instant) -> Vec<Alert> {
+        if self.tests_read.is_none_or(|read| now.duration_since(read) >= SELF_TESTS_EVERY) {
+            self.tests_read = Some(now);
+            for controller in controllers {
+                for disk in controller.members() {
+                    let path = raid::test_path(&self.raid, controller.n, disk.id);
+                    let key = (controller.n, disk.id);
+                    match last_self_test_failed(&path) {
+                        Some(true) => {
+                            self.failed_tests.insert(key);
+                        }
+                        Some(false) => {
+                            self.failed_tests.remove(&key);
+                        }
+                        // A disk that gave no log, as one asleep, keeps
+                        // what it said before.
+                        None => {}
+                    }
+                }
+            }
+        }
+        let mut alerts = Vec::new();
+        for controller in controllers {
+            for disk in controller.members() {
+                if self.failed_tests.contains(&(controller.n, disk.id)) {
+                    alerts.extend(raid_self_test_alert(controller, disk));
+                }
+            }
+        }
+        alerts
+    }
+
     /// The certificates' alerts, read again once an hour.
     fn certificate_alerts(&mut self, at: i64, now: Instant) -> Vec<Alert> {
         let stale =
@@ -654,6 +706,7 @@ fn raid_alerts(controllers: &[Controller]) -> Vec<Alert> {
     let mut alerts = Vec::new();
     for controller in controllers {
         alerts.extend(raid_controller_alert(controller));
+        alerts.extend(raid_foreign_alert(controller));
         alerts.extend(
             controller.volumes.iter().filter_map(|volume| raid_volume_alert(controller, volume)),
         );
@@ -748,6 +801,43 @@ fn raid_controller_alert(controller: &Controller) -> Option<Alert> {
          contact its maker.",
         RAID_CONTROLLER,
         About::Hardware,
+    )
+}
+
+/// Whether the disk whose SELF_TEST answer is the file at `path` failed its
+/// last self-test; `None` when the file does not say.
+fn last_self_test_failed(path: &Path) -> Option<bool> {
+    let mut value = [0u8; radix_abi::block::SELF_TEST_SIZE as usize];
+    fs::File::open(path).and_then(|mut file| file.read_exact(&mut value)).ok()?;
+    selftest::last_failed(&value)
+}
+
+fn raid_self_test_alert(controller: &Controller, disk: &Disk) -> Option<Alert> {
+    let place = disk.bay.clone().unwrap_or_else(|| format!("disk {}", disk.id));
+    alert(
+        key("raid-test", &format!("{}-{}", controller.n, disk.id)),
+        Level::Warning,
+        &format!("The disk in {place} of RAID controller {} failed its self-test", controller.n),
+        "Make sure what is on it is backed up, and replace it: `storage raid test` with its bay \
+         shows its log.",
+        RAID_SELF_TEST,
+        About::Data,
+    )
+}
+
+fn raid_foreign_alert(controller: &Controller) -> Option<Alert> {
+    let listed = u64::try_from(controller.foreign.len()).unwrap_or(u64::MAX);
+    let count = controller.controller.foreign.unwrap_or(listed);
+    let level = if count > 0 { Level::Warning } else { Level::Clear };
+    alert(
+        key("raid-foreign", &controller.n.to_string()),
+        level,
+        &format!("Disks of RAID controller {} hold a setup of another controller", controller.n),
+        "Their volumes cannot be used until they are taken over: `storage raid foreign` lists \
+         them, `storage raid foreign import` takes them over and `storage raid foreign clear` \
+         forgets them and their data.",
+        RAID_FOREIGN,
+        About::Data,
     )
 }
 
@@ -1134,6 +1224,60 @@ mod tests {
         assert!(
             alerts[1].title.starts_with("data (RAID 5 volume 1) of RAID controller 0 is degraded")
         );
+    }
+
+    #[test]
+    fn a_foreign_setup_is_a_warning_until_it_is_taken_or_cleared() {
+        let tree = crate::raid::fixture::Tree::new();
+        let mut w = warnings();
+        tree.put(0, "controller", "foreign 1\n");
+        let alerts = w.check(&raid_snapshot(&tree), Instant::now());
+        assert_eq!(
+            (alerts[0].key.as_str(), alerts[0].severity),
+            ("raid-foreign:0", Severity::Warning)
+        );
+        assert!(alerts[0].detail.ends_with("(MET-115)"));
+        tree.put(0, "controller", "foreign 0\n");
+        assert!(said(&mut w, &raid_snapshot(&tree)).is_empty());
+    }
+
+    #[test]
+    fn a_disk_that_failed_its_self_test_is_a_warning_read_once_an_hour() {
+        let tree = crate::raid::fixture::Tree::new();
+        tree.put(0, "disks", "id=4\tenclosure=32\tindex=0\tslot=4\tstate=online\n");
+        let mut w = warnings();
+        w.raid = tree.path().to_path_buf();
+        // A SCSI log whose newest result is this short test's.
+        let log = |result: u8| {
+            let mut value = [0u8; 528];
+            value[..4].copy_from_slice(&radix_abi::block::HEALTH_SCSI.to_le_bytes());
+            value[16..20].copy_from_slice(&[0x10, 0, 0, 20]);
+            value[16 + 8] = 1 << 5 | result;
+            let path = crate::raid::test_path(tree.path(), 0, 4);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, value).unwrap();
+        };
+        let start = Instant::now();
+        log(7);
+        let alerts = w.check(&raid_snapshot(&tree), start);
+        assert_eq!(
+            (alerts[0].key.as_str(), alerts[0].severity),
+            ("raid-test:0-4", Severity::Warning)
+        );
+        assert_eq!(alerts[0].title, "The disk in Bay 4 of RAID controller 0 failed its self-test");
+        assert!(alerts[0].detail.ends_with("(MET-116)"));
+        log(0);
+        let hour = Duration::from_secs(3600);
+        assert_eq!(w.check(&raid_snapshot(&tree), start + hour - Duration::from_secs(1)).len(), 1);
+        assert!(w.check(&raid_snapshot(&tree), start + hour).is_empty());
+        // An aborted test says nothing, and a log that cannot be read
+        // changes nothing.
+        log(7);
+        assert_eq!(w.check(&raid_snapshot(&tree), start + hour * 2).len(), 1);
+        log(1);
+        assert_eq!(w.check(&raid_snapshot(&tree), start + hour * 3).len(), 1);
+        fs::remove_file(crate::raid::test_path(tree.path(), 0, 4)).unwrap();
+        assert_eq!(w.check(&raid_snapshot(&tree), start + hour * 4).len(), 1);
     }
 
     fn volume(missing: u64, behind: u64) -> Volume {

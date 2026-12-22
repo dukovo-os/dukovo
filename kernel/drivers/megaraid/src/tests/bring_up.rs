@@ -398,7 +398,7 @@ fn the_ioc_init_carries_what_the_driver_is() {
             let inner = sim.lock();
             let ioc = inner.ioc.as_ref().expect("the IOC INIT was taken");
             let raw = &ioc.raw;
-            assert_eq!(raw[0], 4, "who initialised it: the host driver");
+            assert_eq!(raw[0], 4, "who initialized it: the host driver");
             assert_eq!(raw[3], 0x02, "the function");
             assert_eq!(le16(raw, 0x0c), 0x0200, "message version");
             assert_eq!(le16(raw, 0x0e), 0x1000, "header version");

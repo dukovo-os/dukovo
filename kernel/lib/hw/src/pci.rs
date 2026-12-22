@@ -26,6 +26,8 @@ use core::ops::RangeInclusive;
 
 use crate::{Mmio, MsiMessage};
 
+pub mod card;
+
 /// The size of one function's configuration space.
 pub const CONFIG_SIZE: usize = 4096;
 /// Where a function's extended capabilities start in its configuration
@@ -52,6 +54,8 @@ pub const BRIDGE_CONTROL: usize = 0x3e;
 /// Bridge control: the bridge forwards ERR_FATAL and ERR_NONFATAL
 /// messages from below it to its primary side as system errors.
 pub const BRIDGE_CONTROL_SERR: u16 = 1 << 1;
+/// Bridge control: the bus behind the bridge is held in reset.
+pub const BRIDGE_CONTROL_RESET: u16 = 1 << 6;
 const SUBSYSTEM_VENDOR_ID: usize = 0x2c;
 const SUBSYSTEM_ID: usize = 0x2e;
 const CAPABILITIES: usize = 0x34;

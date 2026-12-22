@@ -55,7 +55,9 @@ metrics.now as `metrics now --json`.
 
 certificate.renew is not run: it makes the certificate the console serves
 anew, and the API calls that follow would have to be made again with
-another certificate. The boot test admin-actions renews it. checks.last,
+another certificate. The boot test admin-actions renews it. Nor are the
+RAID controllers' actions (NO_CONTROLLER), but for the storage.raid read,
+since a lab machine has no controller. checks.last,
 checks.run, lab.missing, metrics.usage, metrics.around, service.usage and
 storage.usage are not run either, for the reasons at LEFT_ALONE.
 
@@ -220,7 +222,8 @@ from console import (
 # Hardware, Report, Databases, Websites, Alerts and AI clients pages whose
 # examples need what only their tests set up, or that no machine can take
 # back (SET_UP);
-# and the grow of a second disk (ON_A_SECOND_DISK).
+# the grow of a second disk (ON_A_SECOND_DISK); the actions on a disk in a bay (NO_BAY);
+# and the actions on a RAID controller, which a lab machine has none of (NO_CONTROLLER).
 TRIED = {
     "network.set", "network.keep", "network.undo",
     "firewall.add", "firewall.replace", "firewall.remove", "firewall.keep", "firewall.undo",
@@ -317,10 +320,18 @@ SET_UP = {
 # storage.grow's example grows vdb, a boot test's second disk with room after its last
 # partition; a lab machine has no such disk, and a grow of its own cannot be undone.
 ON_A_SECOND_DISK = {"storage.grow"}
+# The actions on a RAID controller's volumes and disks: with no controller their commands fail.
+NO_CONTROLLER = {
+    "storage.raid-levels", "storage.raid-tests", "storage.raid-blink", "storage.raid-create", "storage.raid-delete",
+    "storage.raid-set", "storage.raid-spare", "storage.raid-unspare", "storage.raid-disk", "storage.raid-remove",
+    "storage.raid-patrol", "storage.raid-import", "storage.raid-clear", "storage.raid-test",
+}
+# The light and the removal of a disk in a bay: their example names vdb, which a lab machine has not.
+NO_BAY = {"storage.disk-blink", "storage.disk-remove"}
 LEFT_ALONE = {
     "certificate.renew", "checks.last", "checks.run", "lab.missing", "metrics.usage", "metrics.around", "service.usage",
     "storage.usage",
-} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK
+} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK | NO_CONTROLLER | NO_BAY
 # The reads whose example names a disk of the boot tests, vda, which ask after this machine's own disk instead.
 ON_THIS_MACHINE = {"storage.health"}
 

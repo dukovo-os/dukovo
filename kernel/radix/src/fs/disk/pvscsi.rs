@@ -29,7 +29,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use radix_block::{DeviceRef, Error, Health, Info, Page, SECTOR};
+use radix_block::{DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState};
 use radix_hal::Devices;
 use radix_hw::Dma;
 use radix_hw::pci::{Bar, Function, Msi, MsiX};
@@ -39,7 +39,6 @@ use radix_pvscsi::{
     Address, Answer, CONTEXTS, Direction, MAX_SEGMENTS, Message, Pvscsi, REGISTERS, host_status,
     is_read_write, scsi_status,
 };
-use radix_scsi::health::{SMART_READ_DATA, SMART_READ_THRESHOLDS};
 use radix_scsi::{
     Absent, Cdb, Data, Found, Meaning, Reply, Sense, Transport as Commands, TransportError,
     device_type, probe,
@@ -47,9 +46,9 @@ use radix_scsi::{
 use radix_sync::{Once, SpinLock};
 
 use super::queue::{self, Controller, Disk, Op, Outcome, Request, SLOTS, Volume};
-use super::scsi_health::{self, ATA_VENDOR, query_cdb};
+use super::scsi_health::{self, ATA_VENDOR};
 use super::virtio_scsi::{ident, serial_number, units};
-use super::{Entry, Name, SERIAL, Size, partitions, register};
+use super::{Entry, Name, SERIAL, Size, partitions, register, selftest};
 use crate::{Arch, sched};
 
 /// The most adapters.
@@ -173,12 +172,14 @@ impl Controller for PvscsiLun {
                 (cdb.ok_or(Error::OutOfRange)?, direction)
             }
             Op::Flush => (Cdb::synchronize_cache(), Direction::None),
-            Op::Query(query) => (query_cdb(query, data), Direction::FromDevice),
-            Op::Smart(feature @ (SMART_READ_DATA | SMART_READ_THRESHOLDS), _) => {
-                (Cdb::smart_read(feature), Direction::FromDevice)
-            }
-            Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Standby | Op::LinkRest(_) => {
-                return Err(Error::Unsupported);
+            Op::Query(_)
+            | Op::Smart(..)
+            | Op::Discard(_)
+            | Op::PowerMode
+            | Op::Standby
+            | Op::LinkRest(_) => {
+                let cdb = scsi_health::question(op, data).ok_or(Error::Unsupported)?;
+                (cdb, if data.is_empty() { Direction::None } else { Direction::FromDevice })
             }
         };
         let bytes = cdb.bytes();
@@ -189,7 +190,7 @@ impl Controller for PvscsiLun {
                 _ => Error::Io,
             })?;
         let flush = op == Op::Flush;
-        let query = matches!(op, Op::Query(_) | Op::Smart(..));
+        let query = scsi_health::may_refuse(op, data);
         if let Some(owner) = shared.owner.get_mut(usize::from(context)) {
             *owner = Owner { disk: self.number, slot, flush, query };
         }
@@ -220,6 +221,16 @@ impl Controller for PvscsiLun {
     fn health(disk: &Disk<Self>, _target: u32, page: &mut Page) -> Result<Health, Error> {
         let ata = disk.controller(|lane| lane.ata).ok_or(Error::Io)?;
         scsi_health::health(disk, page, ata)
+    }
+
+    fn self_test(
+        disk: &Disk<Self>,
+        _target: u32,
+        test: SelfTest,
+        page: &mut Page,
+    ) -> Result<SelfTestState, Error> {
+        let ata = disk.controller(|lane| lane.ata).ok_or(Error::Io)?;
+        selftest::scsi(disk, ata, test, page)
     }
 }
 

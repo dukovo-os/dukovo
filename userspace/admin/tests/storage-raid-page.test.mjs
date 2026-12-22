@@ -4,7 +4,8 @@
 // The Storage page with a RAID controller, on a fake document: the banner, the Controllers,
 // Bays, RAID volumes and Physical disks cards drawn from the `storage.raid` answer, the page as
 // it was when there is no controller or the answer cannot be read, and what the cards of the
-// disks say of a disk that is a RAID volume. The page has no button that changes a controller.
+// disks say of a disk that is a RAID volume. A reader has no button that changes a controller;
+// what an administrator's buttons do is storage-raid-changes.test.mjs's.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -17,8 +18,8 @@ import {
 const RAID = '/api/1/storage/raid';
 const raidWorld = (answer) => ({ reads: { [RAID]: answer } });
 const CARDS = ['controllers', 'bays', 'volumes', 'physical'];
-/** The words of buttons that change a controller, which come in later steps. */
-const CHANGES = /Create|Delete|hot spare|Blink|locate|Import|Rename|Cache policy|Check consistency|Take offline|Bring online|Use without RAID/;
+/** The words of buttons that change a controller. */
+const CHANGES = /Create|Delete|hot spare|Blink|Import|Rename|Cache policy|Take offline|Bring online|Use without RAID/;
 
 test('a machine with no controller shows nothing of RAID, and the page is as it was', async (context) => {
   const world = await openStorage(context, { world: raidWorld(noController()) });
@@ -40,8 +41,8 @@ test('a route that admind does not have, or that fails, leaves the page as it wa
   }
 });
 
-test('a healthy controller draws its four cards, with no banner and no pill, and none of them can change the machine', async (context) => {
-  const world = await openStorage(context, { world: raidWorld(healthy()) });
+test('a healthy controller draws its four cards, with no banner and no pill, and a reader none that changes the machine', async (context) => {
+  const world = await openStorage(context, { session: { admin: false }, world: raidWorld(healthy()) });
   assert.deepEqual(world.problems, []);
   const cards = world.view.main.querySelectorAll('section.sto-raid-card');
   assert.deepEqual(cards.map((one) => one.id), CARDS);
@@ -49,8 +50,8 @@ test('a healthy controller draws its four cards, with no banner and no pill, and
   assert.equal(world.view.main.querySelector('.sto-banner .banner'), null);
   assert.equal(world.head().pill, null);
   const root = world.view.main.querySelector('.sto-raid');
-  assert.deepEqual(root.querySelectorAll('button'), []);
-  assert.deepEqual(root.querySelectorAll('a'), []);
+  assert.equal(root.querySelectorAll('button').length, 0);
+  assert.equal(root.querySelectorAll('a').length, 0);
   assert.doesNotMatch(text(root), CHANGES);
   assert.match(text(world.card('controllers')), /PERC H740P Mini · 5\.16\.0 Working Mode RAID volumes and pass-through disks Chip SAS3508 Firmware 5\.16\.0 \(package 51\.16\.0-5150\) Cache 8 GB, writes held in the cache \(write back\) Battery Charged Writes in the cache are kept if the power goes\. Temperature 61 °C/);
   assert.match(text(world.card('physical')), /Health read through the controller/);
@@ -83,10 +84,10 @@ test('a failed disk puts the banner at the top with the pill by the title, as th
   const world = await openStorage(context, { world: raidWorld(failedBay()) });
   const banner = world.view.main.querySelector('.sto-banner .banner');
   assert.ok(banner.classes.has('bad'));
-  assert.equal(text(banner).replace(' How to replace the failed disk', ''), 'The disk in bay 4 failed at 9:14 AM. The hot spare in bay 6 took its place, and the volume data is rebuilding onto it: 42%, about 1 h 10 min left. Until the rebuild ends, one more failure in data loses it.');
+  assert.equal(text(banner).replace(' Replace the disk in bay 4 Blink bay 4', ''), 'The disk in bay 4 failed at 9:14 AM. The hot spare in bay 6 took its place, and the volume data is rebuilding onto it: 42%, about 1 h 10 min left. Until the rebuild ends, one more failure in data loses it.');
   assert.deepEqual(world.head().pill, { words: 'Bay 4 failed', kind: 'bad' });
   assert.deepEqual(world.heads.map((one) => one.pill?.words ?? null), [null, 'Bay 4 failed']);
-  assert.deepEqual(banner.querySelectorAll('button').map((one) => one.textContent), ['How to replace the failed disk']);
+  assert.deepEqual(banner.querySelectorAll('button').map((one) => one.textContent), ['Replace the disk in bay 4', 'Blink bay 4']);
 });
 
 test('the volumes card has the task bar with its percent and time left, the state in words and the stack line', async (context) => {
@@ -117,7 +118,7 @@ test('a task with no percent yet is a bar that waits, with no value', async (con
 });
 
 test('the physical disks are a table by bay with the health the controller reports', async (context) => {
-  const world = await openStorage(context, { world: raidWorld(failedBay()) });
+  const world = await openStorage(context, { session: { admin: false }, world: raidWorld(failedBay()) });
   const table = world.card('physical').querySelector('table');
   assert.deepEqual(table.querySelectorAll('thead th').map((one) => one.textContent), ['Bay', 'Disk', 'Kind', 'State', 'Health']);
   const rows = table.querySelectorAll('tbody tr');
@@ -172,8 +173,8 @@ test('a bay that changes is drawn again, and the page keeps what it drew when no
   assert.equal(world.head().pill.words, 'Bay 0 failed');
 });
 
-test('the steps from the banner are words at the bay, for a failed disk of a RAID volume', async (context) => {
-  const world = await openStorage(context, { world: raidWorld(failedBay()) });
+test('a reader\'s steps from the banner are words at the bay, for a failed disk of a RAID volume', async (context) => {
+  const world = await openStorage(context, { session: { admin: false }, world: raidWorld(failedBay()) });
   buttonOf(world.view.main.querySelector('.sto-banner'), 'How to replace the failed disk').click();
   await settle();
   const dialog = world.dialog();
@@ -186,7 +187,7 @@ test('a reader sees the cards and the banner, and the steps, with no button that
   const world = await openStorage(context, { session: { admin: false }, world: raidWorld(failedBay()) });
   assert.equal(world.card('bays').querySelectorAll('li.bay').length, 8);
   assert.deepEqual(world.view.main.querySelector('.sto-banner').querySelectorAll('button').map((one) => one.textContent), ['How to replace the failed disk']);
-  assert.deepEqual(world.view.main.querySelector('.sto-raid').querySelectorAll('button'), []);
+  assert.equal(world.view.main.querySelector('.sto-raid').querySelectorAll('button').length, 0);
 });
 
 // ---- the cards of the disks ----

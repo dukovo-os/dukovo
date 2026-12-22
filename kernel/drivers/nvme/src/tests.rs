@@ -69,6 +69,8 @@ struct State {
     sqs: HashMap<u16, Queue>,
     cqs: HashMap<u16, Queue>,
     spaces: Vec<Space>,
+    /// The digit its serial number ends in.
+    serial: u8,
     /// The version it says it implements.
     version: u32,
     /// MDTS and the queue pairs it grants.
@@ -272,6 +274,7 @@ impl State {
                     cns::CONTROLLER => {
                         data[0..2].copy_from_slice(&0x1b36u16.to_le_bytes());
                         data[4..24].copy_from_slice(b"SIM0001             ");
+                        data[10] = b'0' + self.serial;
                         data[24..64].fill(b' ');
                         data[24..37].copy_from_slice(b"Simulated SSD");
                         data[64..72].copy_from_slice(b"1.0     ");
@@ -625,6 +628,7 @@ fn setup_with(change: impl FnOnce(&mut State)) -> (Arc<Sim>, Nvme) {
     let sim = Arc::new(Sim::default());
     {
         let mut state = sim.state();
+        state.serial = 1;
         state.version = 0x0001_0400;
         state.mdts = 5;
         state.grants = 16;
@@ -1102,12 +1106,45 @@ fn a_controller_that_does_not_come_back_kills_its_lanes() {
 }
 
 #[test]
+fn a_disk_changed_for_another_is_told_apart() {
+    let (sim, mut nvme) = setup();
+    nvme.restart(&mut |_| {}).unwrap();
+    assert!(nvme.is_the_same(&mut |_| {}));
+    sim.state().serial = 2;
+    assert!(!nvme.is_the_same(&mut |_| {}));
+}
+
+#[test]
 fn shuts_down() {
     let (sim, mut nvme) = setup();
     assert!(nvme.shutdown(&mut |_| {}));
     let state = sim.state();
     assert_eq!(state.shutdowns, 1);
     assert_eq!(state.cc & (3 << 14), 1 << 14);
+}
+
+#[test]
+fn a_controller_let_go_leaves_its_registers_alone() {
+    let (sim, mut nvme) = setup();
+    nvme.request_queues(1, &mut |_| {}).unwrap();
+    let mut lane = lane(&mut nvme, 1);
+    assert!(nvme.let_go(&mut |_| {}));
+    lane.kill();
+    let stopped = sim.state().cc;
+    assert_eq!(stopped & 1, 0, "it is disabled, and uses no memory");
+    // Another controller is in its place, and runs.
+    sim.state().cc = 0x0046_0001;
+    let mut log = [0; command::LOG_HEALTH_SIZE];
+    assert_eq!(nvme.health(&mut |_| {}, &mut log), Err(Error::Dead));
+    assert_eq!(nvme.restart(&mut |_| {}), Err(Error::Dead));
+    assert!(nvme.failed() && nvme.shutdown(&mut |_| {}));
+    let commands = sim.state().commands.len();
+    assert_eq!(lane.submit(0, Op::Flush, 1, 512, 0, &[], true), Err(Error::Dead));
+    lane.ring();
+    assert_eq!(lane.complete(), None);
+    drop((nvme, lane));
+    let state = sim.state();
+    assert_eq!((state.cc, state.commands.len()), (0x0046_0001, commands));
 }
 
 #[test]

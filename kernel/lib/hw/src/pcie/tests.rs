@@ -53,6 +53,14 @@ fn interrupt_messages_come_from_their_bits() {
 }
 
 #[test]
+fn packet_sizes_have_their_bits() {
+    assert_eq!(express::largest_packet(0xffff_fff9), 1);
+    assert_eq!(express::packet_size(0x2857), 2);
+    assert_eq!(express::with_packet_size(0x2857, 1), 0x2837);
+    assert_eq!(express::packet_size(express::with_packet_size(0, 5)), 5);
+}
+
+#[test]
 fn names_text_lists_bits_in_order() {
     assert_eq!(names(1 << 0, true), "RxErr");
     assert_eq!(names(1 << 6 | 1 << 12, true), "BadTLP, Timeout");
@@ -279,8 +287,8 @@ fn a_link_may_use_l1_only_if_the_endpoint_can_wait_for_it() {
 #[test]
 fn osc_calls_carry_the_support_and_control_dwords() {
     assert_eq!(osc::SUPPORT, 0b11011);
-    assert_eq!(osc::ASKED, 0x98);
-    assert_eq!(osc::dwords(true, osc::ASKED), [1, 0b11011, 0x98]);
+    assert_eq!(osc::ASKED, 0x99);
+    assert_eq!(osc::dwords(true, osc::ASKED), [1, 0b11011, 0x99]);
     assert_eq!(osc::dwords(false, 0x18), [0, 0b11011, 0x18]);
     assert_eq!(
         osc::UUID,
@@ -293,10 +301,12 @@ fn osc_calls_carry_the_support_and_control_dwords() {
 
 #[test]
 fn osc_takes_only_what_it_can_use() {
-    let all = osc::AER | osc::CAPABILITY | osc::DPC;
+    let all = osc::HOTPLUG | osc::AER | osc::CAPABILITY | osc::DPC;
     // Only what the kernel asks for.
     assert_eq!(osc::to_take(0xffff_ffff), all);
     assert_eq!(osc::to_take(osc::PME | osc::HOTPLUG | osc::LTR), 0);
+    let slots = osc::HOTPLUG | osc::CAPABILITY;
+    assert_eq!(osc::to_take(slots | osc::DPC), slots);
     // AER is dropped without the PCIe capability, and DPC with it.
     assert_eq!(osc::to_take(osc::AER | osc::DPC), 0);
     assert_eq!(osc::to_take(osc::AER), 0);

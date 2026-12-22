@@ -57,6 +57,7 @@ export async function openStorage(context, { session = {}, world = {}, rest = ''
   context.after(() => controller.abort());
   const answers = { ...reads(), ...world.reads };
   const calls = [];
+  const runs = [];
   const problems = [];
   const heads = [];
   const listeners = {};
@@ -87,7 +88,11 @@ export async function openStorage(context, { session = {}, world = {}, rest = ''
         if (value instanceof Error) throw value;
         return typeof value === 'function' ? value(path) : value;
       },
-      run: async () => ({ ok: true, result: {} }),
+      run: async (id, args) => {
+        runs.push([id, args]);
+        return { ok: true, result: {} };
+      },
+      panel: () => page.document.createElement('div'),
       inline: () => page.document.createElement('div'),
     },
   };
@@ -96,7 +101,7 @@ export async function openStorage(context, { session = {}, world = {}, rest = ''
   await showPage(view);
   await settle();
   return {
-    ...page, view, calls, problems, heads, listeners, dialogs, answers,
+    ...page, view, calls, runs, problems, heads, listeners, dialogs, answers,
     head: () => heads[heads.length - 1],
     tick: async (ms) => {
       for (const [every, fn] of timers) if (every === ms) await fn();

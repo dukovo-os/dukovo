@@ -74,8 +74,8 @@ that runs hot. The system's own alerts, by the first word of their keys
 
 *data*
 	*fs-full*, *fs-filling*, *btrfs-missing*, *btrfs-behind*, *smart*,
-	*smart-rising*, *raid-volume*, *raid-disk*, *backup-failed* and
-	*backup-overdue*.
+	*smart-rising*, *smart-test*, *raid-volume*, *raid-disk*,
+	*raid-foreign*, *raid-test*, *backup-failed* and *backup-overdue*.
 
 *stopped*
 	*service*, *memory:low*, *certificate*, *update-fell-back*,
@@ -279,12 +279,14 @@ The system's services and root's scripts raise alerts. These raise them:
 	*btrfs-missing:*_volume_, *btrfs-behind:*_volume_, *memory:low*,
 	*temp:*_sensor_, which for a disk is *temp:disk/*_name_,
 	*certificate:*_file_, and for a RAID controller *raid-volume:*_n_-_target_,
-	*raid-disk:*_n_-_id_, *raid-battery:*_n_ and *raid-controller:*_n_, the
-	early warnings of its own.
+	*raid-disk:*_n_-_id_, *raid-battery:*_n_, *raid-controller:*_n_,
+	*raid-foreign:*_n_ and *raid-test:*_n_-_id_, the early warnings of its
+	own.
 
-*smart:*_serial_, *smart-rising:*_serial_
-	A disk that *diskhealth*(8) finds failing, and the early warning
-	that the counts that come before a failure are rising.
+*smart:*_serial_, *smart-rising:*_serial_, *smart-test:*_serial_
+	A disk that *diskhealth*(8) finds failing, the early warning that
+	the counts that come before a failure are rising, and a disk that
+	failed its newest self-test.
 
 *memory-test*
 	The memory test at the start found errors, as an alert that a

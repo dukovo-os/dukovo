@@ -15,6 +15,17 @@
 //! recovered is left alone, its interrupts off until it runs again. A
 //! controller without MSI is polled by the threads waiting for it.
 //!
+//! A disk may come or go while the machine runs (ADR 0673). A port with
+//! nothing on it tells when that changes, and one whose link went down
+//! stops, as after any error; either wakes the `ahci-ports` thread, which
+//! sees to the ports one at a time: it gives up on a disk that is gone, as
+//! on a USB disk that was unplugged, and sets up one that is there. A disk
+//! that comes back within the second a link is given to come up again goes
+//! on, if it is the same one. [`let_go`] ends a disk's use so that it can
+//! be pulled out, and [`rescan`] sets those up again that were not. An
+//! optical drive that is pulled out stays, not working, until the machine
+//! restarts.
+//!
 //! A port with an optical drive on it (ATAPI) is the drive's, named
 //! `cd0` and on ([`super::optical`]), which its thread and its disc's reads
 //! share ([`super::optical_port`]): its interrupt hands a read that ended
@@ -24,42 +35,68 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use radix_ahci::ata::{smart, trimmed};
 use radix_ahci::{Absent, Hba, Port};
 use radix_block::{DeviceRef, Error, Health, Info, Page, SelfTest, SelfTestState};
 use radix_hal::Devices;
 use radix_hw::pci::{Address, Bar, Function, Msi};
-use radix_klog::{TextBuf, info, warn};
+use radix_klog::{TextBuf, error, info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
+use radix_sync::rcu::RcuCell;
 use radix_sync::{Mutex, Once};
 
 use super::optical_port::OpticalPort;
 use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Volume};
-use super::{Entry, Ident, Name, Size, optical, partitions, register};
+use super::{Entry, Ident, Kept, Name, Size, optical, partitions, register, selftest};
 use crate::Arch;
+use crate::sched::{self, Options, ThreadRef};
 
 /// The most AHCI controllers.
 const MAX_HOSTS: usize = 4;
 /// Ports on a controller, at most.
 const PORTS: usize = 32;
 
-/// A controller and the disks on its ports.
+/// How often the ports of a controller without an interrupt are looked at,
+/// in nanoseconds.
+const POLL_NS: u64 = 1_000_000_000;
+
+/// A controller.
 struct Host {
     hba: Hba,
-    disks: [Once<Arc<Disk<SataPort>, Kmalloc>>; PORTS],
+    /// Its number, in [`HOSTS`].
+    index: usize,
     /// Where it is on PCI.
     source: Address,
+    /// Whether it raises interrupts.
+    interrupt: bool,
+    /// The ports the `ahci-ports` thread is to look at, a bit each.
+    news: AtomicU32,
+    /// The ports whose bay's light is on, a bit each. Held while the
+    /// controller is told.
+    lit: Mutex<u32>,
 }
 
 /// The controllers, for their interrupt handlers: set once each.
 static HOSTS: [Once<Arc<Host, Kmalloc>>; MAX_HOSTS] = [const { Once::new() }; MAX_HOSTS];
 
+/// The disks on each controller's ports, for its interrupt handler, which
+/// reads them without a lock: one may leave at any time.
+type Slot = RcuCell<Option<DiskRef>, Kmalloc>;
+type DiskRef = Arc<Disk<SataPort>, Kmalloc>;
+static DISKS: [[Once<Slot>; PORTS]; MAX_HOSTS] =
+    [const { [const { Once::new() }; PORTS] }; MAX_HOSTS];
+
 /// The optical drives on each controller's ports, for its interrupt
-/// handler: set once each. Apart from [`Host`], which is built on the
-/// stack before it moves.
+/// handler: set once each.
 static DRIVES: [[Once<Arc<OpticalPort, Kmalloc>>; PORTS]; MAX_HOSTS] =
     [const { [const { Once::new() }; PORTS] }; MAX_HOSTS];
+
+/// Held while a port's disk comes or goes.
+static PLUG: Mutex<()> = Mutex::new(());
+/// The `ahci-ports` thread.
+static THREAD: Once<ThreadRef> = Once::new();
 
 fn on_interrupt(index: usize) {
     let Some(host) = HOSTS.get(index).and_then(Once::get) else { return };
@@ -71,15 +108,267 @@ fn on_interrupt(index: usize) {
     while left != 0 {
         let port = left.trailing_zeros() as usize;
         left &= left - 1;
-        if let Some(disk) = host.disks[port].get() {
-            disk.collect(0);
-        } else if let Some(drive) = DRIVES[index][port].get() {
+        if let Some(drive) = DRIVES[index][port].get() {
             drive.interrupt(&host.hba, port);
-        } else {
+        } else if !host.collect(port) {
             host.hba.quiet(port);
+            host.tell(port);
         }
     }
     host.hba.acknowledge(pending);
+}
+
+impl Host {
+    /// The disk on port `number`, if there is one.
+    fn disk(&self, number: usize) -> Option<DiskRef> {
+        DISKS[self.index][number].get()?.read(Clone::clone)
+    }
+
+    /// Makes `now` the disk on port `number`, or none.
+    fn set_disk(&self, number: usize, now: Option<DiskRef>) -> Result<(), &'static str> {
+        const NO_MEMORY: &str = "out of memory";
+        let place = &DISKS[self.index][number];
+        match place.get() {
+            Some(slot) => slot.replace(now).map(drop).map_err(|_| NO_MEMORY),
+            None => {
+                let slot =
+                    RcuCell::new_in(now, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| NO_MEMORY)?;
+                place.set(slot).map(drop).map_err(|_| "its port was taken")
+            }
+        }
+    }
+
+    /// Takes in what the disk on port `number` finished, and has the thread
+    /// see to one that stopped; false when none is there.
+    fn collect(&self, number: usize) -> bool {
+        let Some(slot) = DISKS[self.index][number].get() else { return false };
+        slot.read(|disk| {
+            let Some(disk) = disk else { return false };
+            disk.collect(0);
+            if disk.needs_attention() {
+                self.tell(number);
+            }
+            true
+        })
+    }
+
+    /// Has the `ahci-ports` thread look at port `number`.
+    fn tell(&self, number: usize) {
+        self.news.fetch_or(1 << number, Ordering::AcqRel);
+        if let Some(thread) = THREAD.get() {
+            sched::wake(thread);
+        }
+    }
+
+    /// Whether port `number` is wired and has no optical drive.
+    fn is_for_disks(&self, number: usize) -> bool {
+        self.hba.implemented() & (1 << number) != 0 && DRIVES[self.index][number].get().is_none()
+    }
+
+    /// Sees to port `number`: gives up on a disk that is gone, and sets up
+    /// one that came. From the thread.
+    fn look(&self, number: usize) {
+        let _plug = PLUG.lock();
+        if !self.is_for_disks(number) {
+            return;
+        }
+        if let Some(disk) = self.disk(number) {
+            // A thread that waits for the disk may be at it already, and
+            // tells if the disk is gone.
+            disk.attend_if_stopped();
+            if disk.controller(|lane| lane.port.dead()) != Some(true) {
+                return;
+            }
+            self.leave(number, &disk);
+            warn!("Disk: {}: gone from AHCI port {number} at {}", disk.name(), self.source);
+        }
+        self.bring_up(number);
+    }
+
+    /// Ends the use of `disk`, on port `number`. [`PLUG`] is held.
+    fn leave(&self, number: usize, disk: &Disk<SataPort>) {
+        let letter = disk.controller(|lane| lane.letter);
+        super::unregister(disk.name().as_str());
+        disk.with_lanes(|lanes| {
+            for lane in lanes {
+                lane.port.let_go(&mut queue::delay);
+            }
+        });
+        // Without memory for the empty place the disk stays in it, dead,
+        // until the next one comes.
+        let _ = self.set_disk(number, None);
+        if let Some(letter) = letter {
+            super::give_back_sd_letter(letter);
+        }
+    }
+
+    /// Sets up what is on port `number`, which has nothing that uses it,
+    /// and has the port tell when that changes. [`PLUG`] is held.
+    fn bring_up(&self, number: usize) {
+        let mut alloc = |pages: usize| <Arch as Devices>::alloc_dma(self.source, pages, false);
+        let found = self.hba.bring_up(number, &mut alloc, &mut queue::delay);
+        let nothing = matches!(found, Ok(None));
+        let runs = match found {
+            Ok(None) => false,
+            Ok(Some(port)) => self.found(number, Ok(port)),
+            Err(why) => self.found(number, Err(why)),
+        };
+        if runs {
+            return;
+        }
+        self.hba.watch(number);
+        if nothing {
+            // One that came since the port was last looked at.
+            if self.hba.is_present(number) {
+                self.tell(number);
+            }
+            // The bay is empty: its light has shown where it is.
+            self.locate(number, false);
+        }
+    }
+
+    /// Takes in what was found on port `number`: a disk, an optical drive,
+    /// or a device that is not used, for which the log says why. Returns
+    /// whether the port is in use.
+    fn found(&self, number: usize, found: Result<Port, Absent>) -> bool {
+        let source = self.source;
+        match found {
+            Ok(port) if port.packet_identity().is_some() => add_drive(self, number, port),
+            Ok(port) => add(self, number, port)
+                .inspect_err(|why| warn!("Disk: AHCI port {number} at {source}: {why}"))
+                .is_ok(),
+            Err(Absent::NoLink) => {
+                info!("Disk: AHCI port {number} at {source}: a device whose link did not come up");
+                false
+            }
+            Err(why) => {
+                info!("Disk: AHCI port {number} at {source}: {why}; not used");
+                false
+            }
+        }
+    }
+
+    /// Has the light at the bay of port `number` show where it is, or no
+    /// longer; false when the controller does not.
+    fn locate(&self, number: usize, on: bool) -> bool {
+        let bit = 1 << number;
+        let mut lit = self.lit.lock();
+        if (*lit & bit != 0) == on {
+            return true;
+        }
+        let sent = self.hba.locate(number, on, &mut queue::delay);
+        if sent {
+            *lit = if on { *lit | bit } else { *lit & !bit };
+        }
+        sent
+    }
+}
+
+/// The `ahci-ports` thread: looks at each port that has news.
+fn run(_: usize) {
+    if let Some(me) = sched::current() {
+        let _ = THREAD.set(me);
+    }
+    let hosts = || HOSTS.iter().map_while(Once::get);
+    loop {
+        let mut polled = false;
+        for host in hosts() {
+            if !host.interrupt {
+                polled = true;
+                for number in (0..PORTS).filter(|&number| host.is_for_disks(number)) {
+                    if !host.collect(number) && host.hba.has_changed(number) {
+                        host.tell(number);
+                    }
+                }
+            }
+            let mut news = host.news.swap(0, Ordering::AcqRel);
+            while news != 0 {
+                let number = news.trailing_zeros() as usize;
+                news &= news - 1;
+                host.look(number);
+            }
+        }
+        if hosts().all(|host| host.news.load(Ordering::Acquire) == 0) {
+            if polled {
+                sched::block_until(sched::now_ns().saturating_add(POLL_NS), "ahci-ports");
+            } else {
+                sched::block("ahci-ports");
+            }
+        }
+    }
+}
+
+/// Starts the thread, once the disks are found, if there is a controller.
+pub fn start() {
+    if HOSTS[0].get().is_none() {
+        return;
+    }
+    if let Err(err) = sched::spawn("ahci-ports", run, 0, Options::new()) {
+        error!("Disk: could not start the thread `ahci-ports`: {err}; SATA disks stay as they are");
+    }
+}
+
+/// The controller and port of the SATA disk `name`.
+fn port_of(name: &str) -> Option<(&'static Host, usize, DiskRef)> {
+    HOSTS.iter().map_while(Once::get).find_map(|host| {
+        (0..PORTS).find_map(|number| {
+            let disk = host.disk(number).filter(|disk| disk.name().as_str() == name)?;
+            Some((&**host, number, disk))
+        })
+    })
+}
+
+/// Has the SATA disk `name` let go of, so that it can be pulled out: its
+/// write cache is emptied, and it stops spinning.
+///
+/// # Errors
+///
+/// Why it is kept; nothing has changed then.
+pub fn let_go(name: &str) -> Result<(), Kept> {
+    let _plug = PLUG.lock();
+    let Some((host, number, disk)) = port_of(name) else { return Ok(()) };
+    if super::in_use(name) {
+        return Err(Kept::InUse(disk.name().clone()));
+    }
+    super::flush(name);
+    host.leave(number, &disk);
+    host.hba.watch(number);
+    if !host.hba.is_present(number) {
+        // Pulled out before the port was watched.
+        host.tell(number);
+    }
+    info!("Disk: {name}: let go; it can be taken out");
+    Ok(())
+}
+
+/// Sets up every disk that is on a port and not in use: one that was let
+/// go of, or that did not start.
+pub fn rescan() {
+    for host in HOSTS.iter().map_while(Once::get) {
+        for number in (0..PORTS).filter(|&number| host.is_for_disks(number)) {
+            let _plug = PLUG.lock();
+            if host.disk(number).is_none() && host.hba.is_present(number) {
+                host.bring_up(number);
+            }
+        }
+    }
+}
+
+/// Whether the light at the bay of the SATA disk `name` is on; `None` when
+/// its controller has no such lights.
+pub fn is_lit(name: &str) -> Option<bool> {
+    let (host, number, _) = port_of(name)?;
+    host.hba.has_lights().then(|| *host.lit.lock() & (1 << number) != 0)
+}
+
+/// Turns that light on or off; false when the controller does not.
+pub fn light(name: &str, on: bool) -> bool {
+    port_of(name).is_some_and(|(host, number, _)| host.hba.has_lights() && host.locate(number, on))
+}
+
+/// Where the SATA disk `name` is: the controller and its port.
+pub fn place(name: &str) -> Option<(Address, usize)> {
+    port_of(name).map(|(host, number, _)| (host.source, number))
 }
 
 /// A disk's port as the queue drives it.
@@ -89,6 +378,12 @@ pub struct SataPort {
     owner: [u8; PORTS],
     /// The disk's name, for the log.
     name: Name,
+    /// The number of its letter, to give back when it leaves.
+    letter: u32,
+    /// The controller, and the port's number there: for the thread, which
+    /// is told when the disk is gone.
+    host: &'static Host,
+    number: usize,
 }
 
 /// The port's op for `op`; `None` for a SCSI query, which a SATA port
@@ -205,51 +500,7 @@ impl Controller for SataPort {
         let Some((Some(true), identify_says)) = said.ok_or(Error::Io)? else {
             return Err(Error::Unsupported);
         };
-        let routine = match test {
-            SelfTest::Status => None,
-            SelfTest::Short => Some(smart::SHORT_SELF_TEST),
-            SelfTest::Extended => Some(smart::EXTENDED_SELF_TEST),
-            SelfTest::Abort => Some(smart::ABORT_SELF_TEST),
-        };
-        let command = |feature: u8, low: u8, data: &[(u64, u32)]| {
-            let op = Op::Smart(feature, low);
-            disk.request(&Request { op, target: 0, sector: 0, data, unit: 1 })
-        };
-        // The SMART data in the page's second 512 bytes: whether the disk
-        // runs self-tests, which IDENTIFY's word 84 says of some disks
-        // and not of others, QEMU's among them, and after a routine
-        // starts, how it goes (bytes 363 to 376).
-        let data = |page: &mut Page| -> Result<(), Error> {
-            command(smart::READ_DATA, 0, &[(page.phys() + 512, 512)])?;
-            radix_hw::device_wrote(&mut page.bytes_mut()[512..1024]);
-            Ok(())
-        };
-        data(page)?;
-        let can = smart::CAN_EXECUTE_OFFLINE | smart::CAN_SELF_TEST;
-        if !identify_says && page.bytes()[512 + smart::OFFLINE_CAPABILITY] & can != can {
-            return Err(Error::Unsupported);
-        }
-        if let Some(routine) = routine {
-            command(smart::EXECUTE_OFFLINE, routine, &[])?;
-            data(page)?;
-        }
-        // The log in the first 512 bytes.
-        command(smart::READ_LOG, smart::LOG_SELF_TEST, &[(page.phys(), 512)])?;
-        radix_hw::device_wrote(&mut page.bytes_mut()[..512]);
-        let data = &page.bytes()[512..1024];
-        // The high nibble 0xF while one runs, with tenths left below it.
-        let status = data[363];
-        let running = status >> 4 == 0xf;
-        let extended = match data[373] {
-            0xff => u16::from_le_bytes([data[375], data[376]]),
-            minutes => u16::from(minutes),
-        };
-        Ok(SelfTestState {
-            kind: Health::Ata,
-            running,
-            percent_left: if running { (status & 0xf).min(10) * 10 } else { 0 },
-            minutes: (u16::from(data[372]), extended),
-        })
+        selftest::sata(disk, identify_says, test, page)
     }
 }
 
@@ -263,6 +514,7 @@ impl SataPort {
         self.port.recover(&mut queue::delay);
         let errors = self.port.errors().0;
         if self.port.dead() {
+            self.host.tell(self.number);
             warn!(
                 "Disk: {}: an error stopped its port (status {status:#x}), which did not \
                  restart: the disk is gone, and its requests fail",
@@ -282,6 +534,7 @@ impl SataPort {
     fn reset_link(&mut self) {
         self.port.reset(&mut queue::delay);
         if self.port.dead() {
+            self.host.tell(self.number);
             warn!(
                 "Disk: {}: a request went unanswered for 30 s, and after a link reset the \
                  disk is gone, or another one is there: its requests fail",
@@ -320,10 +573,11 @@ pub fn set_links_rest(rest: bool) {
         return;
     }
     let (mut resting, mut links) = (0, 0);
-    let hosts = HOSTS.iter().filter_map(Once::get);
-    for disk in hosts.flat_map(|host| host.disks.iter().filter_map(Once::get)) {
-        links += 1;
-        resting += usize::from(set_link_rests(disk, rest));
+    for host in HOSTS.iter().map_while(Once::get) {
+        for disk in (0..PORTS).filter_map(|number| host.disk(number)) {
+            links += 1;
+            resting += usize::from(set_link_rests(&disk, rest));
+        }
     }
     *now = rest;
     if links > 0 {
@@ -385,9 +639,6 @@ pub fn bind(
     let (major, minor) = hba.version();
     let (ports, slots, ncq) = (hba.implemented().count_ones(), hba.slots(), hba.ncq());
     let source = function.address();
-    let host = Host { hba, disks: [const { Once::new() }; PORTS], source };
-    let host = Arc::try_new_in(host, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;
-    let _ = HOSTS[index].set(host.clone());
     // One MSI for every port, if the controller and the kernel have one;
     // otherwise its disks are polled.
     let interrupt = Msi::find(function).and_then(|msi| {
@@ -395,7 +646,17 @@ pub fn bind(
         msi.enable(function, message);
         Some(vector)
     });
-    if interrupt.is_some() {
+    let host = Host {
+        hba,
+        index,
+        source,
+        interrupt: interrupt.is_some(),
+        news: AtomicU32::new(0),
+        lit: Mutex::new(0),
+    };
+    let host = Arc::try_new_in(host, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;
+    let host = HOSTS[index].set(host).map_err(|_| "its number was taken")?;
+    if host.interrupt {
         host.hba.enable_interrupts();
     }
     let mut how = TextBuf::<24>::new();
@@ -404,8 +665,8 @@ pub fn bind(
         None => how.write_str("polled"),
     };
     info!(
-        "Disk: AHCI {major}.{minor} controller at {}: {ports} {}, {slots} command slots{}, {how}",
-        function.address(),
+        "Disk: AHCI {major}.{minor} controller at {source}: {ports} {}, {slots} command slots{}, \
+         {how}",
         if ports == 1 { "port" } else { "ports" },
         if ncq { ", NCQ" } else { "" },
     );
@@ -417,36 +678,27 @@ pub fn bind(
         let _ = ports.push_within_capacity(None);
     }
     let mut alloc = |pages: usize| <Arch as Devices>::alloc_dma(source, pages, false);
-    host.hba.probe(&mut ports, &mut alloc, &mut queue::delay, &mut |number, found| match found {
-        Ok(port) if port.packet_identity().is_some() => {
-            if add_drive(&host, index, number, port, interrupt.is_some()) {
-                *drives += 1;
-            }
+    let mut used = 0u32;
+    host.hba.probe(&mut ports, &mut alloc, &mut queue::delay, &mut |number, found| {
+        if host.found(number, found) {
+            used |= 1 << number;
+            let is_disk = DRIVES[index][number].get().is_none();
+            *(if is_disk { &mut *next } else { &mut *drives }) += 1;
         }
-        Ok(port) => {
-            if let Err(why) = add(&host, number, port, next, interrupt.is_some()) {
-                warn!("Disk: AHCI port {number} at {}: {why}", function.address());
-            }
-        }
-        Err(Absent::NoLink) => {
-            info!(
-                "Disk: AHCI port {number} at {}: a device whose link did not come up",
-                function.address()
-            );
-        }
-        Err(why) => info!("Disk: AHCI port {number} at {}: {why}; not used", function.address()),
     });
+    for number in (0..PORTS).filter(|number| used & (1 << number) == 0) {
+        host.hba.watch(number);
+    }
     Ok(())
 }
 
-/// Sets up the optical drive on port `number` of `host`, the controller
-/// at `index`, which raises interrupts if `interrupt`. Kept out of the
+/// Sets up the optical drive on port `number` of `host`. Kept out of the
 /// frame of [`bind`]'s scan.
 #[inline(never)]
-fn add_drive(host: &Host, index: usize, number: usize, port: Port, interrupt: bool) -> bool {
-    match optical::add_ahci(port, number, host.source, interrupt) {
+fn add_drive(host: &Host, number: usize, port: Port) -> bool {
+    match optical::add_ahci(port, number, host.source, host.interrupt) {
         Ok((thread, drive)) => {
-            let _ = DRIVES[index][number].set(drive);
+            let _ = DRIVES[host.index][number].set(drive);
             optical::release(&thread);
             true
         }
@@ -457,19 +709,11 @@ fn add_drive(host: &Host, index: usize, number: usize, port: Port, interrupt: bo
     }
 }
 
-/// Sets up the disk on port `number` of `host`, counted in `next`.
-fn add(
-    host: &Host,
-    number: usize,
-    port: Port,
-    next: &mut usize,
-    interrupt: bool,
-) -> Result<(), &'static str> {
+/// Sets up the disk on port `number` of `host`.
+fn add(host: &Host, number: usize, port: Port) -> Result<(), &'static str> {
     let (letter, name) = super::take_sd_name().ok_or("too many SATA and USB disks")?;
-    add_named(host, number, port, interrupt, &name)
-        .inspect_err(|_| super::give_back_sd_letter(letter))?;
-    *next += 1;
-    Ok(())
+    add_named(host, number, port, (letter, &name))
+        .inspect_err(|_| super::give_back_sd_letter(letter))
 }
 
 /// The disk of `controller`, on the heap. Kept out of the frame of
@@ -482,7 +726,7 @@ fn new_disk(
     (write_cache, fua): (bool, bool),
     interrupt: bool,
     source: Address,
-) -> Result<Arc<Disk<SataPort>, Kmalloc>, &'static str> {
+) -> Result<DiskRef, &'static str> {
     let name = controller.name.clone();
     let controller = queue::part(controller).ok_or("out of memory")?;
     let once = core::iter::once(controller);
@@ -491,14 +735,15 @@ fn new_disk(
     Arc::try_new_in(disk, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")
 }
 
-/// Sets up the disk on port `number` of `host`, named `name`.
+/// Sets up the disk on port `number` of `host`, named `name` after
+/// `letter`.
 fn add_named(
     host: &Host,
     number: usize,
     port: Port,
-    interrupt: bool,
-    name: &Name,
+    (letter, name): (u32, &Name),
 ) -> Result<(), &'static str> {
+    let host = HOSTS[host.index].get().ok_or("its controller is not set up")?;
     let found = port.info();
     let identity = port.identity().copied();
     // The disk counts in its own sectors, the block layer in 512 bytes.
@@ -513,10 +758,11 @@ fn add_named(
         // A disk that does not say spins, as Linux takes it.
         rotational: found.rotational.unwrap_or(true),
     };
-    let controller = SataPort { port, owner: [0; PORTS], name: name.clone() };
+    let controller = SataPort { port, owner: [0; PORTS], name: name.clone(), letter, host, number };
     let caching = (found.write_cache, found.fua);
+    let interrupt = host.interrupt;
     let disk = new_disk(controller, info, caching, interrupt, host.source)?;
-    let _ = host.disks[number].set(disk.clone());
+    host.set_disk(number, Some(disk.clone()))?;
     let model = identity.as_ref().map_or("", |id| trimmed(&id.model));
     let mut queued = TextBuf::<24>::new();
     if found.queued {
@@ -533,6 +779,14 @@ fn add_named(
         if info.discard_sectors > 0 { ", TRIM" } else { "" },
         if info.rotational { "" } else { ", solid state" },
     );
+    {
+        // One that came while the machine runs rests as the others do. A
+        // change of the setting that did not see it ends first.
+        let rest = LINKS_REST.lock();
+        if *rest {
+            set_link_rests(&disk, true);
+        }
+    }
     let volume = Volume::new(disk, 0, info).ok_or("out of memory")?;
     let device: DeviceRef =
         Arc::try_new_in(volume, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;

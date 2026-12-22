@@ -23,13 +23,19 @@
 //! the FADT says so, or the host bridge keeps its PCI Express capabilities
 //! ([`super::osc`]). It leaves one alone whose driver sets it for its own
 //! chip ([`DRIVERS_OWN`]).
+//!
+//! A card that comes while the machine runs has nothing the firmware chose
+//! for it: its link starts awake at both ends, and then does as the setting
+//! says ([`settle`]).
+
+use core::sync::atomic::Ordering;
 
 use radix_hal::Aml;
 use radix_hw::pcie::{PortType, aspm, express};
 use radix_klog::info;
 use radix_sync::SpinLock;
 
-use super::{ENTRIES, Entry, osc};
+use super::{Entry, EntryRef, entries, osc};
 use crate::Arch;
 
 /// What the links may do while they carry nothing.
@@ -82,7 +88,7 @@ pub fn power() -> Power {
 /// Sets every link to `power`; false when the firmware keeps the links to
 /// itself, and there is nothing but what it chose.
 pub fn set_power(power: Power) -> bool {
-    let entries = ENTRIES.get().map_or(&[][..], |entries| entries.as_slice());
+    let entries = entries(|_| true);
     let ours = !<Arch as Aml>::keeps_pcie_links()
         && entries.iter().any(|entry| entry.control & osc::CAPABILITY != 0);
     if !ours {
@@ -96,8 +102,8 @@ pub fn set_power(power: Power) -> bool {
     }
     let mut resting = 0;
     let mut links = 0;
-    for port in entries.iter().filter(|entry| is_ours(entries, entry)) {
-        let rests = set_link(entries, port, power);
+    for port in entries.iter().filter(|entry| is_ours(&entries, entry)) {
+        let rests = set_link(&entries, port, power);
         links += 1;
         resting += usize::from(rests);
     }
@@ -107,12 +113,36 @@ pub fn set_power(power: Power) -> bool {
     true
 }
 
+/// Sets `port`'s link as the others are set: a card came into its slot, or
+/// the link was reset, which its lower end forgets its states with.
+pub(super) fn settle(port: &Entry) {
+    if <Arch as Aml>::keeps_pcie_links() {
+        return;
+    }
+    let entries = entries(|_| true);
+    // A change of the setting that did not see the card ends first.
+    let power = POWER.lock();
+    if is_ours(&entries, port) {
+        set_link(&entries, port, *power);
+    }
+}
+
+/// Keeps `port`'s end of its link awake before another card comes: what the
+/// firmware chose was for the card that was there at power-on.
+pub(super) fn start_anew(port: &Entry) {
+    if port.control & osc::CAPABILITY == 0 || <Arch as Aml>::keeps_pcie_links() {
+        return;
+    }
+    port.link_start.store(0, Ordering::Relaxed);
+    write(port, 0);
+}
+
 /// The functions at the other end of `port`'s link: device 0 of the bus
 /// below it, all its functions.
-fn far_end<'a>(entries: &'a [Entry], port: &Entry) -> impl Iterator<Item = &'a Entry> + Clone {
+fn far_end<'a>(entries: &'a [EntryRef], port: &Entry) -> impl Iterator<Item = &'a Entry> + Clone {
     let segment = port.address().segment;
     let bus = port.below.map(|(first, _)| first);
-    entries.iter().filter(move |entry| {
+    entries.iter().map(|entry| &**entry).filter(move |entry| {
         let at = entry.address();
         at.segment == segment && Some(at.bus) == bus && at.device == 0
     })
@@ -121,7 +151,7 @@ fn far_end<'a>(entries: &'a [Entry], port: &Entry) -> impl Iterator<Item = &'a E
 /// Whether `port` is the upper end of a link that the kernel may set: one
 /// with something at its other end, none of which has a driver that sets
 /// it.
-fn is_ours(entries: &[Entry], port: &Entry) -> bool {
+fn is_ours(entries: &[EntryRef], port: &Entry) -> bool {
     let mut far = far_end(entries, port).peekable();
     port.port.is_downstream()
         && port.control & osc::CAPABILITY != 0
@@ -135,14 +165,14 @@ fn is_ours(entries: &[Entry], port: &Entry) -> bool {
 
 /// Sets both ends of `port`'s link to `power`; returns whether the link
 /// then rests in L1.
-fn set_link(entries: &[Entry], port: &Entry, power: Power) -> bool {
+fn set_link(entries: &[EntryRef], port: &Entry, power: Power) -> bool {
     let l1 = match power {
         Power::Save if may_use_l1(entries, port) => aspm::L1,
         _ => 0,
     };
     let wanted = |entry: &Entry| match power {
         Power::Performance => 0,
-        Power::Firmware | Power::Save => entry.link_start | l1,
+        Power::Firmware | Power::Save => entry.link_start.load(Ordering::Relaxed) | l1,
     };
     // The lower end asks for L1 and the upper one must be able to answer,
     // so the upper end is the first to have L1 and the last to lose it
@@ -159,7 +189,7 @@ fn set_link(entries: &[Entry], port: &Entry, power: Power) -> bool {
 
 /// Whether `port`'s link has L1 at both ends, and every endpoint below it
 /// can wait for it.
-fn may_use_l1(entries: &[Entry], port: &Entry) -> bool {
+fn may_use_l1(entries: &[EntryRef], port: &Entry) -> bool {
     let has_l1 = |entry: &Entry| aspm::supported(link_capabilities(entry)) & aspm::L1 != 0;
     let sound = |entry: &Entry| {
         device_capabilities(entry) & aspm::ROLE_BASED_ERRORS != 0
@@ -187,7 +217,7 @@ fn may_use_l1(entries: &[Entry], port: &Entry) -> bool {
 
 /// The most microseconds that the slower end of `port`'s link takes to
 /// leave L1; `None` when it has no bound.
-fn l1_exit_us(entries: &[Entry], port: &Entry) -> Option<u32> {
+fn l1_exit_us(entries: &[EntryRef], port: &Entry) -> Option<u32> {
     far_end(entries, port)
         .chain([port])
         .map(|entry| aspm::l1_exit_us(link_capabilities(entry)))

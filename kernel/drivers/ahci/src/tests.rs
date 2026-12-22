@@ -163,6 +163,10 @@ struct PortRegs {
 }
 
 struct State {
+    /// The messages to the lights of the bays that were sent.
+    lights: Vec<(u32, u32)>,
+    /// Where the next one is written.
+    message: [u32; 2],
     ghc: u32,
     is: u32,
     cap: u32,
@@ -460,6 +464,9 @@ impl Registers for Sim {
             0x08 => s.is,
             0x0c => (1 << PORTS) - 1,
             0x10 => 0x0001_0301,
+            // Messages of two words, at the end of the registers.
+            0x1c => ((ABAR as u32 / 4) << 16) | 2,
+            0x20 => 1 << 16,
             0x24 => s.cap2,
             0x28 => s.bohc,
             o if o >= 0x100 => {
@@ -501,6 +508,13 @@ impl Registers for Sim {
                 }
             }
             0x08 => s.is &= !value,
+            // Sent at once.
+            0x20 if value & (1 << 8) != 0 => {
+                let [header, light] = s.message;
+                s.lights.push((header, light));
+            }
+            ABAR => s.message[0] = value,
+            o if o == ABAR + 4 => s.message[1] = value,
             // The firmware lets go at once.
             0x28 => s.bohc = if value & 2 != 0 { 2 } else { value },
             o if o >= 0x100 => {
@@ -564,8 +578,29 @@ impl Sim {
         for (index, disk) in disks {
             ports[index].disk = Some(disk);
         }
-        let state = State { ghc: 0, is: 0, cap: CAP, cap2: 0, bohc: 0, ports, resets: 0 };
+        let state = State {
+            lights: Vec::new(),
+            message: [0; 2],
+            ghc: 0,
+            is: 0,
+            cap: CAP,
+            cap2: 0,
+            bohc: 0,
+            ports,
+            resets: 0,
+        };
         Arc::new(Sim(Mutex::new(state)))
+    }
+
+    /// Pulls the disk out of port `port`, or puts `disk` in: the link goes
+    /// down or up of itself, which the port notes.
+    fn swap(&self, port: usize, disk: Option<Disk>) {
+        self.with(|s| {
+            let port = &mut s.ports[port];
+            port.disk = disk;
+            port.link_up();
+            port.is |= 1 << 22;
+        });
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
@@ -619,7 +654,7 @@ type Found = Vec<(usize, Result<Port, Absent>)>;
 
 /// The controller and the disks it found, by port.
 fn probe(sim: &Arc<Sim>) -> (Hba, Found) {
-    let regs = Mmio::fake(sim.clone(), ABAR);
+    let regs = Mmio::fake(sim.clone(), ABAR + 8);
     let hba = Hba::new(regs, &mut no_delay).unwrap();
     let mut found = Vec::new();
     let mut ports: Vec<Option<Port>> = (0..32).map(|_| None).collect();
@@ -1359,4 +1394,100 @@ fn interrupts_are_raised_for_ports_with_completions() {
     hba.acknowledge(1 << 3);
     assert_eq!(hba.pending(), 0);
     assert!(sim.with(|s| s.ghc & 2 != 0));
+}
+
+#[test]
+fn a_disk_let_go_of_stops_and_its_port_is_the_next_ones() {
+    let sim = Sim::new(std::vec![(0, Disk::new())]);
+    let (hba, mut old) = one_port(&sim);
+    let (_memory, list) = buffers(1);
+    old.let_go(&mut no_delay);
+    assert_eq!(sim.disk(0, |d| d.commands.last().unwrap().0), command::STANDBY_IMMEDIATE);
+    sim.with(|s| assert_eq!((s.ports[0].cmd & 0xc011, s.ports[0].ie), (0, 0)));
+    assert_eq!(old.submit(Op::Read, 0, &list), Err(Error::Dead));
+    // Nothing is told until the port is watched, and then what happens is.
+    hba.watch(0);
+    sim.with(|s| s.is = 0);
+    assert_eq!(hba.pending(), 0);
+    assert!(!hba.has_changed(0));
+    sim.swap(0, None);
+    assert_eq!(hba.pending(), 1);
+    assert!(hba.has_changed(0));
+    assert!(!hba.is_present(0));
+    hba.quiet(0);
+    hba.acknowledge(1);
+    assert_eq!(hba.pending(), 0);
+    assert!(hba.bring_up(0, &mut alloc, &mut no_delay).unwrap().is_none());
+    // Another disk comes, and whoever still has the old one harms it not.
+    sim.swap(0, Some(Disk::new()));
+    assert!(hba.is_present(0));
+    let mut new = hba.bring_up(0, &mut alloc, &mut no_delay).unwrap().unwrap();
+    let running = sim.with(|s| (s.ports[0].cmd, s.ports[0].ie));
+    old.reset(&mut no_delay);
+    old.recover(&mut no_delay);
+    old.let_go(&mut no_delay);
+    assert_eq!(old.complete(), None);
+    drop(old);
+    assert_eq!(sim.with(|s| (s.ports[0].cmd, s.ports[0].ie)), running);
+    new.submit(Op::Read, 0, &list).unwrap();
+    assert_eq!(wait_all(&mut new), [(0, Outcome::Done)]);
+}
+
+#[test]
+fn the_link_of_a_disk_let_go_of_wakes_to_tell_of_the_next() {
+    let sim = resting("Simulated SSD");
+    let (_, mut port) = one_port(&sim);
+    assert!(port.let_link_rest());
+    port.let_go(&mut no_delay);
+    assert!(!port.link_rests());
+    let (cmd, sctl) = sim.with(|s| (s.ports[0].cmd, s.ports[0].sctl));
+    assert_eq!((cmd & (LINK_RESTS | IN_SLUMBER), sctl), (0, 0x300));
+}
+
+#[test]
+fn a_disk_pulled_out_fails_what_was_in_flight() {
+    let mut disk = Disk::new();
+    disk.hold = true;
+    let sim = Sim::new(std::vec![(0, disk)]);
+    let (_, mut port) = one_port(&sim);
+    let (_memory, list) = buffers(1);
+    port.submit(Op::Read, 0, &list).unwrap();
+    sim.swap(0, None);
+    assert_eq!(port.complete(), None);
+    assert!(port.stopped() && !port.dead());
+    port.recover(&mut no_delay);
+    assert!(port.dead());
+    port.let_go(&mut no_delay);
+    assert_eq!(wait_all(&mut port), [(0, Outcome::Failed)]);
+}
+
+#[test]
+fn a_link_that_was_down_for_a_moment_goes_on_only_with_the_same_disk() {
+    let sim = Sim::new(std::vec![(0, Disk::new())]);
+    let (_, mut port) = one_port(&sim);
+    let (_memory, list) = buffers(1);
+    let mut other = Disk::new();
+    other.identify = identify_words(SECTORS / 2, 32, true);
+    for (disk, dead) in [(Disk::new(), false), (other, true)] {
+        sim.swap(0, Some(disk));
+        assert_eq!(port.complete(), None);
+        assert!(port.stopped());
+        port.recover(&mut no_delay);
+        assert_eq!(port.dead(), dead);
+        assert_eq!(port.submit(Op::Read, 0, &list).is_err(), dead);
+        assert_eq!(wait_all(&mut port).len(), usize::from(!dead));
+    }
+}
+
+#[test]
+fn the_light_of_a_bay_shows_where_it_is() {
+    let sim = Sim::new(std::vec![(2, Disk::new())]);
+    let (hba, _found) = probe(&sim);
+    assert!(!hba.has_lights());
+    sim.with(|s| s.cap |= 1 << 6);
+    let (hba, _found) = probe(&sim);
+    assert!(hba.has_lights());
+    assert!(hba.locate(2, true, &mut no_delay) && hba.locate(2, false, &mut no_delay));
+    assert!(!hba.locate(32, true, &mut no_delay));
+    assert_eq!(sim.with(|s| s.lights.clone()), [(0x400, 0x0008_0002), (0x400, 2)]);
 }

@@ -54,6 +54,7 @@ use crate::Arch;
 
 pub mod account;
 pub mod ahci;
+pub mod bay;
 mod floppy;
 mod handed;
 mod ide;
@@ -66,6 +67,7 @@ mod queue;
 pub mod removable;
 mod scsi_health;
 mod sdhci;
+mod selftest;
 pub mod storvsc;
 pub mod usb;
 mod virtio;
@@ -174,6 +176,7 @@ fn wait_for_scan() {
 /// has more than 128.
 const MAX_FUNCTIONS: usize = 1024;
 
+/// The functions, and how many places from the first may hold one.
 static FUNCTIONS: SpinLock<([Option<PciFunction>; MAX_FUNCTIONS], usize)> =
     SpinLock::new(([const { None }; MAX_FUNCTIONS], 0));
 
@@ -188,13 +191,112 @@ static ROOTS: SpinLock<[Option<(u16, u8)>; MAX_ROOTS]> = SpinLock::new([None; MA
 /// (segment, root bus, node).
 static ROOT_NODES: SpinLock<[Option<(u16, u8, u8)>; MAX_ROOTS]> = SpinLock::new([None; MAX_ROOTS]);
 
-/// Calls `f` with every PCI function the scan found, in order.
+/// Calls `f` with every PCI function there is: those the scan found, in
+/// order, and those of cards put in since ([`add_function`]).
 pub fn pci_functions(mut f: impl FnMut(&PciFunction)) {
     // One at a time, and without the lock held while `f` runs: a copy of
-    // the whole table would not fit a kernel stack.
+    // the whole table would not fit a kernel stack. A card taken out
+    // leaves its places empty for the next one.
     for index in 0..MAX_FUNCTIONS {
-        let Some(function) = FUNCTIONS.lock().0[index].clone() else { break };
-        f(&function);
+        let function = {
+            let functions = FUNCTIONS.lock();
+            if index >= functions.1 {
+                break;
+            }
+            functions.0[index].clone()
+        };
+        if let Some(function) = function {
+            f(&function);
+        }
+    }
+}
+
+/// Lists `function`, of a card put in while the machine runs, whose NUMA
+/// node is that of `numa_root`'s ([`PciFunction::numa_root`]), and logs it.
+pub fn add_function(function: &Function, numa_root: (u16, u8)) {
+    describe(function, numa_root);
+}
+
+/// Takes the function at `address` off the list: its card was taken out.
+pub fn remove_function(address: Address) {
+    let mut functions = FUNCTIONS.lock();
+    let mut listed = functions.0.iter_mut();
+    if let Some(gone) =
+        listed.find(|kept| kept.as_ref().is_some_and(|function| function.address == address))
+    {
+        *gone = None;
+    }
+}
+
+/// Why a driver keeps a device it was asked to let go of.
+#[derive(Clone, Debug)]
+pub enum Kept {
+    /// This disk of it is in use.
+    InUse(Name),
+    /// This driver cannot let go of a device while the machine runs.
+    Driver(&'static str),
+}
+
+/// The driver that has the function at `address`.
+fn driver_of(address: Address) -> Option<&'static str> {
+    let functions = FUNCTIONS.lock();
+    functions.0.iter().flatten().find(|function| function.address == address)?.driver
+}
+
+/// Gives `function`, of a card put in while the machine runs, to its
+/// driver. Only NVMe controllers have one that takes a device after the
+/// machine started; returns whether it did.
+pub fn bind_added(function: &Function) -> bool {
+    if function.class() != radix_nvme::PCI_CLASS {
+        return false;
+    }
+    let mut count = 0;
+    nvme::bind(function, &mut count);
+    count > 0
+}
+
+/// Whether the function at `address` can be set up again after a reset:
+/// its driver is an NVMe controller's, or it has none.
+pub fn revives(address: Address) -> bool {
+    driver_of(address).is_none_or(|driver| driver == nvme::DRIVER)
+}
+
+/// Why the function at `address` cannot be let go of now, if it cannot.
+pub fn keeps(address: Address) -> Option<Kept> {
+    match driver_of(address)? {
+        nvme::DRIVER => nvme::disk_in_use(address).map(Kept::InUse),
+        driver => Some(Kept::Driver(driver)),
+    }
+}
+
+/// Has the driver of the function at `address` let go of it, so that its
+/// card can be taken out.
+///
+/// # Errors
+///
+/// Why it is kept; nothing has changed then.
+pub fn let_go(address: Address) -> Result<(), Kept> {
+    match driver_of(address) {
+        None => Ok(()),
+        Some(nvme::DRIVER) => nvme::let_go(address),
+        Some(driver) => Err(Kept::Driver(driver)),
+    }
+}
+
+/// The function at `address` is gone: its driver gives up on it.
+pub fn give_up(address: Address) {
+    if driver_of(address) == Some(nvme::DRIVER) {
+        nvme::give_up(address);
+    }
+}
+
+/// Has the driver of `function` set it up again after a reset, once its
+/// configuration is written back; returns whether it runs.
+pub fn revive(function: &Function) -> bool {
+    match driver_of(function.address()) {
+        None => true,
+        Some(nvme::DRIVER) => nvme::revive(function),
+        Some(_) => false,
     }
 }
 
@@ -203,7 +305,7 @@ pub fn pci_functions(mut f: impl FnMut(&PciFunction)) {
 /// out.
 pub fn set_driver(address: Address, driver: &'static str) {
     let mut functions = FUNCTIONS.lock();
-    let mut found = functions.0.iter_mut().map_while(Option::as_mut);
+    let mut found = functions.0.iter_mut().flatten();
     if let Some(function) = found.find(|function| function.address == address) {
         function.driver = Some(driver);
     }
@@ -438,6 +540,7 @@ pub fn init() {
         log_roots(number, first_bus, &on_root);
     }
     crate::usb::bind_found();
+    ahci::start();
     let plural = |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
     let mut on_ide = TextBuf::<64>::new();
     if ide > 0 {
@@ -520,9 +623,11 @@ fn describe(function: &Function, numa_root: (u16, u8)) {
     let (class, subclass, interface) = function.class();
     let full = {
         let mut found = FUNCTIONS.lock();
+        // The first place free: the end, or one a card left.
         let count = found.1;
-        if count < MAX_FUNCTIONS {
-            found.0[count] = Some(PciFunction {
+        let place = found.0[..count].iter().position(Option::is_none).unwrap_or(count);
+        if place < MAX_FUNCTIONS {
+            found.0[place] = Some(PciFunction {
                 address: function.address(),
                 vendor: function.vendor_id(),
                 device: function.device_id(),
@@ -533,9 +638,9 @@ fn describe(function: &Function, numa_root: (u16, u8)) {
                 driver: None,
                 config: function.config().clone(),
             });
-            found.1 += 1;
+            found.1 = count.max(place + 1);
         }
-        count >= MAX_FUNCTIONS
+        place >= MAX_FUNCTIONS
     };
     if full && !FULL_WARNED.swap(true, Ordering::Relaxed) {
         warn!("PCI: more than {MAX_FUNCTIONS} functions; the ones after these are not listed");
@@ -902,6 +1007,13 @@ fn in_use_now(name: &str) -> Option<bool> {
         used |= super::uses_now(device)? != 0;
     }
     Some(used)
+}
+
+/// Empties the write cache of the disk `name`, which is let go of next.
+fn flush(name: &str) {
+    if let Some(Err(err)) = devices_of(name).first().map(|device| device.flush()) {
+        warn!("Disk: {name}: its write cache could not be emptied: {err}");
+    }
 }
 
 /// The devices of the disk `name`: it, its partitions, and the BitLocker
@@ -1588,6 +1700,19 @@ fn health(device: &DeviceRef, argument: u64) -> Result<(), Status> {
 
 const _: () = assert!(request::SELF_TEST_SIZE == 16 + 512);
 
+/// What SELF_TEST writes before a disk's log: its kind of record, whether
+/// a test runs and how much of it is left in percent, and the minutes a
+/// short and an extended one take.
+fn self_test_head(kind: u32, running: bool, percent_left: u8, minutes: (u16, u16)) -> [u8; 16] {
+    let mut head = [0u8; 16];
+    head[..4].copy_from_slice(&kind.to_le_bytes());
+    head[4] = u8::from(running);
+    head[5] = percent_left;
+    head[6..8].copy_from_slice(&minutes.0.to_le_bytes());
+    head[8..10].copy_from_slice(&minutes.1.to_le_bytes());
+    head
+}
+
 /// SELF_TEST: starts or aborts `device`'s self-test as the caller's
 /// `argument` asks, if it may write (`may_write`), and writes back over
 /// it how the test goes and the disk's log of its tests.
@@ -1613,12 +1738,7 @@ fn self_test(device: &DeviceRef, argument: u64, may_write: bool) -> Result<(), S
         Health::Scsi => request::HEALTH_SCSI,
         Health::Ata | Health::AtaOff | Health::Asleep => request::HEALTH_ATA,
     };
-    let mut head = [0u8; 16];
-    head[..4].copy_from_slice(&kind.to_le_bytes());
-    head[4] = u8::from(state.running);
-    head[5] = state.percent_left;
-    head[6..8].copy_from_slice(&state.minutes.0.to_le_bytes());
-    head[8..10].copy_from_slice(&state.minutes.1.to_le_bytes());
+    let head = self_test_head(kind, state.running, state.percent_left, state.minutes);
     let log = argument.checked_add(head.len() as u64);
     let copied = log.is_some_and(|log| {
         <Arch as UserMode>::copy_to_user(argument, &head)

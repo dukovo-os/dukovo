@@ -51,6 +51,7 @@ impl Sim {
                 buffer.copy_from_slice(&header[..buffer.len()]);
                 Ok(buffer.len())
             }
+            query => panic!("the health record does not take {query:?}"),
         }
     }
 
@@ -87,7 +88,7 @@ fn the_commands_are_the_bytes_a_disk_takes() {
         [op::READ_DEFECT_DATA_10, 0, 0x0c, 0, 0, 0, 0, 0, 4, 0]
     );
     for feature in [SMART_READ_DATA, SMART_READ_THRESHOLDS] {
-        let cdb = Cdb::smart_read(feature);
+        let cdb = Cdb::smart(feature, 0);
         assert_eq!(
             cdb.bytes(),
             [0x85, 0x08, 0x0e, 0, feature, 0, 1, 0, 0, 0, 0x4f, 0, 0xc2, 0, 0xb0, 0]

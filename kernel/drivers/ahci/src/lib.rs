@@ -27,6 +27,10 @@
 //!   (ATAPI) in ATA packets, one at a time (ADR 0431); a disc's reads go
 //!   out without waiting ([`Port::send_packet`]), and the interrupt looks
 //!   for their end ([`Port::packet_ended`], ADR 0434).
+//! - Disks come and go while the machine runs: a port with none on it
+//!   tells when one is plugged in ([`Hba::watch`], [`Hba::bring_up`]), and
+//!   [`Port::let_go`] ends a disk's use. A controller may also have lights
+//!   at its drive bays ([`Hba::locate`], ADR 0673).
 //! - [`ata`] builds the commands and reads what a disk says of itself.
 //!
 //! The crate is a compartment: it has no `unsafe` code, and reaches the
@@ -70,6 +74,10 @@ mod hba {
     pub const PI: usize = 0x0c;
     /// Version.
     pub const VS: usize = 0x10;
+    /// Where the enclosure management messages go (12.1).
+    pub const EM_LOC: usize = 0x1c;
+    /// Enclosure management control.
+    pub const EM_CTL: usize = 0x20;
     /// More capabilities.
     pub const CAP2: usize = 0x24;
     /// BIOS/OS handoff control and status.
@@ -87,6 +95,8 @@ mod hba {
     pub const CAP_SALP: u32 = 1 << 26;
     /// CAP: command list override (clears a stuck busy bit).
     pub const CAP_SCLO: u32 = 1 << 24;
+    /// CAP: enclosure management, the lights of the drive bays.
+    pub const CAP_EMS: u32 = 1 << 6;
     /// CAP: the controller has only AHCI mode.
     pub const CAP_SAM: u32 = 1 << 18;
     /// CAP: links can rest in Slumber.
@@ -100,6 +110,11 @@ mod hba {
     pub const GHC_IE: u32 = 1 << 1;
     /// GHC: reset the controller.
     pub const GHC_HR: u32 = 1 << 0;
+
+    /// EM_CTL: send the message, until the controller clears it.
+    pub const EM_CTL_TM: u32 = 1 << 8;
+    /// EM_CTL: the controller takes LED messages.
+    pub const EM_CTL_LED: u32 = 1 << 16;
 
     /// CAP2: BIOS/OS handoff.
     pub const CAP2_BOH: u32 = 1 << 0;
@@ -162,7 +177,7 @@ impl fmt::Display for Error {
 /// Why a port has no disk the driver runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Absent {
-    /// Nothing is plugged in, or the link did not come up.
+    /// The link did not come up.
     NoLink,
     /// The disk stayed busy.
     NotReady,
@@ -207,6 +222,14 @@ impl fmt::Display for Absent {
 
 /// A port's interrupt enable register, from its base.
 const PORT_IE: usize = 0x14;
+
+/// An enclosure management message of the LED type (12.2.1): its header,
+/// which says that four bytes follow, and in those, above the port's
+/// number, the light that shows where a bay is, turned on.
+const LED_HEADER: u32 = 4 << 8;
+const LED_LOCATE: u32 = 1 << (16 + 3);
+/// How long the controller may take to send a message.
+const MESSAGE_US: u32 = 10_000;
 
 /// An AHCI controller, taken over from the firmware and reset.
 pub struct Hba {
@@ -393,6 +416,89 @@ impl Hba {
         }
     }
 
+    /// Sets up the device on port `index`, as [`Hba::probe`] does every
+    /// port's: one plugged in while the machine runs, or that was let go of
+    /// before. `Ok(None)` when none is there. No [`Port`] may drive the
+    /// port.
+    ///
+    /// # Errors
+    ///
+    /// Why the device is not used.
+    pub fn bring_up(
+        &self,
+        index: usize,
+        alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+        delay: &mut dyn FnMut(u32),
+    ) -> Result<Option<Port>, Absent> {
+        let Some(regs) = self.port_regs(index) else { return Ok(None) };
+        let mut port = Port::prepare(regs, self.cap, alloc, delay)?;
+        port.begin_link_reset();
+        delay(port::COMRESET_US);
+        port.end_link_reset();
+        let mut port = Some(port);
+        let only = core::slice::from_ref(&port);
+        let mut links = port::Links::new(only);
+        links.settle(only, delay);
+        if !links.up(0) {
+            return if links.present(0) { Err(Absent::NoLink) } else { Ok(None) };
+        }
+        if let Some(port) = &mut port {
+            port.start(delay)?;
+        }
+        Ok(port)
+    }
+
+    /// Has port `index`, which no [`Port`] drives, raise an interrupt when
+    /// a device is plugged in or pulled out, until [`Hba::quiet`] turns it
+    /// off.
+    pub fn watch(&self, index: usize) {
+        if let Some(regs) = self.port_regs(index) {
+            port::watch(&regs);
+        }
+    }
+
+    /// Whether a watched port `index` has news, for a controller that
+    /// raises no interrupt.
+    pub fn has_changed(&self, index: usize) -> bool {
+        self.port_regs(index).is_some_and(|regs| port::has_changed(&regs))
+    }
+
+    /// Whether a device shows on port `index`.
+    pub fn is_present(&self, index: usize) -> bool {
+        self.port_regs(index).is_some_and(|regs| port::is_present(&regs))
+    }
+
+    /// Whether the controller has lights at its drive bays that show where
+    /// one is ([`Hba::locate`]).
+    pub fn has_lights(&self) -> bool {
+        self.cap & hba::CAP_EMS != 0
+            && self.regs.read32(hba::EM_CTL) & hba::EM_CTL_LED != 0
+            && self.message_at().is_some()
+    }
+
+    /// Where its messages are written: their offset in its registers.
+    fn message_at(&self) -> Option<usize> {
+        let location = self.regs.read32(hba::EM_LOC);
+        let at = 4 * (location >> 16) as usize;
+        let size = 4 * (location & 0xffff) as usize;
+        (at != 0 && size >= 8 && at + 8 <= self.regs.len()).then_some(at)
+    }
+
+    /// Has the light at the bay of port `index` show where it is, or no
+    /// longer. False when the controller does not take the message. One
+    /// at a time.
+    pub fn locate(&self, index: usize, on: bool, delay: &mut dyn FnMut(u32)) -> bool {
+        let Some(at) = self.message_at().filter(|_| index < 32) else { return false };
+        let sent = || self.regs.read32(hba::EM_CTL) & hba::EM_CTL_TM == 0;
+        if !wait_for(delay, MESSAGE_US, POLL_US, sent) {
+            return false;
+        }
+        self.regs.write32(at, LED_HEADER);
+        self.regs.write32(at + 4, index as u32 | if on { LED_LOCATE } else { 0 });
+        self.regs.write32(hba::EM_CTL, self.regs.read32(hba::EM_CTL) | hba::EM_CTL_TM);
+        wait_for(delay, MESSAGE_US, POLL_US, sent)
+    }
+
     /// Turns the controller's interrupt on: one for all ports, an MSI.
     pub fn enable_interrupts(&self) {
         let ghc = self.regs.read32(hba::GHC);
@@ -418,10 +524,11 @@ impl Hba {
         self.regs.write32(hba::IS, ports);
     }
 
-    /// Turns off the interrupt of port `index`, whose optical drive's
-    /// thread the interrupt handler then wakes: the port's status stays
-    /// for the thread to read, and the port raises no interrupt until
-    /// the thread's next command turns it on again.
+    /// Turns off the interrupt of port `index`, whose thread the interrupt
+    /// handler then wakes: the port's status stays for the thread to read,
+    /// and the port raises no interrupt until the thread turns it on again,
+    /// an optical drive's with its next command, and that of a port with
+    /// nothing on it with [`Hba::watch`].
     pub fn quiet(&self, index: usize) {
         if let Some(regs) = self.port_regs(index) {
             regs.write32(PORT_IE, 0);

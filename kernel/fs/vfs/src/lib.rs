@@ -107,6 +107,8 @@ pub enum Error {
     InUse,
     /// The disk failed to read or write.
     Io,
+    /// The device did not answer in time. POSIX's ETIMEDOUT.
+    TimedOut,
     /// The filesystem's structures on the disk are damaged.
     Corrupt,
     /// The file would grow past the largest size the filesystem allows.
@@ -194,6 +196,7 @@ impl fmt::Display for Error {
             Error::InvalidArgument => "invalid argument",
             Error::Denied => "permission denied",
             Error::NotPermitted => "operation not permitted",
+            Error::TimedOut => "the device did not answer",
             Error::NoAttribute => "no such attribute",
             Error::OutOfRange => "out of range",
             Error::Interrupted => "interrupted",

@@ -48,7 +48,7 @@ pub(crate) mod check;
 mod cpu;
 mod devices;
 mod disks;
-mod drivetest;
+pub(crate) mod drivetest;
 pub(crate) mod errors;
 mod firmware;
 mod history;

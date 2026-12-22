@@ -15,7 +15,9 @@ import { h } from '../dom.js';
  * - `{separator: true}`;
  * - `{label, href}`: a link;
  * - `{label, onSelect}`: a command;
- * - `{label, radio: true, checked, onSelect}`: one of a group.
+ * - `{label, radio: true, checked, onSelect}`: one of a group;
+ * - `{label, off}`: a command that cannot be chosen now, with `off`, the
+ *   words that say why, under its label.
  */
 function itemElements(items, close) {
   return items.map((item) => {
@@ -23,15 +25,18 @@ function itemElements(items, close) {
     if (item.heading) return h('div', { class: 'menu-head', role: 'presentation' }, item.heading);
     const role = item.radio ? 'menuitemradio' : 'menuitem';
     const attributes = {
-      role, tabindex: '-1', class: 'menu-item', 'aria-checked': item.radio ? String(Boolean(item.checked)) : null,
+      role, tabindex: '-1', class: 'menu-item', 'aria-checked': item.radio ? String(Boolean(item.checked)) : null, 'aria-disabled': item.off ? 'true' : null,
     };
-    const body = [item.radio && h('span', { class: 'menu-mark', 'aria-hidden': 'true' }, item.checked ? '●' : ''), item.label];
+    const body = [item.radio && h('span', { class: 'menu-mark', 'aria-hidden': 'true' }, item.checked ? '●' : ''),
+      item.off ? h('span', {}, item.label, h('br'), h('small', { class: 'muted' }, item.off)) : item.label];
     const element = item.href
       ? h('a', { ...attributes, href: item.href }, ...body)
       : h('button', { ...attributes, type: 'button' }, ...body);
     // Focus goes back to the button first, so that a dialog that the item
     // opens, or the next page, finds the button as what had focus.
     element.addEventListener('click', () => {
+      // An item that is off stays in the menu, so that its reason can be read.
+      if (item.off) return;
       close();
       item.onSelect?.();
     });

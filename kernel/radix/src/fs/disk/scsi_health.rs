@@ -69,13 +69,23 @@ pub fn health<C: Controller>(disk: &Disk<C>, page: &mut Page, ata: bool) -> Resu
 /// The INQUIRY vendor of a SATA disk behind a SCSI layer.
 pub const ATA_VENDOR: &str = "ATA";
 
-/// The command that asks `query` for as many bytes as the request's
-/// buffers hold (`data`: physical address, length), for a lane to send.
-pub fn query_cdb(query: Query, data: &[(u64, u32)]) -> Cdb {
+/// The command that asks the disk about itself as `op` says, for a lane to
+/// send: a query, for as many bytes as the request's buffers hold (`data`:
+/// physical address, length), or a SMART command to a SATA disk behind the
+/// SCSI layer. `None` for any other operation.
+pub fn question(op: Op, data: &[(u64, u32)]) -> Option<Cdb> {
     let length = data.iter().map(|&(_, len)| len).sum::<u32>();
-    let length = u16::try_from(length).unwrap_or(u16::MAX);
-    match query {
-        Query::LogSense(page) => Cdb::log_sense(page, length),
-        Query::GrownDefects => Cdb::read_defect_data_10(length),
+    match op {
+        Op::Query(query) => Some(query.cdb(u16::try_from(length).unwrap_or(u16::MAX))),
+        Op::Smart(feature, low) => Some(Cdb::smart(feature, low)),
+        _ => None,
     }
+}
+
+/// Whether a disk may refuse `op`, or answer it short, and it is no error:
+/// it asks the disk about itself, and the answer, or the zeros in its
+/// place, say what came. One with no data starts or ends a self-test, and
+/// a refusal of it is an error.
+pub fn may_refuse(op: Op, data: &[(u64, u32)]) -> bool {
+    matches!(op, Op::Query(_) | Op::Smart(..)) && !data.is_empty()
 }

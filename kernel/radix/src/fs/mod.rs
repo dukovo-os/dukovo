@@ -1496,6 +1496,7 @@ pub fn status(err: Error) -> Status {
         }
         Error::NotConnected => return Kernel::NotConnected.status(0),
         Error::NotPermitted => return Kernel::NotPermitted.status(0),
+        Error::TimedOut => return Kernel::TimedOut.status(0),
         // What a node does not do is an argument it does not take.
         Error::NotSupported => return Kernel::InvalidArgument.status(0),
         Error::NoMemory => return Kernel::NoMemory.status(0),

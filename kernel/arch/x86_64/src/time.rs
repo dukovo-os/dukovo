@@ -467,8 +467,9 @@ fn program(at_ns: u64) {
     // Both round up: a timer that fires before `now_ns` reads `at_ns`
     // finds nothing due and is armed again at once.
     if DEADLINE_MODE.load(Ordering::Relaxed) {
-        let ticks = clock::first_tick_at(at_ns, NS_PER_TICK.load(Ordering::Relaxed));
-        apic::timer_arm_deadline(TSC_START.load(Ordering::Relaxed).wrapping_add(ticks));
+        let start = TSC_START.load(Ordering::Relaxed);
+        let scale = NS_PER_TICK.load(Ordering::Relaxed);
+        apic::timer_arm_deadline(clock::counter_at(start, at_ns, scale));
     } else {
         apic::timer_arm(apic_count(at_ns.saturating_sub(now_ns()).max(1_000)));
     }

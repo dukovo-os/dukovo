@@ -841,11 +841,13 @@ impl Source {
 
 /// Whether `text` is one of the kernel's lines of a PCIe error (ADR
 /// 0663): `PCIe: ` and then a function's address (`0000:3b:00.0 (8086:1572)
-/// corrected error: ...`, `0000:3a:00.0 contained an error below it ...`)
-/// or a count of errors left out (`4 more errors of 0000:3b:00.0 ...`),
-/// and not the lines that say how the errors are read.
+/// corrected error: ...`, `0000:3a:00.0 contained an error below it ...`),
+/// the link that was reset after one (`the link of 0000:3a:00.0 was reset
+/// ...`) or a count of errors left out (`4 more errors of 0000:3b:00.0
+/// ...`), and not the lines that say how the errors are read.
 fn is_pcie_error(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("PCIe: ") else { return false };
+    let rest = rest.strip_prefix("the link of ").unwrap_or(rest);
     let word = rest.split(' ').next().unwrap_or("");
     let is_address = || {
         let mut parts = word.split([':', '.']);
@@ -1646,6 +1648,8 @@ mod tests {
             "Machine check: the storm of corrected errors is over",
             "PCIe: 0000:3b:00.0 (15b3:1015) corrected error: receiver error; via 0000:3a:00.0",
             "PCIe: 0000:3a:00.0 contained an error below it (fatal, from 0000:3b:00.0): link down",
+            "PCIe: the link of 0000:3a:00.0 was reset after the fatal error, and what is behind it \
+             runs again",
             "PCIe: 12 more errors of 0000:3b:00.0 in 64 minutes were left out of the log",
         ] {
             assert!(choice.wants(&kernel(text)), "{text}");
@@ -1653,7 +1657,7 @@ mod tests {
         for text in [
             "Machine check: 22 banks on each CPU, read at boot and every 300 s",
             "Machine check: off (the CPU has no machine-check architecture, or `mce=off`)",
-            "PCIe: no memory to watch the root ports; their errors are not read",
+            "PCIe: no memory to watch the ports; their errors are not read",
             "PCIe: could not start the thread `pcie-aer`: 12; PCIe errors are not read",
             "PCIe: 0000:3b:00 no function",
             "PCIe: 12 errors",
@@ -1756,14 +1760,14 @@ mod tests {
     }
 
     /// The kernel's files that log hardware errors, under kernel/radix/src.
-    const KERNEL_ERROR_FILES: [&str; 5] =
-        ["apei.rs", "mce.rs", "pcie/aer.rs", "pcie/dpc.rs", "pcie/mod.rs"];
+    const KERNEL_ERROR_FILES: [&str; 6] =
+        ["apei.rs", "mce.rs", "pcie/aer.rs", "pcie/dpc.rs", "pcie/mod.rs", "pcie/recover.rs"];
 
     /// Their lines that start as a hardware error's do but say how the
     /// errors are read, not of one. Every other line of theirs that
     /// starts so is the source `hardware`'s: a new line is one or the
     /// other, and this test says which.
-    const QUIET_KERNEL_LINES: [&str; 11] = [
+    const QUIET_KERNEL_LINES: [&str; 12] = [
         "Machine check: off (the CPU has no machine-check architecture, or `mce=off`)",
         "Machine check: `mce-poll` takes 1 to 86400 seconds; using {DEFAULT_SECONDS}",
         "Machine check: {banks} banks{kind} on each CPU, read at boot and every {seconds} s, and \
@@ -1771,11 +1775,12 @@ mod tests {
         "Machine check: {banks} banks{kind} on each CPU, read at boot and every {seconds} s",
         "Machine check: could not start the thread that reads the banks: {err}",
         "Machine check: the firmware handles the errors of banks {mask:#x} first",
-        "PCIe: no memory to watch the root ports; their errors are not read",
+        "PCIe: no memory to watch the ports; their errors are not read",
         "PCIe: the kernel handles PCIe errors, but no root port reports them",
         "PCIe: could not start the thread `pcie-aer`: {err}; PCIe errors are not read",
         "PCIe: AER watches {roots} root port{}, {contained} with DPC, and {functions} function{} \
          below {}",
-        "PCIe: no memory to list the PCIe functions; their errors are not watched",
+        "PCIe: no memory to list the PCIe functions",
+        "PCIe: no memory to keep {}; its errors are not watched",
     ];
 }

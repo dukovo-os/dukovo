@@ -52,6 +52,11 @@ profiles choose otherwise (ADR 1185).
 
 A setting can be changed at any time, and each goes back to what the
 kernel started with.
+A disk or a card that comes while the machine runs (ADRs 0672 and 0673)
+does as the settings say from its start, and a slot's link has nothing
+that the firmware chose left over from the card before. A SATA port that
+says disks come and go there keeps its link awake, as only such a link
+tells of the next disk.
 
 ## Alternatives
 

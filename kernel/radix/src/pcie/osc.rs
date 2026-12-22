@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Who handles each host bridge's PCIe errors: the kernel, if the
-//! bridge's `_OSC` gives it AER, else the firmware (ADR 0663).
+//! Who handles each host bridge's PCIe errors, and the cards that come and
+//! go in its slots: the kernel, if the bridge's `_OSC` gives it AER and
+//! hot-plug, else the firmware (ADR 0663, ADR 0672).
 //!
 //! The PCI Firmware specification (3.3, 4.5) has the kernel say what it
 //! supports and ask for the features it wants to drive: first as a query,
 //! which changes nothing, then for real, for what the query offered. The
 //! kernel asks for AER, the PCIe capability (which AER's device control
-//! writes and the links' power states need, [`super::link`]) and DPC;
-//! native hot-plug waits for step 10, and PME and
-//! LTR for the power work that drives them. Whether the firmware keeps
+//! writes, a slot's registers and the links' power states need,
+//! [`super::link`]), DPC and native hot-plug; PME and LTR wait for the power
+//! work that drives them. Whether the firmware keeps
 //! AER is the bridge's `_OSC`'s answer alone, as in Linux since 5.8: a
 //! bridge with no `_OSC` keeps it, and its errors arrive as the
 //! firmware's error records ([`crate::apei`]).
@@ -19,7 +20,7 @@ use core::fmt::Display;
 
 use radix_hw::pcie::osc::{self, Granted};
 
-pub use radix_hw::pcie::osc::{AER, CAPABILITY, DPC};
+pub use radix_hw::pcie::osc::{AER, CAPABILITY, DPC, HOTPLUG};
 use radix_klog::{info, warn};
 use radix_sync::SpinLock;
 use radix_uacpi::Node;
@@ -43,8 +44,8 @@ struct Grant {
 static GRANTS: SpinLock<[Option<Grant>; MAX_BRIDGES]> = SpinLock::new([None; MAX_BRIDGES]);
 
 /// Asks host bridge `bridge` (named `name`, root of `buses` in `segment`)
-/// for control of AER, the PCIe capability and DPC, records what it
-/// gives, and logs it. From a thread that may sleep, once uACPI runs.
+/// for control of AER, the PCIe capability, DPC and hot-plug, records
+/// what it gives, and logs it. From a thread that may sleep, once uACPI runs.
 pub fn negotiate(bridge: Node, name: &dyn Display, segment: u16, buses: (u8, u8)) {
     let control = match ask(bridge) {
         Ok(control) => control,
