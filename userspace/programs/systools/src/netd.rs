@@ -79,6 +79,7 @@ use crate::util::{self, Fail};
 mod links;
 
 pub use links::BondLines;
+pub(crate) use links::bond_settings;
 
 /// The settings file, the leases' directory and the resolver's file.
 pub const SETTINGS: &str = "/system/settings/network";
@@ -2808,6 +2809,7 @@ mod tests {
             ipv6: ip::Ipv6 { given_router: v6, ..ip::Ipv6::default() },
             kind: ip::Kind::Card,
             master: None,
+            bonding: Vec::new(),
             received: [0; 4],
             sent: [0; 4],
         }

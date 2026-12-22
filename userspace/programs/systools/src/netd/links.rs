@@ -298,7 +298,7 @@ fn card_at<'a>(seen: &'a [Seen], port: &str) -> Option<&'a Seen> {
 
 /// The settings of `bond` in the kernel's numbers, with the number of its
 /// primary port.
-fn numbers(bond: &Bond, primary: u32) -> BondSettings {
+pub(crate) fn bond_settings(bond: &Bond, primary: u32) -> BondSettings {
     let mode = match bond.mode.as_str() {
         "balance-rr" => BondMode::RoundRobin,
         "balance-xor" => BondMode::Xor,
@@ -399,7 +399,7 @@ fn bring_up(bond: &Bond, now: &mut Vec<Seen>, made: &mut Made, network: &dyn Net
         primary: primary.as_ref().map_or_else(String::new, |(_, name)| name.clone()),
     };
     if now[at].bond.as_ref() != Some(&want) {
-        let settings = numbers(bond, primary.map_or(0, |(index, _)| index));
+        let settings = bond_settings(bond, primary.map_or(0, |(index, _)| index));
         if let Err(status) = network.set_bond(index, &settings) {
             refused(name, "its settings", status);
         }

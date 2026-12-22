@@ -1009,6 +1009,7 @@ mod tests {
             ipv6: Ipv6::default(),
             kind: Kind::Card,
             master: None,
+            bonding: Vec::new(),
             received: [0; 4],
             sent: [0; 4],
         }
