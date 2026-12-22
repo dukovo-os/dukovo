@@ -36,6 +36,9 @@ runs CRIU through runc. What changes:
   unmount when it goes, and its pid files. Podman makes each again here.
   Upstream keeps those of a volume, /etc/passwd, /etc/group and
   /etc/localtime, whose folders are gone, so the restore failed.
+- libpod/imported_volumes.go: an import mounts its container's volumes from
+  this storage, in which it just made and filled them. Upstream has their
+  mounts from the export's specification alone.
 - A restored container keeps the memory filesystem at /dev/shm, which the
   specification asks Hull for on Radix. Upstream takes it out, as Podman on
   Linux mounts its own there.
@@ -92,7 +95,7 @@ index 0aba5d3..d8e8cbf 100644
  	}
  
 diff --git a/libpod/container_internal_common.go b/libpod/container_internal_common.go
-index 177fc0b..940b88c 100644
+index 177fc0b..de10339 100644
 --- a/libpod/container_internal_common.go
 +++ b/libpod/container_internal_common.go
 @@ -1330,6 +1330,40 @@ func (c *Container) exportCheckpoint(options ContainerCheckpointOptions) error {
@@ -150,7 +153,17 @@ index 177fc0b..940b88c 100644
  		return nil, 0, fmt.Errorf("a complete checkpoint for this container cannot be found, cannot restore: %w", err)
  	}
  
-@@ -1934,13 +1973,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1863,6 +1902,9 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+ 				g.AddMount(newMount)
+ 			}
+ 		}
++		if err := c.mountImportedVolumes(&g); err != nil {
++			return nil, 0, err
++		}
+ 	}
+ 
+ 	// Restore /dev/shm content
+@@ -1934,13 +1976,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  		}
  	}
  
@@ -175,7 +188,7 @@ index 177fc0b..940b88c 100644
  	}
  
  	runtimeRestoreDuration, err = c.ociRuntime.CreateContainer(c, &options)
-@@ -1948,6 +1996,13 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1948,6 +1999,13 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  		return nil, 0, err
  	}
  
@@ -189,6 +202,107 @@ index 177fc0b..940b88c 100644
  	criuStatistics, err = func() (*define.CRIUCheckpointRestoreStatistics, error) {
  		if !options.PrintStats {
  			return nil, nil
+diff --git a/libpod/imported_volumes.go b/libpod/imported_volumes.go
+new file mode 100644
+index 0000000..d0aaa78
+--- /dev/null
++++ b/libpod/imported_volumes.go
+@@ -0,0 +1,63 @@
++//go:build !remote && (linux || freebsd || radix)
++
++package libpod
++
++import (
++	"fmt"
++	"slices"
++	"strings"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/opencontainers/runtime-tools/generate"
++	"go.podman.io/podman/v6/libpod/define"
++)
++
++// mountImportedVolumes gives an imported container its named volumes, which
++// are in this storage by now. The specification that it comes with has no
++// mounts of them: their sources were folders of the storage that it was
++// exported from (pkg/checkpoint/places.go).
++func (c *Container) mountImportedVolumes(g *generate.Generator) error {
++	for _, named := range c.config.NamedVolumes {
++		volume, err := c.runtime.GetVolume(named.Name)
++		if err != nil {
++			return fmt.Errorf("retrieving volume %s of imported container %s: %w", named.Name, c.ID(), err)
++		}
++		source, err := volume.MountPoint()
++		if err != nil {
++			return err
++		}
++		mount, err := importedVolumeMount(named, source)
++		if err != nil {
++			return err
++		}
++		g.AddMount(mount)
++	}
++	// As at a start: no place covers one beneath it.
++	mounts := sortMounts(g.Mounts())
++	g.ClearMounts()
++	for _, mount := range mounts {
++		g.AddMount(mount)
++	}
++	return nil
++}
++
++// importedVolumeMount is the mount of the volume named from source, its
++// folder, with the options that generateSpec leaves for the runtime. The
++// folder takes its files and their owners from the archive, so nothing is
++// copied or given to another owner.
++func importedVolumeMount(named *ContainerNamedVolume, source string) (spec.Mount, error) {
++	if named.SubPath != "" {
++		return spec.Mount{}, fmt.Errorf("cannot import volume %s, of which the container has the folder %s alone: %w", named.Name, named.SubPath, define.ErrInvalidArg)
++	}
++	mount := spec.Mount{Type: define.TypeBind, Source: source, Destination: named.Dest}
++	for _, option := range named.Options {
++		switch {
++		case option == "O" || isIdmapOption(option) || strings.HasPrefix(option, "subpath="):
++			return spec.Mount{}, fmt.Errorf("cannot import volume %s with the option %s: %w", named.Name, option, define.ErrInvalidArg)
++		case slices.Contains([]string{"U", "Z", "copy", "nocopy", "z"}, option):
++		default:
++			mount.Options = append(mount.Options, option)
++		}
++	}
++	return mount, nil
++}
+diff --git a/libpod/imported_volumes_test.go b/libpod/imported_volumes_test.go
+new file mode 100644
+index 0000000..56a4ad3
+--- /dev/null
++++ b/libpod/imported_volumes_test.go
+@@ -0,0 +1,26 @@
++//go:build !remote && (linux || freebsd || radix)
++
++package libpod
++
++import (
++	"testing"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/stretchr/testify/assert"
++	"go.podman.io/podman/v6/libpod/define"
++)
++
++func TestImportedVolumeMount(t *testing.T) {
++	named := &ContainerNamedVolume{Name: "data", Dest: "/data", Options: []string{"ro", "Z", "U", "nocopy", "rbind"}}
++	mount, err := importedVolumeMount(named, "/volumes/data/_data")
++	assert.NoError(t, err)
++	assert.Equal(t, spec.Mount{Type: "bind", Source: "/volumes/data/_data", Destination: "/data", Options: []string{"ro", "rbind"}}, mount)
++
++	for _, option := range []string{"O", "idmap", "idmap=uids=0-1-10", "subpath=web"} {
++		named.Options = []string{"rbind", option}
++		_, err := importedVolumeMount(named, "/volumes/data/_data")
++		assert.ErrorIs(t, err, define.ErrInvalidArg, option)
++	}
++	_, err = importedVolumeMount(&ContainerNamedVolume{Name: "data", Dest: "/data", SubPath: "web"}, "/volumes/data/_data")
++	assert.ErrorIs(t, err, define.ErrInvalidArg)
++}
 diff --git a/libpod/oci_conmon_common.go b/libpod/oci_conmon_common.go
 index 732b46f..ce7b303 100644
 --- a/libpod/oci_conmon_common.go

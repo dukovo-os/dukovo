@@ -39,7 +39,7 @@ const ROOT_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-cli",
-    about: "containers lists, inspects, measures, logs, follows, starts, stops, pauses, renames and removes a person's containers and, through elevate, root's, with JSON answers, changed false for a change that changes nothing, CTR IDs on errors, environment values left out of inspect, secrets from standard input byte for byte and none left by a failed run, checkpoints to and from the caller's checkpoints folder, a folder of another owner and crafted archives refused, a secret kept while a restored copy has it, a root bind swapped for a link refused at the next start, a root container and its volume through a checkpoint file, and a service that service add --container writes, service starts and service remove takes away (ADRs 1152 and 1156)",
+    about: "containers lists, inspects, measures, logs, follows, starts, stops, pauses, renames and removes a person's containers and, through elevate, root's, with JSON answers, changed false for a change that changes nothing, CTR IDs on errors, environment values left out of inspect, secrets from standard input byte for byte and none left by a failed run, checkpoints to and from the caller's checkpoints folder, a folder of another owner and crafted archives refused, a secret kept while a restored copy has it, a root bind swapped for a link refused at the next start, a person's and a root container, each with a volume, through a checkpoint file, and a service that service add --container writes, service starts and service remove takes away (ADRs 1152 and 1156)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -157,6 +157,52 @@ store() {
 	holds $p-removed $p-gone "all(.name != \"$n\")"
 	run $p-missing $e containers inspect $n --json
 	refuses $p-missing-refused CTR-103
+}
+# round PREFIX ELEVATE FOLDER: a container with a port, a folder, a volume,
+# limits, a health check and a restart policy goes through a checkpoint file
+# in FOLDER, which has the volume's files and their owners and is refused
+# while the volume is there.
+round() {
+	p=$1-round
+	e=$2
+	seconds=300
+	rm -rf "$HOME/bound"
+	mkdir "$HOME/bound"
+	echo page > "$HOME/bound/page"
+	spec="{\"image\": \"$alpine\", \"name\": \"full\", \"command\": [\"sh\", \"-c\", \"trap exit TERM; while :; do sleep 1; done\"], \"ports\": [{\"host\": 8084, \"container\": 80, \"protocol\": \"tcp\"}], \"folders\": [{\"source\": \"$HOME/bound\", \"target\": \"/data\", \"read_only\": true}, {\"volume\": \"fullvol\", \"target\": \"/vol\"}], \"restart\": \"always\", \"cpus\": 1.5, \"memory\": 268435456, \"processes\": 100, \"health\": {\"command\": [\"true\"], \"every\": 30}}"
+	ask $p-run $e containers run --spec "$spec" --json
+	did $p-run
+	run $p-write $e podman exec full sh -c 'echo kept > /vol/file && chown 5:6 /vol/file'
+	exits $p-write 0
+	ask $p-file $e containers checkpoint full --to-file --json
+	exits $p-file 0
+	file=$(jq -r .file "$out/$p-file.json")
+	matches $p-name "^$3/full-[0-9]{8}-[0-9]{6}\.tar\.gz\$" "$file"
+	ask $p-remove $e containers remove full --force --json
+	did $p-remove
+	run $p-taken $e containers restore --from-file "$file" --json
+	refuses $p-taken-refused CTR-106
+	ask $p-volume $e containers volume remove fullvol --json
+	did $p-volume
+	ask $p-restore $e containers restore --from-file "$file" --json
+	did $p-restore
+	run $p-read $e podman exec full sh -c 'cat /vol/file /data/page; stat -c %u:%g /vol/file'
+	check $p-volume-kept '^kept$' "$out/$p-read.out"
+	check $p-owner-kept '^5:6$' "$out/$p-read.out"
+	check $p-folder '^page$' "$out/$p-read.out"
+	ask $p-list $e containers list --json
+	holds $p-port $p-list 'any(.name == "full" and .state == "running" and (.ports | any(.host == 8084 and .container == 80)))'
+	run $p-restart $e podman restart -t 2 full
+	exits $p-restart 0
+	run $p-again $e podman exec full cat /vol/file
+	check $p-volume-stays '^kept$' "$out/$p-again.out"
+	run $p-clean $e podman rm -f -t 2 full
+	exits $p-clean 0
+	run $p-volume-gone $e podman volume rm fullvol
+	exits $p-volume-gone 0
+	run $p-file-gone $e rm "$file"
+	exits $p-file-gone 0
+	rm -rf "$HOME/bound"
 }
 "#;
 
@@ -371,6 +417,8 @@ run ck-secrets podman secret ls --format '{{.Name}}'
 lacks ck-secret-gone '^cck-KEEP$' "$out/ck-secrets.out"
 run craft-clean podman secret rm other
 exits craft-clean 0
+
+round own '' "$HOME/checkpoints"
 "#;
 
 /// The steps on root's store and on a service's, as alice through elevate,
@@ -406,39 +454,7 @@ run bind-clean elevate podman rm -f -t 2 rootbind
 exits bind-clean 0
 rm -rf "$HOME/bound" "$HOME/bound.real"
 
-# A root container with a port, a folder, a volume, limits, a health check and
-# a restart policy goes through a checkpoint file, which has the volume's
-# content and is refused while the volume is there.
-seconds=300
-mkdir "$HOME/bound"
-echo page > "$HOME/bound/page"
-spec="{\"image\": \"$alpine\", \"name\": \"full\", \"command\": [\"sh\", \"-c\", \"trap exit TERM; while :; do sleep 1; done\"], \"ports\": [{\"host\": 8084, \"container\": 80, \"protocol\": \"tcp\"}], \"folders\": [{\"source\": \"$HOME/bound\", \"target\": \"/data\", \"read_only\": true}, {\"volume\": \"fullvol\", \"target\": \"/vol\"}], \"restart\": \"always\", \"cpus\": 1.5, \"memory\": 268435456, \"processes\": 100, \"health\": {\"command\": [\"true\"], \"every\": 30}}"
-ask full-run elevate containers run --spec "$spec" --json
-did full-run
-run full-write elevate podman exec full sh -c 'echo kept > /vol/file'
-exits full-write 0
-ask full-file elevate containers checkpoint full --to-file --json
-exits full-file 0
-file=$(jq -r .file "$out/full-file.json")
-matches full-name '^/shared/checkpoints/full-[0-9]{8}-[0-9]{6}\.tar\.gz$' "$file"
-ask full-remove elevate containers remove full --force --json
-did full-remove
-run full-taken elevate containers restore --from-file "$file" --json
-refuses full-taken-refused CTR-106
-ask full-volume elevate containers volume remove fullvol --json
-did full-volume
-ask full-restore elevate containers restore --from-file "$file" --json
-did full-restore
-run full-read elevate podman exec full cat /vol/file /data/page
-check full-volume-kept '^kept$' "$out/full-read.out"
-check full-folder '^page$' "$out/full-read.out"
-ask full-list elevate containers list --json
-holds full-port full-list 'any(.name == "full" and .state == "running" and (.ports | any(.host == 8084 and .container == 80)))'
-run full-clean elevate podman rm -f -t 2 full
-exits full-clean 0
-run full-file-gone elevate rm "$file"
-exits full-file-gone 0
-rm -rf "$HOME/bound"
+round root elevate /shared/checkpoints
 
 # A service of service add, whose image is in its own storage.
 file=/system/settings/spark/services/web.toml
