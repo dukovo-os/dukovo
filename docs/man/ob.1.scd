@@ -228,7 +228,7 @@ _target/userspace/_).
 	that runs Cargo on a workspace does this first; run it before Cargo
 	commands of your own, such as cargo-deny's, which CI runs after it.
 
-*app* _folder_ [*--no-open*]
+*app* _folder_ [*--no-open*] [*--released*]
 	Build the app in _folder_, one *dukui new* wrote (a Cargo package
 	and a _bundle.toml_ with the app's ID, name and an icon of the
 	system's set), for Dukovo, against the toolchain *ports* builds. The
@@ -242,6 +242,21 @@ _target/userspace/_).
 	in the desktop: _desktop sh /volumes/\*/dukui-run.sh_, typed at the
 	system's console. *dukui run* runs this command, so that an app is
 	built as the tree builds its own programs.
+
+	_bundle.toml_ has the app's *id*, *name* and *icon*, and may have
+	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has
+	them, and a table *[actions]* with the app's *description* for the
+	card that grants it, its *kinds* and the programs of it that are AI
+	clients, *client*. The rest of the manifest's *actions* is made from
+	the app's _commands_ folder and its _skills_ folder, which goes into
+	the bundle. Each rule of *dukui-commands*(5) that the app breaks is a
+	line on standard error, and an *error* stops the build.
+
+	*--released*
+		Keep the commands folder in _commands/.released_, with the app's
+		version, once the bundle is packed: what later versions are
+		compared with. Run it when the app is released, and commit the
+		folder.
 
 *wheels* [_project_]... | *--list* | *check* _file.whl_
 	Build the Python packages of _wheels/_ as wheels for Dukovo, from their
@@ -3321,7 +3336,12 @@ _recipe.toml_
 	packing does not check for their libraries (ADR 0900); and
 	*runs_with*, _your-access_ (the default, as command-line tools run)
 	or _sandbox_, for commands that run in the bundle's sandbox with what
-	its permissions give, as the desktop's games do (ADR 0950).
+	its permissions give, as the desktop's games do (ADR 0950); its
+	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has
+	them; and *[bundle.actions]*, with the *description*, *kinds* and
+	*client* that _bundle.toml_ has (see *app*), for an app whose
+	_commands_ and _skills_ folders give the *actions* of its manifest
+	(ADR 1044).
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each

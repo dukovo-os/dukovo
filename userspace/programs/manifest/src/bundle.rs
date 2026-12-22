@@ -9,15 +9,17 @@
 //! programs, commands and services, the permissions it asks for, the data
 //! it keeps, the interfaces it provides and uses, and its update feed.
 //! Version 2 adds `runtime`, which says that the bundle holds Linux
-//! programs (ADR 0625); a version 1 manifest reads as a version 2 one
-//! without it. Each is a preview until 1.0.0, when it freezes, and then
-//! only grows: a later version adds fields and never changes what one
-//! means.
+//! programs (ADR 0625), and `actions`, `short_name` and
+//! `arguments_reach_data`, what an app offers AI clients and what reaches
+//! its data (ADR 1044, [`actions`]); a version 1 manifest reads as a
+//! version 2 one without them. Each is a preview until 1.0.0, when it
+//! freezes, and then only grows: a later version adds fields and never
+//! changes what one means.
 //!
 //! The reading is strict. An unknown field is an error, but for `x-`
 //! fields, which are a vendor's own and which Dukovo ignores, and
 //! `$schema`, which editors read. The names of what later versions bring
-//! (`entries`, `actions`, `display`, `plugins`) are reserved,
+//! (`entries`, `display`, `plugins`) are reserved,
 //! and so are the permissions later releases define. A manifest for a
 //! later version is refused with a message to update Dukovo. Each error
 //! says its line and what is wrong, in plain words.
@@ -42,6 +44,7 @@ use core::marker::PhantomData;
 use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer, IgnoredAny, MapAccess, Visitor};
 
+use self::actions::{ACTIONS_VERSION, Actions, ShortName};
 use self::locate::{Step, locate};
 use self::permissions::{PERSONAL_FOLDERS, Takes};
 pub use self::version::{BUILD_MAX, compare_versions, split_build, with_build};
@@ -74,6 +77,7 @@ pub const RUNTIME_VERSION: u32 = 2;
 pub const KEYS: &[&str] = &[
     "manifest_version",
     "id",
+    "short_name",
     "name",
     "summary",
     "description",
@@ -95,8 +99,10 @@ pub const KEYS: &[&str] = &[
     "services",
     "permissions",
     "data",
+    "arguments_reach_data",
     "provides",
     "uses",
+    "actions",
     "update",
     "translations",
 ];
@@ -116,8 +122,8 @@ const REQUIRED: &[&str] = &[
 ];
 
 /// The names later manifest versions define: what the desktop's menus
-/// (`entries`, `actions`), windows (`display`) and plugins bring.
-pub const RESERVED: &[&str] = &["entries", "actions", "display", "plugins"];
+/// (`entries`), windows (`display`) and plugins bring.
+pub const RESERVED: &[&str] = &["entries", "display", "plugins"];
 
 /// The architectures a bundle may carry programs for.
 pub const ARCHITECTURES: &[&str] = &["x86_64", "aarch64", "riscv64", "wasm"];
@@ -129,6 +135,9 @@ pub struct Manifest {
     pub manifest_version: u32,
     /// Its ID: reverse DNS, lowercase, such as `org.nginx.nginx`.
     pub id: Id,
+    /// What the names of its actions start with, when the last part of
+    /// its ID cannot be that: [`Manifest::short_name`] gives either.
+    pub short_name: Option<ShortName>,
     /// What people call it.
     pub name: Line,
     /// What it is, in one line.
@@ -177,10 +186,16 @@ pub struct Manifest {
     pub permissions: Permissions,
     /// What it keeps in its data folder.
     pub data: Data,
+    /// Whether the arguments its programs are run with can make them run
+    /// code, or show or change what is in its data folder, as an
+    /// interpreter's or an export command's can.
+    pub arguments_reach_data: bool,
     /// The interfaces and sockets it offers other bundles.
     pub provides: Vec<Provide>,
     /// The interfaces of other bundles and of the system it talks to.
     pub uses: Vec<Use>,
+    /// What it offers AI clients (ADR 1044).
+    pub actions: Option<Actions>,
     /// Its own update feed, for a bundle outside a catalog.
     pub update: Option<Update>,
     /// Its texts in other languages, by language.
@@ -309,6 +324,20 @@ impl Manifest {
                      {RUNTIME_VERSION}"
                 ),
             );
+        }
+        for field in ["short_name", "actions", "arguments_reach_data"] {
+            if self.manifest_version < ACTIONS_VERSION && locate(text, &[Key(field)]).is_some() {
+                fail(
+                    &[Key(field)],
+                    format!(
+                        "{field} comes with manifest version {ACTIONS_VERSION}: make \
+                         manifest_version {ACTIONS_VERSION}"
+                    ),
+                );
+            }
+        }
+        if let Some(actions) = &self.actions {
+            actions.problems(self, &mut fail);
         }
         if self.runtime == Runtime::Linux && !self.services.is_empty() {
             fail(
@@ -702,6 +731,7 @@ impl<'de> Deserialize<'de> for Top {
                 let mut manifest_version = None;
                 let mut runtime = None;
                 let mut id = None;
+                let mut short_name = None;
                 let mut name = None;
                 let mut summary = None;
                 let mut description = None;
@@ -722,8 +752,10 @@ impl<'de> Deserialize<'de> for Top {
                 let mut services = None;
                 let mut permissions = None;
                 let mut data = None;
+                let mut arguments_reach_data = false;
                 let mut provides = None;
                 let mut uses = None;
+                let mut actions = None;
                 let mut update = None;
                 let mut translations = None;
                 while let Some(key) = map.next_key::<String>()? {
@@ -739,6 +771,7 @@ impl<'de> Deserialize<'de> for Top {
                             map.next_value::<IgnoredAny>()?;
                         }
                         "id" => id = Some(map.next_value()?),
+                        "short_name" => short_name = Some(map.next_value()?),
                         "name" => name = Some(map.next_value()?),
                         "summary" => summary = Some(map.next_value()?),
                         "description" => description = Some(map.next_value()?),
@@ -761,7 +794,9 @@ impl<'de> Deserialize<'de> for Top {
                         "permissions" => permissions = Some(map.next_value::<RawPermissions>()?),
                         "data" => data = Some(map.next_value()?),
                         "provides" => provides = Some(map.next_value()?),
+                        "arguments_reach_data" => arguments_reach_data = map.next_value()?,
                         "uses" => uses = Some(map.next_value()?),
+                        "actions" => actions = Some(map.next_value()?),
                         "update" => update = Some(map.next_value()?),
                         "translations" => translations = Some(map.next_value()?),
                         reserved if RESERVED.contains(&reserved) => {
@@ -804,6 +839,7 @@ impl<'de> Deserialize<'de> for Top {
                     Box::new(Manifest {
                         manifest_version,
                         id,
+                        short_name,
                         name,
                         summary,
                         description,
@@ -825,8 +861,10 @@ impl<'de> Deserialize<'de> for Top {
                         services: services.unwrap_or_default(),
                         permissions: Permissions(asked),
                         data: data.unwrap_or_default(),
+                        arguments_reach_data,
                         provides: provides.unwrap_or_default(),
                         uses: uses.unwrap_or_default(),
+                        actions,
                         update,
                         translations: translations.unwrap_or_default(),
                     }),
@@ -1646,6 +1684,11 @@ macro_rules! words {
         }
     };
 }
+
+// After the two macros above, which it defines its fields' types with.
+pub mod actions;
+pub mod skill;
+pub mod tested;
 
 words!(
     /// An architecture a bundle carries programs for.
@@ -2739,6 +2782,7 @@ struct Shape {
     /// The version of this format: 1 or 2.
     manifest_version: ManifestVersion,
     id: Id,
+    short_name: Option<ShortName>,
     name: Line,
     summary: Line,
     description: Option<Text>,
@@ -2760,8 +2804,10 @@ struct Shape {
     services: Option<Vec<Service>>,
     permissions: Option<PermissionsSchema>,
     data: Option<Data>,
+    arguments_reach_data: Option<bool>,
     provides: Option<Vec<Provide>>,
     uses: Option<Vec<Use>>,
+    actions: Option<Actions>,
     update: Option<Update>,
     translations: Option<Map<Language, Translation>>,
 }

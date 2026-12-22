@@ -38,10 +38,12 @@ in the current folder for Dukovo, packs its bundle and opens it.
 
 	The folder holds *Cargo.toml* (edition 2024, depending on *dukui*, and
 	on *dukui* with the *testing* feature for the tests), *bundle.toml*
-	(the app's *id*, *name* and *icon*), *src/main.rs* (the app and its
-	test), *i18n/en-US/main.ftl* (its English messages) and an empty
-	*commands/* folder, which the first build or test fills with the
-	record of the app's commands (*dukui-commands*(5)). Inside a Dukovo
+	(the app's *id*, *name* and *icon*, and a *short_name* when _name_ has
+	a hyphen), *src/main.rs* (the app and its test),
+	*i18n/en-US/main.ftl* (its English messages), a *.gitignore* that
+	leaves out what a build and the tests make, and an empty *commands/*
+	folder, which the first build or test fills with the record of the
+	app's commands (*dukui-commands*(5)). Inside a Dukovo
 	source tree *Cargo.toml* names the tree's own *dukui* by path;
 	elsewhere it names the release the tool belongs to. *Cargo.toml*
 	holds an empty *[workspace]* table, so the app is a Cargo workspace
@@ -62,7 +64,10 @@ in the current folder for Dukovo, packs its bundle and opens it.
 	It runs the tree's *ob app*, from the tree's root. The folder must
 	hold a *Cargo.toml* and a *bundle.toml* with an *id* and a *name*, as
 	*dukui new* writes them, and must be below the folder that holds the
-	tree's *ob*.
+	tree's *ob*. What the app offers scripts and AI clients is made from
+	its *commands/* folder, and each rule of *dukui-commands*(5) that it
+	breaks is a line that begins with *error*, which stops the build,
+	*warning* or *note*.
 
 	Dukovo cannot start the app by itself on the machine it boots. When
 	the system has started, open a terminal and type the command *ob*
@@ -99,4 +104,4 @@ name, and drives it as a person would.
 
 # SEE ALSO
 
-*ob*(1), *dukui-commands*(5), *dukui-reserved*(7)
+*ob*(1), *dukui-commands*(5), *manifest.json*(5), *dukui-reserved*(7)

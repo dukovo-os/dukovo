@@ -337,8 +337,10 @@ dependencies = [
  "manifest",
  "miniz_oxide 0.9.1",
  "ruzstd",
+ "serde",
  "serde_json",
  "sha2",
+ "toml",
 ]
 
 [[package]]

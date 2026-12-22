@@ -253,6 +253,19 @@ pub struct BundleRecipe {
     /// Which of its folders it keeps (manifest.json(5)'s `data`).
     #[serde(default)]
     pub data: Option<toml::Table>,
+    /// What its tools' names start with for AI clients (manifest.json(5)'s
+    /// `short_name`), when its ID does not say.
+    #[serde(default)]
+    pub short_name: Option<String>,
+    /// Whether what its programs are run with can run code or reach their
+    /// data (manifest.json(5)'s `arguments_reach_data`).
+    #[serde(default)]
+    pub arguments_reach_data: bool,
+    /// What it is to AI clients (manifest.json(5)'s `actions`). With it,
+    /// the port installs its app's `commands` folder into the bundle, and
+    /// its `skills` if it has some; `commands` is read and not shipped.
+    #[serde(default)]
+    pub actions: Option<dkv::actions::Declared>,
     /// What its programs are written for: `linux` for x86-64 Linux
     /// programs, which its manifest says with version 2's `runtime` (ADR
     /// 0625); none for Dukovo's own.

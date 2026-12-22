@@ -85,6 +85,8 @@ struct Field {
     arg: String,
     /// The owner's query that lists the field's values.
     choices: Option<Ident>,
+    /// Its doc comment.
+    doc: Option<String>,
 }
 
 /// A variant's `#[command(..)]` attributes, each with where it was
@@ -803,7 +805,7 @@ impl Field {
                 }
             })?;
         }
-        Ok(Field { member, ty: field.ty.clone(), arg, choices })
+        Ok(Field { member, ty: field.ty.clone(), arg, choices, doc: doc_text(&field.attrs) })
     }
 
     /// The binding a pattern gives this field: never the field's own name,
@@ -839,7 +841,7 @@ impl Group {
             Err(_) => return Ok(TokenStream::new()),
         };
         for command in &self.commands {
-            let id = format!("{}-{}", self.prefix, kebab(&command.variant.to_string()));
+            let id = self.message_id(command);
             let internal = command.attrs.has("internal");
             let message = if internal || command.attrs.standard.is_some() {
                 messages.get(&id)
@@ -855,6 +857,12 @@ impl Group {
             self.check_message(command, &id, message, messages)?;
         }
         Ok(messages.tracking())
+    }
+
+    /// The Fluent ID of the command's message: it follows the variant's
+    /// name, so an `id` that keeps an earlier name leaves it alone.
+    fn message_id(&self, command: &Command) -> String {
+        format!("{}-{}", self.prefix, kebab(&command.variant.to_string()))
     }
 
     fn check_message(
@@ -958,7 +966,7 @@ impl Group {
         let owner = self.write_owner();
         let uses = self.write_uses();
         let checks = self.write_type_checks();
-        let folder_test = self.write_folder_test();
+        let folder_test = self.write_folder_test(messages);
         quote! {
             #tracking
             #clone
@@ -1534,13 +1542,17 @@ impl Group {
 
     /// The test that compares the group, with what its owner declares,
     /// with its file in the commands folder (section 9.11).
-    fn write_folder_test(&self) -> TokenStream {
+    fn write_folder_test(&self, messages: Option<&Messages>) -> TokenStream {
         let name = &self.name;
         let prefix = &self.prefix;
         let test = format_ident!("commands_folder_holds_{}", name.to_string().to_snake_case());
         let folder = quote!(::dukui::__private::folder);
         let owner = self.owner.as_ref().map(|(_, owner)| owner);
-        let commands = self.commands.iter().map(|command| command_schema(command, owner, &folder));
+        let commands = self.commands.iter().map(|command| {
+            let id = self.message_id(command);
+            let message = messages.and_then(|messages| messages.get(&id));
+            command_schema(command, owner, &folder, (&id, message))
+        });
         let uses =
             self.uses.iter().map(|used| quote!(<#used as #folder::GroupPrefix>::PREFIX.to_owned()));
         let (owner, declared) = match &self.owner {
@@ -1711,13 +1723,17 @@ fn command_attribute_calls(command: &Command) -> Vec<TokenStream> {
 }
 
 /// The `CommandSchema` of one command, as the folder test builds it.
-fn command_schema(command: &Command, owner: Option<&Type>, folder: &TokenStream) -> TokenStream {
+/// `message` is the Fluent ID of its message, and the message if there is
+/// one.
+fn command_schema(
+    command: &Command,
+    owner: Option<&Type>,
+    folder: &TokenStream,
+    message: (&str, Option<&Message>),
+) -> TokenStream {
     let internal = command.attrs.has("internal");
     let name = &command.name;
-    let description = match (&command.doc, internal) {
-        (Some(doc), false) => quote!(::core::option::Option::Some(#doc.to_owned())),
-        _ => quote!(::core::option::Option::None),
-    };
+    let description = written(command.doc.as_deref().filter(|_| !internal));
     let args = command.fields.iter().map(|field| {
         let arg = &field.arg;
         let ty = &field.ty;
@@ -1733,7 +1749,15 @@ fn command_schema(command: &Command, owner: Option<&Type>, folder: &TokenStream)
             }
             _ => quote!(::core::option::Option::None),
         };
-        quote!(#folder::ArgSchema { name: #arg.to_owned(), ty: #folder_type, choices: #choices })
+        let description = written(field.doc.as_deref().filter(|_| !internal));
+        quote! {
+            #folder::ArgSchema {
+                name: #arg.to_owned(),
+                ty: #folder_type,
+                choices: #choices,
+                description: #description,
+            }
+        }
     });
     let value = match command.value {
         Some(index) => {
@@ -1753,10 +1777,7 @@ fn command_schema(command: &Command, owner: Option<&Type>, folder: &TokenStream)
         .iter()
         .filter(|(flag, _)| *flag != "internal" && command.attrs.has(flag))
         .map(|(_, written)| *written);
-    let optional = |text: Option<String>| match text {
-        Some(text) => quote!(::core::option::Option::Some(#text.to_owned())),
-        None => quote!(::core::option::Option::None),
-    };
+    let optional = |text: Option<String>| written(text.as_deref());
     let attrs = &command.attrs;
     let standard = optional(attrs.standard.as_ref().map(ToString::to_string));
     let icon = optional(attrs.icon.as_ref().map(LitStr::value));
@@ -1764,6 +1785,10 @@ fn command_schema(command: &Command, owner: Option<&Type>, folder: &TokenStream)
     let range =
         optional(attrs.range.as_ref().map(|range| quote!(#range).to_string().replace(' ', "")));
     let id = optional(attrs.id.as_ref().map(LitStr::value));
+    let (message_id, message) = message;
+    let renamed = command.name != kebab(&command.variant.to_string());
+    let message_id = written(renamed.then_some(message_id));
+    let card = card_schema(message.filter(|_| !internal), folder);
     let shortcuts = attrs.shortcuts.iter().map(LitStr::value);
     let gamepad = attrs.gamepad.iter().map(LitStr::value);
     let binds = attrs.binds.iter().map(|(keys, value)| {
@@ -1789,7 +1814,33 @@ fn command_schema(command: &Command, owner: Option<&Type>, folder: &TokenStream)
             binds: ::std::vec![#(#binds),*],
             range: #range,
             id: #id,
+            message: #message_id,
+            card: #card,
         }
+    }
+}
+
+/// An `Option<String>` of the generated code.
+fn written(text: Option<&str>) -> TokenStream {
+    match text {
+        Some(text) => quote!(::core::option::Option::Some(#text.to_owned())),
+        None => quote!(::core::option::Option::None),
+    }
+}
+
+/// The `Card` of a message that has a `.card`: the arguments its text
+/// places, and those its selects choose on.
+fn card_schema(message: Option<&Message>, folder: &TokenStream) -> TokenStream {
+    let used = message
+        .and_then(|message| Some((message.placed.get("card")?, message.attributes.get("card")?)));
+    let Some((placed, all)) = used else { return quote!(::core::option::Option::None) };
+    let chosen_on = all.difference(placed);
+    let placed = placed.iter();
+    quote! {
+        ::core::option::Option::Some(#folder::Card {
+            placed: ::std::vec![#(#placed),*],
+            chosen_on: ::std::vec![#(#chosen_on),*],
+        })
     }
 }
 

@@ -125,7 +125,10 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	is there, for each architecture, and may be run, that a Linux
 	bundle's programs are Linux programs or scripts and none is
 	Dukovo's (ADR 0625), that a native bundle's are Dukovo's or scripts
-	and none would run as Linux (ADR 1062), and that its icon is there. It prints _file_*: ok:* _id_ _version_ when all is well,
+	and none would run as Linux (ADR 1062), and that its icon is there.
+	What the bundle offers AI clients, its *actions*, is held to the
+	rules of *manifest.json*(5), with a line for each of the first 20
+	problems. It prints _file_*: ok:* _id_ _version_ when all is well,
 	and exits with 1 when anything is wrong.
 
 *schema*
@@ -136,7 +139,8 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 *upgrade-manifest* [_folder_ | _file_]
 	Brings a manifest of an earlier version up to the newest this
 	Dukovo reads, version 2: a version 1 manifest is a version 2
-	manifest without *runtime*, so its *manifest_version* is changed in
+	manifest without *runtime*, *actions*, *short_name* and
+	*arguments_reach_data*, so its *manifest_version* is changed in
 	place and nothing else. A manifest that is the newest already is
 	checked and left as it is.
 
@@ -175,7 +179,9 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	secret key _secret-key-file_, which must have no password
 	(*minisign -G -W* makes one). An SBOM written here lists the bundle
 	alone; list the libraries the bundle carries in your own, so that
-	their flaws are found.
+	their flaws are found. The files of the bundle's skills
+	(*manifest.json*(5), ACTIONS) must be the ones its manifest lists, by
+	SHA-256 and size; *pack*, *verify* and *install* check them too.
 
 *pack* [_folder_] [*--key* _secret-key-file_] [*-o*, *--output* _file_] [*--zstd*]
 	Packs the bundle in _folder_ into _id_*-*_version_*.dkv* in the

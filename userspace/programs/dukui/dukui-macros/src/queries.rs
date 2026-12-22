@@ -69,6 +69,8 @@ struct Argument {
     ty: Type,
     /// The query that lists the argument's values, by its method's name.
     choices: Option<syn::Ident>,
+    /// Its doc comment.
+    doc: Option<String>,
 }
 
 struct Method {
@@ -394,7 +396,8 @@ fn read_option(
     Ok(())
 }
 
-/// Reads one parameter and removes its `#[arg(choices = ..)]`.
+/// Reads one parameter and removes its `#[arg(choices = ..)]` and its doc
+/// comment, which a parameter cannot have once the block is plain Rust.
 fn read_argument(
     kind: Kind,
     method: &syn::Ident,
@@ -412,9 +415,10 @@ fn read_argument(
     let name = pattern.ident.clone();
     let mut choices = None;
     let mut result = Ok(());
+    let doc = doc_text(&typed.attrs);
     typed.attrs.retain(|attr| {
         if !attr.path().is_ident("arg") {
-            return true;
+            return !attr.path().is_ident("doc");
         }
         if result.is_ok() {
             result = attr.parse_nested_meta(|meta| {
@@ -431,7 +435,7 @@ fn read_argument(
         false
     });
     result?;
-    Ok(Argument { name, ty: (*typed.ty).clone(), choices })
+    Ok(Argument { name, ty: (*typed.ty).clone(), choices, doc })
 }
 
 /// The last segment of a path type, when it is `name<..>`.
@@ -574,7 +578,7 @@ fn schema_impl(kind: Kind, owner: &Type, methods: &[Method], document: bool) -> 
         let description = &method.description;
         let mut arguments = Vec::new();
         if document {
-            arguments.push(argument_schema("document", &quote!(::dukui::DocumentId), None));
+            arguments.push(argument_schema("document", &quote!(::dukui::DocumentId), None, None));
         }
         for argument in &method.arguments {
             let ty = &argument.ty;
@@ -583,6 +587,7 @@ fn schema_impl(kind: Kind, owner: &Type, methods: &[Method], document: bool) -> 
                 &kebab(&argument.name.to_string()),
                 &quote!(#ty),
                 choices,
+                argument.doc.as_deref(),
             ));
         }
         let assertions = method.arguments.iter().map(|argument| {
@@ -643,17 +648,25 @@ pub(crate) fn choices_name(owner: &Type, query: &syn::Ident) -> TokenStream {
     quote!(<#owner>::#handle.name().to_owned())
 }
 
-fn argument_schema(name: &str, ty: &TokenStream, choices: Option<TokenStream>) -> TokenStream {
+fn argument_schema(
+    name: &str,
+    ty: &TokenStream,
+    choices: Option<TokenStream>,
+    description: Option<&str>,
+) -> TokenStream {
     let folder = quote!(::dukui::__private::folder);
-    let choices = match choices {
-        Some(query) => quote!(::std::option::Option::Some(#query)),
+    let optional = |value: Option<TokenStream>| match value {
+        Some(value) => quote!(::std::option::Option::Some(#value)),
         None => quote!(::std::option::Option::None),
     };
+    let choices = optional(choices);
+    let description = optional(description.map(|text| quote!(#text.to_owned())));
     quote! {
         #folder::ArgSchema {
             name: #name.to_owned(),
             ty: <#ty as #folder::FolderType>::folder_type(types),
             choices: #choices,
+            description: #description,
         }
     }
 }
@@ -701,15 +714,21 @@ mod tests {
 
                     /// The text of one note.
                     #[query(sensitive, uses("network.outbound"))]
-                    fn text(&self, note: NoteId, #[arg(choices = recent_notes)] other_note: NoteId)
-                        -> Result<String, Text> { todo!() }
+                    fn text(
+                        &self,
+                        /// The note to read.
+                        note: NoteId,
+                        #[arg(choices = recent_notes)] other_note: NoteId,
+                    ) -> Result<String, Text> { todo!() }
                 }
             },
         )
         .unwrap();
         let out = squash(&out);
         assert!(!out.contains("query(") && !out.contains("arg(choices"), "{out}");
+        assert!(out.contains("fntext(&self,note:NoteId,other_note:NoteId,)"), "{out}");
         for expected in [
+            "description:::std::option::Option::Some(\"Thenotetoread.\".to_owned())",
             "pubconstNOTES:::dukui::Query<(),Vec<NoteSummary>>",
             "pubconstTEXT:::dukui::Query<(NoteId,NoteId),Result<String,Text>>",
             "<Libraryas::dukui::__private::folder::OwnerPrefix>::PREFIX",

@@ -19,6 +19,7 @@ const ID_PREFIX: &str = "org.example";
 /// Where the tree's `dukui` crate is, below the tree's root.
 const TREE_DUKUI: &str = "userspace/programs/dukui/dukui";
 
+const GITIGNORE: &str = include_str!("../template/gitignore.in");
 const CARGO_TOML: &str = include_str!("../template/Cargo.toml.in");
 const BUNDLE_TOML: &str = include_str!("../template/bundle.toml.in");
 const MAIN_RS: &str = include_str!("../template/main.rs.in");
@@ -130,6 +131,17 @@ fn title(name: &str) -> String {
     words.join(" ")
 }
 
+/// The `short_name` line of `bundle.toml`: an app's short name is letters
+/// and digits alone, so a name with a hyphen is written without it, and
+/// any other is the ID's last part, which needs no line.
+fn short_name(name: &str) -> String {
+    if name.contains('-') {
+        format!("short_name = \"{}\"\n", name.replace('-', ""))
+    } else {
+        String::new()
+    }
+}
+
 /// The project's files and their text, by path in the project, in the
 /// order the design lists them.
 fn files(name: &str, dukui: &Dependency) -> Vec<(&'static str, String)> {
@@ -137,11 +149,13 @@ fn files(name: &str, dukui: &Dependency) -> Vec<(&'static str, String)> {
     let fill = |text: &str| {
         text.replace("{id}", &id)
             .replace("{title}", &title(name))
+            .replace("{short_name}", &short_name(name))
             .replace("{dukui_testing}", &dukui.testing())
             .replace("{dukui}", &dukui.plain())
             .replace("{name}", name)
     };
     vec![
+        (".gitignore", GITIGNORE.to_owned()),
         ("Cargo.toml", fill(CARGO_TOML)),
         ("bundle.toml", fill(BUNDLE_TOML)),
         ("src/main.rs", fill(MAIN_RS)),
@@ -212,13 +226,14 @@ mod tests {
     }
 
     #[test]
-    fn new_writes_the_five_things_of_the_design_and_nothing_else() {
+    fn new_writes_the_five_things_of_the_design_and_what_git_leaves_out() {
         let here = scratch("five");
         let folder = command(&here, "counter", "rust").unwrap();
         assert_eq!(folder, here.join("counter"));
         assert_eq!(
             listing(&folder),
             [
+                ".gitignore",
                 "Cargo.toml",
                 "bundle.toml",
                 "commands/",
@@ -243,6 +258,8 @@ mod tests {
         let bundle: toml::Table = read("bundle.toml").parse().unwrap();
         assert_eq!(bundle["id"].as_str(), Some("org.example.my-notes"));
         assert_eq!(bundle["name"].as_str(), Some("My Notes"));
+        assert_eq!(bundle["short_name"].as_str(), Some("mynotes"));
+        assert_eq!(read(".gitignore"), GITIGNORE);
         let cargo: toml::Table = read("Cargo.toml").parse().unwrap();
         assert_eq!(cargo["package"]["name"].as_str(), Some("my-notes"));
         assert_eq!(cargo["package"]["edition"].as_str(), Some("2024"));
@@ -251,7 +268,7 @@ mod tests {
         assert_eq!(cargo["dev-dependencies"]["dukui"]["features"][0].as_str(), Some("testing"));
         for path in ["Cargo.toml", "bundle.toml", "src/main.rs", "i18n/en-US/main.ftl"] {
             let text = read(path);
-            for placeholder in ["{id}", "{name}", "{title}", "{dukui"] {
+            for placeholder in ["{id}", "{name}", "{title}", "{short_name}", "{dukui"] {
                 assert!(!text.contains(placeholder), "{path} keeps {placeholder}");
             }
         }
@@ -349,6 +366,12 @@ mod tests {
         assert!(matches!(command(&here, "counter", "cobol"), Err(Refusal::Language(_))));
         assert!(std::fs::read_dir(&here).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_short_name_is_written_only_where_the_id_has_none() {
+        assert_eq!(short_name("counter"), "");
+        assert_eq!(short_name("my-notes-2"), "short_name = \"mynotes2\"\n");
     }
 
     #[test]

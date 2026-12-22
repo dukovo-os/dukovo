@@ -11,8 +11,10 @@
 //! ([`userspace::std_cargo_at`]), against the same toolchain, with its own
 //! `Cargo.lock` and its own target folder, `target/apps/<package>`. The
 //! bundle's folder holds the program in `bin/`, the manifest `ob` writes
-//! from `bundle.toml`, the icon in `resources/` and the app's `i18n/`
-//! folder, which `launch` reads its translations from. It is signed with
+//! from `bundle.toml`, the icon in `resources/`, the app's `i18n/`
+//! folder, which `launch` reads its translations from, and its `skills/`.
+//! What the app offers AI clients is made from its `commands/` folder and
+//! held to the build's rules ([`bundles::actions`]). It is signed with
 //! the build's key and packed as the catalog's bundles are
 //! ([`bundles::pack_app`]), into `out/apps`.
 //!
@@ -25,6 +27,9 @@
 //! bundle's lines.
 
 use std::path::{Path, PathBuf};
+
+use dkv::actions::Declared;
+use manifest::bundle::actions::SKILLS;
 
 use crate::process::{self, step};
 use crate::{Args, Context, Ctx, Error, Result, bundles, image, ports, qemu, userspace};
@@ -44,6 +49,13 @@ struct App {
     package: String,
     /// The package's version, which the bundle has.
     version: String,
+    /// What the names of the app's tools start with, when its ID does not
+    /// say.
+    short_name: Option<String>,
+    /// Whether what the app is run with can run code or reach its data.
+    arguments_reach_data: bool,
+    /// What the app is to AI clients.
+    actions: Declared,
 }
 
 /// The publisher and the license the manifest of an app built here names,
@@ -81,9 +93,10 @@ const CARD_AND_TABLET: [&str; 6] = [
     "virtio-tablet-pci,display=gpu0",
 ];
 
-/// `./ob app FOLDER [--no-open]`.
+/// `./ob app FOLDER [--no-open] [--released]`.
 pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let open = !args.flag("--no-open");
+    let released = args.flag("--released");
     let Some(folder) = args.positional() else {
         crate::bail!("`./ob app` needs the app's folder; see `./ob help app`");
     };
@@ -94,6 +107,9 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let app = App::read(&folder)?;
     let bundle = bundle_of(ctx, &app)?;
     println!("\nBundle ready: {}", ctx.display(&bundle));
+    if released {
+        bundles::actions::release(ctx, &app.folder, &app.version)?;
+    }
     if open {
         boot(ctx, &app, &bundle)?;
     }
@@ -145,6 +161,24 @@ impl App {
                     ))
                 })
         };
+        let wrong = |key: &str, why: &dyn std::fmt::Display| {
+            Error::new(format!("{}: `{key}`: {why}", folder.join("bundle.toml").display()))
+        };
+        let actions = match bundle.get("actions") {
+            Some(table) => table.clone().try_into().map_err(|why| wrong("actions", &why))?,
+            None => Declared::default(),
+        };
+        let short_name = match bundle.get("short_name") {
+            Some(toml::Value::String(short)) => Some(short.clone()),
+            Some(_) => return Err(wrong("short_name", &"it is text")),
+            None => None,
+        };
+        let reach = "arguments_reach_data";
+        let arguments_reach_data = match bundle.get(reach) {
+            Some(toml::Value::Boolean(reach)) => *reach,
+            Some(_) => return Err(wrong(reach, &"it is true or false")),
+            None => false,
+        };
         Ok(App {
             folder: folder.to_path_buf(),
             id: bundle_text("id")?,
@@ -152,6 +186,9 @@ impl App {
             icon: bundle_text("icon")?,
             package: package("name")?,
             version: package("version")?,
+            short_name,
+            arguments_reach_data,
+            actions,
         })
     }
 
@@ -161,11 +198,11 @@ impl App {
         self.id.rsplit('.').next().unwrap_or(&self.id)
     }
 
-    /// The bundle's `manifest.json`.
+    /// The bundle's `manifest.json` without its `actions`.
     fn manifest(&self) -> Result<String> {
         let template = manifest::bundle::template(&self.id, &self.name, PUBLISHER, LICENSE);
         let summary = format!("{}, built by dukui run", self.name);
-        let text = template
+        let mut text = template
             .replace("\"version\": \"0.1.0\"", &format!("\"version\": \"{}\"", self.version))
             .replace(
                 "\"permissions\": {}",
@@ -175,6 +212,13 @@ impl App {
                 &format!("\"summary\": \"What {} does, in a few words\"", self.name),
                 &format!("\"summary\": \"{summary}\""),
             );
+        if let Some(short) = &self.short_name {
+            let short = serde_json::Value::from(short.as_str()).to_string();
+            text = bundles::actions::with_field(&text, "short_name", &short);
+        }
+        if self.arguments_reach_data {
+            text = bundles::actions::with_field(&text, "arguments_reach_data", "true");
+        }
         dkv::signed::parse_manifest(text.as_bytes())
             .map_err(|why| Error::new(format!("the manifest of {}: {why}", self.id)))?;
         Ok(text)
@@ -239,8 +283,9 @@ fn stage(ctx: &Ctx, app: &App, program: &Path, folder: &Path) -> Result<()> {
     }
     process::create_dir(folder)?;
     let manifest = folder.join(dkv::MANIFEST);
-    std::fs::write(&manifest, app.manifest()?)
-        .context(|| format!("writing {}", manifest.display()))?;
+    let programs = [program.to_path_buf()];
+    let text = bundles::actions::add(&app.folder, &app.manifest()?, &app.actions, &programs)?;
+    std::fs::write(&manifest, text).context(|| format!("writing {}", manifest.display()))?;
     let installed = folder.join("bin").join(app.program());
     process::copy(program, &installed)?;
     std::fs::set_permissions(&installed, std::os::unix::fs::PermissionsExt::from_mode(0o755))
@@ -255,9 +300,11 @@ fn stage(ctx: &Ctx, app: &App, program: &Path, folder: &Path) -> Result<()> {
         );
     }
     process::copy(&icon, &folder.join(ICON_PATH))?;
-    let translations = app.folder.join("i18n");
-    if translations.is_dir() {
-        image::copy_tree(&translations, &folder.join("i18n"))?;
+    for name in ["i18n", SKILLS] {
+        let from = app.folder.join(name);
+        if from.is_dir() {
+            image::copy_tree(&from, &folder.join(name))?;
+        }
     }
     Ok(())
 }
@@ -379,6 +426,35 @@ mod tests {
     }
 
     #[test]
+    fn what_the_app_is_to_clients_is_read_from_its_bundle_toml() {
+        let ctx = scratch("actions");
+        let app = counter(&ctx);
+        let path = app.folder.join("bundle.toml");
+        let base = std::fs::read_to_string(&path).unwrap();
+        let read = |more: &str| {
+            std::fs::write(&path, format!("{base}{more}")).unwrap();
+            App::read(&app.folder)
+        };
+        let app = read(
+            "short_name = \"count\"\narguments_reach_data = true\n[actions]\nkinds = [\"tasks\"]\n",
+        )
+        .unwrap();
+        assert_eq!(app.actions.kinds, ["tasks"]);
+        let parsed = manifest::bundle::from_json(&app.manifest().unwrap()).unwrap();
+        assert_eq!(parsed.short_name(), Some("count"));
+        assert!(parsed.arguments_reach_data);
+        for (more, part) in [
+            ("short_name = 1\n", "`short_name`: it is text"),
+            ("arguments_reach_data = 1\n", "`arguments_reach_data`: it is true or false"),
+            ("[actions]\nkind = []\n", "`actions`: unknown field `kind`"),
+        ] {
+            let said = read(more).unwrap_err().to_string();
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        let _ = std::fs::remove_dir_all(&ctx.root);
+    }
+
+    #[test]
     fn a_folder_without_the_files_or_the_lines_is_refused_with_what_is_missing() {
         let ctx = scratch("refused");
         let app = counter(&ctx);
@@ -447,6 +523,33 @@ mod tests {
             &std::fs::metadata(folder.join("bin/counter")).unwrap().permissions(),
         );
         assert_eq!(mode & 0o111, 0o111);
+        let _ = std::fs::remove_dir_all(&ctx.root);
+    }
+
+    #[test]
+    fn the_bundle_holds_the_skills_and_offers_the_commands() {
+        let ctx = scratch("offers");
+        tree_with_icon(&ctx);
+        let app = counter(&ctx);
+        let program = ctx.root.join("built");
+        std::fs::write(&program, "program").unwrap();
+        let commands = app.folder.join("commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        let text = "prefix = \"counter\"\n\n[commands.increment]\ndescription = \"Adds one.\"\n";
+        std::fs::write(commands.join("counter.toml"), text).unwrap();
+        let skill = app.folder.join("skills/counter-tally");
+        std::fs::create_dir_all(&skill).unwrap();
+        let head = "---\nname: counter-tally\ndescription: Counts.\n\
+                    allowed-tools: counter_increment\n---\n";
+        std::fs::write(skill.join("SKILL.md"), head).unwrap();
+        pack(&ctx, &app, &program).unwrap();
+        let folder = ctx.target.join("apps/counter/bundle");
+        let manifest = dkv::signed::check_folder(&folder).unwrap().manifest;
+        let actions = manifest.actions.unwrap();
+        assert_eq!(actions.list[0].name, *"increment");
+        assert_eq!(actions.skills[0].files.len(), 1);
+        assert!(folder.join("skills/counter-tally/SKILL.md").is_file());
+        assert!(!folder.join("commands").exists(), "the manifest has what it says");
         let _ = std::fs::remove_dir_all(&ctx.root);
     }
 

@@ -33,6 +33,7 @@ folder of its own with these files:
 | `bundle.toml` | The bundle's manifest: the app's ID (`org.example.counter`), its name and its icon |
 | `src/main.rs` | The app and its test |
 | `i18n/en-US/main.ftl` | The English messages |
+| `.gitignore` | What a repository leaves out: the build's `target/` and `commands/.tests/`, what the tests saw the commands do |
 | `commands/` | Empty until the first build or test writes `counter.toml`, the record of the app's commands |
 
 `src/main.rs` is the whole app:
@@ -215,6 +216,11 @@ widgets.
   run it in the folder `dukui new` wrote.
 - It says the folder is in no Dukovo tree: the app's folder must be
   below the folder that holds the tree's `ob`.
+- The build stops at a line that begins with `error[..]`: what a command
+  says of itself breaks a rule about what scripts and AI clients may be
+  offered. The line names the command and what to do, and
+  dukui-commands(5) lists the rules. `warning[tests-not-run]` goes away
+  once `cargo test` has run.
 - The window does not show: when the build succeeded, read the
   bundle's lines in `/devices/kmsg` in the booted system.
 - `launch` refuses to start and names two IDs: the ID in `bundle.toml`
