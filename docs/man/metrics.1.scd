@@ -13,6 +13,8 @@ metrics - show what metricsd keeps of the machine: now, and its history
 
 *metrics list* [_series_...] [*--json*]
 
+*metrics network* [*--json*]
+
 *metrics show* _series_... [*--since* _time_] [*--until* _time_] [*--every* _time_] [*--json*] [*--utc*]
 
 *metrics show* _series_... *--highest* [*--since* _time_] [*--until* _time_] [*--json*] [*--utc*]
@@ -75,6 +77,11 @@ what there is; *metricsd*(8) says what each series means and its unit.
 	as its time, so that a range of 30 days is covered whole. A series
 	with no point in the range has no line, and the command exits with
 	1 when none has one. It does not go with *--every*.
+
+*metrics network* [*--json*]
+	What metricsd kept of the network for 30 days: each module's light
+	and temperature, each port's errors of the last day, and the times
+	each bond failed over.
 
 # OPTIONS
 
