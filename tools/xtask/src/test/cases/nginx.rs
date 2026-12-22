@@ -36,7 +36,7 @@ const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
 /// nginx's bundle file.
-const FILE: &str = "org.nginx.nginx-1.30.6.dkv";
+const FILE: &str = "org.nginx.nginx-1.30.9.dkv";
 
 /// Its settings' folder, in its account's data folder.
 const CONF: &str = "/shared/services/org.nginx.nginx/nginx/conf";
@@ -89,7 +89,7 @@ fn nginx(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&[
         "nginx, as the account nginx, starting once an administrator enables it",
         // The line goes on past the screen's edge.
-        "installed org.nginx.nginx 1.30.6, for everyone; its service nginx starts once",
+        "installed org.nginx.nginx 1.30.9, for everyone; its service nginx starts once",
     ])?;
     // The first service number, 100, is the account `session` of sessiond,
     // which authd makes at its first start.
