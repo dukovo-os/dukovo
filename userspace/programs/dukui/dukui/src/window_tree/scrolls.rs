@@ -32,6 +32,16 @@ impl WindowTree {
         !moving.is_empty()
     }
 
+    /// Has each list and scroll that moves on its own be where it was
+    /// going, as the render thread that moved it is gone.
+    pub(crate) fn stop_scrolls(&mut self) {
+        // By the end of time every motion has arrived.
+        self.follow_lists(u64::MAX);
+        self.follow_scrolls(u64::MAX);
+        self.each_list(|_, list| list.unmoved());
+        self.each_scroll(|_, scroll| scroll.unmoved());
+    }
+
     /// Calls `visit` with each scroll widget, at its path, in view order.
     pub(crate) fn each_scroll(&mut self, mut visit: impl FnMut(&[usize], &mut ScrollWidget)) {
         if let Some(root) = self.root.as_mut() {

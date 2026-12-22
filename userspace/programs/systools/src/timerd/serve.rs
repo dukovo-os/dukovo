@@ -23,8 +23,8 @@ use std::thread;
 use super::protocol::{JobRow, LineRow, REQUEST_MAX, Reply, Request, TIME, TimerRow};
 use super::state::{AT_JOBS_MAX, AtJob, plain_name};
 use super::{Daemon, Entry, Key, clocks, crontab, log};
-use crate::deadline::Deadline;
 use crate::{sys, util};
+use sysapi::deadline::Deadline;
 
 /// The most `at` jobs one user keeps.
 const AT_PER_USER: usize = 200;

@@ -21,6 +21,7 @@ use dukui_platform::Clipboard;
 use dukui_platform::clipboard::Lacking;
 
 use super::{ClipboardData, DataKind, PasteError, pick};
+use crate::chain::Chain;
 use crate::log;
 use crate::{DateTime, Origin};
 
@@ -70,17 +71,20 @@ impl Calls {
         self.standard_paste = standard.is_some_and(|id| PASTES.contains(&id));
     }
 
-    /// Records a copy of `data` by `command`, unless its chain's origin
-    /// may not copy: a client's or a page's never, and the app's own, or a
-    /// task's result, only shortly after the person's input, as windowd
-    /// takes no copy later.
-    pub(crate) fn copy(&mut self, origin: &Origin, command: &str, data: ClipboardData) {
-        let allowed = match origin {
-            Origin::Person => !self.reports || self.recent_input,
-            Origin::App => self.recent_input,
-            _ => false,
-        };
-        if allowed {
+    /// Records a copy of `data` by `command`, unless its `chain` may not
+    /// copy: a client's or a page's never, nor one it set going apart, whose
+    /// text the person would paste next; and the app's own, or a task's
+    /// result, only shortly after the person's input, as windowd takes no
+    /// copy later.
+    pub(crate) fn copy(&mut self, chain: &Chain, command: &str, data: ClipboardData) {
+        let origin = chain.origin();
+        let asked = origin.is_person() && !self.reports;
+        if chain.leaves_marks() {
+            log::info(format_args!(
+                "{command} copied in a chain begun by {origin:?} that a client or a page set \
+                 going; nothing is copied"
+            ));
+        } else if asked || self.recent_input {
             self.copies.push(data);
         } else {
             log::info(format_args!(

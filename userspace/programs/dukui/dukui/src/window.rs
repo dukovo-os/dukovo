@@ -14,12 +14,17 @@
 use std::fmt;
 use std::hash::Hash;
 use std::ops::RangeInclusive;
+use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use dukui_platform::Claim;
+use serde::{Deserialize, Serialize};
+
+use crate::file::uri;
 use crate::ids::InstanceId;
-use crate::key::ElementKey;
+use crate::key::{ElementKey, encoded};
 use crate::runtime::Runtime;
-use crate::{Component, Origin};
+use crate::{Component, FileRef, Origin};
 
 /// The shapes windowd keeps: a width over a height outside them it refuses.
 const ASPECT_RATIOS: RangeInclusive<f64> = 0.05..=20.0;
@@ -37,7 +42,8 @@ impl WindowId {
 }
 
 /// What sort of window it is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum WindowKind {
     /// An ordinary window.
     #[default]
@@ -53,7 +59,8 @@ pub enum WindowKind {
 }
 
 /// Whether a window opens as a tab of another (section 7.8).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Tabbing {
     /// Follows the person's setting for opening windows as tabs: never, in
     /// full screen, or always. The default of `Normal` and `Document`
@@ -65,21 +72,100 @@ pub enum Tabbing {
     Never,
 }
 
+/// What [`Window::unique`] takes: a [`FileRef`], or any value with serde's
+/// `Serialize`, as an ID and `()` have, that can be compared and hashed. A
+/// window that the app's last run left open is known by the stored form of
+/// its key, since how a value prints may not tell it from another: a file
+/// prints its name alone.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be the key of a `.unique` window",
+    note = "derive `Hash`, `Eq`, `Clone`, `Debug` and serde's `Serialize` for it"
+)]
+pub trait WindowKey: Hash + Eq + Clone + fmt::Debug + 'static {
+    /// The text that no other value of the type has, or none for a value
+    /// with no stored form.
+    #[doc(hidden)]
+    fn exact_text(&self) -> Option<String>;
+}
+
+impl<K: Serialize + Hash + Eq + Clone + fmt::Debug + 'static> WindowKey for K {
+    fn exact_text(&self) -> Option<String> {
+        encoded(self)
+    }
+}
+
+/// A file is known by where it is, as its [`FileToken`](crate::FileToken).
+impl WindowKey for FileRef {
+    fn exact_text(&self) -> Option<String> {
+        Some(uri::escaped(self.path().as_os_str().as_bytes()))
+    }
+}
+
 /// The key of a `.unique` window, held without its type. It equals only a
 /// key of the same type and value.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct UniqueKey(ElementKey);
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub(crate) enum UniqueKey {
+    /// One given in this run, with what gives its type and exact text. They
+    /// are asked for as they are needed, since a file may move meanwhile.
+    Given(ElementKey, fn(&ElementKey) -> Option<String>),
+    /// The type and text of one given in the app's last run. They are empty
+    /// for a key that had no stored form, which equals no key.
+    Saved(String),
+}
 
 impl UniqueKey {
     /// `key`, without its type.
-    pub(crate) fn new<K: Hash + Eq + Clone + fmt::Debug + 'static>(key: K) -> UniqueKey {
-        UniqueKey(ElementKey::new(key))
+    pub(crate) fn new<K: WindowKey>(key: K) -> UniqueKey {
+        UniqueKey::Given(ElementKey::new(key), |key| {
+            let text = key.downcast::<K>()?.exact_text()?;
+            Some(format!("{}:{text}", std::any::type_name::<K>()))
+        })
+    }
+
+    fn text(&self) -> Option<String> {
+        match self {
+            UniqueKey::Given(key, text) => text(key),
+            UniqueKey::Saved(text) => (!text.is_empty()).then(|| text.clone()),
+        }
+    }
+}
+
+impl PartialEq for UniqueKey {
+    fn eq(&self, other: &UniqueKey) -> bool {
+        match (self, other) {
+            (UniqueKey::Given(key, _), UniqueKey::Given(other, _)) => key == other,
+            _ => self.text().is_some_and(|text| other.text() == Some(text)),
+        }
+    }
+}
+
+impl fmt::Debug for UniqueKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UniqueKey::Given(key, _) => write!(f, "UniqueKey({key:?})"),
+            // Its text may hold a file's path, which is not for a log.
+            UniqueKey::Saved(_) => f.write_str("UniqueKey(saved)"),
+        }
+    }
+}
+
+impl From<String> for UniqueKey {
+    fn from(text: String) -> UniqueKey {
+        UniqueKey::Saved(text)
+    }
+}
+
+impl From<UniqueKey> for String {
+    fn from(key: UniqueKey) -> String {
+        key.text().unwrap_or_default()
     }
 }
 
 /// The options of one window, as plain data. Sizes are width and height in
 /// logical pixels.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
 pub(crate) struct WindowSpec {
     pub(crate) size: Option<(f64, f64)>,
     pub(crate) min_size: Option<(f64, f64)>,
@@ -88,6 +174,8 @@ pub(crate) struct WindowSpec {
     pub(crate) aspect_ratio: Option<f64>,
     pub(crate) keep_above: bool,
     pub(crate) kind: WindowKind,
+    /// Never saved, as no private window is.
+    #[serde(skip)]
     pub(crate) private: bool,
     pub(crate) extend_glass: bool,
     pub(crate) tabbing: Tabbing,
@@ -96,6 +184,23 @@ pub(crate) struct WindowSpec {
     pub(crate) unique: Option<UniqueKey>,
     /// Whether it belongs to the window that opens it.
     pub(crate) owned: bool,
+}
+
+impl WindowSpec {
+    /// The options as they were saved, without a size or a shape that
+    /// `Window` would refuse: a file may hold anything.
+    pub(crate) fn sound(self) -> WindowSpec {
+        let fits = |size: Option<(f64, f64)>| {
+            size.filter(|(width, height)| is_length(*width) && is_length(*height))
+        };
+        WindowSpec {
+            size: fits(self.size),
+            min_size: fits(self.min_size),
+            max_size: fits(self.max_size),
+            aspect_ratio: self.aspect_ratio.filter(|ratio| ASPECT_RATIOS.contains(ratio)),
+            ..self
+        }
+    }
 }
 
 impl Default for WindowSpec {
@@ -233,9 +338,10 @@ impl<C: Component> Window<C> {
     /// At most one window of this component type is open with `key`:
     /// opening another brings the open one forward instead, and makes
     /// nothing. An ID gives one window for each item, `()` one window of
-    /// its kind.
+    /// its kind. A window that comes back after a restart
+    /// ([`Restore`](crate::Restore)) has its key still.
     #[must_use]
-    pub fn unique<K: Hash + Eq + Clone + fmt::Debug + 'static>(mut self, key: K) -> Window<C> {
+    pub fn unique<K: WindowKey>(mut self, key: K) -> Window<C> {
         self.options.unique = Some(UniqueKey::new(key));
         self
     }
@@ -268,11 +374,15 @@ impl<C: Component> fmt::Debug for Window<C> {
     }
 }
 
+/// Whether a window can be `length` logical pixels wide or high.
+fn is_length(length: f64) -> bool {
+    length.is_finite() && length > 0.0
+}
+
 /// `width` by `height`, which `option` of a window takes.
 fn size_of(option: &str, width: f64, height: f64) -> (f64, f64) {
-    let fits = |length: f64| length.is_finite() && length > 0.0;
     assert!(
-        fits(width) && fits(height),
+        is_length(width) && is_length(height),
         "Window::{option} takes a finite, positive width and height, not {width} by {height}"
     );
     (width, height)
@@ -287,12 +397,21 @@ pub(crate) enum WindowCall {
     /// Opens the window `id`, whose root `make` starts. Its owner, for an
     /// `.owned()` window, is the window of the component that asked.
     Open { id: WindowId, make: MakeRoot, spec: WindowSpec, origin: Origin },
-    /// Brings the open window `id` forward.
+    /// Brings the open window `id` forward. In front only in a chain
+    /// the person began, as a window that opens
+    /// ([`claim_of`]).
     Focus { id: WindowId, origin: Origin },
     /// Closes the window `id` as the person's close does, through its
     /// Close command if it has one; or, with `None`, the asking
     /// component's own window, at once, as that command does.
     Close(Option<WindowId>),
+}
+
+/// On whose behalf a window comes forward that a chain begun by `origin`
+/// opens or focuses: in a client's or a page's chain, or in the app's own
+/// work, it takes nothing of what the person types (section 7.2).
+pub(crate) fn claim_of(origin: &Origin) -> Claim {
+    if origin.is_person() { Claim::Person } else { Claim::Nobody }
 }
 
 impl fmt::Debug for WindowCall {
@@ -333,11 +452,13 @@ impl<C: Component> IntoWindow<C> for Window<C> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
+    use std::collections::BTreeMap;
+    use std::fmt;
+
+    use serde::Serialize;
 
     use super::{IntoWindow, Tabbing, UniqueKey, Window, WindowId, WindowKind, WindowSpec};
-    use crate::{Attributes, Commands, Component, Cx, Element};
+    use crate::{Attributes, Commands, Component, Cx, Element, FileRef};
 
     struct Timer;
 
@@ -429,19 +550,74 @@ mod tests {
 
     #[test]
     fn unique_keys_are_equal_only_with_the_same_type_and_value() {
-        let hash = |key: &UniqueKey| {
-            let mut hasher = DefaultHasher::new();
-            key.hash(&mut hasher);
-            hasher.finish()
-        };
         let seven = UniqueKey::new(7_u32);
         assert_eq!(seven, seven.clone());
         assert_eq!(seven, UniqueKey::new(7_u32));
-        assert_eq!(hash(&seven), hash(&UniqueKey::new(7_u32)));
         assert_ne!(seven, UniqueKey::new(8_u32));
         assert_ne!(seven, UniqueKey::new(7_u64));
         assert_eq!(UniqueKey::new(()), UniqueKey::new(()));
         assert_eq!(format!("{seven:?}"), "UniqueKey(7)");
+    }
+
+    fn saved(key: UniqueKey) -> UniqueKey {
+        UniqueKey::from(String::from(key))
+    }
+
+    #[test]
+    fn a_saved_unique_key_is_the_one_of_its_type_and_value() {
+        let chart = saved(UniqueKey::new(("chart", 7_u32)));
+        assert_eq!(chart, UniqueKey::new(("chart", 7_u32)));
+        assert_eq!(chart, saved(chart.clone()));
+        assert_ne!(chart, UniqueKey::new(("chart", 8_u32)));
+        // Both are written as the digits.
+        assert_ne!(saved(UniqueKey::new(7_u64)), UniqueKey::new("7"));
+    }
+
+    /// A key that prints as every other, as one that hides what it holds.
+    #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+    struct Account(BTreeMap<(u8, u8), u8>);
+
+    impl fmt::Debug for Account {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("Account(..)")
+        }
+    }
+
+    #[test]
+    fn a_saved_unique_key_with_no_stored_form_is_no_key() {
+        // A map keyed by something with no text has no stored form.
+        let account = Account(BTreeMap::from([((1, 2), 3)]));
+        let key = saved(UniqueKey::new(account.clone()));
+        assert_ne!(key, UniqueKey::new(account));
+        assert_ne!(key, UniqueKey::new(Account(BTreeMap::new())));
+        let empty = saved(UniqueKey::new(Account(BTreeMap::new())));
+        assert_eq!(empty, UniqueKey::new(Account(BTreeMap::new())));
+    }
+
+    #[test]
+    fn a_saved_file_is_the_one_at_its_path_and_no_other_of_its_name() {
+        let first = saved(UniqueKey::new(FileRef::at("/home/kim/a/README.md")));
+        assert_eq!(first, UniqueKey::new(FileRef::at("/home/kim/a/README.md")));
+        assert_ne!(first, UniqueKey::new(FileRef::at("/home/kim/b/README.md")));
+        assert!(!format!("{first:?}").contains("kim"));
+    }
+
+    #[test]
+    fn saved_options_lose_only_what_a_window_cannot_have() {
+        let spec = WindowSpec {
+            size: Some((f64::NAN, 200.0)),
+            min_size: Some((160.0, 100.0)),
+            max_size: Some((480.0, -1.0)),
+            aspect_ratio: Some(900.0),
+            keep_above: true,
+            ..WindowSpec::default()
+        };
+        let sound = WindowSpec {
+            min_size: Some((160.0, 100.0)),
+            keep_above: true,
+            ..WindowSpec::default()
+        };
+        assert_eq!(spec.sound(), sound);
     }
 
     #[test]

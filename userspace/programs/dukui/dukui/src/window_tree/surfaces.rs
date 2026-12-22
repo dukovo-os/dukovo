@@ -204,8 +204,9 @@ impl WindowTree {
 const POPOVER_GAP: f64 = 2.0;
 
 /// The surface of an open `.popover(..)`: its content in a bubble, placed
-/// on the side its element prefers.
-fn popover_surface(popover: &Popover) -> Surface {
+/// on the side its element prefers. The host makes it again from each new
+/// view, before the window tree has that view.
+pub(crate) fn popover_surface(popover: &Popover) -> Surface {
     let ground = Ground::Panel { toward: popover.arrow.then(|| facing(popover.placement)) };
     let edge = popover.placement;
     // The content stays as the method built it while its pointer does, so

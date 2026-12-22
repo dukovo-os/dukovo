@@ -21,6 +21,7 @@ mod common;
 mod fluent;
 mod queries;
 mod reason;
+mod settings;
 // How a shortcut is written, which the window host reads from the same
 // file.
 #[path = "../../interface/shortcut.rs"]
@@ -29,6 +30,7 @@ mod shortcut;
 // commands folder's check in `dukui` applies from the same file.
 #[path = "../../dukui/src/folder/keys.rs"]
 mod keys;
+mod stored;
 mod text;
 
 use proc_macro::TokenStream;
@@ -42,12 +44,21 @@ pub fn derive_commands(input: TokenStream) -> TokenStream {
 /// `#[derive(CommandArg)]` on a value a person, a script or a client can
 /// give a command: an enum of plain variants, a record, or a newtype ID
 /// (section 9.4).
+///
+/// It writes serde's `Serialize` and `Deserialize` too, with each field
+/// and variant under its name in kebab case, so the type can be a field
+/// of a stored model. It therefore derives neither of serde's traits and
+/// takes no `#[serde(..)]` attribute: deriving them as well is refused as
+/// "conflicting implementations".
 #[proc_macro_derive(CommandArg)]
 pub fn derive_command_arg(input: TokenStream) -> TokenStream {
     derive(input, arg::derive_command_arg)
 }
 
 /// `#[derive(QueryValue)]` on what a query answers with (section 9.12).
+///
+/// It writes serde's `Serialize` and `Deserialize` too, as
+/// `#[derive(CommandArg)]` does, so the type derives neither.
 #[proc_macro_derive(QueryValue)]
 pub fn derive_query_value(input: TokenStream) -> TokenStream {
     derive(input, arg::derive_query_value)
@@ -57,6 +68,27 @@ pub fn derive_query_value(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(Reason, attributes(reason, source))]
 pub fn derive_reason(input: TokenStream) -> TokenStream {
     derive(input, reason::derive)
+}
+
+/// `#[derive(Stored)]` on what an app keeps between runs (sections 8.8 and
+/// 21.1).
+#[proc_macro_derive(Stored, attributes(stored))]
+pub fn derive_stored(input: TokenStream) -> TokenStream {
+    derive(input, stored::derive)
+}
+
+/// `#[derive(Settings)]` on a model that is a set of plain settings
+/// (section 8.8): one command for each field, named after it, that sets
+/// it, and the `impl Model`. The type derives `Stored` too, and each field
+/// is a `CommandArg`.
+///
+/// `#[settings(prefix = "..")]` names the commands' prefix, and
+/// `#[setting(..)]` on a field takes a command's attributes, such as
+/// `range`, `shortcut` and `bind`, and `undo`, which makes a change an undo
+/// step.
+#[proc_macro_derive(Settings, attributes(settings, setting))]
+pub fn derive_settings(input: TokenStream) -> TokenStream {
+    derive(input, settings::derive)
 }
 
 /// `#[queries]` on an `impl` block of a model's, a component's or a

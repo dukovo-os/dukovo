@@ -13,9 +13,11 @@ use crate::access::Role;
 use crate::controls::menu::item;
 use crate::controls::menu::{check_item, separator};
 use crate::element::{Element, IntoElement};
-use crate::testing::TestApp;
+use crate::testing::{Ending, TestApp};
 use crate::window_tree::env::Direction;
-use crate::{Attributes, CommandState, Commands, Component, Cx, SetsValue, Text, col, command_bar};
+use crate::{
+    App, Attributes, CommandState, Commands, Component, Cx, SetsValue, Text, col, command_bar,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Cmd {
@@ -545,16 +547,18 @@ fn escape_closes_the_dialog_and_keeps_what_was_changed() {
 }
 
 #[test]
-fn the_layout_lasts_for_the_apps_life_under_its_name() {
+fn the_layout_is_there_the_next_time_the_app_runs_under_its_name() {
+    let next = |name| {
+        let files = move || Files { shape: Shape::Customizable, name, pinned: false, folder: 0 };
+        App::new("org.example.files").window(files)
+    };
     let mut app = app_named(Shape::Customizable, "files-lasting");
     customize(&mut app);
     app.click(Role::Button, "Remove Organize");
     app.click(Role::Button, "Done");
-    drop(app);
-    let mut again = app_named(Shape::Customizable, "files-lasting");
+    let mut again = app.restarted(Ending::Quit, next("files-lasting"));
     assert_eq!(shown(&mut again), ["New folder", "Rename"]);
-    drop(again);
-    let mut other = app_named(Shape::Customizable, "files-other");
+    let mut other = again.restarted(Ending::Quit, next("files-other"));
     assert_eq!(shown(&mut other), ["New folder", "Organize", "Rename"]);
 }
 

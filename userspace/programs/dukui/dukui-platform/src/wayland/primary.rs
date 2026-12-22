@@ -128,6 +128,12 @@ impl Data {
         held.queue = Some(queue.clone());
     }
 
+    /// The serial of the last key or button event in the app's windows, a
+    /// press or a release.
+    pub(super) fn last_input(&self) -> Option<u32> {
+        locked(&self.shared).serial
+    }
+
     /// The app's windows were sent the event of `serial`: `input` went
     /// down if `pressed`, else up. A selection that waited for it to come
     /// up is offered with its serial; the loop sends it.

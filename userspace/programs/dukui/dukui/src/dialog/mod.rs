@@ -22,6 +22,8 @@ mod frame;
 mod host;
 mod parts;
 
+pub use crate::file::Files;
+
 use std::rc::Rc;
 
 use crate::SetsValue;
@@ -32,8 +34,8 @@ use crate::layout::{Arrangement, Length, Space, arrange};
 use crate::log;
 use crate::text::Text;
 
-pub(crate) use frame::default_of;
-pub(crate) use host::{Open, hosting};
+pub(crate) use frame::{FrameKind, default_of, framed};
+pub(crate) use host::{Open, hosting, open_of, showing};
 pub(crate) use parts::{Press, own_button};
 
 /// How wide a dialog's content is, in logical pixels, where its window

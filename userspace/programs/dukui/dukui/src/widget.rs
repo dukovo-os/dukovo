@@ -81,6 +81,7 @@ use crate::access;
 use crate::controls::menu;
 use crate::controls::{Offered, SuggestionsAsk, TokenLook};
 use crate::element::{ElementKind, Node};
+use crate::keep::Kept;
 use crate::layout::{Rect, Size};
 use crate::render::Painter;
 use crate::standard::Standard;
@@ -255,6 +256,20 @@ pub(crate) trait AnyWidget: Any {
     fn reveal(&mut self, _area: Rect) -> bool {
         false
     }
+
+    /// What it keeps for the window's next run, once its element is named
+    /// with `.id(..)` (section 21.2): how far it is scrolled, a text
+    /// control's selection, a table's columns.
+    fn kept(&self) -> Option<Kept> {
+        None
+    }
+
+    /// Takes back what it kept in the last run, as its element first
+    /// shows, before its first layout. What it cannot follow now, such as
+    /// a place past the end of a content that is still being read, it
+    /// keeps to follow later, and answers in [`AnyWidget::kept`] until
+    /// then.
+    fn take_kept(&mut self, _kept: &Kept) {}
 
     /// Writes its node of the accessibility tree. A node left without a
     /// role is not read by itself: the reader reads its children.

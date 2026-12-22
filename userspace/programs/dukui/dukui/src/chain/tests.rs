@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Tests of chains and their marks.
+
+#[cfg(feature = "testing")]
+use super::WorkOf;
+use super::{Chain, MOST_ALIKE, MOST_NAMED, Mark, Refusal, add_mark};
+use crate::command::uses;
+use crate::ids::ModelId;
+use crate::key::ModelKey;
+use crate::{Attributes, DateTime, Origin};
+
+const SEND: Attributes = Attributes::new().uses(&[uses::MAIL_SEND]);
+
+/// The one mark a client's `chain` leaves.
+fn mark_of(chain: &Chain, command: &'static str, at: DateTime) -> Mark {
+    let mut marks = chain.leaves(command, at);
+    assert_eq!(marks.len(), 1);
+    marks.remove(0)
+}
+
+#[test]
+fn a_client_reaches_only_what_its_first_command_declared() {
+    let declared = Chain::new(Origin::client("Terminal"), "mail.send", &SEND);
+    assert_eq!(declared.refusal(&SEND), None);
+    let undeclared = Chain::new(Origin::client("Terminal"), "mail.set-subject", &Attributes::new());
+    assert_eq!(undeclared.refusal(&SEND), Some(Refusal::Undeclared(uses::MAIL_SEND)));
+    assert_eq!(
+        undeclared.refusal(&Attributes::new().not_scriptable()),
+        Some(Refusal::NotScriptable)
+    );
+    let person = Chain::new(Origin::Person, "mail.set-subject", &Attributes::new());
+    assert_eq!(person.refusal(&SEND.not_scriptable()), None);
+}
+
+#[test]
+fn a_mark_holds_other_chains_until_allowed() {
+    let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+    let later = Chain::of_app("timer");
+    let mut mark = mark_of(&client, "outbox.add", "2026-12-12T11:00:00Z".parse().unwrap());
+    assert!(mark.holds(uses::MAIL_SEND, &later));
+    assert!(!mark.holds(uses::MAIL_SEND, &client), "a chain is never held by its own mark");
+    mark.allow(uses::MAIL_SEND);
+    assert!(!mark.holds(uses::MAIL_SEND, &later));
+    assert!(mark.holds(uses::SHARE, &later));
+}
+
+#[test]
+fn a_chain_s_change_is_marked_once_and_never_replaced() {
+    let at = |text: &str| text.parse().unwrap();
+    let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+    let mut marks = Vec::new();
+    add_mark(&mut marks, mark_of(&client, "outbox.add", at("2026-12-12T11:00:00Z")));
+    add_mark(&mut marks, mark_of(&client, "outbox.add", at("2026-12-12T12:00:00Z")));
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].at.to_string(), "2026-12-12T11:00:00Z");
+    // The same client's next call is a chain of its own: its own mark.
+    let next = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+    add_mark(&mut marks, mark_of(&next, "outbox.add", at("2026-12-12T13:00:00Z")));
+    assert_eq!(marks.len(), 2);
+}
+
+#[test]
+fn a_change_after_an_allowing_is_marked_anew() {
+    let at = |text: &str| text.parse().unwrap();
+    let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+    let later = Chain::of_app("timer");
+    let mut marks = Vec::new();
+    add_mark(&mut marks, mark_of(&client, "outbox.add", at("2026-12-12T11:00:00Z")));
+    marks[0].allow(uses::MAIL_SEND);
+    add_mark(&mut marks, mark_of(&client, "outbox.add", at("2026-12-12T12:00:00Z")));
+    assert_eq!(marks.len(), 2);
+    assert!(marks.iter().any(|mark| mark.holds(uses::MAIL_SEND, &later)));
+}
+
+#[test]
+fn the_marks_of_one_command_said_over_and_over_are_a_few() {
+    let mut marks = Vec::new();
+    for minute in 0..40 {
+        let at = format!("2026-12-12T11:{minute:02}:00Z").parse().unwrap();
+        let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+        add_mark(&mut marks, mark_of(&client, "outbox.add", at));
+    }
+    assert_eq!(marks.len(), MOST_ALIKE);
+    assert_eq!(marks[0].at.to_string(), "2026-12-12T11:00:00Z");
+    assert_eq!(marks[MOST_ALIKE - 1].at.to_string(), "2026-12-12T11:39:00Z");
+    let other = Chain::new(Origin::client("Editor"), "outbox.add", &Attributes::new());
+    add_mark(&mut marks, mark_of(&other, "outbox.add", DateTime::UNIX_EPOCH));
+    assert_eq!(marks.len(), MOST_ALIKE + 1, "another client's is its own");
+}
+
+#[test]
+fn a_chain_set_going_apart_carries_the_mark_of_the_one_that_set_it_going() {
+    let at = DateTime::UNIX_EPOCH;
+    let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+    let apart = client.apart("outbox.flush", &SEND, "outbox.add", at);
+    assert_eq!(*apart.origin(), Origin::App);
+    assert!(apart.may_meet_marks() && apart.leaves_marks());
+    let carried = apart.carried();
+    assert!(carried[0].holds(uses::MAIL_SEND, &apart), "whatever its own command declares");
+    let left = mark_of(&apart, "outbox.flush", at);
+    assert_eq!((&*left.first, &*left.command), ("outbox.add", "outbox.flush"));
+    let further = apart.apart("outbox.again", &SEND, "outbox.flush", at);
+    assert_eq!(further.carried(), [left]);
+
+    let person = Chain::new(Origin::Person, "outbox.add", &Attributes::new());
+    let apart = person.apart("outbox.flush", &SEND, "outbox.add", at);
+    assert!(!apart.may_meet_marks() && !apart.leaves_marks());
+}
+
+#[test]
+fn a_chain_set_going_apart_has_met_what_the_one_before_it_had() {
+    let (read, named, own) = (ModelId::new(), ModelId::new(), ModelId::new());
+    let timer = Chain::of_app("tick");
+    timer.note_model(read);
+    timer.name_key(named, ModelKey::of_item(3_u64));
+    let apart = timer.apart("send", &SEND, "tick", DateTime::UNIX_EPOCH);
+    apart.note_model(own);
+    let met = apart.met();
+    assert_eq!(met.keys, [(named, ModelKey::of_item(3_u64))], "it named a key, and no others");
+    assert_eq!(met.models, [own]);
+}
+
+#[test]
+fn keys_named_without_end_stand_for_their_model() {
+    let model = ModelId::new();
+    let timer = Chain::of_app("tick");
+    for key in 0..=MOST_NAMED as u64 {
+        timer.name_key(model, ModelKey::of_item(key));
+    }
+    let met = timer.met();
+    assert_eq!((met.models, met.keys.len()), (vec![model], 0));
+}
+
+#[test]
+fn a_joined_chain_meets_what_both_met() {
+    let (first, second) = (ModelId::new(), ModelId::new());
+    let (one, two) = (Chain::of_app("tick"), Chain::of_app("tick"));
+    one.note_model(first);
+    assert!(one.covers(&two) && !two.covers(&one));
+    two.note_model(second);
+    let joined = one.joined(&two);
+    #[cfg(feature = "testing")]
+    {
+        joined.note_use(WorkOf::command("mail.send", &SEND), uses::MAIL_SEND);
+        assert!(joined.seen().faults.is_empty(), "no script can begin the timer's chain");
+    }
+    assert!(joined.covers(&one) && joined.covers(&two));
+    let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+    let apart = client.apart("tick", &Attributes::new(), "outbox.add", DateTime::UNIX_EPOCH);
+    assert!(!joined.covers(&apart) && joined.joined(&apart).covers(&apart));
+}
+
+#[test]
+fn a_chain_held_for_a_client_that_calls_again_and_again_stops_growing() {
+    let mut held = Chain::of_app("tick");
+    for call in 0..3 * MOST_ALIKE {
+        let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+        let apart = client.apart("tick", &Attributes::new(), "outbox.add", DateTime::UNIX_EPOCH);
+        assert_eq!(held.covers(&apart), call >= MOST_ALIKE, "call {call}");
+        held = held.joined(&apart);
+        assert!(held.covers(&apart));
+    }
+    assert_eq!(held.carried().len(), MOST_ALIKE);
+}

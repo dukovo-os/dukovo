@@ -18,6 +18,10 @@
 //!   through a socket of its own. It pastes her text, and is not
 //!   offered the watching of the clipboard, which it did not ask for.
 //!   The second bundle's program then finds no desktop at all;
+//! - the first bundle's program ends with the status that asks to be
+//!   started again, as an app updated while it ran does, and `bundle
+//!   run` starts it again; the second bundle's, which has no desktop,
+//!   ends `bundle run` with that status (ADR 1093);
 //! - the bundle's window once more, and the window server started
 //!   again while it shows, as after an update of windowd: both windows
 //!   are back where they were, the bundle's through the socket its
@@ -44,7 +48,7 @@ use super::desktop_windows::{CARD_AND_TABLET, REST, click, point};
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-apps",
-    about: "who a program is to the desktop (ADRs 0840 to 0844): alice, signed in at the console, starts the desktop with a program of hers, whose window shows; a bundle given `display` shows a window from its sandbox through a socket of its own, pastes what her program copied and is not offered the watching of the clipboard, and a bundle without `display` finds no desktop; the window server is started again while the bundle's window shows, and both windows are back where they were, the bundle's through the socket its runner brought the new window server (ADR 0866), the same app with the same grants; a program run through elevate shows its window in her desktop in an elevated program's frame, pastes her text, and what it copies her program is told nothing of; the screen compared with what the programs say at every step, pixel for pixel",
+    about: "who a program is to the desktop (ADRs 0840 to 0844): alice, signed in at the console, starts the desktop with a program of hers, whose window shows; a bundle given `display` shows a window from its sandbox through a socket of its own, pastes what her program copied and is not offered the watching of the clipboard, and a bundle without `display` finds no desktop; the first bundle's program asks to be started again and is, and the second's is not (ADR 1093); the window server is started again while the bundle's window shows, and both windows are back where they were, the bundle's through the socket its runner brought the new window server (ADR 0866), the same app with the same grants; a program run through elevate shows its window in her desktop in an elevated program's frame, pastes her text, and what it copies her program is told nothing of; the screen compared with what the programs say at every step, pixel for pixel",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, consoled, authd and
@@ -157,6 +161,13 @@ mod tests {
     use window_frame::Part;
 
     use super::*;
+
+    #[test]
+    fn the_program_ends_with_the_status_that_asks_to_be_started_again() {
+        let program = include_str!("../../../../../userspace/programs/window-test/src/apps.rs");
+        let status = format!("const RESTART: u8 = {};", manifest::bundle::START_AGAIN);
+        assert!(program.contains(&status), "{status}");
+    }
 
     #[test]
     fn the_press_is_in_the_bundle_s_window_where_the_person_s_does_not_cover_it() {

@@ -1,0 +1,228 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The tokens by which programs bring their windows forward (ADR 1040):
+//! one made in answer to the person's input gives its window the
+//! keyboard, and every other shows its window behind theirs.
+
+use input::abi::{KEY_F4, KEY_LEFTALT, KEY_LEFTSHIFT};
+use window_test::{Heard, Open};
+
+use super::*;
+use crate::clipboard::input::PASTE_WINDOW;
+
+/// The size of the windows' own pixels.
+const SIZE: (u32, u32) = (320, 160);
+
+impl World {
+    /// Taps a key into the window of `program`, which has the keyboard,
+    /// and has the program make a token that answers to it.
+    fn token_of_a_key(&mut self, program: &Program) -> String {
+        self.tap(KEY_LEFTSHIFT);
+        self.ask(program, |client| {
+            let let_go = |heard: &Heard| matches!(heard, Heard::Key { pressed: false, .. });
+            client.wait(PATIENCE, |heard| let_go(heard).then_some(())).unwrap();
+            client.token(client.input_serial()).unwrap()
+        })
+    }
+
+    /// `program` asks for its window to come forward, by `token`.
+    fn comes_forward(&mut self, program: &Program, token: String) {
+        self.ask(program, move |client| client.come_forward(&token).unwrap());
+        self.settle();
+    }
+
+    /// `program` opens a window of `seed` that names `token` before it
+    /// first shows.
+    fn opens_with(&mut self, program: &Program, token: String, seed: u32) {
+        self.ask(program, move |client| {
+            client.open(Open::default()).unwrap();
+            client.come_forward(&token).unwrap();
+        });
+        self.show(program, SIZE, seed);
+        self.settle();
+    }
+
+    /// Whether the window of `program` is the one the person works in.
+    fn works_in(&mut self, program: &Program) -> bool {
+        self.settle();
+        self.ask(program, |client| {
+            client.caught_up().unwrap();
+            client.active()
+        })
+    }
+
+    /// Whether the first of two windows shows in front of the second,
+    /// which came up a step down and to the right of it.
+    fn first_in_front(&mut self, seed: u32) -> bool {
+        let (left, top) = middle(SIZE);
+        self.settle();
+        self.colour(left + 100, top + 100) == pattern::colour(seed, 100, 100)
+    }
+}
+
+/// Two programs' windows, of the seeds 1 and 2, the second in front with
+/// the keyboard.
+fn two(world: &mut World) -> (Program, Program) {
+    let (back, front) = (world.program(), world.program());
+    world.show(&back, SIZE, 1);
+    world.show(&front, SIZE, 2);
+    assert!(world.works_in(&front) && !world.first_in_front(1));
+    (back, front)
+}
+
+#[test]
+fn a_token_that_answers_a_key_brings_another_program_s_window_forward() {
+    let mut world = World::one_screen();
+    let (back, front) = two(&mut world);
+    let token = world.token_of_a_key(&front);
+    world.comes_forward(&back, token);
+    assert!(world.works_in(&back) && !world.works_in(&front));
+    assert!(world.first_in_front(1));
+    world.types_into(&back);
+}
+
+#[test]
+fn a_token_that_answers_no_input_brings_its_window_up_behind_the_active_one() {
+    let mut world = World::one_screen();
+    let lowest = world.program();
+    world.show(&lowest, SIZE, 5);
+    let (_between, front) = two(&mut world);
+    let token = world.ask(&lowest, |client| client.token(None).unwrap());
+    world.comes_forward(&lowest, token);
+    assert!(world.works_in(&front) && !world.works_in(&lowest));
+    // Next behind: with the window in front gone, it has the keyboard.
+    drop(front);
+    world.settle();
+    assert!(world.works_in(&lowest));
+}
+
+#[test]
+fn a_token_with_an_event_of_long_ago_or_of_another_program_brings_nothing_forward() {
+    let mut world = World::one_screen();
+    let (back, front) = two(&mut world);
+    // The key was sent to the program in front, and no other may name it.
+    world.token_of_a_key(&front);
+    let serial = world.ask(&front, |client| client.input_serial());
+    let token = world.ask(&back, move |client| client.token(serial).unwrap());
+    world.comes_forward(&back, token);
+    assert!(world.works_in(&front));
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(50));
+    let token = world.ask(&front, move |client| client.token(serial).unwrap());
+    world.comes_forward(&back, token);
+    assert!(world.works_in(&front) && !world.first_in_front(1));
+}
+
+#[test]
+fn a_token_is_good_once() {
+    let mut world = World::one_screen();
+    let (back, front) = two(&mut world);
+    let token = world.token_of_a_key(&front);
+    world.comes_forward(&back, token.clone());
+    let answer = world.token_of_a_key(&back);
+    world.comes_forward(&front, answer);
+    assert!(world.works_in(&front));
+    world.comes_forward(&back, token);
+    assert!(world.works_in(&front) && !world.first_in_front(1));
+}
+
+#[test]
+fn a_token_made_before_the_person_went_to_a_third_program_leaves_the_keyboard_there() {
+    let mut world = World::one_screen();
+    let (back, front) = two(&mut world);
+    let token = world.token_of_a_key(&front);
+    let third = world.program();
+    world.show(&third, SIZE, 3);
+    world.types_into(&third);
+    world.comes_forward(&back, token);
+    assert!(world.works_in(&third) && !world.works_in(&back));
+    // A key in the program that made the token is no reason: the person
+    // works on while the other program starts.
+    let token = world.token_of_a_key(&third);
+    world.types_into(&third);
+    world.comes_forward(&back, token);
+    assert!(world.works_in(&back));
+}
+
+#[test]
+fn a_new_window_first_shows_where_the_token_it_names_brings_it() {
+    let mut world = World::one_screen();
+    let front = world.program();
+    world.show(&front, SIZE, 1);
+    let unasked = world.program();
+    let token = world.ask(&unasked, |client| client.token(None).unwrap());
+    world.opens_with(&unasked, token, 2);
+    assert!(world.works_in(&front) && !world.works_in(&unasked));
+    assert!(world.first_in_front(1));
+    let asked = world.program();
+    let token = world.token_of_a_key(&front);
+    world.opens_with(&asked, token, 3);
+    assert!(world.works_in(&asked) && !world.works_in(&front));
+}
+
+#[test]
+fn a_window_slow_to_show_comes_up_behind_the_program_the_person_went_to() {
+    let mut world = World::one_screen();
+    let front = world.program();
+    world.show(&front, SIZE, 1);
+    let slow = world.program();
+    let token = world.token_of_a_key(&front);
+    world.ask(&slow, move |client| {
+        client.open(Open::default()).unwrap();
+        client.come_forward(&token).unwrap();
+    });
+    let third = world.program();
+    world.show(&third, SIZE, 3);
+    world.types_into(&third);
+    world.show(&slow, SIZE, 2);
+    assert!(world.works_in(&third) && !world.works_in(&slow));
+}
+
+#[test]
+fn a_minimized_window_shows_again_behind_the_active_one_when_nobody_asked() {
+    let mut world = World::one_screen();
+    let (back, front) = two(&mut world);
+    world.ask(&back, |client| client.minimize().unwrap());
+    world.settle();
+    let token = world.ask(&back, |client| client.token(None).unwrap());
+    world.comes_forward(&back, token);
+    assert!(world.works_in(&front));
+    let (left, top) = middle(SIZE);
+    assert_eq!(world.colour(left + 2, top + 2), pattern::colour(1, 2, 2));
+}
+
+#[test]
+fn a_token_answers_an_act_that_reaches_its_program_as_no_input() {
+    let mut world = World::one_screen();
+    let (back, front) = two(&mut world);
+    let made_up = world.ask(&front, |client| client.token(Some(0)).unwrap());
+    world.comes_forward(&back, made_up);
+    assert!(world.works_in(&front));
+    // The person closes the window: what the program asks them comes
+    // forward, and what it opens of itself does not.
+    world.chord(KEY_LEFTALT, KEY_F4);
+    world.ask(&front, |client| {
+        client.wait(PATIENCE, |heard| (*heard == Heard::Close).then_some(())).unwrap();
+    });
+    let unasked = world.ask(&front, |client| client.token(None).unwrap());
+    world.comes_forward(&back, unasked);
+    assert!(world.works_in(&front));
+    let asked = world.ask(&front, |client| client.token(Some(0)).unwrap());
+    world.comes_forward(&back, asked);
+    assert!(world.works_in(&back));
+}
+
+#[test]
+fn a_program_with_many_tokens_loses_its_oldest() {
+    let mut world = World::one_screen();
+    let (back, front) = two(&mut world);
+    let first = world.token_of_a_key(&front);
+    let last = world.ask(&front, |client| {
+        let serial = client.input_serial();
+        (0..16).map(|_| client.token(serial).unwrap()).last().unwrap()
+    });
+    world.comes_forward(&back, first);
+    assert!(world.works_in(&front));
+    world.comes_forward(&back, last);
+    assert!(world.works_in(&back));
+}

@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::protocol::{Alert, Done, Refusal, Request, SOCKET};
-use crate::deadline::Deadline;
+use sysapi::deadline::Deadline;
 
 /// The longest a call waits for alertd to take a request.
 pub const PATIENCE: Duration = Duration::from_secs(2);

@@ -19,6 +19,36 @@ use crate::{Changed, DateTime, Decimal, Keys, Text, Url};
 /// A value a person, a script or a client can give a command: a field of
 /// a command that is not internal. Its type in the commands folder comes
 /// from [`FolderType`], which `#[derive(CommandArg)]` writes with it.
+///
+/// A file the person chose, a password and an edit are never a record's
+/// field, since only the person gives one:
+///
+/// ```compile_fail,E0277
+/// #[derive(Clone, Debug, PartialEq, dukui::CommandArg)]
+/// struct Attachment {
+///     file: dukui::FileRef,
+/// }
+/// ```
+///
+/// Each field of a `#[derive(Settings)]` model is a command's value, so a
+/// stored value that no person can give is not a setting:
+///
+/// ```compile_fail,E0277
+/// #[derive(dukui::Stored, dukui::Settings, Clone, Default)]
+/// #[settings(prefix = "write-prefs")]
+/// struct Prefs {
+///     preview: Option<dukui::FileToken>,
+/// }
+/// ```
+///
+/// The derive writes serde's traits, so a type that derives them as well
+/// implements each twice:
+///
+/// ```compile_fail,E0119
+/// #[derive(Clone, Debug, PartialEq, dukui::CommandArg, dukui::serde::Serialize)]
+/// #[serde(crate = "dukui::serde")]
+/// struct Name(String);
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a value a person, a script or a client can give a command",
     note = "a command that carries it must be `#[command(internal)]`, or the type must derive \
@@ -202,7 +232,7 @@ mod tests {
 #[cfg(test)]
 mod derive_tests {
     use crate::folder::{Field, FolderType, Shape, TypeRef, Types, Variant};
-    use crate::{Choices, CommandArg, NewId, QueryValue, Reason, Text};
+    use crate::{Choices, CommandArg, DocumentId, Keys, NewId, QueryValue, Reason, Text, Url};
     use std::error::Error as _;
 
     fn is_command_arg<T: CommandArg>() {}
@@ -225,14 +255,12 @@ mod derive_tests {
     #[derive(Clone, Debug, PartialEq, CommandArg)]
     struct ArgName(String);
 
-    #[expect(dead_code, reason = "the tests read only what the derive writes for it")]
     #[derive(QueryValue)]
     struct ArgSummary {
         id: ArgId,
         order: ArgOrder,
     }
 
-    #[expect(dead_code, reason = "the tests read only what the derive writes for it")]
     #[derive(QueryValue)]
     enum ArgFound {
         Nothing,
@@ -292,6 +320,45 @@ mod derive_tests {
         assert_eq!(id, ArgId(0xfedc_ba98_7654_3210));
     }
 
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+    #[serde(crate = "crate::serde")]
+    struct Saved {
+        range: ArgRange,
+        order: ArgOrder,
+        keys: Keys<ArgId>,
+        url: Url,
+        document: DocumentId,
+    }
+
+    #[test]
+    fn an_argument_is_written_under_the_folder_s_names_and_reads_back() {
+        let saved = Saved {
+            range: ArgRange { first_note: ArgId(7), label: None },
+            order: ArgOrder::DateChanged,
+            keys: [ArgId(1), ArgId(2)].into(),
+            url: Url::parse("https://example.org/a").unwrap(),
+            document: serde_json::from_str("3").unwrap(),
+        };
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(
+            text,
+            r#"{"range":{"first-note":7,"label":null},"order":"date-changed","keys":[1,2],"url":"https://example.org/a","document":3}"#
+        );
+        assert_eq!(serde_json::from_str::<Saved>(&text).unwrap(), saved);
+        assert!(serde_json::from_str::<ArgOrder>(r#""DateChanged""#).is_err());
+        assert!(serde_json::from_str::<Url>(r#""no scheme""#).is_err());
+    }
+
+    #[test]
+    fn every_built_in_argument_can_be_stored() {
+        fn stored<T: CommandArg + serde::Serialize + serde::de::DeserializeOwned>() {}
+        stored::<(bool, i128, u128, f64)>();
+        stored::<(String, char, std::time::Duration, crate::DateTime)>();
+        stored::<(crate::time::Date, crate::time::Time, crate::time::TimeZone)>();
+        stored::<(crate::time::Weekday, crate::time::HourCycle, crate::Decimal, Url)>();
+        stored::<(Keys<u8>, Option<Vec<u8>>, DocumentId, crate::RelativePath)>();
+    }
+
     #[test]
     fn a_query_value_names_a_record_and_an_enum_with_fields() {
         let mut types = Types::default();
@@ -312,6 +379,28 @@ mod derive_tests {
             ])
         );
         assert!(types.iter().any(|(id, _)| id == "arg-summary"));
+    }
+
+    /// An app's own type of the name `Shape`, beside which the derive's
+    /// serde code stands.
+    mod drawing {
+        use crate::CommandArg;
+
+        #[derive(Clone, Debug, PartialEq, CommandArg)]
+        pub(super) struct Shape(pub(super) u32);
+
+        #[derive(Clone, Debug, PartialEq, CommandArg)]
+        pub(super) struct ShapeItem {
+            pub(super) shape: Shape,
+        }
+    }
+
+    #[test]
+    fn a_type_named_shape_is_the_app_s_own() {
+        let item = drawing::ShapeItem { shape: drawing::Shape(4) };
+        let text = serde_json::to_string(&item).unwrap();
+        assert_eq!(text, r#"{"shape":4}"#);
+        assert_eq!(serde_json::from_str::<drawing::ShapeItem>(&text).unwrap(), item);
     }
 
     #[derive(Debug, crate::Reason)]

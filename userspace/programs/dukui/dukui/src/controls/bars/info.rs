@@ -119,9 +119,16 @@ impl<C> InfoBar<C> {
     }
 }
 
+/// An info bar of DukUI's own, whose `button` is one of its own as well. It
+/// is a stop of F6's round, for it stands outside the app's view.
+pub(crate) fn own_info_bar<C>(kind: InfoKind, text: Text, button: Element<C>) -> Element<C> {
+    let kind = InfoBarKind { kind, text, region: true };
+    Element::new(Kind::Widget(Rc::new(kind)), vec![button], false)
+}
+
 impl<C> IntoElement<C> for InfoBar<C> {
     fn into_element(self) -> Element<C> {
-        let kind = InfoBarKind { kind: self.kind, text: self.text };
+        let kind = InfoBarKind { kind: self.kind, text: self.text, region: false };
         Element::new(Kind::Widget(Rc::new(kind)), self.button.into_iter().collect(), false)
     }
 }
@@ -130,6 +137,8 @@ impl<C> IntoElement<C> for InfoBar<C> {
 struct InfoBarKind {
     kind: InfoKind,
     text: Text,
+    /// Whether F6 goes to it.
+    region: bool,
 }
 
 impl ElementKind for InfoBarKind {
@@ -245,6 +254,10 @@ impl AnyWidget for InfoBarWidget {
             laid.paint(painter, Point::new(x, top), cx.color(Token::Text), Antialias::Gray);
         }
         cx.paint_children(painter);
+    }
+
+    fn region(&self) -> bool {
+        self.kind.region
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

@@ -49,8 +49,8 @@ use crate::admind::mcp::areas::AREAS;
 use crate::admind::mcp::local;
 use crate::args::{Arg, Args};
 use crate::authd::console::clients;
-use crate::deadline::Deadline;
 use crate::util::{self, Fail, fail, usage};
+use sysapi::deadline::Deadline;
 
 mod bridge;
 

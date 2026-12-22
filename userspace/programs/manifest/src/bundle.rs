@@ -56,6 +56,12 @@ use radix_abi::resource_domain::WEIGHT_MAX;
 #[cfg(feature = "schema")]
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
+/// The status an app of a bundle ends with to be started again, as one
+/// that was updated while it ran does when the person restarts it: `bundle
+/// run` then starts the version installed now, for an app that was given
+/// the desktop. It is past the statuses of the signals.
+pub const START_AGAIN: i32 = 213;
+
 /// The version of the format this reads, the newest there is. Every
 /// version from 1 is read.
 pub const VERSION: u32 = 2;

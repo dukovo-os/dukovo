@@ -6,9 +6,11 @@
 //! columns' own defaults become the columns that show, each a number of
 //! logical pixels wide (section 13.2 of the design).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::Hash;
 
+use crate::keep::{ColumnPlace, ColumnPlaces};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Align;
 use crate::text::Text;
@@ -16,6 +18,10 @@ use crate::widget::Length;
 
 /// The narrowest a column is dragged to, in logical pixels.
 pub(super) const LEAST_WIDTH: f64 = 32.0;
+
+/// The widest a column comes back from a file, in logical pixels: wider
+/// than any screen.
+const MOST_WIDTH: f64 = 32_768.0;
 
 /// The order, widths and hiding of a table's columns, which the app holds
 /// when it makes the layout its own state with `.columns(value, make)`.
@@ -43,6 +49,40 @@ impl ColumnLayout {
     #[must_use]
     pub fn new() -> ColumnLayout {
         ColumnLayout::default()
+    }
+
+    /// The widths the person gave columns, each by its column's name, for
+    /// the window's next run; none while they gave none.
+    ///
+    /// Widths are all a person changes of a layout that the table keeps:
+    /// the order and the hidden columns are the declaration's.
+    pub(super) fn kept(&self) -> Option<ColumnPlaces> {
+        let widths = self.settings.iter().filter_map(|setting| match setting.width {
+            Some(Length::Fixed(width)) => {
+                let place = ColumnPlace { width: Some(width), hidden: None };
+                Some((format!("{:?}", setting.id), place))
+            }
+            _ => None,
+        });
+        let columns: BTreeMap<String, ColumnPlace> = widths.collect();
+        (!columns.is_empty()).then(|| ColumnPlaces { order: Vec::new(), columns })
+    }
+
+    /// The layout of the widths `places` keeps for the columns `columns`
+    /// names now. A name that no column has is dropped, and a width that
+    /// is no width is left out.
+    pub(super) fn of_kept(places: &ColumnPlaces, columns: &[Meta]) -> ColumnLayout {
+        let mut layout = ColumnLayout::new();
+        for column in columns {
+            let place = places.columns.get(&format!("{:?}", column.id));
+            if let Some(width) = place.and_then(|place| place.width)
+                && width.is_finite()
+            {
+                let width = Length::Fixed(width.clamp(LEAST_WIDTH, MOST_WIDTH));
+                layout.setting(column.id.clone()).width = Some(width);
+            }
+        }
+        layout
     }
 
     /// Puts the columns `ids` first, in this order; the others follow in
@@ -286,6 +326,26 @@ mod tests {
         assert_eq!(layout.width_of(&"b"), None);
         assert_eq!(layout.is_hidden(&"b"), Some(true));
         assert_eq!(layout.is_hidden(&"a"), None);
+    }
+
+    #[test]
+    fn widths_kept_go_back_to_the_columns_of_those_names() {
+        let columns = [meta("name", false, false), meta("size", false, false)];
+        assert_eq!(ColumnLayout::new().kept(), None);
+        let layout = ColumnLayout::new().width("size", Length::Fixed(90.0));
+        let mut kept = layout.kept().expect("a width was given");
+        assert_eq!(kept.columns.len(), 1, "only what was changed");
+        assert_eq!(ColumnLayout::of_kept(&kept, &columns), layout);
+        assert_eq!(ColumnLayout::of_kept(&kept, &columns[..1]), ColumnLayout::new());
+
+        let width = |width| ColumnPlace { width: Some(width), hidden: None };
+        kept.columns.insert("\"name\"".to_owned(), width(f64::NAN));
+        kept.columns.insert("\"size\"".to_owned(), width(-1e30));
+        let read = ColumnLayout::of_kept(&kept, &columns);
+        assert_eq!(read, ColumnLayout::new().width("size", Length::Fixed(LEAST_WIDTH)));
+        kept.columns.insert("\"size\"".to_owned(), width(1e30));
+        let read = ColumnLayout::of_kept(&kept, &columns);
+        assert_eq!(read, ColumnLayout::new().width("size", Length::Fixed(MOST_WIDTH)));
     }
 
     #[test]

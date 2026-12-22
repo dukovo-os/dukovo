@@ -490,6 +490,7 @@ fn main() -> ExitCode {
         ["panes"] => panes::run(),
         ["apps"] => apps::run(),
         [mode @ ("app" | "app-again" | "no-display" | "as-root")] => return apps::child(mode),
+        ["--restarts", ref args @ ..] => return apps::restarts(args),
         ["session"] => session::run(),
         ["session", "alone"] => session::alone(),
         ["access"] => access::run(false),

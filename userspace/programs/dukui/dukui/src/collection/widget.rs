@@ -19,6 +19,7 @@ use std::rc::Rc;
 use crate::CommandState;
 use crate::access;
 use crate::element::{Act, ElementKind};
+use crate::keep::{Kept, RowPlace};
 use crate::key::ElementKey;
 use crate::layout::{
     Bar, Coasting, Edge, Point, Rect, ScrollOptions, ScrollPosition, Size, TRACK, Told, Vector,
@@ -91,7 +92,7 @@ pub(crate) struct ListWidget {
     pub(super) revealing: Option<Revealing>,
     /// The edge `cx.scroll_to` asked for, which the next layout moves to
     /// once it knows how far the rows scroll.
-    moving_to: Option<Edge>,
+    pub(super) moving_to: Option<Edge>,
     /// The sections the person folded, when the widget keeps the folds.
     pub(super) folded: Vec<ElementKey>,
     pub(crate) find: Find,
@@ -133,6 +134,9 @@ pub(crate) struct ListWidget {
     /// What a press on a selected row does to the selection when the
     /// button lifts, unless a drag of the selection began meanwhile.
     pub(super) narrows_to: Option<Gesture>,
+    /// Where the window's last run left the list, until a layout has
+    /// measured that row (`kept.rs`).
+    pub(super) returning: Option<RowPlace>,
 }
 
 impl ListWidget {
@@ -174,6 +178,7 @@ impl ListWidget {
             redescribe: false,
             direction: Direction::LeftToRight,
             narrows_to: None,
+            returning: None,
         };
         widget.take(kind);
         widget.restate = widget.has_aids();
@@ -456,6 +461,12 @@ impl ListWidget {
         true
     }
 
+    /// The render thread that moved the list is gone: the list stays where
+    /// it is, which the next is told.
+    pub(crate) fn unmoved(&mut self) {
+        self.coasting.unmoved();
+    }
+
     /// The render thread's motion of the scroll arrived at `value`, in
     /// device pixels: the list is where it stopped.
     pub(crate) fn settled(&mut self, value: f64) {
@@ -725,6 +736,14 @@ pub(crate) enum EntryKey {
 }
 
 impl AnyWidget for ListWidget {
+    fn kept(&self) -> Option<Kept> {
+        self.kept_row().map(|rows| Kept { rows: Some(rows), ..Kept::default() })
+    }
+
+    fn take_kept(&mut self, kept: &Kept) {
+        self.returning = kept.rows;
+    }
+
     fn drop_place(&self, point: Point) -> Option<crate::drag::DropPlace> {
         self.drop_place_at(point)
     }
@@ -762,6 +781,7 @@ impl AnyWidget for ListWidget {
         self.take_jump();
         let view = if room.max.height.is_finite() { room.max.height } else { FIRST_SCREEN };
         self.track = self.measure_rows(cx, width, view);
+        self.return_to_row(view);
         let height = if room.max.height.is_finite() {
             room.max.height
         } else {

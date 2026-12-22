@@ -375,6 +375,30 @@ pub trait CommandField: Clone + fmt::Debug + PartialEq {}
 
 impl<T: Clone + fmt::Debug + PartialEq> CommandField for T {}
 
+/// What a field of a `#[command(bridge)]` command is: a value a client
+/// could give, since a web page may ask for no more. A password
+/// ([`Secret`](crate::Secret)), a file ([`FileRef`](crate::FileRef)) and an
+/// edit ([`Edit`](crate::Edit)) only the person gives, under any name:
+///
+/// ```compile_fail,E0277
+/// use dukui::Secret as Token;
+///
+/// #[derive(dukui::Commands)]
+/// enum SignInCommand {
+///     /// Opens what the token names.
+///     #[command(bridge, standard = Open)]
+///     Open(Token),
+/// }
+/// ```
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`#[command(bridge)]` cannot carry `{Self}`: a page may ask only for what a client \
+               could"
+)]
+pub trait BridgeArg {}
+
+impl<T: crate::CommandArg> BridgeArg for T {}
+
 /// A field's clone, for the `Clone` that `#[derive(Commands)]` writes.
 #[doc(hidden)]
 pub fn clone_field<T: CommandField>(field: &T) -> T {

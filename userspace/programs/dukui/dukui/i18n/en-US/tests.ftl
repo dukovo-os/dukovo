@@ -54,3 +54,10 @@ spot-documents = Documents
 spot-projects = Projects
 spot-reports = Reports
 spot-music = Music
+
+# The settings of the `Settings` derive's tests' `WritePrefs`.
+write-prefs-wrap-lines = Wrap lines
+write-prefs-font-size = Font size
+write-prefs-wide-page = Wide page
+write-prefs-preview = Preview
+write-window-another = Another

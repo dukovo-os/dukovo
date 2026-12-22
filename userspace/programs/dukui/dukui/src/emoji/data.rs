@@ -15,6 +15,8 @@
 //! When an emoji is missing from the picker, look for its line in the file
 //! first, then for the group it is under.
 
+use serde::{Deserialize, Serialize};
+
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -86,7 +88,8 @@ impl Group {
 }
 
 /// A skin tone, which the picker applies to the emoji that have one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum Tone {
     /// The yellow of the plain emoji.
     #[default]

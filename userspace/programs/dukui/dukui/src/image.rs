@@ -8,8 +8,8 @@
 //! A source the app holds is drawn as it is. Every other source is read
 //! and decoded on the CPU pool at the size it is shown, kept in the app's
 //! one cache, and its waiting widgets laid out again once it arrives. A
-//! file the person chose comes with Files (Phase 26) and a picture on the
-//! web with Phase 27, through the loading seam here.
+//! file is read through its [`FileRef`] (`file.rs`) by the loading seam
+//! here, which a picture on the web comes through with Phase 27.
 
 use std::fmt;
 use std::rc::Rc;
@@ -19,7 +19,7 @@ pub use dukui_render::image::{Alpha, Image, ImageError, ImageKind, PixelFormat, 
 pub(crate) use dukui_render::image::{Frame, Frames, Header, Limits, Plays, probe};
 
 use crate::controls::Picture;
-use crate::{Reason, Text};
+use crate::{FileErrorKind, FileRef, Reason, Text};
 
 mod animation;
 mod pictures;
@@ -40,7 +40,6 @@ pub(crate) enum Source {
     Asset(Arc<str>),
     /// A picture another part of DukUI reads, such as a file the person
     /// chose.
-    #[expect(dead_code, reason = "the seam 5a's `FileRef` plugs into, a row of docs/deferred.md")]
     Loaded(Rc<dyn Load>),
 }
 
@@ -69,6 +68,16 @@ impl ImageSource {
         ImageSource(Source::Asset(name.into()))
     }
 
+    /// The picture in `file`, decoded at the size it is shown. Two sources
+    /// of one file are equal until a call of its `FileRef` writes it or
+    /// finds it changed, as `metadata` and a new listing of its folder do:
+    /// a view that makes its source again then shows the new picture.
+    /// Making one reads nothing.
+    #[must_use]
+    pub fn file(file: &FileRef) -> ImageSource {
+        ImageSource(Source::Loaded(Rc::new(FilePicture::new(file.clone()))))
+    }
+
     pub(crate) fn source(&self) -> &Source {
         &self.0
     }
@@ -79,6 +88,38 @@ impl ImageSource {
             Source::Held(image) => Some(image),
             Source::Asset(_) | Source::Loaded(_) => None,
         }
+    }
+}
+
+/// A picture in a file the app was given or made.
+#[derive(Debug)]
+struct FilePicture {
+    file: FileRef,
+    key: String,
+}
+
+impl FilePicture {
+    fn new(file: FileRef) -> FilePicture {
+        let key = file.content_key();
+        FilePicture { file, key }
+    }
+}
+
+impl Load for FilePicture {
+    fn key(&self) -> &str {
+        &self.key
+    }
+
+    fn reader(&self) -> Box<dyn FnOnce() -> Result<Vec<u8>, Failure> + Send> {
+        let file = self.file.clone();
+        Box::new(move || {
+            let most = u64::try_from(Limits::FILE_BYTES).unwrap_or(u64::MAX);
+            file.read_at_most(most).map_err(|error| match error.kind() {
+                FileErrorKind::NotFound => Failure::Missing,
+                FileErrorKind::TooLarge => Failure::Image(ImageError::TooLarge),
+                _ => Failure::Unreadable,
+            })
+        })
     }
 }
 

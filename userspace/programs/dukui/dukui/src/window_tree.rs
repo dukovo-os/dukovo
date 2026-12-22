@@ -35,6 +35,7 @@ mod adapter;
 pub(crate) mod env;
 pub(crate) mod focus;
 mod hit;
+mod kept;
 mod lists;
 mod menus;
 pub(crate) mod motion;
@@ -46,7 +47,7 @@ mod surfaces;
 mod waits;
 pub(crate) mod window_mods;
 
-pub(crate) use surfaces::Declared;
+pub(crate) use surfaces::{Declared, popover_surface};
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +66,7 @@ use crate::access::{Action, Politeness};
 use crate::access_keys::AccessKey;
 use crate::command::Route;
 use crate::element::{Act, Kind, Node};
+use crate::keep::Place;
 use crate::key::ElementKey;
 use crate::layout::Layers;
 use crate::modifiers::Modifiers;
@@ -143,6 +145,12 @@ pub(crate) struct WindowTree {
     drop_highlight: Option<Rect>,
     /// What a drag under way shows at the pointer.
     preview: Option<Box<preview::Preview>>,
+    /// What the window's last run kept for elements that have not shown
+    /// yet.
+    returning: Place,
+    /// The serial the first node made since `give_kept` last ran has, or
+    /// one before it.
+    given_to: u64,
 }
 
 /// How thick the drop highlight is, in logical pixels: an insertion line
@@ -241,6 +249,8 @@ impl WindowTree {
             stashed_focus: HashMap::new(),
             drop_highlight: None,
             preview: None,
+            returning: Place::default(),
+            given_to: 0,
         }
     }
 
@@ -303,6 +313,12 @@ impl WindowTree {
         }
     }
 
+    /// Has the next frame draw the whole window, for a render thread that
+    /// has nothing of it.
+    pub(crate) fn draw_anew(&mut self) {
+        self.damage = Damage::All;
+    }
+
     /// The layers the last paint's lists drew into, in paint order.
     pub(crate) fn take_scroll_layers(&mut self) -> Vec<crate::render::ScrollLayer> {
         std::mem::take(&mut self.scroll_layers)
@@ -350,6 +366,7 @@ impl WindowTree {
         self.root = Some(retained);
         self.view = Some(Rc::clone(root));
         self.motion.leave(left, self.env.device_scale());
+        self.give_kept();
         self.drop_orphans();
     }
 
