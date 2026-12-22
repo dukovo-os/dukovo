@@ -534,6 +534,7 @@ mod tests {
         assert_eq!(
             old,
             [Old {
+                in_bond: false,
                 section: OLD_NET0.into(),
                 name: Some("net0".into()),
                 mac: Some(OLD_NET0.into()),

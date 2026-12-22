@@ -205,9 +205,15 @@ export function problemWords(bond, neighbor) {
       rest: `${labelOf(main)} is answered by ${heard(main)} and ${labelOf(other)} by ${heard(other)}, so only ${labelOf(main)} carries traffic${spare}. Plug both into one switch, stack the two switches, or make ${bond.name} one active, the others wait.`,
     };
   }
-  const down = ports.filter((port) => !port.up);
   if (bond.problem === 'no-spare') {
-    return { lead: `${bond.name} has no spare.`, rest: `${andList(down.map(labelOf))} ${down.length === 1 ? 'has' : 'have'} no link. Check the cable and the switch port.` };
+    const said = (some, one, many, advice) => (some.length === 0 ? null : `${andList(some.map(labelOf))} ${some.length === 1 ? one : many}. ${advice}`);
+    return {
+      lead: `${bond.name} has no spare.`,
+      rest: [
+        said(ports.filter((port) => !port.up), 'has no link', 'have no link', 'Check the cable and the switch port.'),
+        said(ports.filter((port) => port.up && port.lacp && !port.carries), 'is not agreed with the switch', 'are not agreed with the switch', 'Set the switch port up for LACP, in one group with the others.'),
+      ].filter(Boolean).join(' '),
+    };
   }
   if (bond.problem === 'down') return { lead: `${bond.name} is down.`, rest: 'None of its ports has a link. Check the cables and the switch ports.' };
   return null;

@@ -153,6 +153,7 @@ fn bond(ports_up: usize, partners: &[&str], failovers: u64) -> Bond {
         name: "bond0".into(),
         ports: 2,
         ports_up,
+        ports_ready: ports_up,
         partners: partners.iter().map(ToString::to_string).collect(),
         failovers,
     }
@@ -229,10 +230,20 @@ fn the_cards_and_bonds_are_read_from_their_files() {
             name: "bond0".into(),
             ports: 2,
             ports_up: 1,
+            ports_ready: 1,
             partners: vec!["00:1e:c9:b4:00:01".into()],
             failovers: 4,
         }]
     );
+    // With LACP, a port that is up is ready once the switch agreed to it.
+    put("net1/bonding_slave/mii_status", "up");
+    assert_eq!(read(&root, false).1[0].ports_ready, 2);
+    put("bond0/bonding/mode", "802.3ad 4\n");
+    put("net0/bonding_slave/state", "active\n");
+    put("net1/bonding_slave/state", "backup\n");
+    let bond = read(&root, false).1.remove(0);
+    assert_eq!((bond.ports_up, bond.ports_ready), (2, 1));
+    assert_eq!(bond_trouble(&bond), Some("it has no spare port"));
     let _ = fs::remove_dir_all(root);
 }
 

@@ -413,11 +413,14 @@ fn bond(machine: &Machine, bond: &Interface) -> BondShown {
         .collect();
     systems.sort_unstable();
     systems.dedup();
+    // With LACP, a port the switch has not agreed to use is no spare.
+    let is_ready = |port: &&BondPortShown| port.up && (port.lacp.is_none() || port.carries);
+    let ready = ports.iter().filter(is_ready).count();
     let problem = if up == 0 {
         Some("down")
     } else if systems.len() > 1 {
         Some("partners")
-    } else if up == 1 && ports.len() > 1 {
+    } else if ready < 2 && ports.len() > 1 {
         Some("no-spare")
     } else {
         None
@@ -499,7 +502,7 @@ impl BondShown {
         if let Some(problem) = self.problem {
             let why = match problem {
                 "partners" => "its ports answer to two switches",
-                "no-spare" => "one port is up, so none is spare",
+                "no-spare" => "one port can carry traffic, so none is spare",
                 _ => "no port is up",
             };
             let _ = writeln!(block, "  problem    {why}");

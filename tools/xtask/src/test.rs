@@ -95,6 +95,10 @@ const PEER: &str = "<peer>";
 /// directory, which the first machine listens on and the peer connects
 /// to.
 const CABLE: [&str; 2] = ["<cable server>", "<cable client>"];
+/// The two ends of a second cable, a netdev `cable2`. The first machine's
+/// comes before that of [`CABLE`] among its arguments, so that both are
+/// there once the peer boots.
+const SECOND_CABLE: [&str; 2] = ["<second cable server>", "<second cable client>"];
 /// A `-object` argument that dumps what goes over the first machine's
 /// end of the cable to `<case>.pcap` in the test's directory.
 const CABLE_DUMP: &str = "<cable dump>";
@@ -5510,6 +5514,8 @@ fn run_case(
     let socket = qemu::option_value(&dir.join(format!("{}.line", case.name)));
     let cable_path = dir.join(format!("{}.cable", case.name));
     let cable = qemu::option_value(&cable_path);
+    let second_cable = dir.join(format!("{}.cable2", case.name));
+    let cable2 = qemu::option_value(&second_cable);
     let dump = qemu::option_value(&dir.join(format!("{}.pcap", case.name)));
     for arg in &mut extra {
         if *arg == BRAILLE_LINE {
@@ -5529,6 +5535,9 @@ fn run_case(
             *arg = format!("stream,id=cable,server=on,addr.type=unix,addr.path={cable}");
         } else if *arg == CABLE[1] {
             *arg = format!("stream,id=cable,server=off,addr.type=unix,addr.path={cable}");
+        } else if let Some(end) = SECOND_CABLE.iter().position(|cable| arg == cable) {
+            let server = if end == 0 { "on" } else { "off" };
+            *arg = format!("stream,id=cable2,server={server},addr.type=unix,addr.path={cable2}");
         } else if *arg == CABLE_DUMP {
             *arg = format!("filter-dump,id=dump,netdev=cable,file={dump}");
         } else if let Some(view) = screens::view_argument(arg, dir, case.name) {
@@ -5791,6 +5800,7 @@ fn run_case(
     let run = |machine: &Machine, name: &str, script: Script| -> Result<(), String> {
         let _ = std::fs::remove_file(&qmp);
         let _ = std::fs::remove_file(&cable_path);
+        let _ = std::fs::remove_file(&second_cable);
         let mut vm = Vm::start(ctx, machine, dir, name, timeout)?;
         if let Some(extra) = &peer {
             vm.pending = Some(Box::new(Pending {
@@ -5878,6 +5888,7 @@ fn run_case(
     }
     let _ = std::fs::remove_file(&peer_image);
     let _ = std::fs::remove_file(&cable_path);
+    let _ = std::fs::remove_file(&second_cable);
     if result.is_ok() {
         for disk in &disks {
             let _ = std::fs::remove_file(&disk.path);

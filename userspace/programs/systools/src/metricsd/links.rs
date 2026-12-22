@@ -14,7 +14,7 @@
 //!
 //! - `net-optics:PORT`: a module past one of its own limits, or whose receive
 //!   light is 2 dB under the oldest kept, of 7 days or more of them;
-//! - `net-bond:NAME`: a bond of several ports with fewer than two up, or
+//! - `net-bond:NAME`: a bond of several ports with fewer than two that can carry traffic, or
 //!   whose ports answer to two systems;
 //! - `net-slow:PORT`: a link slower than it has run and than both its card
 //!   and its module can. A card whose link was always so has none.
@@ -72,6 +72,8 @@ pub(crate) struct Bond {
     pub(crate) name: String,
     pub(crate) ports: usize,
     pub(crate) ports_up: usize,
+    /// Those that carry traffic or could at once.
+    pub(crate) ports_ready: usize,
     /// The LACP systems the ports that are up answer to, none twice.
     pub(crate) partners: Vec<String>,
     /// How often another port became the active one, since the start.
@@ -95,7 +97,7 @@ pub(crate) fn read(root: &Path, modules: bool) -> (Vec<Port>, Vec<Bond>) {
         let text = |file: &str| fs::read_to_string(dir.join(file)).unwrap_or_default();
         match text("link").lines().next() {
             Some("card") => ports.push(read_port(&dir, name, modules)),
-            Some("bond") => bonds.push(read_bond(root, name, &text("bonding/slaves"))),
+            Some("bond") => bonds.push(read_bond(root, name)),
             _ => {}
         }
     }
@@ -124,16 +126,20 @@ fn read_port(dir: &Path, name: &str, modules: bool) -> Port {
     }
 }
 
-fn read_bond(root: &Path, name: &str, slaves: &str) -> Bond {
+fn read_bond(root: &Path, name: &str) -> Bond {
     let text = |path: PathBuf| fs::read_to_string(path).unwrap_or_default().trim().to_string();
+    let own = root.join(name).join("bonding");
+    let lacp = text(own.join("mode")).starts_with("802.3ad");
     let mut bond = Bond { name: name.into(), ..Bond::default() };
-    for port in slaves.split_whitespace() {
+    for port in text(own.join("slaves")).split_whitespace() {
         let slave = root.join(port).join("bonding_slave");
         bond.ports += 1;
         if text(slave.join("mii_status")) != "up" {
             continue;
         }
         bond.ports_up += 1;
+        // With LACP, a port the switch has not agreed to use is no spare.
+        bond.ports_ready += usize::from(!lacp || text(slave.join("state")) == "active");
         let partner = text(slave.join("ad_partner_system"));
         // `N/A` in other modes, and all zeros until the switch answers.
         if partner.contains(':')
@@ -143,7 +149,7 @@ fn read_bond(root: &Path, name: &str, slaves: &str) -> Bond {
             bond.partners.push(partner);
         }
     }
-    bond.failovers = text(root.join(name).join("bonding/failovers")).parse().unwrap_or(0);
+    bond.failovers = text(own.join("failovers")).parse().unwrap_or(0);
     bond
 }
 
@@ -449,7 +455,7 @@ fn bond_trouble(bond: &Bond) -> Option<&'static str> {
         Some("its ports answer to two switches")
     } else if bond.ports_up == 0 {
         Some("none of its ports has a link")
-    } else if bond.ports_up < 2 {
+    } else if bond.ports_ready < 2 {
         Some("it has no spare port")
     } else {
         None

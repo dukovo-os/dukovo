@@ -138,3 +138,11 @@ test('a tried change is told from the words of its command', () => {
   assert.deepEqual(triedBy([row('network.bond-remove', argv)], 'network'), { who: 'alice', how: 'console', seconds: 120, card: argv });
   assert.equal(triedBy([row('network.lldp', ['network', 'lldp', 'net0', 'yes'])], 'network'), null);
 });
+
+test('a bond with no spare says which port has no link and which the switch has not agreed to', () => {
+  const [bond] = bonds().bonds;
+  const [first, second] = bond.ports;
+  const said = (port) => problemWords({ ...bond, problem: 'no-spare', ports: [first, { ...second, carries: false, ...port }] }, () => null).rest;
+  assert.equal(said({ up: false }), 'Slot 3, port 2 has no link. Check the cable and the switch port.');
+  assert.equal(said({ lacp: 'silent' }), 'Slot 3, port 2 is not agreed with the switch. Set the switch port up for LACP, in one group with the others.');
+});

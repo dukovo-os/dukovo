@@ -27,7 +27,7 @@ use radix_klog::{info, warn};
 use radix_mm::Kmalloc;
 use radix_net::Note;
 use radix_net::bond::lacp::Side;
-use radix_net::bond::{Bond, Link, Out, SLOTS, Settings, Shown, Slot, Verdict};
+use radix_net::bond::{Bond, Link, Mode, Out, SLOTS, Settings, Shown, Slot, Verdict};
 use radix_net::layer2;
 use radix_net::queue::Packet;
 
@@ -38,6 +38,9 @@ use crate::sched;
 /// How often a bond's ports are looked at: a link that goes down is noticed
 /// within this.
 const TEND_NS: u64 = 50_000_000;
+
+/// The ports each bond sent on when it was last looked at, a bit each.
+static SENDS: [AtomicU32; MAX_INTERFACES] = [const { AtomicU32::new(0) }; MAX_INTERFACES];
 
 /// A bond, with what it keeps on the heap.
 pub(super) type Kept = Box<Bond<Vec<Slot, Kmalloc>>, Kmalloc>;
@@ -67,6 +70,7 @@ impl State {
             Some(_) => BONDS.fetch_or(1 << number, Ordering::Relaxed),
             None => BONDS.fetch_and(!(1 << number), Ordering::Relaxed),
         };
+        SENDS[number].store(0, Ordering::Relaxed);
         self.bonds[number] = bond;
     }
 
@@ -231,17 +235,44 @@ pub fn tend(number: usize) {
             _ => {}
         }
     }
-    let active = STATE.lock().with_bond(number, |bond, out| {
+    let after = STATE.lock().with_bond(number, |bond, out| {
         bond.poll(now, out);
-        bond.active()
+        let shown = |port: &usize| bond.shown(*port).is_some_and(|shown| shown.sends);
+        let sends = (0..MAX_INTERFACES).filter(shown).fold(0, |ports, port| ports | 1 << port);
+        (bond.settings().mode, bond.active(), sends)
     });
-    if is_moved {
-        if let (Some(bond), Some(port)) = (numbered(number), active.flatten().and_then(numbered)) {
-            info!("Net: {} uses {}", bond.name, port.name);
+    let Some((mode, active, sends)) = after else { return };
+    let sent = SENDS[number].swap(sends, Ordering::Relaxed);
+    if mode == Mode::Lacp {
+        // One that left the bond is told of where it leaves.
+        let changed = (sends ^ sent) & ports;
+        for port in (0..MAX_INTERFACES).filter(|port| changed & (1 << port) != 0) {
+            tell_port(number, port, sends & (1 << port) != 0);
         }
+    } else if is_moved
+        && let (Some(bond), Some(port)) = (numbered(number), active.and_then(numbered))
+    {
+        info!("Net: {} uses {}", bond.name, port.name);
+    }
+    if is_moved {
         moved(number);
     }
     super::wake_given();
+}
+
+/// Logs that bond `number`, whose ports are LACP's to choose, sends on
+/// `port` from now on, or no more though its link is up.
+fn tell_port(number: usize, port: usize, sends: bool) {
+    let (Some(bond), Some(port)) = (numbered(number), numbered(port)) else { return };
+    if sends {
+        info!("Net: {} sends on {}", bond.name, port.name);
+    } else if port.stack.lock().link().wire().is_some_and(|wire| wire.up) {
+        warn!(
+            "Net: {} sends on {} no more: its link is up, and LACP does not agree on it with the \
+             other end",
+            bond.name, port.name
+        );
+    }
 }
 
 /// Bond `number` is on another port, or has another MAC address: its ports'
