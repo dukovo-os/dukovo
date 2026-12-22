@@ -25,6 +25,13 @@ or_skip = "needs a laptop that runs on its battery, from 30% to 95% full: pull i
 run = "tune"
 expect = "In use: its settings for a machine that runs on its battery."
 
+# The service that follows the battery waits for the charger, where one
+# that has no battery to follow has ended.
+[[step]]
+run = "service tune-battery status"
+root = true
+expect = "Active: active (running)"
+
 # The screen stays on, as the script gives up when it does not, and the
 # laptop awake: 0 is never.
 [[step]]
