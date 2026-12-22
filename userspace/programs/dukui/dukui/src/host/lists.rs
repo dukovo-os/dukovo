@@ -29,6 +29,7 @@ use crate::collection::{
 };
 use crate::controls::draft_field;
 use crate::element::{Act, Kind, Node};
+use crate::holders::component_in;
 use crate::ids::InstanceId;
 use crate::key::ElementKey;
 use crate::log;
@@ -37,7 +38,7 @@ use crate::origin::Origin;
 use crate::render::Arrived;
 use crate::text::Text;
 
-use super::keys::named_path;
+use super::keys::{named_path, owner_at};
 use super::{Common, WindowHost};
 
 /// How many times one layout fills its lists again with the rows they
@@ -61,7 +62,9 @@ impl WindowHost {
         self.fill(app, view, &mut path, root, fresh)
     }
 
-    fn fill<P: Platform>(
+    /// [`WindowHost::fill_lists`] of `node`, at `path` of the window's view,
+    /// which is in the view of `owner`.
+    pub(super) fn fill<P: Platform>(
         &mut self,
         app: &mut Common<P>,
         node: &Rc<Node>,
@@ -77,10 +80,14 @@ impl WindowHost {
         }
         // The children of a part are its view's, whose lists its
         // component describes.
-        let owner = match &node.kind {
-            Kind::Part(part) => part.id,
-            _ => owner,
-        };
+        let holder = component_in(node, owner);
+        // A component that has ended has its view in a surface that is about
+        // to close, as a chooser's is once it is answered: nothing describes
+        // it.
+        if holder != owner && !app.runtime.has_instance(holder) {
+            return Rc::clone(node);
+        }
+        let owner = holder;
         let children = self.fill_children(app, &node.children, path, owner, fresh);
         if children.iter().zip(&node.children).all(|(new, old)| Rc::ptr_eq(new, old)) {
             return Rc::clone(node);
@@ -119,7 +126,10 @@ impl WindowHost {
         fresh: bool,
     ) -> Rc<Node> {
         let translations = Rc::clone(&self.tree.env().translations);
-        let asks = self.tree.list_mut(path).is_none_or(|widget| widget.asks());
+        // A surface's content is stacked as the view gave it, with none of
+        // the rows the list was shown with.
+        let asks =
+            list.filled.is_none() || self.tree.list_mut(path).is_none_or(|widget| widget.asks());
         // A tree whose expansion changed reads its items again, and its
         // rows, which shift, are all described anew.
         let fresh = fresh || self.tree.list_mut(path).is_some_and(|widget| widget.rereads());
@@ -482,8 +492,9 @@ impl WindowHost {
                 searching.push(path.to_vec());
             }
         });
+        let Some(view) = self.view.clone() else { return };
         for path in searching {
-            let Some(owner) = self.owner_at(&path) else { continue };
+            let owner = owner_at(&view, self.root, &path);
             let Some(widget) = self.tree.list_mut(&path) else { continue };
             let (Some(snapshot), source) = (widget.snapshot().cloned(), Rc::clone(widget.source()))
             else {
@@ -552,20 +563,6 @@ impl WindowHost {
             scroll.follow(now);
             self.tree.relayout_at(&path);
         }
-    }
-
-    /// The component whose view holds the node at `path` of the window's
-    /// view: the window's root, or the part around it.
-    fn owner_at(&self, path: &[usize]) -> Option<InstanceId> {
-        let mut node = self.view.as_ref()?;
-        let mut owner = self.root;
-        for &index in path {
-            if let Kind::Part(part) = &node.kind {
-                owner = part.id;
-            }
-            node = node.children.get(index)?;
-        }
-        Some(owner)
     }
 }
 

@@ -37,6 +37,7 @@ use dukui_text::{Laid, Options, TextStyle};
 use super::super::look::text_options;
 use crate::access::{self, Action, TextRun};
 use crate::clipboard::ClipboardData;
+use crate::keep::{ScrollPlace, TextPlace};
 use crate::render::Painter;
 use crate::standard::Standard;
 use crate::widget::{
@@ -55,6 +56,10 @@ const MULTI_CLICK_REACH: f64 = 4.0;
 
 /// The width of the caret, in logical pixels.
 const CARET: f64 = 1.0;
+
+/// The farthest a text comes back scrolled from a file, in logical pixels:
+/// farther than any text reaches.
+const FARTHEST: f64 = 1e12;
 
 /// What a control lets the person do, which an event is read by.
 #[derive(Clone, Copy, Debug, Default)]
@@ -145,6 +150,10 @@ pub(super) struct Input {
     /// primary selection it pastes comes: the caret moves there only then,
     /// so a middle press while middle-click paste is off moves nothing.
     middle: Option<Point>,
+    /// The selection and the scroll of the window's last run, while the
+    /// text is shorter than they reach, as before the app has read it, and
+    /// nobody has moved them since.
+    returning: Option<TextPlace>,
 }
 
 impl Input {
@@ -165,6 +174,41 @@ impl Input {
             offering: false,
             offered_for: Vec::new(),
             middle: None,
+            returning: None,
+        }
+    }
+
+    /// The selection and the scroll, for the window's next run.
+    pub(super) fn place(&self) -> TextPlace {
+        self.returning.unwrap_or_else(|| {
+            let selection = self.editing.selections()[0];
+            let byte = |offset: usize| i64::try_from(offset).unwrap_or(i64::MAX);
+            TextPlace {
+                anchor: byte(selection.anchor),
+                cursor: byte(selection.head),
+                scroll: ScrollPlace { across: self.scroll.x, down: self.scroll.y },
+            }
+        })
+    }
+
+    /// Has the next layout select and scroll as `place` says.
+    pub(super) fn return_to(&mut self, place: TextPlace) {
+        self.returning = Some(place);
+    }
+
+    /// Selects and scrolls as the last run left the text, each offset at
+    /// the whole character at or before it.
+    fn take_place(&mut self, source: &dyn Source, place: TextPlace) {
+        let byte = |offset: i64| usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
+        let (anchor, cursor) = (byte(place.anchor), byte(place.cursor));
+        self.editing.select(vec![Selection::new(anchor, cursor)], source);
+        // The selection restored is not one the person made just now.
+        self.offered_for = self.editing.selections().to_vec();
+        // The layouts count lines from it before it is held to the text.
+        let along = |at: f64| if at.is_finite() { at.clamp(0.0, FARTHEST) } else { 0.0 };
+        self.scroll = Vector::new(along(place.scroll.across), along(place.scroll.down));
+        if anchor.max(cursor) <= source.len() {
+            self.returning = None;
         }
     }
 
@@ -246,7 +290,14 @@ impl Input {
     /// Finds the caret, scrolls so that it shows when `reveal`, lays out
     /// the paragraphs in view and a screen above and below, and finds the
     /// highlights in view.
-    fn settle(&mut self, source: &dyn Source, reveal: bool) {
+    fn settle(&mut self, source: &dyn Source, mut reveal: bool) {
+        // Before the first layout there is no box to scroll in.
+        if let Some(place) = self.returning
+            && self.view.width() > 0.0
+        {
+            self.take_place(source, place);
+            reveal = false;
+        }
         let splice = self.editing.splice();
         self.find_caret(source, &splice);
         if reveal {
@@ -342,6 +393,7 @@ impl Input {
         if self.scroll == before {
             return Outcome::Ignored;
         }
+        self.returning = None;
         let splice = self.editing.splice();
         self.fill(source, &splice);
         self.find_highlights(source, &splice);
@@ -512,6 +564,7 @@ impl Input {
         rules: Rules,
         selections: Vec<Selection>,
     ) {
+        self.returning = None;
         self.editing.select(selections, source);
         self.editing.moved_by_person();
         self.relay(source);
@@ -530,6 +583,7 @@ impl Input {
         rules: Rules,
         intent: Intent,
     ) -> Option<Changes> {
+        self.returning = None;
         let dragged = matches!(intent, Intent::Drag { .. });
         let splice = self.editing.splice();
         let mut layouts = self.layouts.over(source, &splice);

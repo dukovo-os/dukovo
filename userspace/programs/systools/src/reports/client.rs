@@ -20,8 +20,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::protocol::{Done, End, REQUEST_MAX, Refusal, Request, SOCKET};
-use crate::deadline::Deadline;
 use crate::util::{Fail, fail};
+use sysapi::deadline::Deadline;
 
 /// The time for what reportd answers from its own records: crashes, the
 /// queue, a draft, a redaction, a delete.

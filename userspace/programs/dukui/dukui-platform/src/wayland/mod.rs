@@ -18,6 +18,12 @@
 //! timing and hints come from objects of `window-protocols` that hear on
 //! their own, and are told after the events read with them.
 //!
+//! A connection that ends takes all of its objects with it: the wait that
+//! finds it gone says so and drops the [`Link`], and what the app asks
+//! until the next one goes nowhere. [`Platform::reconnect`] begins a new
+//! link, whose first round trips run in the app's own waits, so that an
+//! app goes on working while windowd starts.
+//!
 //! The parts: `window` (a window's objects and scale), `popup` (a
 //! popup's placement and grab), `present` (its
 //! buffers and commits, on the render thread's own event queue once the
@@ -28,6 +34,7 @@
 //! messages first: `WAYLAND_DEBUG=1` prints them.
 
 mod access;
+mod activation;
 mod clipboard;
 mod pointer;
 mod popup;
@@ -40,6 +47,7 @@ mod window;
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::mem;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -47,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::protocol::{
-    wl_compositor, wl_region, wl_registry, wl_seat, wl_shm, wl_surface,
+    wl_callback, wl_compositor, wl_region, wl_registry, wl_seat, wl_shm, wl_surface,
 };
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
@@ -60,10 +68,12 @@ use wayland_protocols::wp::input_timestamps::zv1::client::zwp_input_timestamps_m
 use wayland_protocols::wp::presentation_time::client::wp_presentation;
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1;
 use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
-    Global, GlobalShortcuts, Look as LookObject, NotSent, ShortcutTold,
+    Global, GlobalShortcuts, Look as LookObject, NotSent, Session as SessionObject, SessionTold,
+    ShortcutTold,
 };
 use window_protocols::frame_clock::clock;
 use window_protocols::global_shortcuts::Reason;
@@ -74,8 +84,8 @@ use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
-    Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits, Look,
-    Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
+    Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits,
+    Look, Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
     TextInputState, Why, WindowId, WindowOptions,
 };
 
@@ -85,17 +95,38 @@ const MONOTONIC: u32 = 1;
 /// The platform of an app whose windows are windowd's.
 #[derive(Debug)]
 pub struct Wayland {
+    /// The connection, from when it is made until it is found gone.
+    link: Option<Link>,
+    /// The number the next window is given, whichever link it is made on.
+    next_window: u32,
+}
+
+/// One connection to the window server, with all that was made on it.
+#[derive(Debug)]
+struct Link {
     connection: Connection,
     queue: EventQueue<Told>,
     told: Told,
     /// The right to read the connection, taken by [`Platform::prepare`]
     /// for [`Platform::ready`] to read with or let go.
     reading: Option<ReadEventsGuard>,
-    /// The number the next window is given.
-    next_window: u32,
-    /// The presenter, while the UI thread presents: until a render
-    /// thread takes it ([`Platform::presenter`]).
+    /// What the window server is yet to answer before windows open.
+    stage: Stage,
+    /// The presenter, while the UI thread presents: once the link is
+    /// ready and until a render thread takes it ([`Platform::presenter`]).
     presenter: Option<WaylandPresenter>,
+}
+
+/// How far a new link is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// It was asked what it offers.
+    Offers,
+    /// It was asked which clock its presentation's times are of, which it
+    /// says in answer to the binding.
+    Clock,
+    /// Windows can open.
+    Ready,
 }
 
 /// What the window server offers, and what the app is to be told of
@@ -103,12 +134,16 @@ pub struct Wayland {
 #[derive(Debug, Default)]
 struct Told {
     registry: Option<wl_registry::WlRegistry>,
+    /// The window server answered all that was asked of it before the
+    /// last round trip began ([`Link::ask_all`]).
+    answered: bool,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     shell: Option<xdg_wm_base::XdgWmBase>,
     /// Where a dialog is told it is modal, when the window server
     /// offers it.
     dialogs: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
+    activation: Option<xdg_activation_v1::XdgActivationV1>,
     /// The serial of the last press of a key or a button the app's
     /// windows were sent: what a popup's grab names.
     pressed: Option<u32>,
@@ -131,6 +166,11 @@ struct Told {
     frame_clocks: Option<Global>,
     accessibility: Option<Global>,
     title_bars: Option<Global>,
+    /// The number of the global that knows windows again by their names.
+    sessions: Option<u32>,
+    /// What tells of the person's session, from a window server that
+    /// offers it.
+    session: Option<SessionObject>,
     /// The look, bound when the window server offered it, and how many
     /// of its batches were taken as events.
     look: Option<LookObject>,
@@ -181,8 +221,7 @@ impl Wayland {
     /// When there is no window server to connect to, or it lacks what
     /// a window needs.
     pub fn connect() -> Result<Wayland, PlatformError> {
-        let connection = Connection::connect_to_env().map_err(|_| PlatformError::Gone)?;
-        Wayland::start(connection)
+        Wayland::start(Connection::connect_to_env().map_err(|_| PlatformError::Gone)?)
     }
 
     /// Takes the window server on the other end of `stream`: the
@@ -192,28 +231,116 @@ impl Wayland {
     ///
     /// When the window server lacks what a window needs.
     pub fn from_socket(stream: UnixStream) -> Result<Wayland, PlatformError> {
-        let connection = Connection::from_socket(stream).map_err(|_| PlatformError::Gone)?;
-        Wayland::start(connection)
+        Wayland::start(Connection::from_socket(stream).map_err(|_| PlatformError::Gone)?)
     }
 
-    /// Asks the window server what it offers, binds that in the one
-    /// round trip, and checks it offers what a window needs.
+    /// Reconnects as [`Platform::reconnect`] does, to the window server on
+    /// the other end of `stream`.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone already.
+    pub fn reconnect_to(&mut self, stream: UnixStream) -> Result<(), PlatformError> {
+        let connection = Connection::from_socket(stream).map_err(|_| PlatformError::Gone)?;
+        self.link = Some(Link::begin(connection)?);
+        Ok(())
+    }
+
+    /// The platform on `connection`, once the window server said what it
+    /// offers.
     fn start(connection: Connection) -> Result<Wayland, PlatformError> {
-        let mut queue = connection.new_event_queue();
-        let registry = connection.display().get_registry(&queue.handle(), ());
-        let mut told = Told { registry: Some(registry), presenting: true, ..Told::default() };
-        queue.roundtrip(&mut told).map_err(dispatching)?;
-        told.data.open(told.seat.as_ref(), &queue.handle());
-        told.primary.open(told.seat.as_ref(), &queue.handle());
-        told.text_input.open(told.seat.as_ref(), &queue.handle());
-        let (_, _, shm) = told.windowing()?;
-        let shm = shm.clone();
-        // The presentation's clock is said in answer to its binding.
-        if told.presentation.is_some() {
-            queue.roundtrip(&mut told).map_err(dispatching)?;
+        let mut link = Link::begin(connection)?;
+        while !link.proceed()? {
+            link.queue.blocking_dispatch(&mut link.told).map_err(dispatching)?;
         }
+        Ok(Wayland { link: Some(link), next_window: 1 })
+    }
+
+    /// Runs `wait`, a part of the UI thread's wait, on the link. A link
+    /// that is found gone, or that could not be made ready, is dropped.
+    fn waiting<T>(
+        &mut self,
+        otherwise: T,
+        wait: impl FnOnce(&mut Link) -> Result<T, PlatformError>,
+    ) -> Result<T, PlatformError> {
+        let Some(link) = &mut self.link else { return Ok(otherwise) };
+        let waited = wait(link);
+        if matches!(waited, Err(PlatformError::Gone)) || waited.is_err() && !link.is_ready() {
+            self.link = None;
+        }
+        waited
+    }
+
+    /// Runs `ask`, a request of the app's, on the link. With none it goes
+    /// nowhere, as the windows it is of are to be opened again; and that
+    /// the link is gone is for the next wait to say.
+    fn ask(
+        &mut self,
+        ask: impl FnOnce(&mut Link) -> Result<(), PlatformError>,
+    ) -> Result<(), PlatformError> {
+        match self.link.as_mut().filter(|link| link.is_ready()).map(ask) {
+            None | Some(Err(PlatformError::Gone)) => Ok(()),
+            Some(asked) => asked,
+        }
+    }
+}
+
+impl Link {
+    /// Asks the window server at the other end of `connection` what it
+    /// offers. [`Link::proceed`] takes its answers.
+    fn begin(connection: Connection) -> Result<Link, PlatformError> {
+        let queue = connection.new_event_queue();
+        let registry = connection.display().get_registry(&queue.handle(), ());
+        let told = Told { registry: Some(registry), presenting: true, ..Told::default() };
+        let mut link =
+            Link { connection, queue, told, reading: None, stage: Stage::Offers, presenter: None };
+        link.ask_all()?;
+        Ok(link)
+    }
+
+    /// Whether windows can open on it.
+    fn is_ready(&self) -> bool {
+        self.stage == Stage::Ready
+    }
+
+    /// Begins a round trip: `told.answered` once the window server
+    /// answered all it was asked until now.
+    fn ask_all(&mut self) -> Result<(), PlatformError> {
+        self.told.answered = false;
+        self.connection.display().sync(&self.queue.handle(), ());
+        self.flush().map(|_| ())
+    }
+
+    /// Goes on with a new link as far as the window server's answers let
+    /// it, and checks that it offers what a window needs. Returns whether
+    /// the link is ready.
+    fn proceed(&mut self) -> Result<bool, PlatformError> {
+        while !self.is_ready() && mem::take(&mut self.told.answered) {
+            let told = &mut self.told;
+            if self.stage == Stage::Offers {
+                told.windowing()?;
+                told.data.open(told.seat.as_ref(), &self.queue.handle());
+                told.primary.open(told.seat.as_ref(), &self.queue.handle());
+                told.text_input.open(told.seat.as_ref(), &self.queue.handle());
+                if told.presentation.is_some() {
+                    self.stage = Stage::Clock;
+                    self.ask_all()?;
+                    continue;
+                }
+            }
+            self.present_here()?;
+            self.stage = Stage::Ready;
+        }
+        Ok(self.is_ready())
+    }
+
+    /// Makes the presenter, which the UI thread has until a render thread
+    /// takes it.
+    fn present_here(&mut self) -> Result<(), PlatformError> {
+        let told = &self.told;
+        let (_, _, shm) = told.windowing()?;
         let offered = Offered {
-            shm,
+            shm: shm.clone(),
             single_pixels: told.single_pixels.clone(),
             presentation: told
                 .presentation
@@ -223,9 +350,19 @@ impl Wayland {
                 told.frame_clocks.is_some_and(|(_, version)| version >= clock::SINCE_HINTS),
             ),
         };
-        let presenter = WaylandPresenter::new(&connection, Arc::clone(&told.doors), offered);
-        let presenter = Some(presenter);
-        Ok(Wayland { connection, queue, told, reading: None, next_window: 1, presenter })
+        let presenter = WaylandPresenter::new(&self.connection, Arc::clone(&told.doors), offered);
+        self.presenter = Some(presenter);
+        Ok(())
+    }
+
+    /// Goes on with a link the app asked for with
+    /// [`Platform::reconnect`], and tells it once windows can open: before
+    /// all else the window server said, which is of the new link.
+    fn go_on(&mut self) -> Result<(), PlatformError> {
+        if !self.is_ready() && self.proceed()? {
+            self.told.events.push_front(Event::Connected);
+        }
+        Ok(())
     }
 
     /// Sends what the app asked of the window server. Returns whether
@@ -255,6 +392,9 @@ impl Wayland {
             told.looked = said.batches;
             let tokens = tokens_or_built_in(object.tokens());
             told.events.push_back(Event::Look(look_of(&said, tokens)));
+        }
+        if let Some(session) = &told.session {
+            told.events.extend(session.told().into_iter().map(session_event));
         }
         for (window, shown) in &mut told.windows {
             let Some(clock) = shown.clock.as_ref().filter(|clock| clock.heard() != shown.heard)
@@ -290,6 +430,47 @@ impl Wayland {
         told.hear_readers();
         Ok(())
     }
+
+    /// Gets ready for the UI thread to wait, as [`Platform::prepare`] says.
+    fn prepare(&mut self) -> Result<Interest, PlatformError> {
+        self.reading = None;
+        let reading = loop {
+            self.queue.dispatch_pending(&mut self.told).map_err(dispatching)?;
+            // A queue that holds events cannot be read until they are
+            // dispatched.
+            if let Some(reading) = self.queue.prepare_read() {
+                break reading;
+            }
+        };
+        self.go_on()?;
+        self.gather()?;
+        let sent = self.flush()?;
+        if self.is_ready() && !self.told.events.is_empty() {
+            return Ok(Interest::Nothing);
+        }
+        self.reading = Some(reading);
+        Ok(if sent { Interest::Read } else { Interest::ReadWrite })
+    }
+
+    /// Reads what came, as [`Platform::ready`] says.
+    fn ready(&mut self, readable: bool, writable: bool) -> Result<(), PlatformError> {
+        if writable {
+            self.flush()?;
+        }
+        let reading = self.reading.take();
+        if readable && let Some(reading) = reading {
+            match reading.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(gone(error)),
+            }
+        }
+        self.queue.dispatch_pending(&mut self.told).map_err(dispatching)?;
+        self.go_on()?;
+        self.gather()?;
+        self.told.repeat_key(Instant::now());
+        Ok(())
+    }
 }
 
 /// Puts `hint`, of `window`, in turn among the events not yet taken. The
@@ -318,8 +499,6 @@ fn tokens_or_built_in(read: io::Result<Option<Vec<u8>>>) -> Vec<u8> {
     read.ok().flatten().unwrap_or_default()
 }
 
-/// The look as the app has it, with the table of tokens that came with
-/// it.
 /// What the window server told of a shortcut, as the app is told it.
 fn shortcut_of(told: ShortcutTold) -> Shortcut {
     match told {
@@ -342,6 +521,17 @@ fn shortcut_of(told: ShortcutTold) -> Shortcut {
     }
 }
 
+/// What the window server told of the session, as the app is told it.
+fn session_event(told: SessionTold) -> Event {
+    match told {
+        SessionTold::SigningOut { serial, forced } => Event::SigningOut { serial, forced },
+        SessionTold::SignOutCanceled { serial } => Event::SignOutCanceled { serial },
+        SessionTold::Updated { version } => Event::Updated { version },
+    }
+}
+
+/// The look as the app has it, with the table of tokens that came with
+/// it.
 fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
     Look {
         tokens,
@@ -376,96 +566,108 @@ const fn subpixel_of(order: look::Subpixel) -> Subpixel {
 
 impl Platform for Wayland {
     fn prepare(&mut self) -> Result<Interest, PlatformError> {
-        self.reading = None;
-        let reading = loop {
-            self.queue.dispatch_pending(&mut self.told).map_err(dispatching)?;
-            // A queue that holds events cannot be read until they are
-            // dispatched.
-            if let Some(reading) = self.queue.prepare_read() {
-                break reading;
-            }
-        };
-        self.gather()?;
-        let sent = self.flush()?;
-        if !self.told.events.is_empty() {
-            return Ok(Interest::Nothing);
-        }
-        self.reading = Some(reading);
-        Ok(if sent { Interest::Read } else { Interest::ReadWrite })
+        self.waiting(Interest::Read, Link::prepare)
     }
 
     fn fd(&self) -> Option<BorrowedFd<'_>> {
-        Some(self.connection.as_fd())
+        self.link.as_ref().map(|link| link.connection.as_fd())
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.told.keyboard.due()
+        self.link.as_ref()?.told.keyboard.due()
     }
 
     fn ready(&mut self, readable: bool, writable: bool) -> Result<(), PlatformError> {
-        if writable {
-            self.flush()?;
-        }
-        let reading = self.reading.take();
-        if readable && let Some(reading) = reading {
-            match reading.read() {
-                Ok(_) => {}
-                Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => return Err(gone(error)),
-            }
-        }
-        self.queue.dispatch_pending(&mut self.told).map_err(dispatching)?;
-        self.gather()?;
-        self.told.repeat_key(Instant::now());
-        Ok(())
+        self.waiting((), |link| link.ready(readable, writable))
     }
 
     fn events(&mut self) -> Vec<Event> {
-        self.told.events.drain(..).collect()
+        let link = self.link.as_mut().filter(|link| link.is_ready());
+        link.map_or_else(Vec::new, |link| link.told.events.drain(..).collect())
+    }
+
+    fn reconnect(&mut self) -> Result<(), PlatformError> {
+        self.link = None;
+        let connection = Connection::connect_to_env().map_err(|_| PlatformError::Gone)?;
+        self.link = Some(Link::begin(connection)?);
+        Ok(())
     }
 
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
         let window = WindowId(self.next_window);
-        let (handle, backend) = (self.queue.handle(), self.connection.backend());
-        self.told.open_window(window, options, &handle, &backend)?;
+        self.ask(|link| {
+            let (handle, backend) = (link.queue.handle(), link.connection.backend());
+            link.told.open_window(window, options, &handle, &backend)
+        })?;
         self.next_window += 1;
         Ok(window)
     }
 
     fn close(&mut self, window: WindowId) {
-        if let Some(presenter) = &mut self.presenter {
+        let Some(link) = &mut self.link else { return };
+        if let Some(presenter) = &mut link.presenter {
             presenter.forget(window);
         }
-        if self.told.keyboard.focus == Some(window) {
-            self.told.keyboard.left();
+        let told = &mut link.told;
+        if told.keyboard.focus == Some(window) {
+            told.keyboard.left();
         }
-        if self.told.pointer.over == Some(window) {
-            self.told.pointer.over = None;
+        if told.pointer.over == Some(window) {
+            told.pointer.over = None;
         }
-        self.told.text_input.forget(window);
-        self.told.close_window(window);
+        told.text_input.forget(window);
+        told.close_window(window);
     }
 
     fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError> {
-        self.told.retitle(window, title)
+        self.ask(|link| link.told.retitle(window, title))
+    }
+
+    fn unsaved(&mut self, serial: u32, window: WindowId) {
+        // A window that is gone holds nothing back, and a connection that
+        // is, no sign-out.
+        let _ = self.ask(|link| {
+            let surface = link.told.windows.get(&window).map(|shown| shown.surface.id());
+            if let Some((session, surface)) = link.told.session.as_ref().zip(surface) {
+                session.unsaved(serial, &surface).map_err(access::not_sent)?;
+            }
+            Ok(())
+        });
+    }
+
+    fn signed_out(&mut self, serial: u32) {
+        // As for `unsaved`: there is no one to tell.
+        let _ = self.ask(|link| {
+            if let Some(session) = &link.told.session {
+                session.done(serial).map_err(access::not_sent)?;
+            }
+            link.flush().map(drop)
+        });
+    }
+
+    fn set_name(&mut self, window: WindowId, name: &str) -> Result<(), PlatformError> {
+        self.ask(|link| {
+            let backend = link.connection.backend();
+            link.told.name(window, name, &backend)
+        })
     }
 
     fn resize(&mut self, window: WindowId, size: Size) -> Result<(), PlatformError> {
-        self.told.refit(window, size)
+        self.ask(|link| link.told.refit(window, size))
     }
 
     fn reposition(&mut self, window: WindowId, placement: &Placement) -> Result<(), PlatformError> {
-        let handle = self.queue.handle();
-        self.told.replace(window, placement, &handle)
+        self.ask(|link| link.told.replace(window, placement, &link.queue.handle()))
     }
 
     fn set_cursor(&mut self, window: WindowId, shape: CursorShape) -> Result<(), PlatformError> {
-        self.told.reshape(window, shape)
+        self.ask(|link| link.told.reshape(window, shape))
     }
 
     fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError> {
-        let presenter = self.presenter.as_mut().ok_or(PlatformError::PresenterTaken)?;
-        self.told.present_frame(window, frame, presenter)
+        let Some(link) = &mut self.link else { return Ok(false) };
+        let presenter = link.presenter.as_mut().ok_or(PlatformError::PresenterTaken)?;
+        link.told.present_frame(window, frame, presenter)
     }
 
     fn access(
@@ -473,15 +675,19 @@ impl Platform for Wayland {
         window: WindowId,
         update: accesskit::TreeUpdate,
     ) -> Result<(), PlatformError> {
-        self.told.send_tree(window, update)
+        self.ask(|link| link.told.send_tree(window, update))
     }
 
     fn clipboard(&self) -> Arc<dyn Clipboard> {
-        self.told.data.handle(&self.connection)
+        match &self.link {
+            Some(link) => link.told.data.handle(&link.connection),
+            None => Arc::new(crate::clipboard::Lacking),
+        }
     }
 
     fn primary_selection(&self) -> Option<Arc<dyn Clipboard>> {
-        self.told.primary.handle(&self.connection)
+        let link = self.link.as_ref()?;
+        link.told.primary.handle(&link.connection)
     }
 
     fn set_text_input(
@@ -489,27 +695,39 @@ impl Platform for Wayland {
         window: WindowId,
         state: Option<&TextInputState>,
     ) -> Result<(), PlatformError> {
-        self.told.set_text_input(window, state)
+        self.ask(|link| link.told.set_text_input(window, state))
     }
 
     fn set_limits(&mut self, window: WindowId, limits: Limits) -> Result<(), PlatformError> {
-        self.told.limit(window, limits)
+        self.ask(|link| link.told.limit(window, limits))
     }
 
     fn set_above(&mut self, window: WindowId, above: bool) -> Result<(), PlatformError> {
-        self.told.keep_above(window, above)
+        self.ask(|link| link.told.keep_above(window, above))
     }
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
-        self.told.hint(window, hints)
+        self.ask(|link| link.told.hint(window, hints))
     }
 
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
-        self.told.fill(window, full)
+        self.ask(|link| link.told.fill(window, full))
+    }
+
+    fn activate(&mut self, window: WindowId, claim: Claim) -> Result<(), PlatformError> {
+        self.ask(|link| {
+            let (window_of, _) = link.told.toplevel_window(window)?;
+            let handle = link.queue.handle();
+            if link.told.bring_forward(window, &window_of.surface, claim, &handle) {
+                Ok(())
+            } else {
+                Err(PlatformError::Lacks("xdg_activation_v1"))
+            }
+        })
     }
 
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
-        self.told.set_spots(window, spots)
+        self.ask(|link| link.told.set_spots(window, spots))
     }
 
     fn propose_shortcut(
@@ -518,10 +736,46 @@ impl Platform for Wayland {
         label: &str,
         key: &str,
     ) -> Result<(), PlatformError> {
-        let told = &mut self.told;
-        let Some(object) = &told.shortcuts else {
+        self.ask(|link| link.told.propose(command, label, key))
+    }
+
+    fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
+        let link = self.link.as_mut().ok_or(PlatformError::Gone)?;
+        let presenter = link.presenter.take().ok_or(PlatformError::PresenterTaken)?;
+        link.told.presenting = false;
+        Ok(Box::new(presenter))
+    }
+
+    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        let Some(link) = &mut self.link else { return Err(PlatformError::NoWindow(window)) };
+        let open = link.told.windows.get(&window).ok_or(PlatformError::NoWindow(window))?;
+        link.told.data.start_drag(&open.surface)?;
+        clipboard::flush(&link.connection)
+    }
+
+    fn set_drop(&mut self, effect: Option<DropEffect>) {
+        let Some(link) = &mut self.link else { return };
+        if link.told.data.set_drop(effect) {
+            // A connection that is gone is told at the next turn of the
+            // loop.
+            let _ = clipboard::flush(&link.connection);
+        }
+    }
+
+    fn end_drag(&mut self) {
+        let Some(link) = &mut self.link else { return };
+        link.told.data.end_drag();
+        // A connection that is gone is told at the next turn of the loop.
+        let _ = clipboard::flush(&link.connection);
+    }
+}
+
+impl Told {
+    /// Proposes `key` as the global shortcut of the command `command`.
+    fn propose(&mut self, command: &str, label: &str, key: &str) -> Result<(), PlatformError> {
+        let Some(object) = &self.shortcuts else {
             let (command, why) = (command.to_owned(), Why::Unavailable);
-            told.events.push_back(Event::Shortcut(Shortcut::Lacks { command, why }));
+            self.events.push_back(Event::Shortcut(Shortcut::Lacks { command, why }));
             return Ok(());
         };
         match object.propose(command, label, key) {
@@ -531,40 +785,12 @@ impl Platform for Wayland {
             // be had.
             Err(NotSent::TooLong | NotSent::ZeroByte | NotSent::Older) => {
                 let (command, why) = (command.to_owned(), Why::InvalidKey);
-                told.events.push_back(Event::Shortcut(Shortcut::Lacks { command, why }));
+                self.events.push_back(Event::Shortcut(Shortcut::Lacks { command, why }));
                 Ok(())
             }
         }
     }
 
-    fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
-        let presenter = self.presenter.take().ok_or(PlatformError::PresenterTaken)?;
-        self.told.presenting = false;
-        Ok(Box::new(presenter))
-    }
-
-    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
-        let open = self.told.windows.get(&window).ok_or(PlatformError::NoWindow(window))?;
-        self.told.data.start_drag(&open.surface)?;
-        clipboard::flush(&self.connection)
-    }
-
-    fn set_drop(&mut self, effect: Option<DropEffect>) {
-        if self.told.data.set_drop(effect) {
-            // A connection that is gone is told at the next turn of the
-            // loop.
-            let _ = clipboard::flush(&self.connection);
-        }
-    }
-
-    fn end_drag(&mut self) {
-        self.told.data.end_drag();
-        // A connection that is gone is told at the next turn of the loop.
-        let _ = clipboard::flush(&self.connection);
-    }
-}
-
-impl Told {
     /// What a window needs of the window server.
     fn windowing(
         &self,
@@ -641,6 +867,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "wl_shm" => told.shm = Some(registry.bind(name, 1, handle, ())),
             // Version 6 has `suspended`.
             "xdg_wm_base" => told.shell = Some(registry.bind(name, version.min(6), handle, ())),
+            "xdg_activation_v1" => told.activation = Some(registry.bind(name, 1, handle, ())),
             "xdg_wm_dialog_v1" => told.dialogs = Some(registry.bind(name, 1, handle, ())),
             // Version 8 has `axis_value120`.
             "wl_seat" => told.seat = Some(registry.bind(name, version.min(8), handle, ())),
@@ -671,6 +898,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             }
             "dukovo_frame_clock_manager_v1" => told.frame_clocks = Some((name, version)),
             "dukovo_accessibility_manager_v1" => told.accessibility = Some((name, version)),
+            "dukovo_session_manager_v1" => {
+                told.sessions = Some(name);
+                // A window server with version 1 names windows alone.
+                let global = (name, version);
+                told.session =
+                    SessionObject::bind(&connection.backend(), &registry.id(), global).ok();
+            }
             "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
             // A connection that is gone is found when it is read: a
             // look that could not be asked for is not a failure of its
@@ -685,6 +919,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 told.look = LookObject::bind(&connection.backend(), &registry.id(), global).ok();
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for Told {
+    fn event(
+        told: &mut Told,
+        _callback: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        (): &(),
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            told.answered = true;
         }
     }
 }

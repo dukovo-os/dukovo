@@ -13,9 +13,10 @@ use super::{Modifiers, TestApp};
 use crate::access::Role;
 use crate::drag::{DataKind, DragData, DropData, DropOperation};
 use crate::element::{Element, IntoElement};
+use crate::ids::Address;
 use crate::layout::Point;
 use crate::window::{Window, WindowId, WindowKind};
-use crate::{App, Attributes, Commands, Component, Cx, Text, button, col, dialog, text};
+use crate::{App, Attributes, Commands, Component, Cx, Origin, Text, button, col, dialog, text};
 
 thread_local! {
     /// What the app's components ran, in order.
@@ -371,11 +372,29 @@ fn a_single_window_app_opens_no_second_window_of_its_first_kind() {
 }
 
 #[test]
-fn quit_closes_every_window() {
+fn quit_sends_every_window_its_close_command() {
     let mut app = shelf();
     app.click(Role::Button, "Open One");
     app.press("Ctrl+Q");
+    // The shelf has no such command and closed; the book's kept it open.
+    assert_eq!(ran(), ["shelf Open(1)", "book 1 AskClose"]);
+    assert_eq!(app.windows(), 1);
+    app.press("Ctrl+Q");
     assert!(!app.is_running());
+}
+
+#[test]
+fn a_window_asked_to_close_before_its_first_frame_runs_its_close_command() {
+    let mut app = shelf();
+    app.settle();
+    let to = app.engine().host.shown().root();
+    let runtime = app.engine_mut().host.runtime_mut();
+    runtime.send(Address::Instance(to), Box::new(Desk::Open(1)), Origin::Person);
+    while app.engine().host.windows().len() < 2 {
+        app.turn();
+    }
+    let _ = app.sign_out();
+    assert_eq!(ran(), ["shelf Open(1)", "book 1 AskClose"]);
 }
 
 #[test]

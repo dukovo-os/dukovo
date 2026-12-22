@@ -26,6 +26,7 @@ use crate::controls::look::{
     Face, Shown, Touch, button_face, control_height, from_start, same_act, text_options,
 };
 use crate::element::{Act, Element, ElementKind, Kind};
+use crate::host::NoticeAnswer;
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Effect, Event, EventCx, Focus, Handled, LayoutCx,
@@ -49,6 +50,8 @@ pub(crate) enum Press {
     Confirm(bool),
     /// The button of the bar at the window's foot (`bar.rs`).
     Bar,
+    /// A button of a notice (`host/notices.rs`).
+    Notice(NoticeAnswer),
 }
 
 impl Press {
@@ -58,6 +61,7 @@ impl Press {
             Press::Act(act) => cx.send(act.clone()),
             Press::Confirm(yes) => cx.effects.push(Effect::Confirmed(*yes)),
             Press::Bar => cx.effects.push(Effect::BarPressed),
+            Press::Notice(answer) => cx.effects.push(Effect::NoticeAnswered(*answer)),
         }
     }
 }

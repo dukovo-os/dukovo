@@ -23,10 +23,10 @@ use spark_api::show::State;
 use super::wire::{self, Answer, Error, Session};
 use crate::cert::inspect;
 use crate::cert::store::Store;
-use crate::deadline::Quiet;
 use crate::tls;
 use crate::util::{Fail, fail};
 use crate::{firewall, logger, service, servicefiles, trial};
+use sysapi::deadline::Quiet;
 
 /// PostgreSQL's socket, in the service's live folder.
 pub const SOCKET: &str = "/system/live/services/postgres/.s.PGSQL.5432";

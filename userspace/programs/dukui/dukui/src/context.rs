@@ -16,9 +16,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
+use crate::app::Folders;
 use crate::element::Memos;
 use crate::ids::{InstanceId, ModelId};
 use crate::model::AnyModel;
+use crate::stored::StoredStatus;
 use crate::window::{UniqueKey, WindowId};
 
 #[derive(Default)]
@@ -41,10 +43,18 @@ struct Context {
     windows_read: bool,
     /// The window that has the keyboard, if one of the app's has it.
     active: Option<WindowId>,
+    /// The keyboard went from the app's windows to another program's.
+    elsewhere: bool,
     /// The count on the app's taskbar button.
     badge: Option<u32>,
     /// Whether the app's taskbar button asks for attention.
     attention: bool,
+    folders: Option<Folders>,
+    /// How the last write of each stored model went.
+    stored: HashMap<TypeId, StoredStatus>,
+    /// Whether a view read one of them since the views were last built
+    /// again for a change of them.
+    stored_read: bool,
 }
 
 /// A window of the app as `cx` and `system` know it: its ID, its
@@ -178,6 +188,37 @@ pub(crate) fn take_lives() -> Lives {
     .unwrap_or_default()
 }
 
+/// Sets the folders of the app that runs on this thread.
+pub(crate) fn set_folders(folders: Folders) {
+    with(|context| context.folders = Some(folders));
+}
+
+/// The folders of the app that runs on this thread, if one does.
+pub(crate) fn folders() -> Option<Folders> {
+    with(|context| context.folders.clone()).flatten()
+}
+
+/// Sets how the last write of the stored model of type `model` went.
+/// Returns whether a view that read it is to be built again.
+pub(crate) fn set_stored_status(model: TypeId, status: StoredStatus) -> bool {
+    with(|context| {
+        let changed = context.stored.get(&model).is_some_and(|before| *before != status);
+        context.stored.insert(model, status);
+        changed && std::mem::take(&mut context.stored_read)
+    })
+    .unwrap_or(false)
+}
+
+/// How the last write of the stored model of type `model` went, which the
+/// view that asks is noted for; `None` when the app stores no such model.
+pub(crate) fn stored_status(model: TypeId) -> Option<StoredStatus> {
+    with(|context| {
+        context.stored_read = true;
+        context.stored.get(&model).cloned()
+    })
+    .flatten()
+}
+
 /// Lists the window `id` of a component of type `component`, asked for in
 /// this batch, so a second `.unique` open of `unique` finds it.
 pub(crate) fn window_asked(id: WindowId, component: TypeId, unique: Option<UniqueKey>) {
@@ -229,10 +270,29 @@ pub(crate) fn window_active(id: WindowId, active: bool) {
         if active {
             context.active = Some(id);
             context.attention = false;
-        } else {
-            context.active.take_if(|had| *had == id);
+            context.elsewhere = false;
+        } else if context.active.take_if(|had| *had == id).is_some() {
+            context.elsewhere = true;
         }
     });
+}
+
+/// The connection to the window server ended with the window `id` open.
+/// Returns whether it had the keyboard, which it has no more; the person
+/// went nowhere with that.
+pub(crate) fn window_let_go(id: WindowId) -> bool {
+    with(|context| context.active.take_if(|had| *had == id).is_some()).unwrap_or(false)
+}
+
+/// Whether the person went from the app's windows to another program's.
+/// It is not said of an app none of whose windows had the keyboard yet.
+pub(crate) fn person_is_elsewhere() -> bool {
+    with(|context| context.elsewhere).unwrap_or(false)
+}
+
+/// Whether one of the app's windows has the keyboard.
+pub(crate) fn has_keyboard() -> bool {
+    with(|context| context.active.is_some()).unwrap_or(false)
 }
 
 /// Sets the count on the app's taskbar button.

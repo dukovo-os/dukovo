@@ -15,11 +15,13 @@
 //! brings it back. Every pane is a region of the window, which F6 and
 //! Shift+F6 go round.
 //!
-//! The widths the person chose last for the life of the app, in a table
-//! of this thread keyed by the split's `.id(..)`; a split without one is
-//! keyed by the shape of its panes. A table never holds more than
-//! [`MOST_SPLITS`] splits of [`MOST_PANES`] panes; a split past that
-//! takes the place of the one laid out longest ago.
+//! The widths the person chose last for the life of the window, in its
+//! table ([`Splits`]) keyed by the split's `.id(..)`; a split without one
+//! is keyed by the shape of its panes. They are saved with the window, and
+//! are what the next window of its kind starts with (section 21.2). A
+//! table never holds more than [`MOST_SPLITS`] splits of [`MOST_PANES`]
+//! panes; a split past that takes the place of the one laid out longest
+//! ago.
 //!
 //! When the panes sit wrong, read the widths the last layout wrote
 //! (`Sizes::laid`) against the specs the split was built with: a pane
@@ -27,8 +29,7 @@
 //! left.
 
 use std::any::Any;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -43,6 +44,7 @@ use crate::command::{Commands, SetsValue, Uses};
 use crate::controls;
 use crate::deferred::{Ask, DeferredKind, DeferredSource, SizeClass};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::keep::{self, SplitPlace};
 use crate::key::ElementKey;
 use crate::text::Text;
 use crate::widget::{
@@ -208,9 +210,8 @@ pub struct Split<C> {
 }
 
 impl<C> Split<C> {
-    /// Names the split: its sizes last for the app's life under `name`,
-    /// which `cx.focus` finds it by as well. Two splits of an app take
-    /// different names. A split without a name keeps its sizes under its
+    /// Names the split: its sizes are kept under `name`, which `cx.focus`
+    /// finds it by as well. Two splits of a window take different names. A split without a name keeps its sizes under its
     /// panes' shape, which another unnamed split of the same shape shares.
     #[must_use]
     pub fn id<N: Hash + Eq + std::fmt::Debug + 'static>(mut self, name: N) -> Split<C> {
@@ -275,7 +276,7 @@ fn shape_key(specs: &[PaneSpec]) -> ElementKey {
     ElementKey::new(("split", mins))
 }
 
-/// What the person changed in a split, kept for the life of the app.
+/// What the person changed in a split, kept for the life of the window.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Sizes {
     /// The width each pane was last given by a handle; none for a pane
@@ -287,45 +288,112 @@ struct Sizes {
     laid: Vec<f64>,
 }
 
-/// The sizes of the splits, by key, each with the count of writes the
-/// table had when it was last written.
+impl Sizes {
+    /// The sizes `place` keeps.
+    fn from_place(place: SplitPlace) -> Sizes {
+        let wanted = |width: f64| (width.is_finite() && width > 0.0).then_some(width);
+        let mut sizes = Sizes {
+            wanted: place.widths.into_iter().map(wanted).collect(),
+            collapsed: place.folded,
+            laid: Vec::new(),
+        };
+        sizes.cut();
+        sizes
+    }
+
+    /// What is saved of the sizes: none for a split the person left as the
+    /// app has it. One they folded and unfolded is saved, or the windows of
+    /// its kind would go on opening with the fold kept before.
+    fn place(&self) -> Option<SplitPlace> {
+        let changed = self.wanted.iter().any(Option::is_some) || !self.collapsed.is_empty();
+        changed.then(|| SplitPlace {
+            widths: self.wanted.iter().map(|width| width.unwrap_or(0.0)).collect(),
+            folded: self.collapsed.clone(),
+        })
+    }
+
+    /// Drops what is past the most panes the table keeps.
+    fn cut(&mut self) {
+        self.wanted.truncate(MOST_PANES);
+        self.collapsed.truncate(MOST_PANES);
+        self.laid.truncate(MOST_PANES);
+    }
+}
+
+/// The sizes of a window's splits, by key, each with the count of writes
+/// the table had when it was last written.
 #[derive(Default)]
-struct Table {
+pub(crate) struct Splits {
     sizes: HashMap<ElementKey, (u64, Sizes)>,
     writes: u64,
+    /// What was saved of the splits that did not show yet, by the text of
+    /// their keys.
+    saved: BTreeMap<String, SplitPlace>,
 }
 
-thread_local! {
-    /// The sizes of each split, by its key.
-    static SIZES: RefCell<Table> = RefCell::default();
-}
+impl Splits {
+    /// A table whose splits show with the sizes `saved` holds, by the text
+    /// of their keys.
+    pub(crate) fn from_saved(saved: BTreeMap<String, SplitPlace>) -> Splits {
+        Splits { saved, ..Splits::default() }
+    }
 
-/// The sizes kept for `key`: none until a layout or a handle writes some.
-fn sizes(key: &ElementKey) -> Sizes {
-    SIZES.with_borrow(|table| {
-        table.sizes.get(key).map_or_else(Sizes::default, |(_, sizes)| sizes.clone())
-    })
-}
-
-/// Keeps `change` of the sizes of `key`. A table full of other splits
-/// gives up the one written longest ago: each layout writes the widths it
-/// gave, so that split has not been shown for the longest.
-fn keep(key: &ElementKey, change: impl FnOnce(&mut Sizes)) {
-    SIZES.with_borrow_mut(|table| {
-        if table.sizes.len() >= MOST_SPLITS && !table.sizes.contains_key(key) {
-            let oldest = table.sizes.iter().min_by_key(|(_, (written, _))| *written);
-            if let Some(oldest) = oldest.map(|(oldest, _)| oldest.clone()) {
-                table.sizes.remove(&oldest);
+    /// What is saved of the splits, by the text of their keys: those the
+    /// person changed, and those that did not show yet as they were saved.
+    pub(crate) fn to_save(&self) -> BTreeMap<String, SplitPlace> {
+        let mut saved = self.saved.clone();
+        for (key, (_, sizes)) in &self.sizes {
+            if let (Some(name), Some(place)) = (keep::name_of(key), sizes.place()) {
+                saved.insert(name, place);
             }
         }
-        table.writes += 1;
-        let (_, mut sizes) = table.sizes.remove(key).unwrap_or_default();
+        saved
+    }
+
+    /// The sizes of `key`: none until a layout or a handle writes some,
+    /// unless some were saved.
+    fn get(&self, key: &ElementKey) -> Sizes {
+        if let Some((_, sizes)) = self.sizes.get(key) {
+            return sizes.clone();
+        }
+        let saved = || self.saved.get(&keep::name_of(key)?).cloned();
+        if self.saved.is_empty() {
+            return Sizes::default();
+        }
+        saved().map_or_else(Sizes::default, Sizes::from_place)
+    }
+
+    /// Keeps `change` of the sizes of `key`. A table full of other splits
+    /// gives up the one written longest ago: each layout writes the widths
+    /// it gave, so that split has not been shown for the longest.
+    fn keep(&mut self, key: &ElementKey, change: impl FnOnce(&mut Sizes)) {
+        if self.sizes.len() >= MOST_SPLITS && !self.sizes.contains_key(key) {
+            let oldest = self.sizes.iter().min_by_key(|(_, (written, _))| *written);
+            if let Some(oldest) = oldest.map(|(oldest, _)| oldest.clone()) {
+                self.sizes.remove(&oldest);
+            }
+        }
+        self.writes += 1;
+        let mut sizes = self.get(key);
+        if !self.saved.is_empty()
+            && let Some(name) = keep::name_of(key)
+        {
+            self.saved.remove(&name);
+        }
         change(&mut sizes);
-        sizes.wanted.truncate(MOST_PANES);
-        sizes.collapsed.truncate(MOST_PANES);
-        sizes.laid.truncate(MOST_PANES);
-        table.sizes.insert(key.clone(), (table.writes, sizes));
-    });
+        sizes.cut();
+        self.sizes.insert(key.clone(), (self.writes, sizes));
+    }
+}
+
+/// The sizes the window's table keeps for `key`.
+fn sizes(key: &ElementKey) -> Sizes {
+    keep::with_splits(|table| table.get(key))
+}
+
+/// Keeps `change` of the sizes of `key` in the window's table.
+fn keep(key: &ElementKey, change: impl FnOnce(&mut Sizes)) {
+    keep::with_splits(|table| table.keep(key, change));
 }
 
 impl Sizes {

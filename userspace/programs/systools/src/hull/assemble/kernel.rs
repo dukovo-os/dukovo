@@ -36,7 +36,6 @@ use radix_abi::{Status, number_space, startup};
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, READ_ONLY, Spaces, System};
-use crate::deadline::Deadline;
 use crate::hull::network::Prefixes;
 use crate::hull::places::{self, Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{CpuCap, Protocol, Publish};
@@ -46,6 +45,7 @@ use crate::ip::through_slots;
 use crate::signin::{self, Spares};
 use crate::sys::{SYS, status_name};
 use crate::util::strip_os_error;
+use sysapi::deadline::Deadline;
 
 /// The kernel, and the objects made through it.
 #[derive(Debug, Default)]

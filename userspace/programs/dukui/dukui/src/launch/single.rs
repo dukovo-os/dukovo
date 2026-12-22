@@ -1,0 +1,360 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! One process for the app: the launch that finds it running hands over
+//! its request and ends.
+//!
+//! Two files in a folder of the person's own say which process is the app.
+//! `ID.lock` is locked by the app for as long as it lives, whatever it
+//! ends by, so there is never a second process at the same stored files.
+//! `ID.sock` is the socket it listens on; [`file_name`] says what stands
+//! for an ID too long for a socket's path. For an app in a bundle the
+//! folder is in the sandbox's own `/tmp`, where no other app reaches it,
+//! and in any case the app takes requests only of its own user and of the
+//! system's services; the kernel names who asks.
+//!
+//! A launch tries both in turn until one answers. It gets the lock, and is
+//! the app; or it connects, sends its request and waits for the word that
+//! the app's UI thread took it, which is the point at which it may end. An
+//! app that quits while a launch waits closes the connection without that
+//! word: the launch then gets the lock as soon as the app has written what
+//! it had to write.
+//!
+//! When a launch does nothing for half a minute and fails, the process
+//! that holds the lock lives and does not turn its loop: look for what
+//! blocks its UI thread.
+
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use dukui_platform::Waker;
+use sysapi::deadline::Deadline;
+use sysapi::fs::{Lock, lock};
+use sysapi::net::{FDS_MAX, peer_user};
+
+use super::Request;
+use crate::log;
+use crate::opened::Opened;
+use crate::stored::disk::digest;
+use crate::{FileRef, Origin};
+
+/// How long a launch waits for the app that runs: longer than an app that
+/// quits takes for its last writes.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long a launch waits between its tries.
+const BETWEEN: Duration = Duration::from_millis(20);
+
+/// How long the app waits for a whole request. A launch has all of it
+/// before it connects.
+const REQUEST_WITHIN: Duration = Duration::from_secs(2);
+
+/// The most bytes a request has, which is more than the kernel lets a
+/// command line have.
+const REQUEST_MOST: u64 = 4 << 20;
+
+/// The longest ID that names its own files: with the folder's path before
+/// it, within the 107 bytes a socket's path may have.
+const ID_MOST: usize = 64;
+
+/// What a request begins and ends with. An app that was updated while it
+/// ran may be sent another version's, which it leaves unanswered.
+const BEGINS: &[u8] = b"dukui launch 1";
+const ENDS: &[u8] = b"end";
+
+/// The word that the app took a request.
+const TAKEN: u8 = b'1';
+
+/// Whether this process is the app.
+#[derive(Debug)]
+pub(crate) enum Joined {
+    /// It is, and serves the launches after it.
+    App(Serving),
+    /// The app ran already and took the request.
+    HandedOver,
+}
+
+/// What makes this process the app, for as long as it is kept.
+#[derive(Debug)]
+pub(crate) struct Serving {
+    inbox: Arc<Inbox>,
+    socket: PathBuf,
+    _lock: File,
+}
+
+/// The requests the UI thread has yet to take, and what wakes it.
+#[derive(Debug, Default)]
+struct Inbox(Mutex<(Vec<HandedOver>, Option<Waker>)>);
+
+/// The request of a launch, which waits for the word that it was taken.
+#[derive(Debug)]
+pub(crate) struct HandedOver {
+    pub(crate) request: Request,
+    launch: UnixStream,
+}
+
+impl HandedOver {
+    /// Lets the launch end: what it asked for is done here.
+    pub(crate) fn taken(mut self) -> Request {
+        // A launch that was ended meanwhile wants no answer.
+        let _ = self.launch.write_all(&[TAKEN]);
+        self.request
+    }
+}
+
+impl Inbox {
+    fn locked(&self) -> MutexGuard<'_, (Vec<HandedOver>, Option<Waker>)> {
+        // Every change under the lock leaves it whole.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Serving {
+    /// Has `waker` wake the app's loop for each request, those that came
+    /// before too.
+    pub(crate) fn wake_with(&self, waker: Waker) {
+        waker.wake();
+        self.inbox.locked().1 = Some(waker);
+    }
+
+    /// The requests that came since the last call, in order.
+    pub(crate) fn take(&self) -> Vec<HandedOver> {
+        std::mem::take(&mut self.inbox.locked().0)
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        // While the lock is held still: the socket is this process's.
+        let _ = fs::remove_file(&self.socket);
+    }
+}
+
+/// The folder of the locks and sockets, made if it is not there; none
+/// where the session gives programs no folder for such.
+///
+/// # Errors
+///
+/// When it cannot be made, or others than the person may write in it.
+pub(crate) fn folder() -> io::Result<Option<PathBuf>> {
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
+        return Ok(None);
+    };
+    if !runtime.is_absolute() {
+        return Ok(None);
+    }
+    let folder = runtime.join("dukui");
+    own_folder(&folder)?;
+    Ok(Some(folder))
+}
+
+/// Makes `folder`, which only the person may use, or checks that it is
+/// that.
+pub(super) fn own_folder(folder: &Path) -> io::Result<()> {
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    let is = fs::symlink_metadata(folder)?;
+    if is.is_dir() && is.uid() == sysapi::process::euid() && is.mode() & 0o022 == 0 {
+        return Ok(());
+    }
+    let why = format!("{} is not a folder that only you can write in", folder.display());
+    Err(io::Error::new(ErrorKind::PermissionDenied, why))
+}
+
+/// What the lock and the socket of the app `id` are called, before `.lock`
+/// and `.sock`: its ID, or for one longer than [`ID_MOST`] bytes the first
+/// 32 hexadecimal digits of its SHA-256.
+pub(super) fn file_name(id: &str) -> String {
+    if id.len() <= ID_MOST {
+        return id.to_owned();
+    }
+    digest(id.as_bytes())[..32].to_owned()
+}
+
+/// Makes this process the app `id`, or has the one that is take `request`,
+/// whichever comes first within `patience`. The app's files are in
+/// `folder`.
+///
+/// # Errors
+///
+/// When the lock's file cannot be made, and `TimedOut` when the app that
+/// runs does not answer, with what the last try failed with.
+pub(crate) fn join(
+    folder: &Path,
+    id: &str,
+    request: &Request,
+    patience: Duration,
+) -> io::Result<Joined> {
+    let until = Instant::now() + patience;
+    let name = file_name(id);
+    let socket = folder.join(format!("{name}.sock"));
+    let held = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(folder.join(format!("{name}.lock")))?;
+    let mut last = String::from("it takes no request");
+    loop {
+        match lock(&held, Lock::Exclusive, false) {
+            Ok(()) => return serve(socket, held).map(Joined::App),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+        // Nobody listens while the app starts and once it quits, and one
+        // that quits takes no request: the next turn tries again.
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            let why = format!("it runs already and does not answer: {last}");
+            return Err(io::Error::new(ErrorKind::TimedOut, why));
+        }
+        match hand_over(&socket, request, left) {
+            Ok(true) => return Ok(Joined::HandedOver),
+            Ok(false) => {}
+            Err(error) => last = error.to_string(),
+        }
+        thread::sleep(BETWEEN);
+    }
+}
+
+/// Sends `request` to the app that listens at `socket`, and waits up to
+/// `patience` for the word that it was taken. Returns whether it was.
+fn hand_over(socket: &Path, request: &Request, patience: Duration) -> io::Result<bool> {
+    let stream = UnixStream::connect(socket)?;
+    let mut to_app = Deadline::new(&stream, patience)?;
+    let handles: Vec<_> = request.opened.files.iter().map(FileRef::handle).collect();
+    let (bytes, sent) = written(request, &handles);
+    let descriptors: Vec<BorrowedFd<'_>> = sent.iter().map(|file| file.as_fd()).collect();
+    to_app.send_with_fds(&bytes, &descriptors)?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut word = [0];
+    to_app.read_exact(&mut word)?;
+    Ok(word == [TAKEN])
+}
+
+/// `request` as it goes to the app: fields that end in a zero byte, which
+/// no path or address holds, each beginning with the letter of what it
+/// is. The files that are open, as many as a message takes, go with it as
+/// descriptors, so that the app reads what this launch could read.
+fn written<'a>(request: &Request, handles: &'a [Option<Arc<File>>]) -> (Vec<u8>, Vec<&'a File>) {
+    let mut bytes = Vec::new();
+    let mut sent = Vec::new();
+    let mut field = |kind: &[u8], value: &[u8]| {
+        bytes.extend_from_slice(kind);
+        bytes.extend_from_slice(value);
+        bytes.push(0);
+    };
+    field(b"", BEGINS);
+    if let Some(token) = &request.token {
+        field(b"T", token.as_bytes());
+    }
+    for (file, handle) in request.opened.files.iter().zip(handles) {
+        let kind = match handle.as_deref().filter(|_| sent.len() < FDS_MAX) {
+            Some(handle) => {
+                sent.push(handle);
+                b"H"
+            }
+            None => b"F",
+        };
+        field(kind, file.path().as_os_str().as_bytes());
+    }
+    for link in &request.opened.links {
+        field(b"L", link.as_str().as_bytes());
+    }
+    field(b"", ENDS);
+    (bytes, sent)
+}
+
+/// The request that `bytes`, which came with `descriptors`, are; none when
+/// they are not a whole one.
+fn read(bytes: &[u8], descriptors: Vec<OwnedFd>) -> Option<Request> {
+    let mut fields = bytes.strip_suffix(&[0])?.split(|byte| *byte == 0);
+    if fields.next()? != BEGINS || fields.next_back()? != ENDS {
+        return None;
+    }
+    let mut descriptors = descriptors.into_iter();
+    let mut request = Request { by: Origin::Person, ..Request::default() };
+    let Opened { files, links } = &mut request.opened;
+    for field in fields {
+        let (kind, value) = field.split_first()?;
+        let path = || PathBuf::from(OsString::from_vec(value.to_vec()));
+        let text = || std::str::from_utf8(value).ok();
+        match kind {
+            b'T' => request.token = Some(text()?.to_owned()),
+            b'H' => files.push(FileRef::passed(path(), File::from(descriptors.next()?))),
+            b'F' => files.push(FileRef::chosen(path())),
+            b'L' => links.push(text()?.parse().ok()?),
+            _ => return None,
+        }
+    }
+    Some(request)
+}
+
+/// Listens at `socket` for the launches after this one, with the app's
+/// lock `held`.
+fn serve(socket: PathBuf, held: File) -> io::Result<Serving> {
+    // What an app that ended without tidying up left there.
+    match fs::remove_file(&socket) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let listener = UnixListener::bind(&socket)?;
+    let inbox = Arc::new(Inbox::default());
+    let to = Arc::clone(&inbox);
+    // The thread ends with the process: it owns nothing that must close.
+    thread::Builder::new().name("launches".into()).spawn(move || {
+        for launch in listener.incoming() {
+            match launch.and_then(received) {
+                Ok(handed) => {
+                    let mut inbox = to.locked();
+                    inbox.0.push(handed);
+                    if let Some(waker) = &inbox.1 {
+                        waker.wake();
+                    }
+                }
+                Err(error) => {
+                    log::info(format_args!("a launch of the app was not heard: {error}"));
+                    // Out of descriptors, the next would fail at once too.
+                    thread::sleep(BETWEEN);
+                }
+            }
+        }
+    })?;
+    Ok(Serving { inbox, socket, _lock: held })
+}
+
+/// Whether a program of user `from` may ask something of the app, which
+/// `own` runs: the person's own programs, and the system's.
+pub(super) fn may_ask(from: u32, own: u32) -> bool {
+    from == own || from == 0
+}
+
+/// Reads the request of `launch`.
+fn received(launch: UnixStream) -> io::Result<HandedOver> {
+    let refused = |why: &str| Err(io::Error::new(ErrorKind::InvalidData, why.to_owned()));
+    if !may_ask(peer_user(&launch)?, sysapi::process::euid()) {
+        return refused("another user's program sent it");
+    }
+    let mut from_launch = Deadline::new(&launch, REQUEST_WITHIN)?;
+    let (mut bytes, mut descriptors) = (vec![0; 64 << 10], Vec::new());
+    let came = from_launch.receive_with_fds(&mut bytes, &mut descriptors, FDS_MAX)?;
+    bytes.truncate(came);
+    from_launch.take(REQUEST_MOST).read_to_end(&mut bytes)?;
+    match read(&bytes, descriptors) {
+        Some(request) => Ok(HandedOver { request, launch }),
+        None => refused("it is not one this version knows"),
+    }
+}

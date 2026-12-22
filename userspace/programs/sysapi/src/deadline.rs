@@ -8,11 +8,12 @@
 //! for each, as SO_RCVTIMEO and SO_SNDTIMEO would give.
 
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use sysapi::poll::{self, PollFd};
+use crate::net::{receive_with_fds, send_once_with_fds};
+use crate::poll::{self, PollFd};
 
 /// A Unix stream whose reads and writes fail with TimedOut once `until`
 /// has passed.
@@ -26,6 +27,10 @@ pub struct Deadline<'a> {
 impl<'a> Deadline<'a> {
     /// `stream`, made non-blocking, with reads and writes that end `wait`
     /// from now.
+    ///
+    /// # Errors
+    ///
+    /// When the stream cannot be made non-blocking.
     pub fn new(stream: &'a UnixStream, wait: Duration) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self { stream, until: Instant::now() + wait, each: None })
@@ -33,9 +38,61 @@ impl<'a> Deadline<'a> {
 
     /// `stream`, made non-blocking, with reads and writes that each wait
     /// at most `wait`.
+    ///
+    /// # Errors
+    ///
+    /// When the stream cannot be made non-blocking.
     pub fn each(stream: &'a UnixStream, wait: Duration) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self { stream, until: Instant::now() + wait, each: Some(wait) })
+    }
+
+    /// Sends `bytes` with `fds`, which go with the first of them, as
+    /// [`send_with_fds`](crate::net::send_with_fds) does.
+    ///
+    /// # Errors
+    ///
+    /// `ErrorKind::TimedOut` when the time is up, and what
+    /// [`send_once_with_fds`] and write(2) fail with.
+    pub fn send_with_fds(&mut self, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+        if fds.is_empty() {
+            return self.write_all(bytes);
+        }
+        let sent =
+            self.when_ready(libc::POLLOUT, |stream| send_once_with_fds(stream, bytes, fds))?;
+        self.write_all(&bytes[sent..])
+    }
+
+    /// Reads into `buffer` and keeps the descriptors that came with it, as
+    /// [`receive_with_fds`] does.
+    ///
+    /// # Errors
+    ///
+    /// `ErrorKind::TimedOut` when the time is up, and what
+    /// [`receive_with_fds`] fails with.
+    pub fn receive_with_fds(
+        &mut self,
+        buffer: &mut [u8],
+        fds: &mut Vec<OwnedFd>,
+        keep: usize,
+    ) -> io::Result<usize> {
+        self.when_ready(libc::POLLIN, |stream| receive_with_fds(stream, buffer, fds, keep))
+    }
+
+    /// Does `call`, waiting for `events` each time it would block.
+    fn when_ready<T>(
+        &mut self,
+        events: libc::c_short,
+        mut call: impl FnMut(&UnixStream) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.start();
+        loop {
+            match call(self.stream) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => self.wait_for(events)?,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                done => return done,
+            }
+        }
     }
 
     /// Starts the time of one read or write, when each has its own.
@@ -107,31 +164,13 @@ impl Write for Quiet {
 
 impl Read for Deadline<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.start();
-        loop {
-            match (&*self.stream).read(buffer) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.wait_for(libc::POLLIN)?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                done => return done,
-            }
-        }
+        self.when_ready(libc::POLLIN, |mut stream| stream.read(buffer))
     }
 }
 
 impl Write for Deadline<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.start();
-        loop {
-            match (&*self.stream).write(bytes) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.wait_for(libc::POLLOUT)?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                done => return done,
-            }
-        }
+        self.when_ready(libc::POLLOUT, |mut stream| stream.write(bytes))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -158,6 +197,27 @@ mod tests {
         let mut back = [0u8; 1];
         (&theirs).read_exact(&mut back).unwrap();
         assert_eq!(&back, b"y");
+    }
+
+    #[test]
+    fn descriptors_go_with_more_bytes_than_the_socket_holds() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let bytes: Vec<u8> = (0..1_000_000u32).map(|at| (at % 251) as u8).collect();
+        let expected = bytes.clone();
+        let sender = std::thread::spawn(move || {
+            let file = std::fs::File::open("/dev/null").unwrap();
+            Deadline::new(&ours, Duration::from_secs(10))
+                .unwrap()
+                .send_with_fds(&bytes, &[file.as_fd()])
+                .unwrap();
+        });
+        let mut stream = Deadline::new(&theirs, Duration::from_secs(10)).unwrap();
+        let (mut came, mut fds) = (vec![0; 4096], Vec::new());
+        let first = stream.receive_with_fds(&mut came, &mut fds, 1).unwrap();
+        came.truncate(first);
+        stream.read_to_end(&mut came).unwrap();
+        sender.join().unwrap();
+        assert_eq!((came == expected, fds.len()), (true, 1));
     }
 
     #[test]

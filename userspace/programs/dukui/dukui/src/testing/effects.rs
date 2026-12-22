@@ -11,6 +11,7 @@
 use std::any::Any;
 use std::fmt;
 
+use super::OpenedLink;
 use crate::command::{AnyCommand, downcast};
 use crate::cx::{CxCore, UiCall};
 use crate::key::{ElementKey, ModelKey};
@@ -31,6 +32,9 @@ pub struct Effects<C> {
     touched_all: bool,
     failed: Option<Text>,
     ui: Vec<UiCall>,
+    chain: Vec<&'static str>,
+    permissions: Vec<&'static str>,
+    links: Vec<OpenedLink>,
 }
 
 impl<C: Commands> Effects<C> {
@@ -48,8 +52,12 @@ impl<C: Commands> Effects<C> {
             ui,
             tasks,
             progress,
+            chain,
+            links,
             ..
         } = core;
+        let seen = chain.seen().clone();
+        let opened = |url| OpenedLink { url, origin: chain.origin().clone() };
         // `run_apart` sends are recorded with the others: the test reads
         // everything the command sent, and the order of each kind is kept.
         let sent = outgoing.into_iter().map(|out| out.command).chain(apart).collect();
@@ -63,7 +71,31 @@ impl<C: Commands> Effects<C> {
             touched_all,
             failed,
             ui,
+            chain: seen.commands,
+            permissions: seen.used,
+            links: links.into_iter().map(opened).collect(),
         }
+    }
+
+    /// The IDs of the commands the chain ran, in order from the first:
+    /// this command alone, since what it sends is recorded and not run.
+    /// [`TestApp::chains`](super::TestApp::chains) gives the whole chain's.
+    #[must_use]
+    pub fn chain(&self) -> Vec<&'static str> {
+        self.chain.clone()
+    }
+
+    /// The identifiers of `dukui::command::uses` that the command's own
+    /// work used, without its tasks', which do not run here.
+    #[must_use]
+    pub fn permissions(&self) -> Vec<&'static str> {
+        self.permissions.clone()
+    }
+
+    /// Each address the command opened outside the app, in order.
+    #[must_use]
+    pub fn opened_links(&self) -> &[OpenedLink] {
+        &self.links
     }
 
     /// The inverses the step holds, in the order recorded (an undo runs

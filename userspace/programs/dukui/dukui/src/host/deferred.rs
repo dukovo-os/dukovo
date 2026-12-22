@@ -25,6 +25,7 @@ use dukui_render::geometry::Size;
 
 use crate::deferred::{Ask, DeferredKind, DeferredWidget, SizeClass};
 use crate::element::{Kind, Node};
+use crate::holders::component_in;
 use crate::ids::InstanceId;
 use crate::log;
 
@@ -35,6 +36,21 @@ use super::{Common, WindowHost};
 pub(crate) const REBUILDS: usize = super::lists::REFILLS;
 
 impl WindowHost {
+    /// `node`, at `path` of the window's stack, with its deferred nodes
+    /// built and its lists filled, as [`WindowHost::fill_rows`] fills them.
+    pub(super) fn fill_all<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        node: &Rc<Node>,
+        path: &mut Vec<usize>,
+        fresh: bool,
+    ) -> Rc<Node> {
+        let root = self.root;
+        let built = self.fill_deferred_at(app, node, path, root, false);
+        let filled = self.fill(app, &built, path, root, fresh);
+        self.fill_deferred_at(app, &filled, path, root, false)
+    }
+
     /// `view` with each deferred node that has no child yet built, as a
     /// view from the runtime has them, and with each built one whose room
     /// needs another build built again when `relaid`, after a layout.
@@ -69,10 +85,12 @@ impl WindowHost {
         owner: InstanceId,
         relaid: bool,
     ) -> Rc<Node> {
-        let owner = match &node.kind {
-            Kind::Part(part) => part.id,
-            _ => owner,
-        };
+        let holder = component_in(node, owner);
+        // As for lists: nothing builds the view of a component that ended.
+        if holder != owner && !app.runtime.has_instance(holder) {
+            return Rc::clone(node);
+        }
+        let owner = holder;
         let node = match deferred_kind(node) {
             Some(kind) => self.build_deferred(app, node, kind, path, owner, relaid),
             None => Rc::clone(node),
@@ -190,10 +208,7 @@ impl WindowHost {
             path: &mut Vec<usize>,
             owner: InstanceId,
         ) -> Option<(&'static str, SizeClass)> {
-            let owner = match &node.kind {
-                Kind::Part(part) => part.id,
-                _ => owner,
-            };
+            let owner = component_in(node, owner);
             if let Some(kind) = deferred_kind(node)
                 && let Some(built) = &kind.built
                 && let Some(now) =

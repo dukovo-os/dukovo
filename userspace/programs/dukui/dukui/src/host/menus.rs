@@ -54,7 +54,8 @@ const VIEW: [&[Standard]; 2] = [
 ];
 
 /// The File menu's last groups.
-const FILE_END: [&[Standard]; 2] = [&[Standard::NewWindow, Standard::Close], &[Standard::Quit]];
+const FILE_END: [&[Standard]; 2] =
+    [&[Standard::NewWindow, Standard::Close], &[Standard::Restart, Standard::Quit]];
 
 impl WindowHost {
     /// Answers the menus that wait for the window. Returns whether any

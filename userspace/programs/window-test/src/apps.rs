@@ -9,7 +9,7 @@
 //! and installed two bundles whose program is this one: `shows`, with
 //! the permission `display`, and `hidden`, with none. The program is
 //! the person's own. It shows a window, copies a text and watches the
-//! clipboard, and then runs itself three times more:
+//! clipboard, and then runs itself in other ways:
 //!
 //! - `bundle run org.example.shows app`: a bundle's program in its
 //!   sandbox shows a window, pastes what the person's program copied,
@@ -18,6 +18,13 @@
 //! - `bundle run org.example.hidden no-display`: without `display`
 //!   the program's environment names no desktop, and nothing of one is
 //!   in its sandbox;
+//! - `bundle run org.example.shows --restarts a-file`, with an
+//!   activation token in the environment: the program ends with the
+//!   status that asks to be started again, as an app that was updated
+//!   while it ran does (ADR 1093). `bundle run` starts it again with
+//!   its options and without the file and the token, and ends with the
+//!   status of the second. For `hidden`, which has no desktop, the
+//!   status is a program's own, and `bundle run` ends with it;
 //! - `bundle run org.example.shows app-again`: once the bundle's
 //!   program shows its window and has pasted, the person's program has
 //!   the window server started again, as after an update (SIGUSR2 to
@@ -107,6 +114,26 @@ const AS_APP: [&str; 4] = ["/system/commands/bundle", "run", "org.example.shows"
 const AS_HIDDEN: [&str; 4] = ["/system/commands/bundle", "run", "org.example.hidden", "no-display"];
 const AS_APP_AGAIN: [&str; 4] =
     ["/system/commands/bundle", "run", "org.example.shows", "app-again"];
+
+/// The commands that run the program as an app that asks to be started
+/// again: a bundle's with `display`, and one's without.
+const AS_RESTARTED: [&str; 7] = [
+    "/system/commands/env",
+    "XDG_ACTIVATION_TOKEN=a-token",
+    "/system/commands/bundle",
+    "run",
+    "org.example.shows",
+    "--restarts",
+    A_FILE,
+];
+const AS_HIDDEN_RESTARTED: [&str; 5] =
+    ["/system/commands/bundle", "run", "org.example.hidden", "--restarts", A_FILE];
+
+/// What the command names after the options, as a person's file.
+const A_FILE: &str = "a-file";
+
+/// The status an app ends with to be started again (bundle(1)).
+const RESTART: u8 = 213;
 
 /// The command that has the window server started again, as after an
 /// update (desktop(1)).
@@ -341,6 +368,11 @@ pub fn run() -> Outcome {
     person.say(false);
     person.passes(&AS_APP)?;
     person.passes(&AS_HIDDEN)?;
+    person.passes(&AS_RESTARTED)?;
+    let ended = person.run(&AS_HIDDEN_RESTARTED)?;
+    ensure(ended.code() == Some(i32::from(RESTART)), || {
+        format!("{}: {ended}, not {RESTART}", AS_HIDDEN_RESTARTED.join(" "))
+    })?;
     let mut person = person.through_restart()?;
 
     person.window.client.take_heard();
@@ -429,6 +461,41 @@ fn no_display() -> Outcome {
     ensure(Client::of_environment().is_err(), || "a window server was reached".to_owned())?;
     let folder = std::path::Path::new("/system/live/desktop");
     ensure(!folder.exists(), || format!("{} is in the sandbox", folder.display()))
+}
+
+/// The program as an app that asks to be started again, given `args`
+/// after that option: whether it asks, which it does the first time it
+/// runs. A file in its home tells the second time.
+fn asks_for_restart(args: &[&str]) -> Outcome<bool> {
+    let home = std::env::var_os("HOME").ok_or("the sandbox names no home")?;
+    let ran = std::path::Path::new(&home).join("ran-before");
+    let shown = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    if ran.exists() {
+        ensure(shown, || "a program without a desktop was started again".to_owned())?;
+        ensure(args.is_empty(), || format!("started again, it was given {args:?}"))?;
+        ensure(token.is_none(), || "started again, it was given the token again".to_owned())?;
+        return Ok(false);
+    }
+    ensure(args == [A_FILE], || format!("it was given {args:?}, not {A_FILE:?}"))?;
+    let expected = shown.then_some("a-token");
+    ensure(token.as_deref() == expected, || {
+        format!("its activation token is {token:?}, not {expected:?}")
+    })?;
+    std::fs::write(&ran, "").map_err(|err| format!("{}: {err}", ran.display()))?;
+    Ok(true)
+}
+
+/// Runs the program as one that asks to be started again.
+pub fn restarts(args: &[&str]) -> ExitCode {
+    match name_thread(THREAD).and_then(|()| asks_for_restart(args)) {
+        Ok(true) => ExitCode::from(RESTART),
+        Ok(false) => ExitCode::SUCCESS,
+        Err(why) => {
+            say(&Said::Failed(format!("restarts: {why}")));
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// The program as root's in the person's desktop: its window shows in

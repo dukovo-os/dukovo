@@ -30,9 +30,9 @@ use super::protocol::{
 };
 use crate::alertd::text;
 use crate::args::{Arg, Args};
-use crate::deadline::Deadline;
 use crate::ps::print_table;
 use crate::util::{self, Fail, fail, usage};
+use sysapi::deadline::Deadline;
 
 const HELP: &str = "Usage: alerts [list] [--json]
        alerts history [-n COUNT] [--json]

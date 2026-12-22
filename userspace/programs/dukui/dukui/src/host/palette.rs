@@ -218,12 +218,6 @@ impl WindowHost {
         self.open_overlay(app, Mode::Shortcuts);
     }
 
-    /// The window's view in the stack the tree shows, with the layers of
-    /// the surfaces after it.
-    pub(super) fn frame<P: Platform>(&self, app: &Common<P>, shown: &Rc<Node>) -> Rc<Node> {
-        layer::framed(shown, self.dock_node(), self.surface_layers(app))
-    }
-
     /// Whether the palette or the shortcuts window is open.
     pub(super) fn palette_open(&self) -> bool {
         self.palette.open.is_some()
@@ -284,7 +278,7 @@ impl WindowHost {
     /// Shows the stack again, with the layers as they are now.
     pub(super) fn show_stack<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(shown) = self.app_view() else { return };
-        let view = self.frame(app, &shown);
+        let view = self.stacked(app, &shown, false);
         self.tree.show(&view);
         self.view = Some(view);
     }
