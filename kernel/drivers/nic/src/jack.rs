@@ -91,6 +91,12 @@ pub trait Jack: Send {
         Err(Error::Unsupported("modules"))
     }
 
+    /// Whether [`Jack::tend`] has anything to see to: a cage, or a PHY the
+    /// driver has to follow.
+    fn tends(&self) -> bool {
+        self.is_cage()
+    }
+
     /// Sees to a module put in or taken out, and to a link that a module
     /// needs help with: a cage's is to be called about once a second, by
     /// one that may sleep. The module it newly found, once.

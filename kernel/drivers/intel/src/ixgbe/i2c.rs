@@ -20,6 +20,12 @@ pub(super) struct Pins {
     pub clock_out: u32,
     pub data_in: u32,
     pub data_out: u32,
+    /// Bits set to let a line go and cleared to hold it down, besides the
+    /// output's.
+    pub clock_release: u32,
+    pub data_release: u32,
+    /// Set while the wires are the driver's.
+    pub enable: u32,
 }
 
 /// The 82599's.
@@ -29,6 +35,21 @@ pub(super) static I2CCTL_82599: Pins = Pins {
     clock_out: 1 << 1,
     data_in: 1 << 2,
     data_out: 1 << 3,
+    clock_release: 0,
+    data_release: 0,
+    enable: 0,
+};
+
+/// The X550EM's, where the outputs are turned off to let a line go.
+pub(super) static I2CCTL_X550: Pins = Pins {
+    register: 0x1_5f5c,
+    clock_in: 1 << 14,
+    clock_out: 1 << 9,
+    data_in: 1 << 12,
+    data_out: 1 << 10,
+    clock_release: 1 << 13,
+    data_release: 1 << 11,
+    enable: 1 << 8,
 };
 
 /// Half a bit at 100 kHz.
@@ -51,26 +72,47 @@ pub(super) struct Bus<'a, 'd> {
 
 impl<'a, 'd> Bus<'a, 'd> {
     pub fn new(regs: &'a Mmio, pins: &'static Pins, delay: &'a mut Delay<'d>) -> Bus<'a, 'd> {
-        let wires = regs.read32(pins.register) | pins.clock_out | pins.data_out;
+        let released = pins.clock_out | pins.clock_release | pins.data_out | pins.data_release;
+        let wires = regs.read32(pins.register) | released | pins.enable;
         Bus { regs, pins, delay, wires }
+    }
+
+    /// Waits with the wires held.
+    pub fn wait(&mut self, us: u32) {
+        (self.delay)(us);
     }
 
     /// Reads `out.len()` bytes from `offset` of the memory at the seven-bit
     /// address `device`.
     pub fn read(&mut self, device: u8, offset: u8, out: &mut [u8]) -> Result<(), Silent> {
-        let read = self.try_read(device, offset, out);
-        if read.is_err() {
-            self.clear();
-        }
-        read
+        self.transfer(&[device << 1, offset], (device << 1) | 1, out)
     }
 
-    fn try_read(&mut self, device: u8, offset: u8, out: &mut [u8]) -> Result<(), Silent> {
+    /// One transaction: sends `bytes`, the first of them the address, and
+    /// then, if `out` takes anything, starts again with `from` and reads it.
+    pub fn transfer(&mut self, bytes: &[u8], from: u8, out: &mut [u8]) -> Result<(), Silent> {
+        let done = self.try_transfer(bytes, from, out);
+        if done.is_err() {
+            self.clear();
+        }
+        // The wires given back, where the card has them otherwise.
+        if self.pins.enable != 0 {
+            self.wires &= !self.pins.enable;
+            self.write();
+            self.wires |= self.pins.enable;
+        }
+        done
+    }
+
+    fn try_transfer(&mut self, bytes: &[u8], from: u8, out: &mut [u8]) -> Result<(), Silent> {
         self.start()?;
-        self.send(device << 1)?;
-        self.send(offset)?;
-        self.start()?;
-        self.send((device << 1) | 1)?;
+        for &byte in bytes {
+            self.send(byte)?;
+        }
+        if !out.is_empty() {
+            self.start()?;
+            self.send(from)?;
+        }
         let last = out.len().saturating_sub(1);
         for (n, byte) in out.iter_mut().enumerate() {
             *byte = 0;
@@ -136,14 +178,14 @@ impl<'a, 'd> Bus<'a, 'd> {
     }
 
     fn data(&mut self, high: bool) {
-        let bit = self.pins.data_out;
-        self.wires = if high { self.wires | bit } else { self.wires & !bit };
+        let bits = self.pins.data_out | self.pins.data_release;
+        self.wires = if high { self.wires | bits } else { self.wires & !bits };
         self.write();
     }
 
     /// Lets the clock go, waits for it to be high, and for half a bit.
     fn raise_clock(&mut self) -> Result<(), Silent> {
-        self.wires |= self.pins.clock_out;
+        self.wires |= self.pins.clock_out | self.pins.clock_release;
         self.write();
         for _ in 0..STRETCH_US {
             if self.regs.read32(self.pins.register) & self.pins.clock_in != 0 {
@@ -156,7 +198,7 @@ impl<'a, 'd> Bus<'a, 'd> {
     }
 
     fn lower_clock(&mut self) {
-        self.wires &= !self.pins.clock_out;
+        self.wires &= !(self.pins.clock_out | self.pins.clock_release);
         self.write();
         (self.delay)(HALF_US);
     }

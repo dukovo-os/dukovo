@@ -5,6 +5,7 @@
 //! datasheets say, and a wire whose frames the tests put in and take
 //! out through the descriptors in (fake) DMA memory.
 
+mod beyond;
 mod cage;
 mod em;
 mod i2c;
@@ -15,6 +16,7 @@ mod jack;
 mod lanes;
 mod pch;
 mod wire;
+mod x550em;
 
 use radix_hw::{Dma, fake_memory, fake_memory_write};
 use radix_nic::PAGE;

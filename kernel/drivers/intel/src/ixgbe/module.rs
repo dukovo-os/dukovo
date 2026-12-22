@@ -47,6 +47,12 @@ impl Kind {
         Kind { name, passive: false, ten_gigabit, one_gigabit }
     }
 
+    /// Whether an X550EM can run it: not copper, nor what names nothing it
+    /// knows.
+    pub fn x550em_drives(self) -> bool {
+        !matches!(self.name, "1000BASE-T" | "unnamed kind of")
+    }
+
     /// The kind of the module whose first bytes are `id`, and whose byte
     /// [`CABLE_SPEC`] is `spec`.
     pub fn of(id: &[u8; KIND_BYTES], spec: u8) -> Kind {

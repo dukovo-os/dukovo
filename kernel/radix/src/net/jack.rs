@@ -30,6 +30,8 @@ pub struct Jack {
     driver: Mutex<Box<dyn radix_nic::Jack, Kmalloc>>,
     /// Whether modules go in it.
     is_cage: bool,
+    /// Whether it has something to be tended.
+    tends: bool,
     /// Whether its lights can be told what to show.
     has_lights: bool,
     /// Until when its lights blink: 0 if they do not.
@@ -44,11 +46,11 @@ impl Jack {
     /// The jack of a card, by its driver's `jack`: `None` without the memory
     /// for it.
     pub fn new(mut jack: impl radix_nic::Jack + 'static) -> Option<Jack> {
-        let is_cage = jack.is_cage();
+        let (is_cage, tends) = (jack.is_cage(), jack.tends());
         let has_lights = jack.light(Light::Usual).is_ok();
         let driver: Box<dyn radix_nic::Jack, Kmalloc> = Box::try_new_in(jack, kmalloc()).ok()?;
         let (until, next, tend_at) = Default::default();
-        Some(Jack { driver: Mutex::new(driver), is_cage, has_lights, until, next, tend_at })
+        Some(Jack { driver: Mutex::new(driver), is_cage, tends, has_lights, until, next, tend_at })
     }
 
     /// Whether modules go in it, which [`Jack::module`] reads.
@@ -98,7 +100,7 @@ impl Interface {
     /// once a second: for its thread, which holds no lock, as the driver may
     /// sleep.
     pub(super) fn tend_cage(&self) {
-        let Some(jack) = self.jack.get().filter(|jack| jack.is_cage()) else { return };
+        let Some(jack) = self.jack.get().filter(|jack| jack.tends) else { return };
         let now = sched::now_ns();
         if now < jack.tend_at.load(Ordering::Relaxed) {
             return;

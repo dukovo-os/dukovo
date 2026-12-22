@@ -3,13 +3,13 @@
 
 //! The jacks of Intel's cards (ADR 0678): their lights, which LEDCTL says
 //! what to show, a byte for each of the four a port can have, the same way
-//! on the gigabit cards and the 10 gigabit ones; and the module in a cage
-//! ([`Cage`]).
+//! on the gigabit cards and the 10 gigabit ones; the module in a cage
+//! ([`Cage`]); and an X552's copper ([`Copper`]).
 
 use radix_hw::Mmio;
 use radix_nic::{Delay, Error, Light, Module};
 
-use crate::ixgbe::Cage;
+use crate::ixgbe::{Cage, Copper};
 
 /// The bits of each light's byte that say when it is on, and what they are
 /// for one that is on or off. Its other bits invert it, as the board wires
@@ -27,11 +27,17 @@ pub struct Jack {
     /// What it held when the card was set up, from its NVM.
     usual: u32,
     cage: Option<Cage>,
+    copper: Option<Copper>,
 }
 
 impl Jack {
-    pub(crate) fn new(regs: &Mmio, ledctl: usize, cage: Option<Cage>) -> Jack {
-        Jack { regs: regs.clone(), ledctl, usual: regs.read32(ledctl), cage }
+    pub(crate) fn new(
+        regs: &Mmio,
+        ledctl: usize,
+        cage: Option<Cage>,
+        copper: Option<Copper>,
+    ) -> Jack {
+        Jack { regs: regs.clone(), ledctl, usual: regs.read32(ledctl), cage, copper }
     }
 }
 
@@ -62,7 +68,14 @@ impl radix_nic::Jack for Jack {
         cage.read(&self.regs, device, offset, out, delay)
     }
 
+    fn tends(&self) -> bool {
+        self.cage.is_some() || self.copper.is_some()
+    }
+
     fn tend(&mut self, delay: &mut Delay<'_>) -> Option<Module> {
+        if let Some(copper) = &mut self.copper {
+            copper.tend(&self.regs, delay);
+        }
         self.cage.as_mut()?.tend(&self.regs, delay)
     }
 }

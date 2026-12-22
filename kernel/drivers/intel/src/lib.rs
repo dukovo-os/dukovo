@@ -14,8 +14,8 @@
 //!   descriptors.
 //! - [`igc`]: the I225 and I226, at up to 2.5 Gb/s, on igb's code with
 //!   the few registers that moved.
-//! - [`ixgbe`]: the 10 gigabit 82599, X540 and X550, with registers of
-//!   their own and igb's advanced descriptors.
+//! - [`ixgbe`]: the 10 gigabit 82599, X540, X550, X552 and X553, with
+//!   registers of their own and igb's advanced descriptors.
 //! - [`pch`]: the Ethernet in Intel's chipsets, the 82579, the I217 and
 //!   I218, and the I219 from Sunrise Point to Nova Lake, a MAC in the
 //!   chipset with a PHY of its own beside it, which Intel's management
@@ -113,8 +113,8 @@ pub enum Kind {
 /// The card with Intel's device ID `device`, if a driver here knows it.
 /// Only copper cards are taken from the gigabit families: their fiber and
 /// SerDes ones set their links up differently, which nothing here does
-/// yet. The 10 gigabit 82599's SFP+ cages are taken, their links as the
-/// NVM has them ([`ixgbe`]).
+/// yet. The 10 gigabit cards are taken whatever they are wired to, cages
+/// and backplanes too ([`ixgbe`]).
 pub fn identify(vendor: u16, device: u16) -> Option<Model> {
     if vendor != VENDOR {
         return None;
@@ -206,8 +206,10 @@ pub struct Card {
     /// Where its family keeps the addresses it takes besides its own: none
     /// on a chip in the chipset, whose management engine shares them.
     filters: Option<&'static shared::Filters>,
-    /// The cage for a module, on an 82599 that has one.
+    /// The cage for a module, on a 10 gigabit card that has one.
     cage: Option<ixgbe::Cage>,
+    /// An X552's 10GBASE-T PHY, which is tended.
+    copper: Option<ixgbe::Copper>,
     /// The register that unmasks the vector for room to send, on a card
     /// with lanes.
     unmask_room: usize,
@@ -251,6 +253,7 @@ impl Card {
             pch: None,
             filters: None,
             cage: None,
+            copper: None,
             unmask_room: 0,
             errors: Errors::default(),
             stopped: false,
@@ -259,7 +262,7 @@ impl Card {
 
     /// The card's jack, if anything of it can be told or read.
     pub fn jack(&self) -> Option<Jack> {
-        Some(Jack::new(&self.regs, self.ops.ledctl?, self.cage))
+        Some(Jack::new(&self.regs, self.ops.ledctl?, self.cage, self.copper))
     }
 }
 

@@ -5,7 +5,7 @@ ixgbe(4) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-ixgbe - Intel's 82599, X540 and X550 10 gigabit Ethernet cards
+ixgbe - Intel's 82599, X540, X550, X552 and X553 10 gigabit Ethernet
 
 # DESCRIPTION
 
@@ -14,6 +14,24 @@ with advanced descriptors. The link of the X540 and X550 is the NVM's,
 and their PHYs negotiate it by themselves. On those two the card is reset
 with the semaphore of the PHY the firmware shares held, as Intel's
 datasheets say.
+
+# X552 AND X553
+
+These are the 10 gigabit ports inside Xeon D (X552) and Atom C3000 (X553)
+processors. The device ID says what the board wires a port to, and the
+driver sets up each kind after the reset:
+
+- a KR or KX4 backplane, negotiated at 10 or 1 Gb/s, or 1 Gb/s alone;
+- an SFP+ cage, driven by the processor itself or through the board's
+  CS4227 or CS4223 retimer;
+- an X557 10GBASE-T PHY. On an X552 the driver follows the speed of the
+  copper, looking once a second, and links at 10 or 1 Gb/s;
+- a 1 Gb/s PHY, by SGMII or through the firmware.
+
+The X557 is left as its firmware starts it: the driver does not reset it,
+choose what it advertises or watch its temperature. The XFI and QSFP ports
+(8086:15b0, 15ca and 15cc) are not taken, as no known board has them. None
+of these ports has been tried on hardware yet.
 
 # SFP+ MODULES
 
@@ -28,6 +46,10 @@ changes, and every ten seconds. The log says what was found once:
 ```
 Net: net0: a 10GBASE-SR module from Example Optics, part EX-85-03 in its cage
 ```
+
+An X552 or X553 takes the same modules except 1000BASE-T ones, which it
+cannot drive, and has no sequences or laser control: the driver tells the
+module, the internal PHY and the retimer the speed.
 
 If something could not be done, such as when the NVM has no sequence for
 the kind, the same line ends with it, and the link is set all the same.

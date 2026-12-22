@@ -10,8 +10,8 @@
 use radix_hw::Mmio;
 use radix_nic::{Delay, wait_for};
 
-use super::sync::{give_semaphore, take_semaphore};
-use super::{MAC_CSR_SEMAPHORE, link, nvm, reg};
+use super::sync::{MAC_CSR_SEMAPHORE, SEMAPHORES};
+use super::{nvm, reg};
 use crate::shared;
 
 const ESDP: usize = 0x0_0020;
@@ -44,13 +44,10 @@ const LIST: u16 = 32;
 const WORDS: u16 = 256;
 
 /// How long a change of rate takes a module, a laser to light or go dark,
-/// and a link to come up.
+/// to light or go dark.
 const RATE_US: u32 = 40_000;
 const DARK_US: u32 = 100;
 const LIGHT_US: u32 = 100_000;
-const LINK_STEP_US: u32 = 10_000;
-const TEN_LINK_US: u32 = 1_000_000;
-const ONE_LINK_US: u32 = 500_000;
 
 /// A speed of a fiber.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,22 +82,14 @@ pub(super) fn set_up(
 ) -> Result<(), &'static str> {
     let id = if passive { PASSIVE_ID } else { OPTICS_ID } + port as u16;
     let sequence = run_sequence(regs, id, delay);
-    set_speed(regs, nvm_autoc, speed, delay);
-    flap_laser(regs, delay);
+    run_at(regs, nvm_autoc, speed, delay);
     sequence
 }
 
-/// Tries 10 Gb/s and then 1, leaving the one that brought the link up, or
-/// 10 if neither did.
-pub(super) fn try_speeds(regs: &Mmio, nvm_autoc: u32, delay: &mut Delay<'_>) {
-    for (speed, patience) in [(Speed::Ten, TEN_LINK_US), (Speed::One, ONE_LINK_US)] {
-        set_speed(regs, nvm_autoc, speed, delay);
-        flap_laser(regs, delay);
-        if wait_for(delay, patience, LINK_STEP_US, || link(regs).up) {
-            return;
-        }
-    }
-    set_speed(regs, nvm_autoc, Speed::Ten, delay);
+/// Has the port run at `speed`, and the other end start over.
+pub(super) fn run_at(regs: &Mmio, nvm_autoc: u32, speed: Speed, delay: &mut Delay<'_>) {
+    set_speed(regs, nvm_autoc, speed, delay);
+    flap_laser(regs, delay);
 }
 
 /// Writes the NVM's sequence for the module `id` to the analog part.
@@ -127,11 +116,11 @@ fn run_sequence(regs: &Mmio, id: u16, delay: &mut Delay<'_>) -> Result<(), &'sta
     if matches!(data, 0 | 0xffff) {
         return Err(NONE);
     }
-    if !take_semaphore(regs, MAC_CSR_SEMAPHORE, delay) {
+    if !SEMAPHORES.take(regs, MAC_CSR_SEMAPHORE, delay) {
         return Err("the firmware keeps the link's registers");
     }
     let written = write_sequence(regs, data, delay);
-    give_semaphore(regs, MAC_CSR_SEMAPHORE, delay);
+    SEMAPHORES.give(regs, MAC_CSR_SEMAPHORE, delay);
     // Time for the firmware to have the semaphore.
     delay(10_000);
     written
@@ -164,7 +153,7 @@ fn set_speed(regs: &Mmio, nvm_autoc: u32, speed: Speed, delay: &mut Delay<'_>) {
     if regs.read32(MMNGC) & MNG_VETO != 0 {
         return;
     }
-    let held = take_semaphore(regs, MAC_CSR_SEMAPHORE, delay);
+    let held = SEMAPHORES.take(regs, MAC_CSR_SEMAPHORE, delay);
     shared::update(regs, reg::AUTOC2, 0, super::AUTOC2_LINK_DISABLE);
     let autoc = (nvm_autoc & !LMS) | mode | AN_RESTART;
     // Another mode for a moment, which is what restarts the pipeline.
@@ -173,7 +162,7 @@ fn set_speed(regs: &Mmio, nvm_autoc: u32, speed: Speed, delay: &mut Delay<'_>) {
     regs.write32(reg::AUTOC, autoc);
     let _ = regs.read32(reg::AUTOC);
     if held {
-        give_semaphore(regs, MAC_CSR_SEMAPHORE, delay);
+        SEMAPHORES.give(regs, MAC_CSR_SEMAPHORE, delay);
     }
 }
 

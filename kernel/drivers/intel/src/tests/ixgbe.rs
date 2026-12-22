@@ -5,7 +5,9 @@
 //! interrupt registers, queue 0 at 0x1000 and 0x6000, a receiver and a
 //! transmitter that RXCTRL and DMATXCTL turn on, and the link in LINKS.
 //! The X540's reset must be made with the PHY's semaphore held; the
-//! 82599's link comes up once it is negotiated again.
+//! 82599's link comes up once it is negotiated again. An X552 or X553 has
+//! its internal PHY behind the sideband, its MDIO bus and its firmware's
+//! commands ([`Beyond`]).
 
 use std::sync::{Arc, Mutex};
 use std::vec::Vec;
@@ -13,11 +15,12 @@ use std::vec::Vec;
 use radix_hw::{Mmio, Registers};
 use radix_nic::{Error, Filtered, Nic, Receive};
 
+use super::beyond::Beyond;
 use super::i2c::Wires;
 use super::wire::{self, Sender, Vectors};
 use super::{entry, macs, with_resources};
 use crate::Card as Running;
-use crate::ixgbe::{self, Mac};
+use crate::ixgbe::{self, Mac, Phy};
 use crate::{Interrupt, Lane};
 
 const MAC: [u8; 6] = [0xa0, 0x36, 0x9f, 0x01, 0x02, 0x03];
@@ -57,16 +60,20 @@ const TDLEN: usize = 0x0_6008;
 const TDH: usize = 0x0_6010;
 const TDT: usize = 0x0_6018;
 const TXDCTL: usize = 0x0_6028;
-const SECRXCTRL: usize = 0x0_8d00;
+pub const SECRXCTRL: usize = 0x0_8d00;
 const SECRXSTAT: usize = 0x0_8d04;
 const MPSAR_LO0: usize = 0x0_a600;
 const SWSM: usize = 0x1_0140;
 const SW_FW_SYNC: usize = 0x1_0160;
+const X553_SWSM: usize = 0x1_5f70;
+const X553_SW_FW_SYNC: usize = 0x1_5f78;
+const I2CCTL_X550: usize = 0x1_5f5c;
 const I2CCTL: usize = 0x0_0028;
 pub const ESDP: usize = 0x0_0020;
 const ANLP1: usize = 0x0_42b0;
 const EERD: usize = 0x1_0014;
 const CORECTL: usize = 0x1_4f00;
+pub const NW_MNG_IF_SEL: usize = 0x1_1178;
 const SIZE: usize = 0x2_0000;
 
 const RST: u32 = 1 << 26;
@@ -79,6 +86,8 @@ pub struct State {
     pub regs: Vec<u32>,
     /// The two wires to the cage, on an 82599.
     pub wires: Wires,
+    /// What an X550EM has besides the MAC.
+    pub beyond: Beyond,
     /// The NVM's words, zero where it has none.
     pub nvm: Vec<u16>,
     /// What was written to CORECTL.
@@ -87,7 +96,7 @@ pub struct State {
     pub partner: Option<u32>,
     pub port: u32,
     eicr: u32,
-    mac: Mac,
+    pub mac: Mac,
     pub link_up: bool,
     /// LINKS's speed bits, once up.
     speed: u32,
@@ -101,6 +110,22 @@ pub struct State {
     pub vectors: Vectors,
 }
 
+impl State {
+    /// Where the card's semaphores are: SWSM and SW_FW_SYNC.
+    fn semaphores(&self) -> (usize, usize) {
+        if matches!(self.mac, Mac::X553(_)) {
+            (X553_SWSM, X553_SW_FW_SYNC)
+        } else {
+            (SWSM, SW_FW_SYNC)
+        }
+    }
+
+    /// What the driver holds in SW_FW_SYNC.
+    fn held(&self) -> u32 {
+        self.regs[self.semaphores().1 / 4]
+    }
+}
+
 pub struct Card {
     pub state: Mutex<State>,
 }
@@ -110,6 +135,7 @@ impl Card {
         let state = State {
             regs: std::vec![0; SIZE / 4],
             wires: Wires::default(),
+            beyond: Beyond::default(),
             nvm: std::vec![0; 0x400],
             corectl: Vec::new(),
             partner: None,
@@ -126,6 +152,7 @@ impl Card {
             vectors: Vectors::default(),
         };
         let card = Arc::new(Card { state: Mutex::new(state) });
+        card.set(|state| state.wires.x550 = matches!(state.mac, Mac::X552(_) | Mac::X553(_)));
         Card::load(&mut card.state.lock().unwrap());
         card
     }
@@ -133,7 +160,10 @@ impl Card {
     /// What a reset leaves: the registers as they start, the address
     /// loaded from the NVM, and the 82599's link kept down by AUTOC2.
     fn load(state: &mut State) {
+        // The board's straps are not the MAC's to reset.
+        let straps = state.regs[NW_MNG_IF_SEL / 4];
         state.regs.iter_mut().for_each(|r| *r = 0);
+        state.regs[NW_MNG_IF_SEL / 4] = straps;
         state.vectors = Vectors::default();
         state.regs[RAL0 / 4] = u32::from_le_bytes([MAC[0], MAC[1], MAC[2], MAC[3]]);
         state.regs[RAH0 / 4] = u32::from(u16::from_le_bytes([MAC[4], MAC[5]])) | (1 << 31);
@@ -143,6 +173,10 @@ impl Card {
             // 10 Gb/s serial, as an SFP+ card's NVM has it.
             state.regs[AUTOC / 4] = 3 << 13;
         }
+    }
+
+    pub fn set_reg(&self, offset: usize, value: u32) {
+        self.set(|state| state.regs[offset / 4] = value);
     }
 
     pub fn reg(&self, offset: usize) -> u32 {
@@ -227,7 +261,7 @@ impl Registers for Card {
                 let master = if state.regs[CTRL / 4] & (1 << 2) != 0 { 0 } else { 1 << 19 };
                 master | (state.port << 2)
             }
-            I2CCTL => state.wires.read(),
+            I2CCTL | I2CCTL_X550 => state.wires.read(),
             ANLP1 => 1 << 16,
             CTRL if state.reset_stuck && !state.resets.is_empty() => state.regs[CTRL / 4] | RST,
             EICR => core::mem::take(&mut state.eicr),
@@ -240,15 +274,20 @@ impl Registers for Card {
             }
             SECRXSTAT => 1,
             // Reading takes the semaphore when it is free.
-            SWSM | SW_FW_SYNC => {
-                let bit = if offset == SWSM { 1 } else { REGSMP };
+            SWSM | SW_FW_SYNC | X553_SWSM | X553_SW_FW_SYNC => {
+                let at = state.semaphores();
+                assert!(offset == at.0 || offset == at.1, "the other semaphores, {offset:#x}");
+                let bit = if offset == at.0 { 1 } else { REGSMP };
                 let value = state.regs[offset / 4];
                 state.regs[offset / 4] |= bit;
                 value
             }
             // The counters start again when they are read.
             0x3fa0..0x4100 | 0x1430 => core::mem::take(&mut state.regs[offset / 4]),
-            _ => state.regs[offset / 4],
+            _ => match state.beyond.read(offset) {
+                Some(value) => value,
+                None => state.regs[offset / 4],
+            },
         };
         u64::from(value)
     }
@@ -260,16 +299,21 @@ impl Registers for Card {
         match offset {
             CTRL if value & (RST | LNK_RST) != 0 => {
                 if !matches!(state.mac, Mac::I82599 | Mac::I82599Kx4) {
-                    let sync = state.regs[SW_FW_SYNC / 4];
-                    assert_ne!(sync & 0x02, 0, "the reset with the PHY's semaphore held");
+                    let sync = state.regs[state.semaphores().1 / 4];
+                    assert_ne!(
+                        sync & (0x02 << state.port),
+                        0,
+                        "the reset with the PHY's semaphore held"
+                    );
                 }
                 state.resets.push(value & (RST | LNK_RST));
-                let sync = state.regs[SW_FW_SYNC / 4];
-                let swsm = state.regs[SWSM / 4];
+                let (swsm_at, sync_at) = state.semaphores();
+                let sync = state.regs[sync_at / 4];
+                let swsm = state.regs[swsm_at / 4];
                 Card::load(&mut state);
                 // The semaphores are not the MAC's to reset.
-                state.regs[SW_FW_SYNC / 4] = sync;
-                state.regs[SWSM / 4] = swsm;
+                state.regs[sync_at / 4] = sync;
+                state.regs[swsm_at / 4] = swsm;
                 if value & LNK_RST != 0 {
                     state.link_up = false;
                 }
@@ -281,9 +325,11 @@ impl Registers for Card {
                 state.link_up = state.partner.is_none_or(|mode| value & (7 << 13) == mode);
                 state.regs[AUTOC / 4] = value & !(1 << 12);
             }
-            SW_FW_SYNC => {
+            SW_FW_SYNC | X553_SW_FW_SYNC => {
+                let (swsm, sync) = state.semaphores();
+                assert_eq!(offset, sync, "the other semaphores");
                 assert!(
-                    state.regs[SWSM / 4] & 1 != 0 && state.regs[SW_FW_SYNC / 4] & REGSMP != 0,
+                    state.regs[swsm / 4] & 1 != 0 && state.regs[sync / 4] & REGSMP != 0,
                     "SW_FW_SYNC with both semaphores held"
                 );
                 state.regs[offset / 4] = value;
@@ -291,6 +337,15 @@ impl Registers for Card {
             I2CCTL => {
                 let phy = 0x02 << state.port;
                 assert_ne!(state.regs[SW_FW_SYNC / 4] & phy, 0, "the wires with the PHY held");
+                state.wires.write(value);
+            }
+            I2CCTL_X550 => {
+                let held = state.held();
+                assert_eq!(held & 0x1806, 0x1806, "the shared wires held");
+                // Port 1 of an X552 is behind a multiplexer.
+                if state.port == 1 && matches!(state.mac, Mac::X552(_)) {
+                    assert_ne!(state.regs[ESDP / 4] & 2, 0, "switched to port 1");
+                }
                 state.wires.write(value);
             }
             EERD => {
@@ -311,7 +366,13 @@ impl Registers for Card {
                 state.regs[TDT / 4] = value;
                 Card::transmit(&mut state);
             }
-            _ => state.regs[offset / 4] = value,
+            _ => {
+                let held = state.held();
+                let State { beyond, nvm, .. } = &mut *state;
+                if !beyond.write(offset, value, held, nvm) {
+                    state.regs[offset / 4] = value;
+                }
+            }
         }
     }
 }
@@ -465,9 +526,12 @@ fn identifies_the_family() {
     assert_eq!(ixgbe::identify(0x10fb), Some(("82599ES", Mac::I82599)));
     assert_eq!(ixgbe::identify(0x1528), Some(("X540-T2", Mac::X540)));
     assert_eq!(ixgbe::identify(0x15d1), Some(("X550-T1", Mac::X550)));
-    // The 82598, and the X550EM's, which set their links up otherwise.
-    assert_eq!(ixgbe::identify(0x10c6), None);
-    assert_eq!(ixgbe::identify(0x15ad), None);
+    assert_eq!(ixgbe::identify(0x15ad), Some(("X552 10GBASE-T", Mac::X552(Phy::X557))));
+    assert_eq!(ixgbe::identify(0x15e5), Some(("X553 1000BASE-T", Mac::X553(Phy::Firmware))));
+    // The 82598, and the X550EM's XFI and QSFP, which no known board has.
+    for device in [0x10c6, 0x15b0, 0x15ca, 0x15cc] {
+        assert_eq!(ixgbe::identify(device), None, "{device:#06x}");
+    }
 }
 
 /// An 82599 has 128 receive addresses, those past 16 at 0xa200, each in

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The ixgbe family: Intel's 10 gigabit controllers, the 82599 (the X520
-//! cards, with SFP+ cages or a backplane), and the X540 and X550, whose
-//! PHYs are copper, 10GBASE-T (their datasheets).
+//! cards, with SFP+ cages or a backplane), the X540 and X550, whose PHYs are
+//! copper, 10GBASE-T (their datasheets), and the X552 and X553 inside Xeon D
+//! and Atom C3000 processors ([`x550em`]).
 //!
 //! Their registers are not the e1000's: the interrupts are the extended
 //! ones (EICR), queue 0 is at 0x1000 and 0x6000, the receiver and the
@@ -30,11 +31,17 @@
 //! the sequences.
 
 mod cage;
+mod cs4227;
+mod hostif;
 mod i2c;
+mod iosf;
+mod mdio;
 mod module;
 mod nvm;
 mod sfp;
 mod sync;
+mod wires;
+mod x550em;
 
 use radix_hw::{Dma, Mmio};
 use radix_nic::{Error, Link, MAX_FRAME, VLAN_TAG, wait_for};
@@ -42,10 +49,15 @@ use radix_nic::{Error, Link, MAX_FRAME, VLAN_TAG, wait_for};
 use crate::lanes::{self, Layout};
 use crate::rings::{Format, Queues, Receiver, Transmitter};
 use crate::shared::{self, CTRL_EXT_DRV_LOAD};
-use crate::{Card, Interrupt, Ops, Resources};
+use crate::{Card, Interrupt, Lane, Ops, Resources};
 
+use cage::Board;
 pub(crate) use cage::Cage;
-use sync::{give_semaphore, take_semaphore};
+use i2c::I2CCTL_82599;
+use sync::{PHY_SEMAPHORES, SEMAPHORES, SHARED_I2C_SEMAPHORE, Semaphores, X553_SEMAPHORES};
+use wires::Wires;
+pub(crate) use x550em::Copper;
+pub use x550em::Phy;
 
 /// The registers, from the start of BAR 0.
 mod reg {
@@ -81,10 +93,10 @@ mod reg {
     pub const TXDCTL0: usize = 0x0_6028;
     pub const SECRXCTRL: usize = 0x0_8d00;
     pub const SECRXSTAT: usize = 0x0_8d04;
-    pub const SWSM: usize = 0x1_0140;
-    pub const SW_FW_SYNC: usize = 0x1_0160;
-    /// The last register the driver touches, and its size.
-    pub const END: usize = SW_FW_SYNC + 4;
+    /// Past the last register the driver touches: the 82599's and X550's
+    /// semaphores, and the X550EM's up to the X553's.
+    pub const END: usize = 0x1_0164;
+    pub const END_X550EM: usize = 0x1_5f7c;
 }
 
 /// Where queue 0's registers start.
@@ -148,10 +160,6 @@ const AUTOC2_LINK_DISABLE: u32 = 0x7 << 28;
 const LINKS_UP: u32 = 1 << 30;
 const LINKS_SPEED_SHIFT: u32 = 28;
 const LINKS_NON_STD: u32 = 1 << 27;
-/// Each port's PHY's bit in SW_FW_SYNC, which its module's two wires go
-/// under too, and the bit for the link's registers (AUTOC).
-const PHY_SEMAPHORES: [u32; 2] = [0x02, 0x04];
-const MAC_CSR_SEMAPHORE: u32 = 0x08;
 /// The receive packet buffer the X540 and X550 are given, in KiB.
 const RX_PACKET_BUFFER_KB: u32 = 384;
 
@@ -204,6 +212,10 @@ pub enum Mac {
     X540,
     /// The X550.
     X550,
+    /// The X552 (X550EM_x).
+    X552(Phy),
+    /// The X553 (X550EM_a).
+    X553(Phy),
 }
 
 impl Mac {
@@ -215,6 +227,28 @@ impl Mac {
 
     fn is_82599(self) -> bool {
         matches!(self, Mac::I82599 | Mac::I82599Kx4)
+    }
+
+    /// What an X552's or X553's port is wired to.
+    fn x550em(self) -> Option<Phy> {
+        match self {
+            Mac::X552(phy) | Mac::X553(phy) => Some(phy),
+            _ => None,
+        }
+    }
+
+    fn semaphores(self) -> Semaphores {
+        if matches!(self, Mac::X553(_)) { X553_SEMAPHORES } else { SEMAPHORES }
+    }
+
+    /// What is held around a reset of the port: its PHY's bit, and the
+    /// wires' where the two ports share them.
+    fn reset_mask(self, port: usize) -> u32 {
+        match self {
+            Mac::X552(Phy::Sfp) => SHARED_I2C_SEMAPHORE,
+            Mac::X553(Phy::Sfp | Phy::SfpSfi) => SHARED_I2C_SEMAPHORE | PHY_SEMAPHORES[port],
+            _ => PHY_SEMAPHORES[port],
+        }
     }
 }
 
@@ -228,6 +262,18 @@ pub fn identify(device: u16) -> Option<(&'static str, Mac)> {
         0x1560 => ("X540-T1", Mac::X540),
         0x1563 => ("X550-T2", Mac::X550),
         0x15d1 => ("X550-T1", Mac::X550),
+        0x15aa => ("X552 KX4", Mac::X552(Phy::Kx4)),
+        0x15ab => ("X552 KR", Mac::X552(Phy::Kr)),
+        0x15ac => ("X552 SFP+", Mac::X552(Phy::Sfp)),
+        0x15ad => ("X552 10GBASE-T", Mac::X552(Phy::X557)),
+        0x15ae => ("X552 1000BASE-T", Mac::X552(Phy::CopperOne)),
+        0x15c2 => ("X553 KR", Mac::X553(Phy::Kr)),
+        0x15c3 => ("X553 KR-L", Mac::X553(Phy::KrOneGigabit)),
+        0x15c4 => ("X553 SFP+", Mac::X553(Phy::SfpSfi)),
+        0x15c6 | 0x15c7 => ("X553 SGMII", Mac::X553(Phy::Sgmii)),
+        0x15c8 => ("X553 10GBASE-T", Mac::X553(Phy::X557)),
+        0x15ce => ("X553 SFP+", Mac::X553(Phy::Sfp)),
+        0x15e4 | 0x15e5 => ("X553 1000BASE-T", Mac::X553(Phy::Firmware)),
         _ => return None,
     })
 }
@@ -243,7 +289,8 @@ pub fn start(
     fallback_mac: [u8; 6],
     Resources { alloc, delay, lanes: give }: Resources<'_>,
 ) -> Result<Card, Error> {
-    if regs.len() < reg::END {
+    let end = if mac.x550em().is_some() { reg::END_X550EM } else { reg::END };
+    if regs.len() < end {
         return Err(Error::Registers);
     }
     if regs.read32(reg::STATUS) == u32::MAX {
@@ -276,44 +323,120 @@ pub fn start(
     );
     regs.write32(reg::FCTRL, FCTRL_BAM | FCTRL_MPE);
     regs.write32(reg::MRQC, 0);
-    let opened = match interrupt {
-        Interrupt::Lanes(spread) => {
-            lanes::open(&regs, &LANES, spread, give, alloc, delay).map(|()| None)
-        }
-        Interrupt::Polled | Interrupt::Msi => receive_queue(&regs, alloc, delay).map(Some),
-    };
-    let rings = opened.and_then(|receiver| Ok((receiver, transmit_queue(&regs, alloc, delay)?)));
+    let rings = open_queues(&regs, interrupt, alloc, delay, give);
     let rings = rings.inspect_err(|_| (mac.ops().halt)(&regs))?;
     if interrupt == Interrupt::Msi {
         regs.write32(reg::GPIE, 0);
         regs.write32(reg::IVAR0, IVAR0);
         regs.write32(reg::EITR0, EITR);
     }
-    // The receiver on, with the security block's receive path held
-    // meanwhile.
-    shared::update(&regs, reg::SECRXCTRL, SECRX_DIS, 0);
-    let _ = wait_for(delay, QUEUE_US, STEP_US, || regs.read32(reg::SECRXSTAT) & SECRX_READY != 0);
-    shared::update(&regs, reg::RXCTRL, RXEN, 0);
-    shared::update(&regs, reg::SECRXCTRL, 0, SECRX_DIS);
-    let cage = (mac == Mac::I82599).then(|| Cage::new(&regs, port(&regs), delay));
-    if mac.is_82599() && !cage.as_ref().is_some_and(Cage::is_full) {
-        // The link as the NVM set it up, negotiated again.
-        shared::update(&regs, reg::AUTOC, AUTOC_AN_RESTART, 0);
-    }
-    let _ = regs.read32(reg::EICR);
-    match interrupt {
-        Interrupt::Polled => {}
-        Interrupt::Msi => regs.write32(reg::EIMS, CAUSES),
-        Interrupt::Lanes(spread) => lanes::unmask(&regs, &LANES, spread),
-    }
+    receive_on(&regs, mac, delay);
+    finish(model, mac, address, regs, rings, interrupt, delay)
+}
+
+/// Sets up the queues: the transmit queue, and one receive queue or the
+/// lanes' own.
+#[inline(never)]
+fn open_queues(
+    regs: &Mmio,
+    interrupt: Interrupt,
+    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+    delay: &mut dyn FnMut(u32),
+    give: &mut dyn FnMut(Lane) -> bool,
+) -> Result<(Option<Receiver>, Transmitter), Error> {
+    let receiver = match interrupt {
+        Interrupt::Lanes(spread) => {
+            lanes::open(regs, &LANES, spread, give, alloc, delay).map(|()| None)?
+        }
+        Interrupt::Polled | Interrupt::Msi => Some(receive_queue(regs, alloc, delay)?),
+    };
+    Ok((receiver, transmit_queue(regs, alloc, delay)?))
+}
+
+/// Brings the link up and makes the card of what [`start`] set up: apart
+/// from it, so that neither's stack frame is large.
+#[inline(never)]
+fn finish(
+    model: &'static str,
+    mac: Mac,
+    address: [u8; 6],
+    regs: Mmio,
+    rings: (Option<Receiver>, Transmitter),
+    interrupt: Interrupt,
+    delay: &mut dyn FnMut(u32),
+) -> Result<Card, Error> {
+    let mut tended = x550em::Tended::default();
+    set_link_up(&regs, mac, &mut tended, delay).inspect_err(|_| (mac.ops().halt)(&regs))?;
+    unmask(&regs, interrupt);
     let mut card = Card::new(model, address, regs, rings, interrupt, mac.ops());
     card.filters = Some(&FILTERS);
-    card.cage = cage;
+    card.cage = tended.cage;
+    card.copper = tended.copper;
     card.unmask_room = LANES.unmask;
     Ok(card)
 }
 
+/// Has the causes acknowledged so far raise the card's interrupts.
+fn unmask(regs: &Mmio, interrupt: Interrupt) {
+    let _ = regs.read32(reg::EICR);
+    match interrupt {
+        Interrupt::Polled => {}
+        Interrupt::Msi => regs.write32(reg::EIMS, CAUSES),
+        Interrupt::Lanes(spread) => lanes::unmask(regs, &LANES, spread),
+    }
+}
+
+/// Turns the receiver on, with the security block's receive path held
+/// meanwhile on those that have one.
+fn receive_on(regs: &Mmio, mac: Mac, delay: &mut dyn FnMut(u32)) {
+    let secured = mac.x550em().is_none();
+    if secured {
+        shared::update(regs, reg::SECRXCTRL, SECRX_DIS, 0);
+        let held = || regs.read32(reg::SECRXSTAT) & SECRX_READY != 0;
+        let _ = wait_for(delay, QUEUE_US, STEP_US, held);
+    }
+    shared::update(regs, reg::RXCTRL, RXEN, 0);
+    if secured {
+        shared::update(regs, reg::SECRXCTRL, 0, SECRX_DIS);
+    }
+}
+
+/// Sets up what the MAC does not do by itself to bring the link up, and
+/// says in `tended` what of it is to be tended: in place, and out of line,
+/// for the kernel's stack.
+#[inline(never)]
+fn set_link_up(
+    regs: &Mmio,
+    mac: Mac,
+    tended: &mut x550em::Tended,
+    mut delay: &mut dyn FnMut(u32),
+) -> Result<(), Error> {
+    if let Some(phy) = mac.x550em() {
+        let x553 = matches!(mac, Mac::X553(_));
+        let port = x550em::Port { phy, x553, semaphores: mac.semaphores(), number: port(regs) };
+        return x550em::setup(regs, &port, tended, &mut delay);
+    }
+    let cage = (mac == Mac::I82599).then(|| {
+        let number = port(regs);
+        let wires = Wires {
+            pins: &I2CCTL_82599,
+            semaphores: SEMAPHORES,
+            mask: PHY_SEMAPHORES[number],
+            multiplexed: false,
+        };
+        let board = Board::I82599 { autoc: sfp::autoc(regs) };
+        Cage::new(regs, number, wires, board, &mut delay)
+    });
+    if mac.is_82599() && !cage.as_ref().is_some_and(Cage::is_full) {
+        // The link as the NVM set it up, negotiated again.
+        shared::update(regs, reg::AUTOC, AUTOC_AN_RESTART, 0);
+    }
+    tended.cage = cage;
+    Ok(())
+}
+
 /// Sets up receive queue 0, off meanwhile, and turns it on.
+#[inline(never)]
 fn receive_queue(
     regs: &Mmio,
     alloc: &mut dyn FnMut(usize) -> Option<Dma>,
@@ -333,6 +456,7 @@ fn receive_queue(
 
 /// Sets up transmit queue 0, off meanwhile, and turns it on: the
 /// transmitter's DMA first, as the datasheet has it.
+#[inline(never)]
 fn transmit_queue(
     regs: &Mmio,
     alloc: &mut dyn FnMut(usize) -> Option<Dma>,
@@ -369,10 +493,22 @@ static OPS: Ops = Ops {
     missed,
 };
 static OPS_SHARED_PHY: Ops = Ops { halt: halt_shared_phy, ..OPS };
+/// The X552's ports of 1 Gb/s and with an X557, whose link is the copper's.
+static OPS_X552_ONE: Ops = Ops { fastest: 1_000, ..OPS_SHARED_PHY };
+static OPS_X552_COPPER: Ops = Ops { link: x550em::copper_link, ..OPS_SHARED_PHY };
+static OPS_X553: Ops = Ops { halt: halt_x553, ..OPS };
+static OPS_X553_ONE: Ops = Ops { fastest: 1_000, ..OPS_X553 };
 
 impl Mac {
     fn ops(self) -> &'static Ops {
-        if self.shares_phy() { &OPS_SHARED_PHY } else { &OPS }
+        match self {
+            Mac::I82599 | Mac::I82599Kx4 => &OPS,
+            Mac::X552(Phy::CopperOne) => &OPS_X552_ONE,
+            Mac::X552(Phy::X557) => &OPS_X552_COPPER,
+            Mac::X553(Phy::KrOneGigabit | Phy::Sgmii | Phy::Firmware) => &OPS_X553_ONE,
+            Mac::X553(_) => &OPS_X553,
+            Mac::X540 | Mac::X550 | Mac::X552(_) => &OPS_SHARED_PHY,
+        }
     }
 }
 
@@ -415,17 +551,26 @@ fn halt(regs: &Mmio) {
     shared::update(regs, reg::CTRL, CTRL_RST, 0);
 }
 
-/// Stops an X540 or X550, its reset made with the PHY's semaphore held
-/// as at the start, but without waiting for it: a card being stopped is
+/// Stops an X540, X550 or X552, its reset made with the PHY's semaphore
+/// held as at the start, but without waiting for it: a card being stopped is
 /// not waited on, and the semaphore is only looked at a few hundred times.
 fn halt_shared_phy(regs: &Mmio) {
+    halt_holding(regs, SEMAPHORES);
+}
+
+/// The same for an X553, whose semaphores are elsewhere.
+fn halt_x553(regs: &Mmio) {
+    halt_holding(regs, X553_SEMAPHORES);
+}
+
+fn halt_holding(regs: &Mmio, semaphores: Semaphores) {
     quiet(regs);
     let mut no_wait = |_| {};
-    let phy = phy_semaphore(regs);
-    let held = take_semaphore(regs, phy, &mut no_wait);
+    let phy = PHY_SEMAPHORES[port(regs)];
+    let held = semaphores.take(regs, phy, &mut no_wait);
     shared::update(regs, reg::CTRL, CTRL_RST, 0);
     if held {
-        give_semaphore(regs, phy, &mut no_wait);
+        semaphores.give(regs, phy, &mut no_wait);
     }
 }
 
@@ -440,11 +585,6 @@ fn quiet(regs: &Mmio) {
     shared::update(regs, reg::CTRL_EXT, 0, CTRL_EXT_DRV_LOAD);
 }
 
-/// The semaphore bit of this port's PHY.
-fn phy_semaphore(regs: &Mmio) -> u32 {
-    PHY_SEMAPHORES[port(regs)]
-}
-
 /// Which port of the card the registers are of.
 fn port(regs: &Mmio) -> usize {
     ((regs.read32(reg::STATUS) >> STATUS_LAN_ID_SHIFT) & 1) as usize
@@ -454,6 +594,7 @@ fn port(regs: &Mmio) -> usize {
 /// receiver, interrupts and queues off, its DMA stopped, then the MAC
 /// reset, and the link with it if the link is down; the reset clears
 /// itself.
+#[inline(never)]
 fn reset(regs: &Mmio, mac: Mac, delay: &mut dyn FnMut(u32)) -> Result<(), Error> {
     shared::update(regs, reg::RXCTRL, 0, RXEN);
     regs.write32(reg::EIMC, u32::MAX);
@@ -462,13 +603,15 @@ fn reset(regs: &Mmio, mac: Mac, delay: &mut dyn FnMut(u32)) -> Result<(), Error>
     regs.write32(reg::TXDCTL0, 0);
     delay(2_000);
     let _ = shared::stop_dma(regs, MASTER_US, delay);
-    let phy = phy_semaphore(regs);
-    let held = mac.shares_phy() && take_semaphore(regs, phy, delay);
-    let link_reset = mac.is_82599() && regs.read32(reg::LINKS) & LINKS_UP == 0;
+    let mask = mac.reset_mask(port(regs));
+    let held = mac.shares_phy() && mac.semaphores().take(regs, mask, delay);
+    // The X540's and X550's PHYs are not to be reset with the link.
+    let resets_link = mac.is_82599() || mac.x550em().is_some();
+    let link_reset = resets_link && regs.read32(reg::LINKS) & LINKS_UP == 0;
     let bits = if link_reset { CTRL_LNK_RST } else { CTRL_RST };
     shared::update(regs, reg::CTRL, bits, 0);
     if held {
-        give_semaphore(regs, phy, delay);
+        mac.semaphores().give(regs, mask, delay);
     }
     let reset = CTRL_RST | CTRL_LNK_RST;
     let done = wait_for(delay, RESET_US, 1, || regs.read32(reg::CTRL) & reset == 0);
