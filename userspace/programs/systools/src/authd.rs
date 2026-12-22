@@ -433,6 +433,7 @@ macro_rules! audit {
 }
 
 // dukovo-check(8) reads blocking.toml(5) with the code authd does.
+mod ai_store;
 mod asks;
 pub(crate) mod blocking;
 pub(crate) mod console;
@@ -981,6 +982,9 @@ impl Authd {
                 }
                 Request::ScreenApp { number, id, quiet } => {
                     (self.screen_app(&files, *number, id, *quiet, peer), now)
+                }
+                Request::ScreenAiService { number } => {
+                    (self.screen_ai_service(i, &files, *number, peer), now)
                 }
                 Request::RunApp { id, display } => {
                     (self.run_app(i, &files, id, display, peer), now)
@@ -3043,14 +3047,14 @@ impl Authd {
         pictures::forget(user.uid);
         console::removed(name);
         self.console.account_gone(name);
-        // Its own /tmp goes with it (ADR 0255), and its apps'; its sign-in
-        // records stay, root's to read.
-        for place in [signin::TMP, signin::APPS_TMP] {
-            let tmp = format!("{place}/{}", user.uid);
-            if let Err(err) = fs::remove_dir_all(&tmp)
+        // Its own /tmp goes with it (ADR 0255), and its apps', and what it
+        // allowed AI clients; its sign-in records stay, root's to read.
+        for place in [signin::TMP, signin::APPS_TMP, ai_store::FOLDER] {
+            let folder = format!("{place}/{}", user.uid);
+            if let Err(err) = fs::remove_dir_all(&folder)
                 && err.kind() != io::ErrorKind::NotFound
             {
-                eprintln!("authd: cannot remove {tmp}: {}", util::strip_os_error(&err));
+                eprintln!("authd: cannot remove {folder}: {}", util::strip_os_error(&err));
             }
         }
         audit!(

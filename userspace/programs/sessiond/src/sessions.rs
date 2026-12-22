@@ -162,6 +162,9 @@ pub enum Do {
         /// Whether its first window waits behind.
         quiet: bool,
     },
+    /// Ask authd for what the service that answers AI clients needs in the
+    /// session (`screen-ai-service`).
+    AiService(Number),
     /// Ask authd what the session's person's managers allow AI clients
     /// (`ai-actions`), for the window server's request of this number.
     AiActions(Number, u32),
@@ -439,6 +442,7 @@ impl Sessions {
             Says::App { serial, id, quiet } => {
                 return Ok(vec![Do::App { number, serial, id, quiet }]);
             }
+            Says::AiService => return Ok(vec![Do::AiService(number)]),
             Says::AiActions(serial) => return Ok(vec![Do::AiActions(number, serial)]),
             Says::AskManager(client) => return Ok(vec![Do::AskManager(number, client)]),
             Says::Lock => return Ok(self.lock(number, Locks::Asked, now)),
@@ -1069,6 +1073,7 @@ mod tests {
         let app = Says::App { serial: 3, id: "org.dukovo.notes".into(), quiet: true };
         let started = Do::App { number: 40, serial: 3, id: "org.dukovo.notes".into(), quiet: true };
         assert_eq!(sessions.said(40, app, 5 * S), Ok(vec![started]));
+        assert_eq!(sessions.said(40, Says::AiService, 5 * S), Ok(vec![Do::AiService(40)]));
         assert_eq!(sessions.said(40, Says::AiActions(4), 5 * S), Ok(vec![Do::AiActions(40, 4)]));
         let ask = Says::AskManager("Desk Helper".into());
         let asks = Do::AskManager(40, "Desk Helper".into());

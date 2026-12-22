@@ -930,6 +930,15 @@ pub enum Request {
         /// Whether its windows wait behind.
         quiet: bool,
     },
+    /// The window server of screen session `number` starts actionsd(8), the
+    /// service that answers AI clients for the session's person, and asks
+    /// for what it needs: `ok`, with two descriptors, the folder in which
+    /// it keeps what it knows of them and a connection to bundled that
+    /// speaks for their account (ADR 1098). sessiond's to ask.
+    ScreenAiService {
+        /// The session.
+        number: u64,
+    },
     /// Unlocks screen session `number` if `password` is its person's.
     ScreenUnlock {
         /// The session.
@@ -2284,6 +2293,10 @@ impl Request {
                 number = session.to_string();
                 vec![b"screen-terminal", number.as_bytes()]
             }
+            Request::ScreenAiService { number: session } => {
+                number = session.to_string();
+                vec![b"screen-ai-service", number.as_bytes()]
+            }
             Request::ScreenApp { number: session, id, quiet } => {
                 number = session.to_string();
                 let how: &[u8] = if *quiet { b"quiet" } else { b"shown" };
@@ -2823,6 +2836,9 @@ impl Request {
             [b"screen-terminal", number] => Ok(Request::ScreenTerminal {
                 number: text(number)?.parse().map_err(|_| malformed())?,
             }),
+            [b"screen-ai-service", number] => Ok(Request::ScreenAiService {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+            }),
             [b"screen-app", number, id, how @ (b"quiet" | b"shown")] => Ok(Request::ScreenApp {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 id: text(id)?,
@@ -3002,6 +3018,7 @@ impl Request {
             | Request::ScreenReady { .. }
             | Request::ScreenTerminal { .. }
             | Request::ScreenApp { .. }
+            | Request::ScreenAiService { .. }
             | Request::RunApp { .. }
             | Request::EndScreenSession { .. }
             | Request::ScreenEvents
@@ -3217,6 +3234,9 @@ impl std::fmt::Debug for Request {
             }
             Request::ScreenTerminal { number } => {
                 write!(f, "ScreenTerminal {{ number: {number} }}")
+            }
+            Request::ScreenAiService { number } => {
+                write!(f, "ScreenAiService {{ number: {number} }}")
             }
             Request::ScreenApp { number, id, quiet } => {
                 write!(f, "ScreenApp {{ number: {number}, id: {id:?}, quiet: {quiet} }}")

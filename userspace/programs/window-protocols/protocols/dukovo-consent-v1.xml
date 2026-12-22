@@ -179,8 +179,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <event name="session">
       <description summary="the session the window server serves">
         Sent once, first. A client of another login session than this is
-        a remote one. The number is 0 for a desktop started at a console,
-        which has no login session of its own.
+        a remote one. The number is 0 when the window server does not know
+        it, and every client is remote then.
       </description>
       <arg name="login_high" type="uint"/>
       <arg name="login_low" type="uint"/>
@@ -190,7 +190,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="the system started a terminal">
         This process is a terminal the system started in this session, so
         no program chose how it runs. Sent for each there is already, and
-        for each new one before it runs.
+        for each new one as soon as the system says that it started it.
       </description>
       <arg name="process_high" type="uint"/>
       <arg name="process_low" type="uint"/>

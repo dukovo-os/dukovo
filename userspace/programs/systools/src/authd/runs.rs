@@ -33,7 +33,7 @@ use accounts::User;
 use accounts::request::Answer;
 use radix_abi::process::LoginKind;
 
-use super::{Authd, Files, Peer, guest, screens};
+use super::{Authd, Files, Peer, ai_store, guest, screens};
 use crate::bundles::protocol::{self, Started};
 use crate::signin::{self, Runner, Shows};
 use crate::{elevate, proc, util};
@@ -190,6 +190,36 @@ impl Authd {
     }
 }
 
+impl Authd {
+    /// `screen-ai-service`: what actionsd(8) needs in screen session
+    /// `number`, whose window server starts it: with the answer to client
+    /// `i` go the folder in which it keeps what it knows of the person,
+    /// and a connection to bundled that speaks for their account. It is a
+    /// connection for this start alone, so that no answer to an actionsd
+    /// that ended reaches the next, and one that lost bundled starts again
+    /// with another.
+    pub(super) fn screen_ai_service(
+        &mut self,
+        i: usize,
+        files: &Files,
+        number: u64,
+        peer: Peer,
+    ) -> Answer {
+        let user = match self.running_screen(files, number, peer) {
+            Ok(user) => user,
+            Err(refusal) => return refusal,
+        };
+        let line = protocol::Request::Account { uid: user.uid }.line();
+        match ai_store::open(&user).and_then(|store| Ok([store, tell_bundled(&line)?])) {
+            Ok(descriptors) => {
+                self.clients[i].answer_fds = descriptors.into();
+                Answer::Done(String::new())
+            }
+            Err(why) => screens::failed(&why),
+        }
+    }
+}
+
 /// An app to start.
 struct App<'a> {
     id: &'a str,
@@ -204,15 +234,19 @@ struct App<'a> {
 }
 
 /// A connection to bundled that says, as root, that the app `id` runs for
-/// the account `uid`, and how it was `started`. It never waits: bundled
-/// may be busy, and authd is not to stop for it. The line is far shorter
-/// than what a new connection takes at once.
+/// the account `uid`, and how it was `started`.
 fn proof(id: &str, uid: u32, started: Started) -> Result<OwnedFd, String> {
+    tell_bundled(&protocol::Request::Started { id: id.into(), uid, how: started }.line())
+}
+
+/// A connection to bundled that has said `line`, as root. It never waits:
+/// bundled may be busy, and authd is not to stop for it. The line is far
+/// shorter than what a new connection takes at once.
+fn tell_bundled(line: &str) -> Result<OwnedFd, String> {
     let failed = |err: std::io::Error| {
         format!("bundled, which keeps the apps, does not answer: {}", util::strip_os_error(&err))
     };
     let mut stream = sysapi::net::connect_now(Path::new(protocol::SOCKET)).map_err(failed)?;
-    let line = protocol::Request::Started { id: id.into(), uid, how: started }.line();
     stream.write_all(line.as_bytes()).map_err(failed)?;
     Ok(stream.into())
 }

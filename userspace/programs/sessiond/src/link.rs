@@ -81,6 +81,12 @@ impl Link {
         self.line.say(&said.line());
     }
 
+    /// Says `said` to the window server with `fds`, if the link takes it
+    /// now. Returns whether it was said.
+    pub fn say_with(&mut self, said: &Said, fds: &[BorrowedFd<'_>]) -> bool {
+        self.line.say_with(&said.line(), fds)
+    }
+
     /// Asks the window server for a picture of its first screen, of
     /// `size`, in the memory file lent with the line. Returns whether it
     /// was asked.
@@ -108,7 +114,7 @@ impl Link {
         }
         *asked = size;
         let line = Said::Picture { width, height }.line();
-        self.line.say_with(&line, file.as_fd())
+        self.line.say_with(&line, &[file.as_fd()])
     }
 
     /// The picture the window server drew in the lent memory file, and

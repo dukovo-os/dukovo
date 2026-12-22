@@ -47,6 +47,7 @@ mod desktop;
 mod devices;
 mod frame_clock;
 mod global_shortcuts;
+mod handed;
 mod handoff;
 mod hints;
 mod keeper;
@@ -79,6 +80,7 @@ mod shm;
 mod sign_out;
 mod socket;
 mod stamps;
+mod starts;
 mod tearing;
 mod terminal;
 #[cfg(feature = "test-input")]
@@ -106,8 +108,10 @@ use std::process::ExitCode;
 use display::Holder;
 use sysapi::{fd, process, signal, time};
 
+use consent::service::{self, Service};
 use desktop::Desktop;
 use devices::Devices;
+use keeper::SCREEN_HANDED;
 use link::Card;
 use look::Places;
 use notices::Notices;
@@ -158,7 +162,7 @@ enum Asked {
     /// with the descriptors of these numbers: the holder of the screens,
     /// the link to sessiond, the desktop's socket and the runners'
     /// socket. `again` as for `Serve`.
-    ServeScreen { handed: [RawFd; 4], again: bool },
+    ServeScreen { handed: [RawFd; SCREEN_HANDED], again: bool },
     /// To keep a screen session, whose descriptors authd opened.
     KeepScreen,
     /// To keep this command as the one the person's desktop starts
@@ -194,23 +198,10 @@ fn at_sign_in_asked(words: Vec<OsString>) -> Result<Asked, String> {
     }
 }
 
-/// The numbers `--serve` was given: three, with commas between.
-fn handed(numbers: &str) -> Option<[RawFd; 3]> {
-    let mut numbers = numbers.split(',').map(str::parse);
-    let handed = [numbers.next()?.ok()?, numbers.next()?.ok()?, numbers.next()?.ok()?];
-    numbers.next().is_none().then_some(handed)
-}
-
-/// The numbers `--serve --screen` was given: four, with commas between.
-fn handed_screen(numbers: &str) -> Option<[RawFd; 4]> {
-    let mut numbers = numbers.split(',').map(str::parse);
-    let handed = [
-        numbers.next()?.ok()?,
-        numbers.next()?.ok()?,
-        numbers.next()?.ok()?,
-        numbers.next()?.ok()?,
-    ];
-    numbers.next().is_none().then_some(handed)
+/// The `N` numbers `--serve` was given, with commas between.
+fn handed<const N: usize>(numbers: &str) -> Option<[RawFd; N]> {
+    let numbers = numbers.split(',').map(str::parse).collect::<Result<Vec<_>, _>>();
+    numbers.ok()?.try_into().ok()
 }
 
 /// What `arguments`, the program's own without its name, ask for.
@@ -230,10 +221,10 @@ fn asked(arguments: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
                     handed(numbers).map(|handed| Asked::Serve { handed, again: true })
                 }
                 ["--screen", numbers] => {
-                    handed_screen(numbers).map(|handed| Asked::ServeScreen { handed, again: false })
+                    handed(numbers).map(|handed| Asked::ServeScreen { handed, again: false })
                 }
                 ["--screen", numbers, "--again"] => {
-                    handed_screen(numbers).map(|handed| Asked::ServeScreen { handed, again: true })
+                    handed(numbers).map(|handed| Asked::ServeScreen { handed, again: true })
                 }
                 _ => None,
             }
@@ -303,8 +294,9 @@ fn catch_signals() -> io::Result<File> {
 enum Lent {
     /// By consoled; `desktop` is told on the pipe.
     ByConsoled { says_up: OwnedFd },
-    /// By sessiond: the holder, and the link to it.
-    BySessiond { holder: OwnedFd, link: OwnedFd },
+    /// By sessiond: the holder, the link to it, and the socket AI clients
+    /// connect to.
+    BySessiond { holder: OwnedFd, link: OwnedFd, clients: OwnedFd },
 }
 
 /// Claims the descriptor `number`, which the keeper handed down.
@@ -325,11 +317,16 @@ fn serve(handed: [RawFd; 3], again: bool) -> Result<ExitCode, String> {
 
 /// Serves a screen session, with the descriptors `windowd --keep-screen`
 /// handed down as the numbers `handed`: the holder, the link to
-/// sessiond, the desktop's socket and the runners' socket.
-fn serve_screen(handed: [RawFd; 4], again: bool) -> Result<ExitCode, String> {
-    let [holder, link, listener, runners]: [OwnedFd; 4] =
-        [taken(handed[0])?, taken(handed[1])?, taken(handed[2])?, taken(handed[3])?];
-    serve_on(listener, runners, Lent::BySessiond { holder, link }, again)
+/// sessiond, the desktop's socket, the runners' socket and the AI
+/// clients' socket.
+fn serve_screen(handed: [RawFd; SCREEN_HANDED], again: bool) -> Result<ExitCode, String> {
+    let taken = handed.into_iter().map(taken).collect::<Result<Vec<OwnedFd>, String>>()?;
+    let Ok([holder, link, listener, runners, clients]) =
+        <[OwnedFd; SCREEN_HANDED]>::try_from(taken)
+    else {
+        return Err("a screen session has five descriptors".to_owned());
+    };
+    serve_on(listener, runners, Lent::BySessiond { holder, link, clients }, again)
 }
 
 /// Serves the programs that connect to `listener` and `runners`, on
@@ -347,7 +344,7 @@ fn serve_on(
         keymap::DEFAULT.to_owned()
     });
     let woken = catch_signals().map_err(|err| format!("the signals could not be caught: {err}"))?;
-    let (borrowed, holder, says_up, screen) = match lent {
+    let (borrowed, holder, says_up, screen, service) = match lent {
         Lent::ByConsoled { says_up } => {
             let (borrowed, holder) = Borrowed::ask("desktop").map_err(|unlent| match unlent {
                 Unlent::Refused => "the desktop is started by root, or from the console that \
@@ -355,12 +352,14 @@ fn serve_on(
                     .to_owned(),
                 unlent => unlent.words(),
             })?;
-            (borrowed, holder, Some(says_up), None)
+            (borrowed, holder, Some(says_up), None, None)
         }
-        Lent::BySessiond { holder, link } => {
+        Lent::BySessiond { holder, link, clients } => {
             let link =
                 ScreenLink::new(link).map_err(|err| format!("the link to sessiond: {err}"))?;
-            (Borrowed::none(), holder, None, Some(Screen::new(link, !again)))
+            let screen = Screen::new(link, !again);
+            let service = Service::new(clients, service::PROGRAM.into());
+            (Borrowed::none(), holder, None, Some(screen), Some(service))
         }
     };
     let card = Card::new(holder).map_err(|err| format!("the display layer: {err}"))?;
@@ -371,6 +370,11 @@ fn serve_on(
     }
     if screen.is_some() {
         desktop.serve_a_screen_session();
+        match session::login() {
+            Ok(login) => desktop.set_login(login),
+            // No client is then taken for one of this session's.
+            Err(err) => eprintln!("desktop: the kernel does not say its login session: {err}"),
+        }
     }
     let mut session = Session {
         desktop,
@@ -382,6 +386,7 @@ fn serve_on(
         places: Places::installed(),
         notices: Notices::new(process::euid(), time::monotonic_ns()),
         reading: Child::new(reader::child::PROGRAM.into()),
+        service,
         says_shown: None,
         screen,
     };
@@ -572,20 +577,20 @@ mod arguments {
     }
 
     #[test]
-    fn a_screen_session_is_kept_or_served_with_four_numbers_and_perhaps_again() {
+    fn a_screen_session_is_kept_or_served_with_five_numbers_and_perhaps_again() {
         assert_eq!(asked_with(&["--keep-screen"]), Ok(Asked::KeepScreen));
         let wrong = asked_with(&["--keep-screen", "sh"]).unwrap_err();
         assert!(wrong.starts_with("`--keep-screen` takes nothing after it"), "{wrong}");
-        let serve = |again| Ok(Asked::ServeScreen { handed: [7, 8, 9, 10], again });
-        assert_eq!(asked_with(&["--serve", "--screen", "7,8,9,10"]), serve(false));
-        assert_eq!(asked_with(&["--serve", "--screen", "7,8,9,10", "--again"]), serve(true));
+        let serve = |again| Ok(Asked::ServeScreen { handed: [7, 8, 9, 10, 11], again });
+        assert_eq!(asked_with(&["--serve", "--screen", "7,8,9,10,11"]), serve(false));
+        assert_eq!(asked_with(&["--serve", "--screen", "7,8,9,10,11", "--again"]), serve(true));
         for wrong in [
             &["--serve", "--screen"][..],
-            &["--serve", "--screen", "7,8,9"],
-            &["--serve", "--screen", "7,8,9,10,11"],
-            &["--serve", "--screen", "7,8,9,x"],
-            &["--serve", "--screen", "7,8,9,10", "--once"],
-            &["--serve", "7,8,9,10", "--screen"],
+            &["--serve", "--screen", "7,8,9,10"],
+            &["--serve", "--screen", "7,8,9,10,11,12"],
+            &["--serve", "--screen", "7,8,9,10,x"],
+            &["--serve", "--screen", "7,8,9,10,11", "--once"],
+            &["--serve", "7,8,9,10,11", "--screen"],
         ] {
             let why = asked_with(wrong).unwrap_err();
             assert!(why.starts_with("`--serve` is how `desktop` starts"), "{wrong:?}: {why}");

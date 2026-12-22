@@ -39,9 +39,9 @@
 //!
 //! A screen session's keeper is started by authd as the person, with
 //! the holder of the screens, its end of the link to sessiond and the
-//! two listening sockets already open as descriptors 3 to 6. It binds
+//! three listening sockets already open as descriptors 3 to 7. It binds
 //! nothing, runs no command and has no pipe to hear from: the window
-//! server says `up` on the link itself. It hands all four descriptors
+//! server says `up` on the link itself. It hands all five descriptors
 //! to each window server it starts, so the sockets and the link outlast
 //! one. A window server that ends is started again as above, and one
 //! that cannot stay up ends the keeper with a failure status, which
@@ -63,6 +63,7 @@ use sysapi::signal::{self, Caught};
 use sysapi::{Pid, fd, numbered, process};
 
 use crate::came_up::CameUp;
+use crate::handed::Handed;
 use crate::log;
 use crate::socket::{Place, Sockets};
 
@@ -181,43 +182,6 @@ impl Starts {
     }
 }
 
-/// The descriptors a window server is handed: numbers that stay open
-/// across its start, which it takes as its own
-/// ([`fd::handed_down`]). They are closed here once it has started, so
-/// that nothing `desktop` starts afterwards has them.
-#[derive(Debug, Default)]
-struct Handed(Vec<RawFd>);
-
-impl Handed {
-    /// A copy of `number`, one of the table's, that stays open across a
-    /// start.
-    fn copy(&mut self, number: RawFd) -> io::Result<()> {
-        self.0.push(numbered::duplicate_above(number, 3, false)?);
-        Ok(())
-    }
-
-    /// `end` itself, which the table then holds.
-    fn give(&mut self, end: OwnedFd) -> io::Result<()> {
-        let number = numbered::keep(end);
-        self.0.push(number);
-        numbered::set_close_on_exec(number, false)
-    }
-
-    /// The numbers as the window server reads them: `5,6,7`.
-    fn argument(&self) -> String {
-        let numbers: Vec<String> = self.0.iter().map(RawFd::to_string).collect();
-        numbers.join(",")
-    }
-}
-
-impl Drop for Handed {
-    fn drop(&mut self) {
-        for &number in &self.0 {
-            let _ = numbered::close(number);
-        }
-    }
-}
-
 /// A desktop's session, as `desktop` keeps it.
 #[derive(Debug)]
 struct Keeper {
@@ -225,7 +189,8 @@ struct Keeper {
     program: PathBuf,
     /// The descriptors every window server is handed, as numbers of
     /// the table's: the desktop's socket and the runners' socket, and
-    /// for a screen session the holder and the link before them.
+    /// for a screen session the holder and the link before them, and the
+    /// AI clients' socket after.
     kept: Vec<RawFd>,
     /// Whether this keeps a screen session, whose window server says
     /// `up` on its link and is started with `--screen`.
@@ -267,9 +232,9 @@ impl Keeper {
     }
 
     /// The session of a screen session whose descriptors are `held`:
-    /// the holder, the link, the desktop's socket and the runners'
-    /// socket, in that order.
-    fn for_screen(held: [OwnedFd; 4], program: PathBuf) -> Keeper {
+    /// the holder, the link, the desktop's socket, the runners' socket and
+    /// the AI clients' socket, in that order.
+    fn for_screen(held: [OwnedFd; SCREEN_HANDED], program: PathBuf) -> Keeper {
         let kept = held.into_iter().map(numbered::keep).collect();
         Keeper::holding(kept, true, None, None, program, CameUp::new(None, false))
     }
@@ -588,10 +553,13 @@ pub fn run(command: Vec<OsString>, at_sign_in: bool) -> Result<ExitCode, String>
     kept.map(ExitCode::from)
 }
 
-/// The numbers authd hands a screen keeper its descriptors at: the
-/// holder of the screens, the link to sessiond, the desktop's socket
-/// and the runners' socket.
-const SCREEN_HANDED: [RawFd; 4] = [3, 4, 5, 6];
+/// How many descriptors authd hands a screen keeper, and it each window
+/// server: the holder of the screens, the link to sessiond, the desktop's
+/// socket, the runners' socket and the AI clients' socket.
+pub const SCREEN_HANDED: usize = 5;
+
+/// The numbers authd hands them at.
+const SCREEN_NUMBERS: [RawFd; SCREEN_HANDED] = [3, 4, 5, 6, 7];
 
 /// Keeps a screen session until it is over, as `windowd --keep-screen`.
 /// It makes a POSIX session of its own first, so that nothing the
@@ -609,10 +577,11 @@ pub fn run_screen() -> Result<ExitCode, String> {
         fd::handed_down(number).map_err(|err| format!("descriptor {number} is not open: {err}"))
     };
     let held = [
-        taken(SCREEN_HANDED[0])?,
-        taken(SCREEN_HANDED[1])?,
-        taken(SCREEN_HANDED[2])?,
-        taken(SCREEN_HANDED[3])?,
+        taken(SCREEN_NUMBERS[0])?,
+        taken(SCREEN_NUMBERS[1])?,
+        taken(SCREEN_NUMBERS[2])?,
+        taken(SCREEN_NUMBERS[3])?,
+        taken(SCREEN_NUMBERS[4])?,
     ];
     let woken = catch_signals().map_err(|err| format!("the signals could not be caught: {err}"))?;
     let mut keeper = Keeper::for_screen(held, server()?);
@@ -725,7 +694,7 @@ mod tests {
 
         /// A screen session whose window server runs `script`, a
         /// shell's, with `$folder` the test's folder and `$@` the
-        /// arguments the server was given. The four descriptors are
+        /// arguments the server was given. Its descriptors are
         /// sockets.
         fn screen(name: &str, script: &str) -> Kept {
             let folder =
@@ -736,7 +705,7 @@ mod tests {
             let mut write = Command::new("/bin/sh");
             write.args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 700 \"$2\"", "sh"]);
             assert!(write.arg(text).arg(&program).status().unwrap().success());
-            let held = [(); 4].map(|()| OwnedFd::from(UnixStream::pair().unwrap().0));
+            let held = [(); SCREEN_HANDED].map(|()| OwnedFd::from(UnixStream::pair().unwrap().0));
             Kept { keeper: Keeper::for_screen(held, program), folder }
         }
 
@@ -808,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_session_starts_its_server_with_four_descriptors_and_starts_it_again() {
+    fn a_screen_session_starts_its_server_with_five_descriptors_and_starts_it_again() {
         // The first asks to be started again, the second is killed, and
         // the third ends the session with status 0.
         let script = "count=$(cat $folder/count 2>/dev/null || echo 0)\n\

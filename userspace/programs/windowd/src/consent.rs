@@ -40,6 +40,7 @@ use crate::session_protocol::Sessions;
 use crate::shell::Shell;
 
 mod acting;
+pub mod service;
 mod words;
 
 use acting::Acting;

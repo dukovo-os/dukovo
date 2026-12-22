@@ -256,6 +256,14 @@ pub enum Said {
         /// The rule.
         rule: AiRule,
     },
+    /// The answer to [`Says::AiService`]. When it `comes`, two
+    /// descriptors come with the line: the folder in which the service
+    /// keeps what it knows of the person, and its connection to
+    /// bundled(8), which speaks for their account.
+    AiService {
+        /// Whether authd gave them.
+        comes: bool,
+    },
 }
 
 /// What the on-screen level shows.
@@ -357,6 +365,9 @@ impl Said {
             ("ai-actions", Some(serial), Some(rule)) if words.next().is_none() => {
                 Said::AiActions { serial: number_of(serial)?, rule: AiRule::of(rule)? }
             }
+            ("ai-service", Some(how), None) => {
+                Said::AiService { comes: yes_or_no(how, "comes", "none")? }
+            }
             _ => return None,
         };
         Some(said)
@@ -408,6 +419,9 @@ impl fmt::Display for Said {
             }
             Said::AiActions { serial, rule } => {
                 write!(f, "ai-actions {serial} {}", rule.word())
+            }
+            Said::AiService { comes } => {
+                write!(f, "ai-service {}", if *comes { "comes" } else { "none" })
             }
         }
     }
@@ -507,6 +521,10 @@ pub enum Says {
     AiActions(u32),
     /// The person would have a manager allow the AI client of this name.
     AskManager(String),
+    /// The window server is to start the service that answers AI clients,
+    /// for a client that waits for it, and asks what the service needs of
+    /// the system: [`Said::AiService`] answers.
+    AiService,
     /// The person pressed a brightness key: sessiond, which owns the
     /// backlight, steps it and answers with [`Said::Level`].
     Brightness(Step),
@@ -588,6 +606,7 @@ impl Says {
             ("sign-out", "canceled") => Says::SignOutCanceled,
             ("picture", "") => Says::Picture,
             ("terminal", "") => Says::Terminal,
+            ("ai-service", "") => Says::AiService,
             ("brightness", step) => Says::Brightness(Step::of(step)?),
             ("verify", rest) => verify_of(rest)?,
             ("app", rest) => {
@@ -644,6 +663,7 @@ impl fmt::Display for Says {
             Says::SignOutCanceled => f.write_str("sign-out canceled"),
             Says::Picture => f.write_str("picture"),
             Says::Terminal => f.write_str("terminal"),
+            Says::AiService => f.write_str("ai-service"),
             Says::Brightness(step) => write!(f, "brightness {}", step.word()),
             Says::App { serial, id, quiet } => {
                 write!(f, "app {serial} {} {id}", if *quiet { "quiet" } else { "shown" })
@@ -855,6 +875,8 @@ mod tests {
             Said::Started { serial: 6, process: Err(String::new()) },
             Said::AiActions { serial: 7, rule: AiRule::Allowed },
             Said::AiActions { serial: 8, rule: AiRule::Unknown },
+            Said::AiService { comes: true },
+            Said::AiService { comes: false },
         ];
         said.extend(Why::ALL.map(Said::GiveBack));
         said.extend(LevelKind::ALL.map(|kind| Said::Level { kind, percent: 60 }));
@@ -946,6 +968,7 @@ mod tests {
             Says::App { serial: 4, id: "org.dukovo.notes".into(), quiet: false },
             Says::AiActions(5),
             Says::AskManager("Desk Helper".into()),
+            Says::AiService,
             Says::Look(look()),
             Says::Look(Look { color: None, intensity: None, ..look() }),
             Says::Look(Look { color: Some("#1a2B3c".into()), ..look() }),

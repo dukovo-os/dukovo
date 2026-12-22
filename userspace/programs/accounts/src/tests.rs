@@ -1767,6 +1767,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             b"screen-ready\x00412\0terminal\0".to_vec(),
         ),
         (Request::ScreenTerminal { number: 412 }, b"screen-terminal\x00412\0".to_vec()),
+        (Request::ScreenAiService { number: 412 }, b"screen-ai-service\x00412\0".to_vec()),
         (
             Request::ScreenApp { number: 412, id: "org.example.notes".into(), quiet: true },
             b"screen-app\x00412\0org.example.notes\0quiet\0".to_vec(),

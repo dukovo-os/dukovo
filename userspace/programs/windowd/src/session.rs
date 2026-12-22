@@ -45,13 +45,15 @@ use display::abi::DisplayEvent;
 use display::loan::reader::Speech;
 use display::loan::{Asked, Told};
 use display::screen_link::Look;
+use radix_abi::file::socket_peer;
 use screen_loan::{Borrowed, Retry, lendable};
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::Caught;
-use sysapi::{fd, net, process, time};
+use sysapi::{fd, kernel, net, process, time};
 use window_frame::theme::Size;
 
 use crate::clients::{App, Serves, Who};
+use crate::consent::service::Service;
 use crate::desktop::Desktop;
 use crate::devices::{self, Devices};
 use crate::keeper;
@@ -65,6 +67,19 @@ use crate::screen_link::{Said, Says, ScreenLink, Step};
 use crate::settings::{self, Locking, Looks, Settings, SignIn};
 use crate::socket::Listening;
 use crate::terminal;
+
+/// The number of the login session windowd runs in, which is its screen
+/// session's.
+///
+/// # Errors
+///
+/// What the kernel refuses to say it with.
+pub fn login() -> io::Result<u64> {
+    // What it says of who made a pair of sockets, as of any connection.
+    let (_other, ours) = UnixStream::pair()?;
+    let peer = socket_peer(&kernel::SYS, kernel::slot_of(&ours)).map_err(kernel::io_error)?;
+    Ok(peer.login)
+}
 
 /// SIGTERM, SIGHUP or SIGINT came: the desktop is to end.
 pub static END: Caught = Caught::new();
@@ -107,6 +122,8 @@ struct Woke {
     layer: bool,
     consoled: bool,
     link: bool,
+    /// An AI client waits for its service.
+    client_waits: bool,
     inputd: bool,
     program_came: bool,
     notifyd: bool,
@@ -139,6 +156,8 @@ pub struct Session {
     pub notices: Notices,
     /// The desktop's screen reader.
     pub reading: Child,
+    /// The service that answers AI clients, in a screen session.
+    pub service: Option<Service>,
     /// The pipe to the `desktop` that keeps this window server, until
     /// it was told that the desktop shows.
     pub says_shown: Option<OwnedFd>,
@@ -312,18 +331,22 @@ impl Session {
             if self.look_after_reader(now) {
                 continue;
             }
+            if let Some(service) = &mut self.service {
+                service.look_after();
+            }
             let due = [
                 self.desktop.due(now),
                 self.notices.due(),
                 self.borrowed.due(),
                 self.devices.due(),
                 self.reading.due(),
+                self.service.as_ref().and_then(Service::due),
                 self.screen.as_ref().and_then(Screen::due),
                 self.desktop.sign_out_due(),
             ];
             let due = due.into_iter().flatten().min();
             let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
-            let woke = self.wait(until).map_err(|err| format!("poll: {err}"))?;
+            let woke = self.wait(now, until).map_err(|err| format!("poll: {err}"))?;
             if let Some(ended) = self.hear(woke)? {
                 return Ok(ended);
             }
@@ -438,6 +461,31 @@ impl Session {
         true
     }
 
+    /// An AI client waits for its service: sessiond is asked for what that
+    /// needs.
+    fn ask_for_service(&mut self) {
+        if let (Some(service), Some(screen)) = (&mut self.service, &mut self.screen) {
+            service.ask(time::monotonic_ns());
+            screen.link.say(&Says::AiService);
+        }
+    }
+
+    /// sessiond answered what the service that answers AI clients needs,
+    /// which `comes` with its line or does not: the service is started,
+    /// and taken in as itself.
+    fn start_service(&mut self, comes: bool) {
+        let (Some(service), Some(screen)) = (&mut self.service, &mut self.screen) else { return };
+        let needs =
+            if comes { (screen.link.take_fd(), screen.link.take_fd()) } else { (None, None) };
+        let needs = needs.0.zip(needs.1).map(|(store, apps)| [store, apps]);
+        let Some(connection) = service.answered(needs) else { return };
+        let taken = Who::connected(&connection, process::euid(), None)
+            .and_then(|who| self.desktop.take_in_started(connection, who, Serves::Actions));
+        if let Err(error) = taken {
+            eprintln!("desktop: the service for AI clients was not taken in: {error}");
+        }
+    }
+
     /// Settles what the programs and the person have done at `now_ns`
     /// that sessiond is to hear of: whether a sign-out is held back,
     /// and what the programs ask of sessiond. The programs' requests
@@ -445,6 +493,9 @@ impl Session {
     /// no sessiond.
     fn pass_on(&mut self, now_ns: u64) {
         let linked = self.screen.as_ref().is_some_and(|screen| !screen.link.is_gone());
+        if let Some(service) = self.service.as_mut().filter(|_| !linked) {
+            service.unlinked();
+        }
         self.desktop.sessiond_is_there(linked);
         self.desktop.sign_out_step(now_ns);
         let says = self.desktop.take_says();
@@ -538,8 +589,16 @@ impl Session {
         Ok(())
     }
 
-    /// Waits until something windowd waits on speaks, or `until` passes.
-    fn wait(&self, until: Option<Duration>) -> io::Result<Woke> {
+    /// The socket of the AI clients, to wait on at `now_ns` while no
+    /// service runs for them and sessiond is there to be asked for one.
+    fn clients_waited_on(&self, now_ns: u64) -> Option<BorrowedFd<'_>> {
+        self.link_waited_on()?;
+        self.service.as_ref()?.waited_on(now_ns)
+    }
+
+    /// Waits from `now_ns` until something windowd waits on speaks, or
+    /// `until` passes.
+    fn wait(&self, now_ns: u64, until: Option<Duration>) -> io::Result<Woke> {
         let heard = libc::POLLIN;
         // consoled is waited for to take more while speech or a text
         // screen waits to be written to it.
@@ -560,6 +619,7 @@ impl Session {
             PollFd::new(self.listening.listener.as_fd(), heard),
             PollFd::optional(self.notices.waited_on(), heard),
             PollFd::optional(self.link_waited_on(), link_events),
+            PollFd::optional(self.clients_waited_on(now_ns), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -586,6 +646,7 @@ impl Session {
             program_came: spoke(&fds[4]),
             notifyd: spoke(&fds[5]),
             link: spoke(&fds[6]),
+            client_waits: spoke(&fds[7]),
             devices: places(&fds[fixed..fixed + devices]),
             programs: places(&fds[fixed + devices..fixed + devices + programs]),
             apps: places(&fds[fixed + devices + programs..]),
@@ -648,6 +709,7 @@ impl Session {
                         .app_started(serial, process.as_ref().copied().map_err(|why| &**why));
                 }
                 Said::AiActions { serial, rule } => self.desktop.ai_rule(serial, rule),
+                Said::AiService { comes } => self.start_service(comes),
                 // The layer says when the front is here.
                 Said::Front | Said::ConsoleDone => {}
             }
@@ -729,6 +791,9 @@ impl Session {
         if woke.link {
             self.hear_link()?;
         }
+        if woke.client_waits {
+            self.ask_for_service();
+        }
         if woke.inputd {
             self.devices.inputd_wrote(time::monotonic_ns(), &mut self.desktop);
         }
@@ -805,6 +870,9 @@ impl Session {
     /// between.
     pub fn end(&mut self, ended: Option<Ended>) {
         self.reading.end();
+        if let Some(service) = &mut self.service {
+            service.end();
+        }
         self.desktop.write_places();
         for said in self.desktop.said() {
             eprintln!("desktop: {said}");

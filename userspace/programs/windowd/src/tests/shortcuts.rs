@@ -50,7 +50,7 @@ fn while_the_card_waits_for_a_key_the_desktop_s_chords_act_and_no_window_hears_a
     world.show(&typed_in, (320, 200), 7);
     let (notes, shortcuts) = proposes(&mut world);
     world.answers(Spot::Button(1));
-    world.ask(&typed_in, |client| client.take_heard());
+    world.ask(&typed_in, window_test::Client::take_heard);
     chord(&mut world, &[KEY_LEFTMETA], KEY_L);
     assert_eq!(world.desktop.asked(), [Chord::Lock]);
     world.tap(KEY_A);

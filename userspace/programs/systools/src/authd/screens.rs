@@ -11,12 +11,12 @@
 //! the person's own, where no program of theirs can signal it (ADR 0526)
 //! and a freeze of theirs leaves it drawing (ADR 0941); and the folder
 //! `/system/live/authd/screens/N/`, root's, with the listening sockets
-//! `wayland-0` and `wayland-0.apps`, the person's, mode 0600, which no
-//! program of theirs can remove or replace. It starts the session's
+//! `wayland-0`, `wayland-0.apps` and, for AI clients, `actions-0`, the
+//! person's, mode 0600, which no program of theirs can remove or replace. It starts the session's
 //! keeper there, `windowd --keep-screen`, as the person, in a new login
 //! session of kind `screen` (ADR 1121) whose number N is the keeper's
 //! process number and the session's, and hands it the holder, the link
-//! and the two sockets. Once sessiond says the window server is up and
+//! and the three sockets. Once sessiond says the window server is up and
 //! in front (`screen-ready`), authd starts the person's first program,
 //! `login --screen`, in their own domain, joined to login session N.
 //!
@@ -343,24 +343,28 @@ fn folder(number: u64) -> String {
     format!("{}/{number}", signin::SCREENS)
 }
 
-/// Makes screen session `number`'s folder, root's, mode 0755, and its two
-/// listening sockets in it, `user`'s, mode 0600: what its keeper gets.
-fn bind_sockets(number: u64, user: &User) -> io::Result<[OwnedFd; 2]> {
+/// Makes screen session `number`'s folder, root's, mode 0755, and its
+/// three listening sockets in it, `user`'s, mode 0600: what its keeper
+/// gets. The kernel keeps the lineage of each program that connects to
+/// `actions-0` (ADR 1097), by which the service there names its clients:
+/// from the start, as one may connect before the service runs.
+fn bind_sockets(number: u64, user: &User) -> io::Result<[OwnedFd; 3]> {
     let folder = folder(number);
-    // The folder opens to all only once both sockets are the person's
+    // The folder opens to all only once the sockets are the person's
     // alone. The number is a process's, which no other has while the
     // machine runs, so no folder of it is there already.
     fs::DirBuilder::new().mode(0o700).create(&folder)?;
-    let bind = |name: &str| -> io::Result<OwnedFd> {
+    let bind = |name: &str| -> io::Result<UnixListener> {
         let path = format!("{folder}/{name}");
         let listener = UnixListener::bind(&path)?;
         std::os::unix::fs::chown(&path, Some(user.uid), Some(user.gid))?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        Ok(OwnedFd::from(listener))
+        Ok(listener)
     };
-    let sockets = [bind("wayland-0")?, bind("wayland-0.apps")?];
+    let sockets = [bind("wayland-0")?, bind("wayland-0.apps")?, bind("actions-0")?];
+    sysapi::lineage::keep(&sockets[2])?;
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
-    Ok(sockets)
+    Ok(sockets.map(OwnedFd::from))
 }
 
 /// Removes screen session `number`'s folder.

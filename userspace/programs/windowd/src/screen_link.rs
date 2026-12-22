@@ -19,7 +19,8 @@
 //! notice that a prompt waits for the secure key, `verified` and
 //! `updated`, which are passed on to the programs, `picture W H`, which
 //! comes with a memory file that the window server draws a scaled copy
-//! of its first screen in, `level KIND PERCENT`, the brightness or the
+//! of its first screen in, `ai-service comes`, which comes with what the
+//! service that answers AI clients needs (`consent::service`), `level KIND PERCENT`, the brightness or the
 //! battery to show on the screen for a moment (`crate::osd`), `battery
 //! TEXT`, what the battery is doing, for the list of windows,
 //! `battery-low PERCENT SECONDS`, which a notification warns of, and
@@ -61,14 +62,14 @@ impl ScreenLink {
     ///
     /// What fcntl(2) fails with.
     pub fn new(end: OwnedFd) -> io::Result<ScreenLink> {
-        // One memory file comes with a `picture` line, and is taken
-        // before the next line is read.
+        // One memory file comes with a `picture` line and two descriptors
+        // with an `ai-service` one, and each line's are taken before the
+        // next line's.
         LineLink::new("desktop", "sessiond".to_owned(), end)
-            .map(|link| ScreenLink(link.keeping_fds(1)))
+            .map(|link| ScreenLink(link.keeping_fds(4)))
     }
 
-    /// The memory file that came with the last line that brought one,
-    /// if it is not taken yet.
+    /// The first descriptor that came with a line and is not taken yet.
     pub fn take_fd(&mut self) -> Option<OwnedFd> {
         self.0.take_fd()
     }

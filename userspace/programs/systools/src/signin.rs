@@ -888,8 +888,9 @@ pub fn screen_environment(user: &User, number: u64) -> Vec<String> {
 
 /// What the keeper of a new screen session gets, beside `/devices/null`
 /// as its 0, 1 and 2 (it says what it must in the system's log): the
-/// session's display holder as its 3 and sessiond's link as its 4. Its 5
-/// and 6 are the listening sockets `wayland-0` and `wayland-0.apps`.
+/// session's display holder as its 3 and sessiond's link as its 4. Its 5,
+/// 6 and 7 are the listening sockets `wayland-0`, `wayland-0.apps` and
+/// `actions-0`.
 pub struct Keeper<'a> {
     /// `/devices/null`.
     pub null: BorrowedFd<'a>,
@@ -911,7 +912,7 @@ pub fn start_keeper(
     user: &User,
     groups: &[u32],
     keeper: &Keeper<'_>,
-    sockets: impl FnOnce(u64) -> Result<[OwnedFd; 2], String>,
+    sockets: impl FnOnce(u64) -> Result<[OwnedFd; 3], String>,
 ) -> Result<u64, String> {
     let program = Program {
         what: "the screen session's keeper",
@@ -934,9 +935,9 @@ pub fn start_keeper(
         login: Login::New(LoginKind::Screen),
     };
     launch_then(names, user, groups, &program, |number| {
-        let [wayland, apps] = sockets(number)?;
+        let [wayland, apps, actions] = sockets(number)?;
         Ok(Late {
-            descriptors: vec![(wayland, 5), (apps, 6)],
+            descriptors: vec![(wayland, 5), (apps, 6), (actions, 7)],
             env: screen_environment(user, number),
             ..Late::default()
         })

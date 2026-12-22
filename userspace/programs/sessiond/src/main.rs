@@ -650,6 +650,10 @@ impl Sessiond {
                     let request = Request::ScreenApp { number, id, quiet };
                     self.authd.ask(request, &[], For::App(number, serial), now);
                 }
+                Do::AiService(number) => {
+                    let request = Request::ScreenAiService { number };
+                    self.authd.ask(request, &[], For::AiService(number), now);
+                }
                 Do::AiActions(number, serial) => match self.account_of(number) {
                     Some(account) => {
                         let request = Request::AiActions { number: account };
@@ -694,6 +698,20 @@ impl Sessiond {
         }
         if let Some(link) = self.links.get_mut(&number) {
             link.say(&Said::Started { serial, process });
+        }
+    }
+
+    /// Hands the window server of session `number` what authd gave for the
+    /// service that answers AI clients, or says that nothing came.
+    fn ai_service(&mut self, number: Number) {
+        let given = self.authd.given(number);
+        let Some(link) = self.links.get_mut(&number) else { return };
+        let handed = given.is_some_and(|given| {
+            let fds = given.each_ref().map(AsFd::as_fd);
+            link.say_with(&Said::AiService { comes: true }, &fds)
+        });
+        if !handed {
+            link.say(&Said::AiService { comes: false });
         }
     }
 
@@ -1002,6 +1020,11 @@ impl Sessiond {
             }
             (For::App(number, serial), Answer::Refused(words)) => {
                 self.app_started(number, serial, Err(refusal_words(&words)));
+            }
+            (For::AiService(number), Answer::Done(_)) => self.ai_service(number),
+            (For::AiService(number), Answer::Refused(words)) => {
+                eprintln!("sessiond: session {number} starts no service for AI clients: {words}");
+                self.ai_service(number);
             }
             (For::AiActions(number, serial), Answer::Done(rule)) => {
                 let rule = AiRule::of(rule.trim()).unwrap_or(AiRule::Unknown);
