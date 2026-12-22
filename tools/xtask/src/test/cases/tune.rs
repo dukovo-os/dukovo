@@ -61,20 +61,24 @@ fn tune(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     // The default, and what each setting holds, none marked.
     answer_prompt(vm, "#", &format!("clear; tune; {SETTINGS} > /tmp/start"))?;
     vm.expect_screen(&[
-        "Profile: balanced, the default; The default: every setting at its start value",
+        "Profile: balanced, the default; The default; saves power while on the battery",
         "cpu.boost              on",
         "cpu.energy_preference  firmware",
         "cpu.speed              chosen",
         "disk.read_ahead_kib    128",
         "net.congestion         cubic",
+        "nvme.idle_power        performance",
+        "sata.link_power        performance",
         "sched.slice_us         3000",
+        "usb.unused             on",
         "* set by the profile",
     ])?;
     answer_prompt(vm, "#", "clear; tune list")?;
     vm.expect_screen(&[
-        "balanced     The default: every setting at its start value  (in use)",
+        "balanced     The default; saves power while on the battery  (in use)",
         "benchmark    Steady timings: CPUs at their base frequency",
         "low-latency  Quick answers",
+        "performance  Full speed, on the battery too",
         "power-saver  Less power",
         "throughput   Most work done a second",
         "vm-guest     A virtual machine",
@@ -94,6 +98,14 @@ fn tune(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         "cpu.energy_preference  performance  The CPUs lean to speed",
         "disk.read_ahead_kib    1024         Reads further ahead",
         "sched.slice_us         6000         Fewer thread switches",
+        "Every other setting is at its start value.",
+    ])?;
+    // A profile that sets more while the machine runs on its battery.
+    answer_prompt(vm, "#", "clear; tune show balanced")?;
+    vm.expect_screen(&[
+        "It sets nothing: every setting is at its start value.",
+        "While the machine runs on its battery:",
+        "usb.unused             suspended      USB devices that no driver runs",
         "Every other setting is at its start value.",
     ])?;
     answer_prompt(vm, "#", "clear; tune recommend")?;

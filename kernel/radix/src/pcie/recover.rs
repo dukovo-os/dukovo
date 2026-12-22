@@ -18,7 +18,7 @@ use radix_hw::pci::Function;
 use radix_klog::{error, warn};
 
 use super::port::{self, Port, wait};
-use super::{Entry, EntryRef, aer, entries};
+use super::{Entry, EntryRef, aer, entries, link};
 use crate::fs::disk;
 
 /// How long a device has to answer after its reset, in nanoseconds: the
@@ -96,6 +96,10 @@ pub(super) fn revive(port: &Port) -> bool {
         if entry.native() {
             aer::enable_reporting(entry);
         }
+    }
+    link::settle(&port.entry);
+    for entry in &below {
+        link::settle(entry);
     }
     let run = below.iter().all(|entry| disk::revive(&entry.function));
     if run {

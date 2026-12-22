@@ -36,6 +36,9 @@ pub struct WallClock {
     slew_start: AtomicU64,
     /// How far the slew moves the time of day in all, in nanoseconds.
     slew: AtomicI64,
+    /// How long the monotonic clock has stood still since boot
+    /// ([`WallClock::stood`]).
+    stood: AtomicU64,
     /// The page programs read it from, which the writer that changes the
     /// fields copies them to.
     page: ClockPage,
@@ -87,6 +90,7 @@ impl WallClock {
             offset: AtomicI64::new(0),
             slew_start: AtomicU64::new(0),
             slew: AtomicI64::new(0),
+            stood: AtomicU64::new(0),
             page: ClockPage::new(),
         }
     }
@@ -210,6 +214,39 @@ impl WallClock {
         left
     }
 
+    /// The monotonic clock stood still for `ns` while the machine slept
+    /// (ADR 1181), and now counts from the counter's value `start`: the
+    /// time of day has moved on by as much, and a slew waits as the
+    /// monotonic clock did. One write of the clock page says all of it, so
+    /// that no program reads one clock moved and another not.
+    ///
+    /// Called while no other CPU runs, so there is no other writer to wait
+    /// for.
+    pub fn stood(&self, start: u64, ns: u64) {
+        let moved = i64::try_from(ns).unwrap_or(i64::MAX);
+        self.as_writer(|| {
+            let mut new = self.fields();
+            new.offset = new.offset.saturating_add(moved);
+            let stood = self.stood.load(Ordering::Relaxed).saturating_add(ns);
+            self.sequence.fetch_add(1, Ordering::Relaxed);
+            fence(Ordering::Release);
+            self.offset.store(new.offset, Ordering::Relaxed);
+            self.stood.store(stood, Ordering::Relaxed);
+            self.sequence.fetch_add(1, Ordering::Release);
+            self.page.write(|page| {
+                page.counter_start.store(start, Ordering::Relaxed);
+                page.stood.store(stood, Ordering::Relaxed);
+                page.set_wall(new);
+            });
+        });
+    }
+
+    /// How long the monotonic clock has stood still since boot: what
+    /// CLOCK_BOOTTIME reads more than CLOCK_MONOTONIC.
+    pub fn stood_ns(&self) -> u64 {
+        self.stood.load(Ordering::Relaxed)
+    }
+
     /// The slew still to come at `now`, in nanoseconds.
     pub fn slew_left(&self, now: u64) -> i64 {
         let fields = self.fields();
@@ -261,6 +298,7 @@ pub struct ClockPage {
     wall_offset: AtomicI64,
     wall_slew_start: AtomicU64,
     wall_slew: AtomicI64,
+    stood: AtomicU64,
 }
 
 // The offsets the vDSO reads the fields at.
@@ -274,6 +312,7 @@ const _: () = {
     assert!(offset_of!(ClockPage, wall_offset) == 40);
     assert!(offset_of!(ClockPage, wall_slew_start) == 48);
     assert!(offset_of!(ClockPage, wall_slew) == 56);
+    assert!(offset_of!(ClockPage, stood) == 64);
     assert!(size_of::<ClockPage>() == 4096);
 };
 
@@ -290,6 +329,8 @@ pub struct Reading {
     pub counter: Counter,
     /// The wall clock's fields.
     pub wall: Fields,
+    /// How long the monotonic clock has stood still since boot.
+    pub stood_ns: u64,
 }
 
 impl ClockPage {
@@ -314,6 +355,7 @@ impl ClockPage {
             wall_offset: AtomicI64::new(0),
             wall_slew_start: AtomicU64::new(0),
             wall_slew: AtomicI64::new(0),
+            stood: AtomicU64::new(0),
         }
     }
 
@@ -357,6 +399,7 @@ impl ClockPage {
                         slew_start: self.wall_slew_start.load(Ordering::Relaxed),
                         slew: self.wall_slew.load(Ordering::Relaxed),
                     },
+                    stood_ns: self.stood.load(Ordering::Relaxed),
                 };
                 fence(Ordering::Acquire);
                 if self.sequence.load(Ordering::Relaxed) == before {
@@ -507,6 +550,29 @@ mod tests {
             assert_eq!(reading.wall.at(now), clock.read(now));
         }
         assert_eq!(clock.page().sequence.load(Ordering::Relaxed) % 2, 0);
+    }
+
+    #[test]
+    fn the_time_of_day_moves_on_while_the_monotonic_clock_stands() {
+        let clock = WallClock::new();
+        let second = 1_000_000_000;
+        clock.set_counter(Counter { start: 77, ns_per_tick: 1 << 32, flags: ClockPage::COUNTER });
+        // With no time of day known, only the boot time clock moves on.
+        clock.stood(177, 100);
+        assert_eq!((clock.stood_ns(), clock.read(5)), (100, None));
+        clock.set(second, 50 * second);
+        assert_eq!(clock.slew(second, 1_000_000), Some(0));
+        clock.stood(277, 3600 * second);
+        assert_eq!(clock.stood_ns(), 3600 * second + 100);
+        assert_eq!(clock.read(second), Some(3650 * second));
+        // The slew waits with the monotonic clock.
+        assert_eq!(clock.slew_left(second), 1_000_000);
+        assert_eq!(clock.read(2 * second), Some(3651 * second + 500_000));
+        let reading = clock.page().read();
+        assert_eq!(reading.counter.start, 277);
+        assert_eq!(reading.counter.flags, ClockPage::COUNTER);
+        assert_eq!(reading.stood_ns, clock.stood_ns());
+        assert_eq!(reading.wall, clock.fields());
     }
 
     #[test]

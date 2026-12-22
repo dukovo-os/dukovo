@@ -10,7 +10,7 @@ import { h, uniqueId } from '../../dom.js';
 import { formSwitch, textField } from './fields.js';
 import { openForm } from './open.js';
 import {
-  guestCall, guestEndLead, LOCK_MINUTES_MAX, lockProblem, SAVED, screenCall,
+  guestCall, guestEndLead, LOCK_MINUTES_MAX, lockProblem, savedWords, screenCall,
 } from './screen-model.js';
 
 /** The minutes that `seconds` of idle time is, as the field holds them: empty for none, and for a time that is not whole minutes, rounded up. */
@@ -53,7 +53,7 @@ export async function openScreen(view, { settings, accounts }) {
   return openForm(view, {
     title: 'Sign-in screen',
     icon: 'info',
-    lead: ['What the screen shows before anyone has signed in. The screen uses these the next time the computer starts.'],
+    lead: ['What the screen shows before anyone has signed in. The people it shows and who signs in by themselves change the next time the computer starts.'],
     fields: [show.element, admins.element, auto, lock.element],
     label: 'Save',
     command: () => (lockProblem(lock.input.value) === '' ? screenCall(settings, wanted()) : null),
@@ -70,7 +70,7 @@ export async function openScreen(view, { settings, accounts }) {
       }
       const done = await view.api.run(call.action, call.args, {
         button: confirm,
-        words: { unlock: 'change the sign-in screen', running: 'Saving', done: SAVED },
+        words: { unlock: 'change the sign-in screen', running: 'Saving', done: savedWords(call.args) },
         where: { slot: errors, fields: { lock_after_most: lock.input } },
       });
       return done.ok;

@@ -335,6 +335,10 @@ fn port_statuses_read_by_the_hubs_layout() {
     assert_eq!(changes, [feature::C_BH_PORT_RESET, feature::C_PORT_LINK_STATE]);
     let unpowered = PortStatus::parse(&[0x00, 0x01, 0, 0], true).unwrap();
     assert!(!unpowered.powered());
+    // Suspended: bit 2 on a USB 2 hub, U3 in the link state on a USB 3 one.
+    let suspended = |low, usb3| PortStatus::parse(&[low, 0x02, 0, 0], usb3).unwrap().suspended();
+    assert!(suspended(0x07, false) && !suspended(0x03, false));
+    assert!(suspended(0x63, true) && !suspended(0x07, true));
     assert_eq!(PortStatus::parse(&[1, 2, 3], false), None);
 }
 

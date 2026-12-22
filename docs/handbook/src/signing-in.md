@@ -97,7 +97,7 @@ desktop's programs are asked to close first. If a window holds unsaved
 work, a sheet lists it, and you choose Show to save it, Cancel to stay
 signed in, or Sign out anyway to lose it ([The desktop](desktop.md#signing-out-with-work-unsaved)). The power button at the bottom right
 of the sign-in, lock and secure screens shuts down or restarts the
-computer. If other people are signed in, the screen says so and asks for
+computer, or puts it to sleep ([Laptops](laptops.md#sleep)). If other people are signed in, the screen says so and asks for
 an administrator's password, since they may lose work that is not saved.
 
 ## Accessibility at the sign-in
@@ -117,10 +117,14 @@ The file `/system/settings/session.toml` (session.toml(5)) says:
   (`power-at-sign-in`);
 - the longest a desktop may stay unlocked without input
   (`lock-after-most`);
-- when the screens turn off (`screen-off`, `sign-in-screen-off`).
+- when the screens turn off (`screen-off`, `sign-in-screen-off`);
+- when the computer sleeps, and what the lid, the power button and an
+  almost empty battery do ([Laptops](laptops.md#sleep)).
 
-Tell the service afterward: `elevate service sessiond restart`. It
-locks every desktop, and each person unlocks theirs with a password.
+`session settings` and the web console change most of these for you.
+After a change with an editor, tell the service: `elevate service
+sessiond restart`. It locks every desktop, and each person unlocks theirs
+with a password.
 
 As an administrator, `session list` shows who has a desktop open, and
 `session end N` ends one. `session guest on` and `session guest off`

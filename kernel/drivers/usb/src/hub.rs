@@ -29,10 +29,13 @@ pub mod feature {
     pub const C_HUB_OVER_CURRENT: u16 = 1;
     /// The port's enable (clearing it disables the port).
     pub const PORT_ENABLE: u16 = 1;
-    /// Suspends the port (USB 2).
+    /// Suspends the port (USB 2); clearing it resumes the port.
     pub const PORT_SUSPEND: u16 = 2;
     /// Resets the port: a USB 2 reset, or a USB 3 hot reset.
     pub const PORT_RESET: u16 = 4;
+    /// Takes the port's link to the state in the high byte of the
+    /// request's index (USB 3).
+    pub const PORT_LINK_STATE: u16 = 5;
     /// The port's power.
     pub const PORT_POWER: u16 = 8;
     /// Connect status changed.
@@ -146,6 +149,12 @@ impl PortStatus {
     /// The port is enabled: reset and passing traffic.
     pub fn enabled(&self) -> bool {
         self.status & 1 << 1 != 0
+    }
+
+    /// The device on it is suspended: bit 2 on a USB 2 hub, link state U3 on
+    /// a USB 3 one.
+    pub fn suspended(&self) -> bool {
+        if self.usb3 { self.status >> 5 & 0xf == 3 } else { self.status & 1 << 2 != 0 }
     }
 
     /// The port draws too much current.

@@ -28,7 +28,7 @@ use display::Holder;
 use display::abi::DisplayEvent;
 use display::loan::Asked;
 use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
-use display::screen_link::AiRule;
+use display::screen_link::{AiRule, Rest};
 use input::abi::{
     BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_N,
     KEY_RIGHTALT,
@@ -50,6 +50,7 @@ use sysapi::time::monotonic_ns;
 use touchpad::{Phase, Toward};
 use window_frame::{Part, Zoom};
 use window_protocols::accessibility::Spot;
+use window_protocols::power::State;
 
 use crate::access::Accessible;
 use crate::banners::Banners;
@@ -214,6 +215,9 @@ where
     held: Vec<u16>,
     /// The banners over the windows.
     banners: Banners,
+    /// The notification of an almost empty battery, until the machine is
+    /// plugged in.
+    almost_empty: Option<Notice>,
     /// The help line while no window shows, and whether the session
     /// is locked, in which it does not.
     help: Option<Help>,
@@ -391,6 +395,7 @@ where
             kept: Vec::new(),
             held: Vec::new(),
             banners: Banners::default(),
+            almost_empty: None,
             help: None,
             keys_from: None,
             status: None,
@@ -954,6 +959,56 @@ where
             seconds: None,
         };
         self.notified(now_ns, notice);
+    }
+
+    /// The battery is almost empty at `now_ns`, at `percent`, and the
+    /// machine takes the `rest` in `seconds`: a notification says so until
+    /// the charger is plugged in.
+    pub fn battery_critical(&mut self, now_ns: u64, percent: u8, rest: Rest, seconds: u32) {
+        self.battery_critical_over(now_ns);
+        let warning = supplies::words::critical(percent, rest == Rest::Sleep, seconds);
+        let notice = Notice {
+            from: "System".to_owned(),
+            title: warning.title,
+            body: warning.body,
+            critical: warning.urgent,
+            seconds: None,
+        };
+        self.almost_empty = Some(notice.clone());
+        self.notified(now_ns, notice);
+    }
+
+    /// Takes away the notification of an almost empty battery at `now_ns`,
+    /// if there is one.
+    fn battery_critical_over(&mut self, now_ns: u64) {
+        let Some(notice) = self.almost_empty.take() else { return };
+        let dress = self.shell.windows.dress().clone();
+        if self.banners.take_back(&dress, &notice, now_ns) {
+            self.shell.changed.windows = true;
+            self.settle();
+        }
+    }
+
+    /// sessiond says what powers the machine and how much it is to use,
+    /// which the programs that ask are told.
+    pub fn power(&mut self, state: State) {
+        self.shell.power.set(state);
+        if !state.on_battery {
+            self.battery_critical_over(monotonic_ns());
+        }
+        self.settle();
+    }
+
+    /// sessiond says that the machine sleeps a moment from now.
+    pub fn sleeps(&mut self) {
+        self.shell.power.sleep();
+        self.settle();
+    }
+
+    /// sessiond says that it woke after `seconds`.
+    pub fn wakes(&mut self, seconds: u32) {
+        self.shell.power.wake(seconds);
+        self.settle();
     }
 
     /// Takes away the notifications that show, at `now_ns`, as a

@@ -9,7 +9,8 @@
 //! ([`trial`], ADR 0472); and the record of the root Spark started
 //! ([`root`], ADR 0473); the services a try of changes bisect leaves
 //! out ([`bisect`], ADR 0475); and the request that runs a program once as
-//! a process of a service's own ([`run`], ADR 0569). Three modules turn
+//! a process of a service's own ([`run`], ADR 0569); and what is said about
+//! the machine's sleep ([`power`], ADR 1182). Three modules turn
 //! the document into words: [`explain`] says why a service is in its
 //! state, for `service NAME explain` and the console alike, [`dry_run`]
 //! says what putting a service file to use would do, for `service check`
@@ -30,6 +31,7 @@ pub mod bisect;
 pub mod dry_run;
 pub mod explain;
 pub mod graph;
+pub mod power;
 pub mod ready;
 pub mod root;
 pub mod run;

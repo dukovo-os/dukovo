@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A write faster than its disk cannot fill memory (ADR 0547). In a
-//! machine of 512 MiB, `dd` fills a Btrfs on a disk of 768 MiB, more than
+//! machine of 1 GiB, `dd` fills a Btrfs on a disk of 1.5 GiB, more than
 //! the memory, from the console. While it writes, the data that waits to
 //! be written (`dirty` in /processes/meminfo) stays under a fifth of
 //! memory and a write's worth; nothing runs out of memory, `dd` ends with
@@ -15,12 +15,15 @@ use super::install_uefi::wait_for_screen;
 /// The test.
 pub const CASE: Case = Case {
     name: "dirty-limit",
-    about: "A write faster than its disk cannot fill memory (ADR 0547): in 512 MiB, dd fills a Btrfs of 768 MiB from the console; the data waiting to be written stays under a fifth of memory, nothing runs out of memory, dd ends with no space left, a write fits again once the file goes, and Linux's btrfs check finds the filesystem sound",
+    about: "A write faster than its disk cannot fill memory (ADR 0547): in 1 GiB, dd fills a Btrfs of 1.5 GiB from the console; the data waiting to be written stays under a fifth of memory, nothing runs out of memory, dd ends with no space left, a write fits again once the file goes, and Linux's btrfs check finds the filesystem sound",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "console-sign-in=off",
     cpus: 2,
-    memory: "512M",
+    // As every other normal boot has: the test image and the services leave
+    // no fifth of 512 MiB for the data that waits, so the out-of-memory
+    // policy would stop a service whatever the limit does.
+    memory: "1G",
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,
@@ -32,7 +35,7 @@ pub const CASE: Case = Case {
 
 /// The disk, `vda`, larger than the machine's memory.
 const DISKS: &[Disk] = &[Disk {
-    kib: 768 * 1024,
+    kib: 1536 * 1024,
     fat: ZEROS,
     cluster: 0,
     label: "",

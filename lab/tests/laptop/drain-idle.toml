@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What a laptop draws from its battery with its screen on and nothing to
+# do, counted by the battery gate's script (ADR 1187, lab/battery). It is
+# held to no number here, as each laptop has its own: the run's log has
+# the watts of this build, for the next build's to be held against, and
+# the programs that used them. The laptop's charger is pulled before the
+# test, and it is skipped on a machine that is plugged in.
+about = "What a laptop draws from its battery in half an hour of showing the sign-in screen, written down with the programs that woke its processors, and the profile that the battery has in use"
+time = "50m"
+fresh = true
+only_by_name = true
+# Half an hour of quiet is the test.
+stall = "off"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+run = '''sh -c 'grep -qx Discharging /kernel/class/power_supply/*/status && echo "on its" "battery"' '''
+expect = "on its battery"
+or_skip = "needs a laptop that runs on its battery, from 30% to 95% full: pull its charger first"
+
+# The profile is the default's part for the battery.
+[[step]]
+run = "tune"
+expect = "In use: its settings for a machine that runs on its battery."
+
+# The service that follows the battery waits for the charger, where one
+# that has no battery to follow has ended.
+[[step]]
+run = "service tune-battery status"
+root = true
+expect = "Active: active (running)"
+
+# The screen stays on, as the script gives up when it does not, and the
+# laptop awake: 0 is never.
+[[step]]
+run = '''sh -c 'printf "sign-in-screen-off = 0\nsleep-on-battery = 0\n" >> /system/settings/session.toml && service sessiond restart -q && echo "stays" "on"' '''
+root = true
+expect = "stays on"
+[[step]]
+host = "sh {here}/../services/copy-file.sh {here}/../../battery/measure.sh {machine} {machine-port:22}"
+expect = "copied: measure.sh"
+
+# What a start leaves to be done is over.
+[[step]]
+wait = "10m"
+[[step]]
+run = "power usage --for 1m"
+root = true
+expect = ["The machine drew", "WAKES/S"]
+[[step]]
+run = "sh -c 'cd /tmp; sh /users/lab/measure.sh idle 30'"
+root = true
+expect = ["run = idle", "used_mwh = "]

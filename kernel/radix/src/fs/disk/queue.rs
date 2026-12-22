@@ -173,6 +173,13 @@ pub enum Op {
     /// standby, asked without waking it. Only the AHCI driver's
     /// [`Controller::health`] asks for it.
     PowerMode,
+    /// STANDBY IMMEDIATE on a SATA disk, with no buffer: it stops its
+    /// platters until a request needs them. Other drivers have none.
+    Standby,
+    /// SET FEATURES on a SATA disk, with no buffer: it puts its link to rest
+    /// itself, or no longer. Only [`super::ahci::set_links_rest`] asks for
+    /// it.
+    LinkRest(bool),
     /// A query of a SCSI disk about itself, which reads its answer into
     /// the one buffer, as many bytes as the buffer holds; or, with no
     /// buffer, starts or aborts a self-test. Only the health of a SCSI disk
@@ -1118,6 +1125,11 @@ impl<C: Controller> Disk<C> {
         self.lanes.first()?.queue.lock_irq().as_deref().map(f)
     }
 
+    /// [`Disk::controller`], for what changes how the device works.
+    pub(super) fn controller_mut<R>(&self, f: impl FnOnce(&mut C) -> R) -> Option<R> {
+        self.lanes.first()?.queue.lock_irq().as_deref_mut().map(f)
+    }
+
     /// Carries out `request` in this CPU's lane and waits for it, again
     /// as long as the device hands it back to go again, up to [`TRIES`]
     /// times.
@@ -1349,6 +1361,8 @@ impl<C: Controller> Disk<C> {
             Op::Flush => what.write_str("a flush"),
             Op::Smart(..) => what.write_str("a SMART command"),
             Op::PowerMode => what.write_str("a check of the power mode"),
+            Op::Standby => what.write_str("a standby"),
+            Op::LinkRest(_) => what.write_str("a change of its link's power saving"),
             Op::Query(_) => what.write_str("a question about the disk"),
         };
         let mut after = TextBuf::<16>::new();
@@ -1721,6 +1735,13 @@ impl<C: Controller> BlockDevice for Volume<C> {
             return Ok(());
         }
         self.counted(Stats::FLUSH, 1, 0, || self.request(Op::Flush, 0, &[]))
+    }
+
+    fn stand_by(&self) -> Result<(), Error> {
+        if !self.info.rotational {
+            return Err(Error::Unsupported);
+        }
+        self.request(Op::Standby, 0, &[])
     }
 
     fn health(&self, page: &mut Page) -> Result<Health, Error> {

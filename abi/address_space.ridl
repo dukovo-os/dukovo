@@ -153,7 +153,11 @@ interface address_space = 0x0003 version 6 {
     /// `expected`, until `futex_wake` wakes it, for at most `timeout_ns`
     /// nanoseconds (0: no limit). Fails with would_block at once if the
     /// word holds another value, timed_out once the time has passed, and
-    /// interrupted when a signal comes. Needs the control right.
+    /// interrupted when a signal comes. A wait with a limit also returns
+    /// as if woken once a machine that slept is awake again (ADR 1181):
+    /// the limit stood still meanwhile and the time of day did not, so who
+    /// waits for a time of day has to look at the clock again. Needs the
+    /// control right.
     method futex_wait = 6 (address: addr, expected: u32, timeout_ns: u64) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, bad_address,
                 would_block, timed_out, interrupted];
@@ -186,9 +190,9 @@ interface address_space = 0x0003 version 6 {
     /// is a time from now unless `flags` has absolute (0 from now ends the
     /// wait at once, once the word is found to hold `expected`); a time on
     /// the wall clock is taken as a time on the monotonic clock once, as
-    /// the wait begins. Fails as `futex_wait` does, and with
-    /// invalid_argument for `bits` 0 or realtime without absolute. (Since
-    /// version 4, ADR 0617.)
+    /// the wait begins. Returns early and fails as `futex_wait` does, and
+    /// with invalid_argument for `bits` 0 or realtime without absolute.
+    /// (Since version 4, ADR 0617.)
     method futex_wait_set = 10 (address: addr, expected: u32, bits: u32, timeout_ns: u64,
                                 flags: FutexWaitFlags) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, bad_address,

@@ -28,6 +28,9 @@
 //! machine off itself if it is still on [`OVERHEAT_GRACE_NS`] later. A
 //! UPS whose battery is low ([`battery_low`], ADR 0741) does the same,
 //! with [`BATTERY_GRACE_NS`].
+//!
+//! `sleep` puts the machine to sleep ([`crate::sleep`], ADR 1180). A press
+//! of the button then wakes it, and does nothing else.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,8 +38,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use radix_abi::errors::Kernel;
 use radix_abi::power::{
     self as abi, BeginShutdownArgs, HaltArgs, NotifyButtonArgs, NotifyRestartArgs, PetWatchdogArgs,
-    PowerOffArgs, RestartArgs, StartWatchdogArgs, StartWatchdogResults, StopWatchdogArgs,
+    PowerOffArgs, RestartArgs, SleepArgs, SleepResults, StartWatchdogArgs, StartWatchdogResults,
+    StopWatchdogArgs, WakeReason,
 };
+use radix_abi::process::ClockKind;
 use radix_cap::{Capability, ObjectKind, Rights};
 use radix_hal::{Cpu, Devices, Platform, Smp, Timer};
 use radix_klog::crashlog::Ending;
@@ -48,6 +53,7 @@ use super::notify::NotificationRef;
 use super::objects;
 use super::{Result, UserRef, cap_error, error};
 use crate::sched::{self, Options, Policy, ThreadRef};
+use crate::sleep::{self, Refused, Slept};
 use crate::{Arch, console, crashlog, watchdog};
 
 /// How long Spark has to power the machine off once a thermal zone is past
@@ -70,6 +76,8 @@ static BATTERY_LOW: AtomicBool = AtomicBool::new(false);
 /// Presses of the button so far, and those passed on.
 static PRESSES: AtomicU64 = AtomicU64::new(0);
 static PASSED: AtomicU64 = AtomicU64::new(0);
+/// Whether the host is behind one of those presses ([`host_asked`]).
+static BY_HOST: AtomicBool = AtomicBool::new(false);
 /// The notification `notify_button` set, and the bits to set.
 static BUTTON: SpinLock<Option<(NotificationRef, u64)>> = SpinLock::new(None);
 /// Restarts the host asked for so far, and those passed on.
@@ -119,6 +127,7 @@ pub fn start() {
 /// power it off, as for a press of the power button.
 pub fn host_asked() {
     info!("Power: the host asks the machine to shut down; Spark is asked to power it off");
+    BY_HOST.store(true, Ordering::Release);
     pressed();
 }
 
@@ -195,14 +204,22 @@ fn run(_: usize) {
     loop {
         let presses = PRESSES.load(Ordering::Acquire);
         if PASSED.swap(presses, Ordering::AcqRel) != presses {
+            // A press that wakes the machine does only that; a host that
+            // asks for a shutdown wants one all the same.
+            let by_host = BY_HOST.swap(false, Ordering::AcqRel);
+            let reason = if by_host { WakeReason::System } else { WakeReason::PowerButton };
+            let woke = sleep::wake(reason);
             info!("Power: the power button was pressed");
-            if !tell_spark() {
+            if (by_host || !woke) && !tell_spark() {
                 warn!("Power: nothing listens for the power button");
             }
         }
         let restarts = RESTARTS.load(Ordering::Acquire);
-        if RESTARTS_PASSED.swap(restarts, Ordering::AcqRel) != restarts && !signal(&RESTART) {
-            warn!("Power: nothing listens for the host's restarts");
+        if RESTARTS_PASSED.swap(restarts, Ordering::AcqRel) != restarts {
+            sleep::wake(WakeReason::System);
+            if !signal(&RESTART) {
+                warn!("Power: nothing listens for the host's restarts");
+            }
         }
         let deadline = END_DEADLINE.load(Ordering::Acquire);
         if deadline == 0 {
@@ -211,6 +228,7 @@ fn run(_: usize) {
         }
         if !end_told {
             end_told = true;
+            sleep::wake(WakeReason::System);
             if !tell_spark() {
                 // The kernel ends the machine itself, so it shows it on
                 // every serial console, as Spark has it shown.
@@ -267,6 +285,25 @@ fn wind_down() {
     console::give_back();
     // As do the serial ports besides COM1, which a thread sends to.
     crate::serial::flush();
+}
+
+/// `sleep`: puts the machine to sleep for `user`'s program (ADR 1180).
+#[inline(never)]
+fn put_to_sleep(user: &UserRef, a: SleepArgs) -> Result<Answer> {
+    info!("Power: `{}` asked to put the machine to sleep", user.process.name());
+    let until = match a.until_ns {
+        0 => 0,
+        until => user.process.clock_offsets().from_process(ClockKind::Boottime, until).max(1),
+    };
+    let slept = sleep::sleep(until, a.low_percent).map_err(|refused| {
+        error(match refused {
+            Refused::NotSupported => Kernel::NotSupported,
+            Refused::UnderWay => Kernel::Busy,
+            Refused::NotFrozen => Kernel::WouldBlock,
+        })
+    })?;
+    let Slept { reason, slept_ns, stood_ns } = slept;
+    answer(abi::SLEEP, SleepResults::WORDS, SleepResults { reason, slept_ns, stood_ns }.encode())
 }
 
 /// What a method does to the machine.
@@ -332,6 +369,11 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
             cap.check(ObjectKind::Power, Rights::CONTROL).map_err(cap_error)?;
             crate::serial::log_to_open_lines();
             return answer(label, 0, [0; 8]);
+        }
+        abi::SLEEP => {
+            let a = SleepArgs::decode(args)?;
+            cap.check(ObjectKind::Power, Rights::CONTROL).map_err(cap_error)?;
+            return put_to_sleep(user, a);
         }
         abi::POWER_OFF => {
             PowerOffArgs::decode(args)?;

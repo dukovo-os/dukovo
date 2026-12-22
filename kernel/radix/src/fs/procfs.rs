@@ -29,7 +29,8 @@
 //! - `/processes/stat`: what each CPU has done, the threads ready to run and
 //!   waiting for a disk, and what the disks have read and written;
 //! - `/processes/loadavg`: the load averages;
-//! - `/processes/uptime`: nanoseconds since boot;
+//! - `/processes/uptime`: nanoseconds since boot, those the machine slept
+//!   among them;
 //! - `/processes/acpi/button/lid/<name>/state`, Linux's, for each lid of
 //!   the firmware's (ADR 0201): `state:      open`, or `closed`;
 //! - `/processes/net/dev`, `route`, `tcp` and `udp`, and for IPv6
@@ -986,5 +987,5 @@ fn loadavg(text: &mut Text) -> fmt::Result {
 
 /// `/processes/uptime`.
 fn uptime(text: &mut Text) -> fmt::Result {
-    writeln!(text, "uptime_ns: {}", crate::sched::now_ns())
+    writeln!(text, "uptime_ns: {}", crate::sleep::boot_ns())
 }

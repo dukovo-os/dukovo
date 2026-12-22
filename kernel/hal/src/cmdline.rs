@@ -291,6 +291,13 @@ pub const FLAGS: &[Flag] = &[
         locked: Locked::Allowed,
     },
     Flag {
+        name: "sleep.firmware",
+        value: Some("off"),
+        summary: "do not tell the firmware's power engine when the machine goes to sleep, for a \
+                  machine that does not wake again",
+        locked: Locked::Allowed,
+    },
+    Flag {
         name: "backlight",
         value: Some("video|native"),
         summary: "drive the laptop panel's brightness with ACPI video (video) or the graphics \

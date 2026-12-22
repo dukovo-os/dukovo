@@ -927,6 +927,21 @@ impl Device {
         Ok(())
     }
 
+    /// Stops every endpoint of the device, which has no transfer going, so
+    /// that it can be suspended. The next transfer on one starts it again.
+    pub fn stop_endpoints(&mut self, xhci: &mut Xhci, host: &mut dyn Host) -> Result<(), Error> {
+        let slot = self.slot;
+        let configured = self.endpoints.iter().flatten().map(|endpoint| endpoint.index);
+        for endpoint in configured.chain([EP0]) {
+            match xhci.command(Command::SuspendEndpoint { slot, endpoint }, host) {
+                // Halted, or stopped already.
+                Ok(_) | Err(Error::Completion(code::CONTEXT_STATE)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
     /// Puts interface `interface` in its alternate setting `alternate`,
     /// whose endpoints are `add`: the endpoints at device context indexes
     /// `drop` (the setting's before) are dropped, with their streams, and

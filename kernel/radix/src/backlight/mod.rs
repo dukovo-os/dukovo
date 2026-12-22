@@ -30,7 +30,7 @@
 pub mod intel;
 
 use core::any::Any;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use radix_abi::Status;
 use radix_abi::backlight::BACKLIGHT_SET;
@@ -75,6 +75,8 @@ static DIR: Once<KArc<FixedDir>> = Once::new();
 static PENDING: AtomicU64 = AtomicU64::new(NONE);
 /// No level is waiting.
 const NONE: u64 = u64::MAX;
+/// Whether the machine sleeps, with the backlight as far down as it goes.
+static RESTS: AtomicBool = AtomicBool::new(false);
 
 /// Chooses the panel's backlight and registers it. `named` is the boot
 /// setting `backlight=`. Called once, after the PCI scan and
@@ -199,11 +201,13 @@ impl Backlight {
         }
     }
 
-    /// Writes `level`; the thread that calls it may sleep.
+    /// Writes `level`, which only shows once the machine is awake; the
+    /// thread that calls it may sleep.
     fn write(&self, level: u32) {
+        let shown = if RESTS.load(Ordering::Acquire) { 0 } else { level };
         let done = match &self.device {
-            Device::Video(panel) => panel.set_index(usize::try_from(level).unwrap_or(usize::MAX)),
-            Device::Intel(panel) => panel.set_brightness(level),
+            Device::Video(panel) => panel.set_index(usize::try_from(shown).unwrap_or(usize::MAX)),
+            Device::Intel(panel) => panel.set_brightness(shown),
         };
         if done {
             self.last.store(level, Ordering::Relaxed);
@@ -216,6 +220,21 @@ impl Backlight {
 /// The backlight the kernel drives, if it has chosen one.
 pub fn chosen() -> Option<&'static Backlight> {
     CHOSEN.get()
+}
+
+/// Turns the backlight off, or as low as the firmware lets it go, while
+/// the machine sleeps, and back to its level when `rests` is false.
+pub fn rest(rests: bool) {
+    let Some(backlight) = CHOSEN.get() else { return };
+    if RESTS.swap(rests, Ordering::AcqRel) == rests {
+        return;
+    }
+    let level = u64::from(backlight.brightness());
+    // Unless a request left another, which is written the same way.
+    let _ = PENDING.compare_exchange(NONE, level, Ordering::AcqRel, Ordering::Acquire);
+    if !acpi::wake_work() {
+        apply();
+    }
 }
 
 /// Writes the level a request left, if one is waiting. Called by the ACPI

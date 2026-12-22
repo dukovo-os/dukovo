@@ -88,7 +88,9 @@ _/kernel/supply_changes_
 	(much firmware notifies only the adapter when the charger is
 	pulled), and on a timer while a battery is charging or
 	discharging: every 60 seconds, every 20 under 10 percent. A
-	battery that is full or not charging has no timer. Radix's own.
+	battery that is full or not charging has no timer. While the
+	machine sleeps a battery is looked at every ten minutes. Radix's
+	own.
 
 _/kernel/test/acpi-method_
 	Only in a kernel started with *selftest=acpi-method* (*radix-debug*(7)),
@@ -96,8 +98,11 @@ _/kernel/test/acpi-method_
 	a method of the firmware's AML written to it, as _\_SB.TEST.LIDC_,
 	is run in the thread _acpi-notify_, and the write ends once it has
 	run. It fails with *ENOENT* for a path that names no method and with
-	*EIO* for one that fails, or that does not end in five seconds. Radix's
-	own, for the *acpi-power* test of *ob*(1).
+	*EIO* for one that fails, or that does not end in five seconds. With
+	a number of milliseconds after the path, as _\_SB.TEST.LIDO 3000_, the
+	write ends at once and the method runs that much later, counted from
+	when the machine sleeps if it is about to. Radix's own, for the
+	*acpi-power* and *power-sleep* tests of *ob*(1).
 
 _/kernel/test/ps2-pad_
 	Only in a kernel started with *selftest=ps2-pad* (*radix-debug*(7)),
@@ -421,6 +426,10 @@ _/kernel/bus/usb/devices/_*name*_/busnum_, _devnum_, _devpath_, _speed_, _maxchi
 	Its bus; its number on the bus, from 2, each device set up taking
 	the next one free, as on Linux; its ports, _3.2_; its speed in Mb/s,
 	*1.5*, *12*, *480*, *5000* or *10000*; and a hub's ports, else *0*.
+
+_/kernel/bus/usb/devices/_*name*_/power/runtime_status_
+	*active*, or *suspended* while the kernel setting *usb.unused* has
+	the device suspended as no driver runs it (*tune*(8), ADR 1184).
 
 _/kernel/bus/usb/devices/_*name*_/manufacturer_, _product_, _serial_
 	Its strings, read when it was set up, for those it has.
@@ -1040,9 +1049,16 @@ _/kernel/class/powercap/intel-rapl:_*package*_/name_, _energy_uj_, _max_energy_r
 	the count starts over at 0. The power is the difference between two
 	readings divided by the time between them; one reading lasts 100 ms.
 	Only the superuser may read _energy_uj_, as in Linux: read often, it
-	gives away what the processor works on (CVE-2020-8694). There is no
-	directory for a package without a counter, as in most virtual
-	machines (ADR 0668). *metricsd*(8) keeps each package's power.
+	gives away what the processor works on (CVE-2020-8694). Nothing sets
+	a limit on the power here. There is no directory for a package
+	without a counter, as in most virtual machines (ADR 0668).
+	*metricsd*(8) keeps each package's power, and *power*(8)'s *usage*
+	shows what the packages use together.
+
+_/kernel/class/powercap/intel-rapl:_*package*:*n*_/name_, _energy_uj_, _max_energy_range_uj_
+	The same for each part of a package that counts its own, on Intel's
+	processors: *core*, *uncore* (on most, the graphics), *dram* (the
+	memory) and *psys* (the whole machine but its screen and disks).
 
 _/kernel/class/powercap/intel-rapl:_*package*_/constraint_0_name_, _constraint_0_max_power_uw_
 	*long_term*, and the power the package is rated for (its thermal
@@ -1389,7 +1405,10 @@ _/kernel/settings/_*name*
 	their base frequency), *cpu.speed* (*chosen* or *highest*: whether
 	each CPU picks its speed or is held at the top of its range),
 	*sched.slice_us* (the fair scheduling class's base slice in
-	microseconds), *disk.read_ahead_kib* (how far ahead the page cache
+	microseconds), *pci.link_power* (*firmware*, *performance* or
+	*save*), *sata.link_power* and *nvme.idle_power* (*performance* or
+	*save*: whether links and drives rest while they are idle),
+	*usb.unused* (*on* or *suspended*), *disk.read_ahead_kib* (how far ahead the page cache
 	reads, in KiB) and *net.congestion* (*cubic* or *reno*, for new TCP
 	sockets). Everyone reads them. Radix's own, and, as everything of
 	_/kernel_, read-only here: a setting is changed with the kernel

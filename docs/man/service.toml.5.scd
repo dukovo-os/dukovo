@@ -600,9 +600,10 @@ override:
 	*admin.tune* = *true* | *false*
 		Whether it holds the kernel settings capability, which lists the
 		kernel's settings and sets them (*radix-kernel-settings*(2),
-		ADR 0476); *false* unless set. Only the *tune* service's file
-		sets it, so that *tune*(8) may give the kernel a performance
-		profile at each boot. Anyone reads the settings' values in
+		ADR 0476); *false* unless set. Only the files of the services
+		*tune* and *tune-battery* set it, so that *tune*(8) may give the
+		kernel a performance profile at each boot and when the battery
+		asks for another. Anyone reads the settings' values in
 		_/kernel/settings_.
 
 	*memory.jit* = *true* | *false*

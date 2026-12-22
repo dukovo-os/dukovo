@@ -40,8 +40,9 @@ pub mod synaptics;
 
 use crate::device::About;
 use crate::ps2::{
-    Command, Drops, Failed, Failure, Feed, MOUSE_ID, PACKET_GAP_NS, SELF_TEST_PASSED, Stage,
+    Command, Drops, ENABLE, Failed, Failure, Feed, MOUSE_ID, PACKET_GAP_NS, SELF_TEST_PASSED, Stage,
 };
+use command::DISABLE;
 use elantech::Elantech;
 use fingers::Saids;
 use synaptics::Synaptics;
@@ -269,6 +270,16 @@ impl Pad {
             Pad::Synaptics(pad) => pad.release(out),
             Pad::Elantech(pad) => pad.release(out),
         }
+    }
+
+    /// Has the pad stop reporting, or report again when `on`: it keeps its
+    /// protocol meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// What the command failed with.
+    pub fn set_reporting(&self, port: &mut dyn Port, on: bool) -> Result<(), Failure> {
+        command::send(port, &[if on { ENABLE } else { DISABLE }])
     }
 
     /// Sets the pad back to mouse mode, as firmware and other systems

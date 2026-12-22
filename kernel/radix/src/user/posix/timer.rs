@@ -6,7 +6,8 @@
 //! (SIGALRM), user time (SIGVTALRM) and profiling time (SIGPROF); and the
 //! POSIX timers of `timer_create` (`timer_create` to `timer_delete`).
 //!
-//! A timer holds when it expires, on the kernel's clock or on its
+//! A timer holds when it expires, on the kernel's clock, on the boot time
+//! clock (which goes on while the machine sleeps, ADR 1181) or on its
 //! process's CPU time, and its interval. One kernel thread runs them all:
 //! it sends the signal of each timer that has expired, then sleeps until
 //! it must look again ([`NEXT_LOOK`]): when the next timer on the kernel's
@@ -106,9 +107,12 @@ pub struct PosixTimer {
     value: u64,
     /// The thread it signals, for TimerNotify::Thread.
     thread: u64,
-    /// When it expires, on the kernel's clock, or on the process's CPU
-    /// time for a process clock.
+    /// When it expires, on the clock it counts ([`posix_now`]).
     timer: Timer,
+    /// Whether it counts the boot time clock, as one made on that clock
+    /// does and one set to a time of day: the time the machine sleeps
+    /// counts for it.
+    counts_sleep: bool,
     /// Its signal is pending; with an interval, it waits for the signal
     /// to be taken.
     fired: bool,
@@ -128,11 +132,15 @@ impl PosixTimer {
         self.timer.expires != 0 && self.notify != TimerNotify::None
     }
 
-    /// When the timer thread must look at it, its clock reading `now`
-    /// ([`look_by`]): one that sends no signal, never.
+    /// When the timer thread must look at it, on the kernel's clock, what
+    /// it counts reading `now` ([`look_by`]): one that sends no signal,
+    /// never.
     fn look_by(&self, now: u64) -> u64 {
         if !self.set() {
             return u64::MAX;
+        }
+        if self.counts_sleep {
+            return sched::now_ns().saturating_add(self.timer.expires.saturating_sub(now));
         }
         look_by(self.timer.expires, self.on_cpu_time().then_some(now))
     }
@@ -193,9 +201,10 @@ fn now_for(process: &ProcessObject, index: usize) -> u64 {
 pub struct Clocks {
     /// What each interval timer counts.
     itimers: [u64; 3],
-    /// The kernel's clock, which every POSIX timer but a CPU time one
-    /// counts.
+    /// The kernel's clock.
     kernel: u64,
+    /// The boot time clock.
+    boot: u64,
     /// The process's CPU time.
     cpu: u64,
 }
@@ -205,6 +214,7 @@ pub fn clocks(process: &ProcessObject) -> Clocks {
     Clocks {
         itimers: core::array::from_fn(|index| now_for(process, index)),
         kernel: sched::now_ns(),
+        boot: crate::sleep::boot_ns(),
         cpu: cpu_ns(process),
     }
 }
@@ -242,9 +252,16 @@ pub fn save(process: &ProcessObject, posix: &PosixState, clocks: &Clocks, writer
     checkpoint::write_itimers(writer, &itimers);
     for (number, timer) in posix.posix_timers.iter().enumerate() {
         let Some(timer) = timer else { continue };
-        let PosixTimer { clock, notify, signal, value, thread, timer: when, fired, overrun } =
-            *timer;
-        let now = if timer.on_cpu_time() { clocks.cpu } else { clocks.kernel };
+        let PosixTimer {
+            clock, notify, signal, value, thread, timer: when, fired, overrun, ..
+        } = *timer;
+        let now = if timer.on_cpu_time() {
+            clocks.cpu
+        } else if timer.counts_sleep {
+            clocks.boot
+        } else {
+            clocks.kernel
+        };
         // The thread's number, read under the thread list's lock, which
         // comes after the POSIX lock.
         let thread = match notify {
@@ -312,9 +329,17 @@ pub fn load(process: &ProcessRef, record: &ProcessRecord<'_>) -> Result<()> {
                 TimerNotify::Thread => THREAD_TO_COME | thread,
                 TimerNotify::Signal | TimerNotify::None | TimerNotify::Alarm => thread,
             };
-            let off = Timer::OFF;
-            let made =
-                PosixTimer { clock, notify, signal, value, thread, timer: off, fired, overrun };
+            let made = PosixTimer {
+                clock,
+                notify,
+                signal,
+                value,
+                thread,
+                timer: Timer::OFF,
+                counts_sleep: clock == ClockKind::Boottime,
+                fired,
+                overrun,
+            };
             timers[at] = Some(made);
         }
         if timer.set {
@@ -344,7 +369,13 @@ pub fn thread_restored(process: &ProcessObject, local: u32, machine: u64) {
 
 /// What POSIX timer `timer` of `process` counts now.
 fn posix_now(process: &ProcessObject, timer: &PosixTimer) -> u64 {
-    if timer.on_cpu_time() { cpu_ns(process) } else { sched::now_ns() }
+    if timer.on_cpu_time() {
+        cpu_ns(process)
+    } else if timer.counts_sleep {
+        crate::sleep::boot_ns()
+    } else {
+        sched::now_ns()
+    }
 }
 
 /// Sets `process`'s timer `kind` to expire in `value_ns` (0: never), then
@@ -414,6 +445,12 @@ fn changed_by(look_by: u64) {
     if look_by < NEXT_LOOK.load(Ordering::SeqCst) {
         wait::wake_all(changes_key());
     }
+}
+
+/// The machine slept (ADR 1181): the timers that count the boot time clock
+/// are due sooner on the kernel's, so the thread looks again.
+pub fn slept() {
+    changed_by(0);
 }
 
 /// When the thread must look at a timer that expires at `expires` (0: one
@@ -526,6 +563,7 @@ fn create(
         value,
         thread,
         timer: Timer::OFF,
+        counts_sleep: clock == ClockKind::Boottime,
         fired: false,
         overrun: 0,
     };
@@ -591,9 +629,12 @@ fn set_posix(
         let timer = posix_timer(&mut posix, number)?;
         let now = posix_now(process, timer);
         let old = left(timer, now);
+        timer.counts_sleep =
+            timer.clock == ClockKind::Boottime || absolute && timer.clock == ClockKind::Realtime;
+        let now = posix_now(process, timer);
         let expires = match (absolute, timer.clock) {
             (false, _) => now.saturating_add(value_ns),
-            // The wall clock's time, on the kernel's clock as it reads now.
+            // The wall clock's time, on the boot time clock as it reads now.
             (true, ClockKind::Realtime) => now.saturating_add(value_ns.saturating_sub(wall)),
             // A time on the number space's clock (ADR 0956); CPU time is
             // the process's own.
@@ -802,7 +843,7 @@ fn expire_due() -> Option<u64> {
     }
     let mut next = u64::MAX;
     for process in &processes {
-        let real = sched::now_ns();
+        let (real, boot) = (sched::now_ns(), crate::sleep::boot_ns());
         let cpu = cpu_ns(process);
         let user = process.cpu_times().0;
         let mut fired = [false; 3];
@@ -837,7 +878,13 @@ fn expire_due() -> Option<u64> {
                 if timer.fired {
                     continue;
                 }
-                let now = if timer.on_cpu_time() { cpu } else { real };
+                let now = if timer.on_cpu_time() {
+                    cpu
+                } else if timer.counts_sleep {
+                    boot
+                } else {
+                    real
+                };
                 if now >= timer.timer.expires && count < FIRES {
                     timer.fired = true;
                     if timer.timer.interval == 0 {
@@ -854,10 +901,8 @@ fn expire_due() -> Option<u64> {
                 } else if now >= timer.timer.expires {
                     // No room to send it this time: at once, next time.
                     next = real;
-                } else if timer.on_cpu_time() {
-                    next = next.min(cpu_look_by(real, cpu, timer.timer.expires));
                 } else {
-                    next = next.min(timer.timer.expires);
+                    next = next.min(timer.look_by(now));
                 }
             }
         }

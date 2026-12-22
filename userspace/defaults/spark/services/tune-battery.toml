@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# Keeps the performance profile up with the battery (tune(8), ADR 1185):
+# when the charger is pulled, the kernel gets the profile's settings for
+# the battery, and while the battery is low those of power-saver. On a
+# machine with no battery it ends at once.
+#
+# service.toml(5) explains each setting. `service check tune-battery`
+# checks this file, and `service edit tune-battery` checks it as you save.
+
+service_version = 2
+description = "Performance profile on the battery"
+program = "/system/commands/tune"
+arguments = ["follow"]
+# After the tune service, which gives the kernel the profile at first.
+order = 8
+# It ends well on a machine with no battery, and is not started again.
+restart = "on-failure"
+
+[limits]
+memory = "8M"
+
+# What it holds beyond what every service reads (service.toml(5)): the
+# kernel's settings, to set them, and the folder where it and the tune
+# service keep what is in use.
+[permissions]
+admin.tune = true
+files.read-write = ["/system/live/tune"]

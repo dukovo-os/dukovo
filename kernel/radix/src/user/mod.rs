@@ -53,7 +53,7 @@ pub mod device;
 mod domain;
 pub(crate) mod files;
 mod firewall;
-mod hold;
+pub mod hold;
 pub(crate) mod host;
 pub mod init;
 mod ipc;

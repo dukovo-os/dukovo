@@ -623,8 +623,8 @@ For a graphical session that *authd*(8) opens at the sign-in screen
 	never. 300 as built, five minutes.
 
 *session.lock_on_lid*
-	Whether closing the lid locks the session: *true* or *false*. *true*
-	as built.
+	Whether the session locks when the lid closes and whenever the
+	machine goes to sleep: *true* or *false*. *true* as built.
 
 A value that is not a whole number of seconds from 0 to 86400, or that is
 not *true* or *false*, is said as a mistake (*MISTAKES*) and the key is as

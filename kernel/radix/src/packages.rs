@@ -8,7 +8,7 @@
 //!
 //! [`find`] asks every CPU once, when they run, what its microcode is and
 //! whether its package counts energy (`radix_sensors::rapl`). After that
-//! one CPU of each package reads its counter, for a reader who asks at
+//! one CPU of each package reads its counters, for a reader who asks at
 //! least [`ENERGY_LIFE_NS`] after the last did.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -32,7 +32,7 @@ const ENERGY_LIFE_NS: u64 = 100_000_000;
 
 /// The microcode each CPU runs; 0 for one that said none.
 static MICROCODE: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
-/// What each package's counter last said, by the package's place in
+/// What each package's counters last said, by the package's place in
 /// [`all`]; `None` for one without a counter.
 static ENERGY: [SpinLock<Option<Reading>>; MAX_PACKAGES] =
     [const { SpinLock::new(None) }; MAX_PACKAGES];
@@ -112,18 +112,19 @@ fn ask_here() {
     read_here();
 }
 
-/// On the first CPU of each package: its counter is read. One that stands
+/// On the first CPU of each package: its counters are read. One that stands
 /// at 0 the moment it wraps reads as none, and what it said last stays.
 fn read_here() {
     let me = Arch::current_cpu();
     if let Some(index) = all().take(MAX_PACKAGES).position(|(_, first)| first == me)
         && let Some(reading) = Arch::package_energy()
     {
-        *ENERGY[index].lock() = Some(reading);
+        let mut last = ENERGY[index].lock();
+        *last = Some(reading.after(*last));
     }
 }
 
-/// What the counter of the package `id` said, no more than
+/// What the counters of the package `id` said, no more than
 /// [`ENERGY_LIFE_NS`] ago; `None` if it has none.
 pub fn energy(id: u32) -> Option<Reading> {
     let slot = &ENERGY[index(id)?];
