@@ -210,6 +210,12 @@ impl Editor {
         self.typed
     }
 
+    /// The keys of the line being read, for a test that types them.
+    #[cfg(test)]
+    pub fn keys(&self) -> Keys {
+        self.keys.clone()
+    }
+
     /// One of the keys the shell handles itself (ADR 0262): Space after
     /// an abbreviation, and Alt+Left and Alt+Right on an empty line.
     fn host_key(&mut self, key: &str) {
@@ -315,7 +321,11 @@ impl Editor {
         let keys = Some(self.keys.clone());
         let prompt = ShellPrompt { left: ps1, right, more: ps2, keys };
         let Some(line) = self.line.as_mut() else { return Ok(Input::Eof) };
-        self.keys.begin(line.current_buffer_contents().is_empty() && typed::nothing_waits());
+        // The editor reads its keys from descriptor 0.
+        let clean = line.current_buffer_contents().is_empty()
+            && typed::at_own_terminal(&self.shell.borrow(), &[0])
+            && typed::nothing_waits();
+        self.keys.begin(clean);
         crate::hangup::enter_prompt(&self.shell.borrow());
         let read = line.read_line(&prompt);
         crate::hangup::leave_prompt();
@@ -323,7 +333,8 @@ impl Editor {
             Ok(Signal::HostCommand(key)) => return Err(key),
             Ok(Signal::Success(text)) => {
                 self.submitted = Some(text.clone());
-                self.typed = self.keys.typed(&text);
+                self.typed =
+                    self.keys.typed(&text) && typed::at_own_terminal(&self.shell.borrow(), &[0]);
                 Input::Command(text)
             }
             Ok(Signal::CtrlC) => {

@@ -83,7 +83,10 @@ impl FileId {
 }
 
 /// Has the kernel keep the lineage of each process that connects to
-/// `listener` from now on.
+/// `listener` from now on, at the cost of this process: whoever asked last
+/// pays for the lineages of the connections made after that. A service that
+/// was handed its listener asks again before it accepts, so that its
+/// clients are no cost of the one that made the socket.
 ///
 /// # Errors
 ///

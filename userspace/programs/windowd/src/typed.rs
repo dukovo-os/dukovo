@@ -18,7 +18,7 @@
 //! itself (`desktop.rs`, `of_a_device`). Everything is passed over when
 //! in doubt, which costs the person a card and nothing else.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
@@ -29,6 +29,7 @@ use smithay::reexports::wayland_server::backend::{
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
+use sysapi::process::kill;
 use sysapi::time::monotonic_ns;
 use window_protocols::typed::{TYPED, object};
 
@@ -65,8 +66,11 @@ struct Said {
 #[derive(Debug)]
 pub struct Typed {
     display: DisplayHandle,
-    /// The processes of the terminals the system started.
-    terminals: BTreeSet<u64>,
+    /// The processes of the terminals the system started, each with the
+    /// global it alone is offered.
+    terminals: BTreeMap<u64, GlobalId>,
+    /// Whether a process still runs.
+    runs: fn(u64) -> bool,
     /// The Enter of a device that windowd is dealing with.
     device: Option<u16>,
     sent: VecDeque<Sent>,
@@ -87,13 +91,22 @@ fn fresh(at_ns: u64, now_ns: u64) -> bool {
     now_ns.saturating_sub(at_ns) <= FRESH_NS
 }
 
+/// Whether the process `process` still runs, as far as the kernel says: one
+/// that windowd may not signal does.
+fn runs(process: u64) -> bool {
+    let Ok(pid) = sysapi::Pid::try_from(process) else { return true };
+    !kill(pid, 0).is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH))
+}
+
 impl Typed {
     /// The word of the programs of `display`, none of which is a terminal
     /// of the system's yet.
     pub fn new(display: &DisplayHandle) -> Typed {
         Typed {
             display: display.clone(),
-            terminals: BTreeSet::new(),
+            terminals: BTreeMap::new(),
+            // The terminals of the tests are made up.
+            runs: if cfg!(test) { |_| true } else { runs },
             device: None,
             sent: VecDeque::new(),
             said: VecDeque::new(),
@@ -101,17 +114,32 @@ impl Typed {
     }
 
     /// The system started a terminal as the process `process`, which may
-    /// have connected by now: it alone is offered `dukovo_typed_v1`.
+    /// have connected by now: it alone is offered `dukovo_typed_v1`. The
+    /// terminals that ended are forgotten with their globals, which every
+    /// program that connects is looked at for: a session starts terminals
+    /// for weeks.
     pub fn add_terminal(&mut self, process: u64) {
-        if self.terminals.insert(process) {
-            let handler = Arc::new(Offered(process));
-            self.display.backend_handle().create_global::<Shell>(&TYPED, TYPED.version, handler);
+        if self.terminals.contains_key(&process) {
+            return;
         }
+        let handle = self.display.backend_handle();
+        for (_, global) in self.terminals.extract_if(.., |&process, _| !(self.runs)(process)) {
+            handle.remove_global::<Shell>(global);
+        }
+        let global =
+            handle.create_global::<Shell>(&TYPED, TYPED.version, Arc::new(Offered(process)));
+        self.terminals.insert(process, global);
     }
 
-    /// The processes of the terminals the system started.
+    /// The processes of the terminals the system started that still run.
     pub fn terminals(&self) -> impl Iterator<Item = u64> {
-        self.terminals.iter().copied()
+        self.terminals.keys().copied().filter(|&process| (self.runs)(process))
+    }
+
+    /// Has `runs` say whether a terminal still runs.
+    #[cfg(test)]
+    pub fn running(&mut self, runs: fn(u64) -> bool) {
+        self.runs = runs;
     }
 
     /// A key of a device that went down as `code` is being dealt with,
@@ -129,7 +157,7 @@ impl Typed {
         }
         let Some(client) = focus.and_then(Resource::client) else { return };
         let who = &Peer::of(&client).who;
-        if who.kind == Kind::Own && self.terminals.contains(&who.process) {
+        if who.kind == Kind::Own && self.terminals.contains_key(&who.process) {
             let at_ns = monotonic_ns();
             let sent = Sent { client: client.id(), process: who.process, serial, at_ns };
             keep(&mut self.sent, sent);
@@ -239,6 +267,18 @@ mod tests {
     fn some_client(display: &Display<Shell>) -> ClientId {
         let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         display.handle().insert_client(ours, Arc::new(())).unwrap().id()
+    }
+
+    #[test]
+    fn a_process_runs_until_it_was_waited_for() {
+        let mut child =
+            std::process::Command::new("cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let process = u64::from(child.id());
+        assert!(runs(process) && runs(u64::from(std::process::id())));
+        child.wait().unwrap();
+        assert!(!runs(process));
+        // What no signal can be sent to is not known to have ended.
+        assert!(runs(1 << 40));
     }
 
     #[test]

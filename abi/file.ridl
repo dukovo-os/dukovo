@@ -946,9 +946,11 @@ interface file = 0x000c version 17 {
     /// Has a Unix stream or sequenced packet socket that listens keep the
     /// lineage of each process that connects to it from now on, which
     /// `socket_lineage` gives. Only the connections of a listener that
-    /// asked pay for it: at most LINEAGE_MAX entries each, charged to the
-    /// process that asked, until the connection's accepted end goes. Asking
-    /// again changes nothing, and nothing takes it back. Fails with
+    /// asked pay for it: at most LINEAGE_MAX entries each, with the paths
+    /// they hold, charged to the process that asked last before the
+    /// connection was made, until its accepted end goes. So the service
+    /// that accepts at a socket another process made asks again, and pays
+    /// from then on; nothing takes it back otherwise. Fails with
     /// invalid_argument for a socket that does not listen, and
     /// not_supported for a datagram socket or a network socket. A restore
     /// (`restore`) does not carry it over: the program asks again. (Since

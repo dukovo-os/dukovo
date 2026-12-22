@@ -32,7 +32,7 @@ use radix_mm::Kmalloc;
 use radix_vfs::{KArc, mem};
 
 use super::{join, kmalloc, with_tree};
-use crate::fs::MapName;
+use crate::fs::{MapName, Opened};
 use crate::net::firewall::Program;
 use crate::user::account::{Account, AccountRef, Charge};
 use crate::user::logins::Login;
@@ -86,8 +86,10 @@ pub struct Lineage {
     entries: Vec<Entry, Kmalloc>,
     /// Whether there were more than [`LINEAGE_MAX`].
     cut: bool,
-    /// What the entries take, charged to the listener that asked.
-    _charge: Charge,
+    /// What the entries and the paths they name take, charged to whoever
+    /// asked last to keep the listener's lineages. A path is charged whole
+    /// in each lineage that names it: any of them may be the last to.
+    _charges: [Charge; 2],
 }
 
 /// An entry as programs read it: radix-file(2)'s LineageEntry.
@@ -99,7 +101,7 @@ const MOST: usize = LINEAGE_MAX as usize;
 impl Lineage {
     /// `process`'s lineage as it is now, charged to `account`.
     pub fn of(process: &ProcessRef, account: &AccountRef) -> Result<KArc<Lineage>> {
-        let charge = Account::charge(account, (MOST * size_of::<Entry>()) as u64)?;
+        let room = Account::charge(account, (MOST * size_of::<Entry>()) as u64)?;
         let mut entries = Vec::new_in(kmalloc());
         entries.try_reserve_exact(MOST).map_err(|_| error(Kernel::NoMemory))?;
         let cut = with_tree(|tree| -> Result<bool> {
@@ -115,7 +117,10 @@ impl Lineage {
             }
             Ok(false)
         })?;
-        mem::arc(Lineage { entries, cut, _charge: charge }).map_err(|_| error(Kernel::NoMemory))
+        let named = entries.iter().filter(|entry| entry.path.is_some()).count();
+        let paths = Account::charge(account, (named * size_of::<Opened>()) as u64)?;
+        mem::arc(Lineage { entries, cut, _charges: [room, paths] })
+            .map_err(|_| error(Kernel::NoMemory))
     }
 
     /// How many entries it has.

@@ -10,14 +10,19 @@
 //! compares the lineage of its connection with what is known here.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, parent_id};
 use std::path::Path;
 use std::process::{self, Command};
 
-use radix_abi::file::LINEAGE_MAX;
+use radix_abi::capability::{self, Rights};
+use radix_abi::directory::{self, OpenFlags};
+use radix_abi::file::{LINEAGE_MAX, LINEAGE_PATH_MAX};
+use radix_abi::{Status, startup};
+use sysapi::kernel::{SYS, io_error, new_descriptor, slot_of};
 use sysapi::lineage::{self, FileId, Lineage};
 use sysapi::process::{Fork, exit_now, fork, set_process_group, wait};
 use sysapi::terminal;
@@ -54,12 +59,12 @@ fn started<S: AsRef<str>>(path: &str, steps: &[S]) -> Command {
 }
 
 /// The lineage of the connection that waits longest at `listener`.
-fn accepted(listener: &UnixListener) -> std::io::Result<Lineage> {
+fn accepted(listener: &UnixListener) -> io::Result<Lineage> {
     lineage::of(&listener.accept()?.0)
 }
 
 /// Forks a child that does `work` and ends, 1 if it fails; its number.
-fn forked(work: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<sysapi::Pid> {
+fn forked(work: impl FnOnce() -> io::Result<()>) -> io::Result<sysapi::Pid> {
     match fork()? {
         Fork::Child => exit_now(i32::from(work().is_err())),
         Fork::Parent(child) => Ok(child),
@@ -67,7 +72,7 @@ fn forked(work: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<sysapi:
 }
 
 /// Connects, for a forked child.
-fn connect() -> std::io::Result<()> {
+fn connect() -> io::Result<()> {
     UnixStream::connect(SOCKET).map(drop)
 }
 
@@ -83,8 +88,10 @@ pub fn checks() -> Outcome {
     let listener = UnixListener::bind(SOCKET)?;
     asking(&listener)?;
     programs(&listener)?;
+    behind_a_view(&listener)?;
     forks(&listener)?;
     terminals(&listener)?;
+    who_pays(&listener)?;
     fs::remove_dir_all(DIR)?;
     Ok(())
 }
@@ -106,8 +113,6 @@ fn asking(listener: &UnixListener) -> Outcome {
     check!(none(&ours));
     let (one, other) = UnixStream::pair()?;
     check!(none(&one) && none(&other));
-    // Asking twice changes nothing.
-    lineage::keep(listener)?;
     drop((ours, theirs));
 
     let first = me.processes.first().ok_or("an empty lineage")?;
@@ -168,6 +173,50 @@ fn programs(listener: &UnixListener) -> Outcome {
     Ok(())
 }
 
+/// A program is told by its own file, whatever name the root it was
+/// started in gives that file: whoever makes a program's view chooses the
+/// names in it.
+fn behind_a_view(listener: &UnixListener) -> Outcome {
+    const SHOWN: &str = "/system/commands/actions";
+    let child = forked(|| {
+        let view = view(&[(EXE, SHOWN), ("/tmp", "/tmp")]).map_err(io_error)?;
+        capability::delete(&SYS, startup::SLOT_ROOT).map_err(io_error)?;
+        capability::derive(&SYS, slot_of(&view), startup::SLOT_ROOT, GIVEN, 0).map_err(io_error)?;
+        Err(started(SHOWN, &["connect"]).exec())
+    })?;
+    // It ends without being accepted, so one that never connected is not
+    // waited for.
+    if !wait(child)?.success() {
+        return Err("a program behind a view did not connect".into());
+    }
+    let ran = accepted(listener)?.processes.swap_remove(0);
+    check!(ran.number == u64::from(child.unsigned_abs()));
+    check!(Path::new(&ran.path) == Path::new(SHOWN));
+    check!(ran.file == Some(FileId::of(&fs::metadata(EXE)?)));
+    Ok(())
+}
+
+/// What a program behind a view may do with what the view holds, as in a
+/// session's.
+const GIVEN: Rights = Rights(
+    Rights::READ.bits() | Rights::WRITE.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits(),
+);
+
+/// A view that holds each of `places`, a path of this process's root, by
+/// the other path beside it.
+fn view(places: &[(&str, &str)]) -> Result<std::os::fd::OwnedFd, Status> {
+    let root = startup::SLOT_ROOT;
+    let view = new_descriptor(|to| directory::make_view(&SYS, root, to))?;
+    for &(path, name) in places {
+        let [path, name] = [path, name].map(|path| path.trim_start_matches('/').as_bytes());
+        let place = new_descriptor(|to| {
+            directory::open(&SYS, root, path, OpenFlags::NONE, GIVEN, to, 0).map(drop)
+        })?;
+        directory::attach(&SYS, slot_of(&view), name, slot_of(&place), false)?;
+    }
+    Ok(view)
+}
+
 /// Children that run their parent's program, orphans, and long lines.
 fn forks(listener: &UnixListener) -> Outcome {
     let me = u64::from(process::id());
@@ -207,7 +256,7 @@ fn forks(listener: &UnixListener) -> Outcome {
 }
 
 /// Connects from `more` generations below this process.
-fn deep(more: usize) -> std::io::Result<()> {
+fn deep(more: usize) -> io::Result<()> {
     if more == 0 {
         return connect();
     }
@@ -216,7 +265,7 @@ fn deep(more: usize) -> std::io::Result<()> {
 }
 
 /// This process's own lineage.
-fn accepted_from_me(listener: &UnixListener) -> std::io::Result<Lineage> {
+fn accepted_from_me(listener: &UnixListener) -> io::Result<Lineage> {
     let _ours = UnixStream::connect(SOCKET)?;
     accepted(listener)
 }
@@ -250,4 +299,60 @@ fn terminals(listener: &UnixListener) -> Outcome {
     check!(on(&accepted(listener)?) == (None, false));
     check!(wait(leader)?.success());
     Ok(())
+}
+
+/// Whoever asked last pays for the lineages of the connections made from
+/// then on, with the paths they hold, for as long as those are open: a
+/// service pays for its own clients at a socket that whoever started it
+/// made.
+fn who_pays(listener: &UnixListener) -> Outcome {
+    const MANY: u64 = 16;
+    // Less than one lineage's entries take.
+    const EACH: u64 = LINEAGE_MAX * 40;
+    let (ours, theirs) = UnixStream::pair()?;
+    let service = forked(|| {
+        lineage::keep(listener)?;
+        (&theirs).write_all(b"k")?;
+        // Until this side ends its own.
+        (&theirs).read(&mut [0]).map(drop)
+    })?;
+    (&ours).read_exact(&mut [0])?;
+    let number = u64::from(service.unsigned_abs());
+    let before = memory_of(number)?;
+
+    let connected = || Ok((UnixStream::connect(SOCKET)?, listener.accept()?.0));
+    let many = || (0..MANY).map(|_| connected()).collect::<io::Result<Vec<_>>>();
+    let open = many()?;
+    check!(memory_of(number)? >= before + MANY * EACH);
+    // What the connections cost their maker, whoever pays for lineages.
+    let here = memory_of(u64::from(process::id()))?;
+    drop(open);
+    check!(memory_of(number)? < before + EACH);
+
+    // Ten processes more in a lineage are ten paths more.
+    let near = connected()?;
+    let one = memory_of(number)?;
+    drop(near);
+    let first = forked(|| deep(9))?;
+    let far = listener.accept()?;
+    check!(wait(first)?.success());
+    check!(memory_of(number)? >= one + 10 * LINEAGE_PATH_MAX);
+    drop(far);
+
+    // This process asks again, and pays from then on.
+    lineage::keep(listener)?;
+    let _open = many()?;
+    check!(memory_of(number)? < before + EACH);
+    check!(memory_of(u64::from(process::id()))? >= here + MANY * EACH);
+    ours.shutdown(Shutdown::Write)?;
+    check!(wait(service)?.success());
+    Ok(())
+}
+
+/// The bytes of kernel memory process `number` pays for.
+fn memory_of(number: u64) -> Result<u64, Box<dyn std::error::Error>> {
+    let status = fs::read_to_string(format!("/processes/{number}/status"))?;
+    let line = status.lines().find_map(|line| line.strip_prefix("kernel_memory: "));
+    let bytes = line.and_then(|line| line.strip_suffix(" bytes")).ok_or("no kernel_memory line")?;
+    Ok(bytes.parse()?)
 }

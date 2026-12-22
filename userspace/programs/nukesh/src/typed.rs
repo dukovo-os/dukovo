@@ -18,14 +18,22 @@
 //! line: a hint taken, an abbreviation grown or a history reference put
 //! in makes another.
 //!
+//! What a startup file, a hook or a trap did in the shell lasts, and any
+//! program of the person's may have written it. So the keys count only
+//! when they come from the shell's own terminal ([`at_own_terminal`]),
+//! as the read begins and as it ends: `exec` may have put a
+//! pseudo-terminal in its place whose other end a program types at.
+//!
 //! The command must be `actions call` alone with literal words
 //! ([`Line`]), run from the line itself and never by a trap, a hook or a
-//! sourced file. Its child is held before it runs while actionsd is told
+//! sourced file, and its input, output and errors the shell's own
+//! terminal. Its child is held before it runs while actionsd is told
 //! ([`Hold`]), through the socket `actions-0` beside the window server's.
+//! The environment picks that socket for the child too, and a word that
+//! went to another program's vouches for nothing at actionsd.
 
 use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -36,7 +44,7 @@ use sysapi::poll::PollFd;
 
 use crate::ast::{Command, CompleteCommand, Sep, SimpleCommand, Word, WordPart};
 use crate::shell::Shell;
-use crate::trap;
+use crate::{sys, trap};
 
 /// The one program whose typed lines are told of.
 const ACTIONS: &str = "/system/commands/actions";
@@ -255,10 +263,22 @@ pub struct Hold {
     socket: PathBuf,
 }
 
+/// Whether each of `descriptors` is the shell's own terminal: the one it
+/// took when it started, while that controls its session, told by its
+/// device and file number.
+pub fn at_own_terminal(shell: &Shell, descriptors: &[i32]) -> bool {
+    let Some(own) = shell.tty.filter(|&tty| sys::is_controlling(tty)).and_then(sys::identity)
+    else {
+        return false;
+    };
+    descriptors.iter().all(|&fd| sys::identity(fd) == Some(own))
+}
+
 /// The hold for the child that is to run `command`, which expanded to
 /// `fields` and runs the program at `path`, if that is the command of the
-/// line the person typed, in an interactive shell that has the terminal.
-/// The line is spent. None where nobody could be told.
+/// line the person typed, in an interactive shell, with nothing but the
+/// shell's own terminal for its input, output and errors. The line is
+/// spent. None where nobody could be told.
 pub fn hold(
     shell: &mut Shell,
     command: Option<&SimpleCommand>,
@@ -268,7 +288,8 @@ pub fn hold(
     let command = command?;
     shell.typed.as_ref().filter(|line| line.is(command, path, fields))?;
     shell.typed = None;
-    if !shell.interactive || shell.subshell > 0 || shell.tty.is_none() {
+    // The line has no redirections, so the child gets the shell's.
+    if !shell.interactive || shell.subshell > 0 || !at_own_terminal(shell, &[0, 1, 2]) {
         return None;
     }
     let socket = socket(shell.get("WAYLAND_DISPLAY"), shell.get("XDG_RUNTIME_DIR"))?;
@@ -305,8 +326,8 @@ impl Hold {
     }
 
     /// In the shell: tells actionsd of the child `process`, waits for its
-    /// answer, and lets the child go. A shell that `ignores` SIGPIPE, or
-    /// `traps` it, has that put back.
+    /// answer or the child's end, and lets the child go. A shell that
+    /// `ignores` SIGPIPE, or `traps` it, has that put back.
     pub fn tell(self, process: i32, ignores: bool, traps: bool) {
         let Hold { reader, writer, socket } = self;
         drop(reader);
@@ -316,7 +337,7 @@ impl Hold {
         }
         // With nobody there, or a socket that fails, the child runs and
         // the person is asked on a card.
-        let _ = say(&socket, process);
+        let _ = say(&socket, process, &writer);
         if !ignores {
             let back = if traps { trap::Disposition::Catch } else { trap::Disposition::Default };
             trap::set(libc::SIGPIPE, back);
@@ -326,9 +347,11 @@ impl Hold {
 }
 
 /// Writes `typed PROCESS` to the socket at `path` and reads the line that
-/// answers it, for as long as [`ANSWER_WITHIN`].
-fn say(path: &Path, process: i32) -> io::Result<()> {
-    let mut stream = UnixStream::connect(path)?;
+/// answers it, for as long as [`ANSWER_WITHIN`] and as the process holds
+/// its end of the pipe that `held` writes.
+fn say(path: &Path, process: i32, held: &PipeWriter) -> io::Result<()> {
+    // A service with no room for another connection is not waited for.
+    let mut stream = sysapi::net::connect_now(path)?;
     stream.write_all(format!("typed {process}\n").as_bytes())?;
     let until = Instant::now() + ANSWER_WITHIN;
     let mut answer = [0u8; 64];
@@ -337,17 +360,14 @@ fn say(path: &Path, process: i32) -> io::Result<()> {
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let mut waited = [PollFd::new(stream.as_fd(), libc::POLLIN)];
+        let mut waited = [PollFd::new(stream.as_fd(), libc::POLLIN), PollFd::new(held.as_fd(), 0)];
         match sysapi::poll::poll(&mut waited, Some(left)) {
             Ok(0) => continue,
+            // Ctrl+C is the child's, which has the terminal: with its end
+            // the pipe has no reader.
+            Ok(_) if waited[1].revents() != 0 => return Err(io::ErrorKind::BrokenPipe.into()),
             Ok(_) => {}
-            // Ctrl+C gives up the wait; another signal does not.
-            Err(error)
-                if error.kind() == io::ErrorKind::Interrupted
-                    && !trap::is_pending(libc::SIGINT) =>
-            {
-                continue;
-            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
         let count = stream.read(&mut answer)?;
@@ -368,6 +388,9 @@ pub fn nothing_waits() -> bool {
     let restored = crossterm::terminal::disable_raw_mode();
     restored.is_ok() && matches!(waits, Ok(false))
 }
+
+#[cfg(test)]
+mod at_a_terminal;
 
 #[cfg(test)]
 mod tests {
@@ -620,6 +643,45 @@ mod tests {
         shell.join().unwrap();
         child.join().unwrap();
         assert!(ran.load(Ordering::SeqCst));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_wait_ends_with_the_child() {
+        let folder = folder("ended");
+        let path = folder.join(SOCKET);
+        let _silent = UnixListener::bind(&path).unwrap();
+        let Hold { reader, writer, socket } = Hold::new(path).unwrap();
+        let child = reader.try_clone().unwrap();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(child);
+        });
+        let from = Instant::now();
+        Hold { reader, writer, socket }.tell(1, true, false);
+        assert!(from.elapsed() < ANSWER_WITHIN);
+        ends.join().unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_service_with_no_room_is_not_waited_for() {
+        let folder = folder("full");
+        let path = folder.join(SOCKET);
+        let _listener = UnixListener::bind(&path).unwrap();
+        let mut waiting = Vec::new();
+        let full = loop {
+            match sysapi::net::connect_now(&path) {
+                Ok(stream) => waiting.push(stream),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(full.kind(), io::ErrorKind::WouldBlock);
+        let (hold, child, _) = held(path);
+        let from = Instant::now();
+        hold.tell(1, true, false);
+        assert!(from.elapsed() < ANSWER_WITHIN);
+        child.join().unwrap();
         std::fs::remove_dir_all(folder).unwrap();
     }
 

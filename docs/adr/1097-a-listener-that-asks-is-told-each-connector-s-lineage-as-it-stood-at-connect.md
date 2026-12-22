@@ -59,19 +59,27 @@ A program could also put itself between the reads.
   and credentials only when nothing of the old program can run again.
   Before, an `exec` that failed late could leave the new program's
   identity on a process about to end.
-- **A socket that never asks pays nothing.** `connect` tests one field.
-  The entries are allocated before the tree is locked and charged to the
-  listener's account, a few KiB for each connection, and are freed with
-  the accepted end. A connector is refused with `no_memory` when the
-  listener's account cannot pay for them.
+- **A socket that never asks pays nothing.** `connect` looks at one field
+  under the lock it takes for the listener's process. Where lineages are
+  kept, the entries are allocated before the tree is locked.
+- **Whoever asked last pays**, from then on, for the entries and the paths
+  they hold: at most 32 of each, about 6 KiB for a connection, until its
+  accepted end goes. A program that makes a socket for a service, as authd
+  does for `actionsd`, asks first, so that no connection comes without a
+  lineage; the service asks again before it accepts, and its clients are
+  charged to it and not to authd. Those kept before stay with who paid for
+  them. A connector is refused with `no_memory` when the payer's account
+  has no room, so a service that is flooded ends its own service alone.
 
 ## Consequences
 
 - `sysapi::lineage` has `keep` and `of` for programs on Rust's standard
   library.
 - `std-test`'s part `lineages` checks the report in the boot tests: a
-  chain, an orphan, a script, a copied program, a failed `exec`, 33
-  processes, and the terminal's foreground and background groups.
+  chain, an orphan, a script, a copied program, a program that its view
+  gives another name, a failed `exec`, 33 processes, the terminal's
+  foreground and background groups, and who pays before and after a second
+  process asked.
 - The lineage only tells who a client is. What a client may do is decided
   from which process the system itself started (ADR 1098).
 - A connection does not carry its lineage through a checkpoint: a restored

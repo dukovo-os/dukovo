@@ -420,12 +420,11 @@ pub struct Listener {
     /// Whether the socket has gone.
     closed: AtomicBool,
     /// The socket's name, and its process, as they were when it began to
-    /// listen (a restore sets the process again).
+    /// listen (a restore sets the process again). Beside the process, what
+    /// the lineages of the processes that connect are charged to, once it
+    /// was asked to keep them (`keep_lineage`).
     name: Name,
-    process: SpinLock<Peer>,
-    /// What the lineages of the processes that connect are charged to, once
-    /// it was asked to keep them (`keep_lineage`).
-    lineages: Once<AccountRef>,
+    process: SpinLock<(Peer, Option<AccountRef>)>,
     /// Its pollers.
     polled: Polled,
 }
@@ -837,13 +836,15 @@ impl Socket {
 
     /// Has it keep the lineage of each process that connects to it from
     /// now on, charged to `account` (radix-file(2)'s `keep_lineage`): the
-    /// first caller's, if it is asked again.
+    /// last caller's, since a service manager that made the socket hands it
+    /// to the service that accepts there.
     pub fn keep_lineage(&self, account: &AccountRef) -> Result<(), Status> {
         if self.is_datagram() {
             return Err(Kernel::NotSupported.status(0));
         }
         let listener = self.listener.get().ok_or(Kernel::InvalidArgument.status(0))?;
-        let _ = listener.lineages.set(account.clone());
+        // The account before it may go with this, once the lock is let go.
+        let _before = listener.process.lock().1.replace(account.clone());
         Ok(())
     }
 
@@ -1214,8 +1215,7 @@ pub fn listen(socket: &Socket, backlog: u32, process: Peer) -> Result<(), Status
         connecting: WaitCount::new(),
         closed: AtomicBool::new(false),
         name,
-        process: SpinLock::new(process),
-        lineages: Once::new(),
+        process: SpinLock::new((process, None)),
         polled: Polled::new(),
     })
     .map_err(|_| Kernel::NoMemory.status(0))?;
@@ -1300,10 +1300,10 @@ fn connect_to(
     }
     let listener = binding.listener.lock().clone().ok_or(Kernel::Refused.status(0))?;
     let ours = (name, Peer::of(process));
-    let process_there = *listener.process.lock();
+    let (process_there, payer) = listener.process.lock().clone();
     let (end, mut theirs) = End::pair(socket.records, (listener.name, process_there), ours)?;
-    if let Some(account) = listener.lineages.get() {
-        theirs.lineage = Some(Lineage::of(process, account)?);
+    if let Some(account) = payer {
+        theirs.lineage = Some(Lineage::of(process, &account)?);
     }
     // Once the other side is queued, it can be accepted and write to the
     // pipe this end reads.

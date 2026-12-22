@@ -253,7 +253,7 @@ pub fn describe(
             state.phase = RecordPhase::Listening;
             state.backlog = listener.backlog.load(Ordering::Acquire) as u64;
             state.write(into.writer);
-            peer_record(*listener.process.lock()).write(into.writer);
+            peer_record(listener.process.lock().0).write(into.writer);
             // The pipes and peers of the connections waiting, held, with
             // room made first.
             let mut ends = room(listener.waiting.load(Ordering::Acquire))?;
@@ -451,7 +451,7 @@ pub fn restore(
                 let _ = peers.push_within_capacity(peer_of(waiting.peer)?);
             }
             if let Some(process) = process {
-                *listener.process.lock() = process;
+                listener.process.lock().0 = process;
             }
             let mut pipes = room(count)?;
             {

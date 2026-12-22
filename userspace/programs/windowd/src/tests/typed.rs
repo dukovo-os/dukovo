@@ -82,6 +82,32 @@ fn a_terminal_that_connects_before_windowd_hears_of_it_is_offered_the_word_then(
 }
 
 #[test]
+fn a_terminal_that_ended_is_forgotten() {
+    let mut world = World::one_screen();
+    let named = |world: &mut World| {
+        // A program that passes for the first terminal sees its global.
+        let program = program(world, TERMINAL, Kind::Own);
+        let globals = world.ask(&program, |client| client.offered());
+        globals.iter().filter(|name| *name == "dukovo_typed_v1").count()
+    };
+    let typed = world.desktop.typed_keys();
+    typed.add_terminal(TERMINAL);
+    typed.add_terminal(TERMINAL + 1);
+    assert_eq!(typed.terminals().collect::<Vec<_>>(), [TERMINAL, TERMINAL + 1]);
+    assert_eq!(named(&mut world), 1);
+
+    // Whoever asks is told only of those that run, and the next one that
+    // starts takes what is left of the others away.
+    let typed = world.desktop.typed_keys();
+    typed.running(|process| process != TERMINAL);
+    assert_eq!(typed.terminals().collect::<Vec<_>>(), [TERMINAL + 1]);
+    typed.add_terminal(TERMINAL + 2);
+    typed.running(|_| true);
+    assert_eq!(typed.terminals().collect::<Vec<_>>(), [TERMINAL + 1, TERMINAL + 2]);
+    assert_eq!(named(&mut world), 0);
+}
+
+#[test]
 fn an_enter_of_a_key_is_taken_once() {
     let (mut world, terminal) = with_terminal();
     for code in [KEY_ENTER, KEY_KPENTER] {

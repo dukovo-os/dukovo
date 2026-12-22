@@ -216,13 +216,15 @@ A command you type yourself may use your apps on your own word, so the
 shell says which line that is. It tells the actions service, on the
 socket *actions-0* beside the window server's, about a command that is
 _actions call_ alone with literal words, on a line made wholly of your
-keys, and holds the command until the service answers, for 3 seconds at
-most. A line that holds anything else is not told of: a paste, a
-completion, a hint you took, a line of the history, an abbreviation
-that grew, a line from another editor, a variable or a pattern, a pipe,
-a list or a redirection. Nor is a command that a script, a function, a
-trap or *PROMPT_COMMAND* runs. Without the service the command runs at
-once.
+keys, and holds the command until the service answers or the command is
+ended, for 3 seconds at most. A line that holds anything else is not told
+of: a paste, a completion, a hint you took, a line of the history, an
+abbreviation that grew, a line from another editor, a variable or a
+pattern, a pipe, a list or a redirection. Nor is a command that a script,
+a function, a trap or *PROMPT_COMMAND* runs, nor any command while the
+shell's input, output or errors are not the terminal it was started at, as
+after *exec >file*. Without the service, or while it takes no more
+connections, the command runs at once.
 
 ## Explain
 
