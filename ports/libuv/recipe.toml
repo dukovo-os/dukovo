@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# libuv (ADR 0069): the library of asynchronous input and output that
+# Node.js, Neovim and CMake are built on, with its event loop, timers,
+# sockets, pipes, child processes and file calls on a pool of threads.
+# A static library for the ports that link it, in no image; its own
+# tests run in the posix boot test (radix-posix(7)). libuv knows no
+# Radix, so patch 0001 makes Radix a platform of its own, one that waits
+# with poll and has no file events, and patch 0002 skips the tests of
+# what Radix does not do. libuv is its contributors' and, before them,
+# Joyent's, under the MIT license; it carries Niels Provos's tree.h,
+# under the BSD 2-clause license, and the Internet Systems Consortium's
+# inet_pton and inet_ntop, under the ISC license.
+name = "libuv"
+version = "1.53.0"
+summary = "the asynchronous I/O library and its test suite"
+license = "MIT AND BSD-2-Clause AND ISC"
+homepage = "https://libuv.org"
+depends = ["mlibc"]
+image = ["system/tests/libuv/"]
+
+[source]
+git = "https://github.com/libuv/libuv.git"
+commit = "840404ce8ba7cc0204be52389a6cfff9f2c90fb6"
+tag = "v1.53.0"

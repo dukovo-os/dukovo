@@ -781,7 +781,8 @@ the gaps its design's review rounds left to phases after Phase 25.
 | Hollama's chats kept on the server (ADR 0905) | Hollama keeps chats in each browser; Open WebUI, which keeps them on the server with accounts, is in the catalog (ADR 0936) | Nothing: use Open WebUI for that |
 | Open WebUI's documents, knowledge bases and memory, which are its retrieval (ADR 0936) | The slim set of its packages allows only PostgreSQL's pgvector as a vector store | A pgvector port, and a decision on where its database runs |
 | Open WebUI's speech to text on the machine, faster-whisper (ADR 0936) | CTranslate2 and onnxruntime are large C++ builds; the browser's own speech input works | Wheels of CTranslate2 and onnxruntime |
-| uvloop for Open WebUI's server, in place of asyncio's own event loop (ADR 0936) | uvloop carries libuv, which has no Radix backend | A libuv for Radix |
+| uvloop for Open WebUI's server, in place of asyncio's own event loop (ADR 0936) | uvloop builds the copy of libuv it carries, which knows no Radix | A uvloop wheel built on `ports/libuv` (`--use-system-libuv`) |
+| libuv's file events and epoll: `uv_fs_event_start` fails with ENOSYS and the loop waits with poll, though the C library has inotify and epoll (ADRs 0612, 0615), since libuv's Linux code calls Linux's system calls itself (`ports/libuv`, patch 0001) | Nothing ported needs file events yet | A Radix backend of libuv over them, which its tests in the `posix` boot test check, when a port needs it (Neovim's file watching) |
 | Open WebUI on Python 3.15 (ADR 0936) | Open WebUI requires Python below 3.13, so the bundle carries 3.12 | A release of Open WebUI that runs on 3.13 or later |
 | A web page of a bundle behind the web console's sign-in, with Dukovo's accounts, instead of a password of its own (ADR 0906) | hollama-server asks for one password for everyone; admind serves only the console | A way for admind to put a bundle's page behind its sign-in |
 | A bundle's service naming the certificate it serves, as `certificates` in its manifest (ADR 0906) | The administrator adds `certificates = ["this-machine"]` with `service edit`, for Hollama as for nginx and Caddy | A manifest field, and a decision on which certificate a bundle may ask for |
@@ -922,6 +923,7 @@ machine asks for them.
 | `netcheck` saying that another machine on the network has a card's address (NET-112): netd neither probes an address before it uses it nor reports a conflict (RFC 5227), so the address layer has nothing to read | ADR 0489 |
 | Detecting another DHCP server on a card's network | ADR 0486 |
 | NTS keys shared between several time servers (RFC 8915, section 6): the cookies of timed's server work at that server alone | ADR 0487 |
+| What libuv's own tests find Radix's sockets do otherwise than Linux's: two UDP sockets cannot share a port with `SO_REUSEADDR`, a UDP socket keeps its peer after a `connect` to `AF_UNSPEC` (EAFNOSUPPORT), an `AF_UNIX` socket refuses `SO_REUSEADDR` (ENOPROTOOPT), `SO_SNDBUF` and `SO_RCVBUF` keep their fixed sizes, and a TCP socket takes no byte of a one-byte write right after a 10 MB one; patch 0002 of `ports/libuv` skips those tests | `ports/libuv` |
 
 ### Devices and firmware
 
