@@ -121,7 +121,9 @@ export function makeRunner({
         learnTask(answer.task, close);
         return { ok: true, task: answer.task, result: answer };
       }
-      if (answer?.done) notice(changeDone(words, answer), { kind: 'ok' });
+      // A page that says the outcome itself gives empty words.
+      const said = answer?.done ? changeDone(words, answer) : '';
+      if (said) notice(said, { kind: 'ok' });
       return { ok: true, result: answer };
     } finally {
       if (button) running.delete(button);

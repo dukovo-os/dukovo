@@ -2399,6 +2399,14 @@ last scrub took. A scrub is a task: its button says **Scrubbing… 41%** and
 opens the task in the Tasks drawer, and when it is done the facts say how many
 read errors it fixed.
 
+An NVMe or SATA disk's page also says where the disk is, **Slot 3** or **SATA
+port 2**. Where its bay has a light, **Blink bay light** turns it on to find the
+disk, and the steps to replace a mirror disk have the same switch for the disk
+to pull out. **Take out…** lets go of a disk that can leave while the machine
+runs (`storage remove`): a disk in use says by what and stays, and any other
+stops, leaves the list and can be pulled out. **Look for disks**, at the top of
+the Storage page, finds disks that were put in (`storage rescan`).
+
 On a phone the disks are a stack of cards with their bars as wide as the page,
 and an opened disk is a view of its own with **Back to the disks** over it. The
 buttons are as wide as the page, 44 pixels tall at least.

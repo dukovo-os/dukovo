@@ -6,13 +6,15 @@
 // reads the disk and shows every number under the rows; Scrub the mirror or
 // Check every block, a task whose button says how far it is; Replace this
 // disk…, which gives the steps and runs nothing; and Grow into it, when the
-// disk has room after its last partition. A reader sees no button. The rows
+// disk has room after its last partition. A disk in a bay has a switch for
+// the bay's light and Take out…, from bay.js. A reader sees no button. The rows
 // are drawn again only when what they say changes, and never while an
 // action runs, so that a button that was pressed is not replaced under the
 // person's hand.
 
 import { fill, h, icon, uniqueId } from '../../dom.js';
 import { healthWords } from '../../lib/disk-model.js';
+import { blinkBay, takeOut } from './bay.js';
 import { attributeRows, detailOf, healthOf } from './disk-detail.js';
 import { findDisk } from './model.js';
 
@@ -136,6 +138,38 @@ export function makeDisk(view, {
     else draw(true);
   }
 
+  /** Blinks the light at the disk's bay, or stops it. */
+  async function blink(button) {
+    working = true;
+    errors.replaceChildren();
+    let done = false;
+    try {
+      done = await blinkBay(view, findDisk(answer, name), { button, slot: errors });
+    } catch (error) {
+      view.problem(error, { slot: errors });
+    } finally {
+      working = false;
+    }
+    if (done) reread();
+    draw(true);
+  }
+
+  /** The buttons of the disk's bay: its light's and taking the disk out. */
+  function bayButtons(bay) {
+    const buttons = [];
+    if (bay.light) {
+      const button = h('button', { class: 'btn', type: 'button', 'data-action': 'blink' }, bay.locate ? 'Stop blinking' : 'Blink bay light');
+      button.addEventListener('click', () => blink(button));
+      buttons.push(h('div', { class: 'sto-action' }, button, view.api.inline('storage.disk-blink', { disk: name, to: bay.locate ? 'off' : 'on' })));
+    }
+    if (bay.removable) {
+      const button = h('button', { class: 'btn', type: 'button', 'data-action': 'take-out' }, 'Take out…');
+      button.addEventListener('click', () => takeOut(view, findDisk(answer, name), answer).catch((error) => view.problem(error, { slot: errors })));
+      buttons.push(h('div', { class: 'sto-action' }, button, view.api.inline('storage.disk-remove', { disk: name })));
+    }
+    return buttons;
+  }
+
   /** The buttons of `detail` for an administrator. */
   function buttonsOf(detail) {
     const buttons = [];
@@ -156,6 +190,7 @@ export function makeDisk(view, {
       replace.addEventListener('click', () => steps('replace', { disk: name, answer, raid: { bays: detail.raid.bays, volume: raids?.get(name) ?? null } }));
       buttons.push(h('div', { class: 'sto-action' }, replace));
     }
+    if (detail.bay) buttons.push(...bayButtons(detail.bay));
     return buttons;
   }
 

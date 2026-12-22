@@ -44,9 +44,6 @@ const hasPage = (id) => PAGES.some((entry) => entry.id === id && entry.load !== 
 /** The disk that a banner's Check button was pressed for, which its page checks when it opens. */
 let checkOnOpen = null;
 
-/** The steps to use or replace a disk, read when first asked for. */
-const steps = async (...call) => (await import('./replace.js')).openSteps(...call);
-
 /** The grey bars that stand where a card's words are read. */
 const bars = () => [0, 1].map(() => h('span', { class: 'sto-bar wide' }));
 
@@ -75,10 +72,29 @@ export async function show(view) {
   let loadingRaid = null;
   let lastHead = null;
 
+  /** The steps to use or replace a disk, read when first asked for; an administrator's can light a bay. */
+  const steps = async (kind, detail) => (await import('./replace.js')).openSteps(kind, {
+    ...detail,
+    blink: view.session.admin && (async (...call) => {
+      const done = await (await import('./bay.js')).blinkBay(view, ...call);
+      if (done) read();
+      return done;
+    }),
+  });
   const useNew = h('button', { class: 'btn', type: 'button' }, icon('plus'), 'Use a new disk…');
   useNew.addEventListener('click', () => steps('new', { answer, backups: links.backups }));
   const create = h('button', { class: 'btn', type: 'button' }, icon('plus'), 'Create a RAID volume');
   create.addEventListener('click', () => raidCode.view.create(raidCreateOn()));
+  const look = h('button', { class: 'btn', type: 'button' }, 'Look for disks');
+  look.addEventListener('click', async () => {
+    view.slot.replaceChildren();
+    try {
+      const { lookForDisks } = await import('./bay.js');
+      if (await lookForDisks(view, answer, { button: look, slot: view.slot })) await read();
+    } catch (error) {
+      view.problem(error);
+    }
+  });
   /** The page's head, with the pill of a RAID disk that failed or a volume that is not in order. */
   const drawHead = (pill = null, buttons = [useNew]) => view.head(name === null
     ? { title: 'Storage', commands: true, buttons, pill }
@@ -149,23 +165,34 @@ export async function show(view) {
   /** The controller a new volume goes on: the first with a disk that is ready. */
   const raidCreateOn = () => (raid.controllers.find((entry) => entry.disks.some((disk) => disk.state === 'unconfigured-good')) ?? raid.controllers[0]).n;
 
-  /** The head's buttons: a new volume where there is a controller, and the steps for a disk the system sees itself. */
+  /**
+   * The head's buttons: a new volume where there is a controller, a look for
+   * disks on the list where `storage show` knows of bays, and the steps for a
+   * disk the system sees itself.
+   */
   function headButtons() {
-    if (!view.session.admin || !(raid?.controllers?.length > 0)) return [useNew];
+    if (!view.session.admin) return [useNew];
+    const bays = name === null && (answer?.disks ?? []).some((disk) => disk.bay !== undefined);
+    const own = [...(bays ? [look] : []), useNew];
+    if (!(raidCode !== null && raid?.controllers?.length > 0)) return own;
     const volumes = raidCode.model.raidVolumes(raid);
-    return (answer?.disks ?? []).some((disk) => !volumes.has(disk.name)) ? [create, useNew] : [create];
+    return (answer?.disks ?? []).some((disk) => !volumes.has(disk.name)) ? [create, ...own] : [create, ...(bays ? [look] : [])];
   }
 
-  /** Draws the RAID cards, and the head when its pill or buttons have changed. A disk's page has no room for the cards: the list is the way to them. */
-  function drawRaid() {
-    if (raidCode === null) return;
-    raidCode.view.set(raid, { storage: answer, time: view.time, cards: name === null });
-    const pill = raidCode.view.pill(raid);
+  /** Draws the head again when its pill or buttons have changed. */
+  function drawButtons() {
+    const pill = raidCode?.view.pill(raid) ?? null;
     const buttons = headButtons();
     const key = JSON.stringify([pill, buttons.map((one) => one.textContent)]);
     if (key === lastHead) return;
     lastHead = key;
     drawHead(pill, buttons);
+  }
+
+  /** Draws the RAID cards. A disk's page has no room for them: the list is the way to them. */
+  function drawRaid() {
+    raidCode?.view.set(raid, { storage: answer, time: view.time, cards: name === null });
+    drawButtons();
   }
 
   /** Reads the code of the RAID cards the first time an answer lists a controller, and draws them when it is here. */
