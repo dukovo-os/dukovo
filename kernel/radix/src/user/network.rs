@@ -15,16 +15,19 @@
 
 use radix_abi::errors::{File, Kernel};
 use radix_abi::network::{
-    self as abi, AddLinkArgs, AddLinkResults, AddressFamily, ConfigureArgs, ConfigureIpv6Args,
-    InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind, MakeSegmentArgs,
-    MakeSpaceArgs, OpenCaptureArgs, OpenSegmentArgs, OpenTunnelArgs, PortsArgs, PortsResults,
-    RemoveLinkArgs, RestrictArgs, SegmentFlags, SegmentKind, SegmentOptions, SetMasterArgs,
+    self as abi, ANNOUNCE_MOST, AddLinkArgs, AddLinkResults, AddressFamily, AnnounceArgs,
+    BLINK_MOST, BlinkArgs, BondSettings, ConfigureArgs, ConfigureIpv6Args, InterfaceAddress,
+    InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind, MakeSegmentArgs, MakeSpaceArgs,
+    OpenCaptureArgs, OpenSegmentArgs, OpenTunnelArgs, PortsArgs, PortsResults, RemoveLinkArgs,
+    RestrictArgs, SegmentFlags, SegmentKind, SegmentOptions, SetBondArgs, SetMasterArgs,
     SetMtuArgs, SocketArgs, SocketType,
 };
 use radix_abi::startup;
 use radix_cap::{Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_klog::warn;
+use radix_mm::{Flags, HEAP};
+use radix_net::bond::{Hash, Mode, Settings};
 use radix_net::ports::Ranges;
 use radix_net::{Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr, ipv6};
 
@@ -36,8 +39,7 @@ use crate::Arch;
 use crate::caps;
 use crate::fs::{capture, inet, tunnel};
 use crate::net::links::{self, LinkError, Role};
-use crate::net::space;
-use crate::net::{self, ConfigureError};
+use crate::net::{self, ConfigureError, lldp, space};
 
 /// What a network space `user` makes may use of the machine: the rights
 /// of `first`, the network capability it is made through, and of every
@@ -147,6 +149,7 @@ pub fn method(
             let role = match a.kind {
                 LinkKind::Bridge => Role::Bridge,
                 LinkKind::Tunnel => Role::Tunnel,
+                LinkKind::Bond => Role::Bond,
                 LinkKind::Vlan => {
                     let parent = number_of(a.parent)?;
                     let id = u16::try_from(a.vlan).map_err(|_| error(Kernel::InvalidArgument))?;
@@ -174,6 +177,29 @@ pub fn method(
             cap.check(ObjectKind::Network, Rights::CONTROL).map_err(cap_error)?;
             let mtu = (a.mtu != 0).then_some(a.mtu);
             links::set_mtu(number_of(a.interface)?, mtu).map_err(link_error)?;
+            answer(label, 0, [0; 8])
+        }
+        abi::SET_BOND => {
+            let a = SetBondArgs::decode(args)?;
+            cap.check(ObjectKind::Network, Rights::CONTROL).map_err(cap_error)?;
+            let settings = bond_settings(a.settings.address, a.settings.len)?;
+            links::set_bond(number_of(a.interface)?, settings).map_err(link_error)?;
+            answer(label, 0, [0; 8])
+        }
+        abi::ANNOUNCE => {
+            let a = AnnounceArgs::decode(args)?;
+            cap.check(ObjectKind::Network, Rights::CONTROL).map_err(cap_error)?;
+            announce(number_of(a.interface)?, a.data.address, a.data.len)?;
+            answer(label, 0, [0; 8])
+        }
+        abi::BLINK => {
+            let a = BlinkArgs::decode(args)?;
+            cap.check(ObjectKind::Network, Rights::CONTROL).map_err(cap_error)?;
+            let interface = net::by_index(a.interface).ok_or(File::NoDevice.status(0))?;
+            if a.seconds > BLINK_MOST {
+                return Err(error(Kernel::OutOfRange));
+            }
+            interface.blink(a.seconds).map_err(|_| error(Kernel::NotSupported))?;
             answer(label, 0, [0; 8])
         }
         abi::REMOVE_LINK => {
@@ -279,6 +305,33 @@ fn put_segment(user: &UserRef, segment: space::SegmentRef, to: u32) -> Result<()
     Ok(())
 }
 
+/// What the BondSettings of `len` bytes at the caller's `address` say:
+/// invalid_argument for a mode or hash there is not, no_device for a primary
+/// port that is no interface.
+fn bond_settings(address: u64, len: u64) -> Result<Settings> {
+    let invalid = error(Kernel::InvalidArgument);
+    let mut bytes = [0; BondSettings::SIZE];
+    if len != bytes.len() as u64 {
+        return Err(invalid);
+    }
+    copy_in(&mut bytes, address, len)?;
+    let word =
+        |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let named = |at: usize| usize::try_from(word(at)).ok();
+    let mode = named(BondSettings::OFFSET_MODE).and_then(|mode| Mode::ALL.get(mode));
+    let hash = named(BondSettings::OFFSET_HASH).and_then(|hash| Hash::ALL.get(hash));
+    let fast = match word(BondSettings::OFFSET_FAST) {
+        0 => false,
+        1 => true,
+        _ => return Err(invalid),
+    };
+    let primary = match word(BondSettings::OFFSET_PRIMARY) {
+        0 => None,
+        index => Some(number_of(index)?),
+    };
+    Ok(Settings { mode: *mode.ok_or(invalid)?, hash: *hash.ok_or(invalid)?, fast, primary })
+}
+
 /// What a SegmentOptions asks for.
 struct SegmentAsk {
     kind: SegmentKind,
@@ -311,8 +364,10 @@ fn lan_made(asked: &SegmentAsk) -> Result<(space::LanMade, u32)> {
     let number = parent.number;
     let card = match links::role(number) {
         Some(Role::Tunnel) => return Err(error(Kernel::NotSupported)),
+        // A bond's ports are cards that take several.
+        Some(Role::Vlan { parent, .. }) if links::role(parent).is_some() => None,
         Some(Role::Vlan { parent, .. }) => Some(parent),
-        Some(Role::Bridge) => None,
+        Some(Role::Bridge | Role::Bond) => None,
         None => Some(number),
     };
     if parent.is_loopback() || links::master(number).is_some() {
@@ -503,6 +558,19 @@ fn prefix_v6_in(buffer: radix_abi::UserBuffer) -> Result<Option<Ipv6Cidr>> {
 /// (`ifindex`), if there is one.
 fn number_of(index: u32) -> Result<usize> {
     net::by_index(index).map(|interface| interface.number).ok_or(File::NoDevice.status(0))
+}
+
+/// Has card `number` say the caller's `len` bytes at `address`.
+fn announce(number: usize, address: u64, len: u64) -> Result<()> {
+    if len > ANNOUNCE_MOST {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let mut data = radix_mm::bytes::zeroed(len as usize, HEAP.with(Flags::MAY_SLEEP))
+        .map_err(|_| error(Kernel::NoMemory))?;
+    if len > 0 {
+        copy_in(&mut data, address, len)?;
+    }
+    lldp::announce(number, &data).map_err(link_error)
 }
 
 /// What `add_link`, `set_master` and `remove_link` fail with.

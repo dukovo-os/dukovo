@@ -71,12 +71,14 @@
 
 mod across;
 pub mod blocks;
+pub mod bond;
 pub mod bpf;
 pub mod filter;
 pub mod hush;
 pub mod ipv6;
 mod large;
 pub mod layer2;
+pub mod lldp;
 mod loopback;
 pub mod mtu;
 mod phy;
@@ -868,6 +870,19 @@ impl<L: Link> Stack<L> {
             self.ipv6.set_mac(mac);
             self.sync_ipv6();
         }
+    }
+
+    /// Sends `frame`, which is whole, on the link as it is, past the stack
+    /// and what is above it: what the machine says of a link itself. It is
+    /// counted, and captures see it. False if the link has no room for it.
+    pub fn send_frame(&mut self, frame: &[u8]) -> bool {
+        let sent = self.link.can_send() && self.link.send(frame);
+        if sent {
+            self.link.flush();
+            Tap::saw_whole(self.tap.as_ref(), frame, self.link.medium(), true);
+        }
+        self.counted.handed(sent, 1, frame.len());
+        sent
     }
 
     /// What the interface has sent and received since it started.

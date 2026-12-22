@@ -243,6 +243,8 @@ impl Registers for Card {
                 state.regs[SWSM / 4] |= 1;
                 value
             }
+            // The counters start again when they are read.
+            0x3fa0..0x4100 => core::mem::take(&mut state.regs[offset / 4]),
             _ => state.regs[offset / 4],
         };
         u64::from(value)

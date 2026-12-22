@@ -330,6 +330,12 @@ impl Lanes {
         self.sides.len()
     }
 
+    /// How many frames each took, and how many it dropped.
+    pub fn counts(&self) -> impl Iterator<Item = (u64, u64)> {
+        let count = |count: &AtomicU64| count.load(Ordering::Relaxed);
+        self.sides.iter().map(move |side| (count(&side.frames), count(&side.dropped)))
+    }
+
     /// How many received frames the lanes dropped.
     pub fn dropped(&self) -> u64 {
         self.sides.iter().map(|side| side.dropped.load(Ordering::Relaxed)).sum()

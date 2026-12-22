@@ -584,6 +584,10 @@ impl Nic for Card {
         self.rings.dropped()
     }
 
+    fn fastest(&self) -> u32 {
+        if self.chip.needs(needs::FAST) { 100 } else { 1_000 }
+    }
+
     fn stop(&mut self) {
         if !self.stopped {
             self.stopped = true;

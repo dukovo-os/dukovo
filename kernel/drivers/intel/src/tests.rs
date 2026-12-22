@@ -9,6 +9,7 @@ mod em;
 mod igb;
 mod igc;
 mod ixgbe;
+mod jack;
 mod lanes;
 mod pch;
 mod wire;

@@ -22,6 +22,11 @@ pub mod reg {
     pub const IMS: usize = 0x00d0;
     pub const IMC: usize = 0x00d8;
     pub const RCTL: usize = 0x0100;
+    pub const LEDCTL: usize = 0x0e00;
+    /// The frames whose check sequence was wrong, and those that the card
+    /// had no room for, since each was last read.
+    pub const CRCERRS: usize = 0x4000;
+    pub const MPC: usize = 0x4010;
     pub const TCTL: usize = 0x0400;
     pub const MTA: usize = 0x5200;
     pub const RAL0: usize = 0x5400;

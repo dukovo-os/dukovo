@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The jacks of the machine's cards (ADR 0678): the module in a cage, which
+//! is read when somebody asks, and the lights, which blink for a while so
+//! that a person at the rack finds the port.
+//!
+//! A jack has a lock of its own, which nothing that sends or receives takes:
+//! a module takes tens of milliseconds to read.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use radix_klog::info;
+use radix_mm::{Kmalloc, bytes};
+use radix_nic::{Error, Light, MODULE, read_module};
+use radix_sync::Mutex;
+
+use super::{Interface, delay, kmalloc};
+use crate::sched;
+
+/// How long the lights are on, and then off, as they blink.
+const HALF_NS: u64 = 250_000_000;
+
+/// A card's jack.
+pub struct Jack {
+    driver: Mutex<Box<dyn radix_nic::Jack, Kmalloc>>,
+    /// Whether modules go in it.
+    is_cage: bool,
+    /// Until when its lights blink: 0 if they do not.
+    until: AtomicU64,
+    /// When they change next.
+    next: AtomicU64,
+}
+
+impl Jack {
+    /// The jack of a card, by its driver's `jack`: `None` without the memory
+    /// for it.
+    pub fn new(jack: impl radix_nic::Jack + 'static) -> Option<Jack> {
+        let is_cage = jack.is_cage();
+        let driver: Box<dyn radix_nic::Jack, Kmalloc> = Box::try_new_in(jack, kmalloc()).ok()?;
+        let (until, next) = (AtomicU64::new(0), AtomicU64::new(0));
+        Some(Jack { driver: Mutex::new(driver), is_cage, until, next })
+    }
+
+    /// Whether modules go in it, which [`Jack::module`] reads.
+    pub fn is_cage(&self) -> bool {
+        self.is_cage
+    }
+
+    /// What the module in it says of itself, as [`read_module`] has it:
+    /// empty if there is none.
+    ///
+    /// # Errors
+    ///
+    /// As the driver says, or NoMemory.
+    pub fn module(&self) -> Result<Vec<u8, Kmalloc>, Error> {
+        let mut memory = [0; MODULE];
+        let len = read_module(&mut **self.driver.lock(), &mut memory, &mut |us| delay(us))?;
+        let mut module = Vec::new_in(kmalloc());
+        bytes::extend(&mut module, &memory[..len]).map_err(|_| Error::NoMemory)?;
+        Ok(module)
+    }
+}
+
+impl Interface {
+    /// Has the lights of its card blink for `seconds`, or no longer for 0.
+    ///
+    /// # Errors
+    ///
+    /// Unsupported if they cannot be told to.
+    pub fn blink(&self, seconds: u32) -> Result<(), Error> {
+        let jack = self.jack.get().ok_or(Error::Unsupported("its lights"))?;
+        jack.driver.lock().light(if seconds > 0 { Light::On } else { Light::Usual })?;
+        let now = sched::now_ns();
+        jack.next.store(now + HALF_NS, Ordering::Relaxed);
+        let until = if seconds > 0 { now + u64::from(seconds) * 1_000_000_000 } else { 0 };
+        if jack.until.swap(until, Ordering::Relaxed) == 0 && until > 0 {
+            info!("Net: the lights of {} blink", self.name);
+        }
+        Ok(())
+    }
+
+    /// Changes the lights of its card if they blink and it is time: for its
+    /// thread, at each turn, which holds no lock.
+    pub(super) fn light(&self) {
+        let Some(jack) = self.jack.get() else { return };
+        let (until, next) = (jack.until.load(Ordering::Relaxed), jack.next.load(Ordering::Relaxed));
+        let now = sched::now_ns();
+        if until == 0 || now < next {
+            return;
+        }
+        let light = if now >= until {
+            Light::Usual
+        } else if ((until - now) / HALF_NS).is_multiple_of(2) {
+            Light::On
+        } else {
+            Light::Off
+        };
+        let mut driver = jack.driver.lock();
+        // Unless it was told of another time meanwhile.
+        if jack.until.load(Ordering::Relaxed) == until {
+            let _ = driver.light(light);
+            jack.next.store(now + HALF_NS, Ordering::Relaxed);
+            if light == Light::Usual {
+                jack.until.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+}

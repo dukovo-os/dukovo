@@ -50,7 +50,7 @@ use radix_net::{IpAddress, Ipv4Address, Ipv6Address, Longer, Note, Taken};
 use super::{
     ANY, LinkError, MAX_INTERFACES, QUEUE_BYTES, Queue, Role, STATE, State, kmalloc, queue,
 };
-use crate::net::Interface;
+use crate::net::{Card, Interface};
 use crate::sched::{self, ThreadRef};
 
 /// How a LAN segment's ports reach one another, the machine and the
@@ -259,17 +259,23 @@ impl State {
     /// be set again, and its thread to be woken.
     pub(super) fn filters_changed(&mut self, number: usize) {
         let card = self.card_of(number);
-        // A bridge takes every frame its ports' cards do.
-        if self.roles[card].is_some() {
-            return;
-        }
-        FILTERS.fetch_or(1 << card, Ordering::Relaxed);
-        super::GIVEN.fetch_or(1 << card, Ordering::Relaxed);
+        let cards = match self.roles[card] {
+            None => 1 << card,
+            // Each of a bond's ports takes what the bond is to.
+            Some(Role::Bond) => (0..MAX_INTERFACES)
+                .filter(|port| self.master[*port] == Some(card))
+                .fold(0, |all, port| all | 1 << port),
+            // A bridge takes every frame its ports' cards do.
+            Some(_) => 0,
+        };
+        FILTERS.fetch_or(cards, Ordering::Relaxed);
+        super::GIVEN.fetch_or(cards, Ordering::Relaxed);
     }
 
-    /// Whether the card numbered `card`, or a VLAN on it, is a bridge's
-    /// port.
+    /// Whether the card numbered `card`, the bond it is in, or a VLAN on
+    /// it, is a bridge's port.
     fn bridged(&self, card: usize) -> bool {
+        let card = self.bond_of(card).unwrap_or(card);
         self.master[card].is_some()
             || (0..MAX_INTERFACES).any(|vlan| {
                 self.master[vlan].is_some()
@@ -763,6 +769,54 @@ pub fn announce(id: PortId) {
     super::wake_given();
 }
 
+/// Announces the addresses of every port on the interfaces `parents`, a bit
+/// each, as [`announce`] does.
+pub(super) fn announce_on(parents: u32) {
+    for slot in 0.. {
+        let id = match STATE.lock().ports.get(slot) {
+            Some(Some(port)) if parents & (1 << port.parent) != 0 => {
+                // Below PORTS_MAX, which a u16 holds.
+                PortId { slot: slot as u16, serial: port.serial }
+            }
+            Some(_) => continue,
+            None => return,
+        };
+        announce(id);
+    }
+}
+
+/// The interfaces `parents`, a bit each, have the MAC address `mac` now, and
+/// so have the ipvlan ports on them.
+pub(super) fn rename_ports(parents: u32, mac: [u8; 6]) {
+    for slot in 0.. {
+        let stack = {
+            let mut state = STATE.lock();
+            let State { demux, ports, .. } = &mut *state;
+            let port = match ports.get_mut(slot) {
+                Some(Some(port)) if parents & (1 << port.parent) != 0 => port,
+                Some(_) => continue,
+                None => return,
+            };
+            port.parent_mac = mac;
+            if let Some(demux) = &mut demux[port.parent] {
+                demux.parent_mac = mac;
+            }
+            if port.mode.is_macvlan() {
+                continue;
+            }
+            port.mac = mac;
+            port.stack.upgrade()
+        };
+        if let Some(interface) = stack {
+            let mut stack = interface.stack.lock();
+            if let Card::Lan(link) = stack.link() {
+                link.mac = mac;
+            }
+            stack.set_mac(mac);
+        }
+    }
+}
+
 /// Wakes the threads of the ports given frames since the last call.
 pub(super) fn wake_ports() {
     // Looked at first: every interface's thread calls this after each
@@ -783,7 +837,7 @@ pub(super) fn wake_ports() {
 pub enum Wanted {
     /// Those alone.
     Own,
-    /// Those of these MAC addresses, its macvlan ports'.
+    /// Those of these MAC addresses, its macvlan ports' and its bond's.
     Extra(Vec<[u8; 6], Kmalloc>),
     /// Every frame: it is a bridge's port.
     All,
@@ -791,8 +845,8 @@ pub enum Wanted {
 
 /// What the card numbered `number` is to take, if that changed since it
 /// was last asked: the MAC addresses of the macvlan ports on it and on its
-/// VLANs, or every frame if it or a VLAN on it is a bridge's port. For its
-/// thread, which tells the card with no lock of the links held.
+/// VLANs, and its bond's; or every frame if one of those is a bridge's
+/// port. For its thread, which tells the card with no lock of the links held.
 pub fn filters_due(number: usize) -> Option<Wanted> {
     let bit = 1u32.checked_shl(u32::try_from(number).ok()?)?;
     // Looked at first, as every card's thread asks at each poll, and a
@@ -810,7 +864,7 @@ pub fn filters_due(number: usize) -> Option<Wanted> {
             if state.bridged(number) {
                 return Some(Wanted::All);
             }
-            state.macvlan_ports_on(number).count()
+            state.addresses_on(number).count()
         };
         let mut macs = Vec::new_in(kmalloc());
         if macs.try_reserve_exact(count).is_err() {
@@ -820,11 +874,11 @@ pub fn filters_due(number: usize) -> Option<Wanted> {
             return None;
         }
         let state = STATE.lock();
-        if state.macvlan_ports_on(number).count() > count {
+        if state.addresses_on(number).count() > count {
             // A port came meanwhile: room is made again.
             continue;
         }
-        for mac in state.macvlan_ports_on(number) {
+        for mac in state.addresses_on(number) {
             let _ = macs.push_within_capacity(mac);
         }
         drop(state);
@@ -833,13 +887,14 @@ pub fn filters_due(number: usize) -> Option<Wanted> {
 }
 
 impl State {
-    /// The MAC addresses of the macvlan ports whose card is `number`'s.
-    fn macvlan_ports_on(&self, number: usize) -> impl Iterator<Item = [u8; 6]> + '_ {
-        self.ports
-            .iter()
-            .flatten()
-            .filter(move |port| port.mode.is_macvlan() && self.card_of(port.parent) == number)
-            .map(|port| port.mac)
+    /// The MAC addresses that card `number` is to take frames for besides
+    /// its own: those of the macvlan ports on it or on its bond, and the
+    /// bond's.
+    fn addresses_on(&self, number: usize) -> impl Iterator<Item = [u8; 6]> + '_ {
+        let top = self.bond_of(number).unwrap_or(number);
+        let is_on = move |port: &&Port| port.mode.is_macvlan() && self.card_of(port.parent) == top;
+        let ports = self.ports.iter().flatten().filter(is_on).map(|port| port.mac);
+        ports.chain(self.bond_address(number))
     }
 
     /// Whether interface `number` has LAN ports: in the table, where a

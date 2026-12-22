@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Bridges and VLANs (ADR 0333): interfaces whose frames go through other
-//! interfaces' links, as Linux's `bridge` and `vlan` links do.
+//! Bridges, VLANs (ADR 0333) and bonds (ADR 0677): interfaces whose frames
+//! go through other interfaces' links, as Linux's `bridge`, `vlan` and
+//! `bond` links do.
 //!
 //! A VLAN interface, `net0.7`, is on a parent's link: what it sends goes
 //! out of its parent tagged for its VLAN, and the frames its parent
@@ -13,7 +14,8 @@
 //! the bridge or for every machine; what the bridge's stack sends goes out
 //! of the port its destination was heard on, or of every port. A port
 //! has no addresses of its own while it is one, as on Linux; the bridge
-//! takes the first port's MAC address, as Linux's takes its lowest.
+//! takes the first port's MAC address, as Linux's takes its lowest. A bond
+//! uses several cards as one, its ports ([`mod@bond`]).
 //!
 //! Each interface's frames pass through [`hooks`] (radix-net's
 //! [`Hooks`]): its link's frames for the interfaces above it are taken
@@ -24,7 +26,7 @@
 //! frame is woken once the poll that gave it has let go of its stack
 //! ([`wake_given`]).
 //!
-//! A bridge or VLAN is made from a program, through the network
+//! A bridge, bond or VLAN is made from a program, through the network
 //! capability's control right ([`add`], radix-network(2)'s `add_link`),
 //! and its stack on a thread of its own with a stack large enough to make
 //! one on. One taken away (`remove_link`) is gone from every listing and
@@ -40,9 +42,14 @@
 //! each interface takes, no longer than those beneath it, is [`mod@mtu`]
 //! (ADR 0676).
 
+mod bond;
 mod lan;
 mod mtu;
 
+pub use bond::{
+    Standing as BondStanding, bond_port, set_bond, standing as bond_standing, tend,
+    wire as bond_wire,
+};
 pub use lan::{
     Lan, LanMode, PortId, Wanted, add_port, announce, attach_port, filters_due, log_filter,
     port_stack, remove_port, set_port_addresses,
@@ -61,7 +68,7 @@ use radix_net::queue::{Packet, Place};
 use radix_net::{Hooks, Note, Taken};
 use radix_sync::Mutex;
 
-use super::{Card, MAX_INTERFACES, kmalloc, numbered};
+use super::{MAX_INTERFACES, kmalloc, numbered};
 use crate::sched::{self, Options, Policy, wait};
 
 /// The packets each queue holds at most.
@@ -80,6 +87,8 @@ pub enum Role {
     Vlan { parent: usize, id: u16 },
     /// A tunnel, whose packets a program carries (ADR 0339).
     Tunnel,
+    /// A bond, which cards join (ADR 0677).
+    Bond,
 }
 
 /// The link of a bridge or VLAN interface: frames from its queue, and to
@@ -110,6 +119,7 @@ impl Virtual {
                     .is_some_and(|packet| state.give_out(parent, &packet))
             }
             Some(Role::Bridge) => state.bridge_out(self.number, frame, note, None, now),
+            Some(Role::Bond) => state.bond_out(self.number, frame, note, now),
             Some(Role::Tunnel) | None => false,
         }
     }
@@ -130,7 +140,7 @@ type Table = Fdb<Vec<Option<Heard>, Kmalloc>>;
 /// The bridges and VLANs, their queues and what the bridges heard.
 struct State {
     roles: [Option<Role>; MAX_INTERFACES],
-    /// The bridge each interface is a port of.
+    /// The bridge or bond each interface is a port of.
     master: [Option<usize>; MAX_INTERFACES],
     /// Each bridge's and VLAN's own address.
     macs: [[u8; 6]; MAX_INTERFACES],
@@ -140,6 +150,7 @@ struct State {
     /// above it.
     out: [Option<Queue>; MAX_INTERFACES],
     fdb: [Option<Table>; MAX_INTERFACES],
+    bonds: [Option<bond::Kept>; MAX_INTERFACES],
     /// Frames lost because the interface's queue was full.
     lost: [u64; MAX_INTERFACES],
     /// The LAN ports of every interface, by slot, grown with no lock held.
@@ -162,6 +173,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     up: [const { None }; MAX_INTERFACES],
     out: [const { None }; MAX_INTERFACES],
     fdb: [const { None }; MAX_INTERFACES],
+    bonds: [const { None }; MAX_INTERFACES],
     lost: [0; MAX_INTERFACES],
     ports: Vec::new_in(HEAP.with(Flags::MAY_SLEEP)),
     demux: [const { None }; MAX_INTERFACES],
@@ -245,6 +257,69 @@ impl State {
         }
         went
     }
+
+    /// The interfaces of `from`, a bit each, and those above them whose
+    /// frames go through them and for which `f` holds.
+    fn above(&self, from: u32, f: impl Fn(usize) -> bool) -> u32 {
+        let mut all = from;
+        loop {
+            let on = |number: Option<usize>| number.is_some_and(|number| all & (1 << number) != 0);
+            let is_next = |at: &usize| {
+                let parent = match self.roles[*at] {
+                    Some(Role::Vlan { parent, .. }) => Some(parent),
+                    _ => None,
+                };
+                let is_masters = (0..MAX_INTERFACES)
+                    .any(|port| self.master[port] == Some(*at) && on(Some(port)));
+                !on(Some(*at)) && (on(parent) || is_masters) && f(*at)
+            };
+            match (0..MAX_INTERFACES).find(is_next) {
+                Some(at) => all |= 1 << at,
+                None => return all,
+            }
+        }
+    }
+
+    /// Whether a VLAN is on interface `number`.
+    fn has_vlans(&self, number: usize) -> bool {
+        let on_it = |role: &Option<Role>| matches!(role, Some(Role::Vlan { parent, .. }) if *parent == number);
+        self.roles.iter().any(on_it)
+    }
+
+    /// Takes `port` out of the bridge or bond `master`: whether that is a
+    /// bond which is on another port now ([`bond::moved`]).
+    fn leave(&mut self, port: usize, master: usize) -> bool {
+        self.master[port] = None;
+        // Its own address's frames alone again.
+        self.filters_changed(port);
+        if let Some(fdb) = self.fdb[master].as_mut() {
+            fdb.forget(port);
+        }
+        self.bond_leave(master, port)
+    }
+}
+
+/// Gives interface `number`, which has no card of its own, the MAC address
+/// `mac`, and with it those above it that had the same as it.
+fn rename(number: usize, mac: [u8; 6]) {
+    let renamed = {
+        let mut state = STATE.lock();
+        let was = state.macs[number];
+        if was == mac {
+            return;
+        }
+        let renamed = state.above(1 << number, |at| state.macs[at] == was);
+        for at in (0..MAX_INTERFACES).filter(|at| renamed & (1 << at) != 0) {
+            state.macs[at] = mac;
+        }
+        renamed
+    };
+    for at in (0..MAX_INTERFACES).filter(|at| renamed & (1 << at) != 0) {
+        if let Some(interface) = numbered(at) {
+            bond::readdress(interface, mac);
+        }
+    }
+    lan::rename_ports(renamed, mac);
 }
 
 /// What interface `number`'s frames pass through.
@@ -262,11 +337,19 @@ pub fn hooks(number: usize) -> Hooks {
 /// Takes `frame`, which interface `number`'s link received, if it is for
 /// a VLAN on it or one of its LAN ports alone, or it is a bridge's port.
 fn sift(number: usize, frame: &[u8], note: Note) -> bool {
+    // What the card is plugged into says of itself is the card's alone.
+    if super::lldp::hear(number, frame) {
+        return true;
+    }
     if !ANY.load(Ordering::Relaxed) {
         return false;
     }
     let now = sched::now_ns();
     let mut state = STATE.lock();
+    if let Some(bond) = state.bond_of(number) {
+        state.bond_in(bond, number, frame, note, now);
+        return true;
+    }
     if let Some(id) = layer2::vlan_of(frame) {
         let vlan =
             state.roles.iter().position(|role| *role == Some(Role::Vlan { parent: number, id }));
@@ -323,16 +406,16 @@ pub fn role(number: usize) -> Option<Role> {
     STATE.lock().roles.get(number).copied().flatten()
 }
 
-/// The bridge interface `number` is a port of, if one.
+/// The bridge or bond interface `number` is a port of, if one.
 pub fn master(number: usize) -> Option<usize> {
     STATE.lock().master.get(number).copied().flatten()
 }
 
-/// The ports of bridge `bridge`, by number, a bit each.
-pub fn ports(bridge: usize) -> u32 {
+/// The ports of the bridge or bond `master`, by number, a bit each.
+pub fn ports(master: usize) -> u32 {
     let state = STATE.lock();
     (0..MAX_INTERFACES)
-        .filter(|&port| state.master[port] == Some(bridge))
+        .filter(|&port| state.master[port] == Some(master))
         .fold(0, |all, port| all | 1 << port)
 }
 
@@ -356,20 +439,20 @@ pub enum LinkError {
     /// The name is empty, too long, or not one an interface can have.
     Name,
     /// An interface has the name, or the parent has a VLAN with the
-    /// number; the interface has LAN ports, or another port the MAC
-    /// address.
+    /// number; the interface has LAN ports, or VLANs that a bond's port
+    /// cannot have, or another port the MAC address.
     Taken,
     /// There is no such interface, or it is not one that can be a parent
     /// or a port or a bridge.
     NoDevice,
     /// The VLAN number is not 1 to 4094.
     Vlan,
-    /// It cannot be done: a bridge in a bridge, `lo`, or taking a card
-    /// away.
+    /// It cannot be done: a bridge in a bridge, a bond of anything but
+    /// cards, `lo`, or taking a card away.
     NotSupported,
     /// The MTU is not one that the interface can have.
     Mtu,
-    /// No room for another interface.
+    /// No room for another interface, or another port of a bond.
     NoRoom,
     /// No memory for its stack or queues.
     NoMemory,
@@ -443,7 +526,12 @@ fn free(role: Role, name: &str) -> Result<(), LinkError> {
         if !(layer2::VLAN_FIRST..=layer2::VLAN_LAST).contains(&id) {
             return Err(LinkError::Vlan);
         }
-        if STATE.lock().roles.contains(&Some(role)) {
+        let state = STATE.lock();
+        // A bond's port hands every frame to the bond.
+        if state.bond_of(parent).is_some() {
+            return Err(LinkError::NotSupported);
+        }
+        if state.roles.contains(&Some(role)) {
             return Err(LinkError::Taken);
         }
     }
@@ -490,7 +578,7 @@ fn make_link(asked: &Asked) -> Result<usize, LinkError> {
     let (mac, parent_out) = match asked.role {
         // A tunnel has neither a MAC address nor frames.
         Role::Tunnel => return make_tunnel(&asked.name),
-        Role::Bridge => (super::fallback_mac(), None),
+        Role::Bridge | Role::Bond => (super::fallback_mac(), None),
         Role::Vlan { parent, .. } => {
             let parent_mac = numbered(parent)
                 .and_then(|interface| interface.stack.lock().mac())
@@ -511,7 +599,11 @@ fn make_link(asked: &Asked) -> Result<usize, LinkError> {
             while entries.len() < FDB_ENTRIES && entries.push_within_capacity(None).is_ok() {}
             Some(Fdb::new(entries))
         }
-        Role::Vlan { .. } | Role::Tunnel => None,
+        Role::Vlan { .. } | Role::Tunnel | Role::Bond => None,
+    };
+    let bond = match asked.role {
+        Role::Bond => Some(bond::kept(mac).ok_or(LinkError::NoMemory)?),
+        _ => None,
     };
     let interface = super::add_virtual(&asked.name, mac).map_err(|_| LinkError::NoRoom)?;
     let number = interface.number;
@@ -521,6 +613,7 @@ fn make_link(asked: &Asked) -> Result<usize, LinkError> {
         state.macs[number] = mac;
         state.up[number] = Some(up);
         state.fdb[number] = fdb;
+        state.set_bond(number, bond);
         if let Role::Vlan { parent, .. } = asked.role
             && state.out[parent].is_none()
         {
@@ -531,6 +624,7 @@ fn make_link(asked: &Asked) -> Result<usize, LinkError> {
     settle_mtus();
     match asked.role {
         Role::Bridge => info!("Net: {} is a bridge", interface.name),
+        Role::Bond => info!("Net: {} is a bond", interface.name),
         Role::Vlan { parent, id } => info!(
             "Net: {} is VLAN {id} on {}",
             interface.name,
@@ -560,23 +654,31 @@ fn make_tunnel(name: &TextBuf<16>) -> Result<usize, LinkError> {
     Ok(number)
 }
 
-/// Makes the interface numbered `port` a port of bridge `bridge`, or of
-/// none for `None`.
+/// Makes the interface numbered `port` a port of the bridge or bond
+/// `master`, or of none for `None`.
 ///
 /// # Errors
 ///
 /// As [`LinkError`] says.
-pub fn set_master(port: usize, bridge: Option<usize>) -> Result<(), LinkError> {
+pub fn set_master(port: usize, master: Option<usize>) -> Result<(), LinkError> {
     let interface =
         numbered(port).filter(|interface| !interface.gone()).ok_or(LinkError::NoDevice)?;
-    // A tunnel has no Ethernet frames for a bridge.
-    if interface.is_loopback() || matches!(role(port), Some(Role::Bridge | Role::Tunnel)) {
+    let role_of = |master| self::role(master);
+    let is_bond = master.and_then(role_of) == Some(Role::Bond);
+    // A tunnel has no Ethernet frames for a bridge, and a bond is of cards
+    // that take the frames for its address too.
+    let can = match role(port) {
+        None => !interface.is_loopback() && (!is_bond || interface.takes_addresses()),
+        Some(Role::Vlan { .. } | Role::Bond) => !is_bond,
+        Some(Role::Bridge | Role::Tunnel) => false,
+    };
+    if !can {
         return Err(LinkError::NotSupported);
     }
-    let queue = match bridge {
-        Some(bridge) => {
-            let found = numbered(bridge).filter(|bridge| !bridge.gone());
-            if found.is_none() || role(bridge) != Some(Role::Bridge) {
+    let queue = match master {
+        Some(master) => {
+            let found = numbered(master).filter(|master| !master.gone());
+            if found.is_none() || !matches!(role(master), Some(Role::Bridge | Role::Bond)) {
                 return Err(LinkError::NoDevice);
             }
             if STATE.lock().out[port].is_none() {
@@ -587,68 +689,63 @@ pub fn set_master(port: usize, bridge: Option<usize>) -> Result<(), LinkError> {
         }
         None => None,
     };
-    let mac = interface.stack.lock().mac();
-    let (was, first) = {
+    let mac = interface.stack.lock().mac().map_or([0; 6], |mac| mac.0);
+    let (was, was_moved, is_first) = {
         let mut state = STATE.lock();
-        // A bridge's port hands every frame to the bridge: its LAN ports
-        // would hear nothing.
-        if bridge.is_some() && state.has_ports(port) {
+        let was = state.master[port];
+        if was == master {
+            return Ok(());
+        }
+        // A port hands every frame to its bridge or bond: its LAN ports
+        // would hear nothing, nor would VLANs on a bond's.
+        if master.is_some() && (state.has_ports(port) || (is_bond && state.has_vlans(port))) {
             return Err(LinkError::Taken);
         }
         if state.out[port].is_none() {
             state.out[port] = queue;
         }
-        let was = core::mem::replace(&mut state.master[port], bridge);
-        // A card that is a bridge's port takes every frame, as Linux puts
-        // it in promiscuous mode, and its own address's alone once it is
-        // none's.
-        if was != bridge {
-            state.filters_changed(port);
-        }
-        if let Some(was) = was
-            && let Some(fdb) = state.fdb[was].as_mut()
+        if let Some(bond) = master.filter(|_| is_bond)
+            && !state.bond_join(bond, port, mac)
         {
-            fdb.forget(port);
+            return Err(LinkError::NoRoom);
         }
-        let first = bridge.filter(|&bridge| {
-            (0..MAX_INTERFACES).filter(|&other| state.master[other] == Some(bridge)).count() == 1
-        });
-        if let (Some(bridge), Some(mac)) = (first, mac) {
-            state.macs[bridge] = mac.0;
-        }
-        (was, first)
+        let was_moved = was.is_some_and(|was| state.leave(port, was));
+        state.master[port] = master;
+        // A card that is a bridge's port takes every frame, as Linux puts
+        // it in promiscuous mode, and one that is a bond's those for the
+        // bond too.
+        state.filters_changed(port);
+        let ports = state.master.iter().filter(|other| other.is_some() && **other == master);
+        (was, was_moved, ports.count() == 1)
     };
-    // A port has no addresses: they are the bridge's.
-    if bridge.is_some() {
+    // A port has no addresses: they are the bridge's, or the bond's.
+    if master.is_some() {
         let mut stack = interface.stack.lock();
         stack.configure(&[], None);
         stack.configure_ipv6(None, &[], None);
     }
-    // The bridge takes its first port's address.
-    if let (Some(bridge), Some(mac)) = (first, mac)
-        && let Some(bridge) = numbered(bridge)
-    {
-        let mut stack = bridge.stack.lock();
-        if let Card::Virtual(link) = stack.link() {
-            link.mac = mac.0;
-        }
-        stack.set_mac(mac.0);
-    }
-    match (was, bridge) {
-        (_, Some(bridge)) => info!(
-            "Net: {} is a port of {}",
-            interface.name,
-            numbered(bridge).map_or("?", |bridge| bridge.name.as_str())
-        ),
-        (Some(_), None) => info!("Net: {} is a port of no bridge", interface.name),
+    let name = |number| numbered(number).map_or("?", |interface| interface.name.as_str());
+    match (was, master) {
+        (_, Some(master)) => info!("Net: {} is a port of {}", interface.name, name(master)),
+        (Some(was), None) => info!("Net: {} is no port of {} now", interface.name, name(was)),
         (None, None) => {}
     }
+    if let Some(was) = was.filter(|_| was_moved) {
+        bond::moved(was);
+    }
+    match master {
+        Some(master) if is_bond => bond::moved(master),
+        // The bridge takes its first port's address.
+        Some(master) if is_first => rename(master, mac),
+        _ => {}
+    }
     settle_mtus();
+    wake_given();
     super::changed();
     Ok(())
 }
 
-/// Takes the bridge, VLAN or tunnel numbered `number` away: its ports
+/// Takes the bridge, bond, VLAN or tunnel numbered `number` away: its ports
 /// leave it, and so do the VLANs on it; a tunnel's program reads and
 /// writes no more packets.
 ///
@@ -695,21 +792,21 @@ pub fn remove(number: usize) -> Result<(), LinkError> {
     }
     {
         let mut state = STATE.lock();
-        for master in &mut state.master {
-            if *master == Some(number) {
-                *master = None;
+        for port in 0..MAX_INTERFACES {
+            if state.master[port] == Some(number) {
+                state.leave(port, number);
             }
         }
+        if let Some(master) = state.master[number] {
+            state.leave(number, master);
+        }
         state.roles[number] = None;
+        state.set_bond(number, None);
         state.own_mtu[number] = None;
         state.up[number] = None;
         state.fdb[number] = None;
-        if let Some(master) = state.master[number].take()
-            && let Some(fdb) = state.fdb[master].as_mut()
-        {
-            fdb.forget(number);
-        }
     }
+    wake_given();
     {
         let mut stack = interface.stack.lock();
         stack.configure(&[], None);

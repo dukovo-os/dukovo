@@ -43,6 +43,7 @@ pub mod em;
 pub mod igb;
 pub mod igc;
 pub mod ixgbe;
+mod jack;
 mod lanes;
 pub mod pch;
 mod rings;
@@ -51,9 +52,10 @@ mod shared;
 use radix_hw::{Dma, Mmio};
 pub use radix_nic::Interrupt;
 use radix_nic::{
-    Error, Filtered, Info, Link, MAX_FRAME, Nic, Offloads, Receive, Spread, Taken, Work,
+    Error, Errors, Filtered, Info, Link, MAX_FRAME, Nic, Offloads, Receive, Spread, Taken, Work,
 };
 
+pub use crate::jack::Jack;
 pub use crate::lanes::Lane;
 use crate::rings::{Receiver, Transmitter};
 
@@ -179,6 +181,14 @@ struct Ops {
     /// counted and the check sequence not: only on cards that have jumbo
     /// frames.
     set_longest: Option<fn(&Mmio, usize)>,
+    /// Where LEDCTL is, which says what the port's lights show: `None` on a
+    /// card whose lights are told otherwise.
+    ledctl: Option<usize>,
+    /// Its fastest link, in megabits a second.
+    fastest: u32,
+    /// How many frames it had no room for since this was last called, with
+    /// so many lanes.
+    missed: fn(&Mmio, usize) -> u32,
 }
 
 /// A card set up and running.
@@ -199,6 +209,9 @@ pub struct Card {
     /// The register that unmasks the vector for room to send, on a card
     /// with lanes.
     unmask_room: usize,
+    /// What its counters said until now, which start again when they are
+    /// read.
+    errors: Errors,
     /// Whether it was stopped.
     stopped: bool,
 }
@@ -236,8 +249,14 @@ impl Card {
             pch: None,
             filters: None,
             unmask_room: 0,
+            errors: Errors::default(),
             stopped: false,
         }
+    }
+
+    /// The card's jack, if anything of it can be told or read.
+    pub fn jack(&self) -> Option<Jack> {
+        Some(Jack::new(&self.regs, self.ops.ledctl?))
     }
 }
 
@@ -337,6 +356,21 @@ impl Nic for Card {
 
     fn dropped(&self) -> u64 {
         self.receiver.as_ref().map_or(0, Receiver::dropped)
+    }
+
+    fn errors(&mut self) -> Errors {
+        // One that is gone reads as all ones.
+        if !self.stopped && !self.failed() {
+            let lanes =
+                if let Interrupt::Lanes(spread) = self.interrupt { spread.lanes() } else { 1 };
+            self.errors.damaged += u64::from(self.regs.read32(shared::reg::CRCERRS));
+            self.errors.missed += u64::from((self.ops.missed)(&self.regs, lanes));
+        }
+        self.errors
+    }
+
+    fn fastest(&self) -> u32 {
+        self.ops.fastest
     }
 
     fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, Error> {

@@ -9,7 +9,8 @@
 //! never has more than they do, whatever it was told, as a longer frame of
 //! its would be lost beneath it: a VLAN no more than its parent, a bridge no
 //! more than the least of its ports. When those beneath get a longer one, so
-//! does it, up to what it was told.
+//! does it, up to what it was told. A bond is one interface with several
+//! cards: it has an MTU that each of them takes, and they all have it.
 
 /// The least MTU an interface can have: the least that IPv6 works with.
 pub const LEAST: u32 = 1280;
@@ -30,6 +31,9 @@ pub enum Beneath {
     Parent(usize),
     /// A bridge's ports, a bit for each number.
     Ports(u32),
+    /// The bond that this is a port of, by number, whose own goes by its
+    /// ports' cards: they all have its MTU, whatever each was told.
+    Bond(usize),
 }
 
 /// The MTUs of `N` interfaces, at most 32, by number.
@@ -61,7 +65,7 @@ impl<const N: usize> Mtus<N> {
     pub fn most(&self, beneath: Beneath) -> u32 {
         match beneath {
             Beneath::Own { most, .. } => most,
-            Beneath::Parent(parent) => self.now(parent),
+            Beneath::Parent(above) | Beneath::Bond(above) => self.now(above),
             Beneath::Ports(ports) => (0..N)
                 .filter(|port| ports & (1 << port) != 0)
                 .map(|port| self.now[port])
@@ -94,7 +98,8 @@ impl<const N: usize> Mtus<N> {
                 let Some(beneath) = beneath(number) else { continue };
                 let most = self.most(beneath);
                 let usual = if let Beneath::Own { usual, .. } = beneath { usual } else { most };
-                self.now[number] = self.told[number].unwrap_or(usual).min(most).max(LEAST);
+                let told = self.told[number].filter(|_| !matches!(beneath, Beneath::Bond(_)));
+                self.now[number] = told.unwrap_or(usual).min(most).max(LEAST);
             }
             if self.now == last {
                 break;
@@ -174,6 +179,26 @@ mod tests {
         let mut mtus = Mtus::<2>::new();
         assert_eq!(mtus.settle(|_| Some(Beneath::Ports(0))), 0);
         assert_eq!(mtus.now(1), 1500);
+    }
+
+    #[test]
+    fn a_bonds_ports_have_its_own() {
+        // Cards 1 and 2 are bond 3's.
+        let joined = |number| match number {
+            1 | 2 => Some(Beneath::Bond(3)),
+            3 => Some(Beneath::Own { most: 9216, usual: 1460 }),
+            _ => None,
+        };
+        let mut mtus = Mtus::<4>::new();
+        assert!(mtus.tell(1, Some(1400), 9216));
+        mtus.settle(joined);
+        assert_eq!([1, 2, 3].map(|number| mtus.now(number)), [1460; 3]);
+        assert!(mtus.tell(3, Some(9000), 9216));
+        assert_eq!(mtus.settle(joined), 1 << 1 | 1 << 2 | 1 << 3);
+        assert_eq!([1, 2, 3].map(|number| mtus.now(number)), [9000; 3]);
+        // Out of it, each has what it was told before.
+        mtus.settle(|number| (number < 3).then_some(Beneath::Own { most: 9216, usual: 1500 }));
+        assert_eq!([1, 2].map(|number| mtus.now(number)), [1400, 1500]);
     }
 
     #[test]

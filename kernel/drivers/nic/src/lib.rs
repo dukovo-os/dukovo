@@ -33,9 +33,11 @@ use core::fmt;
 use radix_hw::Dma;
 pub use radix_packet::{LARGE, Note, Offloads, Taken, Transport, Work};
 
+mod jack;
 pub mod link;
 mod spread;
 
+pub use jack::{Delay, Jack, Light, MODULE, read_module};
 pub use spread::Spread;
 
 /// The bytes of a frame's slot: an Ethernet frame of up to 1518 bytes,
@@ -125,6 +127,17 @@ impl fmt::Display for Error {
     }
 }
 
+/// How many frames never came in, as a card counts them from the time it is
+/// set up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Errors {
+    /// Those that were damaged on their way, by a bad cable or connector:
+    /// their check sequence was wrong.
+    pub damaged: u64,
+    /// Those it had no room for, as earlier ones were not taken in time.
+    pub missed: u64,
+}
+
 /// Which frames a card takes besides those for its own address, broadcast
 /// and multicast (every card takes every multicast frame).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +222,16 @@ pub trait Nic: Send {
     /// How many received frames it dropped: damaged, too short, or with
     /// no slot to give back.
     fn dropped(&self) -> u64;
+    /// The frames that the card itself lost, which are not among
+    /// [`Nic::dropped`]: none for a card whose driver does not ask it.
+    fn errors(&mut self) -> Errors {
+        Errors::default()
+    }
+    /// The speed of its fastest link, in megabits a second: 0 for a virtual
+    /// card, or one whose driver does not know.
+    fn fastest(&self) -> u32 {
+        0
+    }
     /// Stops the card: it raises no more interrupts, and reaches no more
     /// memory, so that its interrupt and its DMA memory can be let go.
     /// Nothing more is sent or received; a second call does nothing.

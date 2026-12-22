@@ -590,6 +590,10 @@ static OPS: Ops = Ops {
         regs.write32(reg::TCTL, tctl::PSP);
     },
     set_longest: None,
+    // The PHY's registers say it, which the management engine shares.
+    ledctl: None,
+    fastest: 1_000,
+    missed: |regs, _| regs.read32(shared::reg::MPC),
 };
 
 /// The MAC's registers, with the 82579's write interlock when its ME

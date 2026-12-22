@@ -126,6 +126,8 @@ const TXDCTL: u32 = QUEUE_ENABLE | 8 | (1 << 8) | (1 << 16);
 const EITR: u32 = (50 << 2) | (1 << 31);
 /// SRRCTL's bit that drops a frame that finds no free descriptor.
 const SRRCTL_DROP_EN: u32 = 1 << 31;
+/// Where among a queue's registers it counts the frames it dropped.
+const RQDPC: usize = 0x30;
 /// At most 40,000 interrupts a second for a lane, as EITR has it.
 const EITR_LANE: u32 = (25 << 2) | (1 << 31);
 /// GPIE's bit that has reading ICR leave the other causes alone.
@@ -338,7 +340,28 @@ impl Mac {
 /// The igc family's: 16 (`IGC_RAR_ENTRIES`).
 pub(crate) static IGC_FILTERS: shared::Filters = filters(16);
 
-static OPS: Ops = Ops { icr: reg::ICR, link: shared::link, halt, set_longest: Some(set_longest) };
+static OPS: Ops = Ops {
+    icr: reg::ICR,
+    link: shared::link,
+    halt,
+    set_longest: Some(set_longest),
+    ledctl: Some(shared::reg::LEDCTL),
+    fastest: 1_000,
+    missed,
+};
+
+/// The frames that found no room: in the card's buffer, or in their lane's
+/// queue. The I210's and I225's counters of the latter start again when they
+/// are written, and the others' when they are read.
+pub(crate) fn missed(regs: &Mmio, lanes: usize) -> u32 {
+    let of_lanes = (0..lanes).map(|lane| {
+        let counter = (LANES.queue)(lane) + RQDPC;
+        let count = regs.read32(counter);
+        regs.write32(counter, 0);
+        count
+    });
+    of_lanes.fold(regs.read32(shared::reg::MPC), u32::saturating_add)
+}
 
 fn halt(regs: &Mmio) {
     halt_family(regs, &IGB);

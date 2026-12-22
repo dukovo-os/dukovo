@@ -11,7 +11,7 @@
 //! the later stands on every stack.
 
 use radix_klog::{info, warn};
-use radix_net::mtu::Beneath;
+use radix_net::mtu::{Beneath, USUAL};
 use radix_net::{LARGE, Longer};
 
 use super::{LinkError, MAX_INTERFACES, Role, STATE, State, lan};
@@ -26,11 +26,31 @@ impl State {
                 .filter(|&port| self.master[port] == Some(bridge))
                 .fold(0, |all, port| all | 1 << port)
         };
+        // A bond has one that every port's card takes, and they all have it.
+        let bond = || {
+            let cards = (0..MAX_INTERFACES).filter(|&port| self.master[port] == Some(number));
+            let own = cards.filter_map(|port| match self.own_mtu[port] {
+                Some(Beneath::Own { most, usual }) => Some((most, usual)),
+                _ => None,
+            });
+            let least = own.reduce(|(a, b), (c, d)| (a.min(c), b.min(d)));
+            let (most, usual) = least.unwrap_or((USUAL, USUAL));
+            Beneath::Own { most, usual }
+        };
+        if let Some(bond) = self.bond_of(number) {
+            return Some(Beneath::Bond(bond));
+        }
         match self.roles.get(number)? {
+            Some(Role::Bond) => Some(bond()),
             Some(Role::Vlan { parent, .. }) => Some(Beneath::Parent(*parent)),
             Some(Role::Bridge) => Some(Beneath::Ports(ports(number))),
             Some(Role::Tunnel) | None => self.own_mtu[number],
         }
+    }
+
+    /// As [`State::beneath`], if interface `number` can be told an MTU.
+    fn can_tell(&self, number: usize) -> Option<Beneath> {
+        self.beneath(number).filter(|beneath| !matches!(beneath, Beneath::Bond(_)))
     }
 }
 
@@ -40,10 +60,10 @@ pub fn mtu(number: usize) -> usize {
 }
 
 /// The most that interface `number`'s MTU can be told to be now: `None` for
-/// `lo`, whose stays as it is.
+/// `lo`, whose stays as it is, and a bond's port, which has the bond's.
 pub fn mtu_most(number: usize) -> Option<u32> {
     let state = STATE.lock();
-    state.beneath(number).map(|beneath| state.mtus.most(beneath))
+    state.can_tell(number).map(|beneath| state.mtus.most(beneath))
 }
 
 /// Notes what the card of `interface`, a new one, says of its MTU, and gives
@@ -59,13 +79,13 @@ pub fn add_card(interface: &Interface) {
 ///
 /// # Errors
 ///
-/// NoDevice; NotSupported for `lo`; Mtu for one out of range; NoMemory for
+/// NoDevice; NotSupported for `lo` and a bond's port; Mtu for one out of range; NoMemory for
 /// the longer buffers, and nothing changes.
 pub fn set_mtu(number: usize, mtu: Option<u32>) -> Result<(), LinkError> {
     let interface = numbered(number).filter(|it| !it.gone()).ok_or(LinkError::NoDevice)?;
     let was = {
         let mut state = STATE.lock();
-        let beneath = state.beneath(number).ok_or(LinkError::NotSupported)?;
+        let beneath = state.can_tell(number).ok_or(LinkError::NotSupported)?;
         let (most, was) = (state.mtus.most(beneath), state.mtus.told(number));
         if !state.mtus.tell(number, mtu, most) {
             return Err(LinkError::Mtu);

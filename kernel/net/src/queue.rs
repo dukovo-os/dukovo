@@ -45,6 +45,29 @@ impl<'a> Packet<'a> {
         Some(Packet { parts: [addresses, rest.get(VLAN_TAG..)?, &[]], note })
     }
 
+    /// The frame `bytes`, but from the MAC address `mac`: `None` if it is
+    /// shorter than its addresses.
+    pub fn from_address(bytes: &'a [u8], note: Note, mac: &'a [u8; 6]) -> Option<Packet<'a>> {
+        let (addresses, rest) = bytes.split_at_checked(crate::layer2::ADDRESSES)?;
+        Some(Packet { parts: [&addresses[..6], mac, rest], note })
+    }
+
+    /// The frame `bytes`, but to the MAC address `mac`: `None` if it is
+    /// shorter than that.
+    pub fn to_address(bytes: &'a [u8], note: Note, mac: &'a [u8; 6]) -> Option<Packet<'a>> {
+        Some(Packet { parts: [mac, bytes.get(6..)?, &[]], note })
+    }
+
+    /// Its bytes, in the pieces they are in.
+    pub fn parts(&self) -> [&'a [u8]; 3] {
+        self.parts
+    }
+
+    /// What is known of it.
+    pub fn note(&self) -> Note {
+        self.note
+    }
+
     /// How many bytes it has.
     fn len(&self) -> usize {
         self.parts.iter().map(|part| part.len()).sum()

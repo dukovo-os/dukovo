@@ -13,7 +13,7 @@ use super::{igb, ixgbe};
 use crate::{Card as Running, Interrupt, Lane};
 
 /// One of the simulated cards.
-enum Sim {
+pub enum Sim {
     Igb(Arc<igb::Card>, crate::igb::Mac),
     Ixgbe(Arc<ixgbe::Card>),
 }
@@ -22,7 +22,7 @@ enum Sim {
 const SUM_SEEN: u32 = 0x20 | 0x40;
 
 impl Sim {
-    fn all() -> [Sim; 3] {
+    pub fn all() -> [Sim; 3] {
         let apart = igb::Card::of(igb::IGB);
         let paired = igb::Card::of(igb::Variant { apart: false, ..igb::IGB });
         [
@@ -32,7 +32,7 @@ impl Sim {
         ]
     }
 
-    fn start(&self, lanes: usize) -> (Running, Vec<Lane>) {
+    pub fn start(&self, lanes: usize) -> (Running, Vec<Lane>) {
         let mut given = Vec::new();
         let card = self.start_with(lanes, &mut |lane| {
             given.push(lane);
@@ -89,7 +89,15 @@ impl Sim {
         }
     }
 
-    fn reg(&self, offset: usize) -> u32 {
+    /// Has register `offset` hold `value`.
+    pub fn set(&self, offset: usize, value: u32) {
+        match self {
+            Sim::Igb(card, _) => card.state.lock().unwrap().regs[offset / 4] = value,
+            Sim::Ixgbe(card) => card.state.lock().unwrap().regs[offset / 4] = value,
+        }
+    }
+
+    pub fn reg(&self, offset: usize) -> u32 {
         match self {
             Sim::Igb(card, _) => card.reg(offset),
             Sim::Ixgbe(card) => card.reg(offset),

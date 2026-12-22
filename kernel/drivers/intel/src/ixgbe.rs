@@ -38,6 +38,9 @@ mod reg {
     pub const CTRL: usize = 0x0_0000;
     pub const STATUS: usize = 0x0_0008;
     pub const CTRL_EXT: usize = 0x0_0018;
+    pub const LEDCTL: usize = 0x0_0200;
+    pub const QPRDC0: usize = 0x0_1430;
+    pub const MPC0: usize = 0x0_3fa0;
     pub const EICR: usize = 0x0_0800;
     pub const EITR0: usize = 0x0_0820;
     pub const EIMS: usize = 0x0_0880;
@@ -337,13 +340,29 @@ static FILTERS: shared::Filters = shared::Filters {
     promiscuous: (reg::FCTRL, FCTRL_UPE),
 };
 
-static OPS: Ops = Ops { icr: reg::EICR, link, halt, set_longest: Some(set_longest) };
+static OPS: Ops = Ops {
+    icr: reg::EICR,
+    link,
+    halt,
+    set_longest: Some(set_longest),
+    ledctl: Some(reg::LEDCTL),
+    fastest: 10_000,
+    missed,
+};
 static OPS_SHARED_PHY: Ops = Ops { halt: halt_shared_phy, ..OPS };
 
 impl Mac {
     fn ops(self) -> &'static Ops {
         if self.shares_phy() { &OPS_SHARED_PHY } else { &OPS }
     }
+}
+
+/// The frames that found no room: in the card's buffers for each of its
+/// eight traffic classes, or in their queue, all of which count in the first
+/// of the queues' counters after a reset.
+fn missed(regs: &Mmio, _lanes: usize) -> u32 {
+    let of_classes = (0..8).map(|class| regs.read32(reg::MPC0 + 4 * class));
+    of_classes.fold(regs.read32(reg::QPRDC0), u32::saturating_add)
 }
 
 /// Has the card drop frames longer than `bytes`, in MAXFRS's upper half.

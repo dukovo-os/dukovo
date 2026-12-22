@@ -216,8 +216,15 @@ static FILTERS: shared::Filters = shared::Filters {
 
 /// How a card of the family is stopped, by its kind: the 8254x, the
 /// 82573, and the others on PCI Express.
-static OPS: Ops =
-    Ops { icr: reg::ICR, link: shared::link, halt: |regs| halt(regs, None), set_longest: None };
+static OPS: Ops = Ops {
+    icr: reg::ICR,
+    link: shared::link,
+    halt: |regs| halt(regs, None),
+    set_longest: None,
+    ledctl: Some(shared::reg::LEDCTL),
+    fastest: 1_000,
+    missed: |regs, _| regs.read32(shared::reg::MPC),
+};
 static OPS_82573: Ops =
     Ops { halt: |regs| halt(regs, Some((reg::SWSM, shared::SWSM_DRV_LOAD))), ..OPS };
 static OPS_PCIE: Ops =

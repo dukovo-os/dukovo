@@ -51,8 +51,10 @@
 pub mod capture;
 pub mod errors;
 pub mod firewall;
+pub mod jack;
 mod lanes;
 pub mod links;
+pub mod lldp;
 pub mod memory;
 pub mod ports;
 pub mod proc;
@@ -199,7 +201,7 @@ impl Card {
     /// link is up, and how fast and in which duplex if the card says.
     /// `None` for a link with no wire, a bridge's, a VLAN's, a tunnel's
     /// or the loopback link's; a virtio card says only whether its link
-    /// is up.
+    /// is up. A bond's is what its ports' make up.
     pub fn wire(&self) -> Option<radix_nic::Link> {
         match self {
             Card::Virtio { net, .. } => {
@@ -208,8 +210,29 @@ impl Card {
             Card::Nic { nic, .. } if nic.failed() => Some(radix_nic::Link::default()),
             Card::Nic { nic, .. } => Some(nic.link()),
             Card::Program(card) => Some(card.link()),
-            Card::Virtual(_) | Card::Tunnel(_) | Card::Lan(_) | Card::Loopback(_) => None,
+            Card::Virtual(link) => links::bond_wire(link.number),
+            Card::Tunnel(_) | Card::Lan(_) | Card::Loopback(_) => None,
         }
+    }
+
+    /// The frames that never came in, as its driver asked the card.
+    pub fn errors(&mut self) -> radix_nic::Errors {
+        match self {
+            Card::Nic { nic, .. } => nic.errors(),
+            _ => radix_nic::Errors::default(),
+        }
+    }
+
+    /// The speed of its fastest link in megabits a second, if its driver
+    /// knows.
+    pub fn fastest(&self) -> Option<u32> {
+        let Card::Nic { nic, .. } = self else { return None };
+        Some(nic.fastest()).filter(|&mbps| mbps > 0)
+    }
+
+    /// Its lanes, if it has them.
+    pub fn lanes(&self) -> Option<&Lanes> {
+        if let Card::Nic { lanes, .. } = self { lanes.as_ref() } else { None }
     }
 
     /// How many received frames the card dropped, damaged, too short or
@@ -568,6 +591,8 @@ pub struct Interface {
     /// What its card is, set as the card is attached, for a card the
     /// kernel drives.
     pub hardware: Once<Hardware>,
+    /// Its card's jack, set likewise, if its driver has one.
+    pub jack: Once<jack::Jack>,
     /// Whether its card's driver takes the frames of more than one MAC
     /// address, as the macvlan ports on it need (ADR 0944): asked as the
     /// card is attached.
@@ -1335,6 +1360,7 @@ fn interface(
         wake_at: AtomicU64::new(u64::MAX),
         gone: AtomicBool::new(false),
         hardware: Once::new(),
+        jack: Once::new(),
         filters: AtomicBool::new(false),
         here,
         lent,
@@ -2201,6 +2227,7 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
         (None, Some(_)) => radix_nic::Interrupt::Msi,
         (None, None) => radix_nic::Interrupt::Polled,
     };
+    let mut jack = None;
     let started = match card {
         // The Ethernet in Intel's chipsets reads its configuration space
         // and keeps time while it runs.
@@ -2224,8 +2251,10 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
                 delay: &mut delay,
                 lanes: &mut |lane| lanes.as_mut().is_some_and(|lanes| lanes.give(lane)),
             };
-            radix_intel_net::start(model, regs, how, fallback_mac(), resources)
-                .and_then(|nic| boxed(nic).ok_or(radix_nic::Error::NoMemory))
+            radix_intel_net::start(model, regs, how, fallback_mac(), resources).and_then(|nic| {
+                jack = nic.jack().and_then(jack::Jack::new);
+                boxed(nic).ok_or(radix_nic::Error::NoMemory)
+            })
         }
         Known::Vmxnet3 => more
             .ok_or(radix_nic::Error::Registers)
@@ -2329,7 +2358,11 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
         (None, None) => about.how.write_str("polled"),
     };
     let card = Card::Nic { nic, vector: interrupt, woken: false, lanes };
-    attach(&function.address(), index, card, &about)
+    attach(&function.address(), index, card, &about)?;
+    if let Some((jack, interface)) = jack.zip(INTERFACES[index].get()) {
+        let _ = interface.jack.set(jack);
+    }
+    Ok(())
 }
 
 /// An MSI-X interrupt for `function`, the card numbered `index`, with
@@ -2451,6 +2484,7 @@ fn add_interface(index: usize, card: Card) -> Result<&'static Interface, Failure
     COUNT.fetch_max(index + 1, Ordering::AcqRel);
     let interface = INTERFACES[index].get().ok_or(Failure::Other("its slot is empty"))?;
     links::add_card_mtu(interface);
+    lldp::add_card(interface);
     Ok(interface)
 }
 
@@ -2488,7 +2522,7 @@ fn build(
     interface(name, index + 1, stack, slots, false, None).ok_or(Failure::Other("out of memory"))
 }
 
-/// Gives a bridge or VLAN named `name`, with the MAC address `mac`, its
+/// Gives a bridge, bond or VLAN named `name`, with the MAC address `mac`, its
 /// interface, in the first free place among the cards (ADR 0333).
 fn add_virtual(name: &TextBuf<16>, mac: [u8; 6]) -> Result<&'static Interface, Failure> {
     add_link(name, Made::Virtual(mac))
@@ -2503,7 +2537,7 @@ fn add_tunnel(name: &TextBuf<16>) -> Result<&'static Interface, Failure> {
 /// What [`add_link`] makes.
 #[derive(Clone, Copy)]
 enum Made {
-    /// A bridge or VLAN, with this MAC address.
+    /// A bridge, bond or VLAN, with this MAC address.
     Virtual([u8; 6]),
     Tunnel,
 }
@@ -2581,6 +2615,9 @@ fn serve(interface: &Interface, machine: bool) {
     loop {
         if machine {
             set_filters(interface);
+            links::tend(interface.number);
+            lldp::say(interface);
+            interface.light();
         }
         let (wake_at, moved) = {
             let mut stack = interface.stack.lock();

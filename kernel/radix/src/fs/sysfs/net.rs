@@ -40,6 +40,18 @@
 //! many frames were lost to its full queues, if any (`lost 3`). A VLAN's
 //! `iflink` is its parent's number, as on Linux.
 //!
+//! A bond (ADR 0677) says `bond` in `link`, with its ports as a bridge has,
+//! and has Linux's `bonding`: `mode`, `xmit_hash_policy` and `lacp_rate` by
+//! name and number (`802.3ad 4`), `slaves`, `primary` and `active_slave` by
+//! name, `mii_status`, LACP's `ad_partner_mac` and `ad_partner_key`, and
+//! Radix's `failovers`, how often another port became the active one. Each
+//! of its ports has `bonding_slave`: `state`, `active` if the bond sends on
+//! it and else `backup`, `mii_status`, `link_failure_count`, `perm_hwaddr`,
+//! `ad_aggregator_id`, `ad_actor_oper_port_state` and
+//! `ad_partner_oper_port_state`, with Radix's `ad_partner_system` and
+//! `ad_partner_key`, which Linux says in `/proc/net/bonding` alone. The
+//! `ad_` files say `N/A` in the other modes.
+//!
 //! And what its card says of its wire, which nic(8) shows (ADR 0341):
 //! Linux's `speed`, in megabits a second, -1 while the link is down or
 //! the card does not say, and `duplex`, `full`, `half` or `unknown`; and
@@ -49,20 +61,38 @@
 //! (`bus 0000:00:03.0`), how many frames it holds each way
 //! (`receive_slots 256`, `transmit_slots 256`), how it interrupts
 //! (`interrupt MSI vector 0x31`) and how many received frames it dropped
-//! (`dropped 0`); for one a program or a USB controller's thread drives,
+//! (`dropped 0`) and its fastest link in megabits a second (`fastest
+//! 10000`); for one a program or a USB controller's thread drives,
 //! only `driver program` or `driver radix-usb`; for the others, nothing.
+//! `features` says who makes the checksums of what it sends
+//! (`checksum-send card`, or `kernel`) and cuts large packets into frames
+//! (`cut card`; ADR 0674); and `queues`, for a card with several receive
+//! queues, how many frames each took and dropped (`rx0 frames 1200 dropped
+//! 0`; ADR 0675).
+//!
+//! `lldp` is what a card heard of what it is plugged into (ADR 0678): a line
+//! for each of up to four neighbors, how many seconds ago its newest frame
+//! came and the frame, in hexadecimal, for a program to read. And `module`,
+//! of a card with a cage for one, is the memory of the SFP+ or QSFP module
+//! in it, root's alone, read as the file is opened: SFF-8079's 256 bytes and
+//! the first 128 of SFF-8472's, or SFF-8636's 256 with page 0 and page 3;
+//! empty while there is none.
 
 use core::fmt::{self, Write};
 
 use radix_net::Counters;
+use radix_net::bond::lacp::Side;
+use radix_net::bond::{Hash, Shown as BondPort};
 use radix_net::ipv6::Kind as Ipv6Kind;
-use radix_net::mtu;
+use radix_net::{Link as _, mtu};
+use radix_nic::MODULE;
 use radix_vfs::synthetic::{FixedDir, ListedDir, Listing};
 use radix_vfs::{Error, Kind, NodeRef, Result, Text, mem, next_id};
 
+use super::asked::asked;
 use super::value;
-use crate::net::links::{self, Role};
-use crate::net::{self, Interface};
+use crate::net::links::{self, BondStanding, Role};
+use crate::net::{self, Interface, lldp};
 
 /// Adds `net` to `class`.
 pub(super) fn add(class: &FixedDir) -> Result<()> {
@@ -107,6 +137,9 @@ const IS_LOOPBACK: u32 = 0x8;
 const POINTOPOINT: u32 = 0x10;
 const NOARP: u32 = 0x80;
 const MULTICAST: u32 = 0x1000;
+/// And IFF_MASTER and IFF_SLAVE, a bond's and its ports'.
+const MASTER: u32 = 0x400;
+const SLAVE: u32 = 0x800;
 
 /// Whether `interface` is a tunnel, which has no MAC address.
 fn is_tunnel(interface: &Interface) -> bool {
@@ -120,7 +153,7 @@ fn write_address(interface: &Interface, text: &mut Text, mac: [u8; 6]) -> fmt::R
 }
 
 /// An interface's files, as Linux's.
-const FILES: [(&str, Field); 18] = [
+const FILES: [(&str, Field); 21] = [
     ("ifindex", |i, t| writeln!(t, "{}", i.index())),
     ("iflink", |i, t| match links::role(i.number) {
         Some(Role::Vlan { parent, .. }) => writeln!(t, "{}", parent + 1),
@@ -160,7 +193,14 @@ const FILES: [(&str, Field); 18] = [
         } else {
             BROADCAST | MULTICAST
         };
-        writeln!(t, "{:#x}", UP | kind)
+        let bond = if links::role(i.number) == Some(Role::Bond) {
+            MASTER
+        } else if links::bond_port(i.number).is_some() {
+            SLAVE
+        } else {
+            0
+        };
+        writeln!(t, "{:#x}", UP | kind | bond)
     }),
     ("operstate", |i, t| writeln!(t, "{}", operstate(i))),
     ("carrier", |i, t| writeln!(t, "{}", u8::from(operstate(i) != "down"))),
@@ -189,6 +229,9 @@ const FILES: [(&str, Field); 18] = [
         writeln!(t, "{duplex}")
     }),
     ("card", write_card),
+    ("features", write_features),
+    ("queues", write_queues),
+    ("lldp", write_lldp),
 ];
 
 /// `card`: what the kernel knows of the interface's card.
@@ -202,6 +245,9 @@ fn write_card(interface: &'static Interface, text: &mut Text) -> fmt::Result {
         writeln!(text, "interrupt {}", card.interrupt)?;
     }
     let mut stack = interface.stack.lock();
+    if let Some(mbps) = stack.link().fastest() {
+        writeln!(text, "fastest {mbps}")?;
+    }
     match stack.link() {
         net::Card::Program(card) => writeln!(text, "driver {}", card.driver()),
         card => match card.dropped() {
@@ -220,16 +266,27 @@ fn name_of(number: usize) -> &'static str {
         .map_or("?", |interface| interface.name.as_str())
 }
 
-/// `link`: what the interface is, its ports and what it heard if a
-/// bridge, and its bridge if a port.
+/// The ports of the bridge or bond numbered `number`.
+fn ports_of(number: usize) -> impl Iterator<Item = &'static Interface> {
+    let ports = links::ports(number);
+    net::interfaces().filter(move |port| ports & (1 << port.number) != 0)
+}
+
+/// `link`: what the interface is, its ports if a bridge or bond and what a
+/// bridge heard, and its bridge or bond if a port.
 fn write_link(interface: &'static Interface, text: &mut Text) -> fmt::Result {
     let number = interface.number;
     match links::role(number) {
         _ if interface.is_loopback() => writeln!(text, "loopback")?,
+        Some(Role::Bond) => {
+            writeln!(text, "bond")?;
+            for port in ports_of(number) {
+                writeln!(text, "port {}", port.name)?;
+            }
+        }
         Some(Role::Bridge) => {
             writeln!(text, "bridge")?;
-            let ports = links::ports(number);
-            for port in net::interfaces().filter(|port| ports & (1 << port.number) != 0) {
+            for port in ports_of(number) {
                 writeln!(text, "port {}", port.name)?;
             }
             links::heard(number, |heard, now| {
@@ -244,8 +301,8 @@ fn write_link(interface: &'static Interface, text: &mut Text) -> fmt::Result {
         Some(Role::Tunnel) => writeln!(text, "tunnel")?,
         None => writeln!(text, "card")?,
     }
-    if let Some(bridge) = links::master(number) {
-        writeln!(text, "master {}", name_of(bridge))?;
+    if let Some(master) = links::master(number) {
+        writeln!(text, "master {}", name_of(master))?;
     }
     match links::lost(number) + crate::net::tunnel::lost(number) {
         0 => Ok(()),
@@ -309,21 +366,140 @@ fn write_ipv6(interface: &'static Interface, text: &mut Text) -> fmt::Result {
     }
 }
 
-/// What one of the counts in `statistics` says.
-type Statistic = fn(&Counters) -> u64;
+/// What one of the files in a bond's `bonding` says.
+type BondField = fn(usize, &BondStanding, &mut Text) -> fmt::Result;
 
-/// The files of `statistics`, as Linux's: what the stack counts, and
-/// zero for the errors it does not.
-const STATISTICS: [(&str, Statistic); 8] = [
-    ("rx_bytes", |c| c.received_bytes),
-    ("rx_packets", |c| c.received_packets),
-    ("rx_errors", |c| c.received_damaged),
-    ("rx_dropped", |_| 0),
-    ("tx_bytes", |c| c.sent_bytes),
-    ("tx_packets", |c| c.sent_packets),
-    ("tx_errors", |_| 0),
-    ("tx_dropped", |c| c.send_dropped),
+/// A bond's files, as Linux's.
+const BONDING: [(&str, BondField); 10] = [
+    ("mode", |_, bond, t| {
+        writeln!(t, "{} {}", bond.settings.mode.name(), bond.settings.mode as u8)
+    }),
+    ("xmit_hash_policy", |_, bond, t| {
+        let hash = bond.settings.hash;
+        let number = Hash::ALL.iter().position(|other| *other == hash).unwrap_or(0);
+        writeln!(t, "{} {number}", hash.name())
+    }),
+    ("lacp_rate", |_, bond, t| {
+        writeln!(t, "{}", if bond.settings.fast { "fast 1" } else { "slow 0" })
+    }),
+    ("slaves", |number, _, t| {
+        for (at, port) in ports_of(number).enumerate() {
+            write!(t, "{}{}", if at == 0 { "" } else { " " }, port.name)?;
+        }
+        writeln!(t)
+    }),
+    ("primary", |_, bond, t| writeln!(t, "{}", bond.settings.primary.map_or("", name_of))),
+    ("active_slave", |_, bond, t| writeln!(t, "{}", bond.active.map_or("", name_of))),
+    ("mii_status", |number, _, t| {
+        writeln!(t, "{}", up_or_down(links::bond_wire(number).is_some_and(|wire| wire.up)))
+    }),
+    ("ad_partner_mac", |_, bond, t| match bond.partner {
+        Some(partner) => write_mac(t, partner.system),
+        None => writeln!(t, "N/A"),
+    }),
+    ("ad_partner_key", |_, bond, t| match bond.partner {
+        Some(partner) => writeln!(t, "{}", partner.key),
+        None => writeln!(t, "N/A"),
+    }),
+    ("failovers", |_, bond, t| writeln!(t, "{}", bond.failovers)),
 ];
+
+/// What one of the files in `bonding_slave`, a bond's port's, says.
+type PortField = fn(&BondPort, &mut Text) -> fmt::Result;
+
+/// A bond's port's files, as Linux's.
+const BONDING_SLAVE: [(&str, PortField); 9] = [
+    ("state", |port, t| writeln!(t, "{}", if port.sends { "active" } else { "backup" })),
+    ("mii_status", |port, t| writeln!(t, "{}", up_or_down(port.link.up))),
+    ("link_failure_count", |port, t| writeln!(t, "{}", port.failures)),
+    ("perm_hwaddr", |port, t| write_mac(t, port.mac)),
+    ("ad_aggregator_id", |port, t| match port.lacp.and_then(|lacp| lacp.group) {
+        Some(group) => writeln!(t, "{group}"),
+        None => writeln!(t, "N/A"),
+    }),
+    ("ad_actor_oper_port_state", |port, t| write_state(t, port.lacp.map(|lacp| lacp.actor))),
+    ("ad_partner_oper_port_state", |port, t| write_state(t, port.lacp.map(|lacp| lacp.partner))),
+    ("ad_partner_system", |port, t| match port.lacp {
+        Some(lacp) => write_mac(t, lacp.partner.system),
+        None => writeln!(t, "N/A"),
+    }),
+    ("ad_partner_key", |port, t| match port.lacp {
+        Some(lacp) => writeln!(t, "{}", lacp.partner.key),
+        None => writeln!(t, "N/A"),
+    }),
+];
+
+/// `up` or `down`, as Linux's `mii_status`.
+fn up_or_down(up: bool) -> &'static str {
+    if up { "up" } else { "down" }
+}
+
+/// Writes the state of an end of LACP's, a number of its bits.
+fn write_state(text: &mut Text, side: Option<Side>) -> fmt::Result {
+    match side {
+        Some(side) => writeln!(text, "{}", side.state),
+        None => writeln!(text, "N/A"),
+    }
+}
+
+/// `features`: who makes checksums and cuts large packets into frames.
+fn write_features(interface: &'static Interface, text: &mut Text) -> fmt::Result {
+    let does = interface.stack.lock().link().offloads();
+    let who = |is_card| if is_card { "card" } else { "kernel" };
+    writeln!(text, "checksum-send {}", who(does.checksums))?;
+    writeln!(text, "cut {}", who(does.cut > 0))
+}
+
+/// `queues`: a line for each of the card's receive queues.
+fn write_queues(interface: &'static Interface, text: &mut Text) -> fmt::Result {
+    let mut stack = interface.stack.lock();
+    let Some(lanes) = stack.link().lanes() else { return Ok(()) };
+    for (number, (frames, dropped)) in lanes.counts().enumerate() {
+        writeln!(text, "rx{number} frames {frames} dropped {dropped}")?;
+    }
+    Ok(())
+}
+
+/// `lldp`: a line for each neighbor's newest frame.
+fn write_lldp(interface: &'static Interface, text: &mut Text) -> fmt::Result {
+    lldp::heard(interface.number, |seconds, frame| {
+        write!(text, "{seconds} ")?;
+        frame.iter().try_for_each(|byte| write!(text, "{byte:02x}"))?;
+        writeln!(text)
+    })
+}
+
+/// What one of the counts in `statistics` says, by what the stack counts and
+/// what the card does.
+type Statistic = fn(&Counters, &Lost) -> u64;
+
+/// The received frames that a card's driver dropped, and those that the card
+/// itself lost.
+struct Lost {
+    dropped: u64,
+    errors: radix_nic::Errors,
+}
+
+/// The files of `statistics`, as Linux's: zero for what nothing counts.
+const STATISTICS: [(&str, Statistic); 9] = [
+    ("rx_bytes", |c, _| c.received_bytes),
+    ("rx_packets", |c, _| c.received_packets),
+    ("rx_errors", |c, lost| c.received_damaged + lost.errors.damaged),
+    ("rx_crc_errors", |_, lost| lost.errors.damaged),
+    ("rx_dropped", |_, lost| lost.dropped + lost.errors.missed),
+    ("tx_bytes", |c, _| c.sent_bytes),
+    ("tx_packets", |c, _| c.sent_packets),
+    ("tx_errors", |_, _| 0),
+    ("tx_dropped", |c, _| c.send_dropped),
+];
+
+/// What `count` says of `interface` now.
+fn count_of(interface: &Interface, count: Statistic) -> u64 {
+    let mut stack = interface.stack.lock();
+    let card = stack.link();
+    let lost = Lost { dropped: card.dropped().unwrap_or(0), errors: card.errors() };
+    count(&stack.counters(), &lost)
+}
 
 /// `operstate`: `lo` has no link to be up or down, as on Linux; a card's
 /// is down once it stopped with an error, and one a program drives while
@@ -356,10 +532,33 @@ fn interface_dir(interface: &'static Interface) -> Result<NodeRef> {
     }
     let statistics = dir.add_dir("statistics", next_id())?;
     for (name, count) in STATISTICS {
-        statistics.add(
-            name,
-            value(move |text| writeln!(text, "{}", count(&interface.stack.lock().counters())))?,
-        )?;
+        let say = move |text: &mut Text| writeln!(text, "{}", count_of(interface, count));
+        statistics.add(name, value(say)?)?;
+    }
+    if let Some(jack) = interface.jack.get().filter(|jack| jack.is_cage()) {
+        dir.add("module", asked(MODULE, || jack.module().map_err(|_| Error::Io))?)?;
+    }
+    // What the interface is now: the directory is made anew at each look.
+    let number = interface.number;
+    if links::role(number) == Some(Role::Bond) {
+        let bonding = dir.add_dir("bonding", next_id())?;
+        for (name, field) in BONDING {
+            let say = move |text: &mut Text| match links::bond_standing(number) {
+                Some(bond) => field(number, &bond, text),
+                None => Ok(()),
+            };
+            bonding.add(name, value(say)?)?;
+        }
+    }
+    if links::bond_port(number).is_some() {
+        let port = dir.add_dir("bonding_slave", next_id())?;
+        for (name, field) in BONDING_SLAVE {
+            let say = move |text: &mut Text| match links::bond_port(number) {
+                Some(port) => field(&port, text),
+                None => Ok(()),
+            };
+            port.add(name, value(say)?)?;
+        }
     }
     Ok(dir)
 }

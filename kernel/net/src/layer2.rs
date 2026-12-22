@@ -93,7 +93,7 @@ const HEADER: usize = ADDRESSES + 2;
 
 /// Ethernet's types of IPv4, ARP and IPv6 packets.
 const IPV4: [u8; 2] = [0x08, 0x00];
-const ARP: [u8; 2] = [0x08, 0x06];
+pub(crate) const ARP: [u8; 2] = [0x08, 0x06];
 const IPV6: [u8; 2] = [0x86, 0xdd];
 
 /// ICMPv6's neighbor solicitation and advertisement.
