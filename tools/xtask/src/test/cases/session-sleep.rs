@@ -57,14 +57,15 @@ pub const CASE: Case = Case {
 };
 
 /// `later.sh METHOD...`: once alice's desktop is in front, and a moment
-/// more, has the kernel run each of the SSDT's test methods named, one
-/// written as `NAME.MILLISECONDS` that much later, while the machine
-/// sleeps.
+/// more, has the kernel run each of the SSDT's test methods named, with a
+/// moment for sessiond to hear of it, and one written as
+/// `NAME.MILLISECONDS` that much later, while the machine sleeps.
 const LATER_LINES: &[&str] = &[
     "until session list | grep -q \" alice .*front\"; do sleep 0.5; done",
     "sleep 2",
     "for name in \"$@\"; do",
     "printf \"%s\\n\" \"\\_SB.TEST.$(echo $name | tr . \" \")\" > /kernel/test/acpi-method",
+    "sleep 0.1",
     "done",
 ];
 
@@ -105,8 +106,9 @@ fn sleeps(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_anywhere(" s of sleep, woken by the lid")?;
     unlocks(vm, alice)?;
 
-    // A lid opened again before the machine sleeps calls the sleep off.
-    later(vm, alice, "LIDO.200 LIDC")?;
+    // A lid opened again in the half second that programs have before the
+    // machine sleeps calls the sleep off.
+    later(vm, alice, "LIDC LIDO")?;
     vm.expect("sessiond: the lid puts the machine to sleep")?;
     vm.expect("sessiond: the lid opened")?;
     vm.expect("spark: the machine stays awake: who asked for its sleep is gone")?;
