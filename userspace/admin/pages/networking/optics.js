@@ -84,8 +84,8 @@ function detail(module, history, ports, time) {
   const light = lightOf(history, module.port);
   const port = portsOf(ports).find((one) => one.name === module.port);
   const name = module.label || labelOf(port) || module.port;
-  const plugged = pluggedWords(port?.neighbor);
-  const advice = adviceOf(module, light, plugged?.replace(', VLAN', ' on VLAN'));
+  const plugged = pluggedWords(port?.neighbor && { ...port.neighbor, vlan: null });
+  const advice = adviceOf(module, light, plugged);
   const bands = [['ok', 'Within limits'], ['warning', 'Warning'], ['alarm', 'Alarm']];
   return h('div', { class: 'panel', 'data-detail': module.port },
     h('div', { class: 'net-panel-head' }, h('h3', {}, name), h('span', { class: 'muted' }, `${module.what} · ${makerOf(module)}`)),
