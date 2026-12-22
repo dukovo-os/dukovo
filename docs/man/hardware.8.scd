@@ -110,16 +110,16 @@ check, how many checks ended each way, and the IDs of what it found. With
 rights.
 
 *hardware show* says what the machine is: its maker, model and the kind
-of case, its processor with the cores and threads and the clock it is
-rated at, the memory the kernel counts, and the firmware's vendor,
-version and date. It needs no rights, and no serial number or ID of the
-machine is read, so that what it prints can be shown or put in a report
-as it is. What only SMBIOS's tables say, how many sockets hold a
-processor (a machine of two or more says "2 × " before the model), and
-of the memory whether it corrects errors, how many slots the board has
-and each module in them, is told when the program holds the platform
-capability that reads those tables whole (*hwinfo*(8)), as a command run
-with *elevate*(8) does; for anyone else those four are _null_. On a server whose BMC the program may
+of case, its processor with the sockets, cores and threads the kernel
+counts (a machine of two or more sockets says "2 × " before the model) and
+the clock it is rated at, the memory the kernel counts, and the firmware's
+vendor, version and date. It needs no rights, and no serial number or ID
+of the machine is read, so that what it prints can be shown or put in a
+report as it is. What only SMBIOS's tables say of the memory, whether it
+corrects errors, how many slots the board has and each module in them, is
+told when the program holds the platform capability that reads those tables
+whole (*hwinfo*(8)), as a command run with *elevate*(8) does; for anyone
+else those three are _null_. On a server whose BMC the program may
 ask (it is root's: run the command with *elevate*(8)), the document has a
 _bmc_ member that names it, and the text a line for it; on any other
 machine the member is left out. See *WHAT THE MACHINE IS*.
@@ -501,7 +501,7 @@ does not say is _null_.
   "chassis": "Mini Tower",
   "processor": {
     "model": "Intel Core i5-6500",
-    "sockets": null,
+    "sockets": 1,
     "cores": 4,
     "threads": 4,
     "base_mhz": 3200,

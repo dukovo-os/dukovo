@@ -9,14 +9,13 @@
 //!
 //! What the machine is. `GET /api/1/hardware` is what the command `hardware
 //! show --json` prints in alice's pane, for bob and for alice: the same
-//! document, whose memory has no `ecc` and no `modules` and whose
-//! processor has no `sockets` since a person is not told what only the
-//! firmware's tables say, and which has no serial number or ID of the
-//! machine anywhere. `GET /api/1/hardware/inventory` is ADM-122 for bob
+//! document, whose memory has no `ecc` and no `modules` since a person is
+//! not told what only the firmware's tables say, whose processor has the
+//! one socket the kernel counts, and which has no serial number or ID of
+//! the machine anywhere. `GET /api/1/hardware/inventory` is ADM-122 for bob
 //! and ADM-106 for alice while locked; unlocked, it is the same document
-//! with the memory's slots and modules and the processor's one socket
-//! filled in, from the tables of QEMU's SMBIOS, whose modules add up to at
-//! least the memory the kernel counts.
+//! with the memory's slots and modules filled in, from the tables of QEMU's
+//! SMBIOS, whose modules add up to at least the memory the kernel counts.
 //!
 //! Before any check. `GET /api/1/hardware/check` is `null`, and so is what
 //! the command `hardware last --json` prints, which ends with status 3;
@@ -91,7 +90,7 @@ const CHECK_SECONDS: u64 = 420;
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-hardware",
-    about: "The web console's Hardware: GET /api/1/hardware is what hardware show --json prints in alice's pane, for bob and for alice, with no memory modules, no sockets and no serial number; hardware.inventory and hardware.memory are ADM-122 for bob and ADM-106 for alice locked, and unlocked the same document with the memory's slots and modules and the one socket from the tables of QEMU's SMBIOS; before any check hardware.last is null and hardware last --json prints null and ends with status 3, and hardware.history is the empty list; hardware.check is ADM-122 for bob and ADM-106 for alice locked, an area that is none, an area named twice and a disk with another area are ADM-125 with their fields, none of them starts a check, and for the sensors and the processors it is a task that counts each check as a step, to the last; bob then reads the result it kept, as hardware last --json prints it in alice's pane, and the history has its one line, as hardware history --json prints it; hardware.sensors, hardware.highest, hardware.devices and hardware.errors are the same document for bob and for alice, as the commands print it in alice's pane with status 0: QEMU has no sensor, and its virtio network card is driven by radix-virtio and working; hardware.bmc-sensors, hardware.bmc-events and hardware.identify are ADM-122 for bob and ADM-106 for alice locked; hardware.screens is the same document for both, as hardware screens --json prints it: the firmware's card with its one screen in the one mode it has, consoled in front, and no serial number; hardware.inputs is the same document for both, as hardware inputs --json prints it: the PS/2 keyboard with its lock lights and the PS/2 mouse with five buttons and a wheel, and no serial number",
+    about: "The web console's Hardware: GET /api/1/hardware is what hardware show --json prints in alice's pane, for bob and for alice, with no memory modules, the one socket the kernel counts and no serial number; hardware.inventory and hardware.memory are ADM-122 for bob and ADM-106 for alice locked, and unlocked the same document with the memory's slots and modules from the tables of QEMU's SMBIOS; before any check hardware.last is null and hardware last --json prints null and ends with status 3, and hardware.history is the empty list; hardware.check is ADM-122 for bob and ADM-106 for alice locked, an area that is none, an area named twice and a disk with another area are ADM-125 with their fields, none of them starts a check, and for the sensors and the processors it is a task that counts each check as a step, to the last; bob then reads the result it kept, as hardware last --json prints it in alice's pane, and the history has its one line, as hardware history --json prints it; hardware.sensors, hardware.highest, hardware.devices and hardware.errors are the same document for bob and for alice, as the commands print it in alice's pane with status 0: QEMU has no sensor, and its virtio network card is driven by radix-virtio and working; hardware.bmc-sensors, hardware.bmc-events and hardware.identify are ADM-122 for bob and ADM-106 for alice locked; hardware.screens is the same document for both, as hardware screens --json prints it: the firmware's card with its one screen in the one mode it has, consoled in front, and no serial number; hardware.inputs is the same document for both, as hardware inputs --json prints it: the PS/2 keyboard with its lock lights and the PS/2 mouse with five buttons and a wheel, and no serial number",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind among them.
@@ -260,14 +259,13 @@ fn has_member(value: &Value, needle: &str) -> bool {
     }
 }
 
-/// `report` without what only the firmware's tables say of the memory and
-/// the processor, which a person who may not read them is not told.
+/// `report` without what only the firmware's tables say of the memory,
+/// which a person who may not read them is not told.
 fn without_the_tables(report: &Value) -> Value {
     let mut report = report.clone();
     for member in ["ecc", "slots", "modules"] {
         report["memory"][member] = Value::Null;
     }
-    report["processor"]["sockets"] = Value::Null;
     report
 }
 
@@ -336,10 +334,13 @@ fn what_the_machine_is(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
             return Err(format!("hardware show has no {member}: {bob}"));
         }
     }
-    // The processors are the two the machine was given; the memory the
-    // kernel counts is no more than the 1 GiB it was given.
-    if bob["processor"]["threads"] != json!(2) {
-        return Err(format!("the machine has two CPUs, and hardware show {}", bob["processor"]));
+    // The processors are the two the machine was given, in one socket; the
+    // memory the kernel counts is no more than the 1 GiB it was given.
+    if bob["processor"]["threads"] != json!(2) || bob["processor"]["sockets"] != json!(1) {
+        return Err(format!(
+            "the machine has two CPUs in one socket, and hardware show {}",
+            bob["processor"]
+        ));
     }
     let bytes = number(&bob["memory"]["bytes"], "the memory")?;
     if bytes == 0 || bytes > 1 << 30 {
@@ -348,9 +349,6 @@ fn what_the_machine_is(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     // What a person is not told, and what no one is.
     if !bob["memory"]["ecc"].is_null() || !bob["memory"]["modules"].is_null() {
         return Err(format!("a person is told what only the tables say: {}", bob["memory"]));
-    }
-    if !bob["processor"]["sockets"].is_null() {
-        return Err(format!("a person is told the sockets the tables list: {}", bob["processor"]));
     }
     for needle in ["serial", "uuid"] {
         if has_member(&bob, needle) {
@@ -371,10 +369,6 @@ fn what_the_machine_is(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     let map = test.read(Who::Alice, "/api/1/hardware/memory")?;
     if map["format"] != json!(1) || map["slots"] != inventory["memory"]["slots"] {
         return Err(format!("the memory map is {map}, and the inventory {inventory}"));
-    }
-    // QEMU's tables list a socket for each the machine was given: one.
-    if inventory["processor"]["sockets"] != json!(1) {
-        return Err(format!("the inventory's processor is {}", inventory["processor"]));
     }
     let Some(modules) = inventory["memory"]["modules"].as_array() else {
         return Err(format!(

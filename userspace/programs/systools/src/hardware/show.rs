@@ -81,8 +81,9 @@ pub(crate) struct Bmc {
 struct Processor {
     /// Its name without its marks, as `Intel Core i5-6500`.
     model: Option<String>,
-    /// The sockets with a processor in them, as the firmware's tables say;
-    /// null when they are not read or list none.
+    /// The sockets with a processor in them, as the kernel counts them, or
+    /// where it does not, as the firmware's tables say; null when neither
+    /// is known.
     sockets: Option<u32>,
     /// The cores, all the machine's processors together.
     cores: Option<u32>,
