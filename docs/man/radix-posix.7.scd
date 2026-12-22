@@ -1083,6 +1083,12 @@ foreground. The tests are:
 *lua*
 	Lua 5.4.7's own test suite, run as its *all.lua* runs it for users.
 
+*libuv*
+	libuv 1.53.0's own test suite: its 472 tests, those of what Radix
+	does not do skipped, each with its reason
+	(_ports/libuv/patches/0002-radix-tests.patch_).
+	_/system/tests/libuv/run_ _name_ runs only test _name_.
+
 A test prints *<name>: every check passed* and exits with 0, or prints
 each check that failed and exits with how many did. The runner prints
 *posix: <test> passed* or *FAILED* for each and *posix: N of M tests

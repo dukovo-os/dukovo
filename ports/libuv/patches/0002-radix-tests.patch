@@ -1,0 +1,266 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+libuv's tests on Radix (patch 0001). test-tty.c takes openpty(3) from
+<pty.h>. Tests of what Radix does not do are skipped, each with its
+reason, as libuv skips them on other systems: file events and process
+titles, as on QNX; uv_poll_init refusing a directory, which poll(2)
+takes; embedding a loop by its backend's descriptor, which a poll loop
+has not; a filesystem's type, which statvfs(3) does not give; and
+becoming the nobody account, which Dukovo has not. So are those of
+sockets that work otherwise on Radix (radix-posix(7)): TCP's urgent
+data, which it does not send; buffer sizes, which are fixed; two UDP
+sockets sharing a port with SO_REUSEADDR, which changes nothing; a UDP
+socket forgetting its peer on a connect to AF_UNSPEC; SO_REUSEADDR on an
+AF_UNIX socket, which fails with ENOPROTOOPT; and a one-byte write right
+after a 10 MB one, which waits where Linux takes it at once.
+
+diff --git a/test/task.h b/test/task.h
+index deef284..2ce533e 100644
+--- a/test/task.h
++++ b/test/task.h
+@@ -406,7 +406,8 @@ UNUSED static int can_ipv6(void) {
+   return supported;
+ }
+ 
+-#if defined(__CYGWIN__) || defined(__MSYS__) || defined(__PASE__) || defined(__QNX__)
++#if defined(__CYGWIN__) || defined(__MSYS__) || defined(__PASE__) || \
++    defined(__QNX__) || defined(__radix__)
+ # define NO_FS_EVENTS "Filesystem watching not supported on this platform."
+ #endif
+ 
+diff --git a/test/test-embed.c b/test/test-embed.c
+index 84fc7ca..2e68ade 100644
+--- a/test/test-embed.c
++++ b/test/test-embed.c
+@@ -25,7 +25,8 @@
+ #include <stdlib.h>
+ #include <errno.h>
+ 
+-#if !defined(_WIN32) && !defined(_AIX) && !defined(__QNX__)
++#if !defined(_WIN32) && !defined(_AIX) && !defined(__QNX__) && \
++    !defined(__radix__)
+ #include <poll.h>
+ #endif
+ 
+@@ -56,7 +57,8 @@ TEST_IMPL(embed) {
+   ASSERT_LE(0, uv_barrier_wait(&barrier));
+ 
+   while (uv_loop_alive(loop)) {
+-#if defined(_WIN32) || defined(_AIX) || defined(__QNX__)
++#if defined(_WIN32) || defined(_AIX) || defined(__QNX__) || \
++    defined(__radix__)
+     ASSERT_LE(0, uv_run(loop, UV_RUN_ONCE));
+ #else
+     int rc;
+diff --git a/test/test-fs.c b/test/test-fs.c
+index 22657bc..8738533 100644
+--- a/test/test-fs.c
++++ b/test/test-fs.c
+@@ -377,7 +377,8 @@ static void statfs_cb(uv_fs_t* req) {
+   stats = req->ptr;
+ 
+ #if defined(_WIN32) || defined(__sun) || defined(_AIX) || defined(__MVS__) || \
+-  defined(__OpenBSD__) || defined(__NetBSD__) || defined(__QNX__)
++  defined(__OpenBSD__) || defined(__NetBSD__) || defined(__QNX__) || \
++  defined(__radix__)
+   ASSERT_OK(stats->f_type);
+ #else
+   ASSERT_UINT64_GT(stats->f_type, 0);
+diff --git a/test/test-poll-oob.c b/test/test-poll-oob.c
+index cf4da7f..bd2e3b9 100644
+--- a/test/test-poll-oob.c
++++ b/test/test-poll-oob.c
+@@ -165,6 +165,9 @@ static void connection_cb(uv_stream_t* handle, int status) {
+ 
+ 
+ TEST_IMPL(poll_oob) {
++#if defined(__radix__)
++  RETURN_SKIP("Radix's TCP sends no urgent data");
++#endif
+   struct sockaddr_in addr;
+   int r = 0;
+   uv_loop_t* loop;
+diff --git a/test/test-poll.c b/test/test-poll.c
+index 46da49d..153cd38 100644
+--- a/test/test-poll.c
++++ b/test/test-poll.c
+@@ -638,7 +638,8 @@ TEST_IMPL(poll_unidirectional) {
+ TEST_IMPL(poll_bad_fdtype) {
+ #if !defined(__sun) && \
+     !defined(_AIX) && !defined(__MVS__) && \
+-    !defined(__CYGWIN__) && !defined(__MSYS__) && !defined(__QNX__)
++    !defined(__CYGWIN__) && !defined(__MSYS__) && !defined(__QNX__) && \
++    !defined(__radix__)
+   uv_poll_t poll_handle;
+   int fd[2];
+ 
+diff --git a/test/test-process-title-threadsafe.c b/test/test-process-title-threadsafe.c
+index 212c715..6b1af3e 100644
+--- a/test/test-process-title-threadsafe.c
++++ b/test/test-process-title-threadsafe.c
+@@ -85,7 +85,8 @@ TEST_IMPL(process_title_threadsafe) {
+   int i;
+ 
+ #if defined(__sun) || defined(__CYGWIN__) || defined(__MSYS__) || \
+-    defined(__MVS__) || defined(__PASE__) || defined(__QNX__)
++    defined(__MVS__) || defined(__PASE__) || defined(__QNX__) || \
++    defined(__radix__)
+   RETURN_SKIP("uv_(get|set)_process_title is not implemented.");
+ #endif
+ 
+diff --git a/test/test-process-title.c b/test/test-process-title.c
+index 3478033..9dadcf5 100644
+--- a/test/test-process-title.c
++++ b/test/test-process-title.c
+@@ -61,7 +61,7 @@ static void uv_get_process_title_edge_cases(void) {
+ 
+ TEST_IMPL(process_title) {
+ #if defined(__sun) || defined(__CYGWIN__) || defined(__MSYS__) || \
+-    defined(__PASE__) || defined(__QNX__)
++    defined(__PASE__) || defined(__QNX__) || defined(__radix__)
+   RETURN_SKIP("uv_(get|set)_process_title is not implemented.");
+ #endif
+ 
+diff --git a/test/test-socket-buffer-size.c b/test/test-socket-buffer-size.c
+index 64904e9..4e3bc24 100644
+--- a/test/test-socket-buffer-size.c
++++ b/test/test-socket-buffer-size.c
+@@ -54,6 +54,9 @@ static void check_buffer_size(uv_handle_t* handle) {
+ 
+ 
+ TEST_IMPL(socket_buffer_size) {
++#if defined(__radix__)
++  RETURN_SKIP("Radix's socket buffers have fixed sizes");
++#endif
+   struct sockaddr_in addr;
+ 
+   ASSERT_OK(uv_ip4_addr("127.0.0.1", TEST_PORT, &addr));
+diff --git a/test/test-spawn.c b/test/test-spawn.c
+index 9411551..20ae180 100644
+--- a/test/test-spawn.c
++++ b/test/test-spawn.c
+@@ -1593,6 +1593,9 @@ TEST_IMPL(spawn_setuid_setgid) {
+   if (uid != 0) {
+     RETURN_SKIP("It should be run as root user");
+   }
++#if defined(__radix__)
++  RETURN_SKIP("Dukovo has no nobody account to become");
++#endif
+ 
+   init_process_options("spawn_helper_setuid_setgid", exit_cb);
+ 
+@@ -1635,6 +1638,9 @@ TEST_IMPL(spawn_setuid_fails) {
+   uv_uid_t uid = getuid();
+   if (uid == 0) {
+     struct passwd* pw;
++#if defined(__radix__)
++    RETURN_SKIP("Dukovo has no nobody account to become");
++#endif
+     pw = getpwnam("nobody");
+     ASSERT_NOT_NULL(pw);
+     ASSERT_OK(setgid(pw->pw_gid));
+@@ -1686,6 +1692,9 @@ TEST_IMPL(spawn_setgid_fails) {
+   uv_uid_t uid = getuid();
+   if (uid == 0) {
+     struct passwd* pw;
++#if defined(__radix__)
++    RETURN_SKIP("Dukovo has no nobody account to become");
++#endif
+     pw = getpwnam("nobody");
+     ASSERT_NOT_NULL(pw);
+     ASSERT_OK(setgid(pw->pw_gid));
+diff --git a/test/test-tcp-oob.c b/test/test-tcp-oob.c
+index 7962fa9..9a16433 100644
+--- a/test/test-tcp-oob.c
++++ b/test/test-tcp-oob.c
+@@ -111,6 +111,9 @@ static void connection_cb(uv_stream_t* handle, int status) {
+ 
+ 
+ TEST_IMPL(tcp_oob) {
++#if defined(__radix__)
++  RETURN_SKIP("Radix's TCP sends no urgent data");
++#endif
+   struct sockaddr_in addr;
+   uv_loop_t* loop;
+ 
+diff --git a/test/test-tcp-write-in-a-row.c b/test/test-tcp-write-in-a-row.c
+index 3976292..5a4f08f 100644
+--- a/test/test-tcp-write-in-a-row.c
++++ b/test/test-tcp-write-in-a-row.c
+@@ -119,6 +119,8 @@ TEST_IMPL(tcp_write_in_a_row) {
+   RETURN_SKIP("tcp_write_in_a_row does not work on Windows");
+ #elif defined(__PASE__)
+   RETURN_SKIP("tcp_write_in_a_row does not work on IBM i PASE");
++#elif defined(__radix__)
++  RETURN_SKIP("Radix's TCP takes no byte more right after a 10 MB write");
+ #endif
+ 
+   start_server();
+diff --git a/test/test-tty.c b/test/test-tty.c
+index 0f186f5..2f46cca 100644
+--- a/test/test-tty.c
++++ b/test/test-tty.c
+@@ -28,7 +28,8 @@
+ #else /*  Unix */
+ # include <fcntl.h>
+ # include <unistd.h>
+-# if defined(__linux__) && !defined(__ANDROID__) || defined(__GNU__)
++# if defined(__linux__) && !defined(__ANDROID__) || defined(__GNU__) || \
++     defined(__radix__)
+ #  include <pty.h>
+ # elif defined(__OpenBSD__) || defined(__NetBSD__) || defined(__APPLE__)
+ #  include <util.h>
+diff --git a/test/test-udp-connect.c b/test/test-udp-connect.c
+index 88314ac..b1884e9 100644
+--- a/test/test-udp-connect.c
++++ b/test/test-udp-connect.c
+@@ -100,6 +100,8 @@ static void sv_recv_cb(uv_udp_t* handle,
+ TEST_IMPL(udp_connect) {
+ #if defined(__OpenBSD__)
+   RETURN_SKIP("Test does not currently work in OpenBSD");
++#elif defined(__radix__)
++  RETURN_SKIP("Radix's UDP sockets keep their peer after a connect to AF_UNSPEC");
+ #endif
+   uv_udp_send_t req;
+   struct sockaddr_in ext_addr;
+diff --git a/test/test-udp-connect6.c b/test/test-udp-connect6.c
+index bbc4033..0bd41e4 100644
+--- a/test/test-udp-connect6.c
++++ b/test/test-udp-connect6.c
+@@ -100,6 +100,8 @@ static void sv_recv_cb(uv_udp_t* handle,
+ TEST_IMPL(udp_connect6) {
+ #if defined(__OpenBSD__)
+   RETURN_SKIP("Test does not currently work in OpenBSD");
++#elif defined(__radix__)
++  RETURN_SKIP("Radix's UDP sockets keep their peer after a connect to AF_UNSPEC");
+ #endif
+   uv_udp_send_t req;
+   struct sockaddr_in6 ext_addr;
+diff --git a/test/test-udp-open.c b/test/test-udp-open.c
+index 6fddc93..6d71059 100644
+--- a/test/test-udp-open.c
++++ b/test/test-udp-open.c
+@@ -301,6 +301,9 @@ TEST_IMPL(udp_open_connect) {
+ 
+ #ifndef _WIN32
+ TEST_IMPL(udp_send_unix) {
++#if defined(__radix__)
++  RETURN_SKIP("Radix's AF_UNIX sockets refuse SO_REUSEADDR");
++#endif
+   /* Test that "uv_udp_send()" supports sending over
+      a "sockaddr_un" address. */
+   struct sockaddr_un addr;
+diff --git a/test/test-watcher-cross-stop.c b/test/test-watcher-cross-stop.c
+index 8f79abb..670144f 100644
+--- a/test/test-watcher-cross-stop.c
++++ b/test/test-watcher-cross-stop.c
+@@ -67,6 +67,8 @@ static void close_cb(uv_handle_t* handle) {
+ TEST_IMPL(watcher_cross_stop) {
+ #if defined(__MVS__)
+   RETURN_SKIP("zOS does not allow address or port reuse when using UDP sockets");
++#elif defined(__radix__)
++  RETURN_SKIP("SO_REUSEADDR lets no two UDP sockets on Radix share a port");
+ #endif
+   uv_loop_t* loop = uv_default_loop();
+   unsigned int i;
