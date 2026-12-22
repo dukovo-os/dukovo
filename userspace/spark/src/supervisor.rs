@@ -1512,8 +1512,7 @@ impl Supervisor {
             self.stop_dependents(index);
             return;
         }
-        if spec.container.is_some()
-            && self.root.stat(&manifest::service::PODMAN[1..]).is_err() {
+        if spec.container.is_some() && self.root.stat(&manifest::service::PODMAN[1..]).is_err() {
             // Not to be tried again until the bundle is installed and
             // someone starts it: each try would fail as this one did.
             let why = String::from(manifest::service::PODMAN_MISSING);
