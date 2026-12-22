@@ -284,13 +284,13 @@ impl Client {
 
     /// The surface of the program's the last drag came onto
     /// ([`Heard::DragEnter`]), once the window server has said all it
-    /// has to.
+    /// has to and has read how the program takes the drag.
     ///
     /// # Errors
     ///
     /// When the window server is gone.
     pub fn drag_came_onto(&mut self) -> Outcome<Option<Surface>> {
-        self.sent()?;
+        self.caught_up()?;
         let on = self.told.clipboard.drag_came_onto.clone();
         Ok(on.map(|on| self.surface_of(&on)))
     }

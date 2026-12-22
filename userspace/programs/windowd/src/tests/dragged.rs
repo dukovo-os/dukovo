@@ -85,10 +85,14 @@ impl World {
     }
 
     /// The next thing of a drag `program` hears, with its place in
-    /// whole points.
+    /// whole points, once the desktop has read what the program answered
+    /// to it: a drop before it has the answer finds a window that takes
+    /// nothing.
     fn next_of_drag(&mut self, program: &Program) -> Heard {
         let heard = self.ask(program, |client| {
-            client.wait(PATIENCE, |heard| of_drag(heard).then(|| heard.clone())).unwrap()
+            let heard = client.wait(PATIENCE, |heard| of_drag(heard).then(|| heard.clone()));
+            client.caught_up().unwrap();
+            heard.unwrap()
         });
         whole(heard)
     }
