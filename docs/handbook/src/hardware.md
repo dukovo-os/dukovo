@@ -90,12 +90,12 @@ the exact chips.
 | Atheros AR813x, AR815x, AR816x and AR817x, Killer E2200, E2400 and E2500 | Works | alc(4) |
 | Broadcom NetXtreme: BCM5717 to BCM5720 in servers, BCM5761, BCM5762, the BCM57765 family and BCM57780 | Works | bge(4) |
 | USB Ethernet adapters and docks (CDC ECM and NCM), ASIX AX88179 and AX88179A, and phones' USB tethering | Works | cdc_ether(4) |
-| Intel X710, XL710, XXV710 and X722, 10 to 40 Gb/s | Planned, 1.0 | |
+| Intel X710, XL710, XXV710 and X722, 10 to 40 Gb/s | Partly: not yet tried on hardware; no port lights on the X710-T4 | i40e(4) |
 | Intel E810, 10 to 100 Gb/s | Planned, 1.0 | |
 | Broadcom NetXtreme-E, 10 to 200 Gb/s | Planned, 1.0 | |
 | NVIDIA Mellanox ConnectX-4 Lx to ConnectX-7 | Planned, 1.0 | |
 | SFP+ modules, direct-attach cables and fiber ports on the Intel 82599 | Works | ixgbe(4) |
-| The same on the Intel X552, X553 and E610 | Partly: not yet tried on hardware | ixgbe(4) |
+| The same on the Intel X552, X553 and E610, and SFP+, SFP28 and QSFP+ ones on the X710 family | Partly: not yet tried on hardware | ixgbe(4), i40e(4) |
 | SFP+ modules and fiber ports on other cards | Planned, 1.0 | |
 | Broadcom and QLogic 57800, 57810 and 57840, 1 and 10 Gb/s (many Dell 13th and 14th generation and HPE Gen8 and Gen9 servers) | Planned, 1.0 | |
 | Marvell FastLinQ 41000 and 45000 | Planned | |
@@ -192,7 +192,8 @@ the exact chips.
 | PCIe errors (AER): the kernel takes the errors from the firmware when it is offered them, counts them for each device and root port, logs each with the device that sent it, records it in the error log, and marks a device that had a fatal error as failed | Works | `/kernel/bus/pci/devices`, radix-sysfs(5), hardware(8) |
 | Containment (DPC): where the firmware offers it, a port shuts the link when a device below it has a fatal error, and the kernel resets the link; an NVMe disk below it then runs on without a restart, and any other device is marked as failed until the next one | Partly | `/kernel/bus/pci/devices`, radix-sysfs(5) |
 | Memory modules named by slot where the firmware reports no errors | Planned, 1.0 | |
-| Link aggregation (LACP and active-backup), LLDP, jumbo frames, a queue per CPU, checksum and segmentation offloads | Planned, 1.0 | |
+| Link aggregation (LACP and active-backup) and LLDP | Works | network(8), [Networking](networking.md#two-cables-as-one-a-bond) |
+| Jumbo frames, a queue per CPU, and checksums and segmentation on the card | Works | on the cards listed under [Wired network](#wired-network) as having them |
 | Disks on a storage network over iSCSI and NVMe over TCP | Planned, 1.0 | |
 | Multipath: several paths to one storage network disk, kept up when one goes down | Planned, 1.0 | |
 | Installs over the network: the installer started by PXE or UEFI HTTP boot, with its answers fetched from a server | Planned, 1.0 | |

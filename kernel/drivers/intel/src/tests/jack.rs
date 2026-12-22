@@ -15,9 +15,9 @@ const USUAL: u32 = 0x0083_4742;
 
 #[test]
 fn the_lights_are_told_and_put_back() {
-    for sim in Sim::all() {
+    for sim in Sim::by_registers() {
         let ledctl = if matches!(sim, Sim::Igb(..)) { 0x0e00 } else { 0x0200 };
-        let (card, _lanes) = sim.start(2);
+        let (card, _lanes) = sim.open(2);
         sim.set(ledctl, USUAL);
         let mut jack = card.jack().unwrap();
         assert!(!jack.is_cage());
@@ -32,12 +32,12 @@ fn the_lights_are_told_and_put_back() {
 
 #[test]
 fn the_frames_a_card_lost_add_up() {
-    for sim in Sim::all() {
-        let (mut card, _lanes) = sim.start(6);
+    for sim in Sim::by_registers() {
+        let (mut card, _lanes) = sim.open(6);
         assert_eq!(card.errors(), Errors::default());
         let (missed, queues) = match sim {
             Sim::Igb(..) => (0x4010, [0x2830, 0xc030 + 5 * 0x40]),
-            Sim::Ixgbe(_) => (0x3fa0 + 4 * 7, [0x1430, 0x1430]),
+            _ => (0x3fa0 + 4 * 7, [0x1430, 0x1430]),
         };
         for _ in 0..2 {
             sim.set(0x4000, 3);
@@ -58,6 +58,6 @@ fn the_frames_a_card_lost_add_up() {
 
 #[test]
 fn each_family_says_how_fast_it_is() {
-    let speeds = Sim::all().map(|sim| sim.start(1).0.fastest());
+    let speeds = Sim::by_registers().map(|sim| sim.open(1).0.fastest());
     assert_eq!(speeds, [1_000, 1_000, 10_000]);
 }

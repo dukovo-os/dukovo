@@ -4,7 +4,8 @@
 //! Several receive queues, each a [`Lane`] with an MSI-X vector of its own
 //! (ADR 0675), on the families that have them: igb, igc and ixgbe. The
 //! registers that spread frames over the queues are in the same places on
-//! all three; [`Layout`] is what is not.
+//! all three; [`Layout`] is what is not. (The X710 has all of this elsewhere,
+//! and only a [`Lane`] in common: `i40e/queues.rs`.)
 //!
 //! A lane's vector masks itself as the card raises it (EIAM) and clears its
 //! cause (EIAC), so that nothing is read or written until the lane has
@@ -53,7 +54,7 @@ const QUEUE_US: u32 = 10_000;
 const STEP_US: u32 = 10;
 /// How often a queue that is let go is looked at until it is off: a read of
 /// a card's register takes about a microsecond.
-const OFF_READS: usize = 10_000;
+pub const OFF_READS: usize = 10_000;
 
 /// Where a family keeps the registers of its queues and vectors, and what
 /// is to be in them.
@@ -90,11 +91,24 @@ pub struct Layout {
 /// One of a card's receive queues, set up and on.
 pub struct Lane {
     regs: Mmio,
-    /// Where its registers start.
-    queue: usize,
     receiver: Receiver,
-    /// The register that unmasks its vector, and the vector's bit.
+    /// The register that turns its queue off with a 0, and the bit in it
+    /// that says that the queue is on.
+    control: (usize, u32),
+    /// The register that unmasks its vector, and what is written there.
     unmask: (usize, u32),
+}
+
+impl Lane {
+    /// The lane of `receiver`'s queue, which is on, as its fields say.
+    pub fn new(
+        regs: &Mmio,
+        receiver: Receiver,
+        control: (usize, u32),
+        unmask: (usize, u32),
+    ) -> Lane {
+        Lane { regs: regs.clone(), receiver, control, unmask }
+    }
 }
 
 impl radix_nic::Lane for Lane {
@@ -122,10 +136,9 @@ impl Drop for Lane {
     /// Has the card write no more to the queue's memory before that is
     /// given back.
     fn drop(&mut self) {
-        let control = self.queue + CONTROL;
+        let (control, on) = self.control;
         self.regs.write32(control, 0);
-        let is_on = || self.regs.read32(control) & QUEUE_ENABLE != 0;
-        let _ = (0..OFF_READS).any(|_| !is_on());
+        let _ = (0..OFF_READS).any(|_| self.regs.read32(control) & on == 0);
     }
 }
 
@@ -163,8 +176,8 @@ pub fn open(
         vectors[register] |= (IVAR_VALID | vector as u32) << (8 * byte);
         let (throttle, interval) = layout.throttle;
         regs.write32(throttle + 4 * vector, interval);
-        let lane =
-            Lane { regs: regs.clone(), queue, receiver, unmask: (layout.unmask, 1 << vector) };
+        let control = (queue + CONTROL, QUEUE_ENABLE);
+        let lane = Lane::new(regs, receiver, control, (layout.unmask, 1 << vector));
         if !on {
             return Err(Error::Timeout("turning a receive queue on"));
         }

@@ -74,7 +74,7 @@ fn a_module_is_named_once_and_its_memory_read() {
     let (_nic, mut jack) = start(&card);
     assert!(jack.is_cage());
     let said = std::format!("{}", jack.tend(&mut no_delay).1.unwrap());
-    assert_eq!(said, "a 10GBASE-LR module from Some Maker, part PART-1");
+    assert_eq!(said, "a 10GBASE-LR module from Some Maker, part PART-1 in its cage");
     assert!(jack.tend(&mut no_delay).1.is_none());
     let mut out = [0; 40];
     assert_eq!(jack.read(0x50, 20, &mut out, &mut no_delay), Ok(true));

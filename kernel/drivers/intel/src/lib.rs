@@ -16,6 +16,8 @@
 //!   the few registers that moved.
 //! - [`ixgbe`]: the 10 gigabit 82599, X540, X550, X552, X553 and E610,
 //!   with registers of their own and igb's advanced descriptors.
+//! - [`i40e`]: the X710, XL710, XXV710 and X722, at 10 to 40 gigabits,
+//!   whose firmware does most of it, with descriptors of their own.
 //! - [`pch`]: the Ethernet in Intel's chipsets, the 82579, the I217 and
 //!   I218, and the I219 from Sunrise Point to Nova Lake, a MAC in the
 //!   chipset with a PHY of its own beside it, which Intel's management
@@ -25,21 +27,23 @@
 //! (BSD-3-Clause, Intel's shared code) as the reference for the sequences
 //! and errata the datasheets leave to their specification updates
 //! (credits/freebsd-network-drivers.md). Each card is driven with one
-//! transmit queue and one receive queue, or, on igb, igc and ixgbe,
+//! transmit queue and one receive queue, or, on igb, igc, ixgbe and i40e,
 //! several ([`lanes`], ADR 0675), its frames copied through
-//! [`radix_nic::Slots`]. Those three also make and check the checksums of
+//! [`radix_nic::Slots`]. Those four also make and check the checksums of
 //! TCP and UDP, and cut long TCP packets (ADR 0674). A card has one
 //! interrupt for everything, or one for each receive queue, or none, polled,
 //! when the kernel has none for it.
 //!
 //! [`identify`] says whether a PCI function is one of them, and [`start`]
 //! resets it and sets it running; [`pch::start`] the chips in the
-//! chipset, which need more of the machine.
+//! chipset, which need more of the machine, and [`i40e::start`] that family,
+//! whose jack comes with the card.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 pub mod em;
+pub mod i40e;
 pub mod igb;
 pub mod igc;
 pub mod ixgbe;
@@ -78,7 +82,7 @@ impl Model {
     pub fn msi(&self) -> bool {
         match self.kind {
             Kind::Em(mac) => mac.pcie(),
-            Kind::Igb(_) | Kind::Igc(_) | Kind::Ixgbe(_) | Kind::Pch(_) => true,
+            Kind::Igb(_) | Kind::Igc(_) | Kind::Ixgbe(_) | Kind::I40e(_) | Kind::Pch(_) => true,
         }
     }
 
@@ -90,6 +94,7 @@ impl Model {
             Kind::Igb(mac) => mac.lanes(),
             Kind::Igc(_) => igc::LANES,
             Kind::Ixgbe(_) => ixgbe::RECEIVE_QUEUES,
+            Kind::I40e(_) => i40e::RECEIVE_QUEUES,
         };
         queues.min(Spread::MOST)
     }
@@ -106,6 +111,8 @@ pub enum Kind {
     Igc(igc::Mac),
     /// The ixgbe family ([`ixgbe`]).
     Ixgbe(ixgbe::Mac),
+    /// The i40e family ([`i40e`]).
+    I40e(i40e::Mac),
     /// The Ethernet in the chipset ([`pch`]).
     Pch(pch::Mac),
 }
@@ -113,8 +120,8 @@ pub enum Kind {
 /// The card with Intel's device ID `device`, if a driver here knows it.
 /// Only copper cards are taken from the gigabit families: their fiber and
 /// SerDes ones set their links up differently, which nothing here does
-/// yet. The 10 gigabit cards are taken whatever they are wired to, cages
-/// and backplanes too ([`ixgbe`]).
+/// yet. The faster cards are taken whatever they are wired to, cages and
+/// backplanes too ([`ixgbe`], [`i40e`]).
 pub fn identify(vendor: u16, device: u16) -> Option<Model> {
     if vendor != VENDOR {
         return None;
@@ -126,6 +133,7 @@ pub fn identify(vendor: u16, device: u16) -> Option<Model> {
         .or_else(|| {
             ixgbe::identify(device).map(|(name, mac)| Model { name, kind: Kind::Ixgbe(mac) })
         })
+        .or_else(|| i40e::identify(device).map(|(name, mac)| Model { name, kind: Kind::I40e(mac) }))
         .or_else(|| pch::identify(device).map(|(name, mac)| Model { name, kind: Kind::Pch(mac) }))
 }
 
@@ -145,7 +153,7 @@ pub struct Resources<'a> {
 /// and sets it running, with interrupts as `interrupt` says: no more lanes
 /// than it has ([`Model::lanes`]). `fallback_mac` is its address if it has
 /// none that can be read. The chips in the chipset are started by
-/// [`pch::start`] instead.
+/// [`pch::start`] instead, and the X710's family by [`i40e::start`].
 pub fn start(
     model: Model,
     regs: Mmio,
@@ -165,6 +173,7 @@ pub fn start(
         Kind::Igb(mac) => igb::start(model.name, mac, regs, interrupt, fallback_mac, resources),
         Kind::Igc(_) => igc::start(model.name, regs, interrupt, fallback_mac, resources),
         Kind::Ixgbe(mac) => ixgbe::start(model.name, mac, regs, interrupt, fallback_mac, resources),
+        Kind::I40e(_) => Err(Error::Unsupported("an X710 without its jack")),
         Kind::Pch(_) => Err(Error::Unsupported("the chipset's Ethernet without its platform")),
     }
 }

@@ -79,7 +79,7 @@ fn a_module_at_the_start_is_set_up_and_told_once() {
     assert!(nic.link().up);
     assert_eq!(
         tend(&mut jack).as_deref(),
-        Some("a 10GBASE-SR module from Some Maker, part PART-1")
+        Some("a 10GBASE-SR module from Some Maker, part PART-1 in its cage")
     );
     assert_eq!(tend(&mut jack), None);
 }

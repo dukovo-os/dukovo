@@ -20,7 +20,7 @@ bonds, VLANs, the firewall and WireGuard.
   e1000e, the cards QEMU, VirtualBox and VMware give a machine by
   default, its igb, igc at 2.5 Gb/s and ixgbe at 10 Gb/s; VMware's
   VMXNET3; Amazon's ENA, on EC2; and Google's gVNIC, on Compute Engine
-  (e1000(4), igb(4), igc(4), ixgbe(4), vmxnet3(4), ena(4), gve(4)).
+  (e1000(4), igb(4), igc(4), ixgbe(4), i40e(4), vmxnet3(4), ena(4), gve(4)).
   Every card is driven behind the IOMMU, through the same interface,
   and set up as a virtio card is
   ([ADR 0197](https://github.com/dukovo-os/dukovo/blob/main/docs/adr/0197-network-cards-share-one-driver-interface-and-copy-frames-through-slots.md)).

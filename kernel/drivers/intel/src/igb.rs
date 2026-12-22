@@ -191,10 +191,13 @@ pub fn start(
     // The I210 and I211 have one port, whose firmware says so as port 0's.
     let single_port = matches!(mac, Mac::I210 | Mac::I211);
     let family = if mac == Mac::I82576 { &I82576 } else { &IGB };
-    let mut card =
-        start_family(family, model, single_port, regs, interrupt, fallback_mac, resources)?;
-    card.filters = Some(mac.filters());
-    Ok(card)
+    let mut started =
+        start_family(family, model, single_port, regs, interrupt, fallback_mac, resources);
+    // Where it is, as a card is large and the stack is to have one.
+    if let Ok(card) = &mut started {
+        card.filters = Some(mac.filters());
+    }
+    started
 }
 
 /// Resets a card of `family`, a `model`, and sets it running: see
@@ -265,6 +268,8 @@ pub(crate) fn set_longest(regs: &Mmio, bytes: usize) {
 }
 
 /// Sets up receive queue 0, off meanwhile, and turns it on.
+// Out of line, as the ring is large: its caller's stack has one copy of it.
+#[inline(never)]
 fn receive_queue(
     regs: &Mmio,
     alloc: &mut dyn FnMut(usize) -> Option<Dma>,

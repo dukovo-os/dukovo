@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What the simulated igb and ixgbe cards share: advanced descriptors, the
-//! card's side of cutting packets and making their checksums, and vectors
-//! that mask themselves.
+//! What the simulated cards share: the card's side of cutting packets and
+//! making their checksums; and, on igb and ixgbe, advanced descriptors and
+//! vectors that mask themselves.
 
 use std::vec::Vec;
 
@@ -64,7 +64,7 @@ impl Sender {
 
     /// Puts `packet` on the wire as `word`, the second half of its
     /// descriptors, says.
-    fn finish(&mut self, mut packet: Vec<u8>, word: u64) {
+    fn finish(&mut self, packet: Vec<u8>, word: u64) {
         let told = (word >> 46) as usize;
         let (cuts, ip_sum, sum) =
             (word & (1 << 31) != 0, word & (1 << 40) != 0, word & (1 << 41) != 0);
@@ -76,17 +76,60 @@ impl Sender {
         }
         assert_eq!(word & (1 << 39) != 0, self.says_context);
         let (lengths, kind, cut) = self.context.expect("a context");
-        let (ip, len) = ((lengths >> 9) as usize & 0x7f, lengths as usize & 0x1ff);
-        let v6 = kind & (1 << 10) == 0;
-        assert_eq!(packet[ip] >> 4, if v6 { 6 } else { 4 });
-        if cuts {
+        let asked = Asked {
+            ip: (lengths >> 9) as usize & 0x7f,
+            network: lengths as usize & 0x1ff,
+            v6: kind & (1 << 10) == 0,
+            tcp: kind & (1 << 11) != 0,
+            ip_sum,
+            cut: cuts.then_some(Cut {
+                piece: (cut >> 16) as u16,
+                transport: (cut >> 8) as usize & 0xff,
+                payload: told,
+            }),
+        };
+        if !cuts {
+            assert_eq!(told, packet.len(), "the packet's length");
+        }
+        asked.finish(packet, &mut self.sent);
+    }
+}
+
+/// What a card's descriptors say of a packet that it is to finish.
+pub struct Asked {
+    /// Where the packet's IP header is, and how long that is.
+    pub ip: usize,
+    pub network: usize,
+    pub v6: bool,
+    pub tcp: bool,
+    /// Whether the IPv4 header's checksum is to be made.
+    pub ip_sum: bool,
+    pub cut: Option<Cut>,
+}
+
+/// How a packet is to be cut.
+pub struct Cut {
+    /// The most bytes of payload in a frame.
+    pub piece: u16,
+    /// The length of the TCP header, and of the payload.
+    pub transport: usize,
+    pub payload: usize,
+}
+
+impl Asked {
+    /// Puts the frames that `packet` becomes in `sent`, once it is seen that
+    /// all that is asked is so.
+    pub fn finish(&self, mut packet: Vec<u8>, sent: &mut Vec<Vec<u8>>) {
+        let ip = self.ip;
+        assert_eq!(packet[ip] >> 4, if self.v6 { 6 } else { 4 });
+        if self.cut.is_some() {
             // The card fills in what each frame has its own of.
             let whole = packet.len() - ip;
-            if v6 {
+            if self.v6 {
                 assert_eq!(packet[ip + 4..ip + 6], [0; 2], "no length");
                 packet[ip + 4..ip + 6].copy_from_slice(&((whole - 40) as u16).to_be_bytes());
             } else {
-                assert!(ip_sum, "the IPv4 checksum is to be made");
+                assert!(self.ip_sum, "the IPv4 checksum is to be made");
                 assert_eq!(packet[ip + 2..ip + 4], [0; 2], "no length");
                 assert_eq!(packet[ip + 10..ip + 12], [0; 2], "no checksum");
                 packet[ip + 2..ip + 4].copy_from_slice(&(whole as u16).to_be_bytes());
@@ -94,26 +137,24 @@ impl Sender {
         }
         let (headers, end) = Headers::find(&packet, ip).expect("TCP or UDP");
         assert_eq!(end, packet.len());
-        assert_eq!(usize::from(headers.transport), ip + len, "where TCP's or UDP's header is");
-        let tcp = headers.protocol == radix_packet::Transport::Tcp;
-        assert_eq!(kind & (1 << 11) != 0, tcp);
-        let covered = if cuts { 0 } else { packet.len() - usize::from(headers.transport) };
+        let transport = usize::from(headers.transport);
+        assert_eq!(transport, ip + self.network, "where TCP's or UDP's header is");
+        assert_eq!(headers.protocol == radix_packet::Transport::Tcp, self.tcp);
+        let covered = if self.cut.is_some() { 0 } else { packet.len() - transport };
         let field = packet[headers.sum_at()..headers.sum_at() + 2].to_vec();
         assert_eq!(field, headers.pseudo(&packet, covered).to_be_bytes(), "the pseudo-header");
-        let work = Work { headers, cut: if cuts { (cut >> 16) as u16 } else { 0 } };
-        if !cuts {
-            assert_eq!(told, packet.len(), "the packet's length");
-            work.finish(&mut packet);
-            self.sent.push(packet);
+        let Some(cut) = &self.cut else {
+            Work { headers, cut: 0 }.finish(&mut packet);
+            sent.push(packet);
             return;
-        }
+        };
         let payload = usize::from(headers.payload);
-        assert_eq!(told, packet.len() - payload, "the payload's length");
-        assert_eq!((cut >> 8) as usize & 0xff, payload - ip - len, "the TCP header's length");
-        let mut cutter = Cutter::new(&packet, work).unwrap();
+        assert_eq!(cut.payload, packet.len() - payload, "the payload's length");
+        assert_eq!(cut.transport, payload - transport, "the TCP header's length");
+        let mut cutter = Cutter::new(&packet, Work { headers, cut: cut.piece }).unwrap();
         let mut out = std::vec![0; LARGE];
         while let Some(len) = cutter.next(&packet, &mut out, true) {
-            self.sent.push(out[..len].to_vec());
+            sent.push(out[..len].to_vec());
         }
     }
 }

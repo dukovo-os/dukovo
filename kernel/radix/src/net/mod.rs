@@ -230,6 +230,11 @@ impl Card {
         Some(nic.fastest()).filter(|&mbps| mbps > 0)
     }
 
+    /// The version of its firmware, if its driver knows.
+    pub fn firmware(&self) -> Option<radix_nic::FirmwareVersion> {
+        if let Card::Nic { nic, .. } = self { nic.firmware() } else { None }
+    }
+
     /// Its lanes, if it has them.
     pub fn lanes(&self) -> Option<&Lanes> {
         if let Card::Nic { lanes, .. } = self { lanes.as_ref() } else { None }
@@ -1873,7 +1878,7 @@ pub fn attach_other(nic: impl Nic + 'static, driver: &'static str, place: &str) 
     let _ = write!(about.what, "a {}", info.model);
     let _ = about.how.write_str("VMBus events");
     let card = Card::Nic { nic, vector: None, woken: true, lanes: None };
-    match attach(&place, index, card, &about) {
+    match attach(&place, index, card, None, &about) {
         Ok(()) => Some(index),
         Err(why) => {
             warn!("Net: could not set up {} at {place}: {why}", about.what);
@@ -2147,7 +2152,7 @@ fn start(function: &Function, index: usize) -> Result<(), Failure> {
         Some(vector) => write!(about.how, "MSI-X vector {vector:#x}"),
         None => about.how.write_str("polled"),
     };
-    attach(&function.address(), index, Card::Virtio { net, vector: interrupt }, &about)
+    attach(&function.address(), index, Card::Virtio { net, vector: interrupt }, None, &about)
 }
 
 /// Starts the virtio network card `function` through `transport`, its
@@ -2238,6 +2243,22 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
     };
     let mut jack = None;
     let started = match card {
+        // The jack of the X710's family has its firmware, which tells it of
+        // the link.
+        Known::Intel(radix_intel_net::Model { name, kind: radix_intel_net::Kind::I40e(mac) }) => {
+            let resources = radix_intel_net::Resources {
+                alloc: &mut alloc,
+                delay: &mut delay,
+                lanes: &mut |lane| lanes.as_mut().is_some_and(|lanes| lanes.give(lane)),
+            };
+            let mut keep = |its| {
+                jack = jack::Jack::new(its);
+                jack.is_some()
+            };
+            let mac_address = fallback_mac();
+            radix_intel_net::i40e::start(name, mac, regs, how, mac_address, resources, &mut keep)
+                .and_then(|nic| boxed(nic).ok_or(radix_nic::Error::NoMemory))
+        }
         // The Ethernet in Intel's chipsets reads its configuration space
         // and keeps time while it runs.
         Known::Intel(model) if matches!(model.kind, radix_intel_net::Kind::Pch(_)) => {
@@ -2367,11 +2388,7 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
         (None, None) => about.how.write_str("polled"),
     };
     let card = Card::Nic { nic, vector: interrupt, woken: false, lanes };
-    attach(&function.address(), index, card, &about)?;
-    if let Some((jack, interface)) = jack.zip(INTERFACES[index].get()) {
-        let _ = interface.jack.set(jack);
-    }
-    Ok(())
+    attach(&function.address(), index, card, jack, &about)
 }
 
 /// An MSI-X interrupt for `function`, the card numbered `index`, with
@@ -2423,16 +2440,21 @@ impl About {
 }
 
 /// Gives the card `card`, numbered `index`, an interface and its thread;
-/// `place` says where it is: its PCI address.
+/// `place` says where it is: its PCI address; `jack` is its jack, if its
+/// driver has one.
 fn attach(
     place: &dyn fmt::Display,
     index: usize,
     card: Card,
+    jack: Option<jack::Jack>,
     about: &About,
 ) -> Result<(), Failure> {
     let interface = add_interface(index, card)?;
+    if let Some(jack) = jack {
+        let _ = interface.jack.set(jack);
+    }
     // Before its thread starts, which tells its card from then on.
-    let filters = interface.stack.lock().link().set_receive(Receive::Own).is_ok();
+    let filters = interface.set_receive(Receive::Own).is_ok();
     interface.filters.store(filters, Ordering::Relaxed);
     let mut bus = TextBuf::new();
     let _ = write!(bus, "{place}");
@@ -2692,15 +2714,11 @@ fn serve(interface: &Interface, machine: bool) {
 /// every frame as a bridge's port. With no lock of the links held.
 fn set_filters(interface: &Interface) {
     let Some(wanted) = links::filters_due(interface.number) else { return };
-    let result = {
-        let mut stack = interface.stack.lock();
-        let card = stack.link();
-        match &wanted {
-            links::Wanted::Own => card.set_receive(Receive::Own),
-            links::Wanted::Extra(macs) => card.set_receive(Receive::Extra(macs)),
-            links::Wanted::All => card.set_receive(Receive::All),
-        }
-    };
+    let result = interface.set_receive(match &wanted {
+        links::Wanted::Own => Receive::Own,
+        links::Wanted::Extra(macs) => Receive::Extra(macs),
+        links::Wanted::All => Receive::All,
+    });
     links::log_filter(interface.name.as_str(), &wanted, result);
 }
 

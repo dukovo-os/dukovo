@@ -1,28 +1,35 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Lanes, checksums and long packets on the simulated 82576, I350 and X540.
+//! Lanes, checksums and long packets on the simulated 82576, I350, X540 and
+//! X710.
 
+use std::boxed::Box;
 use std::sync::Arc;
 use std::vec::Vec;
 
 use radix_nic::{Error, LARGE, Lane as _, Nic, Note, Spread, Taken, Work};
 use radix_packet::{Cutter, Headers, is_sound};
 
-use super::{igb, ixgbe};
+use super::{i40e, igb, ixgbe};
+use crate::i40e::{Chip, Mac, Socket};
 use crate::{Card as Running, Interrupt, Lane};
 
 /// One of the simulated cards.
 pub enum Sim {
     Igb(Arc<igb::Card>, crate::igb::Mac),
     Ixgbe(Arc<ixgbe::Card>),
+    I40e(Arc<i40e::card::Card>),
 }
 
 /// A connection's checksum, seen and right, in a descriptor's status.
-const SUM_SEEN: u32 = 0x20 | 0x40;
+const SUM_SEEN: u64 = 0x20 | 0x40;
+/// The same on an X710: it looked, at a TCP packet over IPv4.
+const SUM_SEEN_I40E: u64 = (1 << 3) | (26 << 30);
 
 impl Sim {
-    pub fn all() -> [Sim; 3] {
+    /// Those of the families whose link and lights are registers.
+    pub fn by_registers() -> [Sim; 3] {
         let apart = igb::Card::of(igb::IGB);
         let paired = igb::Card::of(igb::Variant { apart: false, ..igb::IGB });
         [
@@ -32,7 +39,34 @@ impl Sim {
         ]
     }
 
-    pub fn start(&self, lanes: usize) -> (Running, Vec<Lane>) {
+    pub fn all() -> impl Iterator<Item = Sim> {
+        let x710 = Sim::I40e(i40e::card::Card::new(Chip::X710));
+        Sim::by_registers().into_iter().chain([x710])
+    }
+
+    /// Starts one of [`Sim::by_registers`] with `lanes` lanes.
+    pub fn open(&self, lanes: usize) -> (Running, Vec<Lane>) {
+        let mut given = Vec::new();
+        let card = self.open_with(lanes, &mut |lane| {
+            given.push(lane);
+            true
+        });
+        (card.unwrap(), given)
+    }
+
+    fn open_with(
+        &self,
+        lanes: usize,
+        give: &mut dyn FnMut(Lane) -> bool,
+    ) -> Result<Running, Error> {
+        match self {
+            Sim::Igb(card, mac) => igb::start_as(card, *mac, spread(lanes), give),
+            Sim::Ixgbe(card) => ixgbe::start_with(card, spread(lanes), give),
+            Sim::I40e(_) => unreachable!("one with a jack of its own"),
+        }
+    }
+
+    fn start(&self, lanes: usize) -> (Box<dyn Nic>, Vec<Lane>) {
         let mut given = Vec::new();
         let card = self.start_with(lanes, &mut |lane| {
             given.push(lane);
@@ -45,18 +79,20 @@ impl Sim {
         &self,
         lanes: usize,
         give: &mut dyn FnMut(Lane) -> bool,
-    ) -> Result<Running, Error> {
-        let spread = Interrupt::Lanes(Spread::new(lanes, core::array::from_fn(|n| n as u8)));
-        match self {
-            Sim::Igb(card, mac) => igb::start_as(card, *mac, spread, give),
-            Sim::Ixgbe(card) => ixgbe::start_with(card, spread, give),
-        }
+    ) -> Result<Box<dyn Nic>, Error> {
+        let Sim::I40e(card) = self else {
+            return self.open_with(lanes, give).map(|card| Box::new(card) as Box<dyn Nic>);
+        };
+        let mac = Mac { chip: Chip::X710, socket: Socket::Sfp, phy_has_lights: false };
+        let (nic, _) = i40e::start_as(card, mac, spread(lanes), give)?;
+        Ok(Box::new(nic))
     }
 
-    fn deliver_to(&self, queue: usize, frame: &[u8], status: u32) -> bool {
+    fn deliver_to(&self, queue: usize, frame: &[u8], status: u64) -> bool {
         match self {
-            Sim::Igb(card, _) => card.deliver_to(queue, frame, status),
-            Sim::Ixgbe(card) => card.deliver_to(queue, frame, status),
+            Sim::Igb(card, _) => card.deliver_to(queue, frame, status as u32),
+            Sim::Ixgbe(card) => card.deliver_to(queue, frame, status as u32),
+            Sim::I40e(card) => card.deliver_to(queue, frame, status),
         }
     }
 
@@ -65,6 +101,7 @@ impl Sim {
         match self {
             Sim::Igb(card, _) => card.state.lock().unwrap().regs[igb::RLPML / 4] = bytes,
             Sim::Ixgbe(card) => card.state.lock().unwrap().regs[ixgbe::MAXFRS / 4] = bytes << 16,
+            Sim::I40e(card) => card.with(|state| state.allow(bytes as usize)),
         }
     }
 
@@ -72,6 +109,7 @@ impl Sim {
         match self {
             Sim::Igb(card, _) => card.sent(),
             Sim::Ixgbe(card) => card.sent(),
+            Sim::I40e(card) => card.sent(),
         }
     }
 
@@ -79,6 +117,7 @@ impl Sim {
         match self {
             Sim::Igb(card, _) => card.state.lock().unwrap().sender.contexts,
             Sim::Ixgbe(card) => card.state.lock().unwrap().sender.contexts,
+            Sim::I40e(card) => card.with(|state| state.contexts),
         }
     }
 
@@ -86,6 +125,7 @@ impl Sim {
         match self {
             Sim::Igb(card, _) => core::mem::take(&mut card.state.lock().unwrap().vectors.raised),
             Sim::Ixgbe(card) => core::mem::take(&mut card.state.lock().unwrap().vectors.raised),
+            Sim::I40e(card) => card.raised(),
         }
     }
 
@@ -94,6 +134,7 @@ impl Sim {
         match self {
             Sim::Igb(card, _) => card.state.lock().unwrap().regs[offset / 4] = value,
             Sim::Ixgbe(card) => card.state.lock().unwrap().regs[offset / 4] = value,
+            Sim::I40e(card) => card.set(offset, value),
         }
     }
 
@@ -101,6 +142,7 @@ impl Sim {
         match self {
             Sim::Igb(card, _) => card.reg(offset),
             Sim::Ixgbe(card) => card.reg(offset),
+            Sim::I40e(card) => card.reg(offset),
         }
     }
 
@@ -108,6 +150,7 @@ impl Sim {
         match self {
             Sim::Igb(card, _) => card.hold(holds),
             Sim::Ixgbe(card) => card.hold(holds),
+            Sim::I40e(card) => card.hold(holds),
         }
     }
 
@@ -117,12 +160,17 @@ impl Sim {
             Sim::Igb(..) if n < 4 => 0x2828 + 0x100 * n,
             Sim::Igb(..) => 0xc028 + 0x40 * n,
             Sim::Ixgbe(_) => 0x1028 + 0x40 * n,
+            Sim::I40e(_) => i40e::card::QRX_ENA + 4 * n,
         }
     }
 }
 
+fn spread(lanes: usize) -> Interrupt {
+    Interrupt::Lanes(Spread::new(lanes, core::array::from_fn(|n| n as u8)))
+}
+
 /// A TCP or UDP packet of `len` bytes of payload, its checksums not made.
-fn packet(vlan: bool, v6: bool, tcp: bool, len: usize) -> (Vec<u8>, usize) {
+pub fn packet(vlan: bool, v6: bool, tcp: bool, len: usize) -> (Vec<u8>, usize) {
     let mut packet = std::vec![2u8; 12];
     if vlan {
         packet.extend([0x81, 0, 0, 7]);
@@ -222,7 +270,7 @@ fn a_lane_goes_round_its_ring() {
 
 #[test]
 fn frames_are_spread_by_their_hash() {
-    for sim in Sim::all() {
+    for sim in Sim::by_registers() {
         let (card, lanes) = sim.start(3);
         assert_eq!(lanes.len(), 3);
         assert_eq!(sim.reg(0x5c00), 0x0002_0100);
@@ -233,6 +281,13 @@ fn frames_are_spread_by_their_hash() {
         assert_ne!(sim.reg(0x5818) & 3, 0);
         drop(card);
     }
+    let sim = Sim::I40e(i40e::card::Card::new(Chip::X710));
+    let _running = sim.start(3);
+    let (table, key, kinds) = (0x24_0000, 0x24_4800, 0x24_5900);
+    assert_eq!((sim.reg(table), sim.reg(table + 128)), (0x0002_0100, 0x0100_0201));
+    assert_eq!(sim.reg(table + 127 * 128), 0x0100_0201, "512 entries");
+    assert_eq!((sim.reg(key), sim.reg(key + 9 * 128)), (0x0302_0100, 0x2726_2524));
+    assert_eq!((sim.reg(kinds), sim.reg(kinds + 128)), (0x8000_0000, 0x0000_7a1e));
 }
 
 #[test]
@@ -256,25 +311,27 @@ fn a_card_is_stopped_if_a_lane_finds_no_room() {
         });
         assert!(matches!(card, Err(Error::NoMemory)));
         assert_eq!(sim.reg(0x18) & igb::DRV_LOAD, 0, "given back to its firmware");
+        assert!(!sim.deliver_to(0, &igb::frame(1), 0));
     }
 }
 
 #[test]
 fn the_cards_word_is_taken_for_a_checksum_that_is_right() {
-    let taken = |sim: &Sim, status: u32| {
+    let taken = |sim: &Sim, status: u64| {
         let (_card, mut lanes) = sim.start(1);
         assert!(sim.deliver_to(0, &igb::frame(1), status));
         lanes[0].take(&mut std::vec![0; LARGE]).unwrap().note.checked
     };
     for sim in Sim::all() {
-        assert!(taken(&sim, SUM_SEEN));
-        assert!(!taken(&sim, 0), "not looked at");
-        let errors = match sim {
-            Sim::Igb(..) => [0x2000_0000, 0x4000_0000, 0x04],
-            Sim::Ixgbe(_) => [0x4000_0000, 0x8000_0000, 0xc000_0000],
+        let (seen, errors) = match sim {
+            Sim::Igb(..) => (SUM_SEEN, [0x2000_0000, 0x4000_0000, 0x04]),
+            Sim::Ixgbe(_) => (SUM_SEEN, [0x4000_0000, 0x8000_0000, 0xc000_0000]),
+            Sim::I40e(_) => (SUM_SEEN_I40E, [1 << 22, 1 << 23, 1 << 15]),
         };
+        assert!(taken(&sim, seen));
+        assert!(!taken(&sim, 0), "not looked at");
         for error in errors {
-            assert!(!taken(&sim, SUM_SEEN | error), "{error:#x}: for the stack to look at");
+            assert!(!taken(&sim, seen | error), "{error:#x}: for the stack to look at");
         }
     }
 }
@@ -299,7 +356,12 @@ fn a_card_takes_and_sends_frames_as_long_as_it_is_told() {
     for sim in Sim::all() {
         let (mut card, mut lanes) = sim.start(1);
         let longest = card.longest();
-        assert_eq!(longest, if matches!(sim, Sim::Igb(..)) { 9_234 } else { 9_728 });
+        let expected = match sim {
+            Sim::Igb(..) => 9_234,
+            Sim::Ixgbe(_) => 9_728,
+            Sim::I40e(_) => 9_724,
+        };
+        assert_eq!(longest, expected);
         let mut into = std::vec![0; LARGE];
         for now in [1_518, longest, 4_018, 1_298, 1_518] {
             card.set_longest(now).unwrap();
@@ -307,8 +369,10 @@ fn a_card_takes_and_sends_frames_as_long_as_it_is_told() {
             for (len, fits) in [(now, true), (now + 1, false)] {
                 let (frame, _) = packet(true, false, true, len - 70);
                 assert_eq!(frame.len(), len);
-                assert_eq!(sim.deliver_to(0, &frame, 0), fits, "{len} of {now}");
-                if fits {
+                // An X710 takes all that it can, and leaves it to the stack.
+                let comes = fits || matches!(sim, Sim::I40e(_)) && now != longest;
+                assert_eq!(sim.deliver_to(0, &frame, 0), comes, "{len} of {now}");
+                if comes {
                     let taken = lanes[0].take(&mut into).unwrap();
                     assert_eq!(into[..taken.len], frame);
                     lanes[0].flush();
@@ -372,7 +436,7 @@ fn the_card_makes_checksums_and_cuts_packets() {
 
 #[test]
 fn a_context_stands_until_another_kind_of_packet_comes() {
-    for sim in Sim::all() {
+    for sim in Sim::by_registers() {
         let (mut card, _lanes) = sim.start(1);
         let mut send = |v6: bool, len: usize| {
             let (packet, ip) = packet(false, v6, true, len);
@@ -438,7 +502,7 @@ fn a_card_with_one_queue_takes_the_checksums_word_too() {
     let mut igb =
         igb::start_as(&card, crate::igb::Mac::I82576, Interrupt::Msi, &mut |_| false).unwrap();
     let mut into = std::vec![0; LARGE];
-    assert!(card.deliver(&igb::frame(4), SUM_SEEN));
+    assert!(card.deliver(&igb::frame(4), SUM_SEEN as u32));
     let note = Note { checked: true, work: None };
     let len = igb::frame(4).len();
     assert_eq!(igb.take(&mut into), Some(Taken { len, note }));

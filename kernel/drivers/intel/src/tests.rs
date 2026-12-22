@@ -10,6 +10,7 @@ mod cage;
 mod e610;
 mod em;
 mod i2c;
+mod i40e;
 mod igb;
 mod igc;
 mod ixgbe;

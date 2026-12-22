@@ -403,11 +403,8 @@ fn replace_port(lines: &mut Vec<String>, old: &Old, new: Option<&str>) {
             .split_whitespace()
             .filter_map(|word| if old.is(word) { new } else { Some(word) })
             .collect();
-        *line = if words.is_empty() {
-            String::new()
-        } else {
-            format!("{key} = {}\n", words.join(" "))
-        };
+        *line =
+            if words.is_empty() { String::new() } else { format!("{key} = {}\n", words.join(" ")) };
     }
     lines.retain(|line| !line.is_empty());
 }

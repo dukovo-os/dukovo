@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use radix_klog::info;
 use radix_mm::{Kmalloc, bytes};
-use radix_nic::{Error, Light, MODULE, read_module};
+use radix_nic::{Error, Filtered, Light, MODULE, Receive, read_module};
 use radix_sync::Mutex;
 
 use super::{Card, Interface, delay, kmalloc};
@@ -96,24 +96,44 @@ impl Interface {
         Ok(())
     }
 
+    /// Has its card take the frames of `receive` besides those of its own
+    /// address, by its driver or, where the card's firmware does that, by its
+    /// jack's: for its thread, which holds no lock, as that one may sleep.
+    ///
+    /// # Errors
+    ///
+    /// Unsupported if neither can.
+    pub(super) fn set_receive(&self, receive: Receive<'_>) -> Result<Filtered, Error> {
+        let told = self.stack.lock().link().set_receive(receive);
+        match self.jack.get() {
+            Some(jack) if matches!(told, Err(Error::Unsupported(_))) => {
+                jack.driver.lock().set_receive(receive, &mut |us| delay(us))
+            }
+            _ => told,
+        }
+    }
+
     /// Has its cage's driver see to a module put in or taken out, about
-    /// once a second: for its thread, which holds no lock, as the driver may
-    /// sleep.
+    /// once a second, and at once if it has news: for its thread, at each
+    /// turn, which holds no lock, as the driver may sleep.
     pub(super) fn tend_cage(&self) {
         let Some(jack) = self.jack.get().filter(|jack| jack.tends) else { return };
+        // Not while somebody reads the module, which would hold up frames.
+        let Some(mut driver) = jack.driver.try_lock() else { return };
         let now = sched::now_ns();
-        if now < jack.tend_at.load(Ordering::Relaxed) {
+        if now < jack.tend_at.load(Ordering::Relaxed) && !driver.has_news() {
             return;
         }
         jack.tend_at.store(now + TEND_NS, Ordering::Relaxed);
-        let (link, found) = jack.driver.lock().tend(&mut |us| delay(us));
+        let (link, found) = driver.tend(&mut |us| delay(us));
+        drop(driver);
         if let Some(link) = link
             && let Card::Nic { nic, .. } = self.stack.lock().link()
         {
             nic.set_link(link);
         }
         if let Some(module) = found {
-            info!("Net: {}: {module} in its cage", self.name);
+            info!("Net: {}: {module}", self.name);
         }
     }
 

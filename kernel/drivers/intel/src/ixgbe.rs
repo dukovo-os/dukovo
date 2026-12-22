@@ -39,7 +39,7 @@ mod hostif;
 mod i2c;
 mod iosf;
 mod mdio;
-mod module;
+pub(crate) mod module;
 mod nvm;
 mod sfp;
 mod sync;

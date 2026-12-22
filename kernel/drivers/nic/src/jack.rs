@@ -10,7 +10,7 @@
 
 use core::fmt::{self, Write};
 
-use crate::{Error, Link};
+use crate::{Error, Filtered, Link, Receive};
 
 /// What the lights of a jack show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,10 +38,12 @@ pub struct Module {
 
 impl fmt::Display for Module {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "a {} module from ", self.kind)?;
+        let article = if self.kind.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+        write!(f, "{article} {} module from ", self.kind)?;
         print(f, &self.vendor)?;
         f.write_str(", part ")?;
         print(f, &self.part)?;
+        f.write_str(" in its cage")?;
         match self.trouble {
             Some(trouble) => write!(f, "; {trouble}"),
             None => Ok(()),
@@ -105,6 +107,23 @@ pub trait Jack: Send {
     fn tend(&mut self, delay: &mut Delay<'_>) -> (Option<Link>, Option<Module>) {
         let _ = delay;
         (None, None)
+    }
+
+    /// Whether there is something new for [`Jack::tend`] to see to, which is
+    /// then not to wait: asked often, and answered from memory.
+    fn has_news(&self) -> bool {
+        false
+    }
+
+    /// As [`Nic::set_receive`](crate::Nic::set_receive), for a card whose
+    /// firmware is to be asked, which takes a while.
+    fn set_receive(
+        &mut self,
+        receive: Receive<'_>,
+        delay: &mut Delay<'_>,
+    ) -> Result<Filtered, Error> {
+        let _ = (receive, delay);
+        Err(Error::Unsupported("extra addresses"))
     }
 
     /// Has the upper half of a QSFP module's memory be page `page`.
@@ -258,11 +277,14 @@ mod tests {
             part: *b"SR-\x0110G\0\0\0\0\0\0\0\0\0",
             trouble: None,
         };
-        assert_eq!(std::format!("{module}"), "a 10GBASE-SR module from Some Maker, part SR-?10G");
+        assert_eq!(
+            std::format!("{module}"),
+            "a 10GBASE-SR module from Some Maker, part SR-?10G in its cage"
+        );
         (module.vendor, module.trouble) = ([b' '; 16], Some("it has no sequence"));
         assert_eq!(
             std::format!("{module}"),
-            "a 10GBASE-SR module from (not said), part SR-?10G; it has no sequence"
+            "a 10GBASE-SR module from (not said), part SR-?10G in its cage; it has no sequence"
         );
     }
 

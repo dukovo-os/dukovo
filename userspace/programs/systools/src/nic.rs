@@ -32,6 +32,7 @@ struct Card {
     receive_slots: Option<u32>,
     transmit_slots: Option<u32>,
     interrupt: Option<String>,
+    firmware: Option<String>,
     dropped: Option<u64>,
 }
 
@@ -48,6 +49,7 @@ fn parse_card(text: &str) -> Card {
             "receive_slots" => card.receive_slots = value.parse().ok(),
             "transmit_slots" => card.transmit_slots = value.parse().ok(),
             "interrupt" => card.interrupt = Some(value.to_string()),
+            "firmware" => card.firmware = Some(value.to_string()),
             "dropped" => card.dropped = value.parse().ok(),
             _ => {}
         }
@@ -66,6 +68,13 @@ pub(crate) struct Interface {
     /// `full` or `half`, if the card says.
     pub(crate) duplex: Option<String>,
     pub(crate) carrier: bool,
+}
+
+impl Interface {
+    /// What its card is and which firmware it runs, if its driver says both.
+    pub(crate) fn firmware(&self) -> Option<(&str, &str)> {
+        self.card.model.as_deref().zip(self.card.firmware.as_deref())
+    }
 }
 
 /// What `file` of `dir` says, without its newline.
@@ -143,7 +152,7 @@ fn driver_info(interface: &Interface, release: &str, out: &mut dyn Write) -> io:
     // Every driver is the kernel's, of its release, as Linux's in-tree
     // drivers say.
     writeln!(out, "version: {release}")?;
-    writeln!(out, "firmware-version: ")?;
+    writeln!(out, "firmware-version: {}", interface.card.firmware.as_deref().unwrap_or(""))?;
     writeln!(out, "expansion-rom-version: ")?;
     writeln!(out, "bus-info: {}", interface.card.bus.as_deref().unwrap_or(""))?;
     writeln!(out, "supports-statistics: yes")?;
@@ -406,7 +415,7 @@ mod tests {
                     "net0",
                     "card",
                     "driver radix-intel-net\nmodel Intel 82574L\nbus 0000:00:03.0\nreceive_slots 256\n\
-                     transmit_slots 128\ninterrupt MSI vector 0x31\ndropped 2\n",
+                     transmit_slots 128\ninterrupt MSI vector 0x31\nfirmware 9.53\ndropped 2\n",
                 ),
                 ("net0", "statistics/rx_bytes", "1500\n"),
                 ("net0", "statistics/tx_packets", "3\n"),
@@ -418,7 +427,8 @@ mod tests {
             "Settings for net0:\n\tSpeed: 1000Mb/s\n\tDuplex: Full\n\tLink detected: yes\n"
         );
         let info = shown(|out| driver_info(&net0, "0.11.0", out).unwrap());
-        assert!(info.starts_with("driver: radix-intel-net\nversion: 0.11.0\n"), "{info}");
+        let expected = "driver: radix-intel-net\nversion: 0.11.0\nfirmware-version: 9.53\n";
+        assert!(info.starts_with(expected), "{info}");
         assert!(
             info.contains("bus-info: 0000:00:03.0\n") && info.contains("model: Intel 82574L\n")
         );
@@ -469,7 +479,8 @@ mod tests {
         assert!(features.contains("rx-checksumming: on [fixed]\n"));
         assert!(features.contains("scatter-gather: off [fixed]\n"));
         let wg0 = open(&root, "wg0").unwrap();
-        assert!(shown(|out| driver_info(&wg0, "1", out).unwrap()).starts_with("driver: tun\n"));
+        let info = shown(|out| driver_info(&wg0, "1", out).unwrap());
+        assert!(info.starts_with("driver: tun\nversion: 1\nfirmware-version: \n"), "{info}");
         let lines = shown(|out| summary(&all(&root).unwrap(), out).unwrap());
         assert_eq!(lines.lines().count(), 4, "{lines}");
         assert!(open(&root, "../etc").is_err() && open(&root, "eth9").is_err());

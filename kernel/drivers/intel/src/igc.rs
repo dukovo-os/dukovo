@@ -93,9 +93,13 @@ pub fn start(
     fallback_mac: [u8; 6],
     resources: Resources<'_>,
 ) -> Result<Card, Error> {
-    let mut card = igb::start_family(&IGC, model, true, regs, interrupt, fallback_mac, resources)?;
-    card.filters = Some(&igb::IGC_FILTERS);
-    Ok(card)
+    let mut started =
+        igb::start_family(&IGC, model, true, regs, interrupt, fallback_mac, resources);
+    // Where it is, as in [`igb::start`].
+    if let Ok(card) = &mut started {
+        card.filters = Some(&igb::IGC_FILTERS);
+    }
+    started
 }
 
 fn halt(regs: &Mmio) {

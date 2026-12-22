@@ -248,6 +248,9 @@ fn write_card(interface: &'static Interface, text: &mut Text) -> fmt::Result {
     if let Some(mbps) = stack.link().fastest() {
         writeln!(text, "fastest {mbps}")?;
     }
+    if let Some(version) = stack.link().firmware() {
+        writeln!(text, "firmware {version}")?;
+    }
     match stack.link() {
         net::Card::Program(card) => writeln!(text, "driver {}", card.driver()),
         card => match card.dropped() {

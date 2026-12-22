@@ -6,12 +6,12 @@
 //! whoever made it.
 
 /// The bytes of a module's memory that say its kind.
-pub(super) const KIND_BYTES: usize = 16;
+pub(crate) const KIND_BYTES: usize = 16;
 /// Where the rest of what says an active cable's kind is.
-pub(super) const CABLE_SPEC: u8 = 0x3c;
+pub(crate) const CABLE_SPEC: u8 = 0x3c;
 /// Where its maker's name and part number are.
-pub(super) const VENDOR_NAME: u8 = 20;
-pub(super) const PART_NUMBER: u8 = 40;
+pub(crate) const VENDOR_NAME: u8 = 20;
+pub(crate) const PART_NUMBER: u8 = 40;
 
 const COMPLIANCE_10G: usize = 3;
 const COMPLIANCE_1G: usize = 6;
@@ -34,7 +34,7 @@ const TEN_GIGABIT_RATE: u8 = 0x67;
 
 /// What a module is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Kind {
+pub(crate) struct Kind {
     pub name: &'static str,
     /// A cable without optics, which the NVM has a sequence of its own for.
     pub passive: bool,

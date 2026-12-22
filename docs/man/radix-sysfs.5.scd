@@ -1139,7 +1139,9 @@ _/kernel/class/net/_*name*_/card_
 	(_dropped 0_), when the driver counts them. For a card a program
 	drives, only _driver program_, and for a USB adapter _driver
 	radix-usb_; nothing for the others. A card whose driver knows its
-	fastest link also says _fastest_ and the megabits a second.
+	fastest link also says _fastest_ and the megabits a second, and one
+	whose driver knows the version of its firmware _firmware_ and that
+	(_firmware 9.53_).
 
 _/kernel/class/net/_*name*_/features_
 	Radix's own: who makes the checksums of what it sends

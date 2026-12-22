@@ -81,4 +81,4 @@ error is left stopped, and the log says so.
 
 # SEE ALSO
 
-*igb*(4), *e1000*(4), *ip*(8), *netd*(8), *network*(8)
+*i40e*(4), *igb*(4), *e1000*(4), *ip*(8), *netd*(8), *network*(8)

@@ -127,6 +127,22 @@ impl fmt::Display for Error {
     }
 }
 
+/// The version of a card's firmware, as its maker writes it: both in
+/// hexadecimal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirmwareVersion {
+    /// What it has before the point.
+    pub major: u8,
+    /// What it has after it, in two digits.
+    pub minor: u8,
+}
+
+impl fmt::Display for FirmwareVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:x}.{:02x}", self.major, self.minor)
+    }
+}
+
 /// How many frames never came in, as a card counts them from the time it is
 /// set up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -204,8 +220,9 @@ pub trait Nic: Send {
         MAX_FRAME
     }
     /// Has the card send and take frames of up to `bytes`, which is
-    /// [`MAX_FRAME`] until this is called, and drop longer ones. A frame on
-    /// its way meanwhile may be lost. `Err(Unsupported)` past
+    /// [`MAX_FRAME`] until this is called. It drops longer ones that come in,
+    /// unless its firmware is the one that knows how long they may be. A
+    /// frame on its way meanwhile may be lost. `Err(Unsupported)` past
     /// [`Nic::longest`].
     fn set_longest(&mut self, bytes: usize) -> Result<(), Error> {
         if bytes > MAX_FRAME { Err(Error::Unsupported("jumbo frames")) } else { Ok(()) }
@@ -237,6 +254,10 @@ pub trait Nic: Send {
     fn fastest(&self) -> u32 {
         0
     }
+    /// The version of its firmware, if its driver asked for it.
+    fn firmware(&self) -> Option<FirmwareVersion> {
+        None
+    }
     /// Stops the card: it raises no more interrupts, and reaches no more
     /// memory, so that its interrupt and its DMA memory can be let go.
     /// Nothing more is sent or received; a second call does nothing.
@@ -244,7 +265,8 @@ pub trait Nic: Send {
     /// Changes which frames the card takes. A card with too few address
     /// slots for [`Receive::Extra`] takes every frame and answers
     /// [`Filtered::Promiscuous`]; `Err(Unsupported)` if its driver cannot
-    /// take more than its own address.
+    /// take more than its own address, or its [`Jack`] is to be asked
+    /// ([`Jack::set_receive`]).
     fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, Error> {
         let _ = receive;
         Err(Error::Unsupported("extra addresses"))

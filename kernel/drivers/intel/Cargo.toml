@@ -3,7 +3,7 @@
 
 [package]
 name = "radix-intel-net"
-description = "Intel's Ethernet controllers for the Radix kernel: the e1000 and e1000e family, igb, igc and ixgbe"
+description = "Intel's Ethernet controllers for the Radix kernel: the e1000 and e1000e family, igb, igc, ixgbe and i40e"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
