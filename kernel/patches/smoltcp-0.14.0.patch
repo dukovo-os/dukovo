@@ -278,6 +278,12 @@ The MTU of an interface can change while it runs (ADR 0676), but Interface
 read its device's capabilities once. `look_at_capabilities` reads them
 again.
 
+An ICMP socket bound to an identifier took echo requests that carry it as
+well as replies. One that pings an address of its own interface hears its
+request first, which took the room of the reply: a ping longer than half
+the buffer was never answered. The interface answers requests, so the
+socket takes replies alone, as Linux's ping sockets do.
+
 To be offered upstream.
 
 --- a/src/iface/interface/tcp.rs
@@ -5794,3 +5800,182 @@ To be offered upstream.
      /// Get the socket context.
      ///
      /// The context is needed for some socket methods.
+--- a/src/socket/icmp.rs
++++ b/src/socket/icmp.rs
+@@ -273,8 +273,8 @@
+     ///
+     /// To [send] and [recv] ICMP packets that are not associated with a specific UDP
+     /// port, the socket may be bound to a specific ICMP identifier using
+-    /// [IcmpEndpoint::Ident]. This is useful for sending and receiving Echo Request/Reply
+-    /// messages.
++    /// [IcmpEndpoint::Ident]. This is useful for sending Echo Requests and receiving
++    /// the Replies to them.
+     ///
+     /// ```
+     /// use smoltcp::wire::IpListenEndpoint;
+@@ -545,10 +545,10 @@
+                 }
+             }
+             // If we are bound to a specific ICMP identifier value, only accept an
+-            // Echo Request/Reply with the identifier field matching the endpoint
+-            // port.
+-            (&Endpoint::Ident(bound_ident), &Icmpv4Repr::EchoRequest { ident, .. })
+-            | (&Endpoint::Ident(bound_ident), &Icmpv4Repr::EchoReply { ident, .. }) => {
++            // Echo Reply with the identifier field matching the endpoint port.
++            // The interface answers requests, and one this socket sent to an
++            // address of the interface's own would take the reply's room.
++            (&Endpoint::Ident(bound_ident), &Icmpv4Repr::EchoReply { ident, .. }) => {
+                 ident == bound_ident
+             }
+             _ => false,
+@@ -607,12 +607,12 @@
+                 }
+             }
+             // If we are bound to a specific ICMP identifier value, only accept an
+-            // Echo Request/Reply with the identifier field matching the endpoint
+-            // port.
+-            (
+-                &Endpoint::Ident(bound_ident),
+-                &Icmpv6Repr::EchoRequest { ident, .. } | &Icmpv6Repr::EchoReply { ident, .. },
+-            ) => ident == bound_ident,
++            // Echo Reply with the identifier field matching the endpoint port.
++            // The interface answers requests, and one this socket sent to an
++            // address of the interface's own would take the reply's room.
++            (&Endpoint::Ident(bound_ident), &Icmpv6Repr::EchoReply { ident, .. }) => {
++                ident == bound_ident
++            }
+             _ => false,
+         }
+     }
+@@ -819,6 +819,12 @@
+         data: &[0xff; 16],
+     };
+ 
++    static ECHOV4_REPLY: Icmpv4Repr = Icmpv4Repr::EchoReply {
++        ident: 0x1234,
++        seq_no: 0x5678,
++        data: &[0xff; 16],
++    };
++
+     static LOCAL_IPV4_REPR: IpRepr = IpRepr::Ipv4(Ipv4Repr {
+         src_addr: LOCAL_IPV4,
+         dst_addr: REMOTE_IPV4,
+@@ -956,15 +962,17 @@
+ 
+         let mut bytes = [0xff; 24];
+         let mut packet = Icmpv4Packet::new_unchecked(&mut bytes[..]);
+-        ECHOV4_REPR.emit(&mut packet, &checksum);
++        ECHOV4_REPLY.emit(&mut packet, &checksum);
+         let data = &*packet.into_inner();
+ 
+-        assert!(socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR));
+-        socket.process_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR);
++        // A request is the interface's to answer.
++        assert!(!socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR));
++        assert!(socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPLY));
++        socket.process_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPLY);
+         assert!(socket.can_recv());
+ 
+-        assert!(socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR));
+-        socket.process_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPR);
++        assert!(socket.accepts_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPLY));
++        socket.process_v4(cx, &REMOTE_IPV4_REPR, &ECHOV4_REPLY);
+ 
+         assert_eq!(socket.recv(), Ok((data, REMOTE_IPV4.into())));
+         assert!(!socket.can_recv());
+@@ -983,7 +991,7 @@
+         let checksum = ChecksumCapabilities::default();
+         let mut bytes = [0xff; 20];
+         let mut packet = Icmpv4Packet::new_unchecked(&mut bytes);
+-        let icmp_repr = Icmpv4Repr::EchoRequest {
++        let icmp_repr = Icmpv4Repr::EchoReply {
+             ident: 0x4321,
+             seq_no: 0x5678,
+             data: &[0xff; 16],
+@@ -1080,6 +1088,12 @@
+         data: &[0xff; 16],
+     };
+ 
++    static ECHOV6_REPLY: Icmpv6Repr = Icmpv6Repr::EchoReply {
++        ident: 0x1234,
++        seq_no: 0x5678,
++        data: &[0xff; 16],
++    };
++
+     static LOCAL_IPV6_REPR: Ipv6Repr = Ipv6Repr {
+         src_addr: LOCAL_IPV6,
+         dst_addr: REMOTE_IPV6,
+@@ -1217,15 +1231,17 @@
+ 
+         let mut bytes = [0xff; 24];
+         let mut packet = Icmpv6Packet::new_unchecked(&mut bytes[..]);
+-        ECHOV6_REPR.emit(&LOCAL_IPV6, &REMOTE_IPV6, &mut packet, &checksum);
++        ECHOV6_REPLY.emit(&LOCAL_IPV6, &REMOTE_IPV6, &mut packet, &checksum);
+         let data = &*packet.into_inner();
+ 
+-        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
+-        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR);
++        // A request is the interface's to answer.
++        assert!(!socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
++        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY));
++        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY);
+         assert!(socket.can_recv());
+ 
+-        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
+-        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR);
++        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY));
++        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY);
+ 
+         assert_eq!(socket.recv(), Ok((data, REMOTE_IPV6.into())));
+         assert!(!socket.can_recv());
+@@ -1245,14 +1261,14 @@
+ 
+         let mut bytes = [0xff; 24];
+         let mut packet = Icmpv6Packet::new_unchecked(&mut bytes[..]);
+-        ECHOV6_REPR.emit(&LOCAL_IPV6, &REMOTE_IPV6, &mut packet, &checksum);
++        ECHOV6_REPLY.emit(&LOCAL_IPV6, &REMOTE_IPV6, &mut packet, &checksum);
+ 
+-        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
+-        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR);
++        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY));
++        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY);
+         assert!(socket.can_recv());
+ 
+-        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR));
+-        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPR);
++        assert!(socket.accepts_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY));
++        socket.process_v6(cx, &REMOTE_IPV6_REPR, &ECHOV6_REPLY);
+ 
+         let mut buffer = [0u8; 1];
+         assert_eq!(
+@@ -1275,7 +1291,7 @@
+         let checksum = ChecksumCapabilities::default();
+         let mut bytes = [0xff; 20];
+         let mut packet = Icmpv6Packet::new_unchecked(&mut bytes);
+-        let icmp_repr = Icmpv6Repr::EchoRequest {
++        let icmp_repr = Icmpv6Repr::EchoReply {
+             ident: 0x4321,
+             seq_no: 0x5678,
+             data: &[0xff; 16],
+--- a/src/iface/interface/tests/ipv4.rs
++++ b/src/iface/interface/tests/ipv4.rs
+@@ -898,6 +898,19 @@
+         Some(Packet::new_ipv4(ipv4_reply, IpPayload::Icmpv4(echo_reply)))
+     );
+ 
++    // The request is not the socket's; a reply to one of its own is.
++    assert!(!sockets.get_mut::<icmp::Socket>(socket_handle).can_recv());
++    let mut bytes = [0xff; 24];
++    let mut packet = Icmpv4Packet::new_unchecked(&mut bytes[..]);
++    echo_reply.emit(&mut packet, &ChecksumCapabilities::default());
++    let icmp_data = &*packet.into_inner();
++    assert_eq!(
++        iface
++            .inner
++            .process_icmpv4(&mut sockets, ipv4_repr, icmp_data),
++        None
++    );
++
+     let socket = sockets.get_mut::<icmp::Socket>(socket_handle);
+     assert!(socket.can_recv());
+     assert_eq!(

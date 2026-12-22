@@ -212,6 +212,26 @@ fn ignores_replies_for_other_pingers_and_garbage_frames() {
     assert_eq!(theirs.reply(&mut a), Some((5, Ipv4Address::new(10, 0, 0, 2))));
 }
 
+#[test]
+fn a_request_takes_none_of_the_room_for_replies() {
+    let (mut a, mut b) = pair();
+    let ours = Pinger::new(&mut a, ping_memory(), 1).ok().unwrap();
+    let theirs = Pinger::new(&mut b, ping_memory(), 1).ok().unwrap();
+    let mut now = 0;
+    // More requests with the pinger's own identifier than it has room for,
+    // as a machine that pings itself sends.
+    for seq in 0..6 {
+        theirs.send(&mut b, Ipv4Address::new(10, 0, 0, 1), seq).unwrap();
+        run(&mut a, &mut b, &mut now, 5);
+        assert_eq!(theirs.reply(&mut b), Some((seq, Ipv4Address::new(10, 0, 0, 1))));
+    }
+    let socket = a.socket_mut::<icmp::Socket<'static>>(ours.handle).unwrap();
+    assert!(!socket.can_recv(), "a request is the stack's to answer");
+    ours.send(&mut a, Ipv4Address::new(10, 0, 0, 2), 9).unwrap();
+    run(&mut a, &mut b, &mut now, 5);
+    assert_eq!(ours.reply(&mut a), Some((9, Ipv4Address::new(10, 0, 0, 2))));
+}
+
 /// Where each of a pinger's buffers is, and how long.
 fn places(memory: &PingMemory) -> [(usize, usize); 4] {
     [
