@@ -60,12 +60,18 @@ impl Settings {
         self.server.strip_prefix("https://").unwrap_or(&self.server)
     }
 
+    /// What a file that cannot be read leaves: the defaults, but that no
+    /// hardware profile goes out, as the file may have said so.
+    fn unread() -> Settings {
+        Settings { profiles: false, ..Settings::default() }
+    }
+
     /// The settings in [`FILE`], and the mistakes in it.
     pub fn load() -> (Settings, Vec<String>) {
         match fs::read_to_string(FILE) {
             Ok(text) => Settings::parse(&text),
             Err(err) if err.kind() == io::ErrorKind::NotFound => (Settings::default(), Vec::new()),
-            Err(err) => (Settings::default(), vec![format!("{FILE}: {err}")]),
+            Err(err) => (Settings::unread(), vec![format!("{FILE}: {err}")]),
         }
     }
 
@@ -77,7 +83,7 @@ impl Settings {
             Ok(table) => table,
             Err(err) => {
                 problems.push(format!("{FILE}: {}", err.message()));
-                return (settings, problems);
+                return (Settings::unread(), problems);
             }
         };
         for (key, value) in &table {
@@ -103,7 +109,11 @@ impl Settings {
                 ("security-recipients", _) => {
                     problems.push(format!("{FILE}: security-recipients: a file's whole path"));
                 }
-                ("server" | "ca" | "profiles", _) => {
+                ("profiles", _) => {
+                    settings.profiles = false;
+                    problems.push(format!("{FILE}: profiles: true or false; taken as false"));
+                }
+                ("server" | "ca", _) => {
                     problems.push(format!("{FILE}: {key}: not the kind of value it takes"));
                 }
                 _ => problems.push(format!("{FILE}: {key} is not a setting report.toml has")),
@@ -155,9 +165,12 @@ mod tests {
         assert!(Settings::default().profiles);
         let (settings, problems) = Settings::parse("profiles = false\n");
         assert!(!settings.profiles && problems.is_empty(), "{problems:?}");
-        // A word that is no switch leaves the default, and is said.
-        let (settings, problems) = Settings::parse("profiles = \"never\"\n");
-        assert!(settings.profiles && problems.len() == 1, "{problems:?}");
+        // What may have said no counts as no, and is said.
+        for text in ["profiles = \"never\"\n", "profiles = false\nserver = https\n"] {
+            let (settings, problems) = Settings::parse(text);
+            assert!(!settings.profiles && problems.len() == 1, "{text}: {problems:?}");
+        }
+        assert!(!Settings::unread().profiles);
     }
 
     #[test]

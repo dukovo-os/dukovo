@@ -841,8 +841,10 @@ fn the_profile(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         ("the list", test.get(Who::Bob, list)?),
         ("a draft", test.post(Who::Bob, drafts, &json!({}))?),
     ] {
-        if reply.status == 200 {
-            return Err(format!("bob, no administrator, is answered {what}: {}", reply.body));
+        let reply =
+            reply.refused(&format!("{what} for bob, who is no administrator"), 422, "ADM-123")?;
+        if !reply.body.contains("only an administrator shares") {
+            return Err(format!("bob is refused {what} in other words: {}", reply.body));
         }
     }
     let never = "0".repeat(32);

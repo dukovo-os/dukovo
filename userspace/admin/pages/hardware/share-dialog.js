@@ -11,11 +11,12 @@
 import {
   fill, h, icon, uniqueId,
 } from '../../dom.js';
+import { PLACE, placeOf } from '../../lib/problem-model.js';
 import { saveText } from '../../lib/save-file.js';
 import { head, openModal } from '../../shell/dialogs.js';
 import {
-  AGAIN_WORDS, choiceArgs, choiceOf, fileNameOf, FOOTER_WORDS, groupsOf, leadWords, leftOutWords, LOST_WORDS, NEVER_WORDS,
-  PLUGGED_WORDS, PROBLEMS_WORDS, sameChoice, sentLines, sharedOf, TITLE,
+  AGAIN_WORDS, choiceArgs, choiceOf, DRAFTED_WORDS, ENDED, fileNameOf, FOOTER_WORDS, groupsOf, leadWords, leftOutWords,
+  LOST_WORDS, maySent, NEVER_WORDS, OFFLINE_WORDS, PLUGGED_WORDS, PROBLEMS_WORDS, sameChoice, sentLines, sharedOf, TITLE,
 } from './share-model.js';
 
 const DRAFTS = '/api/1/hardware/profiles/drafts';
@@ -23,7 +24,6 @@ const TABS = [['summary', 'Summary'], ['text', 'Exact text']];
 const SEND_WORDS = {
   unlock: 'send the profile', running: 'Sending the profile', busy: 'Sending…', done: 'The profile was given to reportd to send.', unchanged: 'The profile was given to reportd to send.',
 };
-const SAID_AGAIN = new Set(['RPT-101', 'RPT-102']);
 
 /** Opens the dialog, and resolves when it has closed. */
 export async function openShareDialog(ctx) {
@@ -38,6 +38,8 @@ export async function openShareDialog(ctx) {
   let over = false;
   let sending = false;
   let latest = 0;
+  // Turns the ticks of each part on or off.
+  let ticks = [];
 
   const lead = h('p', { id: `${id}-lead` }, 'Reading the parts of this machine…');
   const errors = h('div', { class: 'hw-share-errors' });
@@ -62,10 +64,10 @@ export async function openShareDialog(ctx) {
   const save = h('button', { class: 'btn', type: 'button' }, 'Save to a file');
   // The dialog opens on the choice that sends nothing.
   const cancel = h('button', { class: 'btn', type: 'button', autofocus: true }, 'Cancel');
-  const body = h('div', { class: 'dialog-body' }, lead, errors, content, status);
+  const body = h('div', { class: 'dialog-body' }, lead, errors, content);
   const foot = h('div', { class: 'dialog-foot' }, send, save, cancel);
   const dialog = h('dialog', { class: 'dialog hw-share', 'aria-labelledby': `${id}-h`, 'aria-describedby': lead.id },
-    head(`${id}-h`, 'chip', TITLE), body, foot);
+    head(`${id}-h`, 'chip', TITLE), body, foot, status);
 
   let selected = 0;
   function select(at, focus = false) {
@@ -90,7 +92,9 @@ export async function openShareDialog(ctx) {
   /** Whether the ticks on the screen are what the text on it was made of. */
   const settled = () => shown !== null && !asking && sameChoice(wanted, choiceOf(shown));
 
-  function drawButtons() {
+  /** Says which controls work now. The ticks do until the profile is sent or its draft has ended. */
+  function drawControls() {
+    ticks.forEach((draw) => draw());
     send.disabled = over || !settled();
     save.disabled = !settled();
     cancel.disabled = sending;
@@ -101,14 +105,14 @@ export async function openShareDialog(ctx) {
     const box = h('input', { type: 'checkbox', 'data-part': String(part.number) });
     const mark = part.device ? h('input', { type: 'checkbox', 'data-problem': String(part.number) }) : null;
     box.checked = !wanted.leaveOut.has(part.number);
-    if (mark) {
-      mark.checked = wanted.problems.has(part.number);
-      mark.disabled = !box.checked;
-    }
+    if (mark) mark.checked = wanted.problems.has(part.number);
+    ticks.push(() => {
+      box.disabled = over;
+      if (mark) mark.disabled = over || !box.checked;
+    });
     box.addEventListener('change', () => {
       if (box.checked) wanted.leaveOut.delete(part.number);
       else wanted.leaveOut.add(part.number);
-      if (mark) mark.disabled = !box.checked;
       change();
     });
     mark?.addEventListener('change', () => {
@@ -123,6 +127,7 @@ export async function openShareDialog(ctx) {
 
   /** Draws the parts from `shown`: once for each draft, so that focus stays on the tick that was pressed. */
   function drawSummary() {
+    ticks = [];
     fill(summary, groupsOf(shown).map((group) => h('section', {},
       h('h3', {}, group.title),
       group.group === 'plugged-in' && h('p', { class: 'small muted' }, PLUGGED_WORDS),
@@ -136,21 +141,42 @@ export async function openShareDialog(ctx) {
     fill(notes, leftOutWords(shown).map((line) => h('p', { class: 'small' }, line)));
   }
 
-  /** A banner for a draft that ended, with Draft again. */
-  function ended(error) {
-    over = true;
-    const again = h('button', { class: 'btn', type: 'button' }, 'Draft again');
-    again.addEventListener('click', () => draft());
-    fill(errors, h('div', { class: 'banner warn', role: 'alert' }, icon('warn'), h('div', {},
-      h('p', {}, `${error.title}. ${AGAIN_WORDS} ${error.id}`), h('div', { class: 'btns' }, again))));
-    again.focus();
-    drawButtons();
+  /** Takes what went wrong off the dialog, and keeps the focus in it. */
+  function clearErrors() {
+    if (errors.contains(document.activeElement)) cancel.focus();
+    fill(errors);
   }
 
-  function refused(error) {
+  /** A place for one problem: once another has taken it, what comes late for the first is not shown. */
+  function newSlot() {
+    const slot = h('div', {});
+    fill(errors, slot);
+    return slot;
+  }
+
+  /** A banner that says `words`, with `again`. */
+  const warn = (words, again) => fill(errors, h('div', { class: 'banner warn', role: 'alert' }, icon('warn'),
+    h('div', {}, h('p', {}, words), h('div', { class: 'btns' }, again))));
+
+  /** Says that the draft ended, with Draft again. */
+  function ended({ id: why }) {
+    over = true;
+    const again = h('button', { class: 'btn', type: 'button', onclick: () => draft() }, 'Draft again');
+    warn(`${ENDED[why]}. ${AGAIN_WORDS} ${why}`, again);
+    again.focus();
+    drawControls();
+  }
+
+  /** Says why a question to reportd failed; `retry` asks it again. */
+  function refused(error, retry) {
     if (error?.name === 'AbortError') return;
-    if (SAID_AGAIN.has(error?.id)) ended(error);
-    else view.problem(error, { slot: errors });
+    if (error?.id in ENDED) {
+      ended(error);
+      return;
+    }
+    const again = h('button', { class: 'btn', type: 'button', onclick: () => retry() }, 'Try again');
+    if (placeOf(error) === PLACE.offline) warn(OFFLINE_WORDS, again);
+    else view.problem(error, { slot: newSlot(), retry, buttons: [again] });
   }
 
   /** Asks reportd for a new draft of the machine, with every part in it. */
@@ -160,10 +186,10 @@ export async function openShareDialog(ctx) {
     over = false;
     shown = null;
     asking = true;
-    fill(errors);
+    clearErrors();
     content.hidden = true;
     lead.textContent = 'Reading the parts of this machine…';
-    drawButtons();
+    drawControls();
     let answer;
     try {
       answer = await view.api.post(DRAFTS, {});
@@ -171,7 +197,7 @@ export async function openShareDialog(ctx) {
       if (mine !== latest) return;
       asking = false;
       lead.textContent = 'The profile could not be drafted.';
-      refused(error);
+      refused(error, draft);
       return;
     }
     if (mine !== latest) return;
@@ -181,7 +207,8 @@ export async function openShareDialog(ctx) {
     content.hidden = false;
     drawSummary();
     drawText();
-    drawButtons();
+    drawControls();
+    status.textContent = DRAFTED_WORDS;
   }
 
   /**
@@ -189,12 +216,12 @@ export async function openShareDialog(ctx) {
    * answer asks again when the ticks have moved since.
    */
   async function change() {
-    drawButtons();
+    drawControls();
     if (asking || over) return;
     latest += 1;
     const mine = latest;
     asking = true;
-    drawButtons();
+    drawControls();
     const asked = { leaveOut: new Set(wanted.leaveOut), problems: new Set(wanted.problems) };
     let answer;
     try {
@@ -202,18 +229,18 @@ export async function openShareDialog(ctx) {
     } catch (error) {
       if (mine !== latest) return;
       asking = false;
-      refused(error);
-      drawButtons();
+      refused(error, change);
+      drawControls();
       return;
     }
     if (mine !== latest) return;
     asking = false;
     shown = answer;
-    fill(errors);
+    clearErrors();
     drawText();
     if (sameChoice(wanted, asked)) {
       status.textContent = 'The text is made of your choice.';
-      drawButtons();
+      drawControls();
       return;
     }
     await change();
@@ -225,6 +252,7 @@ export async function openShareDialog(ctx) {
     const close = h('button', { class: 'btn default', type: 'button' }, 'Close');
     close.addEventListener('click', () => dialog.close('sent'));
     fill(foot, close);
+    status.textContent = lines.join(' ');
     close.focus();
   }
 
@@ -233,10 +261,9 @@ export async function openShareDialog(ctx) {
     const drafted = shown;
     over = true;
     sending = true;
-    drawButtons();
-    fill(errors);
+    drawControls();
     const result = await view.api.run('hardware.profile-send', { draft: drafted.draft, sha256: drafted.sha256 }, {
-      button: send, words: SEND_WORDS, where: { slot: errors },
+      button: send, words: SEND_WORDS, where: { slot: newSlot() },
     });
     sending = false;
     if (result.ok) {
@@ -244,14 +271,14 @@ export async function openShareDialog(ctx) {
       done(shared ? sentLines(shared, drafted) : [LOST_WORDS]);
       return;
     }
-    if (result.lost) {
+    if (result.lost || maySent(result.error)) {
       done([LOST_WORDS]);
       return;
     }
     // Nothing went out: a draft that the server refused is kept, and may be sent again.
     over = false;
-    if (SAID_AGAIN.has(result.error?.id)) ended(result.error);
-    drawButtons();
+    if (result.error?.id in ENDED) ended(result.error);
+    drawControls();
   });
   save.addEventListener('click', () => {
     if (!settled()) return;

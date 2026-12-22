@@ -362,7 +362,7 @@ _/kernel/bus/pci/devices/_*address*_/driver_, _/kernel/bus/pci/drivers/_*name*
 _/kernel/bus/pci/devices/_*address*_/bind_error_
 	There only where a driver knows the function and could not set it up:
 	the driver, a colon, a space and why, as _radix-ahci: its registers
-	are not in memory_. The kernel's log has the same words. Radix's own
+	are not in memory_. The kernel's log tells of it too. Radix's own
 	(ADR 0750).
 
 _/kernel/bus/pci/devices/_*address*_/current_link_speed_, _current_link_width_, _max_link_speed_, _max_link_width_

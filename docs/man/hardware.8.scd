@@ -161,8 +161,8 @@ such group. See *SENSORS*.
 found, as the Hardware page shows them: what it is called, its vendor and
 device numbers, what it is to the system (a network card's name, a
 disk's), the driver that took it where the system can tell, how it is
-doing, and where it is. Bridges and hubs, which work and need nothing,
-are marked hidden. No serial number is read. It needs no rights. See
+doing, and where it is. Bridges, hubs and the functions of the chipset
+that take no driver, which work and need nothing, are marked hidden. No serial number is read. It needs no rights. See
 *DEVICES*.
 
 *hardware errors* lists the hardware errors the kernel has heard of
@@ -722,10 +722,12 @@ _null_.
 
 *state*
 	*working* when its driver took it, *no-link* for a network card whose
-	link is down, *no-driver* when no driver took it, *failed* when a
-	driver knows it and could not set it up, *basic* for a display that
-	shows only the screen the firmware set up, or _null_ for a bridge
-	without a driver, which needs none.
+	link is down, *no-driver* when no driver took it, or none took one of
+	the things a USB device is, as the camera of one with a microphone,
+	*failed* when a driver knows it and could not set it up, *basic* for a
+	display that shows only the screen the firmware set up, or _null_ for
+	a function without a driver that needs none, as a bridge, an IOMMU or
+	a chipset's counters.
 
 *error*
 	Why its driver could not set it up, as the kernel's log says it.
@@ -755,9 +757,9 @@ _null_.
 	else _null_.
 
 *hidden*
-	True for bridges and hubs, which work and need nothing, so that the
-	page folds them away. The text does not list them, and says how many
-	there are. A bridge that has counted PCIe errors or has failed is not
+	True for bridges, hubs and the functions without a driver that need
+	none, which work and need nothing, so that the page folds them away. The text does not list them, and says how many
+	there are. A function that has counted PCIe errors or has failed is not
 	hidden.
 
 *pcie_errors*
@@ -1285,8 +1287,9 @@ works, so that the drivers people need are written first (ADR 0750).
 *reportd*(8) makes it from a fixed list of fields, which *dukovo-privacy*(7)
 names in full; nothing is typed into it, and it holds no name, address,
 serial number or ID of the machine or of a person. Only an administrator
-drafts, sends and deletes one, and *profiles = false* in *report.toml*(5)
-refuses them all (RPT-107).
+drafts, sends and deletes one. With *profiles = false* in *report.toml*(5)
+none is drafted or sent (RPT-107), and those sent before can still be read
+and deleted.
 
 *hardware share* drafts a profile and shows it in the pager (_$PAGER_, or
 *less*(1)): the parts by number, with the devices that are plugged in
@@ -1317,15 +1320,16 @@ Sent profile 4f3a9c0e. It counts on dukovo.org/hardware from 2026-12-02; "hardwa
 ```
 
 When the server cannot be reached, the profile waits, *reportd*(8) tries
-again for 30 days, and the command says why it waits. A server that takes
+again for 30 days, and the command says why it waits. One that the server
+may have all the same stays in the list after that, to be deleted. A server that takes
 no profiles is RPT-106.
 
 *hardware share list* shows the profiles sent, each with the start of its
 ID, when it was sent, how many devices it lists and the first day whose
 totals count it, and those that still wait, with why. *hardware share
 text* _id_ prints the exact text of one, and *hardware share delete* _id_
-has the server delete it, without asking first: it leaves the totals with
-the next count. _id_ is 8 or more digits of the profile's ID.
+has the server delete it, without asking first: once it was counted, it
+leaves the totals with the next count. _id_ is 8 or more digits of the profile's ID.
 
 *draft*, *change* and *send* are for the web console and scripts, and
 print one line of JSON. *draft* and *change* print the draft: _draft_,

@@ -142,9 +142,11 @@ and monitors. dukovo-privacy(7) lists every field. It holds no name of yours or
 the machine's, no address, no Wi-Fi network, no serial number, no machine ID,
 nothing about where you are or what is installed, and nothing you type. If a
 model name happens to have one of those in it, it is left out and the preview
-says so. USB devices for personal health are always left out, and you can
-leave out any other part. What is plugged in by USB can say something about
-you, so the preview shows those devices apart.
+says so. What is plugged in by USB can say something about you, so the preview
+shows those devices apart. One that declares the USB class for personal health
+is always left out. Many medical and assistive devices declare another class, so
+leave out by hand any that you would rather not share; you can leave out every
+other part too.
 
 Nothing ties a profile to you, to the machine or to the one you sent before.
 The server gives each a random ID, and your machine keeps a key that deletes

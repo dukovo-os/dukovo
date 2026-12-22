@@ -70,10 +70,13 @@ company's, or to a staging server that tests the reports of a build.
 *profiles =* _true or false_
 	Whether an administrator may send a list of this machine's parts to
 	the server, a hardware profile (*hardware share*, *hardware*(8)).
-	The default is *true*: one is sent only by a person who read it.
+	The default is *true*: one is sent only by a person who read it. A
+	value that is neither, or a file that cannot be read or has a mistake
+	that hides what it says, counts as *false*.
 	*false* takes the offer off the web console and refuses to draft or
 	send one (*RPT-107*); a profile that waits is kept until its 30 days
-	have passed, and those sent can still be read and deleted. A server
+	have passed, and those sent can still be read and deleted, but one
+	whose try got no answer cannot, as that takes sending it again. A server
 	that takes no profiles, as one of an organization's own may, answers
 	so, and the person is told (*RPT-106*).
 

@@ -44,6 +44,14 @@ impl Machine {
         self.send(&self.draft(), &Desk::saying(vec![taken(id)])).unwrap()
     }
 
+    fn delete(&self, id: &str, reach: &dyn Reach) -> Result<(), String> {
+        self.profiles.delete(id, &self.settings, reach, NOW)
+    }
+
+    fn waits(&self, id: &str) -> Entry {
+        self.profiles.waits(id).unwrap()
+    }
+
     fn list(&self, version: &str, devices: Vec<Listed>) -> profiles::Profiles {
         self.profiles.list(&self.settings, version, || devices)
     }
@@ -178,7 +186,7 @@ fn the_key_is_kept_here_and_its_hash_is_sent() {
     let desk = Desk::saying(vec![taken(ID), taken(OTHER_ID), taken(ID)]);
     machine.send(&machine.draft(), &desk).unwrap();
     machine.send(&machine.draft(), &desk).unwrap();
-    machine.profiles.delete(ID, &desk, NOW).unwrap();
+    machine.delete(ID, &desk).unwrap();
     let asked = desk.asked.borrow();
     let key = &asked[2][2];
     assert_eq!((asked[2][1].as_str(), key.len()), (ID, 64));
@@ -199,7 +207,7 @@ fn only_the_first_profile_says_that_it_is_the_first() {
     assert!(machine.send(&two[1], &desk).unwrap_err().contains("RPT-101"));
     assert!(machine.draft().text.contains("\"first_share\": false"));
     // Deleting it does not make the next one the first.
-    machine.profiles.delete(ID, &Desk::saying(vec![taken(ID)]), NOW).unwrap();
+    machine.delete(ID, &Desk::saying(vec![taken(ID)])).unwrap();
     assert!(!machine.profiles.is_first());
 }
 
@@ -208,7 +216,7 @@ fn one_that_waits_may_be_the_first_until_it_is_deleted() {
     let machine = Machine::new("first-waits");
     let shared = machine.send(&machine.draft(), &Desk::saying(vec![unreachable()])).unwrap();
     assert!(!machine.profiles.is_first());
-    machine.profiles.delete(&shared.id, &Desk::default(), NOW).unwrap();
+    machine.delete(&shared.id, &Desk::default()).unwrap();
     assert!(machine.profiles.is_first());
 }
 
@@ -250,13 +258,95 @@ fn a_profile_is_tried_for_30_days() {
     assert!(machine.profiles.is_first());
 }
 
+/// Its key is what deletes it there, so it is kept until that is done.
 #[test]
-fn a_dropped_profile_the_server_may_have_was_the_first() {
+fn one_the_server_may_have_is_kept_after_its_last_try() {
     let machine = Machine::new("dropped-there");
-    machine.send(&machine.draft(), &Desk::saying(vec![unanswered()])).unwrap();
-    machine.profiles.send_due(&machine.settings, &Desk::default(), NOW + 30 * DAY + 1);
-    assert_eq!(count(&machine, "waiting"), 0);
+    let shared = machine.send(&machine.draft(), &Desk::saying(vec![unanswered()])).unwrap();
+    for later in [1, DAY] {
+        machine.profiles.send_due(&machine.settings, &Desk::default(), NOW + 30 * DAY + later);
+        assert_eq!(machine.waits(&shared.id).next, 0);
+    }
     assert!(!machine.profiles.is_first());
+    machine.delete(&shared.id, &Desk::saying(vec![taken(ID), taken(ID)])).unwrap();
+    assert_eq!((count(&machine, "waiting"), count(&machine, "sent")), (0, 0));
+}
+
+/// A server that looks at what the disk says while it is asked.
+struct Looks<'a>(&'a Machine, Result<Taken, Failure>);
+
+impl Reach for Looks<'_> {
+    fn send(&self, _: &str, _: &[u8], _: &str) -> Result<Taken, Failure> {
+        let waiting = self.0.profiles.waiting();
+        assert!(waiting[0].may_be_there && waiting[0].next > NOW, "{waiting:?}");
+        match &self.1 {
+            Ok(there) => taken(&there.id),
+            Err(_) => unreachable(),
+        }
+    }
+
+    fn delete(&self, _: &str, _: &str, _: &str) -> Result<(), Failure> {
+        panic!("nothing is deleted")
+    }
+}
+
+/// reportd may end at any time: what it may have sent is on the disk
+/// before it goes out.
+#[test]
+fn a_try_is_noted_before_it_goes_out() {
+    let machine = Machine::new("noted");
+    let shared = machine.send(&machine.draft(), &Looks(&machine, unreachable())).unwrap();
+    assert!(!machine.waits(&shared.id).may_be_there);
+    machine.profiles.send_due(&machine.settings, &Looks(&machine, taken(ID)), NOW + DAY);
+    assert_eq!(count(&machine, "sent"), 1);
+}
+
+#[test]
+fn a_try_that_cannot_be_noted_is_not_made() {
+    let machine = Machine::new("full");
+    let shared = machine.send(&machine.draft(), &Desk::saying(vec![unreachable()])).unwrap();
+    let entry = machine.waits(&shared.id);
+    // It can be read, and not written: a folder is where its next text goes.
+    let new = machine.dir.join(format!("profiles/waiting/.{}.json.new", entry.id));
+    fs::create_dir(&new).unwrap();
+    machine.profiles.send_due(&machine.settings, &Desk::default(), NOW + DAY);
+    fs::remove_dir(new).unwrap();
+    assert_eq!(machine.waits(&shared.id), entry);
+}
+
+/// A clock that was years ahead when a try failed set the next one then.
+#[test]
+fn a_try_set_by_a_wrong_clock_is_due() {
+    let machine = Machine::new("clock");
+    let shared = machine.send(&machine.draft(), &Desk::saying(vec![unreachable()])).unwrap();
+    let mut entry = machine.waits(&shared.id);
+    entry.next = NOW + 3650 * DAY;
+    machine.profiles.put(&entry).unwrap();
+    machine.profiles.send_due(&machine.settings, &Desk::saying(vec![taken(ID)]), NOW);
+    assert_eq!((count(&machine, "waiting"), count(&machine, "sent")), (0, 1));
+}
+
+/// Two administrators at once: one profile says it is the first.
+#[test]
+fn two_sent_at_once_are_not_both_the_first() {
+    struct Slow;
+    impl Reach for Slow {
+        fn send(&self, _: &str, _: &[u8], _: &str) -> Result<Taken, Failure> {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            unreachable()
+        }
+        fn delete(&self, _: &str, _: &str, _: &str) -> Result<(), Failure> {
+            panic!("nothing is deleted")
+        }
+    }
+    let machine = Machine::new("at-once");
+    let drafts = [machine.draft(), machine.draft()];
+    let ends: Vec<bool> = std::thread::scope(|scope| {
+        let sends = drafts.each_ref().map(|draft| scope.spawn(|| machine.send(draft, &Slow)));
+        sends.into_iter().map(|send| send.join().unwrap().is_ok()).collect()
+    });
+    assert_eq!(ends.iter().filter(|sent| **sent).count(), 1);
+    assert_eq!(count(&machine, "waiting"), 1);
 }
 
 #[test]
@@ -289,18 +379,29 @@ fn report_toml_keeps_every_profile_here() {
     assert!(desk.asked.borrow().is_empty());
     let list = machine.list("1.0.0", vec![]);
     assert!(!list.enabled && list.offer.is_none());
-    machine.profiles.delete(&list.waiting[0].id, &desk, NOW).unwrap();
+    machine.delete(&list.waiting[0].id, &desk).unwrap();
     assert_eq!(count(&machine, "waiting"), 0);
+}
+
+/// Asking the server for the ID of one it may have is sending it again.
+#[test]
+fn report_toml_keeps_one_from_being_sent_again_to_delete_it() {
+    let mut machine = Machine::new("off-there");
+    let shared = machine.send(&machine.draft(), &Desk::saying(vec![unanswered()])).unwrap();
+    machine.settings.profiles = false;
+    let why = machine.delete(&shared.id, &Desk::default()).unwrap_err();
+    assert!(why.contains("RPT-107") && why.contains("sent again"), "{why}");
+    assert_eq!(count(&machine, "waiting"), 1);
 }
 
 #[test]
 fn deleting_takes_the_servers_word() {
     let machine = Machine::new("delete");
     machine.share(ID);
-    let why = machine.profiles.delete(ID, &Desk::saying(vec![unreachable()]), NOW).unwrap_err();
+    let why = machine.delete(ID, &Desk::saying(vec![unreachable()])).unwrap_err();
     assert!(why.contains("no route"), "{why}");
     assert_eq!(count(&machine, "sent"), 1);
-    machine.profiles.delete(ID, &Desk::saying(vec![taken(ID)]), NOW).unwrap();
+    machine.delete(ID, &Desk::saying(vec![taken(ID)])).unwrap();
     assert_eq!(count(&machine, "sent"), 0);
     assert!(machine.profiles.text(ID).unwrap_err().contains("no hardware profile"));
 }
@@ -315,21 +416,27 @@ fn deleting_one_the_server_may_have_asks_the_server() {
     machine.profiles.send_due(&machine.settings, &Desk::saying(vec![unreachable()]), NOW + DAY);
 
     let desk = Desk::saying(vec![unreachable(), taken(ID), taken(ID)]);
-    let why = machine.profiles.delete(&shared.id, &desk, NOW).unwrap_err();
+    let why = machine.delete(&shared.id, &desk).unwrap_err();
     assert!(why.contains("later"), "{why}");
     assert_eq!(count(&machine, "waiting"), 1);
-    machine.profiles.delete(&shared.id, &desk, NOW).unwrap();
+    machine.delete(&shared.id, &desk).unwrap();
     assert_eq!((count(&machine, "waiting"), count(&machine, "sent")), (0, 0));
     let asked = desk.asked.borrow();
     assert_eq!(asked[2][1], ID);
     assert_eq!(asked[1][2], server::key_hash(&unhex(&asked[2][2]).unwrap()));
 }
 
+/// Only a refusal of the text itself says that the server has none of it.
 #[test]
 fn deleting_one_the_server_does_not_take_forgets_it() {
     let machine = Machine::new("delete-refused");
     let shared = machine.send(&machine.draft(), &Desk::saying(vec![unanswered()])).unwrap();
-    machine.profiles.delete(&shared.id, &Desk::saying(vec![refused(422)]), NOW).unwrap();
+    for status in [400, 403, 404, 413, 429, 503] {
+        let why = machine.delete(&shared.id, &Desk::saying(vec![refused(status)])).unwrap_err();
+        assert!(why.contains("may have it"), "{status}: {why}");
+        assert!(machine.waits(&shared.id).may_be_there, "{status}");
+    }
+    machine.delete(&shared.id, &Desk::saying(vec![refused(422)])).unwrap();
     assert_eq!(count(&machine, "waiting"), 0);
 }
 
@@ -348,7 +455,7 @@ fn a_profile_goes_by_the_start_of_its_id() {
     ] {
         let said = machine.profiles.text(id).unwrap_err();
         assert!(said.contains(why), "{id}: {said}");
-        let said = machine.profiles.delete(id, &Desk::default(), NOW).unwrap_err();
+        let said = machine.delete(id, &Desk::default()).unwrap_err();
         assert!(said.contains(why), "{id}: {said}");
     }
     let third = "01234567ffffffff0123456789abcdef";
@@ -362,6 +469,13 @@ fn an_id_that_is_none_writes_no_file() {
     let machine = Machine::new("bad-id");
     machine.share("../../../../tmp/reportd-profile");
     assert_eq!((count(&machine, "sent"), count(&machine, "waiting")), (0, 1));
+    // The server has it, so it is there to be deleted, and not tried again
+    // at once.
+    let waiting = machine.profiles.waiting();
+    assert!(waiting[0].may_be_there && waiting[0].next > NOW, "{waiting:?}");
+    let desk = Desk::saying(vec![taken("../../bad"), taken(ID)]);
+    machine.delete(&waiting[0].id, &desk).unwrap();
+    assert_eq!(count(&machine, "waiting"), 0);
 }
 
 #[test]
@@ -419,6 +533,6 @@ fn a_profile_is_asked_for_once_and_after_an_update_that_changed_a_device() {
     let two = vec![device(State::Working), device(State::Basic)];
     assert_eq!(machine.list("1.0.1", two).offer, None);
     // Deleted: it is not asked for again as if there never was one.
-    machine.profiles.delete(ID, &Desk::saying(vec![taken(ID)]), NOW).unwrap();
+    machine.delete(ID, &Desk::saying(vec![taken(ID)])).unwrap();
     assert_eq!(machine.list("1.0.1", vec![device(State::Working)]).offer, None);
 }

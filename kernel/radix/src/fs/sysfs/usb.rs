@@ -12,13 +12,12 @@
 //! (`manufacturer`, `product`, `serial`), its `busnum`, `devnum`,
 //! `devpath`, `speed` (in Mb/s), `removable` (`removable`, `fixed` or
 //! `unknown`), for a hub, `maxchild`, and `power/runtime_status`, `active`
-//! or `suspended` (ADR 1184); an
-//! interface's descriptor, and its `driver`, a link to `drivers/hub`,
-//! `drivers/usbhid` or another of [`DRIVERS`]. A serial port's interface
-//! holds its terminal's directory, where Linux's does: `ttyUSB0` for an
-//! FTDI chip, `tty/ttyACM0` for CDC-ACM. That is how a program finds the
-//! terminal of a device it knows by its IDs, as brailled(8) does a
-//! braille display's (ADR 0326).
+//! or `suspended` (ADR 1184); an interface's descriptor, and its `driver`,
+//! a link to `drivers/hub`, `drivers/usbhid` or another of [`DRIVERS`]. A
+//! serial port's interface holds its terminal's directory, where Linux's
+//! does: `ttyUSB0` for an FTDI chip, `tty/ttyACM0` for CDC-ACM. That is how
+//! a program finds the terminal of a device it knows by its IDs, as
+//! brailled(8) does a braille display's (ADR 0326).
 //!
 //! A file is read from what the controller's thread keeps of the device
 //! ([`crate::usb::shown`]), so a device unplugged fails to read.

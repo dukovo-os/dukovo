@@ -834,7 +834,7 @@ test('the devices are not read until the card is asked, and then come in a table
     ]],
     ['Hidden devices', [
       'Intel PCI bridge8086:a110pcieportWorkingPCI 0000:00:1c.0',
-      'Intel host bridge8086:1910noneWorkingPCI 0000:00:00.0',
+      'Intel host bridge8086:1910none—PCI 0000:00:00.0',
     ]],
   ]);
   const hidden = world.card('devices').querySelector('details');

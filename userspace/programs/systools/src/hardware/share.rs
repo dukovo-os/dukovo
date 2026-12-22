@@ -182,7 +182,7 @@ fn run(client: &Client, command: Command, out: &mut dyn Write) -> Result<i32, Fa
         }
         Command::Delete(profile) => {
             client.done(&of_profile("profile-delete", profile), client::ONLINE)?;
-            writeln!(out, "Deleted. It leaves the totals with the next count.")?;
+            writeln!(out, "Deleted. If it was counted, it leaves the totals with the next count.")?;
         }
         Command::Draft => print_json(out, &draft(client)?)?,
         Command::Change { draft, sha256, choice } => {

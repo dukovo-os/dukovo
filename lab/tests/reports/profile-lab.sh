@@ -9,9 +9,9 @@
 #   profile-lab.sh read FILE
 #   profile-lab.sh delete
 #
-# leaks gathers this machine's serial numbers, from hardware show --json,
-# lsblk and the kernel's files, its MAC addresses and its host name, and
-# says whether FILE has any of them. It never prints one: a lab run's log
+# leaks gathers this machine's serial numbers, from hwinfo, lsblk and the
+# kernel's files, its MAC addresses and its host name, unless it is the one
+# every machine starts with, and says whether FILE has any of them. It never prints one: a lab run's log
 # is sent on. send drafts a profile and sends it. read compares the text of
 # the profile sent last with FILE, and delete takes that profile away.
 set -eu
@@ -35,9 +35,9 @@ last_sent() {
 # Serial numbers and MAC addresses, one a line. A machine need not have
 # each of these files.
 numbers() {
-	hardware show --json \
-		| grep -o '"[a-z_]*\(serial\|uuid\|asset\)[a-z_]*":"[^"]*"' \
-		| sed 's/^[^:]*:"//; s/"$//' || true
+	hwinfo --serials > hwinfo.txt || echo "hwinfo gives no serial number" >&2
+	sed -nE 's/^ *(Serial number|UUID): *//p; s/.*, serial number ([^,]*).*/\1/p' hwinfo.txt
+	rm -f hwinfo.txt
 	lsblk -dn -o SERIAL
 	for file in /kernel/block/*/device/serial /kernel/bus/usb/devices/*/serial \
 		/kernel/class/dmi/id/*serial* /kernel/class/dmi/id/product_uuid \
@@ -76,7 +76,8 @@ leaks)
 		echo "no serial number or address was found to look for"
 		exit 1
 	fi
-	if grep -qiwF -e "$(hostname)" "$2"; then
+	name=$(hostname)
+	if [ "$name" != dukovo ] && grep -qiwF -e "$name" "$2"; then
 		echo "the host name is in the text"
 		exit 1
 	fi

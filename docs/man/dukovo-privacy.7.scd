@@ -305,11 +305,13 @@ Planned, each to be described here in full before it ships:
 	It never holds the name of the machine or of an account, an address
 	of the network or of a card, a Wi-Fi network, a serial number, the
 	machine's ID, where a device is plugged in, how many there are of
-	one device, the time zone, the language, what is installed, a line of
-	the log or anything typed. A text that has one of the names or serial
-	numbers in it is left out, and the preview says which. USB devices
-	for personal health are always left out. The person may leave out
-	any other part.
+	devices that are the same in all of the above, the time zone, the
+	language, what is installed, a line of the log or anything typed. A
+	text that has one of the names, a word of an account's full name or a
+	serial number in it is left out, and the preview says which. USB
+	devices that declare the class for personal health are always left
+	out. Many devices for health or for a disability declare another
+	class, so the person may leave out any other part.
 
 	Nothing ties a profile to the machine or to another profile: the
 	server gives each a random ID, and the machine makes a new key for
@@ -321,7 +323,7 @@ Planned, each to be described here in full before it ships:
 	profile. The project gives single profiles to nobody and does not
 	try to find out whose one is, nor tie one to a problem report.
 	*profiles = false* in *report.toml*(5) takes the offer away and
-	refuses to send one.
+	refuses to draft or send one.
 
 	reportd sends nothing else. *report forget* puts a crash away, and
 	*enabled = false* in its service file, *service edit reportd*

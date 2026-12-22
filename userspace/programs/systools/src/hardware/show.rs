@@ -545,7 +545,7 @@ pub(crate) mod tests {
 
     /// A memory device of `size` MiB; with `strings` it has its slot, its
     /// maker, its serial number and its part, else its slot alone.
-    fn device(size: u16, strings: bool, speed: u16, configured: u16) -> Vec<u8> {
+    pub(crate) fn device(size: u16, strings: bool, speed: u16, configured: u16) -> Vec<u8> {
         let mut d = vec![0x00, 0x10, 0xfe, 0xff, 64, 0, 64, 0];
         d.extend_from_slice(&size.to_le_bytes());
         d.extend_from_slice(&[0x09, 0, 1, 2, 0x1a, 0x80, 0]);

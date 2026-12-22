@@ -216,12 +216,14 @@ forgets it here.
 
 A hardware profile (ADR 0750) is a JSON document with a fixed list of
 fields, *dukovo-hardware-profile 1*, which *dukovo-privacy*(7) names in full.
-reportd reads the machine for it, as root, only when an administrator asks
-for a draft, and keeps the draft as it keeps a report's: a send names the
-draft and the SHA-256 of its text, and reportd sends those bytes. A text
-that has one of the machine's serial numbers, MAC addresses, names, accounts
-or Wi-Fi networks in it, or its ID, is left out. A part the machine has
-several of is in it once.
+reportd reads the machine for it, as root, when an administrator asks for a
+draft, and keeps the draft as it keeps a report's: a send names the draft and
+the SHA-256 of its text, and reportd sends those bytes. It reads the devices
+for the list of what was shared too, after an update, to say whether one works
+differently since. A text that has one of the machine's serial numbers, MAC
+addresses or names in it, its ID, a Wi-Fi network, or the name of an account
+or of its owner, is left out, and where reportd cannot read what to look for
+it drafts nothing. Parts that are the same in every field are in it once.
 
 A profile is one request, over a TLS connection of its own that resumes no
 earlier one:
@@ -239,11 +241,13 @@ The server answers *201* and *{"id": "<32 digits>", "counted_from":
 /v1/profiles/ID*, with the key in *Profile-Key*, deletes it; no request
 reads one back. A profile that cannot be sent waits in
 _/system/state/reports/profiles/waiting_ and is tried as a report is, for
-30 days. One that was sent is kept, with its key and its text, in
+30 days, and is then dropped, unless the server may have it. One that was sent is kept, with its key and its text, in
 _/system/state/reports/profiles/sent_ until *hardware share delete* has the
 server delete it. When the answer to a try was lost, the server may have a
-profile that waits: deleting it sends it again with the same key, which the
-server answers with the ID it has, and deletes that.
+profile that waits: it stays here with its key until it is deleted, which
+sends it again with the same key, which the server answers with the ID it has,
+and deletes that. With *profiles = false* in *report.toml*(5) nothing is sent
+again, and such a profile cannot be deleted (RPT-107).
 
 The log says that a profile was sent and never its ID, since a problem
 report may take those lines along.
@@ -387,7 +391,8 @@ The rest are about hardware profiles and answer an administrator alone:
 	*sent* and *waiting*, and *offer*, whether there is a reason to ask
 	for one: *{"why":"first"}* on a system that never shared one, and
 	*{"why":"changed","changes":[...]}* when a device of the last one
-	works or stopped working since an update.
+	works or stopped working since an update. The *next* try of one that
+	waits is 0 when it is tried no more.
 
 *{"ask":"profile-text","profile":"ID"}*
 	The text of a profile that was sent or waits, as *{"text":"..."}*.

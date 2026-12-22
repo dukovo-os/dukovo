@@ -28,6 +28,8 @@ pub const DAYS_TRIED: u64 = 30;
 const DAY: u64 = 86_400;
 /// The waits after each failed try, in seconds; the last repeats.
 const WAITS: [u64; 4] = [60, 5 * 60, 15 * 60, 60 * 60];
+/// The longest of them.
+pub(super) const WAIT_MAX: u64 = WAITS[WAITS.len() - 1];
 
 /// A report in the queue, as its `.json` holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

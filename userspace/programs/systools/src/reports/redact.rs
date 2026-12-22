@@ -8,7 +8,7 @@
 //!
 //! | mark        | what it replaces                                          |
 //! |-------------|-----------------------------------------------------------|
-//! | `[user]`    | the name of a person's account, and the name in `/users/` |
+//! | `[user]`    | a person's name: the account's, the full one, and the one in `/users/` |
 //! | `[host]`    | the machine's name and the names in the hosts file        |
 //! | `[IPv4]`    | an IPv4 address, but loopback's and `0.0.0.0`             |
 //! | `[IPv6]`    | an IPv6 address, but `::1` and `::`                       |
@@ -31,9 +31,11 @@
 
 use std::cmp::Reverse;
 use std::fs;
+use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
+use radix_abi::errors::Kernel;
 use radix_smbios::{Entry, Ids, Table, kind};
 
 use super::protocol::CutBy;
@@ -96,7 +98,7 @@ const PLACEHOLDERS: [&str; 12] = [
 /// The names a text is cut by.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lists {
-    /// The names of the people's accounts.
+    /// The people's names: their accounts' and their full ones.
     pub users: Vec<String>,
     /// The machine's names.
     pub hosts: Vec<String>,
@@ -109,17 +111,41 @@ pub struct Lists {
 }
 
 impl Lists {
-    /// This machine's: see [`Redactor::from_system`].
-    pub fn from_system() -> Lists {
-        let passwd = fs::read_to_string(accounts::PASSWD).unwrap_or_default();
-        let hosts = fs::read_to_string(HOSTS).unwrap_or_default();
-        Lists {
-            users: person_names(&passwd),
-            hosts: host_names(&crate::util::hostname(), &hosts),
+    /// This machine's, and what of it could not be read.
+    fn gather() -> (Lists, Vec<&'static str>) {
+        let mut unread = Vec::new();
+        let mut text = |path: &str, what| match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) => {
+                if err.kind() != io::ErrorKind::NotFound || path == accounts::PASSWD {
+                    unread.push(what);
+                }
+                String::new()
+            }
+        };
+        let users = person_names(&text(accounts::PASSWD, "the accounts"));
+        let hosts = host_names(&crate::util::hostname(), &text(HOSTS, "the hosts file"));
+        let machine = text(MACHINE_ID, "the machine ID");
+        let machine = machine.lines().next().map(|id| id.trim().to_string());
+        let lists = Lists {
+            users,
+            hosts,
             wifi: wifi_names(),
-            serials: serial_numbers(),
-            machine: machine_id(),
-        }
+            serials: serial_numbers(&mut unread),
+            machine: machine.filter(|id| is_secret(id)),
+        };
+        (lists, unread)
+    }
+
+    /// Every name of this machine, for a check that lets nothing through
+    /// that it did not look for.
+    ///
+    /// # Errors
+    ///
+    /// What could not be read, in words.
+    pub fn complete() -> Result<Lists, String> {
+        let (lists, unread) = Lists::gather();
+        if unread.is_empty() { Ok(lists) } else { Err(unread.join(" and ")) }
     }
 }
 
@@ -169,12 +195,12 @@ impl Redactor {
         Redactor { words }
     }
 
-    /// The redactor for this machine: the names of the people's accounts,
-    /// the machine's names, the Wi-Fi networks it knows, its serial
-    /// numbers and its machine ID. It reads files only root reads, so it
+    /// The redactor for this machine: the people's names, the machine's,
+    /// the Wi-Fi networks it knows, its serial numbers and its machine ID,
+    /// as far as they can be read. It reads files only root reads, so it
     /// runs in reportd.
     pub fn from_system() -> Redactor {
-        Redactor::new(Lists::from_system())
+        Redactor::new(Lists::gather().0)
     }
 
     /// `text` with each piece that names someone replaced by its mark, and
@@ -487,13 +513,17 @@ fn homes(text: &str) -> Vec<Cut> {
     cuts
 }
 
-/// The names of the people's accounts in the passwd file `text`: those of
-/// persons, not root's or a service's, whose names are ordinary words.
+/// The names of the people with an account in the passwd file `text`, the
+/// account's and the full one: those of persons, not root's or a service's,
+/// whose names are ordinary words. What follows a comma in a full name is
+/// no name, but a room or a telephone number.
 fn person_names(passwd: &str) -> Vec<String> {
     accounts::users(passwd)
         .entries()
         .filter(|user| user.is_person())
-        .map(|user| user.name.clone())
+        .flat_map(|user| [&user.name, user.full_name.split(',').next().unwrap_or_default()])
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
         .collect()
 }
 
@@ -540,14 +570,30 @@ fn is_secret(value: &str) -> bool {
 /// The serial numbers the machine has: the firmware's (SMBIOS), and those
 /// of its disks and USB devices. The firmware's are in its tables alone,
 /// which take the platform capability reportd's service has: the kernel
-/// gives none of them in `/kernel/class/dmi/id`.
-fn serial_numbers() -> Vec<String> {
-    let mut serials = hwinfo::read_tables().map_or_else(|_| Vec::new(), |t| firmware_serials(&t));
-    for disk in diskhealth::disks().unwrap_or_default() {
-        serials.push(diskhealth::device_text(&disk, "serial"));
+/// gives none of them in `/kernel/class/dmi/id`. What cannot be read goes
+/// into `unread`.
+fn serial_numbers(unread: &mut Vec<&'static str>) -> Vec<String> {
+    let mut serials = match hwinfo::read_tables() {
+        Ok(tables) => firmware_serials(&tables),
+        // Firmware without the tables has no serial number to tell.
+        Err(why) if why == Kernel::NotSupported.status(0) => Vec::new(),
+        Err(_) => {
+            unread.push("the firmware's tables");
+            Vec::new()
+        }
+    };
+    match diskhealth::disks() {
+        Ok(disks) => {
+            serials.extend(disks.iter().map(|disk| diskhealth::device_text(disk, "serial")));
+        }
+        Err(_) => unread.push("the disks"),
     }
-    for device in fs::read_dir(lsusb::DEVICES).into_iter().flatten().flatten() {
-        serials.extend(read_line(&device.path().join("serial")));
+    match fs::read_dir(lsusb::DEVICES) {
+        Ok(devices) => serials.extend(
+            devices.flatten().filter_map(|device| read_line(&device.path().join("serial"))),
+        ),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => unread.push("the USB devices"),
     }
     serials.retain(|serial| is_secret(serial));
     serials.sort();
@@ -583,11 +629,6 @@ fn firmware_serials(tables: &Tables) -> Vec<String> {
         }
     }
     serials
-}
-
-/// The machine ID, if a program made one.
-fn machine_id() -> Option<String> {
-    read_line(Path::new(MACHINE_ID)).filter(|id| is_secret(id))
 }
 
 /// The first line of a file, trimmed, if it has one.
@@ -630,6 +671,14 @@ mod tests {
                 ("bob smith", "bob smith", 0),
                 ("café ann\u{e9}", "café ann\u{e9}", 0),
             ],
+        );
+    }
+
+    #[test]
+    fn a_full_name_is_cut_whole() {
+        check(
+            &names(&["alice", "Alice Liddell"], &[]),
+            &[("the PC of alice liddell", "the PC of [user]", 1), ("Liddell", "Liddell", 0)],
         );
     }
 
@@ -853,9 +902,9 @@ mod tests {
     fn only_persons_accounts_are_named() {
         let passwd = "root:x:0:0:Administrator:/:/system/commands/nukesh\n\
                       web:x:300:300::/:/system/commands/false\n\
-                      alice:x:1000:1000:Alice Liddell:/users/alice:/system/commands/nukesh\n\
+                      alice:x:1000:1000:Alice Liddell, Room 2:/users/alice:/system/commands/nukesh\n\
                       bob:x:1001:1001::/users/bob:/system/commands/nukesh\n";
-        assert_eq!(person_names(passwd), ["alice", "bob"]);
+        assert_eq!(person_names(passwd), ["alice", "Alice Liddell", "bob"]);
     }
 
     #[test]

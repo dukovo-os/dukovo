@@ -124,7 +124,7 @@ ADR 0690, ADR 0691, ADR 0692, ADR 1150 and ADR 1151.
 | Find out why an AI client does not connect | `ssh YOU@NAME admin mcp CLIENT --check`; see "When a client does not connect" |
 | Stop an AI client | **Remove** on its row on **AI clients**, or `admin mcp remove NAME`; see "The clients" |
 | See what the machine is, how hot it runs, and check it | **Hardware**, then **Check the hardware**, or `elevate hardware check`; see "Hardware" |
-| Send the developers a list of this machine's parts, and see every line first | **Share hardware profile** on **Hardware**, or `elevate hardware share`; see "Sharing a hardware profile" |
+| Send the developers a list of this machine's parts, and see every line first | **Share hardware profile** on **Hardware**, or `hardware share`; see "Sharing a hardware profile" |
 | Test all the memory at the next restart | **Test at the next restart…** under **Memory test** on **Hardware**, or `elevate hardware memtest --next-start`; see "Testing the memory" |
 | Restart the machine, at a time or in a minute, or shut it down | **Restart…**, **Restart at** and **Shut down…** under **Restart or shut down** on **Hardware**, or `elevate shutdown -r +1`; see "Restart or shut down" |
 | Put the machine to sleep, or choose when it sleeps by itself | **Sleep now…** and **Change…** under **Sleep** on **Hardware**, or `elevate power sleep --for 1h` and `elevate session settings --sleep 1800`; see "Sleep" |
@@ -4914,9 +4914,9 @@ the memory, reading the disks' own tests and the memory modules, restarting
 and shutting down are for administrators, who unlock the console first (see
 "Unlocking the console"). The page is at `/hardware`, and its cards have
 addresses of their own: `#machine`, `#check`, `#errors`, `#temps`, `#disks`,
-`#memory`, `#supplies`, `#devices`, `#screens`, `#inputs` and `#power`, and,
-for an administrator, `#share` and `#profiles` (see "Sharing a hardware
-profile").
+`#memory`, `#supplies`, `#devices`, `#screens`, `#inputs` and `#power`. For an
+administrator, `#share` opens **Share hardware profile**, and `#profiles` is the
+card of the profiles sent (see "Sharing a hardware profile").
 
 It reads `hardware show`, `hardware last`, `hardware history`, `hardware
 sensors`, `hardware devices`, `hardware errors`, `hardware power`, `hardware screens`,
@@ -5107,7 +5107,8 @@ the start finds errors (see "Alerts and the phone").
 port the system can tell of, with the driver that took it. The rows are in
 groups, **Network**, **Storage**, **USB**, **Display** and **Other**, with
 **Device**, **Driver**, **State** and **Where**. A device that works and needs
-nothing, such as a USB hub or a bridge, is folded under **Hidden**. A device with
+nothing, such as a USB hub, a bridge or a chipset's timer, is folded under
+**Hidden**. A device with
 no driver says **none** and **No driver yet**, or **Not told** where the system
 cannot tell. Beside **No driver yet** an administrator has **Tell the
 developers**, which opens **Share hardware profile** (see below). **No cable** marks a network card without a link. A device you need
@@ -5138,8 +5139,8 @@ The dialog says what will be sent and to which server, with two tabs:
   **Monitors**. Each has a tick, and a part you untick is not sent. A device
   also has **This device has problems**. A plugged-in device can say something
   about you, such as a medical or assistive device, so untick any you would
-  rather not share. A device for personal health is left out by itself, and so
-  is a name that matches a serial number or a name of this machine.
+  rather not share. A device that says it is for personal health is left out by
+  itself, and so is a text that holds a serial number or a name of this machine.
 - **Exact text** shows the text of your choice, byte for byte. **Send** waits
   until the text shows what you ticked.
 
@@ -5148,15 +5149,18 @@ numbers, files, logs and anything you type are never in it. Each profile has a
 new random ID that nothing ties to you or to the machine, and the server does
 not keep your address. **Save to a file** writes the text to your own computer
 as `hardware-profile-2026-12-02.json`, and sends nothing. **Cancel** sends
-nothing. When the draft is too old, or the machine has changed since, the
-dialog says so and **Draft again** reads the machine anew.
+nothing. A draft ends an hour after its last change, or once you have drafted
+several more, sent another as the machine's first, or restarted the machine. The
+dialog then says so, and **Draft again** reads the machine anew.
 
 After **Send** the dialog says from which day the profile counts. When the
 server cannot be reached, it waits in a queue and is sent by itself.
 
 **Sent profiles** lists what was sent and what waits. **Show the text** shows
 what went, and **Delete** takes the profile off the server, or out of the queue.
-Totals that were already counted change at the next count.
+Totals that were already counted change at the next count. One that waits is
+tried for 30 days; it stays in the list after that only when the server may have
+it all the same, for you to delete.
 
 Where `report.toml` sets `profiles = false`
 ([RPT-107](../../errors/RPT-107.md)), the page offers nothing. The profiles sent

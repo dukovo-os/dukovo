@@ -60,6 +60,7 @@ export default async function check(t) {
   ensure(second.parts.some((part) => !part.included), "no part of the new text is left out");
 
   await dialog.getByRole("tab", { name: "Exact text", exact: true }).click();
+  await t.see(dialog.locator("pre.hw-share-text"));
   const exact = await dialog.locator("pre.hw-share-text").textContent();
   ensure(exact === second.text, "the Exact text tab does not show the text of the choice");
 
@@ -77,6 +78,7 @@ export default async function check(t) {
   const texted = answered(page, TEXT);
   await card.getByRole("button", { name: /^Show the text/ }).first().click();
   await texted;
+  await t.see(card.locator("pre.hw-share-text").first());
   const kept = await card.locator("pre.hw-share-text").first().textContent();
   ensure(kept === exact, "the text of the profile sent is not the text that was read");
   await lookAll(t, page, "hardware-share-sent");

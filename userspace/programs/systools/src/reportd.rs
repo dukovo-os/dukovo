@@ -553,7 +553,7 @@ impl Reportd {
 
     /// A new draft of the machine's hardware profile for `asker`.
     fn draft_profile(&self, asker: Asker) -> Result<ProfileDraft, String> {
-        let found = profile::read::of_machine(self.profiles.is_first());
+        let found = profile::read::of_machine(self.profiles.is_first())?;
         self.profiles.draft(asker.user, found, &self.settings(), now())
     }
 
@@ -580,7 +580,8 @@ impl Reportd {
 
     /// Deletes the profile `id` from the server and here.
     fn delete_profile(&self, id: &str) -> Result<(), String> {
-        self.profiles.delete(id, &self.settings(), now())
+        let settings = self.settings();
+        self.profiles.delete(id, &settings, &settings, now())
     }
 
     /// Puts crash `id` away: listed, never offered again.

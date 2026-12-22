@@ -24,7 +24,7 @@
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::ClientConfig;
 use rustls::client::Resumption;
@@ -36,7 +36,11 @@ use crate::tls;
 /// How long a connection, or each read and write, may take.
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// The most of an answer read: a status is a few hundred bytes.
-const ANSWER_MAX: u64 = 64 * 1024;
+const ANSWER_MAX: usize = 64 * 1024;
+/// How long a whole answer may take.
+const ANSWER_TIME: Duration = Duration::from_secs(60);
+/// The server's words for a profile it does not have.
+const NO_PROFILE: &str = "no such profile";
 
 /// Why the server was not reached, or what it said instead.
 #[derive(Debug, PartialEq, Eq)]
@@ -216,13 +220,16 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`Failure`]; a profile the server no longer has is deleted already.
+    /// [`Failure`]; a profile the server says it does not have is deleted
+    /// already. A 404 in other words is a server that knows no profiles, as
+    /// one put back to an older release, and may have it still.
     pub fn delete_profile(&self, id: &str, key: &str) -> Result<(), Failure> {
         let path = format!("/v1/profiles/{id}");
         let (status, body) = self.exchange("DELETE", &path, &[("Profile-Key", key)], &[])?;
-        match status {
-            200 | 204 | 404 | 410 => Ok(()),
-            _ => Err(Failure::Refused(status, words(&body))),
+        match (status, words(&body)) {
+            (200 | 204 | 410, _) => Ok(()),
+            (404, said) if said == NO_PROFILE => Ok(()),
+            (_, said) => Err(Failure::Refused(status, said)),
         }
     }
 
@@ -242,14 +249,7 @@ impl Server {
         stream.write_all(request.as_bytes()).map_err(unanswered)?;
         stream.write_all(body).map_err(unanswered)?;
         stream.flush().map_err(unanswered)?;
-        let mut answer = Vec::new();
-        // A server that closes without TLS's close_notify still sent all of
-        // a Content-Length answer, which `parse` checks.
-        match Read::by_ref(&mut stream).take(ANSWER_MAX).read_to_end(&mut answer) {
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof && !answer.is_empty() => {}
-            Err(err) => return Err(unanswered(err)),
-        }
+        let answer = read_answer(&mut stream, ANSWER_TIME).map_err(unanswered)?;
         parse(&answer).ok_or_else(|| Failure::Unanswered("the server's answer is cut off".into()))
     }
 
@@ -277,6 +277,30 @@ impl Server {
         }
         Err(last)
     }
+}
+
+/// Everything `stream` sends until it ends, up to [`ANSWER_MAX`] bytes, in
+/// `time` and one read more: a server that sends a byte now and then holds
+/// up nothing for longer.
+fn read_answer(stream: &mut impl Read, time: Duration) -> io::Result<Vec<u8>> {
+    let until = Instant::now() + time;
+    let mut answer = Vec::new();
+    let mut part = [0; 4096];
+    while answer.len() < ANSWER_MAX {
+        match stream.read(&mut part) {
+            Ok(0) => break,
+            Ok(count) => answer.extend_from_slice(&part[..count]),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            // A server that closes without TLS's close_notify still sent
+            // all of a Content-Length answer, which `parse` checks.
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof && !answer.is_empty() => break,
+            Err(err) => return Err(err),
+        }
+        if Instant::now() >= until {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the server answers too slowly"));
+        }
+    }
+    Ok(answer)
 }
 
 /// A request's head.
@@ -442,6 +466,29 @@ mod tests {
         ] {
             assert!(!whole(id, day), "{id} {day}");
         }
+    }
+
+    /// What a server sends, a byte at a time.
+    struct Drip(&'static [u8]);
+
+    impl Read for Drip {
+        fn read(&mut self, part: &mut [u8]) -> io::Result<usize> {
+            let Some((first, rest)) = self.0.split_first() else {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            };
+            (part[0], self.0) = (*first, rest);
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn an_answer_that_drips_ends_with_its_time() {
+        let whole = read_answer(&mut Drip(b"HTTP/1.1 204"), ANSWER_TIME).unwrap();
+        assert_eq!(whole, b"HTTP/1.1 204");
+        let late = read_answer(&mut Drip(b"HTTP/1.1 204"), Duration::ZERO).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut);
+        let most = read_answer(&mut io::repeat(b'a'), ANSWER_TIME).unwrap();
+        assert!((ANSWER_MAX..ANSWER_MAX + 4096).contains(&most.len()), "{}", most.len());
     }
 
     #[test]

@@ -14,6 +14,7 @@ import * as overview from '../pages/hardware/overview.js';
 import {
   choiceArgs, countedWords, fileNameOf, offerWords, sharedOf,
 } from '../pages/hardware/share-model.js';
+import { ApiError } from '../api.js';
 import { drafted, PARTS, profiles } from './hardware-fixtures.mjs';
 import { usePage } from './fake-dom.mjs';
 import { ROOT } from './graph.mjs';
@@ -128,6 +129,23 @@ test('Not now keeps the release that runs, Don\'t ask again keeps never, and bot
   assert.equal(card(kept).hidden, true);
   const older = await open(context, first(), { world: { prefs: { 'profile-offer': '1.0.0-alpha.2' } } });
   assert.equal(card(older).hidden, false);
+});
+
+test('the card keeps the focus while its words stand, and gives it to the page\'s heading when it goes', async (context) => {
+  const world = await open(context);
+  const heading = world.document.createElement('h1');
+  heading.setAttribute('tabindex', '-1');
+  world.view.main.append(heading);
+  const see = buttonOf(card(world), 'See what would be sent');
+  see.focus();
+  await world.view.setPrefs({ theme: 'light' });
+  await world.emit('online');
+  assert.equal(buttonOf(card(world), 'See what would be sent'), see, 'the same words are not drawn again');
+  assert.equal(world.document.activeElement, see);
+  world.answers[LIST] = profiles({ sent: [sentOne()] });
+  await world.emit('online');
+  assert.equal(card(world).hidden, true);
+  assert.equal(world.document.activeElement, heading);
 });
 
 test('a preference the server refuses leaves the card, with the refusal in it', async (context) => {
@@ -298,31 +316,103 @@ test('a profile that waits says why, and a lost answer says to look before sendi
   assert.equal(sharedOf({ output: ['not json'] }), null);
 });
 
+test('a console that gave up on the send says to look first, as the profile may have gone out', async (context) => {
+  for (const error of [refusal('ADM-121', 'It took too long', 500), refusal('ADM-112', 'The worker is silent', 502)]) {
+    const world = await open(context, first(), { world: { answers: { 'hardware.profile-send': error } } });
+    await openDialog(world);
+    sendButton(world).click();
+    await settle();
+    assert.match(text(world.dialog()), /The answer did not come back\. Look under Sent profiles before you send it again\./);
+    assert.equal(buttonOf(world.dialog(), 'Send'), undefined);
+  }
+});
+
+test('what a screen reader is told follows the draft and the send', async (context) => {
+  const world = await open(context, first(), { world: { answers: { 'hardware.profile-send': sentAnswer() } } });
+  const status = (await openDialog(world)).querySelector('[role="status"]');
+  assert.equal(status.textContent, 'The profile is drafted. Nothing is sent until you press Send.');
+  await tick(box(world, 2), false);
+  assert.equal(status.textContent, 'The text is made of your choice.');
+  sendButton(world).click();
+  await settle();
+  assert.ok(status.isConnected);
+  assert.match(status.textContent, /^Thank you\. Your profile was sent .* December 2\. 1 of this machine's devices has no driver yet\./);
+});
+
+test('the ticks are off while the profile is on its way, and once its draft has ended', async (context) => {
+  const answer = held();
+  const world = await open(context, first(), { world: { answers: { 'hardware.profile-send': () => answer.promise } } });
+  await openDialog(world);
+  await tick(box(world, 2), false);
+  const all = () => world.dialog().querySelectorAll('input').map((one) => one.disabled);
+  assert.deepEqual(all(), [false, false, false, true, false, false, false, false]);
+  sendButton(world).click();
+  await settle();
+  assert.ok(all().every(Boolean));
+  answer.answer({ ok: false, error: refusal('RPT-101', 'The command did not work') });
+  await settle();
+  assert.ok(all().every(Boolean));
+  assert.ok(buttonOf(world.dialog(), 'Draft again'));
+});
+
+test('a draft or a choice that got no text can be asked for again', async (context) => {
+  let fails = new ApiError({ title: 'The server is not answering' });
+  const answer = (then) => (body) => {
+    if (fails) throw fails;
+    return then(body);
+  };
+  const world = await open(context, first(), {
+    world: { posts: { [DRAFTS]: answer(() => drafted()), [CHOICE]: answer((body) => drafted(body)) } },
+  });
+  await openDialog(world);
+  assert.match(text(world.dialog()), /The profile could not be drafted\.The server is not answering\.Try again/);
+  assert.deepEqual(world.problems, [], 'the shell\'s own words are behind the dialog');
+  buttonOf(world.dialog(), 'Try again').focus();
+  fails = null;
+  await world.press(world.dialog(), 'Try again');
+  assert.equal(buttonOf(world.dialog(), 'Try again'), undefined);
+  assert.equal(world.document.activeElement.textContent, 'Cancel', 'the button that went had the focus');
+
+  fails = refusal('ADM-123', 'reportd is not running');
+  await tick(box(world, 2), false);
+  assert.equal(sendButton(world).disabled, true, 'the text is not of the choice');
+  const [error, { buttons, retry, slot }] = world.problems.at(-1);
+  assert.equal(error, fails);
+  assert.ok(slot.isConnected);
+  assert.deepEqual(buttons.map((one) => one.textContent), ['Try again']);
+  fails = null;
+  await retry();
+  assert.equal(slot.isConnected, false);
+  assert.equal(sendButton(world).disabled, false);
+  assert.equal(world.dialog().querySelector('pre').textContent, drafted({ leave_out: '2' }).text);
+});
 test('a draft that ended or changed is told, and Draft again reads a new one with every part', async (context) => {
   let drafts = 0;
   const world = await open(context, first(), {
     world: {
       posts: {
         [DRAFTS]: () => { drafts += 1; return drafted(); },
-        [CHOICE]: refusal('RPT-101', 'That draft has ended: draft it again'),
+        [CHOICE]: refusal('RPT-101', 'The command did not work'),
       },
     },
   });
   await openDialog(world);
   await tick(box(world, 2), false);
-  assert.match(text(world.dialog()), /That draft has ended: draft it again\. Draft it again to go on\. Every part is ticked again in the new draft\. RPT-101/);
+  assert.match(text(world.dialog()), /This draft has ended\. Draft it again to go on\. Every part is ticked again in the new draft\. RPT-101/);
   assert.equal(sendButton(world).disabled, true);
   await world.press(world.dialog(), 'Draft again');
   assert.equal(drafts, 2);
   assert.equal(box(world, 2).checked, true);
   assert.equal(sendButton(world).disabled, false);
 
-  const changedText = await open(context, first(), { world: { answers: { 'hardware.profile-send': refusal('RPT-102', 'The profile is not the one you read') } } });
+  const changedText = await open(context, first(), { world: { answers: { 'hardware.profile-send': refusal('RPT-102', 'The command did not work') } } });
   await openDialog(changedText);
   sendButton(changedText).click();
   await settle();
-  assert.match(text(changedText.dialog()), /RPT-102/);
+  assert.match(text(changedText.dialog()), /This draft was changed in another window, .* RPT-102/);
   assert.ok(buttonOf(changedText.dialog(), 'Draft again'));
+  // The console's own view of the refusal, which is drawn later, does not take its place.
+  assert.equal(changedText.problems.at(-1)[1].slot.isConnected, false);
 });
 
 test('a server that takes no profiles keeps the draft to be sent later, and a refused draft is told', async (context) => {
@@ -331,7 +421,10 @@ test('a server that takes no profiles keeps the draft to be sent later, and a re
   sendButton(world).click();
   await settle();
   assert.equal(world.problems.at(-1)[0].id, 'RPT-106');
+  assert.ok(world.problems.at(-1)[1].slot.isConnected);
   assert.equal(sendButton(world).disabled, false);
+  await tick(box(world, 2), false);
+  assert.equal(world.dialog().querySelector('pre').textContent, drafted({ leave_out: '2' }).text);
   const off = await open(context, first(), { world: { posts: { [DRAFTS]: refusal('RPT-107', 'report.toml keeps it here') } } });
   await openDialog(off);
   assert.equal(off.problems.at(-1)[0].id, 'RPT-107');
@@ -391,6 +484,22 @@ test('the sent profiles show their text on request, and Delete asks first', asyn
   await world.press(world.dialog(), 'Delete');
   assert.deepEqual(world.ran('hardware.profile-delete'), [{ profile: ID }]);
   assert.equal(world.card('profiles').hidden, true);
+});
+
+test('a delete that failed reads the list again, and what went wrong stays', async (context) => {
+  const list = (more) => profiles({ waiting: [{ ...waitingOne, ...more }] });
+  const world = await open(context, list(), { world: { answers: { 'hardware.profile-delete': refusal('ADM-123', 'The server may have it') } } });
+  const sent = world.card('profiles');
+  world.answers[LIST] = list({ tries: 3, next: 0 });
+  await world.press(sent.querySelectorAll('li')[0], 'Delete');
+  await world.press(world.dialog(), 'Delete');
+  assert.match(text(sent), /It is not tried again\. The server may have it all the same, and deleting it here deletes it there too\./);
+  const [error, { slot }] = world.problems.at(-1);
+  assert.equal(error.id, 'ADM-123');
+  slot.append('kept');
+  await world.press(sent.querySelectorAll('li')[0], 'Delete');
+  await world.press(world.dialog(), 'Delete');
+  assert.ok(slot.isConnected);
 });
 
 test('a text or a list that cannot be read is said in the sent card', async (context) => {

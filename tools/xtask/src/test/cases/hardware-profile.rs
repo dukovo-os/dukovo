@@ -8,12 +8,12 @@
 //! and a USB stick with serial numbers, a CCID reader that no driver takes,
 //! a virtio disk without the modern interface that its driver needs, and
 //! serial numbers in the firmware's tables. The firmware's model has the
-//! NVMe disk's serial number in it, its family the host name and the
-//! board's name the board's serial number.
+//! NVMe disk's serial number in it, its family the host name, the board's
+//! maker the owner's last name and its name the board's serial number.
 //!
 //! The kernel's files say what each PCI function's driver is, or why it has
 //! none, how each disk is connected and whether a USB device can be
-//! unplugged. The draft leaves the three fields with something private out
+//! unplugged. The draft leaves the four fields with something private out
 //! and says so, and no serial number, address, host name, account name or
 //! machine ID is in the text, which *--save* writes at mode 600. A server
 //! that takes no profiles gets none (RPT-106), and `profiles = false` in
@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::*;
 use super::problem_report::{
-    Host, PASSWORD, SEND_SECONDS, hash_after, owner_signs_in, run, set_up, shown_within,
+    Host, SEND_SECONDS, hash_after, owner_signs_in, run, set_up, shown_within,
     wait_for_end,
 };
 
@@ -71,7 +71,7 @@ pub const CASE: Case = Case {
         "type=1,manufacturer=Test Maker,product=Model HWPNVME7Q4X,family=Pinetree7 towers,\
          serial=HWPSYS5521,uuid=8c2f1e5a-90d3-4b6f-a1c2-6e7f8a9b0c1d",
         "-smbios",
-        "type=2,manufacturer=Test Maker,product=Board HWPBRD7781,serial=HWPBRD7781",
+        "type=2,manufacturer=Liddell Works,product=Board HWPBRD7781,serial=HWPBRD7781",
         "-smbios",
         "type=3,serial=HWPCHS1190",
         "-smbios",
@@ -225,7 +225,6 @@ fn prepare(vm: &mut Vm, host: &Host) -> Result<(), String> {
     );
     run(vm, &functions, 30, &["loaded 42"])?;
     answer_prompt(vm, "$", "clear; elevate user add bob")?;
-    answer_prompt(vm, "user add bob:", PASSWORD)?;
     answer_prompt(vm, "New password:", BOB_PASSWORD)?;
     answer_prompt(vm, "The same again:", BOB_PASSWORD)?;
     shown_within(vm, &["Made bob, number 1001, home /users/bob"], SEND_SECONDS)
@@ -263,7 +262,7 @@ fn a_draft_names_nothing_private(vm: &mut Vm, host: &Host) -> Result<(), String>
     run(
         vm,
         "draft; echo \"matched $(grep -cF '\"matched\":[\"machine model\",\"machine \
-         family\",\"board name\"]' /tmp/d.json)\"",
+         family\",\"board maker\",\"board name\"]' /tmp/d.json)\"",
         SEND_SECONDS,
         &["matched 1"],
     )?;
@@ -352,7 +351,7 @@ fn the_server_keeps_what_was_read(vm: &mut Vm, host: &Host) -> Result<String, St
     Ok(id)
 }
 
-/// What the server's profile must say: nothing private, the three fields
+/// What the server's profile must say: nothing private, the four fields
 /// that had something null, the card marked, the reader without a driver,
 /// the stick left out, and no disk on USB. `first` is whether it says it
 /// is the machine's first.
@@ -365,7 +364,7 @@ fn check_profile(text: &str, first: bool) -> Result<(), String> {
         "\"format\": \"dukovo-hardware-profile 1\"".to_string(),
         format!("\"first_share\": {first}"),
         "\"maker\": \"Test Maker\", \"model\": null, \"family\": null".to_string(),
-        "\"board\": {\"maker\": \"Test Maker\", \"name\": null}".to_string(),
+        "\"board\": {\"maker\": null, \"name\": null}".to_string(),
         "\"bus\": \"nvme\"".to_string(),
     ] {
         if !text.contains(&wanted) {
@@ -532,7 +531,7 @@ mod tests {
         let text = concat!(
             "\"format\": \"dukovo-hardware-profile 1\",\n\"first_share\": true,\n",
             "{\"maker\": \"Test Maker\", \"model\": null, \"family\": null}\n",
-            "\"board\": {\"maker\": \"Test Maker\", \"name\": null}\n",
+            "\"board\": {\"maker\": null, \"name\": null}\n",
             "{\"bus\": \"pci\", \"id\": \"8086:100e\", \"marked\": \"problems\"}\n",
             "{\"bus\": \"usb\", \"id\": \"08e6:4433\", \"driver\": null, \"state\": \
              \"no-driver\"}\n{\"bus\": \"nvme\", \"model\": \"QEMU NVMe Ctrl\"}\n",

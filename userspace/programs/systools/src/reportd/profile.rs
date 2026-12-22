@@ -219,11 +219,10 @@ impl Device {
         }
     }
 
-    pub fn place(&self) -> Option<&'static str> {
-        match self {
-            Device::Pci { .. } => None,
-            Device::Usb { place, .. } => *place,
-        }
+    /// Whether it may be the person's and no part of the machine: a USB
+    /// device that can be unplugged, or whose port does not say.
+    pub fn may_be_plugged_in(&self) -> bool {
+        matches!(self, Device::Usb { place, .. } if *place != Some(BUILT_IN))
     }
 
     /// The same device, marked as one that has problems.

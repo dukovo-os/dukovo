@@ -39,9 +39,11 @@ function conditionOf(device) {
   const driver = typeof device.driver === 'string' && device.driver !== '' ? device.driver : null;
   const known = STATES[device.state] ?? (typeof device.state === 'string' ? { word: device.state, tone: 'off' } : null);
   if (driver === null) {
+    // A state of null is of a device that needs no driver.
+    const needsNone = device.state === null;
     return {
       driver: { text: told ? 'none' : 'Not told', muted: true },
-      state: known ?? (told ? STATES['no-driver'] : null),
+      state: known ?? (told && !needsNone ? STATES['no-driver'] : null),
     };
   }
   return { driver: { text: driver }, state: known ?? STATES.working };

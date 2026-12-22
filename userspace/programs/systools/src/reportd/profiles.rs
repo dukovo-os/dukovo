@@ -6,7 +6,8 @@
 //!
 //! - `waiting/<id>.json`: one the person sent that the server did not take
 //!   yet, by an ID made here. It is tried as a report is
-//!   ([`super::queue`]), for 30 days.
+//!   ([`super::queue`]), for 30 days, and then dropped; one the server may
+//!   have all the same is kept, as its key is what deletes it there.
 //! - `sent/<id>.json`: one the server took, by the server's ID, with the
 //!   key that deletes it and the text that was sent, so that the person can
 //!   read it again and delete it.
@@ -30,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use super::keeper::{Answer, ENDED, Keeper};
 use super::profile::{self, Found, Listed, Part, State};
-use super::queue::{DAYS_TRIED, read_all, wait_after};
+use super::queue::{DAYS_TRIED, WAIT_MAX, read_all, wait_after};
 use super::server::{self, Failure, Server, Taken, hex, is_profile_id};
 use super::settings::Settings;
 use super::store::write_whole;
@@ -46,6 +47,8 @@ const ID_MIN: usize = 8;
 const OFF: &str = "report.toml keeps this machine's hardware profile here (RPT-107)";
 const NOT_TAKEN: &str = "This machine's reports server does not take hardware profiles (RPT-106)";
 const NOT_READ: &str = "The profile is not the one you read: read it again, then send it (RPT-102)";
+const NOT_ASKED: &str = "The server may have this profile, and to find out it has to be sent \
+                         again, which report.toml does not let this machine do (RPT-107)";
 
 /// Where profiles are sent and deleted: the servers, or a test's.
 pub trait Reach {
@@ -89,11 +92,13 @@ struct Entry {
     /// The server the person was told it goes to.
     server: String,
     since: u64,
+    /// When it is tried next; 0 once it is tried no more.
     next: u64,
     tries: u32,
     error: Option<String>,
     /// Whether a try may have got it there without an answer: deleting it
-    /// then takes asking the server.
+    /// then takes asking the server. It is on the disk before each try goes
+    /// out, so that a try nobody saw the end of counts.
     may_be_there: bool,
     first_share: bool,
     key: String,
@@ -153,7 +158,7 @@ pub struct Profiles {
     dir: PathBuf,
     drafts: Keeper<Found, Drafted>,
     /// Held while one is sent or deleted, so that none is sent twice at
-    /// once or sent while it is deleted.
+    /// once or sent while it is deleted, and no two are the first.
     sending: Mutex<()>,
 }
 
@@ -194,6 +199,11 @@ impl Profiles {
         let mut waiting: Vec<Entry> = read_all(&self.waiting_dir());
         waiting.sort_by(|a, b| a.since.cmp(&b.since).then(a.id.cmp(&b.id)));
         waiting
+    }
+
+    /// The profile `id` that waits, as it is on the disk now.
+    fn waits(&self, id: &str) -> Option<Entry> {
+        self.waiting().into_iter().find(|entry| entry.id == id)
     }
 
     /// Every profile sent, newest first.
@@ -262,6 +272,7 @@ impl Profiles {
         now: u64,
     ) -> Result<Shared, String> {
         allowed(settings)?;
+        let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
         let taken = self.drafts.take(user, named.0, named.1, now)?;
         // One sent since it was drafted made its `first_share` untrue: this
         // draft ends, and the next one says it right.
@@ -269,16 +280,15 @@ impl Profiles {
             return Err(ENDED.into());
         }
         let queued = self.queue(taken.text(), taken.base().first_share, settings, now);
-        let entry = match queued {
-            Ok(entry) => entry,
+        let id = match queued {
+            Ok(id) => id,
             Err(why) => {
                 self.drafts.put_back(taken);
                 return Err(why);
             }
         };
         log(6, "a hardware profile is queued");
-        let id = entry.id.clone();
-        match self.try_send(entry, reach, now) {
+        match self.try_held(&id, reach, now) {
             Ok(sent) => {
                 Ok(Shared { id: sent.id, counted_from: Some(sent.counted_from), waiting: None })
             }
@@ -293,14 +303,14 @@ impl Profiles {
         }
     }
 
-    /// Writes `text` to the queue, with a new ID and key.
+    /// Writes `text` to the queue, with a new ID, which it gives, and key.
     fn queue(
         &self,
         text: &str,
         first_share: bool,
         settings: &Settings,
         now: u64,
-    ) -> Result<Entry, String> {
+    ) -> Result<String, String> {
         let random = SystemRandom::new();
         let (mut id, mut key) = ([0u8; 16], [0u8; 32]);
         random
@@ -322,7 +332,7 @@ impl Profiles {
         self.put(&entry).map_err(|err| {
             format!("cannot queue the profile: {}", crate::util::strip_os_error(&err))
         })?;
-        Ok(entry)
+        Ok(entry.id)
     }
 
     fn put(&self, entry: &Entry) -> io::Result<()> {
@@ -333,18 +343,22 @@ impl Profiles {
         let _ = fs::remove_file(self.waiting_dir().join(format!("{id}.json")));
     }
 
-    /// Tries to send `entry` now, and keeps what became of it.
-    fn try_send(&self, entry: Entry, reach: &dyn Reach, now: u64) -> Result<Sent, Failure> {
-        let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
-        self.try_held(entry, reach, now)
-    }
-
-    /// [`Profiles::try_send`] with `sending` held.
-    fn try_held(&self, mut entry: Entry, reach: &dyn Reach, now: u64) -> Result<Sent, Failure> {
-        // Sent or deleted while this one waited for the lock.
-        if !self.waiting_dir().join(format!("{}.json", entry.id)).exists() {
+    /// Tries to send the profile `id` that waits, and keeps what became of
+    /// it. `sending` is held.
+    fn try_held(&self, id: &str, reach: &dyn Reach, now: u64) -> Result<Sent, Failure> {
+        // As it is now: another try may have changed it, sent it, or a
+        // person deleted it, while this one waited for the lock.
+        let Some(mut entry) = self.waits(id) else {
             return Err(Failure::Unreachable("it is sent or deleted already".into()));
-        }
+        };
+        let was_there = entry.may_be_there;
+        entry.may_be_there = true;
+        entry.tries = entry.tries.saturating_add(1);
+        entry.next = now + wait_after(entry.tries);
+        self.put(&entry).map_err(|err| {
+            let why = crate::util::strip_os_error(&err);
+            Failure::Unreachable(format!("this machine cannot note that it is sent: {why}"))
+        })?;
         let key = unhex(&entry.key).unwrap_or_default();
         match reach.send(&entry.server, entry.text.as_bytes(), &server::key_hash(&key)) {
             Ok(taken) => {
@@ -370,18 +384,15 @@ impl Profiles {
                 Ok(sent)
             }
             Err(failure) => {
-                if failure.may_be_done() {
-                    entry.may_be_there = true;
-                } else if !failure.passing() {
-                    // The key's profile would have been answered 201.
-                    entry.may_be_there = false;
+                entry.may_be_there = was_there || failure.may_be_done();
+                if let Failure::Refused(status, _) = &failure
+                    && !failure.passing()
+                {
+                    // Not in the server's words, which could hold anything:
+                    // a problem report takes this line along.
+                    log(4, &format!("the reports server refused a hardware profile: {status}"));
                 }
-                if !failure.passing() {
-                    log(4, &format!("a hardware profile was not taken: {failure}"));
-                }
-                entry.tries = entry.tries.saturating_add(1);
                 entry.error = Some(failure.to_string());
-                entry.next = now + wait_after(entry.tries);
                 if let Err(err) = self.put(&entry) {
                     log(3, &format!("cannot note a hardware profile's try: {err}"));
                 }
@@ -391,19 +402,35 @@ impl Profiles {
     }
 
     /// Tries the profiles that are due, unless report.toml no longer lets
-    /// any be sent, and drops those tried for 30 days.
+    /// any be sent, and gives those up that were tried for 30 days.
     pub fn send_due(&self, settings: &Settings, reach: &dyn Reach, now: u64) {
-        for entry in self.waiting() {
+        for Entry { id, .. } in self.waiting() {
+            let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(entry) = self.waits(&id).filter(|entry| entry.next != 0) else {
+                continue;
+            };
+            // A try further off than any wait was set by a clock that was
+            // wrong.
+            let due = entry.next <= now || entry.next > now + WAIT_MAX;
             if now.saturating_sub(entry.since) > DAYS_TRIED * DAY {
-                // The server may have counted it all the same.
-                if entry.may_be_there {
-                    let _ = write_whole(&self.dir, SHARED_BEFORE, b"");
-                }
-                self.forget_waiting(&entry.id);
-                log(4, "a hardware profile was not sent in 30 days and is dropped");
-            } else if settings.profiles && entry.next <= now {
-                let _ = self.try_send(entry, reach, now);
+                self.give_up(entry);
+            } else if settings.profiles && due {
+                let _ = self.try_held(&id, reach, now);
             }
+        }
+    }
+
+    /// Tries `entry` no more. One that the server may have stays here with
+    /// its key until the person deletes it. `sending` is held.
+    fn give_up(&self, mut entry: Entry) {
+        log(4, "a hardware profile was not sent in 30 days and is tried no more");
+        if !entry.may_be_there {
+            self.forget_waiting(&entry.id);
+            return;
+        }
+        entry.next = 0;
+        if let Err(err) = self.put(&entry) {
+            log(3, &format!("cannot note that a hardware profile is tried no more: {err}"));
         }
     }
 
@@ -443,11 +470,17 @@ impl Profiles {
     ///
     /// An ID that names none, or more than one, and a server that does not
     /// say that it deleted it: the profile is kept here then, as its key is
-    /// what deletes it.
-    pub fn delete(&self, id: &str, reach: &dyn Reach, now: u64) -> Result<(), String> {
+    /// what deletes it. RPT-107 for one that would have to be sent again.
+    pub fn delete(
+        &self,
+        id: &str,
+        settings: &Settings,
+        reach: &dyn Reach,
+        now: u64,
+    ) -> Result<(), String> {
         let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
-        let sent = match self.named(id)? {
-            Named::Sent(sent) => sent,
+        let (sent, waited) = match self.named(id)? {
+            Named::Sent(sent) => (sent, None),
             Named::Waiting(entry) if !entry.may_be_there => {
                 self.forget_waiting(&entry.id);
                 log(6, "a hardware profile was taken out of the queue");
@@ -455,17 +488,19 @@ impl Profiles {
             }
             // The server may have it, under an ID it could not tell: sent
             // again with the same key, it answers with that ID.
+            Named::Waiting(_) if !settings.profiles => return Err(NOT_ASKED.into()),
             Named::Waiting(entry) => {
-                let id = entry.id.clone();
-                match self.try_held(entry, reach, now) {
-                    Ok(sent) => sent,
-                    Err(failure) if !failure.passing() => {
-                        self.forget_waiting(&id);
+                match self.try_held(&entry.id, reach, now) {
+                    Ok(sent) => (sent, Some(entry.id)),
+                    // It reads the text before it looks for the key: it
+                    // takes no profile like this, and so has none.
+                    Err(Failure::Refused(422, _)) => {
+                        self.forget_waiting(&entry.id);
                         return Ok(());
                     }
                     Err(failure) => {
                         return Err(format!(
-                            "the server may have it, and does not answer now ({failure}): \
+                            "The server may have it, and does not say so now ({failure}): \
                              delete it again later"
                         ));
                     }
@@ -474,6 +509,10 @@ impl Profiles {
         };
         reach.delete(&sent.server, &sent.id, &sent.key).map_err(|failure| failure.to_string())?;
         let _ = fs::remove_file(self.sent_dir().join(format!("{}.json", sent.id)));
+        // It waits still where the disk had no room for it among those sent.
+        if let Some(waited) = waited {
+            self.forget_waiting(&waited);
+        }
         log(6, "a hardware profile was deleted from the server");
         Ok(())
     }
@@ -556,9 +595,7 @@ fn answer(found: &Found, choice: &Choice, server: &str) -> Result<Drafted, Strin
     let hash = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
     let parts = (1u32..).zip(&found.parts).map(|(number, listed)| {
         let (group, device) = match &listed.part {
-            Part::Device(device) if device.place() == Some(profile::PLUGGED_IN) => {
-                (Group::PluggedIn, Some(device))
-            }
+            Part::Device(device) if device.may_be_plugged_in() => (Group::PluggedIn, Some(device)),
             Part::Device(device) => (Group::Device, Some(device)),
             Part::Disk(_) => (Group::Disk, None),
             Part::Monitor(_) => (Group::Monitor, None),

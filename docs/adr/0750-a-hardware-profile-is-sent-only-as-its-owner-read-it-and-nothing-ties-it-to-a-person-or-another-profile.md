@@ -42,23 +42,25 @@ that it cannot be tied to what they sent before.
   this record.
 - **A second check runs on what the list gives.** A text that equals or
   holds one of the machine's serial numbers, MAC addresses, host names,
-  account names or Wi-Fi networks, or its machine ID, is left out, and
-  the person is told which field it was. The serial numbers are those of
+  account names or Wi-Fi networks, a word of an account's full name, or its
+  machine ID, is left out, and the person is told which field it was. Where
+  one of those lists cannot be read, nothing is drafted. The serial numbers are those of
   the firmware's tables (the machine's, its board's, its memory's, its
   power supplies' and batteries', with the asset tags), of the disks and
   of the USB devices. The whole text is looked at, before it is cut to
   64 characters.
-- **How many, where and in which slot are not told.** A part the machine
-  has several of is listed once, and the count is shown to the person
-  only: the number of one card says much about which machine it is and
+- **How many, where and in which slot are not told.** Parts that are the
+  same in every field are listed once, and the count is shown to the person
+  only (two of one card, one of which failed, are two lines): the number of one card says much about which machine it is and
   nothing about its driver. The devices are sorted by their numbers, so
   that their order tells nothing about how the machine is cabled. PCI
   addresses, USB ports, the names a USB device gives itself, network
   names and a monitor's week of manufacture are nowhere in it.
-- **Devices for personal health are never in it** (USB class 0Fh); the
-  person is told how many were left out. Every other part can be left
-  out by its number, and the devices that are plugged in are shown apart,
-  with a sentence that says what they may tell.
+- **Devices for personal health are never in it**, where they say that
+  they are (USB class 0Fh); the person is told how many were left out. Many
+  such devices declare another class, so every other part can be left out by
+  its number, and the devices that are plugged in, or may be, are shown
+  apart, with a sentence that says what they may tell.
 - **The person reads the exact bytes.** reportd keeps the draft as it
   keeps a report's (ADR 0568): a send names the draft and the SHA-256 of
   the text that was read, and reportd sends those bytes. Nothing can be
@@ -80,9 +82,10 @@ that it cannot be tied to what they sent before.
   `/system/state/reports/profiles`, for root alone: the server's ID, the
   key and the text, so that the person can read it again and delete it.
   One the server did not take is tried for 30 days, as a report is. When
-  the answer to a try was lost, the server may have the profile: deleting
-  it then sends it once more with the same key, which the server answers
-  with the ID it has, and deletes that.
+  the answer to a try was lost, the server may have the profile: it is
+  marked so before each try goes out, and kept, past the 30 days too, until
+  it is deleted. Deleting it sends it once more with the same key, which the
+  server answers with the ID it has, and deletes that.
 - **A new profile is asked for only when there is something new in it**:
   once on a system that never shared one, and after an update that
   changed whether one of the devices in the last one works. The machine

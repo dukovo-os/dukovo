@@ -447,6 +447,9 @@ test('the system says "No driver yet" only where it knows none took the device, 
   const [engine, unknown] = devicesOf(devices()).groups[4].rows;
   assert.deepEqual([engine.driver, engine.state], [{ text: 'none', muted: true }, { word: 'No driver yet', tone: 'off' }]);
   assert.deepEqual([unknown.driver, unknown.state], [{ text: 'Not told', muted: true }, null]);
+  // A bridge that had errors is listed, and still needs no driver.
+  const [bridge] = devicesOf({ devices: [{ group: 'other', driver: null, driver_told: true, state: null }] }).groups[0].rows;
+  assert.deepEqual([bridge.driver, bridge.state, bridge.bare], [{ text: 'none', muted: true }, null, undefined]);
   assert.deepEqual(devicesOf({ devices: [{ group: 'usb', driver: 'usbhid', state: 'asleep' }] }).groups[0].rows[0].state, { word: 'asleep', tone: 'off' });
 });
 

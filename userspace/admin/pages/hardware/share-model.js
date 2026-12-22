@@ -12,11 +12,20 @@ export const PLUGGED_WORDS = 'Plugged-in devices can say something about you, su
 export const NEVER_WORDS = 'Never sent: your name or this machine\'s, network or MAC addresses, Wi-Fi networks, serial numbers, files, logs, or anything you type.';
 export const FOOTER_WORDS = 'Nothing ties this profile to you or to this machine. It gets a new random ID, the server doesn\'t keep your address, and you can delete it here at any time. It counts toward dukovo.org/hardware with the next count.';
 export const PROBLEMS_WORDS = 'This device has problems';
+export const DRAFTED_WORDS = 'The profile is drafted. Nothing is sent until you press Send.';
 export const AGAIN_WORDS = 'Draft it again to go on. Every part is ticked again in the new draft.';
 export const LOST_WORDS = 'The answer did not come back. Look under Sent profiles before you send it again.';
+export const OFFLINE_WORDS = 'The server is not answering.';
+
+/** What the end of a draft is called, by the ID of the refusal that tells of it. */
+export const ENDED = Object.freeze({
+  'RPT-101': 'This draft has ended',
+  'RPT-102': 'This draft was changed in another window, so the text here is not the one that would be sent',
+});
+
+/** Whether a send that failed with `error` may have gone out: the console gave up on `hardware share`, or never heard from it. */
+export const maySent = (error) => [500, 502, 504].includes(error?.status);
 export const DISABLED_WORDS = 'report.toml keeps this machine\'s hardware profile here (RPT-107). The profiles sent before can still be read and deleted.';
-export const NONE_SENT = 'No hardware profile has been sent from this machine.';
-export const DELETED_WORDS = 'Deleted. It leaves the totals with the next count.';
 
 export const leadWords = (server) => `This is everything that will be sent to ${server}. Untick any device you'd rather keep to yourself.`;
 
@@ -167,6 +176,13 @@ export function offerWords(profiles, kept = '') {
   return `${changes.length} of this machine's devices work differently now: ${names}. ${ask}`;
 }
 
+/** How often a profile that waits was tried, and when it is next; `next` is 0 once it is tried no more. */
+function triesWords({ tries, next }, time) {
+  if (next === 0) return 'It is not tried again. The server may have it all the same, and deleting it here deletes it there too.';
+  if (count(tries) === 0 || !Number.isFinite(next)) return null;
+  return `Tried ${tries === 1 ? 'once' : `${tries} times`}, next at ${time.when(next)}.`;
+}
+
 /**
  * The rows of the sent profiles: those that wait first, the oldest first, as
  * reportd lists them, then those sent, the newest first. Each row is `{id,
@@ -177,10 +193,7 @@ export function rowsOf(profiles, time) {
     id: one.id,
     waits: true,
     words: `Waiting since ${dateWords(one.since, time.zone)}`,
-    note: [
-      text(one.error) && `Last try: ${one.error.replace(/\.$/, '')}.`,
-      count(one.tries) > 0 && Number.isFinite(one.next) && `Tried ${count(one.tries) === 1 ? 'once' : `${one.tries} times`}, next at ${time.when(one.next)}.`,
-    ].filter(Boolean).join(' '),
+    note: [text(one.error) && `Last try: ${one.error.replace(/\.$/, '')}.`, triesWords(one, time)].filter(Boolean).join(' '),
   }));
   const sent = listOf(profiles?.sent).map((one) => ({
     id: one.id,
@@ -195,6 +208,9 @@ export function rowsOf(profiles, time) {
 export const deleteWords = (row, server) => (row.waits
   ? 'Take this profile out of the queue? If it got to the server after all, it is deleted there too.'
   : `Delete this profile from ${server}? It leaves the totals with the next count.`);
+
+/** What is said once it is deleted. */
+export const deletedWords = (row) => (row.waits ? 'Deleted.' : 'Deleted. It leaves the totals with the next count.');
 
 /** The name a saved profile has: its day, in the zone `zone`. */
 export const fileNameOf = (zone, now = Date.now()) => `hardware-profile-${new Intl.DateTimeFormat('en-CA', {

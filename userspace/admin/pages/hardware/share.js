@@ -14,7 +14,7 @@ import {
 import { ask } from '../../shell/dialogs.js';
 import { button, makeCard } from './cards.js';
 import {
-  CARD_TITLE, DELETED_WORDS, deleteWords, DISABLED_WORDS, NONE_SENT, offerWords, rowsOf, TITLE,
+  CARD_TITLE, deletedWords, deleteWords, DISABLED_WORDS, offerWords, rowsOf, TITLE,
 } from './share-model.js';
 
 const LIST = '/api/1/hardware/profiles';
@@ -40,12 +40,20 @@ export function makeShare(ctx) {
   const head = button(TITLE, () => open());
 
   const enabled = () => profiles?.enabled !== false;
+  // The words the card that asks shows now, whose buttons keep the focus while they stand.
+  let offered = null;
 
-  /** Shows the card that asks, or hides it. */
+  /** Shows the card that asks, or hides it, with the focus on the page's heading when it was in the card. */
   function drawOffer() {
     const words = offerWords(profiles, view.prefs['profile-offer']);
+    if (words === offered) return;
+    offered = words;
+    const focused = offerCard.element.contains(document.activeElement);
     offerCard.element.hidden = words === null;
-    if (words === null) return;
+    if (words === null) {
+      if (focused) view.main.querySelector('h1')?.focus();
+      return;
+    }
     const see = button('See what would be sent', () => open(), 'default');
     const later = button('Not now', (one) => putOff(one, profiles.version));
     const never = button('Don\'t ask again', (one) => putOff(one, 'never'));
@@ -62,7 +70,6 @@ export function makeShare(ctx) {
       return;
     }
     draw();
-    view.main.querySelector('h1')?.focus();
   }
 
   /** A row of the sent profiles: what it is, its two buttons, and its text when asked for. */
@@ -118,12 +125,13 @@ export function makeShare(ctx) {
       button: one,
       where: { slot: sentCard.errors },
       words: {
-        unlock: 'delete the profile', running: 'Deleting the profile', busy: 'Deleting…', done: DELETED_WORDS, unchanged: DELETED_WORDS,
+        unlock: 'delete the profile', running: 'Deleting the profile', busy: 'Deleting…', done: deletedWords(row), unchanged: deletedWords(row),
       },
     });
-    if (!result.ok) return;
-    shown.delete(row.id);
-    await read();
+    if (result.cancelled || result.busy) return;
+    if (result.ok) shown.delete(row.id);
+    // One that waits was tried once more, whatever came of it.
+    await read({ keepError: !result.ok });
     sentCard.heading.focus();
   }
 
@@ -132,7 +140,7 @@ export function makeShare(ctx) {
     sentCard.element.hidden = rows.length === 0;
     fill(sentCard.body,
       !enabled() && h('p', {}, DISABLED_WORDS),
-      rows.length === 0 ? h('p', { class: 'muted' }, NONE_SENT) : h('ul', { class: 'hw-share-list' }, rows.map(rowNode)));
+      h('ul', { class: 'hw-share-list' }, rows.map(rowNode)));
   }
 
   /** Draws the two cards, and hides every control that offers a profile where report.toml says that none goes out. */
@@ -143,8 +151,8 @@ export function makeShare(ctx) {
     for (const one of view.main.querySelectorAll('.hw-tell')) one.hidden = !enabled();
   }
 
-  /** Reads the profiles; only the last read to ask is drawn. */
-  async function read() {
+  /** Reads the profiles; only the last read to ask is drawn. `keepError` leaves what the card says went wrong. */
+  async function read({ keepError = false } = {}) {
     latest += 1;
     const mine = latest;
     let answer;
@@ -158,7 +166,7 @@ export function makeShare(ctx) {
     }
     if (mine !== latest || view.signal.aborted) return;
     profiles = answer;
-    fill(sentCard.errors);
+    if (!keepError) fill(sentCard.errors);
     draw();
   }
 

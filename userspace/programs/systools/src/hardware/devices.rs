@@ -18,8 +18,8 @@
 //! `sd` disks are a SATA controller's only when it is the only one and no
 //! USB interface is taken by a mass storage driver.
 //!
-//! Bridges and hubs work and need nothing, so they are `hidden`: the
-//! page folds them.
+//! Bridges, hubs and the chipset's functions that take no driver work and
+//! need nothing, so they are `hidden`: the page folds them.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -54,6 +54,10 @@ const DISPLAY: u8 = 0x03;
 const BRIDGE: u8 = 0x06;
 /// A USB interface's class for a hub.
 const HUB: u8 = 0x09;
+/// The classes of USB interfaces a device works without a driver for: a
+/// keyboard's second one for its extra keys, and those that are the maker's
+/// own or for loading firmware, of which nothing says what they are.
+const SPARE: [u8; 3] = [0x03, 0xfe, 0xff];
 
 /// Where each source is, so that tests can read their own.
 pub(crate) struct Sources {
@@ -162,7 +166,7 @@ struct Device {
     link: Option<Link>,
     /// The version of its firmware, where it says.
     firmware: Option<String>,
-    /// Whether the page folds it away: bridges and hubs.
+    /// Whether the page folds it away: what works and needs nothing.
     hidden: bool,
     /// What the kernel counted of its PCIe errors and whether it stopped
     /// it; only on a PCI function that has error counts or has failed.
@@ -319,6 +323,18 @@ fn firmware_of(
     }
 }
 
+/// Whether a function of `class` works without a driver: a bridge, an
+/// IOMMU, which the kernel sets up as it starts, the interrupt controllers,
+/// timers and the like of a chipset, but its SD card reader (08 05), and
+/// what counts or measures for whoever asks.
+fn needs_no_driver(class: (u8, u8)) -> bool {
+    match class {
+        (0x08, subclass) => subclass != 0x05,
+        (BRIDGE | 0x13, _) | (0x11, 0x01) => true,
+        _ => false,
+    }
+}
+
 /// The device a PCI function is.
 fn pci_device(f: &Function, names: &lspci::Names, known: &Known) -> Device {
     let address = f.address();
@@ -345,7 +361,7 @@ fn pci_device(f: &Function, names: &lspci::Names, known: &Known) -> Device {
         node: None,
         link: None,
         firmware: None,
-        hidden: f.base_class() == BRIDGE,
+        hidden: f.base_class() == BRIDGE || f.driver.is_none() && needs_no_driver(class),
         pcie_errors: None,
     };
     if let Some(failure) = &f.bind_error {
@@ -353,9 +369,10 @@ fn pci_device(f: &Function, names: &lspci::Names, known: &Known) -> Device {
         found.driver = Some(driver.to_string());
         found.state = Some(State::Failed);
         found.error = Some(why.to_string()).filter(|why| !why.is_empty());
+        found.hidden = false;
         return found;
     }
-    // A bridge without a driver needs none: it has no state.
+    // One that needs no driver and has none has no state.
     found.state = match found.driver.as_deref() {
         Some(FIRMWARE_SCREEN) => Some(State::Basic),
         Some(_) => Some(State::Working),
@@ -400,6 +417,13 @@ fn usb_device(d: &UsbDevice, names: &lsusb::Names) -> Device {
             drivers.push(driver);
         }
     }
+    // A camera whose microphone alone has a driver has none.
+    let whole = d.interfaces.iter().all(|interface| {
+        let class = interface.class;
+        SPARE.contains(&class)
+            || d.interfaces.iter().any(|other| other.class == class && other.driver.is_some())
+    });
+    let working = whole && !drivers.is_empty();
     let ports: Vec<String> = d.ports.iter().map(u8::to_string).collect();
     Device {
         group: Group::Usb,
@@ -413,7 +437,7 @@ fn usb_device(d: &UsbDevice, names: &lsusb::Names) -> Device {
         system: Vec::new(),
         driver: (!drivers.is_empty()).then(|| drivers.join(", ")),
         driver_told: true,
-        state: Some(if drivers.is_empty() { State::NoDriver } else { State::Working }),
+        state: Some(if working { State::Working } else { State::NoDriver }),
         error: None,
         address: format!("USB {}-{}", d.bus, ports.join(".")),
         place: None,
@@ -469,7 +493,8 @@ pub(crate) enum Bus {
     Usb {
         /// Its class, and its interfaces' where they have their own.
         classes: Vec<u8>,
-        /// Whether it can be unplugged, where its port or hub says.
+        /// Whether it can be unplugged, by itself or with a hub it is on,
+        /// where its port and those of its hubs say.
         removable: Option<bool>,
     },
 }
@@ -483,7 +508,7 @@ pub(crate) struct Part {
     pub(crate) vendor: u16,
     pub(crate) device: u16,
     pub(crate) driver: Option<String>,
-    /// None for a bridge without a driver, which needs none.
+    /// None for one without a driver that needs none, as a bridge.
     pub(crate) state: Option<State>,
     /// What it is called, what kind of thing it is, and why its driver
     /// could not set it up: for the person who reads the profile, and not
@@ -491,6 +516,20 @@ pub(crate) struct Part {
     pub(crate) name: String,
     pub(crate) class: Option<String>,
     pub(crate) error: Option<String>,
+}
+
+/// Whether `device` can be unplugged from the machine: it can if it or a
+/// hub of `all` it is on can, and it cannot if each says so.
+fn unplugs(device: &UsbDevice, all: &[UsbDevice]) -> Option<bool> {
+    let way = all
+        .iter()
+        .filter(|d| d.bus == device.bus && device.ports.starts_with(&d.ports))
+        .map(|d| d.removable)
+        .collect::<Vec<_>>();
+    if way.contains(&Some(true)) {
+        return Some(true);
+    }
+    (way.len() == device.ports.len() && !way.contains(&None)).then_some(false)
 }
 
 /// The PCI functions and USB devices of `sources`, without the root hubs,
@@ -515,10 +554,15 @@ pub(crate) fn parts(sources: &Sources) -> Vec<Part> {
     let usb = lists.usb.iter().map(|d| {
         let own = Some(d.class).filter(|&class| class != 0);
         let classes = own.into_iter().chain(d.interfaces.iter().map(|i| i.class)).collect();
-        let bus = Bus::Usb { classes, removable: d.removable };
+        let bus = Bus::Usb { classes, removable: unplugs(d, &lists.usb) };
+        let shown = usb_device(d, &lists.usb_names);
         // The first interface's driver stands for a device of several.
-        let driver = d.interfaces.iter().find_map(|interface| interface.driver.clone());
-        part(bus, d.vendor, d.product, driver, usb_device(d, &lists.usb_names))
+        let driver = d
+            .interfaces
+            .iter()
+            .find_map(|interface| interface.driver.clone())
+            .filter(|_| shown.state != Some(State::NoDriver));
+        part(bus, d.vendor, d.product, driver, shown)
     });
     pci.chain(usb).collect()
 }
@@ -566,7 +610,7 @@ impl Devices {
     }
 
     /// The text a terminal shows: each group, a line for each device in
-    /// it, then how many bridges and hubs are left out.
+    /// it, then how many that need nothing are left out.
     pub(crate) fn text(&self) -> String {
         let groups = [
             (Group::Network, "Network"),
@@ -594,7 +638,8 @@ impl Devices {
         if hidden > 0 {
             let _ = write!(
                 text,
-                "\n{hidden} bridges and hubs that work and need nothing are not listed.\n"
+                "\n{hidden} bridges, hubs and parts of the chipset that work and need nothing are \
+                 not listed.\n"
             );
         }
         if text.is_empty() {
@@ -633,6 +678,8 @@ impl Device {
             Some(State::NoLink) => ", no link",
             Some(State::Failed) => ", failed",
             Some(State::Basic) => ", the screen as the firmware set it up",
+            // A USB device with a driver for one thing it is alone.
+            Some(State::NoDriver) if self.driver.is_some() => ", none for the rest of it",
             Some(State::NoDriver) | None => "",
         };
         let why = self.error.as_ref().map_or_else(String::new, |why| format!(" ({why})"));
@@ -795,14 +842,19 @@ mod tests {
 
         /// An interface of a USB device, taken by `driver` or by none.
         fn interface(&self, device: &str, class: u8, driver: Option<&str>) {
-            let name = format!("{device}:1.0");
-            self.put(&format!("usb/{name}/bInterfaceNumber"), "00\n");
+            self.interface_as(&format!("{device}:1.0"), class, driver);
+        }
+
+        /// The same for the interface `name`, `1-3:1.2`.
+        fn interface_as(&self, name: &str, class: u8, driver: Option<&str>) {
+            let number = name.rsplit('.').next().unwrap();
+            self.put(&format!("usb/{name}/bInterfaceNumber"), &format!("0{number}\n"));
             self.put(&format!("usb/{name}/bInterfaceClass"), &format!("{class:02x}\n"));
             if let Some(driver) = driver {
                 self.put(&format!("usbdrivers/{driver}/.keep"), "");
                 std::os::unix::fs::symlink(
                     self.root.join("usbdrivers").join(driver),
-                    self.root.join("usb").join(&name).join("driver"),
+                    self.root.join("usb").join(name).join("driver"),
                 )
                 .unwrap();
             }
@@ -1043,7 +1095,7 @@ mod tests {
 
     #[test]
     fn a_failed_driver_says_why_and_the_firmwares_screen_is_basic() {
-        let machine = Machine::new("failed");
+        let machine = Machine::new("bind-error");
         machine.function("0000:00:17.0", 0x8086, 0xa102, 0x010601);
         machine.function("0000:00:02.0", 0x8086, 0x1912, 0x030000);
         let why = "radix-ahci: it did not reset: 0x80";
@@ -1062,6 +1114,98 @@ mod tests {
             text.contains(": driver radix-ahci, failed (it did not reset: 0x80); PCI"),
             "{text}"
         );
+    }
+
+    /// An IOMMU, a chipset's timer, its counters and its instrumentation
+    /// are none of the devices that miss a driver; its SD card reader is.
+    #[test]
+    fn a_function_that_needs_no_driver_has_no_state() {
+        let machine = Machine::new("chipset");
+        for (n, class) in [0x08_0600, 0x08_0200, 0x08_8000, 0x11_0100, 0x13_0000].iter().enumerate()
+        {
+            let address = format!("0000:00:{n:02x}.0");
+            machine.function(&address, 0x1022, 0x1481, *class);
+            let value = found(&machine);
+            let device = by_place(&value, &format!("PCI {address}"));
+            assert_eq!((&device["state"], &device["hidden"]), (&Value::Null, &json!(true)));
+        }
+        assert_eq!(gather(&machine.sources()).share_line(), None);
+        machine.function("0000:01:00.0", 0x1022, 0x7906, 0x08_0501);
+        // One that failed is not folded away, whatever it is.
+        machine.function("0000:01:00.1", 0x1022, 0x1481, 0x08_0600);
+        machine.put("pci/0000:01:00.1/bind_error", "radix-iommu: it did not start\n");
+        let value = found(&machine);
+        for (place, state) in [("PCI 0000:01:00.0", "no-driver"), ("PCI 0000:01:00.1", "failed")] {
+            let device = by_place(&value, place);
+            assert_eq!((&device["state"], &device["hidden"]), (&json!(state), &json!(false)));
+        }
+    }
+
+    #[test]
+    fn a_camera_whose_microphone_alone_has_a_driver_has_none() {
+        let machine = Machine::new("camera");
+        machine.usb_device("1-1", (0x046d, 0x0825), 0, "Webcam C270");
+        for (name, class, driver) in [
+            ("1-1:1.0", 0x0e, None),
+            ("1-1:1.1", 0x0e, None),
+            ("1-1:1.2", 0x01, Some("usb-audio")),
+            ("1-1:1.3", 0x01, None),
+        ] {
+            machine.interface_as(name, class, driver);
+        }
+        // A keyboard whose extra keys nothing took works, as does one whose
+        // interface is the maker's own.
+        machine.usb_device("1-2", (0x046d, 0xc31c), 0, "Keyboard K120");
+        machine.interface_as("1-2:1.0", 0x03, Some("usbhid"));
+        machine.interface_as("1-2:1.1", 0x03, None);
+        machine.interface_as("1-2:1.2", 0xff, None);
+        let devices = gather(&machine.sources());
+        let value: Value = serde_json::from_str(&devices.json().unwrap()).unwrap();
+        assert_eq!(by_place(&value, "USB 1-1")["state"], json!("no-driver"));
+        assert_eq!(by_place(&value, "USB 1-1")["driver"], json!("usb-audio"));
+        assert_eq!(by_place(&value, "USB 1-2")["state"], json!("working"));
+        let text = devices.text();
+        assert!(text.contains(": driver usb-audio, none for the rest of it; USB 1-1\n"), "{text}");
+        // A profile says that it has none.
+        let drivers: Vec<_> = parts(&machine.sources()).into_iter().map(|p| p.driver).collect();
+        assert_eq!(drivers, [None, Some("usbhid".to_string())]);
+    }
+
+    #[test]
+    fn what_is_on_a_hub_that_can_be_unplugged_can_be_too() {
+        let machine = Machine::new("unplugs");
+        let removable = |name: &str, hub_ports: u8, says: &str| {
+            machine.usb_device(name, (0x05e3, 0x0608), hub_ports, name);
+            machine.put(&format!("usb/{name}/removable"), &format!("{says}\n"));
+        };
+        // The board's own hub, a dock, and a port that does not say.
+        removable("1-1", 4, "fixed");
+        removable("1-1.1", 0, "fixed");
+        removable("1-1.2", 0, "removable");
+        removable("1-1.3", 0, "unknown");
+        removable("1-2", 4, "removable");
+        removable("1-2.4", 4, "fixed");
+        removable("1-2.4.1", 0, "unknown");
+        removable("1-3", 4, "unknown");
+        removable("1-3.1", 0, "fixed");
+        // One that is on no hub the kernel lists.
+        removable("2-1.1", 0, "fixed");
+        let (_, usb) = lsusb::read_devices(&machine.sources().usb).unwrap();
+        for (ports, unplugged) in [
+            ((1, &[1][..]), Some(false)),
+            ((1, &[1, 1]), Some(false)),
+            ((1, &[1, 2]), Some(true)),
+            ((1, &[1, 3]), None),
+            ((1, &[2]), Some(true)),
+            ((1, &[2, 4]), Some(true)),
+            ((1, &[2, 4, 1]), Some(true)),
+            ((1, &[3]), None),
+            ((1, &[3, 1]), None),
+            ((2, &[1, 1]), None),
+        ] {
+            let device = usb.iter().find(|d| (d.bus, d.ports.as_slice()) == ports).unwrap();
+            assert_eq!(unplugs(device, &usb), unplugged, "{ports:?}");
+        }
     }
 
     #[test]
@@ -1137,7 +1281,10 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.ends_with("\n1 bridges and hubs that work and need nothing are not listed.\n"),
+            text.ends_with(
+                "\n1 bridges, hubs and parts of the chipset that work and need nothing are not \
+                 listed.\n"
+            ),
             "{text}"
         );
         assert_eq!(devices.devices.len(), 3);

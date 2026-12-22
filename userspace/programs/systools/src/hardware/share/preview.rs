@@ -32,6 +32,10 @@ use crate::util::{self, Fail};
 /// The name `W` proposes.
 const FILE_NAME: &str = "profile.json";
 
+/// The errors of a draft that ended or that another window changed: it is
+/// drafted again to go on.
+const ENDED: [&str; 2] = ["RPT-101", "RPT-102"];
+
 /// The most of a name or a reason that is shown.
 const SHOWN_MAX: usize = 200;
 
@@ -160,13 +164,14 @@ pub(super) fn share(
         };
         let Some(next) = next else { continue };
         // A number that is not there is reportd's to refuse: the text and
-        // the choice then stay as they were.
+        // the choice then stay as they were. A draft that ended has none.
         match change(client, drafted.draft.clone(), drafted.sha256.clone(), next.clone()) {
             Ok(changed) => {
                 drafted = changed;
                 choice = next;
                 person.read(&screen(&drafted))?;
             }
+            Err(why) if ENDED.iter().any(|id| why.message.contains(id)) => return Err(why),
             Err(why) => person.say(&why.message),
         }
     }

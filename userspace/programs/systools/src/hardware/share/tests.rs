@@ -177,7 +177,7 @@ fn a_kept_text_is_written_as_it_is_and_a_delete_says_when_it_leaves_the_totals()
     assert_eq!(output(&client, Command::Text("4f3a9c0e".into())), (Ok(0), text.into()));
     assert_eq!(
         output(&client, Command::Delete("4f3a9c0e".into())),
-        (Ok(0), "Deleted. It leaves the totals with the next count.\n".into())
+        (Ok(0), "Deleted. If it was counted, it leaves the totals with the next count.\n".into())
     );
     assert_eq!(
         served.join().unwrap(),

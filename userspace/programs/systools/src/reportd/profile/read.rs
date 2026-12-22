@@ -49,7 +49,14 @@ pub struct Sources<'a> {
 }
 
 /// Everything a profile of this machine can hold.
-pub fn of_machine(first_share: bool) -> Found {
+///
+/// # Errors
+///
+/// When something its texts are held against cannot be read.
+pub fn of_machine(first_share: bool) -> Result<Found, String> {
+    let private = Private::of_machine().map_err(|what| {
+        format!("No profile is drafted: its texts cannot be checked, as reportd cannot read {what}")
+    })?;
     let release = facts::gather();
     let system = System {
         version: version_of(&release.version),
@@ -62,7 +69,7 @@ pub fn of_machine(first_share: bool) -> Found {
         tables: hwinfo::read_tables().ok(),
         variables: &efiboot::Firmware,
     };
-    gather(&sources, system, first_share, &Private::of_machine())
+    Ok(gather(&sources, system, first_share, &private))
 }
 
 /// The release that runs, as a profile names it.
@@ -260,7 +267,11 @@ fn microcode(text: &str) -> Option<String> {
 fn memory(sources: &Sources<'_>) -> Memory {
     const GIB: u64 = 1 << 30;
     let installed = sources.tables.as_ref().and_then(show::installed);
-    let modules = installed.as_ref().map_or(&[][..], |installed| &installed.modules);
+    let modules: Vec<&show::Module> = installed
+        .iter()
+        .flat_map(|installed| &installed.modules)
+        .filter(|module| !STORES.contains(&module.kind.as_str()))
+        .collect();
     // The modules' own sizes, as the kernel counts what the firmware left
     // it; that count where the tables do not say.
     let sizes: Option<u64> = modules.iter().map(|module| module.bytes).sum();
@@ -282,6 +293,11 @@ fn memory(sources: &Sources<'_>) -> Memory {
         ecc: installed.as_ref().and_then(|installed| installed.ecc),
     }
 }
+
+/// The kinds SMBIOS lists with the memory that are none a program runs in:
+/// the firmware's own chip, and storage in a memory slot.
+const STORES: [&str; 6] =
+    ["ROM", "Flash", "EEPROM", "FEPROM", "EPROM", "Logical non-volatile device"];
 
 /// The form's word for a kind of memory as SMBIOS names it.
 fn memory_kind(kind: &str) -> &'static str {

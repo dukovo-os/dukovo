@@ -40,6 +40,12 @@ fares, whatever its make: its model and processor, the last check, the
 temperatures, the disks, the memory and the devices with the driver that took
 each. See [Hardware](web-console.md#hardware).
 
+What other people run Dukovo on, and the devices they miss a driver for the
+most, is on <https://dukovo.org/hardware/>. An administrator can add a machine
+to its counts with **Share hardware profile** on the Hardware page or
+`hardware share`, which show everything first and send nothing on their own;
+see [Sharing a hardware profile](web-console.md#sharing-a-hardware-profile).
+
 ## Hardware by category
 
 Each status is one of: **Works**; **Partly**, which says what is
@@ -218,8 +224,8 @@ wired networks, are built into Dukovo and never downloaded. In a later release,
 other drivers come from the Dukovo catalog, reviewed and signed:
 Settings › Devices › Drivers lists each device and offers a missing
 driver with one click, showing its license and what it can reach.
-Drivers are matched on the machine, so no hardware ID is ever sent. Some
-chips need firmware from their maker, which comes in the optional
+Drivers are matched on the machine, so finding one sends no hardware ID.
+Some chips need firmware from their maker, which comes in the optional
 firmware package.
 
 ## Common questions

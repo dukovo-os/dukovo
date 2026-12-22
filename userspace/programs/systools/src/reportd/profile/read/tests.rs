@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use radix_abi::Status;
 
 use super::*;
-use crate::hardware::show::tests::tables;
+use crate::hardware::show::tests::{device, structure, tables};
 use crate::reports::profiles::Choice;
 use crate::reports::redact::Lists;
 
@@ -278,6 +278,33 @@ fn a_device_for_personal_health_is_never_listed() {
     assert!(!found.parts.iter().any(|part| part.name.contains("04b4")));
 }
 
+/// A stick on a dock's hub is the person's as the dock is, and one whose
+/// port does not say may be: both are among what a person may leave out as
+/// their own.
+#[test]
+fn what_may_be_the_persons_own_is_told_from_the_machines() {
+    let files = Files::new("dock");
+    files.usb("1-1", (0x05e3, 0x0608), 0x09, "removable");
+    files.usb("1-1.4", (0x0781, 0x5567), 0x08, "fixed");
+    files.usb("1-2", (0x046d, 0xc31c), 0x03, "unknown");
+    files.usb("1-9", (0x0a5c, 0x5832), 0x0b, "fixed");
+    let found = files.found();
+    let own: Vec<(&str, bool)> = found
+        .parts
+        .iter()
+        .map(|part| match &part.part {
+            Part::Device(device) => (device.id(), device.may_be_plugged_in()),
+            _ => unreachable!("there are only devices"),
+        })
+        .collect();
+    let expected =
+        [("046d:c31c", true), ("05e3:0608", true), ("0781:5567", true), ("0a5c:5832", false)];
+    assert_eq!(own, expected);
+    let text = text_of(&found);
+    assert_eq!(text.matches(r#""place": "plugged-in""#).count(), 2, "{text}");
+    assert_eq!(text.matches(r#""place": null"#).count(), 1, "{text}");
+}
+
 #[test]
 fn a_part_there_are_several_of_is_listed_once() {
     let files = Files::new("several");
@@ -395,6 +422,33 @@ fn without_the_firmwares_tables_the_kernels_count_of_the_memory_stands() {
     let memory = memory(&files.sources(&said, None));
     // 15,990,000 KiB are 15.2 GiB, as the firmware keeps some.
     assert_eq!(memory, Memory { gib: 15, kind: None, speed: None, modules: None, ecc: None });
+}
+
+/// A board may list the chip its firmware is in, and storage in a memory
+/// slot, with the memory.
+#[test]
+fn what_stores_and_is_no_memory_is_not_counted() {
+    /// Where [`device`] has the kind: 0x12 of the structure.
+    const KIND: usize = 0x12 - 4;
+    let files = Files::new("flash");
+    let mut tables = tables(0x03);
+    for kind in [0x09, 0x1f] {
+        let mut store = device(16, false, 10, 10);
+        store[KIND] = kind;
+        let mut structures = structure(17, &store, &["SYSTEM ROM", "SPI"]);
+        structures.append(&mut tables.structures);
+        tables.structures = structures;
+    }
+    let said = Variable(Ok(None));
+    let memory = memory(&files.sources(&said, Some(tables)));
+    let expected = Memory {
+        gib: 16,
+        kind: Some("DDR4"),
+        speed: Some(2133),
+        modules: Some(2),
+        ecc: Some(false),
+    };
+    assert_eq!(memory, expected);
 }
 
 #[test]
