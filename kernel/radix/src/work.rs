@@ -5,9 +5,10 @@
 //!
 //! Every CPU has a worker thread, `work/N`, pinned to it in the fair class
 //! at nice -20, so a posted job runs there promptly but shares the CPU
-//! with what already runs. Self-tests that need the other CPUs post a
-//! function here: every other CPU's worker runs it once, and the poster
-//! sleeps until all of them are done. One job runs at a time.
+//! with what already runs. Self-tests that need the other CPUs, and what
+//! reads registers each CPU has its own of, post a function here: the
+//! worker of every CPU asked for runs it once, and the poster sleeps until
+//! all of them are done. One job runs at a time.
 //!
 //! The workers are not real-time: jobs that take a mutex in a loop would
 //! otherwise starve a fair thread waiting for it, since real-time waiters
@@ -110,6 +111,15 @@ fn wait_done(count: usize) {
 pub fn on_others(me: usize, job: fn()) {
     let _posting = POSTING.lock();
     let count = post(job, others(me));
+    wait_done(count);
+}
+
+/// Runs `job` once on each of `cpus` that has a worker and returns when all
+/// have finished it. Any may be the caller's.
+pub fn on_each(cpus: &CpuSet, job: fn()) {
+    let _posting = POSTING.lock();
+    let cpus = WORKERS.lock_irq().and(cpus);
+    let count = post(job, cpus);
     wait_done(count);
 }
 

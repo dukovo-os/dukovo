@@ -1287,6 +1287,8 @@ registry![
     hardware::Memtest,
     hardware::MemtestCancel,
     hardware::MemtestStatus,
+    hardware::Processors,
+    hardware::Memory,
     server::Server,
     server::Firmware,
     server::Bmc,

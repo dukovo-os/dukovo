@@ -11,23 +11,25 @@
 //! (ADR 0666), and `hardware memtest` asks for the memory to be tested at
 //! the next start.
 //!
-//! A check looks at eight areas: the memory (the errors the memory
+//! A check looks at eleven areas: the memory (the errors the memory
 //! controller counted, and a test of a share of the free memory), the
 //! disks (what each says of its health, its own self-test, and a read of
 //! the disk), the CPUs (all of them under load, which must give the same
 //! answers; their temperature; the machine checks), the hardware
 //! monitors' temperatures and fans, the battery's capacity, the network
 //! cards' links, the hardware errors the kernel has heard of (`hardware
-//! errors` lists them), and the RAID controllers (their volumes, the disks
+//! errors` lists them), the RAID controllers (their volumes, the disks
 //! behind them, their batteries; the disks area reads those disks' health
-//! too). A quick check takes about three minutes; a full one, which
-//! `--full` asks for, takes hours, mostly for the disks. A ninth area, the
-//! screens, is checked only when it is named, since it asks a person what
-//! they see: `hardware check screens` starts screen-check(8) in the
-//! desktop and makes a check of each answer (ADR 0890).
+//! too), and on a server the BMC, its power supplies and how the memory is
+//! spread over the processors (`chassis`, ADR 0669). A quick check takes
+//! about three minutes; a full one, which `--full` asks for, takes hours,
+//! mostly for the disks. One more, the screens, is checked only when it is
+//! named, since it asks a person what they see: `hardware check screens`
+//! starts screen-check(8) in the desktop and makes a check of each answer
+//! (ADR 0890).
 //!
 //! Where to look: `check` holds a check's result and its exit status,
-//! and the IDs of what it finds (HW-101 to HW-185, each with a page in
+//! and the IDs of what it finds (HW-101 to HW-212, each with a page in
 //! docs/errors); `plan` what a run does and how long it takes; `run` the
 //! order it does it in; `saved` the result kept in
 //! `/system/state/hardware/last.json`; `history` the line of each kept
@@ -41,6 +43,7 @@
 
 mod backlight;
 mod battery;
+mod chassis;
 pub(crate) mod check;
 mod cpu;
 mod devices;
@@ -51,10 +54,13 @@ mod firmware;
 mod history;
 mod inputs;
 mod memory;
+mod memory_map;
 pub(crate) mod memtest;
 mod monitors;
 mod network;
+mod pci_place;
 mod plan;
+mod processors;
 mod raid;
 pub(crate) mod ras;
 mod run;
@@ -65,6 +71,7 @@ mod seen;
 mod sensors;
 mod server;
 mod show;
+pub(crate) mod topology;
 mod words;
 
 use std::io::{self, BufRead, Write};
@@ -84,6 +91,7 @@ use saved::Saved;
 const USAGE: &str = "usage: hardware check [AREA...] [--full] [--disk DISK] [--time SECONDS] \
                      [--yes] [--progress] [--json]\n       hardware last [--json]\n       \
                      hardware history [--json]\n       hardware show [--json]\n       hardware \
+                     processors [--json]\n       hardware memory [--json]\n       hardware \
                      sensors [--json]\n       hardware devices [--json]\n       hardware errors \
                      [--json] [--since SECONDS]\n       hardware power [--json]\n       hardware \
                      screens [--json]\n       hardware inputs [--json | --hid NAME | --record \
@@ -106,6 +114,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some(command) if command == "show" => show_command(args),
         Some(command) if command == "sensors" => sensors_command(args),
         Some(command) if command == "devices" => devices_command(args),
+        Some(command) if command == "processors" => processors::command(args),
+        Some(command) if command == "memory" => memory_map::command(args),
         Some(command) if command == "errors" => errors::command(args),
         Some(command) if command == "power" => power_command(args),
         Some(command) if command == "screens" => screens_command(args),
@@ -426,7 +436,7 @@ mod tests {
         assert_eq!(
             message(&["video"]),
             "no area named video; the areas are memory, disks, cpu, sensors, battery, network, \
-             errors, raid, screens"
+             errors, raid, screens, bmc, power, population"
         );
         assert_eq!(message(&["--time", "0"]), "--time takes a number of seconds above 0");
         assert_eq!(message(&["--time", "soon"]), "'soon' is not a valid number");

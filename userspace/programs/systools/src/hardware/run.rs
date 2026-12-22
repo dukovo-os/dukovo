@@ -22,11 +22,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
-use super::check::{Area, Check};
+use super::check::{Area, Check, Outcome};
 use super::plan::Plan;
-use super::{battery, cpu, devices, disks, errors, memory, monitors, network, raid, ras, seen};
+use super::{
+    battery, chassis, cpu, devices, disks, errors, memory, monitors, network, raid, ras, seen,
+};
+use crate::admin_about::Sources;
 use crate::raid::ROOT as RAID;
 use crate::sensors::HWMON;
+use crate::{bmc, hwinfo, ipmi, util};
 
 /// Where the lines that say how far a run is go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +132,16 @@ fn timed_checks(plan: &Plan, cards: usize) -> usize {
     count
 }
 
+/// The BMC's accounts that keep the factory password, when the BMC may be
+/// asked, which only root may.
+fn factory_accounts() -> Option<Vec<String>> {
+    if util::own_user() != 0 {
+        return None;
+    }
+    let mut device = ipmi::Device::open_if_allowed().ok()??;
+    bmc::factory_password_accounts(&mut device).ok()
+}
+
 /// Runs `plan`, giving its checks to `sink`. `stop` ends it early.
 pub(crate) fn execute(plan: &Plan, stop: &AtomicBool, sink: &Sink) {
     let network_before = if plan.has(Area::Network) {
@@ -143,24 +157,43 @@ pub(crate) fn execute(plan: &Plan, stop: &AtomicBool, sink: &Sink) {
     // is to give in all.
     let sensors =
         if plan.has(Area::Sensors) { monitors::run(Path::new(HWMON)) } else { Vec::new() };
-    let battery = if plan.has(Area::Battery) {
+    let mut battery = if plan.has(Area::Battery) {
         battery::run(Path::new(supplies::POWER_SUPPLY))
     } else {
         Vec::new()
     };
+    // A check of everything says nothing of a battery a server lacks.
+    if !plan.named {
+        battery.retain(|check| check.outcome != Outcome::Skipped);
+    }
     let hardware_errors = if plan.has(Area::Errors) {
         errors::run(Path::new(ras::DIR), &devices::Sources::system())
     } else {
         Vec::new()
     };
     let raid = if plan.has(Area::Raid) { raid::run(Path::new(RAID)) } else { Vec::new() };
-    let known = screens.len() + sensors.len() + battery.len() + hardware_errors.len() + raid.len();
+    let machine = Sources::machine();
+    let tables = hwinfo::read_tables().ok();
+    let chassis: Vec<Check> = [Area::Bmc, Area::Power, Area::Population]
+        .into_iter()
+        .filter(|&area| plan.has(area))
+        .flat_map(|area| {
+            chassis::run(area, plan.named, &machine, tables.as_ref(), factory_accounts)
+        })
+        .collect();
+    let known = chassis.len()
+        + screens.len()
+        + sensors.len()
+        + battery.len()
+        + hardware_errors.len()
+        + raid.len();
     sink.expect(known + timed_checks(plan, network_before.len()));
     emit_all(sink, screens);
     emit_all(sink, sensors);
     emit_all(sink, battery);
     emit_all(sink, hardware_errors);
     emit_all(sink, raid);
+    emit_all(sink, chassis);
     thread::scope(|scope| {
         if plan.has(Area::Disks) {
             if plan.disks.is_empty() {

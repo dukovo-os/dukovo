@@ -4,7 +4,9 @@
 # The Hardware page of the web console in each engine: the
 # This machine card held to `hardware show` (`GET /api/1/hardware`) and, once
 # an administrator unlocks the console, to `hardware inventory`
-# (`GET /api/1/hardware/inventory`); Check the hardware, which asks what to
+# (`GET /api/1/hardware/inventory`); the processors
+# (`GET /api/1/hardware/processors`) and the memory map
+# (`GET /api/1/hardware/memory`); Check the hardware, which asks what to
 # check, is run to its end (`POST /api/1/hardware/check`, a task) and its
 # result held to `hardware last` (`GET /api/1/hardware/check`) and to
 # `hardware history` (`GET /api/1/hardware/history`), the last check and the
@@ -48,7 +50,8 @@
 # hardware.check, hardware.sensors, hardware.highest, hardware.devices, hardware.errors,
 # hardware.power, hardware.screens, hardware.inputs, hardware.memtest,
 # hardware.memtest-cancel, hardware.memtest-status, hardware.bmc-sensors,
-# hardware.bmc-events, hardware.identify. The last three
+# hardware.bmc-events, hardware.identify, hardware.processors,
+# hardware.memory. hardware.bmc-sensors, hardware.bmc-events and hardware.identify
 # are the BMC card's, which a machine with a BMC has: a lab machine in QEMU has
 # none, so the browser steps hold only that the card is not there, and the
 # card's drawing is held by the page's own tests (userspace/admin/tests).

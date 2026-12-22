@@ -1,0 +1,50 @@
+/*
+ * SPDX-FileCopyrightText: 2026 The Dukovo contributors
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ */
+
+/* The Processors and Memory map cards, linked by their modules: a machine
+   with neither never reads this sheet. */
+.hw-cpus, .hw-maps { display: grid; gap: .714rem; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.hw-cpu, .hw-map, .hw-slot { border: 1px solid var(--border); border-radius: .429rem; background: var(--bg); padding: .714rem; min-width: 0; display: flex; flex-direction: column; gap: .714rem; }
+.hw-cpu h3, .hw-map h3, .hw-slot h3 { margin: 0; font-size: 1rem; }
+.hw-cpu h4 { margin: 0 0 .286rem; font-size: .857rem; color: var(--muted); }
+.hw-cpu-head { display: flex; flex-direction: column; }
+.hw-figures { display: flex; flex-wrap: wrap; gap: .571rem 1.714rem; }
+.hw-figures p { display: flex; flex-direction: column; }
+.hw-figures b { font-size: 1.571rem; }
+.hw .chart line.limit { stroke: var(--bad); stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.hw .legend .key.limit { border-top: 2px dashed var(--bad); background: none; height: 0; }
+.hw .hw-bars .bar { fill: var(--accent); }
+.hw .hw-bars .bar.over { fill: var(--warn); }
+.hw-board { border-collapse: separate; border-spacing: .286rem; width: 100%; table-layout: fixed; }
+.hw-board thead td { width: 3.5rem; }
+.hw-board th { font-size: .786rem; color: var(--muted); font-weight: 600; }
+.hw-board td { height: 1px; }
+.hw .hw-dimm { display: flex; flex-direction: column; align-items: flex-start; width: 100%; height: 100%; min-height: 3.714rem; padding: .357rem .429rem; color: var(--text); text-align: left; background: var(--sel-1); border: 1px solid var(--sel-b); border-radius: .286rem; cursor: pointer; overflow-wrap: anywhere; }
+.hw-dimm.empty { background: var(--sunken); border: 1px dashed var(--muted); color: var(--muted); }
+.hw-dimm.warn { background: var(--warn-soft); border: 2px solid var(--warn); }
+.hw-dimm.bad { background: var(--bad-soft); border: 2px solid var(--bad); }
+.hw-dimm[aria-pressed="true"] { outline: 3px solid var(--focus); outline-offset: 1px; }
+.hw-slots { list-style: none; margin: 0; padding: 0; display: grid; gap: .286rem; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
+.hw-slot-head { display: flex; flex-wrap: wrap; gap: .714rem; align-items: center; margin-bottom: .571rem; }
+.hw-slot-about, .hw-bars { min-width: 0; }
+.hw-bars .axis { display: flex; justify-content: space-between; }
+.hw-advice { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .429rem; }
+.hw-advice li { display: flex; gap: .571rem; align-items: flex-start; }
+.hw-advice li.hw-todo > .ic { color: var(--warn); }
+.hw-advice li.hw-fine > .ic { color: var(--ok); }
+.hw-advice:empty { display: none; }
+@container (min-width: 51.5rem) {
+  .hw-cpus, .hw-maps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hw-slot:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 51.4rem) {
+  .hw-long { display: none; }
+  .hw-map { padding: .357rem; }
+  .hw-board { border-spacing: .143rem; }
+  .hw-board thead td { width: 2.571rem; }
+  .hw-board th { font-size: .714rem; padding: 0; }
+  .hw .hw-dimm { align-items: center; padding: .214rem 0; font-size: .786rem; text-align: center; overflow-wrap: normal; }
+}
+@media (forced-colors: active) { .hw-dimm[aria-pressed="true"] { outline-color: Highlight; } }

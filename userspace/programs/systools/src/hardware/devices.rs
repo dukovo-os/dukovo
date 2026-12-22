@@ -5,16 +5,12 @@
 //! kernel found, each with what it is to the system, the driver that took
 //! it where the system can tell, its state and where it is.
 //!
-//! The kernel lists a PCI function whether or not a driver uses it and
-//! says nothing of which does. What can be told is told: a network card
-//! says its driver and its PCI address (radix-sysfs(5), `class/net/*/card`)
-//! and whether its link is up; a USB controller is its root hubs' serial
-//! number; a USB interface has a link to the driver that took it, or has
-//! none. A SATA or NVMe controller's driver is told by its class, which the
-//! kernel gives to its AHCI and NVMe drivers whole: every function of the
-//! SATA class (01:06:01) is the AHCI driver's, every one of the NVMe class
-//! (01:08:02) the NVMe driver's. For the rest the driver is not told, and
-//! the row says so: not knowing a driver is not the same as having none.
+//! The driver of a PCI function is the one its `driver` link names, and a
+//! function with no link has none. A network card's link state is told by
+//! `class/net/*/card`, a USB controller's by its root hubs' serial number,
+//! and a USB interface has a link to the driver that took it, or has none.
+//! Where each function sits, its NUMA node and whether its link runs at what
+//! it can, [`super::pci_place`] tells.
 //!
 //! A disk is named on its controller only where the kernel's names leave no
 //! doubt: the kernel names a SATA and a USB disk alike (`sda`), so the
@@ -33,17 +29,17 @@ use serde::Serialize;
 use crate::lspci::{self, Function, Ids, vendor_device};
 use crate::lsusb::{self, Device as UsbDevice, RootHub};
 
+use super::pci_place::{Link, Places};
+
 /// Where the kernel lists the disks, the network interfaces and the PCI
 /// functions and USB devices.
 const BLOCKS: &str = "/kernel/block";
 const NET: &str = "/kernel/class/net";
 
-/// The SATA controller class, 01:06:01, and the NVMe one, 01:08:02, which
-/// the kernel binds every function of to the AHCI and the NVMe driver
-/// (`kernel/radix/src/fs/disk/mod.rs`, where the PCI functions are
-/// scanned and bound).
-const AHCI_CLASS: u32 = 0x01_06_01;
-const NVME_CLASS: u32 = 0x01_08_02;
+/// The drivers whose disks are named on their controller.
+const AHCI: &str = "radix-ahci";
+const NVME: &str = "radix-nvme";
+const MEGARAID: &str = "radix-megaraid";
 
 /// A PCI function's base class and subclass for a USB controller, and
 /// the base classes of the rest.
@@ -63,6 +59,8 @@ pub(crate) struct Sources {
     blocks: PathBuf,
     pci_ids: PathBuf,
     usb_ids: PathBuf,
+    slots: PathBuf,
+    raid: PathBuf,
 }
 
 impl Sources {
@@ -75,6 +73,8 @@ impl Sources {
             blocks: PathBuf::from(BLOCKS),
             pci_ids: PathBuf::from(lspci::IDS),
             usb_ids: PathBuf::from(lsusb::IDS),
+            slots: PathBuf::from("/kernel/firmware/slots"),
+            raid: PathBuf::from(crate::raid::ROOT),
         }
     }
 }
@@ -133,9 +133,16 @@ struct Device {
     /// told", true with a null driver is "none took it".
     driver_told: bool,
     state: Option<State>,
-    /// Where it is: `PCI 0000:03:00.0`, `USB 1-3.2`.
+    /// Its address: `PCI 0000:03:00.0`, `USB 1-3.2`.
     #[serde(rename = "where")]
-    place: String,
+    address: String,
+    /// Where it sits on the machine: `PCIe Slot 3`, `On the board`.
+    place: Option<String>,
+    /// The NUMA node it is wired to.
+    node: Option<u32>,
+    link: Option<Link>,
+    /// The version of its firmware, where it says.
+    firmware: Option<String>,
     /// Whether the page folds it away: bridges and hubs.
     hidden: bool,
     /// What the kernel counted of its PCIe errors and whether it stopped
@@ -204,7 +211,6 @@ fn pcie_errors(dir: &Path) -> Option<PcieErrors> {
 /// A network card, as `class/net/NAME/card` and `operstate` say it.
 struct Card {
     name: String,
-    driver: Option<String>,
     bus: Option<String>,
     link_down: bool,
 }
@@ -226,7 +232,6 @@ fn cards(dir: &Path) -> Vec<Card> {
             let state = fs::read_to_string(entry.path().join("operstate")).ok();
             Some(Card {
                 name,
-                driver: line("driver"),
                 bus: line("bus"),
                 link_down: state.is_some_and(|state| state.trim() == "down"),
             })
@@ -253,9 +258,10 @@ struct Known {
     cards: Vec<Card>,
     roots: Vec<RootHub>,
     disks: Vec<String>,
-    /// How many functions of the SATA and the NVMe class there are.
+    /// How many functions the AHCI, NVMe and MegaRAID drivers took.
     ahci: usize,
     nvme: usize,
+    megaraid: usize,
     /// Whether a USB interface is taken by a mass storage driver, which
     /// names its disk `sd` too.
     usb_disks: bool,
@@ -269,12 +275,41 @@ pub(crate) fn pci_name(f: &Function, names: &lspci::Names) -> String {
     vendor_device(vendor, device, (f.vendor, f.device), Ids::Names)
 }
 
+/// The driver the function in `dir` has a link to.
+fn driver_of(dir: &Path) -> Option<String> {
+    let link = fs::read_link(dir.join("driver")).ok()?;
+    Some(link.file_name()?.to_string_lossy().into_owned())
+}
+
+/// The firmware's version of the NVMe disk in `system` or of the one RAID
+/// controller, where the kernel says it.
+fn firmware_of(
+    sources: &Sources,
+    driver: &str,
+    system: &[String],
+    known: &Known,
+) -> Option<String> {
+    match driver {
+        NVME => {
+            let text = fs::read_to_string(
+                sources.blocks.join(system.first()?).join("device/firmware_rev"),
+            )
+            .ok()?;
+            Some(text.trim().to_string()).filter(|text| !text.is_empty())
+        }
+        MEGARAID if known.megaraid == 1 => {
+            let controllers = crate::raid::read(&sources.raid);
+            let [only] = controllers.as_slice() else { return None };
+            only.controller.package.clone().or_else(|| only.controller.firmware.clone())
+        }
+        _ => None,
+    }
+}
+
 /// The device a PCI function is.
-fn pci_device(f: &Function, names: &lspci::Names, known: &Known) -> Device {
+fn pci_device(f: &Function, names: &lspci::Names, known: &Known, driver: Option<String>) -> Device {
     let address = f.address();
     let class = (f.base_class(), f.subclass());
-    let code =
-        u32::from(f.base_class()) << 16 | u32::from(f.subclass()) << 8 | u32::from(f.interface());
     let group = match class {
         USB_CONTROLLER => Group::Usb,
         (NETWORK, _) => Group::Network,
@@ -288,58 +323,35 @@ fn pci_device(f: &Function, names: &lspci::Names, known: &Known) -> Device {
         ids: format!("{:04x}:{:04x}", f.vendor, f.device),
         class: names.class(f).map(str::to_string),
         system: Vec::new(),
-        driver: None,
-        driver_told: false,
+        driver,
+        driver_told: true,
         state: None,
-        place: format!("PCI {address}"),
+        address: format!("PCI {address}"),
+        place: None,
+        node: None,
+        link: None,
+        firmware: None,
         hidden: f.base_class() == BRIDGE,
         pcie_errors: None,
     };
-    let told = |found: &mut Device, driver: &str, system: Vec<String>| {
-        found.driver = Some(driver.to_string());
-        found.driver_told = true;
-        found.state = (!system.is_empty()).then_some(State::Working);
-        found.system = system;
+    let disks_of = |prefix: &str| {
+        known.disks.iter().filter(|disk| disk.starts_with(prefix)).cloned().collect()
     };
-    match (group, code) {
-        (Group::Network, _) => {
-            if let Some(card) =
-                known.cards.iter().find(|card| card.bus.as_deref() == Some(&address))
-            {
-                found.driver.clone_from(&card.driver);
-                found.driver_told = card.driver.is_some();
-                found.state = Some(if card.link_down { State::NoLink } else { State::Working });
-                found.system = vec![card.name.clone()];
-            }
+    if group == Group::Network {
+        if let Some(card) = known.cards.iter().find(|card| card.bus.as_deref() == Some(&address)) {
+            found.state = Some(if card.link_down { State::NoLink } else { State::Working });
+            found.system = vec![card.name.clone()];
         }
-        (_, AHCI_CLASS) => {
-            let mine = if known.ahci == 1 && !known.usb_disks {
-                known.disks.iter().filter(|disk| disk.starts_with("sd")).cloned().collect()
-            } else {
-                Vec::new()
-            };
-            told(&mut found, "ahci", mine);
-        }
-        (_, NVME_CLASS) => {
-            let mine = if known.nvme == 1 {
-                known.disks.iter().filter(|disk| disk.starts_with("nvme")).cloned().collect()
-            } else {
-                Vec::new()
-            };
-            told(&mut found, "nvme", mine);
-        }
-        (Group::Usb, _) => {
-            let roots: Vec<&RootHub> = known
-                .roots
-                .iter()
-                .filter(|root| root.controller.as_deref() == Some(&address))
-                .collect();
-            if let Some(first) = roots.first() {
-                let system = roots.iter().map(|root| format!("usb{}", root.bus)).collect();
-                told(&mut found, first.driver, system);
-            }
-        }
-        _ => {}
+    } else if found.driver.as_deref() == Some(AHCI) && known.ahci == 1 && !known.usb_disks {
+        found.system = disks_of("sd");
+    } else if found.driver.as_deref() == Some(NVME) && known.nvme == 1 {
+        found.system = disks_of("nvme");
+    } else if group == Group::Usb {
+        let roots = known.roots.iter().filter(|r| r.controller.as_deref() == Some(&address));
+        found.system = roots.map(|root| format!("usb{}", root.bus)).collect();
+    }
+    if found.state.is_none() && found.driver.is_some() && !found.system.is_empty() {
+        found.state = Some(State::Working);
     }
     found
 }
@@ -376,7 +388,11 @@ fn usb_device(d: &UsbDevice, names: &lsusb::Names) -> Device {
         driver: (!drivers.is_empty()).then(|| drivers.join(", ")),
         driver_told: true,
         state: Some(if drivers.is_empty() { State::NoDriver } else { State::Working }),
-        place: format!("USB {}-{}", d.bus, ports.join(".")),
+        address: format!("USB {}-{}", d.bus, ports.join(".")),
+        place: None,
+        node: None,
+        link: None,
+        firmware: None,
         hidden: d.hub_ports > 0 || d.interfaces.iter().any(|interface| interface.class == HUB),
         pcie_errors: None,
     }
@@ -390,33 +406,38 @@ pub(crate) fn gather(sources: &Sources) -> Devices {
         lspci::Names::read(&fs::read_to_string(&sources.pci_ids).unwrap_or_default(), &functions);
     let usb_names =
         lsusb::Names::read(&fs::read_to_string(&sources.usb_ids).unwrap_or_default(), &usb);
-    let count = |class: u32| {
-        functions
-            .iter()
-            .filter(|f| {
-                u32::from(f.base_class()) << 16
-                    | u32::from(f.subclass()) << 8
-                    | u32::from(f.interface())
-                    == class
-            })
-            .count()
-    };
+    let drivers: Vec<Option<String>> =
+        functions.iter().map(|f| driver_of(&sources.pci.join(f.address()))).collect();
+    let count = |name: &str| drivers.iter().filter(|d| d.as_deref() == Some(name)).count();
     let known = Known {
         cards: cards(&sources.net),
         disks: disks(&sources.blocks),
-        ahci: count(AHCI_CLASS),
-        nvme: count(NVME_CLASS),
+        ahci: count(AHCI),
+        nvme: count(NVME),
+        megaraid: count(MEGARAID),
         usb_disks: usb
             .iter()
             .flat_map(|d| &d.interfaces)
             .any(|interface| matches!(interface.driver.as_deref(), Some("usb-storage" | "uas"))),
         roots,
     };
+    let places = Places::read(&sources.pci, &sources.slots);
     let mut devices: Vec<Device> = functions
         .iter()
-        .map(|f| {
-            let mut device = pci_device(f, &pci_names, &known);
-            device.pcie_errors = pcie_errors(&sources.pci.join(f.address()));
+        .zip(&drivers)
+        .map(|(f, driver)| {
+            let address = f.address();
+            let dir = sources.pci.join(&address);
+            let mut device = pci_device(f, &pci_names, &known, driver.clone());
+            device.place = places.place(&address);
+            device.link = places.link(&address);
+            device.node = fs::read_to_string(dir.join("numa_node"))
+                .ok()
+                .and_then(|node| node.trim().parse().ok());
+            device.firmware = driver
+                .as_deref()
+                .and_then(|driver| firmware_of(sources, driver, &device.system, &known));
+            device.pcie_errors = pcie_errors(&dir);
             // A bridge that has had errors does not "need nothing".
             if device.pcie_errors.is_some_and(|errors| errors.failed || errors.any()) {
                 device.hidden = false;
@@ -498,7 +519,13 @@ impl Device {
             format!(" as {}", self.system.join(", "))
         };
         let mut line =
-            format!("{} ({}){system}: {driver}{state}; {}", self.name, self.ids, self.place);
+            format!("{} ({}){system}: {driver}{state}; {}", self.name, self.ids, self.address);
+        if let Some(place) = &self.place {
+            let _ = write!(line, ", {place}");
+        }
+        if let Some(narrow) = self.link.as_ref().and_then(|link| link.narrow.as_deref()) {
+            let _ = write!(line, "; {narrow}");
+        }
         if let Some(errors) = self.pcie_errors {
             if errors.any() {
                 let parts: Vec<String> = [
@@ -526,6 +553,34 @@ pub(crate) struct Failed {
     pub(crate) name: String,
 }
 
+/// Where each PCI function is, with what it is called.
+pub(crate) struct Named(Vec<(String, &'static str, String, String)>);
+
+impl Named {
+    /// The kind of place, the place and the name of the function at
+    /// `address`: `slot`, or `board` for one built onto the machine.
+    pub(crate) fn find(&self, address: &str) -> Option<(&'static str, &str, &str)> {
+        let (_, kind, place, name) = self.0.iter().find(|(a, ..)| a == address)?;
+        Some((kind, place, name))
+    }
+}
+
+/// The places of the PCI functions of `sources` that have one.
+pub(crate) fn places(sources: &Sources) -> Named {
+    let places = Places::read(&sources.pci, &sources.slots);
+    Named(
+        gather(sources)
+            .devices
+            .into_iter()
+            .filter_map(|device| {
+                let address = device.address.strip_prefix("PCI ")?.to_string();
+                let kind = if places.in_slot(&address) { "slot" } else { "board" };
+                Some((address, kind, device.place?, device.name))
+            })
+            .collect(),
+    )
+}
+
 /// The PCI functions of `sources` that are marked failed.
 pub(crate) fn failed(sources: &Sources) -> Vec<Failed> {
     gather(sources)
@@ -533,7 +588,7 @@ pub(crate) fn failed(sources: &Sources) -> Vec<Failed> {
         .into_iter()
         .filter(|device| device.pcie_errors.is_some_and(|errors| errors.failed))
         .filter_map(|device| {
-            let address = device.place.strip_prefix("PCI ")?.to_string();
+            let address = device.address.strip_prefix("PCI ")?.to_string();
             Some(Failed { address, name: device.name })
         })
         .collect()
@@ -567,6 +622,8 @@ mod tests {
                 blocks: self.root.join("block"),
                 pci_ids: self.root.join("pci.ids"),
                 usb_ids: self.root.join("usb.ids"),
+                slots: self.root.join("slots"),
+                raid: self.root.join("raid"),
             }
         }
 
@@ -581,6 +638,12 @@ mod tests {
             self.put(&format!("pci/{address}/vendor"), &format!("{vendor:#06x}\n"));
             self.put(&format!("pci/{address}/device"), &format!("{device:#06x}\n"));
             self.put(&format!("pci/{address}/class"), &format!("{class:#08x}\n"));
+        }
+
+        /// The `driver` link of a function the driver `name` took.
+        fn bind(&self, address: &str, name: &str) {
+            let link = self.root.join(format!("pci/{address}/driver"));
+            std::os::unix::fs::symlink(format!("../../drivers/{name}"), link).unwrap();
         }
 
         fn disk(&self, name: &str) {
@@ -749,6 +812,8 @@ mod tests {
         machine.function("0000:05:00.0", 0x10ec, 0x8168, 0x020000);
         machine.card("net1", "radix-intel-net", "0000:03:00.0", "up");
         machine.card("net2", "radix-intel-net", "0000:04:00.0", "down");
+        machine.bind("0000:03:00.0", "radix-intel-net");
+        machine.put("pci/0000:03:00.0/numa_node", "1\n");
         machine.put("pci.ids", "8086  Intel Corporation\n\t1533  I210 Gigabit Network Connection\nC 02  Network controller\n\t00  Ethernet controller\n");
         let value = found(&machine);
         assert_eq!(
@@ -757,32 +822,36 @@ mod tests {
                 "group": "network", "name": "Intel Corporation I210 Gigabit Network Connection",
                 "ids": "8086:1533", "class": "Ethernet controller", "system": ["net1"],
                 "driver": "radix-intel-net", "driver_told": true, "state": "working",
-                "where": "PCI 0000:03:00.0", "hidden": false,
+                "where": "PCI 0000:03:00.0", "place": null, "node": 1, "link": null,
+                "firmware": null, "hidden": false,
             })
         );
         assert_eq!(by_place(&value, "PCI 0000:04:00.0")["state"], json!("no-link"));
-        // A card no driver of the kernel's lists: not told, never "none".
+        // A card with no driver link has none.
         let unknown = by_place(&value, "PCI 0000:05:00.0");
         assert_eq!(unknown["driver"], Value::Null);
-        assert_eq!(unknown["driver_told"], json!(false));
+        assert_eq!(unknown["driver_told"], json!(true));
         assert_eq!(unknown["state"], Value::Null);
         assert_eq!(unknown["name"], json!("Device 10ec:8168"));
         assert_eq!(unknown["system"], json!([]));
     }
 
     #[test]
-    fn the_controllers_of_the_classes_the_kernel_binds_whole_are_told() {
+    fn the_driver_is_the_one_the_link_names_whatever_the_class() {
         let machine = Machine::new("storage");
         machine.function("0000:00:17.0", 0x8086, 0xa102, 0x010601);
+        machine.bind("0000:00:17.0", "radix-ahci");
         machine.function("0000:01:00.0", 0x144d, 0xa808, 0x010802);
+        machine.bind("0000:01:00.0", "radix-nvme");
         machine.function("0000:02:00.0", 0x1000, 0x0072, 0x010700);
         for disk in ["sda", "sdb", "nvme0n1"] {
             machine.disk(disk);
         }
         machine.put("block/sda1/partition", "1\n");
+        machine.put("block/nvme0n1/device/firmware_rev", "1B2QEXM7\n");
         let value = found(&machine);
         let sata = by_place(&value, "PCI 0000:00:17.0");
-        assert_eq!(sata["driver"], json!("ahci"));
+        assert_eq!(sata["driver"], json!("radix-ahci"));
         assert_eq!(sata["system"], json!(["sda", "sdb"]));
         assert_eq!(
             (sata["state"].clone(), sata["group"].clone()),
@@ -790,14 +859,14 @@ mod tests {
         );
         let nvme = by_place(&value, "PCI 0000:01:00.0");
         assert_eq!(
-            (nvme["driver"].clone(), nvme["system"].clone()),
-            (json!("nvme"), json!(["nvme0n1"]))
+            (nvme["driver"].clone(), nvme["system"].clone(), nvme["firmware"].clone()),
+            (json!("radix-nvme"), json!(["nvme0n1"]), json!("1B2QEXM7"))
         );
-        // The SAS class is not one the kernel binds whole: not told.
+        // No link: no kernel driver took it, which is told.
         let other = by_place(&value, "PCI 0000:02:00.0");
         assert_eq!(
             (other["driver"].clone(), other["driver_told"].clone()),
-            (Value::Null, json!(false))
+            (Value::Null, json!(true))
         );
     }
 
@@ -807,11 +876,13 @@ mod tests {
         let machine = Machine::new("two");
         machine.function("0000:00:17.0", 0x8086, 0xa102, 0x010601);
         machine.function("0000:05:00.0", 0x1b21, 0x0612, 0x010601);
+        machine.bind("0000:00:17.0", "radix-ahci");
+        machine.bind("0000:05:00.0", "radix-ahci");
         machine.disk("sda");
         let value = found(&machine);
         for place in ["PCI 0000:00:17.0", "PCI 0000:05:00.0"] {
             let controller = by_place(&value, place);
-            assert_eq!(controller["driver"], json!("ahci"));
+            assert_eq!(controller["driver"], json!("radix-ahci"));
             assert_eq!(
                 (controller["system"].clone(), controller["state"].clone()),
                 (json!([]), Value::Null)
@@ -820,6 +891,7 @@ mod tests {
         // One, but a USB stick is named `sd` too.
         let machine = Machine::new("stick");
         machine.function("0000:00:17.0", 0x8086, 0xa102, 0x010601);
+        machine.bind("0000:00:17.0", "radix-ahci");
         machine.disk("sda");
         machine.disk("sdb");
         machine.usb_device("1-2", (0x0781, 0x5567), 0, "Cruzer Blade");
@@ -834,17 +906,18 @@ mod tests {
         machine.function("0000:00:1d.0", 0x8086, 0xa110, 0x060400);
         machine.root_hub(1, "xHCI Host Controller", "0000:00:14.0");
         machine.root_hub(2, "xHCI Host Controller", "0000:00:14.0");
+        machine.bind("0000:00:14.0", "radix-xhci");
         let value = found(&machine);
         let controller = by_place(&value, "PCI 0000:00:14.0");
         assert_eq!(controller["group"], json!("usb"));
-        assert_eq!(controller["driver"], json!("xhci_hcd"));
+        assert_eq!(controller["driver"], json!("radix-xhci"));
         assert_eq!(controller["system"], json!(["usb1", "usb2"]));
         assert_eq!(controller["state"], json!("working"));
-        // A bridge is hidden, with no driver told.
+        // A bridge is hidden, with no driver.
         let bridge = by_place(&value, "PCI 0000:00:1d.0");
         assert_eq!(
             (bridge["hidden"].clone(), bridge["driver_told"].clone()),
-            (json!(true), json!(false))
+            (json!(true), json!(true))
         );
     }
 
@@ -865,7 +938,8 @@ mod tests {
             &json!({
                 "group": "usb", "name": "Logitech, Inc. Unifying Receiver", "ids": "046d:c52b",
                 "class": "Human Interface Device", "system": [], "driver": "usbhid",
-                "driver_told": true, "state": "working", "where": "USB 1-1", "hidden": false,
+                "driver_told": true, "state": "working", "where": "USB 1-1", "place": null, "node": null,
+                "link": null, "firmware": null, "hidden": false,
             })
         );
         // No driver link: the system knows none took it.
@@ -888,12 +962,13 @@ mod tests {
         machine.function("0000:00:1d.0", 0x8086, 0xa110, 0x060400);
         machine.function("0000:00:02.0", 0x8086, 0x1912, 0x030000);
         machine.card("net1", "radix-intel-net", "0000:03:00.0", "down");
+        machine.bind("0000:03:00.0", "radix-intel-net");
         let devices = gather(&machine.sources());
         let text = devices.text();
         assert!(text.starts_with("Network\n  Device 8086:1533 (8086:1533) as net1: driver radix-intel-net, no link; PCI 0000:03:00.0\n"), "{text}");
         assert!(
             text.contains(
-                "\nDisplay\n  Device 8086:1912 (8086:1912): driver not told; PCI 0000:00:02.0\n"
+                "\nDisplay\n  Device 8086:1912 (8086:1912): no driver; PCI 0000:00:02.0\n"
             ),
             "{text}"
         );

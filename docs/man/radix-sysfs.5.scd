@@ -289,6 +289,27 @@ _/kernel/bus/pci/devices/_*address*_/numa_node_
 	bus, not only the first, so a second socket's devices are listed
 	with the node they belong to.
 
+_/kernel/bus/pci/devices/_*address*_/driver_, _/kernel/bus/pci/drivers/_*name*
+	The kernel's driver that took the function, as Linux has it: a link to
+	the driver's directory, which has a link back to each function it
+	took. A driver has its crate's name, *radix-nvme* or *radix-ahci*, as
+	in _/kernel/class/net/_*name*_/card_, and a card left to a program
+	has *program*. A function no driver took, or whose driver could not
+	set it up, has no _driver_ (ADR 0668).
+
+_/kernel/bus/pci/devices/_*address*_/current_link_speed_, _current_link_width_, _max_link_speed_, _max_link_width_
+	The PCIe link of the function, as Linux's files: the speed of a lane
+	(*8.0 GT/s PCIe*, or *Unknown* for a link that is down) and how many
+	lanes, as it runs now and the most the function can do. A card in a
+	slot with fewer lanes, or of an older generation, runs below its most.
+	A card may also slow its link while it has nothing to do. They are on
+	each function with a link, not on those within the processor or the
+	chipset.
+
+_/kernel/bus/pci/devices/_*address*_/secondary_bus_number_, _subordinate_bus_number_
+	On a PCI bridge, the first and the last bus behind it, in decimal: a
+	function whose bus is between them is behind that bridge.
+
 _/kernel/bus/pci/devices/_*address*_/error_state_
 	*normal*, or *failed* after the function had a fatal PCIe error or a
 	containment the kernel could not recover it from. A failed function's
@@ -880,6 +901,21 @@ _/kernel/class/hwmon/hwmon_*n*_/temp_*k*_crit_, _temp_*k*_max_, _temp_*k*_crit_a
 	control aims to keep below; and *1* once the critical temperature
 	was reached, else *0*.
 
+_/kernel/class/powercap/intel-rapl:_*package*_/name_, _energy_uj_, _max_energy_range_uj_
+	The energy a processor package has used, from the counter Intel's
+	processors and AMD's Zen ones have, under Linux's names for both: the
+	package (*package-0*), the energy in millionths of a joule, and where
+	the count starts over at 0. The power is the difference between two
+	readings divided by the time between them; one reading lasts 100 ms.
+	Only the superuser may read _energy_uj_, as in Linux: read often, it
+	gives away what the processor works on (CVE-2020-8694). There is no
+	directory for a package without a counter, as in most virtual
+	machines (ADR 0668). *metricsd*(8) keeps each package's power.
+
+_/kernel/class/powercap/intel-rapl:_*package*_/constraint_0_name_, _constraint_0_max_power_uw_
+	*long_term*, and the power the package is rated for (its thermal
+	design power) in millionths of a watt, where the processor says it.
+
 _/kernel/class/net/_*name*_/ifindex_, _iflink_
 	The network interfaces, *lo* and the cards (*net0*, *net1*...),
 	then the bridges and VLANs *ip*(8) made and the tunnels *wgd*(8)
@@ -1040,6 +1076,33 @@ _/kernel/devices/system/cpu/possible_, _present_, _online_
 	The CPUs the machine has, and those that run threads, as Linux's
 	lists: *0-7*, which util-linux's lscpu reads.
 
+_/kernel/devices/system/cpu/cpu_*n*_/topology/physical_package_id_, _core_id_
+	The package (socket) the CPU is in and its core within the package, in
+	decimal, as the processor numbers them (ADR 0668).
+
+_/kernel/devices/system/cpu/cpu_*n*_/topology/core_cpus_list_, _package_cpus_list_
+	The CPUs of the same core and of the same package, itself among them,
+	as Linux's lists: *0,44* and *0-21,44-65*. _thread_siblings_list_ and
+	_core_siblings_list_ are Linux's older names for the same.
+
+_/kernel/devices/system/cpu/cpu_*n*_/node_*m*
+	A link to the CPU's NUMA node in _/kernel/devices/system/node_.
+
+_/kernel/devices/system/cpu/cpu_*n*_/microcode/version_
+	The revision of the microcode the CPU runs, in hexadecimal
+	(*0x2007006*), on Intel's and AMD's processors.
+
+_/kernel/devices/system/node/possible_, _online_, _has_cpu_, _has_memory_
+	The machine's NUMA nodes, and those with CPUs and with memory, as
+	lists: *0-1* on most two-socket servers, *0* on a machine with one
+	node.
+
+_/kernel/devices/system/node/node_*m*_/cpulist_, _distance_, _meminfo_
+	The node's CPUs, as a list; its distance to each node in turn, *10*
+	to itself and more to one farther away (*10 21*); and how much memory
+	it has, how much of that is free and how much is used, as the lines
+	*Node 0 MemTotal:*, *MemFree:* and *MemUsed:* of Linux's file, in kB.
+
 _/kernel/devices/system/cpu/vulnerabilities/_*flaw*
 	How the processor stands against a speculative-execution flaw, one
 	file for each, named as Linux's files are: *gather_data_sampling*,
@@ -1181,7 +1244,10 @@ _/kernel/ras/counts_
 	device the tables list, with its SMBIOS handle, locator and size
 	(_16384M_) where they say, and its *corrected* and *uncorrected*
 	counts, then one for any other device an error named. *dimm other*
-	counts those of devices past the 64 the kernel keeps apart.
+	counts those of devices past the 64 the kernel keeps apart. Last is
+	a *package* line for each processor package, with its number and the
+	*corrected* and *uncorrected* errors of the processor itself: its
+	caches and buses, not the memory it reads.
 
 _/kernel/settings/_*name*
 	The value of one of the kernel's settings (*radix-kernel-settings*(2),
@@ -1205,5 +1271,5 @@ virtio function for each of its four disks in _/kernel/bus/pci/devices_.
 
 # SEE ALSO
 
-*radix-proc*(5), *radix-block*(2), *radix-kernel-settings*(2), *radix-files*(7),
+*radix-proc*(5), *hardware*(8), *metricsd*(8), *radix-block*(2), *radix-kernel-settings*(2), *radix-files*(7),
 *dukovo-boot*(7), *secureboot*(8), *ob*(1), *tune*(8), *spark*(8), *watchdog*(8), *lspci*(8), *lsmem*(1), *ip*(8), *megaraid*(4), *storage*(8), *diskhealth*(8)

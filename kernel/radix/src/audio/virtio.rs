@@ -136,8 +136,10 @@ impl Drop for Virtio {
 /// Sets up the virtio sound card `function` as an output, saying why in
 /// the log if it cannot be.
 pub fn bind(function: &Function) {
-    if let Err(why) = try_bind(function) {
-        warn!("Audio: could not set up the virtio sound card at {}: {why}", function.address());
+    let address = function.address();
+    match try_bind(function) {
+        Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
+        Err(why) => warn!("Audio: could not set up the virtio sound card at {address}: {why}"),
     }
 }
 

@@ -240,6 +240,18 @@ pub trait Cpu {
     /// Intel's digital thermal sensors, which Linux's `coretemp` shows.
     fn core_temperature() -> Option<radix_sensors::coretemp::Sample>;
 
+    /// The energy the running CPU's package has counted (ADR 0668), if it
+    /// has a counter.
+    fn package_energy() -> Option<radix_sensors::rapl::Reading> {
+        None
+    }
+
+    /// The revision of the microcode the running CPU runs, if its maker
+    /// updates it.
+    fn microcode_revision() -> Option<u32> {
+        None
+    }
+
     /// What kind of core the running CPU is, on a processor whose cores
     /// differ (ADR 0740).
     fn core_kind() -> CoreKind;
@@ -988,10 +1000,11 @@ pub trait Devices {
 
     /// Finds the chipset's SMBus host controller, Intel's or that of AMD's
     /// FCH (Phase 11e, ADR 0206), and logs it and the memory modules'
-    /// EEPROMs that answer on it. Called once, after the PCI scan; whether
-    /// there is one. `wait` waits so many microseconds between polls of
-    /// the controller, asleep where the caller may sleep (ADR 0232).
-    fn find_smbus(wait: fn(u64)) -> bool;
+    /// EEPROMs that answer on it. Called once, after the PCI scan; the PCI
+    /// function it is, if there is one. `wait` waits so many microseconds
+    /// between polls of the controller, asleep where the caller may sleep
+    /// (ADR 0232).
+    fn find_smbus(wait: fn(u64)) -> Option<PciAddress>;
 
     /// Runs one transaction on the controller [`Devices::find_smbus`]
     /// found, with the device at 7-bit `address`: what it read (a byte in

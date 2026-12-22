@@ -32,7 +32,7 @@ export function modelWords(machine) {
 
 const clockWords = (mhz) => `${Number((mhz / 1000).toFixed(2))} GHz`;
 
-/** "Intel Core i5-6500 · 4 cores, 3.2 GHz, up to 3.6 GHz"; threads only when a core runs more than one, and the sockets when there are two or more: "2 × Intel Xeon Gold 6152 · 44 cores, …". */
+/** "Intel Core i5-6500 · 4 cores, 3.2 GHz, up to 3.6 GHz"; threads only when a core runs more than one, or, with two or more sockets, "2 × Intel Xeon Gold 6152 · 22 cores each, 88 threads in all". */
 export function processorWords(processor) {
   const {
     model, sockets, cores, threads, base_mhz: base, max_mhz: max,
@@ -43,8 +43,18 @@ export function processorWords(processor) {
   if (base > 0 && max > base) details.push(clockWords(base), `up to ${clockWords(max)}`);
   else if (base > 0 || max > 0) details.push(clockWords(base > 0 ? base : max));
   const name = orNothing(model);
-  const named = name && sockets > 1 ? `${sockets} × ${name}` : name;
-  return [named, details.join(', ')].filter(Boolean).join(' · ') || null;
+  if (name && sockets > 1) {
+    const each = cores > 0 ? [`${counted(Math.round(cores / sockets), 'core')} each`, `${counted(threads || cores, 'thread')} in all`] : [];
+    return [`${sockets} × ${name}`, each.join(', ')].filter(Boolean).join(' · ');
+  }
+  return [name, details.join(', ')].filter(Boolean).join(' · ') || null;
+}
+
+/** "2, 15.6 GiB each" for two or more NUMA nodes, or each node's memory when they differ; null for fewer. */
+export function nodeWords(nodes) {
+  if (!Array.isArray(nodes) || nodes.length < 2) return null;
+  const amounts = nodes.map((node) => amountWords(node.bytes) ?? 'no memory');
+  return new Set(amounts).size === 1 ? `${nodes.length}, ${amounts[0]} each` : `${nodes.length}: ${amounts.join(' and ')}`;
 }
 
 /** "DDR4-2133": a module's kind and the speed it runs at. */

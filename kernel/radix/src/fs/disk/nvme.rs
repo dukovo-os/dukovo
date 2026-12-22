@@ -35,6 +35,8 @@ use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Volume};
 use super::{Entry, Ident, Name, Size, partitions, register};
 use crate::Arch;
 
+/// The driver's name, its crate's.
+const DRIVER: &str = "radix-nvme";
 /// The most NVMe controllers.
 const MAX_HOSTS: usize = 8;
 /// The most lanes, I/O queue pairs, of a controller: CPUs past it share
@@ -215,8 +217,10 @@ impl Controller for NvmeLane {
 /// not if it is not. Kept out of the frame of `init`'s scan.
 #[inline(never)]
 pub fn bind(function: &Function, next: &mut usize) {
-    if let Err(why) = try_bind(function, next, None) {
-        warn!("Disk: could not set up the NVMe controller at {}: {why}", function.address());
+    let address = function.address();
+    match try_bind(function, next, None) {
+        Ok(()) => super::set_driver(address, DRIVER),
+        Err(why) => warn!("Disk: could not set up the NVMe controller at {address}: {why}"),
     }
 }
 
@@ -226,11 +230,12 @@ pub fn bind(function: &Function, next: &mut usize) {
 /// address, which the IOMMU sees.
 #[inline(never)]
 pub fn bind_behind(function: &Function, next: &mut usize, vmd: Address) {
-    if let Err(why) = try_bind(function, next, Some(vmd)) {
-        warn!(
-            "Disk: could not set up the NVMe controller at {} behind the VMD at {vmd}: {why}",
-            function.address()
-        );
+    let address = function.address();
+    match try_bind(function, next, Some(vmd)) {
+        Ok(()) => super::set_driver(address, DRIVER),
+        Err(why) => warn!(
+            "Disk: could not set up the NVMe controller at {address} behind the VMD at {vmd}: {why}"
+        ),
     }
 }
 
