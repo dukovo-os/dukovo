@@ -631,7 +631,31 @@ pub fn series(before: Option<&Snapshot>, now: &Snapshot) -> Vec<(String, f32)> {
         row.push((named("btrfs.missing", volume.name()), volume.missing as f64));
         row.push((named("btrfs.behind", volume.name()), volume.behind as f64));
     }
+    raid_levels(&now.raid, &mut row);
     row.into_iter().map(|(name, value)| (name, value as f32)).collect()
+}
+
+/// Each RAID controller's temperature, its battery's charge and, while
+/// disks of it are rebuilt, how far the one furthest behind is.
+fn raid_levels(controllers: &[raid::Controller], row: &mut Vec<(String, f64)>) {
+    for controller in controllers {
+        let number = controller.n.to_string();
+        let rebuild = controller
+            .disks
+            .iter()
+            .filter(|disk| disk.task.as_deref() == Some("rebuild"))
+            .filter_map(|disk| disk.percent)
+            .min();
+        if let Some(percent) = rebuild {
+            row.push((named("raid.rebuild", &number), f64::from(percent)));
+        }
+        if let Some(charge) = controller.battery.as_ref().and_then(|battery| battery.charge) {
+            row.push((named("raid.battery", &number), charge as f64));
+        }
+        if let Some(degrees) = controller.controller.temperature {
+            row.push((named("raid.temperature", &number), degrees as f64));
+        }
+    }
 }
 
 /// The CPUs' share of their time in programs, in the kernel, and both, as
@@ -1131,6 +1155,22 @@ mod tests {
         let row = series(Some(&sample(2, 20, 50)), &later);
         assert!(value(&row, "net.rx{net1}").is_nan());
         assert_eq!(value(&row, "net.rx{net0}"), 10.0);
+    }
+
+    #[test]
+    fn a_raid_controller_has_series_of_its_temperature_battery_and_rebuild() {
+        let tree = raid::fixture::Tree::new();
+        tree.h740p();
+        tree.put(1, "controller", "model X\n");
+        let snapshot = Snapshot { raid: raid::read(tree.path()), ..Snapshot::default() };
+        let row = series(None, &snapshot);
+        assert_eq!(value(&row, "raid.temperature{0}"), 56.0);
+        assert_eq!(value(&row, "raid.battery{0}"), 100.0);
+        assert_eq!(value(&row, "raid.rebuild{0}"), 42.0);
+        assert!(!row.iter().any(|(name, _)| name.starts_with("raid.") && name.ends_with("{1}")));
+        tree.put(0, "disks", "id=1\ttask=rebuild\tpercent=80\nid=2\ttask=rebuild\tpercent=7\n");
+        let snapshot = Snapshot { raid: raid::read(tree.path()), ..Snapshot::default() };
+        assert_eq!(value(&series(None, &snapshot), "raid.rebuild{0}"), 7.0);
     }
 
     #[test]

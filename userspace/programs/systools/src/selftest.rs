@@ -469,6 +469,17 @@ fn scsi_newest(log: &[u8; 512]) -> Option<Entry> {
     })
 }
 
+/// Whether the newest test of the log in SELF_TEST's answer that passed or
+/// failed failed; `None` when it holds neither. One aborted or interrupted
+/// says nothing of the disk.
+pub(crate) fn last_failed(value: &[u8; block::SELF_TEST_SIZE as usize]) -> Option<bool> {
+    logged(value).iter().find_map(|test| match test.outcome? {
+        Outcome::Passed => Some(false),
+        Outcome::Failed { .. } => Some(true),
+        _ => None,
+    })
+}
+
 /// The tests in SELF_TEST's answer.
 fn logged(value: &[u8; block::SELF_TEST_SIZE as usize]) -> Vec<Logged> {
     let kind = u32::from_le_bytes([value[0], value[1], value[2], value[3]]);
