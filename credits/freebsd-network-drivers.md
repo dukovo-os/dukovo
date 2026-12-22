@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 Section: Specifications and papers
 - Intel's datasheets for the 8254x, 8257x, 82576, 82580, I350, I210,
-  I225, I226, 82599, X540, X550, X552 and X553 Ethernet controllers, from which
+  I225, I226, 82599, X540, X550, X552, X553 and E610 Ethernet controllers, from which
   `radix-intel-net` drives them, with FreeBSD's `em(4)`, `igb(4)`,
   `igc(4)` and `ix(4)` drivers (BSD-2-Clause and BSD-3-Clause) and
   Intel's shared code in them (BSD-3-Clause, Copyright Intel

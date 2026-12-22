@@ -20,7 +20,7 @@ use super::i2c::Wires;
 use super::wire::{self, Sender, Vectors};
 use super::{entry, macs, with_resources};
 use crate::Card as Running;
-use crate::ixgbe::{self, Mac, Phy};
+use crate::ixgbe::{self, Mac, Phy, Port};
 use crate::{Interrupt, Lane};
 
 const MAC: [u8; 6] = [0xa0, 0x36, 0x9f, 0x01, 0x02, 0x03];
@@ -74,7 +74,7 @@ const ANLP1: usize = 0x0_42b0;
 const EERD: usize = 0x1_0014;
 const CORECTL: usize = 0x1_4f00;
 pub const NW_MNG_IF_SEL: usize = 0x1_1178;
-const SIZE: usize = 0x2_0000;
+const SIZE: usize = 0x9_0000;
 
 const RST: u32 = 1 << 26;
 const LNK_RST: u32 = 1 << 3;
@@ -528,6 +528,7 @@ fn identifies_the_family() {
     assert_eq!(ixgbe::identify(0x15d1), Some(("X550-T1", Mac::X550)));
     assert_eq!(ixgbe::identify(0x15ad), Some(("X552 10GBASE-T", Mac::X552(Phy::X557))));
     assert_eq!(ixgbe::identify(0x15e5), Some(("X553 1000BASE-T", Mac::X553(Phy::Firmware))));
+    assert_eq!(ixgbe::identify(0x57af), Some(("E610 SFP+", Mac::E610(Port::Cage))));
     // The 82598, and the X550EM's XFI and QSFP, which no known board has.
     for device in [0x10c6, 0x15b0, 0x15ca, 0x15cc] {
         assert_eq!(ixgbe::identify(device), None, "{device:#06x}");

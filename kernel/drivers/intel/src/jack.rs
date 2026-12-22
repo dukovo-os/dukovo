@@ -3,13 +3,14 @@
 
 //! The jacks of Intel's cards (ADR 0678): their lights, which LEDCTL says
 //! what to show, a byte for each of the four a port can have, the same way
-//! on the gigabit cards and the 10 gigabit ones; the module in a cage
-//! ([`Cage`]); and an X552's copper ([`Copper`]).
+//! on the gigabit cards and the 10 gigabit ones; and what a 10 gigabit
+//! port has that is tended ([`Tended`]): the module in a cage, an X552's
+//! copper, and an E610's firmware.
 
 use radix_hw::Mmio;
 use radix_nic::{Delay, Error, Light, Module};
 
-use crate::ixgbe::{Cage, Copper};
+use crate::ixgbe::{Tended, read_memory};
 
 /// The bits of each light's byte that say when it is on, and what they are
 /// for one that is on or off. Its other bits invert it, as the board wires
@@ -22,39 +23,40 @@ const BLINK: u32 = 0x8080_8080;
 /// The jack of a card.
 pub struct Jack {
     regs: Mmio,
-    /// Where LEDCTL is.
-    ledctl: usize,
-    /// What it held when the card was set up, from its NVM.
-    usual: u32,
-    cage: Option<Cage>,
-    copper: Option<Copper>,
+    /// Where LEDCTL is, on a card whose lights it tells, and what it held
+    /// when the card was set up, from its NVM.
+    ledctl: Option<(usize, u32)>,
+    tended: Tended,
 }
 
 impl Jack {
-    pub(crate) fn new(
-        regs: &Mmio,
-        ledctl: usize,
-        cage: Option<Cage>,
-        copper: Option<Copper>,
-    ) -> Jack {
-        Jack { regs: regs.clone(), ledctl, usual: regs.read32(ledctl), cage, copper }
+    /// `None` if the card has nothing of this.
+    pub(crate) fn new(regs: &Mmio, ledctl: Option<usize>, tended: &Tended) -> Option<Jack> {
+        let ledctl = ledctl.map(|at| (at, regs.read32(at)));
+        let jack = Jack { regs: regs.clone(), ledctl, tended: *tended };
+        (ledctl.is_some() || radix_nic::Jack::tends(&jack)).then_some(jack)
     }
 }
 
 impl radix_nic::Jack for Jack {
     fn light(&mut self, light: Light) -> Result<(), Error> {
-        let steady = self.usual & !(MODE | BLINK);
+        let (ledctl, usual) = self.ledctl.ok_or(Error::Unsupported("its lights"))?;
+        let steady = usual & !(MODE | BLINK);
         let value = match light {
             Light::On => steady | ON,
             Light::Off => steady | OFF,
-            Light::Usual => self.usual,
+            Light::Usual => usual,
         };
-        self.regs.write32(self.ledctl, value);
+        self.regs.write32(ledctl, value);
         Ok(())
     }
 
     fn is_cage(&self) -> bool {
-        self.cage.is_some()
+        match self.tended {
+            Tended::Cage(_) => true,
+            Tended::Watch(watch) => watch.cage,
+            Tended::Nothing | Tended::Copper(_) => false,
+        }
     }
 
     fn read(
@@ -64,18 +66,28 @@ impl radix_nic::Jack for Jack {
         out: &mut [u8],
         delay: &mut Delay<'_>,
     ) -> Result<bool, Error> {
-        let cage = self.cage.as_ref().ok_or(Error::Unsupported("modules"))?;
-        cage.read(&self.regs, device, offset, out, delay)
+        match &self.tended {
+            Tended::Cage(cage) => cage.read(&self.regs, device, offset, out, delay),
+            Tended::Watch(watch) if watch.cage => {
+                read_memory(&self.regs, device, offset, out, delay)
+            }
+            _ => Err(Error::Unsupported("modules")),
+        }
     }
 
     fn tends(&self) -> bool {
-        self.cage.is_some() || self.copper.is_some()
+        !matches!(self.tended, Tended::Nothing)
     }
 
     fn tend(&mut self, delay: &mut Delay<'_>) -> Option<Module> {
-        if let Some(copper) = &mut self.copper {
-            copper.tend(&self.regs, delay);
+        match &mut self.tended {
+            Tended::Nothing => None,
+            Tended::Cage(cage) => cage.tend(&self.regs, delay),
+            Tended::Copper(copper) => {
+                copper.tend(&self.regs, delay);
+                None
+            }
+            Tended::Watch(watch) => watch.tend(&self.regs, delay),
         }
-        self.cage.as_mut()?.tend(&self.regs, delay)
     }
 }

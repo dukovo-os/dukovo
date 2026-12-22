@@ -4,7 +4,8 @@
 //! The ixgbe family: Intel's 10 gigabit controllers, the 82599 (the X520
 //! cards, with SFP+ cages or a backplane), the X540 and X550, whose PHYs are
 //! copper, 10GBASE-T (their datasheets), and the X552 and X553 inside Xeon D
-//! and Atom C3000 processors ([`x550em`]).
+//! and Atom C3000 processors ([`x550em`]); and the E610, whose firmware runs
+//! the link ([`e610`]).
 //!
 //! Their registers are not the e1000's: the interrupts are the extended
 //! ones (EICR), queue 0 is at 0x1000 and 0x6000, the receiver and the
@@ -30,14 +31,17 @@
 //! times a second. FreeBSD's ix driver (BSD-3-Clause) was the reference for
 //! the sequences.
 
+mod aci;
 mod cage;
 mod cs4227;
+mod e610;
 mod hostif;
 mod i2c;
 mod iosf;
 mod mdio;
 mod module;
 mod nvm;
+mod seen;
 mod sfp;
 mod sync;
 mod wires;
@@ -53,11 +57,47 @@ use crate::{Card, Interrupt, Lane, Ops, Resources};
 
 use cage::Board;
 pub(crate) use cage::Cage;
+pub(crate) use e610::read_memory;
 use i2c::I2CCTL_82599;
 use sync::{PHY_SEMAPHORES, SEMAPHORES, SHARED_I2C_SEMAPHORE, Semaphores, X553_SEMAPHORES};
 use wires::Wires;
 pub(crate) use x550em::Copper;
 pub use x550em::Phy;
+
+/// What the kernel tends on a port, if anything.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Tended {
+    #[default]
+    Nothing,
+    /// The driver's own cage, on an 82599 or an X550EM.
+    Cage(Cage),
+    /// An X552's 10GBASE-T PHY.
+    Copper(Copper),
+    /// An E610's port, whose firmware is asked.
+    Watch(e610::Watch),
+}
+
+impl Tended {
+    /// The port's link, where the MAC's registers do not say it.
+    pub fn link(&self, regs: &Mmio) -> Option<Link> {
+        match self {
+            Tended::Watch(watch) => Some(watch.link()),
+            Tended::Copper(copper) => Some(copper.link(regs)),
+            Tended::Nothing | Tended::Cage(_) => None,
+        }
+    }
+}
+
+/// What an E610's port has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Port {
+    /// An SFP+ cage.
+    Cage,
+    /// A backplane, 10GBASE-T or SGMII.
+    Fixed,
+    /// 2.5GBASE-T.
+    Copper2500,
+}
 
 /// The registers, from the start of BAR 0.
 mod reg {
@@ -216,6 +256,8 @@ pub enum Mac {
     X552(Phy),
     /// The X553 (X550EM_a).
     X553(Phy),
+    /// The E610.
+    E610(Port),
 }
 
 impl Mac {
@@ -274,6 +316,11 @@ pub fn identify(device: u16) -> Option<(&'static str, Mac)> {
         0x15c8 => ("X553 10GBASE-T", Mac::X553(Phy::X557)),
         0x15ce => ("X553 SFP+", Mac::X553(Phy::Sfp)),
         0x15e4 | 0x15e5 => ("X553 1000BASE-T", Mac::X553(Phy::Firmware)),
+        0x57ae => ("E610 backplane", Mac::E610(Port::Fixed)),
+        0x57af => ("E610 SFP+", Mac::E610(Port::Cage)),
+        0x57b0 => ("E610 10GBASE-T", Mac::E610(Port::Fixed)),
+        0x57b1 => ("E610 2.5GBASE-T", Mac::E610(Port::Copper2500)),
+        0x57b2 => ("E610 SGMII", Mac::E610(Port::Fixed)),
         _ => return None,
     })
 }
@@ -289,7 +336,11 @@ pub fn start(
     fallback_mac: [u8; 6],
     Resources { alloc, delay, lanes: give }: Resources<'_>,
 ) -> Result<Card, Error> {
-    let end = if mac.x550em().is_some() { reg::END_X550EM } else { reg::END };
+    let end = match mac {
+        Mac::X552(_) | Mac::X553(_) => reg::END_X550EM,
+        Mac::E610(_) => aci::END,
+        _ => reg::END,
+    };
     if regs.len() < end {
         return Err(Error::Registers);
     }
@@ -365,13 +416,12 @@ fn finish(
     interrupt: Interrupt,
     delay: &mut dyn FnMut(u32),
 ) -> Result<Card, Error> {
-    let mut tended = x550em::Tended::default();
+    let mut tended = Tended::Nothing;
     set_link_up(&regs, mac, &mut tended, delay).inspect_err(|_| (mac.ops().halt)(&regs))?;
     unmask(&regs, interrupt);
     let mut card = Card::new(model, address, regs, rings, interrupt, mac.ops());
     card.filters = Some(&FILTERS);
-    card.cage = tended.cage;
-    card.copper = tended.copper;
+    card.tended = tended;
     card.unmask_room = LANES.unmask;
     Ok(card)
 }
@@ -408,15 +458,20 @@ fn receive_on(regs: &Mmio, mac: Mac, delay: &mut dyn FnMut(u32)) {
 fn set_link_up(
     regs: &Mmio,
     mac: Mac,
-    tended: &mut x550em::Tended,
+    tended: &mut Tended,
     mut delay: &mut dyn FnMut(u32),
 ) -> Result<(), Error> {
     if let Some(phy) = mac.x550em() {
         let x553 = matches!(mac, Mac::X553(_));
-        let port = x550em::Port { phy, x553, semaphores: mac.semaphores(), number: port(regs) };
+        let port = x550em::Wired { phy, x553, semaphores: mac.semaphores(), number: port(regs) };
         return x550em::setup(regs, &port, tended, &mut delay);
     }
-    let cage = (mac == Mac::I82599).then(|| {
+    if let Mac::E610(port) = mac {
+        *tended = Tended::Watch(e610::Watch::start(regs, port == Port::Cage, &mut delay)?);
+        return Ok(());
+    }
+    let mut full = false;
+    if mac == Mac::I82599 {
         let number = port(regs);
         let wires = Wires {
             pins: &I2CCTL_82599,
@@ -425,13 +480,14 @@ fn set_link_up(
             multiplexed: false,
         };
         let board = Board::I82599 { autoc: sfp::autoc(regs) };
-        Cage::new(regs, number, wires, board, &mut delay)
-    });
-    if mac.is_82599() && !cage.as_ref().is_some_and(Cage::is_full) {
+        let cage = Cage::new(regs, number, wires, board, &mut delay);
+        full = cage.is_full();
+        *tended = Tended::Cage(cage);
+    }
+    if mac.is_82599() && !full {
         // The link as the NVM set it up, negotiated again.
         shared::update(regs, reg::AUTOC, AUTOC_AN_RESTART, 0);
     }
-    tended.cage = cage;
     Ok(())
 }
 
@@ -493,20 +549,23 @@ static OPS: Ops = Ops {
     missed,
 };
 static OPS_SHARED_PHY: Ops = Ops { halt: halt_shared_phy, ..OPS };
-/// The X552's ports of 1 Gb/s and with an X557, whose link is the copper's.
+/// The X552's ports of 1 Gb/s.
 static OPS_X552_ONE: Ops = Ops { fastest: 1_000, ..OPS_SHARED_PHY };
-static OPS_X552_COPPER: Ops = Ops { link: x550em::copper_link, ..OPS_SHARED_PHY };
 static OPS_X553: Ops = Ops { halt: halt_x553, ..OPS };
 static OPS_X553_ONE: Ops = Ops { fastest: 1_000, ..OPS_X553 };
+/// The E610's lights are not LEDCTL's.
+static OPS_E610: Ops = Ops { ledctl: None, ..OPS_SHARED_PHY };
+static OPS_E610_2500: Ops = Ops { fastest: 2_500, ..OPS_E610 };
 
 impl Mac {
     fn ops(self) -> &'static Ops {
         match self {
             Mac::I82599 | Mac::I82599Kx4 => &OPS,
             Mac::X552(Phy::CopperOne) => &OPS_X552_ONE,
-            Mac::X552(Phy::X557) => &OPS_X552_COPPER,
             Mac::X553(Phy::KrOneGigabit | Phy::Sgmii | Phy::Firmware) => &OPS_X553_ONE,
             Mac::X553(_) => &OPS_X553,
+            Mac::E610(Port::Copper2500) => &OPS_E610_2500,
+            Mac::E610(_) => &OPS_E610,
             Mac::X540 | Mac::X550 | Mac::X552(_) => &OPS_SHARED_PHY,
         }
     }

@@ -5,7 +5,7 @@ ixgbe(4) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-ixgbe - Intel's 82599, X540, X550, X552 and X553 10 gigabit Ethernet
+ixgbe - Intel's 82599, X540, X550, X552, X553 and E610 Ethernet
 
 # DESCRIPTION
 
@@ -32,6 +32,15 @@ The X557 is left as its firmware starts it: the driver does not reset it,
 choose what it advertises or watch its temperature. The XFI and QSFP ports
 (8086:15b0, 15ca and 15cc) are not taken, as no known board has them. None
 of these ports has been tried on hardware yet.
+
+# E610
+
+The E610's firmware runs its PHY, its link and its module. The driver has
+it bring the link up with the settings of its NVM, then asks it once a
+second what the link is and which module is in, and reads the module's
+memory through it. So a change of the link is seen within about a second.
+The driver does not choose what a port advertises, and cannot blink the
+port's lights. It has not been tried on hardware yet.
 
 # SFP+ MODULES
 

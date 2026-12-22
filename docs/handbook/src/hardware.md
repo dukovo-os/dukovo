@@ -84,7 +84,7 @@ the exact chips.
 | Intel I225 and I226, 2.5 Gb/s | Works | igc(4) |
 | Intel 82599, X540 and X550, 10 Gb/s | Works | ixgbe(4) |
 | Intel X552 and X553 (Xeon D, Atom C3000), 10 Gb/s | Partly: not yet tried on hardware; no XFI or QSFP ports | ixgbe(4) |
-| Intel E610, 10 Gb/s | Planned, 1.0 | |
+| Intel E610, 2.5 and 10 Gb/s | Partly: not yet tried on hardware; no port lights | ixgbe(4) |
 | Realtek RTL8111, RTL8168, RTL8169 and RTL810x | Works | re(4) |
 | Realtek RTL8125, RTL8126 and RTL8127, 2.5, 5 and 10 Gb/s, and Killer E3000 and E5000 | Works | rge(4) |
 | Atheros AR813x, AR815x, AR816x and AR817x, Killer E2200, E2400 and E2500 | Works | alc(4) |
@@ -95,7 +95,7 @@ the exact chips.
 | Broadcom NetXtreme-E, 10 to 200 Gb/s | Planned, 1.0 | |
 | NVIDIA Mellanox ConnectX-4 Lx to ConnectX-7 | Planned, 1.0 | |
 | SFP+ modules, direct-attach cables and fiber ports on the Intel 82599 | Works | ixgbe(4) |
-| The same on the Intel X552 and X553 | Partly: not yet tried on hardware | ixgbe(4) |
+| The same on the Intel X552, X553 and E610 | Partly: not yet tried on hardware | ixgbe(4) |
 | SFP+ modules and fiber ports on other cards | Planned, 1.0 | |
 | Broadcom and QLogic 57800, 57810 and 57840, 1 and 10 Gb/s (many Dell 13th and 14th generation and HPE Gen8 and Gen9 servers) | Planned, 1.0 | |
 | Marvell FastLinQ 41000 and 45000 | Planned | |

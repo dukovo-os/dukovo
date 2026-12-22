@@ -14,8 +14,8 @@
 //!   descriptors.
 //! - [`igc`]: the I225 and I226, at up to 2.5 Gb/s, on igb's code with
 //!   the few registers that moved.
-//! - [`ixgbe`]: the 10 gigabit 82599, X540, X550, X552 and X553, with
-//!   registers of their own and igb's advanced descriptors.
+//! - [`ixgbe`]: the 10 gigabit 82599, X540, X550, X552, X553 and E610,
+//!   with registers of their own and igb's advanced descriptors.
 //! - [`pch`]: the Ethernet in Intel's chipsets, the 82579, the I217 and
 //!   I218, and the I219 from Sunrise Point to Nova Lake, a MAC in the
 //!   chipset with a PHY of its own beside it, which Intel's management
@@ -206,10 +206,8 @@ pub struct Card {
     /// Where its family keeps the addresses it takes besides its own: none
     /// on a chip in the chipset, whose management engine shares them.
     filters: Option<&'static shared::Filters>,
-    /// The cage for a module, on a 10 gigabit card that has one.
-    cage: Option<ixgbe::Cage>,
-    /// An X552's 10GBASE-T PHY, which is tended.
-    copper: Option<ixgbe::Copper>,
+    /// What its jack tends, on a 10 gigabit card.
+    tended: ixgbe::Tended,
     /// The register that unmasks the vector for room to send, on a card
     /// with lanes.
     unmask_room: usize,
@@ -252,8 +250,7 @@ impl Card {
             ops,
             pch: None,
             filters: None,
-            cage: None,
-            copper: None,
+            tended: ixgbe::Tended::default(),
             unmask_room: 0,
             errors: Errors::default(),
             stopped: false,
@@ -262,7 +259,7 @@ impl Card {
 
     /// The card's jack, if anything of it can be told or read.
     pub fn jack(&self) -> Option<Jack> {
-        Some(Jack::new(&self.regs, self.ops.ledctl?, self.cage, self.copper))
+        Jack::new(&self.regs, self.ops.ledctl, &self.tended)
     }
 }
 
@@ -272,7 +269,7 @@ impl Nic for Card {
     }
 
     fn link(&self) -> Link {
-        (self.ops.link)(&self.regs)
+        self.tended.link(&self.regs).unwrap_or_else(|| (self.ops.link)(&self.regs))
     }
 
     fn failed(&self) -> bool {

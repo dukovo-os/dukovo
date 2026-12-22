@@ -15,17 +15,17 @@
 //! Left out, as no board is known to have them: the X552's XFI (0x15b0) and
 //! the X553's QSFP (0x15ca, 0x15cc).
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use radix_hw::Mmio;
 use radix_nic::{Delay, Error, Link};
 
+use super::Tended;
 use super::cage::{Board, Cage};
 use super::cs4227;
 use super::hostif;
 use super::i2c::I2CCTL_X550;
 use super::iosf::Kr;
 use super::mdio::{self, Mdio};
+use super::seen::Seen;
 use super::sync::{PHY_SEMAPHORES, SHARED_I2C_SEMAPHORE, Semaphores};
 use super::wires::Wires;
 use super::{link, reg};
@@ -78,17 +78,6 @@ const STATUS: u16 = 1;
 const LINK_UP: u16 = 1 << 2;
 const NEGOTIATED: u16 = 0xc800;
 
-/// Whether an X552's copper has a link, for each port: the MAC's own link
-/// is to the X557, and stays up without a cable. There is one X552 in a
-/// machine, as it is part of the processor.
-static COPPER_UP: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
-
-/// The link of an X552 with an X557: the MAC's, while the copper has one.
-pub(super) fn copper_link(regs: &Mmio) -> Link {
-    let up = COPPER_UP[super::port(regs)].load(Ordering::Relaxed);
-    if up { link(regs) } else { Link::default() }
-}
-
 /// An X552's X557, watched for the speed of its copper.
 #[derive(Clone, Copy)]
 pub(crate) struct Copper {
@@ -98,9 +87,17 @@ pub(crate) struct Copper {
     follows: bool,
     /// Whether it runs at 10 Gb/s, once set.
     ten: Option<bool>,
+    /// Whether the copper has a link: the MAC's own link is to the X557,
+    /// and stays up without a cable.
+    up: Seen,
 }
 
 impl Copper {
+    /// The MAC's link, while the copper has one.
+    pub(crate) fn link(self, regs: &Mmio) -> Link {
+        if self.up.link().up { link(regs) } else { Link::default() }
+    }
+
     /// Looks at the copper's link and has the internal one follow.
     pub(crate) fn tend(&mut self, regs: &Mmio, delay: &mut Delay<'_>) {
         // The link's bit latches low: the second read says how it is now.
@@ -130,19 +127,12 @@ impl Copper {
         if !up {
             self.ten = None;
         }
-        COPPER_UP[self.phy.port].store(up, Ordering::Relaxed);
+        self.up.set(u32::from(up));
     }
 }
 
-/// What the kernel tends on a port, if anything.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Tended {
-    pub cage: Option<Cage>,
-    pub copper: Option<Copper>,
-}
-
 /// A port being set up.
-pub(super) struct Port {
+pub(super) struct Wired {
     pub phy: Phy,
     /// Whether it is an X553.
     pub x553: bool,
@@ -154,7 +144,7 @@ const UNREACHED: Error = Error::Timeout("setting up its PHY");
 
 /// Has the MDIO clock as fast as the port's PHY takes, which a reset
 /// forgets.
-fn set_mdio_speed(regs: &Mmio, port: &Port) {
+fn set_mdio_speed(regs: &Mmio, port: &Wired) {
     let fast = match (port.x553, port.phy) {
         (true, Phy::Firmware) => true,
         (true, Phy::Sgmii | Phy::X557 | Phy::Sfp) | (false, Phy::X557) => false,
@@ -169,7 +159,7 @@ fn set_mdio_speed(regs: &Mmio, port: &Port) {
 #[inline(never)]
 pub(super) fn setup(
     regs: &Mmio,
-    port: &Port,
+    port: &Wired,
     tended: &mut Tended,
     delay: &mut Delay<'_>,
 ) -> Result<(), Error> {
@@ -191,7 +181,7 @@ pub(super) fn setup(
     Ok(())
 }
 
-fn firmware_phy(regs: &Mmio, port: &Port, kr: Kr, delay: &mut Delay<'_>) -> Result<(), Error> {
+fn firmware_phy(regs: &Mmio, port: &Wired, kr: Kr, delay: &mut Delay<'_>) -> Result<(), Error> {
     kr.sgmii_negotiated(regs, delay).map_err(|_| UNREACHED)?;
     let mask = PHY_SEMAPHORES[port.number];
     if !hostif::negotiate(regs, port.semaphores, mask, port.number, delay) {
@@ -201,7 +191,7 @@ fn firmware_phy(regs: &Mmio, port: &Port, kr: Kr, delay: &mut Delay<'_>) -> Resu
 }
 
 /// The PHY on MDIO at the address the board is strapped with.
-fn strapped_phy(port: &Port, strapped: u32) -> Mdio {
+fn strapped_phy(port: &Wired, strapped: u32) -> Mdio {
     let address = if strapped & MDIO_ON != 0 { (strapped >> MDIO_ADDRESS_SHIFT) & 0x1f } else { 0 };
     Mdio {
         semaphores: port.semaphores,
@@ -214,7 +204,7 @@ fn strapped_phy(port: &Port, strapped: u32) -> Mdio {
 #[inline(never)]
 fn cage(
     regs: &Mmio,
-    port: &Port,
+    port: &Wired,
     kr: Kr,
     strapped: u32,
     tended: &mut Tended,
@@ -240,7 +230,7 @@ fn cage(
         let second = word.is_some_and(|word| word & SECOND_MAC != 0);
         Board::MdioRetimer { kr, phy: strapped_phy(port, strapped), second }
     };
-    tended.cage = Some(Cage::new(regs, port.number, wires, board, delay));
+    *tended = Tended::Cage(Cage::new(regs, port.number, wires, board, delay));
     Ok(())
 }
 
@@ -249,7 +239,7 @@ fn cage(
 #[inline(never)]
 fn x557(
     regs: &Mmio,
-    port: &Port,
+    port: &Wired,
     kr: Kr,
     strapped: u32,
     tended: &mut Tended,
@@ -280,8 +270,8 @@ fn x557(
     if port.x553 {
         return Ok(());
     }
-    let mut copper = Copper { phy, kr, follows, ten: None };
+    let mut copper = Copper { phy, kr, follows, ten: None, up: Seen::new() };
     copper.tend(regs, delay);
-    tended.copper = Some(copper);
+    *tended = Tended::Copper(copper);
     Ok(())
 }
