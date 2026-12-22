@@ -19,6 +19,10 @@ for faults, and say what the machine is and has
 
 *hardware show* [*--json*]
 
+*hardware processors* [*--json*]
+
+*hardware memory* [*--json*]
+
 *hardware sensors* [*--json*]
 
 *hardware devices* [*--json*]
@@ -119,6 +123,11 @@ with *elevate*(8) does; for anyone else those four are _null_. On a server whose
 ask (it is root's: run the command with *elevate*(8)), the document has a
 _bmc_ member that names it, and the text a line for it; on any other
 machine the member is left out. See *WHAT THE MACHINE IS*.
+
+*hardware processors* says each processor: see *PROCESSORS*. It needs no
+rights. *hardware memory* says each memory slot, its module and errors,
+and how the memory could be better spread: see *MEMORY MAP*. It needs an
+administrator.
 
 *hardware sensors* says what the machine's temperatures and fans read:
 each sensor of the hardware monitors, as *sensors*(1) reads it, each
@@ -356,6 +365,23 @@ person to look at them. Name one or more to check only those: *memory*,
 	but root: run the check with *elevate*. A machine with no
 	backlight has no such step.
 
+*bmc*
+	On a server with a BMC, what *metricsd*(8) last read of it: that it
+	answers (HW-201), that its event log has room (HW-202) and, run as
+	root, that no account keeps the factory password (HW-203).
+
+*power*
+	On a server with a BMC, each power supply (HW-211) and whether the
+	supplies cover each other (HW-212).
+
+*population*
+	On a machine with two processors or a checked board, how the memory
+	is spread (see *MEMORY MAP*). HW-191 is a warning; HW-192 and HW-193
+	are said on a line that passed.
+
+A check with no area named leaves out the battery where there is none,
+and the *bmc*, *power* and *population* lines where they do not apply.
+
 # OPTIONS
 
 *--full*
@@ -529,6 +555,40 @@ says them:
 ]
 ```
 
+# PROCESSORS
+
+Processors are numbered from 1 in the order of the kernel's package ids,
+as a server's case labels them. *hardware processors --json* prints
+_format_ 1 and the list _processors_: for each its _processor_ number and
+_package_ id, _model_, _cores_, _threads_, _base_mhz_, _max_mhz_, _mhz_
+(the mean speed of its CPUs now), _microcode_, _nodes_, _memory_bytes_,
+_celsius_ and _limit_celsius_, _rated_watts_, the _errors_ of the last 30
+days (_since_, _days_, _corrected_, _uncorrected_; _null_ until
+*metricsd*(8) has kept them) and _series_, the names of its history in
+*metrics*(1): _use_, _power_ and _temperature_. A member the machine does
+not say is _null_.
+
+# MEMORY MAP
+
+*hardware memory* reads the firmware's tables, so it needs *elevate*(8);
+for anyone else it says _only an administrator may read what the memory is
+made of_ and ends with status 1. With *--json* it prints _format_ 1, the
+totals, the _groups_ of slots by processor, each slot with its _module_
+and its _errors_ by day (_today_, _month_, _uncorrected_ and _days_, the
+corrected errors of 30 days, the oldest first), _limit_, the corrected
+errors in a day above which a module is worth replacing, and the
+_advice_.
+
+_layout_ is _board_ on a board whose slots were checked against the board
+itself, today the Dell PowerEdge R740: each slot then says its processor,
+channel and row. On any other machine it is _firmware_: the slots are
+listed as the firmware names them, by processor where every name says one.
+
+The advice, which *hardware check population* also gives: a processor with
+no memory while another has some (HW-191), and on a checked board, empty
+memory channels (HW-192) and processors or channels that hold different
+amounts (HW-193).
+
 # SENSORS
 
 *hardware sensors --json* prints one line of JSON. Where a member is not
@@ -596,7 +656,7 @@ and then the USB devices. Where the system does not say a member it is
 _null_.
 
 ```
-{"format":1,"devices":[{"group":"network","name":"Intel Corporation I211 Gigabit Network Connection","ids":"8086:1539","class":"Ethernet controller","system":["net0"],"driver":"radix-igb","driver_told":true,"state":"working","where":"PCI 0000:03:00.0","hidden":false}]}
+{"format":1,"devices":[{"group":"network","name":"Intel Corporation I211 Gigabit Network Connection","ids":"8086:1539","class":"Ethernet controller","system":["net0"],"driver":"radix-intel-net","driver_told":true,"state":"working","where":"PCI 0000:03:00.0","place":"Slot 3","node":0,"link":{"width":4,"generation":3,"most_width":4,"most_generation":3,"narrow":null},"firmware":null,"hidden":false}]}
 ```
 
 *group*
@@ -616,13 +676,10 @@ _null_.
 	only where the kernel's names leave no doubt.
 
 *driver*, *driver_told*
-	The driver that took it. The kernel does not list which driver uses a
-	PCI function; what can be told is told: a network card says its
-	driver, a SATA or NVMe controller's is the AHCI or the NVMe driver,
-	and a USB interface has a link to its driver or none. *driver_told*
-	is false where nothing is told, which is not the same as having
-	none: then _driver_ is _null_ and the text says *driver not told*.
-	With *driver_told* true and _driver_ _null_, none took it.
+	The driver that took it: for a PCI function the one its _driver_
+	link names (*radix-sysfs*(5)), such as _radix-ahci_ or
+	_radix-nvme_, and for a USB device the drivers of its interfaces.
+	_driver_ is _null_ where none took it; *driver_told* is true.
 
 *state*
 	*working* when its driver took it and it is in use, *no-link* for a
@@ -630,7 +687,27 @@ _null_.
 	no driver took, or _null_ where nothing is told.
 
 *where*
-	Where it is: _PCI 0000:03:00.0_ or _USB 1-3.2_.
+	Its address: _PCI 0000:03:00.0_ or _USB 1-3.2_.
+
+*place*
+	Where it sits, for a PCI function: the name of its slot, else the
+	firmware's name for it (_Integrated NIC 1_), else _On the board_ on a
+	machine that says where its slots are, else _null_.
+
+*node*
+	The NUMA node it is wired to, or _null_.
+
+*link*
+	Its PCIe link: *width* lanes and *generation* now, and *most_width*
+	and *most_generation*, the most it can do. *narrow* says in words why
+	it got less than it can, such as _The slot has 4 lanes; the card can
+	use 8._, and is _null_ otherwise. A card slows its link while it has
+	nothing to do, which is not told. _null_ for a bridge and a function
+	with no PCIe link.
+
+*firmware*
+	The version of the firmware of an NVMe disk or a RAID controller,
+	else _null_.
 
 *hidden*
 	True for bridges and hubs, which work and need nothing, so that the

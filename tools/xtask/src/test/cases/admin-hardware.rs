@@ -840,13 +840,13 @@ fn sensors_and_devices(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     if find(&|row| row["group"] == "usb" && from_vendor(row, "1b36:")).is_none() {
         return Err(format!("no USB controller of QEMU's among the devices: {devices}"));
     }
-    // The board's SATA controller is the AHCI driver's, whole class, and its
+    // The board's SATA controller is the AHCI driver's, and its
     // bridges work and need nothing, so they are hidden.
     let ahci = |row: &Value| {
-        row["group"] == "storage" && row["driver"] == "ahci" && row["driver_told"] == true
+        row["group"] == "storage" && row["driver"] == "radix-ahci" && row["driver_told"] == true
     };
     if find(&ahci).is_none() {
-        return Err(format!("no SATA controller driven by ahci among the devices: {devices}"));
+        return Err(format!("no SATA controller driven by radix-ahci among the devices: {devices}"));
     }
     if find(&|row| row["hidden"] == true && from_vendor(row, "8086:")).is_none() {
         return Err(format!("the board's host bridge is not among the hidden devices: {devices}"));
