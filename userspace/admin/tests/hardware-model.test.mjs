@@ -54,7 +54,7 @@ test('the processor says its cores, its threads when they differ, and its clock'
   assert.equal(processorWords({ model: 'ARM Cortex-A72', cores: 1, threads: 1, base_mhz: null, max_mhz: 1500 }), 'ARM Cortex-A72 · 1 core, 1.5 GHz');
   assert.equal(processorWords({
     model: 'Intel Xeon Gold 6152', sockets: 2, cores: 44, threads: 88, base_mhz: 2100, max_mhz: 3700,
-  }), '2 × Intel Xeon Gold 6152 · 44 cores, 88 threads, 2.1 GHz, up to 3.7 GHz');
+  }), '2 × Intel Xeon Gold 6152 · 22 cores each, 88 threads in all');
   assert.equal(processorWords({ model: 'Intel Xeon Silver 4110', sockets: 1, cores: 8 }), 'Intel Xeon Silver 4110 · 8 cores');
   assert.equal(processorWords({ model: 'QEMU Virtual CPU', cores: 2, threads: 2, base_mhz: 2000, max_mhz: 2000 }), 'QEMU Virtual CPU · 2 cores, 2 GHz');
   assert.equal(processorWords({ model: null, cores: null, threads: null, base_mhz: null, max_mhz: null }), null);

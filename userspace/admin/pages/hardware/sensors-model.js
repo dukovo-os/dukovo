@@ -218,3 +218,73 @@ export function noRecordWords(storage, raid = null) {
 
 /** The times, in seconds, of the system's changes in `update history`: each is a start that changed it. */
 export const startTimes = (history) => list(history?.changes).map((change) => Date.parse(change.time) / 1000).filter(Number.isFinite);
+
+// ---- a server's groups -------------------------------------------------------
+
+const PROCESSOR_CHIP = /^(coretemp|k10temp|zenpower)/;
+const GROUP_TITLES = Object.freeze([
+  ['odd', 'Not normal'], ['air', 'Inlet and exhaust'], ['processors', 'Processors'], ['memory', 'Memory'], ['supplies', 'Power supplies'], ['disks', 'Disks'], ['other', 'Other'],
+]);
+
+const processorChips = (answer) => [...new Set(list(answer?.sensors).filter((one) => one.kind === 'temp' && PROCESSOR_CHIP.test(one.chip ?? '')).map((one) => one.chip))].sort();
+
+/** Whether the temperatures are a server's, with a BMC or two or more processors, and so grouped. */
+export const isServer = (answer) => Boolean(answer?.bmc) || processorChips(answer).length > 1;
+
+const bmcGroup = (name) => {
+  if (/inlet|exhaust/i.test(name)) return 'air';
+  if (/cpu|processor/i.test(name)) return 'processors';
+  if (/dimm|memory/i.test(name)) return 'memory';
+  return /\bPS(U)? ?\d/i.test(name) ? 'supplies' : 'other';
+};
+
+/**
+ * The rows of `tempRows` for a server, grouped: `{groups: [{id, title,
+ * rows}], total, folded}`. Each row also says where it is read (`from`), and
+ * one that is only listed with all sensors, a core or a disk that is not the
+ * hottest, has `extra`. A row that is not normal is in the first group alone.
+ */
+export function serverGroups(answer, rows, unit) {
+  const chips = processorChips(answer);
+  const temps = list(answer?.sensors).filter((one) => one.kind === 'temp');
+  const about = new Map();
+  const keyOf = (one) => one.series ?? `${one.chip}/${one.label}`;
+  for (const sensor of temps) {
+    const processor = chips.indexOf(sensor.chip);
+    if (processor < 0) {
+      about.set(keyOf(sensor), { group: 'other', from: 'The kernel' });
+      continue;
+    }
+    const core = /^Core /.test(sensor.label ?? '');
+    const found = { group: 'processors', from: 'The kernel', extra: core };
+    if (!core) {
+      found.name = `Processor ${processor + 1}, ${/^Package/.test(sensor.label) ? 'package' : sensor.label}`;
+      const cores = temps.filter((one) => one.chip === sensor.chip && /^Core /.test(one.label ?? '') && Number.isFinite(one.value));
+      const hottest = cores.reduce((best, one) => (best === null || one.value > best.value ? one : best), null);
+      found.small = hottest && `Its hottest core: ${hottest.label.toLowerCase()}, ${degrees(hottest.value, unit)}`;
+    } else {
+      found.name = `Processor ${processor + 1}, ${sensor.label.toLowerCase()}`;
+    }
+    about.set(keyOf(sensor), found);
+  }
+  const disks = list(answer?.disks);
+  const hottest = disks.reduce((best, one) => (Number.isFinite(one.temperature_c) && (best === null || one.temperature_c > best.temperature_c) ? one : best), null) ?? disks[0];
+  for (const disk of disks) {
+    const shown = disk === hottest;
+    about.set(disk.series ?? `disk/${disk.disk}`, {
+      group: 'disks', from: 'The disk', extra: !shown, small: shown && disks.length > 1 ? `The hottest of ${disks.length}` : undefined,
+    });
+  }
+  for (const sensor of list(answer?.bmc?.temperatures)) about.set(sensor.series ?? `bmc/${sensor.name}`, { group: bmcGroup(sensor.name), from: 'The BMC' });
+  for (const zone of list(answer?.zones)) about.set(zone.series, { group: 'other', from: 'The kernel' });
+
+  const found = rows.map((row) => {
+    const more = about.get(row.key) ?? { group: 'other', from: 'The kernel' };
+    const odd = row.now.tone === 'warn' || row.now.tone === 'bad' || row.now.words === 'unavailable';
+    return {
+      ...row, name: more.name ?? row.name, small: more.small ?? (more.from === 'The BMC' ? undefined : row.small), from: more.from, extra: !odd && more.extra === true, group: odd ? 'odd' : more.group,
+    };
+  });
+  const groups = GROUP_TITLES.map(([id, title]) => ({ id, title, rows: found.filter((row) => row.group === id) })).filter((group) => group.rows.length > 0);
+  return { groups, total: found.length, folded: found.filter((row) => row.extra).length };
+}
