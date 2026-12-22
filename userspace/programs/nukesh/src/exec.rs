@@ -18,7 +18,7 @@ use crate::jobs::Proc;
 use crate::pattern::Pattern;
 use crate::redir::Scope;
 use crate::shell::{Flow, Frame, Res, Shell, temp_var};
-use crate::{show, sys, text, trap};
+use crate::{show, sys, text, trap, typed};
 
 /// How deep functions may call each other.
 pub const MAX_NESTING: usize = 2000;
@@ -1542,9 +1542,17 @@ impl Shell {
         if last && self.can_exec_directly() {
             self.exec_program(&path, fields, assigns, redirects);
         }
+        let hold = typed::hold(self, command, &path, fields);
         let pid = self.fork_child(0, false)?;
         if pid == 0 {
+            if let Some(hold) = hold {
+                hold.wait();
+            }
             self.exec_program(&path, fields, assigns, redirects);
+        }
+        if let Some(hold) = hold {
+            let traps = self.trap_command(libc::SIGPIPE as usize).is_some();
+            hold.tell(pid, self.ignores(libc::SIGPIPE), traps);
         }
         let text = command.map_or_else(|| fields.join(" "), show::simple_line);
         let id = self.add_job(pid, vec![Proc::new(pid, text.clone())], text, false);

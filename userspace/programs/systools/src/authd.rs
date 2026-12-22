@@ -469,6 +469,7 @@ macro_rules! audit {
 }
 
 // dukovo-check(8) reads blocking.toml(5) with the code authd does.
+mod ai_store;
 mod asks;
 pub(crate) mod blocking;
 pub(crate) mod console;
@@ -485,6 +486,8 @@ mod people;
 mod pictures;
 pub(crate) mod proofs;
 mod rescue_mode;
+mod run_notes;
+mod runs;
 mod screens;
 
 /// Whether the first sign-in since authd started was noted.
@@ -867,6 +870,9 @@ impl Authd {
             }
             Request::Elevate { password: Some(_), .. }
             | Request::Unlock { password: Some(_), .. }
+            | Request::Rules { password: Some(_), .. }
+            | Request::Asks { password: Some(_), .. }
+            | Request::AnswerAsk { password: Some(_), .. }
             | Request::KeyringUnlock { .. } => Some((util::user_name(peer.user), peer.source())),
             // A PC's tries are counted for its address, whatever smbd's
             // connection says, and an SSH client's for its own.
@@ -1003,10 +1009,23 @@ impl Authd {
                 Request::ScreenNewPassword { ticket, new } => {
                     self.screen_new_password(i, &files, ticket, new, peer, now)
                 }
-                Request::ScreenReady { number } => (self.screen_ready(&files, *number, peer), now),
+                Request::ScreenReady { number, terminal } => {
+                    (self.screen_ready(&files, *number, *terminal, peer), now)
+                }
                 Request::ScreenTerminal { number } => {
                     (self.screen_terminal(&files, *number, peer), now)
                 }
+                Request::ScreenApp { number, id, quiet } => {
+                    (self.screen_app(&files, *number, id, *quiet, peer), now)
+                }
+                Request::ScreenAiService { number } => {
+                    (self.screen_ai_service(i, &files, *number, peer), now)
+                }
+                Request::RunApp { id, display } => {
+                    (self.run_app(i, &files, id, display, peer), now)
+                }
+                Request::AppDesktop => (self.app_desktop(i, peer), now),
+                Request::AppAgain => (self.app_again(i, peer), now),
                 Request::ScreenUnlock { number, password } => {
                     self.screen_unlock(&files, *number, password, peer, now)
                 }
@@ -1165,7 +1184,13 @@ impl Authd {
                 }
                 Request::AskTime { minutes } => (managing::ask_time(&files, *minutes, peer), now),
                 Request::InstallCheck(check) => (managing::install_check(&files, check, peer), now),
-                Request::Asks => (managing::asks(&files, peer), now),
+                Request::Asks { password, ask } => {
+                    self.asks(&files, password.as_deref(), *ask, peer, now)
+                }
+                Request::AiActions { number } => (managing::ai_actions(*number, peer), now),
+                Request::AskAiActions { number, client } => {
+                    (managing::ask_ai_actions(&files, *number, client, peer), now)
+                }
                 Request::AnswerAsk { id, yes, password, ask } => {
                     self.answer_ask(&files, *id, *yes, password.as_deref(), *ask, peer, now)
                 }
@@ -1392,6 +1417,7 @@ impl Authd {
                 if let Request::Elevate { password, ask, .. }
                 | Request::Unlock { password, ask }
                 | Request::Rules { password, ask, .. }
+                | Request::Asks { password, ask }
                 | Request::AnswerAsk { password, ask, .. } = &mut request
                 {
                     *password = Some(typed.clone());
@@ -1722,6 +1748,7 @@ impl Authd {
             if self.screen_process_ended(process, ended) {
                 continue;
             }
+            run_notes::forget(Path::new(run_notes::FOLDER), u64::from(process.unsigned_abs()));
             self.console.shell_ended(process);
             self.console.follow_ended(process);
             if let Some(session) = self.sessions.remove(&process) {
@@ -1869,7 +1896,7 @@ impl Authd {
         // From a help screen whose owner allows it, with no password; its
         // command runs in the screen's domain, which the session's end
         // stops (ADR 0540).
-        let help_domain = match self.elevate_domain(peer) {
+        let help_domain = match self.help_domain(peer) {
             Ok(domain) => domain,
             Err(why) => return (Answer::Refused(why), now),
         };
@@ -3060,13 +3087,15 @@ impl Authd {
         pictures::forget(user.uid);
         console::removed(name);
         self.console.account_gone(name);
-        // Its own /tmp goes with it (ADR 0255); its sign-in records stay,
-        // root's to read.
-        let tmp = format!("{}/{}", signin::TMP, user.uid);
-        if let Err(err) = fs::remove_dir_all(&tmp)
-            && err.kind() != io::ErrorKind::NotFound
-        {
-            eprintln!("authd: cannot remove {tmp}: {}", util::strip_os_error(&err));
+        // Its own /tmp goes with it (ADR 0255), and its apps', and what it
+        // allowed AI clients; its sign-in records stay, root's to read.
+        for place in [signin::TMP, signin::APPS_TMP, ai_store::FOLDER] {
+            let folder = format!("{place}/{}", user.uid);
+            if let Err(err) = fs::remove_dir_all(&folder)
+                && err.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("authd: cannot remove {folder}: {}", util::strip_os_error(&err));
+            }
         }
         audit!(
             "removed the account {name} ({}), for process {} (user {}); {ended} of its processes \
@@ -4396,6 +4425,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     own_dir(console::clients::FOLDER, 0o700)?;
     // The screen sessions' sockets, each in a folder of root's (ADR 1120).
     own_dir(signin::SCREENS, 0o755)?;
+    // Which app each runner on a desktop is of (ADR 1098): authd is
+    // asked by those that run on from before it started again.
+    own_dir(run_notes::FOLDER, 0o700)?;
+    run_notes::prune(Path::new(run_notes::FOLDER), |process| match proc::process(process) {
+        Ok(found) => !found.zombie(),
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
+    });
     // The accounts' pictures, which sessiond(8) and the web console read:
     // made before they start, as a service's view goes without a folder of
     // /system/state that is not there yet.

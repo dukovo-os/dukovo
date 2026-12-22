@@ -31,10 +31,12 @@ in the middle of, and one that says nothing runs old code for weeks.
   waits while a window asks, and is over if the person cancels.
 - **The new version is started from outside the sandbox.** A bundle's
   sandbox holds the version it was made for, so the app ends with a status
-  of its own (`START_AGAIN`, in the `manifest` crate), and `bundle run`,
-  which waits for it, looks the bundle up again and starts what is
-  installed now, with the options it was given and without the files. It
-  does so only for an app that has the desktop.
+  of its own (`START_AGAIN`, in the `manifest` crate), and the `bundle`
+  that runs it looks the bundle up again and starts what is installed now,
+  with the options it was given and without the files. For a person's app
+  that is the runner authd started
+  ([1098](1098-authd-starts-every-app-and-every-terminal-of-a-session.md)).
+  It does so only for an app that has the desktop.
 - **The app hears of it too** (`SystemEvent::Updated`), for one that has a
   better moment to say so. Nothing restarts it. The event comes with the
   subscriptions to system events.

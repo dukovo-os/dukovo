@@ -35,18 +35,19 @@ and proposes with *propose*(command, label, key):
 
 *label*
 	What the person reads for the command, in the person's language, at
-	most 200 bytes.
+	most 200 bytes. Spaces at its ends are left out, and a character that
+	shows as nothing is written as its number.
 
 *key*
 	One chord, as an app writes a shortcut: modifiers joined by plus
 	signs, then a key's name or the character it types, at most 64
 	bytes: _Ctrl+Alt+Space_, _Super+Shift+S_.
 
-An empty command or label, an overlong text and one that is not UTF-8
-are the error *bad_text*, and a proposal for more than 32 commands is
-the error *too_many*; each ends the program's connection, as a protocol
-error does. A key that names no chord is not an error: it is answered
-*refused*.
+An empty command, a label that is empty or only spaces, an overlong
+text and one that is not UTF-8 are the error *bad_text*, and a
+proposal for more than 32 commands is the error *too_many*; each ends
+the program's connection, as a protocol error does. A key that names
+no chord is not an error: it is answered *refused*.
 
 The window server answers each proposal once, with one of these events,
 at once or when the person has chosen:
@@ -101,12 +102,22 @@ have a key keeps it while its program is connected and proposes it.
 # THE PERSON'S ANSWER
 
 A proposal that can be had and was never answered is put to the person
-on a card at the top of the screen, one at a time, drawn like the
-card of a picker. It names the app, the label and the key. *Allow*
+on a card of the window server's (*windowd*(1), *CARDS*), one at a time.
+It names the app, the label and the key. *Allow*
 keeps the key, *Change key* takes the next chord the person presses,
 and *Don't allow* keeps a refusal. A card nobody answers goes after a
 minute: the program is told *refused* with reason 4, and
-nothing is kept, so that it is asked again when it next proposes.
+nothing is kept, so that the person can be asked again.
+
+After a card that was refused or that nobody answered, the app has to wait
+for its next one: a minute, and twice as long each time in a row, up to an
+hour. What it proposes meanwhile, and what else it has waiting, is
+*refused* with reason 4 at once, and nothing is kept of it. A card that the
+app takes back while it shows, by proposing the command again, by
+*destroy* or by ending, counts as one nobody answered from the second in a
+row on. The wait is the bundle ID's, whichever of its programs proposes. It
+ends when the person allows a key of the app's, or the desktop is started
+again. A key the person already answered for is answered as ever.
 
 A key the person chose may be one that cannot be had, such as one that
 another app holds. The card then says why and asks for another.
@@ -125,6 +136,10 @@ locked or the consoles are in front. The key goes to the program that
 proposed it and to no window. While a key is down and the session
 locks, or another desktop comes in front, the program is sent
 *released*.
+
+In a screen session (*windowd*(1), *A SCREEN SESSION*) the key of an app
+that does not run starts the app. The program is sent *pressed* once it
+has proposed the command again, if it does within 30 seconds.
 
 A key that is held down does not repeat: a program is sent one
 *pressed*, and one *released* when the key or a modifier of it is let

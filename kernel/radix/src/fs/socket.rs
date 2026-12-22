@@ -69,9 +69,12 @@ use super::pipe::{self, Files, Pipe};
 use super::{Description, FileObject, FileRef};
 use crate::sched::{self, wait::WaitCount};
 use crate::user::Fifo;
+use crate::user::account::AccountRef;
 use crate::user::credentials::Credentials;
+use crate::user::posix::lineage::Lineage;
 use crate::user::posix::poll::{self, Polled};
 use crate::user::posix::signal::{Restart, interrupted};
+use crate::user::process::ProcessRef;
 
 pub mod checkpoint;
 mod datagram;
@@ -117,6 +120,9 @@ pub struct End {
     /// were when the connection was made: a restore sets them again as
     /// they were before the checkpoint (ADR 0957).
     peer: SpinLock<(Name, Peer)>,
+    /// The connecting process and its parents, for the accepted end of a
+    /// listener that asked to keep them (ADR 1097).
+    lineage: Option<KArc<Lineage>>,
 }
 
 /// The process at one end of a connection, as it was when the connection
@@ -292,6 +298,7 @@ impl End {
             shut_read: AtomicBool::new(false),
             shut_write: AtomicBool::new(false),
             peer: SpinLock::new(peer),
+            lineage: None,
         };
         Ok((end(&one, &other, first_peer), end(&other, &one, second_peer)))
     }
@@ -413,9 +420,11 @@ pub struct Listener {
     /// Whether the socket has gone.
     closed: AtomicBool,
     /// The socket's name, and its process, as they were when it began to
-    /// listen (a restore sets the process again).
+    /// listen (a restore sets the process again). Beside the process, what
+    /// the lineages of the processes that connect are charged to, once it
+    /// was asked to keep them (`keep_lineage`).
     name: Name,
-    process: SpinLock<Peer>,
+    process: SpinLock<(Peer, Option<AccountRef>)>,
     /// Its pollers.
     polled: Polled,
 }
@@ -825,6 +834,30 @@ impl Socket {
         }
     }
 
+    /// Has it keep the lineage of each process that connects to it from
+    /// now on, charged to `account` (radix-file(2)'s `keep_lineage`): the
+    /// last caller's, since a service manager that made the socket hands it
+    /// to the service that accepts there.
+    pub fn keep_lineage(&self, account: &AccountRef) -> Result<(), Status> {
+        if self.is_datagram() {
+            return Err(Kernel::NotSupported.status(0));
+        }
+        let listener = self.listener.get().ok_or(Kernel::InvalidArgument.status(0))?;
+        // The account before it may go with this, once the lock is let go.
+        let _before = listener.process.lock().1.replace(account.clone());
+        Ok(())
+    }
+
+    /// The lineage of the process that connected to the listener that
+    /// accepted it, if that kept them: not_connected if it has no
+    /// connection, invalid_argument for one that has none.
+    pub fn lineage(&self) -> Result<&Lineage, Status> {
+        if self.is_datagram() {
+            return Err(Kernel::InvalidArgument.status(0));
+        }
+        self.connected()?.lineage.as_deref().ok_or(Kernel::InvalidArgument.status(0))
+    }
+
     /// Its name, or with `peer` the name of the socket it is connected to.
     pub fn name(&self, peer: bool) -> Result<Name, Status> {
         if !peer {
@@ -1182,7 +1215,7 @@ pub fn listen(socket: &Socket, backlog: u32, process: Peer) -> Result<(), Status
         connecting: WaitCount::new(),
         closed: AtomicBool::new(false),
         name,
-        process: SpinLock::new(process),
+        process: SpinLock::new((process, None)),
         polled: Polled::new(),
     })
     .map_err(|_| Kernel::NoMemory.status(0))?;
@@ -1205,14 +1238,14 @@ pub fn listen(socket: &Socket, backlog: u32, process: Peer) -> Result<(), Status
 }
 
 /// Connects `socket` to the socket named `named`, a node of the tree
-/// (radix-directory(2)'s `connect_socket`), for the process `process`. A
+/// (radix-directory(2)'s `connect_socket`), for `process`. A
 /// stream socket connects to one that listens, waiting for room in its
 /// queue unless `non_blocking`; a datagram socket sends there from here
 /// on, and takes datagrams from there alone (`Datagram::connect`).
 pub fn connect(
     socket: &Socket,
     named: &NodeRef,
-    process: Peer,
+    process: &ProcessRef,
     non_blocking: bool,
 ) -> Result<(), Status> {
     if let Some(datagram) = &socket.datagram {
@@ -1246,8 +1279,8 @@ pub fn connect(
     connected
 }
 
-/// The end of a new connection from `socket`, named `name`, of the
-/// process `process`, to the socket listening at `named`: refused for a
+/// The end of a new connection from `socket`, named `name`, of
+/// `process`, to the socket listening at `named`: refused for a
 /// name whose socket does not listen, or has gone, and for any other
 /// file; wrong_type for a datagram socket's name, and for a socket of
 /// the other type of the two that connect, stream or sequenced packet, as
@@ -1258,7 +1291,7 @@ fn connect_to(
     socket: &Socket,
     named: &NodeRef,
     name: Name,
-    process: Peer,
+    process: &ProcessRef,
     non_blocking: bool,
 ) -> Result<End, Status> {
     let binding = Binding::of(named)?;
@@ -1266,9 +1299,11 @@ fn connect_to(
         return Err(Kernel::WrongType.status(0));
     }
     let listener = binding.listener.lock().clone().ok_or(Kernel::Refused.status(0))?;
-    let ours = (name, process);
-    let process_there = *listener.process.lock();
-    let (end, theirs) = End::pair(socket.records, (listener.name, process_there), ours)?;
+    let ours = (name, Peer::of(process));
+    let (process_there, payer) = listener.process.lock().clone();
+    let lineage = payer.map(|account| Lineage::of(process, &account)).transpose()?;
+    let (end, mut theirs) = End::pair(socket.records, (listener.name, process_there), ours)?;
+    theirs.lineage = lineage;
     // Once the other side is queued, it can be accepted and write to the
     // pipe this end reads.
     socket.state.lock().connecting = Some(end.rx.clone());

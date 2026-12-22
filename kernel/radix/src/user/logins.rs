@@ -18,6 +18,11 @@
 //! of a session, which it may not do by `kill` once they are no longer
 //! below it, as after authd started again.
 //!
+//! authd also starts an app for the program that asked for it, which it
+//! tells the kernel with `start_beside` (ADR 1098), as only that holder
+//! may: the app starts in the asker's process group and session, at its
+//! terminal, while the process tree says who started it.
+//!
 //! What reads it: `/processes/<n>/status`'s `login:` line, and a Unix
 //! socket's peer report (radix-file(2)'s `socket_peer`), by which the
 //! graphical session's services tell whether a client is in the session
@@ -26,6 +31,7 @@
 use radix_abi::errors::Kernel;
 use radix_abi::process::{
     JoinLoginArgs, LoginKind, NewLoginArgs, NewLoginResults, SignalLoginArgs, SignalLoginResults,
+    StartBesideArgs,
 };
 use radix_cap::{ObjectKind, Rights, SlotRef};
 
@@ -107,6 +113,25 @@ pub fn signal_login(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answe
     let count = posix::signal_login(&user.process, a.number, a.signal)?;
     let results = SignalLoginResults { count };
     answer(label, SignalLoginResults::WORDS, results.encode())
+}
+
+/// START_BESIDE: has a process the caller made, which has not run, start
+/// beside another, as a child that one forked would.
+#[inline(never)]
+pub fn start_beside(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = StartBesideArgs::decode(args)?;
+    names_logins(user, a.logins)?;
+    let process = process_in(user, a.process)?;
+    if a.pid == 0 {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    // One that starts meanwhile starts without it: only its maker, which
+    // is the caller, starts it.
+    if !process.not_started() {
+        return Err(error(Kernel::Busy));
+    }
+    process.posix.lock().beside = a.pid;
+    answer(label, 0, [0; 8])
 }
 
 /// Whether the caller's slot `slot` holds the domain `people` with the

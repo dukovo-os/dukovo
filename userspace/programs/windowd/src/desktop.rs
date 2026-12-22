@@ -28,6 +28,7 @@ use display::Holder;
 use display::abi::DisplayEvent;
 use display::loan::Asked;
 use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
+use display::screen_link::AiRule;
 use input::abi::{
     BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_N,
     KEY_RIGHTALT,
@@ -47,12 +48,14 @@ use smithay::reexports::wayland_server::{Display, Resource};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
 use touchpad::{Phase, Toward};
-use window_frame::Zoom;
+use window_frame::{Part, Zoom};
 use window_protocols::accessibility::Spot;
 
 use crate::access::Accessible;
 use crate::banners::Banners;
-use crate::clients::{Clients, Who};
+use crate::cards::Id;
+use crate::clients::{Clients, Serves, Who};
+use crate::consent::Status;
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::frame_clock;
@@ -81,6 +84,8 @@ use crate::shell::Shell;
 use crate::test_input;
 use crate::tinting;
 use crate::tips::{self, Help};
+#[cfg(test)]
+use crate::typed::Typed;
 use crate::windows::Under;
 use screen_colors::filter::{self, Filter};
 use screen_colors::tint;
@@ -120,6 +125,13 @@ enum Kept {
     /// A key the global shortcut card took, or an app's global
     /// shortcut, whose program was sent `pressed` (ADR 1087).
     Shortcut,
+    /// A key while the card has the keyboard, with Shift held or not (ADR
+    /// 1048).
+    Card { shift: bool },
+    /// A key with Ctrl, Alt or Super held while the card has the keyboard,
+    /// which is no chord of the desktop's: it was meant for a window, and
+    /// asks nothing.
+    BesideCard,
     /// Escape while a program drags, which ends the drag.
     Drag,
 }
@@ -139,6 +151,15 @@ struct Looked {
     caret: Option<Thing>,
     /// What the screen reader reads.
     reader: Option<Thing>,
+}
+
+/// What a card took the keyboard from.
+#[derive(Debug)]
+struct KeysFrom {
+    /// The window the person worked in.
+    window: Option<Window>,
+    /// Whether a panel of the window manager's had the keys.
+    panel: bool,
 }
 
 /// A time of the monotonic clock as the protocols carry it: in
@@ -197,8 +218,15 @@ where
     /// is locked, in which it does not.
     help: Option<Help>,
     locked: bool,
-    /// The buttons whose press was on a banner: their release reaches
-    /// nothing either.
+    /// What had the keys as the person sent them to the card, while the
+    /// card has them.
+    keys_from: Option<KeysFrom>,
+    /// The mark of the AI clients that act, while one does.
+    status: Option<Status>,
+    /// The card that showed when the desktop last settled.
+    looked_card: Option<Id>,
+    /// The buttons whose press was on a banner or on that mark: their
+    /// release reaches nothing either.
     on_banner: Vec<u16>,
     /// What chords asked for, in their order, until `main` takes them.
     asked: Vec<Chord>,
@@ -364,6 +392,9 @@ where
             held: Vec::new(),
             banners: Banners::default(),
             help: None,
+            keys_from: None,
+            status: None,
+            looked_card: None,
             locked: false,
             on_banner: Vec::new(),
             asked: Vec::new(),
@@ -411,7 +442,9 @@ where
     pub fn set(&mut self, settings: &Settings) -> Result<(), Failed> {
         self.curve.set_speed(settings.pointer_speed);
         self.stick_curve.set_speed(settings.pads.stick.speed);
-        self.manager.double_click_ns = u64::from(settings.double_click_ms) * 1_000_000;
+        let double_click_ns = u64::from(settings.double_click_ms) * 1_000_000;
+        self.manager.double_click_ns = double_click_ns;
+        self.shell.cards.set_double_click(double_click_ns);
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             // The ranges a setting is held to fit both.
             let (rate, delay) = (settings.repeat_rate as i32, settings.repeat_delay_ms as i32);
@@ -489,9 +522,10 @@ where
             return;
         }
         self.banners.dress_in(&dress);
-        self.shell.shortcuts.dress_in(&dress);
+        self.shell.cards.dress_in(&dress);
         self.shell.appearance.dressed(&dress);
         self.help = None;
+        self.status = None;
         self.shell.windows.dress_in(dress);
         // The programs that draw in a title bar hear its new tone.
         self.shell.settle_bars();
@@ -513,6 +547,7 @@ where
     /// banner shows, those that came wait until the unlock.
     pub fn lock(&mut self, locked: bool, now_ns: u64) {
         self.shell.sessions.set_locked(locked);
+        self.shell.consents.set_locked(locked);
         self.locked = locked;
         if !locked {
             self.color();
@@ -568,6 +603,9 @@ where
     /// Whether a sessiond is there to confirm the person on.
     pub fn sessiond_is_there(&mut self, linked: bool) {
         self.shell.sessions.set_linked(linked);
+        if !linked {
+            self.shell.consents.unlinked();
+        }
     }
 
     /// sessiond answered the request to confirm the person that
@@ -646,6 +684,8 @@ where
         self.put_pointer();
         let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
         self.banners.on(&dress, screen);
+        let (windows, cards) = (&self.shell.windows, &mut self.shell.cards);
+        cards.screens(&dress, |at| windows.on_at(at));
         Ok(())
     }
 
@@ -671,10 +711,21 @@ where
         self.shell.windows.on_at(self.shell.pointer_at())
     }
 
-    /// What is under the place `at` of the desktop: nothing where a
-    /// banner is, which is over the windows and is none itself.
+    /// What is under the place `at` of the desktop: nothing where a card, a
+    /// banner or the mark of the AI clients is, which are over the windows
+    /// and are none themselves.
     fn under_at(&self, at: Point<f64, Logical>) -> Under {
-        if self.banners.holds(at) { Under::Nothing } else { self.shell.windows.under(at) }
+        let marked = self.status.as_ref().is_some_and(|status| status.holds(at));
+        let covered = marked || self.shell.cards.holds(at) || self.banners.holds(at);
+        if covered { Under::Nothing } else { self.shell.windows.under(at) }
+    }
+
+    /// Whether `at` is on the mark of an AI client on a title bar, where a
+    /// press is windowd's and no program's. A panel over it takes the
+    /// press itself.
+    fn on_title_mark(&self, at: Point<f64, Logical>) -> bool {
+        let under = || matches!(self.under_at(at), Under::Part { part: Part::Mark, .. });
+        !self.locked && !self.manager.takes_pointer() && under()
     }
 
     /// The notification `notice` came at `now_ns`: it shows as a
@@ -813,7 +864,24 @@ where
             Aid::Notices { close: false } => self.shell.reader.key(KEY_N, false),
             Aid::Notices { close: true } => self.close_notices(now_ns),
             Aid::Touchpads => self.pads_turned = true,
+            Aid::Card => {
+                let dress = self.shell.windows.dress().clone();
+                if self.shell.cards.take_keyboard(&dress) {
+                    let window = self.shell.active().cloned();
+                    self.keys_from = Some(KeysFrom { window, panel: self.manager.takes_keys() });
+                    self.shell.changed.windows = true;
+                } else if !self.locked {
+                    self.list_clients();
+                }
+            }
         }
+    }
+
+    /// Shows the list of what AI clients do now, or puts it away.
+    fn list_clients(&mut self) {
+        self.shell.end_popups(None);
+        let (mark, at) = (self.status.as_ref().map(Status::area), self.shell.pointer_at());
+        self.manager.clients(&mut self.shell, mark, at);
     }
 
     /// Whether the touchpads' key was pressed since this was last
@@ -1059,6 +1127,7 @@ where
         if let Some(pointer) = self.shell.seat.get_pointer() {
             pointer.set_location(middle.to_f64());
         }
+        self.shell.cards.put_pointer(self.shell.windows.dress(), middle.to_f64());
         self.screens.point(middle.to_f64());
     }
 
@@ -1071,14 +1140,19 @@ where
         self.clients.take_in(&self.display, stream, who)
     }
 
-    /// Takes in the desktop's screen reader, which windowd started as
-    /// `who` with the other end of `stream`.
+    /// Takes in a program of the desktop's own, which windowd started as
+    /// `who` with the other end of `stream`, for what it `serves` as.
     ///
     /// # Errors
     ///
     /// As [`Clients::take_in`].
-    pub fn take_in_reader(&mut self, stream: UnixStream, who: Who) -> io::Result<()> {
-        self.clients.take_in_reader(&self.display, stream, who)
+    pub fn take_in_started(
+        &mut self,
+        stream: UnixStream,
+        who: Who,
+        serves: Serves,
+    ) -> io::Result<()> {
+        self.clients.take_in_started(&self.display, stream, who, serves)
     }
 
     /// What the screen reader asked to have said, and the text screen
@@ -1122,18 +1196,23 @@ where
             }
         }
         self.manager.check(&mut self.shell);
-        self.settle_shortcuts();
+        self.settle_cards();
+        self.settle_acting();
         #[cfg(feature = "test-input")]
         test_input::settle(&mut self.shell);
         let (listens, views) = (self.shell.reader.listens(), self.screens.views());
         if listens || views {
-            let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows);
+            let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows)
+                .with_clients(&self.shell.consents, self.status.as_ref())
+                .with_card(self.shell.cards.reads());
             if listens {
                 // The screen reader hears what the desktop is like now.
                 reader::settle(&mut self.shell, self.screens.front(), &own);
             }
             if views {
                 self.show_spots(&own);
+                // The corner mark stays in the corner of what shows.
+                self.settle_status();
             }
         }
         if !listens {
@@ -1210,7 +1289,7 @@ where
             crate::panel::Row::Line { words, key, .. } => {
                 Some((words.clone(), (*key).to_owned(), area))
             }
-            crate::panel::Row::Gap => None,
+            _ => None,
         });
         Some(rows.collect())
     }
@@ -1249,7 +1328,8 @@ where
     /// if its window is the one the person works in and the window
     /// manager has no hold of the pointer. A lock that ended leaves the
     /// pointer where its program said it would have it, if that is on
-    /// the surface still.
+    /// the surface still and nothing of the desktop's own covers it: no
+    /// program puts the pointer on a card, a banner or a mark.
     fn constrain(&mut self) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let now = match &self.under {
@@ -1277,11 +1357,11 @@ where
         let Kind::Locked { hint: Some(hint) } = before.kind else { return };
         let to = before.at + hint;
         let on_it = matches!(
-            self.shell.windows.under(to),
+            self.under_at(to),
             Under::Surface { surface, .. } if surface == before.surface
         );
         if on_it && !self.manager.takes_pointer() {
-            self.point(monotonic_ns(), to);
+            self.put(monotonic_ns(), to);
         }
     }
 
@@ -1303,6 +1383,8 @@ where
             let dress = self.shell.windows.dress().clone();
             let screen = self.shell.windows.on_at(self.banners.screen_at().to_f64());
             self.banners.on(&dress, screen);
+            let (windows, cards) = (&self.shell.windows, &mut self.shell.cards);
+            cards.screens(&dress, |at| windows.on_at(at));
         }
         let mut changed = self.shell.windows.redraw(active.as_ref(), hot, pressed);
         let own = match self.shell.clipboard.drag_shape() {
@@ -1379,6 +1461,7 @@ where
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = self.screens.within(pointer.current_location());
         pointer.set_location(at);
+        self.shell.cards.put_pointer(self.shell.windows.dress(), at);
         self.screens.point(at);
         self.shell.changed.windows = true;
     }
@@ -1394,8 +1477,121 @@ where
     /// been held for their delay (ADR 0889).
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
         for (code, pressed) in self.aids.waits((code, pressed), self.at(time_ns)) {
-            self.counted(time_ns, code, pressed);
+            self.of_a_device(time_ns, code, pressed);
         }
+    }
+
+    /// A key of a device counts at `time_ns`: the one way a key is
+    /// known to be the person's own ([`crate::typed`]).
+    fn of_a_device(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.shell.typed.device_key(pressed.then_some(code));
+        self.counted(time_ns, code, pressed);
+        self.shell.typed.device_key(None);
+    }
+
+    /// The mark of the AI clients that act, while it shows.
+    #[cfg(test)]
+    pub fn status(&self) -> Option<&Status> {
+        self.status.as_ref()
+    }
+
+    /// Where each title bar that shows the mark of an AI client has it on
+    /// the desktop.
+    #[cfg(test)]
+    pub fn title_marks(&self) -> Vec<Rectangle<i32, Logical>> {
+        let windows = self.shell.windows.by_use().into_iter();
+        let marks = windows.filter_map(|framed| Some((framed.at(), framed.mark()?)));
+        marks
+            .map(|(at, mark)| {
+                let at = at + Point::from((mark.x, mark.y));
+                Rectangle::new(at, (mark.w, mark.h).into())
+            })
+            .collect()
+    }
+
+    /// Each window's own surface.
+    #[cfg(test)]
+    pub fn surfaces(&self) -> Vec<WlSurface> {
+        let windows = self.shell.windows.by_use().into_iter();
+        windows.filter_map(|framed| Some(framed.window.toplevel()?.wl_surface().clone())).collect()
+    }
+
+    /// The part of a screen the magnifier shows over all of it, if it does.
+    #[cfg(test)]
+    pub fn viewed(&self) -> Option<Rectangle<i32, Logical>> {
+        self.screens.viewed().map(|(_, part)| part)
+    }
+
+    /// Each window's own surface, by its number, and the AI client that acts
+    /// in it.
+    #[cfg(test)]
+    pub fn windows_acting(&self) -> Vec<(u32, Option<(String, usize)>)> {
+        let windows = self.shell.windows.by_use().into_iter();
+        windows
+            .filter_map(|framed| {
+                let surface = framed.window.toplevel()?.wl_surface().id().protocol_id();
+                let acting = framed.acting().map(|(name, more)| (name.to_owned(), more));
+                Some((surface, acting))
+            })
+            .collect()
+    }
+
+    /// The lines of the list of what AI clients do now, while it shows, and
+    /// where each lies on the desktop.
+    #[cfg(test)]
+    pub fn clients_listed(&self) -> Vec<(String, Option<Rectangle<i32, Logical>>)> {
+        use crate::panel::Row;
+        let Some(crate::manager::Showing::Clients(panel)) = self.manager.showing() else {
+            return Vec::new();
+        };
+        let words = |row: &Row| match row {
+            Row::Line { words, .. } | Row::Says(words) => Some(words.clone()),
+            Row::Client { name, doing } => Some(format!("{name}: {doing}")),
+            Row::Gap => None,
+        };
+        panel.rows().filter_map(|(row, area)| Some((words(row)?, area))).collect()
+    }
+
+    /// The cards the person is asked with.
+    #[cfg(test)]
+    pub fn cards(&self) -> &crate::cards::Cards {
+        &self.shell.cards
+    }
+
+    /// The word of the lines the person typed.
+    #[cfg(test)]
+    pub fn typed_keys(&mut self) -> &mut Typed {
+        &mut self.shell.typed
+    }
+
+    /// The desktop is of the login session `login`, 0 for none.
+    pub fn set_login(&mut self, login: u64) {
+        self.shell.consents.set_login(login);
+    }
+
+    /// The system started a terminal of the session as the process
+    /// `process`.
+    pub fn terminal_started(&mut self, process: u64) {
+        self.shell.typed.add_terminal(process);
+        self.shell.consents.terminal(process);
+    }
+
+    /// sessiond answered the start windowd numbered `serial`: the process
+    /// of the app's runner, or why there is none.
+    pub fn app_started(&mut self, serial: u32, started: Result<u64, &str>) {
+        if self.shell.consents.started(serial, started) {
+            return;
+        }
+        if let Err(why) = started {
+            eprintln!("desktop: an app was not started for its shortcut: {why}");
+            self.shell.shortcuts.not_started(serial);
+        }
+    }
+
+    /// sessiond answered the question windowd numbered `serial`: what the
+    /// account's managers allow AI clients.
+    pub fn ai_rule(&mut self, serial: u32, rule: AiRule) {
+        self.shell.consents.rule(serial, rule);
     }
 
     /// A key that counts went down or up at `time_ns`. While a screen
@@ -1561,6 +1757,7 @@ where
             return;
         }
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        self.settle_card_keys();
         if pressed {
             self.manager.hush(&mut self.shell);
         }
@@ -1600,7 +1797,7 @@ where
                     Kept::Aid(aid)
                 } else if keys::turns_mouse_keys(held, code, left_shift) {
                     Kept::Aid(Aid::MouseKeys)
-                } else if shell.shortcuts.takes_keys() && shell.shortcuts.key(&dress, held, code) {
+                } else if shell.shortcuts.key(&dress, &mut shell.cards, held, code) {
                     // The card asks for the key the person wants: it is
                     // no program's.
                     Kept::Shortcut
@@ -1608,6 +1805,16 @@ where
                     Kept::Drag
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
+                } else if shell.cards.takes_keys() {
+                    // Never a key of the card's: Alt+Tab goes to a window,
+                    // and Ctrl+Enter was meant for one.
+                    if !(held.ctrl || held.alt || held.logo || held.iso_level3_shift) {
+                        Kept::Card { shift: held.shift }
+                    } else if let Some(ask) = keys::ask(held, code).filter(|_| !takes || offers) {
+                        Kept::Ask(ask)
+                    } else {
+                        Kept::BesideCard
+                    }
                 } else if takes && !(offers && keys::ask(held, code).is_some()) {
                     Kept::Key { ctrl: held.ctrl, shift: held.shift }
                 } else if let Some(ask) = keys::ask(held, code) {
@@ -1642,6 +1849,8 @@ where
                 self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
                 if pressed {
                     self.pressed_for(keyboard.current_focus().as_ref());
+                    let (held, focus) = (down.contains(&xkb), keyboard.current_focus());
+                    self.shell.typed.pressed(code, held, focus.as_ref(), serial.into());
                 }
                 self.sent_input(keyboard.current_focus().as_ref(), serial.into(), pressed);
                 let (shell, time) = (&mut self.shell, ms(time_ns));
@@ -1661,8 +1870,12 @@ where
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
             None if tapped => self.ask(Ask::List, at),
             Some(Kept::Shortcut) => self.shell.changed.windows = true,
+            Some(Kept::Card { shift }) => {
+                self.shell.cards.key(&dress, time_ns, code, shift);
+                self.shell.changed.windows = true;
+            }
             Some(Kept::Drag) => self.shell.end_drag(),
-            Some(Kept::Secure) | None => {}
+            Some(Kept::Secure | Kept::BesideCard) | None => {}
         }
         if !keyboard.modifier_state().alt {
             self.manager.alt_let_go(&mut self.shell);
@@ -1671,20 +1884,94 @@ where
         self.settle();
     }
 
-    /// Has the global shortcuts fire only while the session is unlocked
-    /// and in front, shows the next card they ask, and keeps what the
-    /// person chose on one.
-    fn settle_shortcuts(&mut self) {
+    /// Takes the keyboard off the card once the person works elsewhere:
+    /// another window has it than when they sent it to the card, or a panel
+    /// of the window manager's opened.
+    fn settle_card_keys(&mut self) {
+        let from = self.keys_from.take().filter(|_| self.shell.cards.takes_keys());
+        let Some(from) = from else { return };
+        let panel = self.manager.takes_keys();
+        if self.shell.active() == from.window.as_ref() && (from.panel || !panel) {
+            self.keys_from = Some(KeysFrom { panel, ..from });
+            return;
+        }
+        let dress = self.shell.windows.dress().clone();
+        self.shell.changed.windows |= self.shell.cards.give_keyboard_back(&dress);
+    }
+
+    /// Has the cards ask what waits for the person, and hands each answer
+    /// to whoever asked. No card shows and no global shortcut fires while
+    /// the session is locked or not in front.
+    fn settle_cards(&mut self) {
+        self.settle_card_keys();
         let (locked, front) = (self.locked, self.screens.front());
         let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
-        let shortcuts = &mut self.shell.shortcuts;
+        let now_ns = monotonic_ns();
+        let Shell { cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
         shortcuts.set_session(locked, front);
-        let before = shortcuts.area();
-        shortcuts.settle(monotonic_ns(), &dress, on);
-        let changed = shortcuts.area() != before;
-        let chose = shortcuts.take_chose();
-        self.chose.extend(chose);
-        self.shell.changed.windows |= changed;
+        cards.set_away(locked || !front);
+        let mut told = cards.take_told();
+        // An answer can have the next card asked for, which shows before
+        // the others that wait.
+        loop {
+            for (id, told) in told {
+                if !shortcuts.told(now_ns, &dress, cards, id, told) {
+                    consents.told(sessions, now_ns, id, told);
+                }
+            }
+            shortcuts.settle(now_ns, &dress, cards);
+            changed.windows |= cards.settle(now_ns, &dress, on, self.banners.areas());
+            told = cards.take_told();
+            if told.is_empty() {
+                break;
+            }
+        }
+        self.chose.extend(shortcuts.take_chose());
+        shortcuts.start_apps(|app| sessions.start_app(app, false));
+        self.show_new_card();
+    }
+
+    /// Brings a card into the magnifier's view once, as it appears: it
+    /// takes no keys, and nothing else would take the view to it.
+    fn show_new_card(&mut self) {
+        let card = self.shell.cards.on_screen();
+        let id = card.map(|(id, _)| id);
+        if std::mem::replace(&mut self.looked_card, id) != id
+            && let Some((_, area)) = card
+        {
+            self.screens.look_at(area);
+        }
+    }
+
+    /// Has each window an AI client acts in say so on its title bar, and the
+    /// mark in the corner of the first screen say who acts (ADR 1049). On a
+    /// locked session the mark does not show.
+    fn settle_acting(&mut self) {
+        let Shell { windows, consents, changed, .. } = &mut self.shell;
+        consents.acting.settle(monotonic_ns());
+        changed.windows |= windows.mark_acting(|surfaces| consents.acting.in_window(surfaces));
+        self.settle_status();
+    }
+
+    /// Has the mark in the corner of the first screen say who acts, or in
+    /// the corner of the part of it the magnifier shows.
+    fn settle_status(&mut self) {
+        let Shell { windows, consents, changed, .. } = &mut self.shell;
+        let screen = self.screens.first().filter(|_| !self.locked);
+        let Some((who, screen)) = consents.status().zip(screen) else {
+            changed.windows |= self.status.take().is_some();
+            return;
+        };
+        // The banners' corner is the banners'.
+        let left = self.banners.take_bottom_right();
+        let mut on = windows.on_at(screen.loc.to_f64());
+        if let Some((_, seen)) = self.screens.viewed().filter(|(of, _)| *of == screen) {
+            on.0 = seen;
+        }
+        if self.status.as_ref().is_none_or(|status| !status.is_for(&who, left, on)) {
+            self.status = Some(Status::new(windows.dress(), who, left, on));
+            changed.windows = true;
+        }
     }
 
     /// A key or a button of a real device went down, and is given to
@@ -1715,9 +2002,10 @@ where
 
     /// Whether a button's press at `at`, or its release, is a
     /// banner's, and so neither the window manager's nor a program's:
-    /// a press on a banner, which dismisses a notification, and the
-    /// release that follows it. A press while another button is held
-    /// belongs with that one.
+    /// a press on a banner, which dismisses a notification, or on the mark
+    /// of the AI clients, which opens their list, and the release that
+    /// follows it. A press while another button is held belongs with that
+    /// one.
     fn banner_takes(
         &mut self,
         time_ns: u64,
@@ -1729,8 +2017,13 @@ where
             let was = self.on_banner.iter().position(|other| *other == code);
             return was.map(|was| self.on_banner.swap_remove(was)).is_some();
         }
+        if !self.held.is_empty() {
+            return false;
+        }
         let dress = self.shell.windows.dress().clone();
-        if !self.held.is_empty() || !self.banners.pressed(&dress, at, time_ns) {
+        if self.status.as_ref().is_some_and(|status| status.holds(at)) || self.on_title_mark(at) {
+            self.list_clients();
+        } else if !self.banners.pressed(&dress, at, time_ns) {
             return false;
         }
         self.on_banner.push(code);
@@ -1749,10 +2042,14 @@ where
         self.super_alone = false;
         self.ctrl_tap.spoil();
         let dress = self.shell.windows.dress().clone();
+        let cards = &mut self.shell.cards;
         let card = if pressed {
-            self.shell.shortcuts.press(at, code)
+            // A press while another button is held belongs with that one,
+            // and one while a program holds the pointer is the program's.
+            let holds = matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. }));
+            cards.press(&dress, time_ns, code, self.held.is_empty() && !holds)
         } else {
-            self.shell.shortcuts.release(&dress, at, code)
+            cards.release(&dress, time_ns, code)
         };
         if card {
             // The card's press and release are no window's.
@@ -1836,11 +2133,12 @@ where
         self.steer(time_ns, at);
     }
 
-    /// Moves the pointer to `to`, or as near to it as the surface that
-    /// holds the pointer lets it go: nowhere, if the pointer is locked.
+    /// A device of the person's moves the pointer to `to`, or as near to it
+    /// as the surface that holds the pointer lets it go: nowhere, if the
+    /// pointer is locked.
     fn steer(&mut self, time_ns: u64, to: Point<f64, Logical>) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
-        let to = match &self.shell.held {
+        let nearest = match &self.shell.held {
             None => to,
             Some(Held { kind: Kind::Locked { .. }, .. }) => return,
             Some(Held { surface, at, kind: Kind::Confined }) => {
@@ -1858,19 +2156,24 @@ where
                 constraints::confined(pointer.current_location(), to, bounds, allowed)
             }
         };
-        self.point(time_ns, to);
+        if nearest == to {
+            // The person's own hand brings the pointer there. Where a
+            // program's confines do, it is put there.
+            let dress = self.shell.windows.dress().clone();
+            let at = self.screens.within(to);
+            self.shell.changed.windows |= self.shell.cards.point(&dress, at);
+        }
+        self.put(time_ns, nearest);
     }
 
-    /// Moves the pointer to the place on a screen nearest to `at`, and
+    /// Puts the pointer at the place on a screen nearest to `at`, and
     /// tells the window manager, then the program whose surface is
     /// under it.
-    fn point(&mut self, time_ns: u64, at: Point<f64, Logical>) {
+    fn put(&mut self, time_ns: u64, at: Point<f64, Logical>) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = self.screens.within(at);
         let dress = self.shell.windows.dress().clone();
-        if self.shell.shortcuts.point(&dress, at) {
-            self.shell.changed.windows = true;
-        }
+        self.shell.changed.windows |= self.shell.cards.put_pointer(&dress, at);
         self.manager.motion(&mut self.shell, at);
         self.manager.hint(&self.shell, time_ns);
         self.under = self.under_at(at);
@@ -1903,6 +2206,10 @@ where
             self.enlarge(vertical < 0);
             return self.settle();
         }
+        // Three rows of text for a notch, where the card has the wheel.
+        if self.own_scrolls(f64::from(-vertical) * 3.0 * NOTCH / 120.0) {
+            return;
+        }
         let mut frame = AxisFrame::new(ms(time_ns)).source(AxisSource::Wheel);
         // The protocol's vertical axis grows towards the person.
         for (axis, turned) in [(Axis::Vertical, -vertical), (Axis::Horizontal, horizontal)] {
@@ -1914,6 +2221,20 @@ where
         pointer.axis(&mut self.shell, frame);
         pointer.frame(&mut self.shell);
         self.settle();
+    }
+
+    /// Scrolls the card, or the list of AI clients, by `rows` of the
+    /// desktop, if the pointer is on it. Returns whether it is: no program
+    /// hears of it then.
+    fn own_scrolls(&mut self, rows: f64) -> bool {
+        let (dress, at) = (self.shell.windows.dress().clone(), self.shell.pointer_at());
+        if !self.shell.cards.scroll(&dress, rows) && !self.manager.scroll(&mut self.shell, at, rows)
+        {
+            return false;
+        }
+        self.shell.changed.windows = true;
+        self.settle();
+        true
     }
 
     /// A touchpad's finger moved the pointer `dx` logical pixels right
@@ -1943,6 +2264,9 @@ where
     /// notches are counted, which would have a program scroll in steps.
     pub fn scrolled(&mut self, time_ns: u64, source: AxisSource, dx: f64, dy: f64) {
         self.ctrl_tap.spoil();
+        if self.own_scrolls(dy) {
+            return;
+        }
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let mut frame = AxisFrame::new(ms(time_ns)).source(source);
         for (at, (axis, by)) in
@@ -2139,6 +2463,7 @@ where
         }
         self.kept.clear();
         self.on_banner.clear();
+        self.shell.cards.let_go();
         (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);
         // Nothing waits for slow keys or is held by sticky keys, and
         // mouse keys hold no key; the button they held goes up with
@@ -2188,12 +2513,14 @@ where
     /// were open under the window server before are awaited no more, a
     /// notification's time is over, or the list of windows has rested
     /// on a window long enough to hint it, or the hours of the screen
-    /// tint begin or end, on the monotonic clock, if any is due.
+    /// tint begin or end, or something of a card is due, or the mark of an
+    /// AI client goes, on the monotonic clock, if any is due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
             self.manager.due(),
-            self.shell.shortcuts.due(),
+            self.shell.cards.due(now_ns),
+            self.shell.consents.acting.due(),
             self.shell.places.due(now_ns),
             self.shell.places.awaited_until(),
             self.banners.due(),
@@ -2222,7 +2549,7 @@ where
     pub fn draw(&mut self, now_ns: u64) -> Result<(), Failed> {
         // The keys that have been held for slow keys' delay count now.
         for (code, pressed) in self.aids.waited(self.at(now_ns)) {
-            self.counted(now_ns, code, pressed);
+            self.of_a_device(now_ns, code, pressed);
         }
         self.mouse_keys_step(now_ns);
         if self.tint_due.is_some_and(|due| due <= now_ns) {
@@ -2245,6 +2572,10 @@ where
         let dress = self.shell.windows.dress().clone();
         if self.banners.passed(&dress, now_ns) {
             self.shell.changed.windows = true;
+            self.settle();
+        }
+        let (card, mark) = (self.shell.cards.due(now_ns), self.shell.consents.acting.due());
+        if card.into_iter().chain(mark).any(|due| due <= now_ns) {
             self.settle();
         }
         if self.level.as_ref().is_some_and(|level| level.until() <= now_ns) {
@@ -2284,7 +2615,9 @@ where
         let marked = self.shell.reader.mark(&self.shell.windows).filter(|_| self.marks);
         let scene = Scene {
             windows: &self.shell.windows,
-            over: self.shell.shortcuts.over().or_else(|| self.manager.over()),
+            card: self.shell.cards.over(),
+            acting: self.status.as_ref().map(Status::over),
+            over: self.manager.over(),
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
@@ -2294,6 +2627,10 @@ where
         };
         let drawn = glazed.map_err(Failed::from).and_then(|_| {
             self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns)
+        });
+        let card = self.shell.cards.area();
+        let card_drawn = card.is_some_and(|area| {
+            self.screens.is_drawn((area.loc + area.size.downscale(2).to_point()).to_f64())
         });
         if fades || locating {
             self.screens.stale();
@@ -2306,6 +2643,9 @@ where
             }
             drawn => {
                 self.spoiled = 0;
+                if drawn.is_ok() && card_drawn {
+                    self.shell.cards.drawn(now_ns);
+                }
                 drawn
             }
         }

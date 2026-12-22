@@ -43,6 +43,13 @@ It cuts a title to 120 characters
 and a body to 1000, shows a tab as a space and any other control
 character as *?*, and keeps no newline in a title.
 
+A request from root may also name, in *to*, the accounts by number that
+alone are shown the notification, besides root: *{"to":[1002,1000]}*.
+notifyd sends it to no one else, neither at once nor in a list, puts the
+reader's own number on it as its account, so that a desktop shows it, and
+does not tell a reader who else has it. *authd*(8) addresses so what tells
+that an account is managed (ADR 1110).
+
 A process may send 10 notifications in any 10 seconds; notifyd refuses
 more, and logs once that it does.
 

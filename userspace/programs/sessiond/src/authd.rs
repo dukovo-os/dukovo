@@ -21,7 +21,7 @@
 
 use std::io::{ErrorKind, Read};
 use std::net::Shutdown;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
@@ -74,6 +74,17 @@ pub enum For {
     AskTime(Number),
     /// A terminal for session `number`, as its person (Ctrl+Alt+T).
     Terminal(Number),
+    /// An app for session `number`, for its window server's request of
+    /// this number.
+    App(Number, u32),
+    /// What the service that answers AI clients needs in session `number`:
+    /// [`Authd::given`] has the descriptors.
+    AiService(Number),
+    /// What the managers of session `number`'s person allow AI clients,
+    /// for its window server's request of this number.
+    AiActions(Number, u32),
+    /// An ask for a manager's yes, from session `number`.
+    AskManager(Number),
     /// A session of the account of this name opened with no password, for
     /// root's `session start` on the connection `client`, or by itself at
     /// the boot when there is none.
@@ -107,8 +118,14 @@ struct Asking {
     stream: UnixStream,
     asked: For,
     answer: Vec<u8>,
+    /// The descriptors that came with the answer.
+    given: Vec<OwnedFd>,
     until: u64,
 }
+
+/// How many descriptors come with the answer to [`For::AiService`]: the
+/// service's folder and its connection to bundled.
+const GIVEN: usize = 2;
 
 /// A connection that stays open for authd's lines: the sessions'
 /// events, or the prompts.
@@ -151,6 +168,8 @@ impl Kept {
 pub struct Authd {
     socket: &'static Path,
     asking: Vec<Asking>,
+    /// The descriptors authd gave for these sessions' services.
+    given: Vec<(Number, Vec<OwnedFd>)>,
     events: Kept,
     prompts: Kept,
 }
@@ -162,7 +181,13 @@ impl Authd {
     }
 
     fn at(socket: &'static Path) -> Authd {
-        Authd { socket, asking: Vec::new(), events: Kept::new(), prompts: Kept::new() }
+        Authd {
+            socket,
+            asking: Vec::new(),
+            given: Vec::new(),
+            events: Kept::new(),
+            prompts: Kept::new(),
+        }
     }
 
     /// Asks `request` with `fds`, for `asked`, at `now`. A request that
@@ -178,7 +203,13 @@ impl Authd {
         match written {
             Ok(stream) => {
                 let until = now.saturating_add(ANSWER_WITHIN);
-                self.asking.push(Asking { stream, asked, answer: Vec::new(), until });
+                self.asking.push(Asking {
+                    stream,
+                    asked,
+                    answer: Vec::new(),
+                    given: Vec::new(),
+                    until,
+                });
             }
             Err(why) => {
                 eprintln!("sessiond: {why}");
@@ -186,7 +217,8 @@ impl Authd {
                 // every answer in one place.
                 let Ok((ours, _)) = UnixStream::pair() else { return };
                 let answer = Answer::Refused(why).encode().into_bytes();
-                self.asking.push(Asking { stream: ours, asked, answer, until: now });
+                let given = Vec::new();
+                self.asking.push(Asking { stream: ours, asked, answer, given, until: now });
             }
         }
     }
@@ -228,6 +260,9 @@ impl Authd {
             match read_answer(&mut self.asking[at], now) {
                 Some(answer) => {
                     let asking = self.asking.swap_remove(at);
+                    if let (For::AiService(number), Answer::Done(_)) = (&asking.asked, &answer) {
+                        self.given.push((*number, asking.given));
+                    }
                     heard.push(Heard::Answer(asking.asked, answer));
                 }
                 None => at += 1,
@@ -248,6 +283,14 @@ impl Authd {
             }
         }
         heard
+    }
+
+    /// The descriptors that came with authd's answer to [`For::AiService`]
+    /// of session `number`: the service's folder and its connection to
+    /// bundled, when both came. They are given once.
+    pub fn given(&mut self, number: Number) -> Option<[OwnedFd; GIVEN]> {
+        let at = self.given.iter().position(|(of, _)| *of == number)?;
+        self.given.remove(at).1.try_into().ok()
     }
 
     /// What came on the held connection of `kind` by `now`, which is made
@@ -324,7 +367,8 @@ fn read_answer(asking: &mut Asking, now: u64) -> Option<Answer> {
         if asking.answer.contains(&b'\n') {
             break;
         }
-        match (&asking.stream).read(&mut bytes) {
+        let keep = if matches!(asking.asked, For::AiService(_)) { GIVEN } else { 0 };
+        match net::receive_with_fds(&asking.stream, &mut bytes, &mut asking.given, keep) {
             Ok(0) => break,
             Ok(read) if asking.answer.len() + read > LINE_MAX => {
                 return Some(Answer::Refused("authd answered with too long a line".into()));
@@ -397,6 +441,22 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let socket: &'static Path = Box::leak(socket.into_boxed_path());
         (Authd::at(socket), listener)
+    }
+
+    #[test]
+    fn what_the_ai_service_needs_comes_with_the_answer_and_is_given_once() {
+        let (mut authd, listener) = authd_at("ai-service");
+        for number in [40, 41, 42] {
+            authd.ask(Request::ScreenAiService { number }, &[], For::AiService(number), 0);
+        }
+        let mut asked = [0; 3].map(|_| listener.accept().unwrap().0);
+        let (one, _other) = UnixStream::pair().unwrap();
+        net::send_with_fds(&asked[0], b"ok \n", &[one.as_fd(), one.as_fd()]).unwrap();
+        net::send_with_fds(&asked[1], b"ok \n", &[one.as_fd()]).unwrap();
+        asked[2].write_all(b"no the session is not running\n").unwrap();
+        assert_eq!(authd.heard(1).len(), 3);
+        assert!(authd.given(40).is_some());
+        assert!([40, 41, 42].map(|number| authd.given(number)).iter().all(Option::is_none));
     }
 
     #[test]

@@ -123,11 +123,14 @@ pub fn run(shell: Shell) -> i32 {
         crate::project::before_prompt(&mut shell.borrow_mut());
         git_reminder(&mut shell.borrow_mut());
         let input = editor.read_command();
+        let typed = editor.typed();
         let mut shell = shell.borrow_mut();
         match input {
-            Input::Command(text) => {
+            Input::Command(read) => {
                 eofs = 0;
-                let text = grow_abbreviation(&shell, text);
+                let text = grow_abbreviation(&shell, read.clone());
+                // An abbreviation that grew made another line.
+                let typed = typed && text == read;
                 let lines = text.matches('\n').count() as u32 + 1;
                 let folder = shell.get("PWD").unwrap_or_default();
                 let started = std::time::Instant::now();
@@ -142,7 +145,7 @@ pub fn run(shell: Shell) -> i32 {
                 {
                     note_line(&shell, &note);
                 }
-                let result = run_line(&mut shell, &text, line_number);
+                let result = run_line(&mut shell, &text, line_number, typed);
                 line_number += lines;
                 if marks {
                     let _ =
@@ -308,8 +311,10 @@ fn before_prompt(shell: &mut Shell) -> Option<i32> {
 }
 
 /// Runs one command read at the prompt, after `!` expansion and putting
-/// it in the history; an exit is its status.
-fn run_line(shell: &mut Shell, line: &str, first_line: u32) -> Option<i32> {
+/// it in the history; an exit is its status. `typed` is whether the person
+/// typed the line.
+fn run_line(shell: &mut Shell, line: &str, first_line: u32, typed: bool) -> Option<i32> {
+    let read = line;
     let line = if shell.history.expand && line.contains(['!', '^']) {
         match shell.expand_history(line) {
             Ok(Expanded::Same) => line.to_string(),
@@ -335,6 +340,8 @@ fn run_line(shell: &mut Shell, line: &str, first_line: u32) -> Option<i32> {
         return None;
     }
     shell.add_history(&line);
+    // One line, as it was read: what `!` put in was not typed.
+    let typed = typed && line == read && !line.contains('\n');
     if let Some(ps0) = shell.get("PS0").filter(|p| !p.is_empty()) {
         let text = crate::prompt::expand(shell, &ps0);
         let _ = sys::write_all(2, &text::encode(&text));
@@ -347,7 +354,11 @@ fn run_line(shell: &mut Shell, line: &str, first_line: u32) -> Option<i32> {
         shell.parse_warnings(&mut parser);
         match next {
             Ok(Some(command)) => {
+                // `actions` as an alias would have put other words in.
+                let typed = typed && !shell.aliases.contains_key("actions");
+                shell.typed = typed.then(|| crate::typed::Line::of(&command)).flatten();
                 let result = shell.run_complete(&command);
+                shell.typed = None;
                 shell.close_procsubs();
                 shell.command_number += 1;
                 match result {

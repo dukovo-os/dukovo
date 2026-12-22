@@ -103,12 +103,12 @@ impl LineLink {
         self.write();
     }
 
-    /// Says `line`, with its newline, and `fd` along with it: the
-    /// descriptor reaches the other end with the line's first byte. Only
-    /// when no line waits to be written, so that it goes with this line
+    /// Says `line`, with its newline, and `fds` along with it: the
+    /// descriptors reach the other end with the line's first byte. Only
+    /// when no line waits to be written, so that they go with this line
     /// and no other; otherwise, or when the link takes nothing now, the
     /// line is dropped. Returns whether it was said.
-    pub fn say_with(&mut self, line: &str, fd: BorrowedFd<'_>) -> bool {
+    pub fn say_with(&mut self, line: &str, fds: &[BorrowedFd<'_>]) -> bool {
         let shown = line.trim_end();
         if line.len() > LINE_MAX || !line.ends_with('\n') || shown.contains('\n') {
             eprintln!("{}: `{shown}` is not one line for {}: not said", self.who, self.other);
@@ -120,10 +120,10 @@ impl LineLink {
             eprintln!("{}: {} does not read the link; `{shown}` is dropped", self.who, self.other);
             return false;
         }
-        match net::send_once_with_fds(stream, line.as_bytes(), &[fd]) {
+        match net::send_once_with_fds(stream, line.as_bytes(), fds) {
             Ok(sent) => {
                 // What the link did not take goes when it has room: the
-                // descriptor went with the first byte.
+                // descriptors went with the first byte.
                 self.out.extend_from_slice(&line.as_bytes()[sent..]);
                 true
             }
@@ -263,8 +263,8 @@ mod tests {
             .keeping_fds(1);
         let mut file = File::from(sysapi::memory::MemoryFile::new().unwrap().into_fd().unwrap());
         file.write_all(b"pixels").unwrap();
-        assert!(sender.say_with("picture 2 1\n", file.as_fd()));
-        assert!(sender.say_with("picture 2 1\n", file.as_fd()));
+        assert!(sender.say_with("picture 2 1\n", &[file.as_fd()]));
+        assert!(sender.say_with("picture 2 1\n", &[file.as_fd()]));
         sender.say("front\n");
         assert_eq!(keeper.hear(), ["picture 2 1", "picture 2 1", "front"]);
         // One kept: the second was closed as it came.
@@ -275,10 +275,10 @@ mod tests {
         got.read_to_string(&mut read).unwrap();
         assert_eq!(read, "pixels");
         // An end that keeps none closes what comes.
-        assert!(keeper.say_with("picture 2 1\n", file.as_fd()));
+        assert!(keeper.say_with("picture 2 1\n", &[file.as_fd()]));
         assert_eq!(sender.hear(), ["picture 2 1"]);
         assert!(sender.take_fd().is_none());
-        assert!(!keeper.say_with("two\nlines\n", file.as_fd()));
+        assert!(!keeper.say_with("two\nlines\n", &[file.as_fd()]));
     }
 
     #[test]

@@ -74,6 +74,12 @@ impl Pace {
         self.stale = true;
     }
 
+    /// Whether what the screen shows changed since its last frame was
+    /// drawn.
+    pub fn is_stale(&self) -> bool {
+        self.stale
+    }
+
     /// When the next frame is to be drawn, if one is due and none is on
     /// its way: at the deadline less the drawing time, or at `now_ns` if
     /// that has passed or no beat has said a deadline, as for a screen

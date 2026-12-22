@@ -79,6 +79,7 @@ catalog-install 145
 catalog-waves 104
 catalog-withdraw 101
 certificates 146
+consent-cards 260
 console-access 67
 consoles 56
 containers-compose 146

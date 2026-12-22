@@ -13,18 +13,26 @@
 //! right (ADR 0630). authd looks again at the next moment that matters to
 //! someone signed in, and not at all while no managed person is.
 //!
-//! A manager who is not root gives their password to change rules or to
-//! answer, unless their terminal pane typed it in the last 15 minutes, as
-//! for elevate: a person at a manager's open terminal changes nothing.
-//! Each change and each answer is in the audit log, and the managed
-//! person is told of it, by a notification and at their next sign-in.
+//! No app or AI client learns whether an account has managers. authd
+//! answers the rules and the asks to root, to the system's own accounts,
+//! whose numbers are a service's, and to a manager who gives their
+//! password. Everyone else, the account's own person too, has one refusal
+//! for each request, the same on every account, and asking for more time
+//! has one answer on every account.
+//!
+//! A manager who is not root gives their password to read or change rules
+//! and to see or answer asks, unless their terminal pane typed it in the
+//! last 15 minutes, as for elevate: a person at a manager's open terminal
+//! sees and changes nothing. Each change and each answer is in the audit
+//! log, and the managed person is told of it, by a notification and at
+//! their next sign-in.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use accounts::User;
-use accounts::managed::{Installs, MANAGERS_MAX, Place, Preset, RulesChange};
+use accounts::managed::{AiActions, Installs, MANAGERS_MAX, Place, Preset, RulesChange};
 use accounts::request::{self, Answer, InstallCheck};
+use accounts::{FIRST_SERVICE, LAST_SERVICE, User};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +48,20 @@ const WARNINGS: [i64; 2] = [10, 2];
 /// How long authd waits for a person's threads to stop as it freezes
 /// them. Those still in a call then stop when it returns.
 const FREEZE_WAIT: Duration = Duration::from_secs(1);
+
+/// The refusal of a request for an account's rules, to read or to change
+/// them, the same on every account.
+const RULES_NOT_TOLD: &str = "only root and an account's managers read and change its rules";
+
+/// The refusal of a request for the asks.
+const ASKS_NOT_TOLD: &str = "only root and a manager read asks";
+
+/// The refusal of an answer to an ask, whether or not there is one of that
+/// number.
+const ANSWER_NOT_TOLD: &str = "only root and a manager of the account that asked answer an ask";
+
+/// The refusal of a request only the system's own programs make.
+const SYSTEM_ALONE: &str = "only root and the system's own accounts ask this";
 
 /// What authd did about the time of a managed person with a session.
 #[derive(Clone, Copy, Debug, Default)]
@@ -94,6 +116,9 @@ pub(crate) struct RulesShown {
     pub preset: String,
     /// What it may install: `allowed`, `ask` or `never`.
     pub installs: String,
+    /// Whether an AI client may act for its person: `allowed`, `ask` or
+    /// `never`.
+    pub ai_actions: String,
     /// Where it signs in.
     pub places: Vec<String>,
     /// Its sign-in windows, as `mon-fri 07:00-20:00`; none for any time.
@@ -127,7 +152,7 @@ pub(crate) struct AskShown {
     pub id: u64,
     /// The account that asked.
     pub account: String,
-    /// `install` or `time`.
+    /// `install`, `time` or `ai-actions`.
     pub kind: String,
     /// `waiting`, `yes`, `no` or `lapsed`.
     pub state: String,
@@ -141,6 +166,8 @@ pub(crate) struct AskShown {
     pub install: Option<InstallShown>,
     /// The minutes, for more time.
     pub minutes: Option<u32>,
+    /// The client's name, for an AI client's actions.
+    pub client: Option<String>,
 }
 
 /// A bundle asked for, as `user asks --json` prints it.
@@ -197,11 +224,15 @@ fn place_words(place: Place) -> &'static str {
     }
 }
 
-/// Sends a notification, from a thread of its own, so that authd waits
-/// for no other service: one that is not sent is said in the log.
-pub(super) fn notify(title: String, body: String) {
+/// Sends a notification to the accounts numbered `to` alone, or to
+/// everyone when there are none, from a thread of its own, so that authd
+/// waits for no other service: one that is not sent is said in the log.
+///
+/// What tells that an account is managed names its readers, since every
+/// program may ask notifyd for what it keeps.
+pub(super) fn notify(to: Vec<u32>, title: String, body: String) {
     let sent = std::thread::Builder::new().name("notify".into()).spawn(move || {
-        if let Err(fail) = notifyd::send("authd", &title, &body, Urgency::Normal) {
+        if let Err(fail) = notifyd::send_to("authd", &title, &body, Urgency::Normal, &to) {
             eprintln!("authd: a notification was not sent: {}", fail.message);
         }
     });
@@ -363,10 +394,11 @@ fn shown_rules(files: &Files, user: &User, rules: &Rules, frozen: bool) -> Rules
         format: 1,
         account: user.name.clone(),
         managers: names(files, &rules.managers),
-        preset: Preset::of(rules.installs, rules.places, &rules.hours)
+        preset: Preset::of(rules.installs, rules.places, &rules.hours, rules.ai_actions)
             .map_or("custom", Preset::word)
             .into(),
         installs: rules.installs.word().into(),
+        ai_actions: rules.ai_actions.word().into(),
         places: rules.places.list().map(|place| place.word().to_string()).collect(),
         hours: rules.hours.iter().map(ToString::to_string).collect(),
         more_until_ms: rules.more_until.filter(|&until| until > now).map(ms),
@@ -380,7 +412,7 @@ fn shown_rules(files: &Files, user: &User, rules: &Rules, frozen: bool) -> Rules
 /// An ask, for `user asks`.
 fn shown_ask(files: &Files, ask: &Ask) -> AskShown {
     let name = |number: u32| names(files, &[number]).pop().unwrap_or_else(|| number.to_string());
-    let (kind, install, minutes) = match &ask.what {
+    let (kind, install, minutes, client) = match &ask.what {
         What::Install { install } => {
             let shown = InstallShown {
                 id: install.id.clone(),
@@ -390,9 +422,10 @@ fn shown_ask(files: &Files, ask: &Ask) -> AskShown {
                 asks_for: install.asks_for.clone(),
                 update: install.update,
             };
-            ("install", Some(shown), None)
+            ("install", Some(shown), None, None)
         }
-        What::Time { minutes } => ("time", None, Some(*minutes)),
+        What::Time { minutes } => ("time", None, Some(*minutes), None),
+        What::AiActions { client } => ("ai-actions", None, None, Some(client.clone())),
     };
     let state = match ask.state {
         State::Waiting => "waiting",
@@ -410,11 +443,12 @@ fn shown_ask(files: &Files, ask: &Ask) -> AskShown {
         by: ask.by.map(name),
         install,
         minutes,
+        client,
     }
 }
 
-/// What an ask asks for, in words: "to install Meander 1.4.0" or "for 30
-/// more minutes".
+/// What an ask asks for, in words: "to install Meander 1.4.0", "for 30
+/// more minutes" or "to let claw act for them".
 fn ask_words(what: &What) -> String {
     match what {
         What::Install { install } if install.update => {
@@ -422,6 +456,7 @@ fn ask_words(what: &What) -> String {
         }
         What::Install { install } => format!("to install {} {}", install.name, install.version),
         What::Time { minutes } => format!("for {minutes} more minutes"),
+        What::AiActions { client } => format!("to let {client} act for them"),
     }
 }
 
@@ -435,22 +470,28 @@ fn more_until(rules: &Rules, minutes: u32, now: i64, zone: &TimeZone) -> i64 {
     from.saturating_add(i64::from(minutes) * 60)
 }
 
-/// Asks the managers of `peer`'s account for `minutes` more.
+/// Asks the managers of `peer`'s account for `minutes` more. The answer is
+/// [`request::SENT`] on every account, so why an ask was not filed is said
+/// in the log alone.
 pub(super) fn ask_time(files: &Files, minutes: u32, peer: Peer) -> Answer {
-    let Some(user) = files.users.entries().find(|u| u.uid == peer.user).cloned() else {
-        return Answer::Refused(format!("user {} has no account", peer.user));
-    };
-    let rules = match Managed::read() {
-        Ok(managed) => managed.rules(user.uid),
-        Err(why) => return Answer::Refused(why),
-    };
-    let Some(rules) = rules else {
-        return Answer::Refused("only a managed account asks for more time".into());
-    };
-    if rules.hours.is_empty() {
-        return Answer::Refused("you have no sign-in hours, so no time to ask past".into());
+    if let Err(why) = file_time_ask(files, minutes, peer) {
+        eprintln!("authd: an ask of user {} for more time was not filed: {why}", peer.user);
     }
-    file_ask(files, &user, &rules, What::Time { minutes })
+    Answer::Done(request::SENT.into())
+}
+
+/// Files an ask for `minutes` more where there is one to file: for a
+/// managed account with sign-in hours.
+fn file_time_ask(files: &Files, minutes: u32, peer: Peer) -> Result<(), String> {
+    let Some(user) = files.users.entries().find(|u| u.uid == peer.user) else { return Ok(()) };
+    let Some(rules) = Managed::read()?.rules(user.uid) else { return Ok(()) };
+    if rules.hours.is_empty() {
+        return Ok(());
+    }
+    match file_ask(files, user, &rules, What::Time { minutes }) {
+        Answer::Refused(why) => Err(why),
+        Answer::Done(_) => Ok(()),
+    }
 }
 
 /// Files `what` for `user`, whose rules are `rules`, and tells their
@@ -481,7 +522,11 @@ fn file_ask(files: &Files, user: &User, rules: &Rules, what: What) -> Answer {
     let managers = names(files, &rules.managers);
     let text = format!("{name} asks {words}: user answer {id} yes, or no (ask {id})");
     add_notices(&managers, &text);
-    notify(format!("{name} asks {words}"), format!("Answer with user answer {id} yes, or no."));
+    notify(
+        rules.managers.clone(),
+        format!("{name} asks {words}"),
+        format!("Answer with user answer {id} yes, or no."),
+    );
     Answer::Done(format!("{}{id}", request::ASKED))
 }
 
@@ -534,28 +579,66 @@ pub(super) fn install_check(files: &Files, check: &InstallCheck, peer: Peer) -> 
     }
 }
 
-/// The asks `peer` may see: their own, those of the accounts they
-/// manage, and every one for root.
-pub(super) fn asks(files: &Files, peer: Peer) -> Answer {
-    let (mut asks, managed) = match (Asks::read(), Managed::read()) {
-        (Ok(asks), Ok(managed)) => (asks, managed),
-        (Err(why), _) | (_, Err(why)) => return Answer::Refused(why),
+/// Whether `peer` is one of the system's own accounts, which are numbered
+/// as services are.
+fn is_system(peer: Peer) -> bool {
+    (FIRST_SERVICE..=LAST_SERVICE).contains(&peer.user)
+}
+
+/// The `ai-actions` rule of the account numbered `number`: `allowed` for one
+/// with no managers, or with no account at all.
+pub(super) fn ai_actions(number: u32, peer: Peer) -> Answer {
+    if !(peer.is_root() || is_system(peer)) {
+        return Answer::Refused(SYSTEM_ALONE.into());
+    }
+    match Managed::read() {
+        Ok(managed) => Answer::Done(ai_actions_of(&managed, number).word().into()),
+        Err(why) => Answer::Refused(why),
+    }
+}
+
+fn ai_actions_of(managed: &Managed, number: u32) -> AiActions {
+    managed.rules(number).map_or(AiActions::Allowed, |rules| rules.ai_actions)
+}
+
+/// Files an ask for a manager's yes to `client` acting for the person
+/// numbered `number`, where their rule is to ask; elsewhere the answer is
+/// the rule's word.
+pub(super) fn ask_ai_actions(files: &Files, number: u32, client: &str, peer: Peer) -> Answer {
+    if !(peer.is_root() || is_system(peer)) {
+        return Answer::Refused(SYSTEM_ALONE.into());
+    }
+    let managed = match Managed::read() {
+        Ok(managed) => managed,
+        Err(why) => return Answer::Refused(why),
     };
-    if asks.tidy(wall_now())
-        && let Err(why) = asks.write()
-    {
-        eprintln!("authd: {why}");
+    let user = files.users.entries().find(|u| u.uid == number && u.is_person());
+    let rules = user.and_then(|user| managed.rules(user.uid));
+    match (user, rules) {
+        (Some(user), Some(rules)) if rules.ai_actions == AiActions::Ask => {
+            file_ask(files, user, &rules, What::AiActions { client: client.into() })
+        }
+        _ => Answer::Done(ai_actions_of(&managed, number).word().into()),
     }
-    let managed_by = managed.managed_by(peer.user);
-    let shown: Vec<AskShown> = asks
-        .of(|account| peer.is_root() || account == peer.user || managed_by.contains(&account))
-        .into_iter()
-        .map(|ask| shown_ask(files, ask))
-        .collect();
-    match serde_json::to_string(&AsksShown { format: 1, asks: shown }) {
-        Ok(json) => Answer::Done(json),
-        Err(err) => Answer::Refused(format!("cannot write the asks: {err}")),
+}
+
+/// Which asks a caller sees.
+#[derive(Debug, PartialEq, Eq)]
+enum AsksSeen {
+    /// Every one: root and the system's own accounts.
+    All,
+    /// Those of these accounts, which the caller manages, once their
+    /// password is checked.
+    Managed(Vec<u32>),
+}
+
+/// The asks `peer` sees, or `None` for a caller who is refused.
+fn asks_seen(managed: &Managed, peer: Peer) -> Option<AsksSeen> {
+    if peer.is_root() || is_system(peer) {
+        return Some(AsksSeen::All);
     }
+    let theirs = managed.managed_by(peer.user);
+    (!theirs.is_empty()).then_some(AsksSeen::Managed(theirs))
 }
 
 impl Authd {
@@ -584,6 +667,46 @@ impl Authd {
         Ok(())
     }
 
+    /// The asks `peer` may see: see
+    /// [`Request::Asks`](request::Request::Asks).
+    pub(super) fn asks(
+        &mut self,
+        files: &Files,
+        password: Option<&[u8]>,
+        ask: bool,
+        peer: Peer,
+        now: Instant,
+    ) -> (Answer, Instant) {
+        let refused = |why: String| (Answer::Refused(why), now);
+        let (mut asks, managed) = match (Asks::read(), Managed::read()) {
+            (Ok(asks), Ok(managed)) => (asks, managed),
+            (Err(why), _) | (_, Err(why)) => return refused(why),
+        };
+        let Some(seen) = asks_seen(&managed, peer) else { return refused(ASKS_NOT_TOLD.into()) };
+        if matches!(seen, AsksSeen::Managed(_))
+            && let Err(answer) = self.manager_password(files, password, ask, peer, now)
+        {
+            return answer;
+        }
+        if asks.tidy(wall_now())
+            && let Err(why) = asks.write()
+        {
+            eprintln!("authd: {why}");
+        }
+        let shown: Vec<AskShown> = asks
+            .of(|account| match &seen {
+                AsksSeen::All => true,
+                AsksSeen::Managed(theirs) => theirs.contains(&account),
+            })
+            .into_iter()
+            .map(|ask| shown_ask(files, ask))
+            .collect();
+        match serde_json::to_string(&AsksShown { format: 1, asks: shown }) {
+            Ok(json) => (Answer::Done(json), now),
+            Err(err) => refused(format!("cannot write the asks: {err}")),
+        }
+    }
+
     /// The rules of `name`, or with `change`, changes them: see
     /// [`Request::Rules`](request::Request::Rules).
     #[allow(clippy::too_many_arguments)]
@@ -606,10 +729,14 @@ impl Authd {
             Err(why) => return refused(why),
         };
         let rules = managed.rules(user.uid);
-        if let Some(why) = not_told(name, user.uid, rules.as_ref(), change.is_some(), peer) {
-            return refused(why);
+        if let Some(why) = not_told(rules.as_ref(), change.is_some(), peer) {
+            return refused(why.into());
         }
-        let manages = rules.as_ref().is_some_and(|rules| rules.managers.contains(&peer.user));
+        if rules.as_ref().is_some_and(|rules| rules.managers.contains(&peer.user))
+            && let Err(answer) = self.manager_password(files, password, ask, peer, now)
+        {
+            return answer;
+        }
         let Some(rules) = rules else {
             return refused(format!(
                 "{name} is not managed: user set {name} --managers NAME makes it managed (ACC-106)"
@@ -623,12 +750,6 @@ impl Authd {
                 Err(err) => refused(format!("cannot write the rules: {err}")),
             };
         };
-        if !(peer.is_root() || manages) {
-            return refused(format!("only {name}'s managers, and root, change its rules"));
-        }
-        if let Err(answer) = self.manager_password(files, password, ask, peer, now) {
-            return answer;
-        }
         let mut said = managed.change(user.uid, change);
         if let Some(minutes) = change.more {
             let wall = wall_now();
@@ -657,7 +778,11 @@ impl Authd {
         );
         let text = format!("{by} changed your rules: {said}.");
         add_notices(std::slice::from_ref(&user.name), &text);
-        notify(format!("{by} changed {name}'s rules"), said.clone());
+        notify(
+            told_of(user.uid, &rules.managers),
+            format!("{by} changed {name}'s rules"),
+            said.clone(),
+        );
         self.times.changed = true;
         (Answer::Done(said), now)
     }
@@ -682,15 +807,17 @@ impl Authd {
         };
         let wall = wall_now();
         asks.tidy(wall);
-        let Some(account) = asks.get(id).map(|ask| ask.account) else {
+        let account = asks.get(id).map(|ask| ask.account);
+        let rules = account.and_then(|account| managed.rules(account));
+        if !may_answer(rules.as_ref(), peer) {
+            return refused(ANSWER_NOT_TOLD.into());
+        }
+        let Some(account) = account else {
             return refused(asks::no_ask(id));
         };
-        let Some(rules) = managed.rules(account) else {
+        let Some(rules) = rules else {
             return refused(format!("ask {id} is of an account that is not managed now"));
         };
-        if !(peer.is_root() || rules.managers.contains(&peer.user)) {
-            return refused(format!("only the asker's managers, and root, answer ask {id}"));
-        }
         if let Err(answer) = self.manager_password(files, password, ask, peer, now) {
             return answer;
         }
@@ -708,6 +835,8 @@ impl Authd {
                     let until = more_until(&rules, *minutes, wall, &zone());
                     managed.set_more_until(account, Some(until));
                 }
+                // The answered ask is the whole of the yes.
+                What::AiActions { .. } => {}
             }
             if let Err(why) = managed.write() {
                 return refused(why);
@@ -730,7 +859,7 @@ impl Authd {
             _ => "",
         };
         add_notices(&asker, &format!("{by} said {word} to your ask {words}{then}."));
-        notify(format!("{by} said {word}"), format!("To the ask {words}{then}."));
+        notify(vec![account], format!("{by} said {word}"), format!("To the ask {words}{then}."));
         (Answer::Done(format!("said {word} to ask {id}")), now)
     }
 
@@ -792,24 +921,36 @@ impl Authd {
         let zone = zone();
         let mut next: Option<i64> = None;
         for number in self.times.seen.clone() {
-            let allowed = managed.rules(number).map_or(Allowed::Always, |r| r.allowed(wall, &zone));
-            if let Some(at) = self.keep_time_of(number, allowed, wall) {
+            let rules = managed.rules(number);
+            let allowed = rules.as_ref().map_or(Allowed::Always, |r| r.allowed(wall, &zone));
+            let told = told_of(number, rules.as_ref().map_or(&[][..], |r| &r.managers));
+            if let Some(at) = self.keep_time_of(number, &told, allowed, wall) {
                 next = Some(next.map_or(at, |next| next.min(at)));
             }
         }
         next
     }
 
-    /// Does for the person `number` what `allowed` asks at `wall`: when to
-    /// look at them again.
-    fn keep_time_of(&mut self, number: u32, allowed: Allowed, wall: i64) -> Option<i64> {
+    /// Does for the person `number` what `allowed` asks at `wall`, telling
+    /// the accounts `told`: when to look at them again.
+    fn keep_time_of(
+        &mut self,
+        number: u32,
+        told: &[u32],
+        allowed: Allowed,
+        wall: i64,
+    ) -> Option<i64> {
         let name = util::user_name(number);
         let mut time = self.times.people.get(&number).copied().unwrap_or_default();
         let may = !matches!(allowed, Allowed::NotUntil(_));
         if time.frozen && may && self.freeze(number, &name, false) {
             (time.frozen, time.until) = (false, None);
             self.tell_thawed(number);
-            notify(format!("{name} may go on"), "Programs go on where they were.".into());
+            notify(
+                told.to_vec(),
+                format!("{name} may go on"),
+                "Programs go on where they were.".into(),
+            );
         }
         let next = match allowed {
             Allowed::Always => {
@@ -824,6 +965,7 @@ impl Authd {
                     && time.told.is_none_or(|(_, fewest)| minutes < fewest)
                 {
                     notify(
+                        told.to_vec(),
                         format!("Time for {name} ends at {}", util::local_time(end, "%H:%M")),
                         "Programs pause then. A manager can give more time: user ask time 30 \
                          asks them."
@@ -842,6 +984,7 @@ impl Authd {
                     let until = start
                         .map_or_else(String::new, |at| format!(", or at {}", when_words(at, wall)));
                     notify(
+                        told.to_vec(),
                         format!("Time is up for {name}"),
                         format!(
                             "Programs are paused, not closed: they go on when a manager gives \
@@ -883,26 +1026,25 @@ impl Authd {
     }
 }
 
-/// Why `peer` is not told of the rules of `name`, account `number`, which
-/// has `rules` when it is managed: root, the account and its managers learn
-/// whether it is managed, and anyone else has one refusal for an account
-/// that is managed and for one that is not.
-fn not_told(
-    name: &str,
-    number: u32,
-    rules: Option<&Rules>,
-    changes: bool,
-    peer: Peer,
-) -> Option<String> {
+/// Who hears what happens to the managed account `number`: its person and
+/// its `managers`.
+fn told_of(number: u32, managers: &[u32]) -> Vec<u32> {
+    std::iter::once(number).chain(managers.iter().copied()).collect()
+}
+
+/// Why `peer` is not told of an account's rules, which are `rules` when it
+/// is managed, or may not change them: root and its managers do both, and
+/// the system's own accounts read. Anyone else, the account's person too,
+/// has one refusal for an account that is managed and for one that is not.
+fn not_told(rules: Option<&Rules>, changes: bool, peer: Peer) -> Option<&'static str> {
     let manages = rules.is_some_and(|rules| rules.managers.contains(&peer.user));
-    if peer.is_root() || peer.user == number || manages {
-        return None;
-    }
-    Some(if changes {
-        format!("only {name}'s managers, and root, change its rules")
-    } else {
-        format!("only {name}, its managers and root read its rules")
-    })
+    let told = peer.is_root() || manages || (is_system(peer) && !changes);
+    (!told).then_some(RULES_NOT_TOLD)
+}
+
+/// Whether `peer` answers an ask of an account whose rules are `rules`.
+fn may_answer(rules: Option<&Rules>, peer: Peer) -> bool {
+    peer.is_root() || rules.is_some_and(|rules| rules.managers.contains(&peer.user))
 }
 
 #[cfg(test)]
@@ -914,6 +1056,7 @@ mod tests {
         Rules {
             managers: vec![1000],
             installs: Installs::Ask,
+            ai_actions: AiActions::Allowed,
             places: accounts::managed::Places::DEFAULT,
             hours: hours.iter().map(|text| Window::parse(text).unwrap()).collect(),
             more_until,
@@ -933,24 +1076,102 @@ mod tests {
         assert_eq!(more_until(&hours, 30, night, &zone), night + 30 * 60);
     }
 
+    fn caller(user: u32) -> Peer {
+        Peer { process: 7, user, login: 0 }
+    }
+
+    /// Root, two services' accounts at the ends of their range, the managed
+    /// person, a Standard one, a manager of another account and a number
+    /// past the services'.
+    const ORDINARY: [u32; 5] = [99, 1001, 1002, 1003, u32::MAX];
+
+    /// 1001 is managed by 1000, and 1004 by 1003.
+    fn two_managed() -> Managed {
+        Managed::parse("1001 manager 1000\n1001 ai-actions never\n1004 manager 1003\n")
+    }
+
     #[test]
-    fn only_root_the_account_and_its_managers_learn_whether_it_is_managed() {
-        let managed = rules(&[], None);
-        let peer = |user| Peer { process: 7, user, login: 0 };
-        for changes in [false, true] {
-            // Account 1001, managed by 1000, and account 1002, not managed.
-            for (number, rules) in [(1001, Some(&managed)), (1002, None)] {
-                assert_eq!(not_told("sam", number, rules, changes, peer(0)), None);
-                assert_eq!(not_told("sam", number, rules, changes, peer(number)), None);
+    fn an_ordinary_caller_hears_the_same_of_managed_and_standard_rules() {
+        let managed = two_managed();
+        for user in ORDINARY {
+            for changes in [false, true] {
+                // 1001 is managed, 1002 is not.
+                for account in [1001, 1002] {
+                    let rules = managed.rules(account);
+                    let why = not_told(rules.as_ref(), changes, caller(user));
+                    assert_eq!(why, Some(RULES_NOT_TOLD), "{user} of {account}");
+                }
             }
-            assert_eq!(not_told("sam", 1001, Some(&managed), changes, peer(1000)), None);
-            // Someone else, even 1000 of an account it does not manage, is
-            // refused alike whether the account is managed or not.
-            let of_managed = not_told("sam", 1001, Some(&managed), changes, peer(1003));
-            assert!(of_managed.is_some());
-            assert_eq!(not_told("sam", 1002, None, changes, peer(1003)), of_managed);
-            assert_eq!(not_told("sam", 1002, None, changes, peer(1000)), of_managed);
         }
+    }
+
+    #[test]
+    fn root_and_managers_read_and_change_and_services_read() {
+        let managed = two_managed();
+        let rules = managed.rules(1001);
+        for changes in [false, true] {
+            assert_eq!(not_told(rules.as_ref(), changes, caller(0)), None);
+            assert_eq!(not_told(None, changes, caller(0)), None);
+            assert_eq!(not_told(rules.as_ref(), changes, caller(1000)), None);
+            // A manager of no such account is anyone else.
+            assert_eq!(not_told(None, changes, caller(1000)), Some(RULES_NOT_TOLD));
+        }
+        for user in [FIRST_SERVICE, LAST_SERVICE] {
+            for rules in [rules.as_ref(), None] {
+                assert_eq!(not_told(rules, false, caller(user)), None);
+                assert_eq!(not_told(rules, true, caller(user)), Some(RULES_NOT_TOLD));
+            }
+        }
+    }
+
+    #[test]
+    fn asks_are_seen_by_root_services_and_managers_alone() {
+        let managed = two_managed();
+        for user in [0, FIRST_SERVICE, LAST_SERVICE] {
+            assert_eq!(asks_seen(&managed, caller(user)), Some(AsksSeen::All));
+        }
+        assert_eq!(asks_seen(&managed, caller(1000)), Some(AsksSeen::Managed(vec![1001])));
+        assert_eq!(asks_seen(&managed, caller(1003)), Some(AsksSeen::Managed(vec![1004])));
+        // The managed person, their own asks too, and a Standard account.
+        for user in [99, 1001, 1002, 1004, u32::MAX] {
+            assert_eq!(asks_seen(&managed, caller(user)), None, "{user}");
+        }
+    }
+
+    #[test]
+    fn only_root_and_the_account_s_managers_answer() {
+        let managed = two_managed();
+        let rules = managed.rules(1001);
+        assert!(may_answer(rules.as_ref(), caller(0)));
+        assert!(may_answer(rules.as_ref(), caller(1000)));
+        assert!(may_answer(None, caller(0)));
+        // With no such ask, a manager hears what anyone else does.
+        for user in [FIRST_SERVICE, 1001, 1002, 1003] {
+            assert!(!may_answer(rules.as_ref(), caller(user)), "{user}");
+            assert!(!may_answer(None, caller(user)), "{user}");
+        }
+        assert!(!may_answer(None, caller(1000)));
+    }
+
+    #[test]
+    fn ai_actions_are_told_to_root_and_services_alone() {
+        let managed = two_managed();
+        assert_eq!(ai_actions_of(&managed, 1001), AiActions::Never);
+        assert_eq!(ai_actions_of(&managed, 1002), AiActions::Allowed);
+        assert_eq!(ai_actions_of(&managed, 59000), AiActions::Allowed);
+        // Refused before the file is read, the same for every number.
+        for user in ORDINARY {
+            for number in [1001, 1002] {
+                let refused = Answer::Refused(SYSTEM_ALONE.into());
+                assert_eq!(ai_actions(number, caller(user)), refused, "{user} of {number}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_happens_to_a_managed_account_is_told_to_its_person_and_managers() {
+        assert_eq!(told_of(1001, &[1000, 1003]), [1001, 1000, 1003]);
+        assert_eq!(told_of(1001, &[]), [1001]);
     }
 
     #[test]
@@ -974,5 +1195,7 @@ mod tests {
             "to update Meander to 1.4.0, which asks for more"
         );
         assert_eq!(ask_words(&What::Time { minutes: 30 }), "for 30 more minutes");
+        let client = What::AiActions { client: "claw".into() };
+        assert_eq!(ask_words(&client), "to let claw act for them");
     }
 }

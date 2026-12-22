@@ -56,10 +56,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ::display::loan::reader::{Screen, Speech};
 use ::display::loan::{Ask, Power, Told};
 use ::display::screen_link::{
-    self, LevelKind, Look, PICTURE_SIDE_MOST, Said, Says, Verdict, WITHIN_MOST_MS, Why,
+    self, AiRule, LevelKind, Look, PICTURE_SIDE_MOST, Said, Says, Verdict, WITHIN_MOST_MS, Why,
 };
 use accounts::request::{Answer, Prompted, Request};
-use accounts::screens::{Ended, ScreenEvent, ScreenRefusal, Tile};
+use accounts::screens::{Ended, KeptScreen, ScreenEvent, ScreenRefusal, Tile};
 use radix_abi::process::LoginKind;
 use screen_loan::Borrowed;
 use session_screens::backdrop::Backdrop;
@@ -627,8 +627,8 @@ impl Sessiond {
                         eprintln!("sessiond: cannot end the secure key's raise: {err}");
                     }
                 }
-                Do::Ready(number) => {
-                    let request = Request::ScreenReady { number };
+                Do::Ready(number, terminal) => {
+                    let request = Request::ScreenReady { number, terminal };
                     self.authd.ask(request, &[], For::Ready(number), now);
                     // What was on at the sign-in turns on in the session.
                     if let Some(link) = self.links.get_mut(&number) {
@@ -646,7 +646,80 @@ impl Sessiond {
                     let request = Request::ScreenTerminal { number };
                     self.authd.ask(request, &[], For::Terminal(number), now);
                 }
+                Do::App { number, serial, id, quiet } => {
+                    let request = Request::ScreenApp { number, id, quiet };
+                    self.authd.ask(request, &[], For::App(number, serial), now);
+                }
+                Do::AiService(number) => {
+                    let request = Request::ScreenAiService { number };
+                    self.authd.ask(request, &[], For::AiService(number), now);
+                }
+                Do::AiActions(number, serial) => match self.account_of(number) {
+                    Some(account) => {
+                        let request = Request::AiActions { number: account };
+                        self.authd.ask(request, &[], For::AiActions(number, serial), now);
+                    }
+                    None => self.ai_actions(number, serial, AiRule::Unknown),
+                },
+                Do::AskManager(number, client) => {
+                    if let Some(account) = self.account_of(number) {
+                        let request = Request::AskAiActions { number: account, client };
+                        self.authd.ask(request, &[], For::AskManager(number), now);
+                    }
+                }
             }
+        }
+    }
+
+    /// The number of the account of session `number`'s person.
+    fn account_of(&self, number: Number) -> Option<u32> {
+        let name = &self.sessions.get(number)?.name;
+        let users = accounts::users(&fs::read_to_string(PASSWD).unwrap_or_default());
+        users.entries().find(|user| user.name == *name).map(|user| user.uid)
+    }
+
+    /// authd started a terminal in session `number`, at `now`, as the
+    /// process whose number it answered as `text`.
+    fn has_terminal(&mut self, number: Number, text: &str, now: u64) {
+        let Ok(process) = text.trim().parse::<u64>() else {
+            eprintln!("sessiond: authd answered `{text}` for a terminal's process");
+            return;
+        };
+        eprintln!("sessiond: session {number} has a new terminal: process {process}");
+        let done = self.sessions.terminal(number, process);
+        self.perform(done, now);
+    }
+
+    /// Tells the window server of session `number` what became of the
+    /// app it asked for in `serial`.
+    fn app_started(&mut self, number: Number, serial: u32, process: Result<u64, String>) {
+        if let Err(why) = &process {
+            eprintln!("sessiond: session {number}'s app did not start: {why}");
+        }
+        if let Some(link) = self.links.get_mut(&number) {
+            link.say(&Said::Started { serial, process });
+        }
+    }
+
+    /// Hands the window server of session `number` what authd gave for the
+    /// service that answers AI clients, or says that nothing came.
+    fn ai_service(&mut self, number: Number) {
+        let given = self.authd.given(number);
+        let Some(link) = self.links.get_mut(&number) else { return };
+        let handed = given.is_some_and(|given| {
+            let fds = given.each_ref().map(AsFd::as_fd);
+            link.say_with(&Said::AiService { comes: true }, &fds)
+        });
+        if !handed {
+            link.say(&Said::AiService { comes: false });
+        }
+    }
+
+    /// Answers the question `serial` of session `number`'s window server
+    /// with `rule`.
+    fn ai_actions(&mut self, number: Number, serial: u32, rule: AiRule) {
+        if let Some(link) = self.links.get_mut(&number) {
+            link.say(&Said::AiActions { serial, rule });
         }
     }
 
@@ -935,10 +1008,35 @@ impl Sessiond {
                 }
             }
             (For::Terminal(number), Answer::Done(process)) => {
-                eprintln!("sessiond: session {number} has a new terminal: process {process}");
+                self.has_terminal(number, &process, now);
             }
             (For::Terminal(number), Answer::Refused(words)) => {
                 eprintln!("sessiond: session {number}'s terminal did not start: {words}");
+            }
+            (For::App(number, serial), Answer::Done(process)) => {
+                let process = process.trim().parse();
+                let process = process.map_err(|_| "authd did not say its process".to_owned());
+                self.app_started(number, serial, process);
+            }
+            (For::App(number, serial), Answer::Refused(words)) => {
+                self.app_started(number, serial, Err(refusal_words(&words)));
+            }
+            (For::AiService(number), Answer::Done(_)) => self.ai_service(number),
+            (For::AiService(number), Answer::Refused(words)) => {
+                eprintln!("sessiond: session {number} starts no service for AI clients: {words}");
+                self.ai_service(number);
+            }
+            (For::AiActions(number, serial), Answer::Done(rule)) => {
+                let rule = AiRule::of(rule.trim()).unwrap_or(AiRule::Unknown);
+                self.ai_actions(number, serial, rule);
+            }
+            (For::AiActions(number, serial), Answer::Refused(words)) => {
+                eprintln!("sessiond: no rule on AI clients for session {number}: {words}");
+                self.ai_actions(number, serial, AiRule::Unknown);
+            }
+            (For::AskManager(_), Answer::Done(_)) => {}
+            (For::AskManager(number), Answer::Refused(words)) => {
+                eprintln!("sessiond: session {number}'s ask did not reach a manager: {words}");
             }
             (For::AskTime(number), answer) => {
                 if self.ui.checking() != Some(Checking::AskTime(number)) {
@@ -953,9 +1051,7 @@ impl Sessiond {
                 }
             }
             (For::Sessions(numbers), Answer::Done(text)) => {
-                let kept: Vec<Number> =
-                    text.split_whitespace().filter_map(|number| number.parse().ok()).collect();
-                self.kept(&numbers, &kept, now);
+                self.kept(&numbers, &KeptScreen::decode_all(&text), now);
             }
             (For::Sessions(numbers), Answer::Refused(words)) => {
                 eprintln!("sessiond: authd does not say which sessions it keeps: {words}");
@@ -982,7 +1078,12 @@ impl Sessiond {
             // authd wrote down the sign-in just before it answered, and
             // the one who signed in last is the first tile: the tiles
             // asked for when the session opened came before that.
-            (For::Ready(_), Answer::Done(_)) => self.ask_tiles(now),
+            (For::Ready(number), Answer::Done(terminal)) => {
+                if !terminal.is_empty() {
+                    self.has_terminal(number, &terminal, now);
+                }
+                self.ask_tiles(now);
+            }
             (For::End(_) | For::Prompted(_), Answer::Done(_)) => {}
             (For::Verify(number, id), Answer::Done(_)) => {
                 self.verified(number, id, Verdict::Yes, "", now);
@@ -1028,22 +1129,22 @@ impl Sessiond {
     /// authd keeps the sessions `kept` of those `asked` about: the others
     /// are gone, and the window servers of kept ones that connected
     /// again are taken back.
-    fn kept(&mut self, asked: &[Number], kept: &[Number], now: u64) {
+    fn kept(&mut self, asked: &[Number], kept: &[KeptScreen], now: u64) {
         for &number in asked {
             let adopting = self.adopting.remove(&number);
-            if !kept.contains(&number) {
+            let Some(kept) = kept.iter().find(|kept| kept.number == number) else {
                 if self.sessions.get(number).is_some() {
                     eprintln!("sessiond: authd no longer keeps session {number}");
                     self.ended(number, Ended::Forced, now);
                 }
                 continue;
-            }
+            };
             let Some(adopting) = adopting else { continue };
             match Link::new(number, OwnedFd::from(adopting.stream), adopting.holder) {
                 Ok(link) => {
                     eprintln!("sessiond: took back session {number} of {}, locked", adopting.name);
                     self.links.insert(number, link);
-                    let done = self.sessions.adopted(number, &adopting.name, now);
+                    let done = self.sessions.adopted(number, &adopting.name, &kept.terminals, now);
                     self.perform(done, now);
                     self.ask_tiles(now);
                 }
@@ -1321,7 +1422,7 @@ impl Sessiond {
                     self.verify(number, id, what, now);
                 }
                 says => {
-                    if says == Says::Up {
+                    if matches!(says, Says::Up { .. }) {
                         self.tell_battery(number, now);
                     }
                     match self.sessions.said(number, says, now) {

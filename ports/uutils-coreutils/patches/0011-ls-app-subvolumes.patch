@@ -54,7 +54,7 @@ diff --git a/src/uu/ls/src/apps.rs b/src/uu/ls/src/apps.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/uu/ls/src/apps.rs
-@@ -0,0 +1,662 @@
+@@ -0,0 +1,670 @@
 +// This file is part of the uutils coreutils package.
 +//
 +// For the full copyright and license information, please view the LICENSE
@@ -73,7 +73,9 @@ new file mode 100644
 +//!   start it (ADR 0225);
 +//! - **data**: in an app's data folder, `app-data/FOLDER` in a person's
 +//!   home, which only that app changes;
-+//! - **temp**: in an app's own `/tmp/.app-FOLDER`.
++//! - **temp**: in an app's own `/tmp`, which the system keeps for each
++//!   person at `/system/live/bundled/tmp/NUMBER/FOLDER`, out of the
++//!   person's other programs' reach (ADR 1098): an administrator sees it.
 +//!
 +//! FOLDER is the app's folder name: its short name, the last part of its
 +//! ID, such as `notes` or `node@24` for a line (ADR 0930), or its ID on a
@@ -170,10 +172,10 @@ new file mode 100644
 +            })
 +            .collect();
 +
-+        // An app's own /tmp, and the keyring folder beside it.
-+        if let ["tmp", folder, ..] = parts.as_slice() {
++        // An app's own /tmp, and the folders of one run beside it.
++        if let ["system", "live", "bundled", "tmp", number, folder, ..] = parts.as_slice() {
 +            if let Some(app) = temp_folder(folder) {
-+                let home = self.home_of_owner(&Path::new("/tmp").join(folder));
++                let home = self.home_of_owner(&Path::new(TEMP).join(number).join(folder));
 +                return Some(App::new(self.name_of(app, home.as_deref()), Kind::Temp));
 +            }
 +        }
@@ -314,15 +316,20 @@ new file mode 100644
 +    }
 +}
 +
-+/// The folder name of the app whose temporary folder in /tmp `folder` is:
-+/// `.app-FOLDER`, or `.app-FOLDER.keyring-N`, the keyring `bundle run`
-+/// serves it for one run.
++/// Where bundled(8) keeps people's apps' own `/tmp`s, a folder for each
++/// person, named by their number.
++const TEMP: &str = "/system/live/bundled/tmp";
++
++/// The folder name of the app whose temporary folder in [`TEMP`] `folder`
++/// is: `FOLDER`, or for one run, `FOLDER.keyring-N`, the keyring served to
++/// it, and `FOLDER.display-N`, its way to the desktop.
 +fn temp_folder(folder: &str) -> Option<&str> {
-+    let app = folder.strip_prefix(".app-")?;
-+    let app = match app.rsplit_once(".keyring-") {
-+        Some((app, run)) if !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()) => app,
-+        _ => app,
++    let of_a_run = |kind: &str| {
++        let (app, run) = folder.rsplit_once(kind)?;
++        (!run.is_empty() && run.bytes().all(|b| b.is_ascii_digit())).then_some(app)
 +    };
++    let app = of_a_run(".keyring-").or_else(|| of_a_run(".display-"));
++    let app = app.unwrap_or(folder);
 +    is_app_folder(app).then_some(app)
 +}
 +
@@ -674,20 +681,21 @@ new file mode 100644
 +
 +    #[test]
 +    fn an_apps_temp_folders_are_its_own() {
-+        assert_eq!(temp_folder(".app-notes"), Some("notes"));
-+        assert_eq!(temp_folder(".app-notes.keyring-412"), Some("notes"));
-+        assert_eq!(temp_folder(".app-node@24"), Some("node@24"));
++        assert_eq!(temp_folder("notes"), Some("notes"));
++        assert_eq!(temp_folder("notes.keyring-412"), Some("notes"));
++        assert_eq!(temp_folder("notes.display-412"), Some("notes"));
++        assert_eq!(temp_folder("node@24"), Some("node@24"));
 +        assert_eq!(
-+            temp_folder(".app-org.example.notes"),
++            temp_folder("org.example.notes"),
 +            Some("org.example.notes")
 +        );
 +        assert_eq!(
-+            temp_folder(".app-org.example.notes.keyring-412"),
++            temp_folder("org.example.notes.keyring-412"),
 +            Some("org.example.notes")
 +        );
-+        assert_eq!(temp_folder(".app-"), None);
-+        assert_eq!(temp_folder(".app-linux"), None);
-+        assert_eq!(temp_folder("notes"), None);
++        assert_eq!(temp_folder(""), None);
++        assert_eq!(temp_folder("linux"), None);
++        assert_eq!(temp_folder(".linux-412"), None);
 +    }
 +
 +    #[test]

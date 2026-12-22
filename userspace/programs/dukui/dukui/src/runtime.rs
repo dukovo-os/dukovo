@@ -1789,6 +1789,13 @@ impl Runtime {
         self.tasks.inbox().has_events()
     }
 
+    /// Whether a timer that just started waits for a batch to send its
+    /// first tick.
+    #[cfg(feature = "testing")]
+    pub(crate) fn has_first_ticks(&self) -> bool {
+        self.timers.has_new()
+    }
+
     /// Runs batches until nothing is left to run and every task has ended.
     ///
     /// # Panics

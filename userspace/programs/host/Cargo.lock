@@ -950,6 +950,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "consent"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "consoled"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -6747,6 +6755,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "libc",
  "mio",
+ "radix-abi",
  "sysapi",
 ]
 
@@ -7869,6 +7878,7 @@ name = "window-protocols"
 version = "1.0.0-alpha.1"
 dependencies = [
  "quick-xml",
+ "sysapi",
  "wayland-backend",
 ]
 
@@ -7876,6 +7886,7 @@ dependencies = [
 name = "window-test"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "consent",
  "display",
  "display-pattern",
  "libc",
@@ -7893,6 +7904,7 @@ name = "windowd"
 version = "1.0.0-alpha.1"
 dependencies = [
  "aids",
+ "consent",
  "desktop-reader",
  "display",
  "display-pattern",

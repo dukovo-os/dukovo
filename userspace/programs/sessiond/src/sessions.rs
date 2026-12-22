@@ -90,6 +90,9 @@ pub struct Session {
     pub inhibits: BTreeSet<u32>,
     /// Whether it is signing out, and so waits for `sign-out ready`.
     pub signing_out: bool,
+    /// The processes of the terminals authd started in it, the oldest
+    /// first, which a window server that starts again is told of.
+    pub terminals: Vec<u64>,
 }
 
 /// Why a session locks.
@@ -138,8 +141,9 @@ pub enum Do {
     Recall,
     /// End the secure key's raise (ATTENTION_END).
     AttentionEnd,
-    /// Tell authd the session's window server is up (`screen-ready`).
-    Ready(Number),
+    /// Tell authd the session's window server is up (`screen-ready`),
+    /// and whether it starts with the system's terminal.
+    Ready(Number, bool),
     /// Ask authd to end the session, forced or asked.
     End(Number, bool),
     /// Have consoled show this text console, and give it the front.
@@ -147,6 +151,26 @@ pub enum Do {
     /// Ask authd to start a terminal in the session, as its person
     /// (`screen-terminal`).
     Terminal(Number),
+    /// Ask authd to start an app in the session (`screen-app`).
+    App {
+        /// The session.
+        number: Number,
+        /// The window server's number for the request.
+        serial: u32,
+        /// The bundle's ID.
+        id: String,
+        /// Whether its first window waits behind.
+        quiet: bool,
+    },
+    /// Ask authd for what the service that answers AI clients needs in the
+    /// session (`screen-ai-service`).
+    AiService(Number),
+    /// Ask authd what the session's person's managers allow AI clients
+    /// (`ai-actions`), for the window server's request of this number.
+    AiActions(Number, u32),
+    /// File an ask for a manager's yes to the AI client of this name
+    /// (`ask-ai-actions`).
+    AskManager(Number, String),
 }
 
 /// A line of a window server that came out of turn, for the log.
@@ -298,6 +322,7 @@ impl Sessions {
             look: None,
             inhibits: BTreeSet::new(),
             signing_out: false,
+            terminals: Vec::new(),
         };
         self.sessions.insert(number, session);
         // Only the session the person works in is unlocked: the one they
@@ -318,8 +343,10 @@ impl Sessions {
 
     /// Session `number`, open from before sessiond started, whose window
     /// server connected again (section 4.16 of the design): known, and
-    /// locked, since nothing says who sat at it since.
-    pub fn adopted(&mut self, number: Number, name: &str, now: u64) -> Vec<Do> {
+    /// locked, since nothing says who sat at it since. `terminals` are
+    /// those authd knows it started there. The window server is told of
+    /// each there is, as it may have started while sessiond was away.
+    pub fn adopted(&mut self, number: Number, name: &str, terminals: &[u64], now: u64) -> Vec<Do> {
         // A window server that connects again hears `locked` first, even
         // of a session that was locked before.
         let was_locked = self.sessions.get(&number).is_some_and(|session| session.locked);
@@ -333,15 +360,34 @@ impl Sessions {
             look: None,
             inhibits: BTreeSet::new(),
             signing_out: false,
+            terminals: Vec::new(),
         });
         // It said `up` when it connected.
         session.phase = Phase::Up;
+        // An authd that started again knows fewer of them than this does.
+        for terminal in terminals {
+            if !session.terminals.contains(terminal) {
+                session.terminals.push(*terminal);
+            }
+        }
         let mut done = Vec::new();
         if was_locked {
             done.push(Do::Say(number, Said::Locked));
         }
+        done.extend(session.terminals.iter().map(|&at| Do::Say(number, Said::Terminal(at))));
         done.extend(self.lock(number, Locks::AtOnce, now));
         done
+    }
+
+    /// authd started a terminal in session `number`, as `process`: its
+    /// window server is told.
+    pub fn terminal(&mut self, number: Number, process: u64) -> Vec<Do> {
+        let Some(session) = self.sessions.get_mut(&number) else { return Vec::new() };
+        if session.terminals.len() == TERMINALS_MOST {
+            session.terminals.remove(0);
+        }
+        session.terminals.push(process);
+        vec![Do::Say(number, Said::Terminal(process))]
     }
 
     /// What the window server of session `number` said at `now`. A line
@@ -360,18 +406,20 @@ impl Sessions {
         }
         let mut done = Vec::new();
         match says {
-            Says::Up => match session.phase {
+            Says::Up { terminal } => match session.phase {
                 Phase::Opening(_) => {
                     session.phase = Phase::Up;
-                    done.push(Do::Ready(number));
+                    done.push(Do::Ready(number, terminal));
                 }
                 Phase::Restarting => {
                     session.phase = Phase::Up;
                     // The window server started again knows nothing of
-                    // the lock.
+                    // the lock, nor of the terminals.
                     if session.locked {
                         done.push(Do::Say(number, Said::Locked));
                     }
+                    let known = session.terminals.iter();
+                    done.extend(known.map(|&at| Do::Say(number, Said::Terminal(at))));
                 }
                 Phase::Up | Phase::Ending => return Err(OutOfTurn("up while up")),
             },
@@ -398,6 +446,14 @@ impl Sessions {
             // In front is unlocked; a lock is taken as asked first.
             Says::Terminal if session.locked => return Err(OutOfTurn("asked while locked")),
             Says::Terminal => return Ok(vec![Do::Terminal(number)]),
+            // An AI client's call may start an app while the person is
+            // away; its window server says when a client may act.
+            Says::App { serial, id, quiet } => {
+                return Ok(vec![Do::App { number, serial, id, quiet }]);
+            }
+            Says::AiService => return Ok(vec![Do::AiService(number)]),
+            Says::AiActions(serial) => return Ok(vec![Do::AiActions(number, serial)]),
+            Says::AskManager(client) => return Ok(vec![Do::AskManager(number, client)]),
             Says::Lock => return Ok(self.lock(number, Locks::Asked, now)),
             Says::Switch => return Ok(self.switch(now)),
             Says::Console(console) if CONSOLES.contains(&console) => {
@@ -786,6 +842,9 @@ impl Sessions {
 /// How many inhibits a window server may hold at once.
 const INHIBITS_MOST: usize = 64;
 
+/// How many of its terminals a session remembers, the newest.
+const TERMINALS_MOST: usize = 256;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -805,8 +864,8 @@ mod tests {
         let mut sessions = standing();
         assert_eq!(sessions.opened(40, "ana", S), []);
         assert_eq!(
-            sessions.said(40, Says::Up, 2 * S).unwrap(),
-            [Do::Ready(40), Do::Lend(40), Do::Say(40, Said::Front)]
+            sessions.said(40, Says::Up { terminal: false }, 2 * S).unwrap(),
+            [Do::Ready(40, false), Do::Lend(40), Do::Say(40, Said::Front)]
         );
         assert_eq!(sessions.layer(Layer::Back, 2 * S), []);
         assert_eq!(sessions.front(), Some(40));
@@ -941,8 +1000,8 @@ mod tests {
         sessions.layer(Layer::Front, 10 * S);
         // Ben signs in beside her.
         assert_eq!(sessions.opened(41, "ben", 11 * S), []);
-        let done = sessions.said(41, Says::Up, 12 * S).unwrap();
-        assert_eq!(done, [Do::Ready(41), Do::Lend(41), Do::Say(41, Said::Front)]);
+        let done = sessions.said(41, Says::Up { terminal: false }, 12 * S).unwrap();
+        assert_eq!(done, [Do::Ready(41, false), Do::Lend(41), Do::Say(41, Said::Front)]);
         sessions.layer(Layer::Back, 12 * S);
         // Ben switches back to ana, whose password unlocks her session.
         sessions.said(41, Says::Switch, 13 * S).unwrap();
@@ -963,7 +1022,7 @@ mod tests {
         assert_eq!(sessions.layer(Layer::Front, 10 * S), []);
         assert_eq!(sessions.get(40).unwrap().phase, Phase::Restarting);
         assert_eq!((sessions.lent(), sessions.due()), (None, None));
-        let done = sessions.said(40, Says::Up, 11 * S).unwrap();
+        let done = sessions.said(40, Says::Up { terminal: false }, 11 * S).unwrap();
         assert_eq!(done, [Do::Lend(40), Do::Say(40, Said::Front)]);
     }
 
@@ -971,11 +1030,31 @@ mod tests {
     fn a_lend_that_fails_leaves_sessiond_in_front() {
         let mut sessions = standing();
         sessions.opened(40, "ana", S);
-        sessions.said(40, Says::Up, 2 * S).unwrap();
+        sessions.said(40, Says::Up { terminal: false }, 2 * S).unwrap();
         sessions.lend_failed(40);
         assert!(sessions.shows_own());
         assert_eq!(sessions.get(40).unwrap().phase, Phase::Restarting);
         assert_eq!(sessions.due(), None);
+    }
+
+    #[test]
+    fn a_window_server_that_starts_again_hears_of_the_terminals_there_are() {
+        let mut sessions = standing();
+        sessions.opened(40, "ana", S);
+        let done = sessions.said(40, Says::Up { terminal: true }, 2 * S).unwrap();
+        assert_eq!(done[0], Do::Ready(40, true));
+        assert_eq!(sessions.terminal(40, 812), [Do::Say(40, Said::Terminal(812))]);
+        assert_eq!(sessions.terminal(40, 900), [Do::Say(40, Said::Terminal(900))]);
+        assert_eq!(sessions.terminal(41, 901), []);
+        sessions.lend_failed(40);
+        let done = sessions.said(40, Says::Up { terminal: true }, 3 * S).unwrap();
+        let told = [Do::Say(40, Said::Terminal(812)), Do::Say(40, Said::Terminal(900))];
+        assert_eq!(done[..2], told);
+        assert!(!done.contains(&Do::Ready(40, true)));
+        for process in 0..2 * TERMINALS_MOST as u64 {
+            sessions.terminal(40, 1000 + process);
+        }
+        assert_eq!(sessions.get(40).unwrap().terminals.len(), TERMINALS_MOST);
     }
 
     #[test]
@@ -995,14 +1074,23 @@ mod tests {
         // A terminal is the session in front's, started as its person.
         assert_eq!(sessions.said(40, Says::Terminal, 2 * S), Ok(vec![Do::Terminal(40)]));
         sessions.opened(41, "ben", 3 * S);
-        sessions.said(41, Says::Up, 4 * S).unwrap();
+        sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
         for says in [Says::Lock, Says::Switch, Says::Console(2), Says::Terminal] {
             assert!(sessions.said(41, says, 5 * S).is_err());
         }
+        // An AI client's call goes on while the person is elsewhere.
+        let app = Says::App { serial: 3, id: "org.dukovo.notes".into(), quiet: true };
+        let started = Do::App { number: 40, serial: 3, id: "org.dukovo.notes".into(), quiet: true };
+        assert_eq!(sessions.said(40, app, 5 * S), Ok(vec![started]));
+        assert_eq!(sessions.said(40, Says::AiService, 5 * S), Ok(vec![Do::AiService(40)]));
+        assert_eq!(sessions.said(40, Says::AiActions(4), 5 * S), Ok(vec![Do::AiActions(40, 4)]));
+        let ask = Says::AskManager("Desk Helper".into());
+        let asks = Do::AskManager(40, "Desk Helper".into());
+        assert_eq!(sessions.said(40, ask, 5 * S), Ok(vec![asks]));
         assert!(sessions.said(40, Says::Console(7), 5 * S).is_err());
-        assert!(sessions.said(40, Says::Up, 5 * S).is_err());
+        assert!(sessions.said(40, Says::Up { terminal: false }, 5 * S).is_err());
         assert!(sessions.said(40, Says::SignOutReady, 5 * S).is_err());
-        assert!(sessions.said(99, Says::Up, 5 * S).is_err());
+        assert!(sessions.said(99, Says::Up { terminal: false }, 5 * S).is_err());
         sessions.lock(40, Locks::Asked, 6 * S);
         assert!(sessions.said(40, Says::Console(2), 6 * S).is_err());
         assert!(sessions.said(40, Says::Terminal, 6 * S).is_err());
@@ -1033,7 +1121,7 @@ mod tests {
         assert_eq!(sessions.layer(Layer::Front, 10 * S), []);
         assert_eq!(sessions.get(40).unwrap().phase, Phase::Restarting);
         assert!(sessions.shows_own());
-        let done = sessions.said(40, Says::Up, 11 * S).unwrap();
+        let done = sessions.said(40, Says::Up { terminal: false }, 11 * S).unwrap();
         assert_eq!(done, [Do::Lend(40), Do::Say(40, Said::Front)]);
     }
 
@@ -1091,14 +1179,35 @@ mod tests {
     #[test]
     fn a_session_from_before_a_restart_is_adopted_locked() {
         let mut sessions = standing();
-        assert_eq!(sessions.adopted(40, "ana", S), [Do::Say(40, Said::Locked)]);
+        assert_eq!(sessions.adopted(40, "ana", &[], S), [Do::Say(40, Said::Locked)]);
         // It said `up` as it connected, and says it no more.
-        assert!(sessions.said(40, Says::Up, 2 * S).is_err());
+        assert!(sessions.said(40, Says::Up { terminal: false }, 2 * S).is_err());
         assert!(sessions.shows_own());
         sessions.choose(Some(40), 3 * S);
         let generation = sessions.generation(40).unwrap();
         let done = sessions.unlocked(40, generation, 4 * S);
         assert_eq!(done, [Do::Say(40, Said::Unlocked), Do::Lend(40), Do::Say(40, Said::Front)]);
+    }
+
+    #[test]
+    fn an_adopted_session_has_the_terminals_authd_knows() {
+        let mut sessions = standing();
+        let terminal = |process| Do::Say(40, Said::Terminal(process));
+        let done = sessions.adopted(40, "ana", &[812, 900], S);
+        assert_eq!(done, [terminal(812), terminal(900), Do::Say(40, Said::Locked)]);
+        // One that authd starts from then on is known beside them, and all
+        // are told to a window server started again later.
+        sessions.terminal(40, 950);
+        sessions.lend_failed(40);
+        let done = sessions.said(40, Says::Up { terminal: false }, 2 * S).unwrap();
+        let known = [terminal(812), terminal(900), terminal(950)];
+        assert!(known.iter().all(|said| done.contains(said)), "{done:?}");
+        // An authd that started again knows none of them, and one that did
+        // not names those that are known already.
+        for told in [&[][..], &[812, 900, 950]] {
+            let done = sessions.adopted(40, "ana", told, 3 * S);
+            assert_eq!(done, [&[Do::Say(40, Said::Locked)], &known[..]].concat());
+        }
     }
 
     #[test]

@@ -3188,7 +3188,8 @@ board shows what it may install, where it may sign in, its hours, and **May stay
 until** or **May sign in from**. Each rule has a control to change it, and **More
 time** gives the person a few minutes more. **Make Standard again** takes the
 rules away; **Make managed** does the reverse for a Standard account. On
-**Accounts**, **Asks** lists what the managed people asked for, those that wait
+**Accounts**, **Asks** lists what the managed people asked for, and the AI
+clients asked about for them, those that wait
 first, with **Yes** and **No** on each. The same is `user rules`, `user asks`
 and `user answer`; see *user*(8).
 

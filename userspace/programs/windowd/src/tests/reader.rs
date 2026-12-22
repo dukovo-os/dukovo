@@ -31,12 +31,15 @@ use window_protocols::client::{NotSent, Reader};
 use window_protocols::reader::{Kind as Whose, Typed};
 use window_test::{Action, Asked, Heard, ReaderTold};
 
+use super::consent::{Actionsd, change};
 use super::notices::{notice, notify};
 use super::who::app;
 use super::{PATIENCE, PERSON, Program, World, middle};
 use crate::access::UNREAD_MOST;
-use crate::clients::{Kind, Who};
+use crate::clients::{Kind, Serves, Who};
 use crate::settings::{Looks, Settings};
+use consent::Asks;
+use window_frame::consent::Spot;
 
 /// The size of the windows' own pixels.
 const SIZE: (u32, u32) = (320, 200);
@@ -903,7 +906,7 @@ fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
     // windowd takes in the one it started.
     let (ours, theirs) = UnixStream::pair().unwrap();
     let who = Who { user: PERSON, process: 0, kind: Kind::Own };
-    world.desktop.take_in_reader(ours, who).unwrap();
+    world.desktop.take_in_started(ours, who, Serves::Reader).unwrap();
     let (ended, end) = mpsc::channel();
     std::thread::spawn(move || ended.send(desktop_reader::read_desktop(theirs)));
     // It names the window that has the keyboard, and the program is
@@ -940,4 +943,91 @@ fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
     // The desktop ends, and the reader with it.
     drop(world);
     assert_eq!(end.recv_timeout(PATIENCE).expect("the reader did not end"), Ok(()));
+}
+
+#[test]
+fn a_card_is_said_as_it_appears_and_the_keys_on_it_are_read() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let actionsd = Actionsd::on(&mut world);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    // The person hears all it asks, and who asks first, and is told how to
+    // get to it: the keyboard is where it was.
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    let [said] = &said[..] else { panic!("{said:?}") };
+    let (client, asks) = (said.find("Assistant").unwrap(), said.find("Do it.").unwrap());
+    assert!(said.starts_with("AI client: ") && client < asks, "{said}");
+    assert!(said.ends_with(" Press Super A to answer."), "{said}");
+    assert!(own.focus().is_none());
+    // The card is a dialog of the desktop's, whose keys are on the button
+    // that says no.
+    world.chord(KEY_LEFTMETA, KEY_A);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Cancel, button"]);
+    let dialog = own.order().into_iter().filter_map(|id| own.node(id));
+    let dialog = dialog.filter(|node| node.role == Role::AlertDialog).count();
+    assert_eq!(dialog, 1);
+    // Whoever takes a card back leaves nothing of it to answer.
+    world.tap(KEY_ESC);
+    card.withdraw().unwrap();
+    actionsd.catches_up(&mut world);
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    assert_eq!(said, ["AI client: withdrawn"]);
+    assert!(!own.order().into_iter().any(|id| own.node(id).unwrap().role == Role::Button));
+}
+
+#[test]
+fn each_ai_client_is_said_once_as_it_begins_to_act() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let actionsd = Actionsd::on(&mut world);
+    let mut said_after = |client: u32, name: &'static str, doing: &'static str| {
+        actionsd.consent.client(client, name, doing).unwrap();
+        actionsd.catches_up(&mut world);
+        says_of_own(&mut own, world.reader_told(&reader))
+    };
+    let said = "Assistant, an AI client, is acting.";
+    assert_eq!(said_after(1, "Assistant", "reading Notes"), [said]);
+    assert_eq!(said_after(1, "Assistant", "changing Notes"), [""; 0]);
+    assert_eq!(said_after(2, "Helper", "reading Mail"), ["Helper, an AI client, is acting."]);
+    let status = own.order().into_iter().filter_map(|id| own.node(id));
+    let status: Vec<&str> =
+        status.filter(|node| node.role == Role::Status).map(|node| node.name.as_str()).collect();
+    assert_eq!(status, ["AI clients acting for you now: Assistant, Helper"]);
+}
+
+#[test]
+fn opening_the_details_of_a_card_does_not_say_it_again() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let actionsd = Actionsd::on(&mut world);
+    let mut asks = change("Notes");
+    let Asks::Change(asked) = &mut asks else { panic!("a change") };
+    asked.question = "A long question. ".repeat(100);
+    let _card = actionsd.asks(&mut world, 1, false, asks);
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    assert!(said.iter().any(|said| said.contains("\u{201d} End of quote.")), "{said:?}");
+    world.answers(Spot::Details);
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    assert!(said.iter().all(|said| !said.starts_with("AI client:")), "{said:?}");
+}
+
+#[test]
+fn a_second_ai_client_of_the_same_name_is_said_too() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let actionsd = Actionsd::on(&mut world);
+    for client in 1..=2 {
+        actionsd.consent.client(client, "Terminal's client", "reading Notes").unwrap();
+        actionsd.catches_up(&mut world);
+        let said = says_of_own(&mut own, world.reader_told(&reader));
+        assert_eq!(said, ["Terminal's client, an AI client, is acting."]);
+    }
 }
