@@ -113,9 +113,9 @@ async function openRename(view, owner, name) {
 /**
  * The buttons: `{element, set(container)}`. `after()` is called when a change
  * ran, so that the page reads again; `removing()` when the container is on its
- * way out.
+ * way out; `cleared()` when a press takes away what the page last said.
  */
-export function makeActions(view, owner, name, { after, removing }) {
+export function makeActions(view, owner, name, { after, removing, cleared }) {
   const element = h('div', { class: 'ct-controls' });
   let container = null;
   let last = null;
@@ -125,6 +125,7 @@ export function makeActions(view, owner, name, { after, removing }) {
   async function press(verb, button) {
     busy = true;
     view.slot.replaceChildren();
+    cleared();
     try {
       const result = await view.api.run(actionId(owner, verb), { name }, { words: wordsFor(verb, name), button });
       if (result.ok) after();
@@ -170,7 +171,8 @@ export function makeActions(view, owner, name, { after, removing }) {
       plain('Restore…', 'restore', () => open('openRestore')),
       offered.shell && h('a', { class: 'btn', href: terminalAddress(owner, container), 'data-focus': 'shell' }, icon('terminal'), 'Open a shell'),
       more.element));
-    if (held) [...element.querySelectorAll('[data-focus]')].find((node) => node.getAttribute('data-focus') === held)?.focus();
+    // Stop gives way to Start and Pause to Resume: the focus goes to the row's first button, not to the page.
+    if (held) ([...element.querySelectorAll('[data-focus]')].find((node) => node.getAttribute('data-focus') === held) ?? element.querySelector('button'))?.focus();
   }
 
   return {

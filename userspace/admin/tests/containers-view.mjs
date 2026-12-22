@@ -49,6 +49,11 @@ function makeFeed(path, signal) {
     path,
     signal,
     closed: false,
+    /** Writes `text`, events as they go over the wire, in one piece. */
+    async raw(text) {
+      feed.enqueue(encoder.encode(text));
+      await settle();
+    },
     async send(type, data) {
       feed.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`));
       await settle();
@@ -89,6 +94,10 @@ export async function openContainers(context, {
   });
   const page = usePage(context);
   context.mock.method(Date, 'now', () => NOW * 1000);
+  // The fake document keeps no listeners of its own; a tab that is seen again is one the pages wait for.
+  const onSeen = new Set();
+  page.document.addEventListener = (type, listener) => type === 'visibilitychange' && onSeen.add(listener);
+  page.document.removeEventListener = (type, listener) => onSeen.delete(listener);
   const before = { observer: globalThis.MutationObserver, history: globalThis.history, fetch: globalThis.fetch };
   globalThis.MutationObserver = class { observe() {} disconnect() {} };
   const addresses = [];
@@ -202,6 +211,12 @@ export async function openContainers(context, {
     ...page, view, reads, calls, posts, ran, problems, notices, went, follows, addresses, listeners, timers,
     /** The follow that is open, the last begun for `owner`. */
     follow: (owner = 'machine') => follows.filter((one) => !one.closed && one.path.includes(`owner=${owner}`)).at(-1),
+    /** The hidden tab is looked at again. */
+    shown: async () => {
+      page.document.visibilityState = 'visible';
+      for (const listener of onSeen) listener();
+      await settle();
+    },
     /** Tells the page of the shell's event `event`. */
     emit: async (event, data) => {
       listeners.filter(([name]) => name === event).forEach(([, listener]) => listener(data));

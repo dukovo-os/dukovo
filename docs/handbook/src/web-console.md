@@ -1783,7 +1783,10 @@ is a devbox), **Usage** (charts of the last 5 minutes), **Ports**,
 **Networks** (with connecting and disconnecting), **Storage** (the folders and
 volumes it is given), **Environment**, **Health** (the last results, for a
 container with a check), **Processes** (read when you ask) and **Logs**, which
-follows the log, searches it and saves the lines shown. **Environment** lists
+follows the log, searches it and saves the lines shown. The page keeps the
+newest 5,000 lines. With **Follow** off, what you are reading does not move or
+change, and turning it on shows what came meanwhile. When more than 100 lines
+come in a second, a line says how many were left out. **Environment** lists
 the variables' names alone. **Show values** reads the values, and they are
 hidden again when you leave the page or the console locks.
 
@@ -1796,11 +1799,17 @@ environment variables, the network, the restart policy, limits of processor,
 memory and processes, and a health check. A port that is published follows the
 firewall's rule for programs that listen. A variable marked **Secret** is kept
 as a Podman secret: the console sends it once, and never shows it or keeps it.
-The console checks the form as `containers run` does, so an image named short,
-or a folder a container may not have, is refused in the command's words (CTR
-IDs). **Run it** starts a task (see "Tasks"), since the image may have to be
-pulled. **Run another like this**, under **More**, fills the form from a
-container; give each secret's value again.
+The console checks the form as `containers run` does: an image named short, a
+port given twice and the like are refused at once
+([ADM-125](../../errors/ADM-125.md)), and a port below 1024 or a folder you may
+not give is refused in the command's words (CTR IDs). The words stand under
+the field they are about. **Run it** starts a task (see "Tasks"), since the
+image may have to be pulled. If you close the form while a service is being
+made and a step fails, a notice says which and what stands. **Run another like
+this**, under **More**, fills the form from a container; give each secret's
+value again. The form names what it cannot take over, such as the address a
+port is published on, the user, the entrypoint, the working folder and the
+health check.
 
 For the machine's containers, **Start it at boot as a service** makes a
 service of the container with `service add` (see [A container as a service
@@ -1809,7 +1818,7 @@ then starts it and has it start at boot. A service holds no secrets and Spark
 restarts it, so **Secret**, **Restart**, **Health**, the host's network and the
 processor limit are off, each saying why, and the values of the environment can
 be read by every service. The form shows what the service may do before you
-make it. **Remove this service**, under **More** on the service's page, removes such a
+make it, which it asks without sending those values. **Remove this service**, under **More** on the service's page, removes such a
 service, with **Also remove its images and volumes** for what it stored.
 
 A service that runs a container has a **Container** card on its page under
@@ -1823,7 +1832,8 @@ stopped has no container then.
 when they were made and what uses them, and has **Pull an image**, **Run** and
 **Remove**. **Known flaws** is empty until you ask: **Check now** fetches what
 is known of flaws first, which may be up to about 1 GB the first time, and
-checks the image against it. The **Disk use** card has **Remove unused
+checks the image against it. Beside **None found** stands how old that list
+is, and whether a newer one could not be fetched. The **Disk use** card has **Remove unused
 images**, which can take every unused one, and **Signature rules** shows the
 signature policy, which `podman image trust set` changes (see [Registries and
 signatures](containers.md#registries-and-signatures)).
@@ -1832,8 +1842,9 @@ signatures](containers.md#registries-and-signatures)).
 network** asks for a name, a subnet and a gateway; a network of the machine's
 may also be `macvlan` or `ipvlan` on one of the machine's interfaces, or
 internal. **Volumes** lists each volume with its size and what uses it, and has
-**Make a volume**, **Remove** and **Remove unused volumes**, which asks first,
-since it deletes their data. **Secrets** lists the names, the container each
+**Make a volume**, **Remove** and **Remove unused volumes**, which removes
+every volume that no container uses, named ones too, with their data, and asks
+first. **Secrets** lists the names, the container each
 was made for and when, never a value, and **Remove** warns while that
 container is there.
 
@@ -1844,8 +1855,9 @@ to a file** and **Include open connections**. A file holds the container's
 memory, with any passwords in it, and only you can read it; yours are in
 `~/checkpoints` and the machine's in `/shared/checkpoints`. **Restore** starts
 a container again from its last checkpoint, or from a file in that folder, also
-under a new name. A volume that still exists has to be removed first
-([CTR-106](../../errors/CTR-106.md)), and a file that asks for more than you
+under a new name. A volume that the file holds and that still exists has to be
+removed first, with its data, and a container's name that is taken needs
+another name ([CTR-106](../../errors/CTR-106.md)), and a file that asks for more than you
 could run is refused ([CTR-111](../../errors/CTR-111.md)). A container on the
 machine's network, such as a devbox, cannot be checkpointed; its **Overview**
 says why.
@@ -1864,7 +1876,9 @@ again. A split of such a pane opens another shell in the same container.
 ### How the figures stay current
 
 The pages do not run a command every few seconds to stay current. They read
-again when a task or a change comes, and for the figures and the log they hold
+again when a change comes or a task about containers ends, in a tab that is
+hidden only once it is seen again, and for one container that keeps restarting
+at most once a minute. For the figures and the log they hold
 a follow, one command for as long as the page is open: one for each owner on the list, and one for the container
 on its page, with its figures and its log. A session holds one follow of each
 owner and one of the log, and a second of a kind, in another tab, ends the

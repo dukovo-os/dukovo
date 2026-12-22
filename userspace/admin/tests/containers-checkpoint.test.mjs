@@ -104,9 +104,18 @@ test('with no file there is nothing to send, and the dialog says where to put on
   assert.ok(world.dialog());
 });
 
-test('a refusal for a volume in the way says what to do about it', async (context) => {
-  const world = await openDb(context, { end: task('failed', ['The volume db_data is still here (CTR-106)']) });
+test('a refusal for a volume in the way says what to do about it, and that its data goes with it', async (context) => {
+  const line = 'containers: the volume db_data exists already, and the file has a db_data of its own (CTR-106)';
+  const world = await openDb(context, { end: task('failed', [line]) });
   await world.submit();
   assert.ok(world.dialog());
-  assert.match(world.dialog().textContent, /Remove that volume on the Volumes page, then restore again\./);
+  assert.match(world.dialog().textContent, /The volume db_data is still here, and.*Its data is deleted with it/);
+});
+
+test('a refusal for a name that is taken never says to delete a volume', async (context) => {
+  const line = 'containers: creating container storage: the container name "db" is already in use by 0123 (CTR-106)';
+  const world = await openDb(context, { end: task('failed', [line]) });
+  await world.submit();
+  assert.match(world.dialog().textContent, /db is still here: give a new name, or remove it first\./);
+  assert.doesNotMatch(world.dialog().textContent, /Volumes page/);
 });

@@ -10,7 +10,6 @@
 // owner and is written into the rows, so that a link in hand stays in hand.
 
 import { afterPress, fill, h, icon } from '../../dom.js';
-import { atMostEvery } from '../overview/refresh.js';
 import {
   isPodmanError, lockedWords, mayReadMachine, podmanWords,
 } from './gate.js';
@@ -18,12 +17,16 @@ import {
   containerRows, filterRows, listAddress, OWNER_CHOICES, projectsOf, queryOf, serviceRows, STATE_CHOICES,
 } from './list-model.js';
 import { OWNERS, statsFor } from './model.js';
+import { makeRereader } from './reread.js';
 import {
   COLUMNS, containerLine, containersNote, groupHead, paintUsage, projectHead, servicesNote, wideLine,
 } from './rows.js';
 
 /** The least time between two reads that an event asks for. */
 const EVENT_GAP_MS = 5000;
+
+/** How soon one container may be the reason to read again, which one that restarts in a loop would be every few seconds. */
+const SAME_AGAIN_MS = 60_000;
 
 /** How long after the last key the filter's result is said aloud. */
 const SAY_MS = 600;
@@ -42,6 +45,8 @@ export async function show(view) {
   let latest = 0;
   const usage = { mine: [], machine: [] };
   const strangers = { mine: '', machine: '' };
+  // When each container's ID was last a reason to read.
+  const reasons = new Map();
   const followers = {};
   const stoppedWords = { mine: null, machine: null };
 
@@ -108,11 +113,15 @@ export async function show(view) {
         const up = read[one.key].rows.filter((row) => row.up);
         const unknown = event.rows.filter((stat) => !up.some((row) => statsFor([stat], row.id))).map((stat) => stat.id);
         const gone = up.filter((row) => row.container.state === 'running' && !statsFor(event.rows, row.id)).map((row) => row.id);
-        const difference = [...unknown, ...gone].join(' ');
-        if (difference !== strangers[one.key]) {
-          strangers[one.key] = difference;
-          if (difference !== '') soon();
-        }
+        const ids = [...unknown, ...gone];
+        const difference = ids.join(' ');
+        if (difference === strangers[one.key]) return;
+        const now = Date.now();
+        // One that was a reason not long ago waits: the next numbers ask again.
+        if (ids.length > 0 && !ids.some((id) => now - (reasons.get(id) ?? -Infinity) >= SAME_AGAIN_MS)) return;
+        strangers[one.key] = difference;
+        for (const id of ids) reasons.set(id, now);
+        if (ids.length > 0) reread.soon();
       },
       onState(next, detail) {
         if (next === 'stopped' && detail.why === 'time') {
@@ -174,7 +183,9 @@ export async function show(view) {
     // Nothing at all to show is an invitation; a filter that leaves nothing says how to undo itself.
     const filtering = query.q.trim() !== '' || query.owner !== 'any' || query.state !== 'any';
     const nothing = all.length === 0 && !filtering && !read.mine.error && !read.machine?.error;
-    words.hidden = !(nothing || (filtering && shown.length === 0 && all.length > 0));
+    // The locked line says why the machine's are not listed, which no filter would undo.
+    const lockedOnly = query.owner === 'machine' && read.machine?.locked;
+    words.hidden = !(nothing || (filtering && !lockedOnly && shown.length === 0 && all.length > 0));
     if (nothing) {
       const button = h('button', { class: 'btn default', type: 'button' }, 'Run a container');
       button.addEventListener('click', openRun);
@@ -283,14 +294,12 @@ export async function show(view) {
   /** Runs a change from a button of the table, and reads the list again when it ran. */
   async function press(action, args, runWords, button) {
     view.slot.replaceChildren();
+    failed = false;
     const result = await view.api.run(action, args, { words: runWords, button });
     if (result.ok) load();
   }
 
-  const soon = atMostEvery(load, EVENT_GAP_MS);
-  view.signal.addEventListener('abort', soon.stop, { once: true });
-  view.on('change', soon);
-  view.on('task', soon);
+  const reread = makeRereader(view, load, EVENT_GAP_MS);
   view.on('unlock', load);
   view.on('online', load);
   await load();

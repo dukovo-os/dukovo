@@ -37,6 +37,8 @@ test('the disk use and the signature rules are read-only cards', async (context)
   assert.match(text, /728 MB, 158 MB of it unused/);
   assert.match(text, /Any registryAccept any image/);
   assert.match(text, /ghcr\.io\/exampleSigned by sigstore key example\.pub/);
+  assert.match(text, /r\.io\/aSigned by GPG key 0123ABCD/);
+  assert.match(text, /r\.io\/bSigned by sigstore key(?! N\/A)/);
   assert.match(text, /Changed with podman image trust set; see Containers in the handbook\./);
 });
 
@@ -101,7 +103,7 @@ test('a refusal of the name goes under the field, and the dialog stays', async (
 test('removing an image in use can take its containers too', async (context) => {
   const world = await open(context);
   await world.press(action(world, `Remove ${NGINX}`));
-  assert.match(world.dialog().textContent, /1 container use/);
+  assert.match(world.dialog().textContent, /1 container uses it, so it is not removed unless that container is too\./);
   const force = world.dialog().querySelector('input');
   force.checked = true;
   await world.submit();
@@ -148,7 +150,23 @@ test('an image with no known flaw says None found', async (context) => {
   });
   await world.press(action(world, `Check now: ${NGINX}`));
   await world.submit();
-  assert.match(rows(world)[0][5], /None found/);
+  assert.match(rows(world)[0][5], /None found by the list of \w/);
+});
+
+test('an image checked against a list that could not be renewed says so beside None found', async (context) => {
+  const id = images()[0].id;
+  const report = flaws();
+  report.flaws = [];
+  report.osv = { ...report.osv, made: '2025-11-01T00:00:00Z', not_fetched: 'no network' };
+  const world = await open(context, {
+    world: {
+      reads: { [`${MINE}/image/${id}/flaws`]: report, '/api/1/tasks/7': { id: 7, state: 'done', log: [] } },
+      runs: { 'containers.image-check': { ok: true, task: 7 } },
+    },
+  });
+  await world.press(action(world, `Check now: ${NGINX}`));
+  await world.submit();
+  assert.match(rows(world)[0][5], /None found by the list of .*2025; a newer one could not be fetched/);
 });
 
 test('a check whose task fails leaves the dialog with the reason', async (context) => {

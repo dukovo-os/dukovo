@@ -163,3 +163,119 @@ test('a container that is not there says so', async (context) => {
   assert.ok(linkOf(world.view.slot, 'Open the list'));
   assert.equal(world.follows.length, 0);
 });
+
+const LOG = '.ct-log';
+const lines = (world) => world.view.main.querySelector(LOG).querySelectorAll('.ct-line').filter((row) => !row.hidden).map((row) => row.querySelectorAll('span').at(-1).textContent);
+const followSwitch = (world) => world.view.main.querySelector('.ct-follow');
+const line = (second, text) => ({ at: `2026-11-14T10:11:${String(second).padStart(2, '0')}Z`, stream: 'out', text });
+
+test('a follow that begins again adds what is new, whether Follow is on or off, and empties nothing', async (context) => {
+  const world = await open(context);
+  const feed = world.follow();
+  await feed.send('command', { shown: 'containers follow' });
+  await feed.send('line', line(1, 'one'));
+  await feed.send('line', line(2, 'two'));
+  await world.press(followSwitch(world));
+  await feed.end('time');
+  const next = world.follow();
+  await next.send('command', { shown: 'containers follow' });
+  for (const one of [line(1, 'one'), line(2, 'two'), line(2, 'two again'), line(3, 'three')]) await next.send('line', one);
+  assert.deepEqual(lines(world), ['one', 'two'], 'what is drawn does not move while Follow is off');
+  await world.press(followSwitch(world));
+  assert.deepEqual(lines(world), ['one', 'two', 'two again', 'three']);
+});
+
+test('lines that were left out are a line of the log, and a gap between two follows is said', async (context) => {
+  const world = await open(context);
+  await world.follow().send('command', {});
+  await world.follow().send('line', line(1, 'one'));
+  await world.follow().send('skipped', { count: 40 });
+  assert.deepEqual(lines(world), ['one', '40 lines were left out because more than 100 came in a second.']);
+  await world.follow().end('time');
+  await world.follow().send('command', {});
+  await world.follow().send('line', line(9, 'much later'));
+  assert.deepEqual(lines(world).slice(2), ['Some lines may be missing here.', 'much later']);
+});
+
+test('no more than 5,000 lines are held, and a person who scrolled up keeps their place', async (context) => {
+  const world = await open(context);
+  const feed = world.follow();
+  const batch = (from, count) => Array.from({ length: count }, (_, at) => `event: line\ndata: ${JSON.stringify(line(0, `line ${from + at}`))}\n\n`).join('');
+  await feed.raw(batch(0, 5000));
+  const box = world.view.main.querySelector(LOG);
+  // A box that shows 200 of its rows, each 10 high.
+  Object.defineProperty(box, 'scrollHeight', { get: () => box.querySelectorAll('.ct-line').length * 10, configurable: true });
+  box.clientHeight = 200;
+  box.scrollTop = 1000;
+  await feed.raw(batch(5000, 3));
+  assert.equal(box.querySelectorAll('.ct-line').length, 5000);
+  assert.equal(box.scrollTop, 970);
+  await world.press(followSwitch(world));
+  await feed.raw(batch(5003, 6000));
+  assert.equal(box.querySelectorAll('.ct-line').length, 5000);
+  assert.equal(lines(world)[0], 'line 3');
+});
+
+test('a search hides the rows without a match, a moment after the last key', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const world = await open(context);
+  await world.follow().send('line', line(1, 'GET /a'));
+  await world.follow().send('line', line(2, 'listen failed'));
+  const before = world.view.main.querySelector(LOG).querySelectorAll('.ct-line');
+  const search = world.view.main.querySelector('#ct-find');
+  search.value = 'listen';
+  search.fire('input');
+  assert.equal(lines(world).length, 2);
+  context.mock.timers.tick(600);
+  assert.deepEqual(lines(world), ['listen failed']);
+  assert.deepEqual(world.view.main.querySelector(LOG).querySelectorAll('.ct-line'), before);
+  assert.match(card(world.view.main, 'Logs').textContent, /1 line has these words/);
+});
+
+test('after Stop, Pause or Start the focus stays on the buttons', async (context) => {
+  let answer = web();
+  const world = await open(context, { world: { reads: { '/api/1/containers/machine/container/blog-web-1': () => answer } } });
+  buttonOf(world.view.main, 'Stop').focus();
+  answer = inspected(machine()[0], { state: 'exited', exit_code: 143 });
+  await world.press(buttonOf(world.view.main, 'Stop'));
+  await world.emit('change');
+  assert.equal(world.document.activeElement, buttonOf(world.view.main, 'Start'));
+});
+
+test('an account that is no administrator is told whose the container is', async (context) => {
+  const world = await open(context, { session: { admin: false } });
+  assert.equal(world.calls.length, 0);
+  assert.match(world.view.slot.textContent, /Only an administrator sees the machine's containers/);
+  assert.doesNotMatch(world.view.slot.textContent, /could not be shown|can look but not change/);
+});
+
+test('a read that fails after a button was pressed is said again', async (context) => {
+  let down = false;
+  const world = await open(context, { world: { reads: { '/api/1/containers/machine/container/blog-web-1': () => (down ? refusal('ADM-123', 'The command failed') : web()) } } });
+  down = true;
+  await world.emit('online');
+  await world.press(buttonOf(world.view.main, 'Restart'));
+  await world.emit('online');
+  assert.match(world.view.slot.textContent, /The command failed/);
+});
+
+test('a container that restarts in a loop is read for that at most once a minute', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  let started = 0;
+  const path = '/api/1/containers/machine/container/blog-web-1';
+  const world = await open(context, { world: { reads: { [path]: () => inspected(machine()[0], { started: `2026-11-14T10:0${started}:00Z` }) } } });
+  const reads = () => world.calls.filter((one) => one === path).length;
+  const stops = async () => {
+    started += 1;
+    await world.follow().end('container-stopped');
+    context.mock.timers.tick(5000);
+    await settle();
+  };
+  await stops();
+  assert.equal(reads(), 2);
+  await stops();
+  assert.equal(reads(), 2);
+  context.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(reads(), 3);
+});

@@ -128,6 +128,24 @@ export function imageHint(text, local = []) {
   return missing.length === 0 ? '' : `A full name has ${missing.join(' and ')}.`;
 }
 
+// The addresses that publish a port on every address, which the form always does.
+const EVERY_ADDRESS = ['', '0.0.0.0', '::'];
+
+/** What `detail`, an `inspect` answer, has that the form cannot give, in words, one for each. */
+export function notCopied(detail) {
+  const networks = (detail.networks ?? []).filter((name) => name !== 'podman').slice(1);
+  return [
+    ...(detail.ports ?? []).filter((port) => !EVERY_ADDRESS.includes(port.host_ip ?? ''))
+      .map((port) => `the address ${port.host_ip} of port ${port.host}, which the new one publishes on every address`),
+    detail.health && 'the health check: give it again',
+    detail.user && !['root', '0'].includes(detail.user) && `the user ${detail.user}`,
+    detail.entrypoint?.length > 0 && `the entrypoint ${joinWords(detail.entrypoint)}`,
+    detail.working_dir && detail.working_dir !== '/' && `the working folder ${detail.working_dir}`,
+    ...(detail.mounts ?? []).filter((mount) => mount.type === 'tmpfs').map((mount) => `the folder in memory ${mount.destination}`),
+    ...networks.map((name) => `the network ${name}: connect it after`),
+  ].filter(Boolean);
+}
+
 // Podman names a volume it made for an image's own folder with 64 hex digits.
 const ANONYMOUS = /^[0-9a-f]{64}$/;
 
@@ -144,7 +162,7 @@ const textOf = (number) => (number === null || number === undefined ? '' : Strin
 /**
  * The form that runs another container like `detail`, what `inspect` answered,
  * with the values `env` answered. A secret comes over by its name, with an
- * empty value to give again. `inspect` does not give the health check.
+ * empty value to give again. `notCopied` names what does not come over.
  */
 export function formLike(owner, detail, env = []) {
   const variables = env.length > 0 ? env : detail.environment ?? [];
@@ -168,26 +186,37 @@ export function formLike(owner, detail, env = []) {
   };
 }
 
-// The words of a refusal that say which field it is about, the narrower first.
+// The words of a refusal that say which field it is about, the narrower
+// first, as containers/spec.rs, containers/rules.rs and service/container.rs
+// write them. A value that is not of its field's type is told by the type.
 const ABOUT = [
-  ['folders', /spec's folders?\b/],
-  ['ports', /spec's ports\b|\bport \d+ on the machine/],
+  ['folders', /spec's folders?\b|may not be given to a container|\bvolume name\b/],
+  ['ports', /spec's ports\b|\bport \d+ on the machine|expected u16\b/],
   ['environment', /spec's (environment|secret)/],
-  ['cpus', /spec's cpus\b/],
-  ['memory', /spec's memory\b/],
+  ['cpus', /spec's cpus\b|expected f64\b/],
+  ['memory', /spec's memory\b|expected u64\b/],
   ['processes', /spec's processes\b/],
   ['health', /spec's health\b/],
   ['network', /spec's network\b|\bnetwork name\b/],
   ['command', /spec's command\b/],
   ['restart', /spec's restart\b/],
-  ['image', /spec's image\b|\bshort name\b|\bimage reference\b/i],
+  ['image', /spec's image\b|\bshort name\b|\bimage name\b|\(CTR-104\)|has a (tag|digest) that is not/],
   ['name', /spec's name\b|\bcontainer name\b|\bservice name\b/],
 ];
 
-/** The field of the form that the ADM-125 `error` is about, or null when neither its argument nor its words tell. */
+// The IDs that are about one field whatever their words: the image's name, a port and a folder.
+const FIELD_OF_ID = Object.freeze({ 'CTR-104': 'image', 'CTR-107': 'ports', 'CTR-110': 'folders' });
+
+/**
+ * The field of the form that the refusal `error` is about, or null when
+ * neither its argument, its words nor its ID tell. A refusal at once is
+ * ADM-125; a task's is the command's last line, with its CTR ID if it has one.
+ */
 export function fieldOf(error) {
-  if (error?.id !== 'ADM-125') return null;
+  if (!error) return null;
+  const id = error.id ?? null;
+  if (id !== null && id !== 'ADM-125' && !Object.hasOwn(FIELD_OF_ID, id)) return null;
   if (error.field === 'name') return 'name';
   const words = `${error.title ?? ''} ${error.detail ?? ''}`;
-  return ABOUT.find(([, pattern]) => pattern.test(words))?.[0] ?? null;
+  return ABOUT.find(([, pattern]) => pattern.test(words))?.[0] ?? FIELD_OF_ID[id] ?? null;
 }

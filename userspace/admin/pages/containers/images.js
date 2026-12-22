@@ -14,7 +14,7 @@ import { bytesWords, counted } from '../../lib/size-words.js';
 import { runSteps } from '../../lib/steps.js';
 import { keep, recall } from '../../lib/store.js';
 import {
-  countPills, countsOf, countWords, showFlaws,
+  countPills, countsOf, countWords, listAge, showFlaws,
 } from './flaws.js';
 import { actionId, imageWords, secondsOf } from './model.js';
 import { ownedPage } from './owned.js';
@@ -28,8 +28,10 @@ const nameOf = (image) => image.names[0] ?? '(no name)';
 /** The rules of `trust` as `[where, what]`. */
 function ruleWords(rule) {
   const where = rule.scope === 'default' || rule.scope.startsWith('*') ? 'Any registry' : rule.scope;
-  const keys = rule.keys.length > 0 ? ` ${rule.keys.join(', ')}` : '';
-  const signed = { sigstoreSigned: 'Signed by sigstore key', signedBy: 'Signed by GPG key' }[rule.type];
+  // Podman writes N/A for a rule whose key it cannot name.
+  const named = rule.keys.filter((key) => key !== 'N/A');
+  const keys = named.length > 0 ? ` ${named.join(', ')}` : '';
+  const signed = { sigstoreSigned: 'Signed by sigstore key', signed: 'Signed by GPG key' }[rule.type];
   const what = { accept: 'Accept any image', reject: 'Refuse every image' }[rule.type];
   return [where, what ?? `${signed ?? `Signed (${rule.type})`}${keys}`];
 }
@@ -75,7 +77,7 @@ export async function show(view) {
       title: `Remove ${imageWords(name)}?`,
       icon: 'warn',
       lead: [`${name} is removed from the store. It can be pulled again.`,
-        image.containers > 0 && `${counted(image.containers, 'container')} use it, so it is not removed unless they are too.`].filter(Boolean),
+        image.containers > 0 && image.containers === 1 ? '1 container uses it, so it is not removed unless that container is too.' : `${counted(image.containers, 'container')} use it, so it is not removed unless they are too.`].filter(Boolean),
       fields: force ? [h('label', { class: 'check', for: force.id }, force, 'Also remove the containers that use it')] : [],
       label: 'Remove the image',
       danger: true,
@@ -145,7 +147,8 @@ export async function show(view) {
     });
     if (!done || !found) return;
     const counts = countsOf(found);
-    keep(KEPT, { ...recall(KEPT, {}), [keyOf(owner, image)]: { counts, at: Math.floor(Date.now() / 1000) } });
+    const list = { made: found.osv?.made, not_fetched: found.osv?.not_fetched ?? null };
+    keep(KEPT, { ...recall(KEPT, {}), [keyOf(owner, image)]: { counts, list, at: Math.floor(Date.now() / 1000) } });
     view.notice(`${name}: ${countWords(counts)}.`, { kind: 'ok' });
     again();
   }
@@ -168,6 +171,7 @@ export async function show(view) {
     if (!found) return link('Check now', check, 'check');
     return h('div', { class: 'ct-flaws' },
       countPills(found.counts),
+      Object.keys(found.counts).length === 0 && h('span', { class: 'small muted' }, ` ${listAge(view, found.list)}`),
       h('span', { class: 'small muted' }, ` checked ${view.time.when(found.at)} `),
       Object.keys(found.counts).length > 0 && link('List', list, 'list'),
       ' ',

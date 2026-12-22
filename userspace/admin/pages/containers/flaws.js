@@ -7,6 +7,7 @@
 
 import { h } from '../../dom.js';
 import { head, openModal } from '../../shell/dialogs.js';
+import { secondsOf } from './model.js';
 
 // The severities from the worst, with the colour of each one's pill.
 const SEVERITIES = [['critical', 'bad'], ['high', 'bad'], ['medium', 'warn'], ['low', ''], ['unknown', '']];
@@ -29,6 +30,18 @@ export function countPills(counts) {
   const found = SEVERITIES.filter(([severity]) => counts[severity]);
   if (found.length === 0) return [h('span', { class: 'pill ok' }, 'None found')];
   return found.flatMap(([severity, kind]) => [h('span', { class: `pill ${kind}`.trim() }, `${counts[severity]} ${severity}`), ' ']);
+}
+
+/**
+ * How old the list of advisories behind an answer is, from its `osv`, for
+ * beside "None found": a list a year old finds nothing of a year's flaws.
+ */
+export function listAge(view, osv) {
+  const made = secondsOf(osv?.made);
+  return [
+    made === null ? null : `by the list of ${view.time.when(made)}`,
+    osv?.not_fetched ? 'a newer one could not be fetched' : null,
+  ].filter(Boolean).join('; ');
 }
 
 /** The table of the flaws of `report`, or the words that there are none. */

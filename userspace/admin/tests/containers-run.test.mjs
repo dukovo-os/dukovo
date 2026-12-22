@@ -15,7 +15,7 @@ import {
 } from './containers-more-fixtures.mjs';
 import { buttonOf, fieldOf, refusal } from './databases-view.mjs';
 
-const ADD = '/api/1/services/add-container';
+const PLAN = '/api/1/services/plan-container';
 
 async function open(context, options = {}, more = {}) {
   context.mock.timers.enable({ apis: ['setTimeout'] });
@@ -79,7 +79,7 @@ test('Run it sends the spec and the secrets, shows the task and links the contai
     image: NGINX, name: 'nginx', ports: [{ host: 8080, container: 80, protocol: 'tcp' }], secret_names: ['KEY'],
   });
   assert.equal(args.secrets, '{"KEY":"s3cret"}');
-  assert.match(world.dialog().textContent, /nginx is running\./);
+  assert.match(world.dialog().textContent, /nginx was started\./);
   assert.equal(world.dialog().querySelector('a').getAttribute('href'), '/containers/yours/nginx');
   assert.equal(value.value, '', 'the secret is let go once sent');
 });
@@ -166,12 +166,12 @@ test('another container like one is filled from inspect and env, the secret with
   assert.equal(field(world, 'Command').value, 'nginx -g "daemon off;"');
   assert.deepEqual(labelled(world, 'Name of the value').map((one) => one.value), ['TZ', 'DB_PASSWORD']);
   assert.deepEqual(labelled(world, 'Value').map((one) => [one.value, one.getAttribute('type')]), [['Europe/Prague', 'text'], ['', 'password']]);
-  assert.match(world.dialog().textContent, /The health check does not come over/);
+  assert.match(world.dialog().textContent, /do not come over.*the health check: give it again/);
 });
 
 test('a service turns off what it does not take and says what it may do', async (context) => {
   const world = await open(context, { owner: OWNERS.machine, image: NGINX }, {
-    world: { posts: { [ADD]: { answer: { file: '', permissions: ['listens on port 8080', 'connects out'] } } } },
+    world: { posts: { [PLAN]: { changed: false, file: '', permissions: ['listens on port 8080', 'connects out'] } } },
   });
   await press(world, 'Add a value');
   typeIn(labelled(world, 'Name of the value')[0], 'KEY');
@@ -188,8 +188,8 @@ test('a service turns off what it does not take and says what it may do', async 
   assert.match(world.dialog().textContent, /a service file holds no secrets/);
   assert.match(world.dialog().textContent, /listens on port 8080.*connects out/);
   const [path, body] = world.posts.at(-1);
-  assert.equal(path, ADD);
-  assert.equal(body.dry_run, true);
+  assert.equal(path, PLAN);
+  assert.equal(body.dry_run, undefined);
   assert.equal(body.name, 'nginx');
   assert.ok(!JSON.stringify(world.posts).includes('s3cret'));
 
@@ -198,15 +198,95 @@ test('a service turns off what it does not take and says what it may do', async 
   assert.equal(world.posts.at(-1)[1].no_outbound, true);
 });
 
+test('the box sends no value of the environment, and asks again only when what it asks changes', async (context) => {
+  const world = await open(context, { owner: OWNERS.machine, image: NGINX }, { world: { posts: { [PLAN]: { permissions: [] } } } });
+  await press(world, 'Add a value');
+  typeIn(labelled(world, 'Name of the value')[0], 'DB_PASSWORD');
+  await tick(world.dialog().querySelector('#ct-service'));
+  await pause(context);
+  const asked = () => world.posts.filter(([path]) => path === PLAN);
+  assert.equal(asked().length, 1);
+  assert.deepEqual(JSON.parse(asked()[0][1].spec).environment, [{ name: 'DB_PASSWORD', value: '' }]);
+  typeIn(labelled(world, 'Value')[0], 'hunter2');
+  await pause(context);
+  assert.equal(asked().length, 1);
+  assert.ok(!JSON.stringify(world.posts).includes('hunter2'));
+  assert.equal(world.ran.length, 0);
+});
+
+// The words are those of containers/spec.rs, rules.rs and errors.rs.
+test('a run whose task fails over a field says so under it and above the form, back on the form', async (context) => {
+  const line = 'containers: "nginx" is a short name: give the image\'s full name with its registry, such as docker.io/library/alpine:3.22 (CTR-104)';
+  const world = await open(context, { image: 'nginx' }, { world: { reads: task('failed', [line]), runs: { 'containers.run': ran } } });
+  await world.submit();
+  await press(world, 'Back to the form');
+  assert.match(field(world, 'Image').closest('.field').textContent, /is a short name/);
+  const banner = world.dialog().querySelector('.banner.warn');
+  assert.match(banner.textContent, /nginx did not run\..*is a short name/);
+  const body = world.dialog().querySelector('.dialog-body').descendants;
+  assert.ok(body.indexOf(banner) < body.indexOf(world.dialog().querySelector('.ct-form')), 'above the form');
+});
+
+/** Closes the dialog while its second step is under way, and then has that step end. */
+async function closeDuring(context, action, end) {
+  let finish;
+  const held = new Promise((resolve) => { finish = resolve; });
+  const world = await open(context, { owner: OWNERS.machine, image: NGINX }, {
+    world: { posts: { [PLAN]: { permissions: [] } }, runs: { [action]: () => held } },
+  });
+  await tick(world.dialog().querySelector('#ct-service'));
+  await world.submit();
+  await press(world, 'Close');
+  finish(end);
+  await settle();
+  return world;
+}
+
+test('a service that does not start after the dialog is closed is told in a notice', async (context) => {
+  const world = await closeDuring(context, 'service.start', { ok: false, error: refusal('CTR-107', 'port 8080 is taken', 422) });
+  assert.equal(world.ranOf('service.enable').length, 0);
+  const [words, options] = world.notices.at(-1);
+  assert.match(words, /Start nginx did not work\. The service is made\. It is not started, and does not start at boot\./);
+  assert.equal(options.action.label, 'Open the service');
+});
+
+test('a step whose answer was lost says nothing about what stands', async (context) => {
+  const world = await open(context, { image: NGINX }, {
+    world: { runs: { 'containers.run': () => ({ ok: false, lost: true, error: refusal(null, 'No answer', 0) }) } },
+  });
+  await world.submit();
+  assert.match(world.dialog().textContent, /The answer did not come back/);
+  assert.doesNotMatch(world.dialog().textContent, /Nothing was kept/);
+});
+
+test('a task that was stopped says nothing about what stands', async (context) => {
+  const world = await open(context, { image: NGINX }, { world: { reads: task('stopped'), runs: { 'containers.run': ran } } });
+  await world.submit();
+  assert.doesNotMatch(world.dialog().textContent, /Nothing was kept/);
+});
+
+test('what a copy cannot take over is named', async (context) => {
+  const like = {
+    ...detail(), health: '', user: 'nginx', working_dir: '/app', entrypoint: ['/start.sh'],
+    ports: [{ host_ip: '127.0.0.1', host: 8080, container: 80, protocol: 'tcp' }],
+    mounts: [{ type: 'tmpfs', source: 'tmpfs', destination: '/run', read_only: false }],
+    networks: ['blog_default', 'lan'],
+  };
+  const world = await open(context, { owner: OWNERS.mine, like });
+  const words = world.dialog().textContent;
+  for (const one of [/127\.0\.0\.1 of port 8080/, /the user nginx/, /the entrypoint \/start\.sh/, /the working folder \/app/, /the folder in memory \/run/, /the network lan/]) assert.match(words, one);
+  assert.doesNotMatch(words, /the health check/);
+});
+
 test('a row added to a service is as the others are', async (context) => {
-  const world = await open(context, { owner: OWNERS.machine, image: NGINX }, { world: { posts: { [ADD]: { answer: { permissions: [] } } } } });
+  const world = await open(context, { owner: OWNERS.machine, image: NGINX }, { world: { posts: { [PLAN]: { permissions: [] } } } });
   await tick(world.dialog().querySelector('#ct-service'));
   await press(world, 'Add a value');
   assert.equal(world.dialog().querySelectorAll('label.check').find((one) => one.textContent === 'Secret').querySelector('input').disabled, true);
 });
 
 test('Make the service and start it runs add-container, start and enable', async (context) => {
-  const world = await open(context, { owner: OWNERS.machine, image: NGINX }, { world: { posts: { [ADD]: { answer: { permissions: [] } } } } });
+  const world = await open(context, { owner: OWNERS.machine, image: NGINX }, { world: { posts: { [PLAN]: { permissions: [] } } } });
   await tick(world.dialog().querySelector('#ct-service'));
   await world.submit();
   assert.deepEqual(world.ran.map(([action]) => action), ['service.add-container', 'service.start', 'service.enable']);
@@ -217,7 +297,7 @@ test('Make the service and start it runs add-container, start and enable', async
 
 test('a service that does not start says at which step it stopped', async (context) => {
   const world = await open(context, { owner: OWNERS.machine, image: NGINX }, {
-    world: { posts: { [ADD]: { answer: { permissions: [] } } }, runs: { 'service.start': refusal('CTR-114', 'It did not start', 422) } },
+    world: { posts: { [PLAN]: { permissions: [] } }, runs: { 'service.start': refusal('CTR-114', 'It did not start', 422) } },
   });
   await tick(world.dialog().querySelector('#ct-service'));
   await world.submit();

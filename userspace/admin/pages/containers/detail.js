@@ -8,7 +8,7 @@
 // removed, the page reads it again and says so.
 
 import { fill, h } from '../../dom.js';
-import { readerProblem } from '../../lib/action-model.js';
+import { ApiError } from '../../api.js';
 import { atMostEvery } from '../overview/refresh.js';
 import { makeActions } from './detail-actions.js';
 import { makeHealth, makeOverview, makePorts, makeStorage } from './detail-cards.js';
@@ -20,16 +20,29 @@ import {
   isPodmanError, lockedWords, mayReadMachine, podmanWords,
 } from './gate.js';
 import { apiPath, isUp, statsFor } from './model.js';
+import { makeRereader } from './reread.js';
 
 /** The least time between two reads that an event asks for. */
 const EVENT_GAP_MS = 2000;
+
+/** The least time between two reads for a container that stops, which one that restarts in a loop does all day. */
+const RESTART_GAP_MS = 60_000;
+
+/** What an account that is no administrator is told on the page of one of the machine's containers. */
+const notForReaders = (session, name) => new ApiError({
+  id: 'ADM-122',
+  title: 'Only an administrator sees the machine\'s containers',
+  detail: `${name} is one of them, and ${session.name}'s account is not an administrator's.`,
+  fix: 'Ask an administrator, or open your own containers.',
+  status: 403,
+});
 
 export async function show(view, { owner, name }) {
   view.head({
     title: name, crumbs: [{ title: 'Containers', path: '/containers' }], commands: true, pill: { words: owner.words },
   });
   if (owner.admin && !view.session.admin) {
-    view.problem(readerProblem(view.session));
+    view.problem(notForReaders(view.session, name));
     return;
   }
 
@@ -49,6 +62,9 @@ export async function show(view, { owner, name }) {
   const log = makeLog(view, name);
   const actions = makeActions(view, owner, name, {
     after: () => read(),
+    cleared() {
+      failed = false;
+    },
     removing() {
       removing = true;
       read();
@@ -87,7 +103,7 @@ export async function show(view, { owner, name }) {
       // The follow of a container that was stopped already ends at once, after its last lines.
       if (!isUp(container)) return;
       say(`${name} stopped. The log lines up to then are kept.`);
-      read();
+      stoppedRead();
     } else if (why === 'container-removed') {
       removing = true;
       read();
@@ -112,9 +128,11 @@ export async function show(view, { owner, name }) {
       onState,
       onEvent(event) {
         if (event.kind === 'command') {
-          log.clear();
+          log.again();
         } else if (event.kind === 'line') {
           log.add(event);
+        } else if (event.kind === 'skipped') {
+          log.skipped(event.count);
         } else if (event.kind === 'stats') {
           const row = statsFor(event.rows, container.id);
           if (row && isUp(container)) usage.add(event.at, row);
@@ -206,10 +224,9 @@ export async function show(view, { owner, name }) {
     read();
   }
 
-  const soon = atMostEvery(read, EVENT_GAP_MS);
-  view.signal.addEventListener('abort', soon.stop, { once: true });
-  view.on('change', soon);
-  view.on('task', soon);
+  const reread = makeRereader(view, read, EVENT_GAP_MS);
+  const stoppedRead = atMostEvery(reread.now, RESTART_GAP_MS);
+  view.signal.addEventListener('abort', stoppedRead.stop, { once: true });
   view.on('unlock', read);
   view.on('online', read);
   await read();

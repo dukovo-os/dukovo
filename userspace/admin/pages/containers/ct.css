@@ -21,6 +21,8 @@
 .ct .svc-none:not([hidden]) { display: flex; flex-direction: column; align-items: flex-start; gap: .571rem; }
 .ct-portline { display: block; }
 .ct-port { font-family: var(--font-mono); font-size: .857rem; white-space: nowrap; }
+/* A port on an IPv6 address is wider than a phone. */
+@media (max-width: 480px) { .ct-port { white-space: normal; overflow-wrap: anywhere; } }
 .ct-health { font-size: .857rem; }
 .ct-health.ok { color: var(--ok); }
 .ct-health.warn { color: var(--warn); }
@@ -43,8 +45,10 @@
 .ct-mini td, .ct-mini th { padding: .286rem .571rem; }
 .ct-mini code { overflow-wrap: anywhere; }
 .ct-log { max-height: 20rem; overflow: auto; position: relative; }
-.ct-line { display: flex; gap: .857rem; }
+/* A row that is out of sight is not laid out, or a search through 5,000 stops the page. */
+.ct-line { display: flex; gap: .857rem; content-visibility: auto; contain-intrinsic-block-size: auto 1.5em; }
 .ct-line time { flex: none; opacity: .7; }
+.ct-note { opacity: .7; font-style: italic; }
 .ct-line span { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .ct-line.ct-err span { color: #F2C878; }
 .ct-follow { display: inline-flex; align-items: center; gap: .429rem; min-height: 2rem; margin-right: .857rem; border: 0; background: none; font: inherit; color: var(--text); cursor: pointer; }

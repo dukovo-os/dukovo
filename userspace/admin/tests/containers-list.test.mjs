@@ -107,8 +107,66 @@ test('nothing is read on a timer, and a task or a change reads again', async (co
   const world = await openContainers(context);
   assert.equal(world.timers.length, 0);
   const reads = () => world.calls.filter((path) => path === '/api/1/containers/mine').length;
-  await world.emit('task', { id: 1 });
+  await world.emit('task', { id: 1, action: 'containers.stop', state: 'done' });
   assert.equal(reads(), 2);
+});
+
+test('a task that runs, or has nothing to do with containers, reads nothing', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const world = await openContainers(context, { world: { reads: { '/api/1/tasks/3': { id: 3, args: { id: 'org.example.editor' } } } } });
+  const reads = () => world.calls.filter((path) => path === '/api/1/containers/machine').length;
+  const after = async (event) => {
+    await world.emit('task', event);
+    context.mock.timers.tick(60_000);
+    await settle();
+  };
+  await after({ id: 1, action: 'containers.pull', state: 'running' });
+  await after({ id: 2, action: 'updates.check', state: 'done' });
+  await after({ id: 3, action: 'apps.install', state: 'done' });
+  assert.equal(reads(), 1);
+  world.reads['/api/1/tasks/3'] = { id: 3, args: { id: 'io.podman.podman' } };
+  await after({ id: 3, action: 'apps.install', state: 'done' });
+  assert.equal(reads(), 2);
+});
+
+test('a hidden tab reads nothing until it is seen, and then once', async (context) => {
+  const world = await openContainers(context);
+  const reads = () => world.calls.filter((path) => path === '/api/1/containers/machine').length;
+  world.document.visibilityState = 'hidden';
+  await world.emit('change');
+  await world.emit('change');
+  assert.equal(reads(), 1);
+  await world.shown();
+  assert.equal(reads(), 2);
+});
+
+test('a container that comes and goes is a reason to read at most once a minute', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const world = await openContainers(context);
+  let now = Date.now();
+  context.mock.method(Date, 'now', () => now);
+  const reads = () => world.calls.filter((path) => path === '/api/1/containers/machine').length;
+  const up = machine().filter((one) => one.state === 'running' || one.state === 'paused').map((one) => stat(one.id));
+  const loop = [...up, stat('f'.repeat(64))];
+  const send = async (rows, later) => {
+    now += later;
+    await world.follow('machine').send('stats', { at: 't', rows });
+    context.mock.timers.tick(10_000);
+    await settle();
+  };
+  await send(loop, 0);
+  assert.equal(reads(), 2);
+  await send(up, 5000);
+  await send(loop, 5000);
+  assert.equal(reads(), 2);
+  await send(loop, 60_000);
+  assert.equal(reads(), 3);
+});
+
+test('a locked list of the machine\'s says to unlock and nothing about the filter', async (context) => {
+  const world = await openContainers(context, { query: 'owner=machine', unlocked: false });
+  assert.match(world.view.main.textContent, /Unlock to see the machine's containers\./);
+  assert.doesNotMatch(world.view.main.textContent, /No container matches the filter/);
 });
 
 test('a follow that ends for another window says so and can be begun again', async (context) => {

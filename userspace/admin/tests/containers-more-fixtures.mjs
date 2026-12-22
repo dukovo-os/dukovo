@@ -50,6 +50,12 @@ export const trust = () => [
   {
     transport: 'repository', scope: 'ghcr.io/example', type: 'sigstoreSigned', keys: ['example.pub'],
   },
+  {
+    transport: 'repository', scope: 'r.io/a', type: 'signed', keys: ['0123ABCD'],
+  },
+  {
+    transport: 'repository', scope: 'r.io/b', type: 'sigstoreSigned', keys: ['N/A'],
+  },
 ];
 
 export const flaws = () => ({

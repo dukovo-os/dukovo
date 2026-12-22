@@ -25,6 +25,9 @@ export const OWNERS = Object.freeze({
   }),
 });
 
+/** How many of the log's last lines a follow gives first. */
+export const LOG_LINES = 200;
+
 /** The owner whose pages have `slug` in their address, or null. */
 export const ownerOfSlug = (slug) => Object.values(OWNERS).find((owner) => owner.slug === slug) ?? null;
 

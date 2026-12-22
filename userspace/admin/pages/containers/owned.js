@@ -8,10 +8,10 @@
 
 import { h } from '../../dom.js';
 import { isUnlocked, onUnlockChange } from '../../unlock.js';
-import { atMostEvery } from '../overview/refresh.js';
 import { stable } from '../services/cards.js';
 import { isPodmanError, lockedWords, podmanWords } from './gate.js';
 import { OWNERS } from './model.js';
+import { makeRereader } from './reread.js';
 
 /** The least time between two reads that a task or a change asks for. */
 const EVENT_GAP_MS = 2000;
@@ -99,10 +99,7 @@ export async function ownedPage(view, {
   view.main.append(h('div', {}, choice, box));
   set(['reading', owner.key], () => h('p', { class: 'muted', role: 'status' }, 'Reading…'));
 
-  const soon = atMostEvery(again, EVENT_GAP_MS);
-  view.signal.addEventListener('abort', soon.stop, { once: true });
-  view.on('change', soon);
-  view.on('task', soon);
+  makeRereader(view, again, EVENT_GAP_MS);
   view.signal.addEventListener('abort', onUnlockChange(() => {
     if (owner.admin && locked === isUnlocked()) again();
   }), { once: true });

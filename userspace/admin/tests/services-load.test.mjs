@@ -10,7 +10,8 @@ import test from 'node:test';
 
 const MODULES = {
   'cards.js': ['copyBox', 'frameOf', 'makeCard', 'quiet', 'rowsList', 'stable'],
-  'container-card.js': ['containerRows', 'makeContainerCard', 'servicePort'],
+  'container-card.js': ['makeContainerCard', 'servicePort'],
+  'container-more.js': ['containerRows', 'makeMore'],
   'controls.js': ['makeControls'],
   'detail.js': ['show'],
   'list.js': ['show'],

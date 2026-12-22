@@ -6,11 +6,13 @@
 // run`, or for one of the machine's that starts at boot to `service add
 // --container`, and shows the steps in place of the form until they end. It
 // checks nothing the server decides: a refusal of the spec goes under the
-// field its words are about. run-model.js makes the spec, run-form.js holds
-// the fields and run-service.js the service's half.
+// field its words are about. A step that fails after the dialog was closed is
+// said in a notice. run-model.js makes the spec, run-form.js holds the fields
+// and run-service.js the service's half.
 
+import { ApiError } from '../../api.js';
 import {
-  fill, h, icon, sheet,
+  asSentence, fill, h, icon, sheet,
 } from '../../dom.js';
 import { runSteps } from '../../lib/steps.js';
 import { head, openModal } from '../../shell/dialogs.js';
@@ -18,7 +20,7 @@ import { askToUnlock, isUnlocked } from '../../unlock.js';
 import { actionId, addressOf, OWNERS } from './model.js';
 import { makeRunForm } from './run-form.js';
 import {
-  emptyForm, fieldOf, formLike, secretsOf, specOf, suggestedName,
+  emptyForm, fieldOf, formLike, notCopied, secretsOf, specOf, suggestedName,
 } from './run-model.js';
 import { makeServiceBox, serviceSteps } from './run-service.js';
 
@@ -27,16 +29,17 @@ const TYPING_MS = 400;
 
 /**
  * The form to open with: that of another container like `like` (what
- * `inspect` answered, or the container's name), else one for `image`.
+ * `inspect` answered, or the container's name), else one for `image`. Gives
+ * `{form, left}`, `left` naming what of `like` the form cannot give.
  */
 async function initialForm(view, owner, like, image) {
-  if (!like) return { ...emptyForm(owner.key), image: image ?? '', name: suggestedName(image ?? '') };
+  if (!like) return { form: { ...emptyForm(owner.key), image: image ?? '', name: suggestedName(image ?? '') }, left: [] };
   const name = typeof like === 'string' ? like : like.name;
   const path = `${owner.base}/container/${encodeURIComponent(name)}`;
   const detail = typeof like === 'string' ? await view.api.get(path) : like;
   // The values are not in `inspect`; they are asked of `env`, which keeps back a secret's.
   const env = await view.api.post(`${path}/env`, {});
-  return formLike(owner.key, detail, env);
+  return { form: formLike(owner.key, detail, env), left: notCopied(detail) };
 }
 
 /**
@@ -60,10 +63,10 @@ export async function openRun(view, { owner: asked = OWNERS.mine, like = null, i
   }
   await sheet('/pages/containers/ct-forms.css');
   if (view.signal.aborted) return;
-  await dialogFor(view, owner, initial, like);
+  await dialogFor(view, owner, initial);
 }
 
-function dialogFor(view, first, initial, like) {
+function dialogFor(view, first, { form: initial, left }) {
   let owner = first;
   let timer = null;
   let loaded = 0;
@@ -93,8 +96,10 @@ function dialogFor(view, first, initial, like) {
     },
     onInput: () => changed(),
   });
-  const lead = like && like.health
-    ? h('p', { class: 'small muted' }, 'The health check does not come over: give it again.')
+  const lead = left.length > 0
+    ? h('div', { class: 'small muted' },
+      h('p', {}, 'These do not come over. Where the image sets its own, the new one has that.'),
+      h('ul', {}, left.map((one) => h('li', {}, one))))
     : null;
 
   // The images and networks of the owner, to choose from. Without them the fields take any name.
@@ -129,7 +134,7 @@ function dialogFor(view, first, initial, like) {
     timer = setTimeout(drawCommands, TYPING_MS);
   }
 
-  const body = h('div', { class: 'dialog-body' }, lead, form.element, problems, commands, progress);
+  const body = h('div', { class: 'dialog-body' }, problems, lead, form.element, commands, progress);
   const dialog = h('dialog', { class: 'dialog ct-run', 'aria-labelledby': 'ct-run-h' });
   const title = head('ct-run-h', 'plus', 'Run a container');
   title.append(close);
@@ -148,25 +153,31 @@ function dialogFor(view, first, initial, like) {
     cancel.textContent = on ? 'Close' : 'Cancel';
   }
 
-  /** A refusal of the first step: back to the form, under its field where the words tell which. */
-  function refuse(error) {
+  /** Back to the form from a refusal of the first step, with its words under the field they are about. Gives whether there is one. */
+  function backToForm(error) {
     showSteps(false);
     fill(progress);
-    const inputs = form.inputs();
-    const about = inputs[fieldOf(error)];
-    view.problem(error, { slot: problems, fields: about ? { [error.field]: about } : {} });
-    // The button that had the focus was away while the steps stood.
-    if (!about) confirm.focus();
+    const about = form.inputs()[fieldOf(error)];
+    if (about) {
+      const { title, detail, fix } = error;
+      view.problem(new ApiError({
+        id: 'ADM-125', title, detail, fix, status: 400, field: 'spec',
+      }), { fields: { spec: about } });
+    } else {
+      // The button that had the focus was away while the steps stood.
+      confirm.focus();
+    }
+    return Boolean(about);
   }
 
-  /** What stands under the steps once they have ended. */
-  function ended(outcome, state) {
+  /** What stands under the steps once they have ended. `refused` is why the first one failed. */
+  function ended(outcome, state, refused) {
     const name = state.name.trim();
     const to = (href, words) => h('a', { class: 'btn default', href }, words);
     if (outcome.done) {
       const link = state.service ? to(`/services/${encodeURIComponent(name)}`, `Open ${name}`)
         : name === '' ? to('/containers', 'Open Containers') : to(addressOf(owner, name), `Open ${name}`);
-      progress.append(h('p', { role: 'status' }, state.service ? `${name} is made, started and starts at boot.` : `${name || 'The container'} is running.`),
+      progress.append(h('p', { role: 'status' }, state.service ? `${name} is made, started and starts at boot.` : `${name || 'The container'} was started.`),
         h('div', { class: 'btns' }, link));
       link.focus();
       return;
@@ -174,13 +185,33 @@ function dialogFor(view, first, initial, like) {
     const back = outcome.failed === 0 && h('button', { class: 'btn', type: 'button' }, 'Back to the form');
     if (back) {
       back.addEventListener('click', () => {
-        showSteps(false);
-        fill(progress);
-        confirm.focus();
+        // The words stay above the form: the steps that said them go.
+        if (refused) {
+          fill(problems, h('div', { class: 'banner warn', role: 'status' }, h('p', {}, `${asSentence(refused.title)} ${refused.detail ?? ''}`.trim())));
+        }
+        backToForm(refused);
       });
     }
     progress.append(h('div', { class: 'btns' }, back,
       state.service && outcome.failed > 0 && to(`/services/${encodeURIComponent(name)}`, `Open the service ${name}`)));
+  }
+
+  /** Says what became of steps that nobody is looking at any more. A task is told by Tasks. */
+  function tell(outcome, state, steps, { refused, task }) {
+    const name = state.name.trim();
+    if (!state.service) {
+      if (outcome.left || task !== undefined || outcome.unknown) return;
+      view.notice(`${steps[0].words.failed}. ${refused ? asSentence(refused.title) : 'Nothing was run.'}`, { kind: 'warn' });
+      return;
+    }
+    const open = { label: 'Open the service', run: () => view.go(`/services/${encodeURIComponent(name)}`) };
+    if (outcome.left) {
+      view.notice(`The page was left before ${name} was made, started and set to start at boot. Look at the service.`, { kind: 'warn', action: open });
+      return;
+    }
+    const { title, words } = steps[outcome.failed];
+    const stands = outcome.unknown ? 'Whether it ran is not known: look at the service.' : words.stands;
+    view.notice(`${title} did not work. ${stands}`, { kind: 'warn', ...(outcome.failed > 0 || outcome.unknown ? { action: open } : {}) });
   }
 
   async function go() {
@@ -200,12 +231,13 @@ function dialogFor(view, first, initial, like) {
         args: { spec: JSON.stringify(specOf(state)), ...(secrets === null ? {} : { secrets }) },
         wait: 'task',
         words: {
-          unlock: `run ${label}`, running: `Starting ${label}`, done: `${label} is running.`, failed: `${label} did not run`, stands: 'Nothing was kept: a run that fails leaves neither the container nor its secrets.',
+          unlock: `run ${label}`, running: `Starting ${label}`, done: `${label} was started.`, failed: `${label} did not run`, stands: 'Nothing was kept: a run that fails leaves neither the container nor its secrets.',
         },
       }];
     }
     // The first step's refusal of the spec belongs under a field, which the list of steps cannot do.
     let answered = null;
+    let failure = null;
     let sent = 0;
     const watched = Object.create(view, {
       api: {
@@ -219,6 +251,13 @@ function dialogFor(view, first, initial, like) {
           },
         },
       },
+      // The steps say a task's failure through this.
+      problem: {
+        value(error, where) {
+          failure = error;
+          view.problem(error, where);
+        },
+      },
     });
     showSteps(true);
     const run = runSteps(watched, steps);
@@ -226,10 +265,18 @@ function dialogFor(view, first, initial, like) {
     cancel.focus();
     const outcome = await run.finished;
     working = false;
-    if (outcome.left || !dialog.open) return;
+    const refused = failure ?? answered?.error ?? null;
+    if (!dialog.open) {
+      if (!outcome.done) tell(outcome, state, steps, { refused, task: answered?.task });
+      return;
+    }
+    if (outcome.left) return;
     if (outcome.done) form.clearSecrets();
-    if (outcome.failed === 0 && answered?.error?.id === 'ADM-125') refuse(answered.error);
-    else ended(outcome, state);
+    if (outcome.failed === 0 && answered?.error?.id === 'ADM-125') {
+      if (!backToForm(answered.error)) view.problem(answered.error, { slot: problems });
+    } else {
+      ended(outcome, state, outcome.failed === 0 && !outcome.unknown ? refused : null);
+    }
   }
 
   element.addEventListener('submit', (event) => {

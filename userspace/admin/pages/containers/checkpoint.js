@@ -15,11 +15,21 @@ import { actionId, isUp, secondsOf } from './model.js';
 /** Where a checkpoint saved to a file goes, for `owner`. */
 export const folderOf = (owner) => (owner.key === 'machine' ? '/shared/checkpoints' : 'the checkpoints folder in your home');
 
-/** What each refusal of a restore means, beyond the command's own words. */
-export const REFUSALS = Object.freeze({
-  'CTR-106': 'A volume that the file holds is still here, and restoring would have to write over it. Remove that volume on the Volumes page, then restore again.',
-  'CTR-111': 'The checkpoints folder or the file cannot be used: the file must be one that this account saved or could have made, directly in that folder.',
-});
+/**
+ * What a refusal of a restore means, beyond the command's own words: `id` is
+ * the ID its last `line` ends with. Null for one that says enough.
+ */
+export function refusalWords(id, line) {
+  if (id === 'CTR-111') return 'The checkpoints folder or the file cannot be used: the file must be one that this account saved or could have made, directly in that folder.';
+  if (id !== 'CTR-106') return null;
+  // containers/checkpoint.rs names a volume; Podman's own words are about the container's name.
+  const volume = /the volume (\S+) exists already/.exec(line)?.[1];
+  if (volume) {
+    return `The volume ${volume} is still here, and restoring would have to write over it. Remove it on the Volumes page, then restore again. Its data is deleted with it, so keep a copy of what you need.`;
+  }
+  const name = /"([^"]+)"/.exec(line)?.[1] ?? 'A container of that name';
+  return `${name} is still here: give a new name, or remove it first.`;
+}
 
 const checkRow = (input, words, hint = null) => h('div', { class: 'ct-option' },
   h('label', { class: 'check' }, input, words),
@@ -167,8 +177,9 @@ export async function openRestore(view, { owner, container, done }) {
           unlock: `restore ${what}`, busy: 'Restoring…', running: `Restoring ${what}`, failed: `${what} was not restored`,
         },
       });
-      if (Object.hasOwn(REFUSALS, outcome.id ?? '')) {
-        meaning.textContent = REFUSALS[outcome.id];
+      const words = refusalWords(outcome.id, outcome.line);
+      if (words) {
+        meaning.textContent = words;
         meaning.hidden = false;
       }
       return outcome.done;

@@ -9,9 +9,7 @@
 
 import { ApiError } from '../../api.js';
 import { makeEventReader, makeFollower } from '../logs/follow.js';
-
-/** How many of the log's last lines a follow gives first. */
-export const LOG_LINES = 200;
+import { LOG_LINES } from './model.js';
 
 /** The follow of `owner`'s containers, or of the one called `name`, with its use and its log as asked. */
 export function followPath(owner, { name = null, logs = false } = {}) {
@@ -39,6 +37,7 @@ export function containersEvent(type, data) {
   if (type === 'command') return { kind: 'command', shown: text(value.shown) };
   if (type === 'stats') return Array.isArray(value.rows) ? { kind: 'stats', at: value.at, rows: value.rows } : null;
   if (type === 'line') return { kind: 'line', at: value.at, stream: value.stream === 'err' ? 'err' : 'out', text: text(value.text) };
+  if (type === 'skipped') return Number.isSafeInteger(value.count) && value.count > 0 ? { kind: 'skipped', count: value.count } : null;
   if (type === 'ended') return typeof value.why === 'string' ? { kind: 'ended', why: value.why, error: text(value.error) } : null;
   return null;
 }

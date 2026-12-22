@@ -156,7 +156,7 @@ function containerActions() {
 
 /** The services' actions of this change, until lab/actions.toml has them. */
 const SERVICE_ACTIONS = [
-  ['service.add-container', '/api/1/services/add-container', false], ['service.remove', '/api/1/services/{name}/remove', false], ['service.container-check', '/api/1/services/{name}/container/flaws/{id}/check', true],
+  ['service.add-container', '/api/1/services/add-container', false], ['service.remove', '/api/1/services/{name}/remove', false], ['service.container-check', '/api/1/services/{name}/container/check', true],
 ];
 
 /** The changes that are tasks (contract.md, T). */
@@ -233,11 +233,11 @@ export async function startContainers({ port = 0, state = containersState() } = 
       id, action, title: action, args, who: state.session.name, how: 'console', started: Math.floor(Date.now() / 1000), state: 'running', step: 0, steps: 0, words: '', percent: null, ended: null, status: null, note: null, changed: null,
     };
     state.tasks.unshift(found);
-    send('task', { id, state: 'running' });
+    send('task', { id, action, state: 'running' });
     setTimeout(() => {
       run();
       Object.assign(found, { state: 'done', status: 0, changed: true, ended: Math.floor(Date.now() / 1000) });
-      send('task', { id, state: 'done' });
+      send('task', { id, action, state: 'done' });
     }, state.ct.taskMs);
   }
 
@@ -285,7 +285,7 @@ export async function startContainers({ port = 0, state = containersState() } = 
       });
     };
     const logs = url.searchParams.get('logs') === 'true';
-    if (logs) for (let at = 0; at < 30; at += 1) line(at, 30 - at);
+    if (logs) for (let at = 0; at < 200; at += 1) line(at, 200 - at);
     if (name !== null && !['running', 'paused'].includes(find(owner, name)?.state)) {
       event('ended', { why: 'container-stopped' });
       response.end();
@@ -341,11 +341,13 @@ export async function startContainers({ port = 0, state = containersState() } = 
     const { pathname } = url;
     state.ct.posts.push([pathname, args]);
     const locked = () => error(response, 403, 'ADM-106', 'The console is locked', 'Unlock it to make changes.');
-    const badSpec = () => error(response, 400, 'ADM-125', 'That value is not allowed', 'the spec\'s ports has the host port 8080 twice', { field: 'spec' });
-    if (pathname === '/api/1/services/add-container') {
+    const badSpec = () => error(response, 400, 'ADM-125', 'That value is not allowed', 'the spec\'s ports publish 8080/tcp twice', { field: 'spec' });
+    if (pathname === '/api/1/services/plan-container' || pathname === '/api/1/services/add-container') {
       if (!state.session.unlock_seconds) return locked();
       if (state.ct.refuseSpec) return badSpec();
-      return answer(response, 'service.add-container', args, { name: args.name, file: 'name = "x"\n', permissions: PERMISSIONS });
+      const file = 'name = "x"\n';
+      if (pathname.endsWith('plan-container')) return json(response, 200, { changed: false, file, permissions: PERMISSIONS });
+      return answer(response, 'service.add-container', args, { name: args.name, file, permissions: PERMISSIONS });
     }
     if (/^\/api\/1\/services\/[^/]+\/(start|enable|remove)$/.test(pathname)) return answer(response, 'service', args);
     const owned = /^\/api\/1\/containers\/(mine|machine)(\/.*)$/.exec(pathname);
@@ -413,7 +415,7 @@ export async function startContainers({ port = 0, state = containersState() } = 
       if (rest.startsWith('/container/flaws/')) return json(response, 200, flaws());
       return error(response, 422, 'ADM-123', 'The command did not work', 'no points yet');
     }
-    const check = /^\/api\/1\/services\/([^/]+)\/container\/flaws\/[0-9a-f]+\/check$/.exec(pathname);
+    const check = /^\/api\/1\/services\/([^/]+)\/container\/check$/.exec(pathname);
     if (!get && check) {
       task('service.container-check', { name: check[1] }, () => {});
       return json(response, 202, { task: state.tasks[0].id });

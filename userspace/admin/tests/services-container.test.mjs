@@ -8,7 +8,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { containerRows, makeContainerCard, servicePort } from '../pages/services/container-card.js';
+import { setUnlockSeconds } from '../unlock.js';
+import { makeContainerCard, servicePort } from '../pages/services/container-card.js';
+import { containerRows } from '../pages/services/container-more.js';
 import {
   detail, flaws, makeWorld, NGINX, settle,
 } from './containers-more-fixtures.mjs';
@@ -79,4 +81,23 @@ test('Remove this service sends forget when asked, and goes to the list', async 
   await world.submit();
   assert.deepEqual(world.ranOf('service.remove'), [{ name: 'blog', forget: true }]);
   assert.deepEqual(world.went, ['/services']);
+});
+
+test('what needed an unlock goes at a lock, and is read again when the service changes', async (context) => {
+  let stopped = false;
+  const read = () => {
+    if (stopped) throw refusal('CTR-103', 'no container', 422);
+    return detail();
+  };
+  const world = await open(context, { world: { reads: { [PATH]: read } } });
+  await world.press(buttonOf(world.card.element, 'Show more'));
+  assert.match(world.card.element.textContent, /Running/);
+  stopped = true;
+  world.card.set({ ...service, state: 'stopped', since_ms: 2 });
+  await settle();
+  assert.match(world.card.element.textContent, /The service is stopped/);
+  setUnlockSeconds(null);
+  await settle();
+  assert.doesNotMatch(world.card.element.textContent, /The service is stopped|Show less/);
+  assert.ok(buttonOf(world.card.element, 'Show more'));
 });

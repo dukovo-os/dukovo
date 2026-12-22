@@ -6,6 +6,8 @@
 // shows on the way. admind's `GET /api/1/actions` lists each action with
 // its `method`, `path` (with `{name}` parts), `runs` and `title`.
 
+import { ApiError } from '../api.js';
+
 /** Who runs an action's command when it needs an administrator. */
 export const AS_ADMINISTRATOR = 'as-administrator';
 
@@ -43,16 +45,13 @@ export const lowerFirst = (words) => (words ? words[0].toLowerCase() + words.sli
  * these are the words without the names.
  */
 export function readerProblem(session) {
-  return {
+  return new ApiError({
     id: 'ADM-122',
     title: `${session.name}'s account can look but not change`,
     detail: 'This change needs an administrator.',
     fix: 'Ask an administrator to make the change, or to give your account administrator rights.',
     status: 403,
-    field: null,
-    command: null,
-    retryAfter: null,
-  };
+  });
 }
 
 /**

@@ -110,17 +110,30 @@ test('a short name is told what is missing, and a full or local one nothing', ()
   assert.equal(imageHint('mine:latest', ['mine:latest']), '');
 });
 
+// The words are those of containers/spec.rs, containers/rules.rs and service/container.rs.
 test('the words of a refusal of the spec say which field it is about', () => {
-  const refused = (title, field = 'spec') => fieldOf({
-    id: 'ADM-125', title, detail: '', field,
+  const refused = (detail, field = 'spec', id = 'ADM-125') => fieldOf({
+    id, title: 'That value is not allowed', detail, field,
   });
   assert.equal(refused('the spec\'s ports publish 8080/tcp twice'), 'ports');
   assert.equal(refused('the spec\'s folder target "s" is not a clean full path other than /'), 'folders');
   assert.equal(refused('the spec\'s environment has the name "A B": use letters, digits and _'), 'environment');
   assert.equal(refused('the spec\'s memory is below 6291456 bytes'), 'memory');
+  assert.equal(refused('the spec\'s health every is not 1 to 86400 seconds'), 'health');
   assert.equal(refused('the spec\'s image is an ID, and a service names its image in full'), 'image');
   assert.equal(refused('the spec\'s name is not taken: the service\'s container is called service-a'), 'name');
+  assert.equal(refused('"-x" is no container name: give letters, digits, `_`, `.` and `-`'), 'name');
+  assert.equal(refused('"a b" is no network name: give letters, digits, `_`, `.` and `-`'), 'network');
+  assert.equal(refused('"a b" is no volume name: give letters, digits, `_`, `.` and `-`'), 'folders');
+  assert.equal(refused('"docker.io/A/b" is no image name (CTR-104)'), 'image');
+  assert.equal(refused('"r.io/a:-x" has a tag that is not letters, digits, `_`, `.` and `-` (CTR-104)'), 'image');
+  assert.equal(refused('the spec is wrong: invalid type: string "abc", expected u16 at line 1 column 57'), 'ports');
+  assert.equal(refused('the spec is wrong: invalid type: string "lots", expected u64 at line 1 column 57'), 'memory');
   assert.equal(refused('not a name', 'name'), 'name');
-  assert.equal(refused('the spec is wrong: invalid type'), null);
-  assert.equal(fieldOf({ id: 'CTR-106', title: 'the spec\'s ports' }), null);
+  assert.equal(refused('the spec is wrong: missing field `image` at line 1 column 2'), null);
+  // A task's refusal is the command's last line, without the ID it ends with.
+  assert.equal(refused('containers: /system/settings may not be given to a container: it is the system\'s own', null, 'CTR-110'), 'folders');
+  assert.equal(refused('containers: port 80 on the machine is below 1024', null, 'CTR-107'), 'ports');
+  assert.equal(refused('containers: the spec\'s environment names A twice', null, null), 'environment');
+  assert.equal(refused('the spec\'s ports', null, 'CTR-106'), null);
 });
