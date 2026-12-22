@@ -248,15 +248,6 @@ fn the_choice_follows_its_emoji_when_the_tone_changes() {
 }
 
 #[test]
-fn the_tone_after_wraps_around_the_six() {
-    let picker = Picker::new(Vec::new(), Tone::Plain);
-    assert_eq!(picker.tone_after(1), Tone::Light);
-    assert_eq!(picker.tone_after(-1), Tone::Dark);
-    let last = Picker::new(Vec::new(), Tone::Dark);
-    assert_eq!(last.tone_after(1), Tone::Plain);
-}
-
-#[test]
 fn a_pick_becomes_the_latest_recent_one_without_repeating() {
     let mut remembered = Remembered::default();
     remembered.picked("😀");

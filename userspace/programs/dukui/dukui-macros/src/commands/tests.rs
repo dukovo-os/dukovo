@@ -1119,3 +1119,21 @@ fn a_command_carries_its_message_with_the_english_entry_and_its_arguments() {
         "a command with no message answers none: {tokens}"
     );
 }
+
+#[test]
+fn a_value_says_its_choice_unless_the_label_already_does() {
+    let tokens = derive(&parse_quote! {
+        #[commands(prefix = "note", model = Library)]
+        enum NoteCommand {
+            /// Sorts the list.
+            Sort(NoteOrder),
+            /// Opens a note opened before.
+            OpenRecent { name: String },
+        }
+    })
+    .unwrap()
+    .to_string()
+    .replace(' ', "");
+    assert!(tokens.contains("fnchoice(&self)"), "{tokens}");
+    assert_eq!(tokens.matches("{Chosenas_,Unchosenas_}").count(), 1, "{tokens}");
+}

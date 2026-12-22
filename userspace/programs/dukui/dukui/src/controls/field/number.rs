@@ -167,14 +167,31 @@ impl<C: Uses<G>, G: Commands + SetsValue<T>, T: Number + Display + 'static> Into
         let made = self.made;
         let route = C::route();
         let shown = Act::new(Rc::new(self.command.clone()), route);
+        let format = within_command_range(self.format, &self.command);
         let command = self.command;
         let make = move |value: T| Act::new(Rc::new(command.clone().with_value(value)), route);
-        let numbers =
-            Rc::new(Plain { format: self.format, value: self.value, make: Rc::new(make) });
+        let numbers = Rc::new(Plain { format, value: self.value, make: Rc::new(make) });
         let plain = numbers.plain(self.value);
         let kind =
             LineKind::numeric(plain, shown, self.look, self.placeholder, self.submit, numbers);
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
+    }
+}
+
+/// `format`, or without a range of its own, `format` with the range of
+/// `command`'s value: `command_state` refuses a value outside it, so the
+/// field sends none.
+fn within_command_range<T: Number>(
+    format: NumberFormat<T>,
+    command: &impl Commands,
+) -> NumberFormat<T> {
+    if format.bounds().is_some() {
+        return format;
+    }
+    let end = |end: &f64| T::parse_plain(&end.to_string());
+    match command.value_range().and_then(|range| Some(end(range.start())?..=end(range.end())?)) {
+        Some(range) => format.range(range),
+        None => format,
     }
 }
 

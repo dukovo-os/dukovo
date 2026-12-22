@@ -14,7 +14,8 @@
 //! machine and on the one that installs it.
 //!
 //! When a build says less or more than expected, look at the folder's TOML
-//! first: this module looks at nothing else of the app's code.
+//! first: of the app's code this module reads only whether it derives
+//! `Commands`, and only while the folder has no file.
 
 mod checks;
 mod compare;
@@ -26,6 +27,7 @@ mod schema;
 mod shortcut;
 mod skills;
 pub mod sockets;
+mod unrecorded;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -178,7 +180,10 @@ pub fn section(
     }
     checks::offers(&offered, short, &mut findings);
     compare::compare(&released, &manifest.version.0, &offered, schemas, &mut findings);
-    if commands.is_dir() {
+    let unrecorded = unrecorded::check(app, &commands, COMMANDS, &mut findings)?;
+    // With no file there is nothing a test could have been run with, and
+    // that warning says what to run.
+    if commands.is_dir() && !unrecorded {
         let records = records::read(&commands, COMMANDS, &folders[0].digest, &mut findings)?;
         records::check(&records, &folders[0], &offered, &mut findings);
     }

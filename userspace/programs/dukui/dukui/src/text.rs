@@ -20,6 +20,7 @@
 //! [`contains`] is how a search box matches: as the person's language
 //! folds case and accents.
 
+use crate::Choices;
 use std::borrow::Cow;
 
 use crate::collate;
@@ -336,6 +337,33 @@ pub trait Unreadable {
 
 impl<T> Unreadable for &Probe<'_, T> {
     fn probe(&self) -> Option<Arg> {
+        None
+    }
+}
+
+/// The probe of a command's value that is one of [`Choices`]: the derive
+/// writes `(&Probe(value)).choice()`, resolved as `probe` is.
+#[doc(hidden)]
+pub trait Chosen {
+    /// What the value reads as.
+    fn choice(&self) -> Option<Text>;
+}
+
+impl<T: Choices> Chosen for Probe<'_, T> {
+    fn choice(&self) -> Option<Text> {
+        Some(self.0.label())
+    }
+}
+
+/// The probe of a value of any other type.
+#[doc(hidden)]
+pub trait Unchosen {
+    /// None.
+    fn choice(&self) -> Option<Text>;
+}
+
+impl<T> Unchosen for &Probe<'_, T> {
+    fn choice(&self) -> Option<Text> {
         None
     }
 }

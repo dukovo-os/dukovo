@@ -331,6 +331,12 @@ fn of_the_tests() -> Vec<Breaks> {
         vec![note(&command("new", ""))],
     );
     never.tested = None;
+    let mut unrecorded = breaks(
+        "warning[commands-not-recorded]",
+        "src/ui/mod.rs derives `Commands` and commands/ has no file of them",
+        vec![file("src/ui/mod.rs", "#[derive(Commands)]\nenum NoteCommand {\n    New,\n}\n")],
+    );
+    unrecorded.tested = None;
     let mut old = breaks(
         "warning[tests-not-run]",
         "Run `cargo test` in the app's folder, and build again",
@@ -343,6 +349,7 @@ fn of_the_tests() -> Vec<Breaks> {
     vec![
         never,
         old,
+        unrecorded,
         breaks(
             "warning[record-unreadable]",
             "commands/.tests/00.toml is no record of a test and is passed over",

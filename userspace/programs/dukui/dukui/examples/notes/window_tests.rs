@@ -384,22 +384,34 @@ fn app_in_folder() -> TestApp {
     app
 }
 
-/// Random commands find nothing that breaks. Notes of one title read alike
-/// in the list, which `check_accessibility` refuses, so the commands that
-/// make or rename a note are left out. So are two parts of DukUI that
-/// break a rule of its own: the command palette, which lists the sort
-/// order's choices under one name, and the emoji picker, whose skin tones
-/// the keyboard does not reach.
+/// The palette's entries for the two orders read with their order, both in
+/// the window whose menu offers them and in one where only their keys
+/// reach them.
+#[test]
+fn the_palette_names_each_sort_order() {
+    let mut app = app();
+    for window in [0, 1] {
+        if window == 1 {
+            app.click(Role::MenuItem, "Help");
+            app.click(Role::MenuItem, "About");
+            app.window(1);
+        }
+        app.press("Ctrl+Shift+P");
+        for letter in ["s", "o", "r", "t"] {
+            app.press(letter);
+        }
+        app.expect(Role::ListItem, "Sort notes by: Title");
+        app.expect(Role::ListItem, "Sort notes by: Last changed");
+        app.check_accessibility();
+        app.press("Escape");
+    }
+}
+
+/// Random commands find nothing that breaks.
 #[test]
 fn notes_survive_random_use() {
     let fresh = || notes_app(NoteStore::in_memory(sample_notes()));
-    let run = Explore::steps(1_000)
-        .seed(7)
-        .skip("notes-window.new")
-        .skip("note.new")
-        .skip("note.set-title")
-        .skip("dukui.palette")
-        .skip("edit.emoji-and-symbols");
+    let run = Explore::steps(1_000).seed(7);
     TestApp::new(fresh()).explore(run.fresh(fresh));
 }
 

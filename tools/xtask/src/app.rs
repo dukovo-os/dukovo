@@ -9,7 +9,9 @@
 //! `bundle.toml` with the app's ID, name and an icon of the system's set.
 //! It is built as the tree builds its programs on Rust's standard library
 //! ([`userspace::std_cargo_at`]), against the same toolchain, with its own
-//! `Cargo.lock` and its own target folder, `target/apps/<package>`. The
+//! `Cargo.lock`, which is brought to the versions the tree patches and
+//! given only the patched crates it reaches ([`patches`]), and its own
+//! target folder, `target/apps/<package>`. The
 //! bundle's folder holds the program in `bin/`, the manifest `ob` writes
 //! from `bundle.toml`, the icon in `resources/`, the app's `i18n/`
 //! folder, which `launch` reads its translations from, and its `skills/`.
@@ -19,12 +21,15 @@
 //! ([`bundles::pack_app`]), into `out/apps`.
 //!
 //! Without `--no-open`, a FAT disk holding the bundle and a script is
-//! attached to the machine `ob run` boots, with a graphics card and a
-//! tablet for the desktop. Dukovo cannot start the app by itself on a
-//! live system, so the command to type at its console is printed first.
+//! attached to the installed system `ob run --installed` boots, with a
+//! graphics card and a tablet for the desktop. A live system mounts no
+//! disk but its own and has no room to install a bundle. Dukovo cannot
+//! start the app by itself, so what to do at its console is printed first.
 //! When the build fails, `cargo`'s output above the error says why; when
 //! the machine does not show the app, look at `/devices/kmsg` for the
 //! bundle's lines.
+
+mod patches;
 
 use std::path::{Path, PathBuf};
 
@@ -240,18 +245,18 @@ fn build(ctx: &Ctx, app: &App) -> Result<PathBuf> {
     step(&format!("Building {} for Dukovo", app.id));
     seed_lock(ctx, app)?;
     let manifest = app.folder.join("Cargo.toml");
-    let mut cmd = userspace::std_cargo_at(ctx, "build", &ports.toolchain, &manifest)?;
-    cmd.env("CARGO_TARGET_DIR", &target).arg("--release");
-    // The app is no member of the programs' workspace, so the crates that
-    // workspace takes patched from the tree are named here as well.
-    for krate in crate::patched::crates(ctx, &crate::patched::PROGRAMS)? {
-        let dir = crate::patched::dir(ctx, &crate::patched::PROGRAMS, &krate);
-        cmd.arg("--config").arg(format!(
-            "patch.crates-io.{}.path={:?}",
-            krate.name,
-            dir.display().to_string()
-        ));
-    }
+    let patches = patches::all(ctx, &ports.toolchain)?;
+    // Resolving takes every patched crate, as what the app reaches is not
+    // known before it; the build takes only those.
+    let used = patches::settle(ctx, app, &patches, |subcommand, used| {
+        let mut cmd = userspace::std_cargo_at(ctx, subcommand, &ports.toolchain, &manifest)?;
+        cmd.env("CARGO_TARGET_DIR", &target).args(patches::tree_configs(used));
+        Ok(cmd)
+    })?;
+    let cargo = target.join("cargo");
+    ports.toolchain.write_cargo_of(ctx, &patches::port_crates(&used), &cargo)?;
+    let mut cmd = userspace::std_cargo_with(ctx, &cargo, "build", &manifest)?;
+    cmd.env("CARGO_TARGET_DIR", &target).arg("--release").args(patches::tree_configs(&used));
     process::run(ctx, &mut cmd)?;
     Ok(target.join(userspace::STD_TARGET_NAME).join("release").join(&app.package))
 }
@@ -327,17 +332,33 @@ fn console_command() -> String {
     format!("desktop sh /volumes/*/{SCRIPT_NAME}")
 }
 
-/// The arguments after `--` for `ob run`: the card, the tablet and the
-/// disk at `disk`.
-fn qemu_arguments(disk: &Path) -> Vec<String> {
-    let mut extra: Vec<String> = CARD_AND_TABLET.iter().map(ToString::to_string).collect();
-    extra.extend([
+/// What the person does once the system has started. An installed system
+/// keeps the accounts, and a new image has none, so the first sign-in
+/// makes one.
+fn instructions() -> String {
+    format!(
+        "    The desktop needs QEMU's window: a serial line has none.\n\
+         \x20   When the system has started, in that window:\n\
+         \x20   1. Sign in. The system has no account yet, so it first asks you to make one:\n\
+         \x20      a name, a full name, and a password, twice.\n\
+         \x20   2. Type:  {}\n\
+         \x20   What the system writes is gone when QEMU ends.",
+        console_command()
+    )
+}
+
+/// The arguments for `ob run`: an installed system, and after `--` the
+/// card, the tablet and the disk at `disk`.
+fn run_arguments(disk: &Path) -> Vec<String> {
+    let mut arguments = vec!["--installed".to_string(), "--".to_string()];
+    arguments.extend(CARD_AND_TABLET.iter().map(ToString::to_string));
+    arguments.extend([
         "-drive".to_string(),
         format!("file={},format=raw,if=none,id=app", qemu::option_value(disk)),
         "-device".to_string(),
         "virtio-blk-pci,drive=app".to_string(),
     ]);
-    extra
+    arguments
 }
 
 /// Makes the disk with the bundle and the script, and boots the tree's
@@ -357,13 +378,8 @@ fn boot(ctx: &Ctx, app: &App, bundle: &Path) -> Result<()> {
     let kib = (size * 2 / 1024 + 1024).max(DISK_MIN_KIB);
     let disk = ctx.out.join("apps").join(format!("{}.img", app.id));
     image::make_fat_disk(&disk, kib, DISK_LABEL, &staging, image::image_time(ctx))?;
-    eprintln!(
-        "    When the system has started, open a terminal and type:\n        {}",
-        console_command()
-    );
-    let mut run = vec!["--".to_string()];
-    run.extend(qemu_arguments(&disk));
-    qemu::run_command(ctx, &mut Args::new("run", run))
+    eprintln!("{}", instructions());
+    qemu::run_command(ctx, &mut Args::new("run", run_arguments(&disk)))
 }
 
 #[cfg(test)]
@@ -596,11 +612,23 @@ mod tests {
     }
 
     #[test]
-    fn the_machine_gets_a_card_a_tablet_and_the_disk() {
-        let said = qemu_arguments(Path::new("/out/apps/x.img"));
+    fn the_machine_is_an_installed_system_with_a_card_a_tablet_and_the_disk() {
+        let said = run_arguments(Path::new("/out/apps/x.img"));
+        let mut run = Args::new("run", said.clone());
+        assert!(run.flag("--installed"), "a live system mounts no disk of the app's");
+        assert!(run.take_passthrough().starts_with(&["-vga".to_string()]));
+        run.finish().unwrap();
         assert!(said.windows(2).any(|pair| pair == ["-device", "virtio-tablet-pci,display=gpu0"]));
         assert!(said.contains(&"file=/out/apps/x.img,format=raw,if=none,id=app".to_string()));
         assert!(said.windows(2).any(|pair| pair == ["-device", "virtio-blk-pci,drive=app"]));
+    }
+
+    #[test]
+    fn the_person_is_told_to_make_an_account_and_type_the_command_in_the_window() {
+        let said = instructions();
+        for part in ["window", "no account yet", "password, twice", &console_command()] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
     }
 
     #[test]

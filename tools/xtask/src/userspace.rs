@@ -563,8 +563,23 @@ pub fn std_cargo_at(
     toolchain: &ports::Toolchain,
     manifest: &Path,
 ) -> Result<Command> {
+    std_cargo_with(ctx, &toolchain.cargo(), subcommand, manifest)
+}
+
+/// [`std_cargo_at`] with `cargo` as Cargo for Radix: `ob app` gives the
+/// toolchain's wrapper for the crates one app takes.
+///
+/// # Errors
+///
+/// If a patched crate cannot be made.
+pub fn std_cargo_with(
+    ctx: &Ctx,
+    cargo: &Path,
+    subcommand: &str,
+    manifest: &Path,
+) -> Result<Command> {
     patched::ensure(ctx, &patched::PROGRAMS)?;
-    let mut cmd = Command::new(toolchain.cargo());
+    let mut cmd = Command::new(cargo);
     cmd.current_dir(&ctx.root)
         .args([subcommand, "--manifest-path"])
         .arg(manifest)
@@ -809,18 +824,24 @@ pub fn std_program(ctx: &Ctx, package: &str) -> Result<PathBuf> {
     Ok(ctx.target.join("programs").join(STD_TARGET_NAME).join("release").join(package))
 }
 
-/// Checks that the programs on Rust's standard library take each crate
-/// the ports patch from the port, not from crates.io: Cargo
-/// keeps a version Cargo.lock names that the port has no patch for.
-fn check_patched(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
-    let patches = toolchain.crate_patches();
-    let mut patched: Vec<(String, String)> = Vec::new();
-    for entry in std::fs::read_dir(&patches).into_iter().flatten().flatten() {
+/// The name and version of each crate the ports patch for Radix: those the
+/// toolchain has a `[patch]` configuration for.
+pub fn port_patches(toolchain: &ports::Toolchain) -> Vec<(String, String)> {
+    let mut patched = Vec::new();
+    for entry in std::fs::read_dir(toolchain.crate_patches()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some((name, version)) = name.strip_suffix(".toml").and_then(|n| n.rsplit_once('-')) {
             patched.push((name.to_string(), version.to_string()));
         }
     }
+    patched
+}
+
+/// Checks that the programs on Rust's standard library take each crate
+/// the ports patch from the port, not from crates.io: Cargo
+/// keeps a version Cargo.lock names that the port has no patch for.
+fn check_patched(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
+    let patched = port_patches(toolchain);
     let path = ctx.root.join("userspace/programs/Cargo.lock");
     let text = std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
     let lock: toml::Value = toml::from_str(&text)

@@ -64,6 +64,9 @@ const PANEL_WIDTH: f64 = COLUMNS as f64 * CELL + 2.0 * PADDING;
 pub(crate) struct Glyph {
     pub(crate) text: String,
     pub(crate) name: String,
+    /// What the screen reader reads after the name: "Recent" for a recent
+    /// pick, which otherwise reads as the same emoji of its group does.
+    pub(crate) description: Option<String>,
     pub(crate) chosen: bool,
 }
 
@@ -218,8 +221,18 @@ impl AnyWidget for PieceWidget {
         }
     }
 
+    /// The skin tones are a radio group: one stop of Tab's, whose arrows
+    /// choose.
     fn focus(&self) -> Focus {
-        Focus::None
+        match self.piece {
+            Piece::Tones(_) => Focus::Chooser,
+            Piece::Tone(_) => Focus::Stop,
+            _ => Focus::None,
+        }
+    }
+
+    fn selected(&self) -> bool {
+        matches!(&self.piece, Piece::Tone(glyph) if glyph.chosen)
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
@@ -248,6 +261,9 @@ impl AnyWidget for PieceWidget {
             Piece::Cell(glyph) => {
                 node.set_role(Role::ListItem);
                 node.set_name(Text::data(&glyph.name));
+                if let Some(description) = &glyph.description {
+                    node.set_description(Text::data(description));
+                }
                 if glyph.chosen {
                     node.set_state(State::Selected);
                 }

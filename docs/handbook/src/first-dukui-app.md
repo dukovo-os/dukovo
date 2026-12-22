@@ -20,7 +20,7 @@ From a folder below the tree's root, run:
 
 ```
 $ dukui new counter
-Wrote /home/you/dukovo/apps/counter. Next: cd counter; dukui run; cargo test
+Wrote /home/you/dukovo/apps/counter. Next: cd counter; cargo test; dukui run
 ```
 
 The name is the last part of the app's ID, so it uses lowercase letters,
@@ -34,7 +34,14 @@ folder of its own with these files:
 | `src/main.rs` | The app and its test |
 | `i18n/en-US/main.ftl` | The English messages |
 | `.gitignore` | What a repository leaves out: the build's `target/` and `commands/.tests/`, what the tests saw the commands do |
-| `commands/` | Empty until the first build or test writes `counter.toml`, the record of the app's commands |
+| `Cargo.lock` | Inside the tree, a copy of the lock of the tree's host builds, so that the app is built with the tree's versions of its crates |
+| `commands/` | Empty until the first `cargo test` writes `counter.toml`, the record of the app's commands |
+
+Inside the tree `Cargo.toml` also has a `[patch.crates-io]` table: the
+tree builds some crates with changes of its own, and the app takes those
+that `dukui` needs from `userspace/programs/patched/`. `dukui new` makes
+them with `./ob crates` if they are not there yet. After `./ob clean` or
+a fresh checkout, run `./ob crates` yourself before `cargo test`.
 
 `src/main.rs` is the whole app:
 
@@ -143,9 +150,11 @@ $ cd counter
 $ cargo test
 ```
 
-The first build or test writes `commands/counter.toml`. Keep the file in
-the source tree: after that a test fails only when the commands and
-their file differ, and shows the difference. `DUKUI_BLESS=1 cargo test`
+The first `cargo test` writes `commands/counter.toml`; building alone
+does not, and a bundle built without the file offers no command to
+scripts or AI clients. Keep the file in the source tree: after that a
+test fails only when the commands and their file differ, and shows the
+difference. `DUKUI_BLESS=1 cargo test`
 writes the file again from the code, and with the `CI` variable set a
 missing file fails like a difference.
 
@@ -158,9 +167,23 @@ $ dukui run
 ```
 
 It builds the app for Dukovo, packs and signs its bundle, prints the
-bundle's path, and boots the tree's image in QEMU with the bundle on a
-disk. When the system has started, open a terminal there and type the
-command that `dukui run` printed. The window follows the system's color
+bundle's path, and boots an installed Dukovo system in QEMU with the
+bundle on a second disk. It needs a display, since the desktop shows in
+QEMU's window; the serial line in your terminal has none.
+
+When the system has started, in that window:
+
+1. Sign in. The system has no account yet, so it first asks you to make
+   one: a name, a full name (which may be empty), and a password, twice.
+2. Type the command that `dukui run` printed:
+
+   ```
+   $ desktop sh /volumes/*/dukui-run.sh
+   ```
+
+The script installs the bundle and opens the app. What the system writes
+is gone when you end QEMU, so each `dukui run` starts from a new system.
+The window follows the system's color
 scheme, text size and language, and the screen reader reads its buttons
 by name, with their shortcuts.
 
@@ -219,8 +242,10 @@ widgets.
 - The build stops at a line that begins with `error[..]`: what a command
   says of itself breaks a rule about what scripts and AI clients may be
   offered. The line names the command and what to do, and
-  dukui-commands(5) lists the rules. `warning[tests-not-run]` goes away
-  once `cargo test` has run.
+  dukui-commands(5) lists the rules. `warning[commands-not-recorded]`
+  and `warning[tests-not-run]` go away once `cargo test` has run.
+- `cargo test` cannot read a `patched/` folder: run `./ob crates` in the
+  tree.
 - The window does not show: when the build succeeded, read the
   bundle's lines in `/devices/kmsg` in the booted system.
 - `launch` refuses to start and names two IDs: the ID in `bundle.toml`

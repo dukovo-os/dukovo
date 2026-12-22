@@ -351,6 +351,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-tool"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "ed25519-compact"
 version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1592,6 +1599,7 @@ dependencies = [
  "disk",
  "display-pattern",
  "dkv",
+ "dukui-tool",
  "font-index",
  "manifest",
  "pulldown-cmark",

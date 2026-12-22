@@ -57,7 +57,9 @@ fixed heights, so that text at 200 percent has room.
 2. Every image and icon that is read has a description.
 3. Every control has at least 24 by 24 logical pixels for a finger.
 4. A control's name holds the label it shows.
-5. Names tell controls apart, unless a named group around each does.
+5. Names tell controls apart, unless a named group around each does. Rows
+   of a list, tree or table and cells of a grid are told apart by their
+   places, so two notes named "Untitled" pass.
 6. The keyboard reaches every control that can be used.
 7. Everything that can be dragged has a keyboard twin.
 

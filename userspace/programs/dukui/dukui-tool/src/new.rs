@@ -8,8 +8,16 @@
 //! goes. Inside a Dukovo tree the dependency is the tree's own `dukui`,
 //! by a path, since the tree's crate is not on crates.io; elsewhere it is
 //! the release the tool was built with.
+//!
+//! In a tree the app also gets what `cargo test` needs to build it as the
+//! tree does: `[patch.crates-io]` lines for the crates the tree changes and
+//! `dukui` reaches, and the tree's lock of its host builds, without which
+//! Cargo takes the newest version of every crate.
 
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+use dukui_tool::lock;
 
 use crate::{language, run};
 
@@ -18,6 +26,13 @@ const ID_PREFIX: &str = "org.example";
 
 /// Where the tree's `dukui` crate is, below the tree's root.
 const TREE_DUKUI: &str = "userspace/programs/dukui/dukui";
+
+/// The workspace of the tree's programs, whose `[patch.crates-io]` names
+/// the crates the tree builds with changes of its own.
+const TREE_PROGRAMS: &str = "userspace/programs";
+
+/// The lock of the tree's host builds, below the tree's root.
+const TREE_LOCK: &str = "userspace/programs/host/Cargo.lock";
 
 const GITIGNORE: &str = include_str!("../template/gitignore.in");
 const CARGO_TOML: &str = include_str!("../template/Cargo.toml.in");
@@ -43,12 +58,98 @@ pub fn command(here: &Path, name: &str, language: &str) -> Result<PathBuf, Refus
     }
     check_name(name).map_err(Refusal::Other)?;
     let folder = here.join(name);
-    let dukui = match run::tree_root(here) {
-        Some(tree) => Dependency::Path(relative(&folder, &tree.join(TREE_DUKUI))),
-        None => Dependency::Release,
+    refuse_existing(&folder).map_err(Refusal::Other)?;
+    let source = match run::tree_root(here) {
+        Some(tree) => Source::of_tree(&tree, &folder).map_err(Refusal::Other)?,
+        None => Source { dukui: Dependency::Release, patches: String::new(), lock: None },
     };
-    write(&folder, name, &dukui).map_err(Refusal::Other)?;
+    write(&folder, name, &source).map_err(Refusal::Other)?;
     Ok(folder)
+}
+
+/// What the app's crates come from.
+#[derive(Debug)]
+struct Source {
+    dukui: Dependency,
+    /// The end of `Cargo.toml`: the patched crates, if any.
+    patches: String,
+    /// The text of the app's `Cargo.lock`, if it starts with one.
+    lock: Option<String>,
+}
+
+impl Source {
+    /// The crates of the tree at `tree`, for an app in `folder`. Makes the
+    /// tree's patched crates with `ob crates` if one is missing.
+    fn of_tree(tree: &Path, folder: &Path) -> Result<Source, String> {
+        let read = |path: PathBuf| {
+            std::fs::read_to_string(&path)
+                .map_err(|err| format!("cannot read {}: {err}", path.display()))
+        };
+        let lock = read(tree.join(TREE_LOCK))?;
+        let manifest = tree.join(TREE_PROGRAMS).join("Cargo.toml");
+        let patched = patched(&read(manifest)?, &lock)?;
+        let dirs: Vec<PathBuf> =
+            patched.iter().map(|(_, path)| tree.join(TREE_PROGRAMS).join(path)).collect();
+        make_patched(tree, &dirs)?;
+        let mut patches = String::new();
+        if !patched.is_empty() {
+            patches.push_str(
+                "\n# The crates the tree builds with changes of its own that dukui needs.\n\
+                 # `./ob crates`, run in the tree, makes them.\n[patch.crates-io]\n",
+            );
+        }
+        for ((name, _), dir) in patched.iter().zip(&dirs) {
+            patches.push_str(&format!("{name} = {{ path = \"{}\" }}\n", relative(folder, dir)));
+        }
+        let dukui = Dependency::Path(relative(folder, &tree.join(TREE_DUKUI)));
+        Ok(Source { dukui, patches, lock: Some(lock) })
+    }
+}
+
+/// The name and path of each crate that `manifest`, the programs'
+/// `Cargo.toml`, patches and that `dukui` reaches in `lock`.
+fn patched(manifest: &str, lock: &str) -> Result<Vec<(String, String)>, String> {
+    let reached = lock::reached(lock, "dukui").map_err(|why| format!("{TREE_LOCK}: {why}"))?;
+    let table: toml::Table = manifest
+        .parse()
+        .map_err(|why| format!("{TREE_PROGRAMS}/Cargo.toml is not valid: {why}"))?;
+    let patches =
+        table.get("patch").and_then(|patch| patch.get("crates-io")).and_then(toml::Value::as_table);
+    let mut found = Vec::new();
+    for (name, patch) in patches.into_iter().flatten() {
+        if let Some(path) = patch.get("path").and_then(toml::Value::as_str)
+            && reached.iter().any(|package| package.name == *name)
+        {
+            found.push((name.clone(), path.to_owned()));
+        }
+    }
+    Ok(found)
+}
+
+/// Has the tree's `ob` make the patched crates, if one of `dirs` is not
+/// there.
+fn make_patched(tree: &Path, dirs: &[PathBuf]) -> Result<(), String> {
+    let missing = || dirs.iter().find(|dir| !dir.join("Cargo.toml").is_file());
+    if missing().is_none() {
+        return Ok(());
+    }
+    println!("Making the tree's patched crates with `./ob crates`, which the app builds with.");
+    // `ob` is a shell script, which `sh` runs whether or not the checkout
+    // kept its mode.
+    let ran = Command::new("sh").arg(tree.join("ob")).arg("crates").current_dir(tree).status();
+    let why = match ran {
+        Ok(status) if status.success() => match missing() {
+            None => return Ok(()),
+            Some(dir) => format!("{} is still missing", dir.display()),
+        },
+        Ok(status) => format!("it failed ({status})"),
+        Err(err) => err.to_string(),
+    };
+    Err(format!(
+        "`./ob crates` did not make the tree's patched crates: {why}. Run it in {}, then \
+         `dukui new` again",
+        tree.display()
+    ))
 }
 
 /// Where the app's `dukui` comes from.
@@ -144,7 +245,8 @@ fn short_name(name: &str) -> String {
 
 /// The project's files and their text, by path in the project, in the
 /// order the design lists them.
-fn files(name: &str, dukui: &Dependency) -> Vec<(&'static str, String)> {
+fn files(name: &str, source: &Source) -> Vec<(&'static str, String)> {
+    let Source { dukui, patches, lock } = source;
     let id = format!("{ID_PREFIX}.{name}");
     let fill = |text: &str| {
         text.replace("{id}", &id)
@@ -152,29 +254,39 @@ fn files(name: &str, dukui: &Dependency) -> Vec<(&'static str, String)> {
             .replace("{short_name}", &short_name(name))
             .replace("{dukui_testing}", &dukui.testing())
             .replace("{dukui}", &dukui.plain())
+            .replace("{patches}\n", patches)
             .replace("{name}", name)
     };
-    vec![
+    let mut files = vec![
         (".gitignore", GITIGNORE.to_owned()),
         ("Cargo.toml", fill(CARGO_TOML)),
         ("bundle.toml", fill(BUNDLE_TOML)),
         ("src/main.rs", fill(MAIN_RS)),
         ("i18n/en-US/main.ftl", fill(MAIN_FTL)),
-    ]
+    ];
+    if let Some(lock) = lock {
+        files.push(("Cargo.lock", lock.clone()));
+    }
+    files
 }
 
-/// Writes the files and the empty `commands/` folder into `folder`, which
-/// must not exist.
-fn write(folder: &Path, name: &str, dukui: &Dependency) -> Result<(), String> {
+/// An app is written into a folder of its own, never over one.
+fn refuse_existing(folder: &Path) -> Result<(), String> {
     if folder.exists() {
         return Err(format!(
             "{} exists already; choose another name or remove it",
             folder.display()
         ));
     }
+    Ok(())
+}
+
+/// Writes the files and the empty `commands/` folder into `folder`, which
+/// does not exist.
+fn write(folder: &Path, name: &str, source: &Source) -> Result<(), String> {
     let failed =
         |path: &Path, err: std::io::Error| format!("cannot write {}: {err}", path.display());
-    for (path, text) in files(name, dukui) {
+    for (path, text) in files(name, source) {
         let file = folder.join(path);
         let parent = file.parent().unwrap_or(folder);
         std::fs::create_dir_all(parent).map_err(|err| failed(parent, err))?;
@@ -288,11 +400,85 @@ mod tests {
         assert_eq!(MAIN_FTL, messages.replace("app-name = Counter", "app-name = {title}"));
     }
 
+    const PROGRAMS_TOML: &str = "[patch.crates-io]\n\
+        paint = { path = \"patched/paint-0.5.0\" }\n\
+        server = { path = \"patched/server-0.7.0\" }\n";
+
+    const HOST_LOCK: &str = "[[package]]\nname = \"dukui\"\nversion = \"1.0.0\"\n\
+        dependencies = [\"paint\"]\n\n\
+        [[package]]\nname = \"paint\"\nversion = \"0.5.0\"\n\n\
+        [[package]]\nname = \"server\"\nversion = \"0.7.0\"\n";
+
+    /// A tree whose `ob` is the script `ob`, with a programs' workspace that
+    /// patches a crate `dukui` reaches and one it does not.
+    fn tree(name: &str, ob: &str) -> PathBuf {
+        let tree = scratch(name);
+        std::fs::create_dir_all(tree.join("userspace/programs/host")).unwrap();
+        std::fs::create_dir_all(tree.join("work")).unwrap();
+        std::fs::write(tree.join("ob"), ob).unwrap();
+        std::fs::write(tree.join("userspace/programs/Cargo.toml"), PROGRAMS_TOML).unwrap();
+        std::fs::write(tree.join(TREE_LOCK), HOST_LOCK).unwrap();
+        tree
+    }
+
+    /// An `ob` whose `crates` makes the folder of the patched crate.
+    const MAKES_CRATES: &str = "#!/bin/sh\n[ \"$1\" = crates ] || exit 1\n\
+        mkdir -p userspace/programs/patched/paint-0.5.0\n\
+        : >userspace/programs/patched/paint-0.5.0/Cargo.toml\necho made >>ran\n";
+
+    #[test]
+    fn inside_a_tree_the_app_names_the_patched_crates_dukui_reaches_and_takes_the_lock() {
+        let tree = tree("patched", MAKES_CRATES);
+        let folder = command(&tree.join("work"), "counter", "rust").unwrap();
+        let cargo: toml::Table =
+            std::fs::read_to_string(folder.join("Cargo.toml")).unwrap().parse().unwrap();
+        let patches = cargo["patch"]["crates-io"].as_table().unwrap();
+        assert_eq!(patches.keys().collect::<Vec<_>>(), ["paint"]);
+        assert_eq!(
+            patches["paint"]["path"].as_str(),
+            Some("../../userspace/programs/patched/paint-0.5.0")
+        );
+        assert_eq!(std::fs::read_to_string(folder.join("Cargo.lock")).unwrap(), HOST_LOCK);
+        command(&tree.join("work"), "second", "rust").unwrap();
+        assert_eq!(std::fs::read_to_string(tree.join("ran")).unwrap(), "made\n", "run once");
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    #[test]
+    fn patched_crates_that_cannot_be_made_say_what_to_run_and_write_nothing() {
+        for ob in ["#!/bin/sh\nexit 3\n", "#!/bin/sh\nexit 0\n"] {
+            let tree = tree("unmade", ob);
+            let Err(Refusal::Other(said)) = command(&tree.join("work"), "counter", "rust") else {
+                panic!("an app that cannot build was written");
+            };
+            assert!(said.contains("./ob crates") && said.contains("dukui new"), "{said}");
+            assert!(std::fs::read_dir(tree.join("work")).unwrap().next().is_none());
+            let _ = std::fs::remove_dir_all(&tree);
+        }
+    }
+
+    #[test]
+    fn outside_a_tree_there_is_no_patch_and_no_lock() {
+        let source = Source { dukui: Dependency::Release, patches: String::new(), lock: None };
+        let files = files("counter", &source);
+        assert!(files.iter().all(|(path, _)| *path != "Cargo.lock"));
+        let cargo = &files.iter().find(|(path, _)| *path == "Cargo.toml").unwrap().1;
+        assert!(cargo.ends_with("[workspace]\n"), "{cargo}");
+    }
+
+    #[test]
+    fn the_trees_own_files_name_the_renderers_patched_crates() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+        let found = patched(&read("userspace/programs/Cargo.toml"), &read(TREE_LOCK)).unwrap();
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(names.contains(&"vello_cpu") && names.contains(&"vello_common"), "{names:?}");
+        assert!(!names.contains(&"smithay"), "{names:?}");
+    }
+
     #[test]
     fn inside_a_tree_the_dependency_is_the_trees_own_dukui() {
-        let tree = scratch("tree");
-        std::fs::write(tree.join("ob"), "#!/bin/sh\n").unwrap();
-        std::fs::create_dir_all(tree.join("work")).unwrap();
+        let tree = tree("tree", MAKES_CRATES);
         let folder = command(&tree.join("work"), "counter", "rust").unwrap();
         let cargo: toml::Table =
             std::fs::read_to_string(folder.join("Cargo.toml")).unwrap().parse().unwrap();

@@ -110,6 +110,15 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
         false
     }
 
+    /// What the command's value reads as, when it is one of an enum's
+    /// choices that the label does not say: the palette reads the command
+    /// with it, or its commands of other choices would read the same.
+    /// `#[derive(Commands)]` writes it.
+    #[doc(hidden)]
+    fn choice(&self) -> Option<Text> {
+        None
+    }
+
     /// The group's commands a key reaches with no control or offer to take
     /// their arguments from (section 9.9): each one without arguments
     /// that has keys, and each `bind`, whole when it fixes every field and
@@ -246,6 +255,7 @@ pub(crate) trait AnyCommand: Send + 'static {
     fn id(&self) -> &'static str;
     fn attributes(&self) -> Attributes;
     fn message(&self) -> Option<Text>;
+    fn choice(&self) -> Option<Text>;
     fn in_range(&self) -> bool;
     fn has_args(&self) -> bool;
     fn clone_command(&self) -> Box<dyn AnyCommand>;
@@ -268,6 +278,10 @@ impl<C: Commands> AnyCommand for C {
 
     fn message(&self) -> Option<Text> {
         Commands::message(self)
+    }
+
+    fn choice(&self) -> Option<Text> {
+        Commands::choice(self)
     }
 
     fn in_range(&self) -> bool {

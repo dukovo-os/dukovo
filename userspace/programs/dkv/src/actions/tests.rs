@@ -471,6 +471,25 @@ fn a_commands_folder_without_a_file_was_not_tested_either() {
 }
 
 #[test]
+fn an_app_with_commands_and_no_file_of_them_is_warned_with_what_to_run() {
+    let app = App::of(&[("src/main.rs", "#[derive(Default, Commands)]\nenum C {}\n")]);
+    // A clone holds no empty folder, so the folder's absence counts too.
+    for made in [false, true] {
+        if made {
+            fs::create_dir(app.dir.join(COMMANDS)).unwrap();
+        }
+        let section = app.section();
+        let rules: Vec<_> = section.findings.iter().map(|finding| finding.rule).collect();
+        assert_eq!(rules, ["commands-not-recorded"]);
+        assert!(section.findings[0].to_string().contains("Run `cargo test`"));
+    }
+    // With a file the sources are not looked at.
+    app.write("commands/note.toml", "format = 1\nprefix = \"note\"\n");
+    let rules: Vec<_> = app.section().findings.iter().map(|finding| finding.rule).collect();
+    assert_eq!(rules, ["tests-not-run"]);
+}
+
+#[test]
 fn a_release_may_add_and_a_major_version_may_take_away() {
     let before = |version: &str, text: &str| {
         App::of(&[

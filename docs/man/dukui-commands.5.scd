@@ -500,6 +500,12 @@ the build, a *warning* or a *note* does not.
 	Error: the version takes away from the last release (see *THE LAST
 	RELEASE*).
 
+*commands-not-recorded*
+	Warning: the app's sources in _src_ derive *Commands*, and _commands_
+	has no file, so the bundle offers none of them. *cargo test* in the
+	app's folder writes the files, or *DUKUI_BLESS=1 cargo test* where
+	*CI* is set; then build again.
+
 *tests-not-run*
 	Warning: there is no record of a test with this folder.
 

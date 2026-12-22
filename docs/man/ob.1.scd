@@ -233,15 +233,22 @@ _target/userspace/_).
 	and a _bundle.toml_ with the app's ID, name and an icon of the
 	system's set), for Dukovo, against the toolchain *ports* builds. The
 	app keeps its own _Cargo.lock_, and its build goes to
-	_target/apps/_. Its bundle, with the manifest *ob* writes from
+	_target/apps/_. An app without a lock gets the programs'. The build
+	takes, of the crates the tree and the ports patch, those the lock
+	reaches; a crate that the lock has at another version than the patch
+	is moved to the patch's with *cargo update*, and *ob* says so in a
+	line. Its bundle, with the manifest *ob* writes from
 	_bundle.toml_, the program, the icon and the _i18n_ folder, is signed
 	with the build's key (see *PORTS*) and packed into _out/apps/_; the
-	command prints the file. Without *--no-open* it then boots the image
-	as *run* does, with a graphics card, a tablet and a disk that holds
-	the bundle and a script, and prints the command that starts the app
-	in the desktop: _desktop sh /volumes/\*/dukui-run.sh_, typed at the
-	system's console. *dukui run* runs this command, so that an app is
-	built as the tree builds its own programs.
+	command prints the file. Without *--no-open* it then boots an
+	installed system as *run --installed* does, with a graphics card, a
+	tablet and a second disk that holds the bundle and a script, since a
+	live system mounts no disk but its own and has no room to install a
+	bundle. It first prints what to do in QEMU's window (the serial line
+	has no desktop): sign in, which on a new image first makes an
+	account, and type _desktop sh /volumes/\*/dukui-run.sh_. What the
+	system writes is gone when QEMU ends. *dukui run* runs this command,
+	so that an app is built as the tree builds its own programs.
 
 	_bundle.toml_ has the app's *id*, *name* and *icon*, and may have
 	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has

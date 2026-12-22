@@ -1856,6 +1856,29 @@ exec '{clang}' "$@"
     /// which the name stands for; the caller's `CARGO_ENCODED_RUSTFLAGS`
     /// follow its own flags.
     fn cargo_script(&self, ctx: &Ctx) -> Result<String> {
+        self.cargo_script_of(ctx, None)
+    }
+
+    /// Writes at `path` Cargo for Radix as [`Toolchain::cargo`] is, which
+    /// gives Cargo no patched crate but those of `crates`, each a
+    /// `<name>-<version>`: `ob app` names the ones an app reaches.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be written.
+    pub fn write_cargo_of(&self, ctx: &Ctx, crates: &[String], path: &Path) -> Result<()> {
+        write_script(path, &self.cargo_script_of(ctx, Some(crates))?)
+    }
+
+    fn cargo_script_of(&self, ctx: &Ctx, only: Option<&[String]>) -> Result<String> {
+        // Empty for the toolchain's own wrapper, whose text the ports'
+        // stamps count.
+        let only = only.map_or_else(String::new, |crates| {
+            format!(
+                "\tcase ' {} ' in\n\t*\" $crate \"*) ;;\n\t*) continue ;;\n\tesac\n",
+                crates.join(" ")
+            )
+        });
         let channel = rust_channel(ctx)?;
         let tool = |name: &str| self.bin().join(format!("{TRIPLE}-{name}"));
         Ok(format!(
@@ -1913,7 +1936,7 @@ for patch in '{patches}'/*.toml; do
 	if [ -n "$lock" ] && ! grep -qx "name = \"$name\"" "$lock"; then
 		continue
 	fi
-	path=$(sed -n 's/^path = "\(.*\)"$/\1/p' "$patch")
+{only}	path=$(sed -n 's/^path = "\(.*\)"$/\1/p' "$patch")
 	rest=${{path#'{rust}'/}}
 	if [ -n "$link" ] && [ "$rest" != "$path" ] && [ -d "$link/$rest" ]; then
 		table=$name-$(printf '%s' "${{crate##*-}}" | tr . _)
@@ -5369,6 +5392,48 @@ mod tests {
         std::fs::create_dir_all(toolchain.bin()).unwrap();
         write_script(&toolchain.go(), &toolchain.go_script(&test_ctx(root)).unwrap()).unwrap();
         toolchain
+    }
+
+    #[test]
+    fn cargo_for_one_app_gives_only_the_patched_crates_it_names() {
+        let root = scratch("radix-cargo-of");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("rust-toolchain.toml"), "channel = \"nightly\"\n").unwrap();
+        std::fs::write(root.join("Cargo.lock"), "name = \"getrandom\"\nname = \"libc\"\n").unwrap();
+        crate::process::write_test_program(&root.join("bin/cargo"), "#!/bin/sh\necho \"$*\"\n");
+        let toolchain = bare_toolchain(&root);
+        std::fs::create_dir_all(toolchain.crate_patches()).unwrap();
+        for crate_ in ["getrandom-0.3.4", "getrandom-0.4.3", "libc-0.2.191"] {
+            let patch = toolchain.crate_patches().join(format!("{crate_}.toml"));
+            std::fs::write(patch, "").unwrap();
+        }
+        let script = root.join("cargo");
+        let only = ["getrandom-0.4.3".to_string(), "libc-0.2.191".to_string()];
+        toolchain.write_cargo_of(&test_ctx(&root), &only, &script).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![root.join("bin")];
+        paths.extend(std::env::split_paths(&path));
+        let out = Command::new("sh")
+            .arg(&script)
+            .arg("build")
+            .current_dir(&root)
+            .env("PATH", std::env::join_paths(paths).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            said.contains("getrandom-0.4.3.toml") && said.contains("libc-0.2.191.toml"),
+            "{said}"
+        );
+        assert!(!said.contains("getrandom-0.3.4"), "{said}");
+        // The toolchain's own wrapper names every version of a locked name,
+        // and a filter is all that sets the two apart.
+        let ctx = test_ctx(&root);
+        let whole = toolchain.cargo_script(&ctx).unwrap();
+        let filtered = toolchain.cargo_script_of(&ctx, Some(&only)).unwrap();
+        assert!(!whole.contains("*) continue"), "{whole}");
+        assert_eq!(filtered.lines().count(), whole.lines().count() + 4);
     }
 
     /// A program's module in `root`/app with `go_mod` and `go_sum`, and a

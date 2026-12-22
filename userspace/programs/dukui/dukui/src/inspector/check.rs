@@ -11,7 +11,9 @@
 //! and a finger has at least 24 by 24 logical pixels for every control
 //! (section 16.3), however small it is drawn; a control's name holds the
 //! label it shows; names tell controls apart, unless a named group around
-//! each does or they are on two surfaces, such as a menu and the window;
+//! each does, they are in two rows of a collection, which the screen reader
+//! tells apart by their places, or they are on two surfaces, such as a menu
+//! and the window;
 //! the keyboard reaches every control that can be used, by focus or by a
 //! shortcut;
 //! and every element that can be dragged has a keyboard twin, a Cut,
@@ -200,13 +202,26 @@ fn surface_of(tree: &Tree, node: &Node) -> Option<u32> {
     None
 }
 
+/// The number of the row of a collection that `node` is or is in, if any.
+fn row_of(tree: &Tree, node: &Node, rows: &[u32]) -> Option<u32> {
+    let mut at = Some(node);
+    while let Some(node) = at {
+        if rows.contains(&node.id) {
+            return Some(node.id);
+        }
+        at = tree.parent(node.id);
+    }
+    None
+}
+
 /// What tells a control from another: its name, its description, the named
-/// groups around it and its surface.
-type Told = (String, String, Vec<String>, Option<u32>);
+/// groups around it, its row and its surface.
+type Told = (String, String, Vec<String>, Option<u32>, Option<u32>);
 
 /// The controls that share a name and a description with an earlier one of
-/// their surface, when no named group around each tells them apart.
-fn confusable(tree: &Tree) -> Vec<String> {
+/// their surface and their row, when no named group around each tells them
+/// apart. `rows` holds the numbers of the rows of the collections.
+fn confusable(tree: &Tree, rows: &[u32]) -> Vec<String> {
     let mut seen: Vec<(Told, &Node)> = Vec::new();
     let mut failures = Vec::new();
     for id in tree.order() {
@@ -216,7 +231,8 @@ fn confusable(tree: &Tree) -> Vec<String> {
             continue;
         }
         let (groups, surface) = (groups_around(tree, node), surface_of(tree, node));
-        let key = (name, as_read(&node.description), groups, surface);
+        let row = row_of(tree, node, rows);
+        let key = (name, as_read(&node.description), groups, row, surface);
         if let Some((_, first)) = seen.iter().find(|(earlier, _)| *earlier == key) {
             failures.push(format!(
                 "{} has the same name and description as {}: a named group around each, or a \
@@ -269,13 +285,16 @@ pub(crate) struct Window<'a> {
     /// For each element that was given a name: its node's number, the
     /// name, and the label its widget shows.
     pub(crate) given: &'a [(u32, String, String)],
+    /// The numbers of the nodes that are rows of a list, a tree or a
+    /// table, or cells of a grid.
+    pub(crate) rows: &'a [u32],
     /// What names each element that drags with no keyboard twin.
     pub(crate) twinless: Vec<String>,
 }
 
 /// Every rule `window` breaks, each naming the element and the rule.
 pub(crate) fn check(window: Window<'_>) -> Vec<String> {
-    let Window { tree, text_size, reachable, rooms, given, twinless } = window;
+    let Window { tree, text_size, reachable, rooms, given, rows, twinless } = window;
     let mut failures = Vec::new();
     for id in tree.order() {
         if let Some(node) = tree.node(id) {
@@ -284,7 +303,7 @@ pub(crate) fn check(window: Window<'_>) -> Vec<String> {
     }
     failures.extend(crowded(tree, rooms, text_size));
     failures.extend(lost_labels(tree, given));
-    failures.extend(confusable(tree));
+    failures.extend(confusable(tree, rows));
     failures.extend(out_of_reach(tree, reachable));
     failures.extend(twinless.into_iter().map(|name| {
         format!(
@@ -435,22 +454,39 @@ mod tests {
             node(4, Reader::Group, "Work", [0, 40, 100, 40], &[5]),
             node(5, Reader::Button, "Open", [0, 40, 32, 32], &[]),
         ]);
-        assert!(confusable(&told_apart).is_empty());
+        assert!(confusable(&told_apart, &[]).is_empty());
         let on_a_menu = window_of(vec![
             node(2, Reader::Check, "Pinned", [0, 0, 32, 32], &[]),
             node(3, Reader::Menu, "", [0, 40, 100, 40], &[4]),
             node(4, Reader::Check, "Pinned", [0, 40, 32, 32], &[]),
         ]);
-        assert!(confusable(&on_a_menu).is_empty());
+        assert!(confusable(&on_a_menu, &[]).is_empty());
         let same = window_of(vec![
             node(2, Reader::Button, "Open", [0, 0, 32, 32], &[]),
             node(3, Reader::Button, "Open", [0, 40, 32, 32], &[]),
         ]);
         assert_eq!(
-            confusable(&same),
+            confusable(&same, &[]),
             ["Role::Button \"Open\" at 0,40 has the same name and description as Role::Button \
               \"Open\" at 0,0: a named group around each, or a more exact name, tells them apart"]
         );
+    }
+
+    #[test]
+    fn rows_of_one_name_are_told_apart_by_their_places() {
+        let tree = window_of(vec![
+            node(2, Reader::Item, "Untitled", [0, 0, 100, 32], &[3, 4]),
+            node(3, Reader::Button, "Delete", [0, 0, 32, 32], &[]),
+            node(4, Reader::Button, "Delete", [40, 0, 32, 32], &[]),
+            node(5, Reader::Item, "Untitled", [0, 40, 100, 32], &[6]),
+            node(6, Reader::Button, "Delete", [0, 40, 32, 32], &[]),
+        ]);
+        // Two controls of one row act alike by name.
+        let found = confusable(&tree, &[2, 5]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("Role::Button \"Delete\" at 40,0"), "{found:?}");
+        // Items that are no collection's rows have no place to go by.
+        assert_eq!(confusable(&tree, &[]).len(), 3);
     }
 
     #[test]

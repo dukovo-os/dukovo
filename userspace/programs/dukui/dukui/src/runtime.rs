@@ -1268,6 +1268,14 @@ impl Runtime {
         }
     }
 
+    /// Has the next batch build the views of every hidden window that
+    /// changed, as [`Runtime::peek`] does those of one.
+    pub(crate) fn peek_all(&mut self) {
+        for root in self.roots.values_mut() {
+            root.peek = root.hidden;
+        }
+    }
+
     /// Whether a component of the window whose root is `root` changed
     /// whose view says something of the window that its taskbar button
     /// shows, which is read while the window is hidden (section 7.3).

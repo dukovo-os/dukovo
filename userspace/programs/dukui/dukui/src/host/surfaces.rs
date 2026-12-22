@@ -65,7 +65,7 @@ use super::{Common, WindowHost};
 use crate::access;
 use crate::context;
 use crate::controls::menu;
-use crate::dialog::open_of;
+use crate::dialog::{open_of, shows_dialog};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::holders::Holders;
 use crate::ids::InstanceId;
@@ -1144,6 +1144,15 @@ impl WindowHost {
             self.dismiss(app, *index);
         }
         !grabbing.is_empty()
+    }
+
+    /// Whether the window has the person answer a modal dialog. One opens
+    /// only as the window is laid out, for a frame that may be a refresh
+    /// away and that a hidden window does not get: until then the view
+    /// tells of it.
+    pub(super) fn asks(&self) -> bool {
+        self.surfaces.asks()
+            || (self.tree.needs_layout() && self.view.as_deref().is_some_and(shows_dialog))
     }
 
     /// Whether a surface that takes input is open, which an Escape no

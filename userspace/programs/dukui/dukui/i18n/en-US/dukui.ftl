@@ -133,6 +133,7 @@ dukui-palette-search = Search commands
 dukui-palette-placeholder = Type a command
 dukui-palette-none = No command matches.
 dukui-palette-unavailable = This command cannot run right now.
+dukui-palette-choice = { $name }: { $choice }
 
 # The window that lists every shortcut (section 9.6).
 

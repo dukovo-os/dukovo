@@ -115,6 +115,7 @@ impl WindowHost {
             .map(|tone| Glyph {
                 text: data().waving_hand(tone).to_owned(),
                 name: message(&format!("tone-{}", tone.key())),
+                description: None,
                 chosen: tone == picker.tone(),
             })
             .collect();
@@ -149,6 +150,9 @@ impl WindowHost {
                         .map(|(at, cell)| Glyph {
                             text: cell.text.clone(),
                             name: self.cell_name(cell),
+                            description: cell
+                                .recent
+                                .then(|| env.text(&Text::message("dukui-emoji-recent"))),
                             chosen: open.picker.chosen() == Some(first + at),
                         })
                         .collect(),
@@ -260,6 +264,9 @@ impl WindowHost {
         // The key that opened the picker, held, repeats into it: only a
         // press of its own closes it.
         let toggles = commands && !key.repeat && self.emoji_style_keys(key);
+        if !toggles && self.emoji_focus_key(app, key) {
+            return true;
+        }
         let reading_left = self.tree.env().direction == Direction::RightToLeft;
         let Some(open) = &mut self.emoji.open else { return true };
         let picker = &mut open.picker;
@@ -281,15 +288,29 @@ impl WindowHost {
             Key::Named(Named::PageDown) => picker.go(Move::Down(page)),
             Key::Named(Named::Home) => picker.go(Move::First),
             Key::Named(Named::End) => picker.go(Move::Last),
-            Key::Named(Named::Tab) => {
-                let tone = picker.tone_after(if held.shift { -1 } else { 1 });
-                self.set_emoji_tone(app, tone);
-            }
             Key::Named(Named::Backspace) => picker.backspace(),
             _ => picker.type_in(key.text.as_deref().filter(|_| !commands).unwrap_or_default()),
         }
         self.reshow(app);
         self.say_chosen_emoji(was.as_ref());
+        true
+    }
+
+    /// Takes a key that moves the focus: Tab goes between the search field
+    /// and the skin tones, and the arrows move among the tones, choosing
+    /// the one they reach. Returns whether `key` was such a key; the other
+    /// arrows move among the emoji.
+    fn emoji_focus_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) -> bool {
+        let Some(step) = self.focus_step(key) else { return false };
+        if let Some(moved) = self.tree.move_focus(step)
+            && moved.chooses
+            && let Some(tone) = moved.to.and_then(|item| Tone::ALL.get(*item.last()?))
+        {
+            let was = self.emoji.open.as_ref().and_then(|open| open.picker.chosen_cell().cloned());
+            self.set_emoji_tone(app, *tone);
+            self.reshow(app);
+            self.say_chosen_emoji(was.as_ref());
+        }
         true
     }
 

@@ -368,21 +368,41 @@ fn a_pick_is_listed_first_as_recent_the_next_time() {
 }
 
 #[test]
-fn tab_changes_the_skin_tone_of_the_emoji_that_have_one() {
+fn the_skin_tones_are_one_stop_of_tab_whose_arrows_choose() {
     let mut app = app();
     open(&mut app);
     app.type_text("waving hand");
     app.expect(Role::ListItem, "waving hand");
-    assert!(app.find(Role::RadioButton, "default skin tone").is_checked());
     app.press("Tab");
-    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("default skin tone"));
+    app.press("Right Down");
+    assert_eq!(focused(&mut app).as_deref(), Some("medium-light skin tone"));
     app.expect(Role::ListItem, "waving hand: medium-light skin tone");
     assert!(app.find(Role::RadioButton, "medium-light skin tone").is_checked());
     assert!(!app.find(Role::RadioButton, "default skin tone").is_checked());
-    app.press("Shift+Tab");
+    app.press("Up");
     app.expect(Role::ListItem, "waving hand: light skin tone");
+    // The tones end where they begin: an arrow past an end stays.
+    app.press("Left Left");
+    assert_eq!(focused(&mut app).as_deref(), Some("default skin tone"));
+    app.press("Right Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Search emoji and symbols"));
+    app.press("Shift+Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("light skin tone"));
     app.press("Enter");
     assert_eq!(committed(), ["👋🏻"]);
+}
+
+#[test]
+fn the_picker_passes_the_screen_readers_rules() {
+    let mut app = app();
+    open(&mut app);
+    app.check_accessibility();
+    // A recent pick shows again in its group, and the two read apart.
+    app.press("Enter");
+    open(&mut app);
+    app.expect(Role::Heading, "Recent");
+    app.check_accessibility();
 }
 
 #[test]
@@ -402,7 +422,7 @@ fn the_skin_tone_is_kept_for_the_next_time_the_picker_opens() {
 fn an_emoji_without_skin_tones_is_the_same_in_every_tone() {
     let mut app = app();
     open(&mut app);
-    app.press("Tab");
+    app.press("Tab Right Tab");
     app.type_text("grinning face");
     app.expect(Role::ListItem, "grinning face");
     app.press("Enter");
@@ -649,7 +669,7 @@ mod between_runs {
             app.press(letter);
         }
         // Two tones along from the plain one.
-        app.press("Tab Tab Escape");
+        app.press("Tab Right Right Escape");
 
         let mut app = app.restarted(Ending::Quit, notes());
         assert_eq!(pick(&mut app, "Enter"), ["😃"]);
@@ -668,7 +688,7 @@ mod between_runs {
         let mut app = TestApp::new(notes());
         app.click(Role::Button, "Private");
         app.window(1);
-        assert_eq!(pick(&mut app, "Tab Right Enter"), ["😃"]);
+        assert_eq!(pick(&mut app, "Tab Right Tab Right Enter"), ["😃"]);
         app.window(0);
         app.press("Ctrl+.");
         app.expect_none(Role::Heading, "Recent");

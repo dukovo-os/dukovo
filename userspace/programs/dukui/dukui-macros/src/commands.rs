@@ -1143,8 +1143,48 @@ impl Group {
         }
     }
 
+    /// The `choice` method: what each command's value reads as when it is
+    /// one of an enum's choices, for a command whose label does not say
+    /// it already, as a label that uses arguments does.
+    fn write_choice(&self, messages: Option<&Messages>) -> TokenStream {
+        let arms: Vec<TokenStream> = self
+            .commands
+            .iter()
+            .filter(|command| !command.attrs.has("internal"))
+            .filter_map(|command| {
+                let value = command.fields[command.value?].binding();
+                let message = messages.and_then(|messages| messages.get(&self.message_id(command)));
+                let said = message
+                    .and_then(|message| message.value.as_ref())
+                    .is_some_and(|variables| !variables.is_empty());
+                if said {
+                    return None;
+                }
+                let pattern = self.pattern(command, Field::binding);
+                Some(quote! {
+                    #pattern => {
+                        use ::dukui::__private::{Chosen as _, Unchosen as _};
+                        (&::dukui::__private::Probe(#value)).choice()
+                    }
+                })
+            })
+            .collect();
+        if arms.is_empty() {
+            return TokenStream::new();
+        }
+        let rest =
+            (arms.len() < self.commands.len()).then(|| quote!(_ => ::core::option::Option::None,));
+        quote! {
+            fn choice(&self) -> ::core::option::Option<::dukui::Text> {
+                #[allow(unused_variables)]
+                match self { #(#arms)* #rest }
+            }
+        }
+    }
+
     fn write_commands(&self, messages: Option<&Messages>) -> TokenStream {
         let message = self.write_messages(messages);
+        let choice = self.write_choice(messages);
         let name = &self.name;
         let ids = self.commands.iter().map(|command| {
             let pattern = self.pattern(command, |_| format_ident!("_"));
@@ -1178,6 +1218,7 @@ impl Group {
                 }
 
                 #message
+                #choice
                 #in_range
                 #value_range
                 #args
