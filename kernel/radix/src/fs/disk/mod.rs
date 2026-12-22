@@ -66,6 +66,7 @@ mod queue;
 pub mod removable;
 mod scsi_health;
 mod sdhci;
+mod selftest;
 pub mod storvsc;
 pub mod usb;
 mod virtio;

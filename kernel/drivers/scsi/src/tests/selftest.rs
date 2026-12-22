@@ -82,7 +82,7 @@ impl Sas {
         })
     }
 
-    fn run(&mut self, test: Test) -> Result<State, Failed> {
+    fn run(&mut self, test: Test) -> Result<State, Error> {
         let mut log = [0xa5u8; LOG];
         let mut fetch = |query, buffer: &mut [u8]| {
             let answer = self.answer(query)?;
@@ -113,9 +113,9 @@ fn a_scsi_test_starts_is_followed_and_ends() {
     disk.progress = Some(u16::MAX);
     assert_eq!(disk.run(Test::Status), Ok(State { percent_left: 1, ..begun }));
     // The disk takes no second one meanwhile.
-    assert_eq!(disk.run(Test::Short), Err(Failed));
+    assert_eq!(disk.run(Test::Short), Err(Error::Busy));
     assert_eq!(disk.run(Test::Abort), Ok(idle));
-    assert_eq!(disk.codes, [EXTENDED, SHORT, ABORT]);
+    assert_eq!(disk.codes, [EXTENDED, ABORT]);
 }
 
 #[test]
@@ -152,11 +152,30 @@ fn a_scsi_disk_with_no_log_starts_nothing() {
         asked.push(query);
         Err(Failed)
     };
-    assert_eq!(scsi(&mut fetch, Test::Short, &mut [0; LOG]), Err(Failed));
+    assert_eq!(scsi(&mut fetch, Test::Short, &mut [0; LOG]), Err(Error::None));
     assert_eq!(asked, [Query::LogSense(SELF_TEST_RESULTS)]);
     // An answer of zeros is no log either.
     let mut fetch = |_, buffer: &mut [u8]| Ok(buffer.len());
-    assert_eq!(scsi(&mut fetch, Test::Short, &mut [0; LOG]), Err(Failed));
+    assert_eq!(scsi(&mut fetch, Test::Short, &mut [0; LOG]), Err(Error::None));
+}
+
+#[test]
+fn a_disk_that_refuses_a_test_is_not_taken_to_run_none() {
+    let mut disk = Sas::new();
+    let mut fetch = |query, buffer: &mut [u8]| match query {
+        Query::Diagnose(_) => Err(Failed),
+        query => {
+            let answer = disk.answer(query)?;
+            let n = answer.len().min(buffer.len());
+            buffer[..n].copy_from_slice(&answer[..n]);
+            Ok(n)
+        }
+    };
+    assert_eq!(scsi(&mut fetch, Test::Short, &mut [0; LOG]), Err(Error::Failed));
+    let mut smart = |feature, _, _: &mut [u8]| {
+        if feature == SMART_EXECUTE_OFFLINE { Err(Failed) } else { Ok(()) }
+    };
+    assert_eq!(ata(&mut smart, true, Test::Short, &mut [0; LOG]), Err(Error::Failed));
 }
 
 /// Runs `test` on a SATA disk whose SMART data has `status` and
@@ -167,7 +186,7 @@ fn on_sata(
     capability: u8,
     extended: [u8; 4],
     status: u8,
-) -> (Result<State, Failed>, Vec<(u8, u8)>) {
+) -> (Result<State, Error>, Vec<(u8, u8)>) {
     let mut sent = Vec::new();
     let mut log = [0u8; LOG];
     let mut smart = |feature, low, buffer: &mut [u8]| {
@@ -201,7 +220,7 @@ fn a_sata_test_starts_is_followed_and_ends() {
     }
     // A disk that has off-line routines, and no self-test among them.
     let (state, sent) = on_sata(Test::Short, false, 0x01, [0; 4], 0);
-    assert_eq!((state, sent), (Err(Failed), std::vec![(0xd0, 0)]));
+    assert_eq!((state, sent), (Err(Error::None), std::vec![(0xd0, 0)]));
 }
 
 #[test]

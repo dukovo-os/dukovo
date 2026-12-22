@@ -68,23 +68,34 @@ pub struct State {
     pub minutes: (u16, u16),
 }
 
+/// Why a disk was not asked, or did not do, what was wanted of its
+/// self-test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// It runs none.
+    None,
+    /// One runs, and it takes no second one.
+    Busy,
+    /// It refused, or did not answer.
+    Failed,
+}
+
 /// Does what `test` says to a SCSI disk reached by `fetch`, and reads how
 /// it goes, with the disk's log page 0x10 in `log`: a 4-byte header and up
 /// to 20 results of 20 bytes, the newest first (SPC-6, 7.3.19).
 ///
-/// Fails if the disk keeps no such log, before it starts anything: a test
-/// whose end nobody hears of is not worth its time. A test that is asked to
-/// start while another runs is refused by the disk; an abort while none
-/// does is not sent, as the disk would refuse it.
+/// A disk that keeps no such log is taken to run no test, and is not asked
+/// to start one: nobody would hear how it ended. What the disk would refuse
+/// is not sent: a second test while one runs, and an abort while none does.
 #[inline(never)]
-pub fn scsi(fetch: &mut Fetch<'_>, test: Test, log: &mut [u8; LOG]) -> Result<State, Failed> {
+pub fn scsi(fetch: &mut Fetch<'_>, test: Test, log: &mut [u8; LOG]) -> Result<State, Error> {
     let mut buffer = [0u8; 64];
     // How much is left of the test that runs, if one does. The log says so
     // with a result of 0xF, and the sense data with how far it is; a disk
     // may be late with one of the two when a test has just begun.
-    let mut left = |fetch: &mut Fetch<'_>| -> Result<Option<u8>, Failed> {
-        let got = ask(fetch, log, Query::LogSense(SELF_TEST_RESULTS)).ok_or(Failed)?;
-        let page = log_page(&log[..got], SELF_TEST_RESULTS).ok_or(Failed)?;
+    let mut left = |fetch: &mut Fetch<'_>| -> Result<Option<u8>, Error> {
+        let got = ask(fetch, log, Query::LogSense(SELF_TEST_RESULTS)).ok_or(Error::None)?;
+        let page = log_page(&log[..got], SELF_TEST_RESULTS).ok_or(Error::None)?;
         let listed = page.get(8).is_some_and(|result| result & 0xf == 0xf);
         let left = ask(fetch, &mut buffer[..18], Query::RequestSense)
             .and_then(|got| percent_left(&buffer[..got]));
@@ -92,13 +103,14 @@ pub fn scsi(fetch: &mut Fetch<'_>, test: Test, log: &mut [u8; LOG]) -> Result<St
     };
     let mut now = left(fetch)?;
     let code = match test {
+        Test::Short | Test::Extended if now.is_some() => return Err(Error::Busy),
         Test::Short => Some(SHORT),
         Test::Extended => Some(EXTENDED),
         Test::Abort => now.is_some().then_some(ABORT),
         Test::Status => None,
     };
     if let Some(code) = code {
-        fetch(Query::Diagnose(code), &mut [])?;
+        fetch(Query::Diagnose(code), &mut []).map_err(|Failed| Error::Failed)?;
         now = left(fetch)?;
     }
     Ok(State {
@@ -146,15 +158,15 @@ pub type Smart<'a> = dyn FnMut(u8, u8, &mut [u8]) -> Result<(), Failed> + 'a;
 /// A.12). A test started while another runs takes its place.
 ///
 /// `known` is whether the disk is known to run self-tests, by its IDENTIFY
-/// data. Its SMART data says so too, and of some disks only they do. Fails
-/// if neither does, before it starts anything.
+/// data. Its SMART data says so too, and of some disks only they do. One of
+/// which neither does is not asked to start any.
 #[inline(never)]
 pub fn ata(
     smart: &mut Smart<'_>,
     known: bool,
     test: Test,
     log: &mut [u8; LOG],
-) -> Result<State, Failed> {
+) -> Result<State, Error> {
     /// The byte that says which off-line routines the disk has; its bits 0
     /// and 4 are EXECUTE OFF-LINE IMMEDIATE and the self-tests.
     const CAPABILITY: usize = 367;
@@ -171,10 +183,13 @@ pub fn ata(
         Test::Extended => Some(0x02),
         Test::Abort => Some(0x7f),
     };
+    let mut smart = |feature, low, buffer: &mut [u8]| {
+        smart(feature, low, buffer).map_err(|Failed| Error::Failed)
+    };
     let mut data = [0u8; 512];
     smart(SMART_READ_DATA, 0, &mut data)?;
     if !known && data[CAPABILITY] & 0x11 != 0x11 {
-        return Err(Failed);
+        return Err(Error::None);
     }
     if let Some(routine) = routine {
         smart(SMART_EXECUTE_OFFLINE, routine, &mut [])?;

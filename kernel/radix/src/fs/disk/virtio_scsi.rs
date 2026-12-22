@@ -34,13 +34,14 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use radix_block::{DeviceRef, Error, Health, Info, Page, SECTOR};
+use radix_block::{
+    DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState,
+};
 use radix_hal::Devices;
 use radix_hw::Dma;
 use radix_hw::pci::{Bar, Function, MsiX};
 use radix_klog::{info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
-use radix_scsi::health::{SMART_READ_DATA, SMART_READ_THRESHOLDS};
 use radix_scsi::{
     Absent, Cdb, Data, Found, Inquiry, Meaning, Reply, SERIAL_PAGE, Sense, Transport as Commands,
     TransportError, device_type, probe, reported_luns, unit_serial,
@@ -50,8 +51,8 @@ use radix_virtio::Transport;
 use radix_virtio::scsi::{Address, Answer, Direction, Scsi, response, scsi_status};
 
 use super::queue::{self, Controller, Disk, Op, Outcome, Request, SLOTS, Volume};
-use super::scsi_health::{self, ATA_VENDOR, query_cdb};
-use super::{Entry, Ident, Name, SERIAL, Size, partitions, register};
+use super::scsi_health::{self, ATA_VENDOR};
+use super::{Entry, Ident, Name, SERIAL, Size, partitions, register, selftest};
 use crate::{Arch, sched};
 
 /// The most adapters.
@@ -164,11 +165,10 @@ impl Controller for ScsiLun {
                 (cdb.ok_or(Error::OutOfRange)?, direction)
             }
             Op::Flush => (Cdb::synchronize_cache(), Direction::ToDevice),
-            Op::Query(query) => (query_cdb(query, data), Direction::FromDevice),
-            Op::Smart(feature @ (SMART_READ_DATA | SMART_READ_THRESHOLDS), _) => {
-                (Cdb::smart_read(feature), Direction::FromDevice)
+            Op::Query(_) | Op::Smart(..) | Op::Discard(_) | Op::PowerMode => {
+                let cdb = scsi_health::question(op, data).ok_or(Error::Unsupported)?;
+                (cdb, if data.is_empty() { Direction::ToDevice } else { Direction::FromDevice })
             }
-            Op::Discard(_) | Op::Smart(..) | Op::PowerMode => return Err(Error::Unsupported),
         };
         let mut shared = self.adapter.shared.lock_irq();
         let head = shared.scsi.submit_held(self.at, cdb.bytes(), data, direction).map_err(
@@ -178,7 +178,7 @@ impl Controller for ScsiLun {
             },
         )?;
         let flush = op == Op::Flush;
-        let query = matches!(op, Op::Query(_) | Op::Smart(..));
+        let query = scsi_health::may_refuse(op, data);
         if let Some(owner) = shared.owner.get_mut(usize::from(head)) {
             *owner = Owner { disk: self.number, slot, flush, query };
         }
@@ -209,6 +209,16 @@ impl Controller for ScsiLun {
     fn health(disk: &Disk<Self>, _target: u32, page: &mut Page) -> Result<Health, Error> {
         let ata = disk.controller(|lane| lane.ata).ok_or(Error::Io)?;
         scsi_health::health(disk, page, ata)
+    }
+
+    fn self_test(
+        disk: &Disk<Self>,
+        _target: u32,
+        test: SelfTest,
+        page: &mut Page,
+    ) -> Result<SelfTestState, Error> {
+        let ata = disk.controller(|lane| lane.ata).ok_or(Error::Io)?;
+        selftest::scsi(disk, ata, test, page)
     }
 }
 

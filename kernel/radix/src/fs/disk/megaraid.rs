@@ -55,7 +55,9 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use radix_abi::block as request;
-use radix_block::{DeviceRef, Error, Health, Info, Page, SECTOR};
+use radix_block::{
+    DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState,
+};
 use radix_hal::Devices;
 use radix_hw::Dma;
 use radix_hw::pci::{Bar, Function, Msi, MsiX};
@@ -77,9 +79,9 @@ use radix_sync::{Mutex, Once, SpinLock};
 use radix_vfs::{Error as FileError, Text};
 
 use super::queue::{self, Controller, Disk, Op, Outcome, Request, SLOTS, Volume};
-use super::scsi_health::{self, ATA_VENDOR, query_cdb};
+use super::scsi_health::{self, ATA_VENDOR};
 use super::virtio_scsi::{ident, serial_number};
-use super::{Entry, Name, SERIAL, Size, partitions, register};
+use super::{Entry, Name, SERIAL, Size, partitions, register, selftest};
 use crate::Arch;
 use crate::sched::{self, Options, Policy};
 
@@ -674,7 +676,7 @@ impl Adapter {
             for (feature, at) in
                 [(queries::SMART_READ_DATA, 0), (queries::SMART_READ_THRESHOLDS, 512)]
             {
-                if ask(&Cdb::smart_read(feature), &mut record[at..at + 512]).is_err() {
+                if ask(&Cdb::smart(feature, 0), &mut record[at..at + 512]).is_err() {
                     break;
                 }
             }
@@ -684,12 +686,7 @@ impl Adapter {
             request::HEALTH_ATA
         } else {
             let mut fetch = |query: Query, out: &mut [u8]| {
-                let length = u16::try_from(out.len()).unwrap_or(u16::MAX);
-                let cdb = match query {
-                    Query::LogSense(page) => Cdb::log_sense(page, length),
-                    Query::GrownDefects => Cdb::read_defect_data_10(length),
-                };
-                ask(&cdb, out)
+                ask(&query.cdb(u16::try_from(out.len()).unwrap_or(u16::MAX)), out)
             };
             if queries::gather(&mut fetch, record).is_err() {
                 return Err(if lost { FileError::Io } else { FileError::NotSupported });
@@ -782,17 +779,11 @@ impl Controller for RaidDisk {
                 (cdb.ok_or(Error::OutOfRange)?, direction)
             }
             Op::Flush => (Cdb::synchronize_cache(), Direction::None),
-            // A volume's health is its disks', in /kernel/raid.
-            Op::Query(query) if matches!(self.target, Target::Disk(_)) => {
-                (query_cdb(query, data), Direction::FromDevice)
-            }
-            Op::Smart(feature @ (queries::SMART_READ_DATA | queries::SMART_READ_THRESHOLDS), _)
-                if matches!(self.target, Target::Disk(_)) =>
-            {
-                (Cdb::smart_read(feature), Direction::FromDevice)
-            }
-            Op::Query(_) | Op::Discard(_) | Op::Smart(..) | Op::PowerMode => {
-                return Err(Error::Unsupported);
+            // A volume's health and tests are its disks', in /kernel/raid.
+            _ if matches!(self.target, Target::Volume(_)) => return Err(Error::Unsupported),
+            Op::Query(_) | Op::Smart(..) | Op::Discard(_) | Op::PowerMode => {
+                let cdb = scsi_health::question(op, data).ok_or(Error::Unsupported)?;
+                (cdb, if data.is_empty() { Direction::None } else { Direction::FromDevice })
             }
         };
         let mut shared = self.adapter.shared.lock_irq();
@@ -804,7 +795,7 @@ impl Controller for RaidDisk {
                 }
             })?;
         let flush = op == Op::Flush;
-        let query = matches!(op, Op::Query(_) | Op::Smart(..));
+        let query = scsi_health::may_refuse(op, data);
         if let Some(owner) = shared.owner.get_mut(usize::from(context)) {
             *owner = Owner::Disk { disk: self.number, slot, flush, query };
         }
@@ -821,13 +812,25 @@ impl Controller for RaidDisk {
     }
 
     fn health(disk: &Disk<Self>, _target: u32, page: &mut Page) -> Result<Health, Error> {
-        let (volume, ata) = disk
-            .controller(|lane| (matches!(lane.target, Target::Volume(_)), lane.ata))
-            .ok_or(Error::Io)?;
-        if volume {
-            return Err(Error::Unsupported);
-        }
-        scsi_health::health(disk, page, ata)
+        scsi_health::health(disk, page, passed_through(disk)?)
+    }
+
+    fn self_test(
+        disk: &Disk<Self>,
+        _target: u32,
+        test: SelfTest,
+        page: &mut Page,
+    ) -> Result<SelfTestState, Error> {
+        selftest::scsi(disk, passed_through(disk)?, test, page)
+    }
+}
+
+/// Whether `disk`, a pass-through disk, is a SATA one. `Unsupported` for a
+/// volume, which has no health and no self-test of its own.
+fn passed_through(disk: &Disk<RaidDisk>) -> Result<bool, Error> {
+    match disk.controller(|lane| (lane.target, lane.ata)).ok_or(Error::Io)? {
+        (Target::Volume(_), _) => Err(Error::Unsupported),
+        (Target::Disk(_), ata) => Ok(ata),
     }
 }
 

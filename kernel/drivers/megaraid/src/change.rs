@@ -316,8 +316,7 @@ struct Fields<'a> {
 impl<'a> Fields<'a> {
     fn parse(parts: impl Iterator<Item = &'a [u8]>) -> Result<Fields<'a>, Refusal> {
         let mut fields = [None; MAX_FIELDS];
-        let mut count = 0;
-        for part in parts {
+        for (count, part) in parts.enumerate() {
             let Some(at) = part.iter().position(|&b| b == b'=') else {
                 return invalid("a field is key=value");
             };
@@ -329,7 +328,6 @@ impl<'a> Fields<'a> {
                 return invalid("it has too many fields");
             };
             *slot = Some((key, value));
-            count += 1;
         }
         Ok(Fields { fields })
     }
