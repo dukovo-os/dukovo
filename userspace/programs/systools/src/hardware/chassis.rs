@@ -23,7 +23,7 @@ use crate::admin_about::Sources;
 use crate::hwinfo::Tables;
 
 /// A snapshot older than this says the BMC does not answer.
-const FRESH: Duration = Duration::from_secs(5 * 60);
+const FRESH: Duration = Duration::from_mins(5);
 
 /// The kind of the structure that says there is an IPMI interface.
 const IPMI_DEVICE: u8 = 38;

@@ -59,7 +59,7 @@ fn busy(before: &Snapshot, now: &Snapshot, cpus: &[u32]) -> f64 {
         if !cpus.contains(cpu) {
             continue;
         }
-        let grew = |now: u64, was: u64| now.checked_sub(was).unwrap_or(0);
+        let grew = |now: u64, was: u64| now.saturating_sub(was);
         let used = grew(times.user_ns, was.user_ns) + grew(times.system_ns, was.system_ns);
         work += used;
         all += used + grew(times.idle_ns, was.idle_ns);
