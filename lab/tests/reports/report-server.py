@@ -1,15 +1,18 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-"""The staging reports server: what reportd(8) sends problem reports to
-in the boot test and the lab tests, in place of reports.dukovo.org
-(ADR 0531).
+"""The staging reports server: what reportd(8) sends problem reports and
+hardware profiles to in the boot tests and the lab tests, in place of
+reports.dukovo.org (ADRs 0531 and 0750).
 
     report-server.py serve --port PORT --cert CERT --key KEY --dir DIR [--bind ADDRESS]
+                     [--profiles on|off]
     report-server.py set-status DIR NUMBER STATUS [--fixed-in VERSION]
                      [--duplicate-of NUMBER] [--reason TEXT]
     report-server.py show DIR NUMBER
     report-server.py list DIR
+    report-server.py profiles DIR
+    report-server.py show-profile DIR [ID]
     report-server.py selftest
 
 serve takes HTTPS on PORT (on every address unless --bind names one),
@@ -36,10 +39,32 @@ A key that does not match is answered 403 and an unknown number 404. A
 body over 256 KiB is answered 413. Numbers start at 1 and are not used
 again. No address of a client is stored, printed or logged.
 
+Hardware profiles are kept in DIR/profiles, ID.json the exact bytes and
+ID.record the hash of the profile's key and the day it came:
+
+    POST   /v1/profiles        the profile's exact bytes, as
+                               application/json, at most 64 KiB, with
+                               Profile-Key-Hash. 201 with {"id": 32 hex
+                               digits, "counted_from": the day after,
+                               UTC}. A body that is not exactly the
+                               format dukovo-hardware-profile 1 is 422,
+                               naming the field. A key that has a
+                               profile gets that one's answer.
+    DELETE /v1/profiles/<id>   with Profile-Key: 204; 403 for another
+                               key, 404 for no such profile.
+    GET    /v1/profiles/totals.json
+                               DIR/totals.json if it is there, else 404.
+
+The server takes what reports.dukovo.org takes and refuses what it
+refuses; it has no limit on how often one asks. With --profiles off it
+is a server that knows nothing of profiles, and answers 404.
+
 set-status is what the people who handle reports do: the status is one of
 received, confirmed, duplicate, fixed and wont-fix, and what GET answers
 changes with it. show prints the stored report exactly as it came, and
-list one line for each.
+list one line for each. profiles lists the profiles' IDs, and
+show-profile prints one exactly as it came, the only one when no ID is
+given.
 
 selftest starts a server on a free port with a certificate of its own,
 made with openssl in a folder that goes with it, and asks it for each
@@ -47,6 +72,7 @@ case above; it exits 0 when all pass. Only the standard library is used,
 so any lab PC with Python 3 runs it.
 """
 
+import datetime
 import hashlib
 import hmac
 import http.client
@@ -61,6 +87,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
 # The most a report's body may be, in bytes.
 BODY_MAX = 256 * 1024
@@ -79,6 +106,7 @@ TEXT = "text/plain"
 AGE = "application/age-encryption"
 
 HASH = re.compile(r"[0-9a-f]{64}")
+PROFILE_ID = re.compile(r"[0-9a-f]{32}")
 NUMBER = re.compile(r"[1-9][0-9]{0,17}")
 
 LOCK = threading.Lock()
@@ -177,16 +205,344 @@ class Store:
         return sorted(found)
 
 
+# The most a profile may be, in bytes.
+PROFILE_MAX = 64 * 1024
+
+
+class Refused(Exception):
+    """Why a body is no profile: the field, and what is wrong with it."""
+
+    def __init__(self, at, why):
+        super().__init__(f"{at}: {why}" if at else why)
+
+
+def words(*allowed):
+    def check(value, at):
+        if value not in allowed or not isinstance(value, str):
+            raise Refused(at, "not one of " + " ".join(allowed))
+
+    return check
+
+
+def shows(character):
+    """Whether a character shows, or is a plain space."""
+    code = ord(character)
+    if character != " " and (character.isspace() or unicodedata.category(character) == "Cc"):
+        return False
+    return not any(
+        low <= code <= high
+        for low, high in [
+            (0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C), (0x115F, 0x1160),
+            (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
+            (0x2060, 0x206F), (0x2800, 0x2800), (0x3164, 0x3164), (0xFFA0, 0xFFA0),
+            (0xD800, 0xDFFF), (0xE000, 0xF8FF), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+            (0xFFF0, 0xFFFF), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0x10FFFF),
+        ]
+    )  # fmt: skip
+
+
+def string(ok, why):
+    def check(value, at):
+        if not isinstance(value, str) or not ok(value):
+            raise Refused(at, why)
+
+    return check
+
+
+def pattern(expression, why):
+    return string(re.compile(expression).fullmatch, why)
+
+
+def number(low, high):
+    def check(value, at):
+        if type(value) is not int or not low <= value <= high:
+            raise Refused(at, f"not a number from {low} to {high}")
+
+    return check
+
+
+def boolean(value, at):
+    if type(value) is not bool:
+        raise Refused(at, "not true or false")
+
+
+def or_null(check):
+    def checked(value, at):
+        if value is not None:
+            check(value, at)
+
+    return checked
+
+
+def object_of(fields, optional=None):
+    """An object with every key of `fields`, those of `optional` if it
+    likes, and no other."""
+    optional = optional or {}
+
+    def check(value, at):
+        if not isinstance(value, dict):
+            raise Refused(at, "not an object")
+        for key in value:
+            if key not in fields and key not in optional:
+                raise Refused(at, f"unknown field `{key}`")
+        for key, field in [*fields.items(), *optional.items()]:
+            path = f"{at}.{key}" if at else key
+            if key in value:
+                field(value[key], path)
+            elif key in fields:
+                raise Refused(at, f"missing field `{key}`")
+
+    return check
+
+
+def list_of(item, most):
+    def check(value, at):
+        if not isinstance(value, list):
+            raise Refused(at, "not a list")
+        if len(value) > most:
+            raise Refused(at, f"more than {most}")
+        for index, one in enumerate(value):
+            item(one, f"{at}[{index}]")
+
+    return check
+
+
+TEXT_FIELD = or_null(
+    string(
+        lambda text: 1 <= len(text) <= 64
+        and all(map(shows, text))
+        and text == text.strip(" ")
+        and "  " not in text,
+        "a text is 1 to 64 characters that show, with single spaces between them",
+    )
+)
+DEVICE_ID = pattern(
+    r"[0-9a-f]{4}:[0-9a-f]{4}", "an ID is four lowercase hex digits, a colon and four more"
+)
+DRIVER = or_null(pattern(r"[a-z0-9_-]{1,32}", "a driver is 1 to 32 lowercase letters, digits, - and _"))
+STATE = words("working", "not-told", "basic", "no-driver", "failed")
+MARKED = {"marked": words("problems")}
+PCI_DEVICE = object_of(
+    {
+        "bus": words("pci"),
+        "id": DEVICE_ID,
+        "subsystem": or_null(DEVICE_ID),
+        "class": pattern(r"[0-9a-f]{4}", "a PCI class is four lowercase hex digits"),
+        "driver": DRIVER,
+        "state": STATE,
+    },
+    MARKED,
+)
+USB_DEVICE = object_of(
+    {
+        "bus": words("usb"),
+        "id": DEVICE_ID,
+        "class": pattern(
+            r"(?!0f)[0-9a-f]{2}", "a USB class is two lowercase hex digits, and never 0f"
+        ),
+        "place": or_null(words("built-in", "plugged-in")),
+        "driver": DRIVER,
+        "state": STATE,
+    },
+    MARKED,
+)
+
+
+def device(value, at):
+    bus = value.get("bus") if isinstance(value, dict) else None
+    if bus not in ("pci", "usb"):
+        raise Refused(at, "a device is on pci or usb")
+    (PCI_DEVICE if bus == "pci" else USB_DEVICE)(value, at)
+
+
+COUNT = number(1, 65535)
+PROFILE = object_of(
+    {
+        "format": words("dukovo-hardware-profile 1"),
+        "system": object_of(
+            {
+                "version": pattern(r"(?=.{1,64}$)[0-9][0-9A-Za-z.+-]*", "not a version"),
+                "channel": or_null(words("stable", "beta", "nightly")),
+                "edition": or_null(words("server", "desktop")),
+            }
+        ),
+        "first_share": boolean,
+        "machine": object_of(
+            {
+                "maker": TEXT_FIELD,
+                "model": TEXT_FIELD,
+                "family": TEXT_FIELD,
+                "kind": or_null(words("desktop", "laptop", "mini", "server", "tablet", "other")),
+                "virtual": or_null(words("kvm", "vmware", "hyper-v", "xen", "virtualbox", "other")),
+            }
+        ),
+        "board": object_of({"maker": TEXT_FIELD, "name": TEXT_FIELD}),
+        "firmware": object_of(
+            {
+                "maker": TEXT_FIELD,
+                "version": TEXT_FIELD,
+                "year": or_null(number(1980, 2100)),
+                "boot": or_null(words("uefi", "bios")),
+                "secure_boot": or_null(boolean),
+                "tpm": or_null(words("1.2", "2.0")),
+            }
+        ),
+        "processor": object_of(
+            {
+                "vendor": TEXT_FIELD,
+                "family": or_null(number(0, 65535)),
+                "model": or_null(number(0, 65535)),
+                "stepping": or_null(number(0, 65535)),
+                "microcode": or_null(
+                    pattern(
+                        r"0x[0-9a-f]{1,8}",
+                        "a microcode revision is 0x and 1 to 8 lowercase hex digits",
+                    )
+                ),
+                "name": TEXT_FIELD,
+                "sockets": COUNT,
+                "cores": COUNT,
+                "threads": COUNT,
+                "hybrid": boolean,
+            }
+        ),
+        "memory": object_of(
+            {
+                "gib": number(0, 1048576),
+                "kind": or_null(
+                    words("DDR", "DDR2", "DDR3", "DDR4", "DDR5", "LPDDR3", "LPDDR4", "LPDDR5", "other")
+                ),
+                "speed": or_null(COUNT),
+                "modules": or_null(number(1, 1024)),
+                "ecc": or_null(boolean),
+            }
+        ),
+        "devices": list_of(device, 256),
+        "disks": list_of(
+            object_of(
+                {
+                    "bus": words("nvme", "sata", "sas", "usb", "virtio", "mmc", "raid", "other"),
+                    "model": TEXT_FIELD,
+                    "firmware": TEXT_FIELD,
+                    "gb": number(0, 1048576),
+                    "solid_state": or_null(boolean),
+                }
+            ),
+            32,
+        ),
+        "monitors": list_of(
+            object_of(
+                {
+                    "maker": or_null(pattern(r"[A-Z]{3}", "a monitor's maker is three capital letters")),
+                    "product": or_null(
+                        pattern(r"[0-9a-f]{4}", "a monitor's product is four lowercase hex digits")
+                    ),
+                    "name": TEXT_FIELD,
+                    "width": COUNT,
+                    "height": COUNT,
+                    "hz": or_null(number(1, 1000)),
+                }
+            ),
+            8,
+        ),
+    }
+)
+
+
+def once_each(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise Refused("", f"duplicate field `{key}`")
+        value[key] = item
+    return value
+
+
+def not_a_number(word):
+    raise Refused("", f"{word} is not JSON")
+
+
+def check_profile(body):
+    """Raises Refused unless `body` is a profile and nothing more."""
+    try:
+        value = json.loads(
+            body.decode("utf-8"), object_pairs_hook=once_each, parse_constant=not_a_number
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        raise Refused("", f"not JSON: {error}") from None
+    PROFILE(value, "")
+
+
+class Profiles:
+    """The hardware profiles in a folder: the body, and the record beside
+    it."""
+
+    def __init__(self, store):
+        self.store = store
+        os.makedirs(store.path("profiles"), exist_ok=True)
+
+    def ids(self):
+        names = os.listdir(self.store.path("profiles"))
+        return sorted(name[:-7] for name in names if name.endswith(".record"))
+
+    def record(self, profile_id):
+        try:
+            with open(self.store.path(f"profiles/{profile_id}.record"), encoding="utf-8") as saved:
+                return json.load(saved)
+        except (OSError, ValueError):
+            return None
+
+    def body(self, profile_id):
+        with open(self.store.path(f"profiles/{profile_id}.json"), "rb") as saved:
+            return saved.read()
+
+    def add(self, body, key_hash):
+        """The ID and record of the profile this key has, which is `body`
+        unless it had one."""
+        with LOCK:
+            for profile_id in self.ids():
+                record = self.record(profile_id)
+                if record["key_hash"] == key_hash:
+                    return profile_id, record
+            profile_id = os.urandom(16).hex()
+            record = {"key_hash": key_hash, "day": today().isoformat()}
+            os.makedirs(self.store.path("profiles"), exist_ok=True)
+            with open(self.store.path(f"profiles/{profile_id}.json"), "wb") as out:
+                out.write(body)
+            with open(self.store.path(f"profiles/{profile_id}.record"), "w", encoding="utf-8") as out:
+                json.dump(record, out)
+        return profile_id, record
+
+    def remove(self, profile_id):
+        with LOCK:
+            for name in (f"{profile_id}.record", f"{profile_id}.json"):
+                try:
+                    os.remove(self.store.path(f"profiles/{name}"))
+                except FileNotFoundError:
+                    pass
+
+
+def today():
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def counted_from(record):
+    """The first day whose totals can count a profile: the day after it
+    came."""
+    return (datetime.date.fromisoformat(record["day"]) + datetime.timedelta(days=1)).isoformat()
+
+
 class Server(http.server.ThreadingHTTPServer):
     """HTTPS: each connection's handshake runs in the thread that serves
     it, so that a client that stalls in it holds up no one else."""
 
     allow_reuse_address = True
 
-    def __init__(self, address, store, context):
+    def __init__(self, address, store, context, profiles=True):
         super().__init__(address, Handler)
         self.store = store
         self.context = context
+        self.profiles = Profiles(store) if profiles else None
 
     def handle_error(self, request, client_address):
         """Says what went wrong without the client's address, which the
@@ -253,14 +609,88 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rest = self.path[len(prefix) :]
         return int(rest) if NUMBER.fullmatch(rest) else None
 
+    def profile_path(self):
+        """Whether the path is one of the profiles', on a server that
+        takes them."""
+        return self.server.profiles is not None and (
+            self.path == "/v1/profiles" or self.path.startswith("/v1/profiles/")
+        )
+
+    def post_profile(self):
+        raw = self.headers.get("Content-Type")
+        if raw is None:
+            return self.refuse(415, "Content-Type is missing")
+        media, *parameters = [part.strip().lower() for part in raw.split(";")]
+        for parameter in parameters:
+            charset = parameter.partition("charset=")[2].strip('"')
+            if parameter.startswith("charset=") and charset != "utf-8":
+                return self.refuse(415, "the text is UTF-8")
+        if media != "application/json":
+            return self.refuse(415, "a profile is application/json")
+        length = self.body_length("profile", PROFILE_MAX)
+        if length is None:
+            return
+        key_hash = self.headers.get("Profile-Key-Hash", "")
+        if not HASH.fullmatch(key_hash):
+            return self.refuse(
+                400, "Profile-Key-Hash is the SHA-256 of the key, in 64 lowercase hex digits"
+            )
+        body = self.rfile.read(length)
+        self.body_taken = len(body)
+        if len(body) != length:
+            return self.refuse(400, "the body is not as long as its Content-Length")
+        try:
+            check_profile(body)
+        except Refused as why:
+            return self.refuse(422, str(why)[:200])
+        profile_id, record = self.server.profiles.add(body, key_hash)
+        say(f"profile received: {length} bytes")
+        self.reply(201, {"id": profile_id, "counted_from": counted_from(record)})
+
+    def delete_profile(self):
+        profile_id = self.path.removeprefix("/v1/profiles/")
+        record = None
+        if PROFILE_ID.fullmatch(profile_id):
+            record = self.server.profiles.record(profile_id)
+        if record is None:
+            return self.refuse(404, "no such profile")
+        given = self.headers.get("Profile-Key", "")
+        held = HASH.fullmatch(given) and hmac.compare_digest(
+            hashlib.sha256(bytes.fromhex(given)).hexdigest(), record["key_hash"]
+        )
+        if not held:
+            return self.refuse(403, "Profile-Key is the profile's key, in 64 lowercase hex digits")
+        self.server.profiles.remove(profile_id)
+        say("profile deleted")
+        self.reply(204)
+
+    def totals(self):
+        try:
+            with open(self.server.store.path("totals.json"), "rb") as saved:
+                data = saved.read()
+        except FileNotFoundError:
+            return self.refuse(404, "no profiles have been counted yet")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=3600")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+        self.close_connection = True
+
     def do_POST(self):
+        if self.profile_path():
+            if self.path == "/v1/profiles":
+                return self.post_profile()
+            return self.not_allowed()
         if self.path != "/v1/reports":
             return self.refuse(404, "no such page")
         fields = self.fields()
         if fields is None:
             return
         content_type, box, key_hash = fields
-        length = self.body_length()
+        length = self.body_length("report", BODY_MAX)
         if length is None:
             return
         body = self.rfile.read(length)
@@ -300,7 +730,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
         return raw, box, key_hash
 
-    def body_length(self):
+    def body_length(self, what, most):
         """How long the body is, or None once the request is refused."""
         if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
             return self.refuse(411, "Content-Length is needed")
@@ -311,9 +741,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.refuse(400, "Content-Length is a number of bytes")
         length = int(raw)
         if length == 0:
-            return self.refuse(400, "the report is empty")
-        if length > BODY_MAX:
-            return self.refuse(413, f"a report is at most {BODY_MAX // 1024} KiB")
+            return self.refuse(400, f"the {what} is empty")
+        if length > most:
+            return self.refuse(413, f"a {what} is at most {most // 1024} KiB")
         return length
 
     def keyed(self):
@@ -332,6 +762,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.server.store, number, record
 
     def do_GET(self):
+        if self.profile_path():
+            if self.path == "/v1/profiles/totals.json":
+                return self.totals()
+            return self.not_allowed()
         found = self.keyed()
         if found is None:
             return
@@ -348,6 +782,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         )
 
     def do_DELETE(self):
+        if self.profile_path():
+            if self.path == "/v1/profiles":
+                return self.not_allowed()
+            return self.delete_profile()
         found = self.keyed()
         if found is None:
             return
@@ -367,7 +805,10 @@ def say(line, stream=None):
 
 
 def serve(arguments):
-    options = flags(arguments, {"--port", "--cert", "--key", "--dir", "--bind"})
+    options = flags(arguments, {"--port", "--cert", "--key", "--dir", "--bind", "--profiles"})
+    profiles = options.get("--profiles", "on")
+    if profiles not in ("on", "off"):
+        sys.exit("--profiles is on or off")
     missing = [name for name in ("--port", "--cert", "--key", "--dir") if name not in options]
     if missing:
         sys.exit(f"serve needs {', '.join(missing)}")
@@ -375,7 +816,8 @@ def serve(arguments):
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(options["--cert"], options["--key"])
     store = Store(options["--dir"])
-    server = Server((options.get("--bind", ""), int(options["--port"])), store, context)
+    address = (options.get("--bind", ""), int(options["--port"]))
+    server = Server(address, store, context, profiles == "on")
     say("report server ready")
     try:
         server.serve_forever()
@@ -448,6 +890,28 @@ def list_reports(arguments):
         say(f"{number} {record['status']} {record['box']} {record['bytes']} bytes {came}")
 
 
+def list_profiles(arguments):
+    if len(arguments) != 1:
+        sys.exit("usage: profiles DIR")
+    profiles = Profiles(Store(arguments[0]))
+    for profile_id in profiles.ids():
+        day = profiles.record(profile_id)["day"]
+        say(f"{profile_id} {len(profiles.body(profile_id))} bytes {day}")
+
+
+def show_profile(arguments):
+    if len(arguments) not in (1, 2):
+        sys.exit("usage: show-profile DIR [ID]")
+    profiles = Profiles(Store(arguments[0]))
+    start = arguments[1] if len(arguments) == 2 else ""
+    found = [profile_id for profile_id in profiles.ids() if profile_id.startswith(start)]
+    if len(found) != 1:
+        which = f"profile {start}" if start else "one profile"
+        sys.exit(f"there is not {which} in {arguments[0]}: {len(found)} are")
+    sys.stdout.buffer.write(profiles.body(found[0]))
+    sys.stdout.buffer.flush()
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -459,11 +923,36 @@ def read(folder, name):
         return saved.read()
 
 
+# A profile with something in every field, in the form reportd(8) writes.
+SAMPLE = """{
+  "format": "dukovo-hardware-profile 1",
+  "system": {"version": "1.0.0-alpha.2", "channel": "beta", "edition": "server"},
+  "first_share": true,
+  "machine": {"maker": "Dell Inc.", "model": "OptiPlex 7040", "family": "OptiPlex", "kind": "desktop", "virtual": null},
+  "board": {"maker": "Dell Inc.", "name": "0Y7WYT"},
+  "firmware": {"maker": "Dell Inc.", "version": "1.23.0", "year": 2023, "boot": "uefi", "secure_boot": false, "tpm": "2.0"},
+  "processor": {"vendor": "GenuineIntel", "family": 6, "model": 94, "stepping": 3, "microcode": "0xf0", "name": "Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz", "sockets": 1, "cores": 4, "threads": 8, "hybrid": false},
+  "memory": {"gib": 32, "kind": "DDR4", "speed": 2133, "modules": 4, "ecc": false},
+  "devices": [
+    {"bus": "pci", "id": "8086:15b7", "subsystem": "1028:06b9", "class": "0200", "driver": "radix-e1000", "state": "working", "marked": "problems"},
+    {"bus": "usb", "id": "046d:c52b", "class": "03", "place": "plugged-in", "driver": null, "state": "no-driver"}
+  ],
+  "disks": [
+    {"bus": "nvme", "model": "Samsung SSD 970 EVO Plus 1TB", "firmware": "2B2QEXM7", "gb": 1000, "solid_state": true}
+  ],
+  "monitors": [
+    {"maker": "DEL", "product": "a0c4", "name": "DELL U2415", "width": 1920, "height": 1200, "hz": 60}
+  ]
+}
+""".encode()
+
+
 class Selftest:
     """A server on a free port, and the cases of the protocol put to it."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, profiles="on"):
         self.folder = folder
+        self.profiles = profiles
         self.reports = os.path.join(folder, "reports")
         self.port = free_port()
         self.failed = 0
@@ -495,7 +984,8 @@ class Selftest:
         self.context.verify_flags &= ~ssl.VERIFY_X509_STRICT
         self.server = subprocess.Popen(
             [sys.executable, "-I", os.path.abspath(__file__), "serve", "--port", str(self.port)]
-            + ["--cert", cert, "--key", key, "--dir", self.reports, "--bind", "127.0.0.1"],
+            + ["--cert", cert, "--key", key, "--dir", self.reports, "--bind", "127.0.0.1"]
+            + ["--profiles", self.profiles],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
@@ -548,6 +1038,86 @@ class Selftest:
         self.answers_to_the_key(text)
         self.changes_status_and_shows()
         self.deletes(text)
+        self.takes_profiles()
+        self.refuses_what_is_no_profile()
+
+    def post_profile(self, body, key, kind="application/json"):
+        headers = {"Content-Type": kind, "Profile-Key-Hash": hashlib.sha256(key).hexdigest()}
+        return self.ask("POST", "/v1/profiles", body, headers)
+
+    def takes_profiles(self):
+        key = os.urandom(32)
+        status, answer = self.post_profile(SAMPLE, key)
+        tomorrow = (today() + datetime.timedelta(days=1)).isoformat()
+        self.check(status == 201 and answer["counted_from"] == tomorrow, f"a profile: {answer}")
+        profile_id = answer["id"]
+        self.check(PROFILE_ID.fullmatch(profile_id), f"the ID: {profile_id}")
+        again = self.post_profile(SAMPLE.replace(b"32", b"16"), key)
+        self.check(again == (status, answer), f"the same key again: {again}")
+        shown = self.tool("show-profile", self.reports)
+        self.check(shown.stdout == SAMPLE, "show-profile prints the exact bytes")
+        listed = self.tool("profiles", self.reports).stdout.decode().splitlines()
+        self.check(len(listed) == 1 and listed[0].startswith(profile_id), f"profiles: {listed}")
+        status, _ = self.ask("GET", "/v1/profiles/totals.json")
+        self.check(status == 404, f"totals before any count: 404, not {status}")
+        with open(os.path.join(self.reports, "totals.json"), "wb") as out:
+            out.write(b'{"format": "dukovo-hardware-totals 1"}')
+        status, answer = self.ask("GET", "/v1/profiles/totals.json")
+        self.check(status == 200 and answer["format"], f"totals: {status} {answer}")
+        os.remove(os.path.join(self.reports, "totals.json"))
+        path = f"/v1/profiles/{profile_id}"
+        for what, where, given, wanted in [
+            ("a wrong key", path, "0" * 64, 403),
+            ("no key", path, "", 403),
+            ("an unknown profile", "/v1/profiles/" + "0" * 32, key.hex(), 404),
+            ("an ID that is not one", "/v1/profiles/x", key.hex(), 404),
+        ]:
+            status, _ = self.ask("DELETE", where, headers={"Profile-Key": given})
+            self.check(status == wanted, f"deleting with {what}: {wanted}, not {status}")
+        status, _ = self.ask("DELETE", path, headers={"Profile-Key": key.hex()})
+        self.check(status == 204, f"deleting the profile: 204, not {status}")
+        self.check(self.tool("show-profile", self.reports).returncode != 0, "the profile is left")
+
+    def refuses_what_is_no_profile(self):
+        changes = [
+            ("another format", b"profile 1", b"profile 2", "format"),
+            ("an unknown key", b'"ecc": false', b'"ecc": false, "serial": "A"', "memory"),
+            ("a missing key", b', "ecc": false', b"", "memory"),
+            ("a key twice", b'"ecc": false', b'"ecc": false, "ecc": false', "duplicate field"),
+            ("a number as a text", b'"gib": 32', b'"gib": "32"', "memory.gib"),
+            ("a number out of range", b'"gb": 1000', b'"gb": -1', "disks[0].gb"),
+            ("a fraction", b'"cores": 4', b'"cores": 4.0', "processor.cores"),
+            ("two spaces", b"OptiPlex 7040", b"OptiPlex  7040", "machine.model"),
+            ("a hidden character", b"0Y7WYT", b"0Y7\\u200bWYT", "board.name"),
+            ("a capital ID", b"8086:15b7", b"8086:15B7", "devices[0].id"),
+            ("a health device", b'"class": "03"', b'"class": "0f"', "devices[1].class"),
+            ("a null mark", b'"marked": "problems"', b'"marked": null', "devices[0].marked"),
+            ("another bus", b'"bus": "usb"', b'"bus": "isa"', "devices[1]"),
+            ("a second document", b"}\n  ]\n}\n", b"}\n  ]\n}\n{}", "not JSON"),
+        ]
+        for what, old, new, named in changes:
+            body = SAMPLE.replace(old, new, 1)
+            status, answer = self.post_profile(body, os.urandom(32))
+            refused = status == 422 and named in answer["error"]
+            self.check(body != SAMPLE and refused, f"{what}: 422 naming {named}: {status} {answer}")
+        key = os.urandom(32)
+        for what, body, kind, wanted in [
+            ("text/plain", SAMPLE, TEXT, 415),
+            ("an empty body", b"", "application/json", 400),
+            ("over 64 KiB", b" " * (PROFILE_MAX + 1), "application/json", 413),
+        ]:
+            status, _ = self.post_profile(body, key, kind)
+            self.check(status == wanted, f"a profile of {what}: {wanted}, not {status}")
+        headers = {"Content-Type": "application/json"}
+        status, _ = self.ask("POST", "/v1/profiles", SAMPLE, headers)
+        self.check(status == 400, f"a profile with no key hash: 400, not {status}")
+        self.check(not Profiles(Store(self.reports)).ids(), "a refused profile was kept")
+
+    def knows_no_profiles(self):
+        status, _ = self.post_profile(SAMPLE, os.urandom(32))
+        self.check(status == 404, f"with --profiles off, a profile: 404, not {status}")
+        status, _ = self.ask("GET", "/v1/profiles/totals.json")
+        self.check(status == 404, f"with --profiles off, the totals: 404, not {status}")
 
     def receives(self, text):
         age = b"age-encryption.org/v1\n-> X25519 abc\n\nsecret bytes \x00\xff\n"
@@ -677,8 +1247,9 @@ class Selftest:
         output = self.server.stdout.read().decode("utf-8", "replace")
         self.server.wait()
         self.check("127.0.0.1" not in output, f"the server printed an address: {output!r}")
-        for name in os.listdir(self.reports):
-            self.check(b"127.0.0.1" not in read(self.reports, name), f"{name} holds an address")
+        for folder, _, names in os.walk(self.reports):
+            for name in names:
+                self.check(b"127.0.0.1" not in read(folder, name), f"{name} holds an address")
 
 
 def selftest():
@@ -689,8 +1260,15 @@ def selftest():
             test.run()
         finally:
             test.finish()
-    if test.failed:
-        sys.exit(f"selftest: {test.failed} checks failed")
+        failed = test.failed
+        test = Selftest(folder, profiles="off")
+        test.start()
+        try:
+            test.knows_no_profiles()
+        finally:
+            test.finish()
+    if failed + test.failed:
+        sys.exit(f"selftest: {failed + test.failed} checks failed")
     print("selftest passed")
 
 
@@ -699,6 +1277,8 @@ COMMANDS = {
     "set-status": set_status,
     "show": show,
     "list": list_reports,
+    "profiles": list_profiles,
+    "show-profile": show_profile,
 }
 
 
