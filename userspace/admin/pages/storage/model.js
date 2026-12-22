@@ -11,7 +11,7 @@
 
 import { combine } from '../../lib/chart-model.js';
 import {
-  diskOfPartition, healthWords, isMirror, mirrorWords, roleOf, scaled, volumeName, volumeOf, volumeTitle,
+  diskOfPartition, healthWords, isMirror, mirrorWords, roleOf, scaled, usedFor, volumeName, volumeOf, volumeTitle,
 } from '../../lib/disk-model.js';
 import { bytesWords, counted, enoughHistory, fullIn, roughly } from '../../lib/size-words.js';
 
