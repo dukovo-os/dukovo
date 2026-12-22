@@ -17,6 +17,8 @@ license = "MIT AND Unicode-DFS-2016"
 homepage = "https://tree-sitter.github.io/tree-sitter/"
 depends = ["mlibc"]
 image = ["system/tests/tree-sitter/"]
+# The library's license and that of its ICU headers; the grammar's is found
+# by itself, as every extra's is.
 notices = ["LICENSE", "lib/src/unicode/LICENSE"]
 
 [source]
