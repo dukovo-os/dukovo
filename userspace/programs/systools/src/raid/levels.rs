@@ -71,6 +71,16 @@ impl Level {
         LEVELS.into_iter().find(|level| level.word().strip_prefix("raid") == Some(number))
     }
 
+    /// The level `text` names.
+    ///
+    /// # Errors
+    ///
+    /// It names none.
+    pub(crate) fn named(text: &str) -> Result<Level, String> {
+        Level::parse(text)
+            .ok_or_else(|| format!("{text} is not a level: raid0, 1, 5, 6, 10, 50 or 60"))
+    }
+
     /// `RAID 5`.
     pub(crate) fn name(self) -> String {
         self.word().replace("raid", "RAID ")

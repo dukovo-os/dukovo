@@ -26,6 +26,24 @@ fn bays(controller: &Controller) -> String {
     if words.is_empty() { "there are none".into() } else { words.join(", ") }
 }
 
+/// The backplane, where one is named, and the slot that `bay` gives as `4`
+/// or `0:4`.
+///
+/// # Errors
+///
+/// It is neither.
+pub(crate) fn parse_bay(bay: &str) -> Result<(Option<u32>, u32), String> {
+    let number =
+        |text: &str| text.parse::<u32>().ok().filter(|_| text.bytes().all(|b| b.is_ascii_digit()));
+    let parsed = match bay.split_once(':') {
+        Some((index, slot)) => number(index).map(Some).zip(number(slot)),
+        None => number(bay).map(|slot| (None, slot)),
+    };
+    parsed.ok_or_else(|| {
+        format!("{bay} is not a bay: give a slot, as 4, or a backplane and slot, as 0:4")
+    })
+}
+
 /// The disk of `controller` at `bay`.
 ///
 /// # Errors
@@ -36,15 +54,7 @@ pub(crate) fn disk_at<'a>(controller: &'a Controller, bay: &str) -> Result<&'a D
         let named = |disk: &&Disk| controller.member_name(disk).as_deref() == Some(bay);
         controller.disks.iter().filter(named).collect()
     } else {
-        let (index, slot) = match bay.split_once(':') {
-            Some((index, slot)) => (index.parse::<u32>().ok().map(Some), slot.parse::<u32>().ok()),
-            None => (Some(None), bay.parse::<u32>().ok()),
-        };
-        let (Some(index), Some(slot)) = (index, slot) else {
-            return Err(format!(
-                "{bay} is not a bay: give a slot, as 4, or a backplane and slot, as 0:4"
-            ));
-        };
+        let (index, slot) = parse_bay(bay)?;
         controller
             .disks
             .iter()
@@ -86,6 +96,8 @@ fn volumes(controller: &Controller) -> String {
 
 /// The volume of `controller` that `word` names: by its name, else its
 /// `sd` name, else its number, which a volume with neither has alone.
+/// `raid0:vol1` names volume number 1 of controller 0, whatever any volume
+/// is called, for a caller that has the number.
 ///
 /// # Errors
 ///
@@ -97,11 +109,14 @@ pub(crate) fn volume_named<'a>(
     let matching = |is: &dyn Fn(&Volume) -> bool| -> Vec<&'a Volume> {
         controller.volumes.iter().filter(|volume| is(volume)).collect()
     };
+    let numbered = word.strip_prefix(&format!("raid{}:vol", controller.n));
     let mut found = matching(&|v| {
-        !word.is_empty() && (v.name.as_deref() == Some(word) || v.os.as_deref() == Some(word))
+        numbered.is_none()
+            && !word.is_empty()
+            && (v.name.as_deref() == Some(word) || v.os.as_deref() == Some(word))
     });
     if found.is_empty() {
-        found = matching(&|v| word.parse() == Ok(v.target));
+        found = matching(&|v| numbered.unwrap_or(word).parse() == Ok(v.target));
     }
     match found.as_slice() {
         [volume] => Ok(volume),

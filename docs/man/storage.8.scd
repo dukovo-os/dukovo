@@ -13,13 +13,15 @@ storage - show the disks and the filesystems on them, grow a disk's last partiti
 
 *storage raid* [*events*] [*-c* _n_] [*--json*]
 
+*storage raid levels* *--bays* _bay_,_bay_... [*--stripe* _size_] [*--json*]
+
 *storage raid blink* [*--off*] _bay_...|_volume_
 
 *storage raid create* *--level* _level_ *--bays* _bay_,_bay_... [*--size* _size_] [*--name* _name_] [*--stripe* _size_] [*--spans* _n_] [*--write* *back*|*through*] [*--read* *ahead*|*none*] [*--full*]
 
 *storage raid delete* _volume_ [*--yes*]
 
-*storage raid rename* _volume_ _name_
+*storage raid rename* _volume_ _name_ [*--write* *back*|*through*] [*--read* *ahead*|*none*] [*--disk-cache* *on*|*off*|*default*]
 
 *storage raid cache* _volume_ [*--write* *back*|*through*] [*--read* *ahead*|*none*] [*--disk-cache* *on*|*off*|*default*]
 
@@ -35,7 +37,7 @@ storage - show the disks and the filesystems on them, grow a disk's last partiti
 
 *storage raid foreign* [*import*|*clear* [*--yes*]]
 
-*storage raid test* _bay_ [*short*|*extended* [*--wait*]|*stop*]
+*storage raid test* [_bay_ [*short*|*extended* [*--wait*]|*stop*]] [*--json*]
 
 *storage grow* _disk_
 
@@ -117,7 +119,8 @@ one controller, _n_ being its number. A _bay_ is a slot, as _4_, or a
 backplane and slot, as _0:4_, the backplanes counted from 0 (_1:4_ is
 "Bay 4, backplane 2"), or the name _raid0:bay4_, which also says the
 controller. A _volume_ is named by its name, else its *sd* name, or by
-its number when it has neither. A word that names nothing, or more than
+its number when it has neither. _raid0:vol1_ names volume number 1 of
+controller 0, whatever any volume is called. A word that names nothing, or more than
 one thing, is refused with a list of what there is.
 
 Each change is asked of the driver through
@@ -127,6 +130,14 @@ would lose its data without it. A refusal says why. *delete*, *offline*,
 *with-raid* and *foreign clear* lose data or protection, so they ask for
 the volume, the bay or the word _clear_ to be typed; *--yes* answers for
 a script.
+
+*raid levels* *--bays* _bay_,_bay_... [*--stripe* _size_]
+	Says which volumes the disks in those bays can make: for each level,
+	the spans it can have, how much it holds at its largest and how many
+	disks may fail, or why it cannot be made. It changes nothing and runs
+	as anyone. With *--json*: *levels*, an array of objects with *level*,
+	*shapes* (objects with *spans*, *usable* in bytes and *survives*) and
+	*why_not*.
 
 *raid blink* [*--off*] _bay_...|_volume_
 	Blinks the lights of the bays, or of every bay of the volume, or
@@ -150,8 +161,9 @@ a script.
 *raid delete* _volume_
 	Deletes the volume and everything on it.
 
-*raid rename* _volume_ _name_
-	Gives the volume a name.
+*raid rename* _volume_ _name_ [_options_]
+	Gives the volume a name, and with the options of *raid cache*, sets
+	its cache in the same change.
 
 *raid cache* _volume_ [_options_]
 	Sets whether writes are held in the controller's cache (*--write*),
@@ -209,6 +221,14 @@ a script.
 	with status 1 if it failed. *stop* aborts it. With *--json*: *disk*,
 	*running*, *percent_left*, *short_minutes*, *extended_minutes* and
 	*self_tests*, as *diskhealth*(8) gives them.
+
+*raid test*
+	With no bay, shows the self-tests of every disk, of one controller
+	with *-c*. Like *raid test* _bay_, it needs root. With *--json*:
+	*disks*, an array of objects with *id*, *bay*, *disk* (the name the
+	disk is tested by), *running*, *percent_left*, *short_minutes*,
+	*extended_minutes* and *self_tests*. For a disk that runs no
+	self-test, or cannot be asked, the last five are *null*.
 
 *grow* _disk_
 	Gives _disk_'s last partition, the one that ends last on the disk,

@@ -5,6 +5,8 @@
 //! the disks behind them and their batteries, `storage raid events`, what
 //! each controller has logged lately (ADR 0664), and the verbs that change a
 //! controller ([`change`]) and test its disks ([`disktest`], ADR 0670).
+//! `storage raid levels` says which volumes a set of disks can make
+//! ([`offers`]).
 //!
 //! Anyone may look. It reads `/kernel/raid` (the files are in
 //! radix-sysfs(5), and [`crate::raid`] parses them), which the driver
@@ -23,6 +25,7 @@
 
 mod change;
 mod disktest;
+mod offers;
 #[cfg(test)]
 mod tests;
 
@@ -540,7 +543,7 @@ impl Raid<'_> {
     fn dispatch(&mut self, words: &[&str]) -> Result<i32, Fail> {
         let answers = matches!(
             words,
-            [] | ["create" | "patrol" | "foreign"]
+            [] | ["create" | "patrol" | "foreign" | "levels" | "test"]
                 | ["without-raid" | "test", _]
                 | ["foreign", "import"]
         );
@@ -570,6 +573,8 @@ impl Raid<'_> {
             ["foreign"] => self.foreign()?,
             ["foreign", "import"] => self.foreign_import()?,
             ["foreign", "clear"] => self.foreign_clear()?,
+            ["levels"] => self.levels()?,
+            ["test"] => self.test_list()?,
             ["test", bay] => self.test_show(bay)?,
             ["test", bay, kind] => return self.test(bay, kind),
             _ => {

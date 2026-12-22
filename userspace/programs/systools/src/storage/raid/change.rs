@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use super::{Raid, list_foreign, patrol_text, place};
 use crate::json;
-use crate::raid::change::{Change, Create, Schedule, Settings, To, check_name};
+use crate::raid::change::{Change, Create, Schedule, Settings, To, check_name, size_given};
 use crate::raid::control::{self, Facts};
 use crate::raid::find::{disk_at, volume_named, volume_word};
 use crate::raid::levels::{self, Level};
@@ -63,6 +63,23 @@ const WRITE: &[(&str, bool)] = &[("back", true), ("through", false)];
 const READ: &[(&str, bool)] = &[("ahead", true), ("none", false)];
 const DISK_CACHE: &[(&str, &str)] = &[("on", "on"), ("off", "off"), ("default", "default")];
 const MODES: &[(&str, &str)] = &[("auto", "auto"), ("manual", "manual"), ("off", "off")];
+
+/// The disks of `controller` in `bays`, a list with commas between, each
+/// named once.
+pub(super) fn named_disks<'a>(
+    controller: &'a Controller,
+    bays: &str,
+) -> Result<Vec<&'a Disk>, Fail> {
+    let mut disks: Vec<&Disk> = Vec::new();
+    for bay in bays.split(',') {
+        let disk = disk_at(controller, bay).map_err(fail)?;
+        if disks.iter().any(|d| d.id == disk.id) {
+            return Err(usage(format!("bay {bay} is named twice")));
+        }
+        disks.push(disk);
+    }
+    Ok(disks)
+}
 
 /// Seconds as `--every` and `--next` take them: a number with `s`, `m`, `h`,
 /// `d` or `w`, or seconds alone.
@@ -164,25 +181,13 @@ impl Raid<'_> {
     fn planned(&mut self, controller: &Controller) -> Result<(Create, u64), Fail> {
         let level = self.options.take("level");
         let level = level.ok_or_else(|| usage("create needs --level".into()))?;
-        let level = Level::parse(&level).ok_or_else(|| {
-            usage(format!("{level} is not a level: raid0, 1, 5, 6, 10, 50 or 60"))
-        })?;
+        let level = Level::named(&level).map_err(usage)?;
         let bays = self.options.take("bays");
         let bays = bays.ok_or_else(|| usage("create needs --bays".into()))?;
-        let mut disks: Vec<&Disk> = Vec::new();
-        for bay in bays.split(',') {
-            let disk = disk_at(controller, bay).map_err(fail)?;
-            if disks.iter().any(|d| d.id == disk.id) {
-                return Err(usage(format!("bay {bay} is named twice")));
-            }
-            disks.push(disk);
-        }
-        let size = |options: &mut super::Options, name: &str| match options.take(name) {
-            None => Ok(None),
-            Some(text) => util::parse_size(&text)
-                .filter(|bytes| *bytes > 0)
-                .map(Some)
-                .ok_or_else(|| usage(format!("--{name} is a size such as 256K or 1T, not {text}"))),
+        let disks = named_disks(controller, &bays)?;
+        let size = |options: &mut super::Options, name: &str| {
+            let given = options.take(name);
+            given.map(|text| size_given(name, &text).map_err(usage)).transpose()
         };
         let bytes = size(&mut self.options, "size")?;
         let stripe = size(&mut self.options, "stripe")?;
@@ -296,19 +301,27 @@ impl Raid<'_> {
         Ok(())
     }
 
-    pub(super) fn rename(&mut self, volume: &str, name: &str) -> Result<(), Fail> {
-        check_name(name).map_err(|why| usage(why.into()))?;
-        self.options.finish()?;
-        self.set(volume, Settings { name: Some(name.to_string()), ..Settings::default() })
-    }
-
-    pub(super) fn cache(&mut self, volume: &str) -> Result<(), Fail> {
-        let settings = Settings {
+    /// `--write`, `--read` and `--disk-cache`, as far as they are given.
+    fn cache_settings(&mut self) -> Result<Settings, Fail> {
+        Ok(Settings {
             write_back: word(self.options.take("write"), "write", WRITE)?,
             read_ahead: word(self.options.take("read"), "read", READ)?,
             disk_cache: word(self.options.take("disk-cache"), "disk-cache", DISK_CACHE)?,
             name: None,
-        };
+        })
+    }
+
+    /// A rename takes the cache's options too, so that both change in one
+    /// request.
+    pub(super) fn rename(&mut self, volume: &str, name: &str) -> Result<(), Fail> {
+        check_name(name).map_err(|why| usage(why.into()))?;
+        let settings = Settings { name: Some(name.to_string()), ..self.cache_settings()? };
+        self.options.finish()?;
+        self.set(volume, settings)
+    }
+
+    pub(super) fn cache(&mut self, volume: &str) -> Result<(), Fail> {
+        let settings = self.cache_settings()?;
         if settings == Settings::default() {
             return Err(usage("cache needs --write, --read or --disk-cache".into()));
         }

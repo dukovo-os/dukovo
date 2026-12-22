@@ -281,3 +281,34 @@ fn foreign_setups_and_patrol_reads_are_listed() {
     let shown = run(&tree, &[], &[], "", Fake::default());
     assert!(ok(&shown).contains("1 setup of another controller"), "{}", shown.out);
 }
+
+#[test]
+fn levels_says_what_the_disks_can_make_and_asks_the_controller_nothing() {
+    let table = plain(&["levels"], &[("bays", "3,4")]);
+    let out = ok(&table);
+    assert!(out.starts_with("LEVEL"), "{out}");
+    assert!(out.lines().any(|line| line.starts_with("RAID 1 ")), "{out}");
+    assert!(out.contains("RAID 5 takes 3 disks or more"), "{out}");
+    assert!(table.asked.is_empty());
+    let json = plain(&["levels"], &[("bays", "3,4"), ("stripe", "64K"), ("json", "")]);
+    assert!(
+        ok(&json).starts_with("{\"format\":1,\"levels\":[{\"level\":\"raid0\","),
+        "{}",
+        json.out
+    );
+    assert!(error(&plain(&["levels"], &[])).contains("levels needs --bays"));
+    assert!(error(&plain(&["levels"], &[("bays", "3,3")])).contains("named twice"));
+}
+
+#[test]
+fn a_volume_s_number_named_with_its_controller_is_never_taken_for_a_name() {
+    let tree = server();
+    tree.put(0, "volumes", "target=0\tname=1\tlevel=raid1\ntarget=1\tname=data\tlevel=raid1\n");
+    let by_name = run(&tree, &["rename", "1", "x"], &[], "", Fake::default());
+    assert_eq!(by_name.asked, ["set\tvolume=0\tname=x"]);
+    let by_number =
+        run(&tree, &["rename", "raid0:vol1", "x"], &[("write", "back")], "", Fake::default());
+    assert_eq!(by_number.asked, ["set\tvolume=1\twrite=back\tname=x"]);
+    let deleted = run(&tree, &["delete", "raid0:vol1"], &[], "data\n", Fake::default());
+    assert_eq!(deleted.asked, ["delete\tvolume=1"]);
+}

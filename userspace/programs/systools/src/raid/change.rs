@@ -28,6 +28,17 @@ pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The bytes of `text`, the size given for `option` (`size` or `stripe`).
+///
+/// # Errors
+///
+/// It is not a size, or is none at all.
+pub(crate) fn size_given(option: &str, text: &str) -> Result<u64, String> {
+    crate::util::parse_size(text)
+        .filter(|bytes| *bytes > 0)
+        .ok_or_else(|| format!("--{option} is a size such as 256K or 1T, not {text}"))
+}
+
 /// A volume to make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Create {

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `storage raid test BAY`: the disk's own self-test, started, stopped,
-//! waited for and shown ([`crate::selftest`]). A disk passed through to the
+//! waited for and shown ([`crate::selftest`]); `storage raid test` with no
+//! bay shows every disk's. A disk passed through to the
 //! system is tested as `diskhealth` and `hardware check` test it, by its
 //! `sd` name.
 
@@ -14,6 +15,7 @@ use super::{Raid, place};
 use crate::diskhealth::{self, SelfTest, outcome_words};
 use crate::hardware::drivetest::{self, Ended};
 use crate::raid::find::disk_at;
+use crate::raid::{Controller, Disk};
 use crate::selftest::{self, Logged, Outcome, State, Test};
 use crate::util::{Fail, fail, usage};
 
@@ -26,6 +28,85 @@ struct Answer {
     short_minutes: Option<u32>,
     extended_minutes: Option<u32>,
     self_tests: Vec<SelfTest>,
+}
+
+/// A disk in the list `test --json` gives with no bay. What a disk that
+/// runs no self-test cannot say is `None`.
+#[derive(Serialize)]
+struct Listed {
+    id: u32,
+    bay: Option<String>,
+    disk: Option<String>,
+    running: Option<bool>,
+    percent_left: Option<u8>,
+    short_minutes: Option<u32>,
+    extended_minutes: Option<u32>,
+    self_tests: Option<Vec<SelfTest>>,
+}
+
+#[derive(Serialize)]
+struct List {
+    disks: Vec<Listed>,
+}
+
+/// A disk's self-tests as its name answers: the state and the log.
+type Tests = Option<(State, Vec<Logged>)>;
+
+/// A disk with the name it is asked by and what it said.
+type Asked<'a> = (&'a Disk, Option<String>, Tests);
+
+fn asked(name: &str) -> Result<Tests, Fail> {
+    let Some(state) = selftest::state(name)? else { return Ok(None) };
+    Ok(Some((state, selftest::history(name)?.unwrap_or_default())))
+}
+
+/// Every disk of `controllers` with its place, its name and what `ask` says
+/// of it. A disk that cannot be asked, such as one that has failed, is
+/// listed as running none, unless no disk can be: then the reason is the
+/// caller's, most often that it is not root.
+fn all_tests<'a>(
+    controllers: &'a [Controller],
+    ask: &dyn Fn(&str) -> Result<Tests, Fail>,
+) -> Result<Vec<Asked<'a>>, Fail> {
+    let mut refused = None;
+    let mut answered = false;
+    let mut all = Vec::new();
+    for controller in controllers {
+        for disk in &controller.disks {
+            let name = disk.os.clone().or_else(|| controller.member_name(disk));
+            let tests = match name.as_deref().map(ask) {
+                Some(Ok(tests)) => {
+                    answered = true;
+                    tests
+                }
+                Some(Err(error)) => {
+                    refused.get_or_insert(error);
+                    None
+                }
+                None => None,
+            };
+            all.push((disk, name, tests));
+        }
+    }
+    match refused {
+        Some(error) if !answered => Err(error),
+        _ => Ok(all),
+    }
+}
+
+fn listed(disk: &Disk, name: Option<String>, tests: Tests) -> Listed {
+    let state = tests.as_ref().map(|(state, _)| state);
+    let minutes = state.and_then(|state| state.minutes);
+    Listed {
+        id: disk.id,
+        bay: disk.bay.clone(),
+        disk: name,
+        running: state.map(|state| state.running),
+        percent_left: state.map(|state| state.percent_left),
+        short_minutes: minutes.map(|m| m.0),
+        extended_minutes: minutes.map(|m| m.1),
+        self_tests: tests.map(|(_, log)| log.iter().filter_map(diskhealth::self_test).collect()),
+    }
 }
 
 /// The test's state and the log, for a person.
@@ -60,6 +141,32 @@ impl Raid<'_> {
         let name = disk.os.clone().or_else(|| controller.member_name(disk));
         let name = name.ok_or_else(|| fail(format!("{} has no name to test", place(disk))))?;
         Ok((place(disk), name))
+    }
+
+    /// `test` with no bay: every disk's, of one controller with `-c`.
+    pub(super) fn test_list(&mut self) -> Result<(), Fail> {
+        let one = self.options.0.iter().any(|(name, _)| *name == "c");
+        let controllers =
+            if one { vec![self.controller(None)?] } else { crate::raid::read(self.root) };
+        self.options.finish()?;
+        let all = all_tests(&controllers, &asked)?;
+        if self.json {
+            let disks =
+                all.into_iter().map(|(disk, name, tests)| listed(disk, name, tests)).collect();
+            return self.print(&List { disks });
+        }
+        if all.is_empty() {
+            writeln!(self.out, "No disk of a RAID controller was found.")?;
+        }
+        for (disk, name, tests) in all {
+            match (name, tests) {
+                (Some(name), Some((state, log))) => {
+                    write!(self.out, "{}", text(&place(disk), &name, &state, &log))?;
+                }
+                _ => writeln!(self.out, "{}: runs no self-test", place(disk))?,
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn test_show(&mut self, bay: &str) -> Result<(), Fail> {
@@ -172,6 +279,32 @@ fn ended_words(outcome: Outcome) -> String {
 mod tests {
     use super::*;
     use crate::selftest::Kind;
+
+    #[test]
+    fn every_disk_is_listed_and_one_that_cannot_be_asked_hides_no_other() {
+        let tree = crate::raid::fixture::Tree::new();
+        tree.put(
+            0,
+            "disks",
+            "id=4\tenclosure=32\tindex=0\tslot=0\nid=5\tenclosure=32\tindex=0\tslot=1\tos=sdb\n",
+        );
+        let controllers = crate::raid::read(tree.path());
+        let idle = State { running: false, percent_left: 0, newest: None, minutes: Some((2, 90)) };
+        let one_fails = |name: &str| match name {
+            "sdb" => Err(fail("sdb: gone".into())),
+            _ => Ok(Some((idle, Vec::new()))),
+        };
+        let all = all_tests(&controllers, &one_fails).unwrap();
+        let listed: Vec<Listed> =
+            all.into_iter().map(|(disk, name, tests)| listed(disk, name, tests)).collect();
+        assert_eq!((listed[0].id, listed[0].disk.as_deref()), (4, Some("raid0:bay0")));
+        assert_eq!(listed[0].running, Some(false));
+        assert_eq!(listed[0].short_minutes, Some(2));
+        assert_eq!((listed[1].disk.as_deref(), listed[1].running), (Some("sdb"), None));
+        assert!(listed[1].self_tests.is_none());
+        let none = |_: &str| -> Result<Tests, Fail> { Err(fail("not allowed".into())) };
+        assert!(all_tests(&controllers, &none).is_err());
+    }
 
     #[test]
     fn a_test_that_runs_and_the_log_are_said() {

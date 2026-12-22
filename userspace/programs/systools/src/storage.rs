@@ -38,11 +38,12 @@ const USAGE: &str = "\
 Usage: storage [show] [--json]
        storage grow DISK
        storage raid [events] [-c N] [--json]
+       storage raid levels --bays BAY,BAY... [--stripe S] [--json]
        storage raid blink [--off] BAY...|VOLUME
        storage raid create --level L --bays BAY,BAY... [--size S] [--name N] [--stripe S]
                            [--spans N] [--write back|through] [--read ahead|none] [--full]
        storage raid delete VOLUME [--yes]
-       storage raid rename VOLUME NAME
+       storage raid rename VOLUME NAME [--write ...] [--read ...] [--disk-cache ...]
        storage raid cache VOLUME [--write back|through] [--read ahead|none]
                                  [--disk-cache on|off|default]
        storage raid spare BAY [--for VOLUME] | unspare BAY
@@ -51,7 +52,7 @@ Usage: storage [show] [--json]
        storage raid patrol [start|stop]
        storage raid patrol schedule auto|manual|off [--every TIME] [--next TIME]
        storage raid foreign [import|clear [--yes]]
-       storage raid test BAY [short|extended [--wait]|stop]
+       storage raid test [BAY [short|extended [--wait]|stop]] [--json]
   --json  what is shown or made, as JSON
   -c N    the controller, where there is more than one
   DISK    a disk's name, as `storage show` gives it (sda, vdb, nvme0n1)
