@@ -12,6 +12,7 @@
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, parent_id};
@@ -63,10 +64,14 @@ fn accepted(listener: &UnixListener) -> io::Result<Lineage> {
     lineage::of(&listener.accept()?.0)
 }
 
-/// Forks a child that does `work` and ends, 1 if it fails; its number.
+/// Forks a child that does `work` and ends, 1 if it fails, which it says
+/// why; its number.
 fn forked(work: impl FnOnce() -> io::Result<()>) -> io::Result<sysapi::Pid> {
     match fork()? {
-        Fork::Child => exit_now(i32::from(work().is_err())),
+        Fork::Child => {
+            let done = work().inspect_err(|err| eprintln!("std-test: lineages: a child: {err}"));
+            exit_now(i32::from(done.is_err()))
+        }
         Fork::Parent(child) => Ok(child),
     }
 }
@@ -179,7 +184,9 @@ fn programs(listener: &UnixListener) -> Outcome {
 fn behind_a_view(listener: &UnixListener) -> Outcome {
     const SHOWN: &str = "/system/commands/actions";
     let child = forked(|| {
-        let view = view(&[(EXE, SHOWN), ("/tmp", "/tmp")]).map_err(io_error)?;
+        // The program runs, so nobody can open it to write.
+        let places = [(EXE, SHOWN, READ_ONLY), ("/tmp", "/tmp", GIVEN)];
+        let view = view(&places).map_err(io_error)?;
         capability::delete(&SYS, startup::SLOT_ROOT).map_err(io_error)?;
         capability::derive(&SYS, slot_of(&view), startup::SLOT_ROOT, GIVEN, 0).map_err(io_error)?;
         Err(started(SHOWN, &["connect"]).exec())
@@ -202,15 +209,23 @@ const GIVEN: Rights = Rights(
     Rights::READ.bits() | Rights::WRITE.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits(),
 );
 
+/// The same, but for changing it.
+const READ_ONLY: Rights =
+    Rights(Rights::READ.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits());
+
 /// A view that holds each of `places`, a path of this process's root, by
-/// the other path beside it.
-fn view(places: &[(&str, &str)]) -> Result<std::os::fd::OwnedFd, Status> {
-    let root = startup::SLOT_ROOT;
+/// the other path beside it, with the rights beside both.
+fn view(places: &[(&str, &str, Rights)]) -> Result<OwnedFd, Status> {
+    // Root passes every file's mode, and a view made for that takes only
+    // places that are open for it too. This one is not.
+    let own = startup::SLOT_ROOT;
+    let narrowed = new_descriptor(|to| capability::derive(&SYS, own, to, GIVEN, 0))?;
+    let root = slot_of(&narrowed);
     let view = new_descriptor(|to| directory::make_view(&SYS, root, to))?;
-    for &(path, name) in places {
+    for &(path, name, rights) in places {
         let [path, name] = [path, name].map(|path| path.trim_start_matches('/').as_bytes());
         let place = new_descriptor(|to| {
-            directory::open(&SYS, root, path, OpenFlags::NONE, GIVEN, to, 0).map(drop)
+            directory::open(&SYS, root, path, OpenFlags::NONE, rights, to, 0).map(drop)
         })?;
         directory::attach(&SYS, slot_of(&view), name, slot_of(&place), false)?;
     }
