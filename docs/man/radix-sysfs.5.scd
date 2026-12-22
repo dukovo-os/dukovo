@@ -227,6 +227,14 @@ _/kernel/block/_*name*_/device/model_, _serial_, _firmware_rev_
 	particular disk should find it by its serial number, since disk names
 	follow the order the controllers are found in.
 
+_/kernel/block/_*name*_/transport_
+	For a disk or a drive: how it is attached, in the words of lsblk's
+	TRAN: *sata*, *ata*, *nvme*, *usb*, *mmc* for an SD card, *virtio*,
+	and *scsi* for a disk of a hypervisor's SCSI adapter; *raid* for a
+	volume of a RAID controller. Missing for a floppy drive, a partition
+	and an unlocked volume. Linux has it only through udev; Radix has it
+	here (ADR 0750).
+
 _/kernel/block/_*name*_/queue/logical_block_size_, _physical_block_size_
 	The sizes in bytes of the device's logical blocks, the least it
 	reads or writes (*512*, or *4096* for a disk with 4 KiB sectors),

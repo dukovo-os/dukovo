@@ -12,8 +12,7 @@
 //! shows what anyone may read in `/kernel/class/dmi/id`: the machine,
 //! board, chassis and firmware, without the processors and memory. Serial
 //! numbers and the UUID are left out unless asked for (`-s`), so that the
-//! output can be
-//! shared as it is.
+//! output can be shared as it is.
 //!
 //! The memory section adds what each memory module's SPD EEPROM says of
 //! it, which the kernel reads over the SMBus and shows in

@@ -110,7 +110,7 @@ export const serverDevices = () => plain({
       },
     }),
     device('Intel X710', 'network', {
-      names: ['net2', 'net3'], place: 'Slot 3', node: 1, firmware: '9.20',
+      system: ['net2', 'net3'], place: 'Slot 3', node: 1, firmware: '9.20',
       pcie_errors: {
         corrected: 2, nonfatal: 0, fatal: 0, failed: false, owner: 'kernel',
       },

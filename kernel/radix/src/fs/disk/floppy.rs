@@ -265,7 +265,13 @@ fn start(node: Node) -> Result<(), &'static str> {
         let drive = removable::add(&name, thread.clone(), Kind::Floppy, sizes(kind))
             .ok_or("out of memory")?;
         info!("Disk: {name} is {kind}, drive {number} of the floppy disk controller");
-        register(Entry { name: name.clone(), device: empty.clone(), place: None, ident: None });
+        register(Entry {
+            name: name.clone(),
+            device: empty.clone(),
+            place: None,
+            transport: None,
+            ident: None,
+        });
         units[usize::from(number)] = Some(Setup { number, kind, name, drive, empty });
     }
     let count = units.iter().flatten().count();

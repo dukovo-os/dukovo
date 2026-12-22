@@ -432,6 +432,9 @@ pub struct Entry {
     pub device: DeviceRef,
     /// For a partition, where it is on its disk.
     pub place: Option<Place>,
+    /// For a disk, how it is attached, as lsblk's TRAN names it (`sata`,
+    /// `nvme`, `usb`); `raid` for a volume of a RAID controller.
+    pub transport: Option<&'static str>,
     /// For a disk that says, what it is.
     pub ident: Option<Ident>,
 }
@@ -799,7 +802,7 @@ fn partition_entry(name: &Name, device: &DeviceRef, part: &partition::Partition)
     let device: DeviceRef = slice;
     let place =
         Place { number: part.number, first: part.first, kind: part.kind, unique: part.unique };
-    Some(Entry { name: part_name, device, place: Some(place), ident: None })
+    Some(Entry { name: part_name, device, place: Some(place), transport: None, ident: None })
 }
 
 /// A size for the log, in the largest binary unit it reaches, with a
@@ -1663,7 +1666,7 @@ fn unlock(device: &DeviceRef, argument: u64, may_write: bool) -> Result<(), Stat
             (false, false) => "",
         }
     );
-    register(Entry { name: unlocked_name, device, place: None, ident: None });
+    register(Entry { name: unlocked_name, device, place: None, transport: None, ident: None });
     Ok(())
 }
 

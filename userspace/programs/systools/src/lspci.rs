@@ -582,7 +582,7 @@ C ff  Unassigned class
                 "00:02.0 0300: 1234:1111 (rev 02)",
                 "\tSubsystem: 1af4:1100",
                 "\tKernel driver in use: simple-framebuffer",
-                "00:1f.2 0106: 8086:2922 (rev 02)",
+                "00:1f.0 0106: 8086:2922 (rev 02)",
                 "\tSubsystem: 1af4:1100",
                 "\tKernel driver failed: radix-ahci: its registers are not in memory",
             ]

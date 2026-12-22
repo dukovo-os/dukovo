@@ -38,7 +38,8 @@
 //!   requests as Linux names them (`rotational`, `logical_block_size`,
 //!   `discard_max_bytes` and the rest), and in its `device` the `model`,
 //!   `serial` and `firmware_rev` it gives, for SATA, NVMe and USB disks;
-//!   and its `stat`, what it has done, in the 17 numbers of Linux's
+//!   and its `transport`, how it is attached, as lsblk's TRAN names it
+//!   (`sata`, `nvme`, `usb`, `raid`; Radix's own); and its `stat`, what it has done, in the 17 numbers of Linux's
 //!   `/sys/block/<disk>/stat` (block/stat.rst), which iostat(1) reads;
 //!   and `removable`, 1 for a drive whose medium comes and goes, which
 //!   has `media_changes` too, how many times one went in or came out
@@ -221,7 +222,6 @@
 
 use core::fmt::{self, Write};
 
-use radix_block::DeviceRef;
 use radix_hal::cmdline::CommandLine;
 use radix_hal::lockdown::{self, Lockdown};
 use radix_hal::{Cpu, Devices, MemoryKind, MemoryRegion, Smp, Watchdog};
@@ -1036,13 +1036,13 @@ impl Listing for Blocks {
     }
 
     fn lookup(&self, name: &str) -> Result<NodeRef> {
-        let mut found: Option<(DeviceRef, Option<disk::Place>, Option<disk::Ident>)> = None;
+        let mut found = None;
         disk::for_each(|entry| {
             if entry.name.as_str() == name {
-                found = Some((entry.device.clone(), entry.place, entry.ident));
+                found = Some((entry.device.clone(), entry.place, entry.transport, entry.ident));
             }
         });
-        let (device, place, ident) = found.ok_or(Error::NotFound)?;
+        let (device, place, transport, ident) = found.ok_or(Error::NotFound)?;
         let dir = FixedDir::new(next_id())?;
         let info = device.info();
         dir.add("size", value(move |text| writeln!(text, "{}", info.sectors))?)?;
@@ -1089,6 +1089,9 @@ impl Listing for Blocks {
                 dir.add("formats", formats)?;
             }
             dir.add("media_changes", value(move |text| writeln!(text, "{}", drive.changes()))?)?;
+        }
+        if let Some(transport) = transport {
+            dir.add("transport", value(move |text| writeln!(text, "{transport}"))?)?;
         }
         // What the disk says it is, where Linux has an NVMe controller's.
         if let Some(ident) = ident {

@@ -631,7 +631,13 @@ fn add(
         serial: super::padded(&identity.serial),
         firmware: identity.firmware,
     };
-    register(Entry { name: name.clone(), device: device.clone(), place: None, ident: Some(ident) });
+    register(Entry {
+        name: name.clone(),
+        device: device.clone(),
+        place: None,
+        transport: Some("nvme"),
+        ident: Some(ident),
+    });
     partitions(&name, &device);
 }
 
