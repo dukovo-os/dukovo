@@ -14,7 +14,7 @@ import {
   bayWord, bayWords, diskActions, foreignModel, pageBanner, pagePill, patrolWords, pickedBar, testable, testState, typedFor, volumeActions,
 } from '../pages/storage/raid-actions-model.js';
 import {
-  chosenWords, createArgs, offersOf, preselect, sizeOf, stripes, survivesWords,
+  chosenWords, createArgs, offersOf, preselect, sizeOf, stripeChoices, stripes, survivesWords,
 } from '../pages/storage/create-model.js';
 import { bayState } from '../pages/storage/raid-model.js';
 import { replaceState, startOf } from '../pages/storage/replace-model.js';
@@ -186,6 +186,9 @@ test('the size typed is sent only when it is less than all, and never more', () 
   assert.match(sizeOf('a lot', usable).problem, /as a number/);
   assert.deepEqual(stripes({ stripe_min: 65536, stripe_max: 262144 }), [65536, 131072, 262144]);
   assert.deepEqual(stripes({}), []);
+  assert.deepEqual(stripeChoices({ stripe_min: 131072, stripe_max: 1048576 }), [
+    ['', '256 KB, the usual size'], ['131072', '128 KB'], ['524288', '512 KB'], ['1048576', '1 MB'],
+  ]);
 });
 
 test('the create action names the bays and only what differs from the controller\'s own', () => {

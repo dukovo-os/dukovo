@@ -62,6 +62,9 @@ const KEPT: &str = "/system/state/diskhealth";
 pub(crate) const LIVE: &str = "/system/live/diskhealth";
 /// How long a rise is told of after the count stopped rising.
 const RISE_TOLD: u64 = 7 * 86_400;
+/// How often `--watch` reads a disk's log of self-tests, in seconds: a test
+/// is started by hand or by hardware(8), so its end is no hurry.
+const TESTS_EVERY: u64 = 3600;
 /// The share of its rated endurance, in percent, from which an NVMe
 /// drive's use is told of before it is used up.
 const USED_TOLD: u8 = 90;
@@ -1513,6 +1516,12 @@ struct Watch {
     asleep: Vec<(String, u64)>,
     /// When each disk was last read, in seconds.
     looked: Vec<(String, u64)>,
+    /// Whether a disk failed its newest self-test, as its own log says.
+    failed_test: fn(&str) -> Option<bool>,
+    /// When each disk's log of self-tests was last read, in seconds, and
+    /// the disks that failed the newest of theirs.
+    tests_read: Vec<(String, u64)>,
+    tests_failed: Vec<String>,
 }
 
 impl Watch {
@@ -1525,7 +1534,35 @@ impl Watch {
             alerts: Vec::new(),
             asleep: Vec::new(),
             looked: Vec::new(),
+            failed_test: selftest::newest_failed,
+            tests_read: Vec::new(),
+            tests_failed: Vec::new(),
         }
+    }
+
+    /// The alert of disk `name` while it failed its newest self-test. Its
+    /// log is read again once an hour; one it does not give changes
+    /// nothing.
+    fn test_alert(&mut self, name: &str, now: u64) -> Option<Alert> {
+        let read = self.tests_read.iter().find(|(disk, _)| disk == name);
+        if read.is_none_or(|(_, at)| now.saturating_sub(*at) >= TESTS_EVERY) {
+            set(&mut self.tests_read, name, now);
+            if let Some(failed) = (self.failed_test)(name) {
+                self.tests_failed.retain(|disk| disk != name);
+                self.tests_failed.extend(failed.then(|| name.to_string()));
+            }
+        }
+        if !self.tests_failed.iter().any(|disk| disk == name) {
+            return None;
+        }
+        let (disk, id) = identity(name);
+        let title = format!("Disk {disk} failed its self-test");
+        let detail = format!(
+            "Make sure what is on it is backed up (backup list), and replace it.\n`diskhealth \
+             {name}` shows its log of tests."
+        );
+        let alert = Alert::new(format!("smart-test:{id}"), Severity::Warning, &title, &detail);
+        Some(alert.about(About::Data))
     }
 
     /// One look at the disks `names`, at `now` in seconds, each asked of
@@ -1543,6 +1580,9 @@ impl Watch {
     ) -> io::Result<()> {
         self.alerts.retain(|(disk, _)| names.contains(disk));
         self.asleep.retain(|(disk, _)| names.contains(disk));
+        // Another disk may have the name next time.
+        self.tests_read.retain(|(disk, _)| names.contains(disk));
+        self.tests_failed.retain(|disk| names.contains(disk));
         // The disks whose live files stay: those that gave a record, and
         // those that could not be read this time, whose file keeps the
         // time of the look that did.
@@ -1553,8 +1593,9 @@ impl Watch {
                     let report = report(&record).1;
                     let looked =
                         self.looked.iter().find(|(disk, _)| *disk == name).map(|(_, at)| *at);
-                    let (found, rose) =
+                    let (mut found, rose) =
                         disk_alerts(&self.kept, &name, &record, &report, now, looked);
+                    found.extend(self.test_alert(&name, now));
                     let file = live(&name, &record, now, rose.as_ref());
                     if let Err(err) = write_live(&self.live, &file) {
                         eprintln!(
@@ -2351,10 +2392,15 @@ mod tests {
         assert_eq!(off.limits, None);
     }
 
-    /// A watch in folders of its own.
+    /// A watch in folders of its own, whose disks give no log of tests.
     fn watch_in(name: &str) -> Watch {
         let base = folder(name);
-        Watch { live: base.join("live"), kept: base.join("kept"), ..Watch::new() }
+        Watch {
+            live: base.join("live"),
+            kept: base.join("kept"),
+            failed_test: |_| None,
+            ..Watch::new()
+        }
     }
 
     /// What a look asks of each disk: `found` for each name, and the
@@ -2406,7 +2452,7 @@ mod tests {
         assert_eq!(read_live(&watch.live, "sdz").unwrap().asleep_ms, Some(1_600_000));
         // A service that began again finds the file's time.
         let mut again =
-            Watch { live: watch.live.clone(), kept: watch.kept.clone(), ..Watch::new() };
+            Watch { live: watch.live.clone(), kept: watch.kept.clone(), ..watch_in("again") };
         again.look(names(&["sdz"]), &asleep, 2_800, &mut out).unwrap();
         assert_eq!(read_live(&watch.live, "sdz").unwrap().asleep_ms, Some(1_600_000));
         // Awake again: read, and the sleep is gone.
@@ -2416,6 +2462,37 @@ mod tests {
         // Asleep once more: since the new time.
         watch.look(names(&["sdz"]), &asleep, 4_000, &mut out).unwrap();
         assert_eq!(read_live(&watch.live, "sdz").unwrap().asleep_ms, Some(4_000_000));
+        fs::remove_dir_all(watch.live.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_disk_that_failed_its_newest_self_test_is_a_warning_until_one_passes() {
+        let mut watch = watch_in("tests");
+        let mut out = Vec::new();
+        let awake = reader(vec![("sdz", Reading::Record(worn_sata()))]);
+        let mut keys = |watch: &mut Watch, disks: &[&str], now: u64| {
+            watch.look(names(disks), &awake, now, &mut out).unwrap();
+            let alerts = watch.all_alerts();
+            alerts.into_iter().filter(|a| a.key.starts_with("smart-test:")).collect::<Vec<_>>()
+        };
+        watch.failed_test = |_| Some(true);
+        let alerts = keys(&mut watch, &["sdz"], 1_000);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].key, "smart-test:sdz");
+        assert_eq!(alerts[0].title, "Disk sdz failed its self-test");
+        assert!(alerts[0].detail.contains("`diskhealth sdz`"), "{}", alerts[0].detail);
+        // The log is read once an hour, and one that is not given changes
+        // nothing.
+        watch.failed_test = |_| Some(false);
+        assert_eq!(keys(&mut watch, &["sdz"], 1_000 + TESTS_EVERY - 1), alerts);
+        watch.failed_test = |_| None;
+        assert_eq!(keys(&mut watch, &["sdz"], 1_000 + TESTS_EVERY), alerts);
+        watch.failed_test = |_| Some(false);
+        assert_eq!(keys(&mut watch, &["sdz"], 1_000 + 2 * TESTS_EVERY), []);
+        // Another disk under the name is asked at once.
+        watch.failed_test = |_| Some(true);
+        assert_eq!(keys(&mut watch, &[], 9_000), []);
+        assert_eq!(keys(&mut watch, &["sdz"], 9_600).len(), 1);
         fs::remove_dir_all(watch.live.parent().unwrap()).unwrap();
     }
 

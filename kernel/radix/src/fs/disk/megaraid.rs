@@ -924,35 +924,41 @@ fn new_adapter(
     place: radix_hw::pci::Address,
     interrupt: (&'static str, u32),
 ) -> Result<Box<Adapter, Kmalloc>, &'static str> {
-    let shared = Shared {
-        gone: 0,
-        owner: list(CONTEXTS, || Owner::None)?,
-        ended: [0; MAX_DISKS],
-        outcome: list(MAX_DISKS * SLOTS, || (Outcome::Failed, None))?,
-        manage: None,
-        managed: None,
-        event: None,
-        evented: None,
-        raid,
-    };
+    // All that can fail comes first: a controller half made, to be dropped
+    // on the way out, would be on the stack more than once.
+    let owner = list(CONTEXTS, || Owner::None)?;
+    let outcome = list(MAX_DISKS * SLOTS, || (Outcome::Failed, None))?;
+    let scratch = list(MANAGE_BYTES, || 0)?;
+    let disks = list(MAX_DISKS, || None)?;
     let heap = HEAP.with(Flags::MAY_SLEEP);
     let mut details = Vec::new_in(heap);
     details.try_reserve_exact(EVENTS).map_err(|_| "out of memory")?;
+    let (family, commands) = (raid.family(), raid.commands());
     let adapter = Adapter {
         place,
-        family: shared.raid.family(),
-        commands: shared.raid.commands(),
+        family,
+        commands,
         interrupt,
-        shared: SpinLock::new(shared),
+        shared: SpinLock::new(Shared {
+            raid,
+            gone: 0,
+            owner,
+            ended: [0; MAX_DISKS],
+            outcome,
+            manage: None,
+            managed: None,
+            event: None,
+            evented: None,
+        }),
         managed: AtomicBool::new(false),
         evented: AtomicBool::new(false),
-        manage: Mutex::new(Manage { memory, scratch: list(MANAGE_BYTES, || 0)? }),
+        manage: Mutex::new(Manage { memory, scratch }),
         event_page,
         report: Mutex::new(Report::new()),
         events: Mutex::new(Events { details, next: 0 }),
         gathered_at: AtomicU64::new(0),
         marks: Mutex::new(Marks { blinking: IdSet::new(), spun_down: IdSet::new() }),
-        disks: SpinLock::new(list(MAX_DISKS, || None)?),
+        disks: SpinLock::new(disks),
         known: Mutex::new(Known::new()),
     };
     Box::try_new_in(adapter, heap).map_err(|_| "out of memory")

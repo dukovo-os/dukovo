@@ -967,8 +967,8 @@ fn the_golden_list_is_toml_that_says_what_the_registry_says() {
 const GENERIC_BROWSER_TEST: &str = "web-console/actions";
 
 /// Why no scenario drives a RAID controller's actions.
-const NO_CONTROLLER: &str =
-    "neither QEMU nor the lab has a RAID controller, so the page shows none";
+const NO_CONTROLLER: &str = "a RAID controller of QEMU's keeps no volume, and what a lab machine has \
+     on its own is not a test's to change";
 
 /// The actions no page can drive, each with why: the scenario test of an
 /// action left out here need not name it.
@@ -1046,6 +1046,21 @@ fn every_action_is_named_by_the_scenario_its_browser_test_names() {
          no page can:\n{}",
         unnamed.join("\n")
     );
+}
+
+/// The lab's fuzz test runs the example of every change it does not leave
+/// alone, on machines whose disks are behind a RAID controller too.
+#[test]
+fn the_fuzz_test_leaves_every_change_of_a_raid_controller_alone() {
+    let fuzz = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../lab/tests/web-console/fuzz.py");
+    let fuzz = std::fs::read_to_string(fuzz).unwrap();
+    let left_alone = fuzz.split("RAID = {").nth(1).and_then(|rest| rest.split('}').next());
+    let left_alone = left_alone.expect("fuzz.py has its set RAID");
+    let changes = REGISTRY
+        .iter()
+        .filter(|action| action.changes() && action.id().starts_with("storage.raid-"))
+        .inspect(|action| assert!(names_action(left_alone, action.id()), "{}", action.id()));
+    assert!(changes.count() > 0);
 }
 
 /// The schema of an action's input, from the list.

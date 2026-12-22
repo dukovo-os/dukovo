@@ -79,7 +79,16 @@ export function stripes(controller) {
   return found;
 }
 
-export const stripeWords = (bytes) => (bytes >= 1024 * 1024 ? `${bytes / (1024 * 1024)} MB` : `${bytes / 1024} KB`);
+const stripeWords = (bytes) => (bytes >= 1024 * 1024 ? `${bytes / (1024 * 1024)} MB` : `${bytes / 1024} KB`);
+
+/** The stripe `storage raid create` takes where none is given, in bytes. */
+const STRIPE_USUAL = 256 * 1024;
+
+/** What the dialog offers for the stripe, each `[value, words]`: the usual one first, whose value is empty as it is not sent. */
+export const stripeChoices = (controller) => [
+  ['', `${stripeWords(STRIPE_USUAL)}, the usual size`],
+  ...stripes(controller).filter((bytes) => bytes !== STRIPE_USUAL).map((bytes) => [String(bytes), stripeWords(bytes)]),
+];
 
 /** "4 bays chosen: 2, 3, 4 and 5, each a 1.2 TB SAS hard disk." */
 export function chosenWords(disks) {

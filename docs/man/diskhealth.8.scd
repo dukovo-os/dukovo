@@ -119,9 +119,11 @@ diskhealth: sda: WARNING: 8 sectors were reallocated
 	uncorrectable sectors, an NVMe drive's media errors, a SCSI disk's
 	grown defects and the errors it could not correct), and while an
 	NVMe drive or solid state disk has used 90% or more of its rated
-	endurance. Disks
-	often fail within weeks of these counts starting to rise. A disk
-	with no serial number is named by its device name.
+	endurance. Disks often fail within weeks of these counts starting
+	to rise. *smart-test:*_serial_, a warning, is there while the newest
+	self-test in the disk's log that passed or failed is a failed one;
+	the log is read once an hour. A disk with no serial number is named
+	by its device name.
 
 	A SATA disk that the kernel says is in standby is not read, so that
 	it is not woken: its live file keeps what the last look read and its

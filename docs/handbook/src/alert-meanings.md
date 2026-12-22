@@ -48,6 +48,14 @@ a count that tells of a failure to come went up between two looks. It
 stays for a week after the last rise. Treat it as the warning above:
 back up, run `elevate diskhealth NAME`, and plan to replace the disk.
 
+### Disk NAME failed its self-test
+
+A warning, key `smart-test:SERIAL`. The newest test in the disk's own log
+that passed or failed is a failed one: the disk could not read a part of
+itself, or found another fault. Back up what is on it, run `elevate
+diskhealth NAME`, which lists the tests, and replace the disk. The warning
+ends when a later test passes.
+
 ### Disk NAME has used 90% of its rated endurance
 
 A warning, key `smart-rising:SERIAL`. An NVMe drive reports it has written

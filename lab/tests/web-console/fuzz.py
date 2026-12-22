@@ -27,9 +27,10 @@ with made-up arguments would change the machine as it pleased; after each
 example the change's undo is called, and the service the examples use is put
 back as it was found (console.py). It leaves alone the changes at
 LEFT_ALONE: renewing the certificate, the changes that are tried, installing
-an app from the catalogs, and those whose examples need what only their own
-tests set up, as the databases', the changes to another account and the
-others that web-console/ansible leaves out do.
+an app from the catalogs, the changes of a RAID controller, which the machine
+may have, and those whose examples need what only their own tests set up, as
+the databases', the changes to another account and the others that
+web-console/ansible leaves out do.
 
 A request that is refused changes nothing, so the first two runs leave the
 machine as it was. What each run checks of every answer: it is not a 5xx,
@@ -210,8 +211,17 @@ OTHERS_SET_UP = {
     "apps.rollback", "apps.hold", "apps.unhold", "apps.remove",
     "console.client-remove",
 }
+# The changes of the RAID controllers. Their examples name controller 0, volume 0 and the first bays,
+# which on a lab machine with a controller are the disks it has: each would be deleted, taken out of
+# its volume or spun down, and no undo brings that back. storage/raid-changes makes the changes, of
+# free disks alone.
+RAID = {
+    "storage.raid-blink", "storage.raid-create", "storage.raid-delete", "storage.raid-set", "storage.raid-spare",
+    "storage.raid-unspare", "storage.raid-disk", "storage.raid-remove", "storage.raid-patrol", "storage.raid-import",
+    "storage.raid-clear", "storage.raid-test",
+}
 LEFT_ALONE = (
-    {"certificate.renew"} | CATALOG_CHANGES | TRIED | SET_UP | DATABASES | WEBSITES | ACCOUNTS | OTHERS_SET_UP
+    {"certificate.renew"} | CATALOG_CHANGES | TRIED | SET_UP | DATABASES | WEBSITES | ACCOUNTS | OTHERS_SET_UP | RAID
 )
 # The reads the second run leaves alone: lab.missing, which a lab machine offers, runs a command
 # no image has, and is answered 501 (ADM-129) by design, which Schemathesis takes for a server error.

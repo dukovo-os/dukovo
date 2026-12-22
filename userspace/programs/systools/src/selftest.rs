@@ -135,6 +135,12 @@ pub(crate) fn history(name: &str) -> Result<Option<Vec<Logged>>, Fail> {
     Ok(ask_raw(name, STATUS)?.map(|value| logged(&value)))
 }
 
+/// Whether disk `name` failed its newest self-test, as [`last_failed`]
+/// reads its log; `None` too when it gives none.
+pub(crate) fn newest_failed(name: &str) -> Option<bool> {
+    ask_raw(name, STATUS).ok().flatten().and_then(|value| last_failed(&value))
+}
+
 /// Starts test `test` on disk `name`. A SATA disk aborts a test that runs
 /// to start this one; an NVMe controller refuses.
 pub(crate) fn start(name: &str, test: Test) -> Result<(), Fail> {

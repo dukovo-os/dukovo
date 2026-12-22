@@ -10,7 +10,7 @@ import { fill, h, icon, uniqueId } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
 import { bytesWords } from '../../lib/size-words.js';
 import {
-  chosenWords, createArgs, levelNote, lossWords, offersOf, preselect, sizeParts, stripes, stripeWords, survivesWords,
+  chosenWords, createArgs, levelNote, lossWords, offersOf, preselect, sizeParts, stripeChoices, survivesWords,
 } from './create-model.js';
 import { bayWords, entryOf } from './raid-actions-model.js';
 import { bayGroups, controllersOf, levelWords } from './raid-model.js';
@@ -34,9 +34,13 @@ function startChoice() {
 
 function select(label, choices) {
   const id = uniqueId('sto-create');
-  const input = h('select', { id, class: 'input' }, choices.map(([value, words]) => h('option', { value }, words)));
-  input.value = choices[0][0];
-  return { input, element: h('div', { class: 'field' }, h('label', { for: id }, label), input) };
+  const input = h('select', { id, class: 'input' });
+  const offer = (now) => {
+    fill(input, now.map(([value, words]) => h('option', { value }, words)));
+    input.value = now[0][0];
+  };
+  offer(choices);
+  return { input, offer, element: h('div', { class: 'field' }, h('label', { for: id }, label), input) };
 }
 
 /**
@@ -49,6 +53,8 @@ export function openCreate(actions, entry, ids = []) {
   let current = entry;
   const picked = new Set(ids);
   let level = null;
+  // The level the person picked, chosen again when the bays or the stripe change.
+  let wanted = null;
   let offers = { offered: [], refused: [] };
   let spans = null;
   let asked = 0;
@@ -68,9 +74,9 @@ export function openCreate(actions, entry, ids = []) {
   const unit = h('span', {});
   const sizeHint = h('span', { id: `${sizeId}-hint`, class: 'hint' });
   const start = startChoice();
-  const stripe = select('Stripe size', [['', 'As the controller chooses'], ...stripes(entry.controller).map((bytes) => [String(bytes), stripeWords(bytes)])]);
-  const write = select('Writes', [['', 'As the controller chooses'], ['back', 'Held in the cache first (write back)'], ['through', 'Straight to disk (write through)']]);
-  const read = select('Reads', [['', 'As the controller chooses'], ['ahead', 'Read ahead'], ['none', 'No reading ahead']]);
+  const stripe = select('Stripe size', stripeChoices(entry.controller));
+  const write = select('Writes', [['', 'Held in the cache first (write back)'], ['through', 'Straight to disk (write through)']]);
+  const read = select('Reads', [['', 'Read ahead'], ['none', 'No reading ahead']]);
   const loss = h('p', { class: 'small muted' });
 
   const chosen = () => (current.disks ?? []).filter((disk) => picked.has(disk.id)).sort((a, b) => (a.index ?? -1) - (b.index ?? -1) || a.slot - b.slot);
@@ -160,6 +166,7 @@ export function openCreate(actions, entry, ids = []) {
           h('span', { class: survives.tone }, survives.words));
         input.addEventListener('change', () => {
           level = offer.level;
+          wanted = level;
           for (const one of levels.querySelectorAll('label.sto-level')) one.classList.toggle('on', one === card);
           drawSpans();
           drawSize();
@@ -178,18 +185,16 @@ export function openCreate(actions, entry, ids = []) {
     const disks = chosen();
     offers = { offered: [], refused: [] };
     level = null;
-    if (disks.length === 0) {
-      drawLevels();
-      return;
-    }
+    // Nothing of the last disks' answer stays while the next is on its way.
+    drawLevels();
+    if (disks.length === 0) return;
     fill(levels, h('p', { class: 'small muted', role: 'status' }, 'Working out the levels…'));
-    drawConfirm();
     const query = new URLSearchParams({ bays: bayWords(current, disks), ...(stripe.input.value ? { stripe: stripe.input.value } : {}) });
     try {
       const answer = await view.api.get(`/api/1/storage/raid/${current.n}/levels?${query}`);
       if (mine !== asked) return;
       offers = offersOf(answer);
-      level = preselect(offers.offered);
+      level = preselect(offers.offered, wanted);
       drawLevels();
     } catch (error) {
       if (mine !== asked || error?.name === 'AbortError') return;
@@ -202,6 +207,7 @@ export function openCreate(actions, entry, ids = []) {
   controllerPick?.input.addEventListener('change', () => {
     current = entryOf(actions.data().raid, Number(controllerPick.input.value)) ?? current;
     picked.clear();
+    stripe.offer(stripeChoices(current.controller));
     drawBays();
     readLevels();
   });
@@ -210,7 +216,7 @@ export function openCreate(actions, entry, ids = []) {
     title: 'Create a RAID volume',
     icon: 'storage',
     wide: true,
-    lead: `On the ${entry.controller?.model || 'RAID controller'}. The controller builds the volume; the OS then sees it as one disk.`,
+    lead: `${controllerPick ? '' : `On the ${entry.controller?.model || 'RAID controller'}. `}The controller builds the volume; the OS then sees it as one disk.`,
     fields: [
       controllerPick?.element,
       h('div', { class: 'sto-create' }, step(1, 'Bays'), drawing, said),

@@ -17,7 +17,8 @@ import { replaceState, startOf } from './replace-model.js';
 /** How often the controllers are read while the walk is open. */
 export const FOLLOW_MS = 5000;
 
-const TITLES = ['Find the bay: it blinks, and is red on the drawing', 'Pull out the failed disk', 'Put in a disk of the same size or larger', 'Watch the rebuild'];
+/** The steps of the walk for the disk in `place`. */
+const titles = (place) => [`Find ${place}: it blinks, and is red on the drawing`, 'Pull out the failed disk', 'Put in a disk of the same size or larger', 'Watch the rebuild'];
 
 /**
  * Opens the walk for `disk` of controller `entry`; `reread()` of `actions`
@@ -131,7 +132,7 @@ export function openReplace(actions, entry, disk) {
     count.textContent = state.done ? 'Done' : `Step ${state.step} of 4`;
     const bodies = [findBody, pullBody, newBody, watchBody];
     const active = document.activeElement?.getAttribute?.('data-key');
-    fill(list, TITLES.map((title, at) => {
+    fill(list, titles(place).map((title, at) => {
       const number = at + 1;
       const done = number < state.step || state.done;
       const current = number === state.step && !state.done;
@@ -139,7 +140,7 @@ export function openReplace(actions, entry, disk) {
       const open = current || (number === 4 && state.done) || (number === 1 && state.blinking);
       return h('li', { class: `sto-walk-step${current ? ' on' : ''}`, 'aria-current': current ? 'step' : null },
         h('h3', {}, h('span', { class: `sto-num${done ? ' done' : ''}`, 'aria-hidden': 'true' }, done ? '✓' : String(number)),
-          done && h('span', { class: 'sr-only' }, 'Done: '), number === 1 ? `Find ${place}: it blinks, and is red on the drawing` : title),
+          done && h('span', { class: 'sr-only' }, 'Done: '), title),
         open ? bodies[at](state) : number === 4 && h('p', { class: 'small muted' }, 'Its progress and time left. The journal records the swap.'));
     }));
     if (active) list.querySelector(`[data-key="${active}"]`)?.focus();
