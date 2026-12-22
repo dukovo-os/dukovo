@@ -11,8 +11,9 @@
 //! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078),
 //! and proposing shortcuts that work from anywhere
 //! (`dukovo_global_shortcuts_v1`, ADR 1087).
-//! A test program's side of `dukovo_test_input_v1` (ADR 1039) is in
-//! `client/test_input.rs`.
+//! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
+//! `client/consent.rs`, and a test program's side of
+//! `dukovo_test_input_v1` (ADR 1039) in `client/test_input.rs`.
 //!
 //! The protocols are spoken from this crate's tables, by the numbers of
 //! their requests and events, with no code written by a tool: this is
@@ -38,9 +39,11 @@ use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, re
 use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
 
+mod consent;
 mod global_shortcuts;
 mod test_input;
 
+pub use consent::{Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 

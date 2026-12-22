@@ -7873,6 +7873,7 @@ name = "window-protocols"
 version = "1.0.0-alpha.1"
 dependencies = [
  "quick-xml",
+ "sysapi",
  "wayland-backend",
 ]
 
