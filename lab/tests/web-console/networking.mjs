@@ -102,7 +102,24 @@ const ROUTES = {
   fresh: "GET /api/1/console/fresh/{trial}",
 };
 
-const routeFor = (template, name) => template.replace("{card}", encodeURIComponent(name)).replace("{trial}", "network");
+// Those of the ports, the modules, the bonds and the VLANs. Not every machine has a port whose light blinks
+// or a card to spare for a bond, so the test does not hold the browser to them.
+const LINKS = {
+  ports: "GET /api/1/network/ports",
+  bonds: "GET /api/1/network/bonds",
+  optics: "GET /api/1/network/optics",
+  history: "GET /api/1/network/optics-history", // metrics network
+  mtu: "POST /api/1/network/cards/{card}/mtu",
+  lldp: "POST /api/1/network/cards/{card}/lldp",
+  blink: "POST /api/1/network/ports/{port}/blink",
+  vlanAdd: "POST /api/1/network/vlans",
+  vlanRemove: "POST /api/1/network/vlans/{name}/remove",
+  bondAdd: "POST /api/1/network/bonds",
+  bondSet: "POST /api/1/network/bonds/{name}/set",
+  bondRemove: "POST /api/1/network/bonds/{name}/remove",
+};
+
+const routeFor = (template, name) => template.replace(/\{(card|port|name)\}/, encodeURIComponent(name)).replace("{trial}", "network");
 
 /** The path of a route as the table names it: `GET /api/1/network` is `/api/1/network`. */
 const pathOf = (route) => route.slice(route.indexOf(" ") + 1);
@@ -611,20 +628,22 @@ async function administrator(t) {
 }
 
 /** The console's answer to a read, or to the change `body`, made as its own page makes it. */
-async function answered(page, route, body = null) {
-  const answer = await fetchAsPage(page, body === null ? "GET" : "POST", route, body);
-  ensure(answer.status === 200, `${route} answered ${answer.status}: ${answer.text.slice(0, 300)}`);
+async function answered(page, route, body = null, name = "") {
+  const path = pathOf(routeFor(route, name));
+  const answer = await fetchAsPage(page, body === null ? "GET" : "POST", path, body);
+  ensure(answer.status === 200, `${path} answered ${answer.status}: ${answer.text.slice(0, 300)}`);
   return answer.json;
 }
 
 /** The port `name` as network.ports says it. */
-const portNow = async (page, name) => (await answered(page, "/api/1/network/ports")).ports.find((one) => one.name === name);
+const portNow = async (page, name) => (await answered(page, LINKS.ports)).ports.find((one) => one.name === name);
 
 /** The Ports panel has a row for each port of network.ports. */
 async function portsShown(t, page) {
   await t.see(page.getByRole("heading", { level: 2, name: /^Ports/ }));
-  const { ports } = await answered(page, "/api/1/network/ports");
+  const { ports } = await answered(page, LINKS.ports);
   for (const port of ports) await t.see(page.locator(`tr[data-port="${port.name}"]`));
+  await answered(page, LINKS.history);
 }
 
 /**
@@ -640,39 +659,40 @@ async function linksChanged(t, page, where) {
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("On", { exact: true }).selectOption(card.name);
   await dialog.getByLabel("VLAN number").fill("4000");
-  await pressAndAnswer(t, page, dialog.getByRole("button", { name: "Try the VLAN", exact: true }), "/api/1/network/vlans");
+  await pressAndAnswer(t, page, dialog.getByRole("button", { name: "Try the VLAN", exact: true }), pathOf(LINKS.vlanAdd));
   await bannerBecomes(page, (banner) => banner.running, "show the VLAN that is tried", 30);
   await pressAndAnswer(t, page, undoOf(page), pathOf(ROUTES.undo));
   await bannerEnds(page, "undone", 20);
 
   const { mtu } = await portNow(page, card.name);
-  await answered(page, `/api/1/network/cards/${card.name}/mtu`, { card: card.name, mtu: 1400, try: 60 });
+  await answered(page, LINKS.mtu, { card: card.name, mtu: 1400, try: 60 }, card.name);
   ensure((await portNow(page, card.name)).mtu === 1400, `${card.name} has not the MTU that is tried`);
-  await answered(page, pathOf(ROUTES.undo), {});
+  await answered(page, ROUTES.undo, {});
   for (let left = 20; (await portNow(page, card.name)).mtu !== mtu; left -= 1) {
     ensure(left > 0, `${card.name} has not its MTU of ${mtu} back`);
     await sleep(1000);
   }
   for (const says of [true, false]) {
-    await answered(page, `/api/1/network/cards/${card.name}/lldp`, { card: card.name, says });
+    await answered(page, LINKS.lldp, { card: card.name, says }, card.name);
     ensure((await portNow(page, card.name)).lldp === says, `${card.name} ${says ? "does not say" : "says"} who the machine is`);
   }
 
-  const { ports } = await answered(page, "/api/1/network/ports");
+  await answered(page, LINKS.optics);
+  const { ports } = await answered(page, LINKS.ports);
   const blinks = ports.find((port) => port.blinks);
-  if (blinks) for (const seconds of [2, 0]) await answered(page, `/api/1/network/ports/${blinks.name}/blink`, { port: blinks.name, seconds });
+  if (blinks) for (const seconds of [2, 0]) await answered(page, LINKS.blink, { port: blinks.name, seconds }, blinks.name);
   const spare = ports.find((port) => !port.up && !port.bond && !port.bridge);
   if (!spare) return;
-  const bondNow = async () => (await answered(page, "/api/1/network/bonds")).bonds.find((bond) => bond.name === "bond9");
-  await answered(page, "/api/1/network/bonds", { name: "bond9", ports: spare.name });
+  const bondNow = async () => (await answered(page, LINKS.bonds)).bonds.find((bond) => bond.name === "bond9");
+  await answered(page, LINKS.bondAdd, { name: "bond9", ports: spare.name });
   ensure((await bondNow())?.ports[0]?.name === spare.name, `bond9 is not of ${spare.name}`);
-  await answered(page, "/api/1/network/bonds/bond9/set", { name: "bond9", mode: "802.3ad" });
+  await answered(page, LINKS.bondSet, { name: "bond9", mode: "802.3ad" }, "bond9");
   ensure((await bondNow()).mode === "802.3ad", "bond9 is not in the mode it was given");
-  await answered(page, "/api/1/network/vlans", { parent: "bond9", number: 30 });
+  await answered(page, LINKS.vlanAdd, { parent: "bond9", number: 30 });
   ensure((await bondNow()).vlans.includes("bond9.30"), "bond9 has no VLAN 30");
-  await answered(page, "/api/1/network/vlans/bond9.30/remove", { name: "bond9.30" });
+  await answered(page, LINKS.vlanRemove, { name: "bond9.30" }, "bond9.30");
   ensure((await bondNow()).vlans.length === 0, "VLAN 30 of bond9 is still there");
-  await answered(page, "/api/1/network/bonds/bond9/remove", { name: "bond9" });
+  await answered(page, LINKS.bondRemove, { name: "bond9" }, "bond9");
   ensure((await bondNow()) === undefined, "bond9 is still there");
 }
 
