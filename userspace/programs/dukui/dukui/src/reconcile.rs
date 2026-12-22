@@ -29,7 +29,7 @@ use std::rc::Rc;
 use dukui_render::geometry::{self, Rect};
 
 use crate::deferred::is_deferred;
-use crate::element::{Act, Kind, Node};
+use crate::element::{Act, Kind, MadeAt, Node};
 use crate::ids::InstanceId;
 use crate::key::ElementKey;
 use crate::log;
@@ -58,6 +58,8 @@ pub(crate) struct Retained {
     pub(crate) stash: Vec<Stashed>,
     /// The modifiers of the element it last showed.
     pub(crate) modifiers: Rc<Modifiers>,
+    /// Where the app's code made that element.
+    pub(crate) made: MadeAt,
     /// The commands the element it last showed offers, which the screen
     /// reader runs by name.
     pub(crate) offers: Vec<Act>,
@@ -101,6 +103,7 @@ impl Retained {
             children: Vec::new(),
             stash: Vec::new(),
             modifiers: Rc::default(),
+            made: node.made,
             offers: Vec::new(),
             sends: None,
             access_id: None,
@@ -187,6 +190,14 @@ enum Identity {
     Empty,
     Widget(TypeId),
     Part(InstanceId),
+}
+
+impl Retained {
+    /// Whether it stands for nothing: `Element::empty()`, or the `None` of
+    /// an optional element, that says no size or padding of its own.
+    pub(crate) fn is_nothing(&self) -> bool {
+        self.identity == Identity::Empty && *self.modifiers == Modifiers::default()
+    }
 }
 
 fn identity(node: &Node) -> Identity {

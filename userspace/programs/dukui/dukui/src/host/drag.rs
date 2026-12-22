@@ -51,6 +51,7 @@ use crate::drag::{
 };
 use crate::element::{Act, Element, Node};
 use crate::ids::{Address, InstanceId};
+use crate::inspector::record::Via;
 use crate::layout::{Point, Size};
 use crate::pool::{self, BlockingKind};
 use crate::widget::Event;
@@ -279,7 +280,6 @@ fn spring_nanos() -> u64 {
 
 /// Adds the path of each element with `.drag` in `node`, at `path`, and
 /// in what it holds, to `into`.
-#[cfg(feature = "testing")]
 fn drag_sources(node: &Node, path: &mut Vec<usize>, into: &mut Vec<Vec<usize>>) {
     if node.modifiers.drag.as_ref().is_some_and(|dragging| dragging.source.is_some()) {
         into.push(path.clone());
@@ -315,7 +315,6 @@ impl WindowHost {
     /// Move To command is reached by keyboard, in the view, a menu or a
     /// shortcut: every drag has such a twin (section 16.4), which the
     /// accessibility check asks for.
-    #[cfg(feature = "testing")]
     pub(crate) fn drags_without_twin<P: Platform>(&mut self, app: &mut Common<P>) -> Vec<String> {
         use super::keys::Reached;
         use crate::{Commands, Standard};
@@ -810,6 +809,7 @@ impl WindowHost {
         (wanted, made, landed): (Vec<DataKind>, Option<ClipboardData>, Landed),
         name: Option<String>,
     ) {
+        app.runtime.arrives_by(Via::Drop);
         let operation = landed.operation;
         let count = data.how_many();
         let done = data.take_done_alone();

@@ -201,6 +201,37 @@ fn a_motion_is_drawn_by_the_render_thread_alone_at_each_refresh_until_it_settles
 }
 
 #[test]
+fn motions_show_at_most_the_rate_they_are_given_but_a_scroll_keeps_the_display_s() {
+    let gaps = |most: Option<u32>, scroll: bool| {
+        let mut rig = Rig::new();
+        rig.window.set_rate(most);
+        let mut frame = based((320, 200));
+        let scrolling = scroll.then_some(Scrolling { length: 4_000, recorded: 0..4_000 });
+        let size = (40, if scroll { 4_000 } else { 30 });
+        let layer = Spec { scrolling, ..spec((40, 30), striped(size)) };
+        frame.changes.push(Change::Set { layer: CARD, spec: layer, changed: None });
+        frame.changes.push(Change::Animate {
+            layer: CARD,
+            property: if scroll { Property::Scroll } else { Property::X },
+            motion: Motion::Medium,
+            target: 200.0,
+            velocity: None,
+        });
+        rig.window.frame(frame);
+        for step in 0..30 {
+            rig.step(step * REFRESH);
+        }
+        let shown: Vec<u64> = rig.records().iter().filter_map(|record| record.presented).collect();
+        let gaps: Vec<u64> = shown.windows(2).map(|pair| (pair[1] - pair[0]) / REFRESH).collect();
+        assert!(gaps.len() >= 4, "the motion runs: {gaps:?}");
+        gaps
+    };
+    assert!(gaps(Some(60), false).iter().all(|gap| *gap == 1));
+    assert!(gaps(Some(30), false).iter().all(|gap| *gap == 2));
+    assert!(gaps(Some(30), true).iter().all(|gap| *gap == 1));
+}
+
+#[test]
 fn a_hidden_window_draws_nothing_and_after_30_seconds_keeps_only_its_shown_buffer() {
     let mut rig = Rig::new();
     rig.window.frame(based((320, 200)));

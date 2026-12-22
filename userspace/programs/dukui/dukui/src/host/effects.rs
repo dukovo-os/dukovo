@@ -24,6 +24,7 @@ use super::{Common, WindowHost};
 use crate::Priority;
 use crate::access::{Action, Politeness};
 use crate::clipboard::{self, ClipboardData, DataKind, PasteError, Reading};
+use crate::inspector::record::SystemValue;
 use crate::key::ElementKey;
 use crate::log;
 use crate::pool::{self, BlockingKind};
@@ -109,7 +110,7 @@ impl WindowHost {
                     }
                 }
                 Effect::Retry(source) => app.shared.pictures.retry(&source),
-                Effect::ViewDue => app.runtime.rebuild_every_view(),
+                Effect::ViewDue => app.runtime.rebuild_every_view(SystemValue::Room),
             }
         }
     }

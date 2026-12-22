@@ -46,7 +46,7 @@ use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
 use crate::controls;
 use crate::deferred::{Ask, DeferredKind, DeferredSource, SizeClass};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
 use crate::keep::{self, SplitPlace};
 use crate::key::ElementKey;
 use crate::text::Text;
@@ -107,13 +107,16 @@ struct PaneSpec {
 pub struct Pane<C> {
     content: Element<C>,
     spec: PaneSpec,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A pane of `content`.
+#[track_caller]
 pub fn pane<C>(content: impl IntoElement<C>) -> Pane<C> {
     let content = content.into_element();
     let spec = spec_of(&content);
-    Pane { content, spec }
+    Pane { content, spec, made: MadeAt::here() }
 }
 
 impl<C> Pane<C> {
@@ -145,8 +148,9 @@ impl<C> Pane<C> {
 
 impl<C> IntoElement<C> for Pane<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let mark = PaneMark { spec: self.spec };
-        Element::new(Kind::Widget(Rc::new(mark)), vec![self.content], false)
+        Element::new(Kind::Widget(Rc::new(mark)), vec![self.content], false).made(made)
     }
 }
 
@@ -180,6 +184,7 @@ fn spec_of<C>(content: &Element<C>) -> PaneSpec {
 
 /// The panes of `children` as a split of them: `split![a, b]`. Each child
 /// is a [`Pane`] or any element.
+#[track_caller]
 pub fn split<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Split<C> {
     let panes = children
         .into_iter()
@@ -198,7 +203,7 @@ pub fn split<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Spl
             }
         })
         .collect();
-    Split { panes, id: None, compact: None }
+    Split { panes, id: None, compact: None, made: MadeAt::here() }
 }
 
 /// What sends the command that shows a pane of a compact split.
@@ -210,6 +215,8 @@ pub struct Split<C> {
     id: Option<ElementKey>,
     /// The pane a compact room shows, and what sets it.
     compact: Option<(usize, SetsPane)>,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 impl<C> Split<C> {
@@ -243,6 +250,7 @@ impl<C: 'static> Split<C> {
 
 impl<C: 'static> IntoElement<C> for Split<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let specs: Rc<[PaneSpec]> = self.panes.iter().map(|(spec, _)| spec.clone()).collect();
         let instance = Instance {
             nest: Vec::new(),
@@ -261,7 +269,7 @@ impl<C: 'static> IntoElement<C> for Split<C> {
             children.push(Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false));
         }
         let kind = SplitKind { id: self.id.clone(), here };
-        let mut element = Element::new(Kind::Widget(Rc::new(kind)), children, false);
+        let mut element = Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made);
         if let Some(name) = self.id {
             let mut node = Node::clone(&element.node);
             node.name = Some(name);

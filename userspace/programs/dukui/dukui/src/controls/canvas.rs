@@ -65,7 +65,7 @@ use super::look::{Look, LookState};
 use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, Uses};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::log;
 use crate::render::Painter;
 use crate::widget::{
@@ -470,6 +470,8 @@ where
 /// A canvas, as `canvas(draw)` makes it.
 pub struct Canvas<C> {
     parts: Parts,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -490,6 +492,7 @@ struct Parts {
 /// A canvas that draws with `draw`, which gets the painter, with its
 /// origin at the canvas's top-left corner, and what it reads of the
 /// window.
+#[track_caller]
 pub fn canvas<C>(draw: impl Fn(&mut Painter<'_>, &CanvasCx<'_, '_>) + 'static) -> Canvas<C> {
     Canvas {
         parts: Parts {
@@ -504,6 +507,7 @@ pub fn canvas<C>(draw: impl Fn(&mut Painter<'_>, &CanvasCx<'_, '_>) + 'static) -
             nodes: None,
             redraw: None,
         },
+        made: MadeAt::here(),
         _commands: std::marker::PhantomData,
     }
 }
@@ -612,7 +616,8 @@ impl<C> Canvas<C> {
 
 impl<C> IntoElement<C> for Canvas<C> {
     fn into_element(self) -> Element<C> {
-        Element::new(Kind::Widget(Rc::new(self.parts)), Vec::new(), false)
+        let made = self.made;
+        Element::new(Kind::Widget(Rc::new(self.parts)), Vec::new(), false).made(made)
     }
 }
 

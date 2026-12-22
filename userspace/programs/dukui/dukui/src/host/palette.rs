@@ -34,6 +34,7 @@ use super::{Common, WindowHost};
 use crate::command::{AnyCommand, label_message};
 use crate::element::Node;
 use crate::i18n::Translations;
+use crate::inspector::record::Via;
 use crate::keymap;
 use crate::layout::{Point, Rect, Size};
 use crate::log;
@@ -459,7 +460,10 @@ impl WindowHost {
         // The view may have changed while the palette was open: the entry
         // runs as the view offers its command now, or not at all.
         match self.reached_again(app, &view, &reached) {
-            Some(now) => self.reach(app, &view, now),
+            Some(now) => {
+                app.runtime.arrives_by(Via::Palette);
+                self.reach(app, &view, now);
+            }
             None => log::debug(format_args!("{id} is no longer offered; it is not run")),
         }
     }

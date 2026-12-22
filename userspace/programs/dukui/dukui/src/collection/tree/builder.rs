@@ -12,7 +12,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
-use crate::element::{Element, IntoElement, Kind};
+use crate::element::{Element, IntoElement, Kind, MadeAt};
 use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
 use crate::style::Outline;
 use crate::{Commands, Component, Keys, Text, Uses};
@@ -34,6 +34,8 @@ use super::source::{ChildrenFn, Describing, Handoff, Kept, TreeSource, asked_bra
 pub struct Tree<T: Component, K> {
     source: TreeSource<T, T::Command, K>,
     scrolling: ScrollOptions,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A tree of the items `roots` gives, each item's children answered by
@@ -46,6 +48,7 @@ pub struct Tree<T: Component, K> {
 /// [`TreeChildren`](super::TreeChildren), or with a slice or a `Keys` of the
 /// children where it has them. `row` describes the item with that key; the
 /// tree draws its arrow and moves it in by its level.
+#[track_caller]
 pub fn tree<T, K, M, N, R, E>(roots: M, children: N, row: R) -> Tree<T, K>
 where
     T: Component,
@@ -104,7 +107,7 @@ where
         reorder: None,
         version: None,
     };
-    Tree { source, scrolling: ScrollOptions::default() }
+    Tree { source, scrolling: ScrollOptions::default(), made: MadeAt::here() }
 }
 
 /// `items`, as a function of every lifetime of the component's borrow.
@@ -334,10 +337,12 @@ where
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
+        let made = self.made;
         let drag = self.source.inner.drag.clone();
         let kind =
             ListKind { source: Rc::new(self.source), scrolling: self.scrolling, filled: None };
         let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            .made(made)
             .modified(|m| m.clip = Some(Outline::Rect));
         drag.apply(element)
     }

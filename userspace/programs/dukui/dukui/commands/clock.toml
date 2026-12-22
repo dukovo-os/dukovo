@@ -1,0 +1,18 @@
+format = 1
+prefix = "clock"
+
+[commands.show-calendar]
+flags = ["view"]
+description = "Shows this month's calendar under the clock, or hides it."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.show-day]
+flags = ["view"]
+description = "Moves the calendar to another day."
+args = [{ name = "value", type = "date" }]
+value = "value"
+
+[internal.tick]
+args = [{ name = "value", type = "date-time" }]
+value = "value"

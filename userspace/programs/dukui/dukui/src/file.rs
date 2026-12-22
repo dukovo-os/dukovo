@@ -31,6 +31,7 @@ mod path;
 pub(crate) mod tests;
 mod token;
 pub(crate) mod uri;
+pub(crate) mod watch;
 
 use std::fmt;
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -55,6 +56,7 @@ pub use listing::Files;
 pub use path::RelativePath;
 pub(crate) use path::is_name;
 pub use token::FileToken;
+pub use watch::FileChange;
 
 /// The most `read` takes into memory. A larger file is read in parts,
 /// through [`FileRef::open`].

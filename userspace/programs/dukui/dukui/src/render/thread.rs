@@ -23,6 +23,7 @@ use super::Report;
 use super::handover::{Frame, Handover, Note};
 use super::timeline::{Record, Timeline};
 use super::window::Window;
+use crate::inspector::Weights;
 
 /// Each window's timeline, which the render thread writes as it draws
 /// and the UI thread reads.
@@ -181,6 +182,22 @@ fn noted(
                 tell(Report::Failed(Some(id), error.to_string()));
             }
         }
+        Note::Rate(id, most) => {
+            open(windows, id);
+            if let Some(window) = windows.get_mut(&id) {
+                window.set_rate(most);
+            }
+        }
+        Note::Trim(level) => {
+            for window in windows.values_mut() {
+                window.trim(level, presenter);
+            }
+            renderer.trim();
+        }
+        Note::Weigh => tell(Report::Weighed(Weights {
+            glyphs: renderer.glyph_bytes(),
+            windows: windows.iter().map(|(id, window)| (*id, window.weigh(presenter))).collect(),
+        })),
         Note::AboutToShow(id) => {
             open(windows, id);
             let Some(window) = windows.get_mut(&id) else { return };

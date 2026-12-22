@@ -11,6 +11,7 @@
 //! that what it owns is dropped on the UI thread (`shared.rs`). When a task
 //! misbehaves, `tasks::Tasks` holds what the runtime knows of it.
 
+mod held;
 #[cfg(test)]
 mod run_tests;
 mod shared;
@@ -28,11 +29,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures_core::Stream;
 
 pub(crate) use shared::{Event, Inbox, TaskId, TaskShared, current_inbox, current_work};
+pub(crate) use tasks::TaskLook;
 
 use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::ids::Address;
 use crate::key::ElementKey;
+use crate::subscription::stream::Flow;
 use crate::{Commands, Text};
 
 /// How soon a task's work is wanted. Each priority runs on threads of its
@@ -293,6 +296,8 @@ pub(crate) type Begin = Box<dyn FnOnce(Progress) -> Work>;
 pub(crate) enum Make {
     Once(MakeOnce),
     Each(MakeEach),
+    /// The items are a subscription's stream's, for the runtime to take.
+    Flow,
     /// The one command was made.
     Made,
 }
@@ -410,6 +415,14 @@ impl TaskRecord {
             Box::new(make(unbox::<S::Item>(item).into())) as Box<dyn AnyCommand>
         }));
         TaskRecord::new(begin, make, false)
+    }
+}
+
+impl TaskRecord {
+    /// A task that runs a subscription's stream.
+    pub(crate) fn flow(flow: Flow) -> TaskRecord {
+        let begin: Begin = Box::new(move |_| Work::Stream(Box::pin(shared::Items(Box::pin(flow)))));
+        TaskRecord::new(begin, Make::Flow, false)
     }
 }
 

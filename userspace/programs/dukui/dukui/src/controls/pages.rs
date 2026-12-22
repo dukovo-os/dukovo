@@ -136,6 +136,7 @@ impl<C> Page<C> {
 ///
 /// An empty path, as an app's may be before its data loads, shows
 /// nothing.
+#[track_caller]
 pub fn pages<C, G, T, P>(
     path: &[P],
     make: impl Fn(Vec<P>) -> G + 'static,
@@ -309,6 +310,7 @@ impl Node {
     }
 }
 
+#[track_caller]
 fn nav_button<C>(way: Way, act: Act, page: Option<Text>) -> Element<C> {
     Element::new(Kind::Widget(Rc::new(NavKind { way, act, page })), Vec::new(), false)
 }

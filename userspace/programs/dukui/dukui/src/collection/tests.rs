@@ -143,6 +143,9 @@ struct Options {
     unselectable: bool,
     /// Every tenth note's row is four lines tall.
     tall: bool,
+    /// The list has a context menu, asked for before its name and its ID,
+    /// and is in a column with a name.
+    menu: bool,
 }
 
 /// Notes numbered from 1, in a list; with sections, ten notes a section.
@@ -273,7 +276,11 @@ impl Component for Notes {
         if options.reports {
             notes = notes.on_visible(Note::Seen).on_near_end(Note::NearEnd);
         }
-        let listed = if options.sections {
+        let listed = if options.menu {
+            let menu = crate::context_menu![crate::menu::item(Note::SelectAll)];
+            let listed = notes.context_menu(menu).accessible_name(Text::verbatim("Notes"));
+            col![listed.id("notes")].accessible_name(Text::verbatim("Library"))
+        } else if options.sections {
             self.grouped(notes)
         } else {
             notes.accessible_name(Text::verbatim("Notes")).id("notes")
@@ -535,6 +542,16 @@ fn cx_reveal_scrolls_the_list_to_the_row_it_names() {
     app.run(Note::Reveal(5));
     app.expect(Role::ListItem, "Note 5");
     app.expect_none(Role::ListItem, "Note 700");
+}
+
+#[test]
+fn a_list_behind_a_context_menu_has_the_name_and_the_id_the_view_gives_after_it() {
+    let mut app = showing(1_000, Options { menu: true, ..Options::default() });
+    app.expect(Role::List, "Notes");
+    app.expect(Role::Group, "Library");
+    app.check_accessibility();
+    app.run(Note::Reveal(700));
+    app.expect(Role::ListItem, "Note 700");
 }
 
 #[test]
@@ -1219,4 +1236,38 @@ fn a_million_items_changed_under_a_selection_cost_work_for_the_change_alone() {
     // the same items shares that, and copies none of it.
     let [hashes, comparisons, clones] = work(&mut app, Many::Touch);
     assert!(hashes + comparisons + clones < 2_000, "{hashes} {comparisons} {clones}");
+}
+
+/// A list whose items a command takes away.
+struct Emptied {
+    items: Vec<u32>,
+}
+
+impl Component for Emptied {
+    type Command = Many;
+
+    fn view(&self) -> Element<Many> {
+        list(
+            |emptied: &Emptied| Keys::from(emptied.items.clone()),
+            |_: &Emptied, item: &u32| text(format!("Item {item}")),
+        )
+        .empty(text(Text::verbatim("Nothing here")))
+        .accessible_name(Text::verbatim("Items"))
+    }
+
+    fn run(&mut self, _: Many, _: &mut Cx<Emptied>) {
+        self.items.clear();
+    }
+}
+
+#[test]
+fn what_an_empty_list_shows_is_keyed_as_its_rows_are() {
+    let mut app = TestApp::showing(Emptied { items: vec![1, 2] });
+    app.resize(400, 300);
+    app.expect(Role::ListItem, "Item 2");
+    let _ = crate::log::take();
+    app.run(Many::Touch);
+    app.expect(Role::Label, "Nothing here");
+    let said = crate::log::take();
+    assert!(!said.iter().any(|line| line.contains("have no keys")), "{said:?}");
 }

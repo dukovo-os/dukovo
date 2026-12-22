@@ -19,6 +19,11 @@ impl InstanceId {
     pub(crate) fn new() -> InstanceId {
         InstanceId(next())
     }
+
+    /// Its number, which no other component's or model's life has.
+    pub(crate) fn number(self) -> u64 {
+        self.0
+    }
 }
 
 /// A model's life.
@@ -28,6 +33,11 @@ pub(crate) struct ModelId(u64);
 impl ModelId {
     pub(crate) fn new() -> ModelId {
         ModelId(next())
+    }
+
+    /// Its number, which no other component's or model's life has.
+    pub(crate) fn number(self) -> u64 {
+        self.0
     }
 }
 

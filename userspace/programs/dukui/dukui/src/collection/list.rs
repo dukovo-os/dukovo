@@ -13,7 +13,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
 use crate::style::Outline;
 use crate::widget::{AnyWidget, BuildCx};
@@ -37,6 +37,8 @@ use super::widget::ListWidget;
 pub struct List<T: Component, I, K = I, S = ()> {
     source: Source<T, T::Command, I, K, S>,
     scrolling: ScrollOptions,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A list of the items `items` gives, each described by `row`: both are
@@ -45,6 +47,7 @@ pub struct List<T: Component, I, K = I, S = ()> {
 ///
 /// `items` returns a slice borrowed from the component or a [`Keys`];
 /// when it is the same `Keys` as last time, nothing changed.
+#[track_caller]
 pub fn list<T, I, M, R, E>(items: M, row: R) -> List<T, I>
 where
     T: Component,
@@ -72,7 +75,7 @@ where
         edit_row: None,
         drag: Dragger::default(),
     };
-    List { source, scrolling: ScrollOptions::default() }
+    List { source, scrolling: ScrollOptions::default(), made: MadeAt::here() }
 }
 
 /// `items`, as a function of every lifetime of the component's borrow.
@@ -137,7 +140,7 @@ where
             edit_row: None,
             drag: Dragger::default(),
         };
-        List { source, scrolling: self.scrolling }
+        List { source, scrolling: self.scrolling, made: self.made }
     }
 
     /// Tells the app of a bug when `option`, one that folds sections, comes
@@ -279,7 +282,10 @@ where
     /// What shows while there are no items.
     #[must_use]
     pub fn empty(mut self, element: impl IntoElement<T::Command>) -> Self {
-        self.source.empty = Some(element.into_element());
+        // Keyed, as the rows are that it takes the place of.
+        let element = element.into_element();
+        let keyed = element.node.key.is_some();
+        self.source.empty = Some(if keyed { element } else { element.key("empty") });
         self
     }
 
@@ -350,7 +356,7 @@ where
             edit_row: self.source.edit_row,
             drag: self.source.drag,
         };
-        List { source, scrolling: self.scrolling }
+        List { source, scrolling: self.scrolling, made: self.made }
     }
 
     /// Lets the person fold a section by its header, with the arrow keys
@@ -514,10 +520,12 @@ where
     S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
+        let made = self.made;
         let drag = self.source.drag.clone();
         let kind =
             ListKind { source: Rc::new(self.source), scrolling: self.scrolling, filled: None };
         let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            .made(made)
             .modified(|m| m.clip = Some(Outline::Rect));
         drag.apply(element)
     }

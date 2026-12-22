@@ -43,7 +43,7 @@ use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
 use crate::controls::look::{Shown, control_height, same_act};
 use crate::document::{Edit, EditKind, TextDocument};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, RunMark};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, RunMark};
 use crate::keep::Kept;
 use crate::log;
 use crate::render::Painter;
@@ -74,6 +74,8 @@ pub struct Editor<C, G> {
     command: G,
     name: Option<Text>,
     read_only: bool,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -87,6 +89,7 @@ pub struct Editor<C, G> {
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, and when the view shows the editor without
 /// [`accessible_name`](Editor::accessible_name), naming the command.
+#[track_caller]
 pub fn text_editor<C, G>(document: &TextDocument, make: impl Fn(Edit) -> G) -> Editor<C, G>
 where
     G: Commands + SetsValue<Edit>,
@@ -103,6 +106,7 @@ where
         command,
         name: None,
         read_only: false,
+        made: MadeAt::here(),
         _commands: std::marker::PhantomData,
     }
 }
@@ -127,6 +131,7 @@ impl<C, G: Commands> Editor<C, G> {
 
 impl<C: Uses<G>, G: Commands + SetsValue<Edit>> IntoElement<C> for Editor<C, G> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         debug_assert!(
             self.name.is_some(),
             "the editor for {:?} has no accessible name: its command is internal and has no \
@@ -144,7 +149,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<Edit>> IntoElement<C> for Editor<C, G> 
             name: self.name,
             read_only: self.read_only,
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 
@@ -344,6 +349,13 @@ fn changes_of(edit: &Edit) -> Changes {
 }
 
 impl AnyWidget for EditorWidget {
+    fn inspect(&self) -> Vec<(&'static str, String)> {
+        let mut told = self.input.place().inspect();
+        told.push(("lines", self.work.lines().len().to_string()));
+        told.push(("undo steps", self.undoable.len().to_string()));
+        told
+    }
+
     fn kept(&self) -> Option<Kept> {
         Some(Kept { text: Some(self.input.place()), ..Kept::default() })
     }

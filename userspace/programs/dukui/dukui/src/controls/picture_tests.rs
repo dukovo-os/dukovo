@@ -443,6 +443,23 @@ fn an_animated_picture_plays_and_is_drawn_again_only_when_its_frame_is_due() {
 }
 
 #[test]
+fn an_animated_picture_shows_fewer_frames_while_the_machine_saves_power() {
+    let (_bundle, mut window) = animated("spares", false, true);
+    let pictures = Rc::clone(&window.env().pictures);
+    paint_at(&mut window, 0);
+    let at = Duration::from_millis;
+    assert_eq!(pictures.frames_due(at(100)).len(), 1);
+    crate::power::hold(crate::Power::default().powered(false, true));
+    paint_at(&mut window, 100);
+    // As if its next frame came 10 ms later.
+    pictures.hurry(at(110));
+    assert!(pictures.frames_due(at(110)).is_empty(), "30 a second at most");
+    let next = pictures.next_frame_in().expect("it goes on");
+    assert!((at(22)..=at(34)).contains(&next), "{next:?}");
+    assert_eq!(pictures.frames_due(at(134)).len(), 1);
+}
+
+#[test]
 fn an_animation_that_is_not_drawn_again_stops_asking_for_frames() {
     let (_bundle, mut window) = animated("unseen", false, true);
     let pictures = Rc::clone(&window.env().pictures);

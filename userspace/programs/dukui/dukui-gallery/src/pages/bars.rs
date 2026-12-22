@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The Bars page.
+
+use dukui::menu;
+use dukui::prelude::*;
+
+use super::{beside, shown};
+
+#[derive(Default)]
+pub struct Bars {
+    popover: bool,
+    asking: bool,
+    deleted: u32,
+}
+
+#[derive(Commands)]
+pub enum BarsCommand {
+    /// Opens or closes the popover.
+    Popover(bool),
+    /// Adds one to the count, from the command bar.
+    #[command(icon = "folder-new")]
+    Add,
+    /// Shows an unavailable entry of the command bar.
+    #[command(icon = "edit-delete")]
+    Empty,
+    /// Sets the count to none, from the info bar.
+    #[command(icon = "drive-harddisk")]
+    Free,
+    /// Opens the dialog that asks before deleting.
+    #[command(icon = "edit-delete")]
+    Ask,
+    /// Closes the dialog.
+    #[command(internal)]
+    Cancel,
+    /// Counts one deletion.
+    Delete,
+    /// Shows an unavailable command.
+    Locked,
+    /// Shows an unavailable popover.
+    LockedPopover(bool),
+    /// Shows a note at the window's foot.
+    Copy,
+    /// Deletes a note and offers to undo it.
+    Discard,
+    /// Brings the discarded note back.
+    #[command(internal)]
+    Restore,
+}
+
+impl Component for Bars {
+    type Command = BarsCommand;
+
+    fn view(&self) -> Element<BarsCommand> {
+        let dialog = self.asking.then(|| {
+            task_dialog(t!("bars-question"))
+                .button(BarsCommand::Delete)
+                .on_cancel(BarsCommand::Cancel)
+        });
+        col![
+            menu_bar![menu![
+                t!("bars-file"),
+                menu::item(BarsCommand::Add),
+                menu::item(BarsCommand::Ask),
+                menu::item(BarsCommand::Locked)
+            ]],
+            text(t!("caption-menu-bar")).caption(),
+            shown(
+                t!("caption-command"),
+                command_bar![menu::item(BarsCommand::Add), menu::item(BarsCommand::Empty)]
+            ),
+            shown(
+                t!("caption-info"),
+                col![
+                    info_bar(InfoKind::Warning, t!("bars-info")).command(BarsCommand::Free),
+                    info_bar(InfoKind::Warning, t!("bars-info")).command(BarsCommand::Locked),
+                ]
+            ),
+            shown(
+                t!("caption-status-bar"),
+                status_bar![text(t!("bars-deleted", count = self.deleted))]
+            ),
+            beside(
+                t!("caption-popover"),
+                popover_button(self.popover, BarsCommand::Popover, || text(t!("bars-tip"))
+                    .into_element())
+                .content(text(t!("bars-details"))),
+                popover_button(false, BarsCommand::LockedPopover, || text(t!("bars-tip"))
+                    .into_element())
+                .content(text(t!("bars-details"))),
+            ),
+            beside(t!("caption-dialog"), button(BarsCommand::Ask), button(BarsCommand::Locked)),
+            beside(t!("caption-toast"), button(BarsCommand::Copy), button(BarsCommand::Locked)),
+            beside(t!("caption-undo"), button(BarsCommand::Discard), button(BarsCommand::Locked)),
+        ]
+        .dialog(dialog)
+    }
+
+    fn run(&mut self, command: BarsCommand, cx: &mut Cx<Bars>) {
+        match command {
+            BarsCommand::Popover(open) => self.popover = open,
+            BarsCommand::Ask => self.asking = true,
+            BarsCommand::Cancel => self.asking = false,
+            BarsCommand::Delete => {
+                self.asking = false;
+                self.deleted += 1;
+            }
+            BarsCommand::Add => self.deleted += 1,
+            BarsCommand::Free => self.deleted = 0,
+            BarsCommand::Copy => _ = cx.show_note(t!("bars-copied")),
+            BarsCommand::Discard => {
+                self.deleted += 1;
+                cx.undo(BarsCommand::Restore);
+                cx.offer_undo(t!("bars-discarded"));
+            }
+            BarsCommand::Restore => {
+                self.deleted = self.deleted.saturating_sub(1);
+                cx.undo(BarsCommand::Discard);
+            }
+            BarsCommand::Locked | BarsCommand::LockedPopover(_) | BarsCommand::Empty => {}
+        }
+    }
+
+    fn command_state(&self, command: &BarsCommand) -> CommandState {
+        match command {
+            BarsCommand::Locked | BarsCommand::LockedPopover(_) | BarsCommand::Empty => {
+                CommandState::unavailable(t!("unavailable-reason"))
+            }
+            _ => CommandState::available(),
+        }
+    }
+}

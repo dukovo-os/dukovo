@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use crate::IntoElement;
 use crate::access;
-use crate::element::{Element, ElementKind, Kind};
+use crate::element::{Element, ElementKind, Kind, MadeAt};
 use crate::layout::{Align, Point, Size, Space};
 use crate::render::Painter;
 use crate::widget::{
@@ -29,12 +29,15 @@ use crate::widget::{
 pub struct Grid<C> {
     columns: Vec<Length>,
     rows: Vec<Vec<Element<C>>>,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A grid whose columns are `columns` long: `grid([Fixed(120.0), Fill])`.
 /// Its children come with [`Grid::rows`].
+#[track_caller]
 pub fn grid<C>(columns: impl IntoIterator<Item = Length>) -> Grid<C> {
-    Grid { columns: columns.into_iter().collect(), rows: Vec::new() }
+    Grid { columns: columns.into_iter().collect(), rows: Vec::new(), made: MadeAt::here() }
 }
 
 impl<C> Grid<C> {
@@ -55,6 +58,7 @@ impl<C> Grid<C> {
 
 impl<C> IntoElement<C> for Grid<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let mut starts = Vec::with_capacity(self.rows.len());
         let mut children = Vec::new();
         for row in self.rows {
@@ -62,13 +66,14 @@ impl<C> IntoElement<C> for Grid<C> {
             children.extend(row);
         }
         let kind = GridKind::Columns { columns: self.columns, starts };
-        Element::new(Kind::Widget(Rc::new(kind)), children, false)
+        Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made)
     }
 }
 
 /// Tiles in as many columns of at least `min_cell_width` as fit, each a
 /// share of the row, starting a new row when one is full. Each child of an
 /// iterator needs a key, so its widget's state follows it.
+#[track_caller]
 pub fn grid_auto<C, E: IntoElement<C>>(
     min_cell_width: f64,
     items: impl IntoIterator<Item = E>,

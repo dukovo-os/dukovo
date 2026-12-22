@@ -23,9 +23,16 @@ pub(crate) fn lay_out(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
     let mut lines: Vec<(usize, usize, Size)> = Vec::new();
     let mut start = 0;
     let mut line = Size::default();
+    // Whether the line has a child yet that stands for something.
+    let mut begun = false;
     for (index, size) in sizes.iter().enumerate() {
-        let along = if index == start { size.width } else { line.width + gap + size.width };
-        if index > start && along > avail {
+        if cx.is_nothing(index) {
+            continue;
+        }
+        let along = if begun { line.width + gap + size.width } else { size.width };
+        let full = begun && along > avail;
+        begun = true;
+        if full {
             lines.push((start, index, line));
             start = index;
             line = *size;
@@ -47,7 +54,9 @@ pub(crate) fn lay_out(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         for (index, &size) in sizes.iter().enumerate().take(end).skip(first) {
             let align = cx.child(index).align_self.unwrap_or(align);
             cx.place(index, Point::new(along, down + align.offset(line.height, size.height)), size);
-            along += size.width + gap;
+            if !cx.is_nothing(index) {
+                along += size.width + gap;
+            }
         }
         down += line.height;
         widest = widest.max(line.width);

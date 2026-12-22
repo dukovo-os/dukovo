@@ -52,7 +52,7 @@ use std::os::fd::BorrowedFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use access::{PIECE_MOST, WHOLE_MOST};
+pub use access::{PIECE_MOST, WHOLE_MOST, as_read};
 pub use clipboard::{Clipboard, Content, Offer};
 pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
@@ -682,6 +682,18 @@ pub enum Event {
         /// The new version.
         version: String,
     },
+    /// What powers the machine and how much it is to use, when the app
+    /// starts and whenever either changes (`dukovo_power_v1`).
+    Power {
+        /// Whether the machine runs on its battery.
+        on_battery: bool,
+        /// Whether it is to use as little power as possible.
+        saving: bool,
+    },
+    /// The machine sleeps a moment from now, and the app with it.
+    Sleep,
+    /// The machine woke, or did not sleep after all.
+    Wake,
 }
 
 /// What a drop of the app's drag does.

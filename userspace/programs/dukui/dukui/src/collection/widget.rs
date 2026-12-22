@@ -893,6 +893,15 @@ pub(crate) enum EntryKey {
 }
 
 impl AnyWidget for ListWidget {
+    fn inspect(&self) -> Vec<(&'static str, String)> {
+        let mut told = vec![
+            ("scrolled", format!("{:.0} of {:.0}", self.offset, self.limit)),
+            ("rows", format!("{}, of which {} are built", self.entries.len(), self.shown.len())),
+        ];
+        told.extend(self.cursor.map(|entry| ("cursor", format!("{entry:?}"))));
+        told
+    }
+
     fn kept(&self) -> Option<Kept> {
         self.kept_row().map(|rows| Kept { rows: Some(rows), ..Kept::default() })
     }

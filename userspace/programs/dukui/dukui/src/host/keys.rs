@@ -51,6 +51,7 @@ use crate::document::EditKind;
 use crate::element::{Act, Kind, Node};
 use crate::holders::{Holders, component_in};
 use crate::ids::{Address, InstanceId};
+use crate::inspector::record::Via;
 use crate::key::ElementKey;
 use crate::keymap::{self, Keymap, Shortcut};
 use crate::runtime::{StepName, Undone};
@@ -202,6 +203,10 @@ impl WindowHost {
             return;
         }
         let escape = key.pressed && key.key == Key::Named(Named::Escape);
+        if escape && self.picks_none() {
+            self.keys.taken.push(code);
+            return;
+        }
         // An Escape that hid a tooltip did what the person saw it do.
         if escape && self.tip_escaped(app) {
             self.keys.taken.push(code);
@@ -272,7 +277,8 @@ impl WindowHost {
         let taken = (types_first && self.typed(app, key))
             || self.shortcut(app, key)
             || (!types_first && self.typed(app, key))
-            || self.access_key(app, key);
+            || self.access_key(app, key)
+            || self.inspector_key(app, key);
         if !taken {
             self.window_key(app, key);
         }
@@ -405,6 +411,7 @@ impl WindowHost {
         }) else {
             return false;
         };
+        app.runtime.arrives_by(Via::Shortcut);
         self.reach(app, &view, Reached::Act(path, act));
         true
     }
@@ -508,6 +515,7 @@ impl WindowHost {
             });
             return match nearest {
                 Some((Ok(()), reached)) => {
+                    app.runtime.arrives_by(Via::Shortcut);
                     self.reach(app, &view, reached);
                     true
                 }
@@ -527,6 +535,7 @@ impl WindowHost {
         if let Some(found) =
             reachable.into_iter().find(|found| found.keys.iter().any(|keys| finishes(keys)))
         {
+            app.runtime.arrives_by(Via::Shortcut);
             self.reach(app, &view, found.reached);
         }
         // A sequence the person began takes the key that follows, whether

@@ -32,7 +32,7 @@ use super::spec::{Ask, Check, Link, Spec};
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
-use crate::controls::look::{Shown, Touch, from_start, spoken_shortcut};
+use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, spoken_shortcut};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
 use crate::render::Painter;
@@ -46,6 +46,9 @@ use crate::window_tree::env::Direction;
 const PAD: f64 = 4.0;
 /// The room before a label for a check mark, a dot or an icon.
 const MARK: f64 = 24.0;
+
+/// How large an item's icon is drawn, in the room for its mark.
+const ICON: f64 = 16.0;
 /// The room at the end of an item for a submenu's arrow.
 const ARROW: f64 = 20.0;
 /// The room between a label and its shortcut.
@@ -278,32 +281,6 @@ impl AnyWidget for MenuWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::Menu);
-    }
-}
-
-/// Draws `command`'s icon at its own size in the middle of `place`,
-/// mirrored in a right-to-left window when it points; nothing when the
-/// command names none or the system's set lacks it.
-fn paint_icon(
-    cx: &PaintCx<'_>,
-    painter: &mut Painter<'_>,
-    command: &dyn AnyCommand,
-    place: Rect,
-    direction: Direction,
-) {
-    let Some(icon) = command.attributes().icon.and_then(|name| cx.walk.env.icons.get(name)) else {
-        return;
-    };
-    let side = f64::from(icon.size());
-    let center = place.center();
-    let at = Rect::new(
-        Point::new((center.x - side / 2.0).round(), (center.y - side / 2.0).round()),
-        Size::new(side, side),
-    );
-    if direction == Direction::RightToLeft && icon.mirrors() {
-        painter.icon_mirrored(icon, at);
-    } else {
-        painter.icon(icon, at);
     }
 }
 
@@ -542,10 +519,14 @@ impl AnyWidget for ItemWidget {
             // An item that is not a choice shows its command's icon in the
             // place a mark would have.
             Spec::Command { check: Check::None, act, .. } => {
-                paint_icon(cx, painter, &*act.command, slot, direction);
+                if let Some(icon) = act.command.attributes().icon {
+                    paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
+                }
             }
             Spec::Standard { standard, .. } => {
-                paint_icon(cx, painter, standard, slot, direction);
+                if let Some(icon) = standard.attributes().icon {
+                    paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
+                }
             }
             _ => {}
         }

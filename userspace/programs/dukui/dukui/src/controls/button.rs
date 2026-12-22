@@ -27,11 +27,12 @@ use dukui_tokens::Token;
 
 use super::badge;
 use super::look::{
-    Face, Shown, Touch, button_face, control_height, from_start, same_act, spoken_shortcut,
+    Face, Shown, Touch, button_face, control_height, from_start, in_the_middle, paint_icon,
+    same_act, spoken_shortcut,
 };
 use crate::access::{self, Action, Role};
-use crate::command::{AnyCommand, Commands, Uses, label_message};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::command::{Commands, Uses};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
 use crate::log;
 use crate::render::Painter;
 use crate::text::Text;
@@ -39,7 +40,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
     UpdateCx,
 };
-use crate::window_tree::env::{Direction, Env};
+use crate::window_tree::env::Env;
 
 /// Room between a button's edge and its label.
 const PADDING: f64 = 10.0;
@@ -53,10 +54,13 @@ pub struct Button<C, G> {
     badge: Option<u32>,
     badge_label: Option<Text>,
     content: Option<Rc<Node>>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
 /// A button that sends `command` when it is pressed.
+#[track_caller]
 pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
     Button {
         command,
@@ -65,6 +69,7 @@ pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
         badge: None,
         badge_label: None,
         content: None,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
@@ -118,6 +123,7 @@ impl<C, G: Commands> Button<C, G> {
 
 impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let kind = ButtonKind {
             act: Act::new(Rc::new(self.command), C::route()),
             primary: self.primary,
@@ -126,7 +132,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
             badge_label: self.badge_label,
         };
         let children = self.content.into_iter().map(Element::from_rc).collect();
-        Element::new(Kind::Widget(Rc::new(kind)), children, false)
+        Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made)
     }
 }
 
@@ -166,6 +172,8 @@ struct ButtonWidget {
     text: Option<Arc<Laid>>,
     badge: Option<Arc<Laid>>,
     has_content: bool,
+    /// How large the icon of an icon-only button is drawn.
+    icon_side: f64,
 }
 
 impl ButtonWidget {
@@ -180,6 +188,7 @@ impl ButtonWidget {
             text: None,
             badge: None,
             has_content: false,
+            icon_side: 0.0,
         };
         widget.read(env);
         widget
@@ -239,6 +248,7 @@ impl AnyWidget for ButtonWidget {
         }
         if self.kind.icon_only {
             self.text = None;
+            self.icon_side = cx.icon_size();
             return room.fit(Size::new(height, height));
         }
         let available =
@@ -269,12 +279,16 @@ impl AnyWidget for ButtonWidget {
                 return;
             }
             if self.kind.icon_only {
-                paint_icon(cx, painter, &*self.kind.act.command, bounds);
+                if let Some(icon) = self.kind.act.command.attributes().icon {
+                    paint_icon(cx, painter, icon, in_the_middle(bounds, self.icon_side));
+                }
                 return;
             }
             let Some(laid) = &self.text else { return };
-            let mut start = PADDING;
             let width = laid.size().width;
+            let badge = self.badge.as_ref().map_or(0.0, |laid| badge::GAP + badge::width(laid));
+            // In the middle of a button that is wider than its words.
+            let mut start = ((bounds.width() - width - badge) / 2.0).round().max(PADDING);
             let direction = cx.direction();
             let x = from_start(bounds, direction, start, width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
@@ -308,7 +322,7 @@ impl AnyWidget for ButtonWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::Button);
-        node.set_name(label_message(&*self.kind.act.command));
+        node.name_by_command(&*self.kind.act.command);
         if let Some(keys) = &self.shortcut {
             node.set_shortcut(keys.clone());
         }
@@ -344,26 +358,5 @@ fn underline(
             Size::new(rect.width(), 1.0),
         );
         painter.fill(&line, cx.color(Token::Text));
-    }
-}
-
-/// Draws `command`'s icon at its own size in the middle of `bounds`,
-/// mirrored in a right-to-left window when it points; nothing when the
-/// command names none or the system's set lacks it.
-fn paint_icon(cx: &PaintCx<'_>, painter: &mut Painter<'_>, command: &dyn AnyCommand, bounds: Rect) {
-    let env = cx.walk.env;
-    let Some(icon) = command.attributes().icon.and_then(|name| env.icons.get(name)) else {
-        return;
-    };
-    let side = f64::from(icon.size());
-    let center = bounds.center();
-    let place = Rect::new(
-        Point::new((center.x - side / 2.0).round(), (center.y - side / 2.0).round()),
-        Size::new(side, side),
-    );
-    if cx.direction() == Direction::RightToLeft && icon.mirrors() {
-        painter.icon_mirrored(icon, place);
-    } else {
-        painter.icon(icon, place);
     }
 }

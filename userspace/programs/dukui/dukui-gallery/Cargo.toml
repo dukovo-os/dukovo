@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-gallery"
+description = "Every widget of DukUI, page by page, in its states"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The drawing page shows an app's own widget, the rating of DukUI's tests.
+dukui = { path = "../dukui", features = ["unstable-widget-api"] }
+
+[dev-dependencies]
+dukui = { path = "../dukui", features = ["testing"] }
+
+[lints]
+workspace = true

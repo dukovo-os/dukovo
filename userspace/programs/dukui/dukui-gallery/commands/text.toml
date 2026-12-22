@@ -1,0 +1,8 @@
+format = 1
+prefix = "text"
+
+[commands.follow]
+description = "Counts one following of the link."
+
+[commands.locked]
+description = "Shows an unavailable button."

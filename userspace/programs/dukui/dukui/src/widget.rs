@@ -191,6 +191,12 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
+    /// What it keeps that the inspector shows of it, each with its name:
+    /// how far it is scrolled, where its cursor is.
+    fn inspect(&self) -> Vec<(&'static str, String)> {
+        Vec::new()
+    }
+
     /// Draws itself in `cx.bounds()`, and its children with
     /// `cx.paint_children`.
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>);

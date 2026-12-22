@@ -68,6 +68,8 @@ impl Frames {
                     Report::Gone => Heard::Gone,
                     // A test's scroll layers record all their rows.
                     Report::Wants(..) => return,
+                    // Only the inspector asks.
+                    Report::Weighed(_) => return,
                 };
                 lock(&heard).push_back(said);
                 wake();

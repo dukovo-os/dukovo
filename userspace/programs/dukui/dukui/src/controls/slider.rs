@@ -43,7 +43,7 @@ use super::look::{Shown, control_height, four_stops, from_start, spoken_shortcut
 use crate::Text;
 use crate::access::{self, Action, Role};
 use crate::command::{Commands, SetsValue, Uses, label_message};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::log;
 use crate::render::{Paint, Painter};
 use crate::widget::{
@@ -208,6 +208,8 @@ pub struct Slider<C, G, V> {
     command: G,
     range: Option<(V, V)>,
     step: Option<V>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -220,6 +222,7 @@ pub struct Slider<C, G, V> {
 /// command's value field, naming the command; and, once it becomes an
 /// element, when it has no range (neither `.range(..)` nor the command's),
 /// a range that ends before it starts, or a step that is not a length.
+#[track_caller]
 pub fn slider<C, G, V>(value: V, make: impl Fn(V) -> G) -> Slider<C, G, V>
 where
     G: Commands + SetsValue<V>,
@@ -233,7 +236,7 @@ where
              command's value field: it must make the same command for either value"
         );
     }
-    Slider { value, command, range: None, step: None, _commands: PhantomData }
+    Slider { value, command, range: None, step: None, made: MadeAt::here(), _commands: PhantomData }
 }
 
 /// A value of the type other than `value`, for the check of `make`; none
@@ -312,6 +315,7 @@ impl<C, G: Commands, V: SliderValue> Slider<C, G, V> {
 
 impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue> IntoElement<C> for Slider<C, G, V> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let scale = self.spanned();
         let mut value = self.value.position();
@@ -336,7 +340,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue> IntoElement<C> for 
             normalize: |position| V::at_position(position).position(),
             spoken: V::spoken,
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 
@@ -655,7 +659,7 @@ impl AnyWidget for SliderWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         let (value, scale) = (self.kind.value, &self.kind.scale);
         node.set_role(Role::Slider);
-        node.set_name(label_message(&*self.kind.shown.command));
+        node.name_by_command(&*self.kind.shown.command);
         node.set_value(value, scale.low..=scale.high);
         node.set_value_text((self.kind.spoken)(value));
         if let Some(keys) = &self.shortcut {

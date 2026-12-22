@@ -21,7 +21,7 @@ use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{from_start, two_stops};
+use super::super::look::{at_start, from_start, paint_icon, two_stops};
 use crate::access::{self, Action, Role, State};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
@@ -31,7 +31,6 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
     UpdateCx,
 };
-use crate::window_tree::env::Direction;
 
 /// How many rows of the list show at once.
 pub(crate) const ROWS: usize = 8;
@@ -217,7 +216,9 @@ impl AnyWidget for RowWidget {
         if self.row.held {
             paint_tick(cx, painter, bounds, ink);
         }
-        self.paint_icon(cx, painter, bounds);
+        if let Some(icon) = &self.row.icon {
+            paint_icon(cx, painter, icon, at_start(bounds, cx.direction(), ICON_AT, ICON));
+        }
         let Some(laid) = &self.text else { return };
         let x = from_start(bounds, cx.direction(), MARK, laid.size().width);
         let top = bounds.top() + DOWN;
@@ -246,24 +247,6 @@ impl AnyWidget for RowWidget {
         }
         if self.row.held {
             node.set_state(State::Checked);
-        }
-    }
-}
-
-impl RowWidget {
-    /// Draws the row's icon in the room before its words. A name the set
-    /// lacks draws nothing: the suggestion's words still read.
-    fn paint_icon(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
-        let Some(icon) = self.row.icon.as_ref().and_then(|name| cx.walk.env.icons.get(name)) else {
-            return;
-        };
-        let left = from_start(bounds, cx.direction(), ICON_AT, ICON);
-        let top = bounds.top() + ((bounds.height() - ICON) / 2.0).round();
-        let place = Rect::new(Point::new(left, top), Size::new(ICON, ICON));
-        if cx.direction() == Direction::RightToLeft && icon.mirrors() {
-            painter.icon_mirrored(icon, place);
-        } else {
-            painter.icon(icon, place);
         }
     }
 }

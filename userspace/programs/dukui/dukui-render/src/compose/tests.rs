@@ -475,6 +475,29 @@ fn flat_frames_make_no_layer_and_the_layers_come_between_frames() {
 }
 
 #[test]
+fn a_shown_window_gives_back_the_layers_nobody_sees_and_draws_the_same_after() {
+    let mut composer = composer();
+    for layer in [CARD, MARK] {
+        set(&mut composer, layer, spec((100, 50), squares(Color::rgb8(9, 9, 9), (100, 50))));
+        // Turned, so that it has pixels of its own.
+        jump(&mut composer, layer, Property::Rotation, 0.3);
+    }
+    jump(&mut composer, MARK, Property::Y, 200.0);
+    let mut buffer = blank();
+    frame(&mut composer, 0, Mode::Layers, &mut buffer);
+    let first = buffer.clone();
+    assert_eq!(composer.made(), 2);
+    jump(&mut composer, MARK, Property::Opacity, 0.0);
+    frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
+    composer.trim_unseen();
+    assert_eq!(composer.made(), 1, "the one nobody sees");
+    jump(&mut composer, MARK, Property::Opacity, 1.0);
+    frame(&mut composer, 2 * FRAME, Mode::Layers, &mut buffer);
+    assert_eq!(composer.made(), 2);
+    assert!(buffer == first, "it shows as before");
+}
+
+#[test]
 fn a_turned_layer_has_pixels_of_its_own_even_in_a_flat_frame() {
     let mut composer = composer();
     set(&mut composer, CARD, spec((100, 50), squares(Color::rgb8(9, 9, 9), (100, 50))));

@@ -23,6 +23,7 @@ use super::keys::{Reachable, Reached};
 use super::{Common, WindowHost, surfaces};
 use crate::controls::menu::{Ask, Group, Need, Spec};
 use crate::element::Node;
+use crate::inspector::record::Via;
 use crate::standard::Standard;
 use crate::widget::{Event, PopupEvent};
 use crate::{CommandState, Text};
@@ -252,6 +253,7 @@ impl WindowHost {
         let reachable = self.reachable_from(app, &view, &focus);
         let found = reachable.into_iter().find(|found| reaches(&found.reached, standard));
         if let Some(found) = found {
+            app.runtime.arrives_by(Via::Menu);
             self.reach(app, &view, found.reached);
         }
     }

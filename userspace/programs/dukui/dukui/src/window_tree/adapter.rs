@@ -35,7 +35,7 @@ use dukui_text::edit::is_break;
 
 use super::access::{AccessNode, Numbers};
 use super::env::Env;
-use crate::access::{Action, Politeness, Role, State, TextRun};
+use crate::access::{Action, Politeness, Role, State, TextRun, joined};
 
 #[cfg(test)]
 mod tests;
@@ -336,16 +336,12 @@ impl Adapter {
         if let Some(description) = written.description() {
             kit.set_description(env.text(description));
         } else if !written.description_parts().is_empty() {
-            let parts: Vec<String> =
-                written.description_parts().iter().map(|part| env.text(part)).collect();
-            kit.set_description(parts.join(", "));
+            kit.set_description(joined(written.description_parts(), env));
         }
         if let Some(value) = written.value_text() {
             kit.set_value(env.text(value));
         } else if !written.value_parts().is_empty() {
-            let parts: Vec<String> =
-                written.value_parts().iter().map(|part| env.text(part)).collect();
-            kit.set_value(parts.join(", "));
+            kit.set_value(joined(written.value_parts(), env));
         }
         if let Some((value, range)) = written.value() {
             kit.set_numeric_value(value);

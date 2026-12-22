@@ -15,7 +15,8 @@ use crate::layout::Length;
 use crate::testing::TestApp;
 use crate::window_tree::env::Direction;
 use crate::{
-    Attributes, CommandArg, CommandState, Commands, Component, Cx, SetsValue, Text, row, text,
+    Attributes, CommandArg, CommandState, Commands, Component, Cx, Idiom, SetsValue, Text, row,
+    text,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
@@ -146,6 +147,14 @@ fn a_pane_of_pages_is_a_pane_holding_a_list() {
         app.expect(Role::ListItem, name);
     }
     app.expect(Role::Heading, "Devices");
+}
+
+#[test]
+fn a_row_is_as_high_as_its_icon_where_controls_are_large() {
+    let mut app = app_of(Kind::Pages, Spot::Network);
+    app.set_idiom(Idiom::Couch);
+    let mut top = |name| app.find(Role::ListItem, name).place().expect("a place")[1];
+    assert!(top("Sound") - top("Display") >= 24, "{} {}", top("Sound"), top("Display"));
 }
 
 #[test]

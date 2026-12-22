@@ -31,7 +31,7 @@ use super::look::from_start;
 use super::progress::paint_track;
 use crate::Text;
 use crate::access::{self, Role};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::format;
 use crate::log;
 use crate::render::Painter;
@@ -74,6 +74,8 @@ pub struct Meter {
     low: Option<f64>,
     high: Option<f64>,
     optimum: Option<f64>,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A value shown in `range`, a held bar with no direction: a value outside
@@ -83,6 +85,7 @@ pub struct Meter {
 ///
 /// In a debug build, when the range ends before it starts or is not finite.
 #[must_use]
+#[track_caller]
 pub fn meter(value: f64, range: RangeInclusive<f64>) -> Meter {
     let (from, to) = (*range.start(), *range.end());
     let (from, to) = if from.is_finite() && to.is_finite() && from <= to {
@@ -92,7 +95,7 @@ pub fn meter(value: f64, range: RangeInclusive<f64>) -> Meter {
         (0.0, 1.0)
     };
     let value = if value.is_nan() { from } else { value.clamp(from, to) };
-    Meter { value, from, to, low: None, high: None, optimum: None }
+    Meter { value, from, to, low: None, high: None, optimum: None, made: MadeAt::here() }
 }
 
 impl Meter {
@@ -190,7 +193,8 @@ impl Meter {
 
 impl<C> IntoElement<C> for Meter {
     fn into_element(self) -> Element<C> {
-        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false)
+        let made = self.made;
+        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false).made(made)
     }
 }
 

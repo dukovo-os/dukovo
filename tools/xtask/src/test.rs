@@ -650,6 +650,15 @@ const DUKUI_WIDGETS_FILES: u8 = 70;
 /// `dukui-reconnect` test ([`cases::dukui_reconnect::make_disk`]).
 const DUKUI_RECONNECT_FILES: u8 = 71;
 
+/// [`Disk::fat`] for the same programs with the script of the `dukui-time`
+/// test ([`cases::dukui_time::make_disk`]).
+const DUKUI_TIME_FILES: u8 = 72;
+
+/// [`Disk::fat`] for the window server, the driver and the gallery, with
+/// the script of the `dukui-gallery` test
+/// ([`cases::dukui_gallery::make_disk`]).
+const DUKUI_GALLERY_FILES: u8 = 73;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -6220,6 +6229,16 @@ fn make_disks(
         }
         if disk.fat == DUKUI_RECONNECT_FILES {
             cases::dukui_reconnect::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_GALLERY_FILES {
+            cases::dukui_gallery::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_TIME_FILES {
+            cases::dukui_time::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

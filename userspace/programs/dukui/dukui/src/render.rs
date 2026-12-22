@@ -25,6 +25,7 @@ pub(crate) use layers::{
     ElementLayer, Follower, Follows, Going, Layering, Lift, ScrollLayer, Scrolled,
 };
 pub(crate) use thread::RenderThread;
+pub(crate) use window::KEPT_HIDDEN;
 
 use dukui_platform::WindowId;
 use dukui_render::layer::{LayerId, Property};
@@ -45,6 +46,8 @@ pub(crate) enum Report {
     /// A hidden window's spare buffer was made at a hint and holds the
     /// shown frame (`true`), or went as its show did not come (`false`).
     Spare(WindowId, bool),
+    /// What the thread holds in memory, which `Note::Weigh` asked.
+    Weighed(crate::inspector::Weights),
     /// Drawing the window failed, and why; with no window, the render
     /// thread failed, and ended.
     Failed(Option<WindowId>, String),

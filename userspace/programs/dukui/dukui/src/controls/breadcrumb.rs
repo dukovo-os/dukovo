@@ -90,6 +90,7 @@ impl<T: Choices> Crumb for T {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn breadcrumb<C, G, P>(path: &[P], make: impl Fn(Vec<P>) -> G) -> Element<C>
 where
     C: Uses<G>,

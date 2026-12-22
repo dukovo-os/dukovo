@@ -1737,6 +1737,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "supplies",
  "sysapi",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
@@ -1753,6 +1754,13 @@ dependencies = [
  "sysapi",
  "wayland-client",
  "window-protocols",
+]
+
+[[package]]
+name = "dukui-gallery"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
 ]
 
 [[package]]
@@ -6897,6 +6905,7 @@ dependencies = [
  "libc",
  "radix-abi",
  "radix-hw",
+ "tokio",
 ]
 
 [[package]]

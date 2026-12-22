@@ -38,12 +38,13 @@ use dukui_tokens::Token;
 
 use super::customize::{self, MOST_ENTRIES, Mode, Row, Session};
 use crate::access::{self, Action, Role, State};
-use crate::command::{AnyCommand, label_message};
+use crate::command::label_message;
 use crate::controls::look::{
-    LookState, Shown, Touch, control_height, from_start, same_act, spoken_shortcut, two_stops,
+    LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act,
+    spoken_shortcut, two_stops,
 };
 use crate::controls::menu::{Check, Entry, MenuArg, MenuSource, Spec, flat_menu_button};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::log;
 use crate::render::Painter;
@@ -181,15 +182,24 @@ pub struct CommandBar<C> {
     given: Vec<Slot>,
     optional: Vec<Slot>,
     name: Option<Rc<str>>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
 /// The bar of the entries `fill` pushes, as `command_bar!` makes it.
 #[doc(hidden)]
+#[track_caller]
 pub fn command_bar_of<C>(fill: impl FnOnce(&mut Collector<C>)) -> CommandBar<C> {
     let mut entries = Collector { slots: Vec::new(), _commands: PhantomData };
     fill(&mut entries);
-    CommandBar { given: entries.slots, optional: Vec::new(), name: None, _commands: PhantomData }
+    CommandBar {
+        given: entries.slots,
+        optional: Vec::new(),
+        name: None,
+        made: MadeAt::here(),
+        _commands: PhantomData,
+    }
 }
 
 impl<C> CommandBar<C> {
@@ -260,6 +270,7 @@ fn keys_of(specs: &[Spec]) -> Vec<String> {
 
 impl<C> IntoElement<C> for CommandBar<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         if self.name.is_none() && !self.optional.is_empty() {
             log::bug(format_args!(
                 "a command bar has `.optional(..)` entries and no `.customizable(name)`: they \
@@ -313,7 +324,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
             name: self.name,
             overflow,
         };
-        let mut bar = Element::new(Kind::Widget(Rc::new(kind)), children, false);
+        let mut bar = Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made);
         Rc::make_mut(&mut bar.node).offers = acts;
         bar
     }
@@ -745,7 +756,10 @@ struct ItemWidget {
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
-    icon: Option<f64>,
+    /// The command's icon, if the set has it.
+    icon: Option<&'static str>,
+    /// How large the icon is drawn.
+    icon_side: f64,
 }
 
 impl ItemWidget {
@@ -759,6 +773,7 @@ impl ItemWidget {
             touch: Touch::default(),
             text: None,
             icon: None,
+            icon_side: 0.0,
         };
         widget.read(env);
         widget
@@ -773,11 +788,7 @@ impl ItemWidget {
         self.shortcut = spoken_shortcut(command);
         self.tooltip = env.command_attribute(command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
-        self.icon = command
-            .attributes()
-            .icon
-            .and_then(|name| env.icons.get(name))
-            .map(|icon| f64::from(icon.size()));
+        self.icon = command.attributes().icon.filter(|name| env.icons.get(name).is_some());
     }
 
     fn checked(&self) -> bool {
@@ -792,9 +803,10 @@ impl AnyWidget for ItemWidget {
         let (words, available, reason, checked) =
             (self.words.clone(), self.shown.available, self.shown.reason.clone(), self.checked());
         let acted = !same_act(&kind.act, &self.kind.act);
+        let icon = self.icon;
         self.kind = kind.clone();
         self.read(cx.env);
-        if words != self.words {
+        if words != self.words || icon != self.icon {
             cx.relayout();
             cx.accessibility_changed();
         } else if available != self.shown.available || checked != self.checked() {
@@ -807,7 +819,8 @@ impl AnyWidget for ItemWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = room.max.height.min(control_height(cx.inherited.tokens, cx.control_size()));
-        let icon = self.icon.map_or(0.0, |side| side + BEFORE_LABEL);
+        self.icon_side = cx.icon_size();
+        let icon = self.icon.map_or(0.0, |_| self.icon_side + BEFORE_LABEL);
         let available =
             room.max.width.is_finite().then(|| (room.max.width - 2.0 * ACROSS - icon).max(0.0));
         let laid = cx.line(&self.words, &TextStyle::body(), available);
@@ -829,9 +842,9 @@ impl AnyWidget for ItemWidget {
             cx.item(painter, state, bounds);
             let direction = cx.direction();
             let mut start = ACROSS;
-            if let Some(side) = self.icon {
-                paint_icon(cx, painter, &*self.kind.act.command, bounds, start, side);
-                start += side + BEFORE_LABEL;
+            if let Some(icon) = self.icon {
+                paint_icon(cx, painter, icon, at_start(bounds, direction, start, self.icon_side));
+                start += self.icon_side + BEFORE_LABEL;
             }
             let Some(laid) = &self.text else { return };
             let x = from_start(bounds, direction, start, laid.size().width);
@@ -875,30 +888,6 @@ impl AnyWidget for ItemWidget {
             Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
             _ => node.add_action(Action::Default),
         }
-    }
-}
-
-/// Draws `command`'s icon `start` from the start edge of `bounds`, in the
-/// middle of its height, mirrored in a right-to-left window when it
-/// points.
-fn paint_icon(
-    cx: &PaintCx<'_>,
-    painter: &mut Painter<'_>,
-    command: &dyn AnyCommand,
-    bounds: Rect,
-    start: f64,
-    side: f64,
-) {
-    let Some(icon) = command.attributes().icon.and_then(|name| cx.walk.env.icons.get(name)) else {
-        return;
-    };
-    let left = from_start(bounds, cx.direction(), start, side);
-    let top = (bounds.center().y - side / 2.0).round();
-    let place = Rect::new(Point::new(left, top), Size::new(side, side));
-    if cx.direction() == Direction::RightToLeft && icon.mirrors() {
-        painter.icon_mirrored(icon, place);
-    } else {
-        painter.icon(icon, place);
     }
 }
 

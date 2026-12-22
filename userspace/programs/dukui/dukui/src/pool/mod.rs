@@ -82,7 +82,7 @@ impl Class {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Class::Normal => "normal",
             Class::Utility => "utility",
@@ -205,6 +205,22 @@ impl Pools {
         keeper::start(orders, Arc::clone(&cpu));
         Pools { cpu, blocking, keeper }
     }
+}
+
+/// What a pool does now, as the inspector shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Load {
+    /// The threads alive in each of [`Class::ALL`].
+    pub(crate) threads: [usize; 3],
+    /// The jobs running, and those that wait for a thread or a cap.
+    pub(crate) running: usize,
+    pub(crate) queued: usize,
+}
+
+/// What each pool does now, by its name.
+pub(crate) fn loads() -> [(&'static str, Load); 2] {
+    let pools = pools();
+    [("cpu", pools.cpu.load()), ("blocking", pools.blocking.load())]
 }
 
 /// The CPU pool's size, which a parallel loop cuts its work for: the CPUs

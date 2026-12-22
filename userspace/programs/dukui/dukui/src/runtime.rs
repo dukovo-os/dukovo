@@ -32,6 +32,8 @@
 //! and delivered before it shows or before any command reaches it.
 
 mod chooser;
+mod flows;
+pub(crate) mod frames;
 
 pub(crate) use chooser::{Ask, Mode};
 
@@ -39,7 +41,7 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::app::Folders;
 use crate::bar::BarAsk;
@@ -59,19 +61,23 @@ use crate::feedback::Feedback;
 use crate::global_shortcuts::Shortcuts;
 use crate::holders::Holders;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
+use crate::inspector::record::{Because, Place, Recorder, SystemValue, Via};
 use crate::keep::{self, Here};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Edge;
 use crate::log;
 use crate::model::{AnyModel, Model, Shared};
+use crate::network::{self, Connectivity, Network};
 use crate::part::{OnCommand, PartNode, Reach};
 use crate::permission::{NoService, Permissions};
+use crate::power::{self, Power};
 use crate::reconcile::{Retained, reconcile};
 use crate::rng::Rng;
 use crate::stored::StoredFile;
 use crate::stored::encode::Tree;
 use crate::stored::store::{FileId, Notice, Store};
-use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity};
+use crate::subscription::{Change, Delivery, ErasedSubscription, SubscriptionIdentity, What};
+use crate::system_event::SystemEvent;
 use crate::task::tasks::{self, Asked, Outcome, Spawner, Tasks};
 use crate::task::{KeyMode, TaskId};
 #[cfg(feature = "testing")]
@@ -79,7 +85,9 @@ use crate::testing::OpenedLink;
 use crate::time;
 use crate::window::WindowCall;
 use crate::window_tree::window_mods::watches_window;
-use crate::{Attributes, CommandState, Component, DateTime, Origin, Priority, Text, Url};
+use crate::{
+    Attributes, CommandState, Component, DateTime, Origin, Priority, Text, TrimLevel, Url,
+};
 
 /// The UI thread's runtime: every component and model of a running app,
 /// and the commands on their way to them.
@@ -155,6 +163,14 @@ pub(crate) struct Runtime {
     feedback: Vec<Feedback>,
     clock: Box<dyn FnMut() -> DateTime>,
     now: DateTime,
+    /// The clock was set since the last batch.
+    clock_set: bool,
+    timers: timers::Timers,
+    /// The streams that subscriptions run.
+    flows: flows::Flows,
+    /// Who draws animations of their own.
+    frames: Vec<frames::Follower>,
+    listeners: subscriptions::Listeners,
     rng: Rng,
     tasks: Tasks,
     /// The undo step of the group running now, and the tasks its commands
@@ -185,6 +201,11 @@ pub(crate) struct Runtime {
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
     signing_in: Option<sign_in::SigningIn>,
+    /// What the app does, while an inspector is open.
+    recorder: Option<Box<Recorder>>,
+    /// How the command the host is about to send came, until the batch
+    /// that runs it.
+    arriving: Via,
     /// Every chain that ran a command, and every `start`'s, for a test.
     #[cfg(feature = "testing")]
     chains: Vec<Arc<Chain>>,
@@ -238,6 +259,8 @@ struct Instance {
     offers: Vec<Offer>,
     subscriptions: Vec<ErasedSubscription>,
     marks: Vec<Mark>,
+    /// Why its view is to be built again, while an inspector is open.
+    because: Vec<Because>,
 }
 
 impl Instance {
@@ -266,6 +289,7 @@ impl Instance {
             offers: Vec::new(),
             subscriptions: Vec::new(),
             marks: Vec::new(),
+            because: Vec::new(),
         }
     }
 }
@@ -341,6 +365,8 @@ pub(crate) struct Queued {
     /// On the first command of an undo or a redo: what its inverses
     /// record.
     replay: Option<Replay>,
+    /// How it came, for an inspector.
+    via: Via,
 }
 
 /// A step's inverses, each with where it goes.
@@ -460,6 +486,7 @@ impl Queued {
             inverse: false,
             edit_by: None,
             replay: None,
+            via: Via::App,
         }
     }
 }
@@ -470,7 +497,7 @@ struct Held {
     identity: SubscriptionIdentity,
     chain: Arc<Chain>,
     window: Option<InstanceId>,
-    delivery: Delivery,
+    change: Change,
     /// The undo step of the group that changed the model.
     step: StepId,
 }
@@ -558,6 +585,8 @@ impl Runtime {
         context::set_folders(folders.clone());
         time::settings::forget_batches();
         clipboard::hold(Vec::new());
+        power::hold(Power::default());
+        network::hold(Network::default());
         let mut clock = clock;
         let now = clock();
         let tasks = Tasks::new();
@@ -594,6 +623,11 @@ impl Runtime {
             feedback: Vec::new(),
             clock,
             now,
+            clock_set: false,
+            timers: timers::Timers::default(),
+            flows: flows::Flows::default(),
+            frames: Vec::new(),
+            listeners: subscriptions::Listeners::default(),
             rng,
             tasks,
             step: StepId::new(),
@@ -609,6 +643,8 @@ impl Runtime {
             links: Vec::new(),
             notifications: notifications::Notifications::default(),
             signing_in: None,
+            recorder: None,
+            arriving: Via::App,
             #[cfg(feature = "testing")]
             chains: Vec::new(),
             #[cfg(feature = "testing")]
@@ -629,19 +665,57 @@ impl Runtime {
         self.clipboard.person_input(at);
     }
 
-    /// The clipboard now holds the kinds `mimes`: every view is built
-    /// again, as one that reads `system::clipboard()` must be.
+    /// The clipboard now holds the kinds `mimes`, which what reads
+    /// `system::clipboard()` must see.
     pub(crate) fn clipboard_changed(&mut self, mimes: Vec<String>) {
         clipboard::hold(mimes);
-        self.rebuild_every_view();
+        self.system_changed(SystemValue::Clipboard);
     }
 
-    /// Every view is built again at the next frame, as a change of a system
-    /// value a view may have read requires.
-    pub(crate) fn rebuild_every_view(&mut self) {
+    /// Every view is built again at the next frame, as a change of `value`,
+    /// which a view may have read, requires.
+    pub(crate) fn rebuild_every_view(&mut self, value: SystemValue) {
         for instance in self.instances.values_mut() {
             instance.needs_view = true;
         }
+        self.recorded_change(value, None);
+    }
+
+    /// Has every model and component give memory back as `level` asks, and
+    /// every view built again, as one may have read what is gone. It is no
+    /// command: nothing is recorded, sent or saved.
+    pub(crate) fn trim(&mut self, level: TrimLevel) {
+        for model in self.models.values().filter_map(|entry| entry.model.upgrade()) {
+            model.trim(level);
+        }
+        let instances: Vec<InstanceId> = self.instances.keys().copied().collect();
+        for instance in instances {
+            reach(&mut self.roots, &self.instances, instance, |component| component.trim(level));
+        }
+        self.rebuild_every_view(SystemValue::Memory);
+    }
+
+    /// The machine's power is `power` now: views and subscriptions that
+    /// may have read it hear of a change, and background tasks go on at
+    /// the pace it gives.
+    pub(crate) fn power_changed(&mut self, power: Power) {
+        if power::hold(power) {
+            self.tasks.pace_background(power.background());
+            self.tell_of_system(SystemEvent::Power);
+            self.system_changed(SystemValue::Power);
+        }
+    }
+
+    /// The machine's network is `network` now: views and subscriptions that
+    /// read it are built again, and streams wait while there is none.
+    pub(crate) fn network_changed(&mut self, network: Network) {
+        let Some(before) = network::hold(network) else { return };
+        self.flows_online(network.connectivity() != Connectivity::Offline);
+        if network.online() && !before.online() {
+            self.flows_try_now();
+        }
+        self.tell_of_system(SystemEvent::Network);
+        self.system_changed(SystemValue::Network);
     }
 
     /// How long until the app's copy expires, if one will.
@@ -756,7 +830,7 @@ impl Runtime {
             rebuild |= context::set_stored_status(model, status);
         }
         if rebuild {
-            self.rebuild_every_view();
+            self.rebuild_every_view(SystemValue::Stored);
         }
     }
 
@@ -834,6 +908,7 @@ impl Runtime {
                 instance.needs_view = true;
             }
         }
+        self.recorded_change(SystemValue::SizeClass, Some(root));
     }
 
     /// The window whose root is `root` keeps its views' arrangement in
@@ -857,7 +932,9 @@ impl Runtime {
         if let Some(window) = self.roots.get_mut(&root) {
             window.hidden = hidden;
         }
-        if !hidden {
+        if hidden {
+            self.rest_frames(root);
+        } else {
             for held in self.held.remove(&root).unwrap_or_default().into_iter().rev() {
                 if let Some(item) = self.held_command(held) {
                     self.input.push_front(vec![item]);
@@ -867,9 +944,14 @@ impl Runtime {
     }
 
     /// Sends `command` to `to` in a new chain begun by `origin`.
-    pub(crate) fn send(&mut self, to: Address, command: Box<dyn AnyCommand>, origin: Origin) {
+    pub(crate) fn send(
+        &mut self,
+        to: Address,
+        command: Box<dyn AnyCommand>,
+        origin: Origin,
+    ) -> Arc<Chain> {
         let window = self.window_of(to);
-        self.queue_new_chain(to, command, origin, window);
+        self.queue_new_chain(to, command, origin, window)
     }
 
     /// The whole element tree of the window whose root is `root`, if one of
@@ -944,15 +1026,16 @@ impl Runtime {
         }
         let command = act.command.clone_command();
         let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
-        let queued = Queued { window: Some(root), edit_by, ..Queued::new(to, command, chain) };
+        let via = self.arrives_from(view, path);
+        let queued = Queued { window: Some(root), edit_by, via, ..Queued::new(to, command, chain) };
         self.input.push_back(vec![queued]);
     }
 
     /// What `command_state` answers now for `act`, held by the element at
     /// `path` of `view`, the window view of `root`: asked of where
-    /// [`Runtime::send_act`] would send it. A command nothing receives any
-    /// more, and an internal one, which `command_state` is never asked of,
-    /// can run.
+    /// [`Runtime::send_act`] would send it, unless a value it carries is out
+    /// of range. A command nothing receives any more, and an internal one,
+    /// which `command_state` is never asked of, can run.
     pub(crate) fn act_state(
         &mut self,
         root: InstanceId,
@@ -960,6 +1043,9 @@ impl Runtime {
         path: &[usize],
         act: &Act,
     ) -> CommandState {
+        if !act.command.in_range() {
+            return CommandState::unavailable(out_of_range());
+        }
         if act.command.attributes().internal {
             return CommandState::available();
         }
@@ -1063,9 +1149,12 @@ impl Runtime {
         command: Box<dyn AnyCommand>,
         origin: Origin,
         window: Option<InstanceId>,
-    ) {
+    ) -> Arc<Chain> {
         let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
-        self.input.push_back(vec![Queued { window, ..Queued::new(to, command, chain) }]);
+        let via = self.arriving;
+        let queued = Queued { window, via, ..Queued::new(to, command, Arc::clone(&chain)) };
+        self.input.push_back(vec![queued]);
+        chain
     }
 
     /// Goes on in `chain` with `command`, for `to`: the answer to what the
@@ -1086,7 +1175,8 @@ impl Runtime {
         asked: Arc<Chain>,
     ) {
         if asked.origin().is_person() {
-            return self.send(to, command, Origin::Person);
+            self.send(to, command, Origin::Person);
+            return;
         }
         let window = self.window_of(to);
         let queued = Queued { window, reports: true, ..Queued::new(to, command, asked) };
@@ -1457,6 +1547,7 @@ impl Runtime {
                 window: step.window,
                 undo: true,
                 inverse: true,
+                via: if redo { Via::Redo } else { Via::Undo },
                 ..Queued::new(to, command, Arc::clone(&chain))
             })
             .collect();
@@ -1495,21 +1586,30 @@ impl Runtime {
     /// Runs one batch. Returns whether it ran a command: one sent, or a
     /// task's result.
     pub(crate) fn run_batch(&mut self) -> bool {
-        self.now = (self.clock)();
-        if time::settings::begin_batch(self.now) {
-            self.rebuild_every_view();
+        self.arriving = Via::App;
+        if let Some(record) = &mut self.recorder {
+            record.batch_began();
         }
+        self.now = (self.clock)();
+        let began = time::settings::begin_batch(self.now);
+        self.take_time(began);
         self.clipboard.expire(self.now);
         self.show_due_notifications();
         self.recorded.clear();
         let mut arrived = Outcome::default();
         self.tasks.arrived(&mut arrived);
         self.deliver(arrived);
+        self.queue_subscriptions();
         let ran = !self.input.is_empty();
-        while let Some(group) = self.input.pop_front() {
-            self.run_group(group);
-        }
+        self.run_input();
         self.views();
+        for _ in 0..subscriptions::TICK_ROUNDS {
+            if !self.queue_first_ticks() {
+                break;
+            }
+            self.run_input();
+            self.views();
+        }
         self.check_parts_shown_once();
         self.apply_ui();
         // Step 5, the frame, is the window host's; step 6 runs here.
@@ -1517,9 +1617,16 @@ impl Runtime {
             self.input.push_back(vec![item]);
         }
         let mut started = Outcome::default();
-        self.tasks.start_spawned(&mut started);
+        self.tasks.start_spawned(self.now, &mut started);
         self.deliver(started);
         ran
+    }
+
+    /// Runs what waits in the input, each group an undo step of its own.
+    fn run_input(&mut self) {
+        while let Some(group) = self.input.pop_front() {
+            self.run_group(group);
+        }
     }
 
     /// Runs one group, a command and what follows in its step, and records
@@ -1585,8 +1692,12 @@ impl Runtime {
                 priority,
                 joins,
                 task,
+                via: Via::Task,
                 ..Queued::new(owner, command, chain)
             }]);
+        }
+        for (task, told) in outcome.flowed {
+            self.flowed(task, told);
         }
         for step in outcome.released {
             self.release_step(step);
@@ -1669,6 +1780,15 @@ impl Runtime {
         self.tasks.len() + self.store.left()
     }
 
+    /// Whether what tasks and senders handed back waits for a batch to
+    /// take it. A stream rests while it waits for the answer to what it
+    /// asked, and it asks before it rests: so an app has come to rest where
+    /// [`Runtime::tasks_left`] is none, and then this is false.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn has_arrivals(&self) -> bool {
+        self.tasks.inbox().has_events()
+    }
+
     /// Runs batches until nothing is left to run and every task has ended.
     ///
     /// # Panics
@@ -1679,10 +1799,15 @@ impl Runtime {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             self.run_until_idle();
-            if self.tasks.len() == 0 {
+            if self.tasks.len() == 0 && !self.has_arrivals() {
                 return;
             }
-            assert!(self.tasks.inbox().wait_until(deadline), "a task is still running after 10 s");
+            let now = std::time::Instant::now();
+            assert!(now < deadline, "a task is still running after 10 s");
+            // A stream that comes to rest hands nothing back, so it is
+            // looked for.
+            let look = now + std::time::Duration::from_millis(10);
+            self.tasks.inbox().wait_until(look.min(deadline));
         }
     }
 
@@ -1998,7 +2123,7 @@ impl Runtime {
         self.models.get(&id)?.model.upgrade()
     }
 
-    fn type_name(&self, to: Address) -> &'static str {
+    pub(crate) fn type_name(&self, to: Address) -> &'static str {
         match to {
             Address::Instance(instance) => {
                 self.instances.get(&instance).map_or("a component", |found| found.type_name)
@@ -2068,7 +2193,7 @@ impl Runtime {
             return;
         }
         if !item.command.in_range() {
-            self.refuse(item, Text::message("dukui-refused-out-of-range"), false, queue);
+            self.refuse(item, out_of_range(), false, queue);
             return;
         }
         if !attributes.internal {
@@ -2096,6 +2221,7 @@ impl Runtime {
     /// `stays` says, waits for it with those after it.
     fn refuse(&mut self, item: Queued, reason: Text, stays: bool, queue: &mut VecDeque<Queued>) {
         log::debug(format_args!("{} is refused: {reason:?}", item.command.id()));
+        self.record_refusal(&item, &reason);
         if item.inverse {
             if stays {
                 let refused = (item.to, item.command.clone_command());
@@ -2162,6 +2288,7 @@ impl Runtime {
             priority,
             reports,
             after_report,
+            via,
             ..
         } = item;
         let reported = reports || after_report;
@@ -2178,7 +2305,11 @@ impl Runtime {
         let work = WorkOf::command(id, &command.attributes());
         let label = command.message();
         self.making = chain.leaves(id, self.now);
+        let recording = self.record_began(to, &*command);
         let Some((core, reads)) = self.call_run(to, id, command, &chain, priority, reported) else {
+            if let Some(record) = &mut self.recorder {
+                record.passed();
+            }
             log::debug(format_args!(
                 "{id} is dropped: its part is no longer where its holder keeps it"
             ));
@@ -2239,6 +2370,10 @@ impl Runtime {
                 returns.name()
             ));
         }
+        let recorded = recording.map(|recording| {
+            let kept = if view || failed.is_some() { &[][..] } else { &inverses };
+            recording.ended(self.type_name(to), via, &chain, kept, failed.as_ref())
+        });
         match &failed {
             None if view && !inverses.is_empty() => log::debug(format_args!(
                 "{id} is a view command, which records no undo; its inverses are dropped"
@@ -2286,6 +2421,7 @@ impl Runtime {
             undo,
             after_report: reported,
             priority,
+            via: Via::Sent(id),
             ..Queued::new(to, command, Arc::clone(&chain))
         };
         for outgoing in outgoing {
@@ -2294,14 +2430,16 @@ impl Runtime {
         }
         for command in apart {
             let apart = chain.apart(command.id(), &command.attributes(), id, self.now);
-            self.later.push(Queued::new(to, command, Arc::new(apart)));
+            let via = Via::Sent(id);
+            self.later.push(Queued { via, ..Queued::new(to, command, Arc::new(apart)) });
         }
         if let Address::Model(model) = to {
             self.model_changed(model, &touched, touched_all, &chain, window, undo, queue);
         }
         if let Some((sender, then)) = then {
             let answer = answer(id, returns.map(Returns::name), then, reply, failed.clone());
-            queue.push_back(Queued { undo: false, reports: true, ..next(sender, answer) });
+            let via = Via::Answer(id);
+            queue.push_back(Queued { undo: false, reports: true, via, ..next(sender, answer) });
         }
         if let (Some(hear), Some(heard), None) = (on_command, heard, &failed)
             && let Some(answer) = hear(&*heard)
@@ -2312,6 +2450,9 @@ impl Runtime {
         }
         self.after_run(to, ui);
         self.making.clear();
+        if let (Some(record), Some(ran)) = (&mut self.recorder, recorded) {
+            record.ended(ran);
+        }
     }
 
     /// Calls `to`'s `run` with `command`, noting the models it reads; a
@@ -2617,15 +2758,18 @@ impl Runtime {
             .models
             .get_mut(&model)
             .map_or_else(Vec::new, |entry| std::mem::take(&mut entry.subscribers));
+        let because = self.because_of_model(model);
         for instance in self.instances.values_mut() {
             if instance.reads.contains(&model) {
                 instance.needs_view = true;
+                keep_reason(&mut instance.because, because);
             }
         }
+        let via = Via::Change(self.type_name(Address::Model(model)));
         for (subscriber, identity) in &subscribers {
             let (subscriber, identity) = (*subscriber, identity);
             let subscriber_window = self.window_of(subscriber);
-            let delivery = Delivery {
+            let change = Change {
                 all,
                 keys: if all { Vec::new() } else { touched.to_vec() },
                 own: window.is_some() && subscriber_window == window,
@@ -2640,16 +2784,18 @@ impl Runtime {
                             identity: identity.clone(),
                             chain: Arc::clone(chain),
                             window,
-                            delivery,
+                            change,
                             step: self.step,
                         },
                     );
                 }
                 _ => {
-                    if let Some(command) = self.make(subscriber, identity, &delivery) {
+                    if let Some(command) = self.make(subscriber, identity, Delivery::Change(change))
+                    {
                         queue.push_back(Queued {
                             window,
                             reports: true,
+                            via,
                             ..Queued::new(subscriber, command, Arc::clone(chain))
                         });
                     }
@@ -2659,23 +2805,6 @@ impl Runtime {
         if let Some(entry) = self.models.get_mut(&model) {
             entry.subscribers = subscribers;
         }
-    }
-
-    /// The command `subscriber`'s subscription `identity` makes for
-    /// `delivery`, with the subscription's latest `make`.
-    fn make(
-        &self,
-        subscriber: Address,
-        identity: &SubscriptionIdentity,
-        delivery: &Delivery,
-    ) -> Option<Box<dyn AnyCommand>> {
-        let subscriptions = match subscriber {
-            Address::Instance(instance) => &self.instances.get(&instance)?.subscriptions,
-            Address::Model(model) => &self.models.get(&model)?.subscriptions,
-        };
-        let subscription =
-            subscriptions.iter().find(|subscription| subscription.identity == *identity)?;
-        (subscription.make)(delivery)
     }
 
     /// Holds a change for a window nobody can see, merged with what it
@@ -2689,15 +2818,15 @@ impl Runtime {
                 && kept.identity == held.identity
                 && kept.chain.origin() == held.chain.origin()
                 && kept.chain.declares_as(&held.chain)
-                && kept.delivery.own == held.delivery.own
-                && kept.delivery.undo == held.delivery.undo
+                && kept.change.own == held.change.own
+                && kept.change.undo == held.change.undo
         });
         match same {
             Some(kept) => {
                 if !kept.chain.covers(&held.chain) {
                     kept.chain = Arc::new(kept.chain.joined(&held.chain));
                 }
-                kept.delivery.merge(held.delivery);
+                kept.change.merge(held.change);
                 kept.step = held.step;
             }
             None => list.push(held),
@@ -2705,11 +2834,18 @@ impl Runtime {
     }
 
     fn held_command(&self, held: Held) -> Option<Queued> {
-        let command = self.make(held.to, &held.identity, &held.delivery)?;
+        let command = self.make(held.to, &held.identity, Delivery::Change(held.change))?;
+        let via = match held.identity.what {
+            What::Changes(model) | What::ChangedKeys(model) => {
+                Via::Change(self.type_name(Address::Model(model)))
+            }
+            _ => Via::App,
+        };
         Some(Queued {
             window: held.window,
             reports: true,
             joins: Some(held.step),
+            via,
             ..Queued::new(held.to, command, held.chain)
         })
     }
@@ -2731,64 +2867,6 @@ impl Runtime {
             } else {
                 self.run_group(vec![item]);
             }
-        }
-    }
-
-    // Subscriptions.
-
-    /// Reads `owner`'s subscriptions again, starts the new ones and stops
-    /// those that are gone; one that stays keeps running with its new
-    /// `make`. One to a model the runtime does not know is not kept, so the
-    /// next read starts it if the model is there by then.
-    fn read_subscriptions(&mut self, owner: Address) {
-        let new = match owner {
-            Address::Instance(instance) => {
-                reach(&mut self.roots, &self.instances, instance, |component| {
-                    component.subscriptions()
-                })
-            }
-            Address::Model(model) => self.model(model).map(|model| model.subscriptions()),
-        };
-        let Some(mut new) = new else { return };
-        new.retain(|subscription| {
-            let known = self.models.contains_key(&subscription.identity.source);
-            if !known {
-                log::debug(format_args!(
-                    "{} follows a model that has ended",
-                    self.type_name(owner)
-                ));
-            }
-            known
-        });
-        let old = match owner {
-            Address::Instance(instance) => {
-                self.instances.get_mut(&instance).map(|found| &mut found.subscriptions)
-            }
-            Address::Model(model) => {
-                self.models.get_mut(&model).map(|entry| &mut entry.subscriptions)
-            }
-        };
-        let Some(old) = old else { return };
-        let old = std::mem::replace(old, new.clone());
-        for subscription in &new {
-            if !old.iter().any(|kept| kept.identity == subscription.identity)
-                && let Some(source) = self.models.get_mut(&subscription.identity.source)
-            {
-                source.subscribers.push((owner, subscription.identity.clone()));
-            }
-        }
-        for subscription in &old {
-            if !new.iter().any(|kept| kept.identity == subscription.identity) {
-                self.unsubscribe(owner, &subscription.identity);
-            }
-        }
-    }
-
-    fn unsubscribe(&mut self, owner: Address, identity: &SubscriptionIdentity) {
-        if let Some(source) = self.models.get_mut(&identity.source) {
-            source
-                .subscribers
-                .retain(|(subscriber, kept)| !(*subscriber == owner && kept == identity));
         }
     }
 
@@ -2887,7 +2965,7 @@ impl Runtime {
                     let (chain, work) = (Arc::clone(&chain), WorkOf::start());
                     let by = Spawner { owner: me, chain, work, priority, joins: None };
                     let id = self.tasks.add(by, task, &mut outcome);
-                    self.tasks.start_now(id, &mut outcome);
+                    self.tasks.start_now(id, self.now, &mut outcome);
                 }
                 Asked::Cancel(key, reason) => self.tasks.cancel_key(me, key, reason, &mut outcome),
             }
@@ -2905,6 +2983,7 @@ impl Runtime {
             .map(|outgoing| Queued {
                 window,
                 then: outgoing.then.map(|then| (me, then)),
+                via: Via::Start,
                 ..Queued::new(outgoing.to, outgoing.command, Arc::clone(&chain))
             })
             .collect();
@@ -2913,7 +2992,8 @@ impl Runtime {
         }
         for command in apart {
             let apart = chain.apart(command.id(), &command.attributes(), "start", self.now);
-            self.later.push(Queued::new(me, command, Arc::new(apart)));
+            let via = Via::Start;
+            self.later.push(Queued { via, ..Queued::new(me, command, Arc::new(apart)) });
         }
         if let Address::Instance(instance) = me {
             self.hold_ui(instance, ui);
@@ -3015,26 +3095,31 @@ impl Runtime {
     /// The rebuild rule after a command of `instance`: it, its holders up
     /// to the window, and every part inside it.
     fn ran(&mut self, instance: InstanceId) {
+        let ran = self.instances.get(&instance).map_or("", |found| found.type_name);
+        let because = |place| self.recorder.as_ref()?.because_ran(place);
+        let (here, inside, around) =
+            (because(Place::Here), because(Place::Inside(ran)), because(Place::Around(ran)));
         let mut at = Some(instance);
         while let Some(id) = at
             && let Some(found) = self.instances.get_mut(&id)
         {
             found.needs_view = true;
+            keep_reason(&mut found.because, if id == instance { here } else { inside });
             at = found.parent;
         }
         let parts =
             self.instances.get(&instance).map_or_else(Vec::new, |found| found.parts.clone());
-        self.view_inside(parts);
+        self.view_inside(parts, around);
     }
 
     /// `parts` need a view, and so does every part inside them, down the
-    /// parts each last view showed.
-    fn view_inside(&mut self, parts: Vec<InstanceId>) {
-        let mut inside = parts;
-        while let Some(id) = inside.pop() {
+    /// parts each last view showed, for the reason `because`.
+    fn view_inside(&mut self, mut parts: Vec<InstanceId>, because: Option<Because>) {
+        while let Some(id) = parts.pop() {
             if let Some(found) = self.instances.get_mut(&id) {
                 found.needs_view = true;
-                inside.extend(found.parts.iter().copied());
+                keep_reason(&mut found.because, because);
+                parts.extend(found.parts.iter().copied());
             }
         }
     }
@@ -3067,7 +3152,9 @@ impl Runtime {
     fn view(&mut self, id: InstanceId) {
         let Some(found) = self.instances.get_mut(&id) else { return };
         found.needs_view = false;
+        let because = std::mem::take(&mut found.because);
         let (type_name, depth, window) = (found.type_name, found.depth, found.window);
+        let began = self.recorder.is_some().then(Instant::now);
         if let Some(root) = self.roots.get(&window) {
             crate::system::enter_window(root.class.0, root.class.1);
             keep::enter(&root.here);
@@ -3080,6 +3167,9 @@ impl Runtime {
         let reads = context::stop_reads();
         let mut memos = context::set_memos(None).unwrap_or_default();
         memos.finish();
+        if let (Some(record), Some(began)) = (&mut self.recorder, began) {
+            record.viewed(window, type_name, because, began.elapsed());
+        }
         let Some(found) = self.instances.get_mut(&id) else { return };
         found.memos = memos;
         let Some(node) = node else { return };
@@ -3135,9 +3225,13 @@ impl Runtime {
             found.defers = walk.defers;
             found.offers = offers;
             // A part that did not show missed the rebuilds of its holder,
-            // which may have changed its fields.
-            let back = found.parts.iter().filter(|part| !before.contains(part)).copied().collect();
-            self.view_inside(back);
+            // which may have changed its fields. A new one has its first
+            // view ahead anyway.
+            let came_back =
+                |part: &&InstanceId| !before.contains(part) && !new_parts.contains(part);
+            let back = found.parts.iter().filter(came_back).copied().collect();
+            let because = self.recorder.as_ref().map(|_| Because::Back);
+            self.view_inside(back, because);
         }
         for part in new_parts {
             self.start_instance(part);
@@ -3370,13 +3464,20 @@ fn drop_unrun(item: Queued, queue: &mut VecDeque<Queued>) {
 /// Tells the sender of `item`, which did not run, why, if it asked to hear.
 fn tell_sender(item: Queued, reason: Text, queue: &mut VecDeque<Queued>) {
     if let Some((sender, then)) = item.then {
-        let answer = answer(item.command.id(), None, then, None, Some(reason));
+        let id = item.command.id();
+        let answer = answer(id, None, then, None, Some(reason));
         queue.push_back(Queued {
             window: item.window,
             reports: true,
+            via: Via::Answer(id),
             ..Queued::new(sender, answer, item.chain)
         });
     }
+}
+
+/// Why a command that carries a value out of range does not run.
+pub(crate) fn out_of_range() -> Text {
+    Text::message("dukui-refused-out-of-range")
 }
 
 /// The command that tells a `.then` how the command `id` ended.
@@ -3471,6 +3572,25 @@ impl Runtime {
         window.or_else(|| self.model_running(group))
     }
 
+    /// Reads `command`, given by its ID, as one of the group that has it,
+    /// and says where it goes: to the window's root component, or else to
+    /// the app's model of the group.
+    #[cfg(all(feature = "testing", any(test, feature = "unstable-dynamic")))]
+    pub(crate) fn read_command(
+        &mut self,
+        root: InstanceId,
+        command: &crate::dynamic::Command,
+    ) -> Option<(Address, crate::command::Read)> {
+        let of_window = reach(&mut self.roots, &self.instances, root, |component| {
+            component.read_command(command)
+        });
+        if let Some(read) = of_window.flatten() {
+            return Some((Address::Instance(root), read));
+        }
+        let mut models = self.app_models.iter();
+        models.find_map(|model| Some((Address::Model(model.id()), model.read_command(command)?)))
+    }
+
     /// Sends `to` the command that brings it what the app was opened with,
     /// as `by` asked: the person, or a client or a page in whose chain
     /// another app followed a link. For one of those the chain is the
@@ -3478,7 +3598,8 @@ impl Runtime {
     /// command (section 7.7): the app never takes it for the person's.
     pub(crate) fn send_opened(&mut self, to: Address, command: Box<dyn AnyCommand>, by: Origin) {
         if by.is_person() {
-            return self.send(to, command, by);
+            self.send(to, command, by);
+            return;
         }
         self.send_in(to, command, Arc::new(self.opened_by(by)));
     }
@@ -3570,10 +3691,16 @@ impl Runtime {
     }
 }
 
+mod looking;
 #[cfg(test)]
 mod marks_tests;
 mod notifications;
+mod recording;
+
+use recording::keep_reason;
 mod sign_in;
+mod subscriptions;
 #[cfg(test)]
 mod tests;
+mod timers;
 pub(crate) mod writes;

@@ -36,7 +36,7 @@ use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
-use super::look::{LookState, Shown, Touch, from_start, same_act};
+use super::look::{LookState, Shown, Touch, at_start, from_start, paint_icon, same_act};
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
@@ -110,6 +110,7 @@ impl<V> NavItem<V> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn nav_pane<C, G, V>(
     value: &V,
     make: impl Fn(V) -> G,
@@ -573,7 +574,10 @@ struct RowWidget {
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
-    icon: Option<f64>,
+    /// The row's icon, if the set has it.
+    icon: Option<&'static str>,
+    /// How large the icon is drawn.
+    icon_side: f64,
 }
 
 impl RowWidget {
@@ -585,6 +589,7 @@ impl RowWidget {
             touch: Touch::default(),
             text: None,
             icon: None,
+            icon_side: 0.0,
         };
         widget.read(env);
         widget
@@ -593,12 +598,7 @@ impl RowWidget {
     fn read(&mut self, env: &Env) {
         self.words = env.text(&self.kind.meta.label);
         self.shown = Shown::of(env, &self.kind.gate);
-        self.icon = self
-            .kind
-            .meta
-            .icon
-            .and_then(|name| env.icons.get(name))
-            .map(|icon| f64::from(icon.size()));
+        self.icon = self.kind.meta.icon.filter(|name| env.icons.get(name).is_some());
     }
 
     fn is_header(&self) -> bool {
@@ -625,8 +625,8 @@ impl AnyWidget for RowWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<RowKind>() else { return };
-        let (words, selected, available) =
-            (self.words.clone(), self.kind.meta.selected, self.shown.available);
+        let (words, icon) = (self.words.clone(), self.icon);
+        let (selected, available) = (self.kind.meta.selected, self.shown.available);
         let (tree, position) = (self.kind.tree, self.kind.meta.position);
         let acted = match (&kind.meta.act, &self.kind.meta.act) {
             (Some(new), Some(old)) => !same_act(new, old),
@@ -635,7 +635,7 @@ impl AnyWidget for RowWidget {
         };
         self.kind = kind.clone();
         self.read(cx.env);
-        if words != self.words || tree != self.kind.tree {
+        if words != self.words || icon != self.icon || tree != self.kind.tree {
             cx.relayout();
             cx.accessibility_changed();
         } else if selected != self.kind.meta.selected || available != self.shown.available {
@@ -647,8 +647,10 @@ impl AnyWidget for RowWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let height = cx.token_size("control-size.row");
-        let icon = self.icon.map_or(0.0, |side| side + INSET);
+        self.icon_side = cx.icon_size();
+        let height =
+            cx.token_size("control-size.row").max(self.icon.map_or(0.0, |_| self.icon_side));
+        let icon = self.icon.map_or(0.0, |_| self.icon_side + INSET);
         let start = self.indent() + icon;
         let available =
             room.max.width.is_finite().then(|| (room.max.width - start - INSET).max(0.0));
@@ -681,9 +683,9 @@ impl AnyWidget for RowWidget {
                 paint_chevron(painter, bounds, direction, self.expansion_closed(), ink);
             }
             let mut start = self.indent();
-            if let Some(side) = self.icon {
-                paint_icon(cx, painter, self.kind.meta.icon, bounds, start, side);
-                start += side + INSET;
+            if let Some(icon) = self.icon {
+                paint_icon(cx, painter, icon, at_start(bounds, direction, start, self.icon_side));
+                start += self.icon_side + INSET;
             }
             let Some(laid) = &self.text else { return };
             let x = from_start(bounds, direction, start, laid.size().width);
@@ -781,28 +783,6 @@ fn paint_chevron(
         chevron.line_to(Point::new(middle.x + 3.5, middle.y - 1.5));
     }
     painter.stroke(&chevron, ink, &StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round));
-}
-
-/// Draws the icon `name` `start` from the start edge of `bounds`, in the
-/// middle of its height, mirrored in a right-to-left window when it
-/// points.
-fn paint_icon(
-    cx: &PaintCx<'_>,
-    painter: &mut Painter<'_>,
-    name: Option<&'static str>,
-    bounds: Rect,
-    start: f64,
-    side: f64,
-) {
-    let Some(icon) = name.and_then(|name| cx.walk.env.icons.get(name)) else { return };
-    let left = from_start(bounds, cx.direction(), start, side);
-    let top = (bounds.center().y - side / 2.0).round();
-    let place = Rect::new(Point::new(left, top), Size::new(side, side));
-    if cx.direction() == Direction::RightToLeft && icon.mirrors() {
-        painter.icon_mirrored(icon, place);
-    } else {
-        painter.icon(icon, place);
-    }
 }
 
 #[cfg(all(test, feature = "testing"))]

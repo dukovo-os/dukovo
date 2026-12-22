@@ -27,7 +27,7 @@
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirEntryExt, FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -88,10 +88,17 @@ pub(super) fn in_its_folder(
     if device.is_some_and(|device| device != on) {
         return Ok(None);
     }
+    let is_it = |metadata: Metadata| {
+        let found = Identity::of(&metadata);
+        found.number == number
+            && found.device == on
+            && (created.is_none() || found.created == created)
+    };
     for entry in fs::read_dir(folder)? {
+        // Each is looked at, as Radix's listings carry no file numbers
+        // (`DirEntryExt::ino` is a place in the listing there).
         let entry = entry?;
-        let is_it = |metadata: Metadata| Identity::of(&metadata).created == created;
-        if entry.ino() == number && (created.is_none() || entry.metadata().is_ok_and(is_it)) {
+        if entry.metadata().is_ok_and(is_it) {
             return Ok(Some(entry.path()));
         }
     }

@@ -251,9 +251,11 @@ dependencies = [
  "jiff",
  "keymap",
  "manifest",
+ "reading",
  "ropey",
  "serde",
  "sha2",
+ "supplies",
  "sysapi",
  "tokio",
  "toml",
@@ -1791,6 +1793,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "supplies"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "svgtypes"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1840,6 +1850,7 @@ dependencies = [
  "libc",
  "radix-abi",
  "radix-hw",
+ "tokio",
 ]
 
 [[package]]

@@ -15,8 +15,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    ArgSchema, CommandSchema, FORMAT, Field, GroupSchema, Owner, PromptSchema, QuerySchema, Shape,
-    TypeRef, Variant,
+    ArgSchema, Bind, CommandSchema, FORMAT, Field, GroupSchema, Owner, PromptSchema, QuerySchema,
+    Shape, TypeRef, Variant,
 };
 
 /// Another file of the folder, as far as the choice of where a type is
@@ -192,7 +192,12 @@ fn command_entries(command: &CommandSchema) -> Entries {
         entries.push(("gamepad", string_array(command.gamepad.iter().map(String::as_str))));
     }
     if !command.binds.is_empty() {
-        entries.push(("bind", string_array(command.binds.iter().map(String::as_str))));
+        let binds = command
+            .binds
+            .iter()
+            .map(|Bind { keys, value }| format!("{} = {value}", string(keys)))
+            .collect::<Vec<_>>();
+        entries.push(("bind", format!("{{ {} }}", binds.join(", "))));
     }
     if let Some(range) = &command.range {
         entries.push(("range", string(range)));
@@ -332,7 +337,7 @@ fn string(text: &str) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{OtherFile, render, string};
+    use super::{Bind, OtherFile, render, string};
     use crate::folder::{
         ArgSchema, CommandSchema, Field, GroupSchema, Owner, PromptSchema, QuerySchema, Shape,
         TypeRef, Types,
@@ -552,7 +557,7 @@ fields = [{ name = "id", type = "note-id" }, { name = "title", type = "string" }
             shortcuts: vec!["Ctrl+K Ctrl+C".into()],
             global_shortcut: Some("Ctrl+Alt+Space".into()),
             gamepad: vec!["North".into(), "LeftShoulder+West".into()],
-            binds: vec!["Ctrl+1".into()],
+            binds: vec![Bind::of("Ctrl+1", &true)],
             ..command("talk")
         }];
         let text = render(&group, &[]);
@@ -563,7 +568,7 @@ fields = [{ name = "id", type = "note-id" }, { name = "title", type = "string" }
         assert_eq!(talk["shortcut"][0].as_str(), Some("Ctrl+K Ctrl+C"));
         assert_eq!(talk["global-shortcut"].as_str(), Some("Ctrl+Alt+Space"));
         assert_eq!(talk["gamepad"][1].as_str(), Some("LeftShoulder+West"));
-        assert_eq!(talk["bind"][0].as_str(), Some("Ctrl+1"));
+        assert_eq!(talk["bind"]["Ctrl+1"].as_bool(), Some(true));
         let section =
             text.split("[commands.talk]").nth(1).and_then(|rest| rest.split("\n\n").next());
         let keys: Vec<&str> = section

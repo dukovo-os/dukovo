@@ -352,6 +352,10 @@ fn a_table_of_one_sort_key_ignores_shift() {
 fn the_headers_say_which_way_each_key_runs_and_its_place_among_several() {
     let mut app = showing(Options::default());
     assert_eq!(app.find(Role::ColumnHeader, "Name").description(), "Sorted ascending");
+    // The arrow is drawn, and is no text of its own to the reader.
+    let header = app.find(Role::ColumnHeader, "Name").id();
+    let read = app.tree().node(header).expect("the header is read").children.len();
+    assert_eq!(read, 1, "its title");
     assert_eq!(app.find(Role::ColumnHeader, "Size").description(), "");
     app.click_with(Role::ColumnHeader, "Size", Modifiers::SHIFT);
     assert_eq!(app.find(Role::ColumnHeader, "Name").description(), "Sorted ascending, key 1 of 2");

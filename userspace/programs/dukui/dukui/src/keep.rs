@@ -91,6 +91,17 @@ pub(crate) struct TextPlace {
     pub(crate) scroll: ScrollPlace,
 }
 
+impl TextPlace {
+    /// What the inspector shows of it.
+    pub(crate) fn inspect(self) -> Vec<(&'static str, String)> {
+        let ScrollPlace { across, down } = self.scroll;
+        vec![
+            ("selection", format!("{} to {}", self.anchor, self.cursor)),
+            ("scrolled", format!("{across:.0}, {down:.0}")),
+        ]
+    }
+}
+
 /// How the person arranged a table's columns, each by its name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]

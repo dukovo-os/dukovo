@@ -46,7 +46,7 @@ use std::sync::Arc;
 use crate::IntoElement;
 use crate::access;
 use crate::command::Commands;
-use crate::element::{Act, Element, ElementKind, Kind};
+use crate::element::{Act, Element, ElementKind, Kind, MadeAt};
 use crate::keep::{Kept, ScrollPlace};
 use crate::layout::{Point, Rect, Size, Vector};
 use crate::render::{Painter, ScrollLayer};
@@ -90,11 +90,19 @@ pub struct Scroll<C> {
     content: Element<C>,
     axes: Axes,
     options: ScrollOptions,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// Scrolls `content` down when it is taller than its room.
+#[track_caller]
 pub fn scroll<C>(content: impl IntoElement<C>) -> Scroll<C> {
-    Scroll { content: content.into_element(), axes: Axes::Down, options: ScrollOptions::default() }
+    Scroll {
+        content: content.into_element(),
+        axes: Axes::Down,
+        options: ScrollOptions::default(),
+        made: MadeAt::here(),
+    }
 }
 
 impl<C> Scroll<C> {
@@ -142,8 +150,10 @@ impl<C: Commands> Scroll<C> {
 
 impl<C> IntoElement<C> for Scroll<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let kind = ScrollKind { axes: self.axes, options: self.options };
         Element::new(Kind::Widget(Rc::new(kind)), vec![self.content], false)
+            .made(made)
             .modified(|m| m.clip = Some(Outline::Rect))
     }
 }
@@ -215,6 +225,14 @@ pub(crate) struct ScrollWidget {
 }
 
 impl AnyWidget for ScrollWidget {
+    fn inspect(&self) -> Vec<(&'static str, String)> {
+        let (at, limit, content) = (self.offset, self.limit, self.content);
+        vec![
+            ("scrolled", format!("{:.0}, {:.0} of {:.0}, {:.0}", at.x, at.y, limit.x, limit.y)),
+            ("content", format!("{:.0} × {:.0}", content.width, content.height)),
+        ]
+    }
+
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ScrollKind>() else { return };

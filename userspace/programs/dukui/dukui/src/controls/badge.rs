@@ -135,6 +135,10 @@ impl ElementKind for BadgedKind {
         "badge"
     }
 
+    fn wraps(&self) -> bool {
+        true
+    }
+
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(BadgedWidget { kind: self.clone(), badge: None })
     }

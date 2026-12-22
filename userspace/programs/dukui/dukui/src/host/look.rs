@@ -23,8 +23,7 @@ use crate::window_tree::env::{Env, Shared};
 /// `look`, with `shared`'s shaper and icons, translated into the look's
 /// languages.
 pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
-    shared.set_languages(&look.languages);
-    shared.set_formats(&look.formats);
+    hold(look, shared);
     let mut env = Env::new(look.scheme, Rc::new(tokens(look)), shared);
     for scheme in [Scheme::Dark, Scheme::Light, Scheme::HighContrast] {
         if scheme != look.scheme {
@@ -36,8 +35,15 @@ pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
     env.text_size = if look.text_size == 0 { 1.0 } else { f64::from(look.text_size) / 100.0 };
     env.reduce_motion = look.reduce_motion;
     env.reduce_transparency = look.reduce_transparency;
-    crate::system::set_accessibility(look.reduce_motion, look.reduce_transparency);
     env
+}
+
+/// Puts in place for the whole thread what `look` says of the languages
+/// and the formats, and what the person asks of motion and transparency.
+pub(super) fn hold(look: &Look, shared: &mut Shared) {
+    shared.set_languages(&look.languages);
+    shared.set_formats(&look.formats);
+    crate::system::set_accessibility(look.reduce_motion, look.reduce_transparency);
 }
 
 /// The tokens of the scheme that shows.

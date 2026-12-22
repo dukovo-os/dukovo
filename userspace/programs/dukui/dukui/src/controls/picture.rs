@@ -39,7 +39,7 @@ use dukui_tokens::Token;
 
 use super::look::{Touch, button_face};
 use crate::access::{self, Action, Role};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::image::{
     Animation, Failure, Image, ImageFailure, ImageSource, Lookup, Nearness, Play, Shown,
 };
@@ -81,9 +81,12 @@ pub struct Picture<C = ()> {
     autoplay: bool,
     placeholder: Option<Element<C>>,
     failed: Option<Failed<C>>,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A picture that carries meaning, which the screen reader describes.
+#[track_caller]
 pub fn image<C>(source: impl Into<ImageSource>, description: impl Into<Text>) -> Picture<C> {
     Picture::new(source.into(), Some(description.into()))
 }
@@ -98,6 +101,7 @@ impl<C> Picture<C> {
             autoplay: true,
             placeholder: None,
             failed: None,
+            made: MadeAt::here(),
         }
     }
 
@@ -155,6 +159,7 @@ impl<C> Picture<C> {
 
 impl<C> IntoElement<C> for Picture<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let mut children = Vec::new();
         let placeholder = self.placeholder.is_some();
         children.extend(self.placeholder);
@@ -174,7 +179,7 @@ impl<C> IntoElement<C> for Picture<C> {
             failed,
             in_row: Cell::new(false),
         };
-        Element::new(Kind::Widget(Rc::new(kind)), children, false)
+        Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made)
     }
 }
 

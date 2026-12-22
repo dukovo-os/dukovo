@@ -17,7 +17,7 @@ use crate::{
     Attributes, CommandArg, CommandState, Commands, Component, Cx, Standard, Text, col, menu,
     text_field,
 };
-use crate::{button, menu_bar};
+use crate::{button, menu_bar, row, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
 pub(super) enum Order {
@@ -215,6 +215,40 @@ fn a_check_item_shows_its_value_and_sends_the_other_one() {
     assert_eq!(ran(), vec![NoteCommand::Pin(true)]);
     app.click(Role::MenuItem, "Note");
     assert!(app.find(Role::CheckMenuItem, "Pin").is_checked());
+}
+
+/// What the view says of an element after its menu and its badge is about
+/// the element.
+struct Wrapped;
+
+impl Component for Wrapped {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let menu = || crate::context_menu![menu::item(NoteCommand::Archive)];
+        col![
+            row![text(Text::verbatim("First")), text(Text::verbatim("Second"))]
+                .context_menu(menu())
+                .accessible_name(Text::verbatim("Tools"))
+                .description(Text::verbatim("Two of them")),
+            crate::icon("folder", Text::verbatim("Folder"))
+                .badge(3)
+                .context_menu(menu())
+                .accessible_name(Text::verbatim("Inbox"))
+        ]
+    }
+
+    fn run(&mut self, _command: NoteCommand, _cx: &mut Cx<Wrapped>) {}
+}
+
+#[test]
+fn what_the_view_says_after_a_context_menu_is_about_the_element() {
+    let mut app = TestApp::showing(Wrapped);
+    assert_eq!(app.find(Role::Group, "Tools").description(), "Two of them");
+    app.expect(Role::Label, "First");
+    app.expect(Role::Label, "Second");
+    app.expect(Role::Image, "Inbox");
+    app.expect(Role::Label, "3 unread");
 }
 
 #[test]

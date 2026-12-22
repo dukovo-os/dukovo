@@ -5,9 +5,9 @@
 //!
 //! It holds the traits an app implements, the derives, the attribute
 //! macros, `t!`, the layout macros and functions with their types, the
-//! menus, `part!`, the widgets' functions, `App`, the types an app's
-//! everyday calls take and give, and the modules whose functions are
-//! written with their module, such as `format::date` and
+//! menus, `part!`, the widgets' functions, the subscriptions, `App`, the
+//! types an app's everyday calls take and give, and the modules whose
+//! functions are written with their module, such as `format::date` and
 //! `system::today`. It names no macro or item of Rust's standard
 //! prelude, so a glob import beside an app's own items clashes with
 //! neither; `tests/prelude.rs` builds that case. When a name here collides
@@ -31,25 +31,27 @@ pub use crate::menu::{
 pub use crate::motion::{Motion, Transition};
 pub use crate::render::Painter;
 pub use crate::style::{Color, Gradient, Outline, Scheme, Token};
+pub use crate::subscription::stream;
 pub use crate::system::Feature;
 pub use crate::time::{Date, Time};
 pub use crate::widget::{Edge, PointerEvent, PointerPhase};
 pub use crate::{
-    Adaptive, App, Carried, Changed, CommandArg, CommandState, Commands, Component, Content, Crumb,
-    Currency, Cx, DateTime, Decimal, Declare, Dialog, Element, FileError, FileKind, FileRef,
-    FileRequest, FileToken, Fit, FolderRequest, Idiom, InfoKind, IntoElement, IntoWindow,
-    KeepVisible, Keys, Later, Model, ModelCx, Move, Names, Notification, NumberFormat, Opened,
-    Origin, Page, Pane, Part, PermissionKind, PermissionRequest, PermissionState, Place, Presence,
-    Priority, Progress, Prompt, QueryValue, Reason, Report, Restore, Room, ScrollMark, Secret,
-    Selection, SelectionChange, SetsValue, Settings, SettingsPage, Shared, SizeClass, Sort, Sorted,
-    Sorts, Standard, Stored, Subscriptions, Suggestion, Tabbing, TaskEnd, Text, TextStyle,
-    TokenLook, TreeChildren, Url, Uses, Window, WindowId, WindowKind, adaptive, app, avatar,
+    Adaptive, App, Backoff, Carried, Changed, CommandArg, CommandState, Commands, Component,
+    Connectivity, Content, Crumb, Currency, Cx, DateTime, Decimal, Declare, Dialog, Element,
+    FileChange, FileError, FileKind, FileRef, FileRequest, FileToken, Files, Fit, FolderRequest,
+    Idiom, InfoKind, IntoElement, IntoWindow, KeepVisible, Keys, Later, Model, ModelCx, Move,
+    Names, Notification, NumberFormat, Opened, Origin, Page, Pane, Part, PermissionKind,
+    PermissionRequest, PermissionState, Place, Presence, Priority, Progress, Prompt, QueryValue,
+    Reason, Report, Restore, Room, ScrollMark, Secret, Selection, SelectionChange, SetsValue,
+    Settings, SettingsPage, Shared, SizeClass, Sort, Sorted, Sorts, Standard, Stored,
+    Subscriptions, Suggestion, SystemEvent, Tabbing, TaskEnd, Text, TextStyle, TokenLook,
+    TreeChildren, TrimLevel, Url, Uses, Window, WindowId, WindowKind, adaptive, app, at, avatar,
     avatar_stack, breadcrumb, button, button_row, calendar, canvas, card, changed_keys, changes,
     choice, choices, col, collate, combo_field, command_bar, context_menu, dialog, disclosure,
-    double_tap_at, form, format, grid_list, icon, image, info_bar, keys_label, list, menu,
-    menu_bar, meter, nav_item, nav_pane, nav_section, number_field, pages, pane, part,
+    double_tap_at, every, form, format, frames, grid_list, icon, image, info_bar, keys_label, list,
+    menu, menu_bar, meter, nav_item, nav_pane, nav_section, number_field, pages, pane, part,
     password_field, pen_gesture, popover_button, progress, prompts, queries, render, responsive,
-    row, search_field, section, slider, split, stack, status_bar, status_page, stepper, submenu,
-    subscriptions, swatch, system, t, tab, table, table_column, tabs, task_dialog, text, text_area,
-    text_editor, text_field, toggle, token_field, tree, wrap,
+    row, search_field, section, service, slider, split, stack, status_bar, status_page, stepper,
+    submenu, subscription, subscriptions, swatch, system, t, tab, table, table_column, tabs,
+    task_dialog, text, text_area, text_editor, text_field, toggle, token_field, tree, watch, wrap,
 };

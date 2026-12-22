@@ -48,7 +48,7 @@ use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, Route, SetsValue, Uses, label_message};
 use crate::component::Component;
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node, RunMark};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node, RunMark};
 use crate::i18n::Translations;
 use crate::keep::Kept;
 use crate::secret::Secret;
@@ -277,6 +277,8 @@ pub struct Field<C, G, V> {
     focus: Option<(Act, Act)>,
     error: Option<Text>,
     suggestions: Option<Rc<dyn SuggestionSource>>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -287,6 +289,7 @@ pub struct Field<C, G, V> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn text_field<C, G>(value: &str, make: impl Fn(String) -> G) -> Field<C, G, String>
 where
     G: Commands + SetsValue<String>,
@@ -300,6 +303,7 @@ where
 /// # Panics
 ///
 /// As [`text_field`].
+#[track_caller]
 pub fn search_field<C, G>(value: &str, make: impl Fn(String) -> G) -> Field<C, G, String>
 where
     G: Commands + SetsValue<String>,
@@ -315,6 +319,7 @@ where
 /// # Panics
 ///
 /// As [`text_field`].
+#[track_caller]
 pub fn password_field<C, G>(value: &Secret, make: impl Fn(Secret) -> G) -> Field<C, G, Secret>
 where
     G: Commands + SetsValue<Secret>,
@@ -328,6 +333,7 @@ where
 /// # Panics
 ///
 /// As [`text_field`].
+#[track_caller]
 pub fn text_area<C, G>(value: &str, make: impl Fn(String) -> G) -> Field<C, G, String>
 where
     G: Commands + SetsValue<String>,
@@ -362,6 +368,7 @@ where
     combo
 }
 
+#[track_caller]
 fn field<C, G, V>(value: V, look: Look, content: Content, make: impl Fn(V) -> G) -> Field<C, G, V>
 where
     G: Commands + SetsValue<V>,
@@ -389,6 +396,7 @@ where
         focus: None,
         error: None,
         suggestions: None,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
@@ -547,6 +555,7 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
 
 impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<C, G, V> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let command = self.command.clone();
         let send = move |value: V| Act::new(Rc::new(command.clone().with_value(value)), route);
@@ -568,7 +577,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             numbers: None,
             suggestions: self.suggestions,
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 
@@ -1053,6 +1062,10 @@ impl Drop for Taken<'_> {
 }
 
 impl<V: Value> AnyWidget for LineWidget<V> {
+    fn inspect(&self) -> Vec<(&'static str, String)> {
+        self.input.place().inspect()
+    }
+
     fn kept(&self) -> Option<Kept> {
         if self.secret() {
             return None;
@@ -1282,7 +1295,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         if self.kind.look == Look::Area {
             node.set_multiline();
         }
-        node.set_name(label_message(&*self.kind.shown.command));
+        node.name_by_command(&*self.kind.shown.command);
         if let Some(keys) = &self.shortcut {
             node.set_shortcut(keys.clone());
         }

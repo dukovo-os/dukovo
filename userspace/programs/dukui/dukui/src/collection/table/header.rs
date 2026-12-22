@@ -12,13 +12,19 @@
 
 use std::any::Any;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dukui_platform::{CursorShape, Key, Named};
+use dukui_render::geometry::Path;
+use dukui_render::glyph::Antialias;
+use dukui_render::stroke::StrokeStyle;
+use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use crate::access::{self, Action, Role};
-use crate::controls::text;
+use crate::controls::{look, text};
 use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::format;
 use crate::layout::{Point, Rect, Size, Space};
 use crate::render::Painter;
 use crate::text::Text;
@@ -33,6 +39,11 @@ use super::shared::{Mark, Shared};
 /// How wide the strip at a header's end edge is, which resizes the column
 /// when pressed, in logical pixels.
 const GRIP: f64 = 5.0;
+
+/// The room of a sort mark's arrow, and from it to the key's place, in
+/// logical pixels.
+const ARROW: Size = Size::new(9.0, 6.0);
+const TO_PLACE: f64 = 2.0;
 
 /// How far `x`, measured from the cell's left edge, is from its start
 /// edge, which is the right one where text runs from right to left.
@@ -52,8 +63,7 @@ pub(super) struct HeaderKind {
 }
 
 impl HeaderKind {
-    /// The header of the column `column`, with the title and the mark of
-    /// the sort as its children.
+    /// The header of the column `column`, with the title as its child.
     pub(super) fn element<C>(shared: &Rc<Shared>, column: usize) -> Element<C> {
         let kind = HeaderKind {
             shared: Rc::clone(shared),
@@ -62,22 +72,7 @@ impl HeaderKind {
             sortable: shared.sortable(column),
         };
         let title = text(shared.columns[column].title.clone()).single_line().into_element();
-        let marks = kind.mark.map(|mark| text(arrow(mark)).into_element());
-        Element::new(
-            Kind::Widget(Rc::new(kind)),
-            std::iter::once(title).chain(marks).collect(),
-            false,
-        )
-    }
-}
-
-/// What the header shows for a sort key: an arrow, and the key's place
-/// when there are several.
-fn arrow(mark: Mark) -> String {
-    let arrow = if mark.descending { '\u{2193}' } else { '\u{2191}' };
-    match mark.place {
-        Some((place, _)) => format!("{arrow}{place}"),
-        None => arrow.to_string(),
+        Element::new(Kind::Widget(Rc::new(kind)), vec![title], false)
     }
 }
 
@@ -91,6 +86,8 @@ impl ElementKind for HeaderKind {
             shared: Rc::clone(&self.shared),
             column: self.column,
             mark: self.mark,
+            place: None,
+            mark_at: 0.0,
             sortable: self.sortable,
             resizing: None,
             pressed: None,
@@ -102,6 +99,10 @@ struct HeaderWidget {
     shared: Rc<Shared>,
     column: usize,
     mark: Option<Mark>,
+    /// The key's place in digits, when there are several.
+    place: Option<Arc<Laid>>,
+    /// Where the sort mark is, from the cell's start edge.
+    mark_at: f64,
     sortable: bool,
     /// While the end edge is held: how far the pointer was inside it when
     /// it was pressed, so the edge stays under the pointer.
@@ -111,6 +112,35 @@ struct HeaderWidget {
 }
 
 impl HeaderWidget {
+    fn mark_width(&self) -> f64 {
+        ARROW.width + self.place.as_ref().map_or(0.0, |place| TO_PLACE + place.size().width)
+    }
+
+    /// Paints the sort mark at the cell's end: an arrow that points the way
+    /// the column grows, up for the smallest first, and the key's place.
+    /// The screen reader hears both in the cell's description.
+    fn paint_mark(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, mark: Mark) {
+        let (bounds, direction) = (cx.bounds(), cx.direction());
+        let start = self.mark_at;
+        let arrow = look::from_start(bounds, direction, start, ARROW.width);
+        let center = Point::new(arrow + ARROW.width / 2.0, bounds.center().y);
+        let (wide, high) = (ARROW.width / 2.0 - 1.0, ARROW.height / 2.0 - 1.0);
+        let tip = if mark.descending { high } else { -high };
+        let mut path = Path::new();
+        path.move_to(Point::new(center.x - wide, center.y - tip));
+        path.line_to(Point::new(center.x, center.y + tip));
+        path.line_to(Point::new(center.x + wide, center.y - tip));
+        painter.stroke(&path, cx.color(Token::Text), &StrokeStyle::new(1.5));
+        if let Some(place) = &self.place {
+            let size = place.size();
+            let left =
+                look::from_start(bounds, direction, start + ARROW.width + TO_PLACE, size.width)
+                    .round();
+            let top = bounds.top() + ((bounds.size.height - size.height) / 2.0).round();
+            place.paint(painter, Point::new(left, top), cx.color(Token::Muted), Antialias::Gray);
+        }
+    }
+
     /// Sends the command that sorts by the column, if the table sorts.
     fn sort(&self, cx: &mut EventCx<'_>, extend: bool) -> Handled {
         match self.shared.sort_click(self.column, extend) {
@@ -214,18 +244,15 @@ impl AnyWidget for HeaderWidget {
             min: Size::new(0.0, 0.0),
             max: Size::new(most.max(0.0), f64::INFINITY),
         };
-        let mark = (cx.len() > 1).then(|| cx.measure(1, loose(width - 2.0 * padding)));
-        let marked = mark.map_or(0.0, |mark| mark.width + padding);
+        self.place = self.mark.and_then(|mark| mark.place).map(|(place, _)| {
+            let digits = cx.env().text(&format::number(place));
+            cx.line(&digits, &TextStyle::caption(), None)
+        });
+        self.mark_at = (width - padding - self.mark_width()).max(padding);
+        let marked = if self.mark.is_some() { self.mark_width() + padding } else { 0.0 };
         let title = cx.measure(0, loose(width - 2.0 * padding - marked));
-        let height = title
-            .height
-            .max(mark.map_or(0.0, |mark| mark.height))
-            .max(cx.token_size("control-size.row"));
+        let height = title.height.max(cx.token_size("control-size.row"));
         cx.place(0, Point::new(padding, (height - title.height) / 2.0), title);
-        if let Some(mark) = mark {
-            let left = (width - padding - mark.width).max(padding);
-            cx.place(1, Point::new(left, (height - mark.height) / 2.0), mark);
-        }
         room.fit(Size::new(width, height))
     }
 
@@ -241,6 +268,9 @@ impl AnyWidget for HeaderWidget {
             Size::new(1.0, (bounds.height() - 8.0).max(0.0)),
         );
         painter.fill(&edge, cx.color(Token::Border));
+        if let Some(mark) = self.mark {
+            self.paint_mark(cx, painter, mark);
+        }
     }
 
     fn focus(&self) -> Focus {

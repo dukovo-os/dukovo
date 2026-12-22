@@ -50,7 +50,7 @@ use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses, label_message};
 use crate::component::Component;
 use crate::controls::look::{Shown, control_height, from_start, same_act, two_stops};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::standard::Standard;
 use crate::text::Text;
 use crate::widget::{
@@ -125,6 +125,8 @@ pub struct TokenField<C, G, K> {
     suggest: Option<Rc<dyn SuggestionSource>>,
     placeholder: Option<Text>,
     content: Content,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -138,6 +140,7 @@ pub struct TokenField<C, G, K> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn token_field<C, G, K, T, M>(
     keys: &[K],
     make: impl Fn(Vec<K>) -> G + 'static,
@@ -170,6 +173,7 @@ where
         suggest: None,
         placeholder: None,
         content: Content::Text,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
@@ -213,6 +217,7 @@ where
     K: Clone + PartialEq + From<String> + 'static,
 {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let make = self.make;
         let send = move |keys: Vec<K>| Act::new(Rc::new(make(keys)), route);
@@ -227,7 +232,7 @@ where
             placeholder: self.placeholder,
             content: self.content,
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 
@@ -963,7 +968,7 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
 
     fn accessibility(&self, cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::TextField);
-        node.set_name(label_message(&*self.kind.shown.command));
+        node.name_by_command(&*self.kind.shown.command);
         node.set_value_text(Text::data(&self.text));
         node.add_action(Action::SetSelection(0..0));
         // A field with no suggestions has no list to be open or closed.

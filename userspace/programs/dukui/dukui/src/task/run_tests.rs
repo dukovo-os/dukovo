@@ -13,6 +13,7 @@ use std::thread::{self, ThreadId};
 
 use futures_core::Stream;
 
+use super::shared::MOST_UNTAKEN;
 use crate::command::uses;
 use crate::ids::Address;
 use crate::outbound::{OutboundError, outbound};
@@ -20,7 +21,8 @@ use crate::runtime::{MOST_STEPS, Runtime, Undone};
 use crate::test_gate::Gate;
 use crate::{
     App, Attributes, Commands, Component, Cx, Element, Model, ModelCommands, ModelCx, Origin,
-    Priority, Report, Sender, Shared, TaskEnd, Text, Url, pool,
+    Priority, Report, Sender, Shared, Subscriptions, TaskEnd, Text, Url, pool, subscription,
+    subscriptions,
 };
 
 thread_local! {
@@ -522,6 +524,45 @@ impl Component for Viewer {
     }
 }
 
+/// A window that follows a stream, which asks the app whether it may
+/// connect.
+struct Follower;
+
+impl Component for Follower {
+    type Command = ViewerCommand;
+
+    fn view(&self) -> Element<ViewerCommand> {
+        Element::empty()
+    }
+
+    fn subscriptions(&self) -> Subscriptions<ViewerCommand> {
+        subscriptions![
+            subscription::stream("news", || async {
+                outbound(&Url::parse("https://news.example").expect("an address")).await?;
+                let given = Arc::new(AtomicU64::new(7));
+                Ok::<_, OutboundError>(Numbers { given, until: 8, _probe: Probe(Arc::default()) })
+            })
+            .map(ViewerCommand::Done)
+        ]
+    }
+
+    fn run(&mut self, command: ViewerCommand, _: &mut Cx<Follower>) {
+        trace(format!("{command:?}"));
+    }
+}
+
+#[test]
+fn an_app_is_not_at_rest_while_a_stream_waits_for_its_answer() {
+    let mut runtime = Runtime::for_test("2026-12-12T12:00:00Z");
+    runtime.open_root(Follower);
+    runtime.run_batch();
+    wait_until("the stream rests once it has asked", || runtime.tasks_left() == 0);
+    assert!(runtime.has_arrivals(), "what it asked waits for a batch");
+    runtime.settle();
+    assert_eq!(take_trace(), ["Done(7)"]);
+    assert!(!runtime.has_arrivals());
+}
+
 #[test]
 fn a_window_s_end_cancels_its_tasks_but_its_writes_finish() {
     let mut runtime = Runtime::for_test("2026-12-12T12:00:00Z");
@@ -771,11 +812,12 @@ fn a_stream_that_is_always_ready_waits_for_the_ui_thread_and_ends_with_the_app()
     runtime.run_batch();
     let given = Arc::clone(&jobs.get().given);
     let given = || given.load(Ordering::Relaxed);
-    wait_until("the stream never filled its room", || given() == 1024);
+    let room = MOST_UNTAKEN as u64;
+    wait_until("the stream never filled its room", || given() == room);
     thread::sleep(std::time::Duration::from_millis(20));
-    assert_eq!(given(), 1024, "it went on with nobody taking its items");
+    assert_eq!(given(), room, "it went on with nobody taking its items");
     runtime.run_batch();
-    wait_until("the stream never went on", || given() > 1024);
+    wait_until("the stream never went on", || given() > room);
     let dropped = Arc::clone(&jobs.get().dropped);
     drop((runtime, jobs));
     wait_until("the stream outlived its app", || !dropped.lock().unwrap().is_empty());

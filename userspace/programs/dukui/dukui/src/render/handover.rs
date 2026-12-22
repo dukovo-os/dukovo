@@ -24,6 +24,8 @@ use dukui_render::layer::Change;
 use dukui_render::motion::Motion;
 use dukui_render::scene::Scene;
 
+use crate::TrimLevel;
+
 /// One window's frame, as the UI thread built it.
 #[derive(Clone, Debug)]
 pub(crate) struct Frame {
@@ -199,6 +201,14 @@ pub(crate) enum Note {
     /// Its state, and the configure that said it, which is answered at
     /// once if the window is hidden, since no frame is drawn for it.
     State(WindowId, WindowState, Option<u32>),
+    /// The frames a second its motions show at most, but for a scroll's;
+    /// `None` for its display's rate.
+    Rate(WindowId, Option<u32>),
+    /// The app gives memory back.
+    Trim(TrimLevel),
+    /// The inspector wants what the thread holds in memory, which
+    /// [`Report::Weighed`](super::Report::Weighed) says.
+    Weigh,
     /// It will likely show soon (`about_to_show`).
     AboutToShow(WindowId),
     /// The show foretold will not come.

@@ -425,7 +425,7 @@ impl Surfaces {
 
     /// The place of the last modal dialog opened, while one is open: the
     /// window and the surfaces opened before it take no input.
-    fn modal(&self) -> Option<usize> {
+    pub(super) fn modal(&self) -> Option<usize> {
         self.open().rev().find(|(_, layer)| layer.modal()).map(|(index, _)| index)
     }
 
@@ -1416,17 +1416,7 @@ impl WindowHost {
             if !layer.reader {
                 continue;
             }
-            let popups: Vec<usize> = self
-                .surfaces
-                .open()
-                .filter(|(at, popup)| {
-                    popup.window.is_some()
-                        && self.layer_place(*at).is_some()
-                        && !matches!(popup.kind, SurfaceKind::Dialog { .. })
-                        && self.surfaces.dialog_of(*at) == Some(index)
-                })
-                .map(|(at, _)| FIRST + at)
-                .collect();
+            let popups = self.popups_of(index);
             let shown = (self.title.as_str(), modal);
             let Some(update) = self.tree.dialog_access(window, FIRST + index, &popups, shown)
             else {
@@ -1436,6 +1426,18 @@ impl WindowHost {
                 log::info(format_args!("the screen reader could not be told of a dialog: {error}"));
             }
         }
+    }
+
+    /// The root's children that hold the popups open from the dialog
+    /// `index`, which are read with it.
+    pub(super) fn popups_of(&self, index: usize) -> Vec<usize> {
+        let from_it = |(at, popup): &(usize, &Layer)| {
+            popup.window.is_some()
+                && self.layer_place(*at).is_some()
+                && !matches!(popup.kind, SurfaceKind::Dialog { .. })
+                && self.surfaces.dialog_of(*at) == Some(index)
+        };
+        self.surfaces.open().filter(from_it).map(|(at, _)| FIRST + at).collect()
     }
 
     /// Closes every surface, the last opened first, as the window closes.

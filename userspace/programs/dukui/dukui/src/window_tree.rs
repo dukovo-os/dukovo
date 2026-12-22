@@ -35,6 +35,7 @@ mod adapter;
 pub(crate) mod env;
 pub(crate) mod focus;
 mod hit;
+pub(crate) mod inspected;
 mod kept;
 mod lists;
 mod menus;
@@ -44,6 +45,7 @@ pub(crate) mod pass;
 mod preview;
 mod scrolls;
 mod surfaces;
+mod touch;
 mod waits;
 pub(crate) mod window_mods;
 
@@ -81,7 +83,6 @@ use crate::widget::{
 use access::{AccessNode, Numbers};
 use adapter::Adapter;
 use env::{CommandStates, Env, Inherited};
-use focus::Focus;
 use motion::MotionBook;
 use pass::Pass;
 
@@ -149,6 +150,12 @@ pub(crate) struct WindowTree {
     drop_highlight: Option<Rect>,
     /// What a drag under way shows at the pointer.
     preview: Option<Box<preview::Preview>>,
+    /// What the inspector shows over the window.
+    marks: inspected::Marks,
+    /// The marks changed since the last paint.
+    marked: bool,
+    /// How many announcements the window has made.
+    announced: u64,
     /// What the window's last run kept for elements that have not shown
     /// yet.
     returning: Place,
@@ -254,6 +261,9 @@ impl WindowTree {
             stashed_focus: HashMap::new(),
             drop_highlight: None,
             preview: None,
+            marks: inspected::Marks::default(),
+            marked: false,
+            announced: 0,
             returning: Place::default(),
             given_to: 0,
         }
@@ -473,7 +483,8 @@ impl WindowTree {
         }
         let mut elements = lifting.into_layers();
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
-        if self.layered && (self.drop_highlight.is_some() || self.preview.is_some()) {
+        let over = self.drop_highlight.is_some() || self.preview.is_some() || self.marks.show();
+        if self.layered && over {
             // Over every scroll and element layer, as the render thread
             // draws its layers over the window's scene, and under the
             // surfaces the window's popups are drawn on.
@@ -530,9 +541,11 @@ impl WindowTree {
         (scene, layers.into_inner(), lifting)
     }
 
-    /// Draws what a drag under way shows over the window's content: the
-    /// place a drop goes to, and the preview at the pointer.
+    /// Draws what shows over the window's content: what the inspector
+    /// marks, and of a drag under way the place a drop goes to and the
+    /// preview at the pointer.
     fn paint_over(&self, painter: &mut Painter<'_>) {
+        self.paint_marks(painter);
         if let Some(highlight) = self.drop_highlight {
             // The outline follows the focus ring's look, in the accent
             // color, so the place reads as the one a drop goes to. A place
@@ -586,57 +599,6 @@ impl WindowTree {
     /// hit-tested alone ([`WindowTree::hit_layer`]).
     pub(crate) fn hit(&self, point: Point) -> Vec<Vec<usize>> {
         self.hit_within(point, None)
-    }
-
-    /// The widgets a touch at `point` is for, the deepest first: those
-    /// under it, unless a control's touch target holds the point, 40 by
-    /// 40 logical pixels around its center and never smaller than the
-    /// control, where a finger's touch lands (section 16.3); where two
-    /// targets meet, the control whose center is nearer wins. Returns them
-    /// with the place the touch lands on: the control's center when its
-    /// target took a touch beside it. A touch on a surface is in the
-    /// root's child `within` alone, which holds the surface; one with no
-    /// `within` is in the window without its surfaces, as a press is.
-    pub(crate) fn hit_touch(
-        &self,
-        point: Point,
-        within: Option<usize>,
-    ) -> (Vec<Vec<usize>>, Point) {
-        let Some(root) = &self.root else { return (Vec::new(), point) };
-        let asked = |index: usize| match within {
-            Some(layer) => index == layer,
-            None => self.surfaces_from.is_none_or(|first| index < first),
-        };
-        let mut nearest: Option<(f64, Point)> = None;
-        focus::walk(root, &mut Vec::new(), &mut |node, path| {
-            if !path.first().copied().is_none_or(asked) || focus::focusable(node) != Focus::Stop {
-                return;
-            }
-            let Some(place) = window_place(root, path) else { return };
-            let center = place.center();
-            let half =
-                (place.width().max(TOUCH_TARGET) / 2.0, place.height().max(TOUCH_TARGET) / 2.0);
-            let (dx, dy) = ((point.x - center.x).abs(), (point.y - center.y).abs());
-            if dx > half.0 || dy > half.1 {
-                return;
-            }
-            let distance = dx.hypot(dy);
-            if nearest.is_none_or(|(kept, _)| distance < kept) {
-                nearest = Some((distance, center));
-            }
-        });
-        let under = self.hit_within(point, within);
-        match nearest {
-            // A touch on a control lands on it, as a click does.
-            Some(_) if under.iter().any(|path| self.takes_focus(path)) => (under, point),
-            Some((_, center)) => (self.hit_within(center, within), center),
-            None => (under, point),
-        }
-    }
-
-    /// Whether the widget at `path` takes the keyboard's focus.
-    fn takes_focus(&self, path: &[usize]) -> bool {
-        self.node(path).is_some_and(|node| focus::focusable(node) == Focus::Stop)
     }
 
     /// Sends `event` to the widget it is for and up through the widgets
@@ -875,21 +837,7 @@ impl WindowTree {
         (title, modal): (&str, bool),
     ) -> Option<TreeUpdate> {
         let focus_path = self.focus_path();
-        let root = self.root.as_mut()?;
-        let points = geometry::Transform::scale(self.env.text_size);
-        let mut nodes = Vec::new();
-        let content = root.children.get_mut(layer)?.children.get_mut(0)?;
-        if content.laid.placed {
-            access::describe(content, points, &mut vec![layer, 0], &mut self.numbers, &mut nodes);
-        }
-        let own = nodes.len();
-        for &popup in popups {
-            let Some(child) = root.children.get_mut(popup).filter(|child| child.laid.placed) else {
-                continue;
-            };
-            access::describe(child, points, &mut vec![popup], &mut self.numbers, &mut nodes);
-        }
-        link_tips(&mut nodes, &self.tips);
+        let (nodes, own) = self.dialog_nodes(layer, popups)?;
         let focus = focus_path.as_deref().and_then(|path| focused(&nodes, path));
         let at = match self.dialogs.iter().position(|(shown, _)| *shown == window) {
             Some(at) => at,
@@ -1015,6 +963,12 @@ impl WindowTree {
         #[cfg(feature = "testing")]
         self.said.push((words.clone(), politeness));
         self.adapter.say(words, politeness);
+        self.announced += 1;
+    }
+
+    /// How many announcements the window has made.
+    pub(crate) fn announced(&self) -> u64 {
+        self.announced
     }
 
     /// Everything the window had the screen reader say, in order, with how
@@ -1208,51 +1162,6 @@ impl WindowTree {
     /// asked, each with the serial of the widget that asked, in order.
     pub(crate) fn take_effects(&mut self) -> Vec<(u64, Effect)> {
         std::mem::take(&mut self.effects)
-    }
-
-    /// The numbers the screen reader knows the widgets by that the
-    /// keyboard's focus can land on, in view order, which is the focus
-    /// order.
-    #[cfg(feature = "testing")]
-    pub(crate) fn focusable_numbers(&self) -> Vec<u32> {
-        let mut found = Vec::new();
-        if let Some(root) = &self.root {
-            focus::walk(root, &mut Vec::new(), &mut |node, _| {
-                if focus::focusable(node) != focus::Focus::None
-                    && let Some(id) = node.access_id
-                {
-                    found.push(id);
-                }
-            });
-        }
-        found
-    }
-
-    /// For each widget whose element carries `.accessible_name`: its
-    /// number, the name it was given, and the label its widget shows, as
-    /// the person reads them.
-    #[cfg(feature = "testing")]
-    pub(crate) fn given_names(&self) -> Vec<(u32, String, String)> {
-        let mut found = Vec::new();
-        if let Some(root) = &self.root {
-            focus::walk(root, &mut Vec::new(), &mut |node, _| {
-                let (Some(id), Some(given), Some(widget)) =
-                    (node.access_id, &node.modifiers.accessible_name, &node.state)
-                else {
-                    return;
-                };
-                let mut written = crate::access::Node::default();
-                widget
-                    .accessibility(&crate::widget::AccessCx { bounds: node.content }, &mut written);
-                if written.reads_content() {
-                    return;
-                }
-                if let Some(shown) = written.name() {
-                    found.push((id, self.env.text(given), self.env.text(shown)));
-                }
-            });
-        }
-        found
     }
 
     /// Sends `event` to the widgets of `chain` in turn, the first first,
@@ -1524,6 +1433,7 @@ fn update(
         node.modifiers = Rc::clone(&element.modifiers);
         dirty = Dirty::ALL;
     }
+    node.made = element.made;
     if !same_offers(&node.offers, &element.offers) {
         node.offers.clone_from(&element.offers);
         dirty.access = true;
@@ -1554,10 +1464,6 @@ fn same_offers(kept: &[Act], offered: &[Act]) -> bool {
     kept.len() == offered.len()
         && kept.iter().zip(offered).all(|(kept, offered)| kept.command.same(&*offered.command))
 }
-
-/// The least width and height of a control's touch target, in logical
-/// pixels (section 16.3).
-const TOUCH_TARGET: f64 = 40.0;
 
 /// The serial of the layer a drag's drop place and preview are drawn in,
 /// which no node has.

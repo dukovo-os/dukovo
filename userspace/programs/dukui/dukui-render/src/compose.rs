@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::damage::Damage;
 use crate::geometry::{Point, Transform, Vector};
-use crate::layer::{Change, Layer, LayerId, Pool, Property, Ring, rows_within, wanted};
+use crate::layer::{Change, Layer, LayerId, Pool, Property, Ring, Stir, rows_within, wanted};
 use crate::scene::Scene;
 use crate::tiles::{Content, Piece, PixelRect, Pixels, Renderer, TileWorkers};
 
@@ -76,6 +76,8 @@ pub struct Sampled {
     /// Whether every motion has arrived, so that no frame is due until the
     /// UI thread sends one.
     pub settled: bool,
+    /// Whether a scroll layer's rows still move.
+    pub scrolls: bool,
     /// Each layer's property whose motion arrived at this frame, for the
     /// UI thread to hear.
     pub arrived: Vec<(LayerId, Property)>,
@@ -104,6 +106,11 @@ impl Placed {
     fn shows(&self) -> bool {
         !self.clip.is_empty() && self.opacity > 0.0
     }
+}
+
+/// Whether the layer `id` showed at the frame that gave `placed`.
+fn shows(placed: &BTreeMap<LayerId, Placed>, id: LayerId) -> bool {
+    placed.get(&id).is_some_and(Placed::shows)
 }
 
 /// A window's base and layers, composed into its frames.
@@ -247,11 +254,11 @@ impl Composer {
     /// the frame changes, whether anything still moves, and what rows
     /// scroll layers want. The frame that follows draws that damage.
     pub fn sample(&mut self, time: u64) -> Sampled {
-        let mut settled = true;
+        let mut stir = Stir::Still;
         let mut arrived = Vec::new();
         let mut properties = Vec::new();
         for (id, layer) in &mut self.layers {
-            settled &= layer.sample(time, &mut properties);
+            stir = stir.max(layer.sample(time, &mut properties));
             arrived.extend(properties.drain(..).map(|property| (*id, property)));
         }
         let mut damage = std::mem::take(&mut self.pending);
@@ -303,7 +310,13 @@ impl Composer {
         }
         self.placed = placed;
         let damage = damage.within(PixelRect::sized(self.size.0, self.size.1));
-        Sampled { damage, settled, arrived, wants }
+        Sampled {
+            damage,
+            settled: stir == Stir::Still,
+            scrolls: stir == Stir::Scrolls,
+            arrived,
+            wants,
+        }
     }
 
     /// Draws the frame last sampled into `target`, over the tiles `damage`
@@ -426,6 +439,25 @@ impl Composer {
         self.pool.free();
     }
 
+    /// Gives back the memory of the layers that did not show at the last
+    /// frame, and the pool's, as a window that shows does when memory is
+    /// low.
+    pub fn trim_unseen(&mut self) {
+        for (id, layer) in &mut self.layers {
+            if !shows(&self.placed, *id) {
+                drop(layer.take_pixels());
+            }
+        }
+        self.pool.free();
+    }
+
+    /// The bytes [`Composer::trim_unseen`] gives back.
+    #[must_use]
+    pub fn unseen_bytes(&self) -> usize {
+        let unseen = self.layers.iter().filter(|(id, _)| !shows(&self.placed, **id));
+        unseen.map(|(_, layer)| layer.bytes()).sum::<usize>() + self.pool.bytes()
+    }
+
     /// Readies the pool with one layer's memory of the window's size, as a
     /// window's first idle moment does.
     pub fn fill_pool(&mut self) {
@@ -442,13 +474,7 @@ impl Composer {
     /// The bytes its layers' pixels and its pool hold.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        let layers: usize = self
-            .layers
-            .values()
-            .flat_map(|layer| layer.picture.iter().chain(layer.ring.iter().map(Ring::picture)))
-            .map(crate::tiles::Picture::capacity)
-            .sum();
-        layers + self.pool.bytes()
+        self.layers.values().map(Layer::bytes).sum::<usize>() + self.pool.bytes()
     }
 
     /// Whether the layer shows without its pixels, or as a scroll layer

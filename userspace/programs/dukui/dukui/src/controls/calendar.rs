@@ -49,7 +49,7 @@ use super::look::{Shown, from_start, same_act};
 use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::format::{self, DateStyle, Width};
 use crate::render::Painter;
 use crate::time::settings::{self, time_settings};
@@ -82,6 +82,8 @@ pub struct Calendar<C, G> {
     command: G,
     marked: Vec<Date>,
     send: Rc<dyn Fn(Date) -> G>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -92,6 +94,7 @@ pub struct Calendar<C, G> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn calendar<C, G>(date: Date, make: impl Fn(Date) -> G + 'static) -> Calendar<C, G>
 where
     G: Commands + SetsValue<Date>,
@@ -102,6 +105,7 @@ where
         command,
         marked: Vec::new(),
         send: Rc::new(make),
+        made: MadeAt::here(),
         _commands: std::marker::PhantomData,
     }
 }
@@ -129,6 +133,7 @@ impl<C, G> Calendar<C, G> {
 
 impl<C: Uses<G>, G: Commands + SetsValue<Date>> IntoElement<C> for Calendar<C, G> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let send = self.send;
         let kind = CalendarKind {
@@ -138,7 +143,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<Date>> IntoElement<C> for Calendar<C, G
             marked: self.marked,
             send: Rc::new(move |day| Act::new(Rc::new(send(day)), route)),
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 
@@ -351,6 +356,9 @@ impl AnyWidget for CalendarWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let dim = if self.shown.available || cx.high_contrast() { 1.0 } else { 0.55 };
+        // High contrast dims nothing, so there the ink says it.
+        let muted = cx.high_contrast() && !self.shown.available;
+        let text = if muted { Token::Muted } else { Token::Text };
         painter.opacity(dim, |painter| {
             let bounds = cx.bounds();
             let direction = cx.direction();
@@ -358,15 +366,15 @@ impl AnyWidget for CalendarWidget {
                 Rect::new(bounds.origin + Vector::new(rect.origin.x, rect.origin.y), rect.size)
             };
             let (back, ahead) = Self::chevrons(direction);
-            paint_chevron(cx, painter, at(back), direction == Direction::LeftToRight);
-            paint_chevron(cx, painter, at(ahead), direction == Direction::RightToLeft);
+            paint_chevron(cx, painter, at(back), direction == Direction::LeftToRight, text);
+            paint_chevron(cx, painter, at(ahead), direction == Direction::RightToLeft, text);
             if let Some(title) = &self.title {
                 let size = title.size();
                 let origin = Point::new(
                     bounds.left() + ((Self::width() - size.width) / 2.0).round(),
                     bounds.top() + ((HEADER - size.height) / 2.0).round(),
                 );
-                title.paint(painter, origin, cx.color(Token::Text), Antialias::Gray);
+                title.paint(painter, origin, cx.color(text), Antialias::Gray);
             }
             for (column, name) in self.names.iter().enumerate() {
                 let cell = at(Rect::new(Point::new(0.0, HEADER), Size::new(CELL_WIDTH, WEEKDAYS)));
@@ -399,7 +407,7 @@ impl AnyWidget for CalendarWidget {
                 }
                 let ink = match (chosen, inside) {
                     (true, _) => Token::OnAccent,
-                    (false, true) => Token::Text,
+                    (false, true) => text,
                     (false, false) => Token::Muted,
                 };
                 if let Some(laid) = self.numbers.get(usize::from(day.day()) - 1) {
@@ -531,12 +539,18 @@ pub(crate) fn nth_weekday(first: Weekday, offset: usize) -> Weekday {
 
 /// A chevron in the middle of `area`, pointing at the start edge when
 /// `toward_start`: the way back in a left-to-right region.
-fn paint_chevron(cx: &PaintCx<'_>, painter: &mut Painter<'_>, area: Rect, toward_start: bool) {
+fn paint_chevron(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    area: Rect,
+    toward_start: bool,
+    ink: Token,
+) {
     let center = area.center();
     let (tip, tail) = if toward_start { (-3.0, 3.0) } else { (3.0, -3.0) };
     let mut path = Path::new();
     path.move_to(Point::new(center.x + tail, center.y - 5.0));
     path.line_to(Point::new(center.x + tip, center.y));
     path.line_to(Point::new(center.x + tail, center.y + 5.0));
-    painter.stroke(&path, cx.color(Token::Text), &StrokeStyle::new(1.5));
+    painter.stroke(&path, cx.color(ink), &StrokeStyle::new(1.5));
 }

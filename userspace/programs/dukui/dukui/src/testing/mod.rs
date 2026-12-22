@@ -56,6 +56,8 @@ mod found;
 mod global_shortcuts;
 #[cfg(test)]
 mod glue_tests;
+#[cfg(test)]
+mod inspector_tests;
 // The test programs' own, which `dukui-test` draws through: no app's
 // test uses them, so an app's documentation does not list them.
 #[cfg(test)]
@@ -76,9 +78,14 @@ mod layout;
 #[cfg(test)]
 mod locale_tests;
 #[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
 mod modal_tests;
 #[cfg(test)]
 mod motion_tests;
+mod network;
+#[cfg(test)]
+mod network_tests;
 mod notes;
 #[cfg(test)]
 mod notification_tests;
@@ -92,6 +99,9 @@ mod permission;
 mod permission_tests;
 mod pictures;
 mod popups;
+mod power;
+#[cfg(test)]
+mod power_tests;
 #[cfg(test)]
 mod reconnect_tests;
 mod restarted;
@@ -110,6 +120,11 @@ pub mod standin;
 mod stored;
 #[cfg(test)]
 mod stored_tests;
+#[cfg(test)]
+mod stream_tests;
+mod streams;
+#[cfg(test)]
+mod subscription_tests;
 #[cfg(test)]
 mod surface_input_tests;
 #[cfg(test)]
@@ -142,12 +157,15 @@ pub use found::{Found, Moving, MovingKind};
 pub use input::Modifiers;
 pub use keyboard::KeyboardLayout;
 pub use layout::layout_of;
+pub use network::TestNetwork;
 pub use notes::ShownNote;
 pub use notifications::PostedNotification;
 pub use pictures::Variants;
+pub use power::TestPower;
 pub use restarted::Ending;
 pub use session::SignOut;
 pub use sign_in::PendingAuthentication;
+pub use streams::TestStream;
 pub use times::{FrameTimes, budget};
 pub use voice::{Announcement, ScanStop};
 

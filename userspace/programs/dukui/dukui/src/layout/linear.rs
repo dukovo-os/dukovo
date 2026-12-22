@@ -108,6 +108,8 @@ pub(crate) struct Line {
 /// One child as the line sees it.
 #[derive(Clone, Copy, Debug)]
 struct Item {
+    /// Whether it stands for nothing: it takes no gap and no share.
+    nothing: bool,
     /// Its shares of what is left over, when it fills a line with an end.
     shares: Option<u32>,
     /// Its smallest length from its own modifiers, when it fills.
@@ -133,14 +135,17 @@ struct Item {
 }
 
 impl Item {
-    fn new(modifiers: &Modifiers, line: &Line, bounded: bool) -> Item {
+    fn new(cx: &LayoutCx<'_>, index: usize, line: &Line, bounded: bool) -> Item {
+        let modifiers = cx.child(index);
+        let nothing = cx.is_nothing(index);
         let fills_across = line.axis.cross_length(modifiers).shares().is_some();
         let align = modifiers.align_self.unwrap_or(line.align);
         let length = match line.axis.length(modifiers) {
-            Length::Shrink if line.fills => Length::Fill,
+            Length::Shrink if line.fills && !nothing => Length::Fill,
             length => length,
         };
         Item {
+            nothing,
             shares: length.shares().filter(|_| bounded),
             least: line.axis.least(modifiers),
             fixed: matches!(length, Length::Fixed(_)),
@@ -167,15 +172,16 @@ pub(crate) fn lay_out(cx: &mut LayoutCx<'_>, room: Constraints, line: &Line) -> 
     let axis = line.axis;
     let avail = axis.main(room.max);
     let bounded = avail.is_finite();
-    let gaps = line.gap * (count - 1) as f64;
+    let items: Vec<Item> = (0..count).map(|index| Item::new(cx, index, line, bounded)).collect();
+    let shown = items.iter().filter(|item| !item.nothing).count();
     let mut sizing = Sizing {
         axis,
         avail,
-        gaps,
+        gaps: line.gap * shown.saturating_sub(1) as f64,
         cross_max: axis.cross(room.max),
         cross_tight: axis.cross(room.min) >= axis.cross(room.max)
             && axis.cross(room.max).is_finite(),
-        items: (0..count).map(|index| Item::new(cx.child(index), line, bounded)).collect(),
+        items,
     };
     for index in 0..count {
         if sizing.items[index].shares.is_none() {
@@ -437,7 +443,10 @@ fn place(cx: &mut LayoutCx<'_>, sizing: &Sizing, line: &Line, cross: f64) -> Siz
             None => item.align.offset(cross, item.cross),
         };
         cx.place(index, axis.point(along, offset), axis.size(item.main, item.cross));
-        along += item.main + line.gap;
+        along += item.main;
+        if !item.nothing {
+            along += line.gap;
+        }
     }
     let main =
         if line.at_end && sizing.avail.is_finite() { sizing.avail.max(total) } else { total };

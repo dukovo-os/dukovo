@@ -37,6 +37,7 @@ use super::{Animation, Frames, Header, Image, ImageError, ImageSource, Limits, S
 use crate::Priority;
 use crate::log;
 use crate::pool::{self, JobId};
+use crate::system;
 
 /// The cache's budget unless the app gives another
 /// (`App::image_cache`).
@@ -210,6 +211,17 @@ struct State {
     /// The app's clock, as the window's turn last set it.
     now: Duration,
     watched: HashMap<u64, Watch>,
+    /// When frames were last due.
+    framed: Option<Duration>,
+}
+
+impl State {
+    /// The next moment at which pictures may show another frame, while what
+    /// moves by itself is to show fewer of them to spare power.
+    fn beat(&self) -> Option<Duration> {
+        let rate = system::power().frame_rate()?;
+        Some(self.framed? + Duration::from_secs(1) / rate)
+    }
 }
 
 /// An animated picture that is drawn, and when it next wants a frame.
@@ -432,6 +444,7 @@ impl Pictures {
     /// or gone: it stops asking for frames.
     pub(crate) fn frames_due(&self, now: Duration) -> Vec<u64> {
         let mut state = self.state.borrow_mut();
+        let early = state.beat().filter(|beat| *beat > now);
         let mut due = Vec::new();
         state.watched.retain(|&serial, watch| {
             let ready = match watch.due {
@@ -439,6 +452,10 @@ impl Pictures {
                 None => watch.animation.take_fresh(),
             };
             if !ready {
+                return true;
+            }
+            if early.is_some() {
+                watch.due = early;
                 return true;
             }
             if !watch.drawn {
@@ -451,6 +468,9 @@ impl Pictures {
             due.push(serial);
             true
         });
+        if !due.is_empty() {
+            state.framed = Some(now);
+        }
         due.sort_unstable();
         due
     }
@@ -461,6 +481,12 @@ impl Pictures {
         let state = self.state.borrow();
         let soonest = state.watched.values().filter_map(|watch| watch.due).min()?;
         Some(soonest.saturating_sub(state.now))
+    }
+
+    /// Has the next frame of every animation be due at `due`.
+    #[cfg(test)]
+    pub(crate) fn hurry(&self, due: Duration) {
+        self.state.borrow_mut().watched.values_mut().for_each(|watch| watch.due = Some(due));
     }
 
     /// Whether an animation that is drawn waits for a frame being decoded.
@@ -583,6 +609,19 @@ impl Pictures {
                 animation.shed();
             }
         }
+    }
+
+    /// The bytes that dropping every picture not on screen gives back.
+    pub(crate) fn unseen(&self) -> usize {
+        let state = self.state.borrow();
+        let entries = state.entries.values().flatten();
+        let stills = entries.filter(|entry| Rc::strong_count(&entry.lease) == 1);
+        let animations = state.animations.iter().filter_map(Weak::upgrade);
+        let hidden = animations.filter(|animation| !animation.visible());
+        let waiting = state.frames.values().map(|(frames, _)| frames.bytes());
+        stills.map(|entry| entry.image.bytes()).sum::<usize>()
+            + hidden.map(|animation| animation.bytes()).sum::<usize>()
+            + waiting.sum::<usize>()
     }
 
     /// The bytes the cache holds, with the animations that play and the

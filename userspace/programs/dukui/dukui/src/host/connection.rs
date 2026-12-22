@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    Claim, Modifiers, Platform, PlatformError, PointerEvent, PointerKind, Role, Spots, WindowId,
-    WindowOptions,
+    Claim, Modifiers, Platform, PlatformError, PointerEvent, PointerKind, Role, Source, Spots,
+    WindowId, WindowOptions,
 };
 
 use super::plan::Planner;
@@ -33,6 +33,7 @@ use super::{AppHost, Common, WindowHost};
 use crate::context;
 use crate::log;
 use crate::render::Layering;
+use crate::time::settings::reread_zone;
 
 /// How long the app waits before each try to connect, the last of them
 /// before every further one.
@@ -71,18 +72,56 @@ impl Away {
     }
 }
 
+/// A share of a whole drawn at random, from 0 to 1.
+fn a_share() -> f64 {
+    let mut bytes = [0; 4];
+    match sysapi::random::fill(&mut bytes) {
+        Ok(()) => f64::from(u32::from_ne_bytes(bytes)) / f64::from(u32::MAX),
+        Err(_) => 1.0,
+    }
+}
+
 impl<P: Platform> AppHost<P> {
-    /// Waits until something wakes the loop: the platform, a task's result
-    /// or the render thread, or `until` passes. A connection the wait
-    /// finds gone is made again in the turns that follow.
+    /// Waits until something wakes the loop: the platform, a task's
+    /// result, the render thread, the clock, the battery or the network, or
+    /// `until` passes. A connection the wait finds gone is made again in the
+    /// turns that follow.
     ///
     /// # Errors
     ///
     /// When the loop cannot wait.
     pub(crate) fn wait(&mut self, until: Instant) -> Result<(), PlatformError> {
+        let mut until = until;
+        if self.clock.set_to(self.app.runtime.wakes_at()) {
+            // `until` was worked out by the clock as it was.
+            self.app.runtime.clock_was_set();
+            until = Instant::now();
+        }
         let timer = self.app.event_loop.at(until);
-        let waited = self.app.event_loop.wait_with(&mut self.app.platform, &mut []);
+        let mut sources = self.clock.sources();
+        let clocks = sources.len();
+        sources.extend(self.charge.source());
+        let clocks_and_charge = sources.len();
+        sources.extend(self.network.source());
+        let waited = self.app.event_loop.wait_with(&mut self.app.platform, &mut sources);
+        let heard_in = |mut part: std::slice::Iter<'_, Source<'_>>| part.any(Source::readable);
+        let charge = heard_in(sources[clocks..clocks_and_charge].iter());
+        let network = heard_in(sources[clocks_and_charge..].iter());
+        drop(sources);
         self.app.event_loop.cancel(timer);
+        if charge {
+            self.charge.changed((self.app.clock)(), a_share());
+        }
+        if network && self.network.changed() {
+            self.network_is(self.network.network());
+        }
+        let heard = self.clock.heard();
+        if heard.set {
+            self.app.runtime.clock_was_set();
+        }
+        if heard.zone {
+            reread_zone();
+        }
         match waited {
             Ok(_) => Ok(()),
             Err(error) if matches!(error, PlatformError::Gone) || self.away.is_some() => {
@@ -232,6 +271,8 @@ impl WindowHost {
         base: &WindowOptions,
         owner: Option<WindowId>,
     ) -> Result<(), PlatformError> {
+        // The new render thread knows of no slower rate yet.
+        self.rate = None;
         self.id = app.platform.open(&WindowOptions {
             title: self.title.clone(),
             name: self.named.clone(),

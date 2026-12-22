@@ -57,9 +57,9 @@ a rebuild, and the developer finds out from a user.
 - DukUI's first gated change adds the first row to the table and the first
   caller of `gates::is_on`; until then the table is empty.
 - This record, the switches with their table and `system::supports` come
-  with the macros and commands folder (PR 2d). The `format` key and the
-  reserved names come in the same PR, and the skippable parts of the value
-  encoding in PR 5b.
+  with the macros and commands folder, as do the `format` key and the
+  reserved names. The skippable parts of the value encoding are its two
+  ranges of tags (ADR 1023).
 - The old-apps suite, `dukui fix`, `migrations.toml`, previews in every
   language, the element stream's versions, the versioned worlds of
   `dukui.wit` and the policy for how long a major version lasts come in

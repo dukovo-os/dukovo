@@ -18,4 +18,4 @@ memory = "16M"
 network.outbound = true
 network.listen = [68, 546]
 admin.network = true
-files.read-write = ["/system/state/netd", "/system/live/netd"]
+files.read-write = ["/system/state/netd", "/system/live/netd", "/system/live/network"]
