@@ -15,6 +15,7 @@ import { lengthWords, seriesPath } from '../../lib/series-model.js';
 import { makeCard, reader } from './card.js';
 import { noNumbersWords } from './model.js';
 import { usageDue } from './refresh.js';
+import { drawUsage } from './sockets.js';
 
 /** The range control: a group of radio buttons, which the arrow keys move between. `pick(id)` is called when one is chosen. */
 function rangeControl(current, pick) {
@@ -118,7 +119,7 @@ export function makeUsage(view, { about }) {
       empty.textContent = none ? noNumbersWords(services) : '';
       if (none) return;
       const total = totalMemory(answer, facts);
-      for (const { chart, drawn } of charts) drawn.update(modelOf(chart, answer, { range: rangeOf(range), now, total }), view.time);
+      for (const { chart, drawn } of charts) drawUsage(drawn, chart, answer, { range: rangeOf(range), now, total }, view.time);
       for (const one of extra) {
         if (!added.has(one.chart.id)) {
           const drawn = makeChart(one.chart.id);

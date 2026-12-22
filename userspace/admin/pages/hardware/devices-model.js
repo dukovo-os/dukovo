@@ -89,6 +89,66 @@ export function devicesOf(answer) {
   };
 }
 
+const lanes = (width, generation) => `x${width}${generation > 0 ? ` Gen ${generation}` : ''}`;
+
+/** The cell of a device's PCIe link, `{text, note, tone, muted}`. */
+function linkOf(device) {
+  const link = device.link;
+  if (!link) return { text: String(device.where ?? '').startsWith('PCI') ? 'Not told' : 'Not on PCIe', muted: true };
+  if (!(link.width > 0)) return { text: 'The link is down', tone: 'warn' };
+  return {
+    text: `${lanes(link.width, link.generation)} of ${lanes(link.most_width, link.most_generation)}`,
+    note: link.narrow ?? null,
+    tone: link.narrow ? 'warn' : null,
+  };
+}
+
+/** The cell of a device's PCIe errors, counted since this start and, for a fatal one, before it. */
+function errorsOf(device) {
+  const errors = device.pcie_errors;
+  if (errors === null || typeof errors !== 'object') return { text: 'Not told', muted: true };
+  const parts = [[count(errors.fatal), 'fatal'], [count(errors.nonfatal), 'non-fatal'], [count(errors.corrected), 'corrected']]
+    .filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}`);
+  return parts.length === 0 ? { text: 'None' } : { text: parts.join(', '), tone: count(errors.fatal) + count(errors.nonfatal) > 0 ? 'bad' : null };
+}
+
+/**
+ * The columns of the board's table of devices, for an answer that says where
+ * any device is, its link or its firmware: `{columns, rows}`, else null, and
+ * the card keeps its plain tables. The slot column is left out when no device
+ * has a place, and the NUMA node column on a machine with fewer than two
+ * `nodes`. A state other than working is said under the device's name.
+ */
+export function boardOf(answer, nodes = 0) {
+  const devices = Array.isArray(answer?.devices) ? answer.devices : [];
+  if (!devices.some((one) => one.place || one.link || one.firmware)) return null;
+  const places = devices.some((one) => one.place);
+  const columns = ['Device', places && 'Slot', nodes > 1 && 'NUMA node', 'PCIe link', 'Driver', 'Firmware', 'PCIe errors'].filter(Boolean);
+  const titles = new Map(GROUPS);
+  const row = (device) => {
+    const { state, driver, name, notes = [] } = rowOf(device);
+    const cells = {
+      'Slot': { text: device.place ?? 'Not told', muted: !device.place },
+      'NUMA node': Number.isInteger(device.node) ? { text: String(device.node) } : { text: 'None', muted: true },
+      'PCIe link': linkOf(device),
+      'Driver': { ...driver, mono: !driver.muted },
+      'Firmware': device.firmware ? { text: device.firmware, mono: true } : { text: 'Not told', muted: true },
+      'PCIe errors': errorsOf(device),
+    };
+    return {
+      name,
+      group: titles.get(GROUPS.some(([id]) => id === device.group) ? device.group : 'other'),
+      small: Array.isArray(device.names) ? device.names.filter(Boolean).join(', ') : '',
+      state: state && state.word !== 'Working' ? state : null,
+      notes: notes.filter((note) => note.startsWith('Errors handled')),
+      cells: columns.slice(1).map((column) => cells[column]),
+    };
+  };
+  const order = (device) => GROUPS.findIndex(([id]) => id === device.group);
+  const sorted = [...devices].sort((a, b) => order(a) - order(b));
+  return { columns, rows: sorted.filter((one) => one.hidden !== true).map(row), hidden: sorted.filter((one) => one.hidden === true).map(row) };
+}
+
 /** The summary of the devices that are folded away. */
 export const hiddenWords = (count) => (count === 1
   ? 'Hidden: 1 device that works and needs nothing, such as a USB hub or a bridge'

@@ -83,9 +83,11 @@ export const FORMATS = Object.freeze({
  * value has no point.
  */
 export function combine(answer, base) {
+  const all = Array.isArray(answer) ? answer : [];
+  const own = all.some((one) => one.series === base);
   const sums = new Map();
-  for (const one of Array.isArray(answer) ? answer : []) {
-    if (one.series !== base && !String(one.series).startsWith(`${base}{`)) continue;
+  for (const one of all) {
+    if (one.series !== base && (own || !String(one.series).startsWith(`${base}{`))) continue;
     for (const [at, value] of one.points ?? []) {
       if (typeof value !== 'number' || !Number.isFinite(value)) continue;
       sums.set(at, (sums.get(at) ?? 0) + value);

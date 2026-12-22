@@ -137,6 +137,10 @@ test('each page with its style sheets is within 150 KB beyond the shell', () => 
 // and 500 more for the Screens card; its list and its model are read when its button is pressed and are not in the row.
 // It is 2,500 more again for the Battery and UPS card, its model and its bar (ADR 0741), which a machine
 // with neither never reads.
+// It is 3,800 more for a server: the places and links of the cards only some machines
+// have, the Processors and NUMA nodes rows, where a found problem is fixed, and an
+// error's record row. Those cards, their sheet and their reads are loaded by the
+// machines that have them and are not in the row.
 // Move's is 500 more than 107,000 for lib/how.js too.
 // Storage's row is what the page brings now, with 1,000 of room: the RAID cards' words and drawing (raid-model.js and raid.js) are read
 // with the first answer that lists a controller and are not in it; the row holds the read, the banner, the disk cards' words and the sheet's rules.
@@ -157,7 +161,7 @@ test('each page with its style sheets is within 150 KB beyond the shell', () => 
 const PAGE_LIMITS = {
   updates: 82_700,
   apps: 62_700,
-  hardware: 68_700,
+  hardware: 72_500,
   certificates: 60_000,
   report: 67_000,
   alerts: 65_000,
