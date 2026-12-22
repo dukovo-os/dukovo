@@ -307,12 +307,6 @@ impl Windows {
         self.restack();
     }
 
-    /// Brings `window` to the front as it is, with what it is fastened
-    /// to, without its being used.
-    pub fn bring_forward(&mut self, window: &Window) {
-        self.raise_family(window);
-    }
-
     /// Settles the veil over each window's content: one shows while a
     /// modal dialog attached to the window shows, a hatch in high
     /// contrast. Returns whether any changed.
