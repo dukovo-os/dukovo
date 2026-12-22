@@ -13,7 +13,8 @@
 // cards, banner and the words of a disk that is a RAID volume come from
 // raid-model.js and raid.js, which are read only when an answer lists a
 // controller; a machine with none, or an answer that cannot be read, shows
-// the page as it was.
+// the page as it was. An administrator's changes to a controller are
+// raid-actions.js's, read with the cards.
 
 import { fill, h, icon } from '../../dom.js';
 import { PAGES } from '../../pages.js';
@@ -72,15 +73,18 @@ export async function show(view) {
   let raid = null;
   let raidCode = null;
   let loadingRaid = null;
-  let lastPill = null;
+  let lastHead = null;
 
   const useNew = h('button', { class: 'btn', type: 'button' }, icon('plus'), 'Use a new disk…');
   useNew.addEventListener('click', () => steps('new', { answer, backups: links.backups }));
+  const create = h('button', { class: 'btn', type: 'button' }, icon('plus'), 'Create a RAID volume');
+  create.addEventListener('click', () => raidCode.view.create(raidCreateOn()));
   /** The page's head, with the pill of a RAID disk that failed or a volume that is not in order. */
-  const drawHead = (pill = null) => view.head(name === null
-    ? { title: 'Storage', commands: true, buttons: [useNew], pill }
-    : { title: name, crumbs: [{ title: 'Storage', path: '/storage' }], commands: true, buttons: [useNew], pill });
+  const drawHead = (pill = null, buttons = [useNew]) => view.head(name === null
+    ? { title: 'Storage', commands: true, buttons, pill }
+    : { title: name, crumbs: [{ title: 'Storage', path: '/storage' }], commands: true, buttons, pill });
   drawHead();
+  lastHead = JSON.stringify([null, [useNew.textContent]]);
 
   const scrubber = makeScrubber(view, { changed: () => read(), repaint: () => answer && draw() });
   const use = makeUse(view);
@@ -108,11 +112,17 @@ export async function show(view) {
       return;
     }
     // A reader cannot check a disk or scrub a volume, and so is not offered them.
-    const buttons = found.buttons.filter((one) => view.session.admin || ['replace', 'open', 'raid-replace'].includes(one.id)).map((one) => {
+    const buttons = found.buttons.filter((one) => view.session.admin || ['replace', 'open', 'raid-replace', 'raid-see'].includes(one.id)).map((one) => {
       if (one.id === 'scrub') return scrubber.button(one.mount, one.label, { kind: 'small' });
-      if (one.id === 'raid-replace') {
-        const how = h('button', { class: 'btn small', type: 'button' }, one.label);
-        how.addEventListener('click', () => steps('replace', { answer, raid: { bays: one.bays, volume: null } }));
+      if (one.id === 'raid-see') return h('a', { class: 'btn small', href: '/storage#foreign' }, one.label);
+      if (one.id === 'raid-replace' || one.id === 'raid-blink') {
+        const how = h('button', { class: 'btn small', type: 'button', id: `sto-banner-${one.id}` }, one.label);
+        how.addEventListener('click', () => {
+          if (one.id === 'raid-blink') raidCode.view.blink(one.n, one.disks, how);
+          // The walk changes the machine; a reader gets the steps in words.
+          else if (view.session.admin) raidCode.view.replace(one.n, one.disks[0]);
+          else steps('replace', { answer, raid: { bays: one.disks.map((disk) => disk.bay), volume: null } });
+        });
         return how;
       }
       if (one.id === 'open') return h('a', { class: 'btn small', href: diskHref(one.disk) }, one.label);
@@ -134,34 +144,43 @@ export async function show(view) {
   }
 
   /** The worst thing the controllers say, as a banner of this page's shape, or null. */
-  function raidBannerOf() {
-    if (raidCode === null) return null;
-    const found = raidCode.model.raidBanners(raid, { time: view.time })[0];
-    if (!found) return null;
-    return {
-      id: found.id,
-      tone: found.tone,
-      lead: found.lead,
-      detail: found.detail,
-      buttons: found.replace ? [{ id: 'raid-replace', label: 'How to replace the failed disk', bays: found.replace.bays }] : [],
-    };
+  const raidBannerOf = () => raidCode?.view.banner(raid, { time: view.time }) ?? null;
+
+  /** The controller a new volume goes on: the first with a disk that is ready. */
+  const raidCreateOn = () => (raid.controllers.find((entry) => entry.disks.some((disk) => disk.state === 'unconfigured-good')) ?? raid.controllers[0]).n;
+
+  /** The head's buttons: a new volume where there is a controller, and the steps for a disk the system sees itself. */
+  function headButtons() {
+    if (!view.session.admin || !(raid?.controllers?.length > 0)) return [useNew];
+    const volumes = raidCode.model.raidVolumes(raid);
+    return (answer?.disks ?? []).some((disk) => !volumes.has(disk.name)) ? [create, useNew] : [create];
   }
 
-  /** Draws the RAID cards, and the head's pill when it has changed. A disk's page has no room for them: the list is the way to them. */
+  /** Draws the RAID cards, and the head when its pill or buttons have changed. A disk's page has no room for the cards: the list is the way to them. */
   function drawRaid() {
     if (raidCode === null) return;
-    raidCode.view.set(name === null ? raid : { controllers: [] }, { storage: answer, time: view.time });
-    const pill = raidCode.model.headPill(raid);
-    const key = JSON.stringify(pill);
-    if (key === lastPill) return;
-    lastPill = key;
-    drawHead(pill);
+    raidCode.view.set(raid, { storage: answer, time: view.time, cards: name === null });
+    const pill = raidCode.view.pill(raid);
+    const buttons = headButtons();
+    const key = JSON.stringify([pill, buttons.map((one) => one.textContent)]);
+    if (key === lastHead) return;
+    lastHead = key;
+    drawHead(pill, buttons);
   }
 
   /** Reads the code of the RAID cards the first time an answer lists a controller, and draws them when it is here. */
   function loadRaid() {
     loadingRaid ??= Promise.all([import('./raid-model.js'), import('./raid.js')]).then(([model, code]) => {
-      raidCode = { model, view: code.makeRaid() };
+      raidCode = {
+        model,
+        view: code.makeRaid(view, {
+          reread: () => read(),
+          changed: () => {
+            drawBanner();
+            drawRaid();
+          },
+        }),
+      };
       raidSlot.append(raidCode.view.element);
       if (answer !== null && !view.signal.aborted) draw();
     }, (error) => {

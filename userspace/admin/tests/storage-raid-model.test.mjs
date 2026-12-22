@@ -403,13 +403,13 @@ test('a disk that is a RAID volume is known by the name the system gives it, wit
   assert.equal(raidVolumes({ controllers: [entry({ volumes: [raidVolume(0, 'x', 'raid1', [], { os: null })] })] }).size, 0);
 });
 
-test('the steps to replace a failed disk are at the bay, name it, and promise nothing the page cannot do', () => {
+test('the steps to replace a failed disk are at the bay, name it, and say what to do at each', () => {
   const volume = raidVolumes(failedBay()).get('sdb');
   const { intro, steps } = replaceSteps({ bays: ['Bay 4'], volume });
   assert.match(intro, /^This disk is a RAID volume, so you replace the failed disk in its bay, not the volume\. Its disks are in bays 2, 3, 5 and 6\./);
   assert.equal(steps.length, 5);
   assert.match(steps[2], /^Pull the failed disk from bay 4\. Do not pull a disk from a bay that shows In use/);
-  assert.match(steps[4], /which this page cannot do yet\.$/);
+  assert.match(steps[4], /is made a hot spare, by an administrator, and the rebuild starts onto it\.$/);
   assert.match(replaceSteps({ volume }).steps[2], /from bay 4\./);
   assert.match(replaceSteps({}).steps[2], /from the bay that shows as failed\./);
   assert.match(replaceSteps({ bays: ['Bay 4', 'Bay 7'] }).steps[2], /from bay 4 and bay 7\./);

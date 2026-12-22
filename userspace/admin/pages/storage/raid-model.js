@@ -222,6 +222,12 @@ function bayKind(disk) {
   return [bytesWords(disk.size), kind].filter(Boolean).join(' ');
 }
 
+/** The name of the volume `disk` is in, or null. */
+const inVolume = (entry, disk) => {
+  const volume = disk.volume === null || disk.volume === undefined ? null : volumeOf(entry, disk.volume);
+  return volume ? volumeNameOf(volume) : null;
+};
+
 /** "boot · RAID 1" for a disk that is in a volume, else null. */
 const volumeTag = (entry, disk) => {
   const volume = disk.volume === null || disk.volume === undefined ? null : volumeOf(entry, disk.volume);
@@ -237,6 +243,11 @@ export function bayState(entry, disk) {
   const tag = volumeTag(entry, disk);
   const volume = disk.volume === null || disk.volume === undefined ? null : volumeOf(entry, disk.volume);
   const percent = Number.isFinite(disk.percent) ? `${Math.round(disk.percent)}%` : null;
+  if (disk.foreign === true) {
+    const theirs = listOf(entry.foreign).find((one) => listOf(one.disks).includes(disk.id));
+    return { kind: 'foreign', word: 'Foreign', sub: theirs ? `${theirs.name || 'a volume'} · ${levelWords(theirs.level)}` : 'from another controller' };
+  }
+  if (disk.spun_down === true) return { kind: 'off', word: 'Spun down', sub: 'ready to pull out' };
   switch (disk.state) {
     case 'online':
       return { kind: 'use', word: 'In use', sub: tag ?? 'in a volume' };
@@ -300,7 +311,8 @@ export function bayGroups(entry) {
         const state = bayState(entry, disk);
         const size = bayKind(disk);
         bays.push({
-          key: `disk-${disk.id}`, name: disk.bay, empty: false, ...state, size, id: disk.id,
+          key: `disk-${disk.id}`, name: disk.bay, empty: false, ...state, size, id: disk.id, ready: disk.state === 'unconfigured-good' && disk.foreign !== true, percent: Number.isFinite(disk.percent) ? Math.round(disk.percent) : null,
+          volume: inVolume(entry, disk),
           label: `${disk.bay}: ${state.word.toLowerCase()}${state.sub ? `, ${state.sub}` : ''}, ${size}`,
         });
       }
@@ -340,11 +352,13 @@ export function diskHealth(disk) {
 function diskStateCell(entry, disk, failedAt, time) {
   const state = bayState(entry, disk);
   const volume = disk.volume === null || disk.volume === undefined ? null : volumeOf(entry, disk.volume);
-  const tone = { use: 'ok', rebuild: 'warn', fail: 'bad', spare: 'off', ready: 'off', direct: 'off', off: 'off' }[state.kind];
+  const tone = { use: 'ok', rebuild: 'warn', fail: 'bad', foreign: 'warn', spare: 'off', ready: 'off', direct: 'off', off: 'off' }[state.kind];
   const percent = Number.isFinite(disk.percent) ? `, ${Math.round(disk.percent)}%` : '';
   const word = disk.state === 'rebuilding' || disk.state === 'copyback' ? `${state.word}${percent}` : state.word;
   let note = null;
-  if (disk.state === 'online') note = volume ? `${levelWords(volume.level)} ${volumeNameOf(volume)}` : null;
+  if (disk.foreign === true) note = 'From another controller';
+  else if (disk.spun_down === true) note = 'Pull it out';
+  else if (disk.state === 'online') note = volume ? `${levelWords(volume.level)} ${volumeNameOf(volume)}` : null;
   else if (disk.state === 'rebuilding' || disk.state === 'copyback') note = volume ? `Now in ${levelWords(volume.level)} ${volumeNameOf(volume)}` : null;
   else if (disk.state === 'failed') note = failedAt === null ? null : `Stopped answering at ${time.clock(failedAt)}`;
   else if (disk.state === 'unconfigured-good') note = 'In no volume';
@@ -377,6 +391,7 @@ export function diskTables(raid, time) {
       .sort((a, b) => (a.index ?? -1) - (b.index ?? -1) || a.slot - b.slot)
       .map((disk) => ({
         key: `disk-${disk.id}`,
+        id: disk.id,
         bay: disk.bay,
         disk: [disk.vendor, disk.model].filter(known).join(' ').trim() === '' ? bytesWords(disk.size) : `${[disk.vendor, disk.model].filter(known).join(' ')}, ${bytesWords(disk.size)}`,
         details: [known(disk.serial) ? `Serial ${disk.serial}` : null, known(disk.revision) ? `firmware ${disk.revision}` : null].filter(Boolean).join(' · '),
@@ -667,7 +682,7 @@ export function replaceSteps({ bays = [], volume = null } = {}) {
       'If a hot spare took its place, the volume is rebuilding already. Wait for the rebuild to end, or replace the failed disk now: the volume is safe from one more failure only after the rebuild ends.',
       `Pull the failed disk from ${where}. Do not pull a disk from a bay that shows In use: a second disk out can lose the data.`,
       'Put in a new disk that is as big as the one it replaces, or bigger, in the same bay.',
-      'The controller usually starts rebuilding onto it by itself, and the volume\'s card shows the progress. A new disk that shows Ready and does not start a rebuild has to be told to take the failed disk\'s place, which this page cannot do yet.',
+      'The controller usually starts rebuilding onto it by itself, and the volume\'s card shows the progress. A new disk that shows Ready and does not start a rebuild is made a hot spare, by an administrator, and the rebuild starts onto it.',
     ],
   };
 }

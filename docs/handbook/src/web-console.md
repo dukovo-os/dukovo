@@ -2334,8 +2334,10 @@ mirror, growing a disk into free space, and changing the log's limits. The page
 is at `/storage`, and `/storage/sdb` opens the disk `sdb` beside the list. It
 reads `storage show` and runs `diskhealth`, `scrub`, `storage grow` and
 `logtrim` (storage(8), diskhealth(8), scrub(8) and logtrim(8)). The console
-formats and replaces no disk: those stay commands at a terminal, with the steps
-written out on the page.
+formats no disk the system sees itself, and replaces none: those stay commands
+at a terminal, with the steps written out on the page. Disks behind a RAID
+controller are different, since the controller does the work: the console
+changes its volumes and disks, as [RAID controllers](#raid-controllers) says.
 
 ### Disks and the mirror
 
@@ -2400,6 +2402,52 @@ read errors it fixed.
 On a phone the disks are a stack of cards with their bars as wide as the page,
 and an opened disk is a view of its own with **Back to the disks** over it. The
 buttons are as wide as the page, 44 pixels tall at least.
+
+### RAID controllers
+
+On a machine with a RAID controller the page has four more cards, from
+`storage raid` (storage(8)). Anyone who signs in sees them. The buttons that
+change something are for administrators, who unlock the console first, and the
+kernel judges every change again when it is made: a refusal is shown in its
+words.
+
+**Controllers** says what each controller is, its cache and battery, its
+temperature, when it next reads every disk for bad blocks (**patrol read**, which
+you can start, stop and schedule) and whether disks hold RAID setups from
+another controller.
+
+**Bays** draws the front of the server. Choose a bay to blink it, make its disk
+a hot spare or use it without RAID. Choose several **Ready** bays to create a
+volume on them.
+
+**Create a RAID volume** asks for the bays, then offers only the levels those
+disks make, each with the space you get and how many disks can fail, then the
+name, the size, and a fast or a full start. The stripe size and the cache are
+under **Stripe size and cache**. Whatever is on the chosen disks is lost.
+
+**RAID volumes** lists each volume with its state, any rebuild and its time
+left, and what sits on it. **Blink its bays**, **Rename**, **Cache policy** and
+**Delete** are under it. Delete is off while a volume of the system is mounted
+on it, and asks for the volume's name to be typed.
+
+**Physical disks** lists the disks by bay with the health the controller
+reports. **Blink** finds one; **More** holds what its state allows: make it a
+hot spare, take it offline or bring it online, rebuild onto it, use it with or
+without RAID, and **Prepare for removal**, which spins it down and blinks its
+bay. **Tests** reads the disk's own short and extended tests, once the console
+is unlocked, and starts or stops one; **Test the disks** starts one on several.
+A test runs on the disk itself, so it goes on when you leave the page.
+
+**When a disk fails**, the banner at the top says so, and **Replace the disk**
+walks you through it: the bay blinks, you pull the disk, you put in one that is
+at least as large and of the same kind, and you watch the rebuild. The page
+checks the new disk, and where no spare took over, offers to rebuild onto it.
+Closing the window stops nothing.
+
+**Disks from another controller** are left alone until you choose. **From
+another controller** says which volumes they hold, whether each is complete and
+what state it would be in. **Import** keeps their data; **Clear all foreign
+setups** loses it, and asks for the controller's name to be typed.
 
 ### When a disk wears
 
