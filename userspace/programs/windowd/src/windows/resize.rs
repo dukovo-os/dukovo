@@ -19,6 +19,8 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData};
 use window_frame::Edge;
 
+use super::shape::Lead;
+
 /// The serial of the newest configure the program of `toplevel` had
 /// answered when it last committed the window.
 pub fn answered(toplevel: &ToplevelSurface) -> Option<Serial> {
@@ -52,6 +54,19 @@ impl Resize {
     /// whose content is `content` wide and high.
     pub fn new(edge: Edge, frame: Rectangle<i32, Logical>, content: Size<i32, Logical>) -> Resize {
         Resize { edge, start: frame, wanted: content, asked: content, out: None, over: false }
+    }
+
+    /// Which way a window's shape is led by this edge: by the width for
+    /// a side, by the height for the top or the bottom, and by the one
+    /// that asks for more at a corner.
+    pub fn lead(&self) -> Lead {
+        let across = self.edge.left() || self.edge.right();
+        let down = self.edge.top() || self.edge.bottom();
+        match (across, down) {
+            (true, true) => Lead::Larger,
+            (false, _) => Lead::Height,
+            (true, false) => Lead::Width,
+        }
     }
 
     /// Where the corner of the frame's box is when the box is `frame`

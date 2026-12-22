@@ -126,6 +126,7 @@ fn an_elevated_program_is_never_given_a_part_of_its_title_bar() {
         line("Size", "", false),
         line("Minimize", "", false),
         line("Maximize", "", false),
+        line("Keep Above", "", false),
         Entry::Gap,
         line("Close", "Alt+F4", false),
     ];

@@ -19,6 +19,7 @@ use std::rc::{Rc, Weak};
 use crate::element::Memos;
 use crate::ids::{InstanceId, ModelId};
 use crate::model::AnyModel;
+use crate::window::{UniqueKey, WindowId};
 
 #[derive(Default)]
 struct Context {
@@ -32,6 +33,26 @@ struct Context {
     born_parts: Vec<InstanceId>,
     ended_models: Vec<ModelId>,
     ended_parts: Vec<InstanceId>,
+    /// The app's windows, open or asked for in this batch, in the order
+    /// they were asked for.
+    windows: Vec<Listed>,
+    /// Whether a view read whether a window is open since the views were
+    /// last built again for a change of the windows.
+    windows_read: bool,
+    /// The window that has the keyboard, if one of the app's has it.
+    active: Option<WindowId>,
+    /// The count on the app's taskbar button.
+    badge: Option<u32>,
+    /// Whether the app's taskbar button asks for attention.
+    attention: bool,
+}
+
+/// A window of the app as `cx` and `system` know it: its ID, its
+/// component's type and its `.unique` key.
+struct Listed {
+    id: WindowId,
+    component: TypeId,
+    unique: Option<UniqueKey>,
 }
 
 thread_local! {
@@ -155,4 +176,78 @@ pub(crate) fn take_lives() -> Lives {
         ended_parts: std::mem::take(&mut context.ended_parts),
     })
     .unwrap_or_default()
+}
+
+/// Lists the window `id` of a component of type `component`, asked for in
+/// this batch, so a second `.unique` open of `unique` finds it.
+pub(crate) fn window_asked(id: WindowId, component: TypeId, unique: Option<UniqueKey>) {
+    with(|context| context.windows.push(Listed { id, component, unique }));
+}
+
+/// The open window of a component of type `component` with the `.unique`
+/// key `key`, if there is one.
+pub(crate) fn unique_window(component: TypeId, key: &UniqueKey) -> Option<WindowId> {
+    with(|context| {
+        let mut listed = context.windows.iter();
+        listed
+            .find(|listed| listed.component == component && listed.unique.as_ref() == Some(key))
+            .map(|listed| listed.id)
+    })
+    .flatten()
+}
+
+/// Takes the window `id` off the list once it closed, or did not open.
+pub(crate) fn window_gone(id: WindowId) {
+    with(|context| {
+        context.windows.retain(|listed| listed.id != id);
+        context.active.take_if(|active| *active == id);
+    });
+}
+
+/// Whether the window `id` is open or opens once the batch is done, which
+/// the view that asks is noted for.
+pub(crate) fn window_is_open(id: WindowId) -> bool {
+    with(|context| {
+        context.windows_read = true;
+        context.windows.iter().any(|listed| listed.id == id)
+    })
+    .unwrap_or(false)
+}
+
+/// Whether a view read whether a window is open since this was last
+/// asked: every view is built again once the windows change, and those
+/// that still read it say so again.
+pub(crate) fn take_windows_read() -> bool {
+    with(|context| std::mem::take(&mut context.windows_read)).unwrap_or(false)
+}
+
+/// The keyboard came to the window `id`, or left it. A window that has it
+/// is where the person is: the app's taskbar button stops asking for
+/// attention.
+pub(crate) fn window_active(id: WindowId, active: bool) {
+    with(|context| {
+        if active {
+            context.active = Some(id);
+            context.attention = false;
+        } else {
+            context.active.take_if(|had| *had == id);
+        }
+    });
+}
+
+/// Sets the count on the app's taskbar button.
+pub(crate) fn set_badge(count: Option<u32>) {
+    with(|context| context.badge = count);
+}
+
+/// Has the app's taskbar button ask for attention, unless the person is in
+/// one of the app's windows.
+pub(crate) fn request_attention() {
+    with(|context| context.attention = context.active.is_none());
+}
+
+/// The count on the app's taskbar button and whether it asks for
+/// attention.
+pub(crate) fn taskbar() -> (Option<u32>, bool) {
+    with(|context| (context.badge, context.attention)).unwrap_or((None, false))
 }

@@ -74,9 +74,9 @@ use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
-    Clipboard, CursorShape, Event, Frame, FrameTiming, Interest, Look, Placement, Platform,
-    PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel, TextInputState, Why,
-    WindowId, WindowOptions,
+    Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits, Look,
+    Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
+    TextInputState, Why, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -130,6 +130,7 @@ struct Told {
     /// window asks for its object of.
     frame_clocks: Option<Global>,
     accessibility: Option<Global>,
+    title_bars: Option<Global>,
     /// The look, bound when the window server offered it, and how many
     /// of its batches were taken as events.
     look: Option<LookObject>,
@@ -285,6 +286,7 @@ impl Wayland {
         if let Some(object) = &told.shortcuts {
             told.events.extend(object.told().into_iter().map(shortcut_of).map(Event::Shortcut));
         }
+        told.hear_above();
         told.hear_readers();
         Ok(())
     }
@@ -490,6 +492,22 @@ impl Platform for Wayland {
         self.told.set_text_input(window, state)
     }
 
+    fn set_limits(&mut self, window: WindowId, limits: Limits) -> Result<(), PlatformError> {
+        self.told.limit(window, limits)
+    }
+
+    fn set_above(&mut self, window: WindowId, above: bool) -> Result<(), PlatformError> {
+        self.told.keep_above(window, above)
+    }
+
+    fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
+        self.told.hint(window, hints)
+    }
+
+    fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
+        self.told.fill(window, full)
+    }
+
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
         self.told.set_spots(window, spots)
     }
@@ -523,6 +541,26 @@ impl Platform for Wayland {
         let presenter = self.presenter.take().ok_or(PlatformError::PresenterTaken)?;
         self.told.presenting = false;
         Ok(Box::new(presenter))
+    }
+
+    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        let open = self.told.windows.get(&window).ok_or(PlatformError::NoWindow(window))?;
+        self.told.data.start_drag(&open.surface)?;
+        clipboard::flush(&self.connection)
+    }
+
+    fn set_drop(&mut self, effect: Option<DropEffect>) {
+        if self.told.data.set_drop(effect) {
+            // A connection that is gone is told at the next turn of the
+            // loop.
+            let _ = clipboard::flush(&self.connection);
+        }
+    }
+
+    fn end_drag(&mut self) {
+        self.told.data.end_drag();
+        // A connection that is gone is told at the next turn of the loop.
+        let _ = clipboard::flush(&self.connection);
     }
 }
 
@@ -633,6 +671,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             }
             "dukovo_frame_clock_manager_v1" => told.frame_clocks = Some((name, version)),
             "dukovo_accessibility_manager_v1" => told.accessibility = Some((name, version)),
+            "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
             // A connection that is gone is found when it is read: a
             // look that could not be asked for is not a failure of its
             // own.

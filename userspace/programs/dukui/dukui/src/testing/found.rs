@@ -251,7 +251,14 @@ impl TestApp {
             matches!(platform.role(*window), Some(dukui_platform::Role::Dialog { modal: true, .. }))
                 && platform.tree(*window).is_some_and(|tree| tree.root().is_some())
         };
-        engine.host.surface_windows().into_iter().rev().find(modal).unwrap_or(engine.window)
+        engine
+            .host
+            .shown()
+            .surface_windows()
+            .into_iter()
+            .rev()
+            .find(modal)
+            .unwrap_or(engine.window())
     }
 
     /// The window's node, which a search of the whole window starts from.
@@ -368,7 +375,7 @@ impl TestApp {
         let key = ElementKey::new(id);
         let engine = self.engine();
         let mut paths = Vec::new();
-        if let Some(view) = engine.host.view() {
+        if let Some(view) = engine.host.shown().view() {
             named_paths(view, &key, &mut Vec::new(), &mut paths);
         }
         let path = match paths.as_slice() {
@@ -379,7 +386,7 @@ impl TestApp {
                 many.len()
             ),
         };
-        let read = engine.host.tree().node(path).and_then(first_read);
+        let read = engine.host.shown().tree().node(path).and_then(first_read);
         let tree = self.tree();
         let Some(node) = read.and_then(|id| tree.node(id)) else {
             panic!("the screen reader reads nothing of the element with the ID {key:?}")
@@ -746,7 +753,7 @@ impl<'a> Found<'a> {
     /// and sees none after [`TestApp::settle`].
     #[must_use]
     pub fn motion(&self) -> Option<Moving> {
-        let tree = self.app.engine().host.tree();
+        let tree = self.app.engine().host.shown().tree();
         let path = tree.path_of(accesskit::NodeId(u64::from(self.id)))?;
         let motion = tree.node(&path)?.motion.as_deref()?;
         let now = tree.motion().now;
@@ -789,7 +796,7 @@ impl<'a> Found<'a> {
             })
         }
         let id = self.id;
-        let nodes = self.app.engine_mut().host.tree_mut().access_nodes();
+        let nodes = self.app.engine_mut().host.shown_mut().tree_mut().access_nodes();
         find(&nodes, id).and_then(read)
     }
 

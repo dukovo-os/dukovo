@@ -14,6 +14,7 @@ mod consent;
 mod desks;
 mod dialogs;
 mod direct;
+mod dragged;
 mod dukui;
 mod feedback;
 mod full;
@@ -34,6 +35,7 @@ mod pads;
 mod pointers;
 mod primary;
 mod reader;
+mod requests;
 mod rig;
 mod screens;
 mod seeing;
@@ -500,6 +502,7 @@ fn look(active: bool) -> Look<'static> {
         acting: None,
         active,
         elevated: false,
+        edited: false,
         lit: Lit::NONE,
         pressed: None,
     }

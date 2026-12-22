@@ -1089,6 +1089,10 @@ foreground. The tests are:
 	(_ports/libuv/patches/0002-radix-tests.patch_).
 	_/system/tests/libuv/run_ _name_ runs only test _name_.
 
+*tree-sitter*
+	The tree-sitter 0.27.3 library with its JSON grammar: whole, piecewise
+	and incremental parses, a text with a mistake in it, and a query.
+
 A test prints *<name>: every check passed* and exits with 0, or prints
 each check that failed and exits with how many did. The runner prints
 *posix: <test> passed* or *FAILED* for each and *posix: N of M tests

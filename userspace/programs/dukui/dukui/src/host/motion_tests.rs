@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use dukui_platform::{Event, Headless, Key, KeyEvent, Modifiers, Named, Size, WindowOptions};
 
-use super::WindowHost;
+use super::AppHost;
 use crate::motion::Transition;
 use crate::runtime::Runtime;
 use crate::widget::probe::probe;
@@ -76,10 +76,10 @@ impl Component for Fading {
 
 /// Moves the clock to `milliseconds`, turns the host there, and turns it
 /// again when a frame it planned falls due.
-fn at(milliseconds: u64, host: &mut WindowHost<Headless>) {
+fn at(milliseconds: u64, host: &mut AppHost<Headless>) {
     NOW.set(milliseconds * MS);
     host.turn().unwrap();
-    if let Some(due) = host.due() {
+    if let Some(due) = host.windows[0].due() {
         NOW.set(due.max(clock()));
         host.turn().unwrap();
     }
@@ -95,15 +95,21 @@ fn a_row_dropped_by_a_key_after_an_idle_while_starts_its_fade_with_the_frame_tha
     };
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
     let root = runtime.open_root(Fading { shown: true });
-    let mut host =
-        WindowHost::open(Headless::default(), runtime, root, options, Shared::for_tests(), clock)
-            .unwrap();
+    let mut host = AppHost::open_for_test(
+        Headless::default(),
+        runtime,
+        root,
+        options,
+        Shared::for_tests(),
+        clock,
+    )
+    .unwrap();
     at(10, &mut host);
     at(20, &mut host);
     // Five idle seconds, then the key.
     NOW.set(5_000 * MS);
-    host.platform.push(Event::Key(KeyEvent {
-        window: host.id,
+    host.app.platform.push(Event::Key(KeyEvent {
+        window: host.windows[0].id,
         key: Key::Named(Named::Down),
         code: 0,
         text: None,
@@ -114,7 +120,7 @@ fn a_row_dropped_by_a_key_after_an_idle_while_starts_its_fade_with_the_frame_tha
         time: Duration::from_nanos(clock()),
     }));
     at(5_000, &mut host);
-    let book = host.tree.motion();
+    let book = host.windows[0].tree.motion();
     let leaving: Vec<_> = book.leaving.iter().map(|left| &left.node).collect();
     assert_eq!(leaving.len(), 1, "the hidden row fades out");
     assert_eq!(motion::opacity(leaving[0], book.now), None, "the frame shows it whole");
@@ -130,14 +136,20 @@ fn a_frame_draws_its_motions_at_the_time_it_is_to_show() {
     };
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
     let root = runtime.open_root(Fading { shown: true });
-    let mut host =
-        WindowHost::open(Headless::default(), runtime, root, options, Shared::for_tests(), clock)
-            .unwrap();
+    let mut host = AppHost::open_for_test(
+        Headless::default(),
+        runtime,
+        root,
+        options,
+        Shared::for_tests(),
+        clock,
+    )
+    .unwrap();
     at(10, &mut host);
     let built = clock();
     assert!(
-        host.tree.motion().now > built,
+        host.windows[0].tree.motion().now > built,
         "after the build began at {built}, at {}",
-        host.tree.motion().now
+        host.windows[0].tree.motion().now
     );
 }

@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use dukui_platform::Platform;
 
-use super::WindowHost;
 use super::keys::owner_at;
+use super::{Common, WindowHost};
 use crate::access::Politeness;
 use crate::controls::{Offered, SuggestionsAsk, TokenLook};
 use crate::log;
@@ -28,10 +28,10 @@ use crate::log;
 /// query), and a field that keeps asking must not hold the turn.
 const ROUNDS: usize = 4;
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// Answers the fields that wait for suggestions. Returns whether any
     /// was answered.
-    pub(super) fn answer_suggestions(&mut self) -> bool {
+    pub(super) fn answer_suggestions<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
         let mut answered = false;
         for _ in 0..ROUNDS {
             let asks = self.tree.suggestions_asks();
@@ -39,7 +39,7 @@ impl<P: Platform> WindowHost<P> {
                 break;
             }
             for (path, ask) in asks {
-                let (offered, looks) = self.suggestions_for(&path, &ask);
+                let (offered, looks) = self.suggestions_for(app, &path, &ask);
                 for said in self.tree.suggestions_give(&path, offered, looks) {
                     let words = self.tree.env().text(&said);
                     self.tree.say(words, Politeness::Polite);
@@ -56,8 +56,9 @@ impl<P: Platform> WindowHost<P> {
     /// (the component that holds the field has ended, or the field is in
     /// another component's view), each asked part is empty, so the field
     /// takes that as its answer and stops asking.
-    fn suggestions_for(
+    fn suggestions_for<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         path: &[usize],
         ask: &SuggestionsAsk,
     ) -> (Option<Vec<Offered>>, Option<Vec<Option<TokenLook>>>) {
@@ -67,7 +68,7 @@ impl<P: Platform> WindowHost<P> {
         let owner = owner_at(&view, self.root, &in_view);
         let source = std::rc::Rc::clone(&ask.source);
         let (query, looks) = (ask.query.clone(), ask.looks);
-        let made = self.runtime.with_component(owner, |component| {
+        let made = app.runtime.with_component(owner, |component| {
             let offered = query.map(|query| source.build(component, &query));
             let looks = looks.then(|| source.looks(component));
             (offered, looks)
@@ -92,18 +93,18 @@ impl<P: Platform> WindowHost<P> {
 
     /// Tells the widgets whose time came that it did, on the window's
     /// clock. Returns whether any changed what it shows.
-    pub(super) fn tick_widgets(&mut self) -> bool {
-        let now = self.runtime.time().since(self.started);
+    pub(super) fn tick_widgets<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
+        let now = app.runtime.time().since(self.started);
         let changed = self.tree.tick_widgets(now);
         if changed {
-            self.lay_out();
+            self.lay_out(app);
         }
         changed
     }
 
     /// How long until the next widget is due, on the window's clock.
-    pub(super) fn widgets_due_in(&mut self) -> Option<Duration> {
-        let now = self.runtime.time().since(self.started);
+    pub(super) fn widgets_due_in<P: Platform>(&mut self, app: &mut Common<P>) -> Option<Duration> {
+        let now = app.runtime.time().since(self.started);
         self.tree.widgets_due().map(|due| due.saturating_sub(now))
     }
 }

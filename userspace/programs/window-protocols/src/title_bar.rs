@@ -3,7 +3,9 @@
 
 //! `dukovo_title_bar_v1`: a program's own part of its window's title
 //! bar (ADR 0720, `protocols/dukovo-title-bar-v1.xml`). From version 2
-//! the program is told the bar's tone too (ADR 0876).
+//! the program is told the bar's tone too (ADR 0876), and from
+//! version 3 it says what the window server is to keep of its window
+//! (ADR 1055).
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
@@ -13,7 +15,7 @@ use crate::XDG_TOPLEVEL;
 /// title bar objects.
 pub static MANAGER: Interface = Interface {
     name: "dukovo_title_bar_manager_v1",
-    version: 2,
+    version: 3,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -40,7 +42,7 @@ pub static MANAGER: Interface = Interface {
 /// window's program.
 pub static TITLE_BAR: Interface = Interface {
     name: "dukovo_title_bar_v1",
-    version: 2,
+    version: 3,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -54,6 +56,38 @@ pub static TITLE_BAR: Interface = Interface {
             name: "set_region",
             signature: &[ArgumentType::Int; 4],
             since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "set_hints",
+            signature: &[ArgumentType::Uint; 2],
+            since: bar::HINTS_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "set_above",
+            signature: &[ArgumentType::Uint],
+            since: bar::HINTS_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "set_aspect",
+            signature: &[ArgumentType::Fixed],
+            since: bar::HINTS_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "keep_full",
+            signature: &[],
+            since: bar::HINTS_SINCE,
             is_destructor: false,
             child_interface: None,
             arg_interfaces: &[],
@@ -72,6 +106,14 @@ pub static TITLE_BAR: Interface = Interface {
             name: "tone",
             signature: &[ArgumentType::Uint; 3],
             since: bar::TONE_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "above",
+            signature: &[ArgumentType::Uint],
+            since: bar::HINTS_SINCE,
             is_destructor: false,
             child_interface: None,
             arg_interfaces: &[],
@@ -96,6 +138,31 @@ pub mod bar {
     pub const DESTROY: u16 = 0;
     /// The request `set_region`: x, y, width, height.
     pub const SET_REGION: u16 = 1;
+    /// The request `set_hints`: flags, kind.
+    pub const SET_HINTS: u16 = 2;
+    /// The request `set_above`: above.
+    pub const SET_ABOVE: u16 = 3;
+    /// The request `set_aspect`: ratio.
+    pub const SET_ASPECT: u16 = 4;
+    /// The request `keep_full`.
+    pub const KEEP_FULL: u16 = 5;
+    /// The event `above`: above.
+    pub const ABOVE: u16 = 2;
+    /// The version the hints, keeping above and the aspect ratio came
+    /// with.
+    pub const HINTS_SINCE: u32 = 3;
+    /// The error `invalid_aspect`.
+    pub const INVALID_ASPECT: u32 = 0;
+    /// The error `invalid_hints`.
+    pub const INVALID_HINTS: u32 = 1;
+    /// The flag `private`.
+    pub const PRIVATE: u32 = 1;
+    /// The flag `edited`.
+    pub const EDITED: u32 = 2;
+    /// The flag `glass`.
+    pub const GLASS: u32 = 4;
+    /// The smallest and the largest aspect ratio a window keeps.
+    pub const ASPECTS: core::ops::RangeInclusive<f64> = 0.05..=20.0;
     /// The event `bar`: mode, height, left, right.
     pub const BAR: u16 = 0;
     /// The event `tone`: scheme, ground, words.
@@ -119,6 +186,33 @@ impl Mode {
         match value {
             0 => Some(Mode::Full),
             1 => Some(Mode::Shared),
+            _ => None,
+        }
+    }
+}
+
+/// What a window is for, as `set_hints` says it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// An ordinary window.
+    #[default]
+    Normal = 0,
+    /// A small window with no taskbar entry of its own.
+    Utility = 1,
+    /// A window on a document.
+    Document = 2,
+    /// A game's window.
+    Game = 3,
+}
+
+impl Kind {
+    /// The kind `value` names in a `set_hints` request, if any.
+    pub const fn of(value: u32) -> Option<Kind> {
+        match value {
+            0 => Some(Kind::Normal),
+            1 => Some(Kind::Utility),
+            2 => Some(Kind::Document),
+            3 => Some(Kind::Game),
             _ => None,
         }
     }
@@ -163,6 +257,15 @@ mod tests {
             ("scheme.dark", Scheme::Dark as u32),
             ("scheme.light", Scheme::Light as u32),
             ("scheme.high_contrast", Scheme::HighContrast as u32),
+            ("error.invalid_aspect", bar::INVALID_ASPECT),
+            ("error.invalid_hints", bar::INVALID_HINTS),
+            ("flags.private", bar::PRIVATE),
+            ("flags.edited", bar::EDITED),
+            ("flags.glass", bar::GLASS),
+            ("kind.normal", Kind::Normal as u32),
+            ("kind.utility", Kind::Utility as u32),
+            ("kind.document", Kind::Document as u32),
+            ("kind.game", Kind::Game as u32),
         ];
         let written: Vec<Read> = vec![
             xml::written(&MANAGER, &[("error.already_exists", manager::ALREADY_EXISTS)]),
@@ -177,6 +280,11 @@ mod tests {
         assert_eq!(MANAGER.requests[usize::from(manager::GET_TITLE_BAR)].name, "get_title_bar");
         assert_eq!(TITLE_BAR.requests[usize::from(bar::DESTROY)].name, "destroy");
         assert_eq!(TITLE_BAR.requests[usize::from(bar::SET_REGION)].name, "set_region");
+        assert_eq!(TITLE_BAR.requests[usize::from(bar::SET_HINTS)].name, "set_hints");
+        assert_eq!(TITLE_BAR.requests[usize::from(bar::SET_ABOVE)].name, "set_above");
+        assert_eq!(TITLE_BAR.requests[usize::from(bar::SET_ASPECT)].name, "set_aspect");
+        assert_eq!(TITLE_BAR.requests[usize::from(bar::KEEP_FULL)].name, "keep_full");
+        assert_eq!(TITLE_BAR.events[usize::from(bar::ABOVE)].name, "above");
         assert_eq!(TITLE_BAR.events[usize::from(bar::BAR)].name, "bar");
         assert_eq!(TITLE_BAR.events[usize::from(bar::TONE)].name, "tone");
         assert_eq!(TITLE_BAR.events[usize::from(bar::TONE)].since, bar::TONE_SINCE);

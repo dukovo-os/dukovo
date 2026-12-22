@@ -26,7 +26,7 @@ pub(super) fn app(reads_clipboard: bool) -> Kind {
 }
 
 /// What a program is told of a clipboard that holds a text.
-fn text() -> Option<Vec<String>> {
+pub(super) fn text() -> Option<Vec<String>> {
     Some(KINDS.map(str::to_owned).to_vec())
 }
 
@@ -49,7 +49,7 @@ impl World {
 
     /// What `program` is next told the clipboard holds, as the program
     /// with the keyboard.
-    fn clipboard_told(&mut self, program: &Program) -> Option<Vec<String>> {
+    pub(super) fn clipboard_told(&mut self, program: &Program) -> Option<Vec<String>> {
         self.ask(program, |client| {
             let told = |heard: &Heard| match heard {
                 Heard::Clipboard(kinds) => Some(kinds.clone()),
@@ -80,7 +80,7 @@ impl World {
     /// What `program` pastes when the clipboard holds nothing for it,
     /// or its own copy, which it writes itself while it waits, after
     /// the person pressed a key in its window.
-    fn pastes_own(&mut self, program: &Program) -> Option<String> {
+    pub(super) fn pastes_own(&mut self, program: &Program) -> Option<String> {
         self.types_into(program);
         self.pastes_as_is(program)
     }
@@ -92,7 +92,7 @@ impl World {
 
     /// Has `program` copy `text`, after the person pressed a key in its
     /// window, which the copy answers.
-    fn copies(&mut self, program: &Program, text: &'static str) {
+    pub(super) fn copies(&mut self, program: &Program, text: &'static str) {
         self.types_into(program);
         self.ask(program, move |client| client.copy(text).unwrap());
     }
@@ -109,7 +109,7 @@ impl World {
     }
 
     /// Whether `program` hears that its copy is over.
-    fn copy_is_over(&mut self, program: &Program) {
+    pub(super) fn copy_is_over(&mut self, program: &Program) {
         self.ask(program, |client| {
             client.wait(PATIENCE, |heard| (*heard == Heard::CopyOver).then_some(())).unwrap();
         });
@@ -258,19 +258,6 @@ fn the_clipboard_is_empty_once_the_program_that_copied_is_gone() {
     assert_eq!(world.watcher_told(&stays), None);
     assert_eq!(world.clipboard_told(&stays), None);
     assert_eq!(world.pastes_own(&stays), None);
-}
-
-#[test]
-fn a_drag_out_of_a_window_is_over_as_it_starts() {
-    let mut world = World::one_screen();
-    let program = world.window_of(Kind::Own, 7);
-    assert_eq!(world.clipboard_told(&program), None);
-    world.ask(&program, |client| client.drag("carried off").unwrap());
-    world.copy_is_over(&program);
-    // The clipboard holds nothing of it, and the program goes on.
-    world.copies(&program, "copied instead");
-    assert_eq!(world.clipboard_told(&program), text());
-    assert_eq!(world.pastes_own(&program).as_deref(), Some("copied instead"));
 }
 
 /// A window that has the keyboard, with a text that a watcher copied

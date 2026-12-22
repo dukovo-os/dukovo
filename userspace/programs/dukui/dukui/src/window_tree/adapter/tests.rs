@@ -121,7 +121,6 @@ fn read(nodes: &[AccessNode], focus: Option<u32>) -> (Headless, WindowId) {
             title: "Notes".into(),
             app_id: "org.example.notes".into(),
             size: dukui_platform::Size { width: 320, height: 200 },
-            min_size: None,
             ..WindowOptions::default()
         })
         .unwrap();

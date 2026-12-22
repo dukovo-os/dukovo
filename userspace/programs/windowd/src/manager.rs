@@ -78,6 +78,8 @@ enum Item {
     /// Whether the window's application has windowd's full title bar
     /// whatever it asks.
     FullBar,
+    /// Whether the window stays above the others.
+    Above,
     Close,
 }
 
@@ -85,12 +87,13 @@ enum Item {
 /// between two groups, and what it says. The row of
 /// [`Item::FullBar`], with the room after it, is in the menu of a
 /// window whose program asks to share the title bar, and of no other.
-const MENU: [(Option<Item>, &str, &str); 9] = [
+const MENU: [(Option<Item>, &str, &str); 10] = [
     (Some(Item::Restore), "Restore", ""),
     (Some(Item::Move), "Move", ""),
     (Some(Item::Size), "Size", ""),
     (Some(Item::Minimize), "Minimize", ""),
     (Some(Item::Maximize), "Maximize", ""),
+    (Some(Item::Above), "Keep Above", ""),
     (None, "", ""),
     (Some(Item::FullBar), "Full title bar for this app", ""),
     (None, "", ""),
@@ -1008,9 +1011,13 @@ impl Manager {
                         Item::Restore => fills == Fills::Nothing,
                         Item::Move | Item::Size => fills != Fills::Nothing,
                         Item::Maximize => matches!(fills, Fills::All | Fills::Screen),
-                        Item::Minimize | Item::FullBar | Item::Close => false,
+                        Item::Minimize | Item::FullBar | Item::Above | Item::Close => false,
                     };
-                    let ticked = *item == Item::FullBar && full == Some(true);
+                    let ticked = match item {
+                        Item::FullBar => full == Some(true),
+                        Item::Above => TitleBar::of(&window).above(),
+                        _ => false,
+                    };
                     let mark = if ticked { Mark::Tick } else { Mark::None };
                     Row::Line { words: (*words).to_owned(), key, mark, off }
                 }
@@ -1084,6 +1091,10 @@ impl Manager {
                 Some(Item::Maximize) => shell.windows.maximize(&window),
                 Some(Item::Minimize) => shell.minimize(&window),
                 Some(Item::Close) => close(&window),
+                Some(Item::Above) => {
+                    let above = TitleBar::of(&window).above();
+                    shell.keep_above(&window, !above);
+                }
                 Some(Item::FullBar) => {
                     let Some(app) = window.toplevel().map(app_of) else { return };
                     let lets = shell.title_bars.lets(&app);

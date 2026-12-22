@@ -304,6 +304,7 @@ impl Windows {
         for window in self.family_of(&self.holder(window)) {
             self.space.raise_element(&window, false);
         }
+        self.restack();
     }
 
     /// Brings `window` to the front as it is, with what it is fastened

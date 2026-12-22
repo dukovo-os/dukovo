@@ -22,13 +22,15 @@ use std::time::{Duration, Instant};
 use display_pattern::pattern;
 use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
-    Area, Button, CursorShape, Edge, Event, EventLoop, Frame, Key, Placement, Platform,
-    PointerKind, Rect, Role, Scheme, Size, Spots, Wayland, WindowId, WindowOptions, WindowState,
+    Area, Button, CursorShape, Edge, Event, EventLoop, Frame, HintKind, Hints, Key, Limits,
+    Placement, Platform, PointerKind, Rect, Role, Scheme, Size, Spots, Wayland, WindowId,
+    WindowOptions, WindowState,
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
     KEY_A, KEY_D, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_UP,
 };
+use window_frame::Look;
 use window_frame::theme::Scheme as FrameScheme;
 use window_test::{KINDS, ReaderTold};
 
@@ -38,7 +40,7 @@ use super::dialogs::dimmed;
 use super::glass::dress;
 use super::screens::set;
 use super::seeing::shows_enlarged;
-use super::{PATIENCE, PERSON, World, middle};
+use super::{PATIENCE, PERSON, World, framed, look, middle};
 use crate::clients::{Kind, Who};
 use crate::clipboard::input::PASTE_WINDOW;
 use crate::screens::BACKGROUND;
@@ -110,7 +112,7 @@ impl Pump {
             title: title.to_owned(),
             app_id: APP_ID.to_owned(),
             size: SIZE,
-            min_size: Some(Size { width: 200, height: 100 }),
+            limits: Limits { min: Some(Size { width: 200, height: 100 }), ..Limits::default() },
             ..WindowOptions::default()
         };
         let window = self.platform.open(&options).unwrap();
@@ -907,4 +909,45 @@ fn a_popup_that_takes_no_pointer_lets_a_press_through_to_the_window_under_it() {
     let Some(Event::Pointer(press)) = told.last() else { panic!("{told:?}") };
     assert!((press.x - 70.5).abs() < 1.0 && (press.y - 45.5).abs() < 1.0, "{press:?}");
     assert!(!told.iter().any(|event| pressed_on(event, tip)), "{told:?}");
+}
+
+#[test]
+fn an_app_s_edited_window_shows_the_dot_and_keeps_its_ratio_when_maximized() {
+    let (mut world, app, window) = with_window();
+    ask(&mut world, &app, move |pump| {
+        let hints = Hints { edited: true, ..Hints::default() };
+        pump.platform.set_hints(window, hints).unwrap();
+        let limits = Limits { aspect: Some(2.0), ..Limits::default() };
+        pump.platform.set_limits(window, limits).unwrap();
+        pump.send();
+    });
+    world.settle();
+    let (layout, corner) = framed((SIZE.width, SIZE.height));
+    let look = Look { title: "Notes", edited: true, ..look(true) };
+    world.shows_frame(&layout, corner, &look);
+    world.chord(KEY_LEFTMETA, KEY_UP);
+    let told = ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::Configure { state, .. } if state.maximized))
+    });
+    let Some(Event::Configure { size, .. }) = told.last() else { panic!("{told:?}") };
+    assert_eq!(*size, Some(Size { width: 1024, height: 512 }));
+}
+
+#[test]
+fn an_app_asks_to_be_above_shaped_hinted_and_full_screen_and_is_told() {
+    let (mut world, app, window) = with_window();
+    ask(&mut world, &app, move |pump| {
+        let hints = Hints { edited: true, kind: HintKind::Document, ..Hints::default() };
+        pump.platform.set_hints(window, hints).unwrap();
+        let limits = Limits { aspect: Some(2.0), ..Limits::default() };
+        pump.platform.set_limits(window, limits).unwrap();
+        pump.platform.set_above(window, true).unwrap();
+        pump.until(|event| matches!(event, Event::Configure { state, .. } if state.above));
+        pump.platform.set_full_screen(window, true).unwrap();
+        pump.until(|event| matches!(event, Event::Configure { state, .. } if state.fullscreen));
+        pump.platform.set_full_screen(window, false).unwrap();
+        pump.until(|event| {
+            matches!(event, Event::Configure { state, .. } if !state.fullscreen && state.above)
+        });
+    });
 }

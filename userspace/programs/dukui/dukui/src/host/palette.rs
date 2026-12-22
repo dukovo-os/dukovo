@@ -28,9 +28,9 @@ use std::rc::Rc;
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, PointerEvent, PointerKind};
 
 use self::layer::Piece;
-use super::WindowHost;
 use super::keys::{Own, Reachable, Reached};
 use super::surfaces::Overlay;
+use super::{Common, WindowHost};
 use crate::command::{AnyCommand, label_message};
 use crate::element::Node;
 use crate::i18n::Translations;
@@ -207,21 +207,21 @@ impl Open {
     }
 }
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// Opens the command palette over the window.
-    pub(super) fn open_palette(&mut self) {
-        self.open_overlay(Mode::Commands);
+    pub(super) fn open_palette<P: Platform>(&mut self, app: &mut Common<P>) {
+        self.open_overlay(app, Mode::Commands);
     }
 
     /// Opens the window that lists the shortcuts.
-    pub(super) fn show_shortcuts(&mut self) {
-        self.open_overlay(Mode::Shortcuts);
+    pub(super) fn show_shortcuts<P: Platform>(&mut self, app: &mut Common<P>) {
+        self.open_overlay(app, Mode::Shortcuts);
     }
 
     /// The window's view in the stack the tree shows, with the layers of
     /// the surfaces after it.
-    pub(super) fn frame(&self, app: &Rc<Node>) -> Rc<Node> {
-        layer::framed(app, self.dock_node(), self.surface_layers())
+    pub(super) fn frame<P: Platform>(&self, app: &Common<P>, shown: &Rc<Node>) -> Rc<Node> {
+        layer::framed(shown, self.dock_node(), self.surface_layers(app))
     }
 
     /// Whether the palette or the shortcuts window is open.
@@ -246,13 +246,13 @@ impl<P: Platform> WindowHost<P> {
         }
     }
 
-    fn open_overlay(&mut self, mode: Mode) {
+    fn open_overlay<P: Platform>(&mut self, app: &mut Common<P>, mode: Mode) {
         if self.palette.open.is_some() || self.emoji_is_open() {
             return;
         }
         let Some(view) = self.view.clone() else { return };
         let restore = self.tree.focus().map(<[usize]>::to_vec);
-        let entries = self.overlay_entries(&view, mode);
+        let entries = self.overlay_entries(app, &view, mode);
         let mut open = Open {
             mode,
             query: String::new(),
@@ -265,26 +265,26 @@ impl<P: Platform> WindowHost<P> {
         };
         open.filter(&self.palette.recent);
         self.palette.open = Some(open);
-        self.reshow();
-        self.lay_out();
+        self.reshow(app);
+        self.lay_out(app);
         self.tree.show_ring(true);
     }
 
     /// Shows the overlay as it is now: its surface's content is made again.
-    pub(super) fn reshow(&mut self) {
+    pub(super) fn reshow<P: Platform>(&mut self, app: &mut Common<P>) {
         let overlay = match &self.palette.open {
             Some(open) => Some(self.palette_surface(open)),
             None => self.emoji_surface(),
         };
         self.surfaces.overlay = overlay;
         self.surfaces.overlay_version += 1;
-        self.show_stack();
+        self.show_stack(app);
     }
 
     /// Shows the stack again, with the layers as they are now.
-    pub(super) fn show_stack(&mut self) {
-        let Some(app) = self.app_view() else { return };
-        let view = self.frame(&app);
+    pub(super) fn show_stack<P: Platform>(&mut self, app: &mut Common<P>) {
+        let Some(shown) = self.app_view() else { return };
+        let view = self.frame(app, &shown);
         self.tree.show(&view);
         self.view = Some(view);
     }
@@ -320,19 +320,19 @@ impl<P: Platform> WindowHost<P> {
 
     /// Takes the overlay's surface away, as its widget dismissed it: the
     /// palette or the picker closes as Escape closes it.
-    pub(super) fn close_overlay_surface(&mut self) {
+    pub(super) fn close_overlay_surface<P: Platform>(&mut self, app: &mut Common<P>) {
         if self.palette.open.is_some() {
-            self.close_overlay();
+            self.close_overlay(app);
         } else {
-            self.finish_emoji(None);
+            self.finish_emoji(app, None);
         }
     }
 
     /// Closes the overlay and gives the focus back to where it was.
-    fn close_overlay(&mut self) {
+    fn close_overlay<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(open) = self.palette.open.take() else { return };
-        self.reshow();
-        self.lay_out();
+        self.reshow(app);
+        self.lay_out(app);
         match open.restore {
             Some(path) if self.tree.node(&path).is_some() => {
                 self.tree.set_focus(Some(path));
@@ -344,7 +344,11 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// Takes `key` while an overlay is open. Returns whether it was taken.
-    pub(super) fn palette_key(&mut self, key: &PlatformKey) -> bool {
+    pub(super) fn palette_key<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        key: &PlatformKey,
+    ) -> bool {
         if self.palette.open.is_none() {
             return false;
         }
@@ -361,13 +365,13 @@ impl<P: Platform> WindowHost<P> {
                 .iter()
                 .any(|keys| matches!(keys.as_slice(), [only] if keymap::matches(only, key)));
         match &key.key {
-            _ if toggles => self.close_overlay(),
-            Key::Named(Named::Escape) => self.close_overlay(),
-            Key::Named(Named::Enter) => self.run_chosen(),
+            _ if toggles => self.close_overlay(app),
+            Key::Named(Named::Escape) => self.close_overlay(app),
+            Key::Named(Named::Enter) => self.run_chosen(app),
             _ => self.edit_query(key, commands),
         }
         if self.palette.open.is_some() {
-            self.reshow();
+            self.reshow(app);
         }
         true
     }
@@ -397,12 +401,16 @@ impl<P: Platform> WindowHost<P> {
     /// Takes the pointer's `event` while an overlay is open: a press on an
     /// entry chooses it, and in the palette runs it; one outside the
     /// dialog closes it. Returns whether the event was taken.
-    pub(super) fn palette_pointer(&mut self, event: &PointerEvent) -> bool {
+    pub(super) fn palette_pointer<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        event: &PointerEvent,
+    ) -> bool {
         if self.palette.open.is_none() {
             return false;
         }
         let PointerKind::Button { pressed: true, .. } = event.kind else { return true };
-        self.lay_out();
+        self.lay_out(app);
         let text_size = self.tree.env().text_size;
         let chain = self.overlay_hits(Point::new(event.x / text_size, event.y / text_size));
         let line = chain.iter().find(|path| path.len() == 4 && path[..3] == [OVERLAY, 0, 1]);
@@ -414,17 +422,17 @@ impl<P: Platform> WindowHost<P> {
         open.chosen = place;
         open.arrange();
         if open.mode == Mode::Commands {
-            self.run_chosen();
+            self.run_chosen(app);
         }
         if self.palette.open.is_some() {
-            self.reshow();
+            self.reshow(app);
         }
         true
     }
 
     /// Runs the entry the choice is on, as its control would, once the
     /// palette is closed and the focus is back.
-    fn run_chosen(&mut self) {
+    fn run_chosen<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(open) = &mut self.palette.open else { return };
         if open.mode != Mode::Commands {
             return;
@@ -435,12 +443,12 @@ impl<P: Platform> WindowHost<P> {
         let reached = entry.reached.take();
         self.palette.recent.retain(|(kept, words)| !(*kept == id && *words == label));
         self.palette.recent.insert(0, (id, label));
-        self.close_overlay();
+        self.close_overlay(app);
         let (Some(reached), Some(view)) = (reached, self.view.clone()) else { return };
         // The view may have changed while the palette was open: the entry
         // runs as the view offers its command now, or not at all.
-        match self.reached_again(&view, &reached) {
-            Some(now) => self.reach(&view, now),
+        match self.reached_again(app, &view, &reached) {
+            Some(now) => self.reach(app, &view, now),
             None => log::debug(format_args!("{id} is no longer offered; it is not run")),
         }
     }
@@ -448,7 +456,12 @@ impl<P: Platform> WindowHost<P> {
     /// Where `was`, reached when the palette opened, is reached in `view`
     /// now: at the same place if it is still offered there, or else at the
     /// nearest place that offers the same command.
-    fn reached_again(&mut self, view: &Node, was: &Reached) -> Option<Reached> {
+    fn reached_again<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Node,
+        was: &Reached,
+    ) -> Option<Reached> {
         let same = |now: &Reached| match (was, now) {
             (Reached::Act(_, then), Reached::Act(_, act)) => then.command.same(&*act.command),
             (Reached::Keyed(at, then), Reached::Keyed(to, command)) => {
@@ -459,7 +472,7 @@ impl<P: Platform> WindowHost<P> {
             _ => false,
         };
         let offered: Vec<Reached> = self
-            .reachable(view)
+            .reachable(app, view)
             .into_iter()
             .map(|reachable| reachable.reached)
             .filter(|now| same(now))
@@ -539,11 +552,16 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// The commands the overlay lists, from what a key may reach now.
-    fn overlay_entries(&mut self, view: &Rc<Node>, mode: Mode) -> Vec<Entry> {
-        let english = Translations::new(&["en-US"], &self.shared.catalog);
+    fn overlay_entries<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Rc<Node>,
+        mode: Mode,
+    ) -> Vec<Entry> {
+        let english = Translations::new(&["en-US"], &app.shared.catalog);
         let mut seen: Vec<Box<dyn AnyCommand>> = Vec::new();
         let mut entries = Vec::new();
-        for Reachable { keys, reached } in self.reachable(view) {
+        for Reachable { keys, reached } in self.reachable(app, view) {
             let own = match &reached {
                 Reached::Own(own) => Some(*own),
                 Reached::Standard(..) | Reached::Act(..) | Reached::Keyed(..) => None,
@@ -570,18 +588,18 @@ impl<P: Platform> WindowHost<P> {
             }
             let state = match &reached {
                 Reached::Standard(_, state) => state.clone(),
-                Reached::Act(path, act) => self.runtime.act_state(self.root, view, path, act),
+                Reached::Act(path, act) => app.runtime.act_state(self.root, view, path, act),
                 Reached::Keyed(to, command) if !command.attributes().internal => {
-                    self.runtime.state_at(*to, &**command).unwrap_or_else(CommandState::available)
+                    app.runtime.state_at(*to, &**command).unwrap_or_else(CommandState::available)
                 }
-                Reached::Own(Own::Undo) => self.runtime.undo_state(Some(self.root), false),
-                Reached::Own(Own::Redo) => self.runtime.undo_state(Some(self.root), true),
+                Reached::Own(Own::Undo) => app.runtime.undo_state(Some(self.root), false),
+                Reached::Own(Own::Redo) => app.runtime.undo_state(Some(self.root), true),
                 Reached::Keyed(..) | Reached::Own(_) => CommandState::available(),
             };
             // Undo and Redo read as the step they would undo or redo.
             let step = match own {
-                Some(Own::Undo) => self.undo_names(false).into_iter().next(),
-                Some(Own::Redo) => self.undo_names(true).into_iter().next(),
+                Some(Own::Undo) => self.undo_names(app, false).into_iter().next(),
+                Some(Own::Redo) => self.undo_names(app, true).into_iter().next(),
                 _ => None,
             };
             let env = self.tree.env();
