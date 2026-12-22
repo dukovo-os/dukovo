@@ -63,17 +63,17 @@ machine's own console.
 
 ### Folders a container may be given
 
-One rule serves `run`'s bind mounts, a restored file's mounts and
-`service add`'s volumes: an absolute, cleaned path that exists, opened part
-by part with no link followed; not `/`, `/users`, `/shared`,
-`/shared/services` or `/volumes`, nor under `/system`, `/kernel`,
-`/devices`, `/processes`, `/applications`, `/boot`, `/snapshots`,
-`/shared/services/*` or another person's `/users/NAME`. Neither is it a
-volume that holds a Dukovo system, nor in a subvolume of one or in a disk's
-snapshots (`/volumes/VOLUME/@NAME`). For root's containers, every part is also owned by
-root or the asking administrator and writable by neither group nor others,
-so that no other account can later put a link in it. A refusal is CTR-110
-and names the folder and the rule.
+One rule serves `run`'s bind mounts, a restored file's mounts and `service
+add`'s volumes: an absolute, cleaned path that exists, opened part by part with
+no link followed; not `/`, `/users`, `/shared`, `/shared/services` or
+`/volumes`, nor under `/system`, `/kernel`, `/devices`, `/processes`,
+`/applications`, `/boot`, `/snapshots`, `/shared/services/*`,
+`/shared/checkpoints` or another person's `/users/NAME`. Neither is it a volume
+that holds a Dukovo system, nor in a subvolume of one or in a disk's snapshots
+(`/volumes/VOLUME/@NAME`). For root's containers, every part is also owned by
+root or the asking administrator and writable by neither group nor others, so
+that no other account can later put a link in it. A refusal is CTR-110 and
+names the folder and the rule.
 
 ### Hull holds root to it at every start
 
@@ -83,7 +83,10 @@ as root that carries the annotation `io.dukovo.asker=NAME`, Hull applies
 the rule to every bind source at create and at every start: a symbolic link
 at any part is refused, every part is owned by root or NAME and writable by
 neither group nor others, the end is not in a refused place, and under
-`/users/X` only X = NAME. The refusal names the folder and the rule. A root
+`/users/X` only X = NAME. The refusal names the folder and the rule. A
+running container may have a folder on that way to write in, so Hull then
+opens the source a part at a time, each from the folder before it, and a link
+that has come there since the check is refused, not followed. A root
 container without the annotation, as a container service without an account
 is, is bounded by Spark's view and is as before.
 

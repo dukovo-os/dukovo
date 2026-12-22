@@ -190,6 +190,7 @@ round() {
 	run $p-failed $e containers restore --from-file "$file" --json
 	refuses $p-failed-refused CTR-107
 	run $p-failed-rest $e sh -c 'podman ps -a --format "{{.Names}}"; podman volume ls -q'
+	exits $p-failed-rest 0
 	lacks $p-failed-left-nothing '^full' "$out/$p-failed-rest.out"
 	run $p-busy-gone $e podman rm -f -t 2 busy
 	exits $p-busy-gone 0

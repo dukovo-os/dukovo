@@ -28,13 +28,11 @@ use super::dumps::Allowed;
 use super::podman::Podman;
 use super::rules::{self, Caller};
 use super::{archive, dumps, resources};
+use crate::hull::assemble::layout::ROOT_CHECKPOINTS;
 use crate::util::{self, Fail, fail};
 
 /// A person's checkpoints folder, in their home folder.
 const OWN: &str = "checkpoints";
-
-/// Root's checkpoints folder, for the machine's containers.
-const ROOT: &str = "/shared/checkpoints";
 
 /// The work folder, in the checkpoints folder: on its file system, so that
 /// a file made there gets its name in the checkpoints folder by a link,
@@ -75,7 +73,7 @@ impl Folder {
     /// `/shared/checkpoints` for root.
     fn of(caller: &Caller) -> Result<Folder, Fail> {
         let path = match (caller.is_root(), caller.home.as_deref()) {
-            (true, _) => ROOT.to_string(),
+            (true, _) => ROOT_CHECKPOINTS.to_string(),
             (false, Some(home)) => format!("{}/{OWN}", home.trim_end_matches('/')),
             (false, None) => return Err(refused("your account has no home folder")),
         };

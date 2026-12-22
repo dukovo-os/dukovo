@@ -167,7 +167,7 @@ pub trait Look {
 
     /// The path of the person's that `path` leads to, its links followed,
     /// as mount(2) follows a bind source's; `path` itself where nothing
-    /// is there to follow.
+    /// is there to follow, or where [`check_root_binds`] found no link.
     fn follow(&self, path: &str) -> String {
         path.to_string()
     }
@@ -190,6 +190,17 @@ pub const ASKER: &str = "io.dukovo.asker";
 /// (the container's `hosts`, its secrets, its named volumes) are not in it.
 pub const BINDS: &str = "io.dukovo.binds";
 
+/// The sources of [`BINDS`] in `plan`, a line each, if it is a container
+/// made for an administrator. What [`check_root_binds`] found on the way to
+/// one may be another by the time it is opened, where a container has a
+/// folder on that way to write in. So each is opened a part at a time, and
+/// a link that has come there is refused, not followed.
+pub fn checked_binds(plan: &Plan) -> Option<&str> {
+    plan.annotations
+        .contains_key(ASKER)
+        .then(|| plan.annotations.get(BINDS).map_or("", String::as_str))
+}
+
 /// The folders no container is given whole: each holds folders that no
 /// container may be given (ADR 1156).
 const WHOLE: [&str; 5] = ["/", "/users", "/shared", "/shared/services", "/volumes"];
@@ -198,6 +209,10 @@ const WHOLE: [&str; 5] = ["/", "/users", "/shared", "/shared/services", "/volume
 /// The snapshots hold what the others held, `/system/state` too.
 const SYSTEMS: [&str; 7] =
     ["/system", "/kernel", "/devices", "/processes", "/applications", "/boot", "/snapshots"];
+
+/// The folder of root's checkpoint files, which `containers` restores from
+/// ([`refused_place`]).
+pub const ROOT_CHECKPOINTS: &str = "/shared/checkpoints";
 
 /// The subvolume of `/system/state`, which tells a system's partition from
 /// another volume (ADR 0137).
@@ -218,7 +233,9 @@ pub struct Step {
 /// for the person whose home is `home`, or `None` if it may (ADR 1156):
 /// the folders [`WHOLE`] lists, the system's folders and what is beneath
 /// them, a system's subvolumes and a disk's snapshots where the volume is
-/// mounted, the services' own folders, and other people's home folders.
+/// mounted, the services' own folders, other people's home folders, and the
+/// checkpoint files of root's containers, which a container could change
+/// between the check of one and its restore.
 pub fn refused_place(path: &str, home: Option<&str>) -> Option<String> {
     if WHOLE.contains(&path) {
         return Some(format!("{path} holds folders that no container may be given"));
@@ -231,6 +248,9 @@ pub fn refused_place(path: &str, home: Option<&str>) -> Option<String> {
     }
     if beneath(path, "/shared/services") {
         return Some(format!("{path} is a service's own folder"));
+    }
+    if path == ROOT_CHECKPOINTS || beneath(path, ROOT_CHECKPOINTS) {
+        return Some(format!("{path} is where the checkpoints of root's containers are"));
     }
     let own = home.is_some_and(|home| path == home || beneath(path, home));
     if beneath(path, "/users") && !own {
@@ -600,32 +620,37 @@ impl Planner {
     }
 
     /// `path` with each link on the way, and one at its end, followed
-    /// within the container, as the places shown so far have it.
+    /// within the container, as the places shown so far have it. A `..` in
+    /// a link's target leads up from where the names before it lead.
     fn resolve(&self, path: &str, look: &dyn Look) -> String {
-        let mut path = clean(path);
-        // As many links as Linux follows in one walk.
-        for _ in 0..40 {
-            let names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
-            let mut prefix = String::from("/");
-            let mut followed = None;
-            for (index, name) in names.iter().enumerate() {
-                let here = join(&prefix, name);
-                if let Found::There(_, Kind::Link(target)) = self.find(&here, look) {
-                    let base =
-                        if target.starts_with('/') { target } else { join(&prefix, &target) };
-                    let rest = names[index + 1..].join("/");
-                    let whole = if rest.is_empty() { base } else { format!("{base}/{rest}") };
-                    followed = Some(clean(&whole));
-                    break;
+        let path = clean(path);
+        // The names still to walk, the next one last.
+        let mut left: Vec<String> = path.rsplit('/').map(String::from).collect();
+        let mut at = String::from("/");
+        // As many links as Linux follows in one walk; one more is a name.
+        let mut links = 40;
+        while let Some(name) = left.pop() {
+            match name.as_str() {
+                "" | "." => continue,
+                ".." => {
+                    at.truncate(at.rfind('/').unwrap_or(0).max(1));
+                    continue;
                 }
-                prefix = here;
+                _ => {}
             }
-            match followed {
-                Some(next) => path = next,
-                None => break,
+            let here = join(&at, &name);
+            match self.find(&here, look) {
+                Found::There(_, Kind::Link(target)) if links > 0 => {
+                    links -= 1;
+                    left.extend(target.rsplit('/').map(String::from));
+                    if target.starts_with('/') {
+                        at = String::from("/");
+                    }
+                }
+                _ => at = here,
             }
         }
-        path
+        at
     }
 
     /// The default devices that `/devices` has, and `linux.devices`. A
@@ -888,6 +913,7 @@ mod tests {
             .chain(["/shared/services/web", "/users/bob", "/users/bob/web", "/users/alicex"])
             .chain(["/snapshots", "/snapshots/state/monday/authd", "/volumes"])
             .chain(["/volumes/sda5/@state/authd", "/volumes/sda5/@snapshots"])
+            .chain(["/shared/checkpoints", "/shared/checkpoints/.work"])
         {
             assert!(refused_place(refused, home).is_some(), "{refused}");
         }
@@ -1216,6 +1242,21 @@ mod tests {
         let bin = at(&layout, "/usr/bin").unwrap();
         assert_eq!((bin.source.clone(), bin.write), (Source::Rootfs("usr/bin".into()), false));
         assert!(at(&layout, "/bin").is_none());
+    }
+
+    #[test]
+    fn a_links_way_up_starts_where_the_names_before_it_lead() {
+        // /way/../secret, with /way a link to /usr/lib, is /usr/secret.
+        let mut table = table();
+        let root = table.0.get_mut("rootfs:").unwrap();
+        root.push(entry("way", Kind::Link("usr/lib".into())));
+        root.push(entry("x", Kind::Link("way/../secret/.".into())));
+        table.0.get_mut("rootfs:/usr").unwrap().push(entry("secret", Kind::Folder));
+        table.0.insert("rootfs:/usr/secret".into(), vec![entry("file", Kind::File)]);
+        let mask = r#", "linux": {"maskedPaths": ["/x/file"]}"#;
+        let layout = layout(&plan(mask), "/b", &table).unwrap();
+        let null = Source::Person("/devices/null".into());
+        assert_eq!(at(&layout, "/usr/secret/file").map(|file| &file.source), Some(&null));
     }
 
     /// Alice's folder `b` bound at /data, holding a folder, a file and

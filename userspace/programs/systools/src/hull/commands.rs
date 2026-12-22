@@ -295,7 +295,9 @@ impl Context {
             }));
         }
         let rootfs = rootfs_path(&plan.root, &bundle);
-        let disk = Disk { rootfs: PathBuf::from(&rootfs) };
+        let checked = layout::checked_binds(&plan).unwrap_or_default();
+        let checked = checked.lines().map(String::from).collect();
+        let disk = Disk { rootfs: PathBuf::from(&rootfs), checked };
         check_root_binds(&plan, &disk)?;
         let layout = layout::layout(&plan, &bundle, &disk).map_err(fail)?;
         let linuxd_root = layout::linuxd_root(&disk).map_err(fail)?;
@@ -945,7 +947,7 @@ fn check_root_binds(plan: &Plan, look: &dyn Look) -> Result<(), Fail> {
     let uid = util::user_id(asker)
         .ok_or_else(|| fail(format!("the container was made for {asker}, who has no account")))?;
     let home = util::user_home(uid);
-    let sources = plan.annotations.get(layout::BINDS).map_or("", String::as_str);
+    let sources = layout::checked_binds(plan).unwrap_or_default();
     layout::check_root_binds(sources, uid, home.as_deref(), look).map_err(fail)
 }
 
@@ -1209,6 +1211,9 @@ fn layer(_command: &LayerCommand) -> Result<i32, Fail> {
 /// below its folder, the rest from the person's root.
 struct Disk {
     rootfs: PathBuf,
+    /// The bind sources found to have no link on the way
+    /// ([`layout::checked_binds`]), which are not followed again.
+    checked: Vec<String>,
 }
 
 impl Disk {
@@ -1260,6 +1265,9 @@ impl Look for Disk {
     }
 
     fn follow(&self, path: &str) -> String {
+        if self.checked.iter().any(|checked| checked == path) {
+            return path.to_string();
+        }
         fs::canonicalize(path)
             .map_or_else(|_| path.to_string(), |real| real.to_string_lossy().into_owned())
     }
@@ -1438,7 +1446,7 @@ mod tests {
         fs::create_dir_all(rootfs.join("etc")).unwrap();
         fs::write(rootfs.join("etc/hosts"), "").unwrap();
         std::os::unix::fs::symlink("/proc/self/fd", rootfs.join("fd")).unwrap();
-        let disk = Disk { rootfs: rootfs.clone() };
+        let disk = Disk { rootfs: rootfs.clone(), checked: Vec::new() };
         let root = disk.list(&Source::Rootfs(String::new())).unwrap();
         assert_eq!(
             root,
@@ -1457,6 +1465,12 @@ mod tests {
         };
         assert_eq!(disk.list(&within("etc")).unwrap().len(), 1);
         assert_eq!(disk.kind(&within("etc/hosts")), Some(Kind::File));
+        // A checked source stays the path it was checked as.
+        let link = dir.join("link").to_string_lossy().into_owned();
+        std::os::unix::fs::symlink(&rootfs, &link).unwrap();
+        assert_eq!(disk.follow(&link), fs::canonicalize(&rootfs).unwrap().to_string_lossy());
+        let disk = Disk { rootfs: rootfs.clone(), checked: vec![link.clone()] };
+        assert_eq!(disk.follow(&link), link);
         assert_eq!(disk.kind(&Source::Memory), None);
         assert!(disk.list(&Source::Rootfs("nope".into())).is_err());
         let _ = fs::remove_dir_all(&dir);

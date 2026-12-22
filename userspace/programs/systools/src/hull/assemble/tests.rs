@@ -585,6 +585,50 @@ fn a_folder_that_is_a_views_own_is_attached_entry_by_entry() {
     assert!(fake.all(&format!("attach {view} system ")).is_empty());
 }
 
+/// The person's root in slot 5, opened from `by_parts`.
+fn sources(by_parts: bool) -> Sources {
+    Sources { rootfs: None, person: 5, by_parts, fs_root: 0, memory: 0, ipc: 0, processes: 0 }
+}
+
+#[test]
+fn what_a_root_container_binds_is_opened_a_part_at_a_time() {
+    let mut attach = Attach {
+        at: "/data".into(),
+        source: Source::Person("/srv/site/web".into()),
+        write: true,
+        folder: true,
+        under: false,
+    };
+    let opens = |attach: &Attach| {
+        let mut fake = Fake::new();
+        let attached =
+            attach_all(&mut fake, 9, std::slice::from_ref(attach), &sources(true), &Listing);
+        attached.unwrap();
+        fake.calls
+    };
+    let calls = [
+        "open 5 srv folder=true write=true -> 1000",
+        "open 1000 site folder=true write=true -> 1001",
+        "close 1000",
+        "open 1001 web folder=true write=true -> 1002",
+        "close 1001",
+    ];
+    assert_eq!(opens(&attach)[..5], calls);
+    // The bound folder that a place is within, too.
+    attach.source = Source::Within { folder: "/srv/site/web".into(), path: "in/it".into() };
+    let within = opens(&attach);
+    assert_eq!(within[..5], calls);
+    assert_eq!(within[5], "open 1002 in/it folder=true write=true -> 1003");
+
+    // The assembly does so for a container made for an administrator.
+    let mut plan = plan();
+    assert!(assembled(&plan, None).1.has(&format!("open {} /devices/null ", startup::SLOT_ROOT)));
+    plan.annotations.insert(layout::ASKER.into(), "alice".into());
+    let (_, fake) = assembled(&plan, None);
+    let devices = fake.made(&format!("open {} devices folder=true", startup::SLOT_ROOT));
+    assert!(fake.has(&format!("open {devices} null folder=false")), "{:#?}", fake.calls);
+}
+
 #[test]
 fn a_place_within_a_folder_is_opened_from_the_folder() {
     let attach = Attach {
@@ -594,7 +638,7 @@ fn a_place_within_a_folder_is_opened_from_the_folder() {
         folder: false,
         under: false,
     };
-    let from = Sources { rootfs: None, person: 5, fs_root: 0, memory: 0, ipc: 0, processes: 0 };
+    let from = sources(false);
     let mut fake = Fake::new();
     attach_all(&mut fake, 9, std::slice::from_ref(&attach), &from, &Listing).unwrap();
     let folder = fake.made("open 5 /home/alice/web folder=true write=false");

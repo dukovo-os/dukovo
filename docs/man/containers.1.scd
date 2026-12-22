@@ -249,15 +249,15 @@ or false. See *hull-network*(8).
 A folder given to a container, by *run*, by a restored file or by *service
 add*, is an absolute, cleaned path that exists, reached with no symbolic link
 at any step. It is not _/_, _/users_, _/shared_, _/shared/services_ or
-_/volumes_, and nothing under _/system_, _/kernel_, _/devices_,
-_/processes_, _/applications_, _/boot_, _/snapshots_, _/shared/services/\*_
-or another person's _/users/_ folder. Nor is it a volume that holds a Dukovo
-system or a disk's snapshots. For root's containers every step is also owned by root or
-the administrator who asked and writable by no one else. A refused folder is
-CTR-110, which names the folder and the rule. *hull*(1) checks a root
-container's folders again at every start. In a folder of the administrator's
-own, a root container reads what everyone may read and writes only what
-everyone may write.
+_/volumes_, and nothing under _/system_, _/kernel_, _/devices_, _/processes_,
+_/applications_, _/boot_, _/snapshots_, _/shared/services/\*_,
+_/shared/checkpoints_ or another person's _/users/_ folder. Nor is it a volume
+that holds a Dukovo system or a disk's snapshots. For root's containers every
+step is also owned by root or the administrator who asked and writable by no
+one else. A refused folder is CTR-110, which names the folder and the rule.
+*hull*(1) checks a root container's folders again at every start. In a folder
+of the administrator's own, a root container reads what everyone may read and
+writes only what everyone may write.
 
 # CHECKPOINTS
 
