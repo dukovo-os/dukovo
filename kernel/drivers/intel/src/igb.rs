@@ -12,19 +12,20 @@
 //! up, holding the PHY's semaphore the firmware shares (SW_FW_SYNC),
 //! takes the MAC address the card loaded into its first receive address
 //! register, and programs it as its one unicast address, taking every
-//! multicast frame and broadcasts. It drives queue pair 0, the one
-//! every member has at the 8254x's addresses, with advanced descriptors
-//! of one buffer each ([`rings`](crate::rings)), each written back as
-//! soon as it is done. With an MSI, the card is left out of its MSI-X
-//! mode and raises it, as the e1000 family does, for frames received and
-//! sent and for link changes, at most 20,000 times a second.
+//! multicast frame and broadcasts. It sends with queue 0, and receives
+//! with it too or with several ([`lanes`]), with advanced descriptors of
+//! one buffer each ([`rings`](crate::rings)), each written back as soon as
+//! it is done. With an MSI, the card is left out of its MSI-X mode and
+//! raises it, as the e1000 family does, for frames received and sent and
+//! for link changes, at most 20,000 times a second.
 
 use radix_hw::{Dma, Mmio};
 use radix_nic::{Error, wait_for};
 
-use crate::rings::{self, Format, Rings};
+use crate::lanes::{self, Layout};
+use crate::rings::{self, Format, Receiver, Transmitter};
 use crate::shared::{self, CAUSES, EECD_AUTO_RD, ctrl, rctl, status, tctl};
-use crate::{Card, Interrupt, Ops};
+use crate::{Card, Interrupt, Ops, Resources};
 
 /// What sets a family that grew out of igb's apart, as igc's I225 and
 /// I226 did ([`crate::igc`]): their registers are igb's but for these.
@@ -42,6 +43,8 @@ pub(crate) struct Family {
     pub firmware_ports: bool,
     /// How the running card is driven.
     pub ops: &'static Ops,
+    /// Where its receive queues and their vectors are.
+    pub lanes: &'static Layout,
 }
 
 /// The igb family's.
@@ -53,7 +56,30 @@ static IGB: Family = Family {
     phy: shared::INTERNAL_PHY,
     firmware_ports: true,
     ops: &OPS,
+    lanes: &LANES,
 };
+
+/// The 82576's, whose vectors are in other places in IVAR.
+static I82576: Family = Family { lanes: &LANES_82576, ..IGB };
+
+/// The queues and vectors of the 82580 and later, igc's among them.
+pub(crate) static LANES: Layout = Layout {
+    queue: |n| if n < 4 { 0x2800 + 0x100 * n } else { 0xc000 + 0x40 * n },
+    buffers: (|n| (LANES.queue)(n) + 0x0c, SRRCTL | SRRCTL_DROP_EN),
+    control: RXDCTL,
+    format: Format::Advanced,
+    descriptors: RECEIVE,
+    vector: |n| (n / 2, 2 * (n % 2)),
+    vectors: reg::IVAR0,
+    interrupts: (reg::GPIE, GPIE_NSICR),
+    throttle: (reg::EITR0, EITR_LANE),
+    unmask: 0x1524,
+    clear: 0x152c,
+    mask: 0x1530,
+    spread: MRQC_RSS,
+    end: 0xc200,
+};
+static LANES_82576: Layout = Layout { vector: |n| (n, 0), ..LANES };
 
 /// The registers, from the start of BAR 0.
 mod reg {
@@ -97,6 +123,14 @@ const TXDCTL: u32 = QUEUE_ENABLE | 8 | (1 << 8) | (1 << 16);
 /// At most 20,000 interrupts a second: EITR's interval, in microseconds
 /// from bit 2, with its counter left alone when it is written.
 const EITR: u32 = (50 << 2) | (1 << 31);
+/// SRRCTL's bit that drops a frame that finds no free descriptor.
+const SRRCTL_DROP_EN: u32 = 1 << 31;
+/// At most 40,000 interrupts a second for a lane, as EITR has it.
+const EITR_LANE: u32 = (25 << 2) | (1 << 31);
+/// GPIE's bit that has reading ICR leave the other causes alone.
+const GPIE_NSICR: u32 = 1 << 0;
+/// MRQC's way of picking a queue by the hash alone.
+const MRQC_RSS: u32 = 2;
 /// IVAR0: queue 0's receive and transmit causes raise the interrupt.
 const IVAR0: u32 = 0x8080;
 
@@ -142,19 +176,20 @@ pub fn identify(device: u16) -> Option<(&'static str, Mac)> {
 
 /// Resets the card `mac`, a `model`, and sets it running: see
 /// [`crate::start`].
+#[inline(never)]
 pub fn start(
     model: &'static str,
     mac: Mac,
     regs: Mmio,
     interrupt: Interrupt,
     fallback_mac: [u8; 6],
-    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
-    delay: &mut dyn FnMut(u32),
+    resources: Resources<'_>,
 ) -> Result<Card, Error> {
     // The I210 and I211 have one port, whose firmware says so as port 0's.
     let single_port = matches!(mac, Mac::I210 | Mac::I211);
+    let family = if mac == Mac::I82576 { &I82576 } else { &IGB };
     let mut card =
-        start_family(&IGB, model, single_port, regs, interrupt, fallback_mac, alloc, delay)?;
+        start_family(family, model, single_port, regs, interrupt, fallback_mac, resources)?;
     card.filters = Some(mac.filters());
     Ok(card)
 }
@@ -162,7 +197,6 @@ pub fn start(
 /// Resets a card of `family`, a `model`, and sets it running: see
 /// [`crate::start`]. `single_port` says whether its firmware calls its
 /// one port port 0, whatever its PCI function.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn start_family(
     family: &Family,
     model: &'static str,
@@ -170,8 +204,7 @@ pub(crate) fn start_family(
     regs: Mmio,
     interrupt: Interrupt,
     fallback_mac: [u8; 6],
-    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
-    delay: &mut dyn FnMut(u32),
+    Resources { alloc, delay, lanes: give }: Resources<'_>,
 ) -> Result<Card, Error> {
     if regs.len() < reg::END.max(family.imc + 4) {
         return Err(Error::Registers);
@@ -194,20 +227,14 @@ pub(crate) fn start_family(
     }
     let address = shared::registers_mac(&regs).unwrap_or(fallback_mac);
     shared::set_address(&regs, address);
-    // The queues off while their rings are set up, then on.
-    regs.write32(reg::RXDCTL0, 0);
-    regs.write32(reg::TXDCTL0, 0);
-    let mut rings =
-        Rings::new(regs.clone(), rings::EM, Format::Advanced, RECEIVE, TRANSMIT, alloc)?;
-    regs.write32(reg::SRRCTL0, SRRCTL);
-    regs.write32(reg::RXDCTL0, RXDCTL);
-    regs.write32(reg::TXDCTL0, TXDCTL);
-    let mut on = |at| wait_for(delay, QUEUE_US, STEP_US, || regs.read32(at) & QUEUE_ENABLE != 0);
-    if !on(reg::RXDCTL0) || !on(reg::TXDCTL0) {
-        (family.ops.halt)(&regs);
-        return Err(Error::Timeout("turning its queues on"));
-    }
-    rings.hand_over();
+    let opened = match interrupt {
+        Interrupt::Lanes(spread) => {
+            lanes::open(&regs, family.lanes, spread, give, alloc, delay).map(|()| None)
+        }
+        Interrupt::Polled | Interrupt::Msi => receive_queue(&regs, alloc, delay).map(Some),
+    };
+    let rings = opened.and_then(|receiver| Ok((receiver, transmit_queue(&regs, alloc, delay)?)));
+    let rings = rings.inspect_err(|_| (family.ops.halt)(&regs))?;
     if interrupt == Interrupt::Msi {
         regs.write32(reg::GPIE, 0);
         regs.write32(reg::IVAR0, IVAR0);
@@ -216,10 +243,48 @@ pub(crate) fn start_family(
     regs.write32(reg::TCTL, tctl::EN | tctl::PSP | tctl::CT | tctl::COLD | tctl::RTLC);
     regs.write32(reg::RCTL, rctl::EN | rctl::BAM | rctl::MPE | rctl::SECRC);
     let _ = regs.read32(family.icr);
-    if interrupt == Interrupt::Msi {
-        regs.write32(family.ims, CAUSES);
+    match interrupt {
+        Interrupt::Polled => {}
+        Interrupt::Msi => regs.write32(family.ims, CAUSES),
+        Interrupt::Lanes(spread) => lanes::unmask(&regs, family.lanes, spread),
     }
-    Ok(Card::new(model, address, regs, rings, interrupt, family.ops))
+    let mut card = Card::new(model, address, regs, rings, interrupt, family.ops);
+    card.unmask_room = family.lanes.unmask;
+    Ok(card)
+}
+
+/// Sets up receive queue 0, off meanwhile, and turns it on.
+fn receive_queue(
+    regs: &Mmio,
+    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+    delay: &mut dyn FnMut(u32),
+) -> Result<Receiver, Error> {
+    regs.write32(reg::RXDCTL0, 0);
+    let queue = rings::EM.receive;
+    let mut receiver = Receiver::new(regs, queue, Format::Advanced, RECEIVE, None, alloc)?;
+    regs.write32(reg::SRRCTL0, SRRCTL);
+    regs.write32(reg::RXDCTL0, RXDCTL);
+    if !wait_for(delay, QUEUE_US, STEP_US, || regs.read32(reg::RXDCTL0) & QUEUE_ENABLE != 0) {
+        return Err(Error::Timeout("turning its receive queue on"));
+    }
+    receiver.flush();
+    Ok(receiver)
+}
+
+/// Sets up transmit queue 0, off meanwhile, and turns it on.
+fn transmit_queue(
+    regs: &Mmio,
+    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+    delay: &mut dyn FnMut(u32),
+) -> Result<Transmitter, Error> {
+    regs.write32(reg::TXDCTL0, 0);
+    let queue = rings::EM.transmit;
+    let transmitter = Transmitter::new(regs, queue, Format::Advanced, TRANSMIT, None, alloc)?;
+    regs.write32(reg::TXDCTL0, TXDCTL);
+    if !wait_for(delay, QUEUE_US, STEP_US, || regs.read32(reg::TXDCTL0) & QUEUE_ENABLE != 0) {
+        return Err(Error::Timeout("turning its transmit queue on"));
+    }
+    Ok(transmitter)
 }
 
 /// How many receive addresses each card has, as Intel's shared code
@@ -241,6 +306,16 @@ const fn filters(entries: usize) -> shared::Filters {
 }
 
 impl Mac {
+    /// How many receive queues it has.
+    pub(crate) fn lanes(self) -> usize {
+        match self {
+            Mac::I82576 => 16,
+            Mac::I82580 | Mac::I350 => 8,
+            Mac::I210 => 4,
+            Mac::I211 => 2,
+        }
+    }
+
     /// Its receive addresses.
     fn filters(self) -> &'static shared::Filters {
         match self {

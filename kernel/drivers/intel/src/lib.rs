@@ -25,9 +25,12 @@
 //! (BSD-3-Clause, Intel's shared code) as the reference for the sequences
 //! and errata the datasheets leave to their specification updates
 //! (credits/freebsd-network-drivers.md). Each card is driven with one
-//! receive and one transmit queue, its frames copied through
-//! [`radix_nic::Slots`], no offloads and one interrupt for everything,
-//! or none, polled, when the kernel has none for it.
+//! transmit queue and one receive queue, or, on igb, igc and ixgbe,
+//! several ([`lanes`], ADR 0675), its frames copied through
+//! [`radix_nic::Slots`]. Those three also make and check the checksums of
+//! TCP and UDP, and cut long TCP packets (ADR 0674). A card has one
+//! interrupt for everything, or one for each receive queue, or none, polled,
+//! when the kernel has none for it.
 //!
 //! [`identify`] says whether a PCI function is one of them, and [`start`]
 //! resets it and sets it running; [`pch::start`] the chips in the
@@ -40,15 +43,17 @@ pub mod em;
 pub mod igb;
 pub mod igc;
 pub mod ixgbe;
+mod lanes;
 pub mod pch;
 mod rings;
 mod shared;
 
 use radix_hw::{Dma, Mmio};
 pub use radix_nic::Interrupt;
-use radix_nic::{Error, Filtered, Info, Link, Nic, Receive};
+use radix_nic::{Error, Filtered, Info, Link, Nic, Offloads, Receive, Spread, Taken, Work};
 
-use crate::rings::Rings;
+pub use crate::lanes::Lane;
+use crate::rings::{Receiver, Transmitter};
 
 /// Intel's PCI vendor ID.
 pub const VENDOR: u16 = 0x8086;
@@ -71,6 +76,18 @@ impl Model {
             Kind::Em(mac) => mac.pcie(),
             Kind::Igb(_) | Kind::Igc(_) | Kind::Ixgbe(_) | Kind::Pch(_) => true,
         }
+    }
+
+    /// Over how many [`Lane`]s it can spread what it receives: 1 for a card
+    /// that has none, and receives by itself.
+    pub fn lanes(&self) -> usize {
+        let queues = match self.kind {
+            Kind::Em(_) | Kind::Pch(_) => 1,
+            Kind::Igb(mac) => mac.lanes(),
+            Kind::Igc(_) => igc::LANES,
+            Kind::Ixgbe(_) => ixgbe::RECEIVE_QUEUES,
+        };
+        queues.min(Spread::MOST)
     }
 }
 
@@ -108,27 +125,42 @@ pub fn identify(vendor: u16, device: u16) -> Option<Model> {
         .or_else(|| pch::identify(device).map(|(name, mac)| Model { name, kind: Kind::Pch(mac) }))
 }
 
+/// What the kernel gives a card to be set up with.
+pub struct Resources<'a> {
+    /// Gives zeroed DMA memory, in pages.
+    pub alloc: &'a mut dyn FnMut(usize) -> Option<Dma>,
+    /// Waits the given number of microseconds.
+    pub delay: &'a mut dyn FnMut(u32),
+    /// Takes the card's lanes, in their order, if [`Interrupt::Lanes`] asks
+    /// for them: false if it has no room for one. Those it has are of no
+    /// use if the card then fails.
+    pub lanes: &'a mut dyn FnMut(Lane) -> bool,
+}
+
 /// Resets the card `model`, whose registers are `regs` (its first BAR),
-/// and sets it running, with interrupts as `interrupt` says. `fallback_mac`
-/// is its address if it has none that can be read; `alloc` gives zeroed
-/// DMA memory in pages, and `delay` waits the given number of
-/// microseconds. The chips in the chipset are started by [`pch::start`]
-/// instead.
+/// and sets it running, with interrupts as `interrupt` says: no more lanes
+/// than it has ([`Model::lanes`]). `fallback_mac` is its address if it has
+/// none that can be read. The chips in the chipset are started by
+/// [`pch::start`] instead.
 pub fn start(
     model: Model,
     regs: Mmio,
     interrupt: Interrupt,
     fallback_mac: [u8; 6],
-    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
-    delay: &mut dyn FnMut(u32),
+    resources: Resources<'_>,
 ) -> Result<Card, Error> {
+    if matches!(interrupt, Interrupt::Lanes(spread) if spread.lanes() > model.lanes()) {
+        return Err(Error::Unsupported("so many receive queues"));
+    }
+    // Each in a frame of its own, as a card is large.
     match model.kind {
-        Kind::Em(mac) => em::start(model.name, mac, regs, interrupt, fallback_mac, alloc, delay),
-        Kind::Igb(mac) => igb::start(model.name, mac, regs, interrupt, fallback_mac, alloc, delay),
-        Kind::Igc(_) => igc::start(model.name, regs, interrupt, fallback_mac, alloc, delay),
-        Kind::Ixgbe(mac) => {
-            ixgbe::start(model.name, mac, regs, interrupt, fallback_mac, alloc, delay)
+        Kind::Em(mac) => {
+            let Resources { alloc, delay, .. } = resources;
+            em::start(model.name, mac, regs, interrupt, fallback_mac, alloc, delay)
         }
+        Kind::Igb(mac) => igb::start(model.name, mac, regs, interrupt, fallback_mac, resources),
+        Kind::Igc(_) => igc::start(model.name, regs, interrupt, fallback_mac, resources),
+        Kind::Ixgbe(mac) => ixgbe::start(model.name, mac, regs, interrupt, fallback_mac, resources),
         Kind::Pch(_) => Err(Error::Unsupported("the chipset's Ethernet without its platform")),
     }
 }
@@ -143,11 +175,12 @@ struct Ops {
     halt: fn(&Mmio),
 }
 
-/// A card set up and running: one queue pair, as every driver here
-/// drives it.
+/// A card set up and running.
 pub struct Card {
     regs: Mmio,
-    rings: Rings,
+    /// Its receive queue, unless its lanes have several.
+    receiver: Option<Receiver>,
+    transmitter: Transmitter,
     info: Info,
     interrupt: Interrupt,
     ops: &'static Ops,
@@ -157,6 +190,9 @@ pub struct Card {
     /// Where its family keeps the addresses it takes besides its own: none
     /// on a chip in the chipset, whose management engine shares them.
     filters: Option<&'static shared::Filters>,
+    /// The register that unmasks the vector for room to send, on a card
+    /// with lanes.
+    unmask_room: usize,
     /// Whether it was stopped.
     stopped: bool,
 }
@@ -166,20 +202,36 @@ impl Card {
         model: &'static str,
         mac: [u8; 6],
         regs: Mmio,
-        rings: Rings,
+        (receiver, transmitter): (impl Into<Option<Receiver>>, Transmitter),
         interrupt: Interrupt,
         ops: &'static Ops,
     ) -> Card {
-        let (receive, transmit) = rings.sizes();
+        let receiver = receiver.into();
+        let receive = match (&receiver, interrupt) {
+            (Some(receiver), _) => receiver.count(),
+            (None, Interrupt::Lanes(spread)) => spread.lanes() * transmitter.count(),
+            (None, _) => 1,
+        };
         let info = Info {
             model,
             mac,
             // One receive descriptor is always the card's tail, and one
             // transmit descriptor tells a full ring from an empty one.
             receive_slots: (receive - 1) as u16,
-            transmit_slots: (transmit - 1) as u16,
+            transmit_slots: (transmitter.count() - 1) as u16,
         };
-        Card { regs, rings, info, interrupt, ops, pch: None, filters: None, stopped: false }
+        Card {
+            regs,
+            receiver,
+            transmitter,
+            info,
+            interrupt,
+            ops,
+            pch: None,
+            filters: None,
+            unmask_room: 0,
+            stopped: false,
+        }
     }
 }
 
@@ -195,22 +247,26 @@ impl Nic for Card {
     fn failed(&self) -> bool {
         // A card that is gone reads as all ones; an 82579's rings stop
         // when its management engine lost a tail.
-        self.regs.read32(shared::reg::STATUS) == u32::MAX || self.rings.broken()
+        self.regs.read32(shared::reg::STATUS) == u32::MAX
+            || self.transmitter.broken()
+            || self.receiver.as_ref().is_some_and(Receiver::broken)
     }
 
     fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
-        if self.stopped {
-            return None;
-        }
-        if let Some(len) = self.rings.receive(frame) {
-            return Some(len);
+        self.take(frame).map(|taken| taken.len)
+    }
+
+    fn take(&mut self, frame: &mut [u8]) -> Option<Taken> {
+        let receiver = self.receiver.as_mut().filter(|_| !self.stopped)?;
+        if let Some(taken) = receiver.take(frame) {
+            return Some(taken);
         }
         if self.interrupt == Interrupt::Msi {
             // Acknowledge the interrupt, then look again for a frame that
             // came in between.
             let _ = self.regs.read32(self.ops.icr);
-            if self.rings.received() {
-                return self.rings.receive(frame);
+            if receiver.is_waiting() {
+                return receiver.take(frame);
             }
         }
         // With nothing more to take, a chip in the chipset sees to its
@@ -222,21 +278,44 @@ impl Nic for Card {
     }
 
     fn can_send(&mut self) -> bool {
-        !self.stopped && self.rings.can_send()
+        if self.stopped {
+            return false;
+        }
+        if self.transmitter.can_send() {
+            return true;
+        }
+        if matches!(self.interrupt, Interrupt::Lanes(_)) {
+            // The vector for room, which masks itself each time, and is
+            // raised at once if there was some already.
+            self.regs.write32(self.unmask_room, lanes::ROOM);
+        }
+        false
     }
 
     fn send(&mut self, frame: &[u8]) -> bool {
-        !self.stopped && self.rings.send(frame)
+        !self.stopped && self.transmitter.send(frame, None)
+    }
+
+    fn offloads(&self) -> Offloads {
+        self.transmitter.offloads()
+    }
+
+    fn send_with(&mut self, packet: &[u8], work: Work) -> bool {
+        !self.stopped && self.transmitter.send(packet, Some(work))
     }
 
     fn flush(&mut self) {
-        if !self.stopped {
-            self.rings.flush();
+        if self.stopped {
+            return;
         }
+        if let Some(receiver) = &mut self.receiver {
+            receiver.flush();
+        }
+        self.transmitter.flush();
     }
 
     fn dropped(&self) -> u64 {
-        self.rings.dropped()
+        self.receiver.as_ref().map_or(0, Receiver::dropped)
     }
 
     fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, Error> {

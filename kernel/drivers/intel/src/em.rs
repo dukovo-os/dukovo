@@ -23,7 +23,7 @@
 use radix_hw::{Dma, Mmio};
 use radix_nic::{Error, usable_mac, wait_for};
 
-use crate::rings::{self, Format, Rings};
+use crate::rings::{self, Format};
 use crate::shared::{self, CAUSES, EECD_AUTO_RD, ctrl, status, tctl};
 use crate::{Card, Interrupt, Ops};
 
@@ -144,6 +144,7 @@ pub fn identify(device: u16) -> Option<(&'static str, Mac)> {
 
 /// Resets the card `mac`, a `model`, and sets it running: see
 /// [`crate::start`].
+#[inline(never)]
 pub fn start(
     model: &'static str,
     mac: Mac,
@@ -177,8 +178,10 @@ pub fn start(
     power_up_phy(&regs, mac, delay);
     let address = read_mac(&regs, mac, delay).unwrap_or(fallback_mac);
     shared::set_address(&regs, address);
-    let mut rings = Rings::new(regs.clone(), rings::EM, Format::Legacy, RECEIVE, TRANSMIT, alloc)?;
-    rings.hand_over();
+    let sizes = (RECEIVE, TRANSMIT);
+    let (mut receiver, transmitter) =
+        rings::pair(&regs, rings::EM, Format::Legacy, sizes, None, alloc)?;
+    receiver.flush();
     // No delays on receive or transmit interrupts: the throttle spaces
     // them.
     regs.write32(reg::RDTR, 0);
@@ -196,7 +199,7 @@ pub fn start(
     if interrupt == Interrupt::Msi {
         regs.write32(reg::IMS, CAUSES);
     }
-    let mut card = Card::new(model, address, regs, rings, interrupt, ops);
+    let mut card = Card::new(model, address, regs, (receiver, transmitter), interrupt, ops);
     card.filters = Some(&FILTERS);
     Ok(card)
 }

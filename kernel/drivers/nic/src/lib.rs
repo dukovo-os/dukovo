@@ -20,6 +20,10 @@
 //! from its slot to the stack's buffer, and once on its way out, so the
 //! card never reaches memory the stack or a program owns, and its slots
 //! are the only memory its IOMMU domain maps.
+//!
+//! A fast card has several receive queues, and spreads the connections it
+//! receives over them ([`Spread`]). Each is then a [`Lane`], which a thread
+//! of its own empties, so that several processors share the work (ADR 0675).
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -27,8 +31,12 @@
 use core::fmt;
 
 use radix_hw::Dma;
+pub use radix_packet::{LARGE, Note, Offloads, Taken, Transport, Work};
 
 pub mod link;
+mod spread;
+
+pub use spread::Spread;
 
 /// The bytes of a frame's slot: an Ethernet frame of up to 1518 bytes,
 /// with a VLAN tag, and its checksum, with room to spare. Cards that
@@ -66,6 +74,10 @@ pub enum Interrupt {
     /// A message-signalled interrupt (MSI), which the card raises for
     /// every cause it has.
     Msi,
+    /// An MSI-X one for each of its [`Lane`]s, over which it is to spread
+    /// what it receives, and one for the rest: lane *n*'s is entry *n* + 1
+    /// of the card's table, the other entry 0.
+    Lanes(Spread),
 }
 
 /// The state of a card's link, as the card says.
@@ -147,8 +159,14 @@ pub trait Nic: Send {
     /// length, and returns how long it is; `None` when no frame waits.
     /// Frames the card marked as damaged, or too short, are dropped and
     /// counted. With nothing more to take, it acknowledges the card's
-    /// interrupt, so that the card raises the next.
+    /// interrupt, so that the card raises the next. A card with [`Lane`]s
+    /// receives nothing here.
     fn receive(&mut self, frame: &mut [u8]) -> Option<usize>;
+    /// As [`Nic::receive`], with what the card found out about the frame:
+    /// for a card that checks TCP's and UDP's checksums.
+    fn take(&mut self, frame: &mut [u8]) -> Option<Taken> {
+        self.receive(frame).map(Taken::frame)
+    }
     /// Whether the card can take a frame to send now, once it has taken
     /// back the slots of frames it sent.
     fn can_send(&mut self) -> bool;
@@ -156,6 +174,17 @@ pub trait Nic: Send {
     /// as on a wire, if no slot is free or its length is not
     /// [`MIN_FRAME`]..=[`MAX_FRAME`].
     fn send(&mut self, frame: &[u8]) -> bool;
+    /// What the card does to the packets handed to [`Nic::send_with`].
+    fn offloads(&self) -> Offloads {
+        Offloads::default()
+    }
+    /// As [`Nic::send`], for a packet that the card is to do `work` to: at
+    /// most as much as [`Nic::offloads`] says. Its checksum's field holds
+    /// nothing of use.
+    fn send_with(&mut self, packet: &[u8], work: Work) -> bool {
+        let _ = (packet, work);
+        false
+    }
     /// Tells the card of the frames handed to it and the slots given back
     /// since the last time: its doorbells.
     fn flush(&mut self);
@@ -174,6 +203,21 @@ pub trait Nic: Send {
         let _ = receive;
         Err(Error::Unsupported("extra addresses"))
     }
+}
+
+/// One of a card's receive queues, which a thread of its own empties while
+/// others empty the others (ADR 0675), without the stack's lock. A lane may
+/// outlive its [`Nic`], which stopped the card: it then receives nothing
+/// more.
+pub trait Lane: Send {
+    /// Copies the next frame the queue holds into `frame`, as [`Nic::take`]
+    /// does. With nothing more to take it returns `None`, and the next frame
+    /// to come raises the lane's interrupt.
+    fn take(&mut self, frame: &mut [u8]) -> Option<Taken>;
+    /// Gives the card the slots of the frames taken back.
+    fn flush(&mut self);
+    /// How many received frames it dropped, as [`Nic::dropped`] counts them.
+    fn dropped(&self) -> u64;
 }
 
 /// A slot for each of a ring's descriptors: `count` buffers of [`SLOT`]

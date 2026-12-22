@@ -51,6 +51,7 @@
 pub mod capture;
 pub mod errors;
 pub mod firewall;
+mod lanes;
 pub mod links;
 pub mod memory;
 pub mod ports;
@@ -87,9 +88,10 @@ use radix_net::{
 use radix_nic::{Filtered, Nic, Receive};
 use radix_packet::Work;
 use radix_sync::{Mutex, MutexGuard, Once, nospec};
-use radix_virtio::net::{MAX_FRAME, Net};
+use radix_virtio::net::Net;
 use radix_virtio::{NO_VECTOR, Transport};
 
+use self::lanes::Lanes;
 use crate::Arch;
 use crate::sched::{self, Options, Policy, ThreadRef, wait};
 use crate::user::network::Ipv6Change;
@@ -105,6 +107,8 @@ pub const MAX_INTERFACES: usize = MAX_CARDS + 1;
 const SOCKETS: usize = 128;
 /// The most sockets on one interface: 16,384 slots of 688 bytes, 11 MiB.
 const MAX_SOCKETS: usize = 16_384;
+/// How much sooner than others the threads that run the stacks get a CPU.
+const NICE: i8 = -5;
 /// How long the thread sleeps when nothing is due: an interrupt wakes
 /// it sooner, and a card without one is polled this often.
 const IDLE_NS: u64 = 10_000_000;
@@ -149,11 +153,13 @@ pub enum Card {
         vector: Option<u32>,
     },
     /// `vector` is its own interrupt's; a card `woken` by another's
-    /// (Hyper-V's, by VMBus's) has none of its own, and is not polled.
+    /// (Hyper-V's, by VMBus's) has none of its own, and is not polled. One
+    /// with lanes receives through them, and they have its interrupts.
     Nic {
         nic: Box<dyn Nic, Kmalloc>,
         vector: Option<u32>,
         woken: bool,
+        lanes: Option<Lanes>,
     },
     Program(program::Program),
     Virtual(links::Virtual),
@@ -209,7 +215,9 @@ impl Card {
     /// with no slot to give back, if its driver counts them.
     pub fn dropped(&self) -> Option<u64> {
         match self {
-            Card::Nic { nic, .. } => Some(nic.dropped()),
+            Card::Nic { nic, lanes, .. } => {
+                Some(nic.dropped() + lanes.as_ref().map_or(0, Lanes::dropped))
+            }
             _ => None,
         }
     }
@@ -220,9 +228,31 @@ impl Card {
     fn interrupts(&self) -> bool {
         match self {
             Card::Virtio { vector, .. } => vector.is_some(),
-            Card::Nic { vector, woken, .. } => vector.is_some() || *woken,
+            Card::Nic { vector, woken, lanes, .. } => vector.is_some() || *woken || lanes.is_some(),
             Card::Program(_) | Card::Virtual(_) | Card::Tunnel(_) | Card::Lan(_) => true,
             Card::Loopback(_) => false,
+        }
+    }
+
+    /// Whether the card's lanes have more for the stack than its last poll
+    /// took: it is to be polled again.
+    fn waits(&self) -> bool {
+        matches!(self, Card::Nic { lanes: Some(lanes), .. } if lanes.waits())
+    }
+
+    /// The longest packet its stack may find after one that others can be
+    /// joined to: 0 if the packets it gives are joined already, by the
+    /// card's lanes or as another interface took them.
+    fn longest_ahead(&self) -> usize {
+        match self {
+            Card::Nic { lanes: Some(_), .. }
+            | Card::Virtual(_)
+            | Card::Lan(_)
+            | Card::Loopback(_) => 0,
+            Card::Virtio { net, .. } if net.joins() => LARGE,
+            Card::Virtio { .. } | Card::Nic { .. } | Card::Program(_) | Card::Tunnel(_) => {
+                TAGGED_FRAME
+            }
         }
     }
 
@@ -278,14 +308,25 @@ impl Link for Card {
 
     fn receive(&mut self, frame: &mut [u8]) -> Option<Taken> {
         match self {
-            Card::Virtio { net, .. } => net.receive(frame).map(Taken::frame),
-            Card::Nic { nic, .. } => nic.receive(frame).map(Taken::frame),
+            Card::Virtio { net, .. } => net.receive(frame),
+            Card::Nic { nic, .. } => nic.take(frame),
             Card::Program(card) => card.receive(frame).map(Taken::frame),
             Card::Virtual(link) => link.receive(frame),
             Card::Lan(link) => link.receive(frame),
             Card::Tunnel(link) => link.receive(frame),
             Card::Loopback(link) => link.receive(frame),
         }
+    }
+
+    fn receive_into(&mut self, buffer: &mut &'static mut [u8]) -> Option<Taken> {
+        match self {
+            Card::Nic { lanes: Some(lanes), .. } => lanes.receive(buffer),
+            card => card.receive(buffer),
+        }
+    }
+
+    fn joins(&self) -> bool {
+        matches!(self, Card::Nic { lanes: Some(_), .. })
     }
 
     fn can_send(&mut self) -> bool {
@@ -300,7 +341,7 @@ impl Link for Card {
 
     fn send(&mut self, frame: &[u8]) -> bool {
         match self {
-            Card::Virtio { net, .. } => frame.len() <= MAX_FRAME && net.send(frame).is_ok(),
+            Card::Virtio { net, .. } => net.send(frame).is_ok(),
             Card::Nic { nic, .. } => nic.send(frame),
             Card::Program(card) => card.send(frame),
             Card::Virtual(link) => link.send(frame, Note::MADE),
@@ -315,11 +356,9 @@ impl Link for Card {
             // What they hand on goes to another stack of the machine's,
             // which needs nothing done, or to a card, beside which it is.
             Card::Virtual(_) | Card::Lan(_) => Offloads { checksums: true, cut: LARGE },
-            Card::Virtio { .. }
-            | Card::Nic { .. }
-            | Card::Program(_)
-            | Card::Tunnel(_)
-            | Card::Loopback(_) => Offloads::default(),
+            Card::Virtio { net, .. } => net.offloads(),
+            Card::Nic { nic, .. } => nic.offloads(),
+            Card::Program(_) | Card::Tunnel(_) | Card::Loopback(_) => Offloads::default(),
         }
     }
 
@@ -328,18 +367,21 @@ impl Link for Card {
         match self {
             Card::Virtual(link) => link.send(packet, note),
             Card::Lan(link) => link.send(packet, note),
-            Card::Virtio { .. }
-            | Card::Nic { .. }
-            | Card::Program(_)
-            | Card::Tunnel(_)
-            | Card::Loopback(_) => false,
+            Card::Virtio { net, .. } => net.send_with(packet, work).is_ok(),
+            Card::Nic { nic, .. } => nic.send_with(packet, work),
+            Card::Program(_) | Card::Tunnel(_) | Card::Loopback(_) => false,
         }
     }
 
     fn flush(&mut self) {
         match self {
             Card::Virtio { net, .. } => net.notify(),
-            Card::Nic { nic, .. } => nic.flush(),
+            Card::Nic { nic, lanes, .. } => {
+                nic.flush();
+                if let Some(lanes) = lanes {
+                    lanes.flush();
+                }
+            }
             Card::Program(card) => card.flush(),
             // Those it gave frames to are woken after the poll.
             Card::Virtual(_) | Card::Tunnel(_) | Card::Lan(_) => {}
@@ -577,7 +619,7 @@ struct Lent {
     _receive: Loan<u8>,
     _transmit: Loan<u8>,
     /// None on a loopback link, whose stack has none.
-    _frames: Option<[Loan<u8>; 2]>,
+    _frame: Option<Loan<u8>>,
     /// None for a LAN port's, whose link has none.
     _ring: Option<Loan<u8>>,
 }
@@ -681,21 +723,36 @@ impl Interface {
     /// been received, takes its orphans that have gone, and wakes its
     /// thread if the stack has a timer due before the thread would wake.
     fn poll_here(&self) {
-        let (due, wake_at) = {
-            let mut stack = self.stack.lock();
-            let now = sched::now_ns();
-            if stack.poll(now) {
-                self.refill(&mut stack, now);
-            }
-            let orphans = self.reap(&mut stack, now);
-            let delay = stack.poll_delay(now).map(|delay| now.saturating_add(delay));
-            let due = [delay, orphans].into_iter().flatten().min();
-            (due, self.wake_at.load(Ordering::Relaxed))
-        };
+        self.poll_held(self.stack.lock());
+    }
+
+    /// Has its stack take the packets that a lane of its card has ready: it
+    /// is polled in the calling thread, the lane's, unless another thread
+    /// has it. Its own thread is to do it then, since the other may be
+    /// past taking packets.
+    fn poll_or_wake(&self) {
+        match self.stack.try_lock() {
+            Some(stack) => self.poll_held(stack),
+            None => self.wake(),
+        }
+    }
+
+    /// As [`Interface::poll_here`], with the stack's lock taken already.
+    fn poll_held(&self, mut stack: StackGuard<'_>) {
+        let now = sched::now_ns();
+        if stack.poll(now) {
+            self.refill(&mut stack, now);
+        }
+        let orphans = self.reap(&mut stack, now);
+        let delay = stack.poll_delay(now).map(|delay| now.saturating_add(delay));
+        let due = [delay, orphans].into_iter().flatten().min();
+        let wake_at = self.wake_at.load(Ordering::Relaxed);
+        let waits = stack.link().waits();
+        drop(stack);
         links::wake_given();
         capture::wake_seen();
         firewall::log_dropped();
-        if due.is_some_and(|due| due < wake_at) {
+        if waits || due.is_some_and(|due| due < wake_at) {
             self.wake();
         }
     }
@@ -1261,7 +1318,7 @@ fn interface(
 
 /// Starts `interface`'s thread.
 fn run_thread(interface: &'static Interface) -> Result<(), &'static str> {
-    let options = Options::new().held().policy(Policy::Fair { nice: -5 });
+    let options = Options::new().held().policy(Policy::Fair { nice: NICE });
     match sched::spawn(interface.name.as_str(), run, interface.number, options) {
         Ok(thread) => {
             let _ = interface.thread.set(thread.clone());
@@ -1342,7 +1399,8 @@ fn build_stack(to_build: ToBuild) -> Built {
     }
     *TO_BUILD.lock() = Some(to_build);
     let before = BUILT_COUNT.load(Ordering::Acquire);
-    let options = Options::new().policy(Policy::Fair { nice: -5 }).stack_pages(BUILDER_STACK_PAGES);
+    let options =
+        Options::new().policy(Policy::Fair { nice: NICE }).stack_pages(BUILDER_STACK_PAGES);
     let built = match sched::spawn("netspace", build_on_thread, 0, options) {
         Ok(thread) => {
             sched::release(&thread);
@@ -1398,7 +1456,7 @@ fn space_stack(segment: Option<(&str, usize)>) -> Option<Arc<Interface, Kmalloc>
     let lent = Lent {
         _receive: receive_loan,
         _transmit: transmit_loan,
-        _frames: None,
+        _frame: None,
         _ring: Some(ring_loan),
     };
     let interface = interface(text, number, stack, slots, true, Some(lent))?;
@@ -1406,7 +1464,7 @@ fn space_stack(segment: Option<(&str, usize)>) -> Option<Arc<Interface, Kmalloc>
     let spaces = SPACES
         .call_once(|| Spaces { list: Mutex::new(Vec::new_in(kmalloc())), thread: Once::new() });
     let thread = spaces.thread.call_once(|| {
-        let options = Options::new().held().policy(Policy::Fair { nice: -5 });
+        let options = Options::new().held().policy(Policy::Fair { nice: NICE });
         let thread = sched::spawn("netspaces", run_spaces, 0, options).ok()?;
         let kept = thread.clone();
         sched::release(&thread);
@@ -1431,19 +1489,19 @@ fn space_stack(segment: Option<(&str, usize)>) -> Option<Arc<Interface, Kmalloc>
 #[inline(never)]
 pub fn lan_stack(name: &str, lan: links::Lan, mtu: usize) -> Option<Arc<Interface, Kmalloc>> {
     let (receive_loan, receive) = Loan::of(radix_mm::bytes::zeroed(LARGE, kmalloc()).ok()?);
-    let (ahead_loan, ahead) = Loan::of(radix_mm::bytes::zeroed(FRAME, kmalloc()).ok()?);
     let (transmit_loan, transmit) = Loan::of(radix_mm::bytes::zeroed(LARGE, kmalloc()).ok()?);
     let (frame_loan, frame) = Loan::of(radix_mm::bytes::zeroed(FRAME, kmalloc()).ok()?);
     let (slots, sockets) = slots(SPACE_SOCKETS)?;
     let mtu = mtu.min(SEGMENT_MTU);
-    let memory = Memory { receive, ahead, transmit, frame, mtu, sockets };
+    // Its frames were joined as its parent took them.
+    let memory = Memory { receive, ahead: &mut [], transmit, frame, mtu, sockets };
     let stack = build_stack(ToBuild { link: ToLink::Lan(lan), memory })?;
     let mut text = TextBuf::<16>::new();
     let _ = text.write_str(name);
     let lent = Lent {
         _receive: receive_loan,
         _transmit: transmit_loan,
-        _frames: Some([ahead_loan, frame_loan]),
+        _frame: Some(frame_loan),
         _ring: None,
     };
     let interface = interface(text, 1, stack, slots, false, Some(lent))?;
@@ -1454,7 +1512,7 @@ pub fn lan_stack(name: &str, lan: links::Lan, mtu: usize) -> Option<Arc<Interfac
 /// which polls it until the port is taken away ([`Interface::go`]): false
 /// if it could not start.
 pub fn start_port(id: links::PortId, interface: &Arc<Interface, Kmalloc>) -> bool {
-    let options = Options::new().held().policy(Policy::Fair { nice: -5 });
+    let options = Options::new().held().policy(Policy::Fair { nice: NICE });
     let Ok(thread) = sched::spawn(interface.name.as_str(), run_port, id.packed(), options) else {
         return false;
     };
@@ -1754,7 +1812,7 @@ pub fn attach_other(nic: impl Nic + 'static, driver: &'static str, place: &str) 
     let _ = about.model.write_str(info.model);
     let _ = write!(about.what, "a {}", info.model);
     let _ = about.how.write_str("VMBus events");
-    let card = Card::Nic { nic, vector: None, woken: true };
+    let card = Card::Nic { nic, vector: None, woken: true, lanes: None };
     match attach(&place, index, card, &about) {
         Ok(()) => Some(index),
         Err(why) => {
@@ -2089,9 +2147,15 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
         }
     };
     let source = function.address();
-    // One interrupt, for everything, if the card should have one and it
-    // and the kernel have one; otherwise the card is polled.
-    let interrupt = if card.msix() {
+    let mut lanes = match card {
+        Known::Intel(model) => Lanes::new(function, index, model.lanes()),
+        _ => None,
+    };
+    // Without lanes, one interrupt for everything, if the card should have
+    // one and it and the kernel have one; otherwise the card is polled.
+    let interrupt = if lanes.is_some() {
+        None
+    } else if card.msix() {
         msix_all(function, index)
     } else {
         card.msi().then(|| Msi::find(function)).flatten().and_then(|msi| {
@@ -2107,9 +2171,10 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
     let below_4g = matches!(card, Known::Realtek(_) | Known::Atheros(_) | Known::Broadcom(_));
     let mut alloc = |pages: usize| <Arch as Devices>::alloc_dma(source, pages, below_4g);
     let mut delay = delay;
-    let how = match interrupt {
-        Some(_) => radix_nic::Interrupt::Msi,
-        None => radix_nic::Interrupt::Polled,
+    let how = match (&lanes, interrupt) {
+        (Some(lanes), _) => radix_nic::Interrupt::Lanes(lanes.spread()),
+        (None, Some(_)) => radix_nic::Interrupt::Msi,
+        (None, None) => radix_nic::Interrupt::Polled,
     };
     let started = match card {
         // The Ethernet in Intel's chipsets reads its configuration space
@@ -2129,7 +2194,12 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
             .and_then(|nic| boxed(nic).ok_or(radix_nic::Error::NoMemory))
         }
         Known::Intel(model) => {
-            radix_intel_net::start(model, regs, how, fallback_mac(), &mut alloc, &mut delay)
+            let resources = radix_intel_net::Resources {
+                alloc: &mut alloc,
+                delay: &mut delay,
+                lanes: &mut |lane| lanes.as_mut().is_some_and(|lanes| lanes.give(lane)),
+            };
+            radix_intel_net::start(model, regs, how, fallback_mac(), resources)
                 .and_then(|nic| boxed(nic).ok_or(radix_nic::Error::NoMemory))
         }
         Known::Vmxnet3 => more
@@ -2228,11 +2298,13 @@ fn start_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
     };
     let _ = write!(about.what, "{article} {} network card", about.model);
     let kind = if card.msix() { "MSI-X" } else { "MSI" };
-    let _ = match interrupt {
-        Some(vector) => write!(about.how, "{kind} vector {vector:#x}"),
-        None => about.how.write_str("polled"),
+    let _ = match (&lanes, interrupt) {
+        (Some(lanes), _) => write!(about.how, "MSI-X, {} lanes", lanes.count()),
+        (None, Some(vector)) => write!(about.how, "{kind} vector {vector:#x}"),
+        (None, None) => about.how.write_str("polled"),
     };
-    attach(&function.address(), index, Card::Nic { nic, vector: interrupt, woken: false }, &about)
+    let card = Card::Nic { nic, vector: interrupt, woken: false, lanes };
+    attach(&function.address(), index, card, &about)
 }
 
 /// An MSI-X interrupt for `function`, the card numbered `index`, with
@@ -2333,7 +2405,11 @@ fn attach(
         }
         addresses_changed();
     }
-    run_thread(interface).map_err(Failure::Other)
+    run_thread(interface).map_err(Failure::Other)?;
+    if let Card::Nic { lanes: Some(lanes), .. } = interface.stack.lock().link() {
+        lanes.start(interface);
+    }
+    Ok(())
 }
 
 /// Gives the card `card`, numbered `index`, its interface, `netN`, with
@@ -2363,9 +2439,13 @@ fn build(
     mtu: usize,
 ) -> Result<Interface, Failure> {
     let (slots, sockets) = slots(SOCKETS).ok_or("out of memory")?;
+    let ahead = match card.longest_ahead() {
+        0 => &mut [],
+        len => forever(len).ok_or("out of memory")?,
+    };
     let memory = Memory {
         receive: forever(LARGE).ok_or("out of memory")?,
-        ahead: forever(TAGGED_FRAME).ok_or("out of memory")?,
+        ahead,
         transmit: forever(LARGE).ok_or("out of memory")?,
         frame: forever(TAGGED_FRAME).ok_or("out of memory")?,
         mtu,
@@ -2498,8 +2578,9 @@ fn serve(interface: &Interface, machine: bool) {
             let orphans = interface.reap(&mut stack, now);
             let now = sched::now_ns();
             let delay = [stack.poll_delay(now), idle].into_iter().flatten().min();
-            let wake_at =
-                [delay.map(|delay| now.saturating_add(delay)), orphans].into_iter().flatten().min();
+            let more = stack.link().waits().then_some(now);
+            let delay = delay.map(|delay| now.saturating_add(delay));
+            let wake_at = [delay, orphans, more].into_iter().flatten().min();
             // Under the stack's lock, so that a poller that sets a sooner
             // timer after this sees when the thread means to wake.
             interface.wake_at.store(wake_at.unwrap_or(u64::MAX), Ordering::Relaxed);

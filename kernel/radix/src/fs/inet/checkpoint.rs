@@ -52,6 +52,7 @@ use super::{
     new_file, stacks_for, status, tcp_socket, waits,
 };
 use crate::net::firewall::Owner;
+use crate::net::memory::TcpLeases;
 use crate::net::space::SpaceRef;
 use crate::net::waiters::Wakers;
 use crate::net::{Card, InterfaceRef};
@@ -470,6 +471,28 @@ fn repair(
     socket.repair_load(&repair_of(connection, bytes), now()).is_ok()
 }
 
+/// A closed socket on `interface` with buffers for `receive` and `send`
+/// bytes and `options`: in a frame of its own, as sockets are large (ADR
+/// 0058).
+#[inline(never)]
+fn closed_socket(
+    interface: &InterfaceRef,
+    (receive, send): (usize, usize),
+    options: &Options,
+) -> Result<(SocketHandle, TcpLeases), Status> {
+    let (leases, memory) = memory::lend_tcp_for(receive, send).ok_or(status(Kernel::NoMemory))?;
+    let mut socket = tcp_socket(interface, memory);
+    options.apply(&mut socket, interface, true);
+    let added = interface.add_socket(&mut interface.stack.lock(), socket);
+    match added {
+        Ok(handle) => Ok((handle, leases)),
+        Err(socket) => {
+            memory::give_back_tcp(leases, socket);
+            Err(status(Kernel::NoMemory))
+        }
+    }
+}
+
 /// A part on `interface` whose socket goes on with `connection`, the
 /// record's `field`, with `bytes`, and `options`, waking `wakers` if any:
 /// a listening socket's pool counts its connections instead.
@@ -485,19 +508,9 @@ fn repaired_part(
     let window = usize::from(connection.window_sent) << connection.window_shift.min(14);
     let receive = connection.receive_len as usize;
     let receive = receive.saturating_add(window).min(BUFFERS_MOST).max(receive);
-    let (leases, memory) = memory::lend_tcp_for(receive, connection.send_len as usize)
-        .ok_or(status(Kernel::NoMemory))?;
-    let mut socket = tcp_socket(&interface, memory);
-    options.apply(&mut socket, &interface, true);
+    let (handle, leases) =
+        closed_socket(&interface, (receive, connection.send_len as usize), options)?;
     let mut stack = interface.stack.lock();
-    let handle = match interface.add_socket(&mut stack, socket) {
-        Ok(handle) => handle,
-        Err(socket) => {
-            drop(stack);
-            memory::give_back_tcp(leases, socket);
-            return Err(status(Kernel::NoMemory));
-        }
-    };
     // Repaired where it is, so that the socket is not moved again: it is
     // closed until then, and sends nothing.
     if !repair(&mut stack, handle, connection, bytes) {

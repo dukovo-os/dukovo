@@ -184,6 +184,17 @@ pub trait Link {
     /// its length and what is known of it; `None` when no frame waits. It
     /// may be a longer packet, which says in its note how it is cut.
     fn receive(&mut self, frame: &mut [u8]) -> Option<Taken>;
+    /// As [`Link::receive`], into the stack's own buffer, [`LARGE`] bytes
+    /// long: a link that has the packet in one of the same length may
+    /// exchange the two instead of copying it.
+    fn receive_into(&mut self, buffer: &mut &'static mut [u8]) -> Option<Taken> {
+        self.receive(buffer)
+    }
+    /// Whether the packets it receives are joined and checked already, so
+    /// that the stack takes each as it comes.
+    fn joins(&self) -> bool {
+        false
+    }
     /// Whether the card can take a frame to send now.
     fn can_send(&mut self) -> bool;
     /// Hands `frame` to the card to send: false if it could not take it,
@@ -359,8 +370,9 @@ pub struct Memory {
     /// the frames of one connection that are joined to one packet, and at
     /// least the longest frame, as longer ones are cut to it.
     pub receive: &'static mut [u8],
-    /// The frame received after them: the longest frame. Without room for
-    /// one, frames are not joined.
+    /// The frame received after them: as long as the longest packet the
+    /// link gives, as a longer one is cut to it. Without room for one,
+    /// frames are not joined: for a link whose packets are joined already.
     pub ahead: &'static mut [u8],
     /// A packet to send, while the stack writes it, or one of an interface
     /// above it, a VLAN's: [`LARGE`] bytes for packets to cut into frames,

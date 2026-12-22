@@ -669,6 +669,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
  "radix-nic",
+ "radix-packet",
 ]
 
 [[package]]
@@ -784,6 +785,7 @@ name = "radix-nic"
 version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
+ "radix-packet",
 ]
 
 [[package]]
@@ -997,6 +999,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
  "radix-nic",
+ "radix-packet",
 ]
 
 [[package]]

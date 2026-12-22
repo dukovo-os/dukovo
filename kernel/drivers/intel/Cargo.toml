@@ -19,6 +19,7 @@ radix-nic = { path = "../nic" }
 
 [dev-dependencies]
 radix-hw = { path = "../../lib/hw", features = ["fake"] }
+radix-packet = { path = "../../lib/packet" }
 
 [lints]
 workspace = true

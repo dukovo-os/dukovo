@@ -1383,7 +1383,12 @@ fn connect_failure(started_ns: u64) -> Status {
 }
 
 impl InetSocket {
-    fn new(kind: Kind, v6: bool, space: Option<SpaceRef>) -> Result<InetSocket, Status> {
+    /// A new socket, on the heap: moved no more than once, as it is large.
+    fn new(
+        kind: Kind,
+        v6: bool,
+        space: Option<SpaceRef>,
+    ) -> Result<Arc<InetSocket, Kmalloc>, Status> {
         let mut parts = Vec::new_in(kmalloc());
         parts.try_reserve_exact(1).map_err(|_| status(Kernel::NoMemory))?;
         let waiters = Waiters::new().ok_or(status(Kernel::NoMemory))?;
@@ -1394,7 +1399,7 @@ impl InetSocket {
         // connection `accept` takes gets the new socket's waker.
         #[allow(unsafe_code)]
         let wakers = unsafe { waiters.wakers() };
-        Ok(InetSocket {
+        let socket = InetSocket {
             id: next_id(),
             kind,
             waiters,
@@ -1429,7 +1434,8 @@ impl InetSocket {
                 watched: false,
                 wakers,
             }),
-        })
+        };
+        mem::arc(socket).map_err(|_| status(Kernel::NoMemory))
     }
 
     /// What it carries.
@@ -3467,12 +3473,11 @@ impl Node for InetSocket {
 /// name.
 pub fn file(
     user: &crate::user::UserRef,
-    socket: InetSocket,
+    socket: Arc<InetSocket, Kmalloc>,
     flags: PipeFlags,
 ) -> Result<FileRef, Status> {
     let mount = pipe::mount().map_err(super::status)?;
     let found = socket.in_space || socket.kind == Kind::Stream;
-    let socket = mem::arc(socket).map_err(|_| status(Kernel::NoMemory))?;
     if found {
         // Its space finds it through this, to give it what it publishes, and
         // the reclaim thread, to have it give longer buffers back.

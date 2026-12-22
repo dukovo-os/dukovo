@@ -71,7 +71,7 @@ use radix_hw::{Dma, Mmio};
 use radix_nic::{Error, Link, wait_for};
 
 use self::nvm::Nvm;
-use crate::rings::{self, Format, Interlock, Rings};
+use crate::rings::{self, Format, Interlock};
 use crate::shared::{self, CAUSES, ctrl, rctl, status, tctl};
 use crate::{Card, Interrupt, Kind, Model, Ops};
 
@@ -533,9 +533,9 @@ pub fn start(
     let address = shared::registers_mac(&regs).unwrap_or(fallback_mac);
     pch.set_address(address);
     let sizes = (RECEIVE, TRANSMIT);
-    let mut rings =
-        Rings::interlocked(regs.clone(), rings::EM, Format::Legacy, sizes, interlock, alloc)?;
-    rings.hand_over();
+    let (mut receiver, transmitter) =
+        rings::pair(&regs, rings::EM, Format::Legacy, sizes, interlock, alloc)?;
+    receiver.flush();
     let csr = &pch.csr;
     // No delays on receive or transmit interrupts: the throttle spaces
     // them.
@@ -562,7 +562,7 @@ pub fn start(
     let link = shared::link(&regs);
     pch.link = link;
     pch.on_link(link, delay);
-    let mut card = Card::new(model.name, address, regs, rings, interrupt, &OPS);
+    let mut card = Card::new(model.name, address, regs, (receiver, transmitter), interrupt, &OPS);
     card.pch = Some(pch);
     card.filters = Some(&FILTERS);
     Ok(card)

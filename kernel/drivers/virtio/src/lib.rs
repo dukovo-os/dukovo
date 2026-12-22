@@ -351,6 +351,13 @@ impl Transport {
         self.common.read16(common::NUM_QUEUES)
     }
 
+    /// The most entries queue `index` of the device has, 0 if it has no
+    /// such queue: before the queue is set up.
+    pub fn queue_size(&self, index: u16) -> u16 {
+        self.common.write16(common::QUEUE_SELECT, index);
+        self.common.read16(common::QUEUE_SIZE)
+    }
+
     /// Sends configuration-change interrupts nowhere.
     pub fn no_config_interrupt(&self) {
         self.common.write16(common::CONFIG_MSIX_VECTOR, NO_VECTOR);

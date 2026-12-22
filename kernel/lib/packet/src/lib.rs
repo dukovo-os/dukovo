@@ -11,7 +11,8 @@
 //! - a packet to send is *cut* into frames ([`Cutter`]) by the card, or here
 //!   for a card that cannot;
 //! - frames received that follow one another in a connection are *merged*
-//!   into one packet ([`Merge`]) before the stack sees them;
+//!   into one packet ([`Merge`]) before the stack sees them, several
+//!   connections' at a time in a card's receive queue ([`Gather`]);
 //! - the checksums of TCP and UDP ([`sum`]) are made and checked by the
 //!   card, or here.
 //!
@@ -27,14 +28,20 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+mod gather;
 mod headers;
 mod merge;
+mod note;
 pub mod sum;
 mod work;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_gather;
 
+pub use gather::{BATCHES, Batch, Fifo, Gather};
 pub use headers::{Headers, IP_MOST, Transport, is_sound};
 pub use merge::Merge;
+pub use note::{LARGE, Note, Offloads, Taken, ip_at};
 pub use work::{Cutter, HEADERS_MOST, Head, Work};

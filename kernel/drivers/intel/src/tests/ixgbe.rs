@@ -13,10 +13,11 @@ use std::vec::Vec;
 use radix_hw::{Mmio, Registers};
 use radix_nic::{Error, Filtered, Nic, Receive};
 
-use super::{alloc, entry, macs, no_delay, read_mem, u64_at, write_mem};
+use super::wire::{self, Sender, Vectors};
+use super::{entry, macs, with_resources};
 use crate::Card as Running;
-use crate::Interrupt;
 use crate::ixgbe::{self, Mac};
+use crate::{Interrupt, Lane};
 
 const MAC: [u8; 6] = [0xa0, 0x36, 0x9f, 0x01, 0x02, 0x03];
 
@@ -29,6 +30,9 @@ const EIMS: usize = 0x0_0880;
 const EIMC: usize = 0x0_0888;
 const GPIE: usize = 0x0_0898;
 const IVAR0: usize = 0x0_0900;
+const EIAC: usize = 0x0_0810;
+const EIMS_EX: usize = 0x0_0aa0;
+const EIAM_EX: usize = 0x0_0ad0;
 const RDBAL: usize = 0x0_1000;
 const RDLEN: usize = 0x0_1008;
 const RDH: usize = 0x0_1010;
@@ -64,7 +68,7 @@ const QUEUE_ENABLE: u32 = 1 << 25;
 const DRV_LOAD: u32 = 1 << 28;
 const REGSMP: u32 = 1 << 31;
 
-struct State {
+pub struct State {
     regs: Vec<u32>,
     eicr: u32,
     mac: Mac,
@@ -77,15 +81,16 @@ struct State {
     reset_stuck: bool,
     queues_stuck: bool,
     negotiations: u32,
-    sent: Vec<Vec<u8>>,
+    pub sender: Sender,
+    pub vectors: Vectors,
 }
 
-struct Card {
-    state: Mutex<State>,
+pub struct Card {
+    pub state: Mutex<State>,
 }
 
 impl Card {
-    fn new(mac: Mac) -> Arc<Card> {
+    pub fn new(mac: Mac) -> Arc<Card> {
         let state = State {
             regs: std::vec![0; SIZE / 4],
             eicr: 0,
@@ -96,7 +101,8 @@ impl Card {
             reset_stuck: false,
             queues_stuck: false,
             negotiations: 0,
-            sent: Vec::new(),
+            sender: Sender::saying_context(),
+            vectors: Vectors::default(),
         };
         let card = Arc::new(Card { state: Mutex::new(state) });
         Card::load(&mut card.state.lock().unwrap());
@@ -107,6 +113,7 @@ impl Card {
     /// loaded from the NVM, and the 82599's link kept down by AUTOC2.
     fn load(state: &mut State) {
         state.regs.iter_mut().for_each(|r| *r = 0);
+        state.vectors = Vectors::default();
         state.regs[RAL0 / 4] = u32::from_le_bytes([MAC[0], MAC[1], MAC[2], MAC[3]]);
         state.regs[RAH0 / 4] = u32::from(u16::from_le_bytes([MAC[4], MAC[5]])) | (1 << 31);
         state.regs[HLREG0 / 4] = 0x2fff;
@@ -115,7 +122,7 @@ impl Card {
         }
     }
 
-    fn reg(&self, offset: usize) -> u32 {
+    pub fn reg(&self, offset: usize) -> u32 {
         self.state.lock().unwrap().regs[offset / 4]
     }
 
@@ -124,22 +131,32 @@ impl Card {
     }
 
     fn deliver(&self, frame: &[u8], errors: u32) -> bool {
+        self.deliver_to(0, frame, errors)
+    }
+
+    /// Puts `frame`, whose hash is receive queue `queue`'s, on the wire to
+    /// the card, with `status` in its descriptor: whether the card took it.
+    pub fn deliver_to(&self, queue: usize, frame: &[u8], status: u32) -> bool {
         let mut state = self.state.lock().unwrap();
-        let count = state.regs[RDLEN / 4] as usize / 16;
-        let head = state.regs[RDH / 4] as usize;
-        let on = state.regs[RXDCTL / 4] & QUEUE_ENABLE != 0 && state.regs[RXCTRL / 4] & 1 != 0;
-        if !on || !state.link_up || count == 0 || head == state.regs[RDT / 4] as usize {
+        let at = |register: usize| (register + 0x40 * queue) / 4;
+        let count = state.regs[at(RDLEN)] as usize / 16;
+        let (head, tail) = (state.regs[at(RDH)] as usize, state.regs[at(RDT)] as usize);
+        let on = state.regs[at(RXDCTL)] & QUEUE_ENABLE != 0 && state.regs[RXCTRL / 4] & 1 != 0;
+        if !on || !state.link_up || count == 0 {
             return false;
         }
-        let base = u64::from(state.regs[RDBAL / 4]) | (u64::from(state.regs[RDBAL / 4 + 1]) << 32);
-        let at = base + (head * 16) as u64;
-        write_mem(u64_at(at), frame);
-        write_mem(at, &[0; 8]);
-        write_mem(at + 8, &(0x03 | errors).to_le_bytes());
-        write_mem(at + 12, &(frame.len() as u16).to_le_bytes());
-        write_mem(at + 14, &[0, 0]);
-        state.regs[RDH / 4] = ((head + 1) % count) as u32;
-        state.eicr |= 1;
+        assert_eq!(state.regs[SRRCTL / 4 + queue] >> 25 & 7, 1, "advanced, one buffer");
+        let base = u64::from(state.regs[at(RDBAL)]) | (u64::from(state.regs[at(RDBAL) + 1]) << 32);
+        let Some(head) = wire::receive((base, count), head, tail, frame, status) else {
+            return false;
+        };
+        state.regs[at(RDH)] = head as u32;
+        if state.regs[GPIE / 4] & (1 << 4) != 0 {
+            let entry = state.regs[IVAR0 / 4 + queue / 2].to_le_bytes()[2 * (queue % 2)];
+            state.vectors.cause(entry);
+        } else {
+            state.eicr |= 1;
+        }
         true
     }
 
@@ -149,25 +166,27 @@ impl Card {
         }
         let count = state.regs[TDLEN / 4] as usize / 16;
         let base = u64::from(state.regs[TDBAL / 4]) | (u64::from(state.regs[TDBAL / 4 + 1]) << 32);
-        let mut head = state.regs[TDH / 4] as usize;
-        let tail = state.regs[TDT / 4] as usize;
-        while head != tail {
-            let at = base + (head * 16) as u64;
-            let word = u64_at(at + 8);
-            let len = (word & 0xffff) as usize;
-            assert_eq!((word >> 20) & 0xf, 3, "a data descriptor");
-            assert_eq!((word >> 24) & 0xff, 0x2b, "EOP, IFCS, RS and DEXT");
-            assert_eq!((word >> 46) as usize, len, "the payload's length");
-            state.sent.push(read_mem(u64_at(at), len));
-            write_mem(at + 12, &[0x01]);
-            head = (head + 1) % count;
+        let (head, tail) = (state.regs[TDH / 4] as usize, state.regs[TDT / 4] as usize);
+        state.sender.send(base, count, head, tail);
+        state.regs[TDH / 4] = tail as u32;
+        if state.regs[GPIE / 4] & (1 << 4) != 0 {
+            let entry = state.regs[IVAR0 / 4].to_le_bytes()[1];
+            state.vectors.cause(entry);
+        } else {
+            state.eicr |= 1;
         }
-        state.regs[TDH / 4] = head as u32;
-        state.eicr |= 1;
     }
 
-    fn sent(&self) -> Vec<Vec<u8>> {
-        core::mem::take(&mut self.state.lock().unwrap().sent)
+    /// Whether the card keeps what it is told to send, and later sends it.
+    pub fn hold(&self, holds: bool) {
+        self.set(|state| {
+            state.regs[DMATXCTL / 4] = u32::from(!holds);
+            Card::transmit(state);
+        });
+    }
+
+    pub fn sent(&self) -> Vec<Vec<u8>> {
+        core::mem::take(&mut self.state.lock().unwrap().sender.sent)
     }
 }
 
@@ -242,6 +261,9 @@ impl Registers for Card {
                 state.regs[offset / 4] = value;
             }
             RXDCTL | TXDCTL if state.queues_stuck => state.regs[offset / 4] = value & !QUEUE_ENABLE,
+            EIMS_EX => state.vectors.unmask(value),
+            EIAC => state.vectors.clear = value,
+            EIAM_EX => state.vectors.mask = value,
             EIMC => state.regs[EIMS / 4] &= !value,
             EIMS => state.regs[EIMS / 4] |= value,
             0x00c0 | 0x00d0 | 0x00d8 | 0x0100 | 0x0400 | 0x2800 | 0x3800 => {
@@ -257,9 +279,20 @@ impl Registers for Card {
 }
 
 fn start(card: &Arc<Card>, interrupt: Interrupt) -> Result<Running, Error> {
+    start_with(card, interrupt, &mut |_| false)
+}
+
+/// Starts `card`, its lanes given to `give`.
+pub fn start_with(
+    card: &Arc<Card>,
+    interrupt: Interrupt,
+    give: &mut dyn FnMut(Lane) -> bool,
+) -> Result<Running, Error> {
     let regs = Mmio::fake(card.clone(), SIZE);
     let mac = card.state.lock().unwrap().mac;
-    ixgbe::start("test", mac, regs, interrupt, [0x02, 0, 0, 0, 0, 1], &mut alloc, &mut no_delay)
+    with_resources(give, |resources| {
+        ixgbe::start("test", mac, regs, interrupt, [0x02, 0, 0, 0, 0, 1], resources)
+    })
 }
 
 fn frame(n: usize) -> Vec<u8> {
@@ -275,7 +308,7 @@ fn an_x540_starts_at_10_gigabits() {
     let card = Card::new(Mac::X540);
     let nic = start(&card, Interrupt::Msi).unwrap();
     assert_eq!(nic.info().mac, MAC);
-    assert_eq!((nic.info().receive_slots, nic.info().transmit_slots), (255, 255));
+    assert_eq!((nic.info().receive_slots, nic.info().transmit_slots), (511, 511));
     assert_eq!(card.state.lock().unwrap().resets, [RST], "the MAC's reset");
     assert_eq!(card.reg(SW_FW_SYNC), 0, "the PHY and the register given back");
     assert_eq!(card.reg(SWSM), 0);
@@ -289,7 +322,7 @@ fn an_x540_starts_at_10_gigabits() {
     assert_eq!(card.reg(DMATXCTL) & 1, 1);
     assert_eq!(card.reg(RXCTRL) & 1, 1);
     assert_eq!(card.reg(SECRXCTRL), 0, "the receive path let go");
-    assert_eq!(card.reg(RDT), 255);
+    assert_eq!(card.reg(RDT), 511);
     assert_eq!((card.reg(GPIE), card.reg(IVAR0)), (0, 0x8080), "MSI, for queue 0");
     assert_eq!(card.reg(EITR0) & 0xff8, 200, "50 us apart");
     assert_eq!(card.reg(EIMS), 1 | (1 << 20), "queue 0 and the link");

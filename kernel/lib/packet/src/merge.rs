@@ -45,9 +45,12 @@ impl Merge {
         let (tcp, payload) = (usize::from(headers.transport), usize::from(headers.payload));
         // IPv4 without options, and IPv6 without extension headers.
         let plain = tcp - ip == if headers.v6 { 40 } else { 20 };
+        // The joined packet gets an IPv4 checksum of its own, which must
+        // not hide that a frame's was wrong.
+        let sound = headers.v6 || sum::of(&frame[ip..tcp]) == 0xffff;
         let flags = frame[tcp + 13];
         let data = end - payload;
-        if !plain || payload > HEADERS_MOST || flags & !PSH != ACK || data == 0 {
+        if !plain || !sound || payload > HEADERS_MOST || flags & !PSH != ACK || data == 0 {
             return None;
         }
         Some(Merge {
@@ -76,35 +79,46 @@ impl Merge {
         self.ended
     }
 
-    /// Whether `other`, a frame that starts a packet of its own in `frame`,
-    /// is of the same connection as the packet in `buffer`: it is then to
-    /// wait for it, joined or not.
-    pub fn is_of(&self, buffer: &[u8], other: &Merge, frame: &[u8]) -> bool {
-        let (mine, its) = (&self.headers, &other.headers);
+    /// Where the headers of the packet's first frame are, and so its own.
+    pub fn headers(&self) -> &Headers {
+        &self.headers
+    }
+
+    /// Whether `frame`, whose headers are `its`, is of the same connection as
+    /// the packet in `buffer`: it is then to wait for it, joined or not.
+    pub fn is_of(&self, buffer: &[u8], its: &Headers, frame: &[u8]) -> bool {
+        let mine = &self.headers;
         let ip = usize::from(mine.ip);
         let addresses = if mine.v6 { ip + 8..ip + 40 } else { ip + 12..ip + 20 };
         let ports = usize::from(mine.transport)..usize::from(mine.transport) + 4;
         mine.ip == its.ip
             && mine.v6 == its.v6
+            && mine.protocol == its.protocol
             && buffer[..ip] == frame[..ip]
             && buffer[addresses.clone()] == frame[addresses]
             && buffer[ports.clone()] == frame[ports]
     }
 
+    /// Whether `frame`, which starts `other`, comes right after the packet
+    /// whose headers `buffer` starts with, and says the same in its own.
+    pub fn is_next(&self, buffer: &[u8], other: &Merge, frame: &[u8]) -> bool {
+        !self.ended
+            && self.headers == other.headers
+            && sequence(frame, usize::from(self.headers.transport)) == self.next
+            && other.size <= self.size
+            && self.agrees(buffer, frame)
+    }
+
     /// Joins `frame`, which starts `other`, to the packet in `buffer`:
-    /// false, with nothing changed, if it does not follow it, says
-    /// something else in its headers, or does not fit.
+    /// false, with nothing changed, if it is not the next
+    /// ([`Merge::is_next`]) or does not fit.
     pub fn join(&mut self, buffer: &mut [u8], other: &Merge, frame: &[u8]) -> bool {
         let payload = usize::from(self.headers.payload);
         let tcp = usize::from(self.headers.transport);
         let data = usize::from(other.size);
         let end = self.len + data;
-        if self.ended
-            || self.headers != other.headers
-            || sequence(frame, tcp) != self.next
-            || data > usize::from(self.size)
-            || end > buffer.len().min(usize::from(self.headers.ip) + IP_MOST)
-            || !self.agrees(buffer, frame)
+        if end > buffer.len().min(usize::from(self.headers.ip) + IP_MOST)
+            || !self.is_next(buffer, other, frame)
         {
             return false;
         }

@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::vec::Vec;
 
-use radix_packet::{Cutter, Work, is_sound};
+use radix_packet::{BATCHES, Batch, Cutter, Gather, Work, is_sound};
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::{tcp, udp};
 use smoltcp::wire::IpEndpoint;
@@ -41,6 +41,26 @@ struct Card {
     room: Rc<Cell<usize>>,
     /// The packets it was handed, as they were, and with what work.
     handed: Handed,
+    lane: Option<Lane>,
+}
+
+/// What joins the frames a card received before its stack takes them, and
+/// the batch the stack is reading.
+#[derive(Default)]
+struct Lane {
+    gather: Gather<Box<Batch>>,
+    reading: Option<Box<Batch>>,
+}
+
+impl Lane {
+    fn new() -> Lane {
+        let mut lane = Lane::default();
+        for _ in 0..BATCHES {
+            let bytes = Box::leak(std::vec![0; LARGE].into_boxed_slice());
+            assert!(lane.gather.give(Box::new(Batch::new(bytes))).is_ok());
+        }
+        lane
+    }
 }
 
 impl Card {
@@ -60,6 +80,32 @@ impl Link for Card {
         let got = self.inbox.borrow_mut().pop_front()?;
         frame[..got.len()].copy_from_slice(&got);
         Some(Taken::frame(got.len()))
+    }
+
+    fn receive_into(&mut self, buffer: &mut &'static mut [u8]) -> Option<Taken> {
+        let Some(Lane { gather, reading }) = &mut self.lane else { return self.receive(buffer) };
+        loop {
+            if let Some(taken) = reading.as_mut().and_then(|batch| batch.take(buffer)) {
+                return Some(taken);
+            }
+            if let Some(batch) = reading.take() {
+                assert!(gather.give(batch).is_ok());
+            }
+            let mut inbox = self.inbox.borrow_mut();
+            while !inbox.is_empty()
+                && let Some(room) = gather.room(FRAME)
+            {
+                let frame = inbox.pop_front().unwrap();
+                room[..frame.len()].copy_from_slice(&frame);
+                gather.put(Taken::frame(frame.len()));
+            }
+            gather.finish();
+            *reading = Some(gather.next_ready()?);
+        }
+    }
+
+    fn joins(&self) -> bool {
+        self.lane.is_some()
     }
 
     fn can_send(&mut self) -> bool {
@@ -125,6 +171,7 @@ fn pair(offloads: Offloads) -> Pair {
         offloads,
         room: room.clone(),
         handed: Rc::clone(&handed),
+        lane: None,
     };
     let b = Card {
         mac: [2, 0, 0, 0, 0, 2],
@@ -133,6 +180,7 @@ fn pair(offloads: Offloads) -> Pair {
         offloads,
         room: Rc::new(Cell::new(usize::MAX)),
         handed: Rc::default(),
+        lane: None,
     };
     let mut a = Stack::new(a, memory(), 1, 0);
     let mut b = Stack::new(b, memory(), 2, 0);
@@ -228,6 +276,35 @@ fn a_connection_is_carried_whatever_its_card_does_itself() {
 }
 
 #[test]
+fn packets_a_cards_lane_joined_are_taken_as_they_are() {
+    let data = data(1_000_000);
+    let mut pair = pair(CUTS);
+    pair.a.link().lane = Some(Lane::new());
+    pair.b.link().lane = Some(Lane::new());
+    let ends = pair.connect(50_000);
+    let before = pair.b.counters();
+    assert_eq!(pair.carry(ends, &data, |_| ()), data);
+    let came = pair.b.counters();
+    let frames = came.received_packets - before.received_packets;
+    assert!(frames >= 1_000_000_u64.div_ceil(1460), "each frame is counted");
+    assert_eq!(came.received_bytes - before.received_bytes, 1_000_000 + 54 * frames);
+    // A damaged one is still told apart, and sent again.
+    let mut harm = 3;
+    let got = pair.carry(ends, &data, |pair| {
+        pair.a.poll(pair.now);
+        let mut inbox = pair.to_b.borrow_mut();
+        if harm > 0
+            && let Some(last) = inbox.back_mut().and_then(|frame| frame.last_mut())
+        {
+            *last ^= 1;
+            harm -= 1;
+        }
+    });
+    assert_eq!(got, data);
+    assert!(pair.b.counters().received_damaged > 0);
+}
+
+#[test]
 fn what_a_card_has_no_room_for_goes_later_and_nothing_is_lost() {
     let data = data(300_000);
     for offloads in [SOFTWARE, SUMS, CUTS] {
@@ -285,6 +362,8 @@ fn a_damaged_frame_reaches_no_socket_and_is_sent_again() {
     let ends = pair.connect(50_000);
     let mut round = 0;
     let got = pair.carry(ends, &data, |pair| {
+        // The frames are on the wire as one of them is hurt.
+        pair.a.poll(pair.now);
         round += 1;
         if round % 3 == 0 {
             let mut frames = pair.to_b.borrow_mut();
@@ -294,10 +373,9 @@ fn a_damaged_frame_reaches_no_socket_and_is_sent_again() {
                 frame[last] ^= 0x04;
             }
         }
-        // The next frames are on the wire already as the next one is hurt.
-        pair.a.poll(pair.now);
     });
     assert_eq!(got, data);
+    assert!(pair.b.counters().received_damaged > 0);
 }
 
 #[test]

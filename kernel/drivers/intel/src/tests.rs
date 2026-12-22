@@ -9,7 +9,9 @@ mod em;
 mod igb;
 mod igc;
 mod ixgbe;
+mod lanes;
 mod pch;
+mod wire;
 
 use radix_hw::{Dma, fake_memory, fake_memory_write};
 use radix_nic::PAGE;
@@ -21,6 +23,14 @@ pub fn alloc(pages: usize) -> Option<Dma> {
 
 /// A delay that only counts.
 pub fn no_delay(_us: u32) {}
+
+/// `start` with the kernel's part played: the lanes go to `give`.
+pub fn with_resources<T>(
+    give: &mut dyn FnMut(crate::Lane) -> bool,
+    start: impl FnOnce(crate::Resources<'_>) -> T,
+) -> T {
+    start(crate::Resources { alloc: &mut alloc, delay: &mut no_delay, lanes: give })
+}
 
 pub fn read_mem(phys: u64, len: usize) -> std::vec::Vec<u8> {
     let mut out = std::vec![0u8; len];

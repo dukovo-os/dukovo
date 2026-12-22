@@ -18,18 +18,20 @@
 //! X550's PHYs negotiate it by themselves, and the 82599 is asked to
 //! negotiate it again as its NVM set it up, as iPXE's driver does, which
 //! brings up direct-attach cables and most modules; the init sequences
-//! some modules need from the NVM are not run yet. Queue pair 0 runs with
-//! one buffer a descriptor, each written back once done. With an MSI the
-//! card raises it for queue 0's frames and for link changes, at most
-//! 20,000 times a second. FreeBSD's ix driver (BSD-3-Clause) was the
-//! reference for the sequences.
+//! some modules need from the NVM are not run yet. Frames are sent with
+//! queue 0, and received with it too or with several ([`lanes`]), with one
+//! buffer a descriptor, each written back once done. With an MSI the card
+//! raises it for queue 0's frames and for link changes, at most 20,000
+//! times a second. FreeBSD's ix driver (BSD-3-Clause) was the reference for
+//! the sequences.
 
 use radix_hw::{Dma, Mmio};
 use radix_nic::{Error, Link, wait_for};
 
-use crate::rings::{Format, Offsets, Rings};
+use crate::lanes::{self, Layout};
+use crate::rings::{Format, Queues, Receiver, Transmitter};
 use crate::shared::{self, CTRL_EXT_DRV_LOAD};
-use crate::{Card, Interrupt, Ops};
+use crate::{Card, Interrupt, Ops, Resources};
 
 /// The registers, from the start of BAR 0.
 mod reg {
@@ -67,18 +69,25 @@ mod reg {
     pub const END: usize = SW_FW_SYNC + 4;
 }
 
-/// Queue 0's ring registers.
-const QUEUE_0: Offsets = Offsets {
-    rdbal: 0x1000,
-    rdbah: 0x1004,
-    rdlen: 0x1008,
-    rdh: 0x1010,
-    rdt: 0x1018,
-    tdbal: 0x6000,
-    tdbah: 0x6004,
-    tdlen: 0x6008,
-    tdh: 0x6010,
-    tdt: 0x6018,
+/// Where queue 0's registers start.
+const QUEUE_0: Queues = Queues { receive: 0x1000, transmit: 0x6000 };
+
+/// The receive queues and their vectors.
+static LANES: Layout = Layout {
+    queue: |n| QUEUE_0.receive + 0x40 * n,
+    buffers: (|n| reg::SRRCTL0 + 4 * n, SRRCTL | SRRCTL_DROP_EN),
+    control: RXDCTL,
+    format: Format::Ixgbe,
+    descriptors: RECEIVE,
+    vector: |n| (n / 2, 2 * (n % 2)),
+    vectors: reg::IVAR0,
+    interrupts: (reg::GPIE, GPIE_OCD),
+    throttle: (reg::EITR0, EITR_LANE),
+    unmask: 0x0aa0,
+    clear: 0x0810,
+    mask: 0x0ad0,
+    spread: MRQC_RSS,
+    end: reg::END,
 };
 
 /// CTRL's bits: the MAC's reset, and the link's with it.
@@ -145,6 +154,15 @@ const IVAR0: u32 = 0x8080;
 /// from bit 3, with its counter left alone when it is written.
 const EITR: u32 = (25 << 3) | (1 << 31);
 
+/// SRRCTL's bit that drops a frame that finds no free descriptor.
+const SRRCTL_DROP_EN: u32 = 1 << 28;
+/// At most about 40,000 interrupts a second for a lane, as EITR has it.
+const EITR_LANE: u32 = (12 << 3) | (1 << 31);
+/// GPIE's bit that has reading EICR clear no more than the other causes.
+const GPIE_OCD: u32 = 1 << 5;
+/// MRQC's way of picking a queue by the hash alone.
+const MRQC_RSS: u32 = 1;
+
 /// How long things take.
 const MASTER_US: u32 = 80_000;
 const RESET_US: u32 = 10;
@@ -152,9 +170,12 @@ const SEMAPHORE_US: u32 = 10_000;
 const QUEUE_US: u32 = 10_000;
 const STEP_US: u32 = 10;
 
-/// The descriptors in each ring.
-const RECEIVE: usize = 256;
-const TRANSMIT: usize = 256;
+/// The descriptors in each ring: at 10 Gb/s, as much as comes in and goes
+/// out in half a millisecond.
+const RECEIVE: usize = 512;
+const TRANSMIT: usize = 512;
+/// The receive queues each card has.
+pub(crate) const RECEIVE_QUEUES: usize = 128;
 
 /// Which controller a card is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -191,14 +212,14 @@ pub fn identify(device: u16) -> Option<(&'static str, Mac)> {
 
 /// Resets the card `mac`, a `model`, and sets it running: see
 /// [`crate::start`].
+#[inline(never)]
 pub fn start(
     model: &'static str,
     mac: Mac,
     regs: Mmio,
     interrupt: Interrupt,
     fallback_mac: [u8; 6],
-    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
-    delay: &mut dyn FnMut(u32),
+    Resources { alloc, delay, lanes: give }: Resources<'_>,
 ) -> Result<Card, Error> {
     if regs.len() < reg::END {
         return Err(Error::Registers);
@@ -217,7 +238,7 @@ pub fn start(
     regs.write32(reg::MPSAR_LO0, 1);
     // Frames of up to 1518 bytes, their check sequences added and
     // stripped, short ones padded; every multicast frame and broadcasts;
-    // one queue.
+    // one queue, until lanes are set up.
     shared::update(
         &regs,
         reg::HLREG0,
@@ -232,21 +253,14 @@ pub fn start(
     );
     regs.write32(reg::FCTRL, FCTRL_BAM | FCTRL_MPE);
     regs.write32(reg::MRQC, 0);
-    // The queues off while their rings are set up, then on: the
-    // transmitter's DMA first, as the datasheet has it.
-    regs.write32(reg::RXDCTL0, 0);
-    regs.write32(reg::TXDCTL0, 0);
-    let mut rings = Rings::new(regs.clone(), QUEUE_0, Format::Ixgbe, RECEIVE, TRANSMIT, alloc)?;
-    regs.write32(reg::SRRCTL0, SRRCTL);
-    shared::update(&regs, reg::DMATXCTL, DMATXCTL_TE, 0);
-    regs.write32(reg::RXDCTL0, RXDCTL);
-    regs.write32(reg::TXDCTL0, TXDCTL);
-    let mut on = |at| wait_for(delay, QUEUE_US, STEP_US, || regs.read32(at) & QUEUE_ENABLE != 0);
-    if !on(reg::RXDCTL0) || !on(reg::TXDCTL0) {
-        (mac.ops().halt)(&regs);
-        return Err(Error::Timeout("turning its queues on"));
-    }
-    rings.hand_over();
+    let opened = match interrupt {
+        Interrupt::Lanes(spread) => {
+            lanes::open(&regs, &LANES, spread, give, alloc, delay).map(|()| None)
+        }
+        Interrupt::Polled | Interrupt::Msi => receive_queue(&regs, alloc, delay).map(Some),
+    };
+    let rings = opened.and_then(|receiver| Ok((receiver, transmit_queue(&regs, alloc, delay)?)));
+    let rings = rings.inspect_err(|_| (mac.ops().halt)(&regs))?;
     if interrupt == Interrupt::Msi {
         regs.write32(reg::GPIE, 0);
         regs.write32(reg::IVAR0, IVAR0);
@@ -263,12 +277,51 @@ pub fn start(
         shared::update(&regs, reg::AUTOC, AUTOC_AN_RESTART, 0);
     }
     let _ = regs.read32(reg::EICR);
-    if interrupt == Interrupt::Msi {
-        regs.write32(reg::EIMS, CAUSES);
+    match interrupt {
+        Interrupt::Polled => {}
+        Interrupt::Msi => regs.write32(reg::EIMS, CAUSES),
+        Interrupt::Lanes(spread) => lanes::unmask(&regs, &LANES, spread),
     }
     let mut card = Card::new(model, address, regs, rings, interrupt, mac.ops());
     card.filters = Some(&FILTERS);
+    card.unmask_room = LANES.unmask;
     Ok(card)
+}
+
+/// Sets up receive queue 0, off meanwhile, and turns it on.
+fn receive_queue(
+    regs: &Mmio,
+    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+    delay: &mut dyn FnMut(u32),
+) -> Result<Receiver, Error> {
+    regs.write32(reg::RXDCTL0, 0);
+    let queue = QUEUE_0.receive;
+    let mut receiver = Receiver::new(regs, queue, Format::Ixgbe, RECEIVE, None, alloc)?;
+    regs.write32(reg::SRRCTL0, SRRCTL);
+    regs.write32(reg::RXDCTL0, RXDCTL);
+    if !wait_for(delay, QUEUE_US, STEP_US, || regs.read32(reg::RXDCTL0) & QUEUE_ENABLE != 0) {
+        return Err(Error::Timeout("turning its receive queue on"));
+    }
+    receiver.flush();
+    Ok(receiver)
+}
+
+/// Sets up transmit queue 0, off meanwhile, and turns it on: the
+/// transmitter's DMA first, as the datasheet has it.
+fn transmit_queue(
+    regs: &Mmio,
+    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+    delay: &mut dyn FnMut(u32),
+) -> Result<Transmitter, Error> {
+    regs.write32(reg::TXDCTL0, 0);
+    let queue = QUEUE_0.transmit;
+    let transmitter = Transmitter::new(regs, queue, Format::Ixgbe, TRANSMIT, None, alloc)?;
+    shared::update(regs, reg::DMATXCTL, DMATXCTL_TE, 0);
+    regs.write32(reg::TXDCTL0, TXDCTL);
+    if !wait_for(delay, QUEUE_US, STEP_US, || regs.read32(reg::TXDCTL0) & QUEUE_ENABLE != 0) {
+        return Err(Error::Timeout("turning its transmit queue on"));
+    }
+    Ok(transmitter)
 }
 
 /// The family's receive addresses: 128 on each card (`IXGBE_82599_RAR_ENTRIES`

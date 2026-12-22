@@ -18,7 +18,7 @@ fn plain_sum(bytes: &[u8]) -> u16 {
 }
 
 /// Bytes that look random, the same each time.
-fn noise(len: usize, seed: u32) -> Vec<u8> {
+pub(crate) fn noise(len: usize, seed: u32) -> Vec<u8> {
     let mut state = seed | 1;
     let next = || {
         state ^= state << 13;
@@ -31,25 +31,34 @@ fn noise(len: usize, seed: u32) -> Vec<u8> {
 
 /// What a test packet is, but for its payload.
 #[derive(Clone, Copy)]
-struct Shape {
-    ip: usize,
-    v6: bool,
-    protocol: Transport,
+pub(crate) struct Shape {
+    pub(crate) ip: usize,
+    pub(crate) v6: bool,
+    pub(crate) protocol: Transport,
     /// Bytes of TCP options.
-    options: usize,
-    sequence: u32,
-    flags: u8,
+    pub(crate) options: usize,
+    pub(crate) sequence: u32,
+    pub(crate) flags: u8,
+    /// The sender's.
+    pub(crate) port: u16,
 }
 
-const TCP4: Shape =
-    Shape { ip: 14, v6: false, protocol: Transport::Tcp, options: 12, sequence: 7, flags: 0x10 };
-const TCP6: Shape = Shape { v6: true, ..TCP4 };
-const UDP4: Shape = Shape { protocol: Transport::Udp, options: 0, ..TCP4 };
+pub(crate) const TCP4: Shape = Shape {
+    ip: 14,
+    v6: false,
+    protocol: Transport::Tcp,
+    options: 12,
+    sequence: 7,
+    flags: 0x10,
+    port: 0xc001,
+};
+pub(crate) const TCP6: Shape = Shape { v6: true, ..TCP4 };
+pub(crate) const UDP4: Shape = Shape { protocol: Transport::Udp, options: 0, ..TCP4 };
 const UDP6: Shape = Shape { v6: true, ..UDP4 };
 
 impl Shape {
     /// A packet of this shape with `payload`, its checksums right.
-    fn packet(self, payload: &[u8]) -> Vec<u8> {
+    pub(crate) fn packet(self, payload: &[u8]) -> Vec<u8> {
         let transport = match self.protocol {
             Transport::Tcp => 20 + self.options,
             Transport::Udp => 8,
@@ -74,7 +83,8 @@ impl Shape {
             packet[self.ip + 10..self.ip + 12].copy_from_slice(&sum.to_be_bytes());
         }
         let at = packet.len();
-        packet.extend([0xc0, 0x01, 0x01, 0xbb]);
+        packet.extend(self.port.to_be_bytes());
+        packet.extend([0x01, 0xbb]);
         match self.protocol {
             Transport::Tcp => {
                 packet.extend(self.sequence.to_be_bytes());
@@ -188,7 +198,7 @@ fn a_packet_that_lies_about_its_length_has_no_headers() {
 }
 
 /// Every frame `packet` is cut into.
-fn cut(packet: &[u8], work: Work, finish: bool) -> Vec<Vec<u8>> {
+pub(crate) fn cut(packet: &[u8], work: Work, finish: bool) -> Vec<Vec<u8>> {
     let mut cutter = Cutter::new(packet, work).unwrap();
     let mut out = [0; 2048];
     let mut frames = Vec::new();
@@ -236,7 +246,7 @@ fn a_packet_is_cut_into_frames_and_merged_again() {
             let mut merge = Merge::new(&frames[0], shape.ip).unwrap();
             for frame in &frames[1..] {
                 let next = Merge::new(frame, shape.ip).unwrap();
-                assert!(merge.is_of(&buffer, &next, frame));
+                assert!(merge.is_of(&buffer, next.headers(), frame));
                 assert!(merge.join(&mut buffer, &next, frame));
             }
             assert!(merge.is_full(), "the last frame says the data ends");
@@ -284,18 +294,27 @@ fn only_what_follows_is_merged() {
     assert_eq!(joins(&frame(0, 1000, TCP4)), (false, false));
     assert_eq!(joins(&frame(2000, 1000, TCP4)), (false, false));
     assert_eq!(joins(&frame(1000, 1000, TCP6)), (false, false));
+    // One that differs in the byte at `at`, its IPv4 checksum right.
+    let differs = |at: usize| {
+        let mut next = frame(1000, 1000, TCP4);
+        next[at] ^= 1;
+        next[14 + 10..14 + 12].fill(0);
+        let sum = !plain_sum(&next[14..14 + 20]);
+        next[14 + 10..14 + 12].copy_from_slice(&sum.to_be_bytes());
+        next
+    };
     // Another window, acknowledgment, option, time to live or service.
     for at in [14 + 1, 14 + 8, 14 + 15, 14 + 20 + 1, 14 + 20 + 11, 14 + 20 + 15, 14 + 20 + 25] {
-        let mut next = frame(1000, 1000, TCP4);
-        next[at] ^= 1;
-        assert!(!joins(&next).0, "{at}");
+        assert!(!joins(&differs(at)).0, "{at}");
     }
-    // Its own identification and checksums are its own.
-    for at in [14 + 5, 14 + 11, 14 + 20 + 17] {
-        let mut next = frame(1000, 1000, TCP4);
-        next[at] ^= 1;
-        assert!(joins(&next).0, "{at}");
+    // Its own identification and TCP checksum are its own.
+    for at in [14 + 5, 14 + 20 + 17] {
+        assert!(joins(&differs(at)).0, "{at}");
     }
+    // A joined packet would hide that a frame's IPv4 checksum was wrong.
+    let mut wrong = frame(1000, 1000, TCP4);
+    wrong[14 + 11] ^= 1;
+    assert!(Merge::new(&wrong, 14).is_none());
 }
 
 #[test]
