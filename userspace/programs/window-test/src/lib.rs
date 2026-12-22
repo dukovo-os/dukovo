@@ -297,6 +297,9 @@ struct Told {
     /// version the window server has of it.
     registry: Option<wl_registry::WlRegistry>,
     title_bars: Option<client::Global>,
+    /// The global a terminal says where Enter went through, if the
+    /// window server offers it to the program.
+    typed: Option<client::Global>,
     /// The global through which a program says what its windows hold,
     /// and the screen reader's, which only the reader is offered.
     describes: Option<client::Global>,
@@ -358,6 +361,8 @@ struct Told {
     /// The serial of the last key or button event, which a copy answers
     /// to.
     input_serial: Option<u32>,
+    /// The serial of the last press of a key.
+    key_press: Option<u32>,
     /// How many times the window server gave a buffer back
     /// (`wl_buffer.release`).
     given_back: u32,
@@ -1647,6 +1652,34 @@ impl Client {
         self.told.input_serial
     }
 
+    /// The serial of the last press of a key the program was sent, once
+    /// the program has all the window server sent.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn key_press(&mut self) -> Outcome<Option<u32>> {
+        self.sent()?;
+        Ok(self.told.key_press)
+    }
+
+    /// Says, as a terminal does, that the Enter of the key event
+    /// `serial` went to the pseudo-terminal of the number `terminal`.
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer the program
+    /// `dukovo_typed_v1`, or the connection is gone.
+    pub fn say_entered(&mut self, serial: u32, terminal: u64) -> Outcome {
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.typed) else {
+            return Err("the window server offers no dukovo_typed_v1".to_owned());
+        };
+        let backend = self.connection.backend();
+        let typed = client::TypedEnter::bind(&backend, &registry.id(), global)?;
+        typed.entered(serial, terminal)?;
+        self.sent()
+    }
+
     /// Everything the window server has told the program and no test
     /// has asked about, in the order it came, without waiting for more.
     pub fn take_heard(&mut self) -> Vec<Heard> {
@@ -1758,6 +1791,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
         }
         match event {
             wl_registry::Event::Global { name, interface, version } => match interface.as_str() {
+                "dukovo_typed_v1" => told.typed = Some((name, version)),
                 "wl_compositor" => {
                     told.compositor = Some(registry.bind(name, version.min(6), handle, ()));
                 }
@@ -1907,6 +1941,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
             wl_keyboard::Event::Key { serial, key, state, .. } => {
                 told.input_serial = Some(serial);
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
+                if pressed {
+                    told.key_press = Some(serial);
+                }
                 told.heard.push_back(Heard::Key { code: key, pressed });
             }
             _ => {}

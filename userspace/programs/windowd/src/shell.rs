@@ -122,6 +122,7 @@ use crate::tearing;
 use crate::test_input::{self, TestInput};
 use crate::text_input::TextInput;
 use crate::titlebar::{self, TitleBar, Tone};
+use crate::typed::Typed;
 use crate::windows::resize::answered;
 use crate::windows::{Desk, Known, Windows, elevated};
 
@@ -238,6 +239,8 @@ pub struct Shell {
     /// The shortcuts that work from anywhere, and the card where the
     /// person decides on them.
     pub shortcuts: Shortcuts,
+    /// Which shells the Enter the person pressed went to.
+    pub typed: Typed,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -295,6 +298,7 @@ impl Shell {
             text_input: TextInput::offer(display),
             sessions: Sessions::new(display),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
+            typed: Typed::offer(display),
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,

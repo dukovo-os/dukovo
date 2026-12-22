@@ -328,6 +328,8 @@ pub struct Shell {
     pub abbrs: IndexMap<String, String>,
     /// The repositories whose old stashes this session has noted.
     pub git_told: std::collections::HashSet<std::path::PathBuf>,
+    /// The command of the line the person typed, while that line runs.
+    pub typed: Option<crate::typed::Line>,
     /// The terminal the shell controls, with job control.
     pub tty: Option<i32>,
     pub shell_pgid: i32,
@@ -442,6 +444,7 @@ impl Shell {
             last_dir: String::new(),
             abbrs: IndexMap::new(),
             git_told: std::collections::HashSet::new(),
+            typed: None,
             tty: None,
             shell_pgid: 0,
             tty_modes: None,

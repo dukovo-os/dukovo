@@ -80,6 +80,7 @@ use crate::shell::Shell;
 use crate::test_input;
 use crate::tinting;
 use crate::tips::{self, Help};
+use crate::typed::Typed;
 use crate::windows::Under;
 use screen_colors::filter::{self, Filter};
 use screen_colors::tint;
@@ -1377,8 +1378,23 @@ where
     /// been held for their delay (ADR 0889).
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
         for (code, pressed) in self.aids.waits((code, pressed), self.at(time_ns)) {
-            self.counted(time_ns, code, pressed);
+            self.of_a_device(time_ns, code, pressed);
         }
+    }
+
+    /// A key of a device counts at `time_ns`: the one way a key is
+    /// known to be the person's own ([`crate::typed`]).
+    fn of_a_device(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.shell.typed.device_key(pressed.then_some(code));
+        self.counted(time_ns, code, pressed);
+        self.shell.typed.device_key(None);
+    }
+
+    /// The word of the lines the person typed.
+    // Only the tests use it until windowd is told of the terminals.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn typed_keys(&mut self) -> &mut Typed {
+        &mut self.shell.typed
     }
 
     /// A key that counts went down or up at `time_ns`. While a screen
@@ -1620,6 +1636,8 @@ where
                 self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
                 if pressed {
                     self.pressed_for(keyboard.current_focus().as_ref());
+                    let (held, focus) = (down.contains(&xkb), keyboard.current_focus());
+                    self.shell.typed.pressed(code, held, focus.as_ref(), serial.into());
                 }
                 self.sent_input(keyboard.current_focus().as_ref(), serial.into(), pressed);
                 let (shell, time) = (&mut self.shell, ms(time_ns));
@@ -2199,7 +2217,7 @@ where
     pub fn draw(&mut self, now_ns: u64) -> Result<(), Failed> {
         // The keys that have been held for slow keys' delay count now.
         for (code, pressed) in self.aids.waited(self.at(now_ns)) {
-            self.counted(now_ns, code, pressed);
+            self.of_a_device(now_ns, code, pressed);
         }
         self.mouse_keys_step(now_ns);
         if self.tint_due.is_some_and(|due| due <= now_ns) {

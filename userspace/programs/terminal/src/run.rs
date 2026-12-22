@@ -132,7 +132,9 @@ fn is_due(due: Option<Instant>, now: Instant) -> bool {
 /// screen is `screen`.
 fn start_tab(launch: &Launch, screen: tab::Size) -> io::Result<Tab> {
     let started = shell::start(launch, screen.of_terminal())?;
-    Ok(Tab::of(started.master, started.child, started.name, screen))
+    let mut tab = Tab::of(started.master, started.child, started.name, screen);
+    tab.set_terminal(started.terminal);
+    Ok(tab)
 }
 
 impl Terminal {
@@ -443,7 +445,7 @@ impl Terminal {
             Heard::Key { code, pressed: true, serial } => {
                 self.serial = serial;
                 if let Some(pressed) = self.keyboard.press(code, Instant::now()) {
-                    self.key(&pressed);
+                    self.key(&pressed, Some(serial));
                 }
             }
             Heard::Key { code, pressed: false, .. } => self.keyboard.release(code),
@@ -504,8 +506,9 @@ impl Terminal {
 
     /// Does what the key press `pressed` does in the window the
     /// keyboard is in: one of the terminal's own actions, or the
-    /// program in the tab in front gets it.
-    fn key(&mut self, pressed: &Pressed) {
+    /// program in the tab in front gets it. `serial` is that of the key
+    /// event, which a repeat has none of.
+    fn key(&mut self, pressed: &Pressed, serial: Option<u32>) {
         let Some(at) = self.keys.and_then(|keys| self.place(keys)) else { return };
         let window = &mut self.windows[at];
         let tab = window.front_tab();
@@ -525,6 +528,13 @@ impl Terminal {
         match keys::pressed(&press, state) {
             keys::Pressed::Does(action) => self.does(at, action),
             keys::Pressed::Types(bytes) if !bytes.is_empty() => {
+                // The window server has the word before the shell has
+                // the Enter, so it is there when the shell asks.
+                if let Some(serial) = keys::enter(pressed.sym, serial)
+                    && let Some(desktop) = &self.desktop
+                {
+                    desktop.entered(serial, window.front_tab().terminal());
+                }
                 window.types(&bytes);
                 // A cursor that blinks shows while its person types.
                 self.lit = true;
@@ -648,7 +658,7 @@ impl Terminal {
     /// for one.
     fn keep_time(&mut self, now: Instant) -> io::Result<()> {
         if let Some(pressed) = self.keyboard.repeated(now) {
-            self.key(&pressed);
+            self.key(&pressed, None);
         }
         self.blink(now);
         if is_due(self.due.names, now) || is_due(self.due.names_again, now) {

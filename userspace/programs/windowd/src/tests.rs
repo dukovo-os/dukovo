@@ -46,6 +46,7 @@ mod test_input;
 #[cfg(not(feature = "test-input"))]
 use dukui_driver as _;
 mod text_input;
+mod typed;
 mod typing;
 mod who;
 mod zoomed;

@@ -119,6 +119,10 @@ windowd offers these Wayland globals:
 :  Keys that run an app's command while another program is in front,
    which the person allowed (*GLOBAL SHORTCUTS*,
    *dukovo-global-shortcuts*(7)).
+|  *dukovo_typed_v1*
+:  A terminal's word that an Enter the person pressed went to one of
+   its tabs, offered to the session's terminals alone (*THE PERSON'S
+   TYPING*).
 
 A window shows when its program has drawn it for the first time, at
 the size the program drew, in a frame windowd draws around it
@@ -621,6 +625,18 @@ asked again. A shortcut fires while the session is open and this
 desktop is in front, whichever window has the keyboard, and the key
 reaches no window. When the session locks while a key is down, the app
 is sent *released*.
+
+# THE PERSON'S TYPING
+
+windowd notes each press of Enter, on the keyboard or its keypad, that
+comes from a keyboard and goes to a window of one of the session's
+terminals. A key that repeats, and a key from the on-screen keyboard,
+an input method, a braille display, the mouse keys or the screen reader,
+is not noted. The
+terminal then says which terminal of its own the press went to
+(*dukovo_typed_v1*), within 2 seconds. A word so completed counts once,
+for 2 seconds, and shows that the person pressed Enter in that
+terminal.
 
 # TOUCHPADS
 

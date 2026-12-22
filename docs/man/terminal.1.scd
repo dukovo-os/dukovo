@@ -165,6 +165,14 @@ line ends are left out of a paste: a text copied from a page cannot
 press a key you did not. A paste of more than a megabyte is not
 pasted.
 
+When you press Enter in a tab, terminal tells the window server, with
+that key press and the tab's terminal, so that the command typed there
+can be known as yours (*windowd*(1), *THE PERSON'S TYPING*). A paste, a
+drop, a key that repeats and text that a program or a menu sends tell
+it nothing. A program's questions, such as those for the colors and the
+version, are answered with fixed words and numbers, never with text the
+program chose.
+
 The clipboard is the desktop's one (*desktop*(1), *CLIPBOARD*). A
 program in a tab may put text on it (OSC 52) and never reads it. micro
 and lazygit of the catalog copy this way (ADR 0892): what is copied in
