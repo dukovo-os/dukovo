@@ -30,14 +30,16 @@
 //! All of them say in the system's log what the system told them, where
 //! the host reads it.
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::fd::{OwnedFd, RawFd};
+use std::fs::File;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::fd::RawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ::consent::{App, Asks, Card, Client as Asker, Rule};
+use sysapi::dir::Dir;
 use sysapi::fd::handed_down;
 use sysapi::lineage::{self, FileId, Lineage, Process};
 use window_protocols::client::{CardTold, Consent, ConsentTold as Told, ShortcutTold};
@@ -91,7 +93,7 @@ pub fn serve(handed: [RawFd; 4]) -> Outcome {
     let listener = UnixListener::from(take(clients)?);
     // authd made the socket, and pays for the lineages until this asks.
     lineage::keep(&listener).map_err(failed("its clients' lineages"))?;
-    let starts = started(&take(store)?)?;
+    let starts = started(&Dir::from(take(store)?))?;
     let bundled = BufReader::new(UnixStream::from(take(bundled)?));
     let mut desktop = Client::on(UnixStream::from(take(desktop)?))?;
     let consent = desktop.asks_the_person()?;
@@ -131,22 +133,30 @@ pub fn serve(handed: [RawFd; 4]) -> Outcome {
 
 /// Notes a start in the service's folder, which is its person's alone, and
 /// says how many there were.
-fn started(folder: &OwnedFd) -> Outcome<usize> {
-    let folder_s = std::fs::File::from(folder.try_clone().map_err(failed("its folder"))?);
-    let folder_s = folder_s.metadata().map_err(failed("its folder"))?;
-    let (owner, mode) = (folder_s.uid(), folder_s.mode() & 0o7777);
+fn started(folder: &Dir) -> Outcome<usize> {
+    let its = folder.stat().map_err(failed("its folder"))?;
+    let (owner, mode) = (its.st_uid, its.st_mode & 0o7777);
     let own = sysapi::process::uid();
     ensure(owner == own && mode == 0o700, || {
         format!("its folder is {owner}'s, with the mode {mode:o}, and the service is {own}'s")
     })?;
-    let noted = sysapi::fs::in_folder(folder, || {
-        let mut file = std::fs::OpenOptions::new().append(true).create(true).open(STARTS)?;
-        file.write_all(b"started\n")?;
-        Ok((file.metadata()?.uid(), std::fs::read_to_string(STARTS)?))
-    });
-    let (owner, noted) = noted.map_err(failed("a file in its folder"))?;
+    let mut noted = String::new();
+    let mut file = match folder.open_writable(STARTS) {
+        Ok(file) => {
+            let mut file = File::from(file);
+            file.read_to_string(&mut noted).map_err(failed("its starts"))?;
+            file
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            File::from(folder.create_new(STARTS, 0o600).map_err(failed("a file in its folder"))?)
+        }
+        Err(err) => return Err(format!("its starts: {err}")),
+    };
+    // What was read is before where it writes.
+    file.write_all(b"started\n").map_err(failed("its starts"))?;
+    let owner = file.metadata().map_err(failed("its starts"))?.uid();
     ensure(owner == own, || format!("a file it made is {owner}'s, and the service is {own}'s"))?;
-    Ok(noted.lines().count())
+    Ok(noted.lines().count() + 1)
 }
 
 /// The service as it runs.
@@ -413,6 +423,9 @@ pub fn app(only_proposes: bool) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::DirBuilderExt;
+
     use super::*;
 
     #[test]
@@ -421,6 +434,17 @@ mod tests {
         for other in ["", "5", "5,6,7", "5,6,7,8,9", "5,6,7,x", "steps"] {
             assert_eq!(handed(other), None, "{other:?}");
         }
+    }
+
+    #[test]
+    fn each_start_is_noted_in_the_folder_it_is_handed() {
+        let path = std::env::temp_dir().join(format!("window-test-starts-{}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        for starts in 1..=3 {
+            let folder = Dir::from(OwnedFd::from(File::open(&path).unwrap()));
+            assert_eq!(started(&folder), Ok(starts));
+        }
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]
