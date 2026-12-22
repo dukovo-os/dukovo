@@ -113,7 +113,7 @@ export const momentWords = (moment) => `${leftWords(moment)} left to keep the ch
 
 /** The settings files and the actions that try them, for each trial. */
 const FAMILIES = Object.freeze({
-  network: { files: ['/system/settings/network'], begins: ['network.set'] },
+  network: { files: ['/system/settings/network'] },
   firewall: { files: ['/system/settings/firewall'], begins: ['firewall.add', 'firewall.replace', 'firewall.remove'] },
   ssh: { files: ['/system/settings/ssh/sshd_config', '/system/settings/spark/services/sshd.toml'], begins: ['ssh.set', 'ssh.off'] },
   console: { files: ['/system/settings/admin.toml'], begins: ['console.reach', 'console.certificate'] },
@@ -131,7 +131,7 @@ function trySeconds(argv) {
  * /api/1/changes`, newest first): the newest row that names one of the
  * trial's files or one of its actions decides, a refused one aside. A row of
  * an action that tries the files began it: `{who, how, seconds, card}`
- * (`card` is the network card, null for the others); a keep, an undo or a
+ * (`card` is the card of `network set`, else the argv, or null); a keep, an undo or a
  * change that was not tried, or a change of a file by hand, by another
  * action or by Spark's undo, means a trial now running began at a terminal,
  * which is null. A trial this page does not know, as a service's, is
@@ -144,9 +144,9 @@ export function triedBy(rows, id) {
     // A change that was refused changed nothing, and says nothing of the trial.
     if (typeof row.action === 'string' && row.status !== 0) continue;
     if (typeof row.action === 'string' && row.action.startsWith(`${id}.`)) {
-      const seconds = family.begins.includes(row.action) ? trySeconds(row.argv) : null;
+      const seconds = id === 'network' || family.begins.includes(row.action) ? trySeconds(row.argv) : null;
       if (seconds === null) return null;
-      return { who: row.who, how: row.how, seconds, card: id === 'network' ? (row.argv[2] ?? null) : null };
+      return { who: row.who, how: row.how, seconds, card: id !== 'network' ? null : (row.argv[1] === 'set' ? row.argv[2] : row.argv) };
     }
     if (Array.isArray(row.files) && row.files.some((file) => family.files.includes(file.path))) return null;
   }
