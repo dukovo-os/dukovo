@@ -82,6 +82,7 @@
 //! screen-events\0
 //! screen-sessions\0412,530\0
 //! app-desktop\0
+//! app-again\0
 //! session-of\0412\0
 //! guest\0on\0
 //! guest\0off\0now\0
@@ -116,8 +117,8 @@
 //! first process; the connection then stays open until that process
 //! ends, when authd writes [`ended`]'s line and closes it (ADR 0250).
 //!
-//! A right `app-desktop` (ADR 1098) is answered `ok` with one descriptor,
-//! the runner's connection to its window server.
+//! A right `app-desktop` or `app-again` (ADR 1098) is answered `ok` with one
+//! descriptor, the runner's connection to its window server or to bundled.
 //!
 //! An `ssh-session` request (ADR 0347) comes with a terminal, or with
 //! the three descriptors the session is to have as its 0, 1 and 2, and
@@ -503,6 +504,11 @@ pub enum Request {
     /// noted which app it is (ADR 1098). As the runner starts, and when
     /// another window server took the place of the last.
     AppDesktop,
+    /// The runner that asks, which authd started for an app on a desktop, is
+    /// to start its app again, which was updated while it ran (ADR 1093):
+    /// `ok`, with one descriptor, a connection to bundled for another run of
+    /// that app.
+    AppAgain,
     /// Unlock elevate in the asker's terminal pane for 15 minutes, or for
     /// 15 more, as `sudo -v` does: after the password, unless it is
     /// unlocked already.
@@ -2080,6 +2086,7 @@ impl Request {
             }
             Request::RunApp { id, display } => vec![b"run-app", id.as_bytes(), display],
             Request::AppDesktop => vec![b"app-desktop"],
+            Request::AppAgain => vec![b"app-again"],
             Request::Unlock { password, ask } => {
                 let [kind, password] = password_fields(password, *ask);
                 vec![b"unlock", kind, password]
@@ -2572,6 +2579,7 @@ impl Request {
                 })
             }
             [b"app-desktop"] => Ok(Request::AppDesktop),
+            [b"app-again"] => Ok(Request::AppAgain),
             [b"run-app", id, display] => {
                 Ok(Request::RunApp { id: text(id)?, display: display.to_vec() })
             }
@@ -3034,6 +3042,7 @@ impl Request {
             | Request::ScreenAiService { .. }
             | Request::RunApp { .. }
             | Request::AppDesktop
+            | Request::AppAgain
             | Request::EndScreenSession { .. }
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
@@ -3256,6 +3265,7 @@ impl std::fmt::Debug for Request {
                 write!(f, "ScreenApp {{ number: {number}, id: {id:?}, quiet: {quiet} }}")
             }
             Request::AppDesktop => f.write_str("AppDesktop"),
+            Request::AppAgain => f.write_str("AppAgain"),
             Request::RunApp { id, display } => {
                 let display = String::from_utf8_lossy(display);
                 write!(f, "RunApp {{ id: {id:?}, display: {display:?} }}")

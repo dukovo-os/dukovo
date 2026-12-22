@@ -139,6 +139,13 @@ const RUNNER_TMPS: &str = "/app-tmp";
 /// XDG_RUNTIME_DIR.
 const RUNTIME: &str = "runtime";
 
+/// The variable in which a program that starts another gives it the token
+/// its window comes forward by (`xdg-activation-v1`, ADR 1040).
+pub(super) const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
+
+/// The most characters of an activation token that is passed on.
+const TOKEN_MOST: usize = 256;
+
 /// `bundle run [--command NAME] WORD [ARGUMENT...]`: WORD is the
 /// bundle's ID, its folder's name, or one of its commands, which runs
 /// unless `--command` names another (ADR 0931).
@@ -365,7 +372,7 @@ fn run_linux_add_on(add_on: &AddOn, name: &str, args: Vec<OsString>) -> Result<i
     let file = File::open(path).map_err(|e| util::failed(&path, e))?;
     let linux =
         Linux { found: &found, said: &said, sealed: &sealed, your_access: true, program: name };
-    linux.run(file.into(), path.into(), name.into(), args, By::itself())
+    linux.run(file.into(), path.into(), name.into(), args, By::itself(caller_environment()))
 }
 
 /// Runs `command`, a command of `found`'s line that runs with your
@@ -833,6 +840,15 @@ pub(super) fn passes_on((name, value): &(String, String)) -> bool {
     zone || name == "TERM" || crate::elevate::language_setting(&format!("{name}={value}"))
 }
 
+/// The activation token in `caller`, an environment, if what it holds
+/// looks like one: the window server alone judges what it is worth.
+pub(super) fn activation_token(caller: &[(String, String)]) -> Option<&str> {
+    let (_, token) = caller.iter().find(|(name, _)| name == ACTIVATION_TOKEN)?;
+    let sound = (1..=TOKEN_MOST).contains(&token.len())
+        && token.bytes().all(|byte| byte.is_ascii_graphic());
+    sound.then_some(token)
+}
+
 /// Opens the program at `path` in the sealed folder, one part at a time,
 /// never through a link: a regular file of root's, nobody's to change,
 /// that may run, and that the signed list names.
@@ -983,11 +999,11 @@ impl<'a> By<'a> {
         }
     }
 
-    /// For a run this program makes for itself. Root's apps have their own
+    /// For a run this program makes for itself, whose environment is
+    /// `caller`. Root's apps have their own
     /// `/tmp`s where people's are. A system account, which has none there
     /// and no program to keep an app from, keeps them in its `/tmp`.
-    fn itself() -> By<'static> {
-        let caller = caller_environment();
+    fn itself(caller: Vec<(String, String)>) -> By<'static> {
         let roots = || crate::signin::apps_tmp(0, 0).ok().map(|tmps| (tmps, ""));
         let tmps = (sysapi::process::uid() == 0).then(roots).flatten();
         By {
@@ -1062,21 +1078,68 @@ fn serial_ports() -> Vec<String> {
     ports
 }
 
-/// Runs what `command` names of the bundle `found` names, with `args`: as
-/// this program does it, or through authd, for what runs in the sandbox of
-/// a person's app.
+/// How a run of a program ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Ended {
+    /// With this exit status.
+    With(i32),
+    /// An app of the desktop's asked to be started again (ADR 1093).
+    ToStartAgain,
+}
+
+/// Runs what `command` names of the bundle `found` names, with `args`,
+/// given what the person allows of what `said` says, as this program does it
+/// or through authd: its exit status. An app that was updated while it ran
+/// asks to start again. Its sandbox holds the version it ran as, so the new
+/// one is started from out here, as the person who starts the app gets it,
+/// with the options of `args`: the windows that showed the files and links in
+/// `args` open again by themselves. The runner of an app that authd started
+/// does the same (`started::main`).
 fn start(
     found: &Found,
     said: &[Grant],
     command: Option<&str>,
     args: Vec<OsString>,
 ) -> Result<i32, Fail> {
+    let options: Vec<OsString> = options(&args);
+    let mut caller = caller_environment();
+    let mut ended = start_once(found, said, command, args, &caller)?;
+    caller.retain(|(name, _)| name != ACTIVATION_TOKEN);
+    loop {
+        match ended {
+            Ended::With(code) => return Ok(code),
+            Ended::ToStartAgain => {
+                let Target::Bundle(now, said) = locate(&Find::Id(found.id.clone()))? else {
+                    return Err(fail("bundled answered out of turn".into()));
+                };
+                ended = start_once(&now, &said, command, options.clone(), &caller)?;
+            }
+        }
+    }
+}
+
+/// The options among `args`, which begin with `-`, up to a `--`: the rest
+/// name files and links.
+pub(super) fn options(args: &[OsString]) -> Vec<OsString> {
+    let options = args.iter().take_while(|arg| *arg != "--");
+    options.filter(|arg| arg.as_bytes().starts_with(b"-")).cloned().collect()
+}
+
+/// Runs the program once, for a caller whose environment is `caller`:
+/// through authd, for what runs in the sandbox of a person's app.
+fn start_once(
+    found: &Found,
+    said: &[Grant],
+    command: Option<&str>,
+    args: Vec<OsString>,
+    caller: &[(String, String)],
+) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
     let chosen = choose(&sealed.manifest, command).map_err(fail)?;
     if chosen.runs_with != RunsWith::YourAccess && started_by_authd(sysapi::process::uid()) {
-        return started::ask(found, command, args);
+        return started::ask(found, command, args, caller).map(Ended::With);
     }
-    start_chosen(found, said, (&sealed, &chosen), args, By::itself())
+    start_chosen(found, said, (&sealed, &chosen), args, By::itself(caller.to_vec()))
 }
 
 /// Runs what `command` names of the bundle `found` names, with `args`, in
@@ -1092,7 +1155,7 @@ pub(super) fn start_here(
     command: Option<&str>,
     args: Vec<OsString>,
     by: By<'_>,
-) -> Result<i32, Fail> {
+) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
     let chosen = choose(&sealed.manifest, command).map_err(fail)?;
     if chosen.runs_with == RunsWith::YourAccess {
@@ -1109,7 +1172,7 @@ fn start_chosen(
     (sealed, chosen): (&Sealed, &Chosen),
     args: Vec<OsString>,
     mut by: By<'_>,
-) -> Result<i32, Fail> {
+) -> Result<Ended, Fail> {
     let program = open_program(sealed, &chosen.path).map_err(fail)?;
     let path = format!("{}/{}", sealed.path, chosen.path);
     if sealed.manifest.runtime == Runtime::Linux {
@@ -1120,7 +1183,7 @@ fn start_chosen(
             your_access: chosen.runs_with == RunsWith::YourAccess,
             program: &chosen.program,
         };
-        return linux.run(program, path, chosen.arg0.clone(), args, by);
+        return linux.run(program, path, chosen.arg0.clone(), args, by).map(Ended::With);
     }
     if chosen.runs_with == RunsWith::YourAccess {
         your_access(found, said).map_err(fail)?;
@@ -1130,7 +1193,7 @@ fn start_chosen(
         let mut command = std::process::Command::new(&path);
         command.arg0(&chosen.arg0).args(args);
         if let Some(add_ons) = &sealed.manifest.add_ons {
-            return with_add_ons(found, add_ons, command);
+            return with_add_ons(found, add_ons, command).map(Ended::With);
         }
         let error = command.exec();
         return Err(util::failed(&path, error));
@@ -1183,6 +1246,7 @@ fn start_chosen(
         if own_folder(&format!("{tmp}/{RUNTIME}"), uid).is_ok() {
             env.push(format!("XDG_RUNTIME_DIR=/tmp/{RUNTIME}"));
         }
+        env.extend(activation_token(&by.caller).map(|token| format!("{ACTIVATION_TOKEN}={token}")));
     }
     let mut argv: Vec<Vec<u8>> = vec![chosen.arg0.clone().into_bytes()];
     argv.extend(args.iter().map(|a| a.as_bytes().to_vec()));
@@ -1209,7 +1273,9 @@ fn start_chosen(
         shown: shown.as_ref(),
         run: by.run,
     };
-    sandbox::run(&plan, watching).map_err(|why| fail(format!("{}: {why}", found.id)))
+    let code = sandbox::run(&plan, watching).map_err(|why| fail(format!("{}: {why}", found.id)))?;
+    let again = shown.is_some() && code == manifest::bundle::START_AGAIN;
+    Ok(if again { Ended::ToStartAgain } else { Ended::With(code) })
 }
 
 /// A program of a Linux bundle to run (ADR 0625), as `bundle run` found
@@ -1829,6 +1895,26 @@ mod tests {
             assert!(by_word(&Find::Id(word.into())), "{word}");
         }
         assert!(!by_word(&Find::Command("rg".into())));
+    }
+
+    #[test]
+    fn an_app_started_again_keeps_its_options_and_not_its_files() {
+        let args = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        let given = args(&["--profile=work", "plans.txt", "-v", "--", "-odd name"]);
+        assert_eq!(options(&given), args(&["--profile=work", "-v"]));
+    }
+
+    #[test]
+    fn a_token_is_passed_on_and_anything_else_in_its_place_is_not() {
+        let token = |value: &str| {
+            let caller = [("LANG".into(), "C".into()), (ACTIVATION_TOKEN.into(), value.into())];
+            activation_token(&caller).map(String::from)
+        };
+        assert_eq!(token("a1_B2-c3"), Some("a1_B2-c3".into()));
+        for wrong in ["", "two words", "a\nLD_PRELOAD=x", &"a".repeat(TOKEN_MOST + 1)] {
+            assert_eq!(token(wrong), None, "{wrong:?}");
+        }
+        assert_eq!(activation_token(&[]), None);
     }
 
     #[test]

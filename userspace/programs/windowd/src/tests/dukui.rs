@@ -23,12 +23,13 @@ use display_pattern::pattern;
 use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
     Area, Button, CursorShape, Edge, Event, EventLoop, Frame, HintKind, Hints, Key, Limits,
-    Placement, Platform, PointerKind, Rect, Role, Scheme, Size, Spots, Wayland, WindowId,
-    WindowOptions, WindowState,
+    Placement, Platform, PlatformError, PointerKind, Rect, Role, Scheme, Size, Spots, Wayland,
+    WindowId, WindowOptions, WindowState,
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
-    KEY_A, KEY_D, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_UP,
+    KEY_A, KEY_D, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_UP,
 };
 use window_frame::Look;
 use window_frame::theme::Scheme as FrameScheme;
@@ -41,8 +42,9 @@ use super::glass::dress;
 use super::screens::set;
 use super::seeing::shows_enlarged;
 use super::{PATIENCE, PERSON, World, framed, look, middle};
-use crate::clients::{Kind, Who};
+use crate::clients::{App as Bundle, Kind, Who};
 use crate::clipboard::input::PASTE_WINDOW;
+use crate::screen_link::Says;
 use crate::screens::BACKGROUND;
 use crate::settings::Looks;
 
@@ -152,8 +154,13 @@ fn pattern_of(size: Size, seed: u32) -> Vec<u32> {
 
 /// An app on a connection the desktop took in.
 fn start(world: &mut World) -> App {
+    start_as(world, Kind::Own)
+}
+
+/// An app of the kind `kind` on a connection the desktop took in.
+fn start_as(world: &mut World, kind: Kind) -> App {
     let (ours, theirs) = UnixStream::pair().unwrap();
-    world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind: Kind::Own }).unwrap();
+    world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind }).unwrap();
     let (jobs, todo) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
         let platform = Wayland::from_socket(theirs).expect("the app could not start");
@@ -949,5 +956,104 @@ fn an_app_asks_to_be_above_shaped_hinted_and_full_screen_and_is_told() {
         pump.until(|event| {
             matches!(event, Event::Configure { state, .. } if !state.fullscreen && state.above)
         });
+    });
+}
+
+#[test]
+fn an_app_connects_to_the_next_window_server_and_opens_its_window_there_again() {
+    let (world, app, window) = with_window();
+    drop(world);
+    let mut world = World::one_screen();
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind: Kind::Own }).unwrap();
+    let again = ask(&mut world, &app, move |pump| {
+        let timer = pump.waits.at(Instant::now() + PATIENCE);
+        let gone = pump.waits.wait_with(&mut pump.platform, &mut []);
+        pump.waits.cancel(timer);
+        assert!(matches!(gone, Err(PlatformError::Gone)), "{gone:?}");
+        pump.told.clear();
+        // What is asked of no one does nothing.
+        pump.platform.set_title(window, "Lost").unwrap();
+        let lost = pump.platform.open(&WindowOptions::default()).unwrap();
+        assert!(pump.platform.fd().is_none());
+        pump.turn(Duration::ZERO);
+        assert!(pump.told.is_empty(), "{:?}", pump.told);
+
+        pump.platform.reconnect_to(theirs).unwrap();
+        let first = pump.until(|_| true).remove(0);
+        assert_eq!(first, Event::Connected, "said before all else");
+        let (again, _) = pump.open("Notes");
+        assert!(again != window && again != lost);
+        pump.show(again, SIZE, 7, 1);
+        again
+    });
+    world.settle();
+    // The window is one like any other: it hears the keys.
+    world.key(KEY_A, true);
+    world.key(KEY_A, false);
+    let keys = keys_until_release(&mut world, &app, u32::from(KEY_A));
+    assert!(keys.iter().all(|key| key.window == again), "{keys:?}");
+}
+
+#[test]
+fn a_sign_out_is_told_and_an_unsaved_window_holds_it_until_the_person_cancels() {
+    let (mut world, app, window) = with_window();
+    let now = world.now();
+    world.desktop.sign_out(now, false);
+    let serial = ask(&mut world, &app, move |pump| {
+        let told = pump.until(|event| matches!(event, Event::SigningOut { .. }));
+        let Some(&Event::SigningOut { serial, forced }) = told.last() else {
+            unreachable!("the last event is the sign-out")
+        };
+        assert!(!forced);
+        pump.platform.unsaved(serial, window);
+        pump.platform.signed_out(serial);
+        serial
+    });
+    world.settle();
+    let now = world.now();
+    world.desktop.sign_out_step(now);
+    let rows = world.desktop.sheet_rows().expect("the window holds the sign-out");
+    assert!(rows.iter().any(|(words, _, _)| words.contains("Notes")), "{rows:?}");
+    world.tap(KEY_ESC);
+    ask(&mut world, &app, move |pump| {
+        let told = pump.until(|event| matches!(event, Event::SignOutCanceled { .. }));
+        assert_eq!(told.last(), Some(&Event::SignOutCanceled { serial }));
+    });
+}
+
+#[test]
+fn an_app_with_no_window_left_that_says_done_lets_the_sign_out_go_on() {
+    let (mut world, app, window) = with_window();
+    let now = world.now();
+    world.desktop.sign_out(now, false);
+    ask(&mut world, &app, move |pump| {
+        let told = pump.until(|event| matches!(event, Event::SigningOut { .. }));
+        let Some(&Event::SigningOut { serial, .. }) = told.last() else {
+            unreachable!("the last event is the sign-out")
+        };
+        pump.platform.close(window);
+        pump.platform.signed_out(serial);
+    });
+    world.settle();
+    let now = world.now();
+    world.desktop.sign_out_step(now);
+    assert_eq!(world.desktop.take_says(), [Says::SignOutReady]);
+}
+
+#[test]
+fn an_app_is_told_of_a_newer_version_of_itself() {
+    let mut world = World::one_screen();
+    let kind =
+        Kind::App(Arc::new(Bundle { id: APP_ID.to_owned(), reads_clipboard: false, quiet: false }));
+    let app = start_as(&mut world, kind);
+    ask(&mut world, &app, |pump| {
+        pump.open("Notes");
+    });
+    world.settle();
+    world.desktop.updated(APP_ID, "2.1.0");
+    ask(&mut world, &app, |pump| {
+        let told = pump.until(|event| matches!(event, Event::Updated { .. }));
+        assert_eq!(told.last(), Some(&Event::Updated { version: "2.1.0".to_owned() }));
     });
 }

@@ -50,11 +50,11 @@ use super::{
 };
 use crate::args::{Arg, Args};
 use crate::bundles::{self, grants, protocol};
-use crate::deadline::Deadline;
 use crate::signin::{self, Spares};
 use crate::sys::{self, SYS};
 use crate::util::Fail;
 use crate::{proc, util};
+use sysapi::deadline::Deadline;
 
 /// The guest's home: `/users/guest`.
 const HOME: &str = "/users/guest";

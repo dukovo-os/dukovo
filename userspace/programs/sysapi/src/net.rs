@@ -3,9 +3,10 @@
 
 //! Sockets beyond what Rust's standard library and socket2 do:
 //! descriptors sent along a local socket (SCM_RIGHTS), keep-alive checks,
-//! a local connection that never waits, options of an int and a socket
-//! bound to one interface, a datagram read with its control messages and
-//! its sender, and the name a network address has.
+//! a local connection that never waits, the user at the other end of one,
+//! options of an int and a socket bound to one interface, a datagram read
+//! with its control messages and its sender, and the name a network
+//! address has.
 
 use std::ffi::CStr;
 use std::io::{self, Write};
@@ -328,6 +329,32 @@ pub fn set_int_option(
     Ok(())
 }
 
+/// The user the program at the other end of the local socket `stream`
+/// acted for as it connected, as the kernel says (SO_PEERCRED): what the
+/// program sends cannot make it another.
+///
+/// # Errors
+///
+/// What getsockopt(2) fails with, which a connected local socket gives no
+/// reason for.
+pub fn peer_user(stream: &UnixStream) -> io::Result<u32> {
+    // SAFETY: all zeros is a valid ucred, which is three numbers.
+    let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the option's value is written to `peer`, whose length is
+    // given.
+    checked(unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut peer).cast(),
+            &raw mut length,
+        )
+    })?;
+    Ok(peer.uid)
+}
+
 /// Binds `socket` to the interface named `interface` (SO_BINDTODEVICE),
 /// so that it sends and receives on that one only, as a DHCP client does.
 ///
@@ -490,10 +517,22 @@ mod tests {
     use std::os::unix::net::{UnixListener, UnixStream};
 
     use super::{
-        FDS_MAX, ReceiveFlags, connect_beneath, connect_now, name_of, receive_message, receive_now,
-        receive_with_fds, send_with_fds, set_int_option, set_keepalive,
+        FDS_MAX, ReceiveFlags, connect_beneath, connect_now, name_of, peer_user, receive_message,
+        receive_now, receive_with_fds, send_with_fds, set_int_option, set_keepalive,
     };
     use crate::fd;
+
+    #[test]
+    fn the_user_at_the_other_end_is_the_one_who_connected() {
+        let folder = std::env::temp_dir().join(format!("sysapi-peer-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let _client = UnixStream::connect(&path).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        assert_eq!(peer_user(&server).unwrap(), crate::process::euid());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn descriptors_go_with_the_bytes_and_extras_are_closed() {

@@ -29,7 +29,7 @@ fn a_target_is_served_only_the_kinds_it_takes() {
 
 #[test]
 fn data_offered_together_allows_what_both_allow_and_counts_files() {
-    let files = DragData::files(["/home/a.png", "/home/b.png"]);
+    let files = DragData::files(["/home/a.png", "/home/b.png"].map(crate::FileRef::at));
     assert_eq!(files.how_many(), 2);
     let both = files
         .operations(&[DropOperation::Copy, DropOperation::Move])

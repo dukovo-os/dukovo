@@ -27,11 +27,11 @@ use sysapi::signal::Caught;
 
 use super::parts::Asker;
 use super::{CONNECTIONS_MAX, Reportd};
-use crate::deadline::Deadline;
 use crate::reports::protocol::{Done, End, REQUEST_MAX, Refusal, Request, SOCKET};
 use crate::sys;
 use crate::util::{self, Fail};
 use crate::wake::Wake;
+use sysapi::deadline::Deadline;
 
 /// How long a request has to arrive.
 const REQUEST_TIME: Duration = Duration::from_secs(5);

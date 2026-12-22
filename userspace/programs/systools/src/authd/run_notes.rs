@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Which app each runner on a screen session's desktop is of (ADR 1098):
-//! what [`Authd::app_desktop`](super::Authd::app_desktop) goes by when a
-//! runner asks for the window server.
+//! Which app each runner on a desktop is of (ADR 1098): what
+//! [`Authd::app_desktop`](super::Authd::app_desktop) and
+//! [`Authd::app_again`](super::Authd::app_again) go by when a runner asks
+//! for the window server, or to start its app again.
 //!
 //! authd writes a note of each runner before it runs, a file named by its
 //! process in [`FOLDER`], which only root enters. A process number is never
@@ -19,6 +20,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use crate::bundles::protocol::Started;
+
 /// The folder of the notes.
 pub(super) const FOLDER: &str = "/system/live/authd/runs";
 
@@ -27,15 +30,19 @@ pub(super) const FOLDER: &str = "/system/live/authd/runs";
 pub(super) struct Note {
     /// The account it runs an app for.
     pub(super) uid: u32,
-    /// The screen session on whose desktop the app shows its windows.
-    pub(super) screen: u64,
+    /// The screen session on whose desktop the app shows its windows; none
+    /// for the desktop its person started at a console.
+    pub(super) screen: Option<u64>,
+    /// How the app came to be started.
+    pub(super) how: Started,
     /// The app's full ID.
     pub(super) id: String,
 }
 
 impl Note {
     fn text(&self) -> String {
-        format!("{} {} {}\n", self.uid, self.screen, self.id)
+        let screen = self.screen.map_or_else(|| "-".to_owned(), |screen| screen.to_string());
+        format!("{} {screen} {} {}\n", self.uid, self.how.word(), self.id)
     }
 
     /// The note in `text`: none in one that was not written to its end.
@@ -43,7 +50,11 @@ impl Note {
         let mut words = text.strip_suffix('\n')?.split(' ');
         let note = Note {
             uid: words.next()?.parse().ok()?,
-            screen: words.next()?.parse().ok()?,
+            screen: match words.next()? {
+                "-" => None,
+                screen => Some(screen.parse().ok()?),
+            },
+            how: Started::from_word(words.next()?).ok()?,
             id: words.next()?.to_string(),
         };
         (words.next().is_none() && manifest::bundle::check_full_id(&note.id).is_ok())
@@ -63,7 +74,7 @@ pub(super) fn write(folder: &Path, process: u64, note: &Note) -> io::Result<()> 
 }
 
 /// The note in `folder` of `process`, a program of the account `uid`, if
-/// authd started it as the runner of an app on a screen session's desktop.
+/// authd started it as the runner of an app on a desktop.
 pub(super) fn read(folder: &Path, process: u64, uid: u32) -> Option<Note> {
     let text = fs::read_to_string(folder.join(process.to_string())).ok()?;
     Note::read(&text).filter(|note| note.uid == uid)
@@ -111,7 +122,8 @@ mod tests {
     }
 
     fn mail() -> Note {
-        Note { uid: 1000, screen: 412, id: "org.example.mail".into() }
+        let id = "org.example.mail".into();
+        Note { uid: 1000, screen: Some(412), how: Started::Launched, id }
     }
 
     #[test]
@@ -147,15 +159,20 @@ mod tests {
 
     #[test]
     fn a_note_cut_short_or_of_another_form_is_none() {
-        assert_eq!(Note::read(&mail().text()), Some(mail()));
+        assert_eq!(mail().text(), "1000 412 launched org.example.mail\n");
+        for note in [mail(), Note { screen: None, how: Started::Asked, ..mail() }] {
+            assert_eq!(Note::read(&note.text()), Some(note));
+        }
         for text in [
             "",
-            "1000 412 org.example.mail",
-            "1000 412 org.exam",
-            "1000 412\n",
-            "x 412 org.example.mail\n",
-            "1000 412 org.example.mail org.example.notes\n",
-            "1000 412 ../mail\n",
+            "1000 412 asked org.example.mail",
+            "1000 412 asked org.exam",
+            "1000 412 asked\n",
+            "1000 412 org.example.mail\n",
+            "x 412 asked org.example.mail\n",
+            "1000 x asked org.example.mail\n",
+            "1000 412 asked org.example.mail org.example.notes\n",
+            "1000 412 asked ../mail\n",
         ] {
             assert_eq!(Note::read(text), None, "{text:?}");
         }

@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+mod activation;
 mod appearance;
 mod asks;
 mod clipboard;
@@ -407,6 +408,8 @@ struct Told {
     offered: Vec<String>,
     /// What the program was told of its dialogs and its menu.
     dialogs: dialogs::Kept,
+    /// The tokens the program is given to bring its window forward by.
+    activation: activation::Kept,
     heard: VecDeque<Heard>,
 }
 
@@ -1869,6 +1872,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 }
                 "zwp_text_input_manager_v3" => {
                     told.text_input.manager = Some(registry.bind(name, 1, handle, ()));
+                }
+                "xdg_activation_v1" => {
+                    told.activation.manager = Some(registry.bind(name, 1, handle, ()));
                 }
                 "xdg_wm_dialog_v1" => {
                     told.dialogs.manager = Some(registry.bind(name, 1, handle, ()));

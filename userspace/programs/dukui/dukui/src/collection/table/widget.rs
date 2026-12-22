@@ -24,6 +24,7 @@ use dukui_tokens::Token;
 use crate::access::{self, Role};
 use crate::collection::ListWidget;
 use crate::element::ElementKind;
+use crate::keep::Kept;
 use crate::layout::{Point, Rect, Size};
 use crate::reconcile::Retained;
 use crate::render::Painter;
@@ -137,6 +138,24 @@ impl AnyWidget for TableWidget {
             self.shared.set_layout(self.layout.clone());
         }
         cx.relayout();
+    }
+
+    fn kept(&self) -> Option<Kept> {
+        // A layout the app keeps is its own to store.
+        if !self.shared.widget_keeps_layout() {
+            return None;
+        }
+        let columns = self.shared.layout().kept()?;
+        Some(Kept { columns: Some(columns), ..Kept::default() })
+    }
+
+    fn take_kept(&mut self, kept: &Kept) {
+        if let Some(columns) = &kept.columns
+            && self.shared.widget_keeps_layout()
+        {
+            self.layout = ColumnLayout::of_kept(columns, &self.shared.columns);
+            self.shared.set_layout(self.layout.clone());
+        }
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {

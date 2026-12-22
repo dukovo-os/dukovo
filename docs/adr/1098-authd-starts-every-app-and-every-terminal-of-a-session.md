@@ -99,14 +99,21 @@ start of them answers it.
   `wayland-0.apps` says which app it brings (ADR 0841), so in a screen
   session that socket is root's, mode 0600, and the window server refuses
   any connection that is not root's. This amends ADR 1120, which made it the
-  person's. authd notes each runner it starts for a screen session before
-  it runs, in `/system/live/authd/runs/PROCESS`, a folder only root enters:
-  the account, the login session and the app's ID. The runner asks authd for
+  person's. authd notes each runner it starts for a desktop before it runs,
+  in `/system/live/authd/runs/PROCESS`, a folder only root enters: the
+  account, the screen session if it is one's, how the app was started, and
+  the app's ID. The runner asks authd for
   its connection, at its start and for each window server started again
   (`app-desktop`, ADR 0866). authd knows the asker by the kernel's word for
   its process, connects to that session's socket, writes `noted ID` on the
   connection and hands it over. The window server takes the runner only for
   that ID. A program with no note is refused.
+- **An app that starts again.** An app that was updated while it ran ends
+  with a status of its own to be started again (ADR 1093). Its runner does
+  that, so that whoever asked for the app waits on, and a desktop needs to
+  know nothing of it. The new version is another run to bundled, whose word
+  the runner cannot open as root: it asks authd (`app-again`), which knows
+  it by its note and tells bundled of the same app, started as before.
 - **The notes outlast authd.** A process number is never used twice while the
   machine runs, so a note is of one runner. authd takes it away when the
   runner ends, and those whose runners ended meanwhile as it starts.

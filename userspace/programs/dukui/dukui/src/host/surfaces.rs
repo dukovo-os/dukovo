@@ -52,28 +52,40 @@ use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dukui_platform::{
-    Area, Edge, Event as PlatformEvent, FrameTiming, Placement, Platform, PointerEvent,
+    Area, Claim, Edge, Event as PlatformEvent, FrameTiming, Placement, Platform, PointerEvent,
     PointerKind, Role, Size as Points, WindowId, WindowOptions, WindowState,
 };
 
+use super::palette::layer;
+use super::windows::nanos;
 use super::{Common, WindowHost};
 use crate::access;
+use crate::context;
+use crate::dialog::open_of;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
+use crate::holders::Holders;
+use crate::ids::InstanceId;
 use crate::layout::{Point, Rect, Size, Space};
 use crate::log;
 use crate::motion::Transition;
+use crate::popover::is_panel;
 use crate::render::{Frame, Note, Painter};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx,
     PopupEvent, Surface, SurfaceKind, UpdateCx,
 };
-use crate::window_tree::{Damaged, Declared};
+use crate::window_tree::{Damaged, Declared, popover_surface};
 
 /// The index of the first surface layer among the root stack's children:
 /// after the app's view and the dock's slot (`layer::framed`).
-pub(super) const FIRST: usize = 2;
+pub(super) const FIRST: usize = 3;
+
+/// How long after its first frame a window that comes up in front has been
+/// given the keyboard.
+const KEYS_WITHIN: Duration = Duration::from_secs(1);
 
 /// The largest side a surface's content is measured at, in logical
 /// pixels, where the screen's size is not known: content that fills what
@@ -91,6 +103,8 @@ pub(super) struct Layer {
     version: u64,
     kind: SurfaceKind,
     content: Rc<Node>,
+    /// Whose view that widget is in, and so whose the content is.
+    holders: Holders,
     /// The rectangle it is placed against, in the window's logical
     /// pixels.
     anchor: Rect,
@@ -131,6 +145,20 @@ pub(super) struct Layer {
 }
 
 impl Layer {
+    /// Its window on the platform is gone, with all the window server said
+    /// of it: it is opened again.
+    fn closed(&mut self) {
+        self.window = None;
+        self.asked = None;
+        self.place = None;
+        self.side = None;
+        self.size = None;
+        self.asked_size = None;
+        self.configure = None;
+        self.whole = true;
+        self.reader = false;
+    }
+
     /// Whether it takes the keyboard and pointer.
     fn takes_input(&self) -> bool {
         match self.kind {
@@ -169,6 +197,27 @@ impl Layer {
         self.modal() || self.grabs()
     }
 
+    /// Takes from `view`, the window's view of `root`, whose view its
+    /// widget is in, and what the dialog or the popover there shows. The
+    /// rest of what widgets show (menus, lists) they make themselves, and
+    /// `sync_surfaces` asks them for it.
+    fn follow(&mut self, root: InstanceId, view: &Node) {
+        let (holders, Some(widget)) = Holders::along(root, view, &self.owner) else { return };
+        self.holders = holders;
+        if matches!(self.kind, SurfaceKind::Dialog { .. }) {
+            if let Some(open) = open_of(widget) {
+                self.content = Rc::clone(&open.content);
+            }
+        } else if is_panel(&self.content)
+            && let Some(popover) = &widget.modifiers.popover
+        {
+            let Surface { content, version, kind } = popover_surface(popover);
+            if version != self.version {
+                (self.content, self.version, self.kind) = (content, version, kind);
+            }
+        }
+    }
+
     /// Its layer's element, at the window's `text_size` points to a
     /// logical pixel, laid out in a room no larger than `screen`.
     fn node(&self, text_size: f64, screen: Option<Points>) -> Rc<Node> {
@@ -183,6 +232,7 @@ impl Layer {
             measured: Rc::clone(&self.measured),
             dialog: matches!(self.kind, SurfaceKind::Dialog { .. }),
             screen,
+            holders: self.holders.clone(),
         };
         let children = vec![Element::<()>::from_rc(Rc::clone(&self.content))];
         let layer = Element::<()>::new(Kind::Widget(Rc::new(kind)), children, false).key(self.id);
@@ -309,6 +359,11 @@ impl Surfaces {
         self.open().rev().find(|(_, layer)| layer.modal()).map(|(index, _)| index)
     }
 
+    /// Whether a modal dialog waits for the person's answer.
+    pub(super) fn asks(&self) -> bool {
+        self.modal().is_some()
+    }
+
     /// Whether the widget at `path` is kept from the person by a modal
     /// dialog: it is in the window, or in a surface opened before the
     /// dialog.
@@ -355,16 +410,39 @@ impl Surfaces {
 }
 
 impl WindowHost {
-    /// The layers to stack after the app's view and the dock's slot, an
-    /// empty element in the place of each that closed before a later one.
-    pub(super) fn surface_layers<P: Platform>(&self, app: &Common<P>) -> Vec<Rc<Node>> {
+    /// The stack the tree shows: the app's view `shown`, the dock's slot
+    /// and the notice's, then the layer of each surface, an empty element in
+    /// the place of each that closed before a later one. Its deferred views
+    /// are built and its lists filled, from their items read again when
+    /// `fresh`.
+    ///
+    /// A layer is stacked once what is before it is whole, since its widget
+    /// may be in a list's row or in an earlier layer. It gets what the
+    /// dialog or the popover shows in this very view: a field shown its old
+    /// value for one frame would move its caret back.
+    pub(super) fn stacked<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        shown: &Rc<Node>,
+        fresh: bool,
+    ) -> Rc<Node> {
         let text_size = self.tree.env().text_size;
         let screen = app.platform.screen();
-        let empty = || Element::<()>::empty().node;
-        let layers = self.surfaces.layers.iter();
-        layers
-            .map(|layer| layer.as_ref().map_or_else(empty, |layer| layer.node(text_size, screen)))
-            .collect()
+        let count = self.surfaces.layers.len();
+        let framed = layer::framed(shown, self.dock_node(), self.notice_node(), count > 0);
+        let mut view = self.fill_all(app, &framed, &mut Vec::new(), fresh);
+        for index in 0..count {
+            let node = match self.surfaces.get_mut(index) {
+                Some(layer) => {
+                    layer.follow(self.root, &view);
+                    layer.node(text_size, screen)
+                }
+                None => Element::<()>::empty().node,
+            };
+            let filled = self.fill_all(app, &node, &mut vec![FIRST + index], fresh);
+            Rc::make_mut(&mut view).children.push(filled);
+        }
+        view
     }
 
     /// Learns which widgets show a surface, and keeps a layer for each:
@@ -384,6 +462,7 @@ impl WindowHost {
                 })
             })
             .collect();
+        let Some(view) = self.view.clone() else { return false };
         let mut changed = false;
         // A dialog's new content keeps the focus on the control it was on
         // when that control is still there, as a keyed row that moved is.
@@ -420,6 +499,7 @@ impl WindowHost {
                         version: shown.surface.version,
                         kind: shown.surface.kind,
                         content: Rc::clone(&shown.surface.content),
+                        holders: Holders::along(self.root, &view, &shown.owner).0,
                         anchor: shown.anchor,
                         parent: None,
                         measured: Rc::default(),
@@ -446,10 +526,13 @@ impl WindowHost {
                 // before the surface opens or moves; the size it had
                 // holds for content that did not change it.
                 refocus |= matches!(shown.surface.kind, SurfaceKind::Dialog { .. });
+                // A dialog's new content is stacked with the view that
+                // describes it, before its widget is asked.
+                changed |= shown_layer.kind != shown.surface.kind
+                    || !Rc::ptr_eq(&shown_layer.content, &shown.surface.content);
                 shown_layer.version = shown.surface.version;
                 shown_layer.kind = shown.surface.kind;
                 shown_layer.content = Rc::clone(&shown.surface.content);
-                changed = true;
             }
             shown_layer.anchor = shown.anchor;
             shown_layer.parent = parent;
@@ -560,7 +643,14 @@ impl WindowHost {
                         continue;
                     }
                     let role = Role::Dialog { parent: self.id, modal };
-                    WindowOptions { title: self.title.clone(), size, role, ..Default::default() }
+                    // With the person at work in another program, the
+                    // window server gives the dialog the keyboard only for
+                    // what they just did here, as the press of the close
+                    // button of a window that has no keyboard. Else it has
+                    // it once they come back to the window.
+                    let claim = self.is_unattended(app).then_some(Claim::Person);
+                    let title = self.title.clone();
+                    WindowOptions { title, size, role, claim, ..WindowOptions::default() }
                 }
             };
             match app.platform.open(&options) {
@@ -570,18 +660,22 @@ impl WindowHost {
         }
     }
 
+    /// Whether the person works in another program: they went there from
+    /// the app, or the window came up behind it and never had the keyboard,
+    /// which one that comes up in front has within [`KEYS_WITHIN`].
+    fn is_unattended<P: Platform>(&self, app: &Common<P>) -> bool {
+        let long_shown = |at: u64| (app.clock)().saturating_sub(at) >= nanos(KEYS_WITHIN);
+        context::person_is_elsewhere()
+            || (!context::has_keyboard() && self.drawn.is_some_and(long_shown))
+    }
+
     /// Closes the platform's surface of the popup of layer `index`, which
     /// the window server could not move, and has it opened again at once
     /// where it now goes; the layer, its content and the focus in it stay.
     fn reopen<P: Platform>(&mut self, app: &mut Common<P>, index: usize) {
         let Some(layer) = self.surfaces.get_mut(index) else { return };
-        let Some(window) = layer.window.take() else { return };
-        layer.asked = None;
-        layer.place = None;
-        layer.side = None;
-        layer.size = None;
-        layer.configure = None;
-        layer.whole = true;
+        let Some(window) = layer.window else { return };
+        layer.closed();
         app.platform.close(window);
         app.render.note(Note::Closed(window));
         self.forget_text_input(window);
@@ -1059,21 +1153,6 @@ impl WindowHost {
         Some(root)
     }
 
-    /// The path in the window's view of the widget that shows `path`'s
-    /// surface, or `path` itself when it is in the view: a widget of a
-    /// dialog or a popup belongs to the component of the widget that opened
-    /// it.
-    pub(super) fn view_path_of(&self, path: &[usize]) -> Option<Vec<usize>> {
-        let mut path = path.to_vec();
-        for _ in 0..=self.surfaces.layers.len() {
-            let Some(root) = path.first().and_then(|root| root.checked_sub(FIRST)) else {
-                return Some(path);
-            };
-            path.clone_from(&self.surfaces.get(root)?.owner);
-        }
-        None
-    }
-
     /// The rectangle the surface of the root's child `root` shows of the
     /// window's tree, in its logical pixels, once it has a size.
     pub(super) fn surface_area(&self, root: usize) -> Option<Rect> {
@@ -1255,6 +1334,38 @@ impl WindowHost {
             }
         }
         self.focus_back = None;
+    }
+
+    /// Closes the popups, the last opened first, as the window server
+    /// dismisses them, once the connection they were on ended; and has no
+    /// reader listen to the dialogs, which stay. The keyboard is in none
+    /// of them.
+    pub(super) fn dismiss_popups<P: Platform>(&mut self, app: &mut Common<P>) {
+        self.surfaces.keyboard = None;
+        self.surfaces.keyboard_leaving = false;
+        self.keyboard_left(app);
+        for index in (0..self.surfaces.layers.len()).rev() {
+            let Some(layer) = self.surfaces.get_mut(index) else { continue };
+            if matches!(layer.kind, SurfaceKind::Popup { .. }) {
+                self.dismiss(app, index);
+                continue;
+            }
+            layer.reader = false;
+            if let Some(window) = layer.window {
+                self.tree.forget_dialog(window);
+            }
+        }
+    }
+
+    /// Has each surface opened on the window, which was itself opened on a
+    /// new connection: the dialogs stay as they are, and what else opened
+    /// meanwhile opens now.
+    pub(super) fn surfaces_again<P: Platform>(&mut self, app: &mut Common<P>) {
+        self.surfaces.timing = None;
+        for layer in self.surfaces.layers.iter_mut().flatten() {
+            layer.closed();
+        }
+        self.open_surfaces(app);
     }
 
     /// Whether a surface waits for a frame.
@@ -1467,6 +1578,8 @@ struct LayerKind {
     /// The screen's size in points, which no surface is larger than,
     /// where the platform knows it.
     screen: Option<Points>,
+    /// Whose view the widget that shows the surface is in.
+    holders: Holders,
 }
 
 impl PartialEq for LayerKind {
@@ -1482,6 +1595,10 @@ impl PartialEq for LayerKind {
 impl ElementKind for LayerKind {
     fn name(&self) -> &'static str {
         "surface"
+    }
+
+    fn holders(&self) -> Option<&Holders> {
+        Some(&self.holders)
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {

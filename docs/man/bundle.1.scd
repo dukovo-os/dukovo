@@ -734,6 +734,15 @@ and stops the program and what it started in the same way. *bundle run*
 of a stopped bundle, or a command of it, fails with "stopped by catalog
 c: why; remove it, or *bundle update* id takes a fixed version".
 
+An app that was updated while it ran goes on as the version it started
+as. To be started again as the new one, it ends with the status 213:
+*bundle run* then runs the version installed now, with the options it was
+given and without the files and links, which the app opens again by
+itself. This holds for an app that shows windows (*display*); any other
+program's 213 is its own status. An activation token in
+_XDG_ACTIVATION_TOKEN_, which lets the app's window come to the front, is
+passed on to the first run alone.
+
 # SOCKETS
 
 A bundle can offer a socket to others (ADR 0385, 0477): its manifest names
@@ -1290,7 +1299,9 @@ bundle (with *--json*, only when no catalog could be read), *sheet* when no
 catalog lists the bundle or none could be read, and *grant* and *revoke*
 when it refused or you said no. *run* and a bundle's
 command exit with the program's status, 128 and the signal's number for
-one a signal ended, or 1 when it did not run.
+one a signal ended, or 1 when it did not run. An app that shows windows is
+started again when it ends with 213, and the status is then that of its
+last run.
 
 # EXAMPLES
 

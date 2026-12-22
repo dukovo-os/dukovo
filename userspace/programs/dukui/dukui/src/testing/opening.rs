@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Opening files and links with the app in a test (section 7.7 of the
+//! design): the app is asked as a launch asks it, its first one if the
+//! test has not started it yet.
+
+use super::{TestApp, TestFile};
+use crate::launch::Request;
+use crate::opened::Opened;
+use crate::{FileRef, Origin, Url};
+
+impl TestApp {
+    /// Opens `files` with the app in one request, as the person does from
+    /// Files or on the command line: they reach `App::opens_files` or
+    /// `App::on_open`. An app the test has not started starts with them.
+    pub fn open_files<'a>(&mut self, files: impl IntoIterator<Item = &'a TestFile>) {
+        let files = files.into_iter().map(|file| FileRef::chosen(file.path().to_owned())).collect();
+        self.open(Opened { files, links: Vec::new() }, Origin::Person);
+    }
+
+    /// Opens the link `address` with the app, as one that was followed in
+    /// another program by `by`: [`Origin::Person`], or a client or a page,
+    /// whose mark what the app then changes carries. An app the test has
+    /// not started starts with it.
+    ///
+    /// # Panics
+    ///
+    /// When `address` is no address.
+    pub fn open_link(&mut self, address: &str, by: Origin) {
+        let link: Url = address.parse().unwrap_or_else(|why| panic!("{address:?} is {why}"));
+        self.open(Opened { files: Vec::new(), links: vec![link] }, by);
+    }
+
+    /// Starts the app once more with nothing to open, as the person does
+    /// whose app runs already.
+    pub fn launch_again(&mut self) {
+        self.start();
+        self.open(Opened::default(), Origin::Person);
+    }
+
+    /// Asks the app to open `opened`, on behalf of `by`.
+    pub(super) fn open(&mut self, opened: Opened, by: Origin) {
+        let request = Request { opened, token: None, by };
+        if self.waiting.is_some() {
+            self.asked = Some(request);
+            self.start();
+        } else {
+            self.engine_mut().host.open_request(request);
+        }
+        self.show();
+    }
+}

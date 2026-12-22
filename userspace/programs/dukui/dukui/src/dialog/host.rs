@@ -39,13 +39,25 @@ pub(crate) struct Open {
 
 /// The element that shows a dialog while `open` is `Some`, over `inner`.
 #[derive(Clone)]
-pub(crate) struct HostKind {
-    pub(crate) open: Option<Open>,
+struct HostKind {
+    open: Option<Open>,
 }
 
 /// `inner` with `open` shown over it as a dialog.
 pub(crate) fn hosting<C>(inner: Option<Element<C>>, open: Option<Open>) -> Element<C> {
     Element::new(Kind::Widget(Rc::new(HostKind { open })), inner.into_iter().collect(), false)
+}
+
+/// The dialog the element `node` shows, while it shows one.
+pub(crate) fn open_of(node: &Node) -> Option<&Open> {
+    let Kind::Widget(kind) = &node.kind else { return None };
+    let kind: &dyn Any = kind.as_ref();
+    kind.downcast_ref::<HostKind>()?.open.as_ref()
+}
+
+/// The kind of an element that shows `open`.
+pub(crate) fn showing(open: Open) -> Kind {
+    Kind::Widget(Rc::new(HostKind { open: Some(open) }))
 }
 
 impl ElementKind for HostKind {

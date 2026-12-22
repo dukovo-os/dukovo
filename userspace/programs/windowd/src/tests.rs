@@ -6,6 +6,7 @@
 //! desktop told of each thing as `main` tells it.
 
 mod acting;
+mod activation;
 mod again;
 mod appearance;
 mod checked;

@@ -146,21 +146,6 @@ impl TestApp {
         self.settle();
     }
 
-    /// Compares the window with `tests/golden/<name>.png`, as
-    /// [`TestApp::snapshot`] does, with the rows of its lists drawn in the
-    /// picture where the render thread would composite them from layers
-    /// of their own.
-    ///
-    /// # Panics
-    ///
-    /// As [`TestApp::snapshot`].
-    pub fn snapshot_flat(&mut self, name: &str) {
-        self.settle();
-        self.engine_mut().host.draw_flat(true);
-        self.snapshot(name);
-        self.engine_mut().host.draw_flat(false);
-    }
-
     /// Where the drag's preview is and its size, if one shows, in the
     /// window's points, as the reader's places are.
     #[cfg(test)]

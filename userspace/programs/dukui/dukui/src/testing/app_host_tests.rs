@@ -154,7 +154,7 @@ impl Component for Mail {
             |tab| tab.on_command(popped).into_element(),
         );
         col![
-            menu_bar![menu::file![], menu::edit![]],
+            menu_bar![menu::file![], menu::edit![], menu::help![]],
             button(Do::Another),
             button(Do::Private),
             button(Do::Tool),
@@ -466,6 +466,19 @@ fn preferences_opens_one_utility_window_and_brings_it_forward() {
     pick(&mut app, "Edit", "Preferences");
     assert_eq!(app.windows(), 2);
     assert_eq!(app.engine().host.platform().active(), Some(settings));
+}
+
+#[test]
+fn about_opens_one_window_that_names_the_app() {
+    let mut app = TestApp::new(mail());
+    pick(&mut app, "Help", "About");
+    assert_eq!(app.windows(), 2);
+    let about = drive(&mut app, 1);
+    assert_eq!(app.window(1).title(), "About \u{2068}org.dukovo.mail\u{2069}");
+    let _ = app.window(0);
+    pick(&mut app, "Help", "About");
+    assert_eq!(app.windows(), 2);
+    assert_eq!(app.engine().host.platform().active(), Some(about));
 }
 
 #[test]

@@ -1784,6 +1784,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             b"run-app\0org.example.notes\0/system/live/authd/screens/412/wayland-0\0".to_vec(),
         ),
         (Request::AppDesktop, b"app-desktop\0".to_vec()),
+        (Request::AppAgain, b"app-again\0".to_vec()),
         (
             Request::ScreenUnlock { number: 412, password: b"pw".to_vec() },
             b"screen-unlock\x00412\0pw\0".to_vec(),

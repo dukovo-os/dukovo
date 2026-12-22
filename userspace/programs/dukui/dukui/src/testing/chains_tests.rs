@@ -1,0 +1,405 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a test reads of each chain, what fails a test, and the marks of
+//! clients on the app's state from one run of the app to the next
+//! (sections 8.4 and 23.2 of the design).
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use super::{Ending, TestApp, run_as};
+use crate::access::Role;
+use crate::command::uses;
+use crate::element::Element;
+use crate::ids::Address;
+use crate::outbound::outbound;
+use crate::{
+    App, Attributes, Commands, Component, Cx, Model, ModelCommands, ModelCx, Origin, Restore,
+    Shared, Stored, Text, Url, button, col, text,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+enum DraftCommand {
+    Write(u64),
+    Send(u64),
+    /// Sends, and says nothing of it.
+    SendUnsaid(u64),
+    /// Sends, though it says it stays on this computer.
+    SendLocal(u64),
+    Sent,
+}
+
+impl Commands for DraftCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            DraftCommand::Write(_) => "draft.write",
+            DraftCommand::Send(_) => "draft.send",
+            DraftCommand::SendUnsaid(_) => "draft.send-unsaid",
+            DraftCommand::SendLocal(_) => "draft.send-local",
+            DraftCommand::Sent => "draft.sent",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        const SENDS: &[&str] = &[uses::NETWORK_OUTBOUND];
+        match self {
+            DraftCommand::Send(_) => Attributes::new().uses(SENDS),
+            DraftCommand::SendLocal(_) => Attributes::new().uses(SENDS).local(),
+            DraftCommand::Sent => Attributes::new().internal(),
+            _ => Attributes::new(),
+        }
+    }
+}
+
+impl ModelCommands for DraftCommand {
+    type Model = Drafts;
+}
+
+#[derive(Stored, Clone, Debug, Default, PartialEq)]
+#[stored(name = "drafts")]
+struct Drafts {
+    drafts: BTreeMap<String, u32>,
+}
+
+impl Model for Drafts {
+    type Command = DraftCommand;
+
+    fn declare(d: &mut crate::Declare<Drafts>) {
+        d.reports_touched();
+    }
+
+    fn run(&mut self, command: DraftCommand, cx: &mut ModelCx<Drafts>) {
+        match command {
+            DraftCommand::Write(key) => {
+                *self.drafts.entry(key.to_string()).or_default() += 1;
+                cx.touched(key);
+            }
+            DraftCommand::Send(_) | DraftCommand::SendUnsaid(_) | DraftCommand::SendLocal(_) => {
+                let to = Url::parse("https://mail.example/send").expect("an address");
+                cx.spawn(async move { outbound(&to).await.is_ok() }, |_: bool| DraftCommand::Sent);
+            }
+            DraftCommand::Sent => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum MailCommand {
+    /// Sends the draft of the key, by a command that says so or not.
+    Send(u64),
+    SendUnsaid(u64),
+    /// As a timer does: sends the draft of the key and names it.
+    Retry(u64),
+    Note(u32),
+    Site,
+    SiteUnsaid,
+}
+
+impl Commands for MailCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            MailCommand::Send(_) => "mail.send",
+            MailCommand::SendUnsaid(_) => "mail.send-unsaid",
+            MailCommand::Retry(_) => "mail.retry",
+            MailCommand::Note(_) => "mail.note",
+            MailCommand::Site => "mail.site",
+            MailCommand::SiteUnsaid => "mail.site-unsaid",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            MailCommand::Send(_) => Attributes::new().uses(&[uses::NETWORK_OUTBOUND]),
+            MailCommand::Retry(_) => Attributes::new().internal(),
+            MailCommand::Site => Attributes::new().uses(&[uses::LINK_OPEN]),
+            _ => Attributes::new(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(self.id()))
+    }
+}
+
+struct Mail {
+    drafts: Shared<Drafts>,
+    note: u32,
+}
+
+impl Mail {
+    fn new() -> Mail {
+        Mail { drafts: Shared::of_app(), note: 0 }
+    }
+}
+
+impl Component for Mail {
+    type Command = MailCommand;
+
+    fn view(&self) -> Element<MailCommand> {
+        col![
+            text(Text::data(&format!("Note {}", self.note))),
+            button(MailCommand::Send(1)),
+            button(MailCommand::Site),
+        ]
+    }
+
+    fn run(&mut self, command: MailCommand, cx: &mut Cx<Mail>) {
+        match command {
+            MailCommand::Send(key) | MailCommand::SendUnsaid(key) => {
+                cx.send(&self.drafts, DraftCommand::Send(key));
+            }
+            MailCommand::Retry(key) => {
+                cx.sending_from(&self.drafts, &key);
+                cx.send(&self.drafts, DraftCommand::Send(key));
+            }
+            MailCommand::Note(note) => self.note = note,
+            MailCommand::Site | MailCommand::SiteUnsaid => {
+                cx.open_url(&Url::parse("https://mail.example/help").expect("an address"));
+            }
+        }
+    }
+}
+
+#[derive(Stored, Clone, Debug, Default, PartialEq)]
+struct MailSaved {
+    note: u32,
+}
+
+impl Restore for Mail {
+    type Saved = MailSaved;
+
+    fn name(&self) -> String {
+        "mail".to_owned()
+    }
+
+    fn save(&self) -> MailSaved {
+        MailSaved { note: self.note }
+    }
+
+    fn restore(saved: MailSaved) -> Mail {
+        Mail { note: saved.note, ..Mail::new() }
+    }
+}
+
+fn mail_app() -> App {
+    App::new("org.example.mail").stored::<Drafts>().window(Mail::new).restores::<Mail>()
+}
+
+fn terminal() -> Origin {
+    Origin::client("Terminal")
+}
+
+/// Whose marks are on the window's component.
+fn window_marks(app: &mut TestApp) -> Vec<Origin> {
+    app.settle();
+    let host = &mut app.engine_mut().host;
+    let root = host.shown().root();
+    let marks = host.runtime_mut().marks_on(Address::Instance(root));
+    marks.into_iter().map(|(_, mark)| mark.origin).collect()
+}
+
+#[test]
+fn a_chain_s_record_has_its_commands_and_what_its_work_used() {
+    let mut app = TestApp::new(mail_app());
+    assert_eq!(app.last_chain(), None);
+    app.click(Role::Button, "mail.send");
+    app.settle();
+    let chain = app.last_chain().expect("the click began a chain");
+    assert_eq!((chain.first, &chain.origin), ("mail.send", &Origin::Person));
+    assert_eq!(chain.commands, ["mail.send", "draft.send", "draft.sent"]);
+    assert_eq!(chain.permissions, [uses::NETWORK_OUTBOUND]);
+    app.run(DraftCommand::Write(1));
+    let firsts: Vec<&str> = app.chains().iter().map(|chain| chain.first).collect();
+    assert_eq!(firsts, ["mail.send", "draft.write"]);
+}
+
+#[test]
+#[should_panic(
+    expected = "`mail.send-unsaid` leaves \"network.outbound\" out of its `uses`, and its chain \
+                used it in `draft.send`"
+)]
+fn a_first_command_that_leaves_out_what_its_chain_uses_fails_the_test() {
+    let mut app = TestApp::new(mail_app());
+    app.run(MailCommand::SendUnsaid(1));
+    app.settle();
+}
+
+#[test]
+#[should_panic(expected = "`draft.send-unsaid` leaves \"network.outbound\" out of its `uses`")]
+fn a_command_run_alone_that_leaves_out_what_it_uses_fails_the_test() {
+    let mut app = TestApp::new(mail_app());
+    app.run(DraftCommand::SendUnsaid(1));
+    app.settle();
+}
+
+#[test]
+#[should_panic(
+    expected = "`draft.send-local` is `local`, and its chain sent data out by \"network.outbound\""
+)]
+fn a_local_command_that_sends_fails_the_test() {
+    let mut app = TestApp::new(mail_app());
+    app.run(DraftCommand::SendLocal(1));
+    app.settle();
+}
+
+#[test]
+#[should_panic(expected = "`mail.site-unsaid` leaves \"link.open\" out of its `uses`")]
+fn a_test_that_ends_before_it_settles_fails_too() {
+    TestApp::new(mail_app()).run(MailCommand::SiteUnsaid);
+}
+
+/// A model whose `start` sends, and a window that sends what others change.
+struct Feed;
+
+impl Model for Feed {
+    type Command = FeedCommand;
+
+    fn start(&self, cx: &mut ModelCx<Feed>) {
+        let from = Url::parse("https://feed.example/").expect("an address");
+        cx.spawn(async move { outbound(&from).await.is_ok() }, FeedCommand::Read);
+    }
+
+    fn run(&mut self, FeedCommand::Read(read): FeedCommand, _cx: &mut ModelCx<Feed>) {
+        assert!(read, "the app's own work may send");
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum FeedCommand {
+    Read(bool),
+}
+
+impl Commands for FeedCommand {
+    fn id(&self) -> &'static str {
+        "feed.read"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new().internal()
+    }
+}
+
+impl ModelCommands for FeedCommand {
+    type Model = Feed;
+}
+
+#[test]
+fn what_a_start_uses_is_recorded_and_held_to_no_command_s_uses() {
+    let mut app = TestApp::new(mail_app().model(Feed));
+    app.settle();
+    let chain = app.last_chain().expect("the model's start began a chain");
+    assert_eq!((chain.first, chain.origin), ("start", Origin::App));
+    assert_eq!(chain.commands, ["feed.read"]);
+    assert_eq!(chain.permissions, [uses::NETWORK_OUTBOUND]);
+}
+
+#[test]
+fn a_key_no_client_touched_is_sent_in_a_later_chain() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(DraftCommand::Write(3), terminal());
+    app.run(DraftCommand::Write(4));
+    let marks = app.marks::<Drafts>();
+    assert_eq!(marks.len(), 1);
+    assert_eq!((marks[0].key.as_deref(), &marks[0].origin), (Some("3"), &terminal()));
+    assert_eq!((&*marks[0].first, &*marks[0].command), ("draft.write", "draft.write"));
+    app.send_as(MailCommand::Retry(4), Origin::App);
+    let retry = app.last_chain().unwrap();
+    assert_eq!(retry.permissions, [uses::NETWORK_OUTBOUND]);
+    assert!(retry.marks.is_empty());
+}
+
+#[test]
+#[should_panic(expected = "met a mark of Client(\"Terminal\"), and `draft.write`, which began")]
+fn a_client_s_draft_sent_in_a_later_chain_fails_the_test() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(DraftCommand::Write(3), terminal());
+    app.send_as(MailCommand::Retry(3), Origin::App);
+}
+
+#[test]
+#[should_panic(expected = "met a mark of Client(\"Terminal\"), and `draft.write`, which began")]
+fn a_client_s_mark_is_there_in_the_app_s_next_run() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(DraftCommand::Write(3), terminal());
+    let before = app.marks::<Drafts>();
+    let file = app.data_folder().join("drafts.toml");
+    let mut app = app.restarted(Ending::Quit, mail_app());
+    assert!(fs::read_to_string(file).unwrap().contains("client = \"Terminal\""));
+    assert_eq!(app.marks::<Drafts>(), before);
+    app.send_as(MailCommand::Retry(3), Origin::App);
+}
+
+#[test]
+fn a_window_comes_back_with_the_marks_it_had() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(MailCommand::Note(5), terminal());
+    assert_eq!(window_marks(&mut app), [terminal()]);
+    let mut app = app.restarted(Ending::SignOut, mail_app());
+    app.expect(Role::Label, "Note 5");
+    assert_eq!(window_marks(&mut app), [terminal()]);
+}
+
+#[test]
+fn a_window_another_program_put_in_the_list_is_marked() {
+    let mut app = TestApp::new(mail_app());
+    app.run(MailCommand::Note(5));
+    let list = app.data_folder().join(".dukui").join("windows.toml");
+    let mut app = app.restarted(Ending::SignOut, mail_app());
+    let ours = fs::read_to_string(&list).unwrap();
+    fs::write(&list, ours.replace("note = 5", "note = 6")).unwrap();
+    app.expect(Role::Label, "Note 6");
+    assert_eq!(window_marks(&mut app), [Origin::client("Another program")]);
+
+    let mut app = app.restarted(Ending::SignOut, mail_app());
+    app.expect(Role::Label, "Note 6");
+    assert_eq!(window_marks(&mut app).len(), 1, "DukUI wrote the list, with the mark");
+}
+
+#[test]
+fn an_address_opens_for_the_person_and_for_no_client() {
+    let mut app = TestApp::new(mail_app());
+    app.click(Role::Button, "mail.site");
+    let opened = app.opened_links();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].url().as_str(), "https://mail.example/help");
+    assert_eq!(*opened[0].origin(), Origin::Person);
+    assert_eq!(app.last_chain().unwrap().permissions, [uses::LINK_OPEN]);
+    app.send_as(MailCommand::Site, terminal());
+    assert_eq!(app.opened_links().len(), 1, "nobody could be asked about the address");
+}
+
+/// A window that shows the app's site as it opens.
+struct Welcome;
+
+impl Component for Welcome {
+    type Command = MailCommand;
+
+    fn start(&self, cx: &mut Cx<Welcome>) {
+        cx.open_url(&Url::parse("https://mail.example/news").expect("an address"));
+    }
+
+    fn view(&self) -> Element<MailCommand> {
+        Element::empty()
+    }
+
+    fn run(&mut self, _: MailCommand, _: &mut Cx<Welcome>) {}
+}
+
+#[test]
+fn an_address_opens_from_start_too() {
+    let mut app = TestApp::showing(Welcome);
+    let opened = app.opened_links();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].url().as_str(), "https://mail.example/news");
+    assert_eq!(*opened[0].origin(), Origin::App);
+}
+
+#[test]
+fn the_effects_of_one_command_have_what_it_used() {
+    let mut window = Mail { drafts: Shared::new(Drafts::default()), note: 0 };
+    let effects = run_as(terminal(), &mut window, MailCommand::Site);
+    assert_eq!(effects.chain(), ["mail.site"]);
+    assert_eq!(effects.permissions(), [uses::LINK_OPEN]);
+    assert_eq!(*effects.opened_links()[0].origin(), terminal());
+}

@@ -46,12 +46,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use accounts::request::Request;
+use manifest::bundle::START_AGAIN;
 use sysapi::poll::{PollFd, poll};
 use sysapi::process::{self, Who};
 use sysapi::signal::{self, Caught};
 
 use super::protocol::{self, Answer, Found};
-use super::run::{self, By};
+use super::run::{self, ACTIVATION_TOKEN, By, Ended};
 use super::{answer, grants::Grant};
 use crate::args::{Arg, Args};
 use crate::util::{self, Fail, fail, fail_with, usage};
@@ -193,13 +194,21 @@ fn signal_line(signal: libc::c_int) -> String {
 static ASKER_SENT: Caught = Caught::new();
 
 /// Has authd run the app `found` names for this program, with its
-/// descriptors 0 to 2, and waits for it: its exit status.
-pub(super) fn ask(found: &Found, command: Option<&str>, args: Vec<OsString>) -> Result<i32, Fail> {
+/// descriptors 0 to 2 and what its environment, `caller`, has for an app,
+/// and waits for it: its exit status.
+pub(super) fn ask(
+    found: &Found,
+    command: Option<&str>,
+    args: Vec<OsString>,
+    caller: &[(String, String)],
+) -> Result<i32, Fail> {
+    let settings = caller.iter().filter(|setting| run::passes_on(setting)).cloned();
+    let token = run::activation_token(caller).map(|token| (ACTIVATION_TOKEN.into(), token.into()));
     let order = Order {
         command: command.map(String::from),
         folder: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
         nice: process::priority(Who::Process(0)).unwrap_or(0),
-        env: run::caller_environment().into_iter().filter(run::passes_on).collect(),
+        env: settings.chain(token).collect(),
         args,
     };
     let (link, runners) = UnixStream::pair().map_err(|e| util::failed(&"a link", e))?;
@@ -297,6 +306,8 @@ enum Stage {
     Runs(u64),
     /// The app was waited for.
     Ended,
+    /// So it was, and who asked for it has ended too.
+    HungUp,
 }
 
 /// A run authd started, as its runner has it.
@@ -351,6 +362,29 @@ impl Run {
             .map_err(|_| "bundled, which keeps the apps, went away: run it again".to_string())?;
         *stage = Stage::Runs(process);
         Ok(Starting { _stage: stage })
+    }
+
+    /// Readies the run for its app to be started again, with a proof of its
+    /// own from authd, as the version may be another. Returns whether it may
+    /// be: not once who asked for it has ended.
+    ///
+    /// # Errors
+    ///
+    /// When authd or bundled does not answer.
+    fn begin_again(&mut self) -> Result<bool, Fail> {
+        {
+            let mut stage = locked(&self.stage);
+            if *stage == Stage::HungUp {
+                return Ok(false);
+            }
+            // Until the app runs, a signal ends the runner, as at first.
+            for passed in OF_KEYS.into_iter().chain(TO_THE_APP) {
+                signal::restore_default(passed).map_err(|e| util::failed(&"its signals", e))?;
+            }
+            *stage = Stage::Before;
+        }
+        self.proof = elevate::ask_for(&Request::AppAgain)?.into();
+        Ok(true)
     }
 
     /// The app was waited for: its number is no longer its.
@@ -433,7 +467,7 @@ fn pass_on(signal: libc::c_int, stage: &Mutex<Stage>) {
                 let _ = process::kill(app, signal);
             }
         }
-        Stage::Ended => {}
+        Stage::Ended | Stage::HungUp => {}
     }
 }
 
@@ -441,7 +475,7 @@ fn pass_on(signal: libc::c_int, stage: &Mutex<Stage>) {
 /// started hang up, as when their terminal closes, and go on if they were
 /// stopped, to end.
 fn hang_up(stage: &Mutex<Stage>) {
-    let stage = locked(stage);
+    let mut stage = locked(stage);
     match *stage {
         Stage::Before => process::exit_now(1),
         Stage::Runs(app) => {
@@ -454,12 +488,13 @@ fn hang_up(stage: &Mutex<Stage>) {
                 }
             }
         }
-        Stage::Ended => {}
+        // An app that asked to be started again is not.
+        Stage::Ended | Stage::HungUp => *stage = Stage::HungUp,
     }
 }
 
 /// How authd has a runner's app show its windows.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Shows {
     /// On the desktop authd connects it to, rather than on the one its
     /// environment names, if any.
@@ -491,12 +526,12 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
     };
     // A program that asked and ended is seen at the link's end.
     let _ = signal::ignore(libc::SIGPIPE);
-    let run = Run {
+    let mut run = Run {
         proof: proof.into(),
         link: link.map(UnixStream::from),
         stage: Arc::new(Mutex::new(Stage::Before)),
     };
-    let result = started(&id, &run, shows);
+    let result = started(&id, &mut run, shows);
     if run.link.is_none() {
         return result;
     }
@@ -511,8 +546,10 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
     Ok(code)
 }
 
-/// Runs the app `id` for `run`: its exit status.
-fn started(id: &str, run: &Run, shows: Shows) -> Result<i32, Fail> {
+/// Runs the app `id` for `run`: its exit status. An app that was updated
+/// while it ran may ask to be started again: it is, as the version installed
+/// now, with the options it was given and not the files.
+fn started(id: &str, run: &mut Run, mut shows: Shows) -> Result<i32, Fail> {
     let (order, input) = match &run.link {
         Some(link) => {
             let link = link.try_clone().map_err(|e| util::failed(&"its link", e))?;
@@ -543,9 +580,22 @@ fn started(id: &str, run: &Run, shows: Shows) -> Result<i32, Fail> {
     // A Linux bundle's program may be told where it was started; a folder
     // that is gone is not where it is.
     let _ = std::env::set_current_dir(&order.folder);
-    let (found, said, proof) = found(id, &run.proof)?;
-    let by = By::authd(order.env, shows, proof, run);
-    run::start_here(&found, &said, order.command.as_deref(), order.args, by)
+    let Order { command, mut env, mut args, .. } = order;
+    let options = run::options(&args);
+    loop {
+        let (found, said, proof) = found(id, &run.proof)?;
+        let by = By::authd(env.clone(), shows.clone(), proof, run);
+        let given = std::mem::replace(&mut args, options.clone());
+        match run::start_here(&found, &said, command.as_deref(), given, by)? {
+            Ended::ToStartAgain if run.begin_again()? => {}
+            Ended::ToStartAgain => return Ok(START_AGAIN),
+            Ended::With(code) => return Ok(code),
+        }
+        // The person asked for it in the app, so its window comes to the
+        // front, with no token for that but the first run's, which is spent.
+        env.retain(|(name, _)| name != ACTIVATION_TOKEN);
+        shows.quiet = false;
+    }
 }
 
 /// bundled's answer on `proof`: the bundle, what the person said of its
@@ -744,6 +794,19 @@ mod tests {
         drop(link);
         listen(Some(BufReader::new(runners)), sent, &stage);
         assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGHUP));
+    }
+
+    #[test]
+    fn an_app_is_not_started_again_once_who_asked_ended() {
+        let (link, asker) = UnixStream::pair().unwrap();
+        let (proof, _bundled) = UnixStream::pair().unwrap();
+        let input = BufReader::new(link.try_clone().unwrap());
+        let stage = Arc::new(Mutex::new(Stage::Ended));
+        let mut run = Run { proof, link: Some(link), stage: Arc::clone(&stage) };
+        let (sent, _wake) = sysapi::fd::pipe().unwrap();
+        drop(asker);
+        listen(Some(input), sent, &stage);
+        assert!(!run.begin_again().unwrap());
     }
 
     #[test]

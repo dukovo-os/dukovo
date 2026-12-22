@@ -42,11 +42,13 @@ use crate::title_bar::{self, Mode, Scheme, bar};
 
 mod consent;
 mod global_shortcuts;
+mod session_object;
 mod test_input;
 mod typed;
 
 pub use consent::{Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
+pub use session_object::{Session, Told as SessionTold};
 pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;
 

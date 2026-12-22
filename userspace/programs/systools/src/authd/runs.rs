@@ -30,6 +30,10 @@
 //! runner asks (`app-desktop`), at the start and after each window server
 //! that ended (ADR 0866). It writes on it which app the runner is of, as
 //! root, whose word alone the window server takes.
+//!
+//! An app that was updated while it ran ends to be started again (ADR
+//! 1093). Its runner does that, and asks authd for the proof of another run
+//! (`app-again`), as bundled has one for each.
 
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -188,10 +192,13 @@ impl Authd {
         let names = self.names.ok_or("authd holds no names capability to start apps with")?;
         let proof = proof(app.id, user.uid, app.started)?;
         let groups = guest::other_groups(files, user);
-        let noted = match app.shows {
-            Shows::Screen(screen) => Some(Note { uid: user.uid, screen, id: app.id.into() }),
-            _ => None,
+        let screen = match app.shows {
+            Shows::Screen(screen) => Some(Some(screen)),
+            Shows::At(_) => Some(None),
+            Shows::Nowhere | Shows::Refused(_) => None,
         };
+        let (uid, how, id) = (user.uid, app.started, app.id.into());
+        let noted = screen.map(|screen| Note { uid, screen, how, id });
         let runner = Runner {
             id: app.id,
             descriptors: app.descriptors.map(AsFd::as_fd),
@@ -238,10 +245,27 @@ impl Authd {
     /// it is of written on it. Any other program is refused.
     pub(super) fn app_desktop(&mut self, i: usize, peer: Peer) -> Answer {
         let folder = Path::new(run_notes::FOLDER);
+        let note = run_notes::read(folder, peer.process, peer.user);
+        let Some((id, screen)) = note.and_then(|note| Some((note.id, note.screen?))) else {
+            return refused("authd started no app on a desktop as this program");
+        };
+        self.hand(i, to_window_server(&screens::runners_socket(screen), &id))
+    }
+
+    /// `app-again`: the proof of another run of its app, for the runner that
+    /// is client `i`, whose app was updated while it showed windows and asks
+    /// to be started again. Any other program is refused.
+    pub(super) fn app_again(&mut self, i: usize, peer: Peer) -> Answer {
+        let folder = Path::new(run_notes::FOLDER);
         let Some(note) = run_notes::read(folder, peer.process, peer.user) else {
             return refused("authd started no app on a desktop as this program");
         };
-        match to_window_server(&screens::runners_socket(note.screen), &note) {
+        self.hand(i, proof(&note.id, note.uid, note.how))
+    }
+
+    /// Answers client `i` with `connection`, or why there is none.
+    fn hand(&mut self, i: usize, connection: Result<OwnedFd, String>) -> Answer {
+        match connection {
             Ok(connection) => {
                 self.clients[i].answer_fds = vec![connection];
                 Answer::Done(String::new())
@@ -252,11 +276,11 @@ impl Authd {
 }
 
 /// A connection to the window server that takes runners at `socket`, on
-/// which `note` was written. It never waits, as [`tell_bundled`] does not.
-fn to_window_server(socket: &Path, note: &Note) -> Result<OwnedFd, String> {
+/// which the app `id` was noted. It never waits, as [`tell_bundled`] does not.
+fn to_window_server(socket: &Path, id: &str) -> Result<OwnedFd, String> {
     let failed =
         |err: io::Error| format!("the desktop is not reached: {}", util::strip_os_error(&err));
-    let line = Noted(note.id.clone()).line().ok_or("no desktop takes that app's ID")?;
+    let line = Noted(id.to_owned()).line().ok_or("no desktop takes that app's ID")?;
     let mut stream = sysapi::net::connect_now(socket).map_err(failed)?;
     stream.write_all(line.as_bytes()).map_err(failed)?;
     Ok(stream.into())
@@ -408,10 +432,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir(&folder).unwrap();
         let socket = folder.join("wayland-0.apps");
-        let note = Note { uid: 1000, screen: 412, id: "org.example.mail".into() };
-        assert!(to_window_server(&socket, &note).is_err(), "nothing listens");
+        let id = "org.example.mail";
+        assert!(to_window_server(&socket, id).is_err(), "nothing listens");
         let listener = UnixListener::bind(&socket).unwrap();
-        let mut runner = UnixStream::from(to_window_server(&socket, &note).unwrap());
+        let mut runner = UnixStream::from(to_window_server(&socket, id).unwrap());
         runner.write_all(b"app org.example.notes\n").unwrap();
         drop(runner);
         let mut said = String::new();

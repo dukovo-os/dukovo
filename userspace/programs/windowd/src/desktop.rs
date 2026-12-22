@@ -1819,9 +1819,12 @@ where
                     Kept::Key { ctrl: held.ctrl, shift: held.shift }
                 } else if let Some(ask) = keys::ask(held, code) {
                     Kept::Ask(ask)
-                } else if shell.shortcuts.fired(held, code).is_some() {
+                } else if let Some(fired) = shell.shortcuts.fired(held, code) {
                     // An app's global shortcut, which its program was
                     // sent; the window with the keyboard hears nothing.
+                    if let Some(program) = fired.program {
+                        shell.clipboard.inputs.brought(&program, monotonic_ns());
+                    }
                     Kept::Shortcut
                 } else {
                     return FilterResult::Forward;

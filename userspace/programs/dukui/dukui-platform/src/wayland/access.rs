@@ -80,7 +80,7 @@ impl Access {
     }
 }
 
-fn not_sent(why: NotSent) -> PlatformError {
+pub(super) fn not_sent(why: NotSent) -> PlatformError {
     match why {
         NotSent::Gone => PlatformError::Gone,
         // A piece goes only to a windowd that takes pieces, and an update

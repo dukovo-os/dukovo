@@ -33,8 +33,8 @@ use serde::Serialize;
 
 use super::{Alertd, CONNECTIONS_MAX};
 use crate::alerts::protocol::{Added, Alert, Done, End, PushKey, REQUEST_MAX, Refusal, Request};
-use crate::deadline::Deadline;
 use crate::{notifyd, proc, sys};
+use sysapi::deadline::Deadline;
 
 /// How long a request has to arrive in all, and an answer to be read.
 const REQUEST_TIME: Duration = Duration::from_secs(5);

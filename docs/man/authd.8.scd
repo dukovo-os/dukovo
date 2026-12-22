@@ -568,6 +568,12 @@ closes the connection, but for a session (below):
 	descriptor. The runner asks as the app starts, and again each time the
 	window server was started again. Any other program is refused.
 
+*app-again*
+	Another connection to *bundled*(8) for a run of the asker's app, for
+	the runner of an app on a desktop whose app was updated while it ran
+	and ended to be started again (*bundle*(1)): *ok* and one descriptor.
+	Any other program is refused.
+
 *screen-unlock* _N_ _password_
 	*ok* if _password_ is the password of session _N_'s person and
 	they may sign in now, else *wrong*, *closed* or *not-now* as for
@@ -1153,12 +1159,13 @@ console can have an app show on a desktop of its own.
 
 The window server of a screen session takes an app's windows from root
 alone, since whoever brings them says which app they are of
-(*windowd*(1)). authd notes each runner whose app shows on such a desktop,
+(*windowd*(1)). authd notes each runner whose app shows on a desktop,
 before it runs: a file in _/system/live/authd/runs_ named by its process,
-with the account, the session and the app's ID. A runner that asks
-*app-desktop* is found by its process, which the kernel names. authd
-connects to its session's *wayland-0.apps*, writes the noted ID there and
-hands the connection over. It knows the runners from their notes after it
+with the account, the screen session or *-* for a console's desktop, how the
+app was started, and its ID. A runner that asks *app-desktop* or
+*app-again* is found by its process, which the kernel names. For the
+first authd connects to its session's *wayland-0.apps*, writes the noted ID
+there and hands the connection over. It knows the runners from their notes after it
 was started again, and takes a note away once its runner ended.
 
 # GUEST

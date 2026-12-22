@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::deadline::Deadline;
+use sysapi::deadline::Deadline;
 
 /// timerd's socket.
 pub const SOCKET: &str = "/system/live/timerd/socket";

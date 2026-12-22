@@ -41,8 +41,10 @@ use dukui_platform::{
 };
 use dukui_render::scene::Scene;
 
+use crate::app::Folders;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::host::AppHost;
+use crate::launch::Request;
 use crate::render::Record;
 use crate::rng::Rng;
 use crate::style::Scheme;
@@ -51,7 +53,7 @@ use crate::time::{HourCycle, TimeZone, settings};
 use crate::window_tree::env::Shared;
 use crate::{App, Commands, Component, DateTime};
 
-use super::{Direction, Layout, SEED, fixed_clock};
+use super::{Direction, Layout, SEED, TestFolder, fixed_clock};
 
 /// The ID of the app [`TestApp::showing`] makes around a component.
 const SHOWING_ID: &str = "org.dukovo.test";
@@ -116,10 +118,12 @@ fn frames_clock() -> u64 {
 /// ```
 pub struct TestApp {
     /// The app, until it starts.
-    waiting: Option<App>,
+    pub(super) waiting: Option<App>,
+    /// What the app is to start with, for a test that opens files with it.
+    pub(super) asked: Option<Request>,
     pub(super) engine: Option<Engine>,
     /// The test's clock, which `cx.now()` reads.
-    clock: Rc<Cell<DateTime>>,
+    pub(super) clock: Rc<Cell<DateTime>>,
     /// The look the window is given: its scheme, text size and languages.
     pub(super) look: Look,
     /// The direction the test lays the window out in, over the one the
@@ -129,12 +133,14 @@ pub struct TestApp {
     pub(super) size: (u32, u32),
     workers: Option<usize>,
     /// How long `settle` waits for the app's tasks.
-    settle_most: Duration,
+    pub(super) settle_most: Duration,
     /// The frames wait for their time and show at a 60 Hz screen's
     /// refreshes, as on a display.
     pub(super) real_frames: bool,
     /// The layout of the keyboard the test types on.
     pub(super) layout: Layout,
+    /// The app's data folder.
+    pub(super) data: TestFolder,
 }
 
 impl Engine {
@@ -170,10 +176,13 @@ impl TestApp {
     /// starts at the first call that needs it running.
     #[must_use]
     pub fn new(app: App) -> TestApp {
+        let clock = Rc::new(Cell::new(fixed_clock()));
         TestApp {
             waiting: Some(app),
+            asked: None,
             engine: None,
-            clock: Rc::new(Cell::new(fixed_clock())),
+            data: TestFolder::new(Rc::clone(&clock)),
+            clock,
             look: Look { text_size: 100, ..Look::default() },
             direction: None,
             size: DEFAULT_SIZE,
@@ -243,7 +252,10 @@ impl TestApp {
         for _ in 0..BATCHES_MOST {
             self.show();
             let engine = self.engine_mut();
-            if !engine.host.is_running() {
+            // An app whose windows are gone waits for its writes, which
+            // may be the test's to end.
+            if !engine.host.is_running() || engine.host.is_leaving() {
+                self.let_writes_end();
                 return;
             }
             if engine.host.runtime().has_input() {
@@ -251,6 +263,7 @@ impl TestApp {
             }
             let tasks = engine.host.tasks_left();
             if tasks == 0 {
+                self.check_chains();
                 self.show_on_screen(deadline);
                 return;
             }
@@ -365,10 +378,11 @@ impl TestApp {
         let later = self.clock.get().checked_add(by);
         self.clock.set(later.expect("the test's clock moves on within the instants it holds"));
         if let Some(engine) = &mut self.engine {
-            let by = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
-            engine.animation = engine.animation.saturating_add(by);
+            let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+            engine.animation = engine.animation.saturating_add(nanos);
             engine.host.shown_mut().set_motion_clock(engine.animation - engine.animation % REFRESH);
         }
+        self.advance_stored(by);
         self.settle_if_started();
     }
 
@@ -525,7 +539,7 @@ impl TestApp {
     /// `key`, which the test drives from now on, if one is open.
     pub fn window_of<C: Component>(
         &mut self,
-        key: &(impl std::hash::Hash + Eq + Clone + std::fmt::Debug + 'static),
+        key: &impl crate::WindowKey,
     ) -> Option<TestWindow<'_>> {
         self.start();
         self.show();
@@ -603,8 +617,9 @@ impl TestApp {
     pub(super) fn start(&mut self) {
         let Some(app) = self.waiting.take() else { return };
         let clock = Rc::clone(&self.clock);
-        let (id, runtime, windows) =
-            app.start_with_window(Box::new(move || clock.get()), Rng::seeded(SEED));
+        let folders = Folders::in_data(self.data_folder());
+        let (id, mut runtime, windows) =
+            app.start_with_window(Box::new(move || clock.get()), Rng::seeded(SEED), folders);
         let Some(windows) = windows else {
             panic!("{id} has no window to show: `App::window` names the function that makes it");
         };
@@ -615,6 +630,7 @@ impl TestApp {
             size: Size { width, height },
             ..WindowOptions::default()
         };
+        runtime.use_test_permissions();
         AHEAD.set(0);
         let mut host = AppHost::start(
             Headless::default(),
@@ -624,7 +640,7 @@ impl TestApp {
             frames_clock,
         )
         .unwrap_or_else(|error| panic!("the test's app could not start: {error}"));
-        host.open_first(windows)
+        host.open_first(windows, self.asked.take().unwrap_or_default())
             .unwrap_or_else(|error| panic!("the test's window could not be opened: {error}"));
         let window = host.shown().window();
         // Element motions run on the test's animation clock, flat on the
@@ -701,7 +717,8 @@ impl TestApp {
             self.turn();
             let real_frames = self.real_frames;
             let engine = self.engine_mut();
-            if engine.host.behind() {
+            // A window that just opened has its size to hear.
+            if engine.host.behind() || engine.host.platform().has_said() {
                 continue;
             }
             let Some(due) = engine.host.due() else { return };

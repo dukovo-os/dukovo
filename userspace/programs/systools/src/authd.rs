@@ -991,6 +991,7 @@ impl Authd {
                     (self.run_app(i, &files, id, display, peer), now)
                 }
                 Request::AppDesktop => (self.app_desktop(i, peer), now),
+                Request::AppAgain => (self.app_again(i, peer), now),
                 Request::ScreenUnlock { number, password } => {
                     self.screen_unlock(&files, *number, password, peer, now)
                 }
@@ -4393,7 +4394,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     own_dir(console::clients::FOLDER, 0o700)?;
     // The screen sessions' sockets, each in a folder of root's (ADR 1120).
     own_dir(signin::SCREENS, 0o755)?;
-    // Which app each runner on their desktops is of (ADR 1098): authd is
+    // Which app each runner on a desktop is of (ADR 1098): authd is
     // asked by those that run on from before it started again.
     own_dir(run_notes::FOLDER, 0o700)?;
     run_notes::prune(Path::new(run_notes::FOLDER), |process| match proc::process(process) {

@@ -172,14 +172,14 @@ pub enum Started {
 }
 
 impl Started {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Started::Asked => "asked",
             Started::Launched => "launched",
         }
     }
 
-    fn from_word(word: &str) -> Result<Started, String> {
+    pub(crate) fn from_word(word: &str) -> Result<Started, String> {
         match word {
             "asked" => Ok(Started::Asked),
             "launched" => Ok(Started::Launched),
