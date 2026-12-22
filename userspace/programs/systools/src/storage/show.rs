@@ -26,6 +26,7 @@ use disk::table::Scheme;
 use disk::types;
 use serde::Serialize;
 
+use super::bay::{self, Bay};
 use super::{Group, SECTOR, layout, text_of};
 use crate::df::{self, Space};
 use crate::diskhealth::{self, Live, Verdict};
@@ -118,6 +119,8 @@ struct Disk {
     /// What the diskhealth service last said of it, null when it has not
     /// looked or the disk gives none.
     health: Option<Health>,
+    /// The slot or SATA port it is in, null for a disk in neither.
+    bay: Option<Bay>,
 }
 
 /// One partition.
@@ -395,6 +398,7 @@ fn disk_of(sources: &Sources, mounts: &[Mount], known: &[Known], group: &Group) 
         partitions,
         free_after,
         health: health_of(sources, name),
+        bay: bay::read(root, name).filter(|bay| bay.place.is_some()),
     }
 }
 
@@ -509,6 +513,48 @@ fn report(sources: &Sources) -> Report {
         })
         .collect();
     Report { format: 1, disks, volumes, filesystems }
+}
+
+/// A disk or partition that a mounted Btrfs volume holds.
+pub(super) struct Member {
+    pub(super) device: String,
+    /// The volume's label, else its ID.
+    volume: String,
+    mount: Option<String>,
+    /// Whether the volume keeps a second copy of its data.
+    mirrored: bool,
+}
+
+impl Member {
+    /// What the volume makes of its device, in words.
+    pub(super) fn words(&self) -> String {
+        let kind = if self.mirrored { "part of the mirror" } else { "a disk of the volume" };
+        let at = self.mount.as_ref().map_or_else(String::new, |mount| format!(" at {mount}"));
+        format!("{} is {kind} {}{at}", self.device, self.volume)
+    }
+}
+
+/// Every device of every volume mounted.
+pub(super) fn members() -> Vec<Member> {
+    members_of(&report(&Sources::system()))
+}
+
+fn members_of(report: &Report) -> Vec<Member> {
+    report
+        .volumes
+        .iter()
+        .flat_map(|volume| {
+            let mirrored = volume.profiles.as_ref().is_some_and(|profiles| {
+                profiles.data.iter().any(|p| p.starts_with("raid1") || p == "raid10")
+            });
+            volume.devices.iter().map(move |device| Member {
+                device: device.clone(),
+                volume: volume.label.clone().unwrap_or_else(|| volume.uuid.clone()),
+                mount: volume.mount.clone(),
+                mirrored,
+            })
+        })
+        .collect()
 }
 
 /// The word the JSON has for a value that is one of a few words, as the
@@ -852,7 +898,8 @@ mod tests {
                 "bus",
                 "partitions",
                 "free_after",
-                "health"
+                "health",
+                "bay"
             ]
         ));
         assert!(in_order(
@@ -1093,6 +1140,58 @@ mod tests {
         let text = format!("{MOUNTS}vda1 /elsewhere fat ro\n");
         fs::write(machine.dir.join("mounts"), text).unwrap();
         assert_eq!(machine.json()["filesystems"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_disk_in_a_slot_or_port_says_where_and_one_in_neither_has_no_bay() {
+        let machine = Machine::new();
+        machine.blocks.put(
+            "vdb",
+            "bay",
+            "slot 3-1\ncontroller 0000:41:00.0\nlight npem\nlocate 1\nremovable 1",
+        );
+        machine.blocks.put(
+            "vdc",
+            "bay",
+            "port 2\ncontroller 0000:00:1f.2\nlight none\nlocate 0\nremovable 1",
+        );
+        machine.blocks.put("sdb", "bay", "controller 0000:01:00.0\nlight none\nremovable 0");
+        let shown = machine.json();
+        let bay = |name: &str| {
+            let disks = shown["disks"].as_array().unwrap();
+            disks.iter().find(|disk| disk["name"] == name).unwrap()["bay"].clone()
+        };
+        assert_eq!(
+            bay("vdb"),
+            json!({"place": "slot", "number": "3-1", "controller": "0000:41:00.0",
+                   "light": "npem", "locate": true, "removable": true})
+        );
+        assert_eq!(
+            bay("vdc"),
+            json!({"place": "port", "number": "2", "controller": "0000:00:1f.2",
+                   "light": null, "locate": false, "removable": true})
+        );
+        assert_eq!((bay("sdb"), bay("vda")), (Value::Null, Value::Null));
+    }
+
+    #[test]
+    fn each_device_of_a_mounted_volume_says_the_volume_it_is_part_of() {
+        let machine = Machine::new();
+        let words: Vec<String> =
+            members_of(&report(&machine.sources())).iter().map(Member::words).collect();
+        assert_eq!(
+            words,
+            [
+                "vdb1 is part of the mirror LAB at /volumes/LAB",
+                "vdc1 is part of the mirror LAB at /volumes/LAB"
+            ]
+        );
+        machine.volume(UUID, "", "2", "0", "0", Some("data single\n"));
+        let found = members_of(&report(&machine.sources()));
+        assert_eq!(
+            found[0].words(),
+            format!("vdb1 is a disk of the volume {UUID} at /volumes/LAB")
+        );
     }
 
     #[test]

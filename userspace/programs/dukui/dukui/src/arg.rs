@@ -11,7 +11,12 @@
 use std::fmt;
 use std::time::Duration;
 
+use dukui_render::color::Color;
+use dukui_render::geometry::{Point, Vector};
+
+use crate::encoding::Value;
 use crate::folder::{FolderType, TypeRef, Types};
+use crate::layout::Transform;
 use crate::task::{Report, TaskEnd};
 use crate::time::{Date, HourCycle, Time, TimeZone, Weekday};
 use crate::{Changed, DateTime, Decimal, Keys, Text, Url};
@@ -54,7 +59,7 @@ use crate::{Changed, DateTime, Decimal, Keys, Text, Url};
     note = "a command that carries it must be `#[command(internal)]`, or the type must derive \
             `CommandArg`"
 )]
-pub trait CommandArg: FolderType + Clone + fmt::Debug + PartialEq + Send + 'static {}
+pub trait CommandArg: FolderType + Value + Clone + fmt::Debug + PartialEq + Send + 'static {}
 
 /// A command argument that is an enum of plain variants, which a person
 /// picks from (section 9.4): `#[derive(CommandArg)]` writes this for every
@@ -102,6 +107,10 @@ builtin! {
     HourCycle => "hour-cycle",
     Decimal => "decimal",
     Url => "url",
+    Color => "color",
+    Point => "point",
+    Vector => "vector",
+    Transform => "transform",
 }
 
 impl<K: FolderType> FolderType for Keys<K> {
@@ -110,7 +119,7 @@ impl<K: FolderType> FolderType for Keys<K> {
     }
 }
 
-impl<K: CommandArg + Sync> CommandArg for Keys<K> {}
+impl<K: CommandArg + Eq + Sync> CommandArg for Keys<K> {}
 
 impl<T: FolderType> FolderType for Option<T> {
     fn folder_type(types: &mut Types) -> TypeRef {
@@ -342,7 +351,7 @@ mod derive_tests {
         let text = serde_json::to_string(&saved).unwrap();
         assert_eq!(
             text,
-            r#"{"range":{"first-note":7,"label":null},"order":"date-changed","keys":[1,2],"url":"https://example.org/a","document":3}"#
+            r#"{"range":{"first-note":"7","label":null},"order":"date-changed","keys":["1","2"],"url":"https://example.org/a","document":"3"}"#
         );
         assert_eq!(serde_json::from_str::<Saved>(&text).unwrap(), saved);
         assert!(serde_json::from_str::<ArgOrder>(r#""DateChanged""#).is_err());

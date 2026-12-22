@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use dukui_platform::{Event, HintKind, Hints, Size, WindowId, WindowState};
+use dukui_platform::{Event, HintKind, Hints, Size, WindowId};
 
 use super::TestApp;
 use crate::access::Role;
@@ -386,21 +386,11 @@ fn a_global_shortcut_goes_to_the_window_used_last() {
     app.expect(Role::Label, "Summoned 2");
 }
 
-/// The window server hides the driven window.
-fn hide(app: &mut TestApp) {
-    let window = app.engine().window();
-    let state = WindowState { suspended: true, ..WindowState::default() };
-    let configure = Event::Configure { window, size: None, state, scale: 1.0, serial: None };
-    app.engine_mut().host.platform_mut().push(configure);
-    app.settle();
-}
-
 #[test]
 fn a_hidden_window_whose_view_says_nothing_of_it_is_not_built() {
     let mut app = TestApp::new(mail());
     app.click(Role::Button, "Look");
-    let _ = app.window(1);
-    hide(&mut app);
+    app.window(1).hide();
     let _ = app.window(0);
     let built = VIEWED.get();
     for _ in 0..3 {
@@ -415,7 +405,7 @@ fn a_hidden_window_is_read_once_a_second_at_most() {
     let mut app = TestApp::new(mail());
     app.click(Role::Button, "Counted");
     assert_eq!(app.window(1).title(), "Open");
-    hide(&mut app);
+    app.window(1).hide();
     let _ = app.window(0);
     app.advance(Duration::from_secs(2));
     let built = VIEWED.get();

@@ -348,6 +348,8 @@ pub(crate) struct MotionBook {
     /// Whether a node that moves at the window's top level is lifted into
     /// a layer of its own, which the render thread moves.
     pub(crate) lifting: bool,
+    /// The window's size at its last layout.
+    pub(crate) window: Size,
     /// The serials of the nodes the last paint lifted into layers of
     /// their own, in the tree or leaving it.
     pub(crate) lifted: HashSet<u64>,
@@ -585,10 +587,15 @@ impl MotionBook {
 
     /// Whether the paint lifts `node` into a layer of its own: it moves,
     /// but for its size, or it was lifted and its layer has not arrived,
-    /// and no content painted after it covers where it moves.
+    /// and no content painted after it covers where it moves. An element
+    /// of more than twice the window's pixels stays flat: its layer would
+    /// hold them all, most never seen, and an app's data can make it any
+    /// size.
     pub(crate) fn lifts_node(&self, node: &Retained) -> bool {
         let Some(motion) = node.motion.as_deref().filter(|_| self.lifting) else { return false };
-        if self.held_flat.contains(&node.serial) {
+        let area = |size: Size| size.width * size.height;
+        if self.held_flat.contains(&node.serial) || area(node.place.size) > 2.0 * area(self.window)
+        {
             return false;
         }
         !motion.sizing(self.now)

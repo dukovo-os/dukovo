@@ -12,6 +12,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod value;
+
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 

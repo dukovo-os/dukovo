@@ -18,11 +18,9 @@
 //! which a test renders from the list and fails on any difference, so a
 //! switch without its row does not pass the tests.
 
+use std::cell::Cell;
 use std::fmt;
 use std::str::FromStr;
-
-#[cfg(any(test, feature = "testing"))]
-use std::cell::Cell;
 
 /// A DukUI API version: its major and minor numbers, ordered by major and
 /// then minor. It is written `major.minor`, as `1.2`.
@@ -119,19 +117,20 @@ macro_rules! switches {
 // No change is gated yet; the first row comes with the first gated change.
 switches! {}
 
-#[cfg(any(test, feature = "testing"))]
 thread_local! {
-    /// The version a test runs as on this thread, when it sets one.
+    /// The version the app runs as on this thread, when a test or the
+    /// inspector sets one.
     pub(crate) static BUILT_AGAINST: Cell<Option<Version>> = const { Cell::new(None) };
 }
 
 /// The DukUI version the running app was built against.
 fn built_against() -> Version {
-    #[cfg(any(test, feature = "testing"))]
-    if let Some(version) = BUILT_AGAINST.with(Cell::get) {
-        return version;
-    }
-    DUKUI
+    BUILT_AGAINST.get().unwrap_or(DUKUI)
+}
+
+/// Runs the app as if it were built against `version`, or as it was.
+pub(crate) fn run_as(version: Option<Version>) {
+    BUILT_AGAINST.set(version);
 }
 
 /// Whether `switch`'s behavior applies to the running app: it was built

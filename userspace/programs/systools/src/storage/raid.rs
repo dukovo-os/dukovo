@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `storage raid`: the RAID controllers of the machine, their volumes,
-//! the disks behind them and their batteries, and `storage raid events`,
-//! what each controller has logged lately (ADR 0664).
+//! the disks behind them and their batteries, `storage raid events`, what
+//! each controller has logged lately (ADR 0664), and the verbs that change a
+//! controller ([`change`]) and test its disks ([`disktest`], ADR 0670).
+//! `storage raid levels` says which volumes a set of disks can make
+//! ([`offers`]).
 //!
-//! Anyone may run it. It reads `/kernel/raid` (the files are in
+//! Anyone may look. It reads `/kernel/raid` (the files are in
 //! radix-sysfs(5), and [`crate::raid`] parses them), which the driver
 //! keeps from the controller's last answers, so that it never waits on
 //! the controller. The text follows the web console's Storage page: the
@@ -15,15 +18,25 @@
 //! has run. A machine without a controller is told so, and the exit
 //! status is 0. `--json` gives the same as admind's `storage.raid` route.
 //!
-//! When a state looks wrong, read the file the line comes from: `cat
-//! /kernel/raid/0/volumes`.
+//! Only root may change a controller, as `control` is root's. When a state
+//! looks wrong, read the file the line comes from: `cat
+//! /kernel/raid/0/volumes`. When a change is refused, `storage raid events`
+//! says what the controller logged.
 
+mod change;
+mod disktest;
+mod offers;
+#[cfg(test)]
+mod tests;
+
+use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use super::show::lined;
-use crate::json;
-use crate::raid::{self, Battery, Controller, Disk, Event, Volume};
-use crate::util::{self, Fail};
+use crate::raid::change::To;
+use crate::raid::control::{Channel, ControlFile};
+use crate::raid::{self, Battery, Controller, Disk, Event, Patrol, Volume};
+use crate::util::{self, Fail, fail, usage};
 
 /// The line for a machine that has no controller.
 const NONE_FOUND: &str = "No RAID controller was found.";
@@ -128,6 +141,9 @@ fn volume_text(volume: &Volume, disks: &[Disk]) -> String {
     for line in volume_tasks(volume, disks) {
         text.push_str(&format!("    {line}\n"));
     }
+    if volume.consistent == Some(false) && volume.level.as_deref() != Some("raid0") {
+        text.push_str("    Its copies or parity have not all been written yet.\n");
+    }
     if volume.write.as_deref() == Some("through") && volume.default_write.as_deref() == Some("back")
     {
         text.push_str("    Writes go straight to disk until the battery charges.\n");
@@ -196,6 +212,15 @@ fn disk_notes(disk: &Disk) -> String {
     }
     if disk.media_errors.is_some_and(|count| count > 0) {
         notes.push("has medium errors");
+    }
+    if disk.foreign == Some(true) {
+        notes.push("holds another controller's setup");
+    }
+    if disk.spun_down == Some(true) {
+        notes.push("spun down");
+    }
+    if disk.blink == Some(true) {
+        notes.push("blinking");
     }
     notes.join(", ")
 }
@@ -285,6 +310,13 @@ fn controller_text(controller: &Controller) -> String {
     parts.extend(info.temperature.map(|degrees| format!("{degrees} °C")));
     let mut text = format!("Controller {}: {}\n", controller.n, parts.join(", "));
     text.push_str(&format!("  {}\n", controller_state(controller)));
+    if let Some(count) = info.foreign.filter(|&count| count > 0) {
+        let setups = if count == 1 { "setup" } else { "setups" };
+        text.push_str(&format!(
+            "  Its disks hold {count} {setups} of another controller: see `storage raid \
+             foreign`.\n"
+        ));
+    }
     if !controller.volumes.is_empty() {
         text.push_str("\nVolumes\n");
         for volume in &controller.volumes {
@@ -342,28 +374,243 @@ fn events_text(controllers: &[Controller]) -> String {
     out
 }
 
-/// `storage raid [--json]`.
-pub fn run(json: bool) -> Result<i32, Fail> {
-    show(Path::new(raid::ROOT), json)
-}
-
-/// `storage raid events`.
-pub fn run_events() -> Result<i32, Fail> {
-    print!("{}", events_text(&raid::read(Path::new(raid::ROOT))));
-    Ok(0)
-}
-
-fn show(root: &Path, as_json: bool) -> Result<i32, Fail> {
-    if as_json {
-        json::print(&raid::report(root))?;
-    } else {
-        print!("{}", text(&raid::read(root)));
+/// What `storage raid foreign` says of the setups on `controller`'s disks.
+fn list_foreign(controller: &Controller) -> String {
+    if controller.foreign.is_empty() {
+        return "No disk holds a setup of another controller.\n".to_string();
     }
-    Ok(0)
+    let mut text = String::new();
+    for setup in &controller.foreign {
+        let mut parts = Vec::new();
+        parts.extend(setup.name.clone().filter(|name| !name.is_empty()));
+        let level = Volume { level: setup.level.clone(), ..Volume::default() };
+        parts.push(level.level_words());
+        parts.extend(setup.size.map(|size| util::human(size, false)));
+        if let Some(members) = setup.members {
+            parts.push(format!("{members} disks"));
+        }
+        if let Some(missing) = setup.missing.filter(|&missing| missing > 0) {
+            parts.push(format!("{missing} missing"));
+        }
+        let here: Vec<String> = controller
+            .disks
+            .iter()
+            .filter(|disk| setup.disks.contains(&disk.id))
+            .map(place)
+            .collect();
+        text.push_str(&format!("Setup {}: {}", setup.config, parts.join(", ")));
+        if !here.is_empty() {
+            text.push_str(&format!("; here: {}", here.join(", ")));
+        }
+        if let Some(after) = &setup.after {
+            text.push_str(&format!("; once imported: {after}"));
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// A time between patrol reads, roughly.
+fn span_words(seconds: u64) -> String {
+    match seconds {
+        0..=119 => format!("{seconds} s"),
+        120..=7199 => format!("{} min", seconds / 60),
+        7200..=172_799 => format!("{} h", seconds / 3600),
+        _ => format!("{} days", seconds / 86_400),
+    }
+}
+
+/// What `patrol`'s `mode` word means.
+fn mode_words(mode: &str) -> &str {
+    match mode {
+        "auto" => "automatic",
+        "manual" => "only when asked",
+        "off" => "off",
+        other => other,
+    }
+}
+
+fn patrol_text(patrol: Option<&Patrol>) -> String {
+    let Some(patrol) = patrol else { return "Patrol reads: the kernel does not say\n".into() };
+    let mode = patrol.mode.as_deref().map_or("not known", mode_words);
+    let mut text = format!("Patrol reads: {mode}");
+    if patrol.continuous {
+        text.push_str(", one after another");
+    } else if let Some(every) = patrol.every {
+        text.push_str(&format!(", every {}", span_words(every)));
+    }
+    text.push('\n');
+    if let Some(state) = &patrol.state {
+        let runs = patrol.runs.map_or_else(String::new, |runs| format!(", {runs} run so far"));
+        text.push_str(&format!("  State: {state}{runs}\n"));
+    }
+    if let Some(next) = patrol.next_in {
+        text.push_str(&format!("  Next: in {}\n", span_words(next)));
+    }
+    text
+}
+
+/// The options of `storage raid` still to be taken by the verb: each name
+/// with its value, which is empty for one that takes none.
+pub(super) struct Options(Vec<(&'static str, String)>);
+
+impl Options {
+    pub(super) fn new(given: Vec<(&'static str, String)>) -> Options {
+        Options(given)
+    }
+
+    fn take(&mut self, name: &str) -> Option<String> {
+        let at = self.0.iter().position(|(given, _)| *given == name)?;
+        Some(self.0.remove(at).1)
+    }
+
+    fn flag(&mut self, name: &str) -> bool {
+        self.take(name).is_some()
+    }
+
+    /// Refuses an option no one took.
+    fn finish(&mut self) -> Result<(), Fail> {
+        match self.0.iter().find(|(name, _)| *name != "c") {
+            Some((name, _)) => Err(usage(format!("--{name} does not go with this command"))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A run of `storage raid`: where the controllers are, how they are asked,
+/// where a confirmation is typed and where the answer goes.
+struct Raid<'a> {
+    root: &'a Path,
+    control: &'a dyn Fn(u32) -> Box<dyn Channel>,
+    input: &'a mut dyn BufRead,
+    out: &'a mut dyn Write,
+    json: bool,
+    options: Options,
+}
+
+impl Raid<'_> {
+    /// The controller `-c` names, or the one `bay` (`raid1:bay4`) names, or
+    /// the only one there is.
+    fn controller(&mut self, bay: Option<&str>) -> Result<Controller, Fail> {
+        let said = match self.options.0.iter().find(|(name, _)| *name == "c") {
+            Some((_, n)) => {
+                Some(n.parse::<u32>().map_err(|_| usage(format!("-c is a number, not {n}")))?)
+            }
+            None => None,
+        };
+        let named =
+            bay.and_then(|bay| bay.strip_prefix("raid")?.split_once(':')?.0.parse::<u32>().ok());
+        if let (Some(said), Some(named)) = (said, named)
+            && said != named
+        {
+            return Err(usage(format!("-c {said} is not the controller of {}", bay.unwrap_or(""))));
+        }
+        let mut controllers = raid::read(self.root);
+        if controllers.is_empty() {
+            return Err(fail(NONE_FOUND.to_string()));
+        }
+        match said.or(named) {
+            Some(n) => controllers
+                .into_iter()
+                .find(|controller| controller.n == n)
+                .ok_or_else(|| fail(format!("there is no controller {n}"))),
+            None if controllers.len() == 1 => Ok(controllers.remove(0)),
+            None => Err(usage(format!(
+                "there are {} controllers: say which with -c, as -c {}",
+                controllers.len(),
+                controllers[0].n
+            ))),
+        }
+    }
+
+    /// `storage raid` and `storage raid events`, of one controller with
+    /// `-c`.
+    fn look(&mut self, events: bool) -> Result<(), Fail> {
+        let one = self.options.0.iter().any(|(name, _)| *name == "c");
+        let controllers = if one { vec![self.controller(None)?] } else { raid::read(self.root) };
+        self.options.finish()?;
+        if events {
+            write!(self.out, "{}", events_text(&controllers))?;
+        } else if self.json {
+            self.print(&raid::Report { controllers })?;
+        } else {
+            write!(self.out, "{}", text(&controllers))?;
+        }
+        Ok(())
+    }
+
+    /// Runs the verb `words` name, and gives the exit status.
+    fn dispatch(&mut self, words: &[&str]) -> Result<i32, Fail> {
+        let answers = matches!(
+            words,
+            [] | ["create" | "patrol" | "foreign" | "levels" | "test"]
+                | ["without-raid" | "test", _]
+                | ["foreign", "import"]
+        );
+        if self.json && !answers {
+            return Err(usage("--json does not go with this command".into()));
+        }
+        match words {
+            [] => self.look(false)?,
+            ["events"] => self.look(true)?,
+            ["blink", targets @ ..] if !targets.is_empty() => self.blink(targets)?,
+            ["create"] => self.create()?,
+            ["delete", volume] => self.delete(volume)?,
+            ["rename", volume, name] => self.rename(volume, name)?,
+            ["cache", volume] => self.cache(volume)?,
+            ["spare", bay] => self.spare(bay)?,
+            ["unspare", bay] => self.unspare(bay)?,
+            ["offline", bay] => self.state(bay, To::Offline)?,
+            ["online", bay] => self.state(bay, To::Online)?,
+            ["rebuild", bay] => self.state(bay, To::Rebuild)?,
+            ["without-raid", bay] => self.state(bay, To::Jbod)?,
+            ["with-raid", bay] => self.state(bay, To::Ready)?,
+            ["remove", bay] => self.remove(bay)?,
+            ["patrol"] => self.patrol()?,
+            ["patrol", "start"] => self.patrol_run(true)?,
+            ["patrol", "stop"] => self.patrol_run(false)?,
+            ["patrol", "schedule", mode] => self.patrol_schedule(mode)?,
+            ["foreign"] => self.foreign()?,
+            ["foreign", "import"] => self.foreign_import()?,
+            ["foreign", "clear"] => self.foreign_clear()?,
+            ["levels"] => self.levels()?,
+            ["test"] => self.test_list()?,
+            ["test", bay] => self.test_show(bay)?,
+            ["test", bay, kind] => return self.test(bay, kind),
+            _ => {
+                return Err(usage(format!(
+                    "no such command: raid {}; `storage --help` lists them",
+                    words.join(" ")
+                )));
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// `storage raid ...`: `words` after `raid`.
+pub(super) fn main(
+    words: &[&str],
+    json: bool,
+    options: Vec<(&'static str, String)>,
+) -> Result<i32, Fail> {
+    let root = Path::new(raid::ROOT);
+    let control = |n| -> Box<dyn Channel> { Box::new(ControlFile::of(root, n)) };
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout();
+    let mut raid = Raid {
+        root,
+        control: &control,
+        input: &mut input,
+        out: &mut out,
+        json,
+        options: Options::new(options),
+    };
+    raid.dispatch(words)
 }
 
 #[cfg(test)]
-mod tests {
+mod text_tests {
     use super::*;
     use crate::raid::fixture::{self, Tree};
 
@@ -500,8 +747,6 @@ mod tests {
         let tree = Tree::new();
         assert_eq!(text(&read(&tree)), "No RAID controller was found.\n");
         assert_eq!(events_text(&read(&tree)), "No RAID controller was found.\n");
-        assert_eq!(show(tree.path(), false).unwrap(), 0);
-        assert_eq!(show(tree.path(), true).unwrap(), 0);
     }
 
     #[test]

@@ -353,12 +353,12 @@ fn changes_held_for_a_hidden_window_are_told_apart_by_what_their_chains_declared
         trace,
         [
             "changed [1] by Client(\"Terminal\")".to_owned(),
-            "changed [2] by Client(\"Terminal\")".to_owned(),
-            "changed [3, 4] by Person".to_owned(),
             "sent 1 from Client(\"Terminal\")".to_owned(),
+            "changed [2] by Client(\"Terminal\")".to_owned(),
+            undeclared,
+            "changed [3, 4] by Person".to_owned(),
             "sent 3 from Person".to_owned(),
             "sent 4 from Person".to_owned(),
-            undeclared,
         ]
     );
 }
@@ -379,6 +379,8 @@ fn a_held_change_meets_the_marks_every_chain_it_tells_of_met() {
     take_trace();
     runtime.set_hidden(root, false);
     runtime.run_until_idle();
-    // The first refusal ends the chain, and with it the second sending.
-    assert_eq!(take_trace(), ["changed [1, 2] by App".to_owned(), refused()]);
+    // The first refusal ends the chain, and with it the second sending,
+    // which gets no answer.
+    let unanswered = format!("refused: {:?}", crate::text::no_answer());
+    assert_eq!(take_trace(), ["changed [1, 2] by App".to_owned(), refused(), unanswered]);
 }

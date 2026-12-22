@@ -138,7 +138,8 @@ impl WindowHost {
         app: &mut Common<P>,
         key: &PlatformKey,
     ) -> bool {
-        if !key.pressed || key.key != Key::Named(Named::Escape) || !self.typing.composing {
+        let shown = || self.tree.focused_text_input().is_some_and(|(state, _)| state.composing);
+        if !key.pressed || key.key != Key::Named(Named::Escape) || !shown() {
             return false;
         }
         self.end_composition(app);

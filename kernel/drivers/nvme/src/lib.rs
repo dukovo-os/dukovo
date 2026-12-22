@@ -110,6 +110,9 @@ const ADMIN_PAGES: usize = 3;
 /// How long an admin command may take, and how often the driver looks.
 const ADMIN_US: u32 = 10_000_000;
 const ADMIN_POLL_US: u32 = 10;
+/// How many looks for an admin command's answer go by before the driver
+/// looks whether the controller is still there: ten milliseconds' worth.
+const GONE_LOOKS: u32 = 1000;
 /// How often the driver looks while the controller is enabled or
 /// disabled.
 const READY_POLL_US: u32 = 1_000;
@@ -247,6 +250,9 @@ pub struct Nvme {
     granted: u16,
     /// The shadow doorbells it was given, if it takes them.
     shadow: Option<&'static Shadow>,
+    /// It is no longer there, or no longer ours: its registers may be
+    /// another controller's by now, and are not touched ([`Nvme::forget`]).
+    forgotten: bool,
 }
 
 impl fmt::Debug for Nvme {
@@ -258,10 +264,13 @@ impl fmt::Debug for Nvme {
     }
 }
 
-/// Only a controller whose setup failed is dropped: it is disabled, so
-/// that it stops using the memory it was given.
+/// A controller whose setup failed is disabled, so that it stops using the
+/// memory it was given. One let go or gone was forgotten before.
 impl Drop for Nvme {
     fn drop(&mut self) {
+        if self.forgotten {
+            return;
+        }
         let config = self.regs.read32(reg::CC);
         self.regs.write32(reg::CC, config & !reg::CC_EN);
     }
@@ -305,6 +314,7 @@ impl Nvme {
             deallocate_blocks: u32::MAX,
             granted: 0,
             shadow: None,
+            forgotten: false,
         };
         nvme.enable(delay)?;
         let buffer = nvme.admin.phys() + BUFFER as u64;
@@ -410,13 +420,45 @@ impl Nvme {
     /// Whether it says it failed, or is gone: its registers read all ones
     /// once a device has left the bus.
     pub fn failed(&self) -> bool {
+        if self.forgotten {
+            return true;
+        }
         let status = self.regs.read32(reg::CSTS);
         status == u32::MAX || status & reg::CSTS_CFS != 0
+    }
+
+    /// Lets the controller go, so that it can be taken out: it shuts down
+    /// as before a loss of power ([`Nvme::shutdown`]), and is disabled, so
+    /// that it uses no memory of the machine's any more. Returns whether it
+    /// finished in time. It is forgotten then ([`Nvme::forget`]).
+    pub fn let_go(&mut self, delay: &mut dyn FnMut(u32)) -> bool {
+        let finished = self.shutdown(delay);
+        if !self.failed() {
+            let config = self.regs.read32(reg::CC);
+            self.regs.write32(reg::CC, config & !(reg::CC_EN | reg::CC_SHN));
+            let regs = self.regs.clone();
+            wait_for(delay, self.ready_us(), READY_POLL_US, || {
+                let status = regs.read32(reg::CSTS);
+                status == u32::MAX || status & reg::CSTS_RDY == 0
+            });
+        }
+        self.forget();
+        finished
+    }
+
+    /// The controller is gone, or was let go: its registers are never
+    /// touched again, since a card put in its place answers there, and
+    /// every command fails. Its lanes are to be killed ([`Lane::kill`]).
+    pub fn forget(&mut self) {
+        self.forgotten = true;
     }
 
     /// Disables the controller, gives it its admin queues and enables it
     /// again: it forgets every I/O queue and what was in them.
     fn enable(&mut self, delay: &mut dyn FnMut(u32)) -> Result<(), Error> {
+        if self.forgotten {
+            return Err(Error::Dead);
+        }
         let limit = self.ready_us();
         let regs = self.regs.clone();
         let config = regs.read32(reg::CC);
@@ -459,6 +501,9 @@ impl Nvme {
 
     /// Sends an admin command and waits for its answer: its result.
     fn command(&mut self, mut command: Command, delay: &mut dyn FnMut(u32)) -> Result<u32, Error> {
+        if self.forgotten {
+            return Err(Error::Dead);
+        }
         let (sq, cq) = self.doorbells(0).ok_or(Error::Registers)?;
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
@@ -468,7 +513,13 @@ impl Nvme {
         device_barrier();
         sq.write32(0, u32::from(self.tail));
         let mut answer = None;
+        let (mut looks, mut gone) = (0u32, false);
         let answered = wait_for(delay, ADMIN_US, ADMIN_POLL_US, || {
+            // One that was taken out never answers.
+            looks = looks.wrapping_add(1);
+            if looks.is_multiple_of(GONE_LOOKS) && self.failed() {
+                gone = true;
+            }
             // Older answers, to commands given up on, are read past.
             while answer.is_none() {
                 let at = ACQ + usize::from(self.head) * COMPLETION_SIZE;
@@ -488,12 +539,12 @@ impl Nvme {
                     answer = Some(entry);
                 }
             }
-            answer.is_some()
+            answer.is_some() || gone
         });
         match answer {
             Some(entry) if entry.status.worked() => Ok(entry.result),
             Some(entry) => Err(Error::Command(entry.status)),
-            None if !answered && self.failed() => Err(Error::Failed),
+            None if gone || !answered && self.failed() => Err(Error::Failed),
             None => Err(Error::NoAnswer),
         }
     }
@@ -659,12 +710,29 @@ impl Nvme {
         Ok(())
     }
 
+    /// Asks the controller, restarted, what it is, and says whether it is
+    /// the one it was: its model and serial number are the same. A card may
+    /// have been changed for another while its link was down.
+    pub fn is_the_same(&mut self, delay: &mut dyn FnMut(u32)) -> bool {
+        let buffer = self.admin.phys() + BUFFER as u64;
+        if self.command(Command::identify(cns::CONTROLLER, 0, buffer), delay).is_err() {
+            return false;
+        }
+        let mut data = [0u8; identify::HEAD];
+        self.admin.read(BUFFER, &mut data);
+        let now = identify::controller(&data);
+        (now.model, now.serial) == (self.identity.model, self.identity.serial)
+    }
+
     /// Tells the controller the machine is about to lose power, and waits
     /// for it to finish (a normal shutdown): it writes out its cache and
     /// what it keeps of itself. Returns whether it finished in the time it
     /// says it takes, at least 5 and at most 60 seconds. It takes no
     /// commands afterwards.
     pub fn shutdown(&mut self, delay: &mut dyn FnMut(u32)) -> bool {
+        if self.forgotten {
+            return true;
+        }
         let regs = self.regs.clone();
         let config = regs.read32(reg::CC);
         regs.write32(reg::CC, (config & !reg::CC_SHN) | reg::CC_SHUTDOWN);

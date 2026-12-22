@@ -148,12 +148,49 @@ impl Kinetic {
         Some(here)
     }
 
-    /// The content moved `by` under the fingers, as when the render thread
-    /// stopped a coast elsewhere than this reckoned: they go on from there.
+    /// The content moved `by` under the fingers or the motion that runs, as
+    /// when the render thread stopped a coast elsewhere than this reckoned:
+    /// they go on from there.
     pub(crate) fn shift(&mut self, by: f64) {
         if let Some(finger) = &mut self.finger {
             *finger += by;
         }
+        self.motion = self.motion.map(|motion| motion.shifted(by));
+    }
+
+    /// The content scrolls to `limit` at most now, as when its rows proved
+    /// shorter than they were taken for. A motion that would rest past an
+    /// end goes on from where it is at `time` and rests at that end, and
+    /// one that is past it already springs back. Gives the motion it goes
+    /// on by, if it is another.
+    pub(crate) fn hold(&mut self, limit: f64, time: u64) -> Option<Released> {
+        let running = self.motion?;
+        let limit = limit.max(0.0);
+        let target = running.target().clamp(0.0, limit);
+        if (running.target() - target).abs() <= SETTLE {
+            return None;
+        }
+        let from = running.sample(time).value;
+        let motion = if (0.0..=limit).contains(&from) {
+            running.motion()
+        } else {
+            Motion::spring(SPRING_RESPONSE, SPRING_DAMPING)
+        };
+        let mut held = running.retarget(time, motion, target);
+        let velocity = held.sample(time).velocity;
+        held.start_at(time);
+        self.motion = Some(held);
+        Some(Released { motion, from, target, velocity })
+    }
+
+    /// The motion that runs, whatever its place and speed.
+    pub(crate) fn motion(&self) -> Option<Motion> {
+        self.motion.map(|motion| motion.motion())
+    }
+
+    /// Where the motion that runs comes to rest.
+    pub(crate) fn target(&self) -> Option<f64> {
+        self.motion.map(|motion| motion.target())
     }
 
     /// The motion came to rest: the render thread said so.

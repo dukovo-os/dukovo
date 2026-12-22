@@ -1184,6 +1184,10 @@ enum TypeCommand {
     Type(char),
     Untype(char),
     Set(String),
+    /// Looks something up in a task, whose result, `Looked`, records
+    /// nothing.
+    Look,
+    Looked,
 }
 
 impl Commands for TypeCommand {
@@ -1192,6 +1196,8 @@ impl Commands for TypeCommand {
             TypeCommand::Type(_) => "type.type",
             TypeCommand::Untype(_) => "type.untype",
             TypeCommand::Set(_) => "type.set",
+            TypeCommand::Look => "type.look",
+            TypeCommand::Looked => "type.looked",
         }
     }
 
@@ -1223,6 +1229,10 @@ impl Component for Typist {
                 let before = std::mem::replace(&mut self.text, text);
                 cx.undo(TypeCommand::Set(before));
             }
+            TypeCommand::Look => {
+                cx.spawn(async {}, |()| TypeCommand::Looked);
+            }
+            TypeCommand::Looked => {}
         }
     }
 }
@@ -1307,4 +1317,467 @@ fn another_controls_text_edit_is_a_step_of_its_own_though_the_core_runs_it_on() 
     assert_eq!(runtime.history_len(), 2);
     send(&mut runtime, TypeCommand::Type('c'), 2, false);
     assert_eq!(runtime.history_len(), 2);
+}
+
+#[test]
+fn work_that_records_nothing_ends_no_run_of_typing() {
+    let (mut runtime, send) = text_runs();
+    send(&mut runtime, TypeCommand::Type('a'), 1, true);
+    send(&mut runtime, TypeCommand::Look, 2, true);
+    send(&mut runtime, TypeCommand::Type('b'), 1, false);
+    runtime.settle();
+    assert_eq!(runtime.history_len(), 1);
+    take_trace();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Untype('b')", "Untype('a')"]);
+}
+
+/// A holder that shows its leaf or not, and names it while it is hidden.
+struct Folding {
+    leaf: Part<Leaf>,
+    shown: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum FoldCommand {
+    Show(bool),
+    Name(&'static str),
+}
+
+impl Commands for FoldCommand {
+    fn id(&self) -> &'static str {
+        "fold.any"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl Component for Folding {
+    type Command = FoldCommand;
+
+    fn view(&self) -> Element<FoldCommand> {
+        boxed("fold", self.shown.then(|| part!(self.leaf).into_element()).into_iter().collect())
+    }
+
+    fn run(&mut self, command: FoldCommand, _cx: &mut Cx<Folding>) {
+        match command {
+            FoldCommand::Show(shown) => self.shown = shown,
+            FoldCommand::Name(name) => self.leaf.name = name,
+        }
+    }
+}
+
+#[test]
+fn a_part_shown_again_shows_what_its_holder_set_while_it_was_hidden() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(Folding { leaf: Part::new(Leaf { name: "old" }), shown: true });
+    runtime.run_until_idle();
+    take_trace();
+    for command in [FoldCommand::Show(false), FoldCommand::Name("new"), FoldCommand::Show(true)] {
+        runtime.send(Address::Instance(window), Box::new(command), Origin::Person);
+        runtime.run_until_idle();
+    }
+    let trace = take_trace();
+    assert!(trace.iter().any(|line| line == "view new"), "{trace:?}");
+}
+
+/// A model that makes a model and follows it.
+#[derive(Default)]
+struct Shelf {
+    draft: Option<Shared<Library>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ShelfCommand {
+    Make,
+    Heard,
+}
+
+impl Commands for ShelfCommand {
+    fn id(&self) -> &'static str {
+        "shelf.any"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl ModelCommands for ShelfCommand {
+    type Model = Shelf;
+}
+
+impl Model for Shelf {
+    type Command = ShelfCommand;
+
+    fn run(&mut self, command: ShelfCommand, _: &mut ModelCx<Shelf>) {
+        trace(format!("shelf {command:?}"));
+        if command == ShelfCommand::Make {
+            self.draft = Some(Shared::new(Library::default()));
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<ShelfCommand> {
+        match &self.draft {
+            Some(draft) => Subscriptions::none().add(changes(draft, ShelfCommand::Heard)),
+            None => Subscriptions::none(),
+        }
+    }
+}
+
+#[test]
+fn a_model_hears_the_model_it_made_and_follows() {
+    let mut runtime = App::new("org.dukovo.test").model(Shelf::default()).start(
+        Box::new(|| NOW.parse().unwrap()),
+        crate::rng::Rng::seeded(1),
+        crate::app::Folders::nowhere(),
+    );
+    let shelf: Shared<Shelf> = Shared::of_app();
+    runtime.send(Address::Model(shelf.id()), Box::new(ShelfCommand::Make), Origin::Person);
+    runtime.run_until_idle();
+    let draft = shelf.get().draft.as_ref().expect("made").id();
+    runtime.send(
+        Address::Model(draft),
+        Box::new(NoteCommand::Add(1, "Draft".into())),
+        Origin::Person,
+    );
+    runtime.run_until_idle();
+    let trace = take_trace();
+    assert!(trace.iter().any(|line| line == "shelf Heard"), "{trace:?}");
+}
+
+/// Notes whose title command is gone once the note is.
+struct Titles {
+    notes: BTreeMap<u64, String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum TitleCommand {
+    Create(u64),
+    Remove(u64),
+    Restore(u64, String),
+    Title(u64, String),
+}
+
+impl Commands for TitleCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            TitleCommand::Create(_) => "title.create",
+            TitleCommand::Remove(_) => "title.remove",
+            TitleCommand::Restore(..) => "title.restore",
+            TitleCommand::Title(..) => "title.title",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl Component for Titles {
+    type Command = TitleCommand;
+
+    fn view(&self) -> Element<TitleCommand> {
+        Element::empty()
+    }
+
+    fn run(&mut self, command: TitleCommand, cx: &mut Cx<Titles>) {
+        match command {
+            TitleCommand::Create(id) => {
+                self.notes.insert(id, String::new());
+                cx.undo(TitleCommand::Remove(id));
+                cx.run_next(TitleCommand::Title(id, "Untitled".into()));
+            }
+            TitleCommand::Remove(id) => {
+                if let Some(title) = self.notes.remove(&id) {
+                    cx.undo(TitleCommand::Restore(id, title));
+                }
+            }
+            TitleCommand::Restore(id, title) => {
+                self.notes.insert(id, title);
+                cx.undo(TitleCommand::Remove(id));
+            }
+            TitleCommand::Title(id, title) => {
+                if let Some(kept) = self.notes.get_mut(&id) {
+                    let before = std::mem::replace(kept, title);
+                    cx.undo(TitleCommand::Title(id, before));
+                }
+            }
+        }
+    }
+
+    fn command_state(&self, command: &TitleCommand) -> CommandState {
+        match command {
+            TitleCommand::Title(id, _) if !self.notes.contains_key(id) => {
+                CommandState::gone(Text::verbatim("That note no longer exists"))
+            }
+            _ => CommandState::available(),
+        }
+    }
+}
+
+#[test]
+fn redo_brings_back_a_step_whose_second_command_needs_its_first() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(Titles { notes: BTreeMap::new() });
+    runtime.send(Address::Instance(window), Box::new(TitleCommand::Create(1)), Origin::Person);
+    runtime.run_until_idle();
+    assert!(matches!(runtime.undo(Some(window)), Undone::Ran));
+    runtime.run_until_idle();
+    assert!(matches!(runtime.redo(Some(window)), Undone::Ran), "the redo is dropped as gone");
+}
+
+/// Records inverses that do as they are told.
+#[derive(Default)]
+struct Steps {
+    library: Option<Shared<Library>>,
+    gone: Vec<u32>,
+    busy: Vec<u32>,
+    failing: Vec<u32>,
+    /// Those that run `Break` after them.
+    breaking: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum StepCommand {
+    /// Records `Back` for 1, 2 and 3.
+    Forth,
+    Back(u32),
+    /// Fails.
+    Break,
+    /// Lets every `Back` run from now on.
+    Mend,
+    Say(&'static str),
+    /// Hears the library's change, and records its undo.
+    Heard,
+}
+
+impl Commands for StepCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            StepCommand::Forth => "step.forth",
+            StepCommand::Back(_) => "step.back",
+            StepCommand::Break => "step.break",
+            StepCommand::Mend => "step.mend",
+            StepCommand::Say(_) => "step.say",
+            StepCommand::Heard => "step.heard",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl Component for Steps {
+    type Command = StepCommand;
+
+    fn view(&self) -> Element<StepCommand> {
+        Element::empty()
+    }
+
+    fn run(&mut self, command: StepCommand, cx: &mut Cx<Steps>) {
+        trace(format!("{command:?}"));
+        match command {
+            StepCommand::Forth => (1..=3).for_each(|step| cx.undo(StepCommand::Back(step))),
+            StepCommand::Back(step) if self.failing.contains(&step) => {
+                cx.fail(Text::verbatim("It broke"));
+            }
+            StepCommand::Back(step) => {
+                cx.undo(StepCommand::Forth);
+                if self.breaking.contains(&step) {
+                    cx.run_next(StepCommand::Break);
+                }
+            }
+            StepCommand::Break => cx.fail(Text::verbatim("It broke")),
+            StepCommand::Mend => *self = Steps::default(),
+            StepCommand::Say(words) => cx.announce(Text::verbatim(words)),
+            StepCommand::Heard => cx.undo(StepCommand::Back(9)),
+        }
+    }
+
+    fn command_state(&self, command: &StepCommand) -> CommandState {
+        match command {
+            StepCommand::Back(step) if self.gone.contains(step) => {
+                CommandState::gone(Text::verbatim("It left"))
+            }
+            StepCommand::Back(step) if self.busy.contains(step) => {
+                CommandState::unavailable(Text::verbatim("It is busy"))
+            }
+            _ => CommandState::available(),
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<StepCommand> {
+        match &self.library {
+            Some(library) => Subscriptions::none().add(changes(library, StepCommand::Heard)),
+            None => Subscriptions::none(),
+        }
+    }
+}
+
+/// Runs `Forth` in a window of `steps` and undoes it. Gives what ran, and
+/// how the undo fell short.
+fn undone(steps: Steps) -> (Runtime, crate::ids::InstanceId, Vec<String>, Option<Undone>) {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(steps);
+    runtime.send(Address::Instance(window), Box::new(StepCommand::Forth), Origin::Person);
+    runtime.run_until_idle();
+    take_trace();
+    assert!(matches!(runtime.undo(Some(window)), Undone::Ran));
+    runtime.run_until_idle();
+    let short = runtime.take_fell_short();
+    (runtime, window, take_trace(), short)
+}
+
+#[test]
+fn an_undo_passes_over_an_inverse_that_is_gone_and_says_why() {
+    let (runtime, window, ran, short) = undone(Steps { gone: vec![2], ..Steps::default() });
+    assert_eq!(ran, ["Back(3)", "Back(1)"]);
+    let Some(Undone::Gone { reason, .. }) = short else { panic!("nobody is told") };
+    assert_eq!(reason, Text::verbatim("It left"));
+    assert_eq!(runtime.history_len(), 0);
+    assert_eq!(runtime.steps(Some(window), true).len(), 1, "what ran can be redone");
+}
+
+#[test]
+fn an_undo_that_meets_an_inverse_it_cannot_run_yet_keeps_the_rest_for_the_next() {
+    let (mut runtime, window, ran, short) = undone(Steps { busy: vec![2], ..Steps::default() });
+    assert_eq!(ran, ["Back(3)"]);
+    let Some(Undone::Refused(state)) = short else { panic!("nobody is told") };
+    assert_eq!(state.reason(), Some(&Text::verbatim("It is busy")));
+    assert!(!runtime.undo_state(Some(window), false).is_available(), "it is still busy");
+    runtime.send(Address::Instance(window), Box::new(StepCommand::Mend), Origin::Person);
+    runtime.run_until_idle();
+    take_trace();
+    assert!(matches!(runtime.undo(Some(window)), Undone::Ran));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Back(2)", "Back(1)"]);
+    assert!(runtime.take_fell_short().is_none());
+}
+
+#[test]
+fn an_undo_whose_inverse_fails_drops_that_one_and_keeps_the_rest() {
+    let (mut runtime, window, ran, short) = undone(Steps { failing: vec![2], ..Steps::default() });
+    assert_eq!(ran, ["Back(3)", "Back(2)"]);
+    let Some(Undone::Refused(state)) = short else { panic!("nobody is told") };
+    assert_eq!(state.reason(), Some(&Text::verbatim("It broke")));
+    assert!(matches!(runtime.undo(Some(window)), Undone::Ran));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Back(1)"]);
+    assert_eq!(runtime.history_len(), 0);
+}
+
+#[test]
+fn what_an_inverse_runs_next_may_fail_and_the_inverses_kept_stay() {
+    let steps = Steps { breaking: vec![3], busy: vec![2], ..Steps::default() };
+    let (mut runtime, window, ran, short) = undone(steps);
+    assert_eq!(ran, ["Back(3)", "Break"]);
+    let Some(Undone::Refused(state)) = short else { panic!("nobody is told") };
+    assert_eq!(state.reason(), Some(&Text::verbatim("It is busy")));
+    runtime.send(Address::Instance(window), Box::new(StepCommand::Mend), Origin::Person);
+    runtime.run_until_idle();
+    take_trace();
+    assert!(matches!(runtime.undo(Some(window)), Undone::Ran));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Back(2)", "Back(1)"]);
+}
+
+#[test]
+fn an_undo_whose_inverses_all_ran_is_whole_though_what_one_runs_next_fails() {
+    let (runtime, window, ran, short) = undone(Steps { breaking: vec![2], ..Steps::default() });
+    assert_eq!(ran, ["Back(3)", "Back(2)", "Back(1)", "Break"]);
+    assert!(short.is_none(), "{:?}", short.map(|_| "the person is told it fell short"));
+    assert_eq!(runtime.steps(Some(window), true).len(), 1, "it can be redone");
+}
+
+#[test]
+fn a_window_s_history_gives_up_its_oldest_steps() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(Steps::default());
+    let other = runtime.open_root(Steps::default());
+    runtime.send(Address::Instance(other), Box::new(StepCommand::Forth), Origin::Person);
+    for _ in 0..super::MOST_STEPS + 5 {
+        runtime.send(Address::Instance(window), Box::new(StepCommand::Forth), Origin::Person);
+    }
+    runtime.run_until_idle();
+    assert_eq!(runtime.steps(Some(window), false).len(), super::MOST_STEPS);
+    assert_eq!(runtime.steps(Some(other), false).len(), 1, "another window's stay");
+}
+
+#[test]
+fn a_hidden_window_says_only_the_last_of_what_it_announced() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(Steps::default());
+    runtime.set_hidden(window, true);
+    for words in ["one", "two", "three"] {
+        let say = Box::new(StepCommand::Say(words));
+        runtime.send(Address::Instance(window), say, Origin::Person);
+        runtime.run_until_idle();
+    }
+    assert!(runtime.take_announcements(window).is_empty());
+    runtime.set_hidden(window, false);
+    runtime.run_until_idle();
+    assert_eq!(runtime.take_announcements(window), [Text::verbatim("three")]);
+}
+
+#[test]
+fn what_a_held_change_records_joins_the_step_that_changed_the_model() {
+    let (mut runtime, library) = notes_app();
+    let steps = Steps { library: Some(library.clone()), ..Steps::default() };
+    let window = runtime.open_root(steps);
+    runtime.run_until_idle();
+    runtime.set_hidden(window, true);
+    let add = |id| Box::new(NoteCommand::Add(id, "x".into()));
+    runtime.send(to_model(&library), add(1), Origin::Person);
+    runtime.run_until_idle();
+    // The held change runs before the command that reaches the window, and
+    // that command's own step is apart from it.
+    runtime.send(Address::Instance(window), Box::new(StepCommand::Forth), Origin::Person);
+    runtime.run_until_idle();
+    assert_eq!(runtime.history_len(), 2);
+    take_trace();
+    for ran in
+        [&["Back(3)", "Back(2)", "Back(1)"][..], &["Back(9)", "library note.remove from Person"]]
+    {
+        assert!(matches!(runtime.undo(None), Undone::Ran));
+        runtime.run_until_idle();
+        assert_eq!(take_trace(), ran);
+    }
+}
+
+#[test]
+fn a_command_whose_part_ended_before_it_ran_answers_its_sender() {
+    struct Asker {
+        leaf: Option<Part<Leaf>>,
+    }
+    impl Component for Asker {
+        type Command = WindowCommand;
+        fn view(&self) -> Element<WindowCommand> {
+            boxed("asker", part!(self.leaf).map(IntoElement::into_element).into_iter().collect())
+        }
+        fn run(&mut self, command: WindowCommand, cx: &mut Cx<Asker>) {
+            match command {
+                WindowCommand::Done(done) => trace(format!("done {done:?}")),
+                _ => {
+                    // The part that shows, then one no view ever showed.
+                    let leaves = [self.leaf.take(), Some(Part::new(Leaf { name: "new" }))];
+                    for leaf in leaves.into_iter().flatten() {
+                        cx.send(&leaf, LeafCommand::Poke).then(WindowCommand::Done);
+                    }
+                }
+            }
+        }
+    }
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(Asker { leaf: Some(Part::new(Leaf { name: "leaf" })) });
+    runtime.run_until_idle();
+    take_trace();
+    runtime.send(Address::Instance(window), Box::new(WindowCommand::Later), Origin::Person);
+    runtime.run_until_idle();
+    let unanswered = format!("done Err({:?})", crate::text::no_answer());
+    assert_eq!(take_trace(), [unanswered.clone(), unanswered]);
 }

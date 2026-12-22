@@ -30,7 +30,7 @@ use crate::log;
 use crate::opened::Opened;
 use crate::restore::Restorer;
 use crate::window::{MakeRoot, Window, WindowId as PublicId, WindowSpec};
-use crate::{Commands, FileRef, context};
+use crate::{Commands, FileRef, context, inspector};
 
 /// A window the app made and has yet to open.
 pub(super) struct MadeWindow {
@@ -145,6 +145,11 @@ impl<P: Platform> AppHost<P> {
             && let Some(claim) = claim
         {
             self.bring_forward(window, claim);
+        }
+        if inspector::asked_for()
+            && let Some(first) = self.windows.first()
+        {
+            self.inspect(first.public, false);
         }
         Ok(())
     }

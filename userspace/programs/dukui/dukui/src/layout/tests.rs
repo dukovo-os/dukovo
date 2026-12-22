@@ -58,6 +58,36 @@ fn a_column_stacks_its_children_with_the_related_gap() {
 }
 
 #[test]
+fn an_element_left_out_takes_no_gap() {
+    let column = |between: Option<E>| {
+        shown(&col![probe(50.0, 20.0), between, probe(30.0, 10.0)], 200.0, 100.0)
+    };
+    assert_eq!(place(&column(None), &[2]), rect(0.0, 27.0, 30.0, 10.0), "7 px after the first");
+    let sizeless = column(Some(probe(0.0, 0.0)));
+    assert_eq!(place(&sizeless, &[2]).top(), 34.0, "an element of no size takes its gap");
+
+    let row = row![None::<E>, probe(20.0, 10.0), None::<E>].spacing(4.0);
+    assert_eq!(place(&shown(&row, 200.0, 10.0), &[1]).left(), 0.0);
+
+    let wrapped = |view: &E| place(&shown(view, 200.0, 100.0), &[view_end(view)]);
+    let with = wrap![probe(50.0, 20.0), None::<E>, probe(30.0, 20.0)];
+    let without = wrap![probe(50.0, 20.0), probe(30.0, 20.0)];
+    assert_eq!(wrapped(&with), wrapped(&without));
+}
+
+/// The place of the last child of `view`.
+fn view_end(view: &E) -> usize {
+    view.node.children.len() - 1
+}
+
+#[test]
+fn buttons_of_a_row_share_it_without_the_one_left_out() {
+    let window = shown(&button_row![probe(20.0, 10.0), None::<E>], 200.0, 20.0);
+    let alone = shown(&button_row![probe(20.0, 10.0)], 200.0, 20.0);
+    assert_eq!(place(&window, &[0]), place(&alone, &[0]));
+}
+
+#[test]
 fn a_row_centers_its_children_across_its_height() {
     let window = shown(&row![probe(50.0, 20.0), probe(30.0, 10.0)], 200.0, 40.0);
     assert_eq!(place(&window, &[0]), rect(0.0, 10.0, 50.0, 20.0));

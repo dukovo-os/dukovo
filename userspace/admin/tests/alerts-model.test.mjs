@@ -133,7 +133,7 @@ test('a test gives a row for each channel, and the last result in one line', () 
 
 test('each alert opens the page it is about', () => {
   const at = (key) => pageFor(key)?.path ?? null;
-  for (const key of ['smart:wd-1', 'smart-rising:wd-1', 'fs-full:/users', 'fs-filling:/shared', 'btrfs-missing:data', 'btrfs-behind:data']) assert.equal(at(key), '/storage', key);
+  for (const key of ['smart:wd-1', 'smart-rising:wd-1', 'smart-test:wd-1', 'fs-full:/users', 'fs-filling:/shared', 'btrfs-missing:data', 'btrfs-behind:data', 'raid-volume:0-1', 'raid-controller:0']) assert.equal(at(key), '/storage', key);
   assert.equal(at('backup-failed:off_site'), '/snapshots/backups');
   assert.equal(at('backup-overdue:off_site'), '/snapshots/backups');
   assert.equal(at('service:web'), '/services/web');

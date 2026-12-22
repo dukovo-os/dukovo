@@ -397,10 +397,13 @@ fn today_is_the_local_date_of_the_batch_and_changes_at_local_midnight() {
 fn a_batch_says_when_the_day_changed_and_only_then() {
     forget_batches();
     set_zone_for_test(TimeZone::UTC);
-    assert!(!begin_batch(instant("2026-12-09T23:58:00Z")), "the first batch has no day before it");
-    assert!(!begin_batch(instant("2026-12-09T23:59:00Z")));
-    assert!(begin_batch(instant("2026-12-10T00:00:00Z")));
-    assert!(!begin_batch(instant("2026-12-10T00:01:00Z")));
+    assert!(
+        !begin_batch(instant("2026-12-09T23:58:00Z")).changed(),
+        "the first batch has no day before it"
+    );
+    assert!(!begin_batch(instant("2026-12-09T23:59:00Z")).changed());
+    assert!(begin_batch(instant("2026-12-10T00:00:00Z")).changed());
+    assert!(!begin_batch(instant("2026-12-10T00:01:00Z")).changed());
 }
 
 #[test]
@@ -408,14 +411,14 @@ fn a_batch_says_when_the_zone_or_a_setting_changed() {
     forget_batches();
     set_zone_for_test(TimeZone::UTC);
     let when = instant("2026-12-09T12:00:00Z");
-    assert!(!begin_batch(when));
+    assert!(!begin_batch(when).changed());
     set_zone_for_test(zone("Asia/Tokyo"));
-    assert!(begin_batch(when), "the zone changed and the date with it");
-    assert!(!begin_batch(when));
+    assert!(begin_batch(when).changed(), "the zone changed and the date with it");
+    assert!(!begin_batch(when).changed());
     settings::set_hour_cycle_for_test(HourCycle::H12);
-    assert!(begin_batch(when));
+    assert!(begin_batch(when).changed());
     set_zone_for_test(zone("Asia/Kolkata"));
-    assert!(begin_batch(when), "the zone changed though the date did not");
+    assert!(begin_batch(when).changed(), "the zone changed though the date did not");
 }
 
 #[test]
@@ -426,7 +429,7 @@ fn a_zone_that_moves_the_clock_across_a_day_changes_the_day() {
     begin_batch(when);
     assert_eq!(settings::today(), date(2026, 12, 10));
     set_zone_for_test(zone("America/Denver"));
-    assert!(begin_batch(when));
+    assert!(begin_batch(when).changed());
     assert_eq!(settings::today(), date(2026, 12, 9));
 }
 

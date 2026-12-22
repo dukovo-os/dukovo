@@ -16,18 +16,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::shared::TaskId;
+use super::held::Held;
 use super::{
-    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, TaskEnd, TaskRecord,
-    TaskShared, Work,
+    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, TaskEnd, TaskId,
+    TaskRecord, TaskShared, Work,
 };
 use crate::chain::{Chain, WorkOf};
 use crate::command::AnyCommand;
 use crate::ids::{Address, StepId};
 use crate::key::ElementKey;
 use crate::pool::{self, BlockingKind, JobId};
+use crate::power::Background;
 use crate::stored::store::FileId;
-use crate::{FileError, Origin, Text, log};
+use crate::subscription::stream::{Flowed, unboxed};
+use crate::{DateTime, FileError, Origin, Text, log};
 
 /// A command a task hands its owner, for the runtime to queue.
 pub(crate) struct Delivery {
@@ -38,6 +40,9 @@ pub(crate) struct Delivery {
     pub(crate) priority: Option<Priority>,
     /// The undo step the command records into.
     pub(crate) joins: Option<StepId>,
+    /// The task whose work the command brings, which may be canceled until
+    /// the command runs ([`Tasks::landed`]).
+    pub(crate) task: Option<TaskId>,
 }
 
 /// What the runtime takes from a change to its tasks.
@@ -51,6 +56,8 @@ pub(crate) struct Outcome {
     pub(crate) refreshed: Vec<Address>,
     /// `dukui::outbound`'s questions for the marks a chain met.
     pub(crate) asks: Vec<Ask>,
+    /// What the subscriptions' streams told, oldest first.
+    pub(crate) flowed: Vec<(TaskId, Flowed)>,
     /// The writes of stored files that ended.
     pub(crate) stored: Vec<(FileId, Result<(), FileError>)>,
 }
@@ -76,6 +83,18 @@ enum State {
     Running { task: Arc<TaskShared>, job: Option<(Pool, JobId)> },
 }
 
+/// The command that spawns a task, as the task keeps it.
+pub(crate) struct Spawner {
+    /// The component or model the command ran in.
+    pub(crate) owner: Address,
+    pub(crate) chain: Arc<Chain>,
+    pub(crate) work: WorkOf,
+    /// The priority of the command, the task's own unless it asked for one.
+    pub(crate) priority: Priority,
+    /// The undo step the commands of the task record into.
+    pub(crate) joins: Option<StepId>,
+}
+
 /// A task from its spawn to its end.
 struct Live {
     owner: Address,
@@ -89,6 +108,30 @@ struct Live {
     on_end: Option<OnEnd>,
     label: Option<Text>,
     state: State,
+    /// Its commands on their way: items and reports handed on, not run yet.
+    coming: usize,
+}
+
+/// A task whose work is over and whose last commands have not run yet: it
+/// may still be canceled, and then they never do.
+struct Landing {
+    owner: Address,
+    chain: Arc<Chain>,
+    priority: Priority,
+    joins: Option<StepId>,
+    key: Option<(ElementKey, KeyMode)>,
+    on_end: Option<OnEnd>,
+    coming: usize,
+}
+
+impl Landing {
+    fn has_key(&self, owner: Address, key: &ElementKey) -> bool {
+        self.owner == owner && self.key.as_ref().is_some_and(|(its, _)| its == key)
+    }
+
+    fn is_latest(&self) -> bool {
+        matches!(self.key, Some((_, KeyMode::Latest)))
+    }
 }
 
 /// The tasks of one owner that share a key.
@@ -102,22 +145,93 @@ struct Keyed {
 pub(crate) struct Tasks {
     inbox: Arc<Inbox>,
     live: HashMap<TaskId, Live>,
+    landing: HashMap<TaskId, Landing>,
     keys: HashMap<(Address, ElementKey), Keyed>,
     /// Each owner's life, which its senders read.
     lives: HashMap<Address, Arc<AtomicBool>>,
     /// Spawned in this batch's commands: they start after its frame.
     to_start: Vec<TaskId>,
+    /// Background tasks that wait for power.
+    held: Held,
+    /// The time tasks were last started at.
+    now: DateTime,
     quitting: bool,
 }
 
+impl Live {
+    /// Whether it waits for power: one that ends by itself, at
+    /// `Background`.
+    fn spares(&self) -> bool {
+        self.priority == Priority::Background
+            && matches!(self.make, Make::Once(_))
+            && !matches!(self.key, Some((_, KeyMode::Latest)))
+    }
+}
+
+/// A task as the inspector shows it.
+pub(crate) struct TaskLook {
+    pub(crate) id: TaskId,
+    pub(crate) owner: Address,
+    /// The command that spawned it.
+    pub(crate) command: &'static str,
+    pub(crate) priority: Priority,
+    /// Who began its chain.
+    pub(crate) by: Origin,
+    pub(crate) label: Option<Text>,
+    /// Its key, as the app's code writes it.
+    pub(crate) key: Option<String>,
+    /// It has begun; one that has not waits for its turn, its key or
+    /// power.
+    pub(crate) running: bool,
+    /// The pool a closure's job is in.
+    pub(crate) pool: Option<&'static str>,
+    pub(crate) fraction: Option<f64>,
+    pub(crate) said: Option<Text>,
+}
+
 impl Tasks {
+    /// The tasks that have not ended, the oldest first.
+    pub(crate) fn look(&self) -> Vec<TaskLook> {
+        let mut tasks: Vec<TaskLook> = self
+            .live
+            .iter()
+            .map(|(id, live)| {
+                let (task, job) = match &live.state {
+                    State::Waiting(_) => (None, None),
+                    State::Running { task, job } => (Some(task), job.as_ref()),
+                };
+                TaskLook {
+                    id: *id,
+                    owner: live.owner,
+                    command: live.work.id,
+                    priority: live.priority,
+                    by: live.chain.origin().clone(),
+                    label: live.label.clone(),
+                    key: live.key.as_ref().map(|(key, _)| format!("{key:?}")),
+                    running: task.is_some(),
+                    pool: job.map(|(pool, _)| match pool {
+                        Pool::Cpu => "cpu",
+                        Pool::Blocking => "blocking",
+                    }),
+                    fraction: task.and_then(|task| task.fraction()),
+                    said: task.and_then(|task| task.said()),
+                }
+            })
+            .collect();
+        tasks.sort_unstable_by_key(|task| task.id);
+        tasks
+    }
+
     pub(crate) fn new() -> Tasks {
         Tasks {
             inbox: Arc::new(Inbox::default()),
             live: HashMap::new(),
+            landing: HashMap::new(),
             keys: HashMap::new(),
             lives: HashMap::new(),
             to_start: Vec::new(),
+            held: Held::default(),
+            now: DateTime::UNIX_EPOCH,
             quitting: false,
         }
     }
@@ -135,24 +249,41 @@ impl Tasks {
         self.lives.get(&owner).is_some_and(|life| life.load(Ordering::Acquire))
     }
 
-    /// Tasks not yet ended.
+    /// Tasks not yet ended, but for those held to spare power and the
+    /// subscriptions' streams that wait for something to come.
     pub(crate) fn len(&self) -> usize {
-        self.live.len()
+        let waits = |live: &&Live| match (&live.make, &live.state) {
+            (Make::Flow, State::Running { task, .. }) => task.is_idle(),
+            _ => false,
+        };
+        self.live.len() - self.live.values().filter(waits).count() - self.held.len()
     }
 
-    /// Takes a task `owner` spawned in `chain`, to start after the batch's
-    /// frame. `priority` is the one its chain gives, used unless the task
-    /// asked for one.
-    pub(crate) fn add(
-        &mut self,
-        owner: Address,
-        chain: Arc<Chain>,
-        work: WorkOf,
-        priority: Priority,
-        joins: Option<StepId>,
-        task: TaskRecord,
-    ) -> TaskId {
+    /// Has background tasks run at `pace` from now on.
+    pub(crate) fn pace_background(&mut self, pace: Background) {
+        self.held.set_pace(pace);
+    }
+
+    /// When a task is held no longer, if one is held.
+    pub(crate) fn held_until(&self) -> Option<DateTime> {
+        self.held.until(self.background_runs())
+    }
+
+    /// Whether a background task that waits for power runs.
+    fn background_runs(&self) -> bool {
+        let runs = |live: &Live| live.spares() && matches!(live.state, State::Running { .. });
+        self.live.values().any(runs)
+    }
+
+    /// Takes a task `by` spawned, to start after the batch's frame. A task
+    /// it replaces ends now, so that what that one handed back and has not
+    /// run yet never runs, in this batch either.
+    pub(crate) fn add(&mut self, by: Spawner, task: TaskRecord, out: &mut Outcome) -> TaskId {
+        let Spawner { owner, chain, work, priority, joins } = by;
         let TaskRecord { begin, make, key, priority: asked, on_progress, on_end, label, .. } = task;
+        if let Some((key, KeyMode::Replacing)) = &key {
+            self.end_key(owner, key.clone(), &TaskEnd::Replaced, out);
+        }
         let priority = task_priority(asked, priority);
         let id = TaskId::new();
         let state = State::Waiting(begin);
@@ -168,6 +299,7 @@ impl Tasks {
             on_end,
             label,
             state,
+            coming: 0,
         };
         self.live.insert(id, live);
         self.to_start.push(id);
@@ -176,15 +308,21 @@ impl Tasks {
 
     /// Starts a task at once, as `start`'s tasks start, beside the first
     /// frame.
-    pub(crate) fn start_now(&mut self, id: TaskId, out: &mut Outcome) {
+    pub(crate) fn start_now(&mut self, id: TaskId, now: DateTime, out: &mut Outcome) {
+        self.now = now;
         self.to_start.retain(|waiting| *waiting != id);
         self.begin(id, out);
     }
 
-    /// Starts the tasks spawned in this batch's commands: step 6.
-    pub(crate) fn start_spawned(&mut self, out: &mut Outcome) {
+    /// Starts the tasks spawned in the commands of the batch at `now`, and
+    /// the held ones that may start: step 6.
+    pub(crate) fn start_spawned(&mut self, now: DateTime, out: &mut Outcome) {
+        self.now = now;
         for id in std::mem::take(&mut self.to_start) {
             self.begin(id, out);
+        }
+        while let Some(id) = self.held.next(now, self.background_runs()) {
+            self.run(id);
         }
     }
 
@@ -218,7 +356,17 @@ impl Tasks {
                 }
             }
         }
-        self.run(id);
+        self.run_or_hold(id);
+    }
+
+    /// Starts a task, or has it wait for power.
+    fn run_or_hold(&mut self, id: TaskId) {
+        let spares = self.live.get(&id).is_some_and(Live::spares);
+        if spares && !self.held.is_free() {
+            self.held.push(id, self.now);
+        } else {
+            self.run(id);
+        }
     }
 
     /// Hands a task's work to the async runtime or a pool.
@@ -283,9 +431,7 @@ impl Tasks {
         };
     }
 
-    /// Cancels the tasks of `owner` with `key`, for `reason` or DukUI's own:
-    /// those running or waiting behind them, and those spawned in this
-    /// batch, which have not begun.
+    /// Cancels the tasks of `owner` with `key`, for `reason` or DukUI's own.
     pub(crate) fn cancel_key(
         &mut self,
         owner: Address,
@@ -294,18 +440,78 @@ impl Tasks {
         out: &mut Outcome,
     ) {
         let reason = reason.unwrap_or_else(|| Text::message("dukui-task-stopped"));
+        self.end_key(owner, key, &TaskEnd::Canceled(reason), out);
+    }
+
+    /// Ends the tasks of `owner` with `key` as `end` says: those running or
+    /// waiting behind them, those spawned in this batch, which have not
+    /// begun, and those whose results have not run yet.
+    fn end_key(&mut self, owner: Address, key: ElementKey, end: &TaskEnd, out: &mut Outcome) {
         let not_begun = self.to_start.iter().copied().filter(|id| {
             self.live.get(id).is_some_and(|live| {
                 live.owner == owner && live.key.as_ref().is_some_and(|(its, _)| *its == key)
             })
         });
         let mut ids: Vec<TaskId> = not_begun.collect();
-        if let Some(keyed) = self.keys.remove(&(owner, key)) {
+        let slot = (owner, key);
+        if let Some(keyed) = self.keys.remove(&slot) {
             ids.extend([keyed.running, keyed.waiting].into_iter().flatten());
         }
         for id in ids {
-            self.cancel(id, Some(TaskEnd::Canceled(reason.clone())), out);
+            self.cancel(id, Some(end.clone()), out);
         }
+        self.cancel_landing(|landing| landing.has_key(owner, &slot.1), end, out);
+    }
+
+    /// Cancels the tasks whose work is over that `which` names, as `end`
+    /// says: their owners hear it, and what they handed back never runs.
+    fn cancel_landing(
+        &mut self,
+        which: impl Fn(&Landing) -> bool,
+        end: &TaskEnd,
+        out: &mut Outcome,
+    ) {
+        let canceled: Vec<Landing> = self
+            .landing
+            .extract_if(|_, landing| which(landing))
+            .map(|(_, landing)| landing)
+            .collect();
+        for landing in canceled {
+            if let Some(on_end) = landing.on_end
+                && self.is_alive(landing.owner)
+            {
+                out.deliveries.push(Delivery {
+                    owner: landing.owner,
+                    command: on_end(end.clone()),
+                    chain: landing.chain,
+                    priority: Some(landing.priority),
+                    joins: None,
+                    task: None,
+                });
+            }
+            out.released.extend(landing.joins);
+        }
+    }
+
+    /// A command that `task` handed back is about to run. Returns false
+    /// when the task was canceled since, and then the command must not.
+    pub(crate) fn landed(&mut self, task: TaskId) -> bool {
+        if let Some(live) = self.live.get_mut(&task) {
+            live.coming -= 1;
+            return true;
+        }
+        let Some(landing) = self.landing.get_mut(&task) else { return false };
+        landing.coming -= 1;
+        if landing.coming == 0 {
+            self.landing.remove(&task);
+        }
+        true
+    }
+
+    /// Ends the task `id`, a subscription's stream, which nothing asks for
+    /// now.
+    pub(crate) fn stop(&mut self, id: TaskId, out: &mut Outcome) {
+        self.cancel(id, None, out);
     }
 
     /// Ends a task without its result, telling its owner through its
@@ -317,6 +523,7 @@ impl Tasks {
         if let State::Running { task, .. } = &live.state {
             task.cancel();
         }
+        self.held.forget(id);
         self.forget_key(&live, id);
         if let (Some(end), Some(on_end)) = (end, live.on_end)
             && self.is_alive(live.owner)
@@ -327,6 +534,7 @@ impl Tasks {
                 chain: live.chain,
                 priority: Some(live.priority),
                 joins: None,
+                task: None,
             });
         }
         out.released.extend(live.joins);
@@ -373,6 +581,15 @@ impl Tasks {
         for id in ending {
             self.cancel(id, None, out);
         }
+        self.forget_landing(|landing| landing.owner == owner, out);
+    }
+
+    /// Drops the tasks whose work is over that `which` names, but `.latest`
+    /// ones, with no word to their owners.
+    fn forget_landing(&mut self, which: impl Fn(&Landing) -> bool, out: &mut Outcome) {
+        let forgotten =
+            self.landing.extract_if(|_, landing| which(landing) && !landing.is_latest());
+        out.released.extend(forgotten.filter_map(|(_, landing)| landing.joins));
     }
 
     /// The app quits: every task ends but `.latest` ones, which run at
@@ -387,6 +604,7 @@ impl Tasks {
         for id in ending {
             self.cancel(id, None, out);
         }
+        self.forget_landing(|_| true, out);
         for id in latest {
             self.raise(id, Priority::UserInitiated, true);
         }
@@ -433,9 +651,13 @@ impl Tasks {
                 Event::Finished { task, output } => self.finished(task, output, out),
                 Event::Item { task, item } => self.item(task, item, out),
                 Event::Ended { task } => {
-                    let Some(live) = self.live.remove(&task) else { continue };
+                    let Some(mut live) = self.live.remove(&task) else { continue };
+                    if matches!(live.make, Make::Flow) {
+                        out.flowed.push((task, Flowed::Ended));
+                    }
                     self.forget_key(&live, task);
-                    out.released.extend(live.joins);
+                    out.released.extend(live.joins.take());
+                    self.land(task, live);
                 }
                 Event::Reported { task } => self.reported(task, out),
                 Event::Panicked(panic) => std::panic::resume_unwind(panic),
@@ -453,6 +675,7 @@ impl Tasks {
                         chain,
                         priority: None,
                         joins: None,
+                        task: None,
                     });
                 }
                 Event::Outbound { chain, work, identifier, answer } => {
@@ -466,24 +689,43 @@ impl Tasks {
     /// A task's work ended with `output`: its result command, when its
     /// owner still lives.
     fn finished(&mut self, task: TaskId, output: Box<dyn Any + Send>, out: &mut Outcome) {
-        let Some(live) = self.live.remove(&task) else { return };
+        let Some(mut live) = self.live.remove(&task) else { return };
         self.forget_key(&live, task);
-        match live.make {
-            Make::Once(make) if self.is_alive(live.owner) => match make(output) {
-                Some(command) => out.deliveries.push(Delivery {
+        let made = match std::mem::replace(&mut live.make, Make::Made) {
+            Make::Once(make) if self.is_alive(live.owner) => {
+                let command = make(output);
+                if command.is_none() {
+                    out.refreshed.push(live.owner);
+                }
+                command
+            }
+            _ => None,
+        };
+        match made {
+            Some(command) => {
+                live.coming += 1;
+                out.deliveries.push(Delivery {
                     owner: live.owner,
                     command,
-                    chain: live.chain,
+                    chain: Arc::clone(&live.chain),
                     priority: Some(live.priority),
                     joins: live.joins,
-                }),
-                None => {
-                    out.refreshed.push(live.owner);
-                    out.released.extend(live.joins);
-                }
-            },
-            _ => out.released.extend(live.joins),
+                    task: Some(task),
+                });
+            }
+            None => out.released.extend(live.joins.take()),
         }
+        self.land(task, live);
+    }
+
+    /// `live`'s work is over: it may be canceled until its last command has
+    /// run.
+    fn land(&mut self, id: TaskId, live: Live) {
+        if live.coming == 0 {
+            return;
+        }
+        let Live { owner, chain, priority, joins, key, on_end, coming, .. } = live;
+        self.landing.insert(id, Landing { owner, chain, priority, joins, key, on_end, coming });
     }
 
     /// A stream's item: its item command, when its owner still lives.
@@ -491,16 +733,26 @@ impl Tasks {
         let Some(owner) = self.live.get(&task).map(|live| live.owner) else { return };
         let alive = self.is_alive(owner);
         let Some(live) = self.live.get_mut(&task) else { return };
-        if let Make::Each(make) = &mut live.make
-            && alive
-        {
-            out.deliveries.push(Delivery {
-                owner: live.owner,
-                command: make(item),
-                chain: Arc::clone(&live.chain),
-                priority: Some(live.priority),
-                joins: None,
-            });
+        if let State::Running { task: shared, .. } = &live.state {
+            shared.item_taken();
+        }
+        if !alive {
+            return;
+        }
+        match &mut live.make {
+            Make::Each(make) => {
+                live.coming += 1;
+                out.deliveries.push(Delivery {
+                    owner: live.owner,
+                    command: make(item),
+                    chain: Arc::clone(&live.chain),
+                    priority: Some(live.priority),
+                    joins: None,
+                    task: Some(task),
+                });
+            }
+            Make::Flow => out.flowed.push((task, unboxed(item))),
+            Make::Once(_) | Make::Made => {}
         }
     }
 
@@ -513,12 +765,14 @@ impl Tasks {
         if let Some(make) = &mut live.on_progress
             && alive
         {
+            live.coming += 1;
             out.deliveries.push(Delivery {
                 owner: live.owner,
                 command: make(report),
                 chain: Arc::clone(&live.chain),
                 priority: Some(live.priority),
                 joins: None,
+                task: Some(task),
             });
         }
     }

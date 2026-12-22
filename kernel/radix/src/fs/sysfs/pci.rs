@@ -15,6 +15,13 @@
 //! - `drivers/<name>`, a directory for each driver that took a function,
 //!   with a link to each it took. A driver has its crate's name
 //!   (`radix-nvme`), as in `/kernel/class/net/<interface>/card`.
+//! - `slots/<number>`, a directory for each slot whose card may come and
+//!   go while the machine runs (ADR 0672): the card's `address`, whether
+//!   one is there (`adapter`), the slot's `state`, and `power`, which root
+//!   writes to let the card go and to start it; with a sensor or a light
+//!   for them, `latch` and `attention`;
+//! - `rescan`, which root writes `1` to, to have the kernel look again for
+//!   cards in the slots, and for disks on SATA ports.
 //!
 //! The link and the buses are read from the function's registers when a
 //! file is, as a link may be trained again at any time.
@@ -23,15 +30,17 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use radix_hw::pci::{Address, capability};
+use radix_hw::pcie::slot::Light;
 use radix_hw::pcie::{Link as PcieLink, PortType, express};
 use radix_klog::TextBuf;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_vfs::synthetic::{FixedDir, Link, ListedDir, Listing};
-use radix_vfs::{Error, Kind, NodeRef, Result, mem, next_id};
+use radix_vfs::{Error, Kind, NodeRef, Result, Text, mem, next_id};
 
+use super::setting::{setting, trigger};
 use super::value;
-use crate::fs::disk::{self, PciFunction};
-use crate::pcie::{self, Class};
+use crate::fs::disk::{self, Kept, PciFunction};
+use crate::pcie::{self, Class, Refusal, Slot};
 
 /// Adds `pci` to `bus`.
 pub(super) fn add(bus: &FixedDir) -> Result<()> {
@@ -40,7 +49,87 @@ pub(super) fn add(bus: &FixedDir) -> Result<()> {
     pci.add("devices", ListedDir::make(next_id(), devices)?)?;
     let drivers: mem::KBox<dyn Listing> = mem::boxed(Drivers)?;
     pci.add("drivers", ListedDir::make(next_id(), drivers)?)?;
-    Ok(())
+    let slots: mem::KBox<dyn Listing> = mem::boxed(Slots)?;
+    pci.add("slots", ListedDir::make(next_id(), slots)?)?;
+    let look = || {
+        disk::bay::rescan();
+        Ok(())
+    };
+    pci.add("rescan", trigger(look)?)
+}
+
+/// Why a slot or a disk was not switched on or let go of, as the write
+/// fails; the log says it in words.
+pub(super) fn refused(why: &Refusal) -> Error {
+    match why {
+        Refusal::Empty => Error::NoDevice,
+        Refusal::LatchOpen | Refusal::Busy | Refusal::Kept(Kept::InUse(_)) => Error::InUse,
+        Refusal::Kept(Kept::Driver(_)) => Error::NotSupported,
+        Refusal::Failed => Error::Io,
+    }
+}
+
+/// A slot's directory's name, its number.
+fn name_of_slot(slot: Slot) -> TextBuf<16> {
+    let mut name = TextBuf::<16>::new();
+    let _ = write!(name, "{slot}");
+    name
+}
+
+/// `slots`: a directory per slot whose card may come and go.
+struct Slots;
+
+impl Listing for Slots {
+    fn list(&self, f: &mut dyn FnMut(&str, Kind) -> bool) {
+        for slot in pcie::slots() {
+            if !f(name_of_slot(slot).as_str(), Kind::Directory) {
+                return;
+            }
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Result<NodeRef> {
+        let slot = pcie::slots()
+            .find(|&slot| name_of_slot(slot).as_str() == name)
+            .ok_or(Error::NotFound)?;
+        let dir = FixedDir::new(next_id())?;
+        let Address { segment, bus, device, .. } = slot.address();
+        let address = move |text: &mut Text| writeln!(text, "{segment:04x}:{bus:02x}:{device:02x}");
+        dir.add("address", value(address)?)?;
+        dir.add("adapter", value(move |text| writeln!(text, "{}", u8::from(slot.has_card())))?)?;
+        dir.add("state", value(move |text| writeln!(text, "{}", slot.state().as_str()))?)?;
+        if slot.latch_open().is_some() {
+            let open = move || u8::from(slot.latch_open() == Some(true));
+            dir.add("latch", value(move |text| writeln!(text, "{}", open()))?)?;
+        }
+        let power = move |text: &mut Text| writeln!(text, "{}", u8::from(slot.is_on()));
+        let switch = move |number| match number {
+            0 | 1 => slot.set_power(number == 1).map_err(|why| refused(&why)),
+            _ => Err(Error::InvalidArgument),
+        };
+        dir.add("power", setting(power, switch)?)?;
+        if slot.attention().is_some() {
+            let show = move |text: &mut Text| {
+                let number = match slot.attention() {
+                    Some(Light::On) => 1,
+                    Some(Light::Blinking) => 2,
+                    _ => 0,
+                };
+                writeln!(text, "{number}")
+            };
+            let change = move |number| {
+                let light = match number {
+                    0 => Light::Off,
+                    1 => Light::On,
+                    2 => Light::Blinking,
+                    _ => return Err(Error::InvalidArgument),
+                };
+                if slot.set_attention(light) { Ok(()) } else { Err(Error::NotSupported) }
+            };
+            dir.add("attention", setting(show, change)?)?;
+        }
+        Ok(dir)
+    }
 }
 
 /// A function's directory's name, its address.

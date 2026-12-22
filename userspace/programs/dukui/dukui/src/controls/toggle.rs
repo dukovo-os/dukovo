@@ -29,8 +29,8 @@ use super::look::{
     two_stops,
 };
 use crate::access::{self, Action, Role, State};
-use crate::command::{Commands, SetsValue, Uses, label_message};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::command::{Commands, SetsValue, Uses};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
 use crate::render::{Paint, Painter};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
@@ -65,6 +65,8 @@ pub struct Toggle<C, G> {
     other: G,
     look: Look,
     content: Option<Rc<Node>>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -75,6 +77,7 @@ pub struct Toggle<C, G> {
 ///
 /// In a debug build, when `make` does more than place its argument in
 /// the command's value field, naming the command.
+#[track_caller]
 pub fn toggle<C, G>(value: bool, make: impl Fn(bool) -> G) -> Toggle<C, G>
 where
     G: Commands + SetsValue<bool>,
@@ -86,7 +89,15 @@ where
         "the `make` of the toggle for {command:?} does more than place its argument in the \
          command's value field: it must make the same command for either value"
     );
-    Toggle { value, command, other, look: Look::Check, content: None, _commands: PhantomData }
+    Toggle {
+        value,
+        command,
+        other,
+        look: Look::Check,
+        content: None,
+        made: MadeAt::here(),
+        _commands: PhantomData,
+    }
 }
 
 impl<C, G: Commands> Toggle<C, G> {
@@ -115,6 +126,7 @@ impl<C, G: Commands> Toggle<C, G> {
 
 impl<C: Uses<G>, G: Commands> IntoElement<C> for Toggle<C, G> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let kind = ToggleKind {
             value: self.value,
@@ -123,7 +135,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Toggle<C, G> {
             look: self.look,
         };
         let children = self.content.into_iter().map(Element::from_rc).collect();
-        Element::new(Kind::Widget(Rc::new(kind)), children, false)
+        Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made)
     }
 }
 
@@ -301,7 +313,7 @@ impl AnyWidget for ToggleWidget {
             Look::Switch => Role::Switch,
             Look::Button => Role::ToggleButton,
         });
-        node.set_name(label_message(&*self.kind.shown.command));
+        node.name_by_command(&*self.kind.shown.command);
         if let Some(keys) = &self.shortcut {
             node.set_shortcut(keys.clone());
         }
@@ -340,7 +352,9 @@ impl ToggleWidget {
             return;
         }
         let Some(laid) = &self.text else { return };
-        let x = from_start(bounds, cx.direction(), 10.0, laid.size().width);
+        let width = laid.size().width;
+        let start = ((bounds.width() - width) / 2.0).round().max(10.0);
+        let x = from_start(bounds, cx.direction(), start, width);
         let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
         // The pressed face of high contrast is yellow, which takes black text.
         let ink =

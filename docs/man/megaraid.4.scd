@@ -54,8 +54,8 @@ tried again. The kernel log names the controller and each disk as they
 are found:
 
 ```
-Disk: sdb is pass-through disk 0 of 64 MiB on the MegaRAID controller at 0000:00:05.0: QEMU QEMU HARDDISK, 512 bytes a block, MSI-X vector 0x31
 Disk: MegaRAID SAS2108 controller at 0000:00:05.0: LSI MegaRAID SAS 9260-8i, firmware package 20.10.1-0123, 0 volumes, 1 pass-through disk, MSI-X vector 0x31
+Disk: sdb is pass-through disk 0 of 64 MiB on the MegaRAID controller at 0000:00:05.0: QEMU QEMU HARDDISK, 512 bytes a block, MSI-X vector 0x31
 ```
 
 A pass-through disk is numbered by its device ID, a volume by its target.
@@ -77,19 +77,42 @@ flash module, and the volume is said to have no write cache.
 
 What the controllers have is shown in _/kernel/raid/_*n*, *n* being the
 controller's number, 0 first, in PCI order: _controller_, _volumes_,
-_disks_, _battery_ and _events_, the formats of which *radix-sysfs*(5)
-holds. They are read-only, and a read never waits on the controller.
+_disks_, _battery_, _patrol_, _foreign_ and _events_, the formats of which
+*radix-sysfs*(5) holds. They are read-only, and a read never waits on the
+controller.
 *storage*(8) shows them (*storage raid*), and the console, *metricsd*(8)
 and *hardware*(8) read them.
 
-# HEALTH OF DISKS
+# CHANGES
+
+Root changes a controller while the machine runs by writing to
+_/kernel/raid/_*n*_/control_ (ADR 0670): it makes and deletes volumes,
+sets hot spares, takes disks out of work and back, spins one down to be
+taken out, blinks the light of a bay, starts patrol reads and takes over
+the disks of another controller. The kernel checks each change against
+what the controller says at that moment, and refuses to delete a volume in
+use, or to take away a disk that a volume needs. *storage*(8) does all of
+this (*storage raid*), and so does the console's Storage page.
+
+# DISKS THAT COME AND GO
+
+A volume that is made, by such a change or by the controller's own tools,
+and a disk that is passed through become disks at once, and take the first
+*sd* name free. One that is deleted, pulled out or put into a volume is
+gone: its requests fail, it leaves _/devices_, what was mounted from it is
+lost, and its name is free again. The kernel log tells of both. Unmount
+what is on a disk before it goes. A volume that is made larger keeps its
+size as a disk until the next boot.
+
+# HEALTH AND TESTS OF DISKS
 
 _/kernel/raid/_*n*_/health/*id*_ has a file for each physical disk, in a
 volume or not, where _id_ is the disk's device ID in _disks_. Reading it
 asks the disk, through the controller, for its SMART data or log pages,
 and gives the record that *diskhealth*(8) reads. Only root may read it.
 Opening it fails with *ENOTSUP* when the disk keeps no record, as QEMU's
-disks do not.
+disks do not. _/kernel/raid/_*n*_/test/*id*_ gives how the tests that the
+disk runs of itself go, in the same way (ADR 0671).
 
 # EVENTS
 
@@ -121,10 +144,8 @@ The kernel does not yet:
 	- reach the NVMe disks behind a tri-mode card
 	- send read and write frames for volumes on the older *mfi* parts, beyond
 	  what QEMU's models test
-	- start patrol reads or import foreign configurations; they are shown
-	  and not acted on
-	- see a volume made, or a disk added, while the machine runs; it is
-	  logged, and used from the next boot
+	- start a check of a volume's consistency; the controller runs its own
+	  on its schedule, and _volumes_ shows it
 	- stop the wait for the controller's next event when the machine shuts
 	  down
 

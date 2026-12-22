@@ -1,0 +1,23 @@
+format = 1
+prefix = "prefs"
+owner = "model"
+
+[commands.order]
+description = "How the list of notes is sorted."
+args = [{ name = "value", type = "note-order" }]
+value = "value"
+bind = { "Ctrl+1" = "changed", "Ctrl+2" = "title" }
+
+[commands.show-dates]
+description = "Whether the list shows the day each note last changed."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.preview-lines]
+description = "How many lines of each note's text the list shows."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "0..=3"
+
+[types.note-order]
+variants = ["changed", "title"]

@@ -124,7 +124,7 @@ test('words that are long or odd are only text', async () => {
 });
 
 const KEYS = [
-  ['smart:wd-1', '/storage'], ['smart-rising:wd-1', '/storage'], ['fs-full:/users', '/storage'], ['fs-filling:/shared', '/storage'],
+  ['smart:wd-1', '/storage'], ['smart-rising:wd-1', '/storage'], ['smart-test:wd-1', '/storage'], ['raid-disk:0-4', '/storage'], ['fs-full:/users', '/storage'], ['fs-filling:/shared', '/storage'],
   ['btrfs-missing:data', '/storage'], ['btrfs-behind:data', '/storage'],
   ['backup-failed:off_site', '/snapshots/backups'], ['backup-overdue:off_site', '/snapshots/backups'],
   ['service:web', '/services/web'], ['service:odd name/..', '/services/odd%20name%2F..'], ['service:a\\b', '/services/a%5Cb'],

@@ -1566,18 +1566,21 @@ fn a_synthetic_filesystem_takes_writes_only_to_files_that_take_them() {
     root.add("hook", mem::arc(Null(3)).unwrap()).unwrap();
     // What the kernel checks before every write to an open file.
     let writes = OpenFlags { want: want::WRITE, ..OpenFlags::default() };
-    let sys = Vfs::new(SyntheticFs::make(FsKind::Sys, root.clone()).unwrap(), "sys").unwrap();
-    assert!(sys.root().read_only());
-    let hook = sys.open(&K, &sys.root(), "hook", writes).unwrap();
+    let proc = Vfs::new(SyntheticFs::make(FsKind::Proc, root.clone()).unwrap(), "proc").unwrap();
+    assert!(proc.root().read_only());
+    let hook = proc.open(&K, &proc.root(), "hook", writes).unwrap();
     assert_eq!(hook.writable(), Err(Error::ReadOnly));
-    let sys = Vfs::new(SyntheticFs::written(FsKind::Sys, root).unwrap(), "sys").unwrap();
+    let sys = Vfs::new(SyntheticFs::make(FsKind::Sys, root).unwrap(), "sys").unwrap();
     let top = sys.root();
     assert!(!top.read_only());
     let hook = sys.open(&K, &top, "hook", writes).unwrap();
     assert_eq!(hook.writable(), Ok(()));
     assert_eq!(hook.node.write(0, &Slice(b"x\n")), Ok(2));
-    // The rest refuse writes themselves, and the tree never changes.
+    // The rest are read-only themselves, and the tree never changes.
     let value = sys.open(&K, &top, "value", writes).unwrap();
+    assert_eq!(value.writable(), Err(Error::ReadOnly));
+    let cut = OpenFlags { truncate: true, ..writes };
+    assert_eq!(sys.open(&K, &top, "value", cut).err(), Some(Error::ReadOnly));
     assert_eq!(value.node.write(0, &Slice(b"2\n")), Err(Error::ReadOnly));
     assert_eq!(sys.open(&K, &top, "new", create()).err(), Some(Error::ReadOnly));
     assert_eq!(names(&sys, &top).len(), 2);

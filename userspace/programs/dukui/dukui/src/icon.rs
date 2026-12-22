@@ -53,6 +53,7 @@ pub(crate) fn side(size: ControlSize) -> f64 {
 ///
 /// In a debug build, when the set has no icon called `name`.
 #[must_use]
+#[track_caller]
 pub fn icon<C>(name: &str, description: Text) -> Element<C> {
     element(name, Some(description))
 }
@@ -64,10 +65,12 @@ pub fn icon<C>(name: &str, description: Text) -> Element<C> {
 ///
 /// In a debug build, when the set has no icon called `name`.
 #[must_use]
+#[track_caller]
 pub fn decorative<C>(name: &str) -> Element<C> {
     element(name, None)
 }
 
+#[track_caller]
 fn element<C>(name: &str, description: Option<Text>) -> Element<C> {
     let kind = IconKind { name: name.to_owned(), description };
     Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)

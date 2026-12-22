@@ -1,0 +1,8 @@
+format = 1
+prefix = "display"
+
+[commands.open]
+description = "Counts one opening."
+
+[commands.locked]
+description = "Shows an unavailable card."

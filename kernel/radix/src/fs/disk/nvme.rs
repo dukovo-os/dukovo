@@ -17,26 +17,34 @@
 //! request that goes unanswered has the controller reset and its queues
 //! made again ([`Controller::reset`]), and before the machine is powered
 //! off each controller is told to shut down ([`shutdown`]).
+//!
+//! A controller in a hot-plug slot ([`crate::pcie`], ADR 0672) comes and
+//! goes while the machine runs: [`let_go`] ends its use so that it can be
+//! taken out, [`give_up`] is for one that is gone, and [`revive`] sets one
+//! up again whose link was reset, with the requests that were in flight.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use radix_block::{DeviceRef, Error, Health, Info, Page, SelfTest, SelfTestState};
 use radix_hal::{Devices, Smp};
 use radix_hw::pci::{Address, Bar, Function, MsiX};
+use radix_hw::{Mmio, MsiMessage};
 use radix_klog::{TextBuf, info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_nvme::identify::{self, Unusable};
 use radix_nvme::{Lane, Nvme, Shadow, command};
-use radix_sync::{Mutex, Once};
+use radix_sync::rcu::RcuCell;
+use radix_sync::{Mutex, Once, SpinLock};
 
 use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Volume};
-use super::{Entry, Ident, Name, Size, partitions, register};
+use super::{Entry, Ident, Kept, Name, Size, partitions, register};
 use crate::Arch;
 
 /// The driver's name, its crate's.
-const DRIVER: &str = "radix-nvme";
+pub const DRIVER: &str = "radix-nvme";
 /// The most NVMe controllers.
 const MAX_HOSTS: usize = 8;
 /// The most lanes, I/O queue pairs, of a controller: CPUs past it share
@@ -46,27 +54,112 @@ pub const MAX_LANES: usize = 16;
 
 const _: () = assert!(radix_nvme::SLOTS == queue::SLOTS);
 
-/// A controller, for its admin commands, and its lanes as one disk.
+/// The most places on PCI whose shadow doorbells are kept.
+const MAX_SHADOWS: usize = 32;
+/// The most windows of registers kept: a controller's own, and those of
+/// its MSI-X table.
+const MAX_WINDOWS: usize = 64;
+
+/// A controller, for its admin commands.
 struct Host {
     nvme: Mutex<Nvme>,
-    disk: Once<Arc<Disk<NvmeLane>, Kmalloc>>,
+    /// Its lanes' interrupts; `None` once it is let go or gone.
+    vectors: Mutex<Option<Vectors>>,
     /// `nvme0`, for the log.
     name: Name,
+    /// Where it is on PCI.
+    address: Address,
+    /// It was let go, or is gone: its number is free.
+    left: AtomicBool,
 }
 
-/// The controllers, for their interrupt handlers: set once each.
-static HOSTS: [Once<Arc<Host, Kmalloc>>; MAX_HOSTS] = [const { Once::new() }; MAX_HOSTS];
+/// A controller that is set up: itself, and its lanes as one disk.
+#[derive(Clone)]
+struct Bound {
+    host: Arc<Host, Kmalloc>,
+    disk: Arc<Disk<NvmeLane>, Kmalloc>,
+}
 
-/// Each controller's shadow doorbells, if it takes them: kept even if its
-/// setup fails, for the next controller with its number.
-static SHADOWS: [Once<Shadow>; MAX_HOSTS] = [const { Once::new() }; MAX_HOSTS];
+/// The controllers by number, for their interrupt handlers, which read
+/// them without a lock: one may leave at any time.
+type Slot = RcuCell<Option<Bound>, Kmalloc>;
+static HOSTS: [Once<Slot>; MAX_HOSTS] = [const { Once::new() }; MAX_HOSTS];
+
+/// The shadow doorbells of the controllers that take them, by the place
+/// on PCI whose controller uses them: kept for the next one there.
+static SHADOWS: [Once<(Address, Shadow)>; MAX_SHADOWS] = [const { Once::new() }; MAX_SHADOWS];
+
+/// The windows of registers mapped, by physical address. A mapping is for
+/// good, and a controller put into a slot has the addresses of the one
+/// before it.
+static WINDOWS: SpinLock<[Option<(u64, Mmio)>; MAX_WINDOWS]> =
+    SpinLock::new([const { None }; MAX_WINDOWS]);
+
+/// The `len` bytes of registers at `phys`, mapped once for good.
+fn registers(phys: u64, len: usize) -> Option<Mmio> {
+    let find = |windows: &[Option<(u64, Mmio)>; MAX_WINDOWS]| {
+        let mut kept = windows.iter().flatten().filter(|(at, _)| *at == phys);
+        kept.find_map(|(_, window)| window.window(0, len))
+    };
+    if let Some(window) = find(&WINDOWS.lock()) {
+        return Some(window);
+    }
+    let window = <Arch as Devices>::map_device(phys, len)?;
+    if let Some(free) = WINDOWS.lock().iter_mut().find(|kept| kept.is_none()) {
+        *free = Some((phys, window.clone()));
+    }
+    Some(window)
+}
+
+/// The shadow doorbells of the controller at `source`, made with `alloc`
+/// if none there had any; `None` when there is no memory or no room.
+fn shadow_of(
+    source: Address,
+    alloc: &mut dyn FnMut(usize) -> Option<radix_hal::Dma>,
+) -> Option<&'static Shadow> {
+    let kept = SHADOWS.iter().map_while(Once::get).find(|(at, _)| *at == source);
+    if let Some((_, shadow)) = kept {
+        return Some(shadow);
+    }
+    let free = SHADOWS.iter().find(|kept| kept.get().is_none())?;
+    let shadow = alloc(Shadow::PAGES).and_then(Shadow::new)?;
+    free.set((source, shadow)).ok().map(|(_, shadow)| shadow)
+}
+
+/// Controller `index`, if there is one.
+fn bound(index: usize) -> Option<Bound> {
+    let bound = HOSTS.get(index)?.get()?.read(Clone::clone)?;
+    (!bound.host.left.load(Ordering::Acquire)).then_some(bound)
+}
+
+/// The number and the controller at `address`.
+fn bound_at(address: Address) -> Option<(usize, Bound)> {
+    (0..MAX_HOSTS)
+        .filter_map(|index| bound(index).map(|bound| (index, bound)))
+        .find(|(_, bound)| bound.host.address == address)
+}
+
+/// Makes `now` controller `index`, or none; the one before is let go of
+/// once no interrupt handler looks at it any more.
+fn set_bound(index: usize, now: Option<Bound>) -> Result<(), &'static str> {
+    const NO_MEMORY: &str = "out of memory";
+    match HOSTS[index].get() {
+        Some(slot) => slot.replace(now).map(drop).map_err(|_| NO_MEMORY),
+        None => {
+            let slot = RcuCell::new_in(now, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| NO_MEMORY)?;
+            HOSTS[index].set(slot).map(drop).map_err(|_| "its number was taken")
+        }
+    }
+}
 
 /// Lane `arg % MAX_LANES` of controller `arg / MAX_LANES` has news.
 fn on_interrupt(arg: usize) {
-    let host = HOSTS.get(arg / MAX_LANES).and_then(Once::get);
-    if let Some(disk) = host.and_then(|host| host.disk.get()) {
-        disk.collect(arg % MAX_LANES);
-    }
+    let Some(slot) = HOSTS.get(arg / MAX_LANES).and_then(Once::get) else { return };
+    slot.read(|bound| {
+        if let Some(bound) = bound {
+            bound.disk.collect(arg % MAX_LANES);
+        }
+    });
 }
 
 /// A lane of a controller as the queue drives it.
@@ -123,30 +216,17 @@ impl Controller for NvmeLane {
 
     fn reset(lanes: &mut [Part<NvmeLane>]) -> bool {
         let Some(host) = lanes.first().map(|lane| lane.host.clone()) else { return false };
-        let mut nvme = host.nvme.lock();
-        for lane in lanes.iter_mut() {
-            lane.lane.restart();
-        }
-        let delay = &mut queue::delay;
-        let result = nvme.restart(delay).and_then(|()| {
-            lanes.iter_mut().try_for_each(|lane| nvme.remake(&mut lane.lane, delay))
-        });
-        match result {
+        match restart(&host, lanes) {
             Ok(()) => warn!(
                 "Disk: {}: a request went unanswered for 30 s; the controller was reset, and \
                  what was in flight goes again",
                 host.name
             ),
-            Err(err) => {
-                for lane in lanes.iter_mut() {
-                    lane.lane.kill();
-                }
-                warn!(
-                    "Disk: {}: a request went unanswered for 30 s, and the controller did not \
-                     come back from a reset ({err}): its disks are gone, and their requests fail",
-                    host.name
-                );
-            }
+            Err(why) => warn!(
+                "Disk: {}: a request went unanswered for 30 s, and the controller did not come \
+                 back from a reset ({why}): its disks are gone, and their requests fail",
+                host.name
+            ),
         }
         true
     }
@@ -212,13 +292,39 @@ impl Controller for NvmeLane {
     }
 }
 
-/// Sets up the NVMe controller `function` and its namespaces, as
-/// controller number `next`, which moves past it if it is used; logs why
-/// not if it is not. Kept out of the frame of `init`'s scan.
+/// Resets controller `host` and makes `lanes`, all of its own, again:
+/// what was in flight goes again, if the same controller comes back. If
+/// not, the lanes are killed: their requests fail.
+fn restart(host: &Host, lanes: &mut [Part<NvmeLane>]) -> Result<(), Why> {
+    let delay = &mut queue::delay;
+    let mut nvme = host.nvme.lock();
+    for lane in lanes.iter_mut() {
+        lane.lane.restart();
+    }
+    let result = nvme.restart(delay).map_err(Why::from).and_then(|()| {
+        if lanes.iter().any(|lane| lane.lane.dead()) {
+            return Err(Why::Text("it was given up on before"));
+        }
+        if !nvme.is_the_same(delay) {
+            return Err(Why::Text("another controller is in its place"));
+        }
+        lanes.iter_mut().try_for_each(|lane| Ok(nvme.remake(&mut lane.lane, delay)?))
+    });
+    if result.is_err() {
+        for lane in lanes.iter_mut() {
+            lane.lane.kill();
+        }
+    }
+    result
+}
+
+/// Sets up the NVMe controller `function` and its namespaces, under the
+/// first number free, and counts it in `count`; logs why not if it is not
+/// used. Kept out of the frame of `init`'s scan.
 #[inline(never)]
-pub fn bind(function: &Function, next: &mut usize) {
+pub fn bind(function: &Function, count: &mut usize) {
     let address = function.address();
-    match try_bind(function, next, None) {
+    match try_bind(function, count, None) {
         Ok(()) => super::set_driver(address, DRIVER),
         Err(why) => warn!("Disk: could not set up the NVMe controller at {address}: {why}"),
     }
@@ -229,9 +335,9 @@ pub fn bind(function: &Function, next: &mut usize) {
 /// messages would reach the VMD, not a CPU. Its DMA comes from the VMD's
 /// address, which the IOMMU sees.
 #[inline(never)]
-pub fn bind_behind(function: &Function, next: &mut usize, vmd: Address) {
+pub fn bind_behind(function: &Function, count: &mut usize, vmd: Address) {
     let address = function.address();
-    match try_bind(function, next, Some(vmd)) {
+    match try_bind(function, count, Some(vmd)) {
         Ok(()) => super::set_driver(address, DRIVER),
         Err(why) => warn!(
             "Disk: could not set up the NVMe controller at {address} behind the VMD at {vmd}: {why}"
@@ -266,18 +372,16 @@ impl From<&'static str> for Why {
     }
 }
 
-fn try_bind(function: &Function, next: &mut usize, vmd: Option<Address>) -> Result<(), Why> {
-    let index = *next;
-    if index >= MAX_HOSTS {
-        return Err("too many controllers".into());
-    }
+fn try_bind(function: &Function, count: &mut usize, vmd: Option<Address>) -> Result<(), Why> {
+    let index =
+        (0..MAX_HOSTS).find(|&index| bound(index).is_none()).ok_or("too many controllers")?;
     function.enable_memory_and_dma();
     let Some(Bar::Memory { address, size, .. }) = function.bar(radix_nvme::BAR) else {
         return Err("its registers (BAR 0) are not in memory".into());
     };
     let regs = usize::try_from(size)
         .ok()
-        .and_then(|size| <Arch as Devices>::map_device(address, size))
+        .and_then(|size| registers(address, size))
         .ok_or("its registers could not be mapped")?;
     let source = vmd.unwrap_or(function.address());
     let mut alloc = |pages: usize| <Arch as Devices>::alloc_dma(source, pages, false);
@@ -292,14 +396,9 @@ fn try_bind(function: &Function, next: &mut usize, vmd: Option<Address>) -> Resu
     }
     let granted = usize::from(nvme.request_queues(wanted as u16, delay)?);
     if nvme.identity().shadow_doorbells {
-        let shadow = match SHADOWS[index].get() {
-            Some(shadow) => Some(shadow),
-            None => alloc(Shadow::PAGES)
-                .and_then(Shadow::new)
-                .and_then(|shadow| SHADOWS[index].set(shadow).ok()),
-        };
-        let given =
-            shadow.ok_or(radix_nvme::Error::NoMemory).and_then(|s| nvme.use_shadow(s, delay));
+        let given = shadow_of(function.address(), &mut alloc)
+            .ok_or(radix_nvme::Error::NoMemory)
+            .and_then(|shadow| nvme.use_shadow(shadow, delay));
         if let Err(err) = given {
             warn!(
                 "Disk: nvme{index}: no shadow doorbells ({err}); every doorbell is a register write"
@@ -307,7 +406,8 @@ fn try_bind(function: &Function, next: &mut usize, vmd: Option<Address>) -> Resu
         }
     }
     let vectors = Vectors::give(function, msix, index, granted);
-    let interrupt = vectors.count > 0;
+    let vectored = vectors.count;
+    let interrupt = vectored > 0;
     let mut name = Name::new();
     let _ = write!(name, "nvme{index}");
     let mut lanes = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
@@ -321,7 +421,13 @@ fn try_bind(function: &Function, next: &mut usize, vmd: Option<Address>) -> Resu
     let shadowed = nvme.shadowed();
     let (major, minor, _) = nvme.version();
     let deallocate = if identity.deallocate { u64::from(nvme.deallocate_blocks()) } else { 0 };
-    let host = Host { nvme: Mutex::new(nvme), disk: Once::new(), name: name.clone() };
+    let host = Host {
+        nvme: Mutex::new(nvme),
+        vectors: Mutex::new(Some(vectors)),
+        name: name.clone(),
+        address: function.address(),
+        left: AtomicBool::new(false),
+    };
     let host = Arc::try_new_in(host, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;
     let mut parts = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
     parts.try_reserve_exact(granted).map_err(|_| "out of memory")?;
@@ -343,15 +449,13 @@ fn try_bind(function: &Function, next: &mut usize, vmd: Option<Address>) -> Resu
     let disk = Disk::new(lanes, template, cache, true, interrupt, name.clone(), source)
         .ok_or("out of memory")?;
     let disk = Arc::try_new_in(disk, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;
-    let _ = host.disk.set(disk.clone());
-    let _ = HOSTS[index].set(host.clone());
-    *next += 1;
-    let count = vectors.keep();
+    set_bound(index, Some(Bound { host: host.clone(), disk: disk.clone() }))?;
+    *count += 1;
     if let Some(msix) = msix.filter(|_| interrupt) {
         msix.unmask_all(function);
     }
     let mut how = TextBuf::<96>::new();
-    let _ = match count {
+    let _ = match vectored {
         0 => how.write_str("polled"),
         1 => how.write_str("one MSI-X vector"),
         n => write!(how, "an MSI-X vector for each of {n} CPUs"),
@@ -392,55 +496,64 @@ fn try_bind(function: &Function, next: &mut usize, vmd: Option<Address>) -> Resu
     Ok(())
 }
 
-/// The MSI-X vectors of a controller's lanes, given back unless kept:
+/// The MSI-X vectors of a controller's lanes, given back when it goes, or
 /// when its setup fails.
 struct Vectors {
-    given: [u32; MAX_LANES],
+    given: [(u32, MsiMessage); MAX_LANES],
     count: usize,
+    /// The controller's MSI-X capability and table, while it has vectors.
+    table: Option<(MsiX, Mmio)>,
 }
 
 impl Vectors {
+    /// None, for a controller that is polled.
+    const NONE: Vectors = Vectors {
+        given: [(0, MsiMessage { address: 0, data: 0 }); MAX_LANES],
+        count: 0,
+        table: None,
+    };
+
     /// Gives `lanes` lanes of controller `host` MSI-X vectors, lane *k*'s
     /// aimed at CPU *k* and in table entry *k* + 1: every lane one, or
     /// none, since a lane without would wait for its completions until a
-    /// thread polled it.
+    /// thread polled it. They are masked until the controller is set up.
     fn give(function: &Function, msix: Option<MsiX>, host: usize, lanes: usize) -> Vectors {
-        let mut vectors = Vectors { given: [0; MAX_LANES], count: 0 };
+        let mut vectors = Vectors::NONE;
         let Some(msix) = msix else { return vectors };
         let (bar, offset) = msix.table_location();
         let Some(Bar::Memory { address, .. }) = function.bar(bar) else { return vectors };
-        let Some(table) = <Arch as Devices>::map_device(address + offset, msix.table_len()) else {
-            return vectors;
-        };
-        msix.enable_masked(function);
+        let Some(table) = registers(address + offset, msix.table_len()) else { return vectors };
         for lane in 0..lanes.min(MAX_LANES) {
             let arg = host * MAX_LANES + lane;
-            let Some((vector, message)) = <Arch as Devices>::allocate_interrupt_at(
+            let given = <Arch as Devices>::allocate_interrupt_at(
                 function.address(),
                 lane,
                 on_interrupt,
                 arg,
-            ) else {
-                msix.disable(function);
-                drop(vectors);
-                return Vectors { given: [0; MAX_LANES], count: 0 };
-            };
-            msix.set_entry(&table, lane as u16 + 1, message);
-            vectors.given[lane] = vector;
+            );
+            let Some(given) = given else { return Vectors::NONE };
+            vectors.given[lane] = given;
             vectors.count += 1;
         }
+        vectors.table = Some((msix, table));
+        vectors.write(function);
         vectors
     }
 
-    /// Keeps the vectors: the controller is set up. Returns how many.
-    fn keep(mut self) -> usize {
-        core::mem::replace(&mut self.count, 0)
+    /// Writes them to `function`'s table, and turns MSI-X on with every
+    /// one masked ([`MsiX::unmask_all`]).
+    fn write(&self, function: &Function) {
+        let Some((msix, table)) = &self.table else { return };
+        msix.enable_masked(function);
+        for (lane, &(_, message)) in self.given[..self.count].iter().enumerate() {
+            msix.set_entry(table, lane as u16 + 1, message);
+        }
     }
 }
 
 impl Drop for Vectors {
     fn drop(&mut self) {
-        for &vector in &self.given[..self.count] {
+        for &(vector, _) in &self.given[..self.count] {
             <Arch as Devices>::free_interrupt(vector);
         }
     }
@@ -512,12 +625,144 @@ fn add(
     partitions(&name, &device);
 }
 
+/// Where the controller of the NVMe disk `name` is on PCI.
+pub fn address_of(name: &str) -> Option<Address> {
+    (0..MAX_HOSTS)
+        .filter_map(bound)
+        .find(|bound| disks_of(&bound.host).iter().any(|disk| disk.as_str() == name))
+        .map(|bound| bound.host.address)
+}
+
+/// A disk of the controller at `address` that something uses, if any.
+pub fn disk_in_use(address: Address) -> Option<Name> {
+    let (_, bound) = bound_at(address)?;
+    disks_of(&bound.host).iter().find(|name| super::in_use(name.as_str())).cloned()
+}
+
+/// Has the controller at `address` let go of, so that it can be taken out:
+/// unless something uses one of its disks, they leave, and it is shut down.
+///
+/// # Errors
+///
+/// The disk in use; nothing has changed then.
+pub fn let_go(address: Address) -> Result<(), Kept> {
+    let Some((index, bound)) = bound_at(address) else { return Ok(()) };
+    if let Some(used) = disk_in_use(address) {
+        return Err(Kept::InUse(used));
+    }
+    for name in &disks_of(&bound.host) {
+        super::flush(name.as_str());
+        super::unregister(name.as_str());
+    }
+    // The controller stops before the requests of those that still have a
+    // disk open fail: it uses their memory until then.
+    bound.disk.with_lanes(|lanes| {
+        if !bound.host.nvme.lock().let_go(&mut queue::delay) {
+            warn!("Disk: {}: the controller did not finish shutting down", bound.host.name);
+        }
+        kill(lanes);
+    });
+    leave(index, &bound);
+    info!("Disk: {}: let go; it can be taken out", bound.host.name);
+    Ok(())
+}
+
+/// The controller at `address` is gone: its disks leave, with what was
+/// mounted from them, and their requests fail.
+pub fn give_up(address: Address) {
+    let Some((index, bound)) = bound_at(address) else { return };
+    bound.disk.with_lanes(|lanes| {
+        bound.host.nvme.lock().forget();
+        kill(lanes);
+    });
+    let disks = disks_of(&bound.host);
+    for name in &disks {
+        super::unregister(name.as_str());
+    }
+    leave(index, &bound);
+    warn!(
+        "Disk: {}: the controller is gone, and {} with it",
+        bound.host.name,
+        match disks.len() {
+            1 => "its disk",
+            _ => "its disks",
+        }
+    );
+}
+
+/// Sets the controller `function` up again after its link was reset and
+/// its configuration was written back: its interrupts, and its queues with
+/// what was in flight. Returns whether it is the same one and runs; if not,
+/// its requests fail until [`give_up`].
+pub fn revive(function: &Function) -> bool {
+    let Some((_, bound)) = bound_at(function.address()) else { return false };
+    let host = &bound.host;
+    if let Some(vectors) = &*host.vectors.lock() {
+        vectors.write(function);
+        if let Some((msix, _)) = &vectors.table {
+            msix.unmask_all(function);
+        }
+    }
+    let mut result = Err(Why::Text("its queues are not there"));
+    bound.disk.with_lanes(|lanes| result = restart(host, lanes));
+    match result {
+        Ok(()) => {
+            warn!(
+                "Disk: {}: the controller was set up again after its link was reset, and what \
+                 was in flight goes again",
+                host.name
+            );
+            true
+        }
+        Err(why) => {
+            warn!(
+                "Disk: {}: the controller did not come back after its link was reset: {why}",
+                host.name
+            );
+            false
+        }
+    }
+}
+
+/// Every request of `lanes`, in flight or to come, fails.
+fn kill(lanes: &mut [Part<NvmeLane>]) {
+    for lane in lanes {
+        lane.lane.kill();
+    }
+}
+
+/// Controller `index` has left: its number and its interrupts are free.
+/// What is left of it goes with the last program that has its disk open.
+fn leave(index: usize, bound: &Bound) {
+    bound.host.left.store(true, Ordering::Release);
+    // Without memory for the empty place it stays there, dead, until the
+    // next controller takes its number.
+    let _ = set_bound(index, None);
+    drop(bound.host.vectors.lock().take());
+}
+
+/// The disks that are `host`'s namespaces.
+fn disks_of(host: &Host) -> Vec<Name, Kmalloc> {
+    let mut disks = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+    super::for_each(|entry| {
+        let namespace = entry.name.as_str().strip_prefix(host.name.as_str());
+        let whole = entry.place.is_none() && !entry.name.as_str().ends_with(super::UNLOCKED);
+        if whole
+            && namespace.is_some_and(|rest| rest.starts_with('n'))
+            && disks.try_reserve(1).is_ok()
+        {
+            let _ = disks.push_within_capacity(entry.name.clone());
+        }
+    });
+    disks
+}
+
 /// Tells every controller to shut down, once its namespaces' caches are
 /// flushed: the machine is about to be powered off or restarted.
 pub fn shutdown() {
-    for host in HOSTS.iter().filter_map(Once::get) {
-        if !host.nvme.lock().shutdown(&mut queue::delay) {
-            warn!("Disk: {}: the controller did not finish shutting down", host.name);
+    for bound in (0..MAX_HOSTS).filter_map(bound) {
+        if !bound.host.nvme.lock().shutdown(&mut queue::delay) {
+            warn!("Disk: {}: the controller did not finish shutting down", bound.host.name);
         }
     }
 }

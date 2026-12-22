@@ -4,12 +4,16 @@
 //! Element motion in the window host's own order of work (section 19.2):
 //! a turn handles input and shows the view it makes before the frame is
 //! built, so a change a view makes after the window was idle starts with
-//! the frame that draws it, not at the time of the last frame.
+//! the frame that draws it, not at the time of the last frame; and that
+//! what moves by itself, a component's own animation among it, shows no
+//! more frames than the machine's power is worth.
 
 use std::cell::Cell;
 use std::time::Duration;
 
-use dukui_platform::{Event, Headless, Key, KeyEvent, Modifiers, Named, Size, WindowOptions};
+use dukui_platform::{
+    Event, Headless, Key, KeyEvent, Modifiers, Named, Size, WindowOptions, WindowState,
+};
 
 use super::AppHost;
 use crate::motion::Transition;
@@ -17,7 +21,10 @@ use crate::runtime::Runtime;
 use crate::widget::probe::probe;
 use crate::window_tree::env::Shared;
 use crate::window_tree::motion;
-use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col};
+use crate::{
+    Attributes, Commands, Component, Cx, Element, Frame, IntoElement, Subscriptions, Text, button,
+    col, frames, subscriptions, text,
+};
 
 const MS: u64 = 1_000_000;
 
@@ -85,29 +92,39 @@ fn at(milliseconds: u64, host: &mut AppHost<Headless>) {
     }
 }
 
-#[test]
-fn a_row_dropped_by_a_key_after_an_idle_while_starts_its_fade_with_the_frame_that_draws_it() {
-    NOW.set(10 * MS);
+/// A host whose window shows `shows`.
+fn host_of(shows: impl Component) -> AppHost<Headless> {
     let options = WindowOptions {
         app_id: "org.example.fading".into(),
         size: Size { width: 200, height: 100 },
         ..WindowOptions::default()
     };
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
-    let root = runtime.open_root(Fading { shown: true });
-    let mut host = AppHost::open_for_test(
-        Headless::default(),
-        runtime,
-        root,
-        options,
-        Shared::for_tests(),
-        clock,
-    )
-    .unwrap();
-    at(10, &mut host);
-    at(20, &mut host);
-    // Five idle seconds, then the key.
-    NOW.set(5_000 * MS);
+    let root = runtime.open_root(shows);
+    AppHost::open_for_test(Headless::default(), runtime, root, options, Shared::for_tests(), clock)
+        .unwrap()
+}
+
+/// Has the loop of `host` run for `milliseconds`, asleep until each time
+/// it asks to be woken. Returns the times it woke, in milliseconds.
+fn run_for(milliseconds: u64, host: &mut AppHost<Headless>) -> Vec<u64> {
+    let end = clock() + milliseconds * MS;
+    let mut woke = Vec::new();
+    loop {
+        let left = u64::try_from(host.wake_in().as_nanos()).unwrap();
+        let next = clock().saturating_add(left);
+        if next > end {
+            NOW.set(end);
+            return woke;
+        }
+        NOW.set(next);
+        woke.push(next / MS);
+        assert!(woke.len() < 1_000, "the loop spins: {:?}", &woke[..20]);
+        host.turn().unwrap();
+    }
+}
+
+fn hide(host: &mut AppHost<Headless>) {
     host.app.platform.push(Event::Key(KeyEvent {
         window: host.windows[0].id,
         key: Key::Named(Named::Down),
@@ -119,6 +136,17 @@ fn a_row_dropped_by_a_key_after_an_idle_while_starts_its_fade_with_the_frame_tha
         modifiers: Modifiers { control: true, ..Modifiers::default() },
         time: Duration::from_nanos(clock()),
     }));
+}
+
+#[test]
+fn a_row_dropped_by_a_key_after_an_idle_while_starts_its_fade_with_the_frame_that_draws_it() {
+    NOW.set(10 * MS);
+    let mut host = host_of(Fading { shown: true });
+    at(10, &mut host);
+    at(20, &mut host);
+    // Five idle seconds, then the key.
+    NOW.set(5_000 * MS);
+    hide(&mut host);
     at(5_000, &mut host);
     let book = host.windows[0].tree.motion();
     let leaving: Vec<_> = book.leaving.iter().map(|left| &left.node).collect();
@@ -129,22 +157,7 @@ fn a_row_dropped_by_a_key_after_an_idle_while_starts_its_fade_with_the_frame_tha
 #[test]
 fn a_frame_draws_its_motions_at_the_time_it_is_to_show() {
     NOW.set(10 * MS);
-    let options = WindowOptions {
-        app_id: "org.example.fading".into(),
-        size: Size { width: 200, height: 100 },
-        ..WindowOptions::default()
-    };
-    let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
-    let root = runtime.open_root(Fading { shown: true });
-    let mut host = AppHost::open_for_test(
-        Headless::default(),
-        runtime,
-        root,
-        options,
-        Shared::for_tests(),
-        clock,
-    )
-    .unwrap();
+    let mut host = host_of(Fading { shown: true });
     at(10, &mut host);
     let built = clock();
     assert!(
@@ -152,4 +165,102 @@ fn a_frame_draws_its_motions_at_the_time_it_is_to_show() {
         "after the build began at {built}, at {}",
         host.windows[0].tree.motion().now
     );
+}
+
+/// An animation of the app's own that changes nothing it shows.
+struct Canvas {
+    turns: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Turn(Frame);
+
+impl Commands for Turn {
+    fn id(&self) -> &'static str {
+        "canvas.turn"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl Component for Canvas {
+    type Command = Turn;
+
+    fn view(&self) -> Element<Turn> {
+        text(Text::verbatim("A canvas")).into_element()
+    }
+
+    fn subscriptions(&self) -> Subscriptions<Turn> {
+        subscriptions![self.turns.then(|| frames(Turn))]
+    }
+
+    fn run(&mut self, _command: Turn, _cx: &mut Cx<Canvas>) {}
+}
+
+/// Tells `host` of a machine on battery, saving power or not.
+fn on_battery(saving: bool, host: &mut AppHost<Headless>) {
+    host.app.platform.push(Event::Power { on_battery: true, saving });
+    host.turn().unwrap();
+}
+
+#[test]
+fn an_app_s_own_animation_wakes_the_loop_once_a_frame_though_it_draws_nothing() {
+    for (saving, frames) in [(false, 58..=61), (true, 29..=31)] {
+        NOW.set(10 * MS);
+        let mut host = host_of(Canvas { turns: true });
+        on_battery(saving, &mut host);
+        run_for(200, &mut host);
+        let woke = run_for(1_000, &mut host);
+        assert!(frames.contains(&woke.len()), "{} wakes: {woke:?}", woke.len());
+    }
+}
+
+#[test]
+fn a_window_that_shows_no_animation_lets_the_loop_sleep() {
+    NOW.set(10 * MS);
+    let mut host = host_of(Canvas { turns: false });
+    run_for(2_000, &mut host);
+    assert_eq!(run_for(1_000, &mut host), [0_u64; 0]);
+}
+
+#[test]
+fn a_motion_shows_fewer_frames_while_power_is_saved_until_the_person_acts() {
+    let fades = |saving: bool| {
+        NOW.set(10 * MS);
+        let mut host = host_of(Fading { shown: true });
+        host.windows[0].layered = false;
+        on_battery(saving, &mut host);
+        run_for(2_000, &mut host);
+        hide(&mut host);
+        host.turn().unwrap();
+        run_for(1_000, &mut host)
+    };
+    let (full, saved) = (fades(false), fades(true));
+    assert!(full.len() >= 6, "the fade is drawn at each refresh: {full:?}");
+    assert!(saved.len() <= full.len() / 2 + 2, "{saved:?} beside {full:?}");
+}
+
+#[test]
+fn a_window_unseen_for_half_a_minute_gives_memory_back_once_and_then_sleeps() {
+    NOW.set(10 * MS);
+    let mut host = host_of(Canvas { turns: true });
+    run_for(100, &mut host);
+    let hide = |host: &mut AppHost<Headless>, suspended: bool| {
+        host.app.platform.push(Event::Configure {
+            window: host.windows[0].id,
+            size: None,
+            state: WindowState { suspended, ..WindowState::default() },
+            scale: 1.0,
+            serial: None,
+        });
+        host.turn().unwrap();
+    };
+    hide(&mut host, true);
+    let since = clock() / MS;
+    // Its animation rests, and only the memory is left to give back.
+    assert_eq!(run_for(120_000, &mut host), [since + 30_000]);
+    hide(&mut host, false);
+    assert!(run_for(100, &mut host).len() > 3, "it moves again");
 }

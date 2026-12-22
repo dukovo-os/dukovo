@@ -19,11 +19,11 @@ use crate::access::{Action, Role};
 use crate::command::Route;
 use crate::element::{Act, Element, IntoElement};
 use crate::image::{Alpha, Image};
-use crate::layout::{Arrangement, Length, Vector, arrange, scroll};
+use crate::layout::{Arrangement, Length, Space, Vector, arrange, scroll};
 use crate::testing::{Modifiers, Variants};
 use crate::widget::probe::Tracer;
 use crate::widget::{Event as WidgetEvent, PointerButton, PointerPhase};
-use crate::{Attributes, CommandState, Cx, Text, button, button_row, col, image, text};
+use crate::{Attributes, CommandState, Cx, Text, button, button_row, col, image, row, text};
 
 #[derive(Clone, Debug, PartialEq)]
 enum TallyCommand {
@@ -639,8 +639,8 @@ fn a_tally_passes_the_accessibility_rules() {
 }
 
 #[test]
-fn an_unnamed_image_and_a_small_control_fail_the_rules() {
-    struct Bad(Tracer);
+fn an_unnamed_image_and_crowded_controls_fail_the_rules() {
+    struct Bad([Tracer; 3]);
 
     impl Component for Bad {
         type Command = TallyCommand;
@@ -648,8 +648,9 @@ fn an_unnamed_image_and_a_small_control_fail_the_rules() {
         fn view(&self) -> Element<TallyCommand> {
             let red = [255, 0, 0, 255].repeat(16);
             let picture = Image::new(4, 4, red, Alpha::Straight).expect("a picture of 4 by 4");
+            let [close, open, save] = &self.0;
             col![
-                self.0.element(),
+                row![close.element(), open.element(), save.element()].spacing(Space::Tight),
                 image(picture, Text::verbatim("")).into_element().width(Length::Fixed(30.0))
             ]
         }
@@ -657,18 +658,15 @@ fn an_unnamed_image_and_a_small_control_fail_the_rules() {
         fn run(&mut self, _command: TallyCommand, _cx: &mut Cx<Bad>) {}
     }
 
-    let tiny = Tracer {
-        name: "Close",
+    let tiny = |name| Tracer {
+        name,
         act: Some(Act::new(Rc::new(TallyCommand::Reset), Route::Own)),
         ..Tracer::new(16.0, 16.0)
     };
-    let mut app = TestApp::showing(Bad(tiny));
+    let mut app = TestApp::showing(Bad(["Close", "Open", "Save"].map(tiny)));
     let message = panic_of(|| app.check_accessibility());
-    assert!(message.starts_with("the window breaks 3 of the screen reader's rules:"), "{message}");
-    assert!(
-        message.contains("\n  Role::Button \"Close\" at 0,0 is 16 by 16 logical pixels"),
-        "{message}"
-    );
+    assert!(message.starts_with("the window breaks 7 of the screen reader's rules:"), "{message}");
+    assert!(message.contains(" leaves a finger 16 by 16 logical pixels between"), "{message}");
     assert!(
         message.contains("\n  Role::Image inside Role::Window \"org.dukovo.test\" at 0,"),
         "{message}"

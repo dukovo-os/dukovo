@@ -124,8 +124,12 @@ pub struct Held {
     pub buffers: usize,
     /// The bytes of their memory files, and of the picture.
     pub bytes: u64,
-    /// Whether it has a picture.
-    pub picture: bool,
+    /// The bytes of the buffers the window server does not hold, which
+    /// [`Presenter::free_spare`] gives back.
+    pub free: u64,
+    /// The bytes of the picture, which [`Presenter::trim`] gives back
+    /// with them, or 0 without one.
+    pub picture: u64,
 }
 
 /// The render thread's side of a platform (see the module's text).

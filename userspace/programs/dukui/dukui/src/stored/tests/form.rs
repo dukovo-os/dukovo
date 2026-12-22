@@ -9,9 +9,9 @@ use std::fmt::Debug;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use crate::Stored;
 use crate::stored::decode::{self, Unread};
 use crate::stored::encode::{NoForm, Tree, Unknown};
+use crate::{CommandArg, Stored};
 
 /// The text of the file that holds `value`.
 fn text<T: Serialize>(value: &T) -> String {
@@ -266,8 +266,32 @@ enum Id {
     Name(String),
 }
 
+/// The key of a row, as an app's code has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandArg)]
+struct RowId(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandArg)]
+struct Places(u32);
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+enum NameFirst {
+    Name(String),
+    Row(RowId),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+enum RowFirst {
+    Row(RowId),
+    Places(Places),
+    Name(String),
+}
+
 #[derive(Stored, Clone, Debug, Default, PartialEq)]
 struct Search {
+    name_first: Option<NameFirst>,
+    row_first: Option<RowFirst>,
     filter: Option<Filter>,
     id: Option<Id>,
     ids: HashSet<u64>,
@@ -284,6 +308,14 @@ fn a_value_that_would_not_read_back_is_refused_by_its_field() {
     assert!(name.contains("`filter`"), "{name}");
     let id = refused(&Search { id: Some(Id::Number(5)), ..search() });
     assert!(id.contains("`id`"), "{id}");
+    // An app's own type for a key is told from text as its number is.
+    let row = refused(&Search { name_first: Some(NameFirst::Row(RowId(5))), ..search() });
+    assert!(row.contains("`name-first`"), "{row}");
+    let name = RowFirst::Name("5".to_owned());
+    for other in [name, RowFirst::Places(Places(5))] {
+        let other = refused(&Search { row_first: Some(other), ..search() });
+        assert!(other.contains("`row-first`"), "{other}");
+    }
 }
 
 #[test]
@@ -291,7 +323,18 @@ fn a_value_that_reads_back_is_written() {
     let name = Some(Filter::Name { text: Some("5".to_owned()) });
     let id = Some(Id::Name("5".to_owned()));
     // A set has another order each time, and no number equals this one.
-    let search = Search { filter: name, id, ids: (0..50).collect(), zoom: f64::NAN };
+    let search = Search {
+        name_first: Some(NameFirst::Name("5".to_owned())),
+        row_first: Some(RowFirst::Row(RowId(u64::MAX))),
+        filter: name,
+        id,
+        ids: (0..50).collect(),
+        zoom: f64::NAN,
+    };
+    let tree = Tree::that_reads_back(&search).unwrap().into_value();
+    assert_eq!(tree["row-first"].as_str(), Some("18446744073709551615"));
+    let name = RowFirst::Name("Ada".to_owned());
+    let search = Search { row_first: Some(name), ..Search::default() };
     assert!(Tree::that_reads_back(&search).is_ok());
 }
 

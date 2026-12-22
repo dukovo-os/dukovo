@@ -205,6 +205,7 @@ impl AnyWidget for FieldWidget {
             autocorrect: true,
             submit: SubmitLabel::Return,
             multiline: false,
+            composing: false,
             caret: Rect::new(Point::new(4.0, 2.0), Size::new(1.0, 16.0)),
         })
     }

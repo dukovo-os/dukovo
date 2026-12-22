@@ -136,6 +136,7 @@ impl<C> Page<C> {
 ///
 /// An empty path, as an app's may be before its data loads, shows
 /// nothing.
+#[track_caller]
 pub fn pages<C, G, T, P>(
     path: &[P],
     make: impl Fn(Vec<P>) -> G + 'static,
@@ -309,6 +310,7 @@ impl Node {
     }
 }
 
+#[track_caller]
 fn nav_button<C>(way: Way, act: Act, page: Option<Text>) -> Element<C> {
     Element::new(Kind::Widget(Rc::new(NavKind { way, act, page })), Vec::new(), false)
 }
@@ -679,9 +681,11 @@ impl AnyWidget for NavWidget {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<NavKind>() else { return };
         let spoken = self.spoken.clone();
+        let (available, reason) = (self.shown.available, self.shown.reason.clone());
         self.kind = kind.clone();
         self.read(cx.env);
-        if spoken != self.spoken {
+        if spoken != self.spoken || available != self.shown.available || reason != self.shown.reason
+        {
             cx.accessibility_changed();
         }
         cx.relayout();
@@ -748,7 +752,10 @@ impl AnyWidget for NavWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::Button);
         node.set_name(Text::data(&self.spoken));
-        node.add_action(Action::Default);
+        match &self.shown.reason {
+            Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
+            _ => node.add_action(Action::Default),
+        }
     }
 }
 

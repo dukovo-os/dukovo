@@ -443,6 +443,23 @@ fn an_animated_picture_plays_and_is_drawn_again_only_when_its_frame_is_due() {
 }
 
 #[test]
+fn an_animated_picture_shows_fewer_frames_while_the_machine_saves_power() {
+    let (_bundle, mut window) = animated("spares", false, true);
+    let pictures = Rc::clone(&window.env().pictures);
+    paint_at(&mut window, 0);
+    let at = Duration::from_millis;
+    assert_eq!(pictures.frames_due(at(100)).len(), 1);
+    crate::power::hold(crate::Power::default().powered(false, true));
+    paint_at(&mut window, 100);
+    // As if its next frame came 10 ms later.
+    pictures.hurry(at(110));
+    assert!(pictures.frames_due(at(110)).is_empty(), "30 a second at most");
+    let next = pictures.next_frame_in().expect("it goes on");
+    assert!((at(22)..=at(34)).contains(&next), "{next:?}");
+    assert_eq!(pictures.frames_due(at(134)).len(), 1);
+}
+
+#[test]
 fn an_animation_that_is_not_drawn_again_stops_asking_for_frames() {
     let (_bundle, mut window) = animated("unseen", false, true);
     let pictures = Rc::clone(&window.env().pictures);
@@ -494,6 +511,61 @@ fn without_autoplay_it_waits_and_play_and_pause_are_named_actions() {
     act(&mut window, Action::Pause);
     let found = nodes(&mut window);
     assert!(found[0].node.actions().contains(&Action::Play));
+}
+
+/// Shows the window on a screen of twice the pixels, where the animation
+/// is decoded again for its new size.
+fn rescale(window: &mut WindowTree) {
+    let mut env = window.env().clone();
+    env.scale = 2.0;
+    window.set_env(env);
+    let pictures = Rc::clone(&window.env().pictures);
+    let start = Instant::now();
+    loop {
+        for serial in pictures.arrived() {
+            window.relayout_serial(serial);
+        }
+        window.layout(Size::new(40.0, 40.0));
+        window.set_time(Duration::ZERO);
+        let _ = pixels(window, 80, 80);
+        if !pictures.awaiting_frames() && pictures.pending() == 0 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "the frames never came");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Whether the picture offers Pause, as one that plays does.
+fn plays(window: &mut WindowTree) -> bool {
+    nodes(window)[0].node.actions().contains(&Action::Pause)
+}
+
+#[test]
+fn an_animation_the_person_paused_stays_paused_at_another_size() {
+    let (_bundle, mut window) = animated("paused-size", false, true);
+    act(&mut window, Action::Pause);
+    rescale(&mut window);
+    assert!(!plays(&mut window), "it plays again");
+}
+
+#[test]
+fn an_animation_played_under_reduced_motion_goes_on_at_another_size() {
+    let (_bundle, mut window) = animated("played-size", true, true);
+    act(&mut window, Action::Play);
+    rescale(&mut window);
+    assert!(plays(&mut window), "it stopped");
+}
+
+#[test]
+fn turning_reduced_motion_on_stops_an_animation_that_plays() {
+    let (_bundle, mut window) = animated("reduced-later", false, true);
+    assert!(plays(&mut window));
+    let mut env = window.env().clone();
+    env.reduce_motion = true;
+    window.set_env(env);
+    window.layout(Size::new(40.0, 40.0));
+    assert!(!plays(&mut window), "it goes on playing");
 }
 
 #[test]

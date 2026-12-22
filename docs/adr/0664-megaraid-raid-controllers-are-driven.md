@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0664. MegaRAID RAID controllers are driven
 
-- Status: Accepted
+- Status: Accepted; controllers are changed, and their disks come and go while the machine runs, since [0670](0670-a-raid-controller-is-changed-through-one-file-and-its-disks-come-and-go.md)
 - Date: 2026-11-23
 
 ## Context

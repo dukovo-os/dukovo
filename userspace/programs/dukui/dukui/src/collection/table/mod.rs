@@ -162,6 +162,7 @@ pub struct Table<T: Component, I, K = I, S = ()> {
 /// A table of the items `items` gives, one row for each, laid out in
 /// `columns`; `items` is a method of the component whose view shows the
 /// table, as a list's is.
+#[track_caller]
 pub fn table<T, I, M>(items: M, columns: impl IntoIterator<Item = TableColumn<T, I>>) -> Table<T, I>
 where
     T: Component,

@@ -12,7 +12,7 @@ use std::rc::Rc;
 use dukui_render::geometry::{Rect, Size};
 
 use crate::access::{self, Role};
-use crate::controls::{slider, text, toggle};
+use crate::controls::{password_field, slider, text, toggle};
 use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::render::Painter;
 use crate::testing::TestApp;
@@ -20,7 +20,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
     UpdateCx,
 };
-use crate::{Attributes, Commands, Component, Cx, Text, col};
+use crate::{Attributes, Commands, Component, Cx, Secret, Text, col};
 
 /// The size of a stub choice.
 const CHOICE: Size = Size::new(120.0, 30.0);
@@ -82,6 +82,8 @@ enum Prefs {
     Volume(f64),
     Wrap(bool),
     Admin(bool),
+    /// Internal, as every command that carries a password is.
+    Code(Secret),
 }
 
 impl Commands for Prefs {
@@ -90,11 +92,15 @@ impl Commands for Prefs {
             Prefs::Volume(_) => "prefs.volume",
             Prefs::Wrap(_) => "prefs.wrap",
             Prefs::Admin(_) => "prefs.admin",
+            Prefs::Code(_) => "prefs.code",
         }
     }
 
     fn attributes(&self) -> Attributes {
-        Attributes::new()
+        match self {
+            Prefs::Code(_) => Attributes::new().internal(),
+            _ => Attributes::new(),
+        }
     }
 
     fn message(&self) -> Option<Text> {
@@ -102,6 +108,7 @@ impl Commands for Prefs {
             Prefs::Volume(_) => "Volume",
             Prefs::Wrap(_) => "Wrap lines",
             Prefs::Admin(_) => "Administrator",
+            Prefs::Code(_) => return None,
         }))
     }
 }
@@ -121,6 +128,15 @@ impl crate::SetsValue<bool> for Prefs {
             Prefs::Wrap(_) => Prefs::Wrap(value),
             Prefs::Admin(_) => Prefs::Admin(value),
             other => panic!("{other:?} has no bool value"),
+        }
+    }
+}
+
+impl crate::SetsValue<Secret> for Prefs {
+    fn with_value(self, value: Secret) -> Prefs {
+        match self {
+            Prefs::Code(_) => Prefs::Code(value),
+            other => panic!("{other:?} has no secret value"),
         }
     }
 }
@@ -172,6 +188,16 @@ fn account() -> Element<Prefs> {
 }
 
 #[test]
+fn a_row_left_out_takes_no_gap() {
+    let zone =
+        |view: fn() -> Element<Prefs>| edges(&mut showing(view), Role::ComboBox, "Time zone");
+    let with = || {
+        form![None::<Element<Prefs>>, choice("Name"), None::<Element<Prefs>>, choice("Time zone")]
+    };
+    assert_eq!(zone(with), zone(|| form![choice("Name"), choice("Time zone")]));
+}
+
+#[test]
 fn labels_stand_in_one_column_and_each_control_begins_after_the_widest_label() {
     let mut app = showing(account);
     let widest = edges(&mut app, Role::Label, "Time zone");
@@ -187,6 +213,23 @@ fn labels_stand_in_one_column_and_each_control_begins_after_the_widest_label() {
             "{control} begins Space::Label after the widest label"
         );
     }
+}
+
+#[test]
+fn a_field_whose_command_has_no_label_stands_after_the_name_the_view_gave_it() {
+    let code = || password_field(&Secret::default(), Prefs::Code);
+    let mut app = showing(move || form![code().accessible_name(Text::verbatim("Code"))]);
+    let label = edges(&mut app, Role::Label, "Code");
+    let field = edges(&mut app, Role::PasswordField, "Code");
+    assert_eq!(field[0], label[2] + 5, "Space::Label after the label");
+    app.check_accessibility();
+}
+
+#[test]
+#[should_panic(expected = "at 0,0 has no name")]
+fn a_field_nobody_names_fails_the_accessibility_check() {
+    let mut app = showing(|| col![password_field(&Secret::default(), Prefs::Code)]);
+    app.check_accessibility();
 }
 
 #[test]
@@ -391,4 +434,13 @@ fn a_form_is_as_wide_as_its_widest_row_and_as_tall_as_its_rows() {
     let form: Rect = window.node(&[]).expect("the form is the root").place;
     assert!(form.width() >= 120.0 + 5.0, "a label and a control");
     assert!(form.height() >= 4.0 * 30.0, "four rows of choices are at least this tall");
+}
+
+#[test]
+fn a_control_with_a_context_menu_keeps_its_label_in_a_form() {
+    let mut app = showing(|| {
+        let menu = crate::context_menu![crate::menu::item(Prefs::Admin(true))];
+        form![choice("Name").context_menu(menu)]
+    });
+    app.expect(Role::Label, "Name");
 }

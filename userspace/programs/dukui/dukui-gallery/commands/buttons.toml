@@ -1,0 +1,35 @@
+format = 1
+prefix = "buttons"
+
+[commands.press]
+icon = "edit-copy"
+description = "Counts one press."
+
+[commands.home]
+icon = "go-home"
+description = "Counts one press of the icon button."
+
+[commands.inbox]
+description = "Counts one press of the button with a badge."
+
+[commands.send]
+icon = "document-print"
+description = "Counts one press of the split button."
+
+[commands.save]
+icon = "document-save"
+description = "Counts one press of the main button."
+
+[commands.locked]
+icon = "edit-delete"
+description = "Shows an unavailable button."
+
+[commands.bold]
+description = "Turns the toggle button on or off."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.locked-bold]
+description = "Shows an unavailable toggle button."
+args = [{ name = "value", type = "bool" }]
+value = "value"

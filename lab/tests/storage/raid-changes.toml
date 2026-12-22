@@ -1,0 +1,129 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# storage raid's changes (ADR 0670) and the self-tests of disks behind a
+# controller (ADR 0671), on a machine with two free disks of one kind
+# behind a MegaRAID controller. The controllers QEMU has keep no volumes,
+# so only a real one shows this. It uses the free disks alone: what is on
+# them is lost, no volume that was there is changed, and at the end they
+# are free again.
+#
+# It is `only_by_name`, as only a person knows that the free disks hold
+# nothing they want.
+about = "A RAID 1 volume is made of two free disks while the machine runs, holds a filesystem, is not deleted while it is mounted, has a disk taken offline and rebuilt, and is deleted; a free disk is handed to the system and taken back, and runs its short self-test"
+time = "20m"
+only_by_name = true
+# The self-test prints nothing while the disk says it is as far as before.
+stall = "10m"
+
+# The bays of two free disks of one kind and the disks the system has,
+# kept in the lab's home for the steps below, which root runs: each account
+# has a /tmp of its own.
+[[step]]
+run = "sh"
+input = '''
+awk -F '\t' '
+    {
+        delete field
+        for (i = 1; i <= NF; i++) {
+            at = index($i, "=")
+            field[substr($i, 1, at - 1)] = substr($i, at + 1)
+        }
+        if (field["state"] != "unconfigured-good" || field["foreign"] == "yes") next
+        bay = field["slot"]
+        if (field["index"] != "-") bay = field["index"] ":" bay
+        kind = field["interface"] " " field["media"]
+        if (kind in first) { print first[kind], bay; exit }
+        first[kind] = bay
+    }' /kernel/raid/0/disks > ~/lab-raid-bays
+read one two < ~/lab-raid-bays || { echo "no two free disks of one kind"; exit 1; }
+ls /kernel/block > ~/lab-raid-before
+echo "free disks in bays $one and $two"
+'''
+exit = 0
+expect = "free disks in bays "
+
+# The volume is a disk of the system as soon as it is made.
+[[step]]
+run = "sh"
+root = true
+input = '''
+read one two < /users/lab/lab-raid-bays
+storage raid create -c 0 --level 1 --bays "$one,$two" --name LABRAID || exit 1
+ls /kernel/block | grep -vxF -f /users/lab/lab-raid-before | grep -x 'sd[a-z]*' > /users/lab/lab-raid-disk
+echo "the system has it as $(cat /users/lab/lab-raid-disk)"
+'''
+exit = 0
+expect = ["Volume", "is made as sd", "the system has it as sd"]
+
+# In use, it is not deleted.
+[[step]]
+run = "sh"
+root = true
+input = '''
+disk=$(cat /users/lab/lab-raid-disk)
+mkfs-btrfs -q "$disk" && mkdir -p /tmp/labraid && mount "$disk" /tmp/labraid || exit 1
+echo kept > /tmp/labraid/file && sync
+storage raid delete LABRAID -c 0 --yes 2>&1
+echo "deleting it ended with $?"
+'''
+exit = 0
+expect = ["the volume is in use", "deleting it ended with 1"]
+
+# A disk of it goes and comes back, and the volume works all along. The
+# rebuild takes hours on a large disk, so only its start is looked at.
+[[step]]
+run = "sh"
+root = true
+input = '''
+read one two < /users/lab/lab-raid-bays
+storage raid blink "$two" -c 0 && storage raid blink --off "$two" -c 0 || exit 1
+storage raid offline "$two" -c 0 --yes || exit 1
+grep -q 'name=LABRAID.*state=degraded' /kernel/raid/0/volumes || exit 1
+echo more >> /tmp/labraid/file && sync || exit 1
+storage raid rebuild "$two" -c 0 || exit 1
+grep -q 'task=rebuild' /kernel/raid/0/disks || exit 1
+echo "the file holds $(tr '\n' ' ' < /tmp/labraid/file)"
+'''
+exit = 0
+expect = ["is offline", "is being rebuilt", "the file holds kept more"]
+
+# Unmounted, it is deleted, and its name with it.
+[[step]]
+run = "sh"
+root = true
+input = '''
+umount /tmp/labraid && storage raid delete LABRAID -c 0 --yes || exit 1
+ls /kernel/block | cmp - /users/lab/lab-raid-before && echo "the disks are as before"
+'''
+exit = 0
+expect = ["is deleted", "the disks are as before"]
+
+# A free disk is a disk of the system for as long as it is passed through.
+# A controller whose firmware does not do that says so.
+[[step]]
+run = "sh"
+root = true
+input = '''
+read one two < /users/lab/lab-raid-bays
+if storage raid without-raid "$one" -c 0; then
+    ls /kernel/block | cmp -s - /users/lab/lab-raid-before && exit 1
+    storage raid with-raid "$one" -c 0 --yes || exit 1
+else
+    grep -q '^jbod yes' /kernel/raid/0/controller && exit 1
+fi
+ls /kernel/block | cmp - /users/lab/lab-raid-before && echo "the disks are as before"
+'''
+exit = 0
+expect = "the disks are as before"
+
+# The disk's own short self-test, which takes a few minutes.
+[[step]]
+run = "sh"
+root = true
+input = '''
+read one two < /users/lab/lab-raid-bays
+storage raid test "$one" short --wait -c 0
+'''
+exit = 0
+expect = "passed"

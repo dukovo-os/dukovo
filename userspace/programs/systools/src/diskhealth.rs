@@ -62,6 +62,9 @@ const KEPT: &str = "/system/state/diskhealth";
 pub(crate) const LIVE: &str = "/system/live/diskhealth";
 /// How long a rise is told of after the count stopped rising.
 const RISE_TOLD: u64 = 7 * 86_400;
+/// How often `--watch` reads a disk's log of self-tests, in seconds: a test
+/// is started by hand or by hardware(8), so its end is no hurry.
+const TESTS_EVERY: u64 = 3600;
 /// The share of its rated endurance, in percent, from which an NVMe
 /// drive's use is told of before it is used up.
 const USED_TOLD: u8 = 90;
@@ -438,7 +441,8 @@ fn scsi_log(record: &[u8]) -> ScsiLog {
     // The informational exceptions page repeats the temperature.
     let celsius = celsius.or_else(|| ie.and_then(|v| degrees(v.get(2))));
     let limit = value(0x0d, 1).and_then(|v| degrees(v.get(1)));
-    let tests = entries.iter().find(|(c, _)| *c == 0x10).map(|(_, page)| scsi_tests(page));
+    let tests =
+        entries.iter().find(|(c, _)| *c == 0x10).map(|(_, page)| selftest::scsi_logged(page));
     ScsiLog {
         trip: ie.and_then(|v| Some((*v.first()?, *v.get(1)?))).filter(|&(asc, _)| asc != 0),
         celsius,
@@ -460,46 +464,6 @@ fn scsi_log(record: &[u8]) -> ScsiLog {
             .and_then(|(_, count)| Some(u32::from_le_bytes(count.get(..4)?.try_into().ok()?)))
             .map(u64::from),
     }
-}
-
-/// The tests in a self-test results page (0x10): twenty parameters of 20
-/// bytes, the newest first, an unused one all zeros.
-fn scsi_tests(page: &[u8]) -> Vec<selftest::Logged> {
-    scsi_params(page)
-        .into_iter()
-        .filter(|(parameter, value)| (1..=20).contains(parameter) && value.len() >= 16)
-        .filter_map(|(_, v)| {
-            let (code, result, number) = (v[0] >> 5, v[0] & 0xf, v[1]);
-            if code == 0 && number == 0 {
-                return None;
-            }
-            let hours = u64::from(u16::from_be_bytes([v[2], v[3]]));
-            let lba = u64::from_be_bytes([v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]]);
-            let kind = match code {
-                1 | 4 => selftest::Kind::Short,
-                2 | 5 => selftest::Kind::Extended,
-                _ => selftest::Kind::Other,
-            };
-            let outcome = match result {
-                0 => Some(Outcome::Passed),
-                // Aborted by SEND DIAGNOSTIC; by anything else, as a reset.
-                1 => Some(Outcome::Aborted),
-                2 => Some(Outcome::Interrupted),
-                3 => Some(Outcome::Failed { first_bad_sector: None }),
-                4..=7 => {
-                    // All ones says it does not give where.
-                    Some(Outcome::Failed { first_bad_sector: (lba != u64::MAX).then_some(lba) })
-                }
-                0xf => None,
-                other => Some(Outcome::Other(other)),
-            };
-            Some(selftest::Logged {
-                kind,
-                outcome,
-                power_on_hours: outcome.is_some().then_some(hours),
-            })
-        })
-        .collect()
 }
 
 /// Words for the additional sense code and qualifier a disk's
@@ -959,7 +923,7 @@ struct AttributeJson {
 
 /// A test of the disk's own log in `--json`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct SelfTest {
+pub(crate) struct SelfTest {
     /// `short`, `extended`, `conveyance` or `other`.
     kind: &'static str,
     /// `passed`, `failed`, `aborted` or `running`.
@@ -984,7 +948,7 @@ struct Detail {
 
 /// The test `logged` as the JSON gives it. A test that ended with a
 /// status the JSON has no word for is left out rather than named wrongly.
-fn self_test(logged: &selftest::Logged) -> Option<SelfTest> {
+pub(crate) fn self_test(logged: &selftest::Logged) -> Option<SelfTest> {
     let result = match logged.outcome {
         None => "running",
         Some(Outcome::Passed) => "passed",
@@ -1176,6 +1140,14 @@ fn details(out: &mut impl Write, name: &str, record: Option<&Record>) -> io::Res
         }
         Record::Scsi(log) => scsi_lines(out, log, &report)?,
     }
+    // A SCSI disk's log is in its record, above; the driver gives the log of
+    // another disk behind a controller apart from its record.
+    if raid::is_member_name(name) && !matches!(record, Record::Scsi(_)) {
+        match selftest::history(name) {
+            Ok(tests) => test_lines(out, &tests.unwrap_or_default())?,
+            Err(fail) => eprintln!("diskhealth: {}", fail.message),
+        }
+    }
     Ok(())
 }
 
@@ -1205,18 +1177,26 @@ fn scsi_lines(out: &mut impl Write, log: &ScsiLog, report: &Report) -> io::Resul
             writeln!(out, "{:<34}{value}", format!("{label}:"))?;
         }
     }
-    for (i, test) in log.tests.iter().flatten().enumerate() {
-        let how = match test.outcome {
-            None => "running".to_string(),
-            Some(Outcome::Passed) => "passed".to_string(),
-            Some(Outcome::Aborted) => "aborted".to_string(),
-            Some(Outcome::Interrupted) => "interrupted".to_string(),
-            Some(Outcome::Failed { first_bad_sector: Some(lba) }) => {
-                format!("failed at block {lba}")
-            }
-            Some(Outcome::Failed { first_bad_sector: None }) => "failed".to_string(),
-            Some(Outcome::Other(code)) => format!("ended with status {code:#x}"),
-        };
+    test_lines(out, log.tests.as_deref().unwrap_or_default())
+}
+
+/// How a test of a disk's log ended, in words.
+pub(crate) fn outcome_words(outcome: Option<Outcome>) -> String {
+    match outcome {
+        None => "running".to_string(),
+        Some(Outcome::Passed) => "passed".to_string(),
+        Some(Outcome::Aborted) => "aborted".to_string(),
+        Some(Outcome::Interrupted) => "interrupted".to_string(),
+        Some(Outcome::Failed { first_bad_sector: Some(lba) }) => format!("failed at block {lba}"),
+        Some(Outcome::Failed { first_bad_sector: None }) => "failed".to_string(),
+        Some(Outcome::Other(code)) => format!("ended with status {code:#x}"),
+    }
+}
+
+/// The tests of a disk's log, a line each, the first with the label.
+fn test_lines(out: &mut impl Write, tests: &[selftest::Logged]) -> io::Result<()> {
+    for (i, test) in tests.iter().enumerate() {
+        let how = outcome_words(test.outcome);
         let at = test.power_on_hours.map_or(String::new(), |h| format!(", at {h} hours"));
         let label = if i == 0 { "Self-tests:" } else { "" };
         writeln!(out, "{label:<34}{}, {how}{at}", test.kind.name())?;
@@ -1536,6 +1516,12 @@ struct Watch {
     asleep: Vec<(String, u64)>,
     /// When each disk was last read, in seconds.
     looked: Vec<(String, u64)>,
+    /// Whether a disk failed its newest self-test, as its own log says.
+    failed_test: fn(&str) -> Option<bool>,
+    /// When each disk's log of self-tests was last read, in seconds, and
+    /// the disks that failed the newest of theirs.
+    tests_read: Vec<(String, u64)>,
+    tests_failed: Vec<String>,
 }
 
 impl Watch {
@@ -1548,7 +1534,35 @@ impl Watch {
             alerts: Vec::new(),
             asleep: Vec::new(),
             looked: Vec::new(),
+            failed_test: selftest::newest_failed,
+            tests_read: Vec::new(),
+            tests_failed: Vec::new(),
         }
+    }
+
+    /// The alert of disk `name` while it failed its newest self-test. Its
+    /// log is read again once an hour; one it does not give changes
+    /// nothing.
+    fn test_alert(&mut self, name: &str, now: u64) -> Option<Alert> {
+        let read = self.tests_read.iter().find(|(disk, _)| disk == name);
+        if read.is_none_or(|(_, at)| now.saturating_sub(*at) >= TESTS_EVERY) {
+            set(&mut self.tests_read, name, now);
+            if let Some(failed) = (self.failed_test)(name) {
+                self.tests_failed.retain(|disk| disk != name);
+                self.tests_failed.extend(failed.then(|| name.to_string()));
+            }
+        }
+        if !self.tests_failed.iter().any(|disk| disk == name) {
+            return None;
+        }
+        let (disk, id) = identity(name);
+        let title = format!("Disk {disk} failed its self-test");
+        let detail = format!(
+            "Make sure what is on it is backed up (backup list), and replace it.\n`diskhealth \
+             {name}` shows its log of tests."
+        );
+        let alert = Alert::new(format!("smart-test:{id}"), Severity::Warning, &title, &detail);
+        Some(alert.about(About::Data))
     }
 
     /// One look at the disks `names`, at `now` in seconds, each asked of
@@ -1566,6 +1580,9 @@ impl Watch {
     ) -> io::Result<()> {
         self.alerts.retain(|(disk, _)| names.contains(disk));
         self.asleep.retain(|(disk, _)| names.contains(disk));
+        // Another disk may have the name next time.
+        self.tests_read.retain(|(disk, _)| names.contains(disk));
+        self.tests_failed.retain(|disk| names.contains(disk));
         // The disks whose live files stay: those that gave a record, and
         // those that could not be read this time, whose file keeps the
         // time of the look that did.
@@ -1576,8 +1593,9 @@ impl Watch {
                     let report = report(&record).1;
                     let looked =
                         self.looked.iter().find(|(disk, _)| *disk == name).map(|(_, at)| *at);
-                    let (found, rose) =
+                    let (mut found, rose) =
                         disk_alerts(&self.kept, &name, &record, &report, now, looked);
+                    found.extend(self.test_alert(&name, now));
                     let file = live(&name, &record, now, rose.as_ref());
                     if let Err(err) = write_live(&self.live, &file) {
                         eprintln!(
@@ -1696,10 +1714,7 @@ fn json(out: &mut impl Write, rows: &[(String, Option<Record>)]) -> Result<(), F
     let mut found = Vec::new();
     for (name, record) in rows {
         let Some(record) = record else { continue };
-        // A disk behind a controller has no device of its own to ask; its
-        // record holds the log of its tests where it keeps one.
-        let history = if raid::is_member_name(name) { Ok(None) } else { selftest::history(name) };
-        let tests = match history {
+        let tests = match selftest::history(name) {
             Ok(tests) => tests,
             Err(fail) => {
                 eprintln!("diskhealth: {}", fail.message);
@@ -2377,10 +2392,15 @@ mod tests {
         assert_eq!(off.limits, None);
     }
 
-    /// A watch in folders of its own.
+    /// A watch in folders of its own, whose disks give no log of tests.
     fn watch_in(name: &str) -> Watch {
         let base = folder(name);
-        Watch { live: base.join("live"), kept: base.join("kept"), ..Watch::new() }
+        Watch {
+            live: base.join("live"),
+            kept: base.join("kept"),
+            failed_test: |_| None,
+            ..Watch::new()
+        }
     }
 
     /// What a look asks of each disk: `found` for each name, and the
@@ -2432,7 +2452,7 @@ mod tests {
         assert_eq!(read_live(&watch.live, "sdz").unwrap().asleep_ms, Some(1_600_000));
         // A service that began again finds the file's time.
         let mut again =
-            Watch { live: watch.live.clone(), kept: watch.kept.clone(), ..Watch::new() };
+            Watch { live: watch.live.clone(), kept: watch.kept.clone(), ..watch_in("again") };
         again.look(names(&["sdz"]), &asleep, 2_800, &mut out).unwrap();
         assert_eq!(read_live(&watch.live, "sdz").unwrap().asleep_ms, Some(1_600_000));
         // Awake again: read, and the sleep is gone.
@@ -2442,6 +2462,37 @@ mod tests {
         // Asleep once more: since the new time.
         watch.look(names(&["sdz"]), &asleep, 4_000, &mut out).unwrap();
         assert_eq!(read_live(&watch.live, "sdz").unwrap().asleep_ms, Some(4_000_000));
+        fs::remove_dir_all(watch.live.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_disk_that_failed_its_newest_self_test_is_a_warning_until_one_passes() {
+        let mut watch = watch_in("tests");
+        let mut out = Vec::new();
+        let awake = reader(vec![("sdz", Reading::Record(worn_sata()))]);
+        let mut keys = |watch: &mut Watch, disks: &[&str], now: u64| {
+            watch.look(names(disks), &awake, now, &mut out).unwrap();
+            let alerts = watch.all_alerts();
+            alerts.into_iter().filter(|a| a.key.starts_with("smart-test:")).collect::<Vec<_>>()
+        };
+        watch.failed_test = |_| Some(true);
+        let alerts = keys(&mut watch, &["sdz"], 1_000);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].key, "smart-test:sdz");
+        assert_eq!(alerts[0].title, "Disk sdz failed its self-test");
+        assert!(alerts[0].detail.contains("`diskhealth sdz`"), "{}", alerts[0].detail);
+        // The log is read once an hour, and one that is not given changes
+        // nothing.
+        watch.failed_test = |_| Some(false);
+        assert_eq!(keys(&mut watch, &["sdz"], 1_000 + TESTS_EVERY - 1), alerts);
+        watch.failed_test = |_| None;
+        assert_eq!(keys(&mut watch, &["sdz"], 1_000 + TESTS_EVERY), alerts);
+        watch.failed_test = |_| Some(false);
+        assert_eq!(keys(&mut watch, &["sdz"], 1_000 + 2 * TESTS_EVERY), []);
+        // Another disk under the name is asked at once.
+        watch.failed_test = |_| Some(true);
+        assert_eq!(keys(&mut watch, &[], 9_000), []);
+        assert_eq!(keys(&mut watch, &["sdz"], 9_600).len(), 1);
         fs::remove_dir_all(watch.live.parent().unwrap()).unwrap();
     }
 
@@ -2727,14 +2778,14 @@ mod tests {
         let log = |tests: &[Vec<u8>]| {
             let params: Vec<(u16, Vec<u8>)> =
                 tests.iter().enumerate().map(|(i, t)| (i as u16 + 1, t.clone())).collect();
-            scsi_tests(&log_page(0x10, &params))
+            selftest::scsi_logged(&log_page(0x10, &params))
         };
         let found = log(&[
             test_result(1, 0xf, 9, 0, 0),
             test_result(2, 0, 8, 500, 0),
-            test_result(4, 1, 7, 400, 0),
-            test_result(5, 2, 6, 300, 0),
-            test_result(6, 3, 5, 200, 0),
+            test_result(5, 1, 7, 400, 0),
+            test_result(6, 2, 6, 300, 0),
+            test_result(4, 3, 5, 200, 0),
             test_result(1, 7, 4, 100, u64::MAX),
             test_result(1, 0xa, 3, 50, 0),
             vec![0; 16],

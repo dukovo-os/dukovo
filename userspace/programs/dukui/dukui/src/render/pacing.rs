@@ -86,6 +86,11 @@ impl Pacing {
         self.variable = timing.variable;
     }
 
+    /// The screen's refresh, or what is paced by until it is known.
+    pub(crate) fn refresh(&self) -> u64 {
+        self.refresh
+    }
+
     /// A frame showed at `time`, at a refresh of `refresh` if told.
     pub(crate) fn presented(&mut self, time: u64, refresh: Option<Duration>) {
         self.anchor = Some(time);
@@ -152,6 +157,23 @@ impl Pacing {
         self.frame(now, self.builds.most() + self.renders.most(), after)
     }
 
+    /// The least time from one frame to the next of an animation that is
+    /// to show `most` frames a second at most: a whole number of
+    /// refreshes, so that its beat is even.
+    pub(crate) fn beat(&self, most: Option<u32>) -> u64 {
+        let Some(most) = most else { return self.refresh };
+        let shortest = 1_000_000_000 / u64::from(most.max(1));
+        // A screen of 60 Hz refreshes a hair faster or slower than that.
+        let shortest = shortest - shortest / 100;
+        self.refresh * shortest.div_ceil(self.refresh).max(1)
+    }
+
+    /// The refresh after which the next frame of such an animation shows,
+    /// once one was drawn for `last` (0 for none).
+    pub(crate) fn beat_after(&self, last: u64, most: Option<u32>) -> u64 {
+        if last == 0 { 0 } else { last + self.beat(most) - self.refresh }
+    }
+
     /// Whether a frame drawn from `now` still makes the latch of the
     /// refresh at `shows`.
     pub(crate) fn makes(&self, now: u64, shows: u64) -> bool {
@@ -185,6 +207,31 @@ mod tests {
     use super::*;
 
     const MS: u64 = 1_000_000;
+
+    #[test]
+    fn a_slower_beat_is_a_whole_number_of_refreshes() {
+        for (screen, most, shown) in [
+            (60.0, None, 60.0),
+            (144.0, None, 144.0),
+            (60.003, Some(60), 60.003),
+            (120.0, Some(60), 60.0),
+            (144.0, Some(60), 48.0),
+            (165.0, Some(60), 55.0),
+            (75.0, Some(60), 37.5),
+            (60.0, Some(30), 30.0),
+            (144.0, Some(30), 28.8),
+        ] {
+            let mut pacing = Pacing::default();
+            pacing.timed(&FrameTiming {
+                refresh: Some(Duration::from_secs_f64(1.0 / screen)),
+                lead: Duration::from_millis(2),
+                variable: false,
+                screen: None,
+            });
+            let beat = Duration::from_nanos(pacing.beat(most)).as_secs_f64();
+            assert!((beat * shown - 1.0).abs() < 1e-3, "{screen} Hz at {most:?}: {beat} s");
+        }
+    }
 
     fn sixty() -> Pacing {
         let mut pacing = Pacing::default();

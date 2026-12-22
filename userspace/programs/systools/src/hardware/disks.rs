@@ -5,8 +5,8 @@
 //! a drive for media that comes and goes, what the disk says of its health
 //! (diskhealth's verdict and early warning, from SMART, the NVMe log or a
 //! SCSI disk's log pages), its own self-test, and a scan that reads it.
-//! A disk behind a RAID controller (`raid0:bay4`) has the first only: it
-//! is not a device the system can start a test on or read.
+//! A disk behind a RAID controller (`raid0:bay4`) has the first two: the
+//! driver starts its test, but it is not a device the system can read.
 //!
 //! One thread takes a disk through the three in that order, so that the
 //! reads of the scan do not meet a self-test under way, and the disks go
@@ -69,7 +69,7 @@ fn is_member(disk: &Disk) -> bool {
 
 /// How many checks [`check`] gives for `disk`.
 pub(crate) fn checks_of(disk: &Disk) -> usize {
-    if is_member(disk) { 1 } else { CHECKS }
+    if is_member(disk) { MEMBER_CHECKS } else { CHECKS }
 }
 
 /// The disks to check: `only` if it names one, else every whole disk
@@ -100,9 +100,6 @@ pub(crate) fn estimate(disk: &Disk, test_minutes: u32, full: bool) -> Duration {
 /// Its minutes of self-test: what the disk says, or nothing for a disk
 /// that runs none.
 pub(crate) fn test_minutes(disk: &Disk, full: bool) -> u32 {
-    if is_member(disk) {
-        return 0;
-    }
     let test = if full { Test::Extended } else { Test::Short };
     match crate::selftest::state(&disk.name) {
         Ok(Some(state)) => drivetest::minutes(state.minutes, test),
@@ -254,15 +251,18 @@ fn read_scan(disk: &Disk, full: bool, stop: &AtomicBool) -> Check {
 /// its self-test and its read scan.
 const CHECKS: usize = 3;
 
+/// How many it gives for a disk behind a RAID controller, which has no
+/// device to scan.
+const MEMBER_CHECKS: usize = 2;
+
 /// Takes `disk` through its checks, giving each line to `emit` when it
 /// is done.
 pub(crate) fn check(disk: &Disk, full: bool, stop: &AtomicBool, emit: &(dyn Fn(Check) + Sync)) {
     emit(health(disk));
-    if is_member(disk) {
-        return;
-    }
     emit(drivetest::run(&disk.name, full, stop));
-    emit(read_scan(disk, full, stop));
+    if !is_member(disk) {
+        emit(read_scan(disk, full, stop));
+    }
 }
 
 #[cfg(test)]
@@ -301,18 +301,18 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_behind_a_controller_gives_its_health_line_and_no_more() {
+    fn a_disk_behind_a_controller_is_tested_and_not_scanned() {
         let behind = Disk { name: "raid0:bay4".into(), ..disk() };
-        assert_eq!((checks_of(&behind), checks_of(&disk())), (1, CHECKS));
+        assert_eq!((checks_of(&behind), checks_of(&disk())), (2, CHECKS));
         assert_eq!(test_minutes(&behind, true), 0);
         let given = std::sync::Mutex::new(Vec::new());
         let stop = AtomicBool::new(true);
         check(&behind, true, &stop, &|check| given.lock().unwrap().push(check));
         let given = given.into_inner().unwrap();
-        assert_eq!(given.len(), 1);
+        let said: Vec<_> = given.iter().map(|c| (c.name.as_str(), c.outcome)).collect();
         assert_eq!(
-            (given[0].name.as_str(), given[0].outcome),
-            ("raid0:bay4 health", Outcome::Skipped)
+            said,
+            [("raid0:bay4 health", Outcome::Skipped), ("raid0:bay4 self-test", Outcome::Skipped)]
         );
     }
 

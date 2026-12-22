@@ -9,7 +9,7 @@
 // The page each alert is about, by the start of its key (alertd knows no
 // console paths); anything else opens Alerts.
 const PAGES = [
-  [/^(smart|smart-rising|fs-full|fs-filling|btrfs-[a-z-]+):/, () => '/storage'],
+  [/^(smart|smart-rising|smart-test|fs-full|fs-filling|btrfs-[a-z-]+|raid-[a-z-]+):/, () => '/storage'],
   [/^(backup-failed|backup-overdue):/, () => '/snapshots/backups'],
   [/^service:(.+)$/, (found) => `/services/${encodeURIComponent(found[1])}`],
   [/^certificate:/, () => '/certificates'],

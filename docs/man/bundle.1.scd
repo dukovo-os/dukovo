@@ -479,7 +479,8 @@ typed in (ADR 0493). Any other runs in the bundle's
 sandbox (ADR 0225), a process whose root is a view of:
 
 - _/system/commands_, _libraries_, _resources_ and _settings_,
-  _/system/live/notify_, _/processes_ and _/kernel_, read-only;
+  _/system/live/notify_ and _network_, _/processes_ and _/kernel_,
+  read-only;
 - _/devices/null_, _zero_, _random_ and _urandom_, and
   _/devices/memory_, where it makes memory with no name to share, as
   the pixels of a window are shared (ADR 0851); it has no

@@ -26,7 +26,6 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -39,16 +38,17 @@ use dukui_tokens::Token;
 
 use super::customize::{self, MOST_ENTRIES, Mode, Row, Session};
 use crate::access::{self, Action, Role, State};
-use crate::command::{AnyCommand, label_message};
+use crate::command::label_message;
 use crate::controls::look::{
-    LookState, Shown, Touch, control_height, from_start, same_act, spoken_shortcut, two_stops,
+    LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act,
+    spoken_shortcut, two_stops,
 };
 use crate::controls::menu::{Check, Entry, MenuArg, MenuSource, Spec, flat_menu_button};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::log;
 use crate::render::Painter;
-use crate::text::Text;
+use crate::text::{Parts, Text};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
     LayoutCx, PaintCx, PointerButton, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
@@ -182,22 +182,31 @@ pub struct CommandBar<C> {
     given: Vec<Slot>,
     optional: Vec<Slot>,
     name: Option<Rc<str>>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
 /// The bar of the entries `fill` pushes, as `command_bar!` makes it.
 #[doc(hidden)]
+#[track_caller]
 pub fn command_bar_of<C>(fill: impl FnOnce(&mut Collector<C>)) -> CommandBar<C> {
     let mut entries = Collector { slots: Vec::new(), _commands: PhantomData };
     fill(&mut entries);
-    CommandBar { given: entries.slots, optional: Vec::new(), name: None, _commands: PhantomData }
+    CommandBar {
+        given: entries.slots,
+        optional: Vec::new(),
+        name: None,
+        made: MadeAt::here(),
+        _commands: PhantomData,
+    }
 }
 
 impl<C> CommandBar<C> {
     /// Lets the person add, remove and reorder the bar's entries from its
     /// context menu, choosing from the entries given and the `.optional`
-    /// ones, and put the app's layout back. The layout lasts for the app's
-    /// life, under `name`, which no other bar of the app has.
+    /// ones, and put the app's layout back. The layout is kept for the next
+    /// time the app runs, under `name`, which no other bar of the app has.
     #[must_use]
     pub fn customizable(mut self, name: impl AsRef<str>) -> CommandBar<C> {
         self.name = Some(Rc::from(name.as_ref()));
@@ -231,28 +240,25 @@ struct Known {
     keep: bool,
 }
 
-/// The command `act` holds, written as `Debug` writes it.
-struct Written<'a>(&'a dyn AnyCommand);
-
-impl fmt::Debug for Written<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt_command(f)
-    }
-}
-
 /// The keys of `specs`, each different from the others: a command's id,
-/// with its value for a radio item, which is the choice it stands for,
-/// and the place of a separator. A check item's value and a command's
-/// target change from view to view, so they are no part of its key.
+/// with the message or the words of the choice's label for a radio item,
+/// and for a separator the key of the entry before it, which an entry that
+/// comes or goes elsewhere does not move. They are written to disk, so what
+/// changes from view to view or with a translation is no part of them: a
+/// check item's value, a command's target, a label's English and arguments.
 fn keys_of(specs: &[Spec]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::with_capacity(specs.len());
-    for (at, spec) in specs.iter().enumerate() {
+    for spec in specs {
         let mut key = match spec {
-            Spec::Command { act, check: Check::Radio(_), .. } => {
-                format!("{:?}", Written(&*act.command))
+            Spec::Command { act, label, check: Check::Radio(_), .. } => {
+                let label = label.as_ref().map(|label| match label.parts() {
+                    Parts::Message { id, .. } => id,
+                    Parts::Words(words) => words,
+                });
+                format!("{} {}", act.command.id(), label.unwrap_or_default())
             }
             Spec::Command { act, .. } => act.command.id().to_owned(),
-            _ => format!("-{at}"),
+            _ => format!("-{}", keys.last().map_or("", String::as_str)),
         };
         while keys.contains(&key) {
             key.push('+');
@@ -264,6 +270,7 @@ fn keys_of(specs: &[Spec]) -> Vec<String> {
 
 impl<C> IntoElement<C> for CommandBar<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         if self.name.is_none() && !self.optional.is_empty() {
             log::bug(format_args!(
                 "a command bar has `.optional(..)` entries and no `.customizable(name)`: they \
@@ -284,7 +291,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
         // The children follow the person's layout, the entries it leaves
         // out after the rest, so Tab, the arrows and the screen reader
         // meet the entries in the order the bar shows them (section 20.1).
-        let layout = self.name.as_deref().and_then(customize::stored);
+        let layout = self.name.as_deref().map(|name| customize::keys(name, &defaults));
         let shown = places_of(&in_app_order, layout.as_ref().unwrap_or(&defaults));
         let order: Vec<usize> = shown
             .iter()
@@ -317,7 +324,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
             name: self.name,
             overflow,
         };
-        let mut bar = Element::new(Kind::Widget(Rc::new(kind)), children, false);
+        let mut bar = Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made);
         Rc::make_mut(&mut bar.node).offers = acts;
         bar
     }
@@ -422,7 +429,8 @@ impl BarWidget {
     /// view was built is followed here until the view that follows it
     /// comes.
     fn present(&self) -> Vec<usize> {
-        let layout = self.kind.name.as_deref().and_then(customize::stored);
+        let defaults = &self.kind.defaults;
+        let layout = self.kind.name.as_deref().map(|name| customize::keys(name, defaults));
         places_of(&self.kind.known, layout.as_ref().unwrap_or(&self.kind.defaults))
     }
 
@@ -535,6 +543,10 @@ impl AnyWidget for BarWidget {
         let Some(kind) = element.downcast_ref::<BarKind>() else { return };
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
+        // The open dialog lists the new view's entries, in its words.
+        if self.session.mode.get() == Mode::Dialog {
+            self.session.changes.set(self.session.changes.get() + 1);
+        }
         cx.relayout();
         cx.accessibility_changed();
     }
@@ -608,6 +620,10 @@ impl AnyWidget for BarWidget {
 
     fn focus(&self) -> Focus {
         Focus::Group
+    }
+
+    fn opens_menu(&self) -> bool {
+        self.kind.name.is_some()
     }
 
     fn surface(&self) -> Option<Surface> {
@@ -740,7 +756,10 @@ struct ItemWidget {
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
-    icon: Option<f64>,
+    /// The command's icon, if the set has it.
+    icon: Option<&'static str>,
+    /// How large the icon is drawn.
+    icon_side: f64,
 }
 
 impl ItemWidget {
@@ -754,6 +773,7 @@ impl ItemWidget {
             touch: Touch::default(),
             text: None,
             icon: None,
+            icon_side: 0.0,
         };
         widget.read(env);
         widget
@@ -768,11 +788,7 @@ impl ItemWidget {
         self.shortcut = spoken_shortcut(command);
         self.tooltip = env.command_attribute(command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
-        self.icon = command
-            .attributes()
-            .icon
-            .and_then(|name| env.icons.get(name))
-            .map(|icon| f64::from(icon.size()));
+        self.icon = command.attributes().icon.filter(|name| env.icons.get(name).is_some());
     }
 
     fn checked(&self) -> bool {
@@ -787,9 +803,10 @@ impl AnyWidget for ItemWidget {
         let (words, available, reason, checked) =
             (self.words.clone(), self.shown.available, self.shown.reason.clone(), self.checked());
         let acted = !same_act(&kind.act, &self.kind.act);
+        let icon = self.icon;
         self.kind = kind.clone();
         self.read(cx.env);
-        if words != self.words {
+        if words != self.words || icon != self.icon {
             cx.relayout();
             cx.accessibility_changed();
         } else if available != self.shown.available || checked != self.checked() {
@@ -802,7 +819,8 @@ impl AnyWidget for ItemWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = room.max.height.min(control_height(cx.inherited.tokens, cx.control_size()));
-        let icon = self.icon.map_or(0.0, |side| side + BEFORE_LABEL);
+        self.icon_side = cx.icon_size();
+        let icon = self.icon.map_or(0.0, |_| self.icon_side + BEFORE_LABEL);
         let available =
             room.max.width.is_finite().then(|| (room.max.width - 2.0 * ACROSS - icon).max(0.0));
         let laid = cx.line(&self.words, &TextStyle::body(), available);
@@ -824,9 +842,9 @@ impl AnyWidget for ItemWidget {
             cx.item(painter, state, bounds);
             let direction = cx.direction();
             let mut start = ACROSS;
-            if let Some(side) = self.icon {
-                paint_icon(cx, painter, &*self.kind.act.command, bounds, start, side);
-                start += side + BEFORE_LABEL;
+            if let Some(icon) = self.icon {
+                paint_icon(cx, painter, icon, at_start(bounds, direction, start, self.icon_side));
+                start += self.icon_side + BEFORE_LABEL;
             }
             let Some(laid) = &self.text else { return };
             let x = from_start(bounds, direction, start, laid.size().width);
@@ -873,30 +891,6 @@ impl AnyWidget for ItemWidget {
     }
 }
 
-/// Draws `command`'s icon `start` from the start edge of `bounds`, in the
-/// middle of its height, mirrored in a right-to-left window when it
-/// points.
-fn paint_icon(
-    cx: &PaintCx<'_>,
-    painter: &mut Painter<'_>,
-    command: &dyn AnyCommand,
-    bounds: Rect,
-    start: f64,
-    side: f64,
-) {
-    let Some(icon) = command.attributes().icon.and_then(|name| cx.walk.env.icons.get(name)) else {
-        return;
-    };
-    let left = from_start(bounds, cx.direction(), start, side);
-    let top = (bounds.center().y - side / 2.0).round();
-    let place = Rect::new(Point::new(left, top), Size::new(side, side));
-    if cx.direction() == Direction::RightToLeft && icon.mirrors() {
-        painter.icon_mirrored(icon, place);
-    } else {
-        painter.icon(icon, place);
-    }
-}
-
 /// The line between groups of entries.
 #[derive(Clone, Copy)]
 struct DividerKind;
@@ -930,4 +924,30 @@ impl AnyWidget for DividerWidget {
     }
 
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::command_tests::{Order, Shelve};
+    use super::{Entry, IntoBarEntries, Spec, keys_of};
+    use crate::Text;
+    use crate::controls::menu::radio_items;
+
+    #[test]
+    fn the_key_of_a_radio_item_stays_when_the_words_of_its_label_change() {
+        let keys = |words: &'static str| {
+            let entries: Entry<Shelve> = radio_items(Order::Title, |order| Shelve::Sort(order, 0));
+            let mut specs: Vec<Spec> =
+                entries.into_bar_entries().0.into_iter().map(|slot| slot.spec).collect();
+            for (at, spec) in specs.iter_mut().enumerate() {
+                if let Spec::Command { label, .. } = spec {
+                    let id = format!("order-{at}");
+                    *label = Some(Text::message_in(id, words).arg("words", words));
+                }
+            }
+            keys_of(&specs)
+        };
+        assert_eq!(keys("By title"), ["shelf.sort order-0", "shelf.sort order-1"]);
+        assert_eq!(keys("Sorted by title"), keys("By title"));
+    }
 }

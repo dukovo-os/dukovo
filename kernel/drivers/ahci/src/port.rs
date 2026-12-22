@@ -274,7 +274,7 @@ pub struct Info {
 /// A port with a disk on it, set up and running.
 pub struct Port {
     regs: Mmio,
-    /// Only `None` while the port is dropped.
+    /// `None` once the port was let go of.
     memory: Option<Dma>,
     cap: u32,
     identity: Option<Identity>,
@@ -306,6 +306,9 @@ pub struct Port {
     stopped: Option<u32>,
     /// Whether the disk is gone.
     dead: bool,
+    /// Whether the port was let go of ([`Port::let_go`]): its registers
+    /// are another's.
+    left: bool,
     errors: u32,
     soft_errors: u32,
 }
@@ -353,6 +356,7 @@ impl Port {
             retry: 0,
             stopped: None,
             dead: false,
+            left: false,
             errors: 0,
             soft_errors: 0,
         };
@@ -374,8 +378,8 @@ impl Port {
     }
 
     fn mem(&self) -> &Dma {
-        // Only `drop` takes the memory away.
-        self.memory.as_ref().expect("a port's memory is there until it is dropped")
+        // A port that was let go of carries out nothing.
+        self.memory.as_ref().expect("a port has its memory until it is let go of")
     }
 
     /// Stops the command engine and frame receiving and waits for both;
@@ -529,7 +533,21 @@ impl Port {
         out: &mut [u8; BUFFER_SIZE],
     ) -> Option<()> {
         let buffer = self.mem().phys() + BUFFER as u64;
-        self.fill(0, taskfile, &[(buffer, BUFFER_SIZE as u32)], false);
+        self.wait_command(taskfile, &[(buffer, BUFFER_SIZE as u32)], delay)?;
+        device_barrier();
+        self.mem().read(BUFFER, out);
+        Some(())
+    }
+
+    /// Carries out a command that reads into `data`, or moves none, alone,
+    /// on slot 0, and waits for it; `None` if it fails or takes too long.
+    fn wait_command(
+        &mut self,
+        taskfile: Taskfile,
+        data: &[(u64, u32)],
+        delay: &mut dyn FnMut(u32),
+    ) -> Option<()> {
+        self.fill(0, taskfile, data, false);
         device_barrier();
         self.regs.write32(reg::CI, 1);
         let mut failed = false;
@@ -538,12 +556,7 @@ impl Port {
             failed || self.regs.read32(reg::CI) & 1 == 0
         });
         self.regs.write32(reg::IS, u32::MAX);
-        if !finished || failed || self.status() & ata::STATUS_ERR != 0 {
-            return None;
-        }
-        device_barrier();
-        self.mem().read(BUFFER, out);
-        Some(())
+        (finished && !failed && self.status() & ata::STATUS_ERR == 0).then_some(())
     }
 
     /// Fills in slot `slot`: its command table's register frame and
@@ -861,7 +874,9 @@ impl Port {
         self.busy = 0;
         self.alone = false;
         self.asking_power_mode = false;
-        if !self.restart(status & irq::FATAL != 0, delay) {
+        // A link that went down may have come up with another disk.
+        let swapped = status & (irq::PCS | irq::PRCS) != 0;
+        if !self.restart(status & irq::FATAL != 0, delay) || swapped && !self.is_the_same(delay) {
             self.dead = true;
             self.failed |= in_flight;
             return;
@@ -905,6 +920,9 @@ impl Port {
     /// every request in flight is handed out to be issued again, or failed
     /// if the disk does not come back, or a different disk does.
     pub fn reset(&mut self, delay: &mut dyn FnMut(u32)) {
+        if self.left {
+            return;
+        }
         self.set_interrupts(0);
         let in_flight = self.busy;
         self.busy = 0;
@@ -912,20 +930,58 @@ impl Port {
         self.asking_power_mode = false;
         self.stopped = None;
         self.errors = self.errors.wrapping_add(1);
-        let same = self.restart(true, delay) && {
-            let before = self.identity.map(|id| (id.serial, id.sectors));
-            let words = self.identify(delay);
-            let after =
-                words.and_then(|w| ata::identify(&w).ok()).map(|id| (id.serial, id.sectors));
-            before.is_some() && before == after
-        };
-        if same {
+        if self.restart(true, delay) && self.is_the_same(delay) {
             self.retry |= in_flight;
         } else {
             self.dead = true;
             self.failed |= in_flight;
         }
         self.interrupts_on();
+    }
+
+    /// Whether the disk on the port is the one it was set up for.
+    fn is_the_same(&mut self, delay: &mut dyn FnMut(u32)) -> bool {
+        let before = self.identity.map(|id| (id.serial, id.sectors));
+        let words = self.identify(delay);
+        let after = words.and_then(|w| ata::identify(&w).ok()).map(|id| (id.serial, id.sectors));
+        before.is_some() && before == after
+    }
+
+    /// Ends the disk's use, so that it can be pulled out, or because it
+    /// was: every request in flight fails, and so does every one after.
+    /// A disk that is there stops spinning first. The port then stops, and
+    /// its registers are left alone from here on, for the next disk's
+    /// [`Port`]. `delay` waits the given number of microseconds.
+    pub fn let_go(&mut self, delay: &mut dyn FnMut(u32)) {
+        if self.left {
+            return;
+        }
+        if !self.dead && self.stopped.is_none() && self.busy == 0 {
+            self.set_interrupts(0);
+            // One that refuses parks its heads when its power goes.
+            let _ = self.wait_command(Taskfile::standby_now(), &[], delay);
+        }
+        self.stop_for_good(delay);
+        self.failed |= self.busy;
+        self.busy = 0;
+        self.alone = false;
+        self.asking_power_mode = false;
+        self.stopped = None;
+        self.dead = true;
+        self.left = true;
+    }
+
+    /// Stops the port and gives its memory back; if it does not stop, the
+    /// memory is never given back, as the controller may still write to
+    /// it.
+    fn stop_for_good(&mut self, delay: &mut dyn FnMut(u32)) {
+        self.set_interrupts(0);
+        let halted = self.halt(delay);
+        if let Some(memory) = self.memory.take()
+            && !halted
+        {
+            core::mem::forget(memory);
+        }
     }
 
     /// Stops the engine, clears what the error left, and starts it again;
@@ -1332,23 +1388,34 @@ impl Transport for Packets<'_> {
     }
 }
 
-/// Stops the port before its memory goes, so that the controller writes
-/// to none of it after; if it does not stop, the memory is never given
-/// back.
+/// Stops the port before its memory goes ([`Port::stop_for_good`]).
 impl Drop for Port {
     fn drop(&mut self) {
-        self.set_interrupts(0);
-        // Without `delay`, it looks as many times as it would wait in
-        // milliseconds; a port that has not stopped by then keeps its
-        // memory.
-        let mut spin = |_: u32| core::hint::spin_loop();
-        let halted = self.halt(&mut spin);
-        if let Some(memory) = self.memory.take()
-            && !halted
-        {
-            core::mem::forget(memory);
+        if !self.left {
+            // Without `delay`, it looks as many times as it would wait in
+            // milliseconds; a port that has not stopped by then keeps its
+            // memory.
+            self.stop_for_good(&mut |_| core::hint::spin_loop());
         }
     }
+}
+
+/// Watches the port at `regs`, which no [`Port`] drives, for a disk that
+/// is plugged in or pulled out: it raises an interrupt then.
+pub(crate) fn watch(regs: &Mmio) {
+    regs.write32(reg::SERR, u32::MAX);
+    regs.write32(reg::IS, u32::MAX);
+    regs.write32(reg::IE, irq::PCS | irq::PRCS);
+}
+
+/// Whether the watched port at `regs` has seen one come or go.
+pub(crate) fn has_changed(regs: &Mmio) -> bool {
+    regs.read32(reg::IS) & (irq::PCS | irq::PRCS) != 0
+}
+
+/// Whether a disk shows on the port at `regs`.
+pub(crate) fn is_present(regs: &Mmio) -> bool {
+    matches!(regs.read32(reg::SSTS) & 0xf, DET_PRESENT | DET_UP)
 }
 
 /// The links of the ports being set up, while they come up after their

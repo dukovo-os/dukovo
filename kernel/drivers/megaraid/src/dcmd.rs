@@ -30,6 +30,18 @@ pub mod opcode {
     pub const CTRL_EVENT_WAIT: u32 = 0x0104_0500;
     /// Prepare the controller for power off.
     pub const CTRL_SHUTDOWN: u32 = 0x0105_0000;
+    /// Read how the patrol read goes.
+    pub const PATROL_GET_STATUS: u32 = 0x0107_0100;
+    /// Read when patrol reads run.
+    pub const PATROL_GET_PROPERTIES: u32 = 0x0107_0200;
+    /// Set when patrol reads run.
+    pub const PATROL_SET_PROPERTIES: u32 = 0x0107_0300;
+    /// Start a patrol read.
+    pub const PATROL_START: u32 = 0x0107_0400;
+    /// Stop the patrol read that runs.
+    pub const PATROL_STOP: u32 = 0x0107_0500;
+    /// Read the controller's clock, in seconds.
+    pub const CTRL_GET_SECONDS: u32 = 0x0108_0201;
     /// Flush the controller's cache, and the disks' caches.
     pub const CTRL_CACHE_FLUSH: u32 = 0x0110_1000;
     /// List the physical disks.
@@ -38,12 +50,40 @@ pub mod opcode {
     pub const PD_LIST_QUERY: u32 = 0x0201_0100;
     /// Read one physical disk's details.
     pub const PD_GET_INFO: u32 = 0x0202_0000;
+    /// Put a physical disk in a state.
+    pub const PD_SET_STATE: u32 = 0x0203_0100;
+    /// Blink the light of a physical disk's bay.
+    pub const PD_LOCATE_START: u32 = 0x0207_0100;
+    /// Stop blinking it.
+    pub const PD_LOCATE_STOP: u32 = 0x0207_0200;
     /// List the logical drives.
     pub const LD_GET_LIST: u32 = 0x0301_0000;
     /// Read one logical drive's details.
     pub const LD_GET_INFO: u32 = 0x0302_0000;
+    /// Read the part of a logical drive's configuration that can be set.
+    pub const LD_GET_PROPERTIES: u32 = 0x0303_0000;
+    /// Set it.
+    pub const LD_SET_PROPERTIES: u32 = 0x0304_0000;
+    /// Delete a logical drive.
+    pub const LD_DELETE: u32 = 0x0309_0000;
     /// Read the whole configuration: arrays, drives and spares.
     pub const CFG_READ: u32 = 0x0401_0000;
+    /// Add arrays and logical drives to it.
+    pub const CFG_ADD: u32 = 0x0402_0000;
+    /// Make a disk a hot spare.
+    pub const CFG_MAKE_SPARE: u32 = 0x0404_0000;
+    /// Make a hot spare an ordinary disk.
+    pub const CFG_REMOVE_SPARE: u32 = 0x0405_0000;
+    /// Look for the configurations of other controllers on the disks.
+    pub const CFG_FOREIGN_SCAN: u32 = 0x0406_0100;
+    /// Read one of them as it is on the disks.
+    pub const CFG_FOREIGN_DISPLAY: u32 = 0x0406_0200;
+    /// Read what one would be once imported.
+    pub const CFG_FOREIGN_PREVIEW: u32 = 0x0406_0300;
+    /// Import one, or every one.
+    pub const CFG_FOREIGN_IMPORT: u32 = 0x0406_0400;
+    /// Clear every one off the disks.
+    pub const CFG_FOREIGN_CLEAR: u32 = 0x0406_0500;
     /// Read the battery's state.
     pub const BBU_GET_STATUS: u32 = 0x0501_0000;
     /// Read the battery's capacity and charge.
@@ -159,6 +199,9 @@ pub mod event {
     pub const PD_INSERTED: u32 = 0x005b;
     /// A physical disk was removed.
     pub const PD_REMOVED: u32 = 0x0070;
+    /// A physical disk changed state: one passed through to the host is so
+    /// by its state.
+    pub const PD_STATE_CHANGE: u32 = 0x0072;
     /// A logical drive was created.
     pub const LD_CREATED: u32 = 0x008a;
     /// A logical drive was deleted.
@@ -169,6 +212,24 @@ pub mod event {
     pub const LD_OFFLINE: u32 = 0x00fc;
     /// The firmware asks the host to scan its bus again.
     pub const CTRL_HOST_BUS_SCAN_REQUESTED: u32 = 0x0152;
+
+    /// Whether after event `code` the host may have other volumes and disks
+    /// than before, and so looks at which it has.
+    pub const fn changes_disks(code: u32) -> bool {
+        matches!(
+            code,
+            CFG_CLEARED
+                | LD_STATE_CHANGE
+                | PD_INSERTED
+                | PD_REMOVED
+                | PD_STATE_CHANGE
+                | LD_CREATED
+                | LD_DELETED
+                | FOREIGN_CFG_IMPORTED
+                | LD_OFFLINE
+                | CTRL_HOST_BUS_SCAN_REQUESTED
+        )
+    }
 }
 
 /// Why a buffer is not what a parser was given it for.
@@ -422,6 +483,22 @@ impl PdState {
             0x20 => PdState::Copyback,
             0x40 => PdState::System,
             n => PdState::Other(n),
+        }
+    }
+
+    /// The firmware's number for it.
+    pub fn raw(self) -> u16 {
+        match self {
+            PdState::UnconfiguredGood => 0x00,
+            PdState::UnconfiguredBad => 0x01,
+            PdState::HotSpare => 0x02,
+            PdState::Offline => 0x10,
+            PdState::Failed => 0x11,
+            PdState::Rebuild => 0x14,
+            PdState::Online => 0x18,
+            PdState::Copyback => 0x20,
+            PdState::System => 0x40,
+            PdState::Other(n) => n as u16,
         }
     }
 
@@ -970,6 +1047,17 @@ impl<'a> LdList<'a> {
 pub struct CachePolicy(pub u8);
 
 impl CachePolicy {
+    /// The bits of [`CachePolicy::write_back`] and those after it.
+    pub const WRITE_BACK: u8 = 0x01;
+    /// See [`CachePolicy::write_adaptive`].
+    pub const WRITE_ADAPTIVE: u8 = 0x02;
+    /// See [`CachePolicy::read_ahead`].
+    pub const READ_AHEAD: u8 = 0x04;
+    /// See [`CachePolicy::read_adaptive`].
+    pub const READ_ADAPTIVE: u8 = 0x08;
+    /// See [`CachePolicy::allow_write_cache`].
+    pub const ALLOW_WRITE_CACHE: u8 = 0x20;
+
     /// The mask as the firmware wrote it.
     pub fn raw(self) -> u8 {
         self.0
@@ -977,22 +1065,22 @@ impl CachePolicy {
 
     /// Writes are cached, not written through.
     pub fn write_back(self) -> bool {
-        self.0 & 0x01 != 0
+        self.0 & Self::WRITE_BACK != 0
     }
 
     /// Writes are cached while a battery is good, and not otherwise.
     pub fn write_adaptive(self) -> bool {
-        self.0 & 0x02 != 0
+        self.0 & Self::WRITE_ADAPTIVE != 0
     }
 
     /// Reads go ahead of what was asked.
     pub fn read_ahead(self) -> bool {
-        self.0 & 0x04 != 0
+        self.0 & Self::READ_AHEAD != 0
     }
 
     /// Reads go ahead only when reads are sequential.
     pub fn read_adaptive(self) -> bool {
-        self.0 & 0x08 != 0
+        self.0 & Self::READ_ADAPTIVE != 0
     }
 
     /// Writes stay cached when the battery is bad.
@@ -1002,7 +1090,7 @@ impl CachePolicy {
 
     /// Writes go through the cache (cached I/O).
     pub fn allow_write_cache(self) -> bool {
-        self.0 & 0x20 != 0
+        self.0 & Self::ALLOW_WRITE_CACHE != 0
     }
 
     /// Reads go through the cache (cached I/O).
@@ -2056,6 +2144,10 @@ impl<'a> Spare<'a> {
     pub const HEADER: usize = 8;
     /// The most arrays.
     pub const MAX_ARRAYS: usize = 16;
+    /// The bit of a spare that serves only the arrays it lists.
+    pub const DEDICATED: u8 = 1 << 0;
+    /// The bit of one whose data go back to the disk it stood in for.
+    pub const REVERTIBLE: u8 = 1 << 1;
 
     /// The spare disk's device ID.
     pub fn device_id(&self) -> u16 {
@@ -2069,7 +2161,7 @@ impl<'a> Spare<'a> {
 
     /// Whether it serves only the arrays it lists.
     pub fn is_dedicated(&self) -> bool {
-        u8_at(self.0, 4) & 1 != 0
+        u8_at(self.0, 4) & Self::DEDICATED != 0
     }
 
     /// Whether it serves every array.
@@ -2079,7 +2171,7 @@ impl<'a> Spare<'a> {
 
     /// Whether a copyback returns its data to a replaced disk.
     pub fn is_revertible(&self) -> bool {
-        u8_at(self.0, 4) & 2 != 0
+        u8_at(self.0, 4) & Self::REVERTIBLE != 0
     }
 
     /// Whether it serves only arrays in its enclosure.

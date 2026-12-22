@@ -627,9 +627,8 @@ impl Presenter for WaylandPresenter {
 
     fn held(&self, window: WindowId) -> Held {
         let Some(drawing) = self.drawn.windows.get(&window) else { return Held::default() };
-        let (buffers, bytes) = drawing.ledger.made();
         let picture = drawing.picture.as_ref().map_or(0, |(picture, _)| picture.len() as u64);
-        Held { buffers, bytes: bytes + picture, picture: drawing.picture.is_some() }
+        drawing.ledger.made(picture)
     }
 
     fn forget(&mut self, window: WindowId) {

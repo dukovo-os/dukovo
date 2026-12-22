@@ -14,11 +14,14 @@ use std::ops::BitOr;
 use std::time::Duration;
 
 use dukui_platform::keys::us_latin;
-use dukui_platform::{Button, Event, Key, KeyEvent, Named, PointerEvent, PointerKind, ScrollPhase};
+use dukui_platform::{
+    Button, Event, Key, KeyEvent, Named, PointerEvent, PointerKind, ScrollPhase, WindowId,
+};
 
 use super::TestApp;
-use super::keyboard::{self, Layout};
+use super::keyboard::{self, KeyboardLayout};
 use crate::access::Role;
+use crate::host::LONG_PRESS;
 use crate::keymap;
 use crate::layout::Vector;
 
@@ -121,7 +124,7 @@ struct Pressed {
 
 /// The key the person presses for `key` on `layout`: what it types
 /// there, its code, and the letter it types on the US layout.
-fn pressed(key: Key, text: Option<String>, layout: Layout) -> Pressed {
+fn pressed(key: Key, text: Option<String>, layout: KeyboardLayout) -> Pressed {
     let (key, text, code) = match key {
         Key::Named(named) => (Key::Named(named), text, keyboard::named_code(named)),
         Key::Character(typed) => {
@@ -345,7 +348,7 @@ impl TestApp {
     /// Sets the layout of the keyboard the test types on, over the US
     /// layout's, so a test reaches `Ctrl+Z` by the key a Russian or a
     /// French person presses (ADR 1033).
-    pub fn set_layout(&mut self, layout: Layout) {
+    pub fn set_layout(&mut self, layout: KeyboardLayout) {
         self.layout = layout;
     }
 
@@ -410,16 +413,47 @@ impl TestApp {
     /// touch targets take it: beside a small control, the tap is the
     /// nearest control's. A tap where a popup that takes the pointer is
     /// lands on the popup, from its corner, as windowd sends it there.
-    pub fn tap_at(&mut self, (x, y): (f64, f64)) {
+    pub fn tap_at(&mut self, at: (f64, f64)) {
         self.start();
         for down in [true, false] {
-            let time = self.input_time();
-            let engine = self.engine_mut();
-            let (window, (left, top)) =
-                engine.host.shown().surface_at((x, y)).unwrap_or((engine.window(), (0.0, 0.0)));
-            engine.host.touch(window, (x - left, y - top), down, time);
+            self.touch(at, down);
         }
         self.show();
+    }
+
+    /// Has a finger hold the element of `role` named `name`, at its
+    /// middle, for long enough to open its context menu, and lift.
+    ///
+    /// # Panics
+    ///
+    /// When no one element of `role` is named `name`.
+    pub fn long_press(&mut self, role: Role, name: &str) {
+        let at = self.middle_of(role, name);
+        let from = self.touch(at, true);
+        self.advance(crate::system::accessibility().timeout(LONG_PRESS));
+        self.touch_surface(from, at, false);
+        self.show();
+    }
+
+    /// Has a finger touch or lift at `at`, in the window's points, and
+    /// gives the surface it was on, with its corner.
+    pub(super) fn touch(&mut self, at: (f64, f64), down: bool) -> (WindowId, (f64, f64)) {
+        let engine = self.engine_mut();
+        let on = engine.host.shown().surface_at(at).unwrap_or((engine.window(), (0.0, 0.0)));
+        self.touch_surface(on, at, down);
+        on
+    }
+
+    /// Has a finger touch, or lift, at `(x, y)` in the window's points, on
+    /// the surface `window` whose corner is at `(left, top)`.
+    fn touch_surface(
+        &mut self,
+        (window, (left, top)): (WindowId, (f64, f64)),
+        (x, y): (f64, f64),
+        down: bool,
+    ) {
+        let time = self.input_time();
+        self.engine_mut().host.touch(window, (x - left, y - top), down, time);
     }
 
     /// Presses the primary button at `from`, in points, moves the pointer
@@ -588,35 +622,35 @@ mod tests {
         assert_eq!(chord(""), None);
     }
 
-    fn key_of(keys: &str, layout: Layout) -> Pressed {
+    fn key_of(keys: &str, layout: KeyboardLayout) -> Pressed {
         let chord = chord(keys).expect("a chord");
         pressed(chord.key, chord.text, layout)
     }
 
     #[test]
     fn a_pressed_key_carries_its_evdev_code_and_its_us_letter() {
-        let undo = key_of("Ctrl+Z", Layout::Us);
+        let undo = key_of("Ctrl+Z", KeyboardLayout::Us);
         assert_eq!((undo.code, undo.latin), (44, Some('z')));
         assert_eq!(undo.key, Key::Character("z".to_owned()));
-        let enter = key_of("Enter", Layout::Us);
+        let enter = key_of("Enter", KeyboardLayout::Us);
         assert_eq!((enter.code, enter.latin), (28, None));
-        let five = key_of("5", Layout::Us);
+        let five = key_of("5", KeyboardLayout::Us);
         assert_eq!((five.code, five.latin), (6, Some('5')));
     }
 
     #[test]
     fn a_russian_z_is_the_cyrillic_the_key_types_with_the_us_letter_beside_it() {
-        let undo = key_of("Ctrl+Z", Layout::Russian);
+        let undo = key_of("Ctrl+Z", KeyboardLayout::Russian);
         assert_eq!(undo.key, Key::Character("я".to_owned()));
         assert_eq!((undo.code, undo.latin, undo.text), (44, Some('z'), None));
-        let capital = key_of("Shift+Z", Layout::Russian);
+        let capital = key_of("Shift+Z", KeyboardLayout::Russian);
         assert_eq!(capital.key, Key::Character("Я".to_owned()));
         assert_eq!(capital.text.as_deref(), Some("Я"));
     }
 
     #[test]
     fn a_french_z_is_the_key_the_us_layout_calls_w() {
-        let undo = key_of("Ctrl+Z", Layout::French);
+        let undo = key_of("Ctrl+Z", KeyboardLayout::French);
         assert_eq!(undo.key, Key::Character("z".to_owned()));
         assert_eq!((undo.code, undo.latin), (17, Some('w')));
     }

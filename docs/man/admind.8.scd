@@ -1139,6 +1139,84 @@ leaves no line in the journal; and *service.add-container* (*POST
 add* and *service remove* (*service*(8)).
 *add-container* does not start the service.
 
+## RAID controllers
+
+The area *storage* has these actions on RAID controllers, besides
+*storage.raid*, which shows them. Each runs one verb of *storage raid*
+(*storage*(8)), which says what is refused and why. Their routes are
+under _/api/1/storage/raid/{controller}_, _controller_ being its number.
+A _bay_ is a slot, as _4_, or a backplane and slot, as _0:4_; _bays_ is
+text with a comma between each, as _0:4,0:5_; a _volume_ is its number.
+
+*storage.raid-levels* (*GET* _levels_)
+	What volumes the disks in _bays_ can make, with _stripe_ if given.
+	Runs as the person.
+
+*storage.raid-tests* (*GET* _tests_)
+	The self-tests of every disk. Runs as an administrator.
+
+*storage.raid-blink* (_blink_)
+	_bays_, and _to_: *on* or *off*.
+
+*storage.raid-create* (_volumes_)
+	_level_ and _bays_, and if wanted _spans_, _size_, _stripe_,
+	_write_ (*back* or *through*), _read_ (*ahead* or *none*), _start_
+	(*fast* or *full*) and _name_.
+
+*storage.raid-delete* (_volumes/{volume}/delete_)
+	_confirm_: the volume's name, else its *sd* name, else its number.
+
+*storage.raid-set* (_volumes/{volume}_)
+	One at least of _name_, _write_, _read_ and _disk\_cache_ (*on*,
+	*off* or *default*).
+
+*storage.raid-spare* (_spares_)
+	_bay_, and _volume_ for a spare of one volume.
+
+*storage.raid-unspare* (_spares/remove_)
+	_bay_.
+
+*storage.raid-disk* (_disks/state_)
+	_bay_, and _to_: *offline*, *online*, *rebuild*, *without-raid* or
+	*with-raid*. It does not ask first: the page does.
+
+*storage.raid-remove* (_disks/remove_)
+	_bay_.
+
+*storage.raid-patrol* (_patrol_)
+	_to_: *start* or *stop*; or _mode_: *auto*, *manual* or *off*, and
+	with *auto*, _every_ and _next_ in seconds.
+
+*storage.raid-import* (_foreign/import_)
+	Takes over the volumes of another controller's setups.
+
+*storage.raid-clear* (_foreign/clear_)
+	_confirm_: the word *clear*.
+
+*storage.raid-test* (_test_)
+	_bay_, and _kind_: *short*, *extended* or *stop*.
+
+All but the first two are changes that run as an administrator. _confirm_
+is given to the command on its input, so no MCP client is offered
+*storage.raid-delete* or *storage.raid-clear*.
+
+## Disks that come and go
+
+The area *storage* has these actions on the disks in NVMe slots and SATA
+bays, each running a command of *storage*(8) as an administrator, which
+says what is refused and why.
+
+*storage.disk-blink* (*POST* _/api/1/storage/disks/{disk}/blink_)
+	_to_: *on* or *off*, the light at the disk's bay. The other state
+	puts it back.
+
+*storage.disk-remove* (*POST* _/api/1/storage/disks/{disk}/remove_)
+	Lets the disk go, so that it can be taken out. It runs as a task, as
+	it may take a minute.
+
+*storage.rescan* (*POST* _/api/1/storage/rescan_)
+	Looks for disks that were put in. It runs as a task.
+
 ## Secrets
 
 An action that takes a password or a key takes it as a secret argument

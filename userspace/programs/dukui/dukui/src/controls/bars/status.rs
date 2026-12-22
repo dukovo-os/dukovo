@@ -31,6 +31,7 @@ const GAP: f64 = 10.0;
 
 /// The bar around `items`, as `status_bar![..]` makes it.
 #[doc(hidden)]
+#[track_caller]
 pub fn status_bar_of<C>(items: impl IntoIterator<Item = Element<C>>) -> Element<C> {
     let mut parts = Vec::new();
     for item in items {

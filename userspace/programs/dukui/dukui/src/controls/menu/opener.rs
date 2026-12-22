@@ -33,10 +33,11 @@ use super::spec::{Ask, Link, Method, Spec};
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
+use crate::controls::form::label_of;
 use crate::controls::look::{
     Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act,
 };
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::render::Painter;
 use crate::widget::{
@@ -133,6 +134,7 @@ fn with_offers<C>(kind: impl ElementKind + 'static, acts: Vec<Act>) -> Element<C
 
 impl<C> IntoElement<C> for MenuBar<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let menus: Vec<(Text, Rc<Vec<Spec>>)> = self
             .menus
             .into_iter()
@@ -152,7 +154,8 @@ impl<C> IntoElement<C> for MenuBar<C> {
             Kind::Widget(Rc::new(BarKind { menus: Rc::new(menus), marks })),
             titles,
             false,
-        );
+        )
+        .made(made);
         Rc::make_mut(&mut bar.node).offers = acts;
         bar
     }
@@ -335,6 +338,14 @@ impl AnyWidget for BarWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<BarKind>() else { return };
+        // The open menu stays its title's when menus appear or go before it.
+        if let Some(open) = self.open {
+            let title = self.kind.menus.get(open).map(|(title, _)| title);
+            self.open = kind.menus.iter().position(|(other, _)| Some(other) == title);
+            if self.open.is_none() {
+                self.shell.close();
+            }
+        }
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
         self.assign_keys(cx.env);
@@ -590,12 +601,15 @@ pub struct PopupButton<C> {
     split: Option<Act>,
     flat: bool,
     dots: bool,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
 /// A flat button labeled `label` that opens `menu`, as a command bar's
 /// More button is: it has a face only under the pointer and while its
 /// menu is open.
+#[track_caller]
 pub(crate) fn flat_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> PopupButton<C> {
     PopupButton {
         label: label.into(),
@@ -603,6 +617,7 @@ pub(crate) fn flat_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> Popu
         split: None,
         flat: true,
         dots: false,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
@@ -617,6 +632,7 @@ pub(crate) fn fold_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> Popu
 
 /// A button labeled `label` that opens `menu`, a [`Menu`] or a method of
 /// the component that builds one when it opens.
+#[track_caller]
 pub fn menu_button<C, M>(
     label: impl Into<Text>,
     menu: impl IntoMenuSource<C, M>,
@@ -627,12 +643,14 @@ pub fn menu_button<C, M>(
         split: None,
         flat: false,
         dots: false,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
 
 /// A button that sends `command` where it is pressed, and opens `menu`
 /// from the arrow beside it.
+#[track_caller]
 pub fn split_button<C, G, M>(command: G, menu: impl IntoMenuSource<C, M>) -> PopupButton<C>
 where
     C: Uses<G>,
@@ -645,6 +663,7 @@ where
         split: Some(Act::new(Rc::new(command), C::route())),
         flat: false,
         dots: false,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
@@ -660,7 +679,7 @@ impl<C> IntoElement<C> for PopupButton<C> {
             flat: self.flat,
             dots: self.dots,
         };
-        with_offers(kind, acts)
+        with_offers(kind, acts).made(self.made)
     }
 }
 
@@ -875,7 +894,11 @@ impl AnyWidget for ButtonWidget {
         if touched.activated {
             match (&self.kind.split, on_arrow) {
                 (Some(act), false) if self.shown.available => cx.send(act.clone()),
-                (Some(_), false) => {}
+                (Some(_), false) => {
+                    if let Some(reason) = &self.shown.reason {
+                        cx.announce(reason.clone());
+                    }
+                }
                 _ => {
                     if self.shell.is_open() {
                         self.shell.close();
@@ -894,8 +917,13 @@ impl AnyWidget for ButtonWidget {
         node.set_name(Text::from(self.label.clone()));
         node.set_state(if self.shell.is_open() { State::Expanded } else { State::Collapsed });
         node.add_action(Action::Expand);
+        // The arrow opens the menu though the button's own command cannot
+        // run, so the node says why and still expands.
         if self.kind.split.is_some() {
-            node.add_action(Action::Default);
+            match &self.shown.reason {
+                Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
+                _ => node.add_action(Action::Default),
+            }
         }
     }
 }
@@ -907,7 +935,12 @@ impl AnyWidget for ButtonWidget {
 /// The menu ends with Show Details, which the window drops when the
 /// element has no hover card.
 pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element<C> {
-    let kind = ContextKind { menu: menu.with_details() };
+    // A form reads the label off the element, which is now this wrapper.
+    let form_label = match &element.node.kind {
+        Kind::Widget(kind) => label_of(&element.node, &**kind),
+        _ => None,
+    };
+    let kind = ContextKind { menu: menu.with_details(), form_label };
     let mut wrapper = Element::new(Kind::Widget(Rc::new(kind)), vec![element], false);
     Rc::make_mut(&mut wrapper.node).offers = menu.offers();
     wrapper
@@ -916,11 +949,21 @@ pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element
 #[derive(Clone)]
 struct ContextKind {
     menu: MenuArg,
+    /// The label of the control it wraps.
+    form_label: Option<Text>,
 }
 
 impl ElementKind for ContextKind {
     fn name(&self) -> &'static str {
         "context_menu"
+    }
+
+    fn wraps(&self) -> bool {
+        true
+    }
+
+    fn form_label(&self) -> Option<Text> {
+        self.form_label.clone()
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -984,6 +1027,10 @@ impl AnyWidget for ContextWidget {
 
     fn surface(&self) -> Option<Surface> {
         self.shell.surface(Some(self.at), false)
+    }
+
+    fn opens_menu(&self) -> bool {
+        true
     }
 
     fn menu_ask(&self) -> Option<Ask> {

@@ -3,31 +3,55 @@
 
 //! What an app writes in most files: `use dukui::prelude::*;`.
 //!
-//! It holds the derives with their traits, the attribute macros, `t!`, the
-//! layout macros and functions with the spacing grid's `Space`, `part!`,
-//! the widgets' functions, `App`, and the types a component's or a
-//! model's `impl` names. It names no macro or item of Rust's standard
+//! It holds the traits an app implements, the derives, the attribute
+//! macros, `t!`, the layout macros and functions with their types, the
+//! menus, `part!`, the widgets' functions, the subscriptions, `App`, the
+//! types an app's everyday calls take and give, and the modules whose
+//! functions are written with their module, such as `format::date` and
+//! `system::today`. It names no macro or item of Rust's standard
 //! prelude, so a glob import beside an app's own items clashes with
 //! neither; `tests/prelude.rs` builds that case. When a name here collides
 //! with an app's, add the app's item by name, which wins over a glob.
 
+pub use std::time::Duration;
+
 pub use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
-pub use crate::layout::{Align, Length, Space, grid, grid_auto, layout, scroll, spacer};
-pub use crate::menu::{menu_button, split_button};
+pub use crate::feedback::Sound;
+pub use crate::format::{DateStyle, NameStyle, PersonName, Width};
+pub use crate::image::{Image, ImageFailure, ImageSource};
+pub use crate::layout::{
+    Align, Anchor, Children, Circle, Constraints, Gap, Grid, Layout, Length, Line, Path, Point,
+    Rect, RoundedRect, Scroll, ScrollPosition, Shape, Size, Snap, Space, Split, Transform, Vector,
+    grid, grid_auto, layout, scroll, spacer,
+};
+pub use crate::menu::{
+    ContextMenu, Menu, MenuBar, check_item, item, menu_button, radio_items, separator,
+    split_button, submenu,
+};
 pub use crate::motion::{Motion, Transition};
-pub use crate::widget::Edge;
+pub use crate::render::Painter;
+pub use crate::style::{Color, Gradient, Outline, Scheme, Token};
+pub use crate::subscription::stream;
+pub use crate::system::Feature;
+pub use crate::time::{Date, Time};
+pub use crate::widget::{Edge, PointerEvent, PointerPhase};
 pub use crate::{
-    App, Carried, CommandArg, CommandState, Commands, Component, Crumb, Cx, Declare, Dialog,
-    Element, FileError, FileKind, FileRef, FileRequest, FileToken, FolderRequest, Idiom, InfoKind,
-    IntoElement, IntoWindow, KeepVisible, Keys, Model, ModelCx, Notification, Page, Pane,
-    PermissionKind, PermissionRequest, PermissionState, Presence, QueryValue, Reason, Room,
-    Selection, SelectionChange, Settings, SettingsPage, Shared, SizeClass, Sorted, Stored,
-    Suggestion, Tabbing, Text, TokenLook, TreeChildren, Window, WindowId, WindowKind, adaptive,
-    avatar, avatar_stack, breadcrumb, button, button_row, calendar, canvas, card, choice, choices,
-    col, combo_field, command_bar, dialog, disclosure, form, grid_list, icon, image, info_bar,
-    keys_label, list, menu, menu_bar, meter, nav_item, nav_pane, nav_section, number_field, pages,
-    pane, part, password_field, popover_button, progress, prompts, queries, responsive, row,
-    search_field, section, slider, split, stack, status_bar, status_page, stepper, swatch, t, tab,
-    table, table_column, tabs, task_dialog, text, text_area, text_editor, text_field, toggle,
-    token_field, tree, wrap,
+    Adaptive, App, Backoff, Carried, Changed, CommandArg, CommandState, Commands, Component,
+    Connectivity, Content, Crumb, Currency, Cx, DateTime, Decimal, Declare, Dialog, Element,
+    FileChange, FileError, FileKind, FileRef, FileRequest, FileToken, Files, Fit, FolderRequest,
+    Idiom, InfoKind, IntoElement, IntoWindow, KeepVisible, Keys, Later, Model, ModelCx, Move,
+    Names, Notification, NumberFormat, Opened, Origin, Page, Pane, Part, PermissionKind,
+    PermissionRequest, PermissionState, Place, Presence, Priority, Progress, Prompt, QueryValue,
+    Reason, Report, Restore, Room, ScrollMark, Secret, Selection, SelectionChange, SetsValue,
+    Settings, SettingsPage, Shared, SizeClass, Sort, Sorted, Sorts, Standard, Stored,
+    Subscriptions, Suggestion, SystemEvent, Tabbing, TaskEnd, Text, TextStyle, TokenLook,
+    TreeChildren, TrimLevel, Url, Uses, Window, WindowId, WindowKind, adaptive, app, at, avatar,
+    avatar_stack, breadcrumb, button, button_row, calendar, canvas, card, changed_keys, changes,
+    choice, choices, col, collate, combo_field, command_bar, context_menu, dialog, disclosure,
+    double_tap_at, every, form, format, frames, grid_list, icon, image, info_bar, keys_label, list,
+    menu, menu_bar, meter, nav_item, nav_pane, nav_section, number_field, pages, pane, part,
+    password_field, pen_gesture, popover_button, progress, prompts, queries, render, responsive,
+    row, search_field, section, service, slider, split, stack, status_bar, status_page, stepper,
+    submenu, subscription, subscriptions, swatch, system, t, tab, table, table_column, tabs,
+    task_dialog, text, text_area, text_editor, text_field, toggle, token_field, tree, watch, wrap,
 };

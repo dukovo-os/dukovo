@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Where the pieces of PR 4b-1 meet: Show Details in a context menu, the
+//! Where popups, menus and the reader meet: Show Details in a context menu, the
 //! reason a grayed item gives, a tooltip or a hover card as the reader's
 //! description, the standard menus' contents, and the bar's time while a
 //! popup is open.

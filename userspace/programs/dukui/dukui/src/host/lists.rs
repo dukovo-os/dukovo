@@ -369,7 +369,7 @@ impl WindowHost {
             }
         });
         for field in fields {
-            self.tree.set_focus(Some(field));
+            self.ask_focus(field);
         }
     }
 
@@ -584,7 +584,7 @@ fn wrapped(
     let modifiers = Modifiers {
         read_as_one: kind.reads_as_one() && !renaming,
         accessible_name: name,
-        description: row.modifiers.description.clone(),
+        description: row.wrapped().modifiers.description.clone(),
         ..Modifiers::default()
     };
     Rc::new(Node {
@@ -594,6 +594,7 @@ fn wrapped(
         offers: Vec::new(),
         models: Vec::new(),
         modifiers: Rc::new(modifiers),
+        made: row.made,
         children: vec![row],
         from_iterator: false,
     })

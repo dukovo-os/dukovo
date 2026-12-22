@@ -46,6 +46,8 @@ pub mod command {
     /// CHECK POWER MODE: the disk says in its Count register whether it
     /// is in standby, idle or active, and spins up for none of them.
     pub const CHECK_POWER_MODE: u8 = 0xe5;
+    /// Parks the heads and stops the spindle at once.
+    pub const STANDBY_IMMEDIATE: u8 = 0xe0;
     /// IDENTIFY DEVICE: 512 bytes of what the disk is.
     pub const IDENTIFY_DEVICE: u8 = 0xec;
     /// PACKET: an ATAPI device's command, a SCSI command descriptor block
@@ -278,6 +280,12 @@ impl Taskfile {
     /// CHECK POWER MODE, which moves no data.
     pub fn check_power_mode() -> Taskfile {
         Taskfile { command: command::CHECK_POWER_MODE, ..Taskfile::default() }
+    }
+
+    /// STANDBY IMMEDIATE: the disk writes its cache out and stops
+    /// spinning, without data.
+    pub fn standby_now() -> Taskfile {
+        Taskfile { command: command::STANDBY_IMMEDIATE, ..Taskfile::default() }
     }
 }
 

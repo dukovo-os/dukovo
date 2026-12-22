@@ -17,7 +17,7 @@ export const RECENT = 20;
 // worker has the same table for the notice's click (sw.js); a test holds the
 // two to the same answers.
 const PAGES = [
-  [/^(smart|smart-rising|fs-full|fs-filling|btrfs-[a-z-]+):/, () => ['/storage', 'Storage']],
+  [/^(smart|smart-rising|smart-test|fs-full|fs-filling|btrfs-[a-z-]+|raid-[a-z-]+):/, () => ['/storage', 'Storage']],
   [/^(backup-failed|backup-overdue):/, () => ['/snapshots/backups', 'Backups']],
   [/^service:(.+)$/, (found) => [`/services/${encodeURIComponent(found[1])}`, `${found[1]} service`]],
   [/^certificate:/, () => ['/certificates', 'Certificates']],

@@ -249,10 +249,25 @@ fn the_order_of_the_places_follows_the_reading_direction() {
 }
 
 #[test]
-fn a_path_longer_than_the_most_it_holds_keeps_the_first_places() {
+fn a_path_longer_than_the_most_it_holds_keeps_the_places_nearest_the_current_one() {
     let long: Vec<String> = (0..super::MOST_PLACES + 20).map(|at| format!("p{at}")).collect();
-    let view: Element<Cmd> = breadcrumb(&long, Cmd::Go);
-    assert_eq!(view.node.children.len(), super::MOST_PLACES + 1);
+    let names: Vec<&str> = long.iter().map(String::as_str).collect();
+    let mut app = app_of(&names);
+    app.expect(Role::Label, &long[long.len() - 1]);
+    app.expect_none(Role::Link, "p19");
+    app.click(Role::Link, "p20");
+    assert_eq!(ran(), vec![Cmd::Go(long[..=20].to_vec())]);
+}
+
+#[test]
+fn following_a_link_by_key_leaves_the_focus_on_the_link_before_it() {
+    let mut app = app_of(&DEEP);
+    app.press("Tab");
+    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Documents"));
+    app.press("Enter");
+    app.expect(Role::Label, "Documents");
+    assert_eq!(focused(&mut app).as_deref(), Some("alex"));
 }
 
 mod folding {

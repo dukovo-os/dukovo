@@ -54,7 +54,9 @@ managers that DukUI's own fields get.
   window its text input state (`set_text_input`) and receives the input
   method's commit, composition and deletion around the caret as events, so
   its text is one path with DukUI's own fields (ADR 1034), and a password
-  manager fills it as it fills a field.
+  manager fills it as it fills a field. The widget API has no
+  `set_text_input` yet (docs/deferred.md): until it does, a custom widget
+  takes typed text alone.
 
 ## Alternatives
 

@@ -149,7 +149,7 @@ fn key_problems(group: &GroupSchema) -> Vec<String> {
     let mut problems = Vec::new();
     for command in &group.commands {
         let id = format!("{}.{}", group.prefix, command.name);
-        let ordinary = command.shortcuts.iter().chain(&command.binds);
+        let ordinary = command.shortcuts.iter().chain(command.binds.iter().map(|bind| &bind.keys));
         for written in ordinary {
             if let Err(why) = super::shortcut::parse_sequence(written) {
                 problems.push(format!("`{id}`: {why}"));
@@ -488,7 +488,7 @@ mod tests {
 
     use super::{Environment, verify};
     use crate::folder::write::tests::{NOTE_FILE, arg, command, note_group};
-    use crate::folder::{CommandSchema, GroupSchema, PromptSchema, TypeRef};
+    use crate::folder::{Bind, CommandSchema, GroupSchema, PromptSchema, TypeRef};
 
     const BLESS: Environment = Environment { bless: true, ci: false };
     const CI: Environment = Environment { bless: false, ci: true };
@@ -651,7 +651,7 @@ mod tests {
             shortcuts: vec!["Ctrl+K Ctrl+C".into()],
             global_shortcut: Some("Super+Space".into()),
             gamepad: vec!["RightTrigger+RightStick".into(), "Misc".into()],
-            binds: vec!["Ctrl+1".into()],
+            binds: vec![Bind::of("Ctrl+1", &true)],
             ..command("talk")
         };
         let group = GroupSchema { commands: vec![talk], ..note_group() };

@@ -123,6 +123,14 @@ disk-raw 17
 disk-raw-4k 29
 disk-readers 139
 dukovo-check 240
+dukui-frames 264
+dukui-gallery 330
+dukui-input 296
+dukui-reconnect 300
+dukui-text 242
+dukui-time 340
+dukui-widgets 332
+dukui-window 394
 efi-boot-entries 87
 elevate 103
 essentials 94
