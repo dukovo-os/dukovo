@@ -1,0 +1,551 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Radix, Dukovo's kernel, as a platform of libuv. libuv knows each system
+it runs on by name, in CMakeLists.txt and its sources, and builds no
+event loop for one it does not know. Its Linux code calls Linux's system
+calls itself and reads /proc, which Radix has not, so Radix takes the
+parts libuv keeps for a POSIX system, as GNU Hurd, QNX and Haiku do: the
+loop waits with poll(2), the clock is CLOCK_MONOTONIC, the interfaces
+come from getifaddrs(3), which on Radix lists no link-layer addresses,
+so none are given, and there are no file events and no process title.
+The new src/unix/radix.c reads what POSIX does not say from /processes
+(radix-proc(5)): the program's path and its resident memory from the
+process's status, the machine's memory, uptime and CPU times, and the
+load averages through getloadavg(3); the CPU's model is its CPUID brand
+string. The C library, mlibc, has statvfs(3) and no statfs(2),
+utimensat(2) and futimens(2), setgroups(2) in <grp.h>, and getentropy(3),
+which is called directly, as dlsym(3) finds nothing in a program linked
+statically. _GNU_SOURCE opens what mlibc keeps behind it, ptsname(3)
+among them.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ab0413b..3f0ab39 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -436,6 +436,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
+   list(APPEND uv_libraries socket)
+ endif()
+ 
++if(CMAKE_SYSTEM_NAME STREQUAL "Radix")
++  list(APPEND uv_defines _GNU_SOURCE)
++  list(APPEND uv_sources
++       src/unix/bsd-ifaddrs.c
++       src/unix/no-fsevents.c
++       src/unix/no-proctitle.c
++       src/unix/posix-hrtime.c
++       src/unix/posix-poll.c
++       src/unix/radix.c
++       src/unix/random-getentropy.c)
++endif()
++
+ if(APPLE OR CMAKE_SYSTEM_NAME MATCHES "DragonFly|FreeBSD|Linux|NetBSD|OpenBSD")
+   list(APPEND uv_test_libraries util)
+   list(APPEND uv_libraries m)
+diff --git a/include/uv/unix.h b/include/uv/unix.h
+index 4d5a958..95e6f39 100644
+--- a/include/uv/unix.h
++++ b/include/uv/unix.h
+@@ -66,7 +66,8 @@
+       defined(__MSYS__)   || \
+       defined(__HAIKU__)  || \
+       defined(__QNX__)    || \
+-      defined(__GNU__)
++      defined(__GNU__)    || \
++      defined(__radix__)
+ # include "uv/posix.h"
+ #endif
+ 
+diff --git a/src/random.c b/src/random.c
+index ba7286f..018839a 100644
+--- a/src/random.c
++++ b/src/random.c
+@@ -35,7 +35,7 @@ static int uv__random(void* buf, size_t buflen) {
+   rc = uv__random_readpath("/dev/urandom", buf, buflen);
+ #elif defined(_AIX) || defined(__QNX__)
+   rc = uv__random_readpath("/dev/random", buf, buflen);
+-#elif defined(__APPLE__) || defined(__OpenBSD__) || \
++#elif defined(__APPLE__) || defined(__OpenBSD__) || defined(__radix__) || \
+      (defined(__ANDROID_API__) && __ANDROID_API__ >= 28)
+   rc = uv__random_getentropy(buf, buflen);
+   if (rc == UV_ENOSYS)
+diff --git a/src/unix/bsd-ifaddrs.c b/src/unix/bsd-ifaddrs.c
+index 6829e2a..6038768 100644
+--- a/src/unix/bsd-ifaddrs.c
++++ b/src/unix/bsd-ifaddrs.c
+@@ -27,7 +27,8 @@
+ 
+ #include <ifaddrs.h>
+ #include <net/if.h>
+-#if !defined(__CYGWIN__) && !defined(__MSYS__) && !defined(__GNU__)
++#if !defined(__CYGWIN__) && !defined(__MSYS__) && !defined(__GNU__) && \
++    !defined(__radix__)
+ #include <net/if_dl.h>
+ #endif
+ 
+@@ -40,7 +41,8 @@ static int uv__ifaddr_exclude(struct ifaddrs *ent, int exclude_type) {
+     return 1;
+   if (ent->ifa_addr == NULL)
+     return 1;
+-#if !defined(__CYGWIN__) && !defined(__MSYS__) && !defined(__GNU__)
++#if !defined(__CYGWIN__) && !defined(__MSYS__) && !defined(__GNU__) && \
++    !defined(__radix__)
+   /*
+    * If `exclude_type` is `UV__EXCLUDE_IFPHYS`, return whether `sa_family`
+    * equals `AF_LINK`. Otherwise, the result depends on the operating
+@@ -130,7 +132,8 @@ int uv_interface_addresses(uv_interface_address_t** addresses, int* count) {
+     address++;
+   }
+ 
+-#if !(defined(__CYGWIN__) || defined(__MSYS__)) && !defined(__GNU__)
++#if !(defined(__CYGWIN__) || defined(__MSYS__)) && !defined(__GNU__) && \
++    !defined(__radix__)
+   /* Fill in physical addresses for each interface */
+   for (ent = addrs; ent != NULL; ent = ent->ifa_next) {
+     int i;
+diff --git a/src/unix/fs.c b/src/unix/fs.c
+index 06a6986..5509cb6 100644
+--- a/src/unix/fs.c
++++ b/src/unix/fs.c
+@@ -77,7 +77,8 @@
+       defined(__MVS__)    || \
+       defined(__NetBSD__) || \
+       defined(__HAIKU__)  || \
+-      defined(__QNX__)
++      defined(__QNX__)    || \
++      defined(__radix__)
+ # include <sys/statvfs.h>
+ #else
+ # include <sys/statfs.h>
+@@ -212,7 +213,8 @@ static int uv__fs_fdatasync(uv_fs_t* req) {
+     || defined(__OpenBSD__)                                                   \
+     || defined(__linux__)                                                     \
+     || defined(__sun)                                                         \
+-    || defined(__QNX__)
++    || defined(__QNX__)                                                       \
++    || defined(__radix__)
+ static struct timespec uv__fs_to_timespec(double time) {
+   struct timespec ts;
+ 
+@@ -243,7 +245,8 @@ static int uv__fs_futime(uv_fs_t* req) {
+     || defined(__OpenBSD__)                                                   \
+     || defined(__linux__)                                                     \
+     || defined(__sun)                                                         \
+-    || defined(__QNX__)
++    || defined(__QNX__)                                                       \
++    || defined(__radix__)
+   struct timespec ts[2];
+   ts[0] = uv__fs_to_timespec(req->atime);
+   ts[1] = uv__fs_to_timespec(req->mtime);
+@@ -697,7 +700,8 @@ static int uv__fs_statfs(uv_fs_t* req) {
+     defined(__MVS__)    || \
+     defined(__NetBSD__) || \
+     defined(__HAIKU__)  || \
+-    defined(__QNX__)
++    defined(__QNX__)    || \
++    defined(__radix__)
+   struct statvfs buf;
+ 
+   if (0 != statvfs(req->path, &buf))
+@@ -719,7 +723,8 @@ static int uv__fs_statfs(uv_fs_t* req) {
+     defined(__OpenBSD__)  || \
+     defined(__NetBSD__)   || \
+     defined(__HAIKU__)    || \
+-    defined(__QNX__)
++    defined(__QNX__)      || \
++    defined(__radix__)
+   stat_fs->f_type = 0;  /* f_type is not supported. */
+ #else
+   stat_fs->f_type = buf.f_type;
+@@ -1167,7 +1172,8 @@ static int uv__fs_utime(uv_fs_t* req) {
+     || defined(__OpenBSD__)                                                   \
+     || defined(__linux__)                                                     \
+     || defined(__sun)                                                         \
+-    || defined(__QNX__)
++    || defined(__QNX__)                                                       \
++    || defined(__radix__)
+   struct timespec ts[2];
+   ts[0] = uv__fs_to_timespec(req->atime);
+   ts[1] = uv__fs_to_timespec(req->mtime);
+@@ -1202,7 +1208,8 @@ static int uv__fs_lutime(uv_fs_t* req) {
+     || defined(__OpenBSD__)                                                   \
+     || defined(__linux__)                                                     \
+     || defined(__sun)                                                         \
+-    || defined(__QNX__)
++    || defined(__QNX__)                                                       \
++    || defined(__radix__)
+   struct timespec ts[2];
+   ts[0] = uv__fs_to_timespec(req->atime);
+   ts[1] = uv__fs_to_timespec(req->mtime);
+diff --git a/src/unix/process.c b/src/unix/process.c
+index 5d8d6fa..8b3431f 100644
+--- a/src/unix/process.c
++++ b/src/unix/process.c
+@@ -70,7 +70,8 @@ extern char **environ;
+ #endif
+ 
+ #if defined(__linux__) || \
+-    defined(__GNU__)
++    defined(__GNU__)   || \
++    defined(__radix__)
+ # include <grp.h>
+ #endif
+ 
+diff --git a/src/unix/radix.c b/src/unix/radix.c
+new file mode 100644
+index 0000000..aeeb5db
+--- /dev/null
++++ b/src/unix/radix.c
+@@ -0,0 +1,325 @@
++/* Copyright libuv project contributors. All rights reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy
++ * of this software and associated documentation files (the "Software"), to
++ * deal in the Software without restriction, including without limitation the
++ * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
++ * sell copies of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included in
++ * all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
++ * IN THE SOFTWARE.
++ */
++
++/* Radix, the kernel of Dukovo. What libuv asks of the system beyond POSIX
++ * comes from the plain-text files of /processes (radix-proc(5)): lines of
++ * "key: value", with memory in KiB and times in nanoseconds.
++ */
++
++#include "uv.h"
++#include "internal.h"
++
++#include <inttypes.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#if defined(__x86_64__)
++# include <cpuid.h>
++#endif
++
++/* Room for a process's status, whose longest line is the program's path. */
++#define UV__RADIX_FILE_SIZE 8192
++
++/* Room for /processes/stat, which has a line for each CPU. */
++#define UV__RADIX_STAT_SIZE 65536
++
++
++/* The line after `line`, or the end of the text when it is the last. */
++static const char* uv__radix_next(const char* line) {
++  const char* end;
++
++  end = strchr(line, '\n');
++  return end == NULL ? line + strlen(line) : end + 1;
++}
++
++
++/* Finds the line of `text`, a file of /processes, that starts with `key`,
++ * and returns its value, or NULL when no line has it.
++ */
++static const char* uv__radix_find(const char* text, const char* key) {
++  size_t len;
++
++  len = strlen(key);
++  for (; *text != '\0'; text = uv__radix_next(text))
++    if (strncmp(text, key, len) == 0 && text[len] == ':' && text[len + 1] == ' ')
++      return text + len + 2;
++
++  return NULL;
++}
++
++
++/* Reads the number `key` has in the file of /processes at `path`. */
++static int uv__radix_number(const char* path, const char* key, uint64_t* value) {
++  char text[UV__RADIX_FILE_SIZE];
++  const char* found;
++  int err;
++
++  err = uv__slurp(path, text, sizeof(text));
++  if (err != 0)
++    return err;
++
++  found = uv__radix_find(text, key);
++  if (found == NULL || sscanf(found, "%" SCNu64, value) != 1)
++    return UV_EINVAL;
++
++  return 0;
++}
++
++
++/* The path of this process's status, which has no other name than its
++ * number.
++ */
++static void uv__radix_status_path(char* path, size_t size) {
++  snprintf(path, size, "/processes/%d/status", (int) getpid());
++}
++
++
++static int uv__radix_octal(char c) {
++  return c >= '0' && c <= '7';
++}
++
++
++int uv_exepath(char* buffer, size_t* size) {
++  char path[64];
++  char text[UV__RADIX_FILE_SIZE];
++  const char* program;
++  size_t n;
++  int err;
++
++  if (buffer == NULL || size == NULL || *size == 0)
++    return UV_EINVAL;
++
++  uv__radix_status_path(path, sizeof(path));
++  err = uv__slurp(path, text, sizeof(text));
++  if (err != 0)
++    return err;
++
++  /* The program's path from the root, as exec was given it, with each
++   * newline or backslash in it written as a backslash and three octal
++   * digits. Cut to fit the buffer, as readlink(2) cuts /proc/self/exe.
++   */
++  program = uv__radix_find(text, "program");
++  if (program == NULL)
++    return UV_ENOENT;
++
++  for (n = 0; n + 1 < *size && *program != '\n' && *program != '\0'; n++) {
++    if (program[0] == '\\' &&
++        uv__radix_octal(program[1]) &&
++        uv__radix_octal(program[2]) &&
++        uv__radix_octal(program[3])) {
++      buffer[n] = (char) ((program[1] - '0') << 6 |
++                          (program[2] - '0') << 3 |
++                          (program[3] - '0'));
++      program += 4;
++    } else {
++      buffer[n] = *program++;
++    }
++  }
++
++  buffer[n] = '\0';
++  *size = n;
++
++  return 0;
++}
++
++
++int uv_resident_set_memory(size_t* rss) {
++  char path[64];
++  uint64_t kib;
++  int err;
++
++  uv__radix_status_path(path, sizeof(path));
++  err = uv__radix_number(path, "resident_memory", &kib);
++  if (err != 0)
++    return err;
++
++  *rss = kib * 1024;
++
++  return 0;
++}
++
++
++uint64_t uv_get_free_memory(void) {
++  uint64_t kib;
++
++  if (uv__radix_number("/processes/meminfo", "free", &kib) != 0)
++    return 0;
++
++  return kib * 1024;
++}
++
++
++uint64_t uv_get_total_memory(void) {
++  uint64_t kib;
++
++  if (uv__radix_number("/processes/meminfo", "total", &kib) != 0)
++    return 0;
++
++  return kib * 1024;
++}
++
++
++uint64_t uv_get_constrained_memory(void) {
++  return uv__get_rlimit_max_memory();
++}
++
++
++uint64_t uv_get_available_memory(void) {
++  return uv_get_free_memory();
++}
++
++
++int uv_uptime(double* uptime) {
++  uint64_t ns;
++  int err;
++
++  err = uv__radix_number("/processes/uptime", "uptime_ns", &ns);
++  if (err != 0)
++    return err;
++
++  *uptime = ns / 1e9;
++
++  return 0;
++}
++
++
++/* The C library reads /processes/loadavg. */
++void uv_loadavg(double avg[3]) {
++  if (getloadavg(avg, 3) != 3)
++    avg[0] = avg[1] = avg[2] = 0;
++}
++
++
++/* The processor's brand string, as CPUID gives it. */
++static void uv__radix_cpu_model(char model[49]) {
++#if defined(__x86_64__)
++  unsigned int brand[12];
++  unsigned int leaf;
++  const char* start;
++
++  if (__get_cpuid_max(0x80000000, NULL) >= 0x80000004) {
++    for (leaf = 0; leaf < 3; leaf++)
++      __get_cpuid(0x80000002 + leaf,
++                  &brand[4 * leaf],
++                  &brand[4 * leaf + 1],
++                  &brand[4 * leaf + 2],
++                  &brand[4 * leaf + 3]);
++
++    memcpy(model, brand, 48);
++    model[48] = '\0';
++
++    for (start = model; *start == ' '; start++);
++    memmove(model, start, strlen(start) + 1);
++    return;
++  }
++#endif
++
++  strcpy(model, "unknown");
++}
++
++
++static int uv__radix_cpu_line(const char* line) {
++  return strncmp(line, "cpu", 3) == 0 && line[3] >= '0' && line[3] <= '9';
++}
++
++
++/* /processes/stat starts with a line for each online CPU: "cpuN:", then
++ * the time it spent running programs, in the kernel and idle, as
++ * user_ns=, system_ns= and idle_ns=. Radix keeps no nice or interrupt
++ * times, and no clock speed.
++ */
++int uv_cpu_info(uv_cpu_info_t** cpu_infos, int* count) {
++  char model[49];
++  uv_cpu_info_t* cpus;
++  const char* line;
++  char* text;
++  uint64_t user;
++  uint64_t sys;
++  uint64_t idle;
++  int n;
++  int i;
++  int err;
++
++  *cpu_infos = NULL;
++  *count = 0;
++
++  text = uv__malloc(UV__RADIX_STAT_SIZE);
++  if (text == NULL)
++    return UV_ENOMEM;
++
++  err = uv__slurp("/processes/stat", text, UV__RADIX_STAT_SIZE);
++  if (err != 0)
++    goto out;
++
++  n = 0;
++  for (line = text; uv__radix_cpu_line(line); line = uv__radix_next(line))
++    n++;
++
++  if (n == 0) {
++    err = UV_EINVAL;
++    goto out;
++  }
++
++  cpus = uv__calloc(n, sizeof(*cpus));
++  if (cpus == NULL) {
++    err = UV_ENOMEM;
++    goto out;
++  }
++
++  uv__radix_cpu_model(model);
++  line = text;
++  for (i = 0; i < n; i++) {
++    if (3 != sscanf(line,
++                    "cpu%*u: user_ns=%" SCNu64 " system_ns=%" SCNu64
++                    " idle_ns=%" SCNu64,
++                    &user,
++                    &sys,
++                    &idle)) {
++      err = UV_EINVAL;
++      break;
++    }
++
++    cpus[i].model = uv__strdup(model);
++    if (cpus[i].model == NULL) {
++      err = UV_ENOMEM;
++      break;
++    }
++
++    cpus[i].cpu_times.user = user / 1000000;
++    cpus[i].cpu_times.sys = sys / 1000000;
++    cpus[i].cpu_times.idle = idle / 1000000;
++    line = uv__radix_next(line);
++  }
++
++  if (err != 0) {
++    uv_free_cpu_info(cpus, n);
++    goto out;
++  }
++
++  *cpu_infos = cpus;
++  *count = n;
++
++out:
++  uv__free(text);
++  return err;
++}
+diff --git a/src/unix/random-getentropy.c b/src/unix/random-getentropy.c
+index c45d9fd..68a8862 100644
+--- a/src/unix/random-getentropy.c
++++ b/src/unix/random-getentropy.c
+@@ -24,6 +24,7 @@
+ 
+ #include <stddef.h>
+ #include <dlfcn.h>
++#include <unistd.h>
+ 
+ typedef int (*uv__getentropy_cb)(void *, size_t);
+ 
+@@ -32,7 +33,14 @@ static uv_once_t once = UV_ONCE_INIT;
+ 
+ 
+ static void uv__random_getentropy_init(void) {
++#if defined(__radix__)
++  /* dlsym() finds nothing in a program linked statically, as Radix's are,
++   * and Radix's C library always has getentropy().
++   */
++  uv__getentropy = getentropy;
++#else
+   uv__getentropy = (uv__getentropy_cb) dlsym(RTLD_DEFAULT, "getentropy");
++#endif
+ }
+ 
+ 
