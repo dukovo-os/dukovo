@@ -61,10 +61,11 @@ const SERVICES: &str = "userspace/defaults/spark/services";
 /// The manual pages.
 const MAN: &str = "docs/man";
 
-/// Commands with a manual page that run on a developer's machine, not on
-/// Dukovo, so no lab test can run them: `dukui`, until Dukovo builds apps
-/// on itself. The boot test `dukui-window` runs it.
-const HOST_COMMANDS: [&str; 1] = ["dukui"];
+/// Commands with a manual page that are in no image, so no lab test can run
+/// them: `dukui`, which runs on a developer's machine until Dukovo builds
+/// apps on itself, and DukUI's widget gallery. The boot tests
+/// `dukui-window` and `dukui-gallery` run them.
+const HOST_COMMANDS: [&str; 2] = ["dukui", "dukui-gallery"];
 
 /// What an item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

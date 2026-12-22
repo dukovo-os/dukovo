@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use crate::Text;
 use crate::access::{self, Action, Role};
-use crate::element::{Act, ElementKind, Kind, Node};
+use crate::element::{Act, ElementKind, Kind, MadeAt, Node};
 use crate::key::ElementKey;
 use crate::layout::{Point, RoundedRect, Size};
 use crate::modifiers::{LayoutData, Modifiers};
@@ -83,6 +83,7 @@ fn node(
         offers: Vec::new(),
         models: Vec::new(),
         modifiers: Rc::new(modifiers),
+        made: children.first().map_or_else(MadeAt::here, |child| child.made),
         children,
         from_iterator: false,
     })

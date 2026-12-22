@@ -194,12 +194,25 @@ pub(super) fn make_disk_with(
     script: &str,
     extra: &[PathBuf],
 ) -> Result<(), String> {
+    make_disk_of(ctx, disk, path, &PACKAGES, script, extra)
+}
+
+/// Makes such a disk with the programs of `packages`, `windowd` among
+/// them for the feature they are built with.
+pub(super) fn make_disk_of(
+    ctx: &Ctx,
+    disk: &Disk,
+    path: &Path,
+    packages: &[&str],
+    script: &str,
+    extra: &[PathBuf],
+) -> Result<(), String> {
     let toolchain = crate::ports::find_toolchain(ctx).map_err(|err| err.to_string())?;
     let target = ctx.target.join(TARGET);
     userspace::forget_stale_std_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain).map_err(|err| err.to_string())?;
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", FEATURE]);
-    for package in PACKAGES {
+    for package in packages {
         cmd.args(["-p", package]);
     }
     process::run(ctx, &mut cmd).map_err(|err| err.to_string())?;
@@ -214,7 +227,7 @@ pub(super) fn make_disk_with(
     host_tool(&mut mkfs)?;
     let mut copy = std::process::Command::new("mcopy");
     copy.arg("-i").arg(path);
-    for package in PACKAGES {
+    for package in packages {
         copy.arg(built.join(package));
     }
     copy.args(extra).arg(&run).arg("::/");

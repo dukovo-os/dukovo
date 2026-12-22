@@ -181,6 +181,7 @@ struct Responsive<C, T> {
 /// [`adaptive`], for a layout that depends on the height, or on a width
 /// between classes. On the first build, before the element has a room,
 /// the window's size is the room.
+#[track_caller]
 pub fn responsive<C, T>(method: impl Fn(&T, Room) -> Element<C> + 'static) -> Element<C>
 where
     C: 'static,

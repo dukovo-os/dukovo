@@ -91,6 +91,11 @@
 //! `dukui-test notes LINK` opens a link with the app that runs. It is
 //! described in `notes.rs`, and takes no socket.
 //!
+//! `dukui-test time FILE` runs one whole DukUI app for the `dukui-time`
+//! test: it says each change of the clock, the time zone, the network and
+//! the power, what becomes of FILE, and each second while somebody can see
+//! its window. It is described in `time.rs`, and takes no socket.
+//!
 //! The program ends with status 1 when the window server does not take
 //! a request for a size, or gives no configure for one within 5 seconds.
 //! The same socket as the other modes' takes `timeline` and `quit`.
@@ -126,6 +131,7 @@ mod notes;
 mod resize;
 mod socket;
 mod text;
+mod time;
 mod told;
 mod widgets;
 mod window;
@@ -137,7 +143,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test notes [LINK]";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test notes [LINK]\n       dukui-test time FILE";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +163,8 @@ enum Mode {
     Widgets,
     /// The app of the `dukui-reconnect` test, run whole.
     Notes,
+    /// The app of the `dukui-time` test, run whole.
+    Time,
 }
 
 /// What the command line asks for: the mode and the window's name.
@@ -178,6 +186,9 @@ fn command_of(words: &[String]) -> Result<(Mode, String), String> {
     }
     if words.first().is_some_and(|word| word == "notes") && words.len() <= 2 {
         return Ok((Mode::Notes, "notes".to_owned()));
+    }
+    if words.first().is_some_and(|word| word == "time") && words.len() == 2 {
+        return Ok((Mode::Time, "time".to_owned()));
     }
     let mut mode = match words.first().map(String::as_str) {
         Some("window") => Mode::Window,
@@ -254,6 +265,7 @@ fn main() -> ExitCode {
         Mode::Text => text::run(),
         Mode::Widgets => widgets::run(),
         Mode::Notes => notes::run(),
+        Mode::Time => time::run(),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -344,6 +356,14 @@ mod tests {
     fn the_widgets_mode_takes_nothing_else_and_names_the_window_for_it() {
         assert_eq!(command_of(&words("widgets")), Ok((Mode::Widgets, "widgets".to_owned())));
         for line in ["widgets --name w", "widgets menu", "widgets widgets"] {
+            assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_time_mode_takes_the_file_to_follow() {
+        assert_eq!(command_of(&words("time plans.txt")), Ok((Mode::Time, "time".to_owned())));
+        for line in ["time", "time a b"] {
             assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
         }
     }

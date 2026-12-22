@@ -54,6 +54,14 @@ impl ListSource for Rows {
         self.list.position(snapshot, key)
     }
 
+    fn position_since(&self, snapshot: &Snapshot, key: &ElementKey, was: usize) -> Option<usize> {
+        self.list.position_since(snapshot, key, was)
+    }
+
+    fn position_if_arrived(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
+        self.list.position_if_arrived(snapshot, key)
+    }
+
     fn section_key(&self, snapshot: &Snapshot, section: usize) -> Option<ElementKey> {
         self.list.section_key(snapshot, section)
     }
@@ -68,6 +76,14 @@ impl ListSource for Rows {
 
     fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize> {
         self.list.selected_indices(snapshot)
+    }
+
+    fn anchor(&self, snapshot: &Snapshot) -> Option<usize> {
+        self.list.anchor(snapshot)
+    }
+
+    fn selection_start(&self) -> Option<ElementKey> {
+        self.list.selection_start()
     }
 
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {

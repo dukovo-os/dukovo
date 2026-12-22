@@ -24,11 +24,13 @@ use syn::{Expr, Fields, Ident, LitStr, Path, Token, Type};
 
 use crate::common::{
     Context, SENDING, USES, doc_text, is_kebab, kebab, parse_uses, refuse_unknown_icon, reserved,
+    site,
 };
 use crate::fluent::{Message, Messages};
 use crate::keys;
 use crate::queries::choices_name;
 use crate::shortcut::{Key, Modifiers, Shortcut, parse_sequence};
+use crate::value;
 
 pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
     expand(input, Context::of_crate())
@@ -998,7 +1000,7 @@ impl Group {
             // so a field that is not `Clone` gets the one error at the field.
             let clones = command.fields.iter().map(|field| {
                 let binding = field.binding();
-                quote_spanned!(field.ty.span()=>
+                quote_spanned!(site(&field.ty)=>
                     let #binding = ::dukui::__private::clone_field(#binding);
                 )
             });
@@ -1025,7 +1027,7 @@ impl Group {
                 .iter()
                 .map(|field| {
                     let binding = field.binding();
-                    quote_spanned!(field.ty.span()=> ::dukui::__private::debug_field(#binding))
+                    quote_spanned!(site(&field.ty)=> ::dukui::__private::debug_field(#binding))
                 })
                 .collect();
             match command.shape {
@@ -1064,7 +1066,7 @@ impl Group {
             let same = command.fields.iter().map(|field| {
                 let left = side("left", field);
                 let right = side("right", field);
-                quote_spanned!(field.ty.span()=> && ::dukui::__private::eq_field(#left, #right))
+                quote_spanned!(site(&field.ty)=> && ::dukui::__private::eq_field(#left, #right))
             });
             quote!((#left, #right) => true #(#same)*)
         });
@@ -1153,6 +1155,7 @@ impl Group {
         };
         let in_range = self.write_in_range();
         let value_range = self.write_value_range();
+        let args = self.write_args();
         let keyed = self.write_keyed();
         let same_but_value = self.write_same_but_value();
         quote! {
@@ -1168,6 +1171,7 @@ impl Group {
                 #message
                 #in_range
                 #value_range
+                #args
                 #keyed
                 #same_but_value
             }
@@ -1248,28 +1252,103 @@ impl Group {
         }
     }
 
-    /// `Commands::in_range` for a group with a `range`: each command with
-    /// one holds its value to it, and the others are always in range.
+    /// The fields of `command`, for the parts that `value.rs` writes.
+    fn values(command: &Command) -> Vec<value::Field<'_>> {
+        let fields = command.fields.iter().map(|field| value::Field {
+            name: field.arg.clone(),
+            member: field.member.clone(),
+            ty: &field.ty,
+        });
+        fields.collect()
+    }
+
+    /// `Commands::in_range`: a command with a `range` holds its value to it,
+    /// one that a person, a script or a client can send holds no NaN, and
+    /// any other is always in range.
     fn write_in_range(&self) -> TokenStream {
-        let ranged: Vec<TokenStream> = self
+        let name = &self.name;
+        let checked: Vec<TokenStream> = self
             .commands
             .iter()
             .filter_map(|command| {
-                let (range, index) = (command.attrs.range.as_ref()?, command.value?);
-                let value = command.fields[index].binding();
-                let pattern = self.pattern(command, |field| {
-                    if field.binding() == value { value.clone() } else { format_ident!("_") }
+                let variant = &command.variant;
+                let range = command.attrs.range.as_ref().zip(command.value);
+                if command.attrs.has("internal") {
+                    // Its other fields may be of any type.
+                    let (range, index) = range?;
+                    let member = &command.fields[index].member;
+                    return Some(quote! {
+                        #name::#variant { #member: value, .. } =>
+                            ::dukui::__private::in_range(value, #range)
+                    });
+                }
+                if command.fields.is_empty() {
+                    return None;
+                }
+                let fields = Group::values(command);
+                let pattern = value::pattern(&quote!(#name::#variant), &fields);
+                let nan = value::holds_nan(&fields);
+                let range = range.map(|(range, index)| {
+                    let value = value::binding(index);
+                    quote!(&& ::dukui::__private::in_range(#value, #range))
                 });
-                Some(quote!(#pattern => ::dukui::__private::in_range(#value, #range)))
+                Some(quote!(#pattern => !(#nan) #range))
             })
             .collect();
-        if ranged.is_empty() {
+        if checked.is_empty() {
             return TokenStream::new();
         }
-        let rest = (ranged.len() < self.commands.len()).then(|| quote!(_ => true,));
+        let rest = (checked.len() < self.commands.len()).then(|| quote!(_ => true,));
         quote! {
             fn in_range(&self) -> bool {
-                match self { #(#ranged,)* #rest }
+                match self { #(#checked,)* #rest }
+            }
+        }
+    }
+
+    /// `Commands::write_args` and `Commands::read_args`: the arguments of
+    /// each command that is not internal, as a record (section 27.5).
+    fn write_args(&self) -> TokenStream {
+        let name = &self.name;
+        let public = || self.commands.iter().filter(|command| !command.attrs.has("internal"));
+        if public().next().is_none() {
+            return TokenStream::new();
+        }
+        let writes = public().map(|command| {
+            let variant = &command.variant;
+            let fields = Group::values(command);
+            let pattern = value::pattern(&quote!(#name::#variant), &fields);
+            let write = value::write_record(&command.name, &fields);
+            quote!(#pattern => { #write })
+        });
+        let reads = public().map(|command| {
+            let variant = &command.variant;
+            let id = format!("{}.{}", self.prefix, command.name);
+            let path = quote!(#name::#variant);
+            let read = value::read_record(&command.name, &path, &Group::values(command));
+            quote!(#id => { #read })
+        });
+        let rest = (public().count() < self.commands.len()).then(|| {
+            quote! {
+                _ => ::dukui::__private::no_args(self),
+            }
+        });
+        quote! {
+            fn write_args<S: ::dukui::serde::Serializer>(
+                &self,
+                to: S,
+            ) -> ::core::result::Result<S::Ok, S::Error> {
+                match self { #(#writes)* #rest }
+            }
+
+            fn read_args<'de, D: ::dukui::serde::Deserializer<'de>>(
+                id: &str,
+                from: D,
+            ) -> ::core::option::Option<::core::result::Result<Self, D::Error>> {
+                ::core::option::Option::Some(match id {
+                    #(#reads)*
+                    _ => return ::core::option::Option::None,
+                })
             }
         }
     }
@@ -1396,7 +1475,7 @@ impl Group {
         }
         let name = &self.name;
         let impls = self.uses.iter().map(|used| {
-            quote_spanned! {used.span()=>
+            quote_spanned! {site(&used)=>
                 impl ::dukui::Uses<#used> for #name {
                     fn route() -> ::dukui::__private::Route {
                         ::dukui::__private::Route::model::<#used>()
@@ -1419,22 +1498,22 @@ impl Group {
             if !command.attrs.has("internal") {
                 for field in &command.fields {
                     let ty = &field.ty;
-                    checks.push(quote_spanned!(ty.span()=> command_arg::<#ty>();));
+                    checks.push(quote_spanned!(site(&ty)=> command_arg::<#ty>();));
                     if command.attrs.has("bridge") {
-                        checks.push(quote_spanned!(ty.span()=> bridge_arg::<#ty>();));
+                        checks.push(quote_spanned!(site(&ty)=> bridge_arg::<#ty>();));
                     }
                 }
             }
             for constant in &command.attrs.uses_constants {
-                checks.push(quote_spanned!(constant.span()=> let _: &str = #constant;));
+                checks.push(quote_spanned!(site(&constant)=> let _: &str = #constant;));
             }
             if let (Some(range), Some(index)) = (&command.attrs.range, command.value) {
                 let ty = &command.fields[index].ty;
-                checks.push(quote_spanned!(ty.span()=> number::<#ty>();));
-                checks.push(quote_spanned!(range.span()=> bounds::<#ty>(#range);));
+                checks.push(quote_spanned!(site(&ty)=> number::<#ty>();));
+                checks.push(quote_spanned!(site(&range)=> bounds::<#ty>(#range);));
             }
             if let Some(returns) = &command.attrs.returns {
-                checks.push(quote_spanned!(returns.span()=> answer::<#returns>();));
+                checks.push(quote_spanned!(site(&returns)=> answer::<#returns>();));
             }
         }
         if checks.is_empty() {
@@ -1687,7 +1766,11 @@ fn command_schema(command: &Command, owner: Option<&Type>, folder: &TokenStream)
     let id = optional(attrs.id.as_ref().map(LitStr::value));
     let shortcuts = attrs.shortcuts.iter().map(LitStr::value);
     let gamepad = attrs.gamepad.iter().map(LitStr::value);
-    let binds = attrs.binds.iter().map(|(keys, _)| keys.value());
+    let binds = attrs.binds.iter().map(|(keys, value)| {
+        // `bind` without a value field was refused before this.
+        let ty = command.value.map(|index| &command.fields[index].ty);
+        quote!(#folder::Bind::of::<#ty>(#keys, &#value))
+    });
     quote! {
         #folder::CommandSchema {
             name: #name.to_owned(),
@@ -1703,7 +1786,7 @@ fn command_schema(command: &Command, owner: Option<&Type>, folder: &TokenStream)
             shortcuts: ::std::vec![#(#shortcuts.to_owned()),*],
             global_shortcut: #global_shortcut,
             gamepad: ::std::vec![#(#gamepad.to_owned()),*],
-            binds: ::std::vec![#(#binds.to_owned()),*],
+            binds: ::std::vec![#(#binds),*],
             range: #range,
             id: #id,
         }

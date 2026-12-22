@@ -42,6 +42,8 @@ mod drag_tests;
 #[cfg(all(test, feature = "testing"))]
 mod rename_tests;
 #[cfg(all(test, feature = "testing"))]
+mod scrolling_tests;
+#[cfg(all(test, feature = "testing"))]
 mod sorted_tests;
 #[cfg(all(test, feature = "testing"))]
 mod tests;

@@ -43,6 +43,7 @@ impl ListWidget {
     /// items.
     pub(crate) fn take_aids(&mut self, aids: &Aids) {
         self.marks.given.clone_from(&aids.marks);
+        self.find_marked(false);
         self.index.strip.names.clone_from(&aids.names);
     }
 

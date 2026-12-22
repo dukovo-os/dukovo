@@ -1,0 +1,44 @@
+format = 1
+prefix = "bars"
+
+[commands.popover]
+description = "Opens or closes the popover."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.add]
+icon = "folder-new"
+description = "Adds one to the count, from the command bar."
+
+[commands.empty]
+icon = "edit-delete"
+description = "Shows an unavailable entry of the command bar."
+
+[commands.free]
+icon = "drive-harddisk"
+description = "Sets the count to none, from the info bar."
+
+[commands.ask]
+icon = "edit-delete"
+description = "Opens the dialog that asks before deleting."
+
+[commands.delete]
+description = "Counts one deletion."
+
+[commands.locked]
+description = "Shows an unavailable command."
+
+[commands.locked-popover]
+description = "Shows an unavailable popover."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.copy]
+description = "Shows a note at the window's foot."
+
+[commands.discard]
+description = "Deletes a note and offers to undo it."
+
+[internal.cancel]
+
+[internal.restore]

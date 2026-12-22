@@ -443,6 +443,7 @@ impl App {
         let mut host =
             AppHost::start(platform, runtime, shared, options, sysapi::time::monotonic_ns)
                 .map_err(|error| desktop_error(&id, &error))?;
+        host.follow_machine();
         host.open_first(windows, request).map_err(|error| desktop_error(&id, &error))?;
         host.send_notifications(Outbox::to_notifyd());
         if let Some(serving) = serving {

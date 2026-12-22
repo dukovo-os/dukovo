@@ -23,6 +23,15 @@ impl WindowTree {
         asks
     }
 
+    /// Whether one of the widgets of `chain` has a context menu.
+    pub(crate) fn opens_menu(&self, chain: &[Vec<usize>]) -> bool {
+        chain.iter().any(|path| {
+            self.retained(path)
+                .and_then(|node| node.state.as_ref())
+                .is_some_and(|widget| widget.opens_menu())
+        })
+    }
+
     /// Gives the widget at `path` the entries it asked for.
     pub(crate) fn menu_give(&mut self, path: &[usize], entries: Vec<Spec>) {
         let Some(root) = self.root.as_mut() else { return };

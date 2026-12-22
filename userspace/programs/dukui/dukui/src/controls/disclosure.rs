@@ -52,6 +52,7 @@ const BELOW: f64 = 6.0;
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn disclosure<C, G>(
     title: impl Into<Text>,
     open: bool,

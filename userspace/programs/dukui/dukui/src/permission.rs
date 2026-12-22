@@ -28,6 +28,8 @@ use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::ids::Address;
 use crate::runtime::Runtime;
+#[cfg(feature = "testing")]
+use crate::system_event::SystemEvent;
 use crate::{Component, Cx, Model, ModelCx, Text, log};
 
 /// How many requests wait behind the one the person is asked, far past any
@@ -381,13 +383,11 @@ impl Runtime {
     }
 
     /// The person, or whoever set their permissions, put `kind` at
-    /// `state`: the views that read it are built again, and the requests
-    /// that waited for it are answered.
+    /// `state`: what read it is read again, who listens for it hears, and
+    /// the requests that waited for it are answered.
     #[cfg(feature = "testing")]
     pub(crate) fn permission_changed(&mut self, kind: PermissionKind, state: PermissionState) {
-        if hold(kind, state) {
-            self.rebuild_every_view();
-        }
+        self.hold_permission(kind, state);
         if state != PermissionState::NotAsked {
             self.answer_waiting(kind, state);
         }
@@ -401,11 +401,17 @@ impl Runtime {
         let Some(kind) = self.permissions.waiting.front().map(|ask| ask.kind) else {
             return false;
         };
-        if hold(kind, state) {
-            self.rebuild_every_view();
-        }
+        self.hold_permission(kind, state);
         self.answer_waiting(kind, state);
         true
+    }
+
+    #[cfg(feature = "testing")]
+    fn hold_permission(&mut self, kind: PermissionKind, state: PermissionState) {
+        if hold(kind, state) {
+            self.system_changed(crate::inspector::record::SystemValue::Permission);
+            self.tell_of_system(SystemEvent::Permission(kind));
+        }
     }
 
     /// Answers every request for `kind` with `state`, the person's answer,
@@ -454,6 +460,8 @@ macro_rules! permission_calls {
                 let ReasonedRequest { kind, reason } = request;
                 let chain = &self.core.chain;
                 let state = current(kind);
+                #[cfg(feature = "testing")]
+                self.core.permissions_asked.push(kind);
                 if chain.is_outside() {
                     log::info(format_args!(
                         "a permission ({kind:?}) is not asked for in a chain begun by {:?}; it \

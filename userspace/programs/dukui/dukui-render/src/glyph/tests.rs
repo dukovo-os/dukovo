@@ -205,6 +205,10 @@ fn the_cache_keeps_to_its_budget_and_glyphs_in_use_stay_whole() {
     assert_eq!(held.coverage.values, copy, "a placed glyph keeps its coverage");
     let again = cache.place(&run("M", 0.0, 40.0, Antialias::Gray), 1.0).remove(0);
     assert_eq!(again.coverage.values, copy, "an evicted glyph comes back the same");
+    cache.trim();
+    assert!(cache.shards.iter().all(|shard| shard.state.lock().unwrap().bytes == 0));
+    let again = cache.place(&run("M", 0.0, 40.0, Antialias::Gray), 1.0).remove(0);
+    assert_eq!(again.coverage.values, copy, "a trimmed one too");
 }
 
 /// The union of `placed` glyphs' coverage over a `width` by `height`

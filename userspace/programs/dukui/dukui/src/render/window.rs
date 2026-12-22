@@ -21,9 +21,11 @@ use super::pacing::Pacing;
 use super::thread::Timelines;
 use super::timeline::{Record, Timeline};
 use super::{Arrived, FrameWorkers, Report};
+use crate::TrimLevel;
+use crate::inspector::{Cache, Weight};
 
 /// How long a hidden window keeps its layers, picture and spare buffer.
-const KEPT_HIDDEN: u64 = 30_000_000_000;
+pub(crate) const KEPT_HIDDEN: u64 = 30_000_000_000;
 
 /// How long a spare buffer made at a hint waits for its show.
 const SPARE_WAITS: u64 = 2_000_000_000;
@@ -38,6 +40,8 @@ pub(crate) struct Window {
     composer: Option<Composer>,
     pacing: Pacing,
     timing: FrameTiming,
+    /// The frames a second its motions show at most, but for a scroll's.
+    rate: Option<u32>,
     state: WindowState,
     /// A frame from the UI thread not drawn yet.
     pending: Option<Frame>,
@@ -46,10 +50,15 @@ pub(crate) struct Window {
     /// Whether the window server holds every buffer, so drawing waits for
     /// one to be free.
     starved: bool,
+    /// Whether its last draw failed: what waits then waits on for the UI
+    /// thread's next frame, so a failure that lasts does not spin.
+    failed: bool,
     /// Frames committed.
     number: u64,
     /// The refresh the last frame was drawn for.
     drawn_for: u64,
+    /// The refresh after which its next motion frame shows.
+    after: u64,
     /// While a motion moves, when its next frame starts and the refresh
     /// it is drawn for.
     planned: Option<(u64, u64)>,
@@ -88,12 +97,15 @@ impl Window {
             composer: None,
             pacing: Pacing::default(),
             timing: FrameTiming::default(),
+            rate: None,
             state: WindowState::default(),
             pending: None,
             moving: false,
             starved: false,
+            failed: false,
             number: 0,
             drawn_for: 0,
+            after: 0,
             planned: None,
             hidden_since: None,
             trimmed: false,
@@ -134,6 +146,7 @@ impl Window {
     /// The UI thread's frame, joined to one that waits.
     pub(crate) fn frame(&mut self, frame: Frame) {
         self.pacing.built(frame.built.1.saturating_sub(frame.built.0));
+        self.failed = false;
         match &mut self.pending {
             Some(older) => older.join(frame),
             None => self.pending = Some(frame),
@@ -147,6 +160,12 @@ impl Window {
             composer.set_reach(height);
         }
         self.timing = timing;
+    }
+
+    /// Has its motions show at most `most` frames a second from the next
+    /// one on, but for a scroll's.
+    pub(crate) fn set_rate(&mut self, most: Option<u32>) {
+        self.rate = most;
     }
 
     /// Its state became `state` at `now`, as the configure `serial` said
@@ -278,7 +297,7 @@ impl Window {
             let spare = self.hint.map(|hint| hint + SPARE_WAITS);
             return trim.flatten().into_iter().chain(spare).min();
         }
-        if self.starved {
+        if self.starved || self.failed {
             return None;
         }
         if self.pending.is_some() {
@@ -310,16 +329,14 @@ impl Window {
             self.hidden(now, presenter, tell);
             return Ok(());
         }
-        if self.starved {
+        if self.starved || self.failed {
             return Ok(());
         }
         let motion_due = self.moving && self.planned.is_none_or(|(start, _)| start <= now);
         if self.pending.is_some() || motion_due {
             let drawn = self.draw(now, presenter, renderer, tell);
             if drawn.is_err() {
-                // Nothing is due again until the UI thread hands over a
-                // frame, so a failure that lasts does not spin.
-                self.pending = None;
+                self.failed = true;
                 (self.moving, self.planned, self.layers_due) = (false, None, false);
             }
             return drawn;
@@ -348,12 +365,47 @@ impl Window {
             tell(Report::Spare(self.id, false));
         }
         if !self.trimmed && self.hidden_since.is_some_and(|since| now >= since + KEPT_HIDDEN) {
+            self.trim(TrimLevel::Hidden, presenter);
+        }
+    }
+
+    /// Gives memory back as `level` asks: a hidden window all but the
+    /// buffer it shows, and one that shows, when memory is low, its spare
+    /// buffers and the layers nothing shows of.
+    pub(crate) fn trim(&mut self, level: TrimLevel, presenter: &mut dyn Presenter) {
+        if self.state.suspended {
             self.trimmed = true;
             self.layers_due = false;
+            self.hint = None;
             presenter.trim(self.id);
             if let Some(composer) = &mut self.composer {
                 composer.trim();
             }
+        } else if level >= TrimLevel::Low {
+            presenter.free_spare(self.id);
+            if let Some(composer) = &mut self.composer {
+                composer.trim_unseen();
+            }
+        }
+    }
+
+    /// What the window holds in memory, and what [`Window::trim`] would
+    /// free of it now.
+    pub(crate) fn weigh(&self, presenter: &dyn Presenter) -> Weight {
+        let hidden = self.state.suspended;
+        let held = presenter.held(self.id);
+        let bytes = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
+        let (layers, unseen) = self
+            .composer
+            .as_ref()
+            .map_or((0, 0), |composer| (composer.bytes(), composer.unseen_bytes()));
+        Weight {
+            buffers: Cache::of_window(
+                bytes(held.bytes),
+                hidden.then(|| bytes(held.free + held.picture)),
+                bytes(held.free),
+            ),
+            layers: Cache::of_window(layers, hidden.then_some(layers), unseen),
         }
     }
 
@@ -383,7 +435,7 @@ impl Window {
             (Some(_), _) => self.pacing.drawn_now(now),
             // A motion frame woken a little late is still drawn for its refresh while it can make it.
             (None, Some((_, shows))) if self.pacing.makes(now, shows) => shows,
-            (None, _) => self.pacing.render_frame(now, self.drawn_for).1,
+            (None, _) => self.pacing.render_frame(now, self.after).1,
         };
         self.drawn_for = shows;
         if let Some(frame) = &frame {
@@ -442,9 +494,11 @@ impl Window {
             let mode = if self.flat { Mode::Flat } else { Mode::Layers };
             let workers: &dyn TileWorkers =
                 if self.state.active { &FrameWorkers } else { &CallingThread };
-            let pixels = Pixels::new(canvas.pixels, size.0, size.1, canvas.stride)
-                .ok_or_else(|| unfit(size.0, size.1))?;
-            composer.draw(renderer, &mut pixels.with_order(Order::Bgra), &damage, mode, workers);
+            let pixels = Pixels::new(canvas.pixels, size.0, size.1, canvas.stride);
+            let drawn = pixels.ok_or_else(|| unfit(size.0, size.1)).map(|pixels| {
+                let pixels = &mut pixels.with_order(Order::Bgra);
+                composer.draw(renderer, pixels, &damage, mode, workers);
+            });
             let whole = damage.rects() == [PixelRect::sized(size.0, size.1)];
             let rects: Vec<Rect> = if whole {
                 Vec::new()
@@ -452,7 +506,14 @@ impl Window {
                 damage.rects().iter().copied().map(platform_rect).collect()
             };
             let commit = Commit { number: self.number, damage: &rects, configure, scale };
-            presenter.commit(self.id, &commit)?;
+            if let Err(error) = drawn.and_then(|()| presenter.commit(self.id, &commit)) {
+                // The composer has what changed; the next frame draws all
+                // of it, and answers the configure.
+                composer.resize(size.0, size.1);
+                self.pending =
+                    frame.map(|frame| Frame { base: None, changes: Vec::new(), ..frame });
+                return Err(error);
+            }
         }
         let took = (self.clock)().saturating_sub(began);
         self.pacing.rendered(took);
@@ -481,7 +542,10 @@ impl Window {
             self.timeline(|timeline| timeline.push(record));
         }
         self.moving = !sampled.settled;
-        self.planned = self.moving.then(|| self.pacing.render_frame(now + took, self.drawn_for));
+        // A scroll keeps the display's rate, since lag there is felt.
+        let most = self.rate.filter(|_| !sampled.scrolls);
+        self.after = self.pacing.beat_after(self.drawn_for, most);
+        self.planned = self.moving.then(|| self.pacing.render_frame(now + took, self.after));
         if !arrived.is_empty() {
             tell(Report::Settled { window: self.id, frame: self.taken, arrived });
         }

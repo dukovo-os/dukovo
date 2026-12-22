@@ -609,16 +609,6 @@ impl<P: Platform> AppHost<P> {
             Ending::Crash => Ok(()),
         }
     }
-
-    /// Moves the waits for a save and for the end of a restore on by
-    /// `time`, as a test's clock moves.
-    #[cfg(feature = "testing")]
-    pub(crate) fn elapse_saving(&mut self, time: Duration) {
-        let done = self.saving.restoring.as_mut().and_then(|restoring| restoring.done.as_mut());
-        for due in self.saving.due.iter_mut().chain(done) {
-            *due = due.saturating_sub(nanos(time));
-        }
-    }
 }
 
 impl Places {

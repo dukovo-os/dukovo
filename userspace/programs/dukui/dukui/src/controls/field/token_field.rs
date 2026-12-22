@@ -42,7 +42,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token as Ink;
 
 use super::frame::{NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, ink, paint_box};
-use super::input::{Input, Outcome, Rules};
+use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules};
 use super::suggestions::{
     Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source_of_tokens,
 };
@@ -50,7 +50,7 @@ use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses, label_message};
 use crate::component::Component;
 use crate::controls::look::{Shown, control_height, from_start, same_act, two_stops};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::standard::Standard;
 use crate::text::Text;
 use crate::widget::{
@@ -125,6 +125,8 @@ pub struct TokenField<C, G, K> {
     suggest: Option<Rc<dyn SuggestionSource>>,
     placeholder: Option<Text>,
     content: Content,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -138,6 +140,7 @@ pub struct TokenField<C, G, K> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn token_field<C, G, K, T, M>(
     keys: &[K],
     make: impl Fn(Vec<K>) -> G + 'static,
@@ -170,6 +173,7 @@ where
         suggest: None,
         placeholder: None,
         content: Content::Text,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
@@ -213,6 +217,7 @@ where
     K: Clone + PartialEq + From<String> + 'static,
 {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let make = self.make;
         let send = move |keys: Vec<K>| Act::new(Rc::new(make(keys)), route);
@@ -227,7 +232,7 @@ where
             placeholder: self.placeholder,
             content: self.content,
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 
@@ -373,7 +378,13 @@ impl<K: Clone + PartialEq + From<String> + 'static> TokenWidget<K> {
     }
 
     fn rules() -> Rules {
-        Rules { multiline: false, read_only: false, secret: false, max_length: Some(TEXT_MOST) }
+        Rules {
+            multiline: false,
+            read_only: false,
+            secret: false,
+            max_length: Some(TEXT_MOST),
+            paste_most: Some(PASTE_MOST),
+        }
     }
 
     /// Whether the text cursor is at the start of the text, with nothing
@@ -386,7 +397,8 @@ impl<K: Clone + PartialEq + From<String> + 'static> TokenWidget<K> {
             .is_none_or(|selection| selection.anchor == 0 && selection.head == 0)
     }
 
-    /// The bad tokens' reasons, one under the field for each reason.
+    /// The notes under the field: one for each of the bad tokens' reasons,
+    /// and one for a paste cut short.
     fn note_texts(&self, env: &Env) -> Vec<(String, NoteKind)> {
         let mut notes: Vec<(String, NoteKind)> = Vec::new();
         for reason in self.chips.iter().filter_map(|chip| chip.token.bad.as_ref()) {
@@ -394,6 +406,9 @@ impl<K: Clone + PartialEq + From<String> + 'static> TokenWidget<K> {
             if !notes.iter().any(|(seen, _)| *seen == words) {
                 notes.push((words, NoteKind::Error));
             }
+        }
+        if self.input.cut {
+            notes.push((env.text(&Text::message(PASTE_CUT)), NoteKind::Warning));
         }
         notes
     }
@@ -496,18 +511,29 @@ impl<K: Clone + PartialEq + From<String> + 'static> TokenWidget<K> {
         cx.accessibility_changed();
     }
 
-    /// Makes tokens of each stretch of `typed` that a comma, a semicolon or
-    /// a line break ends, in one edit, as a paste is one step to undo;
-    /// what follows the last stays as the text. Returns whether `typed`
-    /// held one.
+    /// Makes tokens of each stretch of the text that a comma, a semicolon
+    /// or a line break ends, once `typed` is in place of what is selected,
+    /// in one edit, as a paste is one step to undo; what follows the last
+    /// stays as the text. Returns whether `typed` held one.
     ///
     /// No more stretches are read than the field has room for, and the
     /// text that stays keeps at most [`TEXT_MOST`] characters, so a paste
     /// of any size costs what the field can hold.
     fn split(&mut self, cx: &mut EventCx<'_>, typed: &str) -> bool {
         let Some(end) = typed.rfind(SEPARATORS) else { return false };
-        let whole = format!("{}{}", self.text, &typed[..end]);
-        let rest: String = typed[end + 1..].trim_start().chars().take(TEXT_MOST).collect();
+        let selected = self
+            .input
+            .editing
+            .selections()
+            .first()
+            .map_or_else(|| self.text.len()..self.text.len(), Selection::range);
+        let (before, after) = (&self.text[..selected.start], &self.text[selected.end..]);
+        let whole = format!("{before}{}", &typed[..end]);
+        let tail = typed[end + 1..].trim_start();
+        let room = TEXT_MOST.saturating_sub(after.chars().count());
+        let tail: String = tail.chars().take(room).collect();
+        let rest =
+            if tail.is_empty() { after.trim_start().to_owned() } else { format!("{tail}{after}") };
         let mut keys = self.kind.keys.clone();
         let mut added: Vec<&str> = Vec::new();
         let mut already = None;
@@ -544,10 +570,15 @@ impl<K: Clone + PartialEq + From<String> + 'static> TokenWidget<K> {
         if full {
             cx.announce(Text::message("dukui-token-most").arg("count", MOST));
         }
+        // With no token made, a text that would only be cut short, or that
+        // the field has no room for, stays as the person left it.
+        if added.is_empty() && (full || tail.is_empty()) {
+            return true;
+        }
         let old = std::mem::replace(&mut self.text, rest);
         self.input.editing.reset(&old, &self.text);
-        let end = self.text.len();
-        self.input.editing.select(vec![Selection::new(end, end)], &self.text);
+        let caret = tail.len();
+        self.input.editing.select(vec![Selection::new(caret, caret)], &self.text);
         self.input.replaced(&self.text);
         self.suggesting.want(&self.text);
         true
@@ -877,6 +908,11 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         self.rtl = cx.direction() == Direction::RightToLeft;
+        // A middle press's paste goes where it landed, which `split` reads
+        // from the selection.
+        if matches!(event, Event::Pasted(_)) && self.shown.available {
+            self.input.place_middle(cx, &self.text, Self::rules());
+        }
         match event {
             Event::Focus(gained) => {
                 self.focused = *gained;
@@ -932,7 +968,7 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
 
     fn accessibility(&self, cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::TextField);
-        node.set_name(label_message(&*self.kind.shown.command));
+        node.name_by_command(&*self.kind.shown.command);
         node.set_value_text(Text::data(&self.text));
         node.add_action(Action::SetSelection(0..0));
         // A field with no suggestions has no list to be open or closed.

@@ -43,11 +43,16 @@ frame.
   property, so the app's state follows the screen and not the other way
   round.
 - **A scroll moves the origin, never the pixels.** A scroll layer keeps
-  a ring of drawn rows, about a screen's height each side of the view,
-  in bands of 256 rows, and a scroll offset only moves where the ring
-  is read. A frame draws only the rows that show; the bands beyond
-  them are made between frames, one at a time and nearest the view
-  first, and none during a resize. The pinned header, the
+  a ring of drawn rows, a view's height each side of the view and a
+  screen's at most, in bands of 256 rows, and a scroll offset only moves
+  where the ring is read. The UI thread records the same rows, and is
+  asked for more once an eighth of those ahead is missing. A frame
+  draws only the rows that show; the bands beyond them are made between
+  frames, one at a time and nearest the view first, and none during a
+  resize. Rows that turn out taller or shorter than reckoned above the
+  view shift the offset and the motion it is in by as much, so the rows
+  that show stay under the finger and a coast keeps its speed. The
+  pinned header, the
   scroll bar's thumb, its marks and an index's highlight follow the
   offset by scroll-linked constraints, so they need no frame from the
   UI thread either.

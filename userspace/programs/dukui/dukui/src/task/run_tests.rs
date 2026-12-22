@@ -5,18 +5,24 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::thread::{self, ThreadId};
 
+use futures_core::Stream;
+
+use super::shared::MOST_UNTAKEN;
 use crate::command::uses;
 use crate::ids::Address;
 use crate::outbound::{OutboundError, outbound};
-use crate::runtime::{Runtime, Undone};
+use crate::runtime::{MOST_STEPS, Runtime, Undone};
 use crate::test_gate::Gate;
 use crate::{
     App, Attributes, Commands, Component, Cx, Element, Model, ModelCommands, ModelCx, Origin,
-    Priority, Report, Sender, Shared, TaskEnd, Text, Url, pool,
+    Priority, Report, Sender, Shared, Subscriptions, TaskEnd, Text, Url, pool, subscription,
+    subscriptions,
 };
 
 thread_local! {
@@ -44,6 +50,7 @@ impl Drop for Probe {
 struct Jobs {
     gate: Gate,
     dropped: Arc<Mutex<Vec<ThreadId>>>,
+    given: Arc<AtomicU64>,
     items: BTreeSet<u64>,
     sender: Option<Sender<JobCommand>>,
 }
@@ -61,6 +68,7 @@ enum JobCommand {
     Progressed(Report),
     Imported(u64),
     Delete(u64),
+    DeleteBoth(u64, u64),
     Trashed(u64),
     PutBack(u64),
     /// Puts an item in, recording nothing.
@@ -76,6 +84,10 @@ enum JobCommand {
     Reached(Result<(), OutboundError>),
     StopSearch,
     StopThenSearch(u64),
+    /// Reads numbers without end.
+    Flood,
+    /// Searches in a stream that finds 0 and 1, and then looks on.
+    SearchOn,
 }
 
 impl Commands for JobCommand {
@@ -103,9 +115,12 @@ impl Commands for JobCommand {
             JobCommand::Note(_) => "jobs.note",
             JobCommand::Reach(_) => "jobs.reach",
             JobCommand::ReachDeclared(_) => "jobs.reach-declared",
+            JobCommand::DeleteBoth(..) => "jobs.delete-both",
             JobCommand::Reached(_) => "jobs.reached",
             JobCommand::StopSearch => "jobs.stop-search",
             JobCommand::StopThenSearch(_) => "jobs.stop-then-search",
+            JobCommand::Flood => "jobs.flood",
+            JobCommand::SearchOn => "jobs.search-on",
         }
     }
 
@@ -172,6 +187,19 @@ impl Model for Jobs {
                 self.items.remove(&n);
                 cx.spawn_compute(move || n, JobCommand::Trashed);
             }
+            JobCommand::DeleteBoth(first, second) => {
+                self.items.remove(&first);
+                self.items.remove(&second);
+                cx.spawn_blocking(move || first, JobCommand::Trashed);
+                let gate = self.gate.clone();
+                cx.spawn_blocking(
+                    move || {
+                        gate.wait();
+                        second
+                    },
+                    JobCommand::Trashed,
+                );
+            }
             JobCommand::Trashed(n) => cx.undo(JobCommand::PutBack(n)),
             // Putting back is done in a task too, whose result records
             // the step's undo.
@@ -197,6 +225,17 @@ impl Model for Jobs {
             JobCommand::StopThenSearch(n) => {
                 cx.cancel("search");
                 cx.spawn(async move { n }, JobCommand::Found).replacing("search");
+            }
+            JobCommand::Flood => {
+                let probe = Probe(Arc::clone(&self.dropped));
+                let given = Arc::clone(&self.given);
+                let numbers = Numbers { given, until: u64::MAX, _probe: probe };
+                cx.stream(numbers, JobCommand::Note);
+            }
+            JobCommand::SearchOn => {
+                let probe = Probe(Arc::clone(&self.dropped));
+                let numbers = Numbers { given: Arc::clone(&self.given), until: 2, _probe: probe };
+                cx.stream(numbers, JobCommand::Found).replacing("search").on_end(JobCommand::Ended);
             }
             JobCommand::Reach(url) | JobCommand::ReachDeclared(url) => {
                 let url = Url::parse(url).unwrap();
@@ -485,6 +524,45 @@ impl Component for Viewer {
     }
 }
 
+/// A window that follows a stream, which asks the app whether it may
+/// connect.
+struct Follower;
+
+impl Component for Follower {
+    type Command = ViewerCommand;
+
+    fn view(&self) -> Element<ViewerCommand> {
+        Element::empty()
+    }
+
+    fn subscriptions(&self) -> Subscriptions<ViewerCommand> {
+        subscriptions![
+            subscription::stream("news", || async {
+                outbound(&Url::parse("https://news.example").expect("an address")).await?;
+                let given = Arc::new(AtomicU64::new(7));
+                Ok::<_, OutboundError>(Numbers { given, until: 8, _probe: Probe(Arc::default()) })
+            })
+            .map(ViewerCommand::Done)
+        ]
+    }
+
+    fn run(&mut self, command: ViewerCommand, _: &mut Cx<Follower>) {
+        trace(format!("{command:?}"));
+    }
+}
+
+#[test]
+fn an_app_is_not_at_rest_while_a_stream_waits_for_its_answer() {
+    let mut runtime = Runtime::for_test("2026-12-12T12:00:00Z");
+    runtime.open_root(Follower);
+    runtime.run_batch();
+    wait_until("the stream rests once it has asked", || runtime.tasks_left() == 0);
+    assert!(runtime.has_arrivals(), "what it asked waits for a batch");
+    runtime.settle();
+    assert_eq!(take_trace(), ["Done(7)"]);
+    assert!(!runtime.has_arrivals());
+}
+
 #[test]
 fn a_window_s_end_cancels_its_tasks_but_its_writes_finish() {
     let mut runtime = Runtime::for_test("2026-12-12T12:00:00Z");
@@ -570,4 +648,177 @@ fn a_cancel_reaches_a_task_spawned_earlier_in_the_same_batch_and_none_after_it()
     send(&mut runtime, &jobs, JobCommand::StopThenSearch(5));
     runtime.settle();
     assert!(take_trace().contains(&"Found(5) from Person".to_owned()));
+}
+
+#[test]
+fn a_result_after_its_step_was_undone_records_a_step_of_its_own() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
+    send(&mut runtime, &jobs, JobCommand::Stock(6));
+    runtime.run_until_idle();
+    // One command whose two tasks each record: the first lands, is undone,
+    // and then the second lands.
+    send(&mut runtime, &jobs, JobCommand::DeleteBoth(5, 6));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !matches!(runtime.undo(None), Undone::Ran) {
+        assert!(std::time::Instant::now() < deadline, "the first result never came");
+        runtime.run_until_idle();
+        thread::yield_now();
+    }
+    runtime.run_until_idle();
+    assert!(jobs.get().items.contains(&5), "undo put 5 back");
+    jobs.get().gate.open();
+    runtime.settle();
+    assert!(!jobs.get().items.contains(&6), "6 is in the trash");
+    assert!(matches!(runtime.undo(None), Undone::Ran), "nothing undoes 6's removal");
+    runtime.settle();
+    assert!(jobs.get().items.contains(&6), "6 cannot be put back");
+}
+
+#[test]
+fn a_result_after_the_history_gave_its_step_up_records_a_step_of_its_own() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
+    send(&mut runtime, &jobs, JobCommand::Stock(6));
+    // One of its two tasks records, and the other waits at the gate while
+    // the person goes on.
+    send(&mut runtime, &jobs, JobCommand::DeleteBoth(5, 6));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while runtime.steps(None, false).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the first result never came");
+        runtime.run_until_idle();
+        thread::yield_now();
+    }
+    for n in 0..MOST_STEPS as u64 {
+        send(&mut runtime, &jobs, JobCommand::Trashed(100 + n));
+    }
+    runtime.run_until_idle();
+    assert_eq!(runtime.steps(None, false).len(), MOST_STEPS);
+    jobs.get().gate.open();
+    runtime.settle();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    runtime.settle();
+    assert!(jobs.get().items.contains(&6), "6 cannot be put back");
+    assert!(!jobs.get().items.contains(&5), "the step that was given up came back");
+}
+
+#[test]
+fn a_step_that_holds_nothing_yet_takes_no_other_s_place_in_the_history() {
+    let (mut runtime, jobs) = jobs();
+    for n in 0..MOST_STEPS as u64 {
+        send(&mut runtime, &jobs, JobCommand::Trashed(100 + n));
+    }
+    runtime.run_until_idle();
+    assert_eq!(runtime.steps(None, false).len(), MOST_STEPS);
+    send(&mut runtime, &jobs, JobCommand::Save(1));
+    runtime.run_until_idle();
+    assert_eq!(runtime.steps(None, false).len(), MOST_STEPS, "a step was given up for nothing");
+    jobs.get().gate.open();
+    runtime.settle();
+}
+
+#[test]
+fn a_command_that_records_nothing_keeps_redo() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
+    send(&mut runtime, &jobs, JobCommand::Delete(5));
+    runtime.settle();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    runtime.settle();
+    assert!(runtime.undo_state(None, true).is_available(), "redo is there");
+    send(&mut runtime, &jobs, JobCommand::Fetch(1));
+    runtime.settle();
+    assert!(runtime.undo_state(None, true).is_available(), "a refresh took redo away");
+}
+
+#[test]
+fn a_cancel_stops_a_result_that_came_but_has_not_run() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Search(2));
+    runtime.run_until_idle();
+    come_back(&runtime);
+    take_trace();
+    send(&mut runtime, &jobs, JobCommand::StopSearch);
+    runtime.settle();
+    let trace = take_trace();
+    assert!(!trace.iter().any(|line| line.starts_with("Found")), "{trace:?}");
+    assert!(trace.iter().any(|line| line.starts_with("Ended(Canceled(")), "{trace:?}");
+
+    // A search that replaces it stops its result as well.
+    send(&mut runtime, &jobs, JobCommand::Search(3));
+    runtime.run_until_idle();
+    come_back(&runtime);
+    take_trace();
+    send(&mut runtime, &jobs, JobCommand::Search(4));
+    runtime.settle();
+    assert_eq!(
+        take_trace(),
+        ["Search(4) from Person", "Ended(Replaced) from Person", "Found(4) from Person"]
+    );
+}
+
+#[test]
+fn a_stream_that_is_replaced_runs_none_of_what_it_gave_before() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::SearchOn);
+    runtime.run_batch();
+    let given = Arc::clone(&jobs.get().given);
+    // It looks on once both it found are handed over.
+    wait_until("the stream never looked on", || given.load(Ordering::Relaxed) > 2);
+    take_trace();
+    send(&mut runtime, &jobs, JobCommand::Search(5));
+    runtime.settle();
+    assert_eq!(
+        take_trace(),
+        ["Search(5) from Person", "Ended(Replaced) from Person", "Found(5) from Person"]
+    );
+}
+
+/// Waits until a task hands something back, which the next batch takes.
+fn come_back(runtime: &Runtime) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    assert!(runtime.wait_for_tasks(deadline), "no task came back");
+}
+
+/// The numbers below `until`, always ready, and then none for good.
+struct Numbers {
+    given: Arc<AtomicU64>,
+    until: u64,
+    _probe: Probe,
+}
+
+impl Stream for Numbers {
+    type Item = u64;
+
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<u64>> {
+        let next = self.given.fetch_add(1, Ordering::Relaxed);
+        if next < self.until { Poll::Ready(Some(next)) } else { Poll::Pending }
+    }
+}
+
+/// Waits until `is_so`, for ten seconds at most.
+fn wait_until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !is_so() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn a_stream_that_is_always_ready_waits_for_the_ui_thread_and_ends_with_the_app() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Flood);
+    runtime.run_batch();
+    let given = Arc::clone(&jobs.get().given);
+    let given = || given.load(Ordering::Relaxed);
+    let room = MOST_UNTAKEN as u64;
+    wait_until("the stream never filled its room", || given() == room);
+    thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(given(), room, "it went on with nobody taking its items");
+    runtime.run_batch();
+    wait_until("the stream never went on", || given() > room);
+    let dropped = Arc::clone(&jobs.get().dropped);
+    drop((runtime, jobs));
+    wait_until("the stream outlived its app", || !dropped.lock().unwrap().is_empty());
 }

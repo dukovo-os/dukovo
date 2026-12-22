@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A window that stands in for Mail's until the list and the split are
-//! built (PR 4a and 4b): a column of rows beside a pane of wrapped text
-//! and buttons, made of DukUI's own widgets and laid out and painted by
-//! the window tree an app's window has.
+//! A window that stands in for Mail's: a column of rows beside a pane of
+//! wrapped text and buttons, made of DukUI's own widgets and laid out and
+//! painted by the window tree an app's window has.
 //!
 //! The nightly speed report resizes it (`dukui-test resize`), so what it
 //! holds is what a resize costs in Mail: many rows that are measured

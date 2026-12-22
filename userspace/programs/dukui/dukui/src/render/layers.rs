@@ -48,6 +48,9 @@ pub(crate) struct ScrollLayer {
     pub(crate) recorded: Range<u32>,
     /// How the scroll moves in this frame.
     pub(crate) scroll: Scrolled,
+    /// The motion that runs now, whether the render thread was told it or
+    /// not: a layer made again in the middle of a coast goes on with it.
+    pub(crate) going: Option<Going>,
     /// The content row at the view's top, as the UI thread has it: where a
     /// layer made again for a scroll that was painted without one, as
     /// inside a lifted element or a stashed page, starts.
@@ -64,6 +67,15 @@ pub(crate) struct ScrollLayer {
     pub(crate) index: Option<Follower>,
 }
 
+/// A motion of a scroll's content that runs already: where it comes to
+/// rest, and how many device pixels a second it goes now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Going {
+    pub(crate) motion: Motion,
+    pub(crate) target: f64,
+    pub(crate) velocity: f64,
+}
+
 /// How a list's scroll moved since the last frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Scrolled {
@@ -78,6 +90,13 @@ pub(crate) enum Scrolled {
     /// It stops where the render thread has it, as a new touch stops a
     /// coast.
     Stopped,
+    /// The rows that show moved this far down the content while the render
+    /// thread moves it, which goes on from there.
+    Shifted(f64),
+    /// An end of the content came nearer than where the render thread takes
+    /// it: once the rows that show moved `by` down it, `motion` takes it on
+    /// to `target`.
+    Held { by: f64, motion: Motion, target: f64 },
 }
 
 /// A layer that follows a list's scroll.
@@ -270,11 +289,42 @@ impl Layering {
                 value: layer.offset,
             });
         }
-        if layer.scroll != Scrolled::Kept {
+        if made
+            && matches!(layer.scroll, Scrolled::Kept | Scrolled::Shifted(_) | Scrolled::Held { .. })
+            && let Some(Going { motion, target, velocity }) = layer.going
+        {
+            kept.told = self.frame;
+            changes.push(Change::Animate {
+                layer: list,
+                property: Property::Scroll,
+                motion,
+                target,
+                velocity: Some(velocity),
+            });
+        }
+        // A shift leaves the motion that was told before as the latest one.
+        if !matches!(layer.scroll, Scrolled::Kept | Scrolled::Shifted(_)) {
             kept.told = self.frame;
         }
         match layer.scroll {
             Scrolled::Kept => {}
+            // A layer just made starts at the offset, the shift with it.
+            Scrolled::Shifted(_) | Scrolled::Held { .. } if made => {}
+            Scrolled::Shifted(by) => {
+                changes.push(Change::Shift { layer: list, property: Property::Scroll, by });
+            }
+            Scrolled::Held { by, motion, target } => {
+                if by != 0.0 {
+                    changes.push(Change::Shift { layer: list, property: Property::Scroll, by });
+                }
+                changes.push(Change::Animate {
+                    layer: list,
+                    property: Property::Scroll,
+                    motion,
+                    target,
+                    velocity: None,
+                });
+            }
             Scrolled::Jumped(value) => {
                 changes.push(Change::Jump { layer: list, property: Property::Scroll, value });
             }
@@ -554,6 +604,8 @@ fn same(one: &Spec, other: &Spec) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use dukui_render::motion::Coast;
+
     use super::*;
 
     fn scene() -> Arc<Scene> {
@@ -576,6 +628,7 @@ mod tests {
             length: 24_000_000,
             recorded: 0..300,
             scroll,
+            going: None,
             offset: 0.0,
             headers: Vec::new(),
             thumb: Some(thumb),
@@ -592,6 +645,7 @@ mod tests {
                 Change::Remove(_) => "remove",
                 Change::Animate { .. } => "animate",
                 Change::Jump { .. } => "jump",
+                Change::Shift { .. } => "shift",
                 Change::Order(_) => "order",
             })
             .collect()
@@ -665,6 +719,21 @@ mod tests {
             scrolls.as_slice(),
             [Change::Jump { value, .. }, Change::Animate { .. }] if *value == 130.0
         ));
+    }
+
+    #[test]
+    fn rows_that_moved_under_a_coast_shift_it_and_leave_its_arrival_awaited() {
+        let mut layering = Layering::default();
+        let scenes = (scene(), scene());
+        let made = layering.changes(vec![list(7, &scenes, Scrolled::Shifted(12.0))], Vec::new());
+        assert!(!kinds(&made).contains(&"shift"), "a layer just made starts where it is");
+        layering.changes(vec![list(7, &scenes, Scrolled::Stopped)], Vec::new());
+        let shifted = layering.changes(vec![list(7, &scenes, Scrolled::Shifted(12.0))], Vec::new());
+        assert!(matches!(
+            shifted.as_slice(),
+            [Change::Shift { layer: LayerId(1), property: Property::Scroll, by }] if *by == 12.0
+        ));
+        assert_eq!(layering.scroll_arrived(LayerId(1), 2), Some(7), "the motion told before it");
     }
 
     #[test]
@@ -825,6 +894,27 @@ mod tests {
             )),
             "{again:?}"
         );
+    }
+
+    #[test]
+    fn a_scroll_layer_made_again_in_the_middle_of_a_coast_goes_on_with_it() {
+        let mut layering = Layering::default();
+        let scenes = (scene(), scene());
+        let mut coasting = list(7, &scenes, Scrolled::Kept);
+        coasting.going =
+            Some(Going { motion: Motion::Coast(Coast::new(0.3)), target: 900.0, velocity: 400.0 });
+        let animates = |changes: &[Change]| {
+            changes.iter().any(|change| {
+                matches!(
+                    change,
+                    Change::Animate { property: Property::Scroll, target, velocity, .. }
+                        if *target == 900.0 && *velocity == Some(400.0)
+                )
+            })
+        };
+        assert!(animates(&layering.changes(vec![coasting.clone()], Vec::new())), "a layer made");
+        let kept = layering.changes(vec![coasting], Vec::new());
+        assert!(!animates(&kept), "one that is there coasts by itself: {kept:?}");
     }
 
     #[test]

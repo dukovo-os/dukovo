@@ -32,6 +32,7 @@ mod shortcut;
 mod keys;
 mod stored;
 mod text;
+mod value;
 
 use proc_macro::TokenStream;
 

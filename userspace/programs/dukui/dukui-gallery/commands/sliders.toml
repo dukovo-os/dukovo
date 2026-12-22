@@ -1,0 +1,12 @@
+format = 1
+prefix = "sliders"
+
+[commands.level]
+description = "Sets the level the slider, meter and bar show."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.locked]
+description = "Shows an unavailable slider."
+args = [{ name = "value", type = "u32" }]
+value = "value"

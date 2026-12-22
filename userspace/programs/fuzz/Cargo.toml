@@ -23,7 +23,7 @@ cargo-fuzz = true
 
 [dependencies]
 authenticode = { path = "../authenticode" }
-dukui = { path = "../dukui/dukui" }
+dukui = { path = "../dukui/dukui", features = ["unstable-dynamic"] }
 dukui-render = { path = "../dukui/dukui-render" }
 dukui-text = { path = "../dukui/dukui-text", features = ["testing"] }
 fatmap = { path = "../../../boot/fatmap" }
@@ -179,6 +179,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dukui-value"
+path = "fuzz_targets/dukui-value.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "font-index"
 path = "fuzz_targets/font-index.rs"
 test = false
@@ -214,9 +221,12 @@ test = false
 doc = false
 bench = false
 
-# dukui-render builds against the programs' patched copies of vello, which
+# dukui-render builds against the programs' patched copies of these, which
 # `./ob crates` unpacks.
 [patch.crates-io]
+simplecss = { path = "../patched/simplecss-0.2.2" }
+tiny-skia = { path = "../patched/tiny-skia-0.12.0" }
+usvg = { path = "../patched/usvg-0.50.0" }
 vello_common = { path = "../patched/vello_common-0.5.0" }
 vello_cpu = { path = "../patched/vello_cpu-0.5.0" }
 

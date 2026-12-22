@@ -23,10 +23,19 @@ use std::fmt;
 /// Has `$kind`, which is `Display` and `FromStr`, serialize as its text
 /// and deserialize from it, so a value reads the same in JSON and in a
 /// log. `$expected` says what a text should have been when it is not.
+///
+/// A type that is a count, of the days or the nanoseconds since some start,
+/// is that count in DukUI's own encoding (section 27.5 of the design):
+/// `$name` is its name in the commands folder, `$count` gives its count and
+/// `$of_count` the value of one, if there is one.
 macro_rules! as_text {
-    ($kind:ty, $expected:literal) => {
+    ($kind:ty, $expected:literal $(, $name:literal, $count:expr, $of_count:expr)?) => {
         impl ::serde::Serialize for $kind {
             fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                $(if !serializer.is_human_readable() {
+                    let count: i128 = $count(*self);
+                    return $crate::encoding::Value::write(&count, serializer);
+                })?
                 serializer.collect_str(self)
             }
         }
@@ -35,6 +44,12 @@ macro_rules! as_text {
             fn deserialize<D: ::serde::Deserializer<'de>>(
                 deserializer: D,
             ) -> Result<$kind, D::Error> {
+                $(if !deserializer.is_human_readable() {
+                    let count: i128 = $crate::encoding::read_newtype($name, deserializer)?;
+                    let value: Option<$kind> = $of_count(count);
+                    return value.ok_or_else(|| ::serde::de::Error::custom(concat!("not a ", $name)));
+                })?
+
                 struct Text;
 
                 impl ::serde::de::Visitor<'_> for Text {
@@ -56,12 +71,14 @@ macro_rules! as_text {
 }
 
 mod date;
+mod frame;
 mod instant;
 mod of_day;
 pub(crate) mod settings;
 mod zone;
 
 pub use date::{Date, Weekday};
+pub use frame::{Frame, FrameTime};
 pub use instant::{DateTime, DateTimeError};
 pub use of_day::Time;
 pub use settings::{HourCycle, Measurement, Temperature, TimeSettings};

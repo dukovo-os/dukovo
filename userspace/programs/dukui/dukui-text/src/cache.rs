@@ -135,8 +135,23 @@ impl Cache {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn used(&self) -> usize {
-        self.used
+    /// Drops every layout that only the cache holds.
+    pub(crate) fn trim(&mut self) {
+        let Cache { kept, order, used, .. } = self;
+        kept.retain(|_, entry| {
+            let held = Arc::strong_count(&entry.laid) > 1;
+            if !held {
+                order.remove(&entry.used);
+                *used -= entry.bytes;
+            }
+            held
+        });
+    }
+
+    /// The bytes the layouts it keeps count for, and those of the layouts
+    /// that only the cache holds.
+    pub(crate) fn held(&self) -> (usize, usize) {
+        let alone = self.kept.values().filter(|entry| Arc::strong_count(&entry.laid) == 1);
+        (self.used, alone.map(|entry| entry.bytes).sum())
     }
 }

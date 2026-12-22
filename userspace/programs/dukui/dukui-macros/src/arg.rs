@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `#[derive(CommandArg)]` and `#[derive(QueryValue)]` (sections 9.4 and
-//! 9.12 of the design): the type's shape in the commands folder, serde's
-//! two traits under the same names, and for a command argument the
-//! choices' messages and the marker trait.
+//! 9.12 of the design): the type's shape in the commands folder, its
+//! encoding under the same names (`value.rs`), and for a command argument
+//! the choices' messages and the marker trait.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
-use syn::spanned::Spanned as _;
 
-use crate::common::{Context, kebab, refuse_kept_message_id};
+use crate::common::{Context, kebab, refuse_kept_message_id, site};
+use crate::value;
 
 #[allow(
     clippy::needless_pass_by_value,
@@ -98,10 +98,10 @@ fn command_arg(context: &Context, input: &syn::DeriveInput) -> syn::Result<Token
         }
     };
     let folder_type = folder_type_impl(name, &shape);
-    let serde = serde_impls(name, &input.data);
+    let value = value::impls(name, &input.data);
     Ok(quote! {
         #folder_type
-        #serde
+        #value
         impl ::dukui::CommandArg for #name {}
         #extra
     })
@@ -170,8 +170,8 @@ fn query_value(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
         }
     };
     let folder_type = folder_type_impl(name, &shape);
-    let serde = serde_impls(name, &input.data);
-    Ok(quote! { #folder_type #serde })
+    let value = value::impls(name, &input.data);
+    Ok(quote! { #folder_type #value })
 }
 
 fn reject_generics(input: &syn::DeriveInput, noun: Noun) -> syn::Result<()> {
@@ -202,13 +202,13 @@ fn union_error(name: &syn::Ident, span: Span, noun: Noun) -> syn::Error {
 
 /// Checks that each variant of the enum is plain and has its Fluent
 /// message, and returns the tokens that make the compiler watch the
-/// files the messages are in, with each variant's message ID in the
-/// order of the variants.
+/// files the messages are in, with each variant's message in the order
+/// of the variants: its ID, and its English entry.
 fn require_choices(
     context: &Context,
     name: &syn::Ident,
     data: &syn::DataEnum,
-) -> syn::Result<(TokenStream, Vec<String>)> {
+) -> syn::Result<(TokenStream, Vec<(String, String)>)> {
     if data.variants.is_empty() {
         return Err(syn::Error::new_spanned(
             name,
@@ -233,7 +233,7 @@ fn require_choices(
     let messages =
         context.messages.as_ref().map_err(|reason| syn::Error::new(name.span(), reason))?;
     let enum_id = kebab(&name.to_string());
-    let mut ids = Vec::new();
+    let mut found = Vec::new();
     for variant in &data.variants {
         let variant_id = kebab(&variant.ident.to_string());
         let id = match &context.library {
@@ -241,16 +241,24 @@ fn require_choices(
             None => format!("{enum_id}-{variant_id}"),
         };
         refuse_kept_message_id(&id, variant.ident.span())?;
-        messages.require(&id, &in_words(&variant_id), variant.ident.span())?;
-        ids.push(id);
+        let message = messages.require(&id, &in_words(&variant_id), variant.ident.span())?;
+        let source = message.source.clone();
+        found.push((id, source));
     }
-    Ok((messages.tracking(), ids))
+    Ok((messages.tracking(), found))
 }
 
 /// The `Choices` impl of an enum of plain variants: the variants in the
-/// order they are declared, each read through its message `ids`.
-fn choices_impl(name: &syn::Ident, data: &syn::DataEnum, ids: &[String]) -> TokenStream {
+/// order they are declared, each read through its one of `messages`, which
+/// carries its English entry for a person whose languages the app has no
+/// translation for.
+fn choices_impl(
+    name: &syn::Ident,
+    data: &syn::DataEnum,
+    messages: &[(String, String)],
+) -> TokenStream {
     let variants: Vec<_> = data.variants.iter().map(|variant| &variant.ident).collect();
+    let (ids, sources): (Vec<_>, Vec<_>) = messages.iter().map(|(id, source)| (id, source)).unzip();
     quote! {
         impl ::dukui::Choices for #name {
             fn all() -> &'static [#name] {
@@ -259,7 +267,7 @@ fn choices_impl(name: &syn::Ident, data: &syn::DataEnum, ids: &[String]) -> Toke
 
             fn label(&self) -> ::dukui::Text {
                 match self {
-                    #(#name::#variants => ::dukui::Text::message(#ids),)*
+                    #(#name::#variants => ::dukui::Text::message_in(#ids, #sources),)*
                 }
             }
         }
@@ -309,13 +317,13 @@ fn field_exprs(fields: &syn::FieldsNamed) -> Vec<TokenStream> {
 /// The call that names `ty` in the folder, spanned on the type.
 fn folder_type_of(ty: &syn::Type) -> TokenStream {
     let folder = folder();
-    quote_spanned! { ty.span() => <#ty as #folder::FolderType>::folder_type(types) }
+    quote_spanned! { site(&ty) => <#ty as #folder::FolderType>::folder_type(types) }
 }
 
 /// A check that each type is a `CommandArg`, spanned on the type, so the
 /// error points at the field.
 fn command_arg_checks<'a>(types: impl Iterator<Item = &'a syn::Type>) -> TokenStream {
-    let checks = types.map(|ty| quote_spanned! { ty.span() => let _ = assert_command_arg::<#ty>; });
+    let checks = types.map(|ty| quote_spanned! { site(&ty) => let _ = assert_command_arg::<#ty>; });
     quote! {
         const _: () = {
             fn assert_command_arg<T: ::dukui::CommandArg>() {}
@@ -334,78 +342,6 @@ fn folder_type_impl(name: &syn::Ident, shape: &TokenStream) -> TokenStream {
                 types.declare::<Self>(#id, |types| #shape)
             }
         }
-    }
-}
-
-/// `Serialize` and `Deserialize` under the names the commands folder
-/// gives: fields and variants in kebab case. serde's own derive writes
-/// them, through a copy of the type's shape that names the type as
-/// `remote`, so the type derives neither and an app needs no dependency
-/// on serde of its own. The copy stands beside the names of the app's
-/// types, so its own name is one no app uses.
-fn serde_impls(name: &syn::Ident, data: &syn::Data) -> TokenStream {
-    let id = kebab(&name.to_string());
-    let remote = name.to_string();
-    let renamed = |ident: &syn::Ident| {
-        let key = kebab(&ident.to_string());
-        quote! { #[serde(rename = #key)] }
-    };
-    let fields = |fields: &syn::Fields| match fields {
-        syn::Fields::Named(fields) => {
-            let fields = fields.named.iter().filter_map(|field| {
-                let (ident, ty) = (field.ident.as_ref()?, &field.ty);
-                let rename = renamed(ident);
-                Some(quote! { #rename #ident: #ty })
-            });
-            quote! { { #(#fields),* } }
-        }
-        syn::Fields::Unnamed(fields) => {
-            let types = fields.unnamed.iter().map(|field| &field.ty);
-            quote! { (#(#types),*) }
-        }
-        syn::Fields::Unit => TokenStream::new(),
-    };
-    let shape = match data {
-        syn::Data::Struct(data) => {
-            let body = fields(&data.fields);
-            let end = matches!(data.fields, syn::Fields::Unnamed(_)).then(|| quote!(;));
-            quote! { struct __DukuiShape #body #end }
-        }
-        syn::Data::Enum(data) => {
-            let variants = data.variants.iter().map(|variant| {
-                let (ident, body) = (&variant.ident, fields(&variant.fields));
-                let rename = renamed(ident);
-                quote! { #rename #ident #body }
-            });
-            quote! { enum __DukuiShape { #(#variants),* } }
-        }
-        // Both derives refuse a union before this.
-        syn::Data::Union(_) => return TokenStream::new(),
-    };
-    quote! {
-        const _: () = {
-            #[derive(::dukui::serde::Serialize, ::dukui::serde::Deserialize)]
-            #[serde(crate = "::dukui::serde", remote = #remote, rename = #id)]
-            #[allow(dead_code, deprecated, reason = "only serde's code reads the copy")]
-            #shape
-
-            impl ::dukui::serde::Serialize for #name {
-                fn serialize<S: ::dukui::serde::Serializer>(
-                    &self,
-                    serializer: S,
-                ) -> ::core::result::Result<S::Ok, S::Error> {
-                    __DukuiShape::serialize(self, serializer)
-                }
-            }
-
-            impl<'de> ::dukui::serde::Deserialize<'de> for #name {
-                fn deserialize<D: ::dukui::serde::Deserializer<'de>>(
-                    deserializer: D,
-                ) -> ::core::result::Result<Self, D::Error> {
-                    __DukuiShape::deserialize(deserializer)
-                }
-            }
-        };
     }
 }
 
@@ -454,6 +390,9 @@ mod tests {
         assert!(tokens.contains("Shape::Variants"));
         assert!(tokens.contains(r#"name:"title".to_owned()"#));
         assert!(tokens.contains(r#"name:"date-changed".to_owned()"#));
+        assert!(tokens.contains(
+            r#"NoteOrder::Title=>::dukui::Text::message_in("note-order-title","note-order-title=Title\n")"#
+        ));
     }
 
     #[test]
@@ -610,15 +549,17 @@ mod tests {
     fn serde_s_traits_are_written_under_the_folder_s_names() {
         let input = syn::parse_quote! { struct Range { first_note: u64, r#type: bool } };
         let tokens = arg("", None, &input).unwrap();
-        assert!(tokens.contains(r#"remote="Range",rename="range""#));
-        assert!(tokens.contains(r#"#[serde(rename="first-note")]first_note:u64"#));
-        assert!(tokens.contains(r#"#[serde(rename="type")]r#type:bool"#));
+        assert!(tokens.contains(r#"#[serde(crate="::dukui::serde",rename="range")]"#));
+        assert!(tokens.contains(r#"#[serde(rename="first-note")]f0:::dukui::__private::In<u64>"#));
+        assert!(tokens.contains(r#"#[serde(rename="type")]f1:::dukui::__private::In<bool>"#));
+        assert!(tokens.contains(r#"serialize_struct(to,"range",2usize)"#));
+        assert!(tokens.contains(r#""first-note",&::dukui::__private::Out(f0)"#));
         assert!(tokens.contains("impl::dukui::serde::SerializeforRange"));
         assert!(tokens.contains("impl<'de>::dukui::serde::Deserialize<'de>forRange"));
         let input = syn::parse_quote! { enum Found { NotFound, Note { note_id: u64 } } };
         let tokens = flat(query_value(&input).unwrap());
         assert!(tokens.contains(r#"#[serde(rename="not-found")]NotFound"#));
-        assert!(tokens.contains(r#"#[serde(rename="note-id")]note_id:u64"#));
+        assert!(tokens.contains(r#"#[serde(rename="note-id")]f0:::dukui::__private::In<u64>"#));
         assert!(tokens.contains("impl::dukui::serde::SerializeforFound"));
     }
 

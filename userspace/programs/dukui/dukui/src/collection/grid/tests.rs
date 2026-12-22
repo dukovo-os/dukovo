@@ -38,6 +38,7 @@ enum Icon {
     Select(SelectionChange<u32>),
     Open(u32),
     Seen(Visible<u32>),
+    Hide(u32),
 }
 
 impl Commands for Icon {
@@ -46,6 +47,7 @@ impl Commands for Icon {
             Icon::Select(_) => "icon.select",
             Icon::Open(_) => "icon.open",
             Icon::Seen(_) => "icon.seen",
+            Icon::Hide(_) => "icon.hide",
         }
     }
 
@@ -136,6 +138,7 @@ impl Component for Icons {
             Icon::Select(change) => self.selection.apply(change),
             Icon::Open(id) => HELD.with_borrow_mut(|held| held.opened.push(id)),
             Icon::Seen(visible) => HELD.with_borrow_mut(|held| held.seen.push(visible)),
+            Icon::Hide(id) => self.ids = self.ids.iter().copied().filter(|at| *at != id).collect(),
         }
     }
 }
@@ -412,4 +415,17 @@ fn an_arrow_after_a_click_shows_the_ring_on_the_cell_it_moves_to() {
     assert!(!drawn(&mut app).contains("geometry: Path"), "a click shows no ring");
     app.press("Right");
     assert!(drawn(&mut app).contains("geometry: Path"), "the arrow shows the ring");
+}
+
+#[test]
+fn the_keyboard_s_cell_follows_its_item_as_others_come_and_go_before_it() {
+    let mut app = showing(9, 3, Options::default());
+    app.click(Role::GridCell, "Icon 5");
+    app.run(Icon::Hide(1));
+    app.press("Right");
+    assert_eq!(held().selected, [6]);
+    // Icon 7 takes the place of the one that goes.
+    app.run(Icon::Hide(6));
+    app.press("Right");
+    assert_eq!(held().selected, [8]);
 }

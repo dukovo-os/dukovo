@@ -21,7 +21,7 @@ use std::rc::Rc;
 
 use super::line::{Edits, LineKind, Look};
 use crate::command::{Commands, SetsValue, Uses};
-use crate::element::{Act, Element, IntoElement, Kind};
+use crate::element::{Act, Element, IntoElement, Kind, MadeAt};
 use crate::format;
 use crate::i18n::Translations;
 use crate::number::{Number, NumberError, NumberFormat, NumberStyle};
@@ -61,6 +61,8 @@ pub struct NumberField<C, G, T> {
     look: Look,
     placeholder: Option<Text>,
     submit: Option<Act>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -74,6 +76,7 @@ pub struct NumberField<C, G, T> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn number_field<C, G, T>(value: T, make: impl Fn(T) -> G) -> NumberField<C, G, T>
 where
     T: Number + Display,
@@ -89,6 +92,7 @@ where
 /// # Panics
 ///
 /// As [`number_field`].
+#[track_caller]
 pub fn stepper<C, G, T>(value: T, make: impl Fn(T) -> G) -> NumberField<C, G, T>
 where
     T: Number + Display,
@@ -123,6 +127,7 @@ where
         look,
         placeholder: None,
         submit: None,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
@@ -159,6 +164,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<T>, T: Number + Display + 'static> Into
     for NumberField<C, G, T>
 {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let shown = Act::new(Rc::new(self.command.clone()), route);
         let command = self.command;
@@ -168,7 +174,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<T>, T: Number + Display + 'static> Into
         let plain = numbers.plain(self.value);
         let kind =
             LineKind::numeric(plain, shown, self.look, self.placeholder, self.submit, numbers);
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 

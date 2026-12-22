@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1035. Dates and times are instants, days and times of day in the person's zone, and a view that reads the day is built again when it changes
 
-- Status: Accepted; built in part: `dukui::time`, `system::today()`, `system::now()`, `cx.today()` and `cx.now()` in `run`, and the tests' clock, zone and hour cycle (Phase 23a, 3b); the notices and queries that follow the day belong to 5b and 6e, and each language's own types to Part C of the design
+- Status: Accepted; built in part: `dukui::time`, `system::today()`, `system::now()`, `cx.today()` and `cx.now()` in `run`, the tests' clock, zone and hour cycle (Phase 23a, 3b), and the notices of a new day, a set clock and another zone (5b); the queries that follow the day belong to 6e, and each language's own types to Part C of the design
 - Date: 2026-12-20
 
 ## Context
@@ -24,7 +24,8 @@ read the machine's clock fail on the night the clocks change.
   day. `date_in(zone)` and `time_in(zone)` read an instant in a zone, and
   `date()` and `time()` read it in the person's. All of them are `Copy`,
   `Ord` and `Hash`, are written as ISO 8601 by `Display` and `FromStr`,
-  serialize as those strings, and are `CommandArg`s. An instant is
+  serialize as those strings in JSON and TOML and as counts in the value
+  encoding (ADR 1023), and are `CommandArg`s. An instant is
   parsed only with an offset, since a time without one names no instant.
   The zone arithmetic is `jiff`'s, and nothing of it appears in the API.
 - **A time a clock change skips moves forward, a repeated one is taken at
@@ -38,9 +39,11 @@ read the machine's clock fail on the night the clocks change.
   every view is built again. A view that reads `system::now()` is rebuilt
   at the same moments and not as the clock moves; a clock that ticks uses
   an `every` subscription. So an app keeps no `today` of its own.
-  The check at the start of each batch is the mechanism until the
-  subscriptions of 5b bring `SystemEvent::DayChanged` and `ClockChanged`,
-  which tell a model at the instant.
+- **The day changes at the instant.** The app's loop sleeps no later than
+  the next midnight while a view reads the day, and it waits on an alarm
+  of the wall clock that rings early when the clock is set, and on the
+  link that names the zone. A model hears `SystemEvent::DayChanged` and
+  `ClockChanged`.
 - **`run` reads the same.** `cx.today()` and `cx.now()` give the instant
   and the day the batch began, the same as the views read.
 - **The person's settings have defaults until the platform reports
@@ -67,8 +70,7 @@ read the machine's clock fail on the night the clocks change.
 
 - A view built from `system::today()` follows midnight and a change of
   zone with no timer of the app's.
-- The day is noticed at the next batch after it changes, not at the
-  instant: an app with no batch at midnight rebuilds when its next batch
-  runs. docs/deferred.md names the row that has a system event do it.
+- An app that slept past midnight hears of the new day once, as it wakes,
+  and of none of the days between.
 - Plural rules are Fluent's; the formatters of ADR 1026 show a `Date` and
   a `Time` in the person's language and hour cycle.

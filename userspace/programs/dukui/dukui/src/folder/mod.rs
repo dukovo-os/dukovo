@@ -25,6 +25,9 @@ mod write;
 // The shortcut reader `keys` applies, as the derive's crate has it.
 use crate::keymap::written as shortcut;
 
+use crate::encoding::{Out, Value};
+use crate::stored::encode::Tree;
+
 pub use check::{Environment, check_group};
 pub use write::{OtherFile, render};
 
@@ -222,13 +225,40 @@ pub struct CommandSchema {
     pub global_shortcut: Option<String>,
     /// Its game controller bindings.
     pub gamepad: Vec<String>,
-    /// The keys of its `bind`s, each sending it with its value fixed.
-    pub binds: Vec<String>,
+    /// Its `bind`s, each a shortcut that sends it with its value fixed.
+    pub binds: Vec<Bind>,
     /// Its range, as the attribute writes it (`0.0..=1.0`).
     pub range: Option<String>,
     /// The name `#[command(id = ..)]` fixes, when it differs from the
     /// variant's.
     pub id: Option<String>,
+}
+
+/// One `bind` of a command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bind {
+    /// The shortcut, as the attribute writes it.
+    pub keys: String,
+    /// The value it sets, in the TOML a stored model's file has for it: a
+    /// 64-bit integer is a string, and no value is `{ none = true }`.
+    pub value: String,
+}
+
+impl Bind {
+    /// The `bind` of `keys` to `value`.
+    ///
+    /// # Panics
+    ///
+    /// When TOML has no form for the value: a duration past what ISO 8601
+    /// writes.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn of<T: Value>(keys: &str, value: &T) -> Bind {
+        match Tree::of(&Out(value)) {
+            Ok(tree) => Bind { keys: keys.to_owned(), value: tree.into_value().to_string() },
+            Err(why) => panic!("the `bind` of {keys} has no form in the commands folder: {why}"),
+        }
+    }
 }
 
 /// One argument of a command, a query or a prompt.

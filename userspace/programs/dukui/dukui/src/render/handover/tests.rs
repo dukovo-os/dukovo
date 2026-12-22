@@ -54,6 +54,7 @@ fn said(changes: &[Change]) -> Vec<String> {
             Change::Jump { layer, property, value } => {
                 format!("jump {} {property:?} {value}", layer.0)
             }
+            Change::Shift { layer, property, by } => format!("shift {} {property:?} {by}", layer.0),
             Change::Order(order) => format!("order {}", order.len()),
         })
         .collect()
@@ -99,6 +100,29 @@ fn a_motion_replaces_an_older_one_of_its_property_and_a_jump_any_older_change_of
     push(&mut changes, Change::Order(vec![CARD, LIST]));
     assert_eq!(said(&changes).last().map(String::as_str), Some("order 2"));
     assert_eq!(changes.iter().filter(|change| matches!(change, Change::Order(_))).count(), 1);
+}
+
+#[test]
+fn a_shift_adds_to_one_that_waits_and_stays_between_the_motions_it_came_between() {
+    let shift = |by| Change::Shift { layer: LIST, property: Property::Scroll, by };
+    let animate = |target| animate(LIST, Property::Scroll, target);
+    let mut changes = vec![animate(100.0)];
+    push(&mut changes, shift(5.0));
+    push(&mut changes, shift(3.0));
+    let list = LIST.0;
+    assert_eq!(
+        said(&changes),
+        [format!("animate {list} Scroll 100"), format!("shift {list} Scroll 8")]
+    );
+    push(&mut changes, animate(50.0));
+    push(&mut changes, shift(1.0));
+    push(&mut changes, animate(60.0));
+    assert_eq!(
+        said(&changes),
+        [format!("shift {list} Scroll 9"), format!("animate {list} Scroll 60")]
+    );
+    push(&mut changes, Change::Jump { layer: LIST, property: Property::Scroll, value: 4.0 });
+    assert_eq!(said(&changes), [format!("jump {list} Scroll 4")]);
 }
 
 #[test]

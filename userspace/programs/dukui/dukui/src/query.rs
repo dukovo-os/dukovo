@@ -16,7 +16,10 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use crate::component::{Component, Declare};
+use crate::encoding::{Out, Value, read_newtype};
 use crate::folder::{FolderType, PromptSchema, QuerySchema, TypeRef, Types};
 use crate::{CommandArg, Model, Text};
 
@@ -310,7 +313,7 @@ impl Prompt {
 /// The ID DukUI gives a document when it opens (section 9.12), the first
 /// argument of each query of a document type. It names nothing yet:
 /// documents come with the document windows of Phase 24.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DocumentId(u64);
 
 impl DocumentId {
@@ -328,6 +331,28 @@ impl FolderType for DocumentId {
 }
 
 impl CommandArg for DocumentId {}
+
+impl Value for DocumentId {
+    fn write<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_newtype_struct("document-id", &Out(&self.0))
+    }
+
+    fn read<'de, D: Deserializer<'de>>(from: D) -> Result<DocumentId, D::Error> {
+        read_newtype("document-id", from).map(DocumentId)
+    }
+}
+
+impl Serialize for DocumentId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.write(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DocumentId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<DocumentId, D::Error> {
+        DocumentId::read(deserializer)
+    }
+}
 
 #[cfg(test)]
 mod tests {

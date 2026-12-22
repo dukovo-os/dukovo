@@ -6,15 +6,15 @@
 //! removed when it ends, so a test never touches the person's files.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use super::TestApp;
 use crate::stored::disk::Disk;
 use crate::stored::encode::Tree;
 use crate::{FileErrorKind, StoredFile};
 
-/// Longer than the longest a change waits to be written.
-const LONG: Duration = Duration::from_secs(10);
+/// Longer than the longest a change waits to be written: 10 seconds, in
+/// nanoseconds.
+const LONG: u64 = 10_000_000_000;
 
 impl TestApp {
     /// The app's data folder, which `app::data_folder()` gives the app. A
@@ -47,7 +47,7 @@ impl TestApp {
     /// When the file cannot be read as a `T`.
     pub fn stored<T: StoredFile>(&mut self) -> T {
         self.settle_work();
-        self.advance_stored(LONG);
+        self.engine_mut().pass(LONG);
         self.settle_work();
         let disk = self.disk::<T>();
         let loaded = disk.load(|value: &T| Tree::of(value).unwrap_or(Tree::List(Vec::new())));
@@ -64,17 +64,6 @@ impl TestApp {
     pub fn fail_stored_writes(&mut self, kind: impl Into<Option<FileErrorKind>>) {
         self.start();
         self.engine_mut().host.runtime_mut().store().refuse(kind.into());
-    }
-
-    /// Moves the waits of the stored files and of the windows' saves on,
-    /// as the time a test's clock moves.
-    pub(super) fn advance_stored(&mut self, by: Duration) {
-        if let Some(engine) = &mut self.engine {
-            engine.host.runtime_mut().store().elapse(by);
-            engine.host.elapse_saving(by);
-            engine.host.elapse_away(by);
-            engine.host.elapse_leaving(by);
-        }
     }
 
     fn disk<T: StoredFile>(&self) -> Disk {

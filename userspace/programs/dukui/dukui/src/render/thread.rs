@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -22,6 +23,7 @@ use super::Report;
 use super::handover::{Frame, Handover, Note};
 use super::timeline::{Record, Timeline};
 use super::window::Window;
+use crate::inspector::Weights;
 
 /// Each window's timeline, which the render thread writes as it draws
 /// and the UI thread reads.
@@ -51,9 +53,14 @@ impl RenderThread {
         let timelines = Timelines::default();
         let thread = {
             let (handover, timelines) = (Arc::clone(&handover), Arc::clone(&timelines));
-            std::thread::Builder::new()
-                .name("dukui-render".into())
-                .spawn(move || run(event_loop, presenter, &handover, &timelines, &*tell))?
+            std::thread::Builder::new().name("dukui-render".into()).spawn(move || {
+                let drawing = || run(event_loop, presenter, &handover, &timelines, &*tell);
+                // A panic leaves nothing half done that is read again:
+                // the windows go with the thread, and the app ends.
+                if panic::catch_unwind(AssertUnwindSafe(drawing)).is_err() {
+                    tell(Report::Failed(None, "it panicked while it drew".into()));
+                }
+            })?
         };
         Ok(Self { handover, timelines, thread: Some(thread) })
     }
@@ -175,6 +182,22 @@ fn noted(
                 tell(Report::Failed(Some(id), error.to_string()));
             }
         }
+        Note::Rate(id, most) => {
+            open(windows, id);
+            if let Some(window) = windows.get_mut(&id) {
+                window.set_rate(most);
+            }
+        }
+        Note::Trim(level) => {
+            for window in windows.values_mut() {
+                window.trim(level, presenter);
+            }
+            renderer.trim();
+        }
+        Note::Weigh => tell(Report::Weighed(Weights {
+            glyphs: renderer.glyph_bytes(),
+            windows: windows.iter().map(|(id, window)| (*id, window.weigh(presenter))).collect(),
+        })),
         Note::AboutToShow(id) => {
             open(windows, id);
             let Some(window) = windows.get_mut(&id) else { return };

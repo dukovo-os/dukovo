@@ -215,6 +215,14 @@ impl Date {
         era * 146_097 + day_of_era - 719_468
     }
 
+    /// The day this many days after 1970-01-01, or before it, if the
+    /// calendar has it.
+    pub(crate) fn of_day_number(days: i64) -> Option<Date> {
+        const FIRST: civil::Date = civil::date(1970, 1, 1);
+        let span = Span::new().try_days(days).ok()?;
+        FIRST.checked_add(span).ok().map(Date)
+    }
+
     /// The instant the person's clock shows `time` on this day. A time the
     /// clocks skip, as 2:30 on the night they go forward, is moved on by
     /// the gap, to 3:30; a time they repeat is taken at its first
@@ -254,4 +262,10 @@ impl FromStr for Date {
     }
 }
 
-as_text!(Date, "a date as ISO 8601 writes it (2026-12-09)");
+as_text!(
+    Date,
+    "a date as ISO 8601 writes it (2026-12-09)",
+    "date",
+    |date: Date| i128::from(date.day_number()),
+    |days| Date::of_day_number(i64::try_from(days).ok()?)
+);

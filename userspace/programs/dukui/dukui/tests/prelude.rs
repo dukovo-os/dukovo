@@ -271,3 +271,174 @@ fn the_layout_macros_make_nodes_of_their_kinds() {
 #[derive(Commands)]
 #[commands(component = Tab)]
 pub enum TabCommand {}
+
+/// The prelude's names that nothing else in this file uses: an app's file
+/// writes each of them with no other import, so one that goes missing
+/// fails the build here.
+#[allow(unused_imports, reason = "the import itself is the test")]
+mod every_file {
+    use dukui::prelude::{
+        // The types of an app's everyday calls.
+        Align,
+        App,
+        Changed,
+        Circle,
+        Color,
+        Content,
+        ContextMenu,
+        Currency,
+        DataKind,
+        Date,
+        DateStyle,
+        DateTime,
+        Decimal,
+        Dialog,
+        DragData,
+        DropData,
+        DropOffer,
+        DropOperation,
+        Duration,
+        Edge,
+        Feature,
+        FileError,
+        FileKind,
+        FileRef,
+        FileRequest,
+        FileToken,
+        Fit,
+        FolderRequest,
+        Gradient,
+        Idiom,
+        Image,
+        ImageFailure,
+        ImageSource,
+        InfoKind,
+        Later,
+        Length,
+        Menu,
+        MenuBar,
+        Motion,
+        Move,
+        NameStyle,
+        Notification,
+        NumberFormat,
+        Opened,
+        Origin,
+        Outline,
+        Page,
+        Painter,
+        Part,
+        PermissionKind,
+        PermissionRequest,
+        PermissionState,
+        PersonName,
+        Place,
+        PointerEvent,
+        PointerPhase,
+        Presence,
+        Priority,
+        Progress,
+        Prompt,
+        Rect,
+        Report,
+        Scheme,
+        ScrollMark,
+        Secret,
+        SettingsPage,
+        SizeClass,
+        Sort,
+        Sorts,
+        Sound,
+        Space,
+        Standard,
+        Subscriptions,
+        Suggestion,
+        Tabbing,
+        TaskEnd,
+        TextStyle,
+        Time,
+        Token,
+        Transition,
+        Url,
+        Width,
+        Window,
+        WindowId,
+        WindowKind,
+    };
+    use dukui::prelude::{
+        // The traits an app implements or names.
+        Layout,
+        Names,
+        Restore,
+        SetsValue,
+        Settings,
+        Shape,
+        Stored,
+        Uses,
+    };
+    use dukui::prelude::{
+        // The modules whose functions are written with their module.
+        app,
+        collate,
+        format,
+        icon,
+        image,
+        menu,
+        render,
+        system,
+        text,
+    };
+}
+
+/// A component written with the prelude alone that names its menus, its
+/// subscriptions and the functions that are written with their module.
+struct Clock;
+
+#[allow(clippy::unused_self, reason = "a menu's method takes the component")]
+impl Clock {
+    fn menu(&self) -> ContextMenu<ClockCommand> {
+        context_menu![
+            item(ClockCommand::Copy),
+            separator(),
+            submenu![Text::verbatim("More"), item(ClockCommand::Copy)],
+        ]
+    }
+}
+
+/// What a person can do with the clock.
+#[derive(Commands)]
+#[commands(component = Clock, prefix = "tests-clock")]
+pub enum ClockCommand {
+    /// Copies the time.
+    Copy,
+}
+
+impl Component for Clock {
+    type Command = ClockCommand;
+
+    fn view(&self) -> Element<ClockCommand> {
+        let today = system::today();
+        let day = format::date(today, DateStyle::Long);
+        let first = if collate::compare("Zebra", "ape").is_gt() { "ape" } else { "Zebra" };
+        col![
+            menu_bar![menu![Text::verbatim("Clock"), item(ClockCommand::Copy)]],
+            icon("clock", Text::verbatim("Clock")),
+            text(day).context_menu(Clock::menu),
+            text(Text::verbatim(first)),
+        ]
+    }
+
+    fn run(&mut self, _: ClockCommand, _: &mut Cx<Clock>) {}
+
+    fn subscriptions(&self) -> Subscriptions<ClockCommand> {
+        subscriptions![]
+    }
+}
+
+#[test]
+fn an_app_is_written_with_the_prelude_and_no_other_import() {
+    use dukui::testing::*;
+    let mut app = TestApp::showing(Clock);
+    app.expect(Role::Label, "ape");
+    app.set_layout(KeyboardLayout::French);
+}

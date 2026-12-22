@@ -11,7 +11,7 @@
 
 #![forbid(unsafe_code)]
 
-// The seeded generator of PR 2c, which draws the same on every machine.
+// The seeded generator, which draws the same on every machine.
 #[path = "../src/rng.rs"]
 mod rng;
 

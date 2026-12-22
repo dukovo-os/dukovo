@@ -31,7 +31,7 @@ use dukui_tokens::Token;
 use super::look::{ShortcutPart, from_start, shortcut_parts};
 use crate::Text;
 use crate::access::{self, Role};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
@@ -53,18 +53,22 @@ const LIP: f64 = 2.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeysLabel {
     shortcut: String,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// `shortcut`, such as `Ctrl+Shift+S`, drawn as key caps.
 #[must_use]
+#[track_caller]
 pub fn keys_label(shortcut: &str) -> KeysLabel {
     // A shortcut is a few words; a longer string is not one.
-    KeysLabel { shortcut: shortcut.chars().take(64).collect() }
+    KeysLabel { shortcut: shortcut.chars().take(64).collect(), made: MadeAt::here() }
 }
 
 impl<C> IntoElement<C> for KeysLabel {
     fn into_element(self) -> Element<C> {
-        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false)
+        let made = self.made;
+        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false).made(made)
     }
 }
 

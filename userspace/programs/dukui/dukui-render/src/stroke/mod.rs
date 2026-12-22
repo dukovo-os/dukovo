@@ -93,18 +93,23 @@ impl StrokeStyle {
 
     /// Alternating lengths of dash and gap along the path, starting with a
     /// dash. A pattern of odd length repeats with dashes and gaps swapped, as
-    /// in SVG. An empty pattern draws a solid line.
+    /// in SVG. An empty pattern draws a solid line, and so does one with a
+    /// length that is negative or not finite, or one that would repeat more
+    /// than a hundred thousand times along the path.
     #[must_use]
     pub fn dashes(mut self, pattern: &[f64]) -> Self {
         self.dash_pattern.clear();
-        self.dash_pattern.extend_from_slice(pattern);
+        if pattern.iter().all(|length| length.is_finite() && *length >= 0.0) {
+            self.dash_pattern.extend_from_slice(pattern);
+        }
         self
     }
 
-    /// How far into the dash pattern the path starts.
+    /// How far into the dash pattern the path starts; one that is not
+    /// finite is no offset.
     #[must_use]
     pub const fn dash_offset(mut self, offset: f64) -> Self {
-        self.dash_offset = offset;
+        self.dash_offset = if offset.is_finite() { offset } else { 0.0 };
         self
     }
 
@@ -182,13 +187,40 @@ impl StrokeCtx {
 /// [Nehab 2020]: https://dl.acm.org/doi/10.1145/3386569.3392392
 pub(crate) fn stroke(path: &BezPath, style: &StrokeStyle, tolerance: f64) -> BezPath {
     let mut ctx = StrokeCtx::default();
-    if style.dash_pattern.is_empty() {
+    if style.dash_pattern.is_empty() || !dashes_fit(path, &style.dash_pattern) {
         stroke_undashed(path.iter(), style, tolerance, &mut ctx);
     } else {
         let dashed = dash_iter(path.iter(), style.dash_offset, &style.dash_pattern);
         stroke_undashed(dashed, style, tolerance, &mut ctx);
     }
     ctx.output
+}
+
+/// The most times a dash pattern repeats along a path: past any that shows
+/// as dashes in a window, and far from the time and memory a pattern of a
+/// billionth of a pixel would take.
+const MOST_REPEATS: f64 = 100_000.0;
+
+/// Whether `dashes` repeat at most [`MOST_REPEATS`] times along `path`, of
+/// which the lines between its points, control points among them, give the
+/// longest it can be.
+fn dashes_fit(path: &BezPath, dashes: &[f64]) -> bool {
+    let (mut start, mut last) = (Point::ORIGIN, Point::ORIGIN);
+    let mut length = 0.0;
+    for element in path.iter() {
+        let mut to = |point: Point| {
+            length += libm::hypot(point.x - last.x, point.y - last.y);
+            last = point;
+        };
+        match element {
+            PathEl::MoveTo(point) => (start, last) = (point, point),
+            PathEl::LineTo(point) => to(point),
+            PathEl::QuadTo(control, point) => [control, point].into_iter().for_each(to),
+            PathEl::CurveTo(one, two, point) => [one, two, point].into_iter().for_each(to),
+            PathEl::ClosePath => to(start),
+        }
+    }
+    length <= MOST_REPEATS * dashes.iter().sum::<f64>()
 }
 
 /// Version of stroke expansion for styles with no dashes.

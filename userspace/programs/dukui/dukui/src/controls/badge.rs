@@ -44,9 +44,7 @@ const HEIGHT: f64 = 16.0;
 /// How much smaller a badge's count is set than a label.
 const COUNT_SIZE: f32 = 10.5;
 
-/// A count as a badge shows it, in the person's number format. The formats
-/// of PR 3b give `format::number`, which replaces Fluent's own formatting
-/// of the number here.
+/// A count as a badge shows it, in the person's number format.
 pub(crate) fn words(count: u32) -> Text {
     Text::message("dukui-badge-count").arg("count", count)
 }
@@ -135,6 +133,10 @@ pub(crate) struct BadgedKind {
 impl ElementKind for BadgedKind {
     fn name(&self) -> &'static str {
         "badge"
+    }
+
+    fn wraps(&self) -> bool {
+        true
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {

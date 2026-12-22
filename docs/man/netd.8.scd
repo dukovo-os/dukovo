@@ -154,6 +154,31 @@ holds its downloads back (*updates.toml*(5)). netd logs it when the
 first line changes, as *netd: net0 is metered: updates wait for another
 connection*.
 
+# THE NETWORK'S STATE
+
+netd tells every app whether the machine has a network, in
+_/system/live/network/state_ (ADR 1174). The file is one line:
+
+*online*
+	The link of the card with the default route, IPv4 or else IPv6, is
+	up. netd asks no server whether the internet answers.
+
+*local*
+	It is not, or no card has a default route, and a card whose link is
+	up has an address, other than the link-local IPv6 one it gives
+	itself. A tunnel's does not count.
+
+*offline*
+	Neither.
+
+The word *metered* follows *online* when the default connection is, as
+above. A new file takes the place of the old one each time the line
+changes, at most five seconds after a cable was pulled, so a program
+watches the folder and reads the file again. One should pass over words
+it does not know. A bridge or a VLAN counts as up while a card below it
+is. The folder holds nothing else, and every bundle sees it, whatever
+its permissions. netd takes the file away as it ends.
+
 netd keeps each lease in _/system/state/netd_, a file for each card
 named by its MAC address. netd started again goes on with the lease the
 card has, and its connections go on; after a reboot the card asks for
@@ -221,6 +246,9 @@ _/system/live/netd/leases_
 
 _/system/live/netd/metered_
 	Whether the connection is metered, for *updated*(8).
+
+_/system/live/network/state_
+	Whether the machine has a network, for every app.
 
 _/system/state/netd/ipv6-secret_
 	The machine's IPv6 secret, which its stable addresses are made from:

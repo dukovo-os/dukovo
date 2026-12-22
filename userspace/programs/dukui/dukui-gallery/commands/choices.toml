@@ -1,0 +1,53 @@
+format = 1
+prefix = "choices"
+
+[commands.check]
+description = "Ticks or clears the check box."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.switch]
+description = "Turns the switch on or off."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.pick]
+description = "Picks one size."
+args = [{ name = "value", type = "size" }]
+value = "value"
+
+[commands.segment]
+description = "Picks a size in the segmented control."
+args = [{ name = "value", type = "size" }]
+value = "value"
+
+[commands.drop]
+description = "Picks a size in the combo box."
+args = [{ name = "value", type = "size" }]
+value = "value"
+
+[commands.days]
+description = "Picks any of the days."
+args = [{ name = "value", type = "list", of = "day" }]
+value = "value"
+
+[commands.locked]
+description = "Shows an unavailable toggle."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.locked-size]
+description = "Shows an unavailable choice of one."
+args = [{ name = "value", type = "size" }]
+value = "value"
+
+[commands.locked-days]
+description = "Shows an unavailable choice of several."
+args = [{ name = "value", type = "list", of = "day" }]
+value = "value"
+
+[types.day]
+variants = ["saturday", "sunday"]
+
+[types.size]
+variants = ["small", "large"]

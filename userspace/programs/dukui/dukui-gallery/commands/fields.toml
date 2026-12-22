@@ -1,0 +1,74 @@
+format = 1
+prefix = "fields"
+
+[commands.name]
+description = "Sets the name."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.query]
+description = "Sets the words searched for."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.count]
+description = "Sets the number."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.copies]
+description = "Sets the number of copies."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.letter]
+description = "Sets the letter."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.day]
+description = "Picks a day."
+args = [{ name = "value", type = "date" }]
+value = "value"
+
+[commands.tags]
+description = "Sets the tags."
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[commands.fruit]
+description = "Sets the fruit."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.locked]
+description = "Shows an unavailable field."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.locked-number]
+description = "Shows an unavailable number."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.locked-day]
+description = "Shows an unavailable calendar."
+args = [{ name = "value", type = "date" }]
+value = "value"
+
+[commands.locked-tags]
+description = "Shows unavailable tags."
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[internal.password]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.notes]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.locked-notes]
+args = [{ name = "value", type = "native" }]
+value = "value"

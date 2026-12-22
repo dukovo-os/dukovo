@@ -5,13 +5,15 @@
 //! measured when the order changes a step at a time, and the order a
 //! `rebuild_later` makes taking the place of the list's rows by itself.
 
+use std::cell::Cell;
+
 use super::list;
 use crate::access::Role;
 use crate::element::{Element, IntoElement};
 use crate::layout::Vector;
 use crate::sorted::Sorted;
 use crate::testing::TestApp;
-use crate::{Attributes, Commands, Component, Cx, Text, text};
+use crate::{Attributes, Commands, Component, Cx, MarkKind, ScrollMark, Text, text};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Rank {
@@ -50,13 +52,24 @@ const NOTES: u32 = 1_000;
 /// numbers are three times as tall as the odd.
 struct Ranked {
     visible: Sorted<u32, u32>,
+    /// The notes the scroll bar marks.
+    marked: Vec<u32>,
+}
+
+thread_local! {
+    /// How many times the list asked for a note's key.
+    static KEYED: Cell<usize> = const { Cell::new(0) };
 }
 
 impl Ranked {
     fn new(count: u32) -> Ranked {
         let mut visible = Sorted::new();
         visible.rebuild(1..=count, |key| Some(*key));
-        Ranked { visible }
+        Ranked { visible, marked: Vec::new() }
+    }
+
+    fn marks(&self) -> Vec<ScrollMark<Rank>> {
+        self.marked.iter().map(|note| ScrollMark::at_key(*note, MarkKind::Match)).collect()
     }
 
     fn keys(&self) -> crate::Keys<u32> {
@@ -81,6 +94,11 @@ impl Component for Ranked {
                 row.into_element()
             }
         })
+        .key_by(|note: &u32| {
+            KEYED.set(KEYED.get() + 1);
+            *note
+        })
+        .marks(Ranked::marks)
         .accessible_name(Text::verbatim("Ranked"))
         .id("ranked")
     }
@@ -119,6 +137,22 @@ fn measure_every_row(app: &mut TestApp) {
 fn content_length(app: &mut TestApp) -> f64 {
     let layers = app.scroll_layers();
     f64::from(layers.first().expect("the list draws a scroll layer").length)
+}
+
+#[test]
+fn a_step_finds_the_marked_items_without_looking_at_every_item() {
+    let mut ranked = Ranked::new(NOTES);
+    // The last note is not among the items.
+    ranked.marked = vec![500, 900, 5_000];
+    let mut app = TestApp::showing(ranked);
+    app.resize(400, 300);
+    assert_eq!(app.scroll_layers()[0].marks.len(), 2);
+    KEYED.take();
+    app.run(Rank::MoveThreeLast);
+    app.settle();
+    let keyed = KEYED.take();
+    assert!(keyed < NOTES as usize / 2, "{keyed} keys asked for after a step of one note");
+    assert_eq!(app.scroll_layers()[0].marks.len(), 2);
 }
 
 #[test]

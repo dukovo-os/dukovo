@@ -19,7 +19,9 @@ use std::ops::{Range, RangeInclusive};
 use dukui_text::Laid;
 
 use crate::Text;
+use crate::command::{AnyCommand, control_label};
 use crate::layout::{Point, Rect, Size, Vector};
+use crate::window_tree::env::Env;
 
 /// What an element is to the screen reader (section 17.8). Tests name
 /// roles to find elements; a role of a later version breaks no app.
@@ -390,6 +392,13 @@ impl Node {
         self.name = Some(name.into());
     }
 
+    /// Names a control by the label of `command`, which it sends. A command
+    /// without a label leaves it to the view to name the control, and a
+    /// control nobody names fails the accessibility check.
+    pub(crate) fn name_by_command(&mut self, command: &dyn AnyCommand) {
+        self.name = control_label(command);
+    }
+
     /// The element's name.
     #[must_use]
     pub fn name(&self) -> Option<&Text> {
@@ -593,6 +602,15 @@ impl Node {
         &self.parts
     }
 
+    /// The words it is known by, in the person's language: its name, or
+    /// the names of its parts where it is a group read as one.
+    pub(crate) fn words(&self, env: &Env) -> Option<String> {
+        if let Some(name) = &self.name {
+            return Some(env.text(name));
+        }
+        (!self.parts.is_empty()).then(|| joined(&self.parts, env))
+    }
+
     /// Marks it as a list's row, which, read as one, is named by its first
     /// text, or the list's `.row_name`, and described by the rest of what
     /// it shows (section 13.1).
@@ -686,6 +704,13 @@ impl Node {
     pub(crate) fn value_parts(&self) -> &[Text] {
         &self.value_parts
     }
+}
+
+/// `parts` as one text for the reader, without those that say nothing, as
+/// the empty preview of an empty note does.
+pub(crate) fn joined(parts: &[Text], env: &Env) -> String {
+    let parts = parts.iter().map(|part| env.text(part));
+    parts.filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]

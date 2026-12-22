@@ -310,9 +310,23 @@ impl Suggesting {
         if !self.items_differ(&items) {
             return None;
         }
+        // The light stays on the suggestion the reader was told, wherever
+        // it went, so that Enter picks no other.
+        let light = self.light.and_then(|at| {
+            let lit = self.items.get(at)?;
+            let same = |new: &Offered| {
+                new.text == lit.text && same_command(new.act.as_ref(), lit.act.as_ref())
+            };
+            items
+                .get(at)
+                .filter(|new| same(new))
+                .map(|_| at)
+                .or_else(|| items.iter().position(same))
+        });
         self.items = items;
-        self.light = self.light.filter(|at| *at < self.items.len());
         self.top = self.top.min(self.items.len().saturating_sub(ROWS));
+        self.light = None;
+        self.light_at(light);
         self.version += 1;
         (self.showing() && !showed).then_some(self.items.len())
     }
@@ -430,6 +444,7 @@ impl Suggesting {
                 icon: offered.icon.clone(),
                 lit: self.light == Some(at),
                 held: false,
+                place: Some((at + 1, self.items.len())),
             })
             .collect();
         let how_many = Text::message("dukui-suggestions-count").arg("count", self.items.len());

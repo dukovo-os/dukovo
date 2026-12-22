@@ -1,0 +1,26 @@
+format = 1
+prefix = "lists"
+
+[internal.listed]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.gridded]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.rowed]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.treed]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.opened]
+args = [{ name = "value", type = "keys", of = "u32" }]
+value = "value"
+
+[internal.sort]
+args = [{ name = "value", type = "native" }]
+value = "value"

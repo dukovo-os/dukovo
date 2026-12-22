@@ -16,8 +16,8 @@ use crate::clipboard::ClipboardData;
 use crate::layout::Vector;
 use crate::testing::{TestApp, budget};
 use crate::{
-    Attributes, Commands, Component, Cx, Edit, Element, IntoElement, SetsValue, Text, TextDocument,
-    col, text_editor,
+    Attributes, Commands, Component, Cx, Edit, EditKind, Element, IntoElement, SetsValue, Text,
+    TextDocument, col, text_editor,
 };
 
 use super::node;
@@ -94,6 +94,15 @@ impl Component for Notes {
         match command {
             // The notes take no `#`: an edit that types one is refused.
             Note::Edit(edit) if edit.ranges().iter().any(|(_, text)| text.contains('#')) => {}
+            // As a field of codes does, the app writes "new" in capitals.
+            Note::Edit(edit) if edit.ranges().iter().any(|(_, text)| text.starts_with("new")) => {
+                let ranges = edit.ranges().iter();
+                let shouted = ranges.map(|(range, text)| (range.clone(), text.to_uppercase()));
+                let shouted = Edit::new(shouted.collect(), EditKind::Replace, false);
+                if let Ok(inverse) = self.notes.apply(shouted) {
+                    cx.undo(Note::Edit(inverse));
+                }
+            }
             Note::Edit(edit) => {
                 if let Ok(inverse) = self.notes.apply(edit) {
                     cx.undo(Note::Edit(inverse));
@@ -144,6 +153,27 @@ fn typing_shows_the_text_and_the_app_applies_each_edit() {
 }
 
 #[test]
+fn an_edit_the_app_changes_lays_the_text_out_as_the_app_has_it() {
+    let before = (0..200).map(|at| format!("line {at:03}\n")).collect::<Vec<_>>().concat();
+    let mut app = notes(&before);
+    app.click(Role::TextField, "Notes");
+    app.press("Ctrl+Home");
+    app.press("Down");
+    // As long as a line, so that paragraphs left where the pasted text
+    // would have pushed them twice fall on other lines.
+    app.set_clipboard(&ClipboardData::text("new line\n"));
+    app.press("Ctrl+V");
+    app.settle();
+    let after = text(&mut app, "Notes");
+    assert!(after.starts_with("line 000\nNEW LINE\nline 001"), "{after:?}");
+    let shown = node(&mut app, Role::TextField, "Notes").lines;
+    drop(app);
+    let mut fresh = notes(&after);
+    let afresh = node(&mut fresh, Role::TextField, "Notes").lines;
+    assert_eq!(shown, afresh);
+}
+
+#[test]
 fn enter_breaks_the_line() {
     let mut app = notes("");
     app.click(Role::TextField, "Notes");
@@ -172,6 +202,23 @@ fn typing_is_undone_in_steps_that_a_click_elsewhere_ends() {
     app.press("Ctrl+z");
     assert_eq!(text(&mut app, "Notes"), "");
     assert_eq!(app.redo_label(), "Redo Typing");
+}
+
+#[test]
+fn undoing_a_long_run_of_typing_puts_the_caret_where_it_began_and_a_redo_where_it_ended() {
+    let mut app = notes("Notes: ");
+    app.click(Role::TextField, "Notes");
+    app.press("Ctrl+End");
+    app.type_text(&"typing ".repeat(100));
+    app.press("Home");
+    app.press("Ctrl+z");
+    assert_eq!(text(&mut app, "Notes"), "Notes: ");
+    assert_eq!((caret(&mut app, "Notes"), selection(&mut app, "Notes")), (Some([0, 7]), None));
+    app.press("Ctrl+Shift+z");
+    assert_eq!(text(&mut app, "Notes").len(), 707);
+    let rows = node(&mut app, Role::TextField, "Notes").lines;
+    let end = [rows.len() as u32 - 1, rows.last().map_or(0, String::len) as u32];
+    assert_eq!(caret(&mut app, "Notes"), Some(end));
 }
 
 #[test]

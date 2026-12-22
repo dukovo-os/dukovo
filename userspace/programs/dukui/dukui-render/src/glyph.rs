@@ -620,6 +620,26 @@ impl GlyphCache {
         coverage
     }
 
+    /// The bytes of the glyphs' coverage.
+    pub(crate) fn bytes(&self) -> usize {
+        let held = |shard: &Shard| shard.state.lock().unwrap_or_else(PoisonError::into_inner).bytes;
+        self.shards.iter().map(held).sum()
+    }
+
+    /// Drops every glyph's coverage and what rasterizing keeps for the
+    /// next one, as when memory is low.
+    pub(crate) fn trim(&self) {
+        for shard in &self.shards {
+            let mut state = shard.state.lock().unwrap_or_else(PoisonError::into_inner);
+            // A glyph another thread rasterizes now is waited for.
+            state.entries.retain(|_, entry| matches!(entry, Entry::Pending));
+            state.entries.shrink_to_fit();
+            state.bytes = 0;
+        }
+        self.hinting.lock().unwrap_or_else(PoisonError::into_inner).instances.clear();
+        self.contexts.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     /// The shard that keeps `key`.
     fn shard(&self, key: &Key) -> &Shard {
         let mut hasher = DefaultHasher::new();

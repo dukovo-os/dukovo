@@ -18,9 +18,9 @@ use std::fmt;
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::task::{Context, Poll, Waker};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
@@ -33,6 +33,7 @@ use crate::app::Folders;
 use crate::chain::{Chain, Refusal, WorkOf};
 use crate::command::AnyCommand;
 use crate::ids::Address;
+use crate::inspector::network::Sends;
 use crate::pool::{self, Job, Role};
 use crate::stored::store::FileId;
 
@@ -44,6 +45,10 @@ impl TaskId {
     pub(crate) fn new() -> TaskId {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         TaskId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub(crate) fn number(self) -> u64 {
+        self.0
     }
 }
 
@@ -83,6 +88,8 @@ pub(crate) struct Inbox {
     arrived: Condvar,
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
     folders: OnceLock<Folders>,
+    /// What the inspector shows of the app's sends.
+    pub(crate) sends: Sends,
 }
 
 impl Inbox {
@@ -117,6 +124,12 @@ impl Inbox {
         std::mem::take(&mut *self.lock())
     }
 
+    /// Whether something came back that nothing has taken.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn has_events(&self) -> bool {
+        !self.lock().is_empty()
+    }
+
     /// Waits until something comes back, or until `deadline`; returns
     /// whether something did.
     pub(crate) fn wait_until(&self, deadline: Instant) -> bool {
@@ -149,12 +162,50 @@ pub(crate) struct TaskShared {
     work: WorkOf,
     inbox: Arc<Inbox>,
     canceled: AtomicBool,
+    /// What its future or stream does: [`AT_WORK`], [`WOKEN`] or [`IDLE`].
+    activity: AtomicU8,
     waker: Mutex<Option<Waker>>,
     report: Mutex<Option<Report>>,
-    /// What the newest report with words said the task is doing.
-    said: Mutex<Option<Text>>,
+    /// The part done by the newest report, and what the newest with words
+    /// said the task is doing.
+    said: Mutex<Report>,
     /// A report waits for the UI thread to take it.
     reported: AtomicBool,
+    /// The stream's items the UI thread has not taken yet.
+    untaken: AtomicUsize,
+}
+
+/// A task's future or stream is polled, or is to be for the first time.
+const AT_WORK: u8 = 0;
+/// It was woken, and is polled again soon.
+const WOKEN: u8 = 1;
+/// Its last poll found nothing to go on with, and nothing woke it since.
+const IDLE: u8 = 2;
+
+/// How many items of a stream wait for the UI thread before the stream
+/// itself waits: a stream that gives more than the app's `run` takes is
+/// read no faster than that, so a peer that sends too fast is held back by
+/// its connection, and the window still draws between two lots.
+pub(crate) const MOST_UNTAKEN: usize = 64;
+
+/// How many items of a stream that is always ready are sent, where the UI
+/// thread keeps up with them, before the other tasks of its thread get
+/// their turn.
+const ITEMS_A_TURN: usize = 256;
+
+/// Wakes a task's future or stream, and notes that it did.
+struct Rouse {
+    task: Weak<TaskShared>,
+    waker: Waker,
+}
+
+impl Wake for Rouse {
+    fn wake(self: Arc<Self>) {
+        if let Some(task) = self.task.upgrade() {
+            task.activity.store(WOKEN, Ordering::Release);
+        }
+        self.waker.wake_by_ref();
+    }
 }
 
 impl TaskShared {
@@ -172,15 +223,22 @@ impl TaskShared {
             work,
             inbox,
             canceled: AtomicBool::new(false),
+            activity: AtomicU8::new(AT_WORK),
             waker: Mutex::new(None),
             report: Mutex::new(None),
-            said: Mutex::new(None),
+            said: Mutex::new(Report::new(None, None)),
             reported: AtomicBool::new(false),
+            untaken: AtomicUsize::new(0),
         })
     }
 
     pub(crate) fn is_canceled(&self) -> bool {
         self.canceled.load(Ordering::Acquire)
+    }
+
+    /// Whether it waits for something that has not come.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.activity.load(Ordering::Acquire) == IDLE
     }
 
     /// Cancels the task: a closure sees it through `is_canceled`, and a
@@ -195,12 +253,19 @@ impl TaskShared {
 
     /// What the task last said it is doing, if it said.
     pub(crate) fn said(&self) -> Option<Text> {
-        self.said.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.said.lock().unwrap_or_else(PoisonError::into_inner).text().cloned()
+    }
+
+    /// The part done that the task last told, if it told one.
+    pub(crate) fn fraction(&self) -> Option<f64> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner).fraction()
     }
 
     pub(crate) fn report(&self, report: Report) {
-        if let Some(text) = report.text() {
-            *self.said.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.clone());
+        {
+            let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+            let text = report.text().cloned().or_else(|| said.text().cloned());
+            *said = Report::new(report.fraction(), text);
         }
         *self.report.lock().unwrap_or_else(PoisonError::into_inner) = Some(report);
         if !self.reported.swap(true, Ordering::AcqRel) {
@@ -212,6 +277,17 @@ impl TaskShared {
     pub(crate) fn take_report(&self) -> Option<Report> {
         self.reported.store(false, Ordering::Release);
         self.report.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// The UI thread took an item, which lets a stream that waited for room
+    /// go on.
+    pub(crate) fn item_taken(&self) {
+        if self.untaken.fetch_sub(1, Ordering::AcqRel) == MOST_UNTAKEN {
+            let waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
     }
 
     fn finish(&self, output: Box<dyn Any + Send>) {
@@ -263,7 +339,7 @@ impl TaskShared {
         self: Arc<Self>,
         future: Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>,
     ) -> impl Future<Output = ()> + Send + 'static {
-        Watched { work: Some(Polled::Future(future)), task: self }
+        Watched { work: Some(Polled::Future(future)), task: self, waker: None }
     }
 
     /// A future for the async runtime that sends each item of `stream`.
@@ -271,7 +347,7 @@ impl TaskShared {
         self: Arc<Self>,
         stream: Pin<Box<dyn Stream<Item = Box<dyn Any + Send>> + Send>>,
     ) -> impl Future<Output = ()> + Send + 'static {
-        Watched { work: Some(Polled::Stream(stream)), task: self }
+        Watched { work: Some(Polled::Stream(stream)), task: self, waker: None }
     }
 }
 
@@ -313,6 +389,23 @@ enum Polled {
 struct Watched {
     work: Option<Polled>,
     task: Arc<TaskShared>,
+    /// The async runtime's waker, and the [`Rouse`] made of it.
+    waker: Option<(Waker, Waker)>,
+}
+
+impl Watched {
+    /// The waker the work is polled with, for the runtime's `waker`.
+    fn rouse(&mut self, waker: &Waker) -> Waker {
+        if let Some((of, rouse)) = &self.waker
+            && of.will_wake(waker)
+        {
+            return rouse.clone();
+        }
+        let rouse = Rouse { task: Arc::downgrade(&self.task), waker: waker.clone() };
+        let rouse = Waker::from(Arc::new(rouse));
+        self.waker = Some((waker.clone(), rouse.clone()));
+        rouse
+    }
 }
 
 impl Future for Watched {
@@ -320,6 +413,8 @@ impl Future for Watched {
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
+        let rouse = this.rouse(context.waker());
+        let context = &mut Context::from_waker(&rouse);
         // The waker is stored before the cancel is read, so a cancel
         // either is seen now or wakes the task to see it.
         {
@@ -337,13 +432,23 @@ impl Future for Watched {
         }
         let Some(work) = this.work.as_mut() else { return Poll::Ready(()) };
         let task = Arc::clone(&this.task);
+        task.activity.store(AT_WORK, Ordering::Release);
         let polled = pool::with_role(Role::Async, task.priority, || {
             task.within(|| {
                 panic::catch_unwind(AssertUnwindSafe(|| poll_work(work, &task, context)))
             })
         });
         match polled {
-            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Pending) => {
+                // Not if it was woken as it was polled.
+                let _ = task.activity.compare_exchange(
+                    AT_WORK,
+                    IDLE,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                Poll::Pending
+            }
             Ok(Poll::Ready(output)) => {
                 this.work = None;
                 match output {
@@ -364,7 +469,7 @@ impl Future for Watched {
 }
 
 /// Polls a future to its output, or a stream to its end, sending its
-/// items as they come.
+/// items as they come, while the UI thread keeps up with them.
 fn poll_work(
     work: &mut Polled,
     task: &TaskShared,
@@ -372,18 +477,30 @@ fn poll_work(
 ) -> Poll<Option<Box<dyn Any + Send>>> {
     match work {
         Polled::Future(future) => future.as_mut().poll(context).map(Some),
-        Polled::Stream(stream) => loop {
-            if task.is_canceled() {
-                // Woken again by the cancel, the task ends at its next poll.
-                context.waker().wake_by_ref();
-                return Poll::Pending;
+        Polled::Stream(stream) => {
+            for _ in 0..ITEMS_A_TURN {
+                if task.is_canceled() {
+                    break;
+                }
+                // The waker was stored before this poll, so an item taken
+                // from now on wakes it.
+                if task.untaken.load(Ordering::Acquire) >= MOST_UNTAKEN {
+                    return Poll::Pending;
+                }
+                match stream.as_mut().poll_next(context) {
+                    Poll::Ready(Some(item)) => {
+                        task.untaken.fetch_add(1, Ordering::AcqRel);
+                        task.inbox.push(Event::Item { task: task.id, item });
+                    }
+                    Poll::Ready(None) => return Poll::Ready(None),
+                    Poll::Pending => return Poll::Pending,
+                }
             }
-            match stream.as_mut().poll_next(context) {
-                Poll::Ready(Some(item)) => task.inbox.push(Event::Item { task: task.id, item }),
-                Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Pending => return Poll::Pending,
-            }
-        },
+            // Its turn is over, or it was canceled and ends at its next
+            // poll.
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
     }
 }
 
@@ -399,5 +516,64 @@ where
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.0.as_mut().poll_next(context).map(|item| item.map(|item| Box::new(item) as _))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chain::WorkOf;
+
+    /// Counts how often it is woken.
+    #[derive(Default)]
+    struct Woken(AtomicUsize);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A hundred items, each there as it is asked for.
+    struct Hundred(u32);
+
+    impl Stream for Hundred {
+        type Item = u32;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<u32>> {
+            self.0 += 1;
+            Poll::Ready((self.0 <= 100).then_some(self.0))
+        }
+    }
+
+    #[test]
+    fn a_stream_is_read_no_faster_than_the_ui_thread_takes_its_items() {
+        let inbox = Arc::new(Inbox::default());
+        let chain = Arc::new(Chain::of_app("test"));
+        let task = TaskShared::new(
+            TaskId::new(),
+            Priority::Utility,
+            chain,
+            WorkOf::start(),
+            Arc::clone(&inbox),
+        );
+        let items = Box::pin(Items(Box::pin(Hundred(0))));
+        let mut running = Box::pin(Arc::clone(&task).streamed(items));
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut context = Context::from_waker(&waker);
+        assert!(running.as_mut().poll(&mut context).is_pending());
+        assert!(running.as_mut().poll(&mut context).is_pending(), "it waits for room");
+        assert!(task.is_idle());
+        let taken = inbox.take().len();
+        assert_eq!(taken, MOST_UNTAKEN);
+        assert_eq!(woken.0.load(Ordering::Relaxed), 0);
+        for _ in 0..taken {
+            task.item_taken();
+        }
+        assert_eq!(woken.0.load(Ordering::Relaxed), 1, "woken by the first item taken");
+        assert!(!task.is_idle(), "it has more to give");
+        assert!(running.as_mut().poll(&mut context).is_ready());
+        assert_eq!(inbox.take().len(), 100 - MOST_UNTAKEN + 1, "the rest, and its end");
     }
 }

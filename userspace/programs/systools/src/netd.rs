@@ -98,6 +98,12 @@ const DNS_MAX: usize = 3;
 /// the card that carries the default route, then a line for each card.
 const METERED: &str = "/system/live/netd/metered";
 
+/// The state of the machine's network for every app (ADR 1174): one line,
+/// `offline`, `local` or `online`, then `metered` while the connection
+/// that carries the default route is. Its folder is one of its own, which
+/// every bundle sees, and it says nothing of which network it is.
+const STATE: &str = "/system/live/network/state";
+
 /// What `netd leases` reads: each serving card's leases, a line each.
 const SERVER_LISTING: &str = "/system/live/netd/leases";
 
@@ -1031,6 +1037,10 @@ struct Netd {
     listing: Listing,
     /// The text of the metered file as it was written last.
     metered: Option<String>,
+    /// The network's state for the apps as it was written last.
+    state: Option<String>,
+    /// Whether the last write of it failed, which is said once.
+    state_failed: bool,
 }
 
 /// The section of `settings` that sets up the card named `name`, with the
@@ -1400,6 +1410,7 @@ impl Netd {
             self.cards.iter().map(|card| (card.name.as_str(), self.is_metered(card))).collect();
         let default = default_route_card(interfaces);
         let text = metered_text(&cards, default);
+        self.update_state(interfaces, text.starts_with("yes"));
         if self.metered.as_deref() == Some(&text) {
             return;
         }
@@ -1417,6 +1428,26 @@ impl Netd {
             eprintln!("netd: cannot write {METERED}: {}", util::strip_os_error(&err));
         }
         self.metered = Some(text);
+    }
+
+    /// Writes the network's state for the apps again if it changed. The
+    /// file is replaced whole, so an app that reads it as it changes reads
+    /// one state or the other.
+    fn update_state(&mut self, interfaces: &[Interface], metered: bool) {
+        let text = state_text(interfaces, metered);
+        if self.state.as_deref() == Some(&text) {
+            return;
+        }
+        match write_synced(STATE, &text, 0o644) {
+            Ok(()) => (self.state, self.state_failed) = (Some(text), false),
+            // The next look tries again, and says nothing more of it.
+            Err(err) => {
+                if !std::mem::replace(&mut self.state_failed, true) {
+                    eprintln!("netd: cannot write {STATE}: {}", util::strip_os_error(&err));
+                }
+                self.state = None;
+            }
+        }
     }
 
     /// [`Netd::update_metered`] with the interfaces as they are now.
@@ -1780,6 +1811,9 @@ impl Netd {
     fn run(&mut self) -> io::Result<()> {
         loop {
             if STOP.is_set() {
+                // Nobody would keep it true: without it, an app counts the
+                // machine as online.
+                let _ = fs::remove_file(STATE);
                 return Ok(());
             }
             if RELOAD.take() {
@@ -2011,12 +2045,34 @@ fn timed_settings() -> String {
 }
 
 /// The card that carries the default route, by its interface's routes:
-/// the first with an IPv4 default route, else the first with an IPv6 one.
-fn default_route_card(interfaces: &[Interface]) -> Option<&str> {
+/// the first with an IPv4 default route, else the first with an IPv6 one,
+/// as the kernel picks them, whether its link is up or not.
+fn default_route(interfaces: &[Interface]) -> Option<&Interface> {
     let by = |has: fn(&Interface) -> bool| interfaces.iter().find(|interface| has(interface));
-    let carrying = by(|interface| interface.router.is_some())
-        .or_else(|| by(|interface| interface.ipv6.router().is_some()));
-    carrying.map(|interface| interface.name.as_str())
+    by(|interface| interface.router.is_some())
+        .or_else(|| by(|interface| interface.ipv6.router().is_some()))
+}
+
+/// The name of the card [`default_route`] finds.
+fn default_route_card(interfaces: &[Interface]) -> Option<&str> {
+    default_route(interfaces).map(|interface| interface.name.as_str())
+}
+
+/// Whether what `interface`, one of `interfaces`, sends leaves the machine:
+/// its link is up, and so is one below it where it has no wire of its own.
+fn carries(interface: &Interface, interfaces: &[Interface]) -> bool {
+    let named = |name: &String| interfaces.iter().find(|other| other.name == *name);
+    let below = |name: &String| named(name).is_some_and(|other| carries(other, interfaces));
+    interface.carrier
+        && match &interface.kind {
+            ip::Kind::Card => !interface.loopback,
+            ip::Kind::Loopback => false,
+            ip::Kind::Bridge { ports } => ports.iter().any(below),
+            ip::Kind::Vlan { parent, .. } => below(parent),
+            ip::Kind::Tunnel => interfaces
+                .iter()
+                .any(|other| other.kind != ip::Kind::Tunnel && carries(other, interfaces)),
+        }
 }
 
 /// The text of the metered file for `cards`, each with whether it is
@@ -2030,6 +2086,31 @@ fn metered_text(cards: &[(&str, bool)], default: Option<&str>) -> String {
         text += &format!("{name} {}\n", word(*metered));
     }
     text
+}
+
+/// What the state file says of `interfaces`, whose default connection is
+/// `metered` or not. A machine is online when the card its default route is
+/// on carries what it sends, and has a local network with an address on
+/// any card that does: one every link gives itself (fe80::/10) says nothing
+/// is at its other end, and one in a tunnel says nothing of what is around
+/// the machine.
+fn state_text(interfaces: &[Interface], metered: bool) -> String {
+    let online = default_route(interfaces).is_some_and(|card| carries(card, interfaces));
+    let mut wired = interfaces
+        .iter()
+        .filter(|interface| interface.kind != ip::Kind::Tunnel && carries(interface, interfaces));
+    let addressed = |interface: &Interface| {
+        !interface.addresses.is_empty()
+            || interface.ipv6.addresses.iter().any(|address| !ip::link_local(address.cidr.ip))
+    };
+    let state = if online {
+        "online"
+    } else if wired.any(addressed) {
+        "local"
+    } else {
+        "offline"
+    };
+    if metered && state == "online" { format!("{state} metered\n") } else { format!("{state}\n") }
 }
 
 /// The table `netd leases` shows for the lines of [`SERVER_LISTING`] at
@@ -2144,6 +2225,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         held_before: Vec::new(),
         listing: Listing::default(),
         metered: None,
+        state: None,
+        state_failed: false,
     };
     netd.read_settings();
     netd.run().map_err(|e| util::failed(&"netd", e))?;
@@ -2597,6 +2680,8 @@ mod tests {
             held_before: Vec::new(),
             listing: Listing::default(),
             metered: None,
+            state: None,
+            state_failed: false,
         }
     }
 
@@ -2694,6 +2779,71 @@ mod tests {
         assert_eq!(default_route_card(&cards), Some("net1"));
         let cards = [routed("net0", None, None), routed("net1", None, v6)];
         assert_eq!(default_route_card(&cards), Some("net1"));
+    }
+
+    #[test]
+    fn the_apps_are_told_whether_the_network_leads_out_and_whether_it_costs() {
+        let router = Some(Ipv4Addr::new(192, 168, 1, 1));
+        let router6 = Some("fe80::1".parse().unwrap());
+        let address = Cidr::parse("192.168.1.7/24").unwrap();
+        let address6 = |ip: &str| ip::Address6 {
+            cidr: Cidr6 { ip: ip.parse().unwrap(), prefix: 64 },
+            origin: ip::Origin::Stable,
+            preferred: None,
+            valid: None,
+            tentative: false,
+        };
+        let bare = routed("net0", None, None);
+        let fourth = Interface { addresses: vec![address], ..bare.clone() };
+        let with6 = |ip: &str| {
+            let ipv6 = ip::Ipv6 { addresses: vec![address6(ip)], ..ip::Ipv6::default() };
+            Interface { ipv6, ..bare.clone() }
+        };
+        let unplugged = Interface { carrier: false, ..routed("net0", router, None) };
+        let loopback = Interface { loopback: true, ..fourth.clone() };
+        let other = Interface { carrier: false, ..routed("net1", router, None) };
+        let of = |kind: ip::Kind, router: Option<Ipv4Addr>| Interface {
+            name: "net9".to_string(),
+            kind,
+            router,
+            ..fourth.clone()
+        };
+        let bridge = |router| of(ip::Kind::Bridge { ports: vec!["net0".to_string()] }, router);
+        let vlan = |router| of(ip::Kind::Vlan { id: 7, parent: "net0".to_string() }, router);
+        let tunnel = |router| of(ip::Kind::Tunnel, router);
+        for (interfaces, metered, says) in [
+            (vec![], false, "offline\n"),
+            (vec![bare.clone()], false, "offline\n"),
+            (vec![loopback], false, "offline\n"),
+            (vec![with6("fe80::7")], false, "offline\n"),
+            (vec![fourth.clone()], false, "local\n"),
+            (vec![with6("fd00::7")], false, "local\n"),
+            (vec![routed("net0", router, None)], false, "online\n"),
+            (vec![routed("net0", None, router6)], false, "online\n"),
+            (vec![routed("net0", router, None)], true, "online metered\n"),
+            // Its cable is out: what it was given leads nowhere.
+            (vec![unplugged.clone()], true, "offline\n"),
+            (vec![unplugged.clone(), fourth.clone()], true, "local\n"),
+            // The kernel sends by the first card with a router, whose cable
+            // is out, and `metered` is of that one too.
+            (vec![unplugged.clone(), routed("net1", router, None)], false, "offline\n"),
+            (vec![routed("net0", router, None), other.clone()], false, "online\n"),
+            // A bridge and a VLAN say they are up without a cable.
+            (vec![unplugged.clone(), bridge(router)], false, "offline\n"),
+            (vec![bare.clone(), bridge(router)], false, "online\n"),
+            (vec![unplugged.clone(), vlan(router)], false, "offline\n"),
+            (vec![bare.clone(), vlan(router)], false, "online\n"),
+            // So does a tunnel, which is no network around the machine.
+            (vec![Interface { carrier: false, ..bare.clone() }, tunnel(None)], false, "offline\n"),
+            (
+                vec![Interface { carrier: false, ..bare.clone() }, tunnel(router)],
+                false,
+                "offline\n",
+            ),
+            (vec![fourth.clone(), tunnel(router)], false, "online\n"),
+        ] {
+            assert_eq!(state_text(&interfaces, metered), says, "{interfaces:?}");
+        }
     }
 
     #[test]

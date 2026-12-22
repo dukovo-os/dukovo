@@ -51,9 +51,11 @@ use crate::drag::{
 };
 use crate::element::{Act, Element, Node};
 use crate::ids::{Address, InstanceId};
+use crate::inspector::record::Via;
 use crate::layout::{Point, Size};
 use crate::pool::{self, BlockingKind};
 use crate::widget::Event;
+use crate::window_tree::NodeRef;
 use crate::{Origin, Priority, Text, log};
 
 use super::dock::Held;
@@ -85,21 +87,18 @@ enum State {
     Dragging(Box<Session>),
 }
 
-/// A press that may become a drag. It names its elements by their
-/// widgets' serials: the press's own commands, such as a list's change of
+/// A press that may become a drag. Its elements are followed from view to
+/// view: the press's own commands, such as a list's change of
 /// selection, rebuild the view before the pointer has moved far enough,
 /// and may move them.
 struct Press {
     /// Where the press was, in the window.
     at: Point,
-    /// The serial of the element with `.drag`.
-    source: u64,
-    /// Where the press was from the corner of the source's content, where
-    /// a list finds the rows dragged when the drag starts.
-    local: Point,
-    /// The serial of the row or cell of a collection the press was on,
-    /// which the preview shows.
-    part: Option<u64>,
+    /// The element with `.drag`.
+    source: NodeRef,
+    /// The row or cell of a collection the press was on, which is dragged
+    /// and which the preview shows.
+    part: Option<NodeRef>,
     /// Where the press was from the corner of what the preview shows.
     grab: Point,
 }
@@ -162,7 +161,7 @@ pub(crate) struct AppDrag {
 
 /// The element a drag rests on, and the place in it that opens, if one
 /// does.
-type RestOn = (Vec<usize>, Option<Rect>);
+type RestOn = (NodeRef, Option<Rect>);
 
 /// What a drag rests on that springs open, and since when.
 struct Rest {
@@ -281,7 +280,6 @@ fn spring_nanos() -> u64 {
 
 /// Adds the path of each element with `.drag` in `node`, at `path`, and
 /// in what it holds, to `into`.
-#[cfg(feature = "testing")]
 fn drag_sources(node: &Node, path: &mut Vec<usize>, into: &mut Vec<Vec<usize>>) {
     if node.modifiers.drag.as_ref().is_some_and(|dragging| dragging.source.is_some()) {
         into.push(path.clone());
@@ -317,7 +315,6 @@ impl WindowHost {
     /// Move To command is reached by keyboard, in the view, a menu or a
     /// shortcut: every drag has such a twin (section 16.4), which the
     /// accessibility check asks for.
-    #[cfg(feature = "testing")]
     pub(crate) fn drags_without_twin<P: Platform>(&mut self, app: &mut Common<P>) -> Vec<String> {
         use super::keys::Reached;
         use crate::{Commands, Standard};
@@ -337,7 +334,8 @@ impl WindowHost {
             })
         });
         let named = |host: &mut Self, path: Vec<usize>| {
-            host.target_name(&path)
+            host.tree
+                .name_at(&path)
                 .map_or_else(|| format!("the element at {path:?}"), |name| format!("{name:?}"))
         };
         sources.into_iter().map(|path| named(self, path)).collect()
@@ -363,8 +361,8 @@ impl WindowHost {
         if taken_by.is_some_and(|taken| taken.len() > source.len()) {
             return;
         }
-        let (Some(serial), Some(local)) =
-            (self.tree.serial_at(source), self.tree.local_point(source, at))
+        let (Some(noted), Some(local)) =
+            (self.tree.node_ref(source), self.tree.local_point(source, at))
         else {
             return;
         };
@@ -372,8 +370,8 @@ impl WindowHost {
         let shown = part.as_deref().unwrap_or(source);
         let corner = self.tree.window_place(shown).map_or(at, |place| place.origin);
         let grab = Point::new(at.x - corner.x, at.y - corner.y);
-        let part = part.and_then(|part| self.tree.serial_at(&part));
-        self.drag.state = State::Pressed(Press { at, source: serial, local, part, grab });
+        let part = part.and_then(|part| self.tree.node_ref(&part));
+        self.drag.state = State::Pressed(Press { at, source: noted, part, grab });
     }
 
     /// Takes the pointer's `event`, at `at` in the window's logical
@@ -511,12 +509,20 @@ impl WindowHost {
     ) -> bool {
         let State::Pressed(press) = mem::take(&mut self.drag.state) else { return false };
         let Some(view) = self.view.clone() else { return false };
-        let Some(source) = self.tree.path_of_serial(press.source) else { return false };
+        let Some(source) = self.tree.find(&press.source) else { return false };
+        // A row that has left the list since the press is not dragged, and
+        // no other is in its place.
+        let part = press.part.as_ref().map(|part| self.tree.find(part));
+        if matches!(part, Some(None)) {
+            return false;
+        }
+        let part = part.flatten();
         let Some(method) = dragging_at(&view, &source).and_then(|dragging| dragging.source.clone())
         else {
             return false;
         };
-        let keys = self.tree.drag_keys(&source, press.local);
+        let below = part.as_deref().and_then(|part| part.strip_prefix(&source[..]));
+        let keys = below.and_then(|below| self.tree.drag_keys(&source, below));
         let owner = owner_at(&view, self.root, &source);
         let built = app
             .runtime
@@ -536,12 +542,11 @@ impl WindowHost {
             }
         };
         if let Some((chain, cancel)) = self.pointer.give_up_press(widget_event) {
-            let sent = self.tree.deliver(&chain, &cancel).sent;
+            let sent = self.tree.deliver(&self.tree.find_all(&chain), &cancel).sent;
             self.send(app, &sent);
         }
         let count = data.how_many();
         let kinds = data.kinds();
-        let part = press.part.and_then(|part| self.tree.path_of_serial(part));
         let (preview, grab) =
             self.show_preview(app, &view, (&source, part.as_deref()), count, (at, press.grab));
         self.drag.state = State::Dragging(Box::new(Session {
@@ -634,8 +639,8 @@ impl WindowHost {
             let found = self.tree.drop_place(&path, point);
             let (place, highlight, spring, on) = match &found {
                 Some(found) => {
-                    let on = found.between.as_ref().and(self.tree.drag_part(&path, point));
-                    (found.place.clone(), in_window(found.highlight), found.spring, on)
+                    let highlight = in_window(found.highlight);
+                    (found.place.clone(), highlight, found.spring, found.onto.clone())
                 }
                 None => (PlaceAny::default(), self.tree.window_place(&path), false, None),
             };
@@ -713,12 +718,12 @@ impl WindowHost {
     fn rest_on(&self, view: &Rc<Node>, at: Point, over: Option<&Over>) -> Option<(RestOn, Point)> {
         if let Some(over) = over.filter(|over| over.spring) {
             let place = over.highlight.unwrap_or_default();
-            return Some(((over.path.clone(), Some(place)), over.point));
+            return Some(((self.tree.node_ref(&over.path)?, Some(place)), over.point));
         }
         self.hit_at(at).into_iter().find_map(|path| {
             dragging_at(view, &path)?.spring.as_ref()?;
             let point = self.tree.local_point(&path, at)?;
-            Some(((path, None), point))
+            Some(((self.tree.node_ref(&path)?, None), point))
         })
     }
 
@@ -731,8 +736,8 @@ impl WindowHost {
             return;
         }
         rest.sprung = true;
-        let ((path, place), point) = (rest.on.clone(), rest.point);
-        let Some(view) = self.view.clone() else { return };
+        let ((on, place), point) = (rest.on.clone(), rest.point);
+        let (Some(view), Some(path)) = (self.view.clone(), self.tree.find(&on)) else { return };
         if place.is_none() {
             if let Some(spring) = dragging_at(&view, &path).and_then(|d| d.spring.clone()) {
                 self.send_in(app, &view, &[(path, spring.act())]);
@@ -776,7 +781,7 @@ impl WindowHost {
         let wanted: Vec<DataKind> =
             spec.kinds.iter().filter(|kind| session.kinds.contains(kind)).copied().collect();
         let landed = Landed { place: over.place, operation, point: over.point };
-        let name = self.target_name(&over.named);
+        let name = self.tree.name_at(&over.named);
         if session.data.needs_later(&wanted) {
             self.make_later(app, *session, (&over.path, spec), (wanted, landed), name);
             return;
@@ -789,13 +794,6 @@ impl WindowHost {
             (wanted, None, landed),
             name,
         );
-    }
-
-    /// The words the reader names the target at `path` by, if it has any.
-    fn target_name(&mut self, path: &[usize]) -> Option<String> {
-        let (index, parent) = path.split_last()?;
-        let name = self.tree.child_names(parent).get(*index).cloned().flatten()?;
-        Some(name).filter(|name| !name.trim().is_empty())
     }
 
     /// Serves `data` to the target at `target` alone, as its `spec` makes
@@ -811,6 +809,7 @@ impl WindowHost {
         (wanted, made, landed): (Vec<DataKind>, Option<ClipboardData>, Landed),
         name: Option<String>,
     ) {
+        app.runtime.arrives_by(Via::Drop);
         let operation = landed.operation;
         let count = data.how_many();
         let done = data.take_done_alone();
@@ -1013,6 +1012,24 @@ impl WindowHost {
         self.tree.clear_drag_preview();
         self.set_cursor(app, CursorShape::Default);
         self.end_drag(app, *session);
+    }
+
+    /// Ends the drag for a modal dialog that opened over the window, or
+    /// the press that could have become one, as the button that is still
+    /// down comes up over what the person is kept from. One that windowd
+    /// carries goes on over the app's other windows.
+    pub(super) fn end_drag_behind<P: Platform>(&mut self, app: &mut Common<P>) {
+        if let Some(session) = self.give_drag() {
+            if let Some(drag) = app.drag.as_mut() {
+                drag.session = Some(session);
+            }
+            return;
+        }
+        if self.drag.dragging() {
+            self.pointer.released_elsewhere();
+        }
+        self.cancel_drag(app);
+        self.drag.state = State::Idle;
     }
 
     /// Ends `session` with nothing dropped.
