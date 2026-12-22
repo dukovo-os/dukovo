@@ -1,0 +1,98 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A disk is taken out of its bay and put back while the machine runs (ADRs
+# 0672 and 0673), by a person: the test turns on the bay's light where it
+# has one, lets the disk go, and waits up to 15 minutes for each of the two.
+# It takes the first disk that nothing uses and that the machine can let go
+# of: an NVMe disk in a slot, or a SATA disk whose port may change while the
+# machine runs. What is on it is lost. It is refused while it is mounted,
+# and comes back with its files. A machine with no such disk skips the test;
+# a disk behind a RAID controller has storage/raid-pull.
+#
+# It is `only_by_name`, as a person must stand at the machine and know that
+# the disk holds nothing they want.
+about = "A disk is refused while it is mounted, let go of, taken out by a person and put back while the machine runs, and comes back with its files"
+time = "40m"
+only_by_name = true
+stall = "off"
+
+[[step]]
+run = "sh"
+input = '''
+storage show --json | jq -r '.disks[] | select(.bay.removable) | .name' > ~/lab-removable
+for disk in $(cat ~/lab-removable); do
+    grep -q "^/devices/$disk" /processes/mounts /processes/swaps && continue
+    ls /kernel/block | grep -q "^$disk[p0-9]" && continue
+    echo "$disk" > ~/lab-disk
+    echo "the disk is $disk, in $(tr '\n' ' ' < "/kernel/block/$disk/bay")"
+    exit 0
+done
+echo "no disk that nothing uses can be let go of"
+'''
+expect = "the disk is "
+or_skip = "needs a disk with no partitions, which nothing uses, in a bay whose disk may be taken out while the machine runs"
+
+# In use, it is refused, and nothing happens to it.
+[[step]]
+run = "sh"
+root = true
+input = '''
+disk=$(cat /users/lab/lab-disk)
+mkfs-btrfs -q "$disk" && mkdir -p /tmp/labswap && mount "$disk" /tmp/labswap || exit 1
+seq 1 200000 > /tmp/labswap/numbers && sync || exit 1
+storage remove "$disk" 2>&1
+echo "removing it ended with $?"
+grep -c . /tmp/labswap/numbers
+'''
+exit = 0
+expect = ["cannot be taken out", "removing it ended with 1", "200000"]
+
+# Let go of, it has left the machine before anyone touches it.
+[[step]]
+run = "sh"
+root = true
+input = '''
+disk=$(cat /users/lab/lab-disk)
+umount /tmp/labswap || exit 1
+storage remove "$disk" || exit 1
+[ ! -e "/devices/$disk" ] && echo "the machine has let go of it"
+'''
+exit = 0
+expect = ["can be taken out now", "the machine has let go of it"]
+
+# The person's part: the disk out of its bay for ten seconds, and back in.
+[[step]]
+run = "sh"
+input = '''
+disk=$(cat ~/lab-disk)
+echo "Take $disk out of its bay now, wait ten seconds, and put it back in."
+for second in $(seq 1 900); do
+    [ -e "/kernel/block/$disk" ] && { echo "$disk is back"; exit 0; }
+    [ $((second % 60)) = 0 ] && echo "waiting for $disk: $((second / 60)) min"
+    sleep 1
+done
+exit 1
+'''
+exit = 0
+expect = "is back"
+
+[[step]]
+run = "sh"
+root = true
+input = '''
+disk=$(cat /users/lab/lab-disk)
+mount "$disk" /tmp/labswap || exit 1
+seq 1 200000 | cmp - /tmp/labswap/numbers && echo "its files are as they were"
+umount /tmp/labswap && rmdir /tmp/labswap || exit 1
+# Coming back with a volume, it was mounted by volumed too. It is left
+# blank, or the next run would find it in use.
+for second in 1 2 3 4 5 6 7 8 9 10; do
+    umount "/volumes/$disk" 2> /dev/null && break
+    sleep 1
+done
+dd if=/devices/zero of="/devices/$disk" bs=1M count=1 conv=fsync status=none || exit 1
+rm /users/lab/lab-disk /users/lab/lab-removable
+'''
+exit = 0
+expect = "its files are as they were"

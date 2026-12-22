@@ -237,6 +237,7 @@ use super::disk::removable::Disc;
 use crate::acpi::{devices, thermal, ucsi};
 
 mod acpi_tables;
+mod asked;
 mod hid;
 mod net;
 mod pci;

@@ -219,6 +219,17 @@ test('the choice of a card is each new card, and an address asked for', () => {
   assert.equal(choiceGroups(plan(), { [OLD0]: AUTOMATIC }, 'duke-nas')[0].options.find((option) => option.checked).value, AUTOMATIC);
 });
 
+test('a port of a bond gives its place in the bond, and the bond\'s address is kept once', () => {
+  const old = (name, mac) => ({ old: { name, mac, addresses: ['10.0.20.15/24'], router: null, bond: 'bond0' }, new: null, choice: 'automatic' });
+  const bonded = { ...planTwoCards(), cards: [old('net0', OLD0), old('net1', OLD1)] };
+  const picks = { [OLD0]: NEW0, [OLD1]: NEW1 };
+  const [first] = choiceGroups(bonded, picks, 'duke-nas');
+  assert.equal(first.label, 'net0\'s place in bond0');
+  assert.equal(first.options[0].words, 'Give net0 (Realtek RTL8125) net0\'s place in bond0, which has 10.0.20.15');
+  assert.equal(first.options.at(-1).words, 'Leave it out of bond0, to get an address automatically');
+  assert.deepEqual(keptAddresses(bonded, picks), ['10.0.20.15']);
+});
+
 // ---- whether the files fit ----
 
 test('the files fit when the plan says so, with what is spare', () => {

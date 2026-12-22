@@ -549,6 +549,47 @@ one the step is left out and the log says so. A QEMU run of the test itself
 uses a copy whose days are shorter: every script takes its day's length in
 minutes.
 
+## The server campaign
+
+A server has hardware that no other machine in the lab has: a BMC, two
+processors with memory of their own, a RAID controller with its bays, and
+ports of 10 Gb/s. A release that changes any of it is held to a campaign on
+one, in this order.
+
+Before it starts, the machine needs:
+
+- A machine file with the `redfish` driver, so that the lab turns the server
+  on and reads its console through the BMC.
+- Two free disks of one kind behind the RAID controller, in no volume. **What
+  is on them is lost.** A third of that kind lets the pulled disk stay out.
+- For `network/fast-port` and `network/bond-lacp`, two of its fast ports
+  cabled straight to two of the lab PC's, which have no address there. The
+  tests set the lab PC's ends up and put them back, so its account needs
+  `sudo` without a password; they are skipped where any of this is missing.
+- For the last two tests of the preset, a person at the machine. The test
+  blinks the light of the bay it means and waits fifteen minutes for the disk
+  to go.
+
+Then:
+
+1. **Install it as its owner would, through the BMC.** In the BMC's web page,
+   attach the release's ISO as virtual media, have the next start use it, and
+   install onto a volume of the RAID controller over the serial-over-LAN
+   ([Servers](servers.md#installing-through-the-bmc)). The machine must start
+   from the volume with the virtual media detached.
+2. **Its own hardware:** `./ob lab run --preset server-hardware --machine
+   NAME --with-person`.
+3. **What every server is held to:** `./ob lab run --preset server --machine
+   NAME`, which takes about a day.
+4. **The benchmarks**, `performance` in that preset, must hold their rows on
+   both processors' memory, as they do on a desktop.
+5. **What no test can judge:** the Server, Hardware, Storage and Networking
+   pages of the web console beside the machine itself. Each part must be where
+   the page says: the slots, the bays, the memory modules and the ports.
+
+A fault is fixed before the campaign goes on, and the tests it touched run
+again.
+
 ## Security tests
 
 The tests in `lab/tests/security` probe the machine the way someone on

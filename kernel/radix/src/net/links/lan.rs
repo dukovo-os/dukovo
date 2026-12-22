@@ -43,11 +43,14 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use radix_klog::{info, warn};
 use radix_mm::Kmalloc;
 use radix_net::layer2::{self, Target};
+use radix_net::queue::Packet;
 use radix_net::subnet::MEMBERS_MAX;
-use radix_net::{IpAddress, Ipv4Address, Ipv6Address};
+use radix_net::{IpAddress, Ipv4Address, Ipv6Address, Longer, Note, Taken};
 
-use super::{ANY, LinkError, MAX_INTERFACES, Queue, Role, STATE, State, kmalloc};
-use crate::net::Interface;
+use super::{
+    ANY, LinkError, MAX_INTERFACES, QUEUE_BYTES, Queue, Role, STATE, State, kmalloc, queue,
+};
+use crate::net::{Card, Interface};
 use crate::sched::{self, ThreadRef};
 
 /// How a LAN segment's ports reach one another, the machine and the
@@ -108,6 +111,9 @@ impl PortId {
 
 /// The most ports, of every parent.
 const PORTS_MAX: usize = 4096;
+/// The bytes a port's queue holds: two TCP windows, as there may be many
+/// ports.
+const PORT_QUEUE_BYTES: usize = 128 * 1024;
 
 /// A LAN port.
 pub(in crate::net) struct Port {
@@ -119,6 +125,8 @@ pub(in crate::net) struct Port {
     mac: [u8; 6],
     v4: Option<Ipv4Address>,
     v6: Option<Ipv6Address>,
+    /// The MTU it was made with, which is as much as it has.
+    mtu: usize,
     /// The frames for its stack.
     up: Queue,
     /// Its stack, which its thread polls, and that thread.
@@ -212,11 +220,11 @@ impl State {
         (port.serial == id.serial).then_some(port)
     }
 
-    /// Puts the frame `write` writes in the queue of the port in slot
+    /// Puts `packet` in the queue of the port in slot
     /// `slot`, and marks it to be woken: false if it has no room.
-    fn give_port(&mut self, slot: usize, write: impl FnOnce(&mut [u8]) -> Option<usize>) -> bool {
+    fn give_port(&mut self, slot: usize, packet: &Packet<'_>) -> bool {
         let Some(port) = self.ports.get_mut(slot).and_then(Option::as_mut) else { return false };
-        let given = port.up.push(write);
+        let given = port.up.push(packet);
         if given {
             port.given = true;
             PORTS_GIVEN.store(true, Ordering::Relaxed);
@@ -224,17 +232,13 @@ impl State {
         given
     }
 
-    /// Puts the frame `write` writes in the queue of what interface
+    /// Puts `packet` in the queue of what interface
     /// `number`'s ports send its own stack, and marks it to be woken.
-    fn give_inward(
-        &mut self,
-        number: usize,
-        write: impl FnOnce(&mut [u8]) -> Option<usize>,
-    ) -> bool {
+    fn give_inward(&mut self, number: usize, packet: &Packet<'_>) -> bool {
         let Some(queue) = self.inward.get_mut(number).and_then(Option::as_mut) else {
             return false;
         };
-        let given = queue.push(write);
+        let given = queue.push(packet);
         if given {
             super::GIVEN.fetch_or(1 << number, Ordering::Relaxed);
         } else {
@@ -255,17 +259,23 @@ impl State {
     /// be set again, and its thread to be woken.
     pub(super) fn filters_changed(&mut self, number: usize) {
         let card = self.card_of(number);
-        // A bridge takes every frame its ports' cards do.
-        if self.roles[card].is_some() {
-            return;
-        }
-        FILTERS.fetch_or(1 << card, Ordering::Relaxed);
-        super::GIVEN.fetch_or(1 << card, Ordering::Relaxed);
+        let cards = match self.roles[card] {
+            None => 1 << card,
+            // Each of a bond's ports takes what the bond is to.
+            Some(Role::Bond) => (0..MAX_INTERFACES)
+                .filter(|port| self.master[*port] == Some(card))
+                .fold(0, |all, port| all | 1 << port),
+            // A bridge takes every frame its ports' cards do.
+            Some(_) => 0,
+        };
+        FILTERS.fetch_or(cards, Ordering::Relaxed);
+        super::GIVEN.fetch_or(cards, Ordering::Relaxed);
     }
 
-    /// Whether the card numbered `card`, or a VLAN on it, is a bridge's
-    /// port.
+    /// Whether the card numbered `card`, the bond it is in, or a VLAN on
+    /// it, is a bridge's port.
     fn bridged(&self, card: usize) -> bool {
+        let card = self.bond_of(card).unwrap_or(card);
         self.master[card].is_some()
             || (0..MAX_INTERFACES).any(|vlan| {
                 self.master[vlan].is_some()
@@ -281,13 +291,14 @@ impl State {
             .is_some_and(|demux| demux.by_mac(mac).is_some())
     }
 
-    /// Gives a copy of `frame`, for a group, to each port of interface
+    /// Gives a copy of `packet`, the frame `frame` for a group, to each port of interface
     /// `parent` that takes it, but `from`'s, in its slot, and only to
     /// those whose mode `reaches`: whether any took it.
     fn give_group(
         &mut self,
         parent: usize,
         frame: &[u8],
+        packet: &Packet<'_>,
         from: Option<usize>,
         reaches: impl Fn(LanMode) -> bool,
     ) -> bool {
@@ -301,7 +312,7 @@ impl State {
             if Some(slot) == from || !reaches(port.mode) || !port.takes_group(target) {
                 continue;
             }
-            if port.up.push(copy(frame)) {
+            if port.up.push(packet) {
                 port.given = true;
                 given = true;
             }
@@ -328,11 +339,12 @@ impl State {
     /// Takes `frame`, which interface `number` received, if it is for one
     /// of its ports: a group's is copied to each that takes it and left for
     /// the interface too.
-    pub(super) fn sift_ports(&mut self, number: usize, frame: &[u8]) -> bool {
+    pub(super) fn sift_ports(&mut self, number: usize, frame: &[u8], note: Note) -> bool {
         if self.demux.get(number).is_none_or(Option::is_none) {
             return false;
         }
         let Some((to, from)) = layer2::addresses(frame) else { return false };
+        let packet = &Packet::new(frame, note);
         if layer2::is_group(to) {
             // One that one of its own macvlan ports sent, which the switch
             // sent back, goes where it did not go on its way out, as
@@ -344,15 +356,15 @@ impl State {
             let sent_by = sender.and_then(|slot| self.ports[slot].as_ref()).map(|port| port.mode);
             return match sent_by {
                 None => {
-                    self.give_group(number, frame, None, |_| true);
+                    self.give_group(number, frame, packet, None, |_| true);
                     false
                 }
                 Some(LanMode::Vepa) => {
-                    self.give_group(number, frame, sender, |mode| mode != LanMode::Private);
+                    self.give_group(number, frame, packet, sender, |mode| mode != LanMode::Private);
                     false
                 }
                 Some(LanMode::Bridge) => {
-                    self.give_group(number, frame, sender, |mode| mode == LanMode::Vepa);
+                    self.give_group(number, frame, packet, sender, |mode| mode == LanMode::Vepa);
                     true
                 }
                 Some(_) => true,
@@ -360,7 +372,7 @@ impl State {
         }
         match self.port_for(number, to, frame) {
             Some(slot) => {
-                self.give_port(slot, copy(frame));
+                self.give_port(slot, packet);
                 true
             }
             None => false,
@@ -369,12 +381,13 @@ impl State {
 
     /// Sends `frame`, which the port in slot `slot` sent, where its mode
     /// says.
-    fn port_sends(&mut self, slot: usize, frame: &[u8]) -> bool {
+    fn port_sends(&mut self, slot: usize, frame: &[u8], note: Note) -> bool {
         let Some(port) = self.ports.get(slot).and_then(Option::as_ref) else { return false };
         let (parent, mode) = (port.parent, port.mode);
         let Some((to, _)) = layer2::addresses(frame) else { return false };
+        let packet = &Packet::new(frame, note);
         if !mode.inside() {
-            return self.give_out(parent, copy(frame));
+            return self.give_out(parent, packet);
         }
         if layer2::is_group(to) {
             // An l3 port sends no broadcast or multicast but its neighbor
@@ -384,42 +397,33 @@ impl State {
             {
                 return false;
             }
-            self.give_group(parent, frame, Some(slot), LanMode::inside);
-            self.give_inward(parent, copy(frame));
-            return self.give_out(parent, copy(frame));
+            self.give_group(parent, frame, packet, Some(slot), LanMode::inside);
+            self.give_inward(parent, packet);
+            return self.give_out(parent, packet);
         }
         match self.port_for(parent, to, frame) {
             Some(other) if other != slot => {
                 let takes = self.ports[other].as_ref().is_some_and(|other| other.mode.inside());
                 if takes {
-                    return self.give_port(other, copy(frame));
+                    return self.give_port(other, packet);
                 }
             }
             Some(_) => {}
             None => {
                 let parent_mac = self.demux[parent].as_ref().map(|demux| demux.parent_mac);
                 if parent_mac == Some(to) {
-                    return self.give_inward(parent, copy(frame));
+                    return self.give_inward(parent, packet);
                 }
             }
         }
-        self.give_out(parent, copy(frame))
-    }
-}
-
-/// A `write` that copies `frame`.
-fn copy(frame: &[u8]) -> impl FnOnce(&mut [u8]) -> Option<usize> + '_ {
-    |out: &mut [u8]| {
-        let out = out.get_mut(..frame.len())?;
-        out.copy_from_slice(frame);
-        Some(frame.len())
+        self.give_out(parent, packet)
     }
 }
 
 /// Takes `frame`, which interface `number`'s own stack sends, if it is for
 /// one of its ports that delivers inside; one for a group is copied to each
 /// such port and sent on the link too.
-pub(super) fn divert(number: usize, frame: &[u8]) -> bool {
+pub(super) fn divert(number: usize, frame: &[u8], note: Note) -> bool {
     if !is_parent(number) {
         return false;
     }
@@ -428,18 +432,19 @@ pub(super) fn divert(number: usize, frame: &[u8]) -> bool {
         return false;
     }
     let Some((to, _)) = layer2::addresses(frame) else { return false };
+    let packet = &Packet::new(frame, note);
     if layer2::is_group(to) {
-        state.give_group(number, frame, None, LanMode::inside);
+        state.give_group(number, frame, packet, None, LanMode::inside);
         return false;
     }
     let Some(slot) = state.port_for(number, to, frame) else { return false };
     let inside = state.ports[slot].as_ref().is_some_and(|port| port.mode.inside());
-    inside && state.give_port(slot, copy(frame))
+    inside && state.give_port(slot, packet)
 }
 
 /// The next frame interface `number`'s ports sent its own stack, copied
 /// into `frame`.
-pub(super) fn inward(number: usize, frame: &mut [u8]) -> Option<usize> {
+pub(super) fn inward(number: usize, frame: &mut [u8]) -> Option<Taken> {
     if !is_parent(number) {
         return None;
     }
@@ -455,18 +460,19 @@ pub struct Lan {
 }
 
 impl Lan {
-    /// The next frame for its stack, copied into `frame`: its length.
-    pub fn receive(&self, frame: &mut [u8]) -> Option<usize> {
+    /// The next packet for its stack, copied into `frame`.
+    pub fn receive(&self, frame: &mut [u8]) -> Option<Taken> {
         STATE.lock().port_mut(self.id)?.up.pop(frame)
     }
 
-    /// Sends `frame`, its stack's: false if it went nowhere.
-    pub fn send(&self, frame: &[u8]) -> bool {
+    /// Sends `frame`, its stack's, with what `note` says it needs, which its
+    /// parent's link does: false if it went nowhere.
+    pub fn send(&self, frame: &[u8], note: Note) -> bool {
         let mut state = STATE.lock();
         if state.port_mut(self.id).is_none() {
             return false;
         }
-        state.port_sends(usize::from(self.id.slot), frame)
+        state.port_sends(usize::from(self.id.slot), frame, note)
     }
 }
 
@@ -506,7 +512,8 @@ fn make_room() -> Result<(), LinkError> {
 }
 
 /// Makes a port on interface `parent`, whose MAC address is `parent_mac`,
-/// in `mode`, with the MAC address `mac` (`parent_mac` on ipvlan): its id.
+/// in `mode`, with the MAC address `mac` (`parent_mac` on ipvlan), whose
+/// packets are of `mtu` bytes at most: its id.
 /// It takes frames once it has addresses ([`set_port_addresses`]) or, on
 /// macvlan, at once; its stack is given with [`attach_port`].
 ///
@@ -521,11 +528,12 @@ pub fn add_port(
     parent_mac: [u8; 6],
     mode: LanMode,
     mac: [u8; 6],
+    mtu: usize,
 ) -> Result<PortId, LinkError> {
     if parent >= MAX_INTERFACES {
         return Err(LinkError::NoDevice);
     }
-    let mut up = Some(Queue::new().ok_or(LinkError::NoMemory)?);
+    let mut up = Some(queue(PORT_QUEUE_BYTES).ok_or(LinkError::NoMemory)?);
     // The parent's queues, made with no lock held if it has none yet.
     let (mut out, mut inward) = (None, None);
     let id = loop {
@@ -535,10 +543,10 @@ pub fn add_port(
         if (needs.0 && out.is_none()) || (needs.1 && inward.is_none()) {
             drop(state);
             if needs.0 && out.is_none() {
-                out = Some(Queue::new().ok_or(LinkError::NoMemory)?);
+                out = Some(queue(QUEUE_BYTES).ok_or(LinkError::NoMemory)?);
             }
             if needs.1 && inward.is_none() {
-                inward = Some(Queue::new().ok_or(LinkError::NoMemory)?);
+                inward = Some(queue(QUEUE_BYTES).ok_or(LinkError::NoMemory)?);
             }
             continue;
         }
@@ -569,6 +577,7 @@ pub fn add_port(
             mac,
             v4: None,
             v6: None,
+            mtu,
             up,
             stack: Weak::new_in(kmalloc()),
             thread: None,
@@ -650,6 +659,37 @@ pub fn attach_port(id: PortId, stack: &Arc<Interface, Kmalloc>, thread: ThreadRe
         port.stack = Arc::downgrade(stack);
         port.thread = Some(thread);
     }
+    drop(state);
+    // The parent's MTU may have changed since the stack was made.
+    settle_port(id.slot.into());
+}
+
+/// Gives the port in slot `slot` its MTU, no more than its parent's: false
+/// past the last slot.
+fn settle_port(slot: usize) -> bool {
+    let stack = match STATE.lock().ports.get(slot) {
+        Some(port) => port.as_ref().and_then(|port| port.stack.upgrade()),
+        None => return false,
+    };
+    if let Some(interface) = stack {
+        let mut stack = interface.stack.lock();
+        let state = STATE.lock();
+        let port = state.ports.get(slot).and_then(Option::as_ref);
+        if let Some(port) = port.filter(|port| port.stack.as_ptr() == Arc::as_ptr(&interface)) {
+            let mtu = port.mtu.min(state.mtus.now(port.parent) as usize);
+            drop(state);
+            stack.set_mtu(mtu, Longer::default());
+        }
+    }
+    true
+}
+
+/// Gives every port its MTU, after an interface's changed.
+pub(super) fn settle_ports() {
+    let mut slot = 0;
+    while settle_port(slot) {
+        slot += 1;
+    }
 }
 
 /// The stack of the port whose id `packed` is ([`PortId::packed`]), if it
@@ -720,13 +760,61 @@ pub fn announce(id: PortId) {
     let (mac, v4, v6) = (port.mac, port.v4, port.v6);
     let slot = usize::from(id.slot);
     if let Some(len) = v4.and_then(|v4| layer2::announce_v4(mac, v4, &mut frame)) {
-        state.port_sends(slot, &frame[..len]);
+        state.port_sends(slot, &frame[..len], Note::MADE);
     }
     if let Some(len) = v6.and_then(|v6| layer2::announce_v6(mac, v6, &mut frame)) {
-        state.port_sends(slot, &frame[..len]);
+        state.port_sends(slot, &frame[..len], Note::MADE);
     }
     drop(state);
     super::wake_given();
+}
+
+/// Announces the addresses of every port on the interfaces `parents`, a bit
+/// each, as [`announce`] does.
+pub(super) fn announce_on(parents: u32) {
+    for slot in 0.. {
+        let id = match STATE.lock().ports.get(slot) {
+            Some(Some(port)) if parents & (1 << port.parent) != 0 => {
+                // Below PORTS_MAX, which a u16 holds.
+                PortId { slot: slot as u16, serial: port.serial }
+            }
+            Some(_) => continue,
+            None => return,
+        };
+        announce(id);
+    }
+}
+
+/// The interfaces `parents`, a bit each, have the MAC address `mac` now, and
+/// so have the ipvlan ports on them.
+pub(super) fn rename_ports(parents: u32, mac: [u8; 6]) {
+    for slot in 0.. {
+        let stack = {
+            let mut state = STATE.lock();
+            let State { demux, ports, .. } = &mut *state;
+            let port = match ports.get_mut(slot) {
+                Some(Some(port)) if parents & (1 << port.parent) != 0 => port,
+                Some(_) => continue,
+                None => return,
+            };
+            port.parent_mac = mac;
+            if let Some(demux) = &mut demux[port.parent] {
+                demux.parent_mac = mac;
+            }
+            if port.mode.is_macvlan() {
+                continue;
+            }
+            port.mac = mac;
+            port.stack.upgrade()
+        };
+        if let Some(interface) = stack {
+            let mut stack = interface.stack.lock();
+            if let Card::Lan(link) = stack.link() {
+                link.mac = mac;
+            }
+            stack.set_mac(mac);
+        }
+    }
 }
 
 /// Wakes the threads of the ports given frames since the last call.
@@ -749,7 +837,7 @@ pub(super) fn wake_ports() {
 pub enum Wanted {
     /// Those alone.
     Own,
-    /// Those of these MAC addresses, its macvlan ports'.
+    /// Those of these MAC addresses, its macvlan ports' and its bond's.
     Extra(Vec<[u8; 6], Kmalloc>),
     /// Every frame: it is a bridge's port.
     All,
@@ -757,8 +845,8 @@ pub enum Wanted {
 
 /// What the card numbered `number` is to take, if that changed since it
 /// was last asked: the MAC addresses of the macvlan ports on it and on its
-/// VLANs, or every frame if it or a VLAN on it is a bridge's port. For its
-/// thread, which tells the card with no lock of the links held.
+/// VLANs, and its bond's; or every frame if one of those is a bridge's
+/// port. For its thread, which tells the card with no lock of the links held.
 pub fn filters_due(number: usize) -> Option<Wanted> {
     let bit = 1u32.checked_shl(u32::try_from(number).ok()?)?;
     // Looked at first, as every card's thread asks at each poll, and a
@@ -776,7 +864,7 @@ pub fn filters_due(number: usize) -> Option<Wanted> {
             if state.bridged(number) {
                 return Some(Wanted::All);
             }
-            state.macvlan_ports_on(number).count()
+            state.addresses_on(number).count()
         };
         let mut macs = Vec::new_in(kmalloc());
         if macs.try_reserve_exact(count).is_err() {
@@ -786,11 +874,11 @@ pub fn filters_due(number: usize) -> Option<Wanted> {
             return None;
         }
         let state = STATE.lock();
-        if state.macvlan_ports_on(number).count() > count {
+        if state.addresses_on(number).count() > count {
             // A port came meanwhile: room is made again.
             continue;
         }
-        for mac in state.macvlan_ports_on(number) {
+        for mac in state.addresses_on(number) {
             let _ = macs.push_within_capacity(mac);
         }
         drop(state);
@@ -799,13 +887,14 @@ pub fn filters_due(number: usize) -> Option<Wanted> {
 }
 
 impl State {
-    /// The MAC addresses of the macvlan ports whose card is `number`'s.
-    fn macvlan_ports_on(&self, number: usize) -> impl Iterator<Item = [u8; 6]> + '_ {
-        self.ports
-            .iter()
-            .flatten()
-            .filter(move |port| port.mode.is_macvlan() && self.card_of(port.parent) == number)
-            .map(|port| port.mac)
+    /// The MAC addresses that card `number` is to take frames for besides
+    /// its own: those of the macvlan ports on it or on its bond, and the
+    /// bond's.
+    fn addresses_on(&self, number: usize) -> impl Iterator<Item = [u8; 6]> + '_ {
+        let top = self.bond_of(number).unwrap_or(number);
+        let is_on = move |port: &&Port| port.mode.is_macvlan() && self.card_of(port.parent) == top;
+        let ports = self.ports.iter().flatten().filter(is_on).map(|port| port.mac);
+        ports.chain(self.bond_address(number))
     }
 
     /// Whether interface `number` has LAN ports: in the table, where a

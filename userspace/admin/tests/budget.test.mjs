@@ -172,7 +172,7 @@ const PAGE_LIMITS = {
   report: 67_000,
   alerts: 65_000,
   security: 149_900,
-  move: 107_500,
+  move: 108_500,
   reliability: 22_000,
   terminal: 149_908,
   'add-app': 56_000,

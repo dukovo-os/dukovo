@@ -13,10 +13,11 @@ use std::vec::Vec;
 use radix_hw::{Mmio, Registers};
 use radix_nic::{Error, Filtered, Nic, Receive};
 
-use super::{alloc, entry, macs, no_delay, read_mem, u64_at, write_mem};
+use super::wire::{self, Sender, Vectors};
+use super::{entry, macs, with_resources};
 use crate::Card as Running;
-use crate::Interrupt;
 use crate::igb::{self, Mac};
+use crate::{Interrupt, Lane};
 
 pub const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x63];
 pub const FALLBACK: [u8; 6] = [0x02, 0, 0, 0, 0, 1];
@@ -27,6 +28,7 @@ pub const EECD: usize = 0x0010;
 pub const CTRL_EXT: usize = 0x0018;
 pub const MDIC: usize = 0x0020;
 pub const RCTL: usize = 0x0100;
+pub const RLPML: usize = 0x5004;
 /// RCTL's bit that takes every unicast frame.
 const UPE: u32 = 1 << 3;
 pub const TCTL: usize = 0x0400;
@@ -45,6 +47,10 @@ pub const TDLEN: usize = 0x3808;
 pub const TDH: usize = 0x3810;
 pub const TDT: usize = 0x3818;
 pub const TXDCTL: usize = 0x3828;
+pub const EIMS: usize = 0x1524;
+pub const EIMC: usize = 0x1528;
+pub const EIAC: usize = 0x152c;
+pub const EIAM: usize = 0x1530;
 pub const RAL0: usize = 0x5400;
 pub const RAH0: usize = 0x5404;
 pub const SWSM: usize = 0x5b50;
@@ -67,10 +73,20 @@ pub struct Variant {
     pub phy: u32,
     /// Whether its link, once up, is at 2.5 Gb/s.
     pub fast: bool,
+    /// Whether each receive queue's vector is in a register of its own, as
+    /// the 82576's are, or two share one.
+    pub apart: bool,
 }
 
-pub const IGB: Variant =
-    Variant { icr: 0x00c0, ims: 0x00d0, imc: 0x00d8, reset: 1 << 26, phy: 1, fast: false };
+pub const IGB: Variant = Variant {
+    icr: 0x00c0,
+    ims: 0x00d0,
+    imc: 0x00d8,
+    reset: 1 << 26,
+    phy: 1,
+    fast: false,
+    apart: true,
+};
 
 pub struct State {
     pub regs: Vec<u32>,
@@ -83,7 +99,8 @@ pub struct State {
     pub queues_stuck: bool,
     /// Its link mode, as its NVM sets CTRL_EXT at a reset.
     pub link_mode: u32,
-    pub sent: Vec<Vec<u8>>,
+    pub sender: Sender,
+    pub vectors: Vectors,
     pub resets: u32,
     /// How many times its link was negotiated again.
     pub negotiations: u32,
@@ -108,7 +125,8 @@ impl Card {
             firmware_has_phy: false,
             queues_stuck: false,
             link_mode: 0,
-            sent: Vec::new(),
+            sender: Sender::default(),
+            vectors: Vectors::default(),
             resets: 0,
             negotiations: 0,
         };
@@ -123,6 +141,7 @@ impl Card {
         let mut state = self.state.lock().unwrap();
         state.regs.iter_mut().for_each(|r| *r = 0);
         state.resets += 1;
+        state.vectors = Vectors::default();
         state.link_up = false;
         state.regs[RAL0 / 4] = u32::from_le_bytes([MAC[0], MAC[1], MAC[2], MAC[3]]);
         state.regs[RAH0 / 4] = u32::from(u16::from_le_bytes([MAC[4], MAC[5]])) | (1 << 31);
@@ -144,26 +163,38 @@ impl Card {
     /// Puts `frame` on the wire to the card, with `errors` in its
     /// descriptor's status word: whether the card took it.
     pub fn deliver(&self, frame: &[u8], errors: u32) -> bool {
+        self.deliver_to(0, frame, errors)
+    }
+
+    /// As [`Card::deliver`], for a frame whose hash is receive queue
+    /// `queue`'s.
+    pub fn deliver_to(&self, queue: usize, frame: &[u8], status: u32) -> bool {
         let mut state = self.state.lock().unwrap();
-        let count = state.regs[RDLEN / 4] as usize / 16;
-        let head = state.regs[RDH / 4] as usize;
-        let on = state.regs[RXDCTL / 4] & QUEUE_ENABLE != 0 && state.regs[RCTL / 4] & 2 != 0;
-        if !on || !state.link_up || count == 0 || head == state.regs[RDT / 4] as usize {
+        let first = if queue < 4 { RDBAL + 0x100 * queue } else { 0xc000 + 0x40 * queue };
+        let at = |register: usize| (first + register - RDBAL) / 4;
+        let count = state.regs[at(RDLEN)] as usize / 16;
+        let (head, tail) = (state.regs[at(RDH)] as usize, state.regs[at(RDT)] as usize);
+        let on = state.regs[at(RXDCTL)] & QUEUE_ENABLE != 0 && state.regs[RCTL / 4] & 2 != 0;
+        // RLPML counts the check sequence, and any VLAN tag.
+        let long = state.regs[RCTL / 4] & (1 << 5) != 0;
+        let longest = if long { state.regs[RLPML / 4] as usize } else { 1522 };
+        if !on || !state.link_up || count == 0 || frame.len() + 4 > longest {
             return false;
         }
-        assert_eq!(state.regs[SRRCTL / 4] >> 25 & 7, 1, "advanced, one buffer");
-        let base = u64::from(state.regs[RDBAL / 4]) | (u64::from(state.regs[RDBAL / 4 + 1]) << 32);
-        let at = base + (head * 16) as u64;
-        assert_eq!(u64_at(at + 8), 0, "no header buffer");
-        write_mem(u64_at(at), frame);
-        // The write-back: packet type and RSS (none), then the status and
-        // errors, the length and the VLAN tag.
-        write_mem(at, &[0; 8]);
-        write_mem(at + 8, &(0x03 | errors).to_le_bytes());
-        write_mem(at + 12, &(frame.len() as u16).to_le_bytes());
-        write_mem(at + 14, &[0, 0]);
-        state.regs[RDH / 4] = ((head + 1) % count) as u32;
-        state.icr |= 1 << 7;
+        assert_eq!(state.regs[at(SRRCTL)] >> 25 & 7, 1, "advanced, one buffer");
+        let base = u64::from(state.regs[at(RDBAL)]) | (u64::from(state.regs[at(RDBAL) + 1]) << 32);
+        let Some(head) = wire::receive((base, count), head, tail, frame, status) else {
+            return false;
+        };
+        state.regs[at(RDH)] = head as u32;
+        if state.regs[GPIE / 4] & (1 << 4) != 0 {
+            let (register, byte) =
+                if self.variant.apart { (queue, 0) } else { (queue / 2, 2 * (queue % 2)) };
+            let entry = state.regs[IVAR0 / 4 + register].to_le_bytes()[byte];
+            state.vectors.cause(entry);
+        } else {
+            state.icr |= 1 << 7;
+        }
         true
     }
 
@@ -173,26 +204,27 @@ impl Card {
         }
         let count = state.regs[TDLEN / 4] as usize / 16;
         let base = u64::from(state.regs[TDBAL / 4]) | (u64::from(state.regs[TDBAL / 4 + 1]) << 32);
-        let mut head = state.regs[TDH / 4] as usize;
-        let tail = state.regs[TDT / 4] as usize;
-        while head != tail {
-            let at = base + (head * 16) as u64;
-            let word = u64_at(at + 8);
-            let len = (word & 0xffff) as usize;
-            assert_eq!((word >> 20) & 0xf, 3, "a data descriptor");
-            assert_eq!((word >> 24) & 0xff, 0x2b, "EOP, IFCS, RS and DEXT");
-            assert_eq!((word >> 46) as usize, len, "the payload's length");
-            state.sent.push(read_mem(u64_at(at), len));
-            // The write-back: DD in the status.
-            write_mem(at + 12, &[0x01]);
-            head = (head + 1) % count;
+        let (head, tail) = (state.regs[TDH / 4] as usize, state.regs[TDT / 4] as usize);
+        state.sender.send(base, count, head, tail);
+        state.regs[TDH / 4] = tail as u32;
+        if state.regs[GPIE / 4] & (1 << 4) != 0 {
+            let entry = state.regs[IVAR0 / 4].to_le_bytes()[1];
+            state.vectors.cause(entry);
+        } else {
+            state.icr |= 1;
         }
-        state.regs[TDH / 4] = head as u32;
-        state.icr |= 1;
+    }
+
+    /// Whether the card sends what it is told of, and later what it was.
+    pub fn hold(&self, holds: bool) {
+        self.set(|state| {
+            state.regs[TCTL / 4] = if holds { 0 } else { 2 };
+            Card::transmit(state);
+        });
     }
 
     pub fn sent(&self) -> Vec<Vec<u8>> {
-        core::mem::take(&mut self.state.lock().unwrap().sent)
+        core::mem::take(&mut self.state.lock().unwrap().sender.sent)
     }
 }
 
@@ -211,6 +243,8 @@ impl Registers for Card {
                 state.regs[SWSM / 4] |= 1;
                 value
             }
+            // The counters start again when they are read.
+            0x3fa0..0x4100 => core::mem::take(&mut state.regs[offset / 4]),
             _ => state.regs[offset / 4],
         };
         u64::from(value)
@@ -254,6 +288,10 @@ impl Registers for Card {
                 let firmware = state.regs[SW_FW_SYNC / 4] & 0xffff_0000;
                 state.regs[SW_FW_SYNC / 4] = (value & 0xffff) | firmware;
             }
+            EIMS => state.vectors.unmask(value),
+            EIMC => state.vectors.unmasked &= !value,
+            EIAC => state.vectors.clear = value,
+            EIAM => state.vectors.mask = value,
             RXDCTL | TXDCTL if state.queues_stuck => {
                 state.regs[offset / 4] = value & !QUEUE_ENABLE;
             }
@@ -272,8 +310,18 @@ impl Registers for Card {
 }
 
 fn start(card: &Arc<Card>, interrupt: Interrupt) -> Result<Running, Error> {
+    start_as(card, Mac::I82576, interrupt, &mut |_| false)
+}
+
+/// Starts `card` as a `mac`, its lanes given to `give`.
+pub fn start_as(
+    card: &Arc<Card>,
+    mac: Mac,
+    interrupt: Interrupt,
+    give: &mut dyn FnMut(Lane) -> bool,
+) -> Result<Running, Error> {
     let regs = Mmio::fake(card.clone(), SIZE);
-    igb::start("test", Mac::I82576, regs, interrupt, FALLBACK, &mut alloc, &mut no_delay)
+    with_resources(give, |resources| igb::start("test", mac, regs, interrupt, FALLBACK, resources))
 }
 
 pub fn frame(n: usize) -> Vec<u8> {

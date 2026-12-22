@@ -44,7 +44,7 @@ const VOLUME: &str = "/volumes/vdb";
 const POSTGRESQL_FILE: &str = "org.postgresql.postgresql-19.0.dkv";
 
 /// PHP's bundle file.
-const PHP_FILE: &str = "net.php.php-8.5.12.dkv";
+const PHP_FILE: &str = "net.php.php-8.5.14.dkv";
 
 /// The steps' script, by its path on the disk.
 const SCRIPT: &str = "/volumes/vdb/service.sh";
@@ -409,7 +409,7 @@ fn postgresql_service(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // PHP's bundle, which is large: installed last.
     unlock(vm)?;
     install(vm, PHP_FILE, "php", 1800)?;
-    run_answering_until(vm, "clear; php -v | head -n 1", "PHP 8.5.12 (cli)", 120)?;
+    run_answering_until(vm, "clear; php -v | head -n 1", "PHP 8.5.14 (cli)", 120)?;
     run_step(vm, SCRIPT, "php", 6, 300)?;
     unlock(vm)?;
     run_step(vm, SCRIPT, "stop", 5, 300)?;

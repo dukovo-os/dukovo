@@ -235,6 +235,7 @@ fn pcie_errors(dir: &Path) -> Option<PcieErrors> {
 struct Card {
     name: String,
     bus: Option<String>,
+    firmware: Option<String>,
     link_down: bool,
 }
 
@@ -256,6 +257,7 @@ fn cards(dir: &Path) -> Vec<Card> {
             Some(Card {
                 name,
                 bus: line("bus"),
+                firmware: line("firmware"),
                 link_down: state.is_some_and(|state| state.trim() == "down"),
             })
         })
@@ -298,8 +300,8 @@ pub(crate) fn pci_name(f: &Function, names: &lspci::Names) -> String {
     vendor_device(vendor, device, (f.vendor, f.device), Ids::Names)
 }
 
-/// The firmware's version of the NVMe disk in `system` or of the one RAID
-/// controller, where the kernel says it.
+/// The firmware's version of the NVMe disk or the network card in `system`,
+/// or of the one RAID controller, where the kernel says it.
 fn firmware_of(
     sources: &Sources,
     driver: &str,
@@ -319,7 +321,10 @@ fn firmware_of(
             let [only] = controllers.as_slice() else { return None };
             only.controller.package.clone().or_else(|| only.controller.firmware.clone())
         }
-        _ => None,
+        _ => {
+            let is_its = |card: &&Card| system.contains(&card.name);
+            known.cards.iter().find(is_its)?.firmware.clone()
+        }
     }
 }
 
@@ -988,6 +993,11 @@ mod tests {
         machine.card("net1", "radix-intel-net", "0000:03:00.0", "up");
         machine.card("net2", "radix-intel-net", "0000:04:00.0", "down");
         machine.bind("0000:03:00.0", "radix-intel-net");
+        machine.bind("0000:04:00.0", "radix-intel-net");
+        machine.put(
+            "net/net2/card",
+            "driver radix-intel-net\nbus 0000:04:00.0\nfastest 10000\nfirmware 9.53\n",
+        );
         machine.put("pci/0000:03:00.0/numa_node", "1\n");
         machine.put("pci.ids", "8086  Intel Corporation\n\t1533  I210 Gigabit Network Connection\nC 02  Network controller\n\t00  Ethernet controller\n");
         let value = found(&machine);
@@ -1001,7 +1011,11 @@ mod tests {
                 "firmware": null, "hidden": false,
             })
         );
-        assert_eq!(by_place(&value, "PCI 0000:04:00.0")["state"], json!("no-link"));
+        let second = by_place(&value, "PCI 0000:04:00.0");
+        assert_eq!(
+            (second["state"].clone(), second["firmware"].clone()),
+            (json!("no-link"), json!("9.53"))
+        );
         // A card with no driver link has none.
         let unknown = by_place(&value, "PCI 0000:05:00.0");
         assert_eq!(unknown["driver"], Value::Null);

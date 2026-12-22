@@ -19,6 +19,8 @@
 //! - [`store`] is the history's files, which `metrics` and the console
 //!   read;
 //! - [`ras`] makes the series and the alerts of the hardware errors;
+//! - [`links`] keeps the network cards' light, errors and bonds' failovers,
+//!   and alerts on them;
 //! - [`settings`] reads `/system/settings/metrics.toml`.
 //!
 //! metricsd never ends because of what it reads or writes: a source that
@@ -30,7 +32,8 @@
 pub(crate) mod bmc;
 mod command;
 pub(crate) mod ledger;
-mod prometheus;
+pub(crate) mod links;
+pub(crate) mod prometheus;
 mod ras;
 pub(crate) mod sample;
 mod settings;
@@ -187,6 +190,7 @@ struct Said {
     now: bool,
     alertd: bool,
     ledger: bool,
+    links: bool,
 }
 
 impl Said {
@@ -222,6 +226,9 @@ struct Daemon {
     bmc: bmc::Bmc,
     /// The hardware errors by day.
     ledger: ledger::Keeper,
+    /// What is kept of the network links, and where they are read.
+    links: links::Keeper,
+    class_net: PathBuf,
     said: Said,
 }
 
@@ -248,8 +255,12 @@ impl Daemon {
         warnings.backfill(&places.state, unix_seconds());
         warnings.keep_ras_in(&places.state);
         let ledger = ledger::Keeper::new(&places.state, &places.live);
+        let links = links::Keeper::new(&places.state);
+        let class_net = sources.kernel.join("class/net");
         let mut daemon = Daemon {
             ledger,
+            links,
+            class_net,
             places,
             reader: Arc::new(Mutex::new(Reader::new(sources))),
             settings: Settings::default(),
@@ -313,11 +324,14 @@ impl Daemon {
     /// asked what is active.
     fn scrape(&self) -> Scrape {
         let (reader, alertd) = (self.reader.clone(), self.places.alertd.clone());
+        let kept = self.places.state.join(links::FILE);
         Arc::new(move || {
             let snapshot = reader.lock().unwrap_or_else(PoisonError::into_inner).read();
             let active = prometheus::active_counts(&alertd, client::PATIENCE);
             let now = util::now_ns() as f64 / 1e9;
-            prometheus::exposition(&snapshot, &Machine::read(), active, now)
+            let mut text = prometheus::exposition(&snapshot, &Machine::read(), active, now);
+            prometheus::links(&mut text, &links::Ledger::read(&kept), now as i64);
+            text
         })
     }
 
@@ -329,7 +343,8 @@ impl Daemon {
         row.extend(self.bmc.step());
         self.write_now(&row);
         self.keep(snapshot.at, &row);
-        self.warn(&snapshot);
+        let links = self.keep_links(snapshot.at);
+        self.warn(&snapshot, links);
         self.count_errors(&snapshot);
         self.previous = Some(snapshot);
     }
@@ -356,10 +371,32 @@ impl Daemon {
         }
     }
 
-    /// Gives alertd the early warnings the reading shows, if they are due.
-    fn warn(&mut self, snapshot: &Snapshot) {
+    /// Takes in a reading of the network links at `at`, and gives their
+    /// alerts.
+    fn keep_links(&mut self, at: i64) -> Vec<Alert> {
+        let modules = self.links.modules_due(at);
+        let (ports, bonds) = links::read(&self.class_net, modules);
+        match self.links.take(at, &ports, &bonds, modules) {
+            Ok(()) => {
+                if Said::ends(&mut self.said.links) {
+                    println!("metricsd: what is kept of the network links is written again");
+                }
+            }
+            Err(error) => {
+                if Said::begins(&mut self.said.links) {
+                    eprintln!("<4>metricsd: cannot write {}: {error}; trying again", links::FILE);
+                }
+            }
+        }
+        self.links.alerts(&bonds)
+    }
+
+    /// Gives alertd the early warnings the reading shows and those of the
+    /// `links`, if they are due.
+    fn warn(&mut self, snapshot: &Snapshot, links: Vec<Alert>) {
         let now = Instant::now();
-        let alerts = self.warnings.check(snapshot, now);
+        let mut alerts = self.warnings.check(snapshot, now);
+        alerts.extend(links);
         match self.warnings.report(&alerts, now, &mut self.set_alerts) {
             Sent::Not => {}
             Sent::Yes => {

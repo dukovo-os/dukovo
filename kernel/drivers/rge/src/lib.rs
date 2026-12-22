@@ -382,6 +382,16 @@ impl Nic for Card {
         self.rings.dropped()
     }
 
+    fn fastest(&self) -> u32 {
+        if self.kind.r27() {
+            10_000
+        } else if self.kind.r26() {
+            5_000
+        } else {
+            2_500
+        }
+    }
+
     fn stop(&mut self) {
         if !self.stopped {
             self.stopped = true;

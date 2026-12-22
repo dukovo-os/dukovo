@@ -68,4 +68,4 @@ Net: net0 is an Intel 82540EM network card at 0000:00:03.0, left for a driver pr
 
 # SEE ALSO
 
-*igb*(4), *igc*(4), *ixgbe*(4), *ip*(8), *netd*(8), *e1000d*(8)
+*igb*(4), *igc*(4), *ixgbe*(4), *i40e*(4), *ip*(8), *netd*(8), *e1000d*(8)

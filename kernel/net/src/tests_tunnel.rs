@@ -16,7 +16,9 @@ use smoltcp::socket::tcp;
 use smoltcp::wire::{IpAddress, Ipv6Address, Ipv6Cidr};
 
 use crate::tests::tcp_memory;
-use crate::{Hooks, Ipv4Address, Ipv4Cidr, Link, Medium, Memory, Stack, filter, ipv6};
+use crate::{
+    Hooks, Ipv4Address, Ipv4Cidr, LARGE, Link, Medium, Memory, Note, Stack, Taken, filter, ipv6,
+};
 
 type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
 
@@ -36,11 +38,11 @@ impl Link for Tun {
         [0; 6]
     }
 
-    fn receive(&mut self, packet: &mut [u8]) -> Option<usize> {
+    fn receive(&mut self, packet: &mut [u8]) -> Option<Taken> {
         let got = self.inbox.borrow_mut().pop_front()?;
         let len = got.len().min(packet.len());
         packet[..len].copy_from_slice(&got[..len]);
-        Some(len)
+        Some(Taken::frame(len))
     }
 
     fn can_send(&mut self) -> bool {
@@ -64,8 +66,11 @@ const MTU: usize = 1420;
 
 fn memory() -> Memory {
     Memory {
-        receive: leak(0u8, MTU),
-        transmit: leak(0u8, MTU),
+        receive: leak(0u8, LARGE),
+        ahead: leak(0u8, MTU),
+        transmit: leak(0u8, LARGE),
+        frame: leak(0u8, MTU),
+        mtu: MTU,
         sockets: std::boxed::Box::leak(std::boxed::Box::new(
             [smoltcp::iface::SocketStorage::EMPTY; 4],
         )),
@@ -95,11 +100,11 @@ fn run(a: &mut Stack<Tun>, b: &mut Stack<Tun>, now: &mut u64) {
     }
 }
 
-fn sift(_: usize, _: &[u8]) -> bool {
+fn sift(_: usize, _: &[u8], _: Note) -> bool {
     false
 }
 
-fn next(_: usize, _: &mut [u8]) -> Option<usize> {
+fn next(_: usize, _: &mut [u8]) -> Option<Taken> {
     None
 }
 

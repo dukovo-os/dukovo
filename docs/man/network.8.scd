@@ -5,7 +5,7 @@ network(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-network - show the network cards, and change the settings netd gives them
+network - show the network cards and bonds, and change the settings netd gives them
 
 # SYNOPSIS
 
@@ -17,6 +17,30 @@ network - show the network cards, and change the settings netd gives them
 _address_...] [*metered* _when_] [*--try* _seconds_]
 
 *network keep* | *undo*
+
+*network ports* [*--json*]
+
+*network optics* [_port_] [*--json*]
+
+*network bonds* [*--json*]
+
+*network bond add* _name_ _port_... [*mode* _mode_] [*hash* _hash_] [*lacp-rate*
+_rate_] [*primary* _port_] [*--try* _seconds_]
+
+*network bond set* _name_ [*mode* _mode_] [*hash* _hash_] [*lacp-rate* _rate_] [*primary*
+_port_|*none*] [*ports* _port_...] [*--try* _seconds_]
+
+*network bond remove* _name_ [*--try* _seconds_]
+
+*network vlan add* _parent_ _number_ [*--try* _seconds_]
+
+*network vlan remove* _name_ [*--try* _seconds_]
+
+*network mtu* _card_ _bytes_|*default* [*--try* _seconds_]
+
+*network lldp* _card_ *yes*|*no*
+
+*network blink* _port_ [_seconds_|*stop*]
 
 # DESCRIPTION
 
@@ -41,9 +65,15 @@ _/system/settings/network_ and has *netd* read the file again, which
 keeps the connections on the addresses that stay. With *--try*, Spark
 puts the file back by itself unless *network keep* keeps the change in
 time, so that a change that cuts the machine off from the network comes
-undone without anyone at it (*spark*(8), ADR 0472). *set*, *keep* and
-*undo* need root, whose the file and Spark's control socket are: run
-them with *elevate*.
+undone without anyone at it (*spark*(8), ADR 0472).
+
+*ports*, *bonds* and *optics* show what the cards and bonds are doing
+(ADRs 0676 to 0678), and *bond*, *vlan*, *mtu* and *lldp* change what
+*network*(5) says of them, which *netd* then makes so, a moment after the
+command has ended. The next command goes by the file, so a VLAN can be made
+and set up, or a bond taken away after its VLANs, at once. Those, *set*,
+*keep* and *undo* need root, whose the file and Spark's control socket
+are, as *blink* and reading a module do: run them with *elevate*.
 
 # COMMANDS
 
@@ -90,7 +120,7 @@ prints a summary.
 	file as it was before it.
 
 *--try* _seconds_
-	With *set*: try the change for 10 to 3600 seconds. Spark keeps a copy
+	With *set*, *bond*, *vlan* and *mtu*: try the change for 10 to 3600 seconds. Spark keeps a copy
 	of the file first, then the new file is put in place and *netd* reads
 	it; unless *network keep* keeps the change before the time is up,
 	Spark puts the copy back and has *netd* read it, and so it does when
@@ -105,8 +135,76 @@ prints a summary.
 
 	Both say *NET-179* when nothing is being tried.
 
+*ports* [*--json*]
+	Each network card: its name, where it sits (*Slot 3, port 1*) when
+	the machine says, whether its link is up and how fast, the bond or
+	bridge it is a port of, and what it is plugged into, as the other end
+	says over LLDP: the machine's name, its port and how many seconds ago
+	it said so.
+
+*optics* [_port_] [*--json*]
+	The SFP+ and QSFP modules in the cards, or in the one card: what each
+	is, its maker, part and serial numbers, and, when the module measures
+	them, its temperature, voltage and each lane's light sent and
+	received and bias current. A value outside the module's own limits is
+	marked *warning* or *alarm*. It needs root.
+
+*bonds* [*--json*]
+	Each bond: its mode, speed, MTU, addresses, VLANs, how often it
+	moved to another port, and each port's link and, in *802.3ad*,
+	whether LACP agreed with the switch. It says when something is wrong:
+	its ports answer to two switches, one port is up and none is spare,
+	or none is up.
+
+*bond add* _name_ _port_... [...]
+	A new bond of one to eight cards, each named by its name or its MAC
+	address. _mode_, _hash_, _rate_ and *primary* are *network*(5)'s
+	*mode*, *hash*, *lacp-rate* and *primary*; the mode is
+	*active-backup* unless given. A port must not be in another bond or
+	a bridge, nor have a VLAN (*NET-186*). A port's section may hold
+	only its addresses, routers, name servers, *dhcp* and *metered*, and
+	only one port's: those lines move to the bond. Anything else is
+	refused, as a port loses it (*NET-187*). The file names the ports by
+	their MAC addresses.
+
+*bond set* _name_ [...]
+	Changes what is given and keeps the rest. *ports* gives all the
+	bond's ports from then on; *primary none* prefers no port. The
+	primary port goes too when it leaves the bond or the new mode has
+	none.
+
+*bond remove* _name_
+	Takes the bond out of the file, with its addresses; its cards are
+	cards of their own again. Remove its VLANs first.
+
+*vlan add* _parent_ _number_
+	The VLAN _parent_*.*_number_, 1 to 4094, on a card or a bond. Give it
+	addresses with *set*; without, it asks DHCP.
+
+*vlan remove* _name_
+	Takes the VLAN out of the file.
+
+*mtu* _card_ _bytes_|*default*
+	The longest packet the card, bond or VLAN sends and receives, 1280
+	bytes to the most its card takes (*NET-188*); *default* takes back
+	what was told. A bond's port has the bond's (*NET-186*). Every
+	machine and switch on the network must take packets that long.
+
+*lldp* _card_ *yes*|*no*
+	Whether the card says who the machine is to what it is plugged into,
+	over LLDP: its host name and the card's name. A bond's setting is its
+	ports'. It is not tried, as it cannot cut the machine off.
+
+*blink* _port_ [_seconds_|*stop*]
+	Has the card's light blink, to find its socket and cable, for 1 to
+	3600 seconds (300 when not given), or stops it. Not every card can.
+
+*bond set*, *bond remove* and *vlan remove* change only what the file
+makes: one that *ip*(8) made is *ip*'s to change (*NET-189*).
+
 *--json* and *--try* may come before the words or after them. *--json*
-goes with *show* alone, and *--try* with *set*.
+goes with *show*, *ports*, *bonds* and *optics*, and *--try* with *set*,
+*bond*, *vlan* and *mtu*.
 
 # OUTPUT
 
@@ -138,9 +236,50 @@ $ elevate network keep
 network: kept: the network settings stay as they are
 ```
 
+```
+$ elevate network bond add bond0 net0 net1 mode 802.3ad hash layer3+4 --try 120
+network: bond add bond0 net0 net1 mode 802.3ad hash layer3+4
+/system/settings/network: trying the change for 120 s
+network: Spark undoes it at 14:32:05 unless it is kept: `network keep`
+$ network bonds
+bond0  802.3ad  up, 2000 Mb/s, MTU 1500, 0 failovers
+  hash       layer3+4
+  addresses  10.0.20.15/24
+  net0  Integrated NIC 1, port 1  up, carries, LACP agreed
+  net1  Integrated NIC 1, port 2  up, carries, LACP agreed
+```
+
 # JSON
 
-With *--json*, one line with an object of two fields, in this order:
+The JSON of *ports*, *bonds* and *optics* is one line, an object of one
+field, *ports*, *bonds* or *modules*: an array with an object for each.
+A value the machine does not say is *null*.
+
+A port has, in this order: *name*, *label* (where it sits), *mac* (its
+own, also in a bond), *driver*, *model*, *bus*, *queues*, *offloads*
+(it makes checksums and cuts large packets itself), *up*, *mbps*,
+*fastest*, *why* (while down, *no-module* or *no-cable*), *mtu*,
+*mtu_most*, *bond*, *carries* (frames go out of it), *bridge*, *lldp*,
+*blinks*, *cage* (it takes a module), *neighbor* (*name*, *switch*
+(it says that it works as one), *port*, *description*, *chassis*, *vlan*,
+*address*, *age* in seconds) and *errors* (*receive*, *crc*, *dropped*,
+*send*).
+
+A bond has: *name*, *up*, *mode*, *hash*, *rate*, *primary*, *active*
+(the port in use in *active-backup*), *mbps*, *mtu*, *addresses*,
+*vlans*, *failovers*, *made_by_settings*, *partner* (the switch LACP
+agreed with: *system* and *key*), *problem* (*partners*, *no-spare* or
+*down*) and *ports*, each with *name*, *label*, *up*, *carries*, *lacp*
+(*agreed*, *waiting*, *other-partner* or *silent*), *partner* and
+*failures*.
+
+A module has: *port*, *label*, *what*, *maker*, *part*, *serial*,
+*revision*, *made*, *optical*, *temperature* (Celsius) and *voltage*
+(volts), and *lanes*, each with *transmit* and *receive* (dBm) and
+*bias* (mA). A measurement is *now* and *limits*: *low_alarm*,
+*low_warning*, *high_warning* and *high_alarm*.
+
+With *--json*, *show* writes one line with an object of two fields, in this order:
 
 *cards*
 	An array with an object for each card.
@@ -238,6 +377,9 @@ _/system/state/netd_
 _/system/live/netd/resolv.conf_
 	The name servers.
 
+_/system/live/netd/made_
+	The bonds and VLANs *netd* made from the file.
+
 # EXIT STATUS
 
 0 when the cards were shown, even none, and when a change was made, is
@@ -246,7 +388,8 @@ have (*NET-181*, with its page in the support center), and when the
 kernel's list of the cards cannot be read; 1 when *set* refuses a value
 or the change (*NET-176*, *NET-178*), when *keep* or *undo* finds nothing
 being tried (*NET-179*), when it does not run as root, and when *netd*
-did not take a change that was tried, which Spark then undid; 1 for a
+did not take a change that was tried, which Spark then undid; 1 when
+*bond*, *vlan*, *mtu* or *blink* refuses (*NET-186* to *NET-189*); 1 for a
 mistake in the command line, which also prints its usage.
 
 # SEE ALSO

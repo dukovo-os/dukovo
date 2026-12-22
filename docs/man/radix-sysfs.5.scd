@@ -1087,7 +1087,7 @@ _/kernel/class/powercap/intel-rapl:_*package*_/constraint_0_name_, _constraint_0
 
 _/kernel/class/net/_*name*_/ifindex_, _iflink_
 	The network interfaces, *lo* and the cards (*net0*, *net1*...),
-	then the bridges and VLANs *ip*(8) made and the tunnels *wgd*(8)
+	then the bridges, bonds and VLANs *ip*(8) or *netd*(8) made and the tunnels *wgd*(8)
 	made, each a directory of its
 	name, with its number as Linux numbers interfaces: *lo* is 1 and the
 	cards follow from 2, in the order the kernel found them (ADR 0190).
@@ -1099,6 +1099,10 @@ _/kernel/class/net/_*name*_/address_, _broadcast_, _addr_len_
 	Its MAC address, as _52:54:00:12:34:56_, and the one that reaches
 	every card on its network, all zeros for *lo*; and 6, their length.
 	A tunnel has none: both are empty, and _addr_len_ 0.
+
+_/kernel/class/net/_*name*_/min_mtu_, _max_mtu_
+	The least and the most its MTU can be told to be (ADR 0676), as
+	Linux's netlink says of a card.
 
 _/kernel/class/net/_*name*_/mtu_, _type_, _flags_
 	The longest packet it sends; *1* (ARPHRD_ETHER) for a card, *772*
@@ -1136,8 +1140,9 @@ _/kernel/class/net/_*name*_/ipv6_
 
 _/kernel/class/net/_*name*_/link_
 	Radix's own: what the interface is (ADR 0333), on its first line:
-	*card*, *loopback*, *bridge*, *vlan 7 on net0* or *tunnel*. For a
-	bridge, a
+	*card*, *loopback*, *bridge*, *bond*, *vlan 7 on net0* or *tunnel*.
+	For a bond, a line for each port, and for a bond's port its bond
+	(_master bond0_). For a bridge, a
 	line for each port (_port net0_) and one for each machine it heard
 	in the last five minutes, the port and how many seconds ago
 	(_heard 52:54:00:12:34:56 on net0 12_); for a bridge's port, its
@@ -1146,8 +1151,12 @@ _/kernel/class/net/_*name*_/link_
 
 _/kernel/class/net/_*name*_/statistics/rx_bytes_, _rx_packets_, _tx_bytes_, _tx_packets_, _tx_dropped_
 	What it received and sent since boot, and what it could not send
-	for want of room; _rx_errors_, _rx_dropped_ and _tx_errors_ are 0,
-	as the stack counts none.
+	for want of room. TCP data that went or came as one large packet
+	counts as the frames it was on the wire (ADR 0674). _rx_errors_ are
+	the frames whose TCP or UDP checksum was wrong, or that came in
+	fragments, which the stack does not put together, and those the card
+	found damaged, which _rx_crc_errors_ counts alone; _rx_dropped_ are
+	those the driver dropped or the card lost, and _tx_errors_ are 0.
 
 _/kernel/class/net/_*name*_/speed_, _duplex_
 	What the card negotiated, as Linux's: its speed in megabits a
@@ -1166,7 +1175,49 @@ _/kernel/class/net/_*name*_/card_
 	driver dropped, damaged, too short or with no slot for them
 	(_dropped 0_), when the driver counts them. For a card a program
 	drives, only _driver program_, and for a USB adapter _driver
-	radix-usb_; nothing for the others.
+	radix-usb_; nothing for the others. A card whose driver knows its
+	fastest link also says _fastest_ and the megabits a second, and one
+	whose driver knows the version of its firmware _firmware_ and that
+	(_firmware 9.53_).
+
+_/kernel/class/net/_*name*_/features_
+	Radix's own: who makes the checksums of what it sends
+	(_checksum-send card_ or _kernel_) and cuts large packets into frames
+	(_cut card_ or _kernel_; ADR 0674), and _blink card_ if its light can
+	be made to blink (ADR 0678).
+
+_/kernel/class/net/_*name*_/queues_
+	Radix's own: for a card with several receive queues, a line each:
+	the frames it took and dropped (_rx0 frames 1200 dropped 0_;
+	ADR 0675). Empty for the others.
+
+_/kernel/class/net/_*name*_/lldp_
+	Radix's own: what the card heard over LLDP of what it is plugged into
+	(ADR 0678): a line for each of up to four neighbors, the seconds
+	since its newest message and the whole frame in hexadecimal.
+	*network*(8) reads it.
+
+_/kernel/class/net/_*name*_/module_
+	Radix's own, for a card with a cage for an SFP+ or QSFP module, which
+	only root reads: the module's memory, 256 or 384 bytes, as SFF-8472
+	and SFF-8636 lay it out, and nothing while no module is in.
+
+_/kernel/class/net/_*name*_/bonding/_
+	For a bond, as Linux's (ADR 0677): _mode_, _xmit_hash_policy_ and
+	_lacp_rate_, each by name and number (*802.3ad 4*); _slaves_,
+	_primary_ and _active_slave_ by name; _mii_status_; _ad_partner_mac_
+	and _ad_partner_key_, the switch LACP agreed with, *N/A* otherwise;
+	and Radix's _failovers_, how often another port became the active
+	one.
+
+_/kernel/class/net/_*name*_/bonding_slave/_
+	For a bond's port, as Linux's: _state_ (*active* while the bond sends
+	on it, else *backup*), _mii_status_, _link_failure_count_,
+	_perm_hwaddr_ (the card's own address, as _address_ is the bond's),
+	_ad_aggregator_id_, _ad_actor_oper_port_state_ and
+	_ad_partner_oper_port_state_ (IEEE 802.1AX's bits as a number), and
+	Radix's _ad_partner_system_ and _ad_partner_key_. The _ad\__ files
+	say *N/A* outside *802.3ad*.
 
 _/kernel/class/display/state_
 	Radix's own: what the display layer has, written when it is read.

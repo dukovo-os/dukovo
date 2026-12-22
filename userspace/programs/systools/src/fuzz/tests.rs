@@ -1077,3 +1077,12 @@ fn a_few_thousand_random_inputs_through_every_entry_point_do_not_panic() {
     // Some asked authd, which refused.
     assert!(answered.get(&403).copied().unwrap_or(0) > 20, "{answered:?}");
 }
+
+#[test]
+fn random_frames_and_module_memories_do_not_panic() {
+    let mut rng = Rng(0x0dd_ba11_5eed);
+    for _ in 0..3000 {
+        lldp_frame(&rng.bytes(600));
+        optics_module(&rng.bytes(400));
+    }
+}

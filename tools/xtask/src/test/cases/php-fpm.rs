@@ -31,10 +31,10 @@ const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
 /// nginx's bundle file.
-const NGINX_FILE: &str = "org.nginx.nginx-1.30.6.dkv";
+const NGINX_FILE: &str = "org.nginx.nginx-1.30.9.dkv";
 
 /// PHP's bundle file.
-const PHP_FILE: &str = "net.php.php-8.5.12.dkv";
+const PHP_FILE: &str = "net.php.php-8.5.14.dkv";
 
 /// nginx's settings' folder, in its account's data folder.
 const NGINX_CONF: &str = "/shared/services/org.nginx.nginx/nginx/conf";
@@ -96,7 +96,7 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
              -e 'as the account' -e installed; cd"
         ),
     )?;
-    vm.expect_screen(&["installed org.nginx.nginx 1.30.6, for everyone"])?;
+    vm.expect_screen(&["installed org.nginx.nginx 1.30.9, for everyone"])?;
     // About twenty thousand files, most of them PHP's own tests.
     unlock(vm)?;
     answer_prompt(

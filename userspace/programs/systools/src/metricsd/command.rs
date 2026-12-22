@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 
+use super::links::{self, Ledger};
 use super::store::{self, Highest, Selector, Series};
 use super::{NOW, STATE, size_text};
 use crate::args::{Arg, Args};
@@ -87,7 +88,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let help = "Usage: metrics [now] [SERIES...] [--json]\n       metrics list [SERIES...] \
                 [--json]\n       metrics show SERIES... [--since TIME] [--until TIME] [--every \
                 TIME] [--json] [--utc]\n       metrics show SERIES... --highest [--since TIME] \
-                [--until TIME] [--json] [--utc]";
+                [--until TIME] [--json] [--utc]\n       \
+                metrics network [--json]";
     let mut command: Option<String> = None;
     let mut options = Options::default();
     let mut operands = Vec::new();
@@ -125,12 +127,16 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     match command.as_str() {
         "list" => list(Path::new(STATE), &operands, options.json),
         "show" => show(Path::new(STATE), &operands, &options, util::now_ns()),
+        "network" if operands.is_empty() => {
+            network(&Path::new(STATE).join(links::FILE), options.json, util::now_ns())
+        }
+        "network" => Err(usage("`metrics network` takes no series".into())),
         _ => now(Path::new(NOW), &operands, options.json),
     }
 }
 
 /// The commands, the first of which `metrics` does without one.
-const COMMANDS: [&str; 3] = ["now", "list", "show"];
+const COMMANDS: [&str; 4] = ["now", "list", "show", "network"];
 
 /// What the options ask for.
 #[derive(Default)]
@@ -428,6 +434,61 @@ fn render_show(series: &[Series], json: bool, utc: bool) -> String {
         }
     }
     out
+}
+
+/// What `metrics network --json` says of the ledger at `now`, in seconds:
+/// each card's light and its errors of the last 24 hours, and when each
+/// bond changed its active port.
+fn network_json(ledger: &Ledger, now: i64) -> Value {
+    let ports: Vec<Value> = ledger
+        .ports
+        .iter()
+        .map(|(name, port)| {
+            let day = |at: usize| {
+                let recent = port.errors.iter().filter(|hour| now - hour[0] < 86_400);
+                recent.map(|hour| hour[at]).sum::<i64>()
+            };
+            let errors =
+                json!({"receive": day(1), "crc": day(2), "dropped": day(3), "send": day(4)});
+            json!({"port": name, "light": port.light, "errors": errors})
+        })
+        .collect();
+    let bonds: Vec<Value> = ledger
+        .bonds
+        .iter()
+        .map(|(name, bond)| json!({"name": name, "failovers": bond.failovers}))
+        .collect();
+    json!({"ports": ports, "bonds": bonds})
+}
+
+/// `metrics network`.
+fn network(file: &Path, as_json: bool, now_ns: u64) -> Result<i32, Fail> {
+    let ledger = Ledger::read(file);
+    let now = i64::try_from(now_ns / 1_000_000_000).unwrap_or(i64::MAX);
+    let said = network_json(&ledger, now);
+    if as_json {
+        println!("{said}");
+        return Ok(0);
+    }
+    for port in said["ports"].as_array().into_iter().flatten() {
+        let errors = &port["errors"];
+        println!(
+            "{}: {} receive and {} send errors, {} dropped in 24 hours",
+            port["port"].as_str().unwrap_or_default(),
+            errors["receive"],
+            errors["send"],
+            errors["dropped"]
+        );
+        if let Some(light) = ledger.ports.get(port["port"].as_str().unwrap_or_default())
+            && let Some(last) = light.light.last()
+        {
+            println!("    receive {:.1} dBm, transmit {:.1} dBm", last.1, last.2);
+        }
+    }
+    for (name, bond) in &ledger.bonds {
+        println!("{name}: {} failovers in 30 days", bond.failovers.len());
+    }
+    Ok(0)
 }
 
 #[cfg(test)]

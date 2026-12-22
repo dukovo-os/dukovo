@@ -30,7 +30,7 @@ root = true
 expect = "installed net.php.php"
 [[step]]
 run = "/applications/php/bin/php -v"
-expect = "PHP 8.5.12 (cli)"
+expect = "PHP 8.5.14 (cli)"
 # The copy of the suite, and the list of its tests without the ones the
 # skip list names: a line is a file's path from the top of the suite, or
 # a folder's, which ends in a slash, and grep reads each, put after the

@@ -7,7 +7,7 @@
 //! files of Python's two lines, 3.15 and 3.12 (ADR 0917), four wheels the
 //! test builds, and the script that checks them. Alice installs both lines
 //! for herself, in her own applications folder; python3 asks, with a
-//! warning, whether it may run with her access, then says it is 3.15.2 on
+//! warning, whether it may run with her access, then says it is 3.15.3 on
 //! radix, having found its library there. Its modules in C import, and TLS
 //! finds the system's root certificates. ctypes calls the C library's
 //! strlen and has qsort call a function of Python's, which takes a closure
@@ -45,7 +45,7 @@ const BUNDLE_PREFIX: &str = "org.python.python-";
 pub(in crate::test) const OLDER_LINE_PREFIX: &str = "org.python.python-3.12.";
 
 /// The bundle files of the newest line, 3.15, and the older, 3.12.
-pub(in crate::test) const FILE: &str = "org.python.python-3.15.2.dkv";
+pub(in crate::test) const FILE: &str = "org.python.python-3.15.3.dkv";
 pub(in crate::test) const FILE_312: &str = "org.python.python-3.12.16.dkv";
 
 /// What the kernel logs the first time a program that may not have memory
@@ -173,7 +173,7 @@ fn python(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&["[warning] ", "A: always"])?;
     vm.type_text("a")?;
-    vm.expect_screen(&["radix (3, 15, 2)"])?;
+    vm.expect_screen(&["radix (3, 15, 3)"])?;
     // Its modules in C are built in; TLS trusts the system's roots.
     answer_prompt(
         vm,
@@ -265,7 +265,7 @@ fn python(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "$",
         "clear; echo \"newest: $(python3.15 --version)\"; echo \"plain: $(python3 --version)\"",
     )?;
-    vm.expect_screen(&["newest: Python 3.15.2", "plain: Python 3.15.2"])?;
+    vm.expect_screen(&["newest: Python 3.15.3", "plain: Python 3.15.3"])?;
     answer_prompt(
         vm,
         "$",
@@ -282,7 +282,7 @@ fn python(vm: &mut Vm, case: &Case) -> Result<(), String> {
          's/^/venv /' > /tmp/pips; pip3 --version | cut -d' ' -f1,2 >> /tmp/pips",
     )?;
     answer_prompt_within(vm, "$", "clear; cat /tmp/pips", 300)?;
-    vm.expect_screen(&["venv pip 26.2.2 /tmp/v/lib/python3.15/site-packages/pip", "pip 26.2.2"])?;
+    vm.expect_screen(&["venv pip 26.3 /tmp/v/lib/python3.15/site-packages/pip", "pip 26.3"])?;
     // That pip takes wheels for Dukovo 1.0, which every later release
     // runs, and none for Linux.
     answer_prompt(
@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn the_files_are_the_lines_of_the_ports() {
         for (port, version, line, file) in
-            [("python", "3.15.2", "3.15", FILE), ("python3.12", "3.12.16", "3.12", FILE_312)]
+            [("python", "3.15.3", "3.15", FILE), ("python3.12", "3.12.16", "3.12", FILE_312)]
         {
             let recipe = read(&format!("ports/{port}/recipe.toml"));
             assert!(recipe.contains(&format!("version = \"{version}\"")), "{port}");

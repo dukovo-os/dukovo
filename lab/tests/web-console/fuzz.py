@@ -125,6 +125,12 @@ TRIED = {
     "firewall.add", "firewall.replace", "firewall.remove", "firewall.keep", "firewall.undo",
     "ssh.set", "ssh.keep", "ssh.undo", "console.keep", "console.undo", "console.certificate",
 }
+# The Ports and Bonds panels' changes make bonds and VLANs of cards a machine may not have, change what its
+# cards say and do, or blink their lights: an example must never change a real machine's network.
+LINKS = {
+    "network.bond-add", "network.bond-set", "network.bond-remove", "network.vlan-add", "network.vlan-remove",
+    "network.mtu", "network.lldp", "network.blink",
+}
 # The actions of the Snapshots, Backups and Move pages whose examples need what only their own
 # tests set up: a snapshot, a backup place on a second disk, or the folder of another machine's
 # backups (web-console/ansible.py says which each needs). The boot tests admin-backups and
@@ -228,7 +234,7 @@ RAID = {
 DISKS = {"storage.disk-remove"}
 LEFT_ALONE = (
     {"certificate.renew"} | CATALOG_CHANGES | TRIED | SET_UP | DATABASES | WEBSITES | ACCOUNTS | OTHERS_SET_UP | RAID
-    | DISKS
+    | DISKS | LINKS
 )
 # The reads the second run leaves alone: lab.missing, which a lab machine offers, runs a command
 # no image has, and is answered 501 (ADM-129) by design, which Schemathesis takes for a server error.

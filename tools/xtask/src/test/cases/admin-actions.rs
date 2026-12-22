@@ -714,10 +714,11 @@ fn projection(id: &str, answer: &Value) -> Value {
         // programs do. Their shape holds.
         "account.show" | "accounts.last" | "accounts.show" | "firewall.dropped"
         | "firewall.status" | "lab.log" | "logs.read" | "logs.read-all" | "metrics.around"
-        | "network.connections" | "network.show" | "power.usage" | "reliability.alerts"
-        | "reliability.dumps" | "reliability.failed" | "reliability.start"
-        | "reliability.starts" | "service.status" | "service.timers" | "service.usage"
-        | "storage.health" | "storage.log" | "storage.show" | "storage.usage" => shape(answer),
+        | "network.bonds" | "network.connections" | "network.optics" | "network.ports"
+        | "network.show" | "power.usage" | "reliability.alerts" | "reliability.dumps"
+        | "reliability.failed" | "reliability.start" | "reliability.starts" | "service.status"
+        | "service.timers" | "service.usage" | "storage.health" | "storage.log" | "storage.show"
+        | "storage.usage" => shape(answer),
         // A catalog the guest cannot read is said with the words of why
         // each time it is tried, which are not always the same ones.
         "apps.search" => shape(answer),

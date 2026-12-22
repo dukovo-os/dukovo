@@ -13,7 +13,7 @@
 //! goes at its start, and a header that says so ([`WRAP`]) is left where
 //! it would have gone, when there is room for one.
 
-use crate::{Link, Medium};
+use crate::{Link, Medium, Note, Taken};
 
 /// The bytes before each packet in its slot, which hold its length, and
 /// what each slot's length is a multiple of.
@@ -260,13 +260,13 @@ impl Link for Loopback {
         [0; 6]
     }
 
-    fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
+    fn receive(&mut self, frame: &mut [u8]) -> Option<Taken> {
         let (oldest, _) = self.oldest()?;
         // What `frame` has no room for is lost, as on a card.
         Some(oldest.read(|packet| {
             let kept = packet.len().min(frame.len());
             frame[..kept].copy_from_slice(&packet[..kept]);
-            kept
+            Taken { len: kept, note: Note::MADE }
         }))
     }
 
