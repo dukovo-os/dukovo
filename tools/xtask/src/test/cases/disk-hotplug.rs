@@ -19,9 +19,9 @@
 //! slot's button is pressed (QEMU's device_del). Unmounted, `storage
 //! remove` lets it go, and QEMU takes the card out once the slot is off.
 //!
-//! The same disk is then put into slot 32, where it has the same name
-//! and the same files, and is taken out with the slot's button, five
-//! seconds after it is pressed.
+//! The same disk is then put into slot 32, where it has the same name,
+//! volumed mounts its volume, and the files are there. Unmounted, it is
+//! taken out with the slot's button, five seconds after it is pressed.
 //!
 //! The SATA disk is let go of with `storage remove`, which says its port,
 //! is gone from /devices, and is back, under its name, after `storage
@@ -102,11 +102,11 @@ const LET_GO: &str = "clear; umount /tmp/bay; \
     echo \"said $(storage remove nvme0n1 | grep -c 'nvme0n1 can be taken out now')\"; \
     echo \"left $(ls /devices/nvme0n1 2> /dev/null | wc -l)\"";
 
-/// The disk in the other slot.
-const MOVED: &str = "clear; mount nvme0n1 /tmp/bay; \
+/// The disk in the other slot, where volumed has mounted its volume.
+const MOVED: &str = "clear; \
     echo \"bay $(grep -c -x 'slot 32' /kernel/block/nvme0n1/bay)\"; \
-    echo \"files $(cmp /tmp/bay/numbers /tmp/bay/copy6 && ls /tmp/bay | wc -l)\"; \
-    echo \"first $(cat /kernel/bus/pci/slots/31/state) $(cat /kernel/bus/pci/slots/31/adapter)\"; umount /tmp/bay";
+    echo \"files $(cmp /volumes/nvme0n1/numbers /volumes/nvme0n1/copy6 && ls /volumes/nvme0n1 | wc -l)\"; \
+    echo \"first $(cat /kernel/bus/pci/slots/31/state) $(cat /kernel/bus/pci/slots/31/adapter)\"; umount /volumes/nvme0n1";
 
 /// The slot once its button took the disk out.
 const PRESSED: &str = "clear; \
@@ -182,6 +182,7 @@ fn disk_hotplug(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     put_in(vm, &image, "bay2", "card2")?;
     vm.expect("PCIe: slot 32: a card with 1 function is in")?;
+    vm.expect("volumed: mounted the Btrfs filesystem of nvme0n1 at /volumes/nvme0n1")?;
     answer_within(vm, "#", MOVED, 60)?;
     shows_within(vm, &["bay 1", "files 7", "first empty 0"], 60)?;
     vm.monitor("device_del card2")?;
