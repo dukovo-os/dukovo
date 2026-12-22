@@ -264,7 +264,8 @@ impl Test {
     /// Keeps alice's session unlocked: at least two minutes are left, or
     /// she gives her password again.
     fn unlocked(&mut self) -> Result<(), String> {
-        let session = self.console.get(&mut self.alice, "/api/1/session")?.must("her session", 200)?;
+        let session =
+            self.console.get(&mut self.alice, "/api/1/session")?.must("her session", 200)?;
         if session.json()?["unlock_seconds"].as_u64().is_some_and(|left| left > 120) {
             return Ok(());
         }
@@ -286,7 +287,8 @@ impl Test {
         if !changed && !action.compares {
             return Err(format!("{id} says it changed nothing, and compares no probe"));
         }
-        let ended = if changed { "ended with status 0" } else { "ended with status 0, changed nothing" };
+        let ended =
+            if changed { "ended with status 0" } else { "ended with status 0, changed nothing" };
         self.said("alice", id, ended);
         Ok(changed)
     }
@@ -296,7 +298,9 @@ impl Test {
     /// action's `compares` says its answer can.
     fn again(&mut self, id: &str, args: &Value) -> Result<(), String> {
         if !self.action(id)?.compares {
-            return Err(format!("{id} does not compare, so a second run cannot say it changed nothing"));
+            return Err(format!(
+                "{id} does not compare, so a second run cannot say it changed nothing"
+            ));
         }
         if self.change(id, args)? {
             return Err(format!("{id}, run a second time with {args}, says it changed something"));
@@ -318,9 +322,11 @@ impl Test {
         let list = self.action("service.list")?;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let reply = self.run(Who::Alice, &list, &list.args)?.must("the list of services", 200)?;
+            let reply =
+                self.run(Who::Alice, &list, &list.args)?.must("the list of services", 200)?;
             let now = seen(&reply.json()?, name)?;
-            let passing = matches!(now.state.as_str(), "starting" | "stopping" | "pending" | "waiting");
+            let passing =
+                matches!(now.state.as_str(), "starting" | "stopping" | "pending" | "waiting");
             if !passing && running.is_none_or(|want| now.running() == want) {
                 return Ok(now);
             }
@@ -627,7 +633,9 @@ fn read_answer(reply: Reply, id: &str, what: &str) -> Result<Option<Value>, Stri
     if may.iter().any(|&(status, _)| status == reply.status) {
         let said =
             reply.json().ok().and_then(|body| body["error"]["id"].as_str().map(str::to_string));
-        if may.iter().any(|&(status, error)| status == reply.status && said.as_deref() == Some(error))
+        if may
+            .iter()
+            .any(|&(status, error)| status == reply.status && said.as_deref() == Some(error))
         {
             return Ok(None);
         }
@@ -655,7 +663,10 @@ fn projection(id: &str, answer: &Value) -> Value {
                 .into_iter()
                 .flatten()
                 .map(|service| {
-                    (service["name"].as_str().unwrap_or_default().to_string(), service["state"].clone())
+                    (
+                        service["name"].as_str().unwrap_or_default().to_string(),
+                        service["state"].clone(),
+                    )
                 })
                 .collect();
             Value::Object(states)
@@ -685,19 +696,39 @@ fn projection(id: &str, answer: &Value) -> Value {
         // The values move at each step of metricsd, and a series may be
         // there in one reading and not in the next: what holds is that
         // every value is a number.
-        "metrics.now" => json!(answer.as_object().is_some_and(|all| all.values().all(Value::is_number))),
+        "metrics.now" => {
+            json!(answer.as_object().is_some_and(|all| all.values().all(Value::is_number)))
+        }
         // The points are those of the range ending now.
-        "metrics.usage" => json!(answer.as_array().is_some_and(|all| all
-            .iter()
-            .all(|one| one["series"].is_string() && one["points"].is_array()))),
+        "metrics.usage" => json!(answer.as_array().is_some_and(|all| {
+            all.iter().all(|one| one["series"].is_string() && one["points"].is_array())
+        })),
         // What these say moves from one moment to the next: counters,
-        // connections, log lines, starts, times, sessions and sign-ins. Their
-        // shape holds.
-        "account.show" | "accounts.last" | "accounts.show" | "firewall.dropped"
-        | "firewall.status" | "lab.log" | "logs.read" | "logs.read-all" | "metrics.around"
-        | "network.connections" | "network.show" | "reliability.alerts" | "reliability.dumps"
-        | "reliability.failed" | "reliability.start" | "reliability.starts" | "service.status"
-        | "service.timers" | "service.usage" | "storage.health" | "storage.log" | "storage.show"
+        // connections, log lines, starts, times, sessions, sign-ins and what
+        // programs do. Their shape holds.
+        "account.show"
+        | "accounts.last"
+        | "accounts.show"
+        | "firewall.dropped"
+        | "firewall.status"
+        | "lab.log"
+        | "logs.read"
+        | "logs.read-all"
+        | "metrics.around"
+        | "network.connections"
+        | "network.show"
+        | "power.usage"
+        | "reliability.alerts"
+        | "reliability.dumps"
+        | "reliability.failed"
+        | "reliability.start"
+        | "reliability.starts"
+        | "service.status"
+        | "service.timers"
+        | "service.usage"
+        | "storage.health"
+        | "storage.log"
+        | "storage.show"
         | "storage.usage" => shape(answer),
         // A catalog the guest cannot read is said with the words of why
         // each time it is tried, which are not always the same ones.
@@ -763,11 +794,13 @@ impl Problems {
 /// The list the route answers is the list the command prints, and every
 /// action has a good example.
 fn the_list(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
-    let route = test.console.get(&mut test.alice, "/api/1/actions")?.must("the action list", 200)?;
+    let route =
+        test.console.get(&mut test.alice, "/api/1/actions")?.must("the action list", 200)?;
     let route = route.json()?;
     let typed = test.pane.output(vm, "admin actions --json")?;
-    let typed: Value = serde_json::from_str(typed.trim())
-        .map_err(|err| format!("admin actions --json printed {typed:?}, which is not JSON: {err}"))?;
+    let typed: Value = serde_json::from_str(typed.trim()).map_err(|err| {
+        format!("admin actions --json printed {typed:?}, which is not JSON: {err}")
+    })?;
     if route != typed {
         let differs = route
             .as_array()
@@ -779,7 +812,9 @@ fn the_list(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
                 || "the lists are of different lengths".to_string(),
                 |(one, _)| format!("they differ at {}", one["id"]),
             );
-        return Err(format!("GET /api/1/actions is not what admin actions --json prints: {differs}"));
+        return Err(format!(
+            "GET /api/1/actions is not what admin actions --json prints: {differs}"
+        ));
     }
     test.actions = actions_of(&route)?;
     Ok(())
@@ -841,7 +876,11 @@ fn bad_names(test: &mut Test, action: &Action) -> Result<(), String> {
     let mut args = action.args.clone();
     let bad = if id == "updates.check-remove" { " a" } else { "a b" };
     args["name"] = json!(bad);
-    let refused = test.run(Who::Alice, action, &args)?.refused(&format!("{id} for `{bad}`"), 400, "ADM-125")?;
+    let refused = test.run(Who::Alice, action, &args)?.refused(
+        &format!("{id} for `{bad}`"),
+        400,
+        "ADM-125",
+    )?;
     let field = refused.json()?["error"]["field"].as_str().map(str::to_string);
     if field.as_deref() != Some("name") {
         return Err(format!("the refusal of `{bad}` names the field {field:?}, not name"));
@@ -887,21 +926,31 @@ fn tokens(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     let change = actions.iter().find(|action| action.area == "services" && action.changes);
     let other = actions.iter().find(|action| action.area != "services" && !action.changes);
     let (Some(read), Some(change), Some(other)) = (read, change, other) else {
-        return Err("the list has no read and no change in services, or no read in another area".into());
+        return Err(
+            "the list has no read and no change in services, or no read in another area".into()
+        );
     };
     let mut problems = Problems::default();
-    let outcome = |result: Result<Reply, String>, what: &str, status: u16, id: Option<&str>| match id {
-        Some(id) => result.and_then(|reply| reply.refused(what, status, id)).map(|_| ()),
-        None => result.and_then(|reply| reply.must(what, status)).map(|_| ()),
-    };
+    let outcome =
+        |result: Result<Reply, String>, what: &str, status: u16, id: Option<&str>| match id {
+            Some(id) => result.and_then(|reply| reply.refused(what, status, id)).map(|_| ()),
+            None => result.and_then(|reply| reply.must(what, status)).map(|_| ()),
+        };
 
     let result = test.run_with_token(&read_token, None, read, &read.args);
-    problems.note("ci-read reads the services", outcome(result, "ci-read reading services", 200, None));
+    problems
+        .note("ci-read reads the services", outcome(result, "ci-read reading services", 200, None));
     let result = test.run_with_token(&read_token, None, other, &other.args);
-    problems.note("ci-read reads another area", outcome(result, &format!("ci-read reading {}", other.area), 403, Some("ADM-124")));
+    problems.note(
+        "ci-read reads another area",
+        outcome(result, &format!("ci-read reading {}", other.area), 403, Some("ADM-124")),
+    );
     test.said("alice (API token ci-read)", &other.id, "was not run: ADM-124");
     let result = test.run_with_token(&read_token, None, change, &change.args);
-    problems.note("ci-read changes the services", outcome(result, "ci-read changing services", 403, Some("ADM-124")));
+    problems.note(
+        "ci-read changes the services",
+        outcome(result, "ci-read changing services", 403, Some("ADM-124")),
+    );
     test.said("alice (API token ci-read)", &change.id, "was not run: ADM-124");
 
     // What a token that reads may be shown: its own area's actions.
@@ -914,34 +963,56 @@ fn tokens(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         test.console.send("POST", "/api/1/show", &headers, Some(&body))
     };
     let result = showing(test, &read_token, read);
-    problems.note("ci-read shows a read of its area", outcome(result, "ci-read showing a read", 200, None));
+    problems.note(
+        "ci-read shows a read of its area",
+        outcome(result, "ci-read showing a read", 200, None),
+    );
     let result = showing(test, &read_token, other);
-    problems.note("ci-read shows an action of another area", outcome(result, "ci-read showing another area", 403, Some("ADM-124")));
+    problems.note(
+        "ci-read shows an action of another area",
+        outcome(result, "ci-read showing another area", 403, Some("ADM-124")),
+    );
 
     // A token for every scope changes, and reads any area.
     let result = test.run_with_token(&all_token, None, other, &other.args);
-    problems.note("ci-all reads another area", outcome(result, &format!("ci-all reading {}", other.area), 200, None));
+    problems.note(
+        "ci-all reads another area",
+        outcome(result, &format!("ci-all reading {}", other.area), 200, None),
+    );
     let result = test.run_with_token(&all_token, None, change, &change.args);
     let changed = result.as_ref().ok().and_then(|reply| changed_of(&reply.json().ok()?).ok());
-    problems.note("ci-all changes the services", outcome(result, "ci-all changing services", 200, None));
+    problems.note(
+        "ci-all changes the services",
+        outcome(result, "ci-all changing services", 200, None),
+    );
     // The example's service may be as the change leaves it already, as a
     // service that starts at boot is for a start: the answer and the log
     // line then say it changed nothing.
-    let ended = if changed == Some(false) { "ended with status 0, changed nothing" } else { "ended with status 0" };
+    let ended = if changed == Some(false) {
+        "ended with status 0, changed nothing"
+    } else {
+        "ended with status 0"
+    };
     test.said("alice (API token ci-all)", &change.id, ended);
 
     // A token is for a caller with no session: a cookie beside it is not
     // what the route takes.
     let cookie = test.alice.cookie.clone().ok_or("alice has no cookie")?;
     let result = test.run_with_token(&all_token, Some(&cookie), read, &read.args);
-    problems.note("a token with a cookie", outcome(result, "a token and a cookie", 400, Some("ADM-108")));
+    problems.note(
+        "a token with a cookie",
+        outcome(result, "a token and a cookie", 400, Some("ADM-108")),
+    );
 
     let removed = test.pane.status(vm, "admin token remove ci-read")?;
     if removed != 0 {
         return Err(format!("admin token remove ci-read ended with status {removed}"));
     }
     let result = test.run_with_token(&read_token, None, read, &read.args);
-    problems.note("a token that was removed", outcome(result, "ci-read once removed", 401, Some("ADM-115")));
+    problems.note(
+        "a token that was removed",
+        outcome(result, "ci-read once removed", 401, Some("ADM-115")),
+    );
     problems.end("tokens")
 }
 
@@ -952,13 +1023,14 @@ fn commands_are_shown(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         let id = &action.id;
         let body = json!({"action": id, "args": action.args});
         let result = test.console.post(&mut test.alice, "/api/1/show", &body);
-        let command = match result.and_then(|reply| reply.must(&format!("showing {id}"), 200)?.json()) {
-            Ok(shown) => shown["command"].as_str().unwrap_or_default().to_string(),
-            Err(why) => {
-                problems.note(&format!("{id} shown by the route"), Err(why));
-                continue;
-            }
-        };
+        let command =
+            match result.and_then(|reply| reply.must(&format!("showing {id}"), 200)?.json()) {
+                Ok(shown) => shown["command"].as_str().unwrap_or_default().to_string(),
+                Err(why) => {
+                    problems.note(&format!("{id} shown by the route"), Err(why));
+                    continue;
+                }
+            };
         if command.is_empty() {
             problems.note(&format!("{id} shown by the route"), Err("it gives no command".into()));
             continue;
@@ -973,7 +1045,9 @@ fn commands_are_shown(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         if printed != Some(command.as_str()) {
             problems.note(
                 &format!("{id} shown by admin show"),
-                Err(format!("it prints {printed:?} under Command, and the route gives {command:?}")),
+                Err(format!(
+                    "it prints {printed:?} under Command, and the route gives {command:?}"
+                )),
             );
         }
         test.commands.insert(id.clone(), command);
@@ -997,7 +1071,12 @@ fn reads_as_commands(vm: &mut Vm, test: &mut Test, admin: bool) -> Result<(), St
     problems.end("reads as commands")
 }
 
-fn read_as_command(vm: &mut Vm, test: &mut Test, action: &Action, command: &str) -> Result<(), String> {
+fn read_as_command(
+    vm: &mut Vm,
+    test: &mut Test,
+    action: &Action,
+    command: &str,
+) -> Result<(), String> {
     let reply = test.run(Who::Alice, action, &action.args)?;
     let Some(answer) = read_answer(reply, &action.id, "alice")? else {
         // The route says the machine has nothing to show, and the command
@@ -1028,13 +1107,15 @@ fn printed_value(printed: &str, array: bool) -> Result<Value, String> {
         let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
         let values: Result<Vec<Value>, String> = lines
             .map(|line| {
-                serde_json::from_str(line)
-                    .map_err(|err| format!("it printed the line {line:?}, which is not JSON: {err}"))
+                serde_json::from_str(line).map_err(|err| {
+                    format!("it printed the line {line:?}, which is not JSON: {err}")
+                })
             })
             .collect();
         return values.map(Value::Array);
     }
-    serde_json::from_str(text).map_err(|err| format!("it printed {printed:?}, which is not JSON: {err}"))
+    serde_json::from_str(text)
+        .map_err(|err| format!("it printed {printed:?}, which is not JSON: {err}"))
 }
 
 /// The folder bob's export goes into, which is his.
@@ -1061,20 +1142,26 @@ fn own_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         ));
     }
     let export = test.action("console.export")?;
-    let folder = export.args["dir"].as_str().ok_or("console.export's example has no dir")?.to_string();
+    let folder =
+        export.args["dir"].as_str().ok_or("console.export's example has no dir")?.to_string();
     if folder == BOB_EXPORT {
         return Err(format!("console.export's example is {folder}, which is bob's"));
     }
     test.console.post(&mut test.alice, "/api/1/lock", &json!({}))?.must("lock", 200)?;
 
     let bobs = json!({ "dir": BOB_EXPORT });
-    for (first, ended) in [(true, "ended with status 0"), (false, "ended with status 0, changed nothing")] {
+    for (first, ended) in
+        [(true, "ended with status 0"), (false, "ended with status 0, changed nothing")]
+    {
         let what = format!("console.export into {BOB_EXPORT} by bob");
         let reply = test.run(Who::Bob, &export, &bobs)?.must(&what, 200)?;
         let changed = changed_of(&reply.json()?)
             .map_err(|why| format!("{what} was answered {}, which {why}", reply.body))?;
         if changed != first {
-            return Err(format!("{what} says changed {changed} the {} time", if first { "first" } else { "second" }));
+            return Err(format!(
+                "{what} says changed {changed} the {} time",
+                if first { "first" } else { "second" }
+            ));
         }
         test.said("bob", &export.id, ended);
     }
@@ -1099,13 +1186,17 @@ fn own_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         let changed = changed_of(&reply.json()?)
             .map_err(|why| format!("{what} was answered {}, which {why}", reply.body))?;
         if changed {
-            return Err(format!("{what} says it changed something after `{command}` copied the same"));
+            return Err(format!(
+                "{what} says it changed something after `{command}` copied the same"
+            ));
         }
         test.said("alice", &export.id, "ended with status 0, changed nothing");
     }
     let still = test.pane.output(vm, &newest)?;
     if still.trim() != typed.trim() {
-        return Err(format!("the route moved {folder}'s newest commit from {typed:?} to {still:?}"));
+        return Err(format!(
+            "the route moved {folder}'s newest commit from {typed:?} to {still:?}"
+        ));
     }
     test.twice.push(export.id.clone());
     Ok(())
@@ -1113,8 +1204,11 @@ fn own_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
 
 /// The changes of the services: the route, its undo, and the command.
 fn service_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
-    let changes: Vec<Action> = test.actions.iter().filter(|a| a.changes && a.area == "services").cloned().collect();
-    let Some(first) = changes.first() else { return Err("the list has no change in services".into()) };
+    let changes: Vec<Action> =
+        test.actions.iter().filter(|a| a.changes && a.area == "services").cloned().collect();
+    let Some(first) = changes.first() else {
+        return Err("the list has no change in services".into());
+    };
     let name = first.args["name"].as_str().ok_or("a change in services has no name")?.to_string();
     let original = test.settled(&name, None)?;
     if !original.running() {
@@ -1166,7 +1260,9 @@ fn service_change(
     test.change(&undo, &undo_args)?;
     let before = test.settled(name, Some(!runs))?;
     if !test.change(id, &action.args)? {
-        return Err(format!("{id} says it changed nothing, and {undo} had just left the service as {before:?}"));
+        return Err(format!(
+            "{id} says it changed nothing, and {undo} had just left the service as {before:?}"
+        ));
     }
     let after = test.settled(name, Some(runs))?;
     // Done again, from the state the change left, it changes nothing.
@@ -1248,7 +1344,11 @@ fn reloaded(vm: &Vm, times: usize) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(500));
     }
     let have = reloads(&vm.log());
-    if have >= times { Ok(()) } else { Err(format!("admind read its settings again {have} times, not {times}, in 20 s")) }
+    if have >= times {
+        Ok(())
+    } else {
+        Err(format!("admind read its settings again {have} times, not {times}, in 20 s"))
+    }
 }
 
 /// Whether `settings`, what admin.toml holds now, still starts with all of
@@ -1282,9 +1382,12 @@ fn console_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         .cloned()
         .ok_or("the command of console.reach was not shown")?;
     let (undo, undo_args) = reach.undo.clone().ok_or("console.reach has no undo")?;
-    let example = reach.args["reach"].as_str().ok_or("console.reach's example has no reach")?.to_string();
+    let example =
+        reach.args["reach"].as_str().ok_or("console.reach's example has no reach")?.to_string();
     if example == OTHER_REACH {
-        return Err(format!("console.reach's example is {example}, which the test sets to see a change"));
+        return Err(format!(
+            "console.reach's example is {example}, which the test sets to see a change"
+        ));
     }
     let other = json!({ "reach": OTHER_REACH });
 
@@ -1292,14 +1395,18 @@ fn console_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     // file ships with every setting a comment.
     let said = reach_printed(vm, test)?;
     if said != example {
-        return Err(format!("admin reach says {said:?} before any change, and the example is {example}"));
+        return Err(format!(
+            "admin reach says {said:?} before any change, and the example is {example}"
+        ));
     }
     let shipped = settings_printed(vm, test)?;
     let mut read_again = reloads(&vm.log());
 
     // The route: the file says the other reach, with its comments, and admind read it again.
     if !test.change(&reach.id, &other)? {
-        return Err(format!("console.reach says it changed nothing in setting {OTHER_REACH} over {example}"));
+        return Err(format!(
+            "console.reach says it changed nothing in setting {OTHER_REACH} over {example}"
+        ));
     }
     let said = reach_printed(vm, test)?;
     if said != OTHER_REACH {
@@ -1331,7 +1438,9 @@ fn console_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     let said = reach_printed(vm, test)?;
     let typed = settings_printed(vm, test)?;
     if said != example || typed != put_back {
-        return Err(format!("the command left admin reach {said:?} and admin.toml {typed:?}, and the undo left {put_back:?}"));
+        return Err(format!(
+            "the command left admin reach {said:?} and admin.toml {typed:?}, and the undo left {put_back:?}"
+        ));
     }
     read_again += 1;
     reloaded(vm, read_again)?;
@@ -1346,7 +1455,9 @@ fn console_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     }
     let still = settings_printed(vm, test)?;
     if still != put_back {
-        return Err(format!("admin.toml changed when its reach was set to what it said: {still:?}"));
+        return Err(format!(
+            "admin.toml changed when its reach was set to what it said: {still:?}"
+        ));
     }
 
     // A word that is no reach is refused with its field, as a name is.
@@ -1397,7 +1508,9 @@ fn served_anew(test: &mut Test, old: &str) -> Result<String, String> {
             return Ok(test.console.fingerprint.clone());
         }
         if Instant::now() >= deadline {
-            return Err(format!("the console still serves the certificate {old} a minute after the renewal"));
+            return Err(format!(
+                "the console still serves the certificate {old} a minute after the renewal"
+            ));
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -1413,11 +1526,14 @@ fn agree(vm: &mut Vm, test: &mut Test, name: &str, new: &str, old: &str) -> Resu
             return Err(format!("{what} does not name the new fingerprint {new} alone: {text:?}"));
         }
     }
-    let said = test.console.send("GET", "/api/1/fingerprint", &[], None)?.must("the fingerprint", 200)?;
+    let said =
+        test.console.send("GET", "/api/1/fingerprint", &[], None)?.must("the fingerprint", 200)?;
     if said.json()?["fingerprint"].as_str() != Some(new) {
         return Err(format!("the console gives {}, not the fingerprint {new}", said.body));
     }
-    test.console.get(&mut test.alice, "/api/1/session")?.must("alice's session after the renewal", 200)?;
+    test.console
+        .get(&mut test.alice, "/api/1/session")?
+        .must("alice's session after the renewal", 200)?;
     Ok(())
 }
 
@@ -1523,7 +1639,8 @@ mod tests {
 
     #[test]
     fn an_address_has_each_name_part_filled_in_and_percent_encoded() {
-        let (path, rest) = address("/api/1/services/{name}/start", &json!({"name": "a b"})).unwrap();
+        let (path, rest) =
+            address("/api/1/services/{name}/start", &json!({"name": "a b"})).unwrap();
         assert_eq!(path, "/api/1/services/a%20b/start");
         assert!(rest.is_empty());
         let (path, _) = address("/api/1/services/{name}/start", &json!({"name": "../x"})).unwrap();
@@ -1578,9 +1695,7 @@ mod tests {
 
     #[test]
     fn a_shape_keeps_the_keys_and_the_kinds_and_not_what_moves() {
-        let at = |pid: u64, lines: Value| {
-            json!({"pid": pid, "name": "a", "up": true, "log": lines, "gone": null})
-        };
+        let at = |pid: u64, lines: Value| json!({"pid": pid, "name": "a", "up": true, "log": lines, "gone": null});
         assert_eq!(shape(&at(4, json!(["x"]))), shape(&at(90, json!([]))));
         assert_eq!(
             shape(&at(4, json!([]))),
@@ -1595,15 +1710,16 @@ mod tests {
         }
         assert_eq!(projection("accounts.last", &json!([{"failed": 0}])), json!("array"));
         // A search says why a catalog was not read in words that may differ.
-        let found = |why: &str| {
-            json!({"format": 1, "bundles": [], "unread": [{"catalog": "dukovo", "why": why}]})
-        };
+        let found = |why: &str| json!({"format": 1, "bundles": [], "unread": [{"catalog": "dukovo", "why": why}]});
         assert_eq!(
             projection("apps.search", &found("no route to host")),
             projection("apps.search", &found("the network did not answer"))
         );
         assert_ne!(projection("apps.search", &found("x")), projection("apps.search", &json!({})));
-        assert_ne!(projection("accounts.list", &sessions(5)), projection("accounts.list", &sessions(7)));
+        assert_ne!(
+            projection("accounts.list", &sessions(5)),
+            projection("accounts.list", &sessions(7))
+        );
     }
 
     #[test]
@@ -1668,9 +1784,7 @@ mod tests {
         };
         assert_eq!(projection("service.list", &at(4, 1)), projection("service.list", &at(5, 9)));
         assert_eq!(projection("service.list", &at(4, 1)), json!({"logd": "running"}));
-        let explained = |sentence: &str| {
-            json!({"sentence": sentence, "chain": ["a"], "root": "a", "fix": null})
-        };
+        let explained = |sentence: &str| json!({"sentence": sentence, "chain": ["a"], "root": "a", "fix": null});
         assert_eq!(
             projection("service.explain", &explained("a ran for 3 s.")),
             projection("service.explain", &explained("a ran for 9 s."))
@@ -1693,27 +1807,43 @@ mod tests {
         );
         let now = |cpu: f64| json!({"cpu": cpu, "memory.used": 1.0e9});
         assert_eq!(projection("metrics.now", &now(3.0)), projection("metrics.now", &now(40.5)));
-        assert_ne!(projection("metrics.now", &now(3.0)), projection("metrics.now", &json!({"cpu": "x"})));
+        assert_ne!(
+            projection("metrics.now", &now(3.0)),
+            projection("metrics.now", &json!({"cpu": "x"}))
+        );
         assert_ne!(projection("metrics.now", &now(3.0)), projection("metrics.now", &json!([])));
         let usage = |points: Value| json!([{"series": "cpu", "points": points}]);
         assert_eq!(
             projection("metrics.usage", &usage(json!([[1, 2.0]]))),
             projection("metrics.usage", &usage(json!([[5, 9.0], [6, 1.0]])))
         );
-        assert_ne!(projection("metrics.usage", &usage(json!(3))), projection("metrics.usage", &usage(json!([]))));
+        assert_ne!(
+            projection("metrics.usage", &usage(json!(3))),
+            projection("metrics.usage", &usage(json!([])))
+        );
         let server = |up: Value| json!({"machine": {"model": "PowerEdge R740", "up_seconds": up}, "bmc": {"state": "ok"}});
-        assert_eq!(projection("hardware.server", &server(json!(864))), projection("hardware.server", &server(json!(866))));
-        assert_ne!(projection("hardware.server", &server(json!(864))), projection("hardware.server", &server(Value::Null)));
+        assert_eq!(
+            projection("hardware.server", &server(json!(864))),
+            projection("hardware.server", &server(json!(866)))
+        );
         assert_ne!(
             projection("hardware.server", &server(json!(864))),
-            projection("hardware.server", &json!({"machine": {"model": "other", "up_seconds": 864}, "bmc": {"state": "ok"}}))
+            projection("hardware.server", &server(Value::Null))
+        );
+        assert_ne!(
+            projection("hardware.server", &server(json!(864))),
+            projection(
+                "hardware.server",
+                &json!({"machine": {"model": "other", "up_seconds": 864}, "bmc": {"state": "ok"}})
+            )
         );
         assert_eq!(projection("console.notices", &json!({"notices": []})), json!({"notices": []}));
     }
 
     #[test]
     fn some_reads_may_say_the_machine_has_nothing_to_show_and_the_others_may_not() {
-        let reply = |status: u16, body: &str| Reply { status, headers: Vec::new(), body: body.into() };
+        let reply =
+            |status: u16, body: &str| Reply { status, headers: Vec::new(), body: body.into() };
         let refusal = |id: &str| json!({"error": {"id": id}}).to_string();
         // checks.last: ADM-123 for no result kept yet, or its JSON.
         let said = read_answer(reply(422, &refusal("ADM-123")), "checks.last", "bob").unwrap();
@@ -1727,7 +1857,8 @@ mod tests {
         assert_eq!(said, None);
         assert!(read_answer(reply(422, &refusal("ADM-129")), "metrics.usage", "alice").is_err());
         // reliability.start: ADM-123 for a start with no record kept.
-        let said = read_answer(reply(422, &refusal("ADM-123")), "reliability.start", "bob").unwrap();
+        let said =
+            read_answer(reply(422, &refusal("ADM-123")), "reliability.start", "bob").unwrap();
         assert_eq!(said, None);
         // A snapshot this guest cannot have: snap's own words on a root that
         // is not Btrfs, BAK-105 on one that is, and nothing else.
@@ -1778,12 +1909,15 @@ mod tests {
 
     #[test]
     fn a_change_s_answer_says_it_is_done_and_whether_it_changed_anything() {
-        let said = |changed: Value| changed_of(&json!({"done": true, "changed": changed, "output": []}));
+        let said =
+            |changed: Value| changed_of(&json!({"done": true, "changed": changed, "output": []}));
         assert_eq!(said(json!(true)), Ok(true));
         assert_eq!(said(json!(false)), Ok(false));
         assert!(said(json!("no")).unwrap_err().contains("no changed"));
         assert!(said(Value::Null).is_err());
-        assert!(changed_of(&json!({"done": true, "output": []})).unwrap_err().contains("no changed"));
+        assert!(
+            changed_of(&json!({"done": true, "output": []})).unwrap_err().contains("no changed")
+        );
         assert!(changed_of(&json!({"done": false, "changed": true})).unwrap_err().contains("done"));
     }
 
@@ -1832,16 +1966,22 @@ mod tests {
         assert!(actions_of(&no_method).unwrap_err().contains("service.list has no method"));
         let mut get_change = list();
         get_change[1]["method"] = json!("GET");
-        assert!(actions_of(&get_change).unwrap_err().contains("is a change, and its route is a GET"));
+        assert!(
+            actions_of(&get_change).unwrap_err().contains("is a change, and its route is a GET")
+        );
     }
 
     #[test]
     fn the_arguments_an_address_has_no_part_for_are_the_query_of_a_get() {
         assert_eq!(query(&Map::new()), "");
-        let args = json!({"place": "/users", "snapshot": "lab-before", "folder": "/users/lab-reader"});
+        let args =
+            json!({"place": "/users", "snapshot": "lab-before", "folder": "/users/lab-reader"});
         let (path, rest) = address("/api/1/snapshots/browse", &args).unwrap();
         assert_eq!(path, "/api/1/snapshots/browse");
-        assert_eq!(query(&rest), "?folder=%2Fusers%2Flab-reader&place=%2Fusers&snapshot=lab-before");
+        assert_eq!(
+            query(&rest),
+            "?folder=%2Fusers%2Flab-reader&place=%2Fusers&snapshot=lab-before"
+        );
         // A number and a flag are written as they are, a word as it is encoded.
         let (_, rest) =
             address("/api/1/logs", &json!({"lines": 200, "all": true, "service": "a b"})).unwrap();
@@ -1859,7 +1999,10 @@ mod tests {
                    admind: alice from 10.0.2.2: service.stop ended with status 0\n";
         let line = |id: &str, ended: &str| format!("admind: alice from 10.0.2.2: {id} {ended}");
         assert_eq!(lines_of(log, &line("service.start", "ended with status 0")), 1);
-        assert_eq!(lines_of(log, &line("service.start", "ended with status 0, changed nothing")), 2);
+        assert_eq!(
+            lines_of(log, &line("service.start", "ended with status 0, changed nothing")),
+            2
+        );
         assert_eq!(lines_of(log, &line("service.stop", "ended with status 0")), 1);
         assert_eq!(lines_of(log, &line("service.restart", "ended with status 0")), 0);
         assert_eq!(lines_of("", "admind: x"), 0);
@@ -1887,7 +2030,10 @@ mod tests {
         assert!(said.contains("does not say reach = \"private\""), "{said}");
         let lost = "# SPDX\n[console]\nreach = \"any\"\n";
         assert!(kept_and_says(lost, shipped, "any").unwrap_err().contains("lost a comment"));
-        assert!(kept_and_says(&format!("{shipped}[console]\n  reach = \"any\"  \n"), shipped, "any").is_ok());
+        assert!(
+            kept_and_says(&format!("{shipped}[console]\n  reach = \"any\"  \n"), shipped, "any")
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1897,6 +2043,9 @@ mod tests {
         assert!(Problems::default().end("x").is_ok());
         problems.note("two", Err("went wrong".into()));
         problems.note("three", Err("did too".into()));
-        assert_eq!(problems.end("section").unwrap_err(), "section: two: went wrong; three: did too");
+        assert_eq!(
+            problems.end("section").unwrap_err(),
+            "section: two: went wrong; three: did too"
+        );
     }
 }
