@@ -26,13 +26,33 @@ use crate::tiles::{Content, Piece, PixelRect, Pixels, Renderer, TileWorkers};
 /// The most layers deep one sits in others; one deeper is not drawn.
 const MOST_DEPTH: usize = 16;
 
-/// The farthest a property goes either way: past any window's pixels or
-/// content's rows, and far within what a frame's arithmetic holds.
+/// The farthest a property goes either way, a scroll's offset aside: past
+/// any window's pixels, and far within what a frame's arithmetic holds.
 pub const FARTHEST: f64 = 1.0e9;
 
 /// `value` within [`FARTHEST`] either way; none if it is not finite.
 fn bounded(value: f64) -> Option<f64> {
     value.is_finite().then(|| value.clamp(-FARTHEST, FARTHEST))
+}
+
+/// `value` within what `property` holds; none if it is not finite. A
+/// scroll's offset goes as far as the longest content's last row.
+fn held(property: Property, value: f64) -> Option<f64> {
+    if property == Property::Scroll {
+        return value.is_finite().then(|| value.clamp(-FARTHEST, f64::from(u32::MAX)));
+    }
+    bounded(value)
+}
+
+/// How many rows a scroll layer's recorded rows may fall short by from
+/// rounding: of its view, its offset and its content, each to whole rows.
+const ROUNDING: i64 = 4;
+
+/// The rows beyond the view of a scroll layer `view` rows tall that are
+/// recorded and drawn ahead of need, on each side: the view's own height,
+/// which is what the UI thread records, and at most `reach`.
+fn ahead(reach: u32, view: u16) -> u32 {
+    reach.min(u32::from(view))
 }
 
 /// How a frame draws its layers.
@@ -94,7 +114,7 @@ pub struct Composer {
     layers: BTreeMap<LayerId, Layer>,
     order: Vec<LayerId>,
     pool: Pool,
-    /// The rows beyond a scroll layer's view drawn ahead of need.
+    /// The most rows beyond a scroll layer's view drawn ahead of need.
     reach: u32,
     /// Damage from changes since the last sample.
     pending: Damage,
@@ -104,8 +124,9 @@ pub struct Composer {
 
 impl Composer {
     /// A window of `width` by `height` pixels drawing `base`, with no
-    /// layers; its first frame draws all of it. Its scroll layers keep
-    /// `reach` rows beyond their views, a screen's height.
+    /// layers; its first frame draws all of it. Its scroll layers keep the
+    /// rows of a view beyond theirs on each side, and at most `reach`, a
+    /// screen's height.
     #[must_use]
     pub fn new(width: u16, height: u16, base: Arc<Scene>, reach: u32) -> Self {
         let mut pool = Pool::default();
@@ -143,7 +164,7 @@ impl Composer {
         self.pool.bound_to_window(width, height);
     }
 
-    /// Its scroll layers keep `reach` rows beyond their views.
+    /// Its scroll layers keep at most `reach` rows beyond their views.
     pub fn set_reach(&mut self, reach: u32) {
         self.reach = reach;
     }
@@ -161,8 +182,9 @@ impl Composer {
     /// `time`, from which a new motion starts.
     ///
     /// A target, value or velocity that is not finite is no change, and
-    /// one farther than [`FARTHEST`] goes as far as that, so that no
-    /// motion runs forever and no offset overflows.
+    /// one farther than [`FARTHEST`], or for a scroll than the longest
+    /// content, goes as far as that, so that no motion runs forever and no
+    /// offset overflows.
     pub fn apply(&mut self, change: Change, time: u64) {
         match change {
             Change::Set { layer: id, spec, changed } => {
@@ -192,14 +214,21 @@ impl Composer {
                 // None is no velocity given; a given one that is not finite is no change.
                 let velocity = velocity.map_or(Some(None), |velocity| bounded(velocity).map(Some));
                 if let (Some(layer), Some(target), Some(velocity)) =
-                    (self.layers.get_mut(&layer), bounded(target), velocity)
+                    (self.layers.get_mut(&layer), held(property, target), velocity)
                 {
                     layer.animate(property, (motion, target, velocity), time);
                 }
             }
             Change::Jump { layer, property, value } => {
-                if let (Some(layer), Some(value)) = (self.layers.get_mut(&layer), bounded(value)) {
+                if let (Some(layer), Some(value)) =
+                    (self.layers.get_mut(&layer), held(property, value))
+                {
                     layer.jump(property, value);
+                }
+            }
+            Change::Shift { layer, property, by } => {
+                if let (Some(layer), Some(by)) = (self.layers.get_mut(&layer), held(property, by)) {
+                    layer.shift(property, by);
                 }
             }
             Change::Order(order) => {
@@ -253,12 +282,18 @@ impl Composer {
             }
             if let Some(scrolling) = &layer.spec.scrolling {
                 let view = i64::from(layer.spec.size.1);
-                let reach = i64::from(self.reach);
-                let rows =
-                    rows_within(now.scroll - reach, now.scroll + view + reach, scrolling.length);
+                let ahead = i64::from(ahead(self.reach, layer.spec.size.1));
+                let rows = |ahead: i64| {
+                    rows_within(now.scroll - ahead, now.scroll + view + ahead, scrolling.length)
+                };
+                // Rows are asked for a little after the first of them is
+                // missing: a scroll has them recorded a few times a view and
+                // not at each frame, and rounding never asks for a row more
+                // than the UI thread records.
+                let needed = rows((ahead - (ahead / 8).max(ROUNDING)).max(0));
                 let recorded = &scrolling.recorded;
-                if rows.start < recorded.start || rows.end > recorded.end {
-                    wants.push((*id, rows));
+                if needed.start < recorded.start || needed.end > recorded.end {
+                    wants.push((*id, rows(ahead)));
                 }
             }
         }
@@ -428,7 +463,8 @@ impl Composer {
         let Some(scrolling) = &layer.spec.scrolling else { return layer.picture.is_none() };
         let Some(ring) = &layer.ring else { return true };
         let view = u32::from(layer.spec.size.1);
-        let bands = wanted(placed.scroll, view, self.reach, scrolling.length);
+        let ahead = ahead(self.reach, layer.spec.size.1);
+        let bands = wanted(placed.scroll, view, ahead, scrolling.length);
         ring.lacks(bands, &scrolling.recorded, scrolling.length)
     }
 
@@ -495,6 +531,7 @@ fn make(layer: &mut Layer, placed: &Placed, mode: Mode, tools: Tools<'_>) {
     let Tools { renderer, workers, pool, reach } = tools;
     let own = mode == Mode::Layers || placed.whole.is_none();
     let (width, height) = layer.spec.size;
+    let ahead = ahead(reach, height);
     let Some(scrolling) = layer.spec.scrolling.clone() else {
         if layer.picture.is_none() {
             if !own {
@@ -514,14 +551,14 @@ fn make(layer: &mut Layer, placed: &Placed, mode: Mode, tools: Tools<'_>) {
         }
         return;
     };
-    if let Some(ring) = layer.ring.take_if(|ring| !ring.fits(width, height, reach)) {
+    if let Some(ring) = layer.ring.take_if(|ring| !ring.fits(width, height, ahead)) {
         pool.give(ring.into_picture());
     }
     if layer.ring.is_none() {
         if !own {
             return;
         }
-        layer.ring = Some(Ring::new(pool.take(width, Ring::rows_for(height, reach))));
+        layer.ring = Some(Ring::new(pool.take(width, Ring::rows_for(height, ahead))));
         layer.stale.clear();
     }
     let Some(ring) = &mut layer.ring else { return };
@@ -540,8 +577,8 @@ fn make(layer: &mut Layer, placed: &Placed, mode: Mode, tools: Tools<'_>) {
     ring.draw(renderer, scene, (&scrolling.recorded, scrolling.length), bands, workers);
 }
 
-/// Draws the band beyond the scroll layer's view, within `tools.reach`
-/// rows of it, that is nearest the view and not held, if one is.
+/// Draws the band beyond the scroll layer's view, of those drawn ahead,
+/// that is nearest the view and not held, if one is.
 fn next_band(layer: &mut Layer, placed: &Placed, tools: &Tools<'_>) {
     let &Tools { renderer, workers, reach, .. } = tools;
     let (Some(scrolling), Some(ring)) = (&layer.spec.scrolling, &mut layer.ring) else { return };
@@ -553,7 +590,8 @@ fn next_band(layer: &mut Layer, placed: &Placed, tools: &Tools<'_>) {
     }
     let view = u32::from(layer.spec.size.1);
     let shown = wanted(placed.scroll, view, 0, scrolling.length);
-    let bands = wanted(placed.scroll, view, reach, scrolling.length);
+    let ahead = ahead(reach, layer.spec.size.1);
+    let bands = wanted(placed.scroll, view, ahead, scrolling.length);
     if let Some(band) = ring.nearest_lacking(bands, &shown, recorded) {
         ring.draw(renderer, scene, recorded, band..band + 1, workers);
     }

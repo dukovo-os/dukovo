@@ -346,3 +346,67 @@ fn a_pane_of_more_rows_than_it_holds_leaves_the_rest_out_and_logs_it_once() {
     assert_eq!(written.len(), 1, "{written:?}");
     assert!(written[0].contains("at most"), "{written:?}");
 }
+
+/// A pane of folders which a drive can appear above, and whose Music
+/// folder can gain folders of its own.
+#[derive(Default)]
+struct Drives {
+    mounted: bool,
+    nested: bool,
+}
+
+impl Component for Drives {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let drive =
+            self.mounted.then(|| nav_item("go-home", Text::verbatim("Network"), Spot::Network));
+        let inside =
+            self.nested.then(|| nav_item("go-home", Text::verbatim("Reports"), Spot::Reports));
+        let music = nav_item("go-home", Text::verbatim("Music"), Spot::Music).children(inside);
+        let documents = nav_item("go-home", Text::verbatim("Documents"), Spot::Documents);
+        let items = drive.into_iter().chain([documents, music]);
+        // Scrolled across, the pane is as wide as its widest row.
+        crate::layout::scroll(nav_pane(&Spot::Documents, Cmd::Go, items))
+            .horizontal()
+            .into_element()
+    }
+
+    fn run(&mut self, command: Cmd, _cx: &mut Cx<Drives>) {
+        match command {
+            Cmd::Go(Spot::Display) => self.mounted = true,
+            Cmd::Go(Spot::Sound) => self.nested = true,
+            command => RAN.with_borrow_mut(|ran| ran.push(command)),
+        }
+    }
+}
+
+fn drives() -> TestApp {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Drives::default());
+    app.press("Tab");
+    app.press("Down");
+    app
+}
+
+#[test]
+fn the_keys_stay_on_their_row_when_a_row_appears_above_it() {
+    let mut app = drives();
+    assert_eq!(focused(&mut app).as_deref(), Some("Music"));
+    app.run(Cmd::Go(Spot::Display));
+    app.settle();
+    assert_eq!(focused(&mut app).as_deref(), Some("Music"));
+    app.press("Enter");
+    assert_eq!(ran(), [Cmd::Go(Spot::Music)]);
+}
+
+#[test]
+fn a_list_that_becomes_a_tree_makes_room_for_the_chevrons() {
+    let mut app = drives();
+    let width = |app: &mut TestApp, role| app.find(role, "Documents").place().expect("a row")[2];
+    let listed = width(&mut app, Role::ListItem);
+    app.run(Cmd::Go(Spot::Sound));
+    app.settle();
+    app.expect(Role::TreeItem, "Music");
+    assert!(width(&mut app, Role::TreeItem) > listed, "the rows are as wide as before");
+}

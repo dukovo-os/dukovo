@@ -357,6 +357,9 @@ pub(crate) struct DropPlace {
     pub(crate) highlight: Rect,
     /// Whether a rest there opens what is there.
     pub(crate) spring: bool,
+    /// The path below the widget of the row or the cell that a drop there
+    /// goes onto, where it goes onto one that shows.
+    pub(crate) onto: Option<Vec<usize>>,
     /// For a place on a row: the place between rows that the same point
     /// goes to, and its highlight, when the target refuses a drop onto
     /// the row, as a file list refuses one onto a file.

@@ -370,3 +370,69 @@ fn a_scroll_tells_where_it_is_four_times_a_second_while_it_moves_and_once_at_res
 fn a_list_tells_where_it_is_four_times_a_second_while_it_moves_and_once_at_rest() {
     told_four_times_a_second(&heard_of_a_slow_drag(true));
 }
+
+/// How many frames the host hands over in 20 refreshes of a still window
+/// of the rows, while a composer that knows a screen `reach` pixels high
+/// answers each as the render thread does.
+fn frames_of_a_still_window(reach: u32) -> usize {
+    use dukui_render::compose::Composer;
+
+    NOW.set(10 * MS);
+    let options = WindowOptions {
+        app_id: "org.example.rows".into(),
+        size: Size { width: 300, height: 200 },
+        ..WindowOptions::default()
+    };
+    let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
+    let root = runtime.open_root(Rows);
+    let mut host = AppHost::open_for_test(
+        Headless::default(),
+        runtime,
+        root,
+        options,
+        Shared::for_tests(),
+        clock,
+    )
+    .unwrap();
+    host.windows[0].handed = Some(Vec::new());
+    let mut composer: Option<Composer> = None;
+    let mut frames = 0;
+    for turn in 0..20_u64 {
+        at(20 + turn * 17, &mut host);
+        for (_, frame) in std::mem::take(host.windows[0].handed.as_mut().unwrap()) {
+            frames += 1;
+            if let Some((scene, damage)) = &frame.base {
+                match &mut composer {
+                    Some(composer) => {
+                        composer.set_base(std::sync::Arc::clone(scene), damage.as_ref());
+                    }
+                    None => {
+                        let scene = std::sync::Arc::clone(scene);
+                        composer = Some(Composer::new(300, 200, scene, reach));
+                    }
+                }
+            }
+            let Some(composer) = &mut composer else { continue };
+            for change in frame.changes {
+                composer.apply(change, clock());
+            }
+            let wants = composer.sample(clock()).wants;
+            if !wants.is_empty() {
+                lock(&host.app.reports).push(Report::Wants(host.windows[0].id, wants));
+            }
+        }
+    }
+    frames
+}
+
+#[test]
+fn a_still_scroll_on_a_screen_as_high_as_its_window_goes_idle() {
+    let frames = frames_of_a_still_window(200);
+    assert!(frames <= 3, "{frames} frames in 20 refreshes of a window where nothing moves");
+}
+
+#[test]
+fn a_still_scroll_shorter_than_the_screen_goes_idle() {
+    let frames = frames_of_a_still_window(1080);
+    assert!(frames <= 3, "{frames} frames in 20 refreshes of a window where nothing moves");
+}

@@ -11,8 +11,9 @@
 //! refill comes back; never on a timer that finds nothing new. A decoder
 //! that fails stops the animation on the last frame it gave. Where the
 //! person reduces motion, an animation rests on its first frame until it
-//! is played, then plays once. The play button is the picture's widget's;
-//! this is what it drives.
+//! is played, then plays once; one that plays when the person asks for
+//! less motion rests on the frame it is on. The play button is the
+//! picture's widget's; this is what it drives.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -77,6 +78,10 @@ pub(crate) struct Animation {
     current: RefCell<Option<(Frame, Duration)>>,
     /// Plays left after this one; `None` plays forever.
     plays_left: Cell<Option<u32>>,
+    /// The plays the picture itself asks for after its first.
+    plays_after_first: Option<u32>,
+    /// Whether the person reduced motion when last said.
+    reduced: Cell<bool>,
     /// Whether the picture is on screen in a window that is seen.
     visible: Cell<bool>,
     waker: Option<Waker>,
@@ -97,11 +102,11 @@ impl Animation {
         autoplay: bool,
         waker: Option<Waker>,
     ) -> Self {
-        let plays_left = match frames.plays() {
-            _ if reduce_motion => Some(0),
+        let plays_after_first = match frames.plays() {
             Plays::Forever => None,
             Plays::Times(times) => Some(times.get() - 1),
         };
+        let plays_left = if reduce_motion { Some(0) } else { plays_after_first };
         let play = if reduce_motion || !autoplay { Play::Stopped } else { Play::Playing };
         let ahead = Ahead {
             frames: VecDeque::new(),
@@ -118,6 +123,8 @@ impl Animation {
             play: Cell::new(play),
             current: RefCell::new(None),
             plays_left: Cell::new(plays_left),
+            plays_after_first,
+            reduced: Cell::new(reduce_motion),
             visible: Cell::new(true),
             waker,
         };
@@ -148,6 +155,28 @@ impl Animation {
     pub(crate) fn pause(&self) {
         if self.play.get() == Play::Playing {
             self.play.set(Play::Paused);
+        }
+    }
+
+    /// Goes on as `old`, the same picture decoded for another size, was:
+    /// what the person paused or played stays so.
+    pub(crate) fn resume(&self, old: &Animation) {
+        self.play.set(old.play.get());
+        self.plays_left.set(old.plays_left.get());
+        self.refill();
+    }
+
+    /// Says whether the person reduces motion. Turned on, it stops an
+    /// animation that plays, which then plays once if asked.
+    pub(crate) fn set_reduce_motion(&self, reduce: bool) {
+        if self.reduced.replace(reduce) == reduce {
+            return;
+        }
+        if reduce {
+            self.stop();
+            self.plays_left.set(Some(0));
+        } else {
+            self.plays_left.set(self.plays_after_first);
         }
     }
 

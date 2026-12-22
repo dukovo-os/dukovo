@@ -102,6 +102,7 @@ where
         expansion: Kept::Widget,
         on_expand: None,
         reorder: None,
+        version: None,
     };
     Tree { source, scrolling: ScrollOptions::default() }
 }
@@ -127,6 +128,18 @@ where
     T: Component,
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
+    /// The items' version: while it and the items expanded stay as they
+    /// are, DukUI keeps the items it walked and what `children` said of
+    /// them, so a view that did not change the tree asks nothing again.
+    /// The app bumps it whenever `roots` or an answer of `children`
+    /// changes. Without it the tree walks its expanded items after every
+    /// view.
+    #[must_use]
+    pub fn version(mut self, version: u64) -> Self {
+        self.source.version = Some(version);
+        self
+    }
+
     /// The selection, which the app holds, and the command each change is
     /// sent in, for `run` to apply with `selection.apply(change)`. Shift
     /// extends through the rows as shown.
@@ -274,7 +287,8 @@ where
     }
 
     /// Sends `command` once when the view comes within two screens of the
-    /// end, and again only after more items have shown.
+    /// end, and again only once more rows are shown or others have
+    /// replaced them.
     #[must_use]
     pub fn on_near_end(mut self, command: T::Command) -> Self {
         self.source.inner.on_near_end = Some(command);

@@ -222,6 +222,22 @@ fn the_defaults_are_those_of_kurbos_stroke() {
 }
 
 #[test]
+fn dashes_too_small_to_see_and_ones_that_are_no_lengths_draw_a_solid_line() {
+    let mut line = BezPath::new();
+    line.move_to((0.0, 0.0));
+    line.line_to((1000.0, 0.0));
+    let style = StrokeStyle::new(2.0).cap(Cap::Butt);
+    let solid = stroke(&line, &style, 0.1);
+    for pattern in [[1e-9, 1e-9], [f64::NAN, 1.0], [f64::INFINITY, 1.0], [-1.0, 0.5]] {
+        assert_eq!(stroke(&line, &style.clone().dashes(&pattern), 0.1), solid, "{pattern:?}");
+    }
+    let dashed = style.dashes(&[5.0, 5.0]);
+    let dashes = stroke(&line, &dashed, 0.1);
+    assert_ne!(dashes, solid);
+    assert_eq!(stroke(&line, &dashed.dash_offset(f64::NAN), 0.1), dashes);
+}
+
+#[test]
 fn a_butt_capped_line_strokes_to_its_rectangle() {
     let mut path = BezPath::new();
     path.move_to((0.0, 0.0));

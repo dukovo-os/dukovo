@@ -9,15 +9,17 @@
 //! claims a vast picture costs nothing to refuse. What a decoder would
 //! size from the file beyond the header is bounded too: each WebP frame's
 //! own size and metadata chunks (`webp`), a PNG's compressed profile, a
-//! GIF frame's buffer, and an SVG's entities and depth (`svg`). A raster
-//! picture is decoded whole, its rows made RGBA in the decoder's buffer,
-//! turned upright from its Exif orientation and shrunk to the size it is
-//! shown at; an SVG is drawn at that size. Every decoder is written in
-//! safe Rust, and SVG is drawn without scripts, animation, or any file or
-//! link it names.
+//! GIF frame's buffer, an SVG's entities and depth (`svg`), and the layers
+//! and work an SVG takes to draw (`svg::cost`). A raster picture is
+//! decoded whole, its rows made RGBA in the decoder's buffer, turned
+//! upright from its Exif orientation and shrunk to the size it is shown
+//! at; an SVG is drawn at that size. Every decoder is written in safe
+//! Rust, and SVG is drawn without scripts, animation, or any file or link
+//! it names.
 
 use std::io::{BufRead, Cursor, Seek};
 use std::num::NonZeroU64;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use super::exif;
@@ -186,8 +188,7 @@ pub fn probe(bytes: &[u8]) -> Result<Header, ImageError> {
             (width, height, animated)
         }
         Format::Svg => {
-            let tree = svg_tree(bytes)?;
-            let size = tree.size();
+            let size = unless_it_panics(|| Ok(svg_tree(bytes)?.size()))?;
             let (width, height) = svg_size(size.width(), size.height(), None);
             (width, height, false)
         }
@@ -259,7 +260,7 @@ pub(super) fn decode(bytes: &[u8], within: Option<(u16, u16)>) -> Result<Image, 
             return frames.next().ok_or(ImageError::Damaged)?.map(|frame| frame.image().clone());
         }
         Format::WebP => decode_webp(bytes)?,
-        Format::Svg => return decode_svg(bytes, within),
+        Format::Svg => return unless_it_panics(|| decode_svg(bytes, within)),
     };
     decoded.into_image(within)
 }
@@ -599,7 +600,9 @@ fn decode_webp(bytes: &[u8]) -> Result<Decoded, ImageError> {
 const SVG_DEPTH: u32 = 128;
 
 /// The SVG `bytes` read with no file, link or embedded picture followed,
-/// refused where its entities expand past [`svg::ENTITY_BYTES`].
+/// refused where its entities expand past [`svg::ENTITY_BYTES`] or its
+/// elements, those drawn through a reference among them, are more than a
+/// million.
 fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, ImageError> {
     if !svg::bounded(bytes) {
         return Err(ImageError::TooLarge);
@@ -612,7 +615,13 @@ fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, ImageError> {
         max_depth: SVG_DEPTH,
         ..usvg::Options::default()
     };
-    usvg::Tree::from_data(bytes, &options).map_err(|_| ImageError::Damaged)
+    usvg::Tree::from_data(bytes, &options).map_err(|error| match error {
+        usvg::Error::ElementsLimitReached
+        | usvg::Error::ParsingFailed(usvg::roxmltree::Error::NodesLimitReached) => {
+            ImageError::TooLarge
+        }
+        _ => ImageError::Damaged,
+    })
 }
 
 /// The size an SVG of `width` by `height` is drawn at: within `within`
@@ -641,16 +650,26 @@ fn svg_size(width: f32, height: f32, within: Option<(u16, u16)>) -> (u16, u16) {
     (side(width), side(height))
 }
 
+/// What `work` makes of an SVG, which is damaged where the crates that read
+/// and draw it panic, as they do for a few shapes and filters of extreme
+/// sizes.
+fn unless_it_panics<T>(work: impl FnOnce() -> Result<T, ImageError>) -> Result<T, ImageError> {
+    panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or(Err(ImageError::Damaged))
+}
+
 fn decode_svg(bytes: &[u8], within: Option<(u16, u16)>) -> Result<Image, ImageError> {
     let tree = svg_tree(bytes)?;
     let size = tree.size();
     let (width, height) = svg_size(size.width(), size.height(), within);
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(u32::from(width), u32::from(height))
-        .ok_or(ImageError::TooLarge)?;
     let scale = resvg::tiny_skia::Transform::from_scale(
         f32::from(width) / size.width(),
         f32::from(height) / size.height(),
     );
+    if !svg::affordable(&tree, scale, width, height) {
+        return Err(ImageError::TooLarge);
+    }
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(u32::from(width), u32::from(height))
+        .ok_or(ImageError::TooLarge)?;
     resvg::render(&tree, scale, &mut pixmap.as_mut());
     Image::new(width, height, pixmap.take(), Alpha::Premultiplied)
 }

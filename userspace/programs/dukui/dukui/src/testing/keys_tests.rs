@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 
-use super::{Direction, Layout, TestApp};
+use super::{Direction, KeyboardLayout, TestApp};
 use crate::access::Role;
 use crate::command::{Keyed, KeyedMake};
 use crate::element::{Element, IntoElement};
@@ -153,7 +153,7 @@ fn typed_text_goes_to_the_window_one_character_at_a_time() {
 #[test]
 fn ctrl_z_undoes_on_a_russian_keyboard_by_its_us_letter() {
     let mut app = TestApp::showing(Reel);
-    app.set_layout(Layout::Russian);
+    app.set_layout(KeyboardLayout::Russian);
     app.click(Role::Button, "Add");
     assert_eq!(app.undo_names().len(), 1);
     app.press("Ctrl+Z");
@@ -166,7 +166,7 @@ fn ctrl_z_undoes_on_a_russian_keyboard_by_its_us_letter() {
 #[test]
 fn ctrl_z_undoes_on_a_french_keyboard_by_the_key_that_types_z() {
     let mut app = TestApp::showing(Reel);
-    app.set_layout(Layout::French);
+    app.set_layout(KeyboardLayout::French);
     app.click(Role::Button, "Add");
     app.press("Ctrl+Z");
     assert!(app.undo_names().is_empty());
@@ -176,7 +176,7 @@ fn ctrl_z_undoes_on_a_french_keyboard_by_the_key_that_types_z() {
 #[test]
 fn ctrl_w_is_the_french_keys_that_the_us_layout_calls_z() {
     let mut app = TestApp::showing(Reel);
-    app.set_layout(Layout::French);
+    app.set_layout(KeyboardLayout::French);
     app.click(Role::Button, "Add");
     // The key that types W is where the US layout has Z, so it never
     // undoes: it closes the window, as Ctrl+W does, with the step kept.

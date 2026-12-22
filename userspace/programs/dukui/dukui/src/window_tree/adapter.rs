@@ -154,6 +154,7 @@ impl Adapter {
     pub(crate) fn update_dialog(
         &mut self,
         nodes: &[AccessNode],
+        popups: &[AccessNode],
         (title, modal): (&str, bool),
         focus: Option<u32>,
         env: &Env,
@@ -161,7 +162,7 @@ impl Adapter {
         let mut built = Vec::new();
         self.widgets.clear();
         self.runs.clear();
-        for node in nodes {
+        for node in nodes.iter().chain(popups) {
             self.build(node, env, &mut built);
         }
         let framed =
@@ -185,6 +186,9 @@ impl Adapter {
             }
             if modal {
                 kit.set_modal();
+            }
+            for popup in popups {
+                kit.push_child(NodeId(popup.id.into()));
             }
         }
         self.finish(built, top, focus)
@@ -318,11 +322,8 @@ impl Adapter {
             Role::PopupButton => kit.set_has_popup(HasPopup::Menu),
             _ => {}
         }
-        if let Some(name) = written.name() {
-            kit.set_label(env.text(name));
-        } else if !written.parts().is_empty() {
-            let parts: Vec<String> = written.parts().iter().map(|part| env.text(part)).collect();
-            kit.set_label(parts.join(", "));
+        if let Some(words) = written.words(env) {
+            kit.set_label(words);
         } else if let Some(words) = written.badge_words() {
             kit.set_label(env.text(words));
         }

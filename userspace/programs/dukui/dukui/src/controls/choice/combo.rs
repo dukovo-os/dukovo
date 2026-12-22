@@ -308,7 +308,8 @@ impl ComboWidget {
 
     fn rows(&self, light: &Light) -> Vec<Row> {
         if self.words.is_empty() {
-            return vec![Row { words: self.nothing.clone(), icon: None, lit: false, held: false }];
+            let words = self.nothing.clone();
+            return vec![Row { words, icon: None, lit: false, held: false, place: None }];
         }
         (light.top..self.words.len().min(light.top + ROWS))
             .map(|at| Row {
@@ -316,6 +317,7 @@ impl ComboWidget {
                 icon: None,
                 lit: at == light.at,
                 held: self.kind.chosen == Some(at),
+                place: Some((at + 1, self.words.len())),
             })
             .collect()
     }

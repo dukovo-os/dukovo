@@ -38,6 +38,7 @@ use crate::keymap;
 use crate::layout::{Point, Rect, Size};
 use crate::log;
 use crate::widget::{Edge, SurfaceKind};
+use crate::window_tree::NodeRef;
 use crate::{CommandState, Standard, StandardGroup, Text};
 
 /// How many lines of the list show at once.
@@ -131,8 +132,8 @@ struct Open {
     top: usize,
     /// The lines that show: the list's children.
     visible: Vec<Line>,
-    /// The path of the widget that had the focus.
-    restore: Option<Vec<usize>>,
+    /// The widget that had the focus.
+    restore: Option<NodeRef>,
 }
 
 /// What a window keeps of its palette.
@@ -230,13 +231,13 @@ impl WindowHost {
 
     /// Whether an overlay is open, which then takes the focus asks of the
     /// app's components for the place the focus returns to.
-    pub(super) fn overlay_restores_focus(&mut self, path: Vec<usize>) -> bool {
+    pub(super) fn overlay_restores_focus(&mut self, path: &[usize]) -> bool {
         match &mut self.palette.open {
             Some(open) => {
-                open.restore = Some(path);
+                open.restore = self.tree.node_ref(path);
                 true
             }
-            None => self.emoji_restores_focus(&path),
+            None => self.emoji_restores_focus(path),
         }
     }
 
@@ -245,7 +246,7 @@ impl WindowHost {
             return;
         }
         let Some(view) = self.view.clone() else { return };
-        let restore = self.tree.focus().map(<[usize]>::to_vec);
+        let restore = self.tree.focused_ref();
         let entries = self.overlay_entries(app, &view, mode);
         let mut open = Open {
             mode,
@@ -279,8 +280,7 @@ impl WindowHost {
     pub(super) fn show_stack<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(shown) = self.app_view() else { return };
         let view = self.stacked(app, &shown, false);
-        self.tree.show(&view);
-        self.view = Some(view);
+        self.show_whole(app, view);
     }
 
     /// The window's size in logical pixels.
@@ -293,7 +293,7 @@ impl WindowHost {
     /// or under a dialog's, over the dialog the focus was in, whose
     /// commands it lists.
     fn palette_surface(&self, open: &Open) -> Overlay {
-        let within = self.surface_of(open.restore.as_deref());
+        let within = self.surface_of(open.restore.as_ref().map(NodeRef::path));
         let over = within
             .and_then(|root| self.surface_area(root))
             .unwrap_or_else(|| Rect::new(Point::default(), self.window_size()));
@@ -325,16 +325,33 @@ impl WindowHost {
     /// Closes the overlay and gives the focus back to where it was.
     fn close_overlay<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(open) = self.palette.open.take() else { return };
+        self.overlay_closed(app, open.restore.as_ref());
+    }
+
+    /// Takes the surface of the overlay that closed away, and gives the
+    /// focus back to `restore`, the widget that had it when the overlay
+    /// opened, or else to the window's first stop. A modal dialog that
+    /// opened over the overlay keeps the focus, and gives it back there
+    /// when it closes.
+    pub(super) fn overlay_closed<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        restore: Option<&NodeRef>,
+    ) {
+        let layer = self.overlay_layer();
+        let kept = layer.is_some_and(|layer| self.surfaces.blocked(&[layer]));
+        if let Some(layer) = layer {
+            self.surfaces.hand_on(layer, restore);
+        }
         self.reshow(app);
         self.lay_out(app);
-        match open.restore {
-            Some(path) if self.tree.node(&path).is_some() => {
-                self.tree.set_focus(Some(path));
-            }
-            _ => {
-                self.tree.focus_first();
-            }
+        if kept {
+            return;
         }
+        match restore {
+            Some(before) => self.tree.return_focus(before),
+            None => self.tree.focus_first(),
+        };
     }
 
     /// Takes `key` while an overlay is open. Returns whether it was taken.

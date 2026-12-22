@@ -178,8 +178,7 @@ impl WindowHost {
             // A list in what was built may stand where another list stood,
             // so every list reads its items again.
             let filled = self.fill_rows(app, &rebuilt, true);
-            self.tree.show(&filled);
-            self.view = Some(filled);
+            self.show_whole(app, filled);
             // The focus follows its widget to the place the new build gave
             // it, and access keys go to the buttons it shows.
             self.focus_due.get_or_insert(false);

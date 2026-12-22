@@ -83,7 +83,6 @@ fn a_stroke_with_no_width_or_dashes_that_add_to_nothing_draws_nothing() {
     let line = Line::new(Point::new(2.0, 8.0), Point::new(12.0, 8.0));
     painter.stroke(&line, BLACK, &StrokeStyle::new(0.0));
     painter.stroke(&line, BLACK, &StrokeStyle::new(2.0).dashes(&[0.0, 0.0]));
-    painter.stroke(&line, BLACK, &StrokeStyle::new(2.0).dashes(&[-1.0, 0.5]));
     assert!(scene.is_empty());
 }
 

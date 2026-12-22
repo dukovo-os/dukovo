@@ -18,7 +18,7 @@ use std::fmt;
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -155,7 +155,18 @@ pub(crate) struct TaskShared {
     said: Mutex<Option<Text>>,
     /// A report waits for the UI thread to take it.
     reported: AtomicBool,
+    /// The stream's items the UI thread has not taken yet.
+    untaken: AtomicUsize,
 }
+
+/// How many items of a stream wait for the UI thread before the stream
+/// itself waits: a source faster than the app's `run` fills no more memory
+/// than these.
+const MOST_UNTAKEN: usize = 1024;
+
+/// How many items of a stream that is always ready are sent before the
+/// other tasks of its thread get their turn.
+const ITEMS_A_TURN: usize = 64;
 
 impl TaskShared {
     pub(crate) fn new(
@@ -176,6 +187,7 @@ impl TaskShared {
             report: Mutex::new(None),
             said: Mutex::new(None),
             reported: AtomicBool::new(false),
+            untaken: AtomicUsize::new(0),
         })
     }
 
@@ -212,6 +224,17 @@ impl TaskShared {
     pub(crate) fn take_report(&self) -> Option<Report> {
         self.reported.store(false, Ordering::Release);
         self.report.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// The UI thread took an item, which lets a stream that waited for room
+    /// go on.
+    pub(crate) fn item_taken(&self) {
+        if self.untaken.fetch_sub(1, Ordering::AcqRel) == MOST_UNTAKEN {
+            let waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
     }
 
     fn finish(&self, output: Box<dyn Any + Send>) {
@@ -364,7 +387,7 @@ impl Future for Watched {
 }
 
 /// Polls a future to its output, or a stream to its end, sending its
-/// items as they come.
+/// items as they come, while the UI thread keeps up with them.
 fn poll_work(
     work: &mut Polled,
     task: &TaskShared,
@@ -372,18 +395,30 @@ fn poll_work(
 ) -> Poll<Option<Box<dyn Any + Send>>> {
     match work {
         Polled::Future(future) => future.as_mut().poll(context).map(Some),
-        Polled::Stream(stream) => loop {
-            if task.is_canceled() {
-                // Woken again by the cancel, the task ends at its next poll.
-                context.waker().wake_by_ref();
-                return Poll::Pending;
+        Polled::Stream(stream) => {
+            for _ in 0..ITEMS_A_TURN {
+                if task.is_canceled() {
+                    break;
+                }
+                // The waker was stored before this poll, so an item taken
+                // from now on wakes it.
+                if task.untaken.load(Ordering::Acquire) >= MOST_UNTAKEN {
+                    return Poll::Pending;
+                }
+                match stream.as_mut().poll_next(context) {
+                    Poll::Ready(Some(item)) => {
+                        task.untaken.fetch_add(1, Ordering::AcqRel);
+                        task.inbox.push(Event::Item { task: task.id, item });
+                    }
+                    Poll::Ready(None) => return Poll::Ready(None),
+                    Poll::Pending => return Poll::Pending,
+                }
             }
-            match stream.as_mut().poll_next(context) {
-                Poll::Ready(Some(item)) => task.inbox.push(Event::Item { task: task.id, item }),
-                Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Pending => return Poll::Pending,
-            }
-        },
+            // Its turn is over, or it was canceled and ends at its next
+            // poll.
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
     }
 }
 

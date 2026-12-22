@@ -66,6 +66,11 @@ keys.
   it scrolls; `.on_near_end` sends its command when the view comes within
   two screens of the end. `row` loads nothing, so these are how a list
   asks for data.
+- **A tree walks its expanded items after every view,** since nothing
+  else tells it whether `children` answers as before. A tree's
+  `.version(n)`, which the app bumps whenever its roots or an answer of
+  `children` changes, lets it keep the walk while neither the version nor
+  the expansion moves.
 - **Scrolling is the render thread's.** A list draws its rows into a
   scroll layer (ADR 1077). The pinned header, the scroll bar's thumb and
   marks and the section index's highlight follow its offset by

@@ -20,12 +20,9 @@
 //! it; `main` returns the [`Error`] that stopped it, if one did.
 
 #![forbid(unsafe_code)]
-// Until PR 2e's widgets and accessibility use them, only the runtime's
-// tests drive parts of it.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "PR 2e's widgets and accessibility use the rest")
-)]
+// The widget API is behind a feature, and the tests alone call some parts
+// until the rest of DukUI does.
+#![cfg_attr(not(test), expect(dead_code, reason = "a feature or the tests alone call it"))]
 
 // The derives name DukUI's items as `::dukui::..`, as they are named in
 // an app, so DukUI's own tests can use them too.

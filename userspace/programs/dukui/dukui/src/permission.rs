@@ -454,6 +454,8 @@ macro_rules! permission_calls {
                 let ReasonedRequest { kind, reason } = request;
                 let chain = &self.core.chain;
                 let state = current(kind);
+                #[cfg(feature = "testing")]
+                self.core.permissions_asked.push(kind);
                 if chain.is_outside() {
                     log::info(format_args!(
                         "a permission ({kind:?}) is not asked for in a chain begun by {:?}; it \

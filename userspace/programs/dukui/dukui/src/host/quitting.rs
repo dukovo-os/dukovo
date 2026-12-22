@@ -209,15 +209,6 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
-    /// Moves the wait for the window that names a write on by `time`, as
-    /// a test's clock moves.
-    #[cfg(feature = "testing")]
-    pub(crate) fn elapse_leaving(&mut self, time: Duration) {
-        if let Some(leaving) = &mut self.leaving {
-            leaving.opens = leaving.opens.saturating_sub(nanos(time));
-        }
-    }
-
     /// The app's name, as its windows are titled by.
     pub(super) fn app_name(&self) -> String {
         app::name_in(&self.app.shared.translations).unwrap_or_else(|| self.options.title.clone())

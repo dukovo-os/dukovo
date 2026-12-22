@@ -1,0 +1,73 @@
+SPDX-FileCopyrightText: the Resvg Authors
+SPDX-FileCopyrightText: the Skia Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: BSD-3-Clause
+
+tiny-skia paints the pixels that a path covers in part from a list as
+wide as the path's bounds. A span that began left of those was made too
+long by as much as the bounds are from the side of the picture, and one
+that went on past their right side was not cut at all. The rows of a path
+millions of pixels high overflowed as they were scaled, so its edges were
+gone over from a row below the picture. Both wrote past the list and
+panicked, and as the list was then painted while the panic unwound, they
+panicked again, which ended the program.
+
+This cuts each span to the bounds on both sides, and the rows to the
+picture before they are scaled.
+
+diff -ruN a/src/scan/path.rs b/src/scan/path.rs
+--- a/src/scan/path.rs
++++ b/src/scan/path.rs
+@@ -161,19 +161,15 @@
+         ..LineEdge::default()
+     }));
+ 
++    // Cut to the clip before they are scaled, which rows far outside it
++    // would overflow.
++    if !path_contained_in_clip {
++        start_y = start_y.max(clip_rect.y() as i32);
++        stop_y = stop_y.min(clip_rect.bottom() as i32);
++    }
+     start_y <<= shift_edges_up;
+     stop_y <<= shift_edges_up;
+ 
+-    let top = shifted_clip.shifted().y() as i32;
+-    if !path_contained_in_clip && start_y < top {
+-        start_y = top;
+-    }
+-
+-    let bottom = shifted_clip.shifted().bottom() as i32;
+-    if !path_contained_in_clip && stop_y > bottom {
+-        stop_y = bottom;
+-    }
+-
+     let start_y = match u32::try_from(start_y) {
+         Ok(v) => v,
+         Err(_) => return,
+diff -ruN a/src/scan/path_aa.rs b/src/scan/path_aa.rs
+--- a/src/scan/path_aa.rs
++++ b/src/scan/path_aa.rs
+@@ -222,14 +222,15 @@
+         let iy = (y >> SHIFT) as i32;
+         debug_assert!(iy >= self.base.curr_iy);
+ 
+-        // hack, until I figure out why my cubics (I think) go beyond the bounds
+-        match x.checked_sub(self.base.super_left) {
+-            Some(n) => x = n,
+-            None => {
+-                width = LengthU32::new(x + width.get()).unwrap();
+-                x = 0;
+-            }
+-        }
++        // The edges of a path may go past its bounds on either side, which
++        // are found before the points are rounded for the edges.
++        let most = self.base.width.get() << SHIFT;
++        let stop = (x + width.get()).saturating_sub(self.base.super_left).min(most);
++        x = x.saturating_sub(self.base.super_left);
++        width = match stop.checked_sub(x).and_then(LengthU32::new) {
++            Some(width) => width,
++            None => return,
++        };
+ 
+         debug_assert!(y as i32 >= self.base.curr_y);
+         if self.base.curr_y != y as i32 {

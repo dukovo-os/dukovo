@@ -433,6 +433,18 @@ impl Moving {
         Moving { settle, ..self }
     }
 
+    /// The same motion `by` further on, from its start to its target.
+    #[must_use]
+    pub fn shifted(self, by: f64) -> Moving {
+        Moving { from: self.from + by, target: self.target + by, ..self }
+    }
+
+    /// How it goes to its target.
+    #[must_use]
+    pub fn motion(&self) -> Motion {
+        self.motion
+    }
+
     /// The value the motion moves toward.
     #[must_use]
     pub fn target(&self) -> f64 {
@@ -517,13 +529,18 @@ impl Moving {
     /// A motion of `motion` toward `target` from where this one is at `time`, at the speed it has
     /// there, and not yet started.
     ///
-    /// A target that moves part way through never jumps back to a start: a spring and a coast
-    /// carry the velocity into the new motion, and a timed curve starts from the value at the
-    /// curve's own speed, which is slow at its start.
+    /// A target that moves part way through never jumps back to a start: a spring carries the
+    /// velocity into the new motion, a coast takes the one that stops it at the target, and a
+    /// timed curve starts from the value at the curve's own speed, which is slow at its start.
     #[must_use]
     pub fn retarget(&self, time: u64, motion: Motion, target: f64) -> Moving {
         let here = self.sample(time);
-        Moving::new(motion, here.value, here.velocity, target, self.settle)
+        let velocity = match motion {
+            Motion::Coast(coast) => (target - here.value) / coast.time_constant,
+            _ => here.velocity,
+        };
+        let moving = Moving::new(motion, here.value, velocity, target, self.settle);
+        Moving { target, ..moving }
     }
 }
 
@@ -919,6 +936,21 @@ mod tests {
         }
         assert_eq!(last.value, moving.target());
         assert!(settled_at.is_some_and(|frame| frame < 240), "a coast stops within 4 s");
+    }
+
+    #[test]
+    fn a_coast_sent_elsewhere_goes_on_from_where_it_is_and_stops_there() {
+        let coast = Motion::Coast(Coast::new(0.325));
+        let mut moving = Moving::new(coast, 100.0, -2_000.0, 0.0, 0.5);
+        moving.start_at(0);
+        let here = moving.sample(6 * FRAME).value;
+        let mut nearer = moving.retarget(6 * FRAME, coast, 0.0);
+        nearer.start_at(6 * FRAME);
+        assert_eq!(nearer.sample(6 * FRAME).value, here);
+        assert_eq!(nearer.target(), 0.0);
+        let rest = nearer.sample(300 * FRAME);
+        assert!(rest.settled);
+        assert_eq!(rest.value, 0.0);
     }
 
     #[test]

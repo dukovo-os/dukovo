@@ -369,7 +369,7 @@ impl WindowHost {
             }
         });
         for field in fields {
-            self.tree.set_focus(Some(field));
+            self.ask_focus(field);
         }
     }
 

@@ -187,7 +187,7 @@ fn search_in(tree: &Tree, scope: Scope<'_>, search: Search<'_>) -> Vec<u32> {
 
 /// The tree below `top`, one node a line, indented by depth, for a
 /// failure: each node's role and name, and its value when it has one.
-fn outline(tree: &Tree, top: u32) -> String {
+pub(super) fn outline(tree: &Tree, top: u32) -> String {
     let mut out = String::new();
     let mut lines = 0;
     let mut left = 0;
@@ -701,6 +701,12 @@ impl<'a> Found<'a> {
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         is_enabled(self.node())
+    }
+
+    /// Whether it has the keyboard's focus.
+    #[must_use]
+    pub fn has_focus(&self) -> bool {
+        focus_of(self.app.tree()).is_some_and(|node| node.id == self.id)
     }
 
     /// Whether it is checked, on or pressed: a check box, a switch, a

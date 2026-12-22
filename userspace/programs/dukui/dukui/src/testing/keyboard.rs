@@ -9,7 +9,7 @@
 //! shortcut matches by the first, and by the last on a layout with no
 //! Latin letters, so a test of `Ctrl+Z` on a Russian or a French keyboard
 //! needs the key the person presses there, not the one the US layout
-//! has. [`Layout`] holds the letter keys of the layouts the tests need;
+//! has. [`KeyboardLayout`] holds the letter keys of the layouts the tests need;
 //! the digits and the other keys are the US layout's on each.
 
 use dukui_platform::Named;
@@ -17,7 +17,7 @@ use dukui_platform::keys::us_latin;
 
 /// The layout of the keyboard a [`TestApp`](super::TestApp) types on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Layout {
+pub enum KeyboardLayout {
     /// The US layout, whose letters name the keys.
     #[default]
     Us,
@@ -28,14 +28,16 @@ pub enum Layout {
     French,
 }
 
-impl Layout {
+impl KeyboardLayout {
     /// The rows of letter keys: the code of each row's first key, and
     /// the lower-case letters its keys type in order.
     fn rows(self) -> &'static [(u32, &'static str)] {
         match self {
-            Layout::Us => &[(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")],
-            Layout::Russian => &[(16, "йцукенгшщзхъ"), (30, "фывапролджэ"), (44, "ячсмитьбю")],
-            Layout::French => &[(16, "azertyuiop"), (30, "qsdfghjklm"), (44, "wxcvbn")],
+            KeyboardLayout::Us => &[(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")],
+            KeyboardLayout::Russian => {
+                &[(16, "йцукенгшщзхъ"), (30, "фывапролджэ"), (44, "ячсмитьбю")]
+            }
+            KeyboardLayout::French => &[(16, "azertyuiop"), (30, "qsdfghjklm"), (44, "wxcvbn")],
         }
     }
 
@@ -132,34 +134,34 @@ mod tests {
     fn the_us_layout_types_what_the_platform_says_it_does() {
         for code in 2..=53 {
             if let Some(typed) = us_latin(code) {
-                assert_eq!(Layout::Us.code_for(typed), Some(code), "{typed}");
+                assert_eq!(KeyboardLayout::Us.code_for(typed), Some(code), "{typed}");
             }
         }
-        assert_eq!(Layout::Us.typed_at(44), Some('z'));
+        assert_eq!(KeyboardLayout::Us.typed_at(44), Some('z'));
     }
 
     #[test]
     fn the_russian_key_at_the_us_z_types_cyrillic() {
-        assert_eq!(Layout::Russian.typed_at(44), Some('я'));
-        assert_eq!(Layout::Russian.code_for('z'), Some(44));
-        assert_eq!(Layout::Russian.code_for('Я'), Some(44));
-        assert_eq!(Layout::Russian.code_for('й'), Some(16));
+        assert_eq!(KeyboardLayout::Russian.typed_at(44), Some('я'));
+        assert_eq!(KeyboardLayout::Russian.code_for('z'), Some(44));
+        assert_eq!(KeyboardLayout::Russian.code_for('Я'), Some(44));
+        assert_eq!(KeyboardLayout::Russian.code_for('й'), Some(16));
     }
 
     #[test]
     fn the_french_z_is_where_the_us_w_is() {
-        assert_eq!(Layout::French.code_for('z'), Some(17));
-        assert_eq!(Layout::French.code_for('w'), Some(44));
-        assert_eq!(Layout::French.typed_at(17), Some('z'));
-        assert_eq!(Layout::French.typed_at(39), Some('m'));
+        assert_eq!(KeyboardLayout::French.code_for('z'), Some(17));
+        assert_eq!(KeyboardLayout::French.code_for('w'), Some(44));
+        assert_eq!(KeyboardLayout::French.typed_at(17), Some('z'));
+        assert_eq!(KeyboardLayout::French.typed_at(39), Some('m'));
     }
 
     #[test]
     fn digits_and_marks_are_the_us_layouts_on_every_layout() {
-        assert_eq!(Layout::French.code_for('1'), Some(2));
-        assert_eq!(Layout::Russian.code_for('0'), Some(11));
-        assert_eq!(Layout::Us.code_for('+'), Some(13));
-        assert_eq!(Layout::Us.code_for('€'), None);
+        assert_eq!(KeyboardLayout::French.code_for('1'), Some(2));
+        assert_eq!(KeyboardLayout::Russian.code_for('0'), Some(11));
+        assert_eq!(KeyboardLayout::Us.code_for('+'), Some(13));
+        assert_eq!(KeyboardLayout::Us.code_for('€'), None);
     }
 
     #[test]

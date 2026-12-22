@@ -46,6 +46,9 @@ pub(crate) struct Window {
     /// Whether the window server holds every buffer, so drawing waits for
     /// one to be free.
     starved: bool,
+    /// Whether its last draw failed: what waits then waits on for the UI
+    /// thread's next frame, so a failure that lasts does not spin.
+    failed: bool,
     /// Frames committed.
     number: u64,
     /// The refresh the last frame was drawn for.
@@ -92,6 +95,7 @@ impl Window {
             pending: None,
             moving: false,
             starved: false,
+            failed: false,
             number: 0,
             drawn_for: 0,
             planned: None,
@@ -134,6 +138,7 @@ impl Window {
     /// The UI thread's frame, joined to one that waits.
     pub(crate) fn frame(&mut self, frame: Frame) {
         self.pacing.built(frame.built.1.saturating_sub(frame.built.0));
+        self.failed = false;
         match &mut self.pending {
             Some(older) => older.join(frame),
             None => self.pending = Some(frame),
@@ -278,7 +283,7 @@ impl Window {
             let spare = self.hint.map(|hint| hint + SPARE_WAITS);
             return trim.flatten().into_iter().chain(spare).min();
         }
-        if self.starved {
+        if self.starved || self.failed {
             return None;
         }
         if self.pending.is_some() {
@@ -310,16 +315,14 @@ impl Window {
             self.hidden(now, presenter, tell);
             return Ok(());
         }
-        if self.starved {
+        if self.starved || self.failed {
             return Ok(());
         }
         let motion_due = self.moving && self.planned.is_none_or(|(start, _)| start <= now);
         if self.pending.is_some() || motion_due {
             let drawn = self.draw(now, presenter, renderer, tell);
             if drawn.is_err() {
-                // Nothing is due again until the UI thread hands over a
-                // frame, so a failure that lasts does not spin.
-                self.pending = None;
+                self.failed = true;
                 (self.moving, self.planned, self.layers_due) = (false, None, false);
             }
             return drawn;
@@ -442,9 +445,11 @@ impl Window {
             let mode = if self.flat { Mode::Flat } else { Mode::Layers };
             let workers: &dyn TileWorkers =
                 if self.state.active { &FrameWorkers } else { &CallingThread };
-            let pixels = Pixels::new(canvas.pixels, size.0, size.1, canvas.stride)
-                .ok_or_else(|| unfit(size.0, size.1))?;
-            composer.draw(renderer, &mut pixels.with_order(Order::Bgra), &damage, mode, workers);
+            let pixels = Pixels::new(canvas.pixels, size.0, size.1, canvas.stride);
+            let drawn = pixels.ok_or_else(|| unfit(size.0, size.1)).map(|pixels| {
+                let pixels = &mut pixels.with_order(Order::Bgra);
+                composer.draw(renderer, pixels, &damage, mode, workers);
+            });
             let whole = damage.rects() == [PixelRect::sized(size.0, size.1)];
             let rects: Vec<Rect> = if whole {
                 Vec::new()
@@ -452,7 +457,14 @@ impl Window {
                 damage.rects().iter().copied().map(platform_rect).collect()
             };
             let commit = Commit { number: self.number, damage: &rects, configure, scale };
-            presenter.commit(self.id, &commit)?;
+            if let Err(error) = drawn.and_then(|()| presenter.commit(self.id, &commit)) {
+                // The composer has what changed; the next frame draws all
+                // of it, and answers the configure.
+                composer.resize(size.0, size.1);
+                self.pending =
+                    frame.map(|frame| Frame { base: None, changes: Vec::new(), ..frame });
+                return Err(error);
+            }
         }
         let took = (self.clock)().saturating_sub(began);
         self.pacing.rendered(took);

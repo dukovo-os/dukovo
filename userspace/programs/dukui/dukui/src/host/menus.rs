@@ -115,13 +115,15 @@ impl WindowHost {
         self.tree.menu_give(path, tidy(resolved));
     }
 
-    /// Where the focus was before the menus took it: what the standard
-    /// menus are made for.
+    /// Where the focus was before the menus took it, in the window or in
+    /// the dialog or the popover they opened from: what the standard menus
+    /// are made for, and where a chosen item runs.
     fn menu_focus(&self) -> Vec<usize> {
-        self.surfaces
-            .restore()
-            .or_else(|| self.tree.focus().map(<[usize]>::to_vec))
-            .unwrap_or_default()
+        let Some(focus) = self.tree.focus() else { return Vec::new() };
+        match self.surfaces.before_menus(focus) {
+            Some(before) => self.tree.find(before).unwrap_or_default(),
+            None => focus.to_vec(),
+        }
     }
 
     /// The standard commands the window handles from `focus`, the

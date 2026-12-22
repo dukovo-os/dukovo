@@ -21,6 +21,7 @@ use dukui_platform::event_loop::Waker;
 use dukui_platform::{FrameTiming, WindowId, WindowState};
 use dukui_render::damage::Damage;
 use dukui_render::layer::Change;
+use dukui_render::motion::Motion;
 use dukui_render::scene::Scene;
 
 /// One window's frame, as the UI thread built it.
@@ -98,6 +99,7 @@ fn layer_of(change: &Change) -> Option<dukui_render::layer::LayerId> {
         Change::Set { layer, .. }
         | Change::Animate { layer, .. }
         | Change::Jump { layer, .. }
+        | Change::Shift { layer, .. }
         | Change::Remove(layer) => Some(*layer),
         Change::Order(_) => None,
     }
@@ -110,8 +112,10 @@ fn layer_of(change: &Change) -> Option<dukui_render::layer::LayerId> {
 /// before; a motion drops an older motion of the same property, which
 /// would start at the same frame and so show nothing, but keeps the
 /// velocity it was given if the newer gives none, as a finger's lift
-/// does; a jump drops any older change of the property; a newer order
-/// wins.
+/// does, unless the newer is a coast, whose target says how fast it goes;
+/// a shift is added to one that waits, and stays under a motion
+/// that comes after it; a jump drops any older change of the property; a
+/// newer order wins.
 pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
     match change {
         Change::Set { layer, spec, changed } => {
@@ -134,7 +138,7 @@ pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
             changes.push(Change::Remove(layer));
         }
         Change::Animate { layer, property, motion, target, velocity } => {
-            let mut given = None;
+            let (mut given, mut shifted) = (None, 0.0);
             changes.retain(|older| match older {
                 Change::Animate { layer: its, property: of, velocity, .. }
                     if (*its, *of) == (layer, property) =>
@@ -142,14 +146,39 @@ pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
                     given = *velocity;
                     false
                 }
+                Change::Shift { layer: its, property: of, by }
+                    if (*its, *of) == (layer, property) =>
+                {
+                    shifted += by;
+                    false
+                }
                 _ => true,
             });
-            let velocity = velocity.or(given);
+            if shifted != 0.0 {
+                changes.push(Change::Shift { layer, property, by: shifted });
+            }
+            let coasts = matches!(motion, Motion::Coast(_));
+            let velocity = velocity.or(given.filter(|_| !coasts));
             changes.push(Change::Animate { layer, property, motion, target, velocity });
+        }
+        Change::Shift { layer, property, by } => {
+            let last = changes.iter_mut().rev().find(|older| match older {
+                Change::Animate { layer: its, property: of, .. }
+                | Change::Jump { layer: its, property: of, .. }
+                | Change::Shift { layer: its, property: of, .. } => {
+                    (*its, *of) == (layer, property)
+                }
+                _ => false,
+            });
+            match last {
+                Some(Change::Shift { by: waiting, .. }) => *waiting += by,
+                _ => changes.push(change),
+            }
         }
         Change::Jump { layer, property, .. } => {
             changes.retain(|older| match older {
                 Change::Animate { layer: its, property: of, .. }
+                | Change::Shift { layer: its, property: of, .. }
                 | Change::Jump { layer: its, property: of, .. } => (*its, *of) != (layer, property),
                 _ => true,
             });

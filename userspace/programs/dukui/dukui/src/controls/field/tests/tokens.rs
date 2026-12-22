@@ -269,7 +269,8 @@ fn a_key_that_is_already_a_token_is_not_added_twice() {
     app.press("Tab");
     app.type_text("ana@example.org,");
     assert_eq!(ran(), []);
-    assert_eq!(app.find(Role::TextField, "To").value(), "");
+    // A text that makes no token stays for the person to change.
+    assert_eq!(app.find(Role::TextField, "To").value(), "ana@example.org");
 }
 
 #[test]
@@ -532,4 +533,30 @@ fn a_field_with_no_suggestions_reads_as_neither_expanded_nor_collapsed() {
     assert!(states(true).contains(&State::Collapsed), "a field with a list reads it closed");
     let plain = states(false);
     assert!(!plain.contains(&State::Collapsed) && !plain.contains(&State::Expanded), "{plain:?}");
+}
+
+#[test]
+fn a_paste_over_a_selected_text_replaces_it() {
+    let mut app = mail(&[]);
+    app.press("Tab");
+    app.type_text("bob");
+    app.press("Ctrl+A");
+    app.set_clipboard(&crate::clipboard::ClipboardData::text("alice@x.org, carol@y.org,"));
+    app.paste();
+    let ran = ran();
+    assert_eq!(ran.last(), Some(&addresses(&["alice@x.org", "carol@y.org"])), "{ran:?}");
+}
+
+#[test]
+fn a_comma_typed_in_the_middle_of_the_text_splits_it_there() {
+    let mut app = mail(&[]);
+    app.press("Tab");
+    app.type_text("bo@x.orgcy");
+    app.press("Left");
+    app.press("Left");
+    app.type_text(",");
+    assert_eq!(ran(), [addresses(&["bo@x.org"])]);
+    assert_eq!(app.find(Role::TextField, "To").value(), "cy");
+    app.type_text("z");
+    assert_eq!(app.find(Role::TextField, "To").value(), "zcy", "the caret is before the rest");
 }

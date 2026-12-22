@@ -13,12 +13,14 @@
 //! last places staying beside the first as fit; they come back as the
 //! room grows. When even the first place, the fold and the current place
 //! do not fit, the first place gives way before the current one.
+//! A path longer than the breadcrumb holds loses its earliest places.
 //!
 //! For the screen reader the breadcrumb is a `Navigation` landmark of
 //! `Link`s and one label for the current place, with the fold, "Earlier
 //! places", after the first place, where it shows. Each link is a stop of
-//! Tab's, and Enter or Space follows it. When places fold wrongly, read
-//! `fit`, which decides how many stay.
+//! Tab's, and Enter or Space follows it; the focus then moves to the
+//! link before the place followed. When places fold wrongly, read `fit`,
+//! which decides how many stay.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -101,12 +103,12 @@ where
         "the `make` of the breadcrumb for {shown:?} does more than place its argument in the \
          command's value field"
     );
-    let path = &path[..path.len().min(MOST_PLACES)];
-    let count = path.len();
+    let start = path.len().saturating_sub(MOST_PLACES);
+    let count = path.len() - start;
     let mut places: Vec<Element<C>> = Vec::with_capacity(count);
     let mut specs = Vec::with_capacity(count);
-    for (at, place) in path.iter().enumerate() {
-        let last = at + 1 == count;
+    for (at, place) in path.iter().enumerate().skip(start) {
+        let last = at + 1 == path.len();
         let act = (!last).then(|| Act::new(Rc::new(make(path[..=at].to_vec())), route));
         if let Some(act) = &act {
             specs.push(Spec::Command {
@@ -117,7 +119,11 @@ where
             });
         }
         let kind = PlaceKind { name: place.name(), act, last };
-        places.push(Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false));
+        // A link that becomes the current place is another element, so
+        // the focus it held goes to the link before it rather than staying
+        // on a label.
+        let place = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false);
+        places.push(place.key((at, last)));
     }
     let fold = Rc::new(Fold { specs, hidden: RefCell::default() });
     let source: Rc<dyn MenuSource> = Rc::new(FoldSource { fold: Rc::clone(&fold) });

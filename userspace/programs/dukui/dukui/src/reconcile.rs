@@ -230,6 +230,45 @@ pub(crate) fn reconcile_keeping(
     (retained, matching.kept)
 }
 
+/// Where in `view` the element is that takes the place of the widget at
+/// `path` of `last`, the last view, as [`reconcile`] matches the two; none
+/// where a node at or above it has none there. A deferred node's child
+/// that would come from the pool has none.
+pub(crate) fn path_in(last: &Retained, view: &Node, path: &[usize]) -> Option<Vec<usize>> {
+    let (mut old, mut new) = (last, view);
+    let mut by_id = is_deferred(new);
+    let mut found = Vec::with_capacity(path.len());
+    for &index in path {
+        let child = old.children.get(index)?;
+        let id = child.id.as_ref().filter(|_| by_id);
+        let alike = |other: &Retained| {
+            other.identity == child.identity
+                && other.key == child.key
+                && (child.key.is_some() || other.id.as_ref().filter(|_| by_id) == id)
+        };
+        let takes = |node: &Node| {
+            identity(node) == child.identity
+                && node.key == child.key
+                && (child.key.is_some() || node.name.as_ref().filter(|_| by_id) == id)
+        };
+        // Those with a key or an `.id` are matched first to first; the
+        // rest by their place among their kind.
+        let nth = match (&child.key, id) {
+            (None, None) => old.children[..index].iter().filter(|other| alike(other)).count(),
+            _ => 0,
+        };
+        let (at, node) =
+            new.children.iter().enumerate().filter(|(_, node)| takes(node)).nth(nth)?;
+        if target(node) != child.target {
+            return None;
+        }
+        found.push(at);
+        (old, new) = (child, node);
+        by_id |= is_deferred(new);
+    }
+    Some(found)
+}
+
 /// What one reconcile carries down the tree.
 struct Matching<'a> {
     owner: &'a str,
@@ -553,7 +592,7 @@ mod tests {
     use std::any::Any;
     use std::rc::Rc;
 
-    use super::{Retained, reconcile};
+    use super::{Retained, path_in, reconcile};
     use crate::element::test_kind::{boxed, field, listed};
     use crate::element::{Element, IntoElement, Node};
     use crate::log;
@@ -690,6 +729,65 @@ mod tests {
             assert_eq!(state(retained), expected, "key {key}");
         }
         retained.children.iter().for_each(|child| check_all(child, kept));
+    }
+
+    /// The path of each of `retained`'s nodes, by its serial.
+    fn paths(retained: &Retained, at: &mut Vec<usize>, into: &mut Vec<(u64, Vec<usize>)>) {
+        into.push((retained.serial, at.clone()));
+        for (index, child) in retained.children.iter().enumerate() {
+            at.push(index);
+            paths(child, at, into);
+            at.pop();
+        }
+    }
+
+    /// A random view, some of whose nodes have a key, an `.id` or a
+    /// target.
+    fn random_view(rng: &mut Rng, depth: u32) -> E {
+        let count = if depth == 0 { 0 } else { rng.next_u64() % 4 };
+        let mut keys: Vec<u64> = (0..6).collect();
+        let children = (0..count)
+            .map(|_| {
+                let child = random_view(rng, depth - 1);
+                match rng.next_u64() % 4 {
+                    0 => child.key(keys.swap_remove((rng.next_u64() % keys.len() as u64) as usize)),
+                    1 => child.id(rng.next_u64() % 3),
+                    _ => child,
+                }
+            })
+            .collect();
+        match rng.next_u64() % 5 {
+            0 => field(rng.next_u64() % 2),
+            1 => E::empty(),
+            _ => boxed("box", children),
+        }
+    }
+
+    #[test]
+    fn path_in_finds_each_widget_where_the_next_view_puts_it() {
+        let mut rng = Rng::seeded(873);
+        let mut found = 0;
+        for _ in 0..2_000 {
+            let mut view = || {
+                let children = (0..3).map(|_| random_view(&mut rng, 2)).collect();
+                boxed::<()>("root", children).node
+            };
+            let (first, second) = (view(), view());
+            let last = reconcile(None, &first, "Random");
+            let mut before = Vec::new();
+            paths(&last, &mut Vec::new(), &mut before);
+            let foretold: Vec<Option<Vec<usize>>> =
+                before.iter().map(|(_, path)| path_in(&last, &second, path)).collect();
+            let mut after = Vec::new();
+            paths(&reconcile(Some(last), &second, "Random"), &mut Vec::new(), &mut after);
+            for ((serial, path), foretold) in before.iter().zip(foretold) {
+                let now = after.iter().find(|(kept, _)| kept == serial).map(|(_, now)| now.clone());
+                assert_eq!(foretold, now, "the widget at {path:?}");
+                found += usize::from(now.is_some());
+            }
+        }
+        assert!(found > 4_000, "only {found} widgets were kept");
+        let _ = log::take();
     }
 
     #[test]
