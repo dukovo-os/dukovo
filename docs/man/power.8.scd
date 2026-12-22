@@ -5,7 +5,7 @@ power(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-power - put the machine to sleep, keep it awake, and say how it last slept
+power - put the machine to sleep, keep it awake, and say what uses its power
 
 # SYNOPSIS
 
@@ -14,6 +14,8 @@ power - put the machine to sleep, keep it awake, and say how it last slept
 *power sleep* [*--for* _TIME_]
 
 *power awake* [*--why* _WHY_] _COMMAND_ [_ARGUMENT_...]
+
+*power usage* [*--for* _TIME_] [*--all*] [*--json*]
 
 # DESCRIPTION
 
@@ -54,9 +56,60 @@ when the lid closes and when nobody uses it (*session.toml*(5)).
 	shows, and the command's own line if it is left out. Anyone may;
 	each user may have four of these at once.
 
+*power usage* [*--for* _TIME_] [*--all*] [*--json*]
+	Counts for ten seconds, or for _TIME_, and says what the machine
+	drew from its battery, how much of the time its processors rested
+	and how often one of them woke, and which programs used the most
+	(ADR 1186). Anyone may ask; root also sees what the processors drew
+	where they count it (*radix-sysfs*(5)). See *WHAT USES THE POWER*.
+
+# WHAT USES THE POWER
+
+*power usage* lists programs, the one that costs the most power first, by
+name and with the number of its processes if there are several:
+
+*WAKES/S*
+	How often it waited for something and was woken, in a second. Each
+	wake-up can end a processor's rest. A program that nobody uses
+	should be near 0.
+
+*CPU%*
+	Its time on the processors, in percent of one of them.
+
+*SHARE%*
+	Its share of what the programs cost together: its time on the
+	processors and its wake-ups, each counted as a tenth of a
+	millisecond of that time. Nothing measures what one program draws,
+	so this is an estimate.
+
+*WATTS*
+	That share of what the processors drew, for root.
+
+What the machine drew is the battery's word for it at the start and the end
+of the count. From five minutes on it is counted by the energy that left the
+battery, which is exact. A machine that is plugged in draws nothing from its
+battery, so only the processors' part is known. The kernel's own threads are
+not programs and are not listed: a device that keeps interrupting shows in
+_/kernel/interrupts_.
+
 # OPTIONS
 
+*--all*
+	With *usage*: lists every program that did anything, and not only
+	the first 15.
+
+*--for* _TIME_
+	How long to sleep or to count. See each command.
+
 *--json*
+	With *usage*: prints one JSON object. _seconds_ is how long it
+	counted, _on_battery_ whether the machine runs on its battery,
+	_battery_watts_ what it drew, and _battery_seconds_ how long
+	the battery lasts at that. _processor_watts_, _rested_percent_ and
+	_wakes_per_second_ are the processors'. _programs_ lists every
+	program: _name_, _processes_, _wakes_per_second_, _cpu_percent_,
+	_share_percent_ and _watts_. What is not known is *null*.
+
 	With *status*: prints Spark's answer, one JSON object. _awake_ is a
 	list, the oldest first, of who keeps the machine awake: _who_ and
 	_why_ in their own words, and _pid_ and _user_, which Spark knows.
@@ -81,6 +134,12 @@ $ elevate power sleep --for 8h
 Woken by the lid after 7 h 12 min.
 ```
 
+Find out what empties the battery, over five minutes:
+
+```
+$ elevate power usage --for 5m
+```
+
 Copy the photos without the laptop falling asleep:
 
 ```
@@ -94,4 +153,4 @@ _/system/live/spark/power_
 
 # SEE ALSO
 
-*session*(1), *battery*(1), *shutdown*(8), *hardware*(8), *spark*(8), *sessiond*(8), *session.toml*(5)
+*session*(1), *battery*(1), *tune*(8), *shutdown*(8), *hardware*(8), *spark*(8), *sessiond*(8), *session.toml*(5)

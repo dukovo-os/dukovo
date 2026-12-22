@@ -68,6 +68,7 @@ mod moving;
 mod network;
 mod password_policy;
 mod power;
+mod power_use;
 mod private;
 mod reliability;
 mod reports;
@@ -1270,6 +1271,9 @@ registry![
     sleep::Sleep,
     sleep::Settings,
     sleep::SettingsSet,
+    power_use::Usage,
+    power_use::Profile,
+    power_use::ProfileSet,
     bisect::Status,
     bisect::Begin,
     bisect::Stop,

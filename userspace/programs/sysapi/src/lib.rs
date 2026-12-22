@@ -11,7 +11,7 @@
 //! happen, memory shared with the kernel by a file, the kernel's own
 //! interface, the sockets of a network space the program holds, the
 //! descriptor numbers a shell keeps, jobs that borrow from the thread
-//! that waits for them, and on Linux what the lab's Linux programs need.
+//! that waits for them, folders whose files change, and on Linux what the lab's Linux programs need.
 //! It is the one place in user space, beside the runtime, where such a
 //! call is written, so it is where a review of how a program meets the
 //! system starts.
@@ -53,6 +53,7 @@ pub mod text;
 pub mod time;
 pub mod users;
 pub mod volatile;
+pub mod watch;
 
 use std::ffi::CString;
 use std::io;

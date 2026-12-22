@@ -420,8 +420,10 @@ From sessiond:
 	in so many seconds.
 
 *power mains*|*battery normal*|*saving*
-	What powers the machine, and how much it is to use. A window server
-	takes *mains* and *normal* until it is told.
+	What powers the machine, and how much it is to use: *saving* while
+	the profile *power-saver* is in use, as somebody chose it or the
+	battery is low (*tune*(8)). A window server takes *mains* and
+	*normal* until it is told.
 
 *sleep*, *wake* _SECONDS_
 	The machine is about to sleep; it woke after so many seconds, 0 if
@@ -582,6 +584,9 @@ _/devices/backlight/_*name*, _/kernel/class/backlight/_*name*
 
 _/kernel/supply_changes_, _/kernel/class/power_supply_
 	The count of the supplies' changes, and the batteries and adapters.
+
+_/system/live/tune/state/now.toml_
+	Whether the machine saves power (*tune*(8)).
 
 _/system/live/consoled/display_
 	Where sessiond asks *consoled* for console 7.

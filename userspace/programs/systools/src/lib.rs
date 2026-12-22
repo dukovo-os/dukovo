@@ -233,6 +233,7 @@ mod pidstat;
 mod ping;
 mod power;
 mod power_sleep;
+mod power_usage;
 mod priority;
 mod private_access;
 mod probe;

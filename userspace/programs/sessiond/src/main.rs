@@ -36,6 +36,7 @@ mod link;
 mod pictures;
 mod power;
 mod prompts;
+mod saving;
 mod sessions;
 mod settings;
 mod sleep;
@@ -87,6 +88,7 @@ use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::power::{Asked, Open};
 use crate::prompts::{Asked as Prompt, Key, Prompts, What};
+use crate::saving::Saving;
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
 use crate::settings::Settings;
 use crate::sleep::Sleeping;
@@ -253,6 +255,8 @@ struct Ready {
     screens: bool,
     /// The count of the supplies' changes moved.
     battery: bool,
+    /// What the machine's performance profile comes to changed.
+    saving: bool,
     spark: bool,
     /// The sessions whose links are ready.
     links: Vec<Number>,
@@ -332,6 +336,7 @@ struct Sessiond {
     /// The panel's backlight, on a machine that has one.
     backlight: Option<Backlight>,
     battery: Battery,
+    saving: Saving,
     /// The battery's words the window servers were last told.
     battery_told: String,
     sleeping: Sleeping,
@@ -407,6 +412,7 @@ impl Sessiond {
             pictures: Pictures::new(),
             followers: Followers::default(),
             backlight: backlight(),
+            saving: Saving::open(Path::new(saving::STATE)),
             battery: Battery::open(
                 Path::new(supplies::POWER_SUPPLY),
                 Path::new(supplies::CHANGES),
@@ -478,6 +484,10 @@ impl Sessiond {
             if ready.battery || self.battery.due().is_some_and(|at| at <= now) {
                 self.heard_battery(now);
             }
+            if ready.saving {
+                self.saving.read();
+                self.tell_power();
+            }
             if ready.spark || self.sleeping.spark.due().is_some_and(|at| at <= now) {
                 self.heard_spark(now);
             }
@@ -542,6 +552,7 @@ impl Sessiond {
         let requests = added(&mut fds, reading(self.requests.waited_on()));
         let screens = added(&mut fds, reading(self.screens.waited_on()));
         let battery = added(&mut fds, reading(self.battery.waited_on().into_iter().collect()));
+        let saving = added(&mut fds, reading(self.saving.waited_on().into_iter().collect()));
         let spark = added(&mut fds, reading(self.sleeping.spark.waited_on()));
         let numbers: Vec<Number> = self.links.keys().copied().collect();
         let links = added(
@@ -566,6 +577,7 @@ impl Sessiond {
             requests: any(requests),
             screens: any(screens),
             battery: any(battery),
+            saving: any(saving),
             spark: any(spark),
             links: links.zip(numbers).filter(|&(at, _)| hit(at)).map(|(_, n)| n).collect(),
             input: input.clone().filter(|&at| hit(at)).map(|at| at - input.start).collect(),
@@ -2204,7 +2216,8 @@ impl Sessiond {
         if !self.battery_told.is_empty() {
             link.say(&Said::Battery(self.battery_told.clone()));
         }
-        link.say(&Said::Power { on_battery: self.battery.on_battery(), saving: false });
+        let (on_battery, saving) = (self.battery.on_battery(), self.saving.is_on());
+        link.say(&Said::Power { on_battery, saving });
         if let Some(percent) = warning {
             link.say(&Said::BatteryLow { percent, seconds });
         }

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! power(8): puts the machine to sleep, keeps it awake while a command
-//! runs, and says who keeps it awake and how it last slept. All of it is
+//! runs, and says who keeps it awake and how it last slept. All of that is
 //! asked of Spark at its power socket (spark(8), ADR 1182), whose words are
-//! [`spark_api::power`]'s.
+//! [`spark_api::power`]'s. What uses power, [`crate::power_usage`] says.
 //!
 //! `power sleep` returns once the machine is awake again, as the kernel
 //! stops this program with every other meanwhile. When it fails, Spark's
@@ -21,6 +21,7 @@ use supplies::words;
 use sysapi::numbered;
 
 use crate::args::{Arg, Args};
+use crate::power_usage;
 use crate::priority::exec;
 use crate::util::{self, Fail, fail, fail_with, usage};
 
@@ -29,6 +30,8 @@ power [status] [--json]          who keeps the machine awake, and its last sleep
 power sleep [--for TIME]         put the machine to sleep, for TIME at the most
 power awake [--why WHY] COMMAND  keep it from going to sleep by itself while
                                  COMMAND runs
+power usage [--for TIME] [--all] [--json]
+                                 what uses power, counted for TIME (10s)
 
 TIME is a number of seconds, or numbers with units: 90s, 15m, 8h, 1h30m, 2d";
 
@@ -40,7 +43,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         None | Some("status") => status(args),
         Some("sleep") => sleep(args),
         Some("awake") => awake(args),
-        Some(other) => Err(usage(format!("no '{other}' here: status, sleep or awake"))),
+        Some("usage") => uses(args),
+        Some(other) => Err(usage(format!("no '{other}' here: status, sleep, awake or usage"))),
     }
 }
 
@@ -111,13 +115,7 @@ fn sleep(args: &mut Args) -> Result<i32, Fail> {
     let mut asked = Sleep::default();
     while let Some(arg) = args.next()? {
         match arg {
-            Arg::Long(name) if name == "for" => {
-                let text = args.text()?;
-                let seconds = seconds(&text).ok_or_else(|| {
-                    usage(format!("--for takes a time as 90s, 15m or 1h30m, not '{text}'"))
-                })?;
-                asked.for_seconds = Some(seconds);
-            }
+            Arg::Long(name) if name == "for" => asked.for_seconds = Some(for_seconds(args)?),
             other => return Err(args.unknown(&other)),
         }
     }
@@ -127,6 +125,35 @@ fn sleep(args: &mut Args) -> Result<i32, Fail> {
         fail_with(code, format!("the machine did not sleep: {why}"))
     })?;
     println!("Woken by {} after {}.", reason.words(), time(seconds));
+    Ok(0)
+}
+
+/// The value of `--for`.
+fn for_seconds(args: &mut Args) -> Result<u64, Fail> {
+    let text = args.text()?;
+    seconds(&text)
+        .ok_or_else(|| usage(format!("--for takes a time as 90s, 15m or 1h30m, not '{text}'")))
+}
+
+/// `power usage [--for TIME] [--all] [--json]`.
+fn uses(args: &mut Args) -> Result<i32, Fail> {
+    let (mut time, mut all, mut json) = (power_usage::SECONDS, false, false);
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long(name) if name == "for" => time = for_seconds(args)?,
+            Arg::Long(name) if name == "all" => all = true,
+            Arg::Long(name) if name == "json" => json = true,
+            other => return Err(args.unknown(&other)),
+        }
+    }
+    let usage = power_usage::measure(time)?;
+    if json {
+        println!("{}", serde_json::to_string(&usage).map_err(|err| fail(err.to_string()))?);
+        return Ok(0);
+    }
+    for line in power_usage::shown(&usage, all) {
+        println!("{line}");
+    }
     Ok(0)
 }
 

@@ -45,6 +45,7 @@
 #
 # The console's actions (lab/actions.toml) that this test uses through its
 # page, by id: power.status, power.restart, power.shutdown, power.cancel,
+# power.usage, power.profile, power.profile-set,
 # power.sleep-status, power.sleep, power.sleep-settings,
 # power.sleep-settings-set,
 # hardware.show, hardware.inventory, hardware.last, hardware.history,
@@ -55,7 +56,7 @@
 # are the BMC card's, which a machine with a BMC has: a lab machine in QEMU has
 # none, so the browser steps hold only that the card is not there, and the
 # card's drawing is held by the page's own tests (userspace/admin/tests).
-about = "The web console's Hardware page in each engine: This machine from hardware show and the slots once unlocked, Check the hardware run to its end and held to hardware last and hardware history, the temperatures and fans from hardware sensors, the disks' own tests, the devices from hardware devices held to lspci, the hardware errors card from hardware errors, the screens from hardware screens, the input devices from hardware inputs, the memory test asked for the next restart and taken back, Restart and Shut down asked and cancelled, a restart at a time and its Cancel, a shut down with the typed name taken back within its minute, the Sleep card with its last sleep and its settings changed and put back, Sleep now asked and cancelled, a minute's sleep in Chromium, a reader, and the phone"
+about = "The web console's Hardware page in each engine: This machine from hardware show and the slots once unlocked, Check the hardware run to its end and held to hardware last and hardware history, the temperatures and fans from hardware sensors, the disks' own tests, the devices from hardware devices held to lspci, the hardware errors card from hardware errors, the screens from hardware screens, the input devices from hardware inputs, the memory test asked for the next restart and taken back, Restart and Shut down asked and cancelled, a restart at a time and its Cancel, a shut down with the typed name taken back within its minute, the Power use card with the programs that use power and another profile chosen and put back, the Sleep card with its last sleep and its settings changed and put back, Sleep now asked and cancelled, a minute's sleep in Chromium, a reader, and the phone"
 time = "30m"
 host_needs = ["curl"]
 
@@ -84,6 +85,14 @@ expect = ["\"ids\"", "\"driver\"", "\"where\""]
 [[step]]
 run = "hardware errors --json"
 expect = ["\"format\":1", "\"errors\"", "\"counts\""]
+# The performance profile and what uses power, which the Power use card shows.
+[[step]]
+run = "tune --json"
+expect = ["\"chosen\"", "\"saver_below\"", "\"profiles\""]
+[[step]]
+run = "power usage --json"
+root = true
+expect = ["\"programs\"", "\"rested_percent\""]
 # What keeps the machine awake, its last sleep, and when it sleeps by itself,
 # which the Sleep card shows.
 [[step]]

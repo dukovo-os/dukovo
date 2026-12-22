@@ -5,29 +5,12 @@
 // or until somebody wakes it, and when it goes to sleep by itself. Each
 // resolves with whether a change was made. Read when one is opened.
 
-import { h, uniqueId } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
+import { choiceField } from './choice-field.js';
 import {
   asleepQuietMs, asleepWords, awakeLines, CHOICES, idleChoices, percentChoices, settingsCall, sleepCall, sleepChoices, SLEEP_FIRST,
   sleepLead,
 } from './sleep-model.js';
-
-/**
- * A field to choose from `choices`, `[value, words]`, that shows `now`
- * first. Gives `{element, value()}`, `value()` being the one chosen, as it
- * is in `choices`.
- */
-function choiceField(label, choices, now, hint = null) {
-  const id = uniqueId('hw-sleep');
-  const select = h('select', { id, class: 'input', 'aria-describedby': hint ? `${id}-hint` : null },
-    choices.map(([, words], at) => h('option', { value: String(at) }, words)));
-  select.value = String(choices.findIndex(([value]) => value === now));
-  return {
-    element: h('div', { class: 'field' },
-      h('label', { for: id }, label), select, hint && h('span', { id: `${id}-hint`, class: 'hint' }, hint)),
-    value: () => choices[Number(select.value)][0],
-  };
-}
 
 /** Asks for how long, and puts the machine to sleep. `status` is `power status`'s answer, or null. */
 export function openSleep(view, status) {

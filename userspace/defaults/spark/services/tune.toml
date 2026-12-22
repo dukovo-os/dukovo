@@ -27,9 +27,9 @@ memory = "8M"
 
 # What it holds beyond what every service reads (service.toml(5)): the
 # kernel's settings, to set them; the folder of the notices the sign-in
-# screens show, for the notice about virtual machines; the folder it keeps
-# what it could not set in for `tune set` to say; and the folder that
-# remembers the notice was given.
+# screens show, for the notice about virtual machines; the folder where it
+# keeps what is in use, and what it could not set for `tune set` to say; and
+# the folder that remembers the notice was given.
 [permissions]
 admin.tune = true
 files.read-write = ["/system/live/sign-in", "/system/live/tune", "/system/state/tune"]

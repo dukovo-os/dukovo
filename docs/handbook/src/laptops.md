@@ -8,7 +8,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 A laptop's touchpad, lid, brightness keys and battery work on the
 desktop and on the sign-in screens, and the laptop sleeps when you close
 it. The full references are windowd(1), sessiond(8), brightness(1),
-battery(1), power(8) and ADRs 1132, 1134, 1135, 1136 and 1180 to 1183.
+battery(1), power(8), tune(8) and ADRs 1132, 1134, 1135, 1136 and 1180 to
+1187.
 
 ## The touchpad
 
@@ -121,6 +122,44 @@ ten; `screen-off-on-battery` in `/system/settings/session.toml` sets it
 shuts down, and `--battery-critical-does sleep` has it sleep instead. What
 you have open is then lost once the battery is empty.
 
+## Saving power
+
+Unplugged, the laptop saves power by itself: the CPUs take it slower when
+the work allows, and the links to its drives and the devices nobody uses
+rest. Nothing has to be chosen. From 20% down it saves more, and runs
+slower for it, until you plug it in.
+
+Three profiles suit a laptop, and `elevate tune set` or the web console's
+**Hardware** page, under **Power use**, chooses one: `balanced`, the one
+you have, `power-saver`, which always saves the most, and `performance`,
+which is as quick on the battery as it is plugged in.
+[Performance profiles](performance.md) says more.
+
+## What uses the battery
+
+`power usage` counts for ten seconds, and lists the programs that use the
+most power first:
+
+```
+$ power usage
+The machine drew 6.2 W from its battery: it lasts about 5 h 40 min at that.
+Its processors rested 97% of the time, and woke 142 times a second.
+
+  WAKES/S    CPU%  SHARE%  PROGRAM
+      4.0     5.0    70.6  photos (2)
+     60.0     1.5    29.4  windowd
+```
+
+A program can use a lot of power and hardly compute: each time it wakes a
+processor to look at something, that leaves its rest. So the list has how
+often each did that beside its time on the processors, and its share of
+what the programs used together. The share is an estimate. With `elevate`
+it also says what the processors drew, and each program's part of that in
+watts. The web console has the same list under **Power use**.
+
+Leave the laptop alone while it counts, or it counts what you do. `power
+usage --for 5m` counts for longer.
+
 ## Troubleshooting
 
 - **The brightness keys do nothing.** `brightness` says *this machine has
@@ -146,5 +185,13 @@ you have open is then lost once the battery is empty.
   much of the sleep the processors rested. Well under 100 percent means
   that a device kept interrupting them; `/kernel/interrupts` counts each
   one's.
+- **The battery empties faster than it did.** `power usage` says which
+  programs keep the processors awake. If the machine draws a lot and no
+  program shows, a device does it: `/kernel/interrupts` counts each one's
+  interrupts.
+- **A disk or a card misbehaves on the battery only.** Something may not
+  come back from its rest. `elevate tune set performance` keeps
+  everything awake; if that helps, please report it with the output of
+  `hardware devices`.
 - **No battery shows.** `hardware power` lists what the firmware says of
   the batteries and the charger; `battery` reads the same files.

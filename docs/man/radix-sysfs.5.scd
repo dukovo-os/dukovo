@@ -358,6 +358,10 @@ _/kernel/bus/usb/devices/_*name*_/busnum_, _devnum_, _devpath_, _speed_, _maxchi
 	the next one free, as on Linux; its ports, _3.2_; its speed in Mb/s,
 	*1.5*, *12*, *480*, *5000* or *10000*; and a hub's ports, else *0*.
 
+_/kernel/bus/usb/devices/_*name*_/power/runtime_status_
+	*active*, or *suspended* while the kernel setting *usb.unused* has
+	the device suspended as no driver runs it (*tune*(8), ADR 1184).
+
 _/kernel/bus/usb/devices/_*name*_/manufacturer_, _product_, _serial_
 	Its strings, read when it was set up, for those it has.
 
@@ -827,6 +831,19 @@ _/kernel/class/power_supply/ups_*n*_/health_, _model_name_, _manufacturer_
 	first read, fails to read with EIO; so does every file of a UPS
 	unplugged since its directory was opened.
 
+_/kernel/class/powercap/intel-rapl:_*n*_/name_, _energy_uj_, _max_energy_range_uj_
+	What the processors' energy counters say (ADR 1186), as Linux's
+	_/sys/class/powercap_ has it, on Intel's processors and AMD's alike:
+	a folder for each processor package, _name_ *package-0*, and in the
+	same class one for each part of it that is counted apart, such as
+	*core* or *dram* in _intel-rapl:0:0_. _energy\_uj_ is the
+	energy used so far in microjoules, which starts again at 0 after
+	_max\_energy\_range\_uj_; two readings and the time between them give
+	watts. Only root reads it (mode 0400): how fast it moves tells of
+	what other programs compute. Nothing sets a limit here. A machine
+	whose processors count nothing, as most virtual ones, has the class
+	with nothing in it.
+
 _/kernel/class/thermal/thermal_zone_*n*_/type_, _temp_
 	For each thermal zone of the firmware's (*dukovo-boot*(7)'s *ACPI*),
 	in the order the namespace has them, as Linux's ACPI thermal driver
@@ -1196,7 +1213,10 @@ _/kernel/settings/_*name*
 	their base frequency), *cpu.speed* (*chosen* or *highest*: whether
 	each CPU picks its speed or is held at the top of its range),
 	*sched.slice_us* (the fair scheduling class's base slice in
-	microseconds), *disk.read_ahead_kib* (how far ahead the page cache
+	microseconds), *pci.link_power* (*firmware*, *performance* or
+	*save*), *sata.link_power* and *nvme.idle_power* (*performance* or
+	*save*: whether links and drives rest while they are idle),
+	*usb.unused* (*on* or *suspended*), *disk.read_ahead_kib* (how far ahead the page cache
 	reads, in KiB) and *net.congestion* (*cubic* or *reno*, for new TCP
 	sockets). Everyone reads them. Radix's own, and, as everything of
 	_/kernel_, read-only here: a setting is changed with the kernel

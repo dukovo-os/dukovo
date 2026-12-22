@@ -12,7 +12,7 @@ import { usePage } from './fake-dom.mjs';
 import { noErrors } from './hardware-errors-fixtures.mjs';
 import {
   about, devices, diskHealth, highest, history, inputs, inventory, last, memtest, NOW, power, screens, sensors, show, sleepSettings, sleepStatus, storage,
-  time, updates,
+  time, updates, tuned,
 } from './hardware-fixtures.mjs';
 
 /** Lets what waits on a promise run, as a click does. */
@@ -60,6 +60,7 @@ export const reads = () => ({
   '/api/1/storage/disks/sdb/health': diskHealth('sdb'),
   '/api/1/tasks': { tasks: [] },
   '/api/1/power': { shutdown: null },
+  '/api/1/power/profile': tuned(),
   '/api/1/power/sleep': sleepStatus(),
   '/api/1/power/sleep/settings': sleepSettings(),
   '/api/1/accounts': [{ name: 'chase', uid: 1000, console: true }],

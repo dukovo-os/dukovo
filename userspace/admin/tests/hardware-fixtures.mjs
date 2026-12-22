@@ -408,3 +408,43 @@ export const sleepSettings = (more = {}) => plain({
 export const battery = (more = {}) => plain({
   name: 'BAT0', kind: 'battery', model: 'DELL 33YDH', maker: 'SMP', status: 'Discharging', percent: 80, ...more,
 });
+
+/** `tune --json` of a laptop nobody chose a profile for, plugged in. */
+export const tuned = (more = {}) => plain({
+  format: 1,
+  chosen: 'balanced',
+  in_use: 'balanced',
+  on_battery: false,
+  low: false,
+  saving: false,
+  by_administrator: false,
+  saver_below: 20,
+  battery: true,
+  recommended: 'balanced',
+  profiles: [
+    { name: 'balanced', description: 'The default; saves power while on the battery' },
+    { name: 'performance', description: 'Full speed, on the battery too' },
+    { name: 'power-saver', description: 'Less power: the CPUs lean to saving it' },
+  ],
+  ...more,
+});
+
+/** `power usage --json` of a laptop on its battery, as root is told it. */
+export const powerUsage = (more = {}) => plain({
+  seconds: 10.002,
+  on_battery: true,
+  battery_watts: 6.42,
+  battery_seconds: 26_400,
+  processor_watts: 1.88,
+  rested_percent: 97.2,
+  wakes_per_second: 142.3,
+  programs: [
+    {
+      name: 'windowd', processes: 1, wakes_per_second: 61.2, cpu_percent: 1.44, share_percent: 58.1, watts: 1.092,
+    },
+    {
+      name: 'photos', processes: 2, wakes_per_second: 20, cpu_percent: 0.3, share_percent: 14, watts: 0.263,
+    },
+  ],
+  ...more,
+});

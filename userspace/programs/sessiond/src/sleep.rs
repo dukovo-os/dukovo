@@ -64,8 +64,9 @@ pub struct Sleeping {
     awake_until: u64,
     /// When an almost empty battery has the machine rest, if it is counted.
     critical_at: Option<u64>,
-    /// Whether the window servers were last told of a machine on battery.
-    told_on_battery: bool,
+    /// Whether the window servers were last told of a machine on battery,
+    /// and of one that saves power.
+    told_power: (bool, bool),
 }
 
 impl Sleeping {
@@ -78,7 +79,7 @@ impl Sleeping {
             lid_closed: false,
             awake_until: 0,
             critical_at: None,
-            told_on_battery: false,
+            told_power: (false, false),
         }
     }
 
@@ -309,13 +310,18 @@ impl Sessiond {
         self.heard_battery(now);
     }
 
-    /// Tells the window servers whether the machine runs on its battery, if
-    /// that changed.
+    /// Tells the window servers whether the machine runs on its battery and
+    /// whether it saves power, if either changed.
     pub fn tell_power(&mut self) {
-        let on_battery = self.battery.on_battery();
-        if std::mem::replace(&mut self.sleeping.told_on_battery, on_battery) != on_battery {
+        let (on_battery, saving) = (self.battery.on_battery(), self.saving.is_on());
+        let told = std::mem::replace(&mut self.sleeping.told_power, (on_battery, saving));
+        if told != (on_battery, saving) {
+            if told.1 != saving {
+                let how = if saving { "saves power" } else { "saves power no more" };
+                eprintln!("sessiond: the machine {how}");
+            }
             for link in self.links.values_mut() {
-                link.say(&Said::Power { on_battery, saving: false });
+                link.say(&Said::Power { on_battery, saving });
             }
         }
     }

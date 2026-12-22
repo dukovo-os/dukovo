@@ -57,8 +57,9 @@ files.read-write = [
 # The input layer's control file, for the time of the last input (inputd
 # hands it the keyboards and pointers themselves); every process, to tell
 # whose a session is; the sockets of inputd, consoled and authd, and
-# Spark's for the machine's sleep, which it only connects to; and the accounts' pictures (ADR 1127). The resources
-# hold the fonts and themes it draws with.
+# Spark's for the machine's sleep, which it only connects to; what tune(8)
+# says of the profile in use (ADR 1185); and the accounts' pictures
+# (ADR 1127). The resources hold the fonts and themes it draws with.
 files.read = [
     "/devices/input/control",
     "/processes",
@@ -66,6 +67,7 @@ files.read = [
     "/system/live/consoled",
     "/system/live/authd",
     "/system/live/spark/power",
+    "/system/live/tune/state",
     "/system/resources",
     "/system/state/pictures",
 ]

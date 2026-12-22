@@ -971,6 +971,23 @@ console to answer again.
 	*battery\_critical\_does* (*shut-down* or *sleep*); at least one. It
 	names and compares _/system/settings/session.toml_, and counts at once.
 
+*GET /api/1/power/usage* (*power.usage*, area *power*)
+	*power usage --json* (*power*(8)): what the machine draws, and which
+	programs use it. It counts for ten seconds before it answers. It
+	needs an administrator, as the processors' energy tells of what
+	other people's programs compute.
+
+*GET /api/1/power/profile* (*power.profile*, area *power*)
+	*tune --json* (*tune*(8)): the performance profile in use, whether
+	the machine runs on its battery, and the profiles there are. Anyone
+	signed in.
+
+*POST /api/1/power/profile/set* (*power.profile-set*, area *power*)
+	*tune set*: optional *profile*, a profile's name, and
+	*saver\_below*, the charge in percent at which a low battery saves
+	power, 0 for never; at least one. It names and compares
+	_/system/settings/tune.toml_, and counts at once.
+
 A change with *restarts* set is refused before it runs while a trial of
 settings runs (ADM-142), which the restart would undo half way: keep or
 undo the trial first. A restart or a shut down is refused while the search

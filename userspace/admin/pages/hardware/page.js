@@ -180,20 +180,23 @@ export async function show(view) {
   const suppliesCard = makeCard('supplies', 'Battery and UPS');
   suppliesCard.element.hidden = true;
   let supplies = null;
-  // Sleep's own module comes after the cards are drawn, and reads what it shows itself.
+  // Power use's and Sleep's own modules come after the cards are drawn, and read what they show themselves.
+  const useCard = makeCard('use', 'Power use');
+  let use = null;
   const sleepCard = makeCard('sleep', 'Sleep');
   let sleep = null;
   const power = makePower(ctx);
   ctx.pendingHost = power.host;
 
   // The cards come in when the first read is in, so that none says "Not checked yet" before it knows.
-  const order = [machine, check, errorsCard, tempsCard, suppliesCard, disks, memory, devicesCard, screensCard, inputsCard, sleepCard, power]
+  const order = [machine, check, errorsCard, tempsCard, suppliesCard, disks, memory, devicesCard, screensCard, inputsCard, useCard, sleepCard, power]
     .map((one) => one.element);
   let cards = order;
   tempsCard.element.classList.add('hw-wide');
   devicesCard.element.classList.add('hw-wide');
   screensCard.element.classList.add('hw-wide');
   inputsCard.element.classList.add('hw-wide');
+  useCard.element.classList.add('hw-wide');
   sleepCard.element.classList.add('hw-wide');
   power.element.classList.add('hw-wide');
   view.head({ title: 'Hardware', commands: true, buttons: admin ? [checkNow] : [] });
@@ -328,6 +331,7 @@ export async function show(view) {
     disks.read(false);
     if (first) readTemps(Object.keys(TEMPS));
     readErrors();
+    readUse();
     readSleep();
     for (const name of ['machine', 'last']) if (found[names.indexOf(name)].status === 'rejected') view.problem(found[names.indexOf(name)].reason, { slot: name === 'machine' ? machine.errors : check.errors });
     const status = await view.api.get('/api/1/power').catch(() => null);
@@ -379,7 +383,16 @@ export async function show(view) {
     } catch {
       return;
     }
-    if (!view.signal.aborted) await drawSupplies();
+    if (view.signal.aborted) return;
+    // Another power supply may be another part of the profile.
+    readUse();
+    await drawSupplies();
+  }
+
+  /** Reads what the Power use card shows, and its module the first time. */
+  async function readUse() {
+    use ??= (await import('./use.js')).makeUse(ctx, useCard);
+    await use.read();
   }
 
   /** Reads what the Sleep card shows, and its module the first time. */
