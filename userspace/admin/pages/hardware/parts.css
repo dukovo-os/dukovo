@@ -42,8 +42,10 @@
 }
 @container (max-width: 51.4rem) {
   .hw-long { display: none; }
+  .hw-map { padding: .357rem; }
   .hw-board { border-spacing: .143rem; }
-  .hw-board thead td { width: 3.2rem; }
-  .hw-dimm { padding: .214rem; font-size: .786rem; }
+  .hw-board thead td { width: 2.571rem; }
+  .hw-board th { font-size: .714rem; padding: 0; }
+  .hw-dimm { align-items: center; padding: .214rem 0; font-size: .714rem; text-align: center; overflow-wrap: normal; }
 }
 @media (forced-colors: active) { .hw-dimm[aria-pressed="true"] { outline-color: Highlight; } }
