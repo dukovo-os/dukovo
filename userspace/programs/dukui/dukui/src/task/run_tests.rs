@@ -21,7 +21,8 @@ use crate::runtime::{MOST_STEPS, Runtime, Undone};
 use crate::test_gate::Gate;
 use crate::{
     App, Attributes, Commands, Component, Cx, Element, Model, ModelCommands, ModelCx, Origin,
-    Priority, Report, Sender, Shared, TaskEnd, Text, Url, pool,
+    Priority, Report, Sender, Shared, Subscriptions, TaskEnd, Text, Url, pool, subscription,
+    subscriptions,
 };
 
 thread_local! {
@@ -521,6 +522,45 @@ impl Component for Viewer {
     fn run(&mut self, command: ViewerCommand, _: &mut Cx<Viewer>) {
         trace(format!("{command:?}"));
     }
+}
+
+/// A window that follows a stream, which asks the app whether it may
+/// connect.
+struct Follower;
+
+impl Component for Follower {
+    type Command = ViewerCommand;
+
+    fn view(&self) -> Element<ViewerCommand> {
+        Element::empty()
+    }
+
+    fn subscriptions(&self) -> Subscriptions<ViewerCommand> {
+        subscriptions![
+            subscription::stream("news", || async {
+                outbound(&Url::parse("https://news.example").expect("an address")).await?;
+                let given = Arc::new(AtomicU64::new(7));
+                Ok::<_, OutboundError>(Numbers { given, until: 8, _probe: Probe(Arc::default()) })
+            })
+            .map(ViewerCommand::Done)
+        ]
+    }
+
+    fn run(&mut self, command: ViewerCommand, _: &mut Cx<Follower>) {
+        trace(format!("{command:?}"));
+    }
+}
+
+#[test]
+fn an_app_is_not_at_rest_while_a_stream_waits_for_its_answer() {
+    let mut runtime = Runtime::for_test("2026-12-12T12:00:00Z");
+    runtime.open_root(Follower);
+    runtime.run_batch();
+    wait_until("the stream rests once it has asked", || runtime.tasks_left() == 0);
+    assert!(runtime.has_arrivals(), "what it asked waits for a batch");
+    runtime.settle();
+    assert_eq!(take_trace(), ["Done(7)"]);
+    assert!(!runtime.has_arrivals());
 }
 
 #[test]

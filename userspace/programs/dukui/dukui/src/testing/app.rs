@@ -291,6 +291,9 @@ impl TestApp {
                 continue;
             }
             let tasks = engine.host.tasks_left();
+            if tasks == 0 && engine.host.runtime().has_arrivals() {
+                continue;
+            }
             if tasks == 0 {
                 self.check_chains();
                 self.show_on_screen(deadline);

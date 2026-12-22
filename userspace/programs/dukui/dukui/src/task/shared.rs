@@ -124,6 +124,12 @@ impl Inbox {
         std::mem::take(&mut *self.lock())
     }
 
+    /// Whether something came back that nothing has taken.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn has_events(&self) -> bool {
+        !self.lock().is_empty()
+    }
+
     /// Waits until something comes back, or until `deadline`; returns
     /// whether something did.
     pub(crate) fn wait_until(&self, deadline: Instant) -> bool {

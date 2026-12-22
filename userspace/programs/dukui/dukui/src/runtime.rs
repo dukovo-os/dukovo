@@ -1780,6 +1780,15 @@ impl Runtime {
         self.tasks.len() + self.store.left()
     }
 
+    /// Whether what tasks and senders handed back waits for a batch to
+    /// take it. A stream rests while it waits for the answer to what it
+    /// asked, and it asks before it rests: so an app has come to rest where
+    /// [`Runtime::tasks_left`] is none, and then this is false.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn has_arrivals(&self) -> bool {
+        self.tasks.inbox().has_events()
+    }
+
     /// Runs batches until nothing is left to run and every task has ended.
     ///
     /// # Panics
@@ -1790,10 +1799,15 @@ impl Runtime {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             self.run_until_idle();
-            if self.tasks.len() == 0 {
+            if self.tasks.len() == 0 && !self.has_arrivals() {
                 return;
             }
-            assert!(self.tasks.inbox().wait_until(deadline), "a task is still running after 10 s");
+            let now = std::time::Instant::now();
+            assert!(now < deadline, "a task is still running after 10 s");
+            // A stream that comes to rest hands nothing back, so it is
+            // looked for.
+            let look = now + std::time::Duration::from_millis(10);
+            self.tasks.inbox().wait_until(look.min(deadline));
         }
     }
 
