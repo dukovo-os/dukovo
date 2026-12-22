@@ -38,6 +38,9 @@ one, long frames vanish.
   it was told. virtio-net takes 65,535, or what its host says; the host's
   word is its MTU until it is told another.
 - **A stack gets longer buffers when it first needs them,** and keeps them.
+- **An echo request may be as long as the MTU allows** (ADR 0336 had at most
+  4,096 bytes), so that `ping -M do -s 8972` shows whether 9,000 bytes come
+  through. Nothing is split on the way out, as before.
 - **The cards that cannot have longer frames say so:** their `max_mtu` is
   1,500. `docs/deferred.md` has them.
 

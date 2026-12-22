@@ -53,12 +53,11 @@ pub const UDP_RECEIVE_DATAGRAMS: usize = UDP_BUFFER / 256;
 /// nothing.
 pub const UDP_SEND_DATAGRAMS: usize = 16;
 
-/// The bytes of messages a ping socket holds each way on an interface,
-/// and how many: the longest it sends is a quarter of them, an echo
-/// request of 4,096 bytes with its header (ADR 0336).
-pub const PING_BUFFER: usize = 16_384;
+/// The bytes of messages a ping socket holds each way on an interface: as a
+/// UDP socket's, the longest the loopback interface carries fits.
+pub const PING_BUFFER: usize = UDP_BUFFER;
+/// How many messages a ping socket holds each way on an interface.
 pub const PING_MESSAGES: usize = 16;
-pub const PING_MAX: usize = PING_BUFFER / 4;
 
 /// How many buffers of [`TCP_BUFFER`] bytes are kept once their sockets
 /// closed: 32 sockets' worth, 4 MiB. A server's connections end in

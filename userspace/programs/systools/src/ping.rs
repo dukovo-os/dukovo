@@ -8,13 +8,13 @@
 //!
 //! It takes iputils' options that a ping socket allows: `-4`, `-6`, `-c`
 //! COUNT, `-i` INTERVAL, `-W` TIMEOUT, `-w` DEADLINE, `-s` SIZE, `-t` TTL,
-//! `-b` (a broadcast address may be pinged), `-q` and `-n`; it prints what
-//! iputils prints, its statistics at the end, or when it is interrupted,
-//! and exits as iputils does: 0 if a reply came (with `-w` and `-c`, as
-//! many as were sent), 1 if not, 2 for another failure. As iputils' does,
-//! it asks for the ICMP errors about its requests (IP_RECVERR, ADR 0345),
-//! and says which router or machine sent one: "From 10.0.0.1 icmp_seq=3
-//! Time to live exceeded".
+//! `-M` do, `-b` (a broadcast address may be pinged), `-q` and `-n`; it
+//! prints what iputils prints, its statistics at the end, or when it is
+//! interrupted, and exits as iputils does: 0 if a reply came (with `-w` and
+//! `-c`, as many as were sent), 1 if not, 2 for another failure. As
+//! iputils' does, it asks for the ICMP errors about its requests
+//! (IP_RECVERR, ADR 0345), and says which router or machine sent one: "From
+//! 10.0.0.1 icmp_seq=3 Time to live exceeded".
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -82,6 +82,20 @@ fn seconds(args: &mut Args, what: &str) -> Result<Duration, Fail> {
         .ok_or_else(|| usage(format!("invalid {what}: '{text}'")))
 }
 
+/// What `-M` says of a request that is too long for the way: as every
+/// packet the kernel sends, a request is never split, and says that no one
+/// may (DF), which is iputils' `do` and `probe`.
+fn whole(hint: &str) -> Result<(), Fail> {
+    match hint {
+        "do" | "probe" => Ok(()),
+        "want" | "dont" => Err(fail_with(
+            2,
+            format!("-M {hint}: a request is never split here; only `do` and `probe` are taken"),
+        )),
+        _ => Err(usage(format!("invalid -M argument: '{hint}'"))),
+    }
+}
+
 /// Reads the command line.
 fn options(args: &mut Args) -> Result<Options, Fail> {
     let mut options = Options {
@@ -140,6 +154,7 @@ fn options(args: &mut Args) -> Result<Options, Fail> {
                 }
                 options.ttl = Some(ttl);
             }
+            Arg::Short('M') => whole(&args.text()?)?,
             Arg::Short('b') => options.broadcast = true,
             Arg::Short('q') => options.quiet = true,
             // Addresses are shown as numbers already.
@@ -618,6 +633,15 @@ mod tests {
         assert_eq!(reply(false, &message), None, "a request is no reply");
         let small = request(true, 1, 0, Duration::ZERO);
         assert_eq!((small.len(), small[0]), (8, REQUEST_V6));
+    }
+
+    #[test]
+    fn a_request_may_be_told_to_stay_whole_and_not_to_be_split() {
+        assert!(whole("do").is_ok() && whole("probe").is_ok());
+        for hint in ["want", "dont"] {
+            assert!(whole(hint).unwrap_err().message.contains("never split"));
+        }
+        assert!(whole("maybe").unwrap_err().usage);
     }
 
     #[test]

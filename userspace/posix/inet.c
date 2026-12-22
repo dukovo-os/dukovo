@@ -1274,7 +1274,8 @@ static void interfaces(void) {
 // A ping socket (ADR 0336), which any program may make: an echo request
 // to 127.0.0.1 and one to ::1, whose identifier the kernel makes the
 // socket's, as its port; the replies, without their IP headers; a
-// connected one; and what a ping socket does not send.
+// connected one; the longest message; and what a ping socket does not
+// send.
 static void ping_sockets(void) {
 	int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
 	CHECK(fd >= 0);
@@ -1308,6 +1309,16 @@ static void ping_sockets(void) {
 	request[7] = 8;
 	CHECK(send(fd, request, sizeof(request), 0) == (ssize_t)sizeof(request));
 	CHECK(recv(fd, reply, sizeof(reply), 0) == (ssize_t)sizeof(request) && reply[7] == 8);
+	// As much goes in one message as the link takes, and no more: it is
+	// never split.
+	enum { LONGEST = 65535 - 20 };
+	static unsigned char sent[LONGEST + 1] = {8}, came[LONGEST + 1];
+	for (int i = 8; i < LONGEST; i++) {
+		sent[i] = (unsigned char)(i * 7 / 5);
+	}
+	CHECK(send(fd, sent, LONGEST, 0) == LONGEST);
+	CHECK(recv(fd, came, sizeof(came), 0) == LONGEST && !memcmp(came + 8, sent + 8, LONGEST - 8));
+	CHECK_ERROR(send(fd, sent, sizeof(sent), 0), EMSGSIZE);
 	// A ping socket has no groups.
 	struct ip_mreqn group = {.imr_multiaddr.s_addr = inet_addr("239.1.2.3"), .imr_ifindex = 1};
 	CHECK_ERROR(setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &group, sizeof(group)), EPROTO);

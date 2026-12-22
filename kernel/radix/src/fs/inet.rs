@@ -2240,7 +2240,7 @@ impl InetSocket {
             if data.len() < ECHO_HEADER {
                 return Err(status(Kernel::InvalidArgument));
             }
-            if data.len() > room.min(memory::PING_MAX) {
+            if data.len() > room.min(memory::PING_BUFFER) {
                 return Err(status(Kernel::MessageTooLong));
             }
             state.ping_part(&way, ident)?;
@@ -2250,7 +2250,7 @@ impl InetSocket {
         let len = data.len();
         self.wait(Way::Send, non_blocking, timeout, Kernel::WouldBlock, "send", |state| {
             if state.bounce.as_ref().is_none_or(|bounce| bounce.len() < len) {
-                let size = len.next_power_of_two().clamp(BOUNCE_FIRST, memory::PING_MAX);
+                let size = len.next_power_of_two().clamp(BOUNCE_FIRST, memory::PING_BUFFER);
                 let bounce = radix_mm::bytes::zeroed(size, kmalloc());
                 state.bounce = Some(bounce.map_err(|_| status(Kernel::NoMemory))?);
             }
