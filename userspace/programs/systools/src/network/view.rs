@@ -75,6 +75,13 @@ impl Machine {
         })
     }
 
+    /// Makes it the machine of a moment later, when netd has read
+    /// `sections`: a command that comes right after another must not find
+    /// what the first took out of network(5), nor miss what it wrote there.
+    pub fn settle(&mut self, sections: &[(String, Setup)]) {
+        netd::settle(&mut self.interfaces, sections, &self.made);
+    }
+
     /// What `file` of the interface `name` says, without its newline.
     fn file(&self, name: &str, file: &str) -> Option<String> {
         let text = fs::read_to_string(self.dir.join(name).join(file)).ok()?;
@@ -117,7 +124,7 @@ impl Machine {
 
     /// The section that sets up `interface`.
     pub fn section(&self, interface: &Interface) -> Option<&Setup> {
-        let mac = if interface.kind == Kind::Card { interface.own_mac() } else { String::new() };
+        let mac = netd::settings_mac(interface);
         netd::section_of(&self.sections, &interface.name, &mac).map(|(_, setup)| setup)
     }
 

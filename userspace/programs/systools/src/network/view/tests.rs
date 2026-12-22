@@ -90,8 +90,13 @@ impl Fake {
             ],
         );
         fake.interface("bond0.20", 6, MAC0, &[("link", "vlan 20 on bond0")]);
-        fs::write(fake.0.join("made"), "bond bond0\n").unwrap();
+        fake.made("bond bond0\n");
         fake
+    }
+
+    /// Has netd have made what `text` says.
+    pub fn made(&self, text: &str) {
+        fs::write(self.0.join("made"), text).unwrap();
     }
 
     pub fn interfaces(&self) -> PathBuf {

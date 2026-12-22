@@ -354,18 +354,24 @@ pub struct Card {
 }
 
 /// The card `wanted` names, by its name or its MAC address, of those netd
-/// sets up.
-fn card_of(interfaces: &[ip::Interface], wanted: &str) -> Option<Card> {
-    interfaces
+/// sets up; or the bond or VLAN of `sections`, which netd may be making.
+fn card_of(
+    interfaces: &[ip::Interface],
+    sections: &[(String, Setup)],
+    wanted: &str,
+) -> Option<Card> {
+    let there = interfaces
         .iter()
         .filter(|interface| netd::sets_up(interface))
         .find(|interface| {
             interface.name == wanted || netd::settings_mac(interface).eq_ignore_ascii_case(wanted)
         })
-        .map(|interface| Card {
-            name: interface.name.clone(),
-            mac: netd::settings_mac(interface).to_ascii_lowercase(),
-        })
+        .map(|interface| Card { name: interface.name.clone(), mac: netd::settings_mac(interface) });
+    there.or_else(|| {
+        let made = |setup: &Setup| setup.bond.ports.is_some() || setup.vlan == Some(true);
+        let written = sections.iter().find(|(name, setup)| name == wanted && made(setup))?;
+        Some(Card { name: written.0.clone(), mac: String::new() })
+    })
 }
 
 /// The key of a settings line, if it is one: not a comment, a section or
@@ -614,16 +620,19 @@ pub fn run(words: &[&str], seconds: Option<u32>) -> Result<i32, Fail> {
     if trial::running(TRIAL)?.is_some() {
         return Err(net_errors::network_is_tried());
     }
-    let interfaces = ip::read_interfaces(Path::new(ip::INTERFACES), Path::new(ip::ROUTES))
+    let mut interfaces = ip::read_interfaces(Path::new(ip::INTERFACES), Path::new(ip::ROUTES))
         .map_err(|error| util::failed(&ip::INTERFACES, error))?;
-    let card = card_of(&interfaces, &checked.card)
-        .ok_or_else(|| net_errors::no_such_card(&checked.card))?;
     let settings = Path::new(netd::SETTINGS);
     let text = match fs::read_to_string(settings) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(util::failed(&netd::SETTINGS, error)),
     };
+    let sections = netd::parse_settings(&text).0;
+    let made = fs::read_to_string(netd::MADE).unwrap_or_default();
+    netd::settle(&mut interfaces, &sections, &made);
+    let card = card_of(&interfaces, &sections, &checked.card)
+        .ok_or_else(|| net_errors::no_such_card(&checked.card))?;
     let new = planned(&text, &card, &checked)?;
     println!("network: {}", said_of(&card, &checked));
     if new == text {
@@ -841,6 +850,25 @@ mod tests {
                         ipv6 = no\n\n[52:54:00:12:34:56]\n# The uplink.\ndhcp = no\n\
                         address = 10.0.2.9/24\nrouter = 10.0.2.2\ntemporary-addresses = no\n\
                         dns = 10.0.2.3\nmetered = yes\n\n[net2]\naddress = 10.9.0.1/16\n";
+
+    #[test]
+    fn what_netd_is_still_making_is_set_by_its_name_and_a_card_by_its_own_address() {
+        let card = ip::Interface {
+            name: "net0".into(),
+            // Its bond's, which it had until a moment ago.
+            mac: "52:54:00:12:34:57".into(),
+            bonding: vec![("perm_hwaddr", "52:54:00:12:34:56".into())],
+            ..ip::Interface::default()
+        };
+        let text = "[bond0]\nports = net1\n[bond0.20]\nvlan = yes\n[net7]\ndhcp = yes\n";
+        let sections = netd::parse_settings(text).0;
+        let named = |wanted: &str| card_of(std::slice::from_ref(&card), &sections, wanted);
+        assert_eq!(named("52:54:00:12:34:56"), Some(net0()));
+        for name in ["bond0", "bond0.20"] {
+            assert_eq!(named(name), Some(Card { name: name.into(), mac: String::new() }));
+        }
+        assert_eq!((named("net7"), named("bond1")), (None, None));
+    }
 
     #[test]
     fn a_change_takes_the_card_s_lines_out_and_writes_the_new_where_the_first_was() {

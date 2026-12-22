@@ -289,7 +289,7 @@ fn report(sources: &Sources, card: Option<&str>, trial: Option<u64>) -> Result<R
         {
             continue;
         }
-        let section = netd::section_of(&settings, &interface.name, netd::settings_mac(interface));
+        let section = netd::section_of(&settings, &interface.name, &netd::settings_mac(interface));
         let setup = section.map_or_else(Setup::default, |(_, setup)| setup.clone());
         let lease = lease_of(sources, interface, &setup);
         cards.push(Card {

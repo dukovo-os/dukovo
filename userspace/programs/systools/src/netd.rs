@@ -79,8 +79,7 @@ use crate::util::{self, Fail};
 mod links;
 
 pub use links::BondLines;
-pub(crate) use links::MADE;
-pub(crate) use links::bond_settings;
+pub(crate) use links::{MADE, bond_settings, settle};
 
 /// The settings file, the leases' directory and the resolver's file.
 pub const SETTINGS: &str = "/system/settings/network";
@@ -1088,8 +1087,8 @@ pub(crate) fn setup_of(settings: &[(String, Setup)], name: &str, mac: &str) -> S
 
 /// The MAC address a section may name `interface` by: a card's. A bond
 /// and a VLAN have a card's address, and are named by their names.
-pub(crate) fn settings_mac(interface: &Interface) -> &str {
-    if interface.kind == ip::Kind::Card { &interface.mac } else { "" }
+pub(crate) fn settings_mac(interface: &Interface) -> String {
+    if interface.kind == ip::Kind::Card { interface.own_mac() } else { String::new() }
 }
 
 /// Whether netd sets the interface up: not the loopback, not a bridge's or
@@ -1181,13 +1180,13 @@ impl Netd {
     /// look, one set up already is left as it is.
     fn card(&self, interface: &Interface, now: Instant, first: bool) -> Option<Card> {
         let mac = mac_of(&interface.mac)?;
-        let setup = self.setup(&interface.name, settings_mac(interface));
+        let setup = self.setup(&interface.name, &settings_mac(interface));
         let lease = lease_file(interface)?;
         let mut card = Card {
             name: interface.name.clone(),
             index: interface.index,
             mac,
-            section_mac: settings_mac(interface).to_string(),
+            section_mac: settings_mac(interface),
             lease,
             carrier: interface.carrier,
             how: How::Alone,
@@ -1265,7 +1264,7 @@ impl Netd {
             let mut card = std::mem::replace(&mut self.cards[at], placeholder());
             card.held = None;
             if let Some(interface) = Netd::interface(card.index) {
-                let setup = self.setup(&card.name, settings_mac(&interface));
+                let setup = self.setup(&card.name, &settings_mac(&interface));
                 let lost: Vec<String> = card.given.iter().map(Cidr::to_string).collect();
                 if self.give(&mut card, &interface, &setup.addresses, setup.router) {
                     eprintln!(
@@ -1744,7 +1743,7 @@ impl Netd {
     fn bind(&mut self, at: usize, lease: &Lease) {
         let Some(interface) = Netd::interface(self.cards[at].index) else { return };
         let mut card = std::mem::replace(&mut self.cards[at], placeholder());
-        let setup = self.setup(&card.name, settings_mac(&interface));
+        let setup = self.setup(&card.name, &settings_mac(&interface));
         // A card that held the addresses of its old settings has the
         // lease's alone now, whichever they were.
         let held = card.held.take().is_some();
@@ -1788,7 +1787,7 @@ impl Netd {
         card.held = None;
         forget_lease(&card.lease);
         if let Some(interface) = Netd::interface(card.index) {
-            let setup = self.setup(&card.name, settings_mac(&interface));
+            let setup = self.setup(&card.name, &settings_mac(&interface));
             let lost: Vec<String> = card.given.iter().map(Cidr::to_string).collect();
             if self.give(&mut card, &interface, &setup.addresses, setup.router) {
                 eprintln!("netd: {} gave up {}; asking for another", card.name, lost.join(", "));
@@ -1943,7 +1942,7 @@ impl Netd {
                     }
                     _ => Vec::new(),
                 };
-                let setup = self.setup(&card.name, settings_mac(&interface));
+                let setup = self.setup(&card.name, &settings_mac(&interface));
                 if !setup.dhcp() && !leased.is_empty() {
                     forget_lease(&card.lease);
                 }

@@ -7,7 +7,7 @@ use crate::network::view::tests::{Fake, MAC0, MAC1, MAC2};
 fn plan(fake: &Fake, text: &str, line: &str) -> Result<String, String> {
     let edit = link::parse(&line.split_whitespace().collect::<Vec<_>>()).unwrap();
     link::check(&edit).unwrap();
-    planned(&fake.machine(), text, &edit).map_err(|error| error.message)
+    planned(fake.machine(), text, &edit).map_err(|error| error.message)
 }
 
 #[test]
@@ -44,9 +44,10 @@ fn a_port_of_another_bond_or_with_a_vlan_is_refused() {
     let error = plan(&fake, &text, "bond add bond0 net0").unwrap_err();
     assert!(error.contains("port of other") && error.ends_with("(NET-186)"), "{error}");
     let fake = Fake::bonded();
-    let error = plan(&fake, "", "bond add bond1 net0").unwrap_err();
+    let text = format!("[bond0]\nports = {MAC0} {MAC1}\n");
+    let error = plan(&fake, &text, "bond add bond1 net0").unwrap_err();
     assert!(error.ends_with("(NET-186)"), "{error}");
-    let error = plan(&fake, "", "mtu net0 9000").unwrap_err();
+    let error = plan(&fake, &text, "mtu net0 9000").unwrap_err();
     assert!(error.contains("set bond0's"), "{error}");
 }
 
@@ -77,6 +78,30 @@ fn a_vlan_goes_on_a_bond_before_the_bond_goes() {
     assert_eq!(plan(&fake, &back, "bond remove bond0").unwrap(), "");
     let error = plan(&fake, "", "vlan add bond7 20").unwrap_err();
     assert!(error.ends_with("(NET-181)"), "{error}");
+}
+
+#[test]
+fn what_netd_is_still_to_take_away_is_gone_and_what_it_is_still_to_join_is_taken() {
+    let fake = Fake::bonded();
+    let text = format!("[bond0]\nports = {MAC0} {MAC1}\n");
+    // The VLAN on the bond is not netd's, and stays until someone takes it.
+    let error = plan(&fake, &text, "bond remove bond0").unwrap_err();
+    assert!(error.contains("bond0.20"), "{error}");
+    fake.made("bond bond0\nvlan bond0.20\n");
+    assert_eq!(plan(&fake, &text, "bond remove bond0").unwrap(), "");
+    let new = plan(&fake, &text, "vlan add bond0 20").unwrap();
+    assert!(new.contains("[bond0.20]"), "{new}");
+    // The bond's ports are cards of their own again, by their own addresses.
+    let new = plan(&fake, "", "bond add bond1 net0 net1").unwrap();
+    assert!(new.contains(&format!("ports = {MAC0} {MAC1}\n")), "{new}");
+    let error = plan(&fake, "", "mtu bond0 1400").unwrap_err();
+    assert!(error.ends_with("(NET-181)"), "{error}");
+    // Those of a bond that is not made yet are its ports already.
+    let fake = Fake::cards();
+    for line in ["mtu net1 1400", "vlan add net1 20", "bond add bond1 net1"] {
+        let error = plan(&fake, &text, line).unwrap_err();
+        assert!(error.contains("a port of bond0"), "{line}: {error}");
+    }
 }
 
 #[test]

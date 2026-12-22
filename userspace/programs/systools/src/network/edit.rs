@@ -57,7 +57,7 @@ pub(super) fn run(words: &[&str], seconds: Option<u32>) -> Result<i32, Fail> {
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
         Err(error) => return Err(util::failed(&netd::SETTINGS, error)),
     };
-    let new = planned(&machine, &text, &edit)?;
+    let new = planned(machine, &text, &edit)?;
     println!("network: {}", link::words(&edit).join(" "));
     if new == text {
         println!("network: {} says so already", netd::SETTINGS);
@@ -67,9 +67,11 @@ pub(super) fn run(words: &[&str], seconds: Option<u32>) -> Result<i32, Fail> {
 }
 
 /// network(5)'s file as `edit` leaves it.
-fn planned(machine: &Machine, text: &str, edit: &Edit) -> Result<String, Fail> {
+fn planned(mut machine: Machine, text: &str, edit: &Edit) -> Result<String, Fail> {
     let mut file = File::read(text);
-    let plan = Plan { machine, sections: &netd::parse_settings(text).0 };
+    let sections = netd::parse_settings(text).0;
+    machine.settle(&sections);
+    let plan = Plan { machine: &machine, sections: &sections };
     match edit {
         Edit::BondAdd(bond) => plan.bond_add(&mut file, bond)?,
         Edit::BondSet(change) => plan.bond_set(&mut file, change)?,
@@ -323,16 +325,11 @@ impl Plan<'_> {
 
     fn mtu(&self, file: &mut File, wanted: &str, mtu: Option<u32>) -> Result<(), Fail> {
         let section = self.section_for(wanted)?;
-        // Only a card is looked for in the bonds of network(5): a bond and a
-        // VLAN have the MAC address of a port, and would be taken for it.
-        if let Some(card) = self.machine.card(wanted) {
-            let bond = card.master.as_deref().or_else(|| self.bond_with(card, ""));
-            if let Some(bond) = bond {
-                let why = format!("is a port of {bond}, and has its MTU: set {bond}'s");
-                return Err(net_errors::card_is_taken(&card.name, &why));
-            }
-        }
         let interface = self.machine.card(wanted).or_else(|| self.machine.interface(wanted));
+        if let Some((port, bond)) = interface.and_then(|i| Some((&i.name, i.master.as_ref()?))) {
+            let why = format!("is a port of {bond}, and has its MTU: set {bond}'s");
+            return Err(net_errors::card_is_taken(port, &why));
+        }
         // A bond not made yet takes what each of its ports does.
         let most = match interface {
             Some(interface) => self.machine.mtu_most(&interface.name),

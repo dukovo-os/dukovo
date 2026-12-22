@@ -321,6 +321,42 @@ pub(crate) fn bond_settings(bond: &Bond, primary: u32) -> BondSettings {
     }
 }
 
+/// What netd made and `sections` no longer have, VLANs first, by name.
+fn leaving(sections: &[(String, Setup)], made: &Made) -> Vec<String> {
+    let kept = |name: &str, has: fn(&Setup) -> bool| {
+        sections.iter().any(|(section, setup)| section == name && has(setup))
+    };
+    let vlans = made.vlans.iter().filter(|name| !kept(name, |setup| setup.vlan == Some(true)));
+    let bonds = made.bonds.iter().filter(|name| !kept(name, |setup| setup.bond.ports.is_some()));
+    vlans.chain(bonds).cloned().collect()
+}
+
+/// Makes `interfaces`, as they are now, those of a moment later, when netd
+/// has read `sections`: without what it made, as `made` ([`MADE`]'s text)
+/// says, and they no longer have, and with the ports of their bonds.
+pub(crate) fn settle(interfaces: &mut Vec<Interface>, sections: &[(String, Setup)], made: &str) {
+    for gone in leaving(sections, &Made::parse(made)) {
+        interfaces.retain(|interface| {
+            let on_it = matches!(&interface.kind, Kind::Vlan { parent, .. } if *parent == gone);
+            interface.name != gone && !on_it
+        });
+        for port in interfaces.iter_mut().filter(|port| port.master.as_deref() == Some(&gone)) {
+            port.master = None;
+        }
+    }
+    for (name, setup) in sections {
+        for port in setup.bond.ports.iter().flatten() {
+            let card = interfaces.iter_mut().find(|interface| {
+                interface.kind == Kind::Card
+                    && (interface.name == *port || interface.own_mac().eq_ignore_ascii_case(port))
+            });
+            if let Some(card) = card {
+                card.master.get_or_insert_with(|| name.clone());
+            }
+        }
+    }
+}
+
 /// Takes away what netd made and `sections` no longer have, VLANs first.
 fn take_away(
     sections: &[(String, Setup)],
@@ -328,13 +364,7 @@ fn take_away(
     made: &mut Made,
     network: &dyn Network,
 ) {
-    let kept = |name: &str, has: fn(&Setup) -> bool| {
-        sections.iter().any(|(section, setup)| section == name && has(setup))
-    };
-    let vlans = made.vlans.iter().filter(|name| !kept(name, |setup| setup.vlan == Some(true)));
-    let bonds = made.bonds.iter().filter(|name| !kept(name, |setup| setup.bond.ports.is_some()));
-    let gone: Vec<String> = vlans.chain(bonds).cloned().collect();
-    for name in gone {
+    for name in leaving(sections, made) {
         if let Some(at) = now.iter().position(|interface| interface.name == name) {
             if let Err(status) = network.remove_link(now[at].index) {
                 refused(&name, "to take it away", status);

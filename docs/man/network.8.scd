@@ -69,7 +69,9 @@ undone without anyone at it (*spark*(8), ADR 0472).
 
 *ports*, *bonds* and *optics* show what the cards and bonds are doing
 (ADRs 0676 to 0678), and *bond*, *vlan*, *mtu* and *lldp* change what
-*network*(5) says of them, which *netd* then makes so. Those, *set*,
+*network*(5) says of them, which *netd* then makes so, a moment after the
+command has ended. The next command goes by the file, so a VLAN can be made
+and set up, or a bond taken away after its VLANs, at once. Those, *set*,
 *keep* and *undo* need root, whose the file and Spark's control socket
 are, as *blink* and reading a module do: run them with *elevate*.
 
