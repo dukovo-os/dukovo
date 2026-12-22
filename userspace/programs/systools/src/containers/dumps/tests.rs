@@ -10,6 +10,11 @@ use super::*;
 const CONFIG: &str = include_str!("config.dump.json");
 const SPEC: &str = include_str!("spec.dump.json");
 
+/// What it wrote for a machine container that alice made, with a port, a
+/// folder, a volume, a secret, limits, a health check and a restart policy.
+const ROOT_CONFIG: &str = include_str!("root.config.dump.json");
+const ROOT_SPEC: &str = include_str!("root.spec.dump.json");
+
 /// Podman's filter as its project ships it, a rule for each capability.
 const PROFILE: &str = include_str!("../../hull/podman-seccomp.json");
 
@@ -18,11 +23,18 @@ const STORE: &str = "/users/alice/.local/share/containers/storage";
 
 /// The ID of the secret that the container was made with.
 const KEEP: &str = "aba05b022aeb90b36de61b93e";
+/// And of the machine container's.
+const FULL: &str = "a4386a3120c97583c7b693416";
 
-/// Those dumps with a volume, a folder and a user more, as `-v` and
+fn parsed(config: &str, spec: &str) -> Dumps {
+    let [config, spec] = [config, spec].map(|dump| serde_json::from_str(dump).unwrap());
+    Dumps { config, spec }
+}
+
+/// Alice's dumps with a volume, a folder and a user more, as `-v` and
 /// `--user` give.
 fn alices() -> Dumps {
-    let [mut config, mut spec] = [CONFIG, SPEC].map(|dump| serde_json::from_str(dump).unwrap());
+    let Dumps { mut config, mut spec } = parsed(CONFIG, SPEC);
     let volume = json!({"volumeName": "data", "dest": "/data", "options": ["rw", "nosuid"]});
     set(&mut config, "/namedVolumes", json!([volume]));
     for (source, at) in [
@@ -42,7 +54,7 @@ fn bind(source: &str, at: &str) -> Value {
 
 /// `dumps` checked for alice, or for root when `own` is `None`.
 fn judged(dumps: &Dumps, own: Option<(u32, u32)>) -> Result<(), String> {
-    let secrets = [("cck-KEEP", KEEP), ("db-PASSWORD", "0c2d")];
+    let secrets = [("cck-KEEP", KEEP), ("db-PASSWORD", "0c2d"), ("full-PASSWORD", FULL)];
     let secrets = secrets.map(|(name, id)| (name.to_string(), id.to_string())).into();
     let source = |path: &str| match rules::clean_path(path) {
         Some(clean) if clean.starts_with("/users/alice/") => Ok(clean),
@@ -90,6 +102,14 @@ fn a_container_that_run_made_passes() {
     assert_eq!(judged(&root, None), Ok(()));
     set(&mut root.spec, "/linux/uidMappings", Value::Null);
     assert_eq!(judged(&root, None), Ok(()));
+}
+
+#[test]
+fn a_machine_container_with_every_option_passes_and_its_folder_is_checked() {
+    let mut full = parsed(ROOT_CONFIG, ROOT_SPEC);
+    assert_eq!(judged(&full, None), Ok(()));
+    set(&mut full.spec, "/mounts/0/source", json!("/system/settings"));
+    assert!(judged(&full, None).is_err_and(|why| why.contains("/system/settings")));
 }
 
 #[test]

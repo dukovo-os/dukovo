@@ -278,7 +278,9 @@ the rule above refuses, *--privileged*, added devices or capabilities, hooks,
 a namespace shared with or joined from elsewhere, a user map other than the
 caller's, or a setting that containers does not know. A container with
 secrets is restored only where the same secrets still are, as it reads them
-again at every start. A restore that fails leaves neither the
+again at every start. The file also has the content of the container's
+volumes, and is refused where one of them still exists (CTR-106), so that
+nothing in it is lost: remove the volume first. A restore that fails leaves neither the
 container nor its volumes behind.
 
 # EXIT STATUS

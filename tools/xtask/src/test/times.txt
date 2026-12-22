@@ -86,7 +86,7 @@ containers-compose 146
 # containers-network and containers-podman (steps of Phase 18 step 7b added
 # to them), and of containers-cli and containers-devbox (step 7a).
 containers-checkpoint 300
-containers-cli 300
+containers-cli 350
 containers-cpu 260
 containers-devbox 150
 containers-images 102

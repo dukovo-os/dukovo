@@ -300,17 +300,23 @@ fn is_named(podman: &Podman, name: &str) -> Result<bool, Fail> {
 }
 
 /// What a restore makes in the caller's store.
+#[derive(Default)]
 struct New<'a> {
     container: Option<&'a str>,
     volumes: Vec<&'a str>,
 }
 
 impl<'a> New<'a> {
-    /// The container `container` and the volumes that `named`, the file's
-    /// `namedVolumes`, names, but for what the store has already: Podman
-    /// then refuses the file, and what is there stays.
+    /// The container `container`, unless the store has it already: Podman
+    /// then refuses the file, and what is there stays. And the volumes that
+    /// `named`, the file's `namedVolumes`, names.
+    ///
+    /// # Errors
+    ///
+    /// CTR-106 for a volume that the store has, whose content the file's
+    /// would have to replace.
     fn of(podman: &Podman, container: Option<&'a str>, named: &'a Value) -> Result<New<'a>, Fail> {
-        let mut new = New { container: None, volumes: Vec::new() };
+        let mut new = New::default();
         if let Some(name) = container
             && !is_named(podman, name)?
         {
@@ -318,9 +324,12 @@ impl<'a> New<'a> {
         }
         let volumes = named.as_array().into_iter().flatten();
         for name in volumes.filter_map(|volume| volume["volumeName"].as_str()) {
-            if !podman.has("volume", name)? {
-                new.volumes.push(name);
+            if podman.has("volume", name)? {
+                return Err(fail(format!(
+                    "the volume {name} exists already, and the file has a {name} of its own (CTR-106)"
+                )));
             }
+            new.volumes.push(name);
         }
         Ok(new)
     }
