@@ -438,7 +438,8 @@ fn scsi_log(record: &[u8]) -> ScsiLog {
     // The informational exceptions page repeats the temperature.
     let celsius = celsius.or_else(|| ie.and_then(|v| degrees(v.get(2))));
     let limit = value(0x0d, 1).and_then(|v| degrees(v.get(1)));
-    let tests = entries.iter().find(|(c, _)| *c == 0x10).map(|(_, page)| scsi_tests(page));
+    let tests =
+        entries.iter().find(|(c, _)| *c == 0x10).map(|(_, page)| selftest::scsi_logged(page));
     ScsiLog {
         trip: ie.and_then(|v| Some((*v.first()?, *v.get(1)?))).filter(|&(asc, _)| asc != 0),
         celsius,
@@ -460,46 +461,6 @@ fn scsi_log(record: &[u8]) -> ScsiLog {
             .and_then(|(_, count)| Some(u32::from_le_bytes(count.get(..4)?.try_into().ok()?)))
             .map(u64::from),
     }
-}
-
-/// The tests in a self-test results page (0x10): twenty parameters of 20
-/// bytes, the newest first, an unused one all zeros.
-fn scsi_tests(page: &[u8]) -> Vec<selftest::Logged> {
-    scsi_params(page)
-        .into_iter()
-        .filter(|(parameter, value)| (1..=20).contains(parameter) && value.len() >= 16)
-        .filter_map(|(_, v)| {
-            let (code, result, number) = (v[0] >> 5, v[0] & 0xf, v[1]);
-            if code == 0 && number == 0 {
-                return None;
-            }
-            let hours = u64::from(u16::from_be_bytes([v[2], v[3]]));
-            let lba = u64::from_be_bytes([v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]]);
-            let kind = match code {
-                1 | 4 => selftest::Kind::Short,
-                2 | 5 => selftest::Kind::Extended,
-                _ => selftest::Kind::Other,
-            };
-            let outcome = match result {
-                0 => Some(Outcome::Passed),
-                // Aborted by SEND DIAGNOSTIC; by anything else, as a reset.
-                1 => Some(Outcome::Aborted),
-                2 => Some(Outcome::Interrupted),
-                3 => Some(Outcome::Failed { first_bad_sector: None }),
-                4..=7 => {
-                    // All ones says it does not give where.
-                    Some(Outcome::Failed { first_bad_sector: (lba != u64::MAX).then_some(lba) })
-                }
-                0xf => None,
-                other => Some(Outcome::Other(other)),
-            };
-            Some(selftest::Logged {
-                kind,
-                outcome,
-                power_on_hours: outcome.is_some().then_some(hours),
-            })
-        })
-        .collect()
 }
 
 /// Words for the additional sense code and qualifier a disk's
@@ -959,7 +920,7 @@ struct AttributeJson {
 
 /// A test of the disk's own log in `--json`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct SelfTest {
+pub(crate) struct SelfTest {
     /// `short`, `extended`, `conveyance` or `other`.
     kind: &'static str,
     /// `passed`, `failed`, `aborted` or `running`.
@@ -984,7 +945,7 @@ struct Detail {
 
 /// The test `logged` as the JSON gives it. A test that ended with a
 /// status the JSON has no word for is left out rather than named wrongly.
-fn self_test(logged: &selftest::Logged) -> Option<SelfTest> {
+pub(crate) fn self_test(logged: &selftest::Logged) -> Option<SelfTest> {
     let result = match logged.outcome {
         None => "running",
         Some(Outcome::Passed) => "passed",
@@ -1176,6 +1137,14 @@ fn details(out: &mut impl Write, name: &str, record: Option<&Record>) -> io::Res
         }
         Record::Scsi(log) => scsi_lines(out, log, &report)?,
     }
+    // A SCSI disk's log is in its record, above; the driver gives the log of
+    // another disk behind a controller apart from its record.
+    if raid::is_member_name(name) && !matches!(record, Record::Scsi(_)) {
+        match selftest::history(name) {
+            Ok(tests) => test_lines(out, &tests.unwrap_or_default())?,
+            Err(fail) => eprintln!("diskhealth: {}", fail.message),
+        }
+    }
     Ok(())
 }
 
@@ -1205,18 +1174,26 @@ fn scsi_lines(out: &mut impl Write, log: &ScsiLog, report: &Report) -> io::Resul
             writeln!(out, "{:<34}{value}", format!("{label}:"))?;
         }
     }
-    for (i, test) in log.tests.iter().flatten().enumerate() {
-        let how = match test.outcome {
-            None => "running".to_string(),
-            Some(Outcome::Passed) => "passed".to_string(),
-            Some(Outcome::Aborted) => "aborted".to_string(),
-            Some(Outcome::Interrupted) => "interrupted".to_string(),
-            Some(Outcome::Failed { first_bad_sector: Some(lba) }) => {
-                format!("failed at block {lba}")
-            }
-            Some(Outcome::Failed { first_bad_sector: None }) => "failed".to_string(),
-            Some(Outcome::Other(code)) => format!("ended with status {code:#x}"),
-        };
+    test_lines(out, log.tests.as_deref().unwrap_or_default())
+}
+
+/// How a test of a disk's log ended, in words.
+pub(crate) fn outcome_words(outcome: Option<Outcome>) -> String {
+    match outcome {
+        None => "running".to_string(),
+        Some(Outcome::Passed) => "passed".to_string(),
+        Some(Outcome::Aborted) => "aborted".to_string(),
+        Some(Outcome::Interrupted) => "interrupted".to_string(),
+        Some(Outcome::Failed { first_bad_sector: Some(lba) }) => format!("failed at block {lba}"),
+        Some(Outcome::Failed { first_bad_sector: None }) => "failed".to_string(),
+        Some(Outcome::Other(code)) => format!("ended with status {code:#x}"),
+    }
+}
+
+/// The tests of a disk's log, a line each, the first with the label.
+fn test_lines(out: &mut impl Write, tests: &[selftest::Logged]) -> io::Result<()> {
+    for (i, test) in tests.iter().enumerate() {
+        let how = outcome_words(test.outcome);
         let at = test.power_on_hours.map_or(String::new(), |h| format!(", at {h} hours"));
         let label = if i == 0 { "Self-tests:" } else { "" };
         writeln!(out, "{label:<34}{}, {how}{at}", test.kind.name())?;
@@ -1696,10 +1673,7 @@ fn json(out: &mut impl Write, rows: &[(String, Option<Record>)]) -> Result<(), F
     let mut found = Vec::new();
     for (name, record) in rows {
         let Some(record) = record else { continue };
-        // A disk behind a controller has no device of its own to ask; its
-        // record holds the log of its tests where it keeps one.
-        let history = if raid::is_member_name(name) { Ok(None) } else { selftest::history(name) };
-        let tests = match history {
+        let tests = match selftest::history(name) {
             Ok(tests) => tests,
             Err(fail) => {
                 eprintln!("diskhealth: {}", fail.message);
@@ -2727,14 +2701,14 @@ mod tests {
         let log = |tests: &[Vec<u8>]| {
             let params: Vec<(u16, Vec<u8>)> =
                 tests.iter().enumerate().map(|(i, t)| (i as u16 + 1, t.clone())).collect();
-            scsi_tests(&log_page(0x10, &params))
+            selftest::scsi_logged(&log_page(0x10, &params))
         };
         let found = log(&[
             test_result(1, 0xf, 9, 0, 0),
             test_result(2, 0, 8, 500, 0),
-            test_result(4, 1, 7, 400, 0),
-            test_result(5, 2, 6, 300, 0),
-            test_result(6, 3, 5, 200, 0),
+            test_result(5, 1, 7, 400, 0),
+            test_result(6, 2, 6, 300, 0),
+            test_result(4, 3, 5, 200, 0),
             test_result(1, 7, 4, 100, u64::MAX),
             test_result(1, 0xa, 3, 50, 0),
             vec![0; 16],

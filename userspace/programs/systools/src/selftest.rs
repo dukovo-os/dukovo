@@ -1,19 +1,31 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A disk's own self-tests (ADR 0488), through radix-block(2)'s
-//! SELF_TEST: started, aborted and followed for hardware(8). The disk
-//! runs a test by itself while it is used, and keeps a log of the last
-//! ones, which this reads in both of its forms: a SATA disk's SMART
-//! self-test log (ATA/ATAPI-8, A.12) and an NVMe controller's Device
-//! Self-test log (NVMe 2.0, 5.16.1.7).
+//! A disk's own self-tests (ADR 0488), started, aborted and followed for
+//! hardware(8) and `storage raid test`. The disk runs a test by itself
+//! while it is used, and keeps a log of the last ones, which this reads in
+//! its three forms: a SATA disk's SMART self-test log (ATA/ATAPI-8, A.12),
+//! an NVMe controller's Device Self-test log (NVMe 2.0, 5.16.1.7) and a
+//! SCSI disk's Self-Test Results log page (SPC-6, 7.3.21).
+//!
+//! A disk of the system is asked through radix-block(2)'s SELF_TEST. One
+//! behind a RAID controller (`raid0:bay4`) is asked through the
+//! controller's files: the same 528 bytes are read from
+//! `/kernel/raid/<n>/test/<id>`, and a test is started or stopped with a
+//! line of `control` (ADR 0671).
 
 use std::fs::File;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
+use std::path::Path;
 
 use radix_abi::errors::Kernel;
 use radix_abi::{block, file};
 
+use crate::disk_errors;
+use crate::raid;
+use crate::raid::change::Change;
+use crate::raid::control::{self, Channel, ControlFile};
 use crate::sys::{self, SYS};
 use crate::util::{self, Fail};
 
@@ -141,6 +153,48 @@ pub(crate) fn abort(name: &str) -> Result<(), Fail> {
     ask(name, block::SELF_TEST_ABORT).map(drop)
 }
 
+/// SELF_TEST's answer.
+type Answer = [u8; block::SELF_TEST_SIZE as usize];
+
+/// [`ask_raw`] for the disk `name` behind a controller of `root`: an action
+/// other than to ask goes to the controller through `control`, and the
+/// answer is read from the disk's `test` file.
+fn ask_member(
+    root: &Path,
+    name: &str,
+    action: u32,
+    control: &dyn Fn(u32) -> Box<dyn Channel>,
+) -> Result<Option<Answer>, Fail> {
+    let Some((controller, disk)) = raid::member(root, name) else {
+        return Err(disk_errors::no_such_disk(name));
+    };
+    let kind = match action {
+        STATUS => None,
+        block::SELF_TEST_SHORT => Some("short"),
+        block::SELF_TEST_EXTENDED => Some("extended"),
+        _ => Some("stop"),
+    };
+    if let Some(kind) = kind {
+        let line = Change::Test { disk: disk.id, kind }.line();
+        control::request(&*control(controller.n), &line).map_err(|refused| {
+            let what = if kind == "stop" { "stopped" } else { "started" };
+            util::fail(format!("{name}: the self-test was not {what}: {refused}"))
+        })?;
+    }
+    let path = raid::test_path(root, controller.n, disk.id);
+    let mut value = [0u8; block::SELF_TEST_SIZE as usize];
+    match File::open(&path).and_then(|mut file| file.read_exact(&mut value)) {
+        Ok(()) => Ok(Some(value)),
+        // No file is a kernel that does not give them.
+        Err(error)
+            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Unsupported) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(util::failed(&path.display(), error)),
+    }
+}
+
 /// SELF_TEST with `action` on disk `name`, opened for writing to start or
 /// abort a test.
 fn ask(name: &str, action: u32) -> Result<Option<State>, Fail> {
@@ -149,7 +203,11 @@ fn ask(name: &str, action: u32) -> Result<Option<State>, Fail> {
 
 /// SELF_TEST's answer to `action` on disk `name`, as the disk gave it;
 /// `None` when the disk runs no self-test.
-fn ask_raw(name: &str, action: u32) -> Result<Option<[u8; block::SELF_TEST_SIZE as usize]>, Fail> {
+fn ask_raw(name: &str, action: u32) -> Result<Option<Answer>, Fail> {
+    if raid::is_member_name(name) {
+        let root = Path::new(raid::ROOT);
+        return ask_member(root, name, action, &|n| Box::new(ControlFile::of(root, n)));
+    }
     let path = format!("/devices/{name}");
     let device = File::options()
         .read(true)
@@ -177,7 +235,11 @@ fn parse(value: &[u8; block::SELF_TEST_SIZE as usize]) -> State {
     State {
         running: value[4] != 0,
         percent_left: value[5].min(100),
-        newest: if kind == block::HEALTH_NVME { nvme_newest(log) } else { ata_newest(log) },
+        newest: match kind {
+            block::HEALTH_NVME => nvme_newest(log),
+            block::HEALTH_SCSI => scsi_newest(log),
+            _ => ata_newest(log),
+        },
         minutes: (minutes != (0, 0)).then(|| (u32::from(minutes.0), u32::from(minutes.1))),
     }
 }
@@ -353,11 +415,69 @@ fn nvme_logged(log: &[u8; 512]) -> Vec<Logged> {
         .collect()
 }
 
+/// The bytes of one result in a SCSI disk's Self-Test Results log page: a
+/// parameter's header of 4 and its value of 16.
+const SCSI_RESULT: usize = 20;
+
+/// The tests in a SCSI disk's Self-Test Results log page (0x10), from the
+/// page's header on: after its 4 bytes, results of 20, the newest first, an
+/// unused one all zeros.
+pub(crate) fn scsi_logged(page: &[u8]) -> Vec<Logged> {
+    let Some(head) = page.first_chunk::<4>() else { return Vec::new() };
+    let end = (4 + usize::from(u16::from_be_bytes([head[2], head[3]]))).min(page.len());
+    page[4..end]
+        .as_chunks::<SCSI_RESULT>()
+        .0
+        .iter()
+        .filter_map(|parameter| {
+            let value = &parameter[4..];
+            // The code of the test: background and foreground of each.
+            let kind = match value[0] >> 5 {
+                0 => return None,
+                1 | 5 => Kind::Short,
+                2 | 6 => Kind::Extended,
+                _ => Kind::Other,
+            };
+            let lba = u64::from_be_bytes(value[4..12].try_into().expect("8 bytes"));
+            // All ones says it does not give where.
+            let first_bad_sector = (lba != u64::MAX).then_some(lba);
+            let outcome = match value[0] & 0xf {
+                0 => Some(Outcome::Passed),
+                1 => Some(Outcome::Aborted),
+                2 => Some(Outcome::Interrupted),
+                // An error it does not know, which names no block.
+                3 => Some(Outcome::Failed { first_bad_sector: None }),
+                4..=7 => Some(Outcome::Failed { first_bad_sector }),
+                0xf => None,
+                other => Some(Outcome::Other(other)),
+            };
+            let hours = u64::from(u16::from_be_bytes([value[2], value[3]]));
+            Some(Logged { kind, outcome, power_on_hours: outcome.is_some().then_some(hours) })
+        })
+        .collect()
+}
+
+/// The newest test that ended in a SCSI disk's log.
+fn scsi_newest(log: &[u8; 512]) -> Option<Entry> {
+    scsi_logged(log).into_iter().find_map(|logged| {
+        let test = match logged.kind {
+            Kind::Short => Some(Test::Short),
+            Kind::Extended => Some(Test::Extended),
+            _ => None,
+        };
+        Some(Entry { test, outcome: logged.outcome?, power_on_hours: logged.power_on_hours })
+    })
+}
+
 /// The tests in SELF_TEST's answer.
 fn logged(value: &[u8; block::SELF_TEST_SIZE as usize]) -> Vec<Logged> {
     let kind = u32::from_le_bytes([value[0], value[1], value[2], value[3]]);
     let log: &[u8; 512] = value[16..].try_into().expect("SELF_TEST_SIZE is 16 + 512");
-    if kind == block::HEALTH_NVME { nvme_logged(log) } else { ata_logged(log) }
+    match kind {
+        block::HEALTH_NVME => nvme_logged(log),
+        block::HEALTH_SCSI => scsi_logged(log).into_iter().take(HISTORY).collect(),
+        _ => ata_logged(log),
+    }
 }
 
 #[cfg(test)]
@@ -575,5 +695,95 @@ mod tests {
         let words: Vec<_> =
             [Kind::Short, Kind::Extended, Kind::Conveyance, Kind::Other].map(Kind::name).to_vec();
         assert_eq!(words, ["short", "extended", "conveyance", "other"]);
+    }
+
+    /// Puts SCSI result `number` (from 0) in `log`: test code, result,
+    /// hours and first bad block, and the page's length for it.
+    fn scsi_result(log: &mut [u8], number: usize, code: u8, result: u8, hours: u16, lba: u64) {
+        let at = 4 + number * SCSI_RESULT;
+        log[0] = 0x10;
+        log[2..4].copy_from_slice(&((at + SCSI_RESULT - 4) as u16).to_be_bytes());
+        log[at + 3] = 0x10;
+        log[at + 4] = code << 5 | result;
+        log[at + 6..at + 8].copy_from_slice(&hours.to_be_bytes());
+        log[at + 8..at + 16].copy_from_slice(&lba.to_be_bytes());
+    }
+
+    #[test]
+    fn a_scsi_log_gives_the_test_that_runs_and_the_newest_that_ended() {
+        let mut value = answer(block::HEALTH_SCSI, true, 40, (2, 120));
+        let log = &mut value[16..];
+        scsi_result(log, 0, 1, 0xf, 0, 0);
+        scsi_result(log, 1, 2, 7, 300, 0x1234);
+        scsi_result(log, 2, 5, 3, 200, 0x99);
+        scsi_result(log, 3, 6, 4, 100, u64::MAX);
+        let tests = logged(&value);
+        let said: Vec<_> = tests.iter().map(|t| (t.kind, t.outcome, t.power_on_hours)).collect();
+        let failed = |first_bad_sector| Some(Outcome::Failed { first_bad_sector });
+        assert_eq!(
+            said,
+            [
+                (Kind::Short, None, None),
+                (Kind::Extended, failed(Some(0x1234)), Some(300)),
+                (Kind::Short, failed(None), Some(200)),
+                (Kind::Extended, failed(None), Some(100)),
+            ]
+        );
+        let newest = parse(&value).newest.unwrap();
+        assert_eq!((newest.test, newest.power_on_hours), (Some(Test::Extended), Some(300)));
+    }
+
+    #[test]
+    fn a_scsi_log_ends_at_its_length_and_an_unused_result_is_no_test() {
+        let mut value = answer(block::HEALTH_SCSI, false, 0, (2, 120));
+        assert_eq!(logged(&value), []);
+        let log = &mut value[16..];
+        scsi_result(log, 1, 1, 0, 5, 0);
+        assert_eq!(logged(&value).len(), 1, "the result before it is all zeros");
+        value[16 + 3] = SCSI_RESULT as u8;
+        assert_eq!(logged(&value), []);
+        assert_eq!(parse(&value).newest, None);
+        assert_eq!(scsi_logged(&[0x10, 0, 0xff, 0xff, 1]), []);
+    }
+
+    #[test]
+    fn a_disk_behind_a_controller_is_tested_through_its_files() {
+        use crate::raid::control::fake::Fake;
+        let tree = crate::raid::fixture::Tree::new();
+        tree.h740p();
+        let ask = |action, fake: std::rc::Rc<Fake>| {
+            ask_member(tree.path(), "raid0:bay3", action, &move |n| {
+                assert_eq!(n, 0);
+                Box::new(Shared(fake.clone()))
+            })
+        };
+        struct Shared(std::rc::Rc<Fake>);
+        impl Channel for Shared {
+            fn transact(&self, line: &str) -> io::Result<control::Transaction> {
+                self.0.transact(line)
+            }
+        }
+        let fake = std::rc::Rc::new(Fake::default());
+        assert_eq!(ask(STATUS, fake.clone()).unwrap(), None, "no test file");
+        let file = raid::test_path(tree.path(), 0, 3);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, answer(block::HEALTH_SCSI, true, 30, (2, 60))).unwrap();
+        let running = parse(&ask(block::SELF_TEST_EXTENDED, fake.clone()).unwrap().unwrap());
+        assert!(running.running);
+        ask(block::SELF_TEST_ABORT, fake.clone()).unwrap();
+        assert_eq!(
+            *fake.asked.borrow(),
+            ["test\tdisk=3\tkind=extended", "test\tdisk=3\tkind=stop"]
+        );
+        let fake =
+            std::rc::Rc::new(Fake::default().then(
+                Some(io::ErrorKind::ResourceBusy),
+                "result=failed\twhy=a test runs already\n",
+            ));
+        let refused = ask(block::SELF_TEST_SHORT, fake).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "raid0:bay3: the self-test was not started: a test runs already"
+        );
     }
 }

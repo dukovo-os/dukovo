@@ -13,10 +13,10 @@
 //! all the same. `storage grow DISK` gives the last partition of a disk
 //! the room after it, and the Btrfs filesystem on it the room of the
 //! partition. `storage raid` shows the RAID controllers, their volumes,
-//! disks and batteries, and `storage raid events` what they logged. The
-//! command line is a list of words and the option `--json`, which may
-//! come before the words or after them: [`parse`] reads it, and [`main`]
-//! gives the words to the command they name.
+//! disks and batteries, `storage raid events` what they logged, and its other
+//! verbs change a controller. The command line is a list of words and
+//! options, which may come before the words or after them: [`parse`] reads
+//! it, and [`main`] gives the words to the command they name.
 //!
 //! When a disk is missing from the answer, run `lsblk` for what the kernel
 //! has, and `diskhealth` for what the disk says of itself.
@@ -34,11 +34,47 @@ use crate::args::{Arg, Args};
 use crate::probe;
 use crate::util::{Fail, usage};
 
-const USAGE: &str = "Usage: storage [show] [--json]\n       \
-                     storage raid [events] [--json]\n       \
-                     storage grow DISK\n  \
-                     --json  the disks, volumes and filesystems, or the RAID controllers, as JSON\n  \
-                     DISK    a disk's name, as `storage show` gives it (sda, vdb, nvme0n1)";
+const USAGE: &str = "\
+Usage: storage [show] [--json]
+       storage grow DISK
+       storage raid [events] [-c N] [--json]
+       storage raid blink [--off] BAY...|VOLUME
+       storage raid create --level L --bays BAY,BAY... [--size S] [--name N] [--stripe S]
+                           [--spans N] [--write back|through] [--read ahead|none] [--full]
+       storage raid delete VOLUME [--yes]
+       storage raid rename VOLUME NAME
+       storage raid cache VOLUME [--write back|through] [--read ahead|none]
+                                 [--disk-cache on|off|default]
+       storage raid spare BAY [--for VOLUME] | unspare BAY
+       storage raid offline|with-raid BAY [--yes]
+       storage raid online|rebuild|without-raid|remove BAY
+       storage raid patrol [start|stop]
+       storage raid patrol schedule auto|manual|off [--every TIME] [--next TIME]
+       storage raid foreign [import|clear [--yes]]
+       storage raid test BAY [short|extended [--wait]|stop]
+  --json  what is shown or made, as JSON
+  -c N    the controller, where there is more than one
+  DISK    a disk's name, as `storage show` gives it (sda, vdb, nvme0n1)
+  BAY     a slot (4), a backplane and slot (0:4) or raid0:bay4
+  VOLUME  a volume's name or sd name";
+
+/// The options of `storage raid` that take a value, and those that take
+/// none. `-c` is the one short option.
+const VALUED: &[&str] = &[
+    "level",
+    "bays",
+    "size",
+    "name",
+    "stripe",
+    "spans",
+    "write",
+    "read",
+    "disk-cache",
+    "for",
+    "every",
+    "next",
+];
+const FLAGS: &[&str] = &["yes", "off", "full", "wait"];
 
 /// The bytes in a sector as `/kernel/block` counts them.
 const SECTOR: u64 = 512;
@@ -139,21 +175,32 @@ fn layout(root: &Path) -> Vec<Group> {
         .collect()
 }
 
-/// What the command line says: its words, and the option.
+/// What the command line says: its words, and the options.
 #[derive(Debug, PartialEq, Eq)]
 struct Command {
     /// The operands, in order: the command's name and what it takes.
     words: Vec<String>,
     json: bool,
+    /// The options of `raid`, each with its value, empty for a flag.
+    options: Vec<(&'static str, String)>,
 }
 
 /// Reads the command line, which is `Ok(None)` for `--help`.
 fn parse(args: &mut Args) -> Result<Option<Command>, Fail> {
-    let mut command = Command { words: Vec::new(), json: false };
+    let mut command = Command { words: Vec::new(), json: false, options: Vec::new() };
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(name) if name == "json" => command.json = true,
             Arg::Long(name) if name == "help" => return Ok(None),
+            Arg::Long(name) if VALUED.iter().any(|known| *known == name) => {
+                let known = VALUED.iter().find(|known| **known == name).copied();
+                command.options.extend(known.zip(Some(args.text()?)));
+            }
+            Arg::Long(name) if FLAGS.iter().any(|known| *known == name) => {
+                let known = FLAGS.iter().find(|known| **known == name).copied();
+                command.options.extend(known.map(|flag| (flag, String::new())));
+            }
+            Arg::Short('c') => command.options.push(("c", args.text()?)),
             Arg::Operand(word) => command.words.push(word.to_string_lossy().into_owned()),
             other => return Err(args.unknown(&other)),
         }
@@ -168,13 +215,15 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         return Ok(0);
     };
     let words: Vec<&str> = command.words.iter().map(String::as_str).collect();
+    if let ["raid", rest @ ..] = words.as_slice() {
+        return raid::main(rest, command.json, command.options);
+    }
+    if let Some((name, _)) = command.options.first() {
+        let dashes = if name.len() == 1 { "-" } else { "--" };
+        return Err(usage(format!("{USAGE}\n{dashes}{name} goes with raid")));
+    }
     match words.as_slice() {
         [] | ["show"] => show::run(command.json),
-        ["raid"] => raid::run(command.json),
-        ["raid", "events"] if command.json => {
-            Err(usage(format!("{USAGE}\n--json goes with raid, whose document has the events")))
-        }
-        ["raid", "events"] => raid::run_events(),
         ["grow", _] if command.json => Err(usage(format!("{USAGE}\n--json goes with show"))),
         ["grow", disk] => grow::run(disk),
         _ => Err(usage(format!("{USAGE}\nno such command: {}", words.join(" ")))),
@@ -238,7 +287,8 @@ mod tests {
     }
 
     fn command(words: &[&str], json: bool) -> Option<Command> {
-        Some(Command { words: words.iter().map(ToString::to_string).collect(), json })
+        let words = words.iter().map(ToString::to_string).collect();
+        Some(Command { words, json, options: Vec::new() })
     }
 
     #[test]
@@ -273,6 +323,15 @@ mod tests {
     }
 
     #[test]
+    fn the_options_of_raid_keep_their_values() {
+        let found = read(&["raid", "-c1", "create", "--level=5", "--bays", "1,2", "--full"]);
+        let options = found.unwrap().unwrap().options;
+        let said: Vec<_> = options.iter().map(|(name, value)| (*name, value.as_str())).collect();
+        assert_eq!(said, [("c", "1"), ("level", "5"), ("bays", "1,2"), ("full", "")]);
+        assert!(read(&["raid", "create", "--level"]).is_err());
+    }
+
+    #[test]
     fn an_option_it_does_not_have_or_a_command_it_does_not_have_is_a_mistake() {
         for items in [&["--all"][..], &["-x"], &["--json=yes"]] {
             assert!(read(items).unwrap_err().usage, "{items:?}");
@@ -283,6 +342,7 @@ mod tests {
             &["grow", "vda", "vdb"],
             &["show", "vda"],
             &["grow", "vdb", "--json"],
+            &["show", "--yes"],
         ] {
             let mut args = Args::new("storage", words.iter().map(Into::into).collect());
             assert!(main(&mut args).unwrap_err().usage, "{words:?}");
