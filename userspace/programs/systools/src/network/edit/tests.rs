@@ -93,6 +93,19 @@ fn an_mtu_is_at_most_what_the_card_takes() {
 }
 
 #[test]
+fn a_bond_made_already_and_its_vlan_take_an_mtu_though_they_have_a_port_s_mac_address() {
+    let fake = Fake::bonded();
+    let text = format!("[bond0]\nports = {MAC0} {MAC1}\n");
+    let new = plan(&fake, &text, "mtu bond0 9000").unwrap();
+    assert_eq!(new, format!("{text}mtu = 9000\n"));
+    let text = format!("{text}[bond0.20]\nvlan = yes\n");
+    let new = plan(&fake, &text, "mtu bond0.20 1400").unwrap();
+    assert_eq!(new, format!("{text}mtu = 1400\n"));
+    let error = plan(&fake, &text, "mtu net1 1400").unwrap_err();
+    assert!(error.contains("port of bond0"), "{error}");
+}
+
+#[test]
 fn lldp_is_said_in_the_card_s_section() {
     let fake = Fake::cards();
     let new = plan(&fake, "[net1]\nlldp = yes\n", "lldp net1 no").unwrap();

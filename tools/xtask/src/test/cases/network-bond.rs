@@ -77,11 +77,11 @@ fn set_up(host: u8) -> String {
 }
 
 /// Waits up to a minute until `network bonds` says that LACP agreed on
-/// both ports, and `network ports` that each hears a card.
+/// both ports, and `network ports` that each of them hears a card.
 const AGREED: &str = "clear; \
     agreed() { network bonds --json | grep -o '\"lacp\":\"agreed\"' | wc -l; }; \
     heard() { network ports --json | grep -o '\"neighbor\":{[^}]*' | grep -c '\"port\":\"net[01]\"'; }; \
-    for i in $(seq 1 60); do [ \"$(agreed) $(heard)\" = '2 1' ] && break; sleep 1; done; \
+    for i in $(seq 1 60); do [ \"$(agreed) $(heard)\" = '2 2' ] && break; sleep 1; done; \
     echo \"agreed $(agreed)\"; network ports";
 
 /// What b sees of the bond, its ports' MTU and long packets to a.
@@ -106,11 +106,11 @@ const COPY: &str = "clear; seq 1 3000000 > /tmp/numbers; \
     echo \"same $(for i in 1 2 3 4 5 6 7 8; do cmp /tmp/numbers /tmp/copy$i && echo yes; done | grep -c yes)\"; \
     rm /tmp/copy*";
 
-/// An MTU tried for 10 seconds, then the bond taken away.
+/// An MTU tried for 10 seconds, then the VLAN and the bond taken away.
 const TRIED: &str = "clear; mtu() { cat /kernel/class/net/bond0/mtu; }; \
     network mtu bond0 4000 --try 10 > /dev/null; sleep 1; echo \"tried $(mtu)\"; \
     for i in $(seq 1 40); do [ $(mtu) = 9000 ] && break; sleep 1; done; echo \"back $(mtu)\"; \
-    network bond remove bond0 > /dev/null; sleep 2; \
+    (network vlan remove bond0.20 && network bond remove bond0) > /dev/null; sleep 2; \
     echo \"left $(ls /kernel/class/net | grep -c bond)\"; \
     echo \"cards $(cat /kernel/class/net/net[01]/address | tr '\\n' ' ')\"";
 
@@ -156,6 +156,7 @@ fn network_bond(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm.peer()?, "#", SEND)?;
     vm.peer()?.expect("Net: the lights of net1 blink")?;
     std::thread::sleep(Duration::from_secs(4));
+    let before = vm.peer()?.log().lines().count();
     vm.monitor("set_link cable off")?;
     vm.expect("Net: the link of net0 went down")?;
     // LACP's three seconds without a word, and some.
@@ -166,7 +167,8 @@ fn network_bond(vm: &mut Vm, case: &Case) -> Result<(), String> {
     b.expect("Net: bond0 sends on net0 no more: its link is up, and LACP does not agree on it")?;
     b.expect("Net: bond0 sends on net0")?;
     shows_within(b, &["sent 0"], 60)?;
-    if b.log().contains("Net: the link of net0 went down") {
+    let noticed = "Net: the link of net0 went down";
+    if b.log().lines().skip(before).any(|line| line.contains(noticed)) {
         return Err("b's card noticed that a's cable was out: LACP was not needed".into());
     }
 

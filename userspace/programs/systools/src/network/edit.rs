@@ -323,14 +323,16 @@ impl Plan<'_> {
 
     fn mtu(&self, file: &mut File, wanted: &str, mtu: Option<u32>) -> Result<(), Fail> {
         let section = self.section_for(wanted)?;
-        let interface = self.machine.card(wanted).or_else(|| self.machine.interface(wanted));
-        if let Some(card) = interface {
+        // Only a card is looked for in the bonds of network(5): a bond and a
+        // VLAN have the MAC address of a port, and would be taken for it.
+        if let Some(card) = self.machine.card(wanted) {
             let bond = card.master.as_deref().or_else(|| self.bond_with(card, ""));
             if let Some(bond) = bond {
                 let why = format!("is a port of {bond}, and has its MTU: set {bond}'s");
                 return Err(net_errors::card_is_taken(&card.name, &why));
             }
         }
+        let interface = self.machine.card(wanted).or_else(|| self.machine.interface(wanted));
         // A bond not made yet takes what each of its ports does.
         let most = match interface {
             Some(interface) => self.machine.mtu_most(&interface.name),
