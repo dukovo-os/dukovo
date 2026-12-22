@@ -810,7 +810,8 @@ fn keeps_the_rules(actions: &'static [&'static dyn Registered]) {
                 let argv = &prepared.argv;
                 // A command that prints a JSON value a line says so with
                 // `--output json`, as log does, or `--json`, as alerts does.
-                let json = argv.iter().any(|w| w == "--json")
+                let json = action.text_answer()
+                    || argv.iter().any(|w| w == "--json")
                     || action.lines()
                         && argv.windows(2).any(|pair| pair[0] == "--output" && pair[1] == "json");
                 assert!(json, "{id}: a read asks for JSON, or for JSON lines");

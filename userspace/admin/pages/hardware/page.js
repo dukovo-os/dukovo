@@ -15,7 +15,8 @@
 // module and what it shows after the rest. The dialog that checks, the
 // dialog that asks for the memory test, the restart's dialogs and the lists of
 // devices, of screens and of input devices are read when a button asks. The
-// cards only some machines have are extras.js's.
+// cards only some machines have are extras.js's. An administrator is offered
+// to share a hardware profile (share.js).
 
 import { fill, h } from '../../dom.js';
 import { stepWords } from '../../lib/tasks-words.js';
@@ -209,6 +210,7 @@ export async function show(view) {
   let sleep = null;
   const power = makePower(ctx);
   ctx.pendingHost = power.host;
+  if (admin) ctx.share = (await import('./share.js')).makeShare(ctx);
   // The places of the cards that only some machines have, empty and hidden until one has its answer.
   const hosts = Object.fromEntries(['processors', 'map', 'firmware'].map((name) => [name, h('div', { class: 'hw-wide hw-host', hidden: true })]));
   const extras = (await import('./extras.js')).makeExtras(ctx, hosts, () => machine.draw());
@@ -216,6 +218,10 @@ export async function show(view) {
   // The cards come in when the first read is in, so that none says "Not checked yet" before it knows.
   const order = [machine, check, { element: hosts.processors }, { element: hosts.map }, errorsCard, tempsCard, suppliesCard, disks, memory, devicesCard, { element: hosts.firmware }, screensCard, inputsCard, useCard, sleepCard, power]
     .map((one) => one.element);
+  if (ctx.share) {
+    order.unshift(ctx.share.offer);
+    order.splice(order.indexOf(devicesCard.element) + 1, 0, ctx.share.sent);
+  }
   let cards = order;
   tempsCard.element.classList.add('hw-wide');
   devicesCard.element.classList.add('hw-wide');
@@ -224,7 +230,7 @@ export async function show(view) {
   useCard.element.classList.add('hw-wide');
   sleepCard.element.classList.add('hw-wide');
   power.element.classList.add('hw-wide');
-  view.head({ title: 'Hardware', commands: true, buttons: admin ? [checkNow] : [] });
+  view.head({ title: 'Hardware', commands: true, buttons: admin ? [checkNow, ctx.share.head] : [] });
   const host = h('div', { class: 'hw' }, lead, !admin && h('p', { class: 'muted' }, 'An administrator can check the hardware and restart or shut down this machine.'), say);
   view.main.append(host);
 
@@ -359,6 +365,7 @@ export async function show(view) {
     readErrors();
     readUse();
     readSleep();
+    ctx.share?.read();
     extras.processors();
     extras.firmware();
     for (const name of ['machine', 'last']) if (found[names.indexOf(name)].status === 'rejected') view.problem(found[names.indexOf(name)].reason, { slot: name === 'machine' ? machine.errors : check.errors });
@@ -444,6 +451,10 @@ export async function show(view) {
 
   await read();
   const wanted = globalThis.location?.hash?.slice(1);
-  if (wanted === 'memorymap' || wanted === 'devices') await ctx.openPart(wanted);
+  if (wanted === 'share' && ctx.share) {
+    // The address keeps no dialog open: a reload is the page alone.
+    globalThis.history?.replaceState(null, '', '/hardware');
+    ctx.share.open();
+  } else if (wanted === 'memorymap' || wanted === 'devices') await ctx.openPart(wanted);
   else if (wanted) ctx.show(wanted);
 }

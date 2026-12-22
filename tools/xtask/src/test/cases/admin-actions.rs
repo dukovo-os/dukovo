@@ -591,6 +591,11 @@ fn seen(document: &Value, name: &str) -> Result<Seen, String> {
 ///   drafts a report and cuts from it.
 /// - `storage.raid-levels` and `storage.raid-tests` ask controller 0, and
 ///   this guest has no RAID controller: ADM-123, 422.
+/// - `hardware.profile-change` asks for another choice of the draft its
+///   example names, which reportd never made: RPT-101, 422.
+///   `hardware.profile-text` reads a profile that was never sent: hardware
+///   share text ends with reportd's words, ADM-123, 422. The boot test
+///   hardware-profile sends a profile and reads it.
 /// - `updates.slots` reads the slots of an installed system, which this
 ///   guest, started from a USB stick, has none of: sysupdate ends with its
 ///   own words, ADM-123, 422. `admin-updates` reads them on an installed
@@ -622,7 +627,8 @@ fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
         "accounts.screens" => &[(422, "ADM-123")],
         "apps.show" | "updates.slots" => &[(422, "ADM-123")],
         "apps.sheet" => &[(422, "APP-101"), (422, "APP-103")],
-        "reports.redact" => &[(422, "RPT-101")],
+        "reports.redact" | "hardware.profile-change" => &[(422, "RPT-101")],
+        "hardware.profile-text" => &[(422, "ADM-123")],
         "service.container" | "service.container-flaws" => &[(422, "CTR-103")],
         id if id.starts_with("containers.") || id.starts_with("containers-machine.") => {
             &[(422, "CTR-101")]
@@ -717,7 +723,7 @@ fn projection(id: &str, answer: &Value) -> Value {
         "apps.search" => shape(answer),
         // Each call keeps a draft of its own: its name is new each time,
         // and the text, its hash and its parts are the same.
-        "reports.draft" => {
+        "reports.draft" | "hardware.profile-draft" => {
             let mut draft = answer.clone();
             if let Value::Object(fields) = &mut draft {
                 fields.remove("draft");

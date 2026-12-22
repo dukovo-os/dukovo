@@ -124,6 +124,7 @@ ADR 0690, ADR 0691, ADR 0692, ADR 1150 and ADR 1151.
 | Find out why an AI client does not connect | `ssh YOU@NAME admin mcp CLIENT --check`; see "When a client does not connect" |
 | Stop an AI client | **Remove** on its row on **AI clients**, or `admin mcp remove NAME`; see "The clients" |
 | See what the machine is, how hot it runs, and check it | **Hardware**, then **Check the hardware**, or `elevate hardware check`; see "Hardware" |
+| Send the developers a list of this machine's parts, and see every line first | **Share hardware profile** on **Hardware**, or `elevate hardware share`; see "Sharing a hardware profile" |
 | Test all the memory at the next restart | **Test at the next restart…** under **Memory test** on **Hardware**, or `elevate hardware memtest --next-start`; see "Testing the memory" |
 | Restart the machine, at a time or in a minute, or shut it down | **Restart…**, **Restart at** and **Shut down…** under **Restart or shut down** on **Hardware**, or `elevate shutdown -r +1`; see "Restart or shut down" |
 | Put the machine to sleep, or choose when it sleeps by itself | **Sleep now…** and **Change…** under **Sleep** on **Hardware**, or `elevate power sleep --for 1h` and `elevate session settings --sleep 1800`; see "Sleep" |
@@ -661,6 +662,7 @@ text = 100
 motion = "full"
 zone = "Europe/Berlin"
 commands = "hidden"
+profile-offer = ""
 
 [terminal]
 size = 14
@@ -678,6 +680,7 @@ shortcuts = true
 | `motion` | `"full"` (the default) or `"less"` |
 | `zone` | A time zone of the machine's own database, such as `"Europe/Berlin"`, or `""`, the default, for none |
 | `commands` | `"hidden"` (the default) or `"shown"`: whether pages show the command an action runs |
+| `profile-offer` | Whether the Hardware page asks you to share a hardware profile: `""` (the default) asks, a release such as `"1.1"` asks again after that release, and `"never"` never asks (see "Sharing a hardware profile") |
 | `[terminal]` `size` | The size of the terminal's text in pixels, `12` to `20` (the default is `14`) |
 | `[terminal]` `scrollback` | The lines of output the browser keeps for a terminal, `1000` to `50000` (the default is `10000`) |
 | `[terminal]` `copy-on-select` | `true` to copy a selection as soon as you make it; `false`, the default |
@@ -4911,13 +4914,17 @@ the memory, reading the disks' own tests and the memory modules, restarting
 and shutting down are for administrators, who unlock the console first (see
 "Unlocking the console"). The page is at `/hardware`, and its cards have
 addresses of their own: `#machine`, `#check`, `#errors`, `#temps`, `#disks`,
-`#memory`, `#supplies`, `#devices`, `#screens`, `#inputs` and `#power`.
+`#memory`, `#supplies`, `#devices`, `#screens`, `#inputs` and `#power`, and,
+for an administrator, `#share` and `#profiles` (see "Sharing a hardware
+profile").
 
 It reads `hardware show`, `hardware last`, `hardware history`, `hardware
 sensors`, `hardware devices`, `hardware errors`, `hardware power`, `hardware screens`,
 `hardware inputs`, `hardware memtest --status`, `metrics show` and
 `shutdown --show`, and runs `hardware check`, `hardware memtest`, `shutdown -r`, `shutdown -P` and
-`shutdown -c` (hardware(8), diskhealth(8), shutdown(8)). "Checking the
+`shutdown -c` (hardware(8), diskhealth(8), shutdown(8)). For an
+administrator it also runs `hardware share` (see "Sharing a hardware
+profile"). "Checking the
 hardware" says what a check looks at and what each result means.
 
 Over the cards, a line says when the last check was and how it went, **Last
@@ -5101,11 +5108,60 @@ port the system can tell of, with the driver that took it. The rows are in
 groups, **Network**, **Storage**, **USB**, **Display** and **Other**, with
 **Device**, **Driver**, **State** and **Where**. A device that works and needs
 nothing, such as a USB hub or a bridge, is folded under **Hidden**. A device with
-no driver says **none** and **No driver**, or **Not told** where the system
-cannot tell. **No cable** marks a network card without a link. A device you need
+no driver says **none** and **No driver yet**, or **Not told** where the system
+cannot tell. Beside **No driver yet** an administrator has **Tell the
+developers**, which opens **Share hardware profile** (see below). **No cable** marks a network card without a link. A device you need
 and that has no driver has **Report it**, which opens a report about the
 hardware; the report carries its IDs, which are the vendor and device numbers,
 never a serial number (see "Report a problem").
+
+### Sharing a hardware profile
+
+A hardware profile is a list of this machine's parts and whether each one
+works. The Dukovo developers count the profiles on dukovo.org/hardware, which
+is how they learn which hardware to work on next. Nothing is sent until you
+read it and press **Send**, and only an administrator sees any of this.
+
+On a machine that has sent none, the page opens with **Help Dukovo work on
+more hardware**. After a new release it also asks when a device has come to work
+differently, such as **Your Wi-Fi card works now. Share a new profile so the
+totals show it?** **See what would be sent** opens the dialog. **Not now** hides
+the card until the next release and **Don't ask again** for good; both are your
+own preference (see "Your preferences"). **Share hardware profile** at the top
+of the page, the command palette, and the **Share this machine's hardware**
+step of the Overview's **Finish setting up** open the same dialog at any time.
+The step is worth no points of the score.
+
+The dialog says what will be sent and to which server, with two tabs:
+
+- **Summary** lists **Devices**, **Plugged-in devices**, **Disks** and
+  **Monitors**. Each has a tick, and a part you untick is not sent. A device
+  also has **This device has problems**. A plugged-in device can say something
+  about you, such as a medical or assistive device, so untick any you would
+  rather not share. A device for personal health is left out by itself, and so
+  is a name that matches a serial number or a name of this machine.
+- **Exact text** shows the text of your choice, byte for byte. **Send** waits
+  until the text shows what you ticked.
+
+Your name and the machine's, network and MAC addresses, Wi-Fi networks, serial
+numbers, files, logs and anything you type are never in it. Each profile has a
+new random ID that nothing ties to you or to the machine, and the server does
+not keep your address. **Save to a file** writes the text to your own computer
+as `hardware-profile-2026-12-02.json`, and sends nothing. **Cancel** sends
+nothing. When the draft is too old, or the machine has changed since, the
+dialog says so and **Draft again** reads the machine anew.
+
+After **Send** the dialog says from which day the profile counts. When the
+server cannot be reached, it waits in a queue and is sent by itself.
+
+**Sent profiles** lists what was sent and what waits. **Show the text** shows
+what went, and **Delete** takes the profile off the server, or out of the queue.
+Totals that were already counted change at the next count.
+
+Where `report.toml` sets `profiles = false`
+([RPT-107](../../errors/RPT-107.md)), the page offers nothing. The profiles sent
+before can still be read and deleted. At a terminal, `hardware share` does the
+same (hardware(8)).
 
 ### Screens
 

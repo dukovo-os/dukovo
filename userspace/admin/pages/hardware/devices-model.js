@@ -6,7 +6,9 @@
 // state and where it is, and those that work and need nothing apart. A device
 // whose driver could not set it up says why under its name. An answer that
 // does not tell a device's driver (`driver_told` false, as an older system's)
-// has it "Not told", and "No driver" is said only where none took the device.
+// has it "Not told", and "No driver yet" is said only where none took the
+// device; such a row has `bare`, so that the card can offer to tell the
+// developers.
 
 /** The groups, in the order the page lists them: the word the answer uses and the title. */
 const GROUPS = Object.freeze([
@@ -17,7 +19,7 @@ const GROUPS = Object.freeze([
 const STATES = Object.freeze({
   working: { word: 'Working', tone: 'ok' },
   'no-link': { word: 'No cable', tone: 'warn' },
-  'no-driver': { word: 'No driver', tone: 'off' },
+  'no-driver': { word: 'No driver yet', tone: 'off' },
   failed: { word: 'Failed', tone: 'bad' },
   basic: { word: 'Basic', tone: 'warn' },
 });
@@ -39,7 +41,7 @@ function conditionOf(device) {
   if (driver === null) {
     return {
       driver: { text: told ? 'none' : 'Not told', muted: true },
-      state: known ?? (told ? { word: 'No driver', tone: 'off' } : null),
+      state: known ?? (told ? STATES['no-driver'] : null),
     };
   }
   return { driver: { text: driver }, state: known ?? STATES.working };
@@ -80,6 +82,7 @@ function rowOf(device) {
     small: [systemOf(device), device.ids].filter(Boolean).join(' · '),
     ...condition,
     ...(failed ? { state: { word: 'Failed', tone: 'bad' } } : {}),
+    ...(!failed && condition.state === STATES['no-driver'] ? { bare: true } : {}),
     where: device.where ?? '',
     ...(notes.length > 0 ? { notes } : {}),
   };
@@ -138,7 +141,7 @@ export function boardOf(answer, nodes = 0) {
   const columns = ['Device', places && 'Slot', nodes > 1 && 'NUMA node', 'PCIe link', 'Driver', 'Firmware', 'PCIe errors'].filter(Boolean);
   const titles = new Map(GROUPS);
   const row = (device) => {
-    const { state, driver, name, notes = [] } = rowOf(device);
+    const { state, driver, name, bare, notes = [] } = rowOf(device);
     const cells = {
       'Slot': { text: device.place ?? 'Not told', muted: !device.place },
       'NUMA node': Number.isInteger(device.node) ? { text: String(device.node) } : { text: 'None', muted: true },
@@ -149,6 +152,7 @@ export function boardOf(answer, nodes = 0) {
     };
     return {
       name,
+      ...(bare ? { bare } : {}),
       group: titles.get(GROUPS.some(([id]) => id === device.group) ? device.group : 'other'),
       small: systemOf(device),
       state: state && state.word !== 'Working' ? state : null,

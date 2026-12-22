@@ -443,9 +443,9 @@ test('a device says what it is to the system and its IDs, its driver, its state 
   assert.equal(devicesOf({ devices: [{ group: 'other', ids: '1234:5678', driver: 'x' }] }).groups[0].rows[0].name, '1234:5678');
 });
 
-test('the system says "No driver" only where it knows none took the device, and "Not told" where it cannot tell', () => {
+test('the system says "No driver yet" only where it knows none took the device, and "Not told" where it cannot tell', () => {
   const [engine, unknown] = devicesOf(devices()).groups[4].rows;
-  assert.deepEqual([engine.driver, engine.state], [{ text: 'none', muted: true }, { word: 'No driver', tone: 'off' }]);
+  assert.deepEqual([engine.driver, engine.state], [{ text: 'none', muted: true }, { word: 'No driver yet', tone: 'off' }]);
   assert.deepEqual([unknown.driver, unknown.state], [{ text: 'Not told', muted: true }, null]);
   assert.deepEqual(devicesOf({ devices: [{ group: 'usb', driver: 'usbhid', state: 'asleep' }] }).groups[0].rows[0].state, { word: 'asleep', tone: 'off' });
 });

@@ -448,3 +448,39 @@ export const powerUsage = (more = {}) => plain({
   ],
   ...more,
 });
+
+/** What `hardware.profiles` answers: by default a machine that shared nothing and has no reason to ask. */
+export const profiles = (more = {}) => ({
+  enabled: true, server: 'reports.dukovo.org', version: '1.0.0-alpha.3', offer: null, sent: [], waiting: [], ...more,
+});
+
+const part = (number, group, name, more = {}) => ({
+  number, group, name, class: null, count: 1, id: null, driver: null, state: null, error: null, included: true, problems: false, ...more,
+});
+
+/** The parts of the drafts: two devices, one plugged in, a disk and a monitor. */
+export const PARTS = [
+  part(1, 'device', 'Intel Corporation Ethernet Connection (2) I219-LM', { class: 'Ethernet controller', id: '8086:15b7', driver: 'e1000e', state: 'working' }),
+  part(2, 'device', 'Intel Corporation Wireless 8260', { class: 'Network controller', id: '8086:24f3', state: 'no-driver', count: 2 }),
+  part(3, 'plugged-in', 'Logitech Unifying Receiver', { class: 'Input device', id: '046d:c52b', driver: 'usbhid', state: 'failed', error: 'timed out' }),
+  part(4, 'disk', 'Samsung SSD 970 EVO 500GB'),
+  part(5, 'monitor', 'DELL U2719D'),
+];
+
+/**
+ * A draft as `hardware.profile-draft` answers it, with `choice` (the
+ * arguments of a change) made of the parts, and a text and hash that say
+ * which.
+ */
+export function drafted(choice = {}, more = {}) {
+  const numbers = (list) => new Set((list ?? '').split(',').filter(Boolean).map(Number));
+  const out = numbers(choice.leave_out);
+  const marked = numbers(choice.problems);
+  const parts = PARTS.map((one) => ({ ...one, included: !out.has(one.number), problems: !out.has(one.number) && marked.has(one.number) }));
+  const key = `${[...out].join('.')}-${[...marked].join('.')}`;
+  return {
+    draft: 'a'.repeat(32), sha256: (`${key}`.replace(/\D/g, (c) => (c === '-' ? 'e' : 'f')) + '0'.repeat(64)).slice(0, 64), server: 'reports.dukovo.org',
+    text: `{\n  "format": "dukovo-hardware-profile 1",\n  "choice": "${key}"\n}\n`,
+    parts, matched: [], health: 0, past_limits: 0, ...more,
+  };
+}

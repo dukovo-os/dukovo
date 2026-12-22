@@ -61,6 +61,7 @@ mod databases;
 mod firewall;
 mod groups;
 mod hardware;
+mod hardware_profiles;
 #[cfg(any(test, feature = "lab"))]
 pub mod lab;
 pub mod logs;
@@ -641,6 +642,10 @@ pub trait Action: 'static {
     /// Whether its command prints one JSON value a line, as `log -o json`
     /// does: the answer is then the array of the lines' values.
     const LINES: bool = false;
+    /// Whether its command prints text that is not to be read as JSON, as
+    /// `hardware share text` prints a profile: the answer is then `{"text":
+    /// TEXT}`, byte for byte.
+    const TEXT_ANSWER: bool = false;
     /// Whether its command prints a secret, as `backup key NAME` prints a
     /// recovery key (ADR 0561). Its route is a `POST`, a read's too, and it
     /// is never a task, which keeps what its command prints.
@@ -884,6 +889,8 @@ pub trait Registered: Sync + fmt::Debug {
     fn changed_from_answer(&self) -> bool;
     /// [`Action::LINES`].
     fn lines(&self) -> bool;
+    /// [`Action::TEXT_ANSWER`].
+    fn text_answer(&self) -> bool;
     /// [`Action::SECRET_ANSWER`].
     fn secret_answer(&self) -> bool;
     /// Whether its route is a `POST`: a change's, a read's that takes a
@@ -992,6 +999,9 @@ impl<A: Action> Registered for Entry<A> {
     }
     fn lines(&self) -> bool {
         A::LINES
+    }
+    fn text_answer(&self) -> bool {
+        A::TEXT_ANSWER
     }
     fn secret_answer(&self) -> bool {
         A::SECRET_ANSWER
@@ -1457,6 +1467,12 @@ registry![
     hardware::MemtestStatus,
     hardware::Processors,
     hardware::Memory,
+    hardware_profiles::Profiles,
+    hardware_profiles::Draft,
+    hardware_profiles::Change,
+    hardware_profiles::Send,
+    hardware_profiles::Text,
+    hardware_profiles::Delete,
     server::Server,
     server::Firmware,
     server::Bmc,
