@@ -511,7 +511,7 @@ fn the_note_on_a_paste_cut_short_goes_as_the_clear_button_empties_the_field() {
     app.settle();
     let noted = tall(&mut app);
     assert!(noted > plain, "the note shows");
-    let [x, y, width, height] = node(&mut app, Role::SearchField, "Search accounts").at.unwrap();
+    let [x, y, width, _] = node(&mut app, Role::SearchField, "Search accounts").at.unwrap();
     app.tap_at((f64::from(x + width - 10), f64::from(y + plain / 2)));
     assert_eq!(app.find(Role::SearchField, "Search accounts").value(), "");
     assert_eq!(tall(&mut app), plain, "the note stayed");
