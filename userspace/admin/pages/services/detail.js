@@ -3,7 +3,7 @@
 
 // The page of one service (design 4.4): its state, why it is in it, the
 // buttons that start, stop and restart it, and a card for what it runs, what
-// it needs, what it holds, what it uses, its limits, its sockets, its timer,
+// it needs, what it holds, the container it runs, what it uses, its limits, its sockets, its timer,
 // a trial of its file and its recent log. It is read
 // every 5 seconds while the tab is shown and after each action; what is drawn
 // changes only when what it says does, so that a button in hand stays in
@@ -16,6 +16,7 @@ import { atMostEvery } from '../overview/refresh.js';
 import {
   copyBox, frameOf, makeCard, quiet, rowsList, stable,
 } from './cards.js';
+import { makeContainerCard } from './container-card.js';
 import { makeControls } from './controls.js';
 import {
   bannerOf, complaintOf, explainable, healthOf, holdsRows, needsRows, runsOf, triedOf, unknownService, unknownWords,
@@ -85,6 +86,7 @@ export async function show(view) {
     copyBox(one.keep, 'To keep the change'),
     copyBox(one.undo, 'To undo the change'),
   ]);
+  const container = makeContainerCard(view, name);
   const use = makeUse(view, name);
   const limits = makeCard('limits', 'Limits', (rows) => [rowsList(rows), copyBox(tryCommand(name), 'To change the limits')]);
   const sockets = makeCard('sockets', 'Sockets', (rows) => rowsList(rows));
@@ -93,7 +95,7 @@ export async function show(view) {
   const cards = h('div', { class: 'cards svc-cards' }, frameOf('runs', 'Runs'), frameOf('needs', 'Needs'), frameOf('holds', 'Holds'));
   // The way to the log that a phone's page has beside the buttons, since its log is far below them.
   const toLog = h('a', { class: 'btn svc-to-log', href: `${serviceHref(name)}#log` }, 'Open its log');
-  const content = h('div', { class: 'svc', 'aria-busy': 'true' }, top, banners, controls.element, toLog, cards, log.element);
+  const content = h('div', { class: 'svc', 'aria-busy': 'true' }, top, banners, controls.element, container.menu, toLog, cards, log.element);
   view.main.append(content);
 
   /** Why the service is not running, read again only when its state changed. */
@@ -132,6 +134,7 @@ export async function show(view) {
     needs.set(needsRows(service));
     const held = holdsRows(service);
     holds.set(held.length > 0 ? held : null);
+    container.set(service);
     use.set(service);
     const limited = limitsRows(service);
     limits.set(limited.length > 0 ? limited : null);
@@ -140,7 +143,7 @@ export async function show(view) {
     tried.set(triedOf(answer, now, view.time));
     if (!drawn) {
       drawn = true;
-      fill(cards, runs.element, needs.element, holds.element, use.element, limits.element, sockets.element, timer.element, tried.element);
+      fill(cards, runs.element, needs.element, holds.element, container.element, use.element, limits.element, sockets.element, timer.element, tried.element);
       content.removeAttribute('aria-busy');
       log.load();
     }

@@ -90,7 +90,8 @@ pub enum Kind {
     /// ADM-133: the connection a question came by was opened before the
     /// change it asks about.
     OldConnection,
-    /// ADM-134: the console follows as many logs as it may.
+    /// ADM-134: the console has as many follows, of the log and of
+    /// containers, as it may.
     TooManyFollows,
     /// ADM-135: Spark has no trial by that name.
     NoTrial,
@@ -319,7 +320,7 @@ impl Kind {
             Kind::NoTerminal => "There is no such terminal",
             Kind::TerminalClosed => "The terminal is not open to this account",
             Kind::OldConnection => "This connection was opened before the change",
-            Kind::TooManyFollows => "The console follows as many logs as it may",
+            Kind::TooManyFollows => "The console has as many follows as it may",
             Kind::NoTrial => "Nothing is being tried by that name",
             Kind::NotSelf => "Not on your own account from the console",
             Kind::CutsOff => "This browser comes through what the change takes away",

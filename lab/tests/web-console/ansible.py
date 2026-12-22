@@ -4,7 +4,7 @@
 
 """The lab PC's side of web-console/ansible (ADR 0515, ADR 0545).
 
-    ansible.py MACHINE SSHPORT CONSOLEPORT
+    ansible.py MACHINE SSHPORT CONSOLEPORT [containers]
 
 MACHINE is the machine's address, SSHPORT the lab PC's port that reaches
 its SSH and CONSOLEPORT the port that reaches the console (9090), as
@@ -180,6 +180,26 @@ admin-hardware and web-console/hardware sleep for a minute. The Hardware page's
 reads and reports.crashes, reports.draft, reports.list and reports.status are
 run: any machine answers them.
 
+Nor are the containers' actions, `containers.*`, `containers-machine.*` and
+the six of the services that run a container (CONTAINER_SERVICES): they need
+Podman, containers and a network of their own. ansible.toml makes those
+once this round is over and runs `ansible.py ... containers`, which tries
+them alone, for the lab account's containers and for the machine's. A
+change's task is ansible.builtin.command whose changed_when reads `changed`
+from the command's answer, so it reports a change the first time and none
+the second, except a restart. POST /api/1/check is not asked, since it says
+that it does not know for these. run, remove, rename, pull and the changes
+that make or remove a network, a volume, a secret, an image or a checkpoint
+cannot be run twice (the second run finds the name taken or gone), and the
+boot test admin-containers and the browser test web-console/containers run
+them. Neither round runs search, which needs a registry, image-check and
+image-flaws, which need the advisories, the prunes, checkpoint and restore,
+or any of the six of the services, though each of these names this test as
+its Ansible test. It says:
+
+    containers: reads reported no change
+    containers: changes reported no change the second time
+
 Nor is storage.grow (ON_A_SECOND_DISK): its example grows vdb, a boot
 test's second disk with room after its last partition, which a lab machine
 has not, and a grow of the machine's own disk cannot be undone. The boot
@@ -354,6 +374,37 @@ def always_changes(action):
 
 
 TOKEN_NAME = "lab-ansible"
+
+# The actions on containers, which the round of their own tries.
+CONTAINER_OWNERS = ("containers.", "containers-machine.")
+CONTAINER_SERVICES = {
+    "service.container", "service.container-flaws", "service.plan-container", "service.container-check", "service.add-container",
+    "service.remove",
+}
+
+# What ansible.toml made for that round, for each owner: the container
+# wc-ansible, which runs with a health check, the network wc-net, and
+# wcshop-db, which is stopped, of the Compose project wcshop.
+ONE = {"name": "wc-ansible"}
+NET = {"name": "wc-ansible", "network": "wc-net"}
+SHOP = {"project": "wcshop"}
+CONTAINER_READS = [
+    ("list", {}), ("stats", {}), ("inspect", ONE), ("env", ONE), ("processes", ONE), ("logs", {**ONE, "lines": 20}),
+    ("images", {}), ("networks", {}), ("volumes", {}), ("secrets", {}), ("checkpoints", {}), ("trust", {}), ("usage", {}),
+]
+# The changes in an order in which each has something to do, with what the
+# two runs must report; None is either, for the first run of a health check,
+# which may find the container healthy already.
+CONTAINER_CHANGES = [
+    ("stop", ONE, 1, 0), ("start", ONE, 1, 0), ("pause", ONE, 1, 0), ("resume", ONE, 1, 0), ("restart", ONE, 1, 1),
+    ("health", ONE, None, 0), ("connect", NET, 1, 0), ("disconnect", NET, 1, 0),
+    ("project-start", SHOP, 1, 0), ("project-restart", SHOP, 1, 1), ("project-stop", SHOP, 1, 0),
+]
+
+
+def of_containers(action):
+    """Whether the action is one on containers, which the general round leaves to the containers' round."""
+    return action["id"].startswith(CONTAINER_OWNERS) or action["id"] in CONTAINER_SERVICES
 ANSIBLE_SH = os.path.join(HERE, "..", "system", "ansible.sh")
 MODULE = "dukovo.system."
 
@@ -465,16 +516,49 @@ def undo_first(console, undo, args):
         raise Failure(f"POST {path} was answered {status}: {text}")
 
 
+def containers_round(console, machine, ssh_port):
+    """Runs the reads and the changes of both owners' containers twice each."""
+    listed = {action["id"]: action for action in console.ask("GET", "/api/1/actions")}
+    with tempfile.TemporaryDirectory(prefix="lab-ansible-containers-") as folder:
+        round_ = Round(console, [], machine, ssh_port, folder)
+
+        def twice(action_id, args):
+            if action_id not in listed:
+                raise Failure(f"the list has no {action_id}")
+            shown = console.ask("POST", "/api/1/show", {"action": action_id, "args": args})
+            round_.tasks[action_id] = shown["ansible"]
+            action = listed[action_id]
+            return round_.run_task(action), round_.run_task(action)
+
+        for owner in CONTAINER_OWNERS:
+            for verb, args, first_wanted, second_wanted in CONTAINER_CHANGES:
+                first, second = twice(owner + verb, args)
+                if (first_wanted is not None and first != first_wanted) or second != second_wanted:
+                    raise Failure(
+                        f"{owner + verb} reported changed {first}, then {second}; it is {first_wanted}, then {second_wanted}"
+                    )
+            for verb, args in CONTAINER_READS:
+                first, second = twice(owner + verb, args)
+                if first or second:
+                    raise Failure(f"{owner + verb} reported a change, and it only reads: {first}, then {second}")
+    print("containers: reads reported no change")
+    print("containers: changes reported no change the second time")
+
+
 def main():
     machine, ssh_port, console_port = sys.argv[1:4]
+    containers = sys.argv[4:] == ["containers"]
     without_lab_account()
     token = make_token(TOKEN_NAME, machine, ssh_port)
     try:
         console = Console(machine, console_port, token)
+        if containers:
+            containers_round(console, machine, ssh_port)
+            return
         actions = [
             action
             for action in console.ask("GET", "/api/1/actions")
-            if action["id"] not in LEFT_ALONE and not action.get("restarts")
+            if action["id"] not in LEFT_ALONE and not action.get("restarts") and not of_containers(action)
         ]
         if not actions:
             raise Failure("GET /api/1/actions gave no actions")

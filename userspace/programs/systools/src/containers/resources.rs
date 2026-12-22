@@ -44,6 +44,10 @@ struct NetworkRow {
     labels: BTreeMap<String, String>,
 }
 
+/// The network that Podman has with no file of it. Podman makes it up at
+/// each call, and gives the time of the call as the one it was created at.
+const MADE_UP: &str = "podman";
+
 /// A network.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Network {
@@ -51,7 +55,8 @@ pub struct Network {
     pub id: String,
     pub driver: String,
     pub interface: String,
-    pub created: String,
+    /// When it was created; none for [`MADE_UP`], which never was.
+    pub created: Option<String>,
     pub subnets: Vec<Subnet>,
     pub ipv6: bool,
     pub internal: bool,
@@ -61,11 +66,11 @@ pub struct Network {
 
 fn network(row: NetworkRow) -> Network {
     Network {
+        created: (row.name != MADE_UP).then_some(row.created),
         name: row.name,
         id: row.id,
         driver: row.driver,
         interface: row.network_interface,
-        created: row.created,
         subnets: row.subnets,
         ipv6: row.ipv6_enabled,
         internal: row.internal,
@@ -140,14 +145,13 @@ fn subnet_ok(subnet: &str) -> bool {
     }
 }
 
-/// Reads and checks a network's spec: a name, a subnet and gateway that
-/// read, and a macvlan, ipvlan or internal network for root alone, as
-/// Podman's rootless rules have it.
+/// Reads and checks a network's spec, whoever asks: a name, and a subnet
+/// and gateway that read.
 ///
 /// # Errors
 ///
 /// A usage failure naming what is wrong.
-pub fn network_spec(text: &str, caller: &Caller) -> Result<NetworkSpec, Fail> {
+pub fn read_network_spec(text: &str) -> Result<NetworkSpec, Fail> {
     if text.len() > SPEC_MAX {
         return Err(usage(format!("the spec has more than {SPEC_MAX} bytes")));
     }
@@ -166,6 +170,18 @@ pub fn network_spec(text: &str, caller: &Caller) -> Result<NetworkSpec, Fail> {
         }
         rules::check_name("interface", parent)?;
     }
+    Ok(spec)
+}
+
+/// Reads and checks a network's spec ([`read_network_spec`]) that `caller`
+/// gives: a macvlan, ipvlan or internal network is for root alone, as
+/// Podman's rootless rules have it.
+///
+/// # Errors
+///
+/// A usage failure naming what is wrong.
+pub fn network_spec(text: &str, caller: &Caller) -> Result<NetworkSpec, Fail> {
+    let spec = read_network_spec(text)?;
     if !caller.is_root() && (spec.driver != Driver::Bridge || spec.internal) {
         return Err(usage(
             "macvlan, ipvlan and internal networks are for the administrator, under elevate".into(),
@@ -273,9 +289,13 @@ pub fn remove_volume(podman: &Podman, name: &str, json: bool) -> Result<(), Fail
     Change::new(true).print(json, &format!("removed volume {name}"))
 }
 
+/// Podman's words that remove every volume that no container uses: without
+/// `--all` it removes only those that have no name.
+const PRUNE_VOLUMES: [&str; 4] = ["volume", "prune", "--all", "--force"];
+
 /// `containers volume prune`.
 pub fn prune_volumes(podman: &Podman, json: bool) -> Result<(), Fail> {
-    let removed = podman.output(&["volume", "prune", "--force"])?;
+    let removed = podman.output(&PRUNE_VOLUMES)?;
     let changed = !removed.iter().all(u8::is_ascii_whitespace);
     let said = if changed { "removed unused volumes" } else { "no volume to remove" };
     Change::new(changed).print(json, said)
@@ -318,7 +338,15 @@ fn secret(mut inspected: InspectedSecret) -> Secret {
     }
 }
 
-/// The store's secrets.
+/// The secrets by their names, as Podman gives them in another order each
+/// time.
+fn by_name(inspected: Vec<InspectedSecret>) -> Vec<Secret> {
+    let mut secrets: Vec<Secret> = inspected.into_iter().map(secret).collect();
+    secrets.sort_by(|one, other| one.name.cmp(&other.name));
+    secrets
+}
+
+/// The store's secrets, by name.
 fn every_secret(podman: &Podman) -> Result<Vec<Secret>, Fail> {
     // `secret ls` has no JSON form, so the IDs are inspected.
     let ids = podman.output(&["secret", "ls", "--quiet"])?;
@@ -327,7 +355,7 @@ fn every_secret(podman: &Podman) -> Result<Vec<Secret>, Fail> {
     args.extend(ids.split_whitespace());
     let inspected: Vec<InspectedSecret> =
         if args.len() == 2 { Vec::new() } else { podman_rows(podman, "secret inspect", &args)? };
-    Ok(inspected.into_iter().map(secret).collect())
+    Ok(by_name(inspected))
 }
 
 /// The names of the store's secrets, each with its ID.
@@ -403,15 +431,22 @@ mod tests {
     }
 
     #[test]
+    fn a_prune_of_the_volumes_takes_those_with_a_name() {
+        assert!(PRUNE_VOLUMES.contains(&"--all"));
+    }
+
+    #[test]
     fn networks_volumes_and_secrets_are_shaped() {
         let rows: Vec<NetworkRow> = output::rows(
             "network list",
-            br#"[{"name": "cnet", "id": "1", "driver": "bridge", "network_interface": "podman1", "created": "t", "subnets": [{"subnet": "10.89.0.0/24", "gateway": "10.89.0.1"}], "ipv6_enabled": false, "internal": false, "dns_enabled": true, "labels": null}]"#,
+            br#"[{"name": "cnet", "id": "1", "driver": "bridge", "network_interface": "podman1", "created": "t", "subnets": [{"subnet": "10.89.0.0/24", "gateway": "10.89.0.1"}], "ipv6_enabled": false, "internal": false, "dns_enabled": true, "labels": null}, {"name": "podman", "created": "the time of the call"}]"#,
         )
         .unwrap();
-        let shaped = network(rows.into_iter().next().unwrap());
-        assert!(shaped.dns && shaped.interface == "podman1");
-        assert_eq!(shaped.subnets[0].gateway.as_deref(), Some("10.89.0.1"));
+        let shaped: Vec<Network> = rows.into_iter().map(network).collect();
+        assert!(shaped[0].dns && shaped[0].interface == "podman1");
+        assert_eq!(shaped[0].subnets[0].gateway.as_deref(), Some("10.89.0.1"));
+        let created: Vec<_> = shaped.iter().map(|network| network.created.as_deref()).collect();
+        assert_eq!(created, [Some("t"), None]);
         let rows: Vec<VolumeRow> = output::rows(
             "volume list",
             br#"[{"Name": "cvol", "Driver": "local", "Mountpoint": "/m", "CreatedAt": "t", "Labels": {}, "Scope": "local", "Options": {}}]"#,
@@ -423,8 +458,9 @@ mod tests {
             br#"[{"ID": "s1", "CreatedAt": "t", "UpdatedAt": "t", "Spec": {"Name": "web-K", "Driver": {"Name": "file"}, "Labels": {"io.dukovo.containers.for": "web"}}}, {"ID": "s2", "Spec": {"Name": "mine", "Labels": null}}]"#,
         )
         .unwrap();
-        let shaped: Vec<Secret> = inspected.into_iter().map(secret).collect();
-        assert_eq!(shaped[0].container.as_deref(), Some("web"));
-        assert_eq!(shaped[1].container, None);
+        let shaped = by_name(inspected);
+        let named: Vec<_> =
+            shaped.iter().map(|one| (one.name.as_str(), one.container.as_deref())).collect();
+        assert_eq!(named, [("mine", None), ("web-K", Some("web"))]);
     }
 }

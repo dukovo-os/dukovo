@@ -55,6 +55,8 @@ mod bisect;
 mod certificate;
 pub mod checks;
 mod console;
+mod container_service;
+pub mod containers;
 mod databases;
 mod firewall;
 mod groups;
@@ -105,6 +107,11 @@ use super::scopes::{Needed, Scopes};
 pub enum Runs {
     /// The person's worker, with the person's own rights.
     AsThePerson,
+    /// authd, as the person, in their resource domain, which their worker
+    /// does not hold and a container of theirs needs (ADR 1150): a change
+    /// that starts or ends the person's programs, for any session of
+    /// theirs, locked or not, or a token of theirs.
+    InSession,
     /// authd, as an administrator, for an unlocked session or a token
     /// whose owner is an administrator.
     AsAdministrator,
@@ -513,7 +520,8 @@ impl Ansible {
         if !given.is_empty() {
             let stdin: Vec<String> =
                 given.iter().map(|field| format!("{{{{ {} }}}}", field.name)).collect();
-            self.params.insert("stdin".into(), stdin.join("\n").into());
+            // An action whose command reads them in another form says so.
+            self.params.entry("stdin").or_insert_with(|| stdin.join("\n").into());
             self.no_log |= given.iter().any(|field| field.is_secret());
         }
         if answer {
@@ -588,7 +596,13 @@ pub fn command_task<A: Action + ?Sized>(args: &A::Args) -> Ansible {
         None => A::TITLE.to_string(),
     };
     let elevated = A::RUNS == Runs::AsAdministrator;
-    Ansible::command(name, &A::argv(args), elevated, A::CHANGES).answering(A::ANSWERS)
+    let mut task =
+        Ansible::command(name, &A::argv(args), elevated, A::CHANGES).answering(A::ANSWERS);
+    if A::CHANGED_FROM_ANSWER {
+        task.register = Some(RESULT);
+        task.changed_when = Some(format!("({RESULT}.stdout | from_json).changed"));
+    }
+    task
 }
 
 /// One action of the console.
@@ -608,6 +622,16 @@ pub trait Action: 'static {
     /// Whether it may take longer than a request waits, and so runs as a
     /// task (C2c).
     const LONG: bool = false;
+    /// Whether what it was asked with and what its command printed are for
+    /// the person who asked and administrators alone to read, in the tasks
+    /// and in the journal, as the environment of a container is. That of an
+    /// action that runs in the person's session always is
+    /// ([`Registered::private`]).
+    const PRIVATE: bool = false;
+    /// Whether its command says itself if it changed anything, in the
+    /// `changed` field of the JSON it answers (ADR 1150): `containers`
+    /// does, by what it read before and after. Such a change has no probe.
+    const CHANGED_FROM_ANSWER: bool = false;
     /// The error IDs its command can give, besides the console's own.
     const ERRORS: &'static [&'static str] = &[];
     /// The exit statuses after which its command's output is the answer:
@@ -622,6 +646,14 @@ pub trait Action: 'static {
     /// recovery key (ADR 0561). Its route is a `POST`, a read's too, and it
     /// is never a task, which keeps what its command prints.
     const SECRET_ANSWER: bool = false;
+    /// Whether its arguments may be too long for an address, as a
+    /// container's request is: its route is then a `POST`, a read's too.
+    const POSTS: bool = false;
+    /// What a person gives its command on its input, in words ("with each
+    /// name on its input"), when the command reads its secrets and its
+    /// documents in another form than the arguments have. None, the
+    /// default, is for one that reads them as they are.
+    const INPUT_WORDS: Option<&'static str> = None;
     /// The most bytes its command is given on its input: what a pipe
     /// holds, unless it takes a document that does not fit (ADR 0567),
     /// which is written while the command runs. The registry's rules hold
@@ -845,10 +877,24 @@ pub trait Registered: Sync + fmt::Debug {
     fn errors(&self) -> &'static [&'static str];
     /// [`Action::ANSWERS`].
     fn answers(&self) -> &'static [i32];
+    /// Whether its arguments and its output are for the person who asked
+    /// and administrators alone to read: [`Action::PRIVATE`], or that it
+    /// runs in the person's session.
+    fn private(&self) -> bool;
+    /// [`Action::CHANGED_FROM_ANSWER`].
+    fn changed_from_answer(&self) -> bool;
     /// [`Action::LINES`].
     fn lines(&self) -> bool;
     /// [`Action::SECRET_ANSWER`].
     fn secret_answer(&self) -> bool;
+    /// Whether its route is a `POST`: a change's, a read's that takes a
+    /// secret or a document or answers a secret, so that the secret is in
+    /// a body and never in an address, a browser's history or a log of
+    /// addresses (ADR 0561), and a read's whose arguments may be too long
+    /// for an address ([`Action::POSTS`]). Any other read is a `GET`.
+    fn posts(&self) -> bool;
+    /// [`Action::INPUT_WORDS`].
+    fn input_words(&self) -> Option<&'static str>;
     /// [`Action::INPUT_MAX`], which the registry's rules check.
     #[cfg_attr(not(test), allow(dead_code))]
     fn input_max(&self) -> usize;
@@ -872,8 +918,8 @@ pub trait Registered: Sync + fmt::Debug {
     fn tests(&self) -> Tests;
     fn title(&self) -> &'static str;
     /// Whether a change's `changed` comes from comparing, its probe's
-    /// reads or the files it names (the journal's), and not from being
-    /// always true. A read has none, so it is false.
+    /// reads or the files it names (the journal's), or from its command's
+    /// answer, and not from being always true. A read has none, so it is false.
     fn compares(&self) -> bool;
     /// The arguments it takes.
     fn fields(&self) -> &'static [Field];
@@ -897,14 +943,6 @@ pub trait Registered: Sync + fmt::Debug {
     fn keeps_file(&self, args: &Value, path: &str, text: Option<&str>) -> Option<bool>;
     /// The examples, as JSON.
     fn example_values(&self) -> (Vec<Value>, Vec<Value>, Option<Undo>);
-
-    /// Whether its route is a `POST`: a change's, and a read's that takes a
-    /// secret or a document or answers a secret, so that the secret is in
-    /// a body and never in an address, a browser's history or a log of
-    /// addresses (ADR 0561). Any other read is a `GET`.
-    fn posts(&self) -> bool {
-        self.changes() || self.secret_answer() || self.fields().iter().any(Field::is_input)
-    }
 }
 
 /// [`Registered`] for the action `A`.
@@ -947,11 +985,23 @@ impl<A: Action> Registered for Entry<A> {
     fn answers(&self) -> &'static [i32] {
         A::ANSWERS
     }
+    fn private(&self) -> bool {
+        A::PRIVATE || A::RUNS == Runs::InSession
+    }
+    fn changed_from_answer(&self) -> bool {
+        A::CHANGED_FROM_ANSWER
+    }
     fn lines(&self) -> bool {
         A::LINES
     }
     fn secret_answer(&self) -> bool {
         A::SECRET_ANSWER
+    }
+    fn posts(&self) -> bool {
+        A::CHANGES || A::SECRET_ANSWER || A::POSTS || A::Args::FIELDS.iter().any(Field::is_input)
+    }
+    fn input_words(&self) -> Option<&'static str> {
+        A::INPUT_WORDS
     }
     fn input_max(&self) -> usize {
         A::INPUT_MAX
@@ -984,10 +1034,11 @@ impl<A: Action> Registered for Entry<A> {
         // An action has a probe, and files, for all its arguments or for
         // none, which its tests keep, so its first example tells.
         A::CHANGES
-            && A::examples()
-                .good
-                .first()
-                .is_some_and(|args| A::probe(args).is_some() || !A::files(args).is_empty())
+            && (A::CHANGED_FROM_ANSWER
+                || A::examples()
+                    .good
+                    .first()
+                    .is_some_and(|args| A::probe(args).is_some() || !A::files(args).is_empty()))
     }
 
     fn prepare(&'static self, args: Value) -> Result<Prepared, Failure> {
@@ -1122,6 +1173,96 @@ registry![
     service::Disable,
     service::Usage,
     service::Timers,
+    container_service::Show,
+    container_service::Flaws,
+    container_service::Check,
+    container_service::Plan,
+    container_service::Add,
+    container_service::Remove,
+    containers::Mine<containers::verbs::List>,
+    containers::Mine<containers::verbs::Stats>,
+    containers::Mine<containers::verbs::Inspect>,
+    containers::Mine<containers::verbs::Env>,
+    containers::Mine<containers::verbs::Processes>,
+    containers::Mine<containers::verbs::Logs>,
+    containers::Mine<containers::verbs::Images>,
+    containers::Mine<containers::verbs::ImageFlaws>,
+    containers::Mine<containers::verbs::Search>,
+    containers::Mine<containers::verbs::Networks>,
+    containers::Mine<containers::verbs::Volumes>,
+    containers::Mine<containers::verbs::Secrets>,
+    containers::Mine<containers::verbs::Checkpoints>,
+    containers::Mine<containers::verbs::Trust>,
+    containers::Mine<containers::verbs::Usage>,
+    containers::Mine<containers::verbs::Start>,
+    containers::Mine<containers::verbs::Stop>,
+    containers::Mine<containers::verbs::Restart>,
+    containers::Mine<containers::verbs::Pause>,
+    containers::Mine<containers::verbs::Resume>,
+    containers::Mine<containers::verbs::Remove>,
+    containers::Mine<containers::verbs::Health>,
+    containers::Mine<containers::verbs::Rename>,
+    containers::Mine<containers::verbs::Connect>,
+    containers::Mine<containers::verbs::Disconnect>,
+    containers::Mine<containers::verbs::Checkpoint>,
+    containers::Mine<containers::verbs::Restore>,
+    containers::Mine<containers::verbs::RestoreFile>,
+    containers::Mine<containers::verbs::ProjectStart>,
+    containers::Mine<containers::verbs::ProjectStop>,
+    containers::Mine<containers::verbs::ProjectRestart>,
+    containers::Mine<containers::verbs::Run>,
+    containers::Mine<containers::verbs::Pull>,
+    containers::Mine<containers::verbs::ImageCheck>,
+    containers::Mine<containers::verbs::ImageRemove>,
+    containers::Mine<containers::verbs::ImagePrune>,
+    containers::Mine<containers::verbs::NetworkCreate>,
+    containers::Mine<containers::verbs::NetworkRemove>,
+    containers::Mine<containers::verbs::VolumeCreate>,
+    containers::Mine<containers::verbs::VolumeRemove>,
+    containers::Mine<containers::verbs::VolumePrune>,
+    containers::Mine<containers::verbs::SecretRemove>,
+    containers::Machine<containers::verbs::List>,
+    containers::Machine<containers::verbs::Stats>,
+    containers::Machine<containers::verbs::Inspect>,
+    containers::Machine<containers::verbs::Env>,
+    containers::Machine<containers::verbs::Processes>,
+    containers::Machine<containers::verbs::Logs>,
+    containers::Machine<containers::verbs::Images>,
+    containers::Machine<containers::verbs::ImageFlaws>,
+    containers::Machine<containers::verbs::Search>,
+    containers::Machine<containers::verbs::Networks>,
+    containers::Machine<containers::verbs::Volumes>,
+    containers::Machine<containers::verbs::Secrets>,
+    containers::Machine<containers::verbs::Checkpoints>,
+    containers::Machine<containers::verbs::Trust>,
+    containers::Machine<containers::verbs::Usage>,
+    containers::Machine<containers::verbs::Start>,
+    containers::Machine<containers::verbs::Stop>,
+    containers::Machine<containers::verbs::Restart>,
+    containers::Machine<containers::verbs::Pause>,
+    containers::Machine<containers::verbs::Resume>,
+    containers::Machine<containers::verbs::Remove>,
+    containers::Machine<containers::verbs::Health>,
+    containers::Machine<containers::verbs::Rename>,
+    containers::Machine<containers::verbs::Connect>,
+    containers::Machine<containers::verbs::Disconnect>,
+    containers::Machine<containers::verbs::Checkpoint>,
+    containers::Machine<containers::verbs::Restore>,
+    containers::Machine<containers::verbs::RestoreFile>,
+    containers::Machine<containers::verbs::ProjectStart>,
+    containers::Machine<containers::verbs::ProjectStop>,
+    containers::Machine<containers::verbs::ProjectRestart>,
+    containers::Machine<containers::verbs::Run>,
+    containers::Machine<containers::verbs::Pull>,
+    containers::Machine<containers::verbs::ImageCheck>,
+    containers::Machine<containers::verbs::ImageRemove>,
+    containers::Machine<containers::verbs::ImagePrune>,
+    containers::Machine<containers::verbs::NetworkCreate>,
+    containers::Machine<containers::verbs::NetworkRemove>,
+    containers::Machine<containers::verbs::VolumeCreate>,
+    containers::Machine<containers::verbs::VolumeRemove>,
+    containers::Machine<containers::verbs::VolumePrune>,
+    containers::Machine<containers::verbs::SecretRemove>,
     certificate::List,
     certificate::Show,
     certificate::Renew,
@@ -1429,7 +1570,8 @@ pub fn offered() -> &'static [&'static dyn Registered] {
 /// The list `GET /api/1/actions` answers and `admin actions` prints: each
 /// action's id, title, area, whether it changes anything, its method and
 /// address, who runs it, whether it is a task, whether its `changed` is
-/// compared from a probe (`compares`), the field naming an account it is
+/// compared, from a probe, its files or its command's answer
+/// (`compares`), the field naming an account it is
 /// never done to by the caller's own (`not_self`, null for none), the
 /// card whose browsers it is refused for when it would cut them off
 /// (`cuts_off`, null for none), whether it restarts the machine

@@ -13,15 +13,24 @@
 //! admind's elevated ones are.
 //! At most 8 run at once for a worker; another waits up to 5 seconds for
 //! one of them to end before it is refused (ADM-105), since a page's reads
-//! come together and those of the page before may still run. Each has 30
-//! seconds, after which it is killed. A program that is in neither folder is ADM-129,
-//! said as authd says it of an elevated one.
+//! come together and those of the page before may still run. A program
+//! that is in neither folder is ADM-129, said as authd says it of an
+//! elevated one.
+//!
+//! Each command leads a process group of its own, and has 30 seconds, after
+//! which its group is sent SIGTERM and then killed: a command that others do
+//! the work of, as `containers` has hull do it, leaves none of them behind.
+//! What ends the worker does not reach those groups, so the worker hangs
+//! them up as it ends ([`Running::hang_up`]).
 
+use std::collections::BTreeSet;
 use std::fs::File;
+use std::io;
 use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -44,6 +53,10 @@ const RUNNING_MAX: usize = 8;
 /// How long a command waits for a place among those before it is refused.
 const PLACE_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a command whose time is up has after SIGTERM, before what is
+/// left of its group is killed.
+const TERM_GRACE: Duration = Duration::from_secs(1);
+
 /// The most words of a command, and bytes of them, as authd allows an
 /// elevated one.
 const WORDS_MAX: usize = 64;
@@ -53,6 +66,58 @@ thread_local! {
     /// The places among the commands this worker runs at once, given in
     /// the order they were asked for. The worker is one thread.
     static PLACES: Arc<Semaphore> = Arc::new(Semaphore::new(RUNNING_MAX));
+}
+
+/// The commands this worker runs.
+pub(super) static RUNNING: Running = Running::new();
+
+/// Commands that run, each by the number of the process group it leads.
+pub(super) struct Running(Mutex<BTreeSet<i32>>);
+
+impl Running {
+    /// No command.
+    const fn new() -> Running {
+        Running(Mutex::new(BTreeSet::new()))
+    }
+
+    fn groups(&self) -> MutexGuard<'_, BTreeSet<i32>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts `command` as the leader of a group of its own.
+    fn start(&self, command: &mut Command) -> io::Result<Child> {
+        // Held while it starts, so that a hang-up misses none.
+        let mut groups = self.groups();
+        let child = command.process_group(0).spawn()?;
+        groups.insert(group_of(&child));
+        Ok(child)
+    }
+
+    /// Notes that the command of `group` has ended.
+    fn ended(&self, group: i32) {
+        self.groups().remove(&group);
+    }
+
+    /// Hangs up every command that runs, and those it started. None starts
+    /// while what this gives is held: a worker that ends holds it to its end.
+    pub(super) fn hang_up(&self) -> MutexGuard<'_, BTreeSet<i32>> {
+        let groups = self.groups();
+        for &group in &*groups {
+            signal_group(group, libc::SIGHUP);
+        }
+        groups
+    }
+}
+
+/// The group that `child`, which [`Running::start`] started, leads.
+fn group_of(child: &Child) -> i32 {
+    i32::try_from(child.id()).expect("a process's number is an i32")
+}
+
+/// Sends `signal` to each process of `group`. One with none left is gone,
+/// as the signal was to make it.
+fn signal_group(group: i32, signal: libc::c_int) {
+    let _ = sysapi::process::kill(-group, signal);
 }
 
 /// A place among the commands that run at once, waited for at most
@@ -82,12 +147,17 @@ pub async fn run(params: Value) -> Result<Value, Fault> {
     let Params { argv, input } = serde_json::from_value(params).map_err(|_| {
         Fault::new(Kind::BadRequest, "run takes argv, a list of words, and input, text")
     })?;
-    run_in(&argv, input.as_ref(), &PROGRAM_FOLDERS).await
+    run_in(&argv, input.as_ref(), &PROGRAM_FOLDERS, RUN_TIME).await
 }
 
 /// Runs `argv`, its program found in `folders`, with `input` on its
-/// standard input.
-async fn run_in(argv: &[String], input: Option<&Secret>, folders: &[&str]) -> Result<Value, Fault> {
+/// standard input, for at most `limit`.
+async fn run_in(
+    argv: &[String],
+    input: Option<&Secret>,
+    folders: &[&str],
+    limit: Duration,
+) -> Result<Value, Fault> {
     check(argv)?;
     if input.is_some_and(|input| input.bytes().len() > INPUT_LIMIT) {
         return Err(Fault::new(
@@ -110,33 +180,35 @@ async fn run_in(argv: &[String], input: Option<&Secret>, folders: &[&str]) -> Re
         }
         None => (Stdio::null(), None),
     };
-    let mut child = Command::new(&program)
-        .args(&argv[1..])
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(internal)?;
+    let mut command = Command::new(&program);
+    command.args(&argv[1..]).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = RUNNING.start(&mut command).map_err(internal)?;
+    let group = group_of(&child);
     let output = child.stdout.take().map(OwnedFd::from).expect("piped");
     let errors = child.stderr.take().map(OwnedFd::from).expect("piped");
     let output = Receiver::from_file(File::from(output)).map_err(internal)?;
     let errors = Receiver::from_file(File::from(errors)).map_err(internal)?;
-    let (output, errors) = match tokio::time::timeout(RUN_TIME, read_both(output, errors)).await {
+    let (output, errors) = match tokio::time::timeout(limit, read_both(output, errors)).await {
         Ok(read) => read.map_err(internal)?,
         Err(_) => {
-            // Killed and waited for, so that no process of it is left.
-            let _ = child.kill();
+            // The group's number stays its own until the command is waited
+            // for, so both signals come before that.
+            signal_group(group, libc::SIGTERM);
+            tokio::time::sleep(TERM_GRACE).await;
+            signal_group(group, libc::SIGKILL);
             let _ = tokio::task::spawn_blocking(move || child.wait()).await;
+            RUNNING.ended(group);
             if let Some(typing) = typing {
                 typing.ended().await;
             }
-            let why = format!("{} did not end in {} seconds", argv[0], RUN_TIME.as_secs());
+            let why = format!("{} did not end in {} seconds", argv[0], limit.as_secs());
             return Err(Fault::new(Kind::Internal, why));
         }
     };
     // Its output has closed, so it has ended or is ending: the wait is
     // short, and off the thread that answers the link.
     let status = tokio::task::spawn_blocking(move || child.wait()).await;
+    RUNNING.ended(group);
     // It has ended: so does the writer of its input, before the answer.
     if let Some(typing) = typing {
         typing.ended().await;
@@ -266,9 +338,9 @@ mod tests {
         let (current, new) =
             (Secret::from("old one".to_string()), Secret::from("n\u{e9}w".to_string()));
         let input = Secret::lines(&[&current, &new]);
-        let ran = runtime.block_on(run_in(&argv, Some(&input), &folders)).unwrap();
+        let ran = runtime.block_on(run_in(&argv, Some(&input), &folders, RUN_TIME)).unwrap();
         assert_eq!(ran["output"], "[old one]\n[n\u{e9}w]\nend\n");
-        let ran = runtime.block_on(run_in(&argv, None, &folders)).unwrap();
+        let ran = runtime.block_on(run_in(&argv, None, &folders, RUN_TIME)).unwrap();
         assert_eq!(ran["output"], "end\n");
         // The call admind makes: its input is text in the JSON.
         let call = json!({ "argv": ["lines"], "input": "one\n" });
@@ -277,7 +349,7 @@ mod tests {
         // One that is more than any action takes is refused before anything
         // runs.
         let long = Secret::from("x".repeat(INPUT_LIMIT + 1));
-        let refused = runtime.block_on(run_in(&argv, Some(&long), &folders)).unwrap_err();
+        let refused = runtime.block_on(run_in(&argv, Some(&long), &folders, RUN_TIME)).unwrap_err();
         assert_eq!(refused.id, Kind::BadRequest.id());
         // What run does not take is refused without quoting it.
         let wrong = runtime.block_on(run(json!({ "argv": ["lines"], "input": 5 }))).unwrap_err();
@@ -315,12 +387,14 @@ echo done
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let folders = [dir.to_str().unwrap()];
         let input = Secret::from("k".repeat(INPUT_LIMIT));
-        let ran = runtime.block_on(run_in(&["large".into()], Some(&input), &folders)).unwrap();
+        let ran =
+            runtime.block_on(run_in(&["large".into()], Some(&input), &folders, RUN_TIME)).unwrap();
         assert_eq!(ran["status"], 0);
         assert_eq!(ran["output"].as_str().unwrap().len(), 1 << 20);
         assert_eq!(ran["errors"].as_str().unwrap().trim(), INPUT_LIMIT.to_string());
         // A command that ends before reading it is no fault: its status says.
-        let ran = runtime.block_on(run_in(&["deaf".into()], Some(&input), &folders)).unwrap();
+        let ran =
+            runtime.block_on(run_in(&["deaf".into()], Some(&input), &folders, RUN_TIME)).unwrap();
         assert_eq!((ran["status"].as_i64(), ran["output"].as_str()), (Some(0), Some("done\n")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -347,14 +421,79 @@ echo done
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let folders = [dir.to_str().unwrap()];
         let argv = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let ran = runtime.block_on(run_in(&argv(&["tool", "a b"]), None, &folders)).unwrap();
+        let ran =
+            runtime.block_on(run_in(&argv(&["tool", "a b"]), None, &folders, RUN_TIME)).unwrap();
         assert_eq!(ran, json!({ "status": 3, "output": "out a b\n", "errors": "err\n" }));
-        let missing = runtime.block_on(run_in(&argv(&["nothing"]), None, &folders)).unwrap_err();
+        let missing =
+            runtime.block_on(run_in(&argv(&["nothing"]), None, &folders, RUN_TIME)).unwrap_err();
         assert_eq!(missing.id, Kind::NoProgram.id());
         assert_eq!(missing.detail, "nothing: command not found");
         // A path is no program's name, and is said the same.
-        let path = runtime.block_on(run_in(&argv(&["/bin/sh"]), None, &folders)).unwrap_err();
+        let path =
+            runtime.block_on(run_in(&argv(&["/bin/sh"]), None, &folders, RUN_TIME)).unwrap_err();
         assert_eq!(path.id, Kind::NoProgram.id());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Whether the process whose number is in the file at `path` runs still.
+    fn runs(path: &Path) -> bool {
+        let number: i32 = std::fs::read_to_string(path).unwrap().trim().parse().unwrap();
+        // One that has ended and that no one has waited for yet has no
+        // command line.
+        std::fs::read(format!("/proc/{number}/cmdline")).is_ok_and(|line| !line.is_empty())
+    }
+
+    #[test]
+    fn a_command_whose_time_is_up_ends_with_all_it_started_even_what_ignores_sigterm() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("admind-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("late");
+        // It has two others work for it, one of which SIGTERM does not end,
+        // and waits.
+        let script = "#!/bin/sh\ncd \"$1\" || exit 1\nsleep 60 & echo $! >one\n\
+                      (trap '' TERM; exec sleep 60) & echo $! >two\n\
+                      trap 'echo ended >ended; exit' TERM\n\
+                      echo ready >ready\nwait\n";
+        std::fs::write(&tool, script).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let place = dir.to_str().unwrap();
+        let argv = ["late".to_string(), place.to_string()];
+        let fault =
+            runtime.block_on(run_in(&argv, None, &[place], Duration::from_secs(1))).unwrap_err();
+        assert_eq!(fault.detail, "late did not end in 1 seconds");
+        assert!(dir.join("ready").exists());
+        // SIGTERM came first, and SIGKILL ended what it did not.
+        assert!(dir.join("ended").exists());
+        for other in ["one", "two"] {
+            for _ in 0..100 {
+                if !runs(&dir.join(other)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!runs(&dir.join(other)), "{other}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_worker_that_ends_hangs_up_the_commands_that_run_and_no_other() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let running = Running::new();
+        let sleep = || {
+            let mut command = Command::new("sleep");
+            command.arg("60");
+            command
+        };
+        let (mut one, mut other) =
+            (running.start(&mut sleep()).unwrap(), running.start(&mut sleep()).unwrap());
+        running.ended(group_of(&other));
+        drop(running.hang_up());
+        assert_eq!(one.wait().unwrap().signal(), Some(libc::SIGHUP));
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 }

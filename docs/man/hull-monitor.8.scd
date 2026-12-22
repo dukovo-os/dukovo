@@ -143,6 +143,15 @@ given and *--leave-stdin-open* was not, but never a terminal's. A client
 that ends what it sends still gets the output until it closes, as Podman
 ends its side at once when it attaches with no input.
 
+An exec session on a terminal goes on when its clients have gone, as
+conmon's does, unless the process in *--exec-process-spec* has the variable
+*HULL\_EXEC\_HANGS\_UP=1* in its environment, as the shells of
+*containers*(1) and *devbox*(1) have. Then, once a client has come and the
+last one has gone, the monitor closes the terminal's master and sends SIGHUP
+to the *hull exec* it started, which has the process and what it started
+hung up (*hull*(1)). A process that has not ended 5 seconds later is killed,
+and its status is 137. A session no client has come to yet is left alone.
+
 The fifo takes lines of three numbers: *1* _height_ _width_ sets the
 terminal's size, and *2* 0 0 reopens the log, which a rotation tool asks
 for. *11*, *12* and *13* drive the health check timer (see HEALTH CHECKS).
@@ -204,7 +213,8 @@ terminal, and the monitor waits for it.
 # DIFFERENCES FROM CONMON
 
 The console socket is a seqpacket socket. A client that cannot take a
-record loses it, where conmon keeps it waiting. *oom* is found by reading
+record loses it, where conmon keeps it waiting. An exec session can be asked
+to end with its last client (*HULL\_EXEC\_HANGS\_UP*). *oom* is found by reading
 *memory.events* every second, not by an inotify watch. *--sdnotify-socket*,
 *--replace-listen-pid* and the seccomp notification options are read and
 do nothing, and *journald* is refused. The monitor runs the health checks

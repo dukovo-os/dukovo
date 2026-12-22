@@ -60,6 +60,7 @@ use radix_vfs::mount::{Location, OpenFlags};
 use radix_vfs::{NodeRef, SliceMut, want};
 
 use super::{kmalloc, with_tree};
+use crate::fs::tty::Tty;
 use crate::fs::{self, FileRef};
 use crate::net::firewall::Program as FileNumbers;
 use crate::sched::{self, Name, wait};
@@ -914,7 +915,8 @@ fn replace_own(
 /// runs the new program, at `path`: it gets `space`, its own process in
 /// SLOT_PROCESS if that slot is empty, a place in the tree as the caller's
 /// child, and a thread at `start`. What a child has of its parent's it has
-/// of the caller's, or of the process it starts beside (`start_beside`).
+/// of the caller's, or of the process it starts beside (`start_beside`); but
+/// it leads its own session if the caller joined it to a terminal.
 #[allow(clippy::too_many_arguments)]
 fn start_created(
     user: &UserRef,
@@ -931,6 +933,7 @@ fn start_created(
         let how = Derivation { rights: Rights::READ.union(Rights::CONTROL), ..Derivation::COPY };
         caps::derive(SlotRef::new(me.cspace(), slot), own, how).map_err(cap_error)?;
     }
+    let leads = process.posix.lock().leads.take();
     let beside = match process.posix.lock().beside {
         0 => me.number(),
         number => number,
@@ -939,6 +942,9 @@ fn start_created(
         super::join(tree, me)?;
         tree.insert_child_beside(process.number(), me.number(), beside, process.clone())
             .map_err(super::tree_error)?;
+        if leads.is_some() {
+            tree.new_session(process.number()).map_err(super::tree_error)?;
+        }
         // Its own number space, which may be below its maker's (ADR 0631).
         tree.set_space(process.number(), process.space_first());
         if let Some(member) = tree.get_mut(process.number()) {
@@ -957,6 +963,9 @@ fn start_created(
         posix.terminal.clone_from(&parent.terminal);
         posix.inherit(&parent);
         process.set_file_size_limit(posix.limits.get(LimitKind::FileSize).current);
+    }
+    if let Some(terminal) = leads {
+        Tty::opened_by(&terminal, process);
     }
     let (class, level) = beside.io_priority();
     process.set_io_priority(class, level);

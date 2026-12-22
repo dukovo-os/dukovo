@@ -146,23 +146,27 @@ export async function startFake({ root = null, token = 'csrf-token-0123456789abc
     while (p.ring.length > 1 && p.offset - p.ring[0].offset > RING) p.ring.shift();
   }
 
-  function addPane(terminal, { admin = false, cols = 80, rows = 24 } = {}) {
+  function addPane(terminal, {
+    admin = false, cols = 80, rows = 24, container = null, devbox = null,
+  } = {}) {
     const id = state.next++;
     state.panes.set(id, {
-      id, terminal: terminal.id, admin, cols, rows, ring: [], offset: 0, modes: '', ended: null, attached: new Set(), line: '', started: Date.now() / 1000,
+      id, terminal: terminal.id, admin, container, devbox, cols, rows, ring: [], offset: 0, modes: '', ended: null, attached: new Set(), line: '', started: Date.now() / 1000,
     });
     terminal.panes.push(id);
     if (fake.shell) write(id, '$ ');
     return id;
   }
 
-  function addTerminal({ name = 'alice@duke-nas', panes = 1, admin = false, layout = 'one', sizes = [] } = {}) {
+  function addTerminal({
+    name = 'alice@duke-nas', panes = 1, admin = false, layout = 'one', sizes = [], container = null, devbox = null,
+  } = {}) {
     const terminal = {
       id: state.next++, name, made: Math.floor(Date.now() / 1000), used: Math.floor(Date.now() / 1000), from: '127.0.0.1',
       keep_days: 7, layout, sizes, panes: [],
     };
     state.terminals.set(terminal.id, terminal);
-    for (let i = 0; i < panes; i++) addPane(terminal, { admin: admin && i === 0 });
+    for (let i = 0; i < panes; i++) addPane(terminal, { admin: admin && i === 0, container, devbox });
     return terminal;
   }
 
@@ -170,7 +174,7 @@ export async function startFake({ root = null, token = 'csrf-token-0123456789abc
     id: terminal.id, name: terminal.name, made: terminal.made, used: terminal.used, from: terminal.from, keep_days: terminal.keep_days,
     layout: terminal.layout, sizes: terminal.sizes,
     panes: terminal.panes.map(pane).filter((p) => p && !p.ended).map((p) => ({
-      id: p.id, admin: p.admin, cols: p.cols, rows: p.rows, busy: p.busy ?? false, started: p.started, attached: p.attached.size,
+      id: p.id, admin: p.admin, container: p.container, devbox: p.devbox, cols: p.cols, rows: p.rows, busy: p.busy ?? false, started: p.started, attached: p.attached.size,
     })),
   });
 
@@ -279,7 +283,9 @@ export async function startFake({ root = null, token = 'csrf-token-0123456789abc
     if (request.method === 'POST' && path === '/api/1/terminals') {
       if (state.terminals.size >= 32) return error(409, 130, 'Too many terminals', 'You have 32 terminals. End one on the Sessions page.');
       if (data.admin && !fake.unlocked) return error(403, 106, 'The console is locked', 'Unlock it for an administrator\'s terminal.');
-      const terminal = addTerminal({ name: data.name ?? (data.admin ? 'root@duke-nas' : 'alice@duke-nas'), admin: data.admin });
+      const terminal = addTerminal({
+        name: data.name ?? (data.admin ? 'root@duke-nas' : 'alice@duke-nas'), admin: data.admin, container: data.container, devbox: data.devbox,
+      });
       pane(terminal.panes[0]).cols = data.cols;
       pane(terminal.panes[0]).rows = data.rows;
       changed(terminal.id);
@@ -291,7 +297,9 @@ export async function startFake({ root = null, token = 'csrf-token-0123456789abc
       if (!terminal) return error(404, 131, 'There is no such terminal', 'It has ended, or it is not yours.');
       if (found[2] === 'panes') {
         if (terminal.panes.length >= 4) return error(409, 130, 'Too many terminals', 'A terminal has 4 panes at most.');
-        const id = addPane(terminal, { admin: data.admin, cols: data.cols, rows: data.rows });
+        const id = addPane(terminal, {
+          admin: data.admin, cols: data.cols, rows: data.rows, container: data.container, devbox: data.devbox,
+        });
         pane(id).cols = data.cols;
         pane(id).rows = data.rows;
         terminal.layout = data.layout ?? (terminal.layout === 'one' ? 'columns' : terminal.layout);

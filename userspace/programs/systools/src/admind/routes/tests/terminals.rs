@@ -62,11 +62,15 @@ fn a_terminal_is_opened_named_laid_out_given_panes_and_ended() {
             (&json!(false), &json!(80), &json!(24))
         );
         assert_eq!(pane["attached"], 0);
+        assert_eq!((&pane["container"], &pane["devbox"]), (&Value::Null, &Value::Null));
         // authd started chase's own shell on the session, for the page's
         // emulator.
         let asked = shells_asked(&world);
         assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].as_array().unwrap()[1..], [json!("own"), json!("xterm-256color")]);
+        assert_eq!(
+            asked[0].as_array().unwrap()[1..],
+            [json!("own"), json!("xterm-256color"), json!("shell"), json!("")]
+        );
         assert_eq!(asked[0][0].as_str().unwrap().len(), 32);
         let terminal_id = id(&terminal, "id");
         let path = |what: &str| format!("/api/1/terminals/{terminal_id}/{what}");
@@ -587,5 +591,88 @@ fn a_socket_that_breaks_the_rules_or_outlives_its_session_is_closed_with_its_cod
         let listed = list(&world, &again).await;
         assert_eq!(listed["terminals"][0]["panes"][0]["id"], pane);
         assert_eq!(listed["terminals"][0]["panes"][0]["attached"], 0);
+    });
+}
+
+#[test]
+fn a_pane_runs_a_shell_in_a_container_or_a_devbox_that_is_named() {
+    run(async {
+        let world = world("terminals-containers");
+        let chase = sign_in(&world, "chase").await;
+        let size = |more: Value| {
+            let mut body = json!({ "cols": 80, "rows": 24 });
+            body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            body
+        };
+        let mine = size(json!({ "container": { "owner": "mine", "name": "web" } }));
+        let machine = size(json!({ "container": { "owner": "machine", "name": "web" } }));
+        let devbox = size(json!({ "devbox": "work" }));
+        // One of the machine's is an administrator's, by every rule of one.
+        let locked = open(&world, &chase, &machine).await;
+        assert_eq!((locked.status, locked.error().as_str()), (403, "ADM-106"));
+        assert!(shells_asked(&world).is_empty());
+
+        let opened = open(&world, &chase, &mine).await;
+        assert_eq!(opened.status, 200, "{}", opened.body);
+        let terminal = opened.json()["terminal"].clone();
+        assert_eq!(terminal["name"], "web");
+        let pane = &terminal["panes"][0];
+        assert_eq!(pane["container"], json!({ "owner": "mine", "name": "web" }));
+        assert_eq!((&pane["admin"], &pane["devbox"]), (&json!(false), &Value::Null));
+
+        // The devbox is a pane beside it, and then the machine's.
+        let panes = format!("/api/1/terminals/{}/panes", id(&terminal, "id"));
+        let added = send(&world, post(&panes, &devbox).by(&chase)).await;
+        assert_eq!(added.status, 200, "{}", added.body);
+        assert_eq!(added.json()["terminal"]["panes"][1]["devbox"], "work");
+        let done = send(
+            &world,
+            post("/api/1/unlock", &json!({ "kind": "password", "password": "right" })).by(&chase),
+        );
+        assert_eq!(done.await.status, 200);
+        let elevated = send(&world, post(&panes, &machine).by(&chase)).await;
+        assert_eq!(elevated.status, 200, "{}", elevated.body);
+        let pane = &elevated.json()["terminal"]["panes"][2];
+        assert_eq!(pane["container"], json!({ "owner": "machine", "name": "web" }));
+        assert_eq!(pane["admin"], true);
+        let asked: Vec<Value> = shells_asked(&world)
+            .iter()
+            .map(|fields| json!(fields.as_array().unwrap()[1..]))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                json!(["own", "xterm-256color", "container", "web"]),
+                json!(["own", "xterm-256color", "devbox", "work"]),
+                json!(["admin", "xterm-256color", "container", "web"]),
+            ]
+        );
+
+        // A name is one of Podman's, and a pane runs one thing.
+        for (body, field) in [
+            (json!({ "container": { "owner": "mine", "name": "-it" } }), "container"),
+            (json!({ "container": { "owner": "mine", "name": "a b" } }), "container"),
+            (json!({ "devbox": "../x" }), "devbox"),
+            (json!({ "devbox": "work", "admin": true }), "admin"),
+            (json!({ "container": { "owner": "mine", "name": "web" }, "admin": true }), "admin"),
+            (
+                json!({ "container": { "owner": "mine", "name": "web" }, "devbox": "work" }),
+                "devbox",
+            ),
+        ] {
+            let refused = open(&world, &chase, &size(body.clone())).await;
+            assert_eq!((refused.status, refused.error().as_str()), (400, "ADM-125"), "{body}");
+            assert_eq!(refused.json()["error"]["field"], field, "{body}");
+        }
+        // Whose containers there are is mine or machine, and no command.
+        for body in [
+            json!({ "container": { "owner": "service", "name": "web" } }),
+            json!({ "container": { "owner": "mine", "name": "web", "command": "id" } }),
+            json!({ "command": "id" }),
+        ] {
+            let refused = open(&world, &chase, &size(body.clone())).await;
+            assert_eq!((refused.status, refused.error().as_str()), (400, "ADM-108"), "{body}");
+        }
+        assert_eq!(shells_asked(&world).len(), 3);
     });
 }

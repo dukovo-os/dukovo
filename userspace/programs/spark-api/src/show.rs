@@ -108,6 +108,8 @@ pub struct Service {
     pub started_by: Option<String>,
     /// Its health check, if its file has one.
     pub health: Option<Health>,
+    /// The container it runs, if its file has a `[container]` (ADR 0646).
+    pub container: Option<Container>,
     /// What is wrong with its file, while it runs its last good copy.
     pub complaint: Option<String>,
     /// The service its `why` names, when it names one: the requirement
@@ -133,6 +135,17 @@ pub struct Service {
     /// What its domain has used and been held to, in the answer to `show
     /// NAME` alone, once Spark has made the domain.
     pub usage: Option<Usage>,
+}
+
+/// The container of a service.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Container {
+    /// Its image, the full reference.
+    pub image: String,
+    /// The ports it publishes on the machine, as `podman run -p` takes
+    /// them: `8080:80`, `127.0.0.1:53:53/udp`.
+    pub ports: Vec<String>,
 }
 
 /// A request a client made of Spark.

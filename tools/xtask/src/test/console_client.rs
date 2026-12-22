@@ -301,10 +301,19 @@ impl Console {
     /// Opens the stream of events for the session of `browser`, which has
     /// signed in. The first event, the unlock, is the stream's start.
     pub fn events(&self, browser: &Browser) -> Result<Events, String> {
+        self.stream(browser, "/api/1/events")
+    }
+
+    /// Opens the server-sent events of `path`, a follow's or the console's
+    /// own, for the session of `browser`. A refusal is in the text too: its
+    /// status line and the console's error.
+    pub fn stream(&self, browser: &Browser, path: &str) -> Result<Events, String> {
         let cookie = browser.cookie.as_ref().ok_or("a stream needs a session's cookie")?;
-        let path = self.pem.with_file_name("events.txt");
-        let file = File::create(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let errors = file.try_clone().map_err(|err| format!("{}: {err}", path.display()))?;
+        let number = STREAMS.fetch_add(1, Ordering::Relaxed);
+        let file_path = self.pem.with_file_name(format!("events-{number}.txt"));
+        let file =
+            File::create(&file_path).map_err(|err| format!("{}: {err}", file_path.display()))?;
+        let errors = file.try_clone().map_err(|err| format!("{}: {err}", file_path.display()))?;
         let child = Command::new("curl")
             .args(["--disable", "--silent", "--show-error", "--http1.1", "--no-buffer"])
             .args(["--max-time", "1800", "--noproxy", "*", "--connect-to"])
@@ -313,13 +322,13 @@ impl Console {
             .arg(&self.pem)
             .arg("--header")
             .arg(format!("Cookie: {SESSION_COOKIE}={cookie}"))
-            .arg(format!("{ORIGIN}/api/1/events"))
+            .arg(format!("{ORIGIN}{path}"))
             .stdin(Stdio::null())
             .stdout(file)
             .stderr(errors)
             .spawn()
             .map_err(|err| format!("the console tests need the host's curl: {err}"))?;
-        Ok(Events { child, path })
+        Ok(Events { child, path: file_path })
     }
 }
 
@@ -400,6 +409,9 @@ pub fn events_named(text: &str, wanted: &str) -> Vec<Value> {
     }
     found
 }
+
+/// The streams opened in this run, to give each a file for what it hears.
+static STREAMS: AtomicUsize = AtomicUsize::new(0);
 
 /// What curl prints of each request, one line: the status, the version of
 /// HTTP and how many connections it opened for the request.

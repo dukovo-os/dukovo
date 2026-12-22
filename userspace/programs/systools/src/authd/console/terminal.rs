@@ -19,6 +19,15 @@
 //!   group, then SIGKILL 5 seconds later to what is left of the group. A
 //!   program moved out of the group (setsid) goes on, as one started with
 //!   elevate does; the audit has its start.
+//! - **A shell in a container** (ADR 1151) takes the place of the login
+//!   shell: `containers shell NAME` or `devbox enter NAME`, run as an SSH
+//!   session runs a command on a terminal, as the person for their own, or
+//!   as root for the machine's. The request names the container alone;
+//!   authd checks the name and writes the command. Every rule above holds
+//!   for it, and it ends as the shell in whose place it is would.
+//!
+//! Both run in the person's own resource domain (ADRs 0630 and 0946), so
+//! that what is started from either shell is counted as theirs.
 //!
 //! authd answers with the shell's first process and does not hold the
 //! request: admind holds the terminal. A refusal that the console shows
@@ -30,6 +39,7 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use accounts::console::Pane;
 use accounts::request::{self, Answer, Mode};
 use accounts::signins::{self, Event, Seat};
 
@@ -37,7 +47,7 @@ use super::{Authd, Files, NO_SESSION, Session, may_sign_in, no, record, short, s
 use super::{signal_command, signin};
 use crate::admin_settings::{Allowed, Settings};
 use crate::authd::{Notices, greet};
-use crate::elevate;
+use crate::{containers, elevate};
 
 /// How often authd looks at the administrators' shells while one runs.
 pub(super) const CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -157,17 +167,61 @@ pub(super) fn languages(language: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Starts root's login shell on `tty` for the administrator `user`, as
-/// `elevate -i` does, with root's account from `files`.
+/// The command `pane` runs, as words, for a pane of root's with `admin`:
+/// None for a login shell.
+///
+/// # Errors
+///
+/// What is wrong with the name, or that root has no devbox.
+fn pane_command(pane: &Pane, admin: bool) -> Result<Option<Vec<String>>, String> {
+    match pane {
+        Pane::Shell => Ok(None),
+        Pane::Container(name) => containers::console::shell(name).map(Some),
+        Pane::Devbox(_) if admin => {
+            Err("a devbox is a person's own, and is opened as that person".into())
+        }
+        Pane::Devbox(name) => containers::console::devbox(name).map(Some),
+    }
+}
+
+/// What `pane` is, for the audit log: nothing for a login shell.
+fn inside(pane: &Pane) -> String {
+    match pane {
+        Pane::Shell => String::new(),
+        Pane::Container(name) => format!(" in the container {}", shown(name)),
+        Pane::Devbox(name) => format!(" in the devbox {}", shown(name)),
+    }
+}
+
+/// What a shell is started with: its terminal, the terminal's type, the
+/// browser's language settings and the command it runs in place of a login
+/// shell, if it runs one.
+struct Opening<'a> {
+    tty: &'a OwnedFd,
+    term: &'a str,
+    language: &'a [String],
+    command: Option<&'a [String]>,
+}
+
+/// Starts root's login shell for the administrator `user`, as `elevate
+/// -i` does, or the command `opening` has, as `elevate COMMAND` does, with
+/// root's account from `files`, in the resource domain in slot `domain`, the
+/// administrator's own.
 fn start_admin_shell(
     user: &accounts::User,
     files: &Files,
-    tty: &OwnedFd,
-    term: &str,
-    language: &[String],
+    opening: &Opening,
+    domain: Option<u32>,
 ) -> Result<u64, String> {
+    let Opening { tty, term, language, command } = *opening;
     let root = elevate::root_account(files.users.entries().cloned());
-    let plan = elevate::plan(Mode::Login, &[], b"/", &root)?;
+    let plan = match command {
+        None => elevate::plan(Mode::Login, &[], b"/", &root)?,
+        Some(words) => {
+            let words: Vec<Vec<u8>> = words.iter().map(|word| word.as_bytes().to_vec()).collect();
+            elevate::plan(Mode::Command, &words, b"/", &root)?
+        }
+    };
     let mut env = elevate::environment(&root, user, term, language, &plan.shown);
     env.extend(signin::WEB_TERMINAL_SETTINGS.map(String::from));
     let copies = [tty.try_clone(), tty.try_clone(), tty.try_clone()];
@@ -175,14 +229,13 @@ fn start_admin_shell(
         .into_iter()
         .collect::<std::io::Result<_>>()
         .map_err(|err| format!("cannot give the shell its terminal: {err}"))?;
-    elevate::start(&fds, &plan, &env, None, 0)
+    elevate::start(&fds, &plan, &env, domain, 0)
 }
 
 impl Authd {
-    /// `console-terminal`: starts the shell of a pane of the console's
-    /// terminal on the terminal client `i` sent, for console session
-    /// `session`: the person's own, or root's with `admin`. See the
-    /// module's comment.
+    /// `console-terminal`: starts `pane` on the terminal client `i` sent,
+    /// for console session `session`: as the person, or as root with
+    /// `admin`. See the module's comment.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn console_terminal(
         &mut self,
@@ -191,6 +244,7 @@ impl Authd {
         session: &str,
         admin: bool,
         term: &str,
+        pane: &Pane,
         language: &[String],
         now: Instant,
     ) -> (Answer, Instant) {
@@ -237,12 +291,18 @@ impl Authd {
         if !known_terminal(Path::new(TERMINFO), term) {
             return no(format!("{} is not a terminal type this machine knows", shown(term)), now);
         }
+        let command = match pane_command(pane, admin) {
+            Ok(command) => command,
+            Err(why) => return no(why, now),
+        };
         let language = languages(language);
         let tty_name = signin::terminal_name(&tty);
+        let opening = Opening { tty: &tty, term, language: &language, command: command.as_deref() };
+        let domain = self.people.of(&user);
         let started = if admin {
-            start_admin_shell(&user, files, &tty, term, &language)
+            start_admin_shell(&user, files, &opening, domain)
         } else {
-            self.start_own_shell(&user, files, &tty, term, &language)
+            self.start_own_shell(&user, files, &opening, domain)
         };
         let process = match started {
             Ok(process) => process as i32,
@@ -251,14 +311,16 @@ impl Authd {
         let shown_from = shown(&from);
         if admin {
             audit!(
-                "console administrator shell started for {name} from {shown_from} on {tty_name}, \
-                 in the web console session {}: process {process}",
+                "console administrator shell started for {name} from {shown_from} on \
+                 {tty_name}{}, in the web console session {}: process {process}",
+                inside(pane),
                 short(session)
             );
         } else {
             audit!(
-                "console terminal started for {name} from {shown_from} on {tty_name}: session \
-                 process {process}"
+                "console terminal started for {name} from {shown_from} on {tty_name}{}: session \
+                 process {process}",
+                inside(pane)
             );
             let seat = Seat {
                 name: name.clone(),
@@ -293,30 +355,40 @@ impl Authd {
         (Answer::Done(process.to_string()), now)
     }
 
-    /// Starts `user`'s own login shell on `tty`, as an SSH session's on a
-    /// terminal, after showing them their last sign-in and their notices.
+    /// Starts `user`'s own login shell, as an SSH session's on a terminal,
+    /// after showing them their last sign-in and their notices, or the
+    /// command `opening` has, as an SSH session's command on a terminal is
+    /// run, with neither shown.
     fn start_own_shell(
         &mut self,
         user: &accounts::User,
         files: &Files,
-        tty: &OwnedFd,
-        term: &str,
-        language: &[String],
+        opening: &Opening,
+        domain: Option<u32>,
     ) -> Result<u64, String> {
+        let Opening { tty, term, language, command } = *opening;
         let names = self.names.ok_or(
             "authd holds no names capability to start shells with: its service file needs \
              `names = true`",
         )?;
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
+        let env = signin::web_terminal_environment(user, term, language);
+        // Each word is one of the command's own or a name of letters,
+        // digits, `_`, `.` and `-` ([`pane_command`]), which a shell reads
+        // as it is.
+        let line = command.map(|words| words.join(" "));
+        let first = signin::First {
+            command: line.as_ref().map(String::as_bytes),
+            change_password: files.lifecycle.must_change(user.uid),
+        };
+        if command.is_some() {
+            return signin::start_web_terminal(names, user, &groups, tty, env, domain, first);
+        }
         let notices = Notices::read();
         let theirs = notices.of(&user.name);
         greet(tty, user, &theirs);
-        let env = signin::web_terminal_environment(user, term, language);
-        let domain = self.people.of(user);
-        let change_password = files.lifecycle.must_change(user.uid);
-        let process =
-            signin::start_web_terminal(names, user, &groups, tty, env, domain, change_password)?;
+        let process = signin::start_web_terminal(names, user, &groups, tty, env, domain, first)?;
         if !theirs.is_empty()
             && let Err(why) = notices.without(&user.name).write()
         {
@@ -382,6 +454,27 @@ mod tests {
             allowed: Allowed::Everyone,
             sessions_per_account: 32,
             running: 0,
+        }
+    }
+
+    #[test]
+    fn a_pane_runs_a_login_shell_or_a_shell_in_the_container_it_names() {
+        let words = |pane: Pane, admin| {
+            pane_command(&pane, admin).map(|words| words.map(|words| words.join(" ")))
+        };
+        assert_eq!(words(Pane::Shell, false), Ok(None));
+        assert_eq!(words(Pane::Shell, true), Ok(None));
+        for admin in [false, true] {
+            assert_eq!(
+                words(Pane::Container("web".into()), admin),
+                Ok(Some("containers shell web".into()))
+            );
+        }
+        assert_eq!(words(Pane::Devbox("dev".into()), false), Ok(Some("devbox enter dev".into())));
+        assert!(words(Pane::Devbox("dev".into()), true).is_err());
+        for name in ["", "-it", "web; id", "$(id)", "web\nid", "a b"] {
+            assert!(words(Pane::Container(name.into()), false).is_err(), "{name:?}");
+            assert!(words(Pane::Devbox(name.into()), false).is_err(), "{name:?}");
         }
     }
 

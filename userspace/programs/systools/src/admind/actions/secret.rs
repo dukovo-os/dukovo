@@ -62,6 +62,21 @@ impl Secret {
         Secret(bytes)
     }
 
+    /// The pairs that `rows` are, each a name and its value, both ended by
+    /// a NUL: what a command that reads several secrets by their names is
+    /// given.
+    pub fn pairs<'a>(rows: impl Iterator<Item = (&'a str, &'a Secret)> + Clone) -> Secret {
+        let room = rows.clone().map(|(name, value)| name.len() + value.0.len() + 2).sum();
+        let mut bytes = Vec::with_capacity(room);
+        for (name, value) in rows {
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(&value.0);
+            bytes.push(0);
+        }
+        Secret(bytes)
+    }
+
     /// Its bytes, for the pipe its command reads.
     pub fn bytes(&self) -> &[u8] {
         &self.0
@@ -170,6 +185,14 @@ mod tests {
         assert_eq!(format!("{:?}", Secret::lines(&[&current])), SHOWN);
         let copy = new.copied();
         assert_eq!((copy.bytes(), format!("{copy:?}").as_str()), (new.bytes(), SHOWN));
+    }
+
+    #[test]
+    fn secrets_as_pairs_are_each_name_and_value_ended_by_a_nul() {
+        let (key, pem) = (Secret::from("k y".to_string()), Secret::from("a\nb\n".to_string()));
+        let rows = [("KEY", &key), ("PEM", &pem)];
+        assert_eq!(Secret::pairs(rows.into_iter()).bytes(), b"KEY\0k y\0PEM\0a\nb\n\0");
+        assert_eq!(Secret::pairs([].into_iter()).bytes(), b"");
     }
 
     #[test]

@@ -82,7 +82,7 @@ fn a_scope_is_an_area_this_console_has_alone_or_to_read_or_every_area() {
     // An area there is not would reach nothing, and say nothing of it.
     let none = of(&["services", "service:read"]).expect_err("no such area");
     assert!(none.message.starts_with("service:read is not a scope: there is no area service."));
-    assert!(none.message.contains("The areas are services, logs, "), "{}", none.message);
+    assert!(none.message.contains("The areas are services, containers, "), "{}", none.message);
     // Every area the console's clients are told of can be given.
     for (area, _) in AREAS {
         assert!(of(&[area, &format!("{area}:read")]).is_ok(), "{area}");

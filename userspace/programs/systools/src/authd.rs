@@ -107,10 +107,45 @@ use self::managed::Managed;
 /// How long a connection has to send its request.
 const REQUEST_TIME: Duration = Duration::from_secs(10);
 
-/// The most connections at a time, and from one process: a program that
-/// runs as root, as admind does, may hold half of them.
-const CLIENTS_MAX: usize = 64;
+/// The most connections at a time.
+const CLIENTS_MAX: usize = 160;
+
+/// The most requests at once from one process, and from one that runs as
+/// root, as admind does, which asks for many people.
 const CLIENTS_PER_PROCESS: usize = 4;
+const CLIENTS_PER_ROOT_PROCESS: usize = 32;
+
+/// The most SSH sessions at once.
+const SSH_SESSIONS_MAX: usize = 32;
+
+/// The consoles consoled opens at most, whose sign-ins each hold a
+/// connection.
+const CONSOLES_MAX: usize = 12;
+
+/// The connections that stay open to be told things: consoled's and
+/// sessiond's `prompts`, and sessiond's `screen-events`.
+const TOLD_MAX: usize = 3;
+
+/// The connections that wait for the end of what they started, or to be
+/// told something, when each kind has as many as it may: 119. The web
+/// console's terminals and follows hold none, and a question asked of a
+/// person is one of its program's requests at once. An elevate at a
+/// terminal and a help session hold one too, and have no bound of their own.
+const HELD_MAX: usize = request::CONSOLE_ELEVATED_MAX
+    + request::CONSOLE_RUNS_MAX
+    + SSH_SESSIONS_MAX
+    + request::JOBS_MAX
+    + CONSOLES_MAX
+    + TOLD_MAX;
+
+// What is held leaves places for 32 requests at least, so that no one keeps
+// the others from signing in by what they run.
+const _: () = assert!(CLIENTS_MAX >= HELD_MAX + 32);
+
+// A connection has at most itself and the descriptors a request comes with
+// open here, of the 1,024 that a service may have: 224 are left for the
+// rest.
+const _: () = assert!(CLIENTS_MAX * (1 + signin::DESCRIPTORS_MAX) <= 1024 - 224);
 
 /// What a wrong password costs the next try, after the first
 /// [`FREE_TRIES`]: twice as long each time, up to [`LONGEST_WAIT`].
@@ -417,8 +452,9 @@ struct Session {
     /// Whether its sign-in is in the records, for last(1): all but an
     /// SSH command's without a terminal, as on Linux.
     recorded: bool,
-    /// For a person's job that authd runs for timerd (ADR 0478), what
-    /// the log calls it: `crontab alice`, `at 12`.
+    /// For what authd runs as a person that is no sign-in, what the log
+    /// calls it: a job, for timerd (ADR 0478), as `crontab alice` or `at
+    /// 12`; or a command of the web console's (ADR 1150), by its words.
     job: Option<String>,
 }
 
@@ -762,9 +798,7 @@ impl Authd {
                 .iter()
                 .filter(|c| c.peer.process == peer.process && c.is_one_at_once())
                 .count();
-            // admind, one process, holds a connection for each elevated
-            // command of the web console's that runs (ADR 0514).
-            let most = if peer.is_root() { CLIENTS_MAX / 2 } else { CLIENTS_PER_PROCESS };
+            let most = if peer.is_root() { CLIENTS_PER_ROOT_PROCESS } else { CLIENTS_PER_PROCESS };
             let mut client = Client::new(stream, peer, now);
             if held >= most {
                 let why = format!("more than {most} requests at once from one program");
@@ -1697,10 +1731,10 @@ impl Authd {
         while (&self.children).read(&mut drained).is_ok_and(|n| n > 0) {}
         while let Some((process, ended)) = sysapi::process::reap_or_stopped() {
             let status = ended.into_raw();
-            // An elevated command stopped, as Ctrl+Z stops it: elevate
-            // stops too, and asks for it to go on when it does.
+            // A command stopped, as Ctrl+Z stops it: the elevate that waits
+            // for it stops too, and asks for it to go on when it does.
             if let Some(stopped) = ended.stopped_signal() {
-                if self.sessions.get(&process).is_some_and(|s| s.elevated) {
+                if self.sessions.get(&process).is_some_and(Session::is_held_command) {
                     let line = request::stopped(stopped);
                     for client in self.clients.iter_mut().filter(|c| c.session == Some(process)) {
                         client.tell(line.as_bytes(), now);
@@ -1718,13 +1752,14 @@ impl Authd {
             self.console.shell_ended(process);
             self.console.follow_ended(process);
             if let Some(session) = self.sessions.remove(&process) {
-                if session.terminal == console::TERMINAL && !session.elevated {
+                if session.is_console_worker() {
                     self.console.worker_ended(process);
                 }
                 if let Some(label) = &session.job {
                     audit!(
-                        "{}'s job {}, process {process}, ended with status {status:#x}",
+                        "{}'s {} {}, process {process}, ended with status {status:#x}",
                         session.name,
+                        if session.is_timer_job() { "job" } else { "command" },
                         shown(label)
                     );
                 } else if session.elevated {
@@ -1935,8 +1970,9 @@ impl Authd {
         (Answer::Done(process.to_string()), now)
     }
 
-    /// Keeps client `i`'s connection while elevated command `process`
-    /// runs, passing on the signals its pipe, `relay`, asks for.
+    /// Keeps client `i`'s connection while the command `process` runs
+    /// ([`Session::is_held_command`]), passing on the signals its pipe,
+    /// `relay`, asks for.
     fn hold(&mut self, i: usize, process: i32, relay: Option<OwnedFd>) {
         let client = &mut self.clients[i];
         client.session = Some(process);
@@ -2021,12 +2057,12 @@ impl Authd {
         }
     }
 
-    /// Hangs up the elevated commands whose elevate went away before they
-    /// ended, as a closed terminal would.
+    /// Hangs up the commands whose asker, elevate or admind, went away
+    /// before they ended, as a closed terminal would.
     fn hang_up_orphans(&self) {
         for client in self.clients.iter().filter(|c| c.done) {
             if let Some(process) = client.session
-                && self.sessions.get(&process).is_some_and(|s| s.elevated)
+                && self.sessions.get(&process).is_some_and(Session::is_held_command)
             {
                 signal_command(process, libc::SIGHUP);
             }
@@ -3490,10 +3526,6 @@ fn ssh_password_person<'a>(files: &'a Files, name: &str) -> Result<&'a User, Str
     Ok(user)
 }
 
-/// The most SSH sessions at once, so that they leave authd room for the
-/// consoles' sign-ins and elevate.
-const SSH_SESSIONS_MAX: usize = CLIENTS_MAX / 2;
-
 /// The terminal an SSH session without one is recorded on.
 const SSH_TERMINAL: &str = "ssh";
 
@@ -3866,9 +3898,8 @@ fn administrator(files: &Files, peer: Peer) -> Result<&User, String> {
     Ok(user)
 }
 
-/// Sends `signal` to the elevated command `process` and those it
-/// started, its process group, as a terminal does; to it alone if it
-/// left its group.
+/// Sends `signal` to the command `process` and those it started, its
+/// process group, as a terminal does; to it alone if it left its group.
 fn signal_command(process: i32, signal: libc::c_int) {
     if sysapi::process::kill(-process, signal).is_err() {
         let _ = sysapi::process::kill(process, signal);
@@ -4232,7 +4263,7 @@ impl Authd {
                     read | if due { libc::POLLOUT } else { 0 },
                 ));
             }
-            // Then the pipes of the elevated commands' elevates.
+            // Then the pipes of those who asked for the commands that run.
             let relays: Vec<usize> =
                 (0..self.clients.len()).filter(|&i| self.clients[i].relay.is_some()).collect();
             for &i in &relays {

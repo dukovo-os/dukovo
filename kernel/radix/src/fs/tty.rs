@@ -55,6 +55,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering
 
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
+use radix_abi::process::ProcessState;
 use radix_abi::signal::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH};
 use radix_abi::terminal::{self as abi, TOSTOP, WindowSize};
 use radix_hal::UserMode;
@@ -364,6 +365,48 @@ impl Tty {
         }
         let (_, group, mine) = posix::ids_of(process).ok()?;
         (mine == session).then(|| (self.foreground.load(Ordering::Acquire) == group, group))
+    }
+
+    /// Its foreground process group, by its machine number, as `process` asks
+    /// for it: on the terminal side only of its controlling terminal
+    /// (not_terminal otherwise), on the `master` side of any.
+    pub fn foreground_for(&self, master: bool, process: &ProcessRef) -> Result<u64, Status> {
+        self.told_to(master, process)?;
+        Ok(self.foreground())
+    }
+
+    /// The session it controls, by its machine number, as
+    /// [`Tty::foreground_for`] gives the group.
+    pub fn session_for(&self, master: bool, process: &ProcessRef) -> Result<u64, Status> {
+        self.told_to(master, process)?;
+        Ok(self.session())
+    }
+
+    /// Whether `process` may be told what it controls.
+    fn told_to(&self, master: bool, process: &ProcessRef) -> Result<(), Status> {
+        if master || self.relation(process).is_some() {
+            return Ok(());
+        }
+        Err(Kernel::NotTerminal.status(0))
+    }
+
+    /// Puts the process group whose machine number `group` gives, one of the
+    /// session, in the foreground, for `user`'s thread, whose controlling
+    /// terminal it must be (not_terminal otherwise). `group` is asked after
+    /// job control has let the thread change the terminal, as on Linux.
+    pub fn set_foreground<E: From<Status>>(
+        &self,
+        user: &UserThread,
+        group: impl FnOnce() -> Result<u64, E>,
+    ) -> Result<(), E> {
+        self.told_to(false, &user.process)?;
+        self.job_control(user, SIGTTOU)?;
+        let group = group()?;
+        if !posix::group_in_session(group, self.session()) {
+            return Err(Kernel::NotPermitted.status(0).into());
+        }
+        self.foreground.store(group, Ordering::Release);
+        Ok(())
     }
 
     /// Job control: `user`'s thread may read (`signal` SIGTTIN) or write
@@ -733,22 +776,10 @@ impl Tty {
             }
             abi::SET_CONTROLLING => Tty::make_controlling(this, process).map(|()| 0),
             abi::GET_FOREGROUND => {
-                if this.relation(process).is_none() && !master {
-                    return Err(Kernel::NotTerminal.status(0));
-                }
-                put(&(this.foreground.load(Ordering::Acquire) as u32).to_le_bytes())
+                put(&(this.foreground_for(master, process)? as u32).to_le_bytes())
             }
             abi::SET_FOREGROUND => {
-                let group = u64::from(word_in()?);
-                let Some((_, _)) = this.relation(process) else {
-                    return Err(Kernel::NotTerminal.status(0));
-                };
-                this.job_control(user, SIGTTOU)?;
-                if !posix::group_in_session(group, this.session()) {
-                    return Err(Kernel::NotPermitted.status(0));
-                }
-                this.foreground.store(group, Ordering::Release);
-                Ok(0)
+                this.set_foreground(user, || word_in().map(u64::from)).map(|()| 0)
             }
             abi::GET_WINDOW_SIZE => {
                 let window = this.state.lock().window;
@@ -791,12 +822,7 @@ impl Tty {
                 }
                 Ok(0)
             }
-            abi::GET_SESSION => {
-                if this.relation(process).is_none() && !master {
-                    return Err(Kernel::NotTerminal.status(0));
-                }
-                put(&(this.session() as u32).to_le_bytes())
-            }
+            abi::GET_SESSION => put(&(this.session_for(master, process)? as u32).to_le_bytes()),
             // Both sides tell, the terminal's for `ttyname`.
             // A serial line is no pseudo-terminal.
             abi::GET_PTY_NUMBER if this.line.is_none() => put(&this.number().to_le_bytes()),
@@ -1210,19 +1236,21 @@ impl Tty {
             && !self.restored.load(Ordering::Acquire)
     }
 
+    /// Whether a restore has given it a checkpoint's state.
+    pub fn is_restored(&self) -> bool {
+        self.restored.load(Ordering::Acquire)
+    }
+
     /// Gives it, new, what a checkpoint kept of a terminal: its settings,
     /// window, lock, input and output and line state, and the session it
     /// controls, whose processes have it as theirs again. Both sides'
-    /// records carry it, and only the master's restore gives it, on a
-    /// terminal still [`Tty::untouched`] (busy otherwise): the terminal
-    /// side's restore, on a terminal whose master's restore gave it its
-    /// state already, changes nothing (invalid_argument before that). A
-    /// terminal side is opened by anyone its folder lets in, and its
-    /// restore must not type into a terminal another program reads.
+    /// records carry it, and only the master's restore gives all of it, on a
+    /// terminal still [`Tty::untouched`] (busy otherwise). A terminal side is
+    /// opened by anyone its folder lets in, and its restore must not type
+    /// into a terminal another program reads ([`Tty::restore_console`]).
     /// invalid_argument if the queues do not fit what the state says.
     pub fn restore(
         this: &TtyRef,
-        master: bool,
         saved: &Saved,
         input: &[u8],
         output: &[u8],
@@ -1230,9 +1258,6 @@ impl Tty {
         let invalid = Kernel::InvalidArgument.status(0);
         if this.line.is_some() || output.len() > OUTPUT {
             return Err(invalid);
-        }
-        if !master {
-            return if this.restored.load(Ordering::Acquire) { Ok(()) } else { Err(invalid) };
         }
         let members =
             if saved.session != 0 { Some(posix::session_members(saved.session)?) } else { None };
@@ -1258,6 +1283,50 @@ impl Tty {
             for member in &members {
                 member.posix.lock().terminal = Some(this.clone());
             }
+        }
+        this.changed();
+        Ok(())
+    }
+
+    /// Gives a terminal whose master is no part of the checkpoint, as the
+    /// new console of a restored container, what one who may read its
+    /// terminal side may do to it anyway: the settings and window that
+    /// `saved` has, and the control of its session, whose leader has no
+    /// other terminal, by the rule for a leader that opens one
+    /// (not_permitted when another session has it), with its foreground
+    /// process group. What was typed or written and not read stays behind.
+    /// invalid_argument if the session has no leader, and for a serial
+    /// line. Once in its life: a second changes nothing.
+    pub fn restore_console(this: &TtyRef, saved: &Saved) -> Result<(), Status> {
+        if this.is_restored() {
+            return Ok(());
+        }
+        if this.line.is_some() {
+            return Err(Kernel::InvalidArgument.status(0));
+        }
+        if saved.session != 0 {
+            let members = posix::session_members(saved.session)?;
+            let leader = members.iter().find(|member| member.number() == saved.session);
+            let leader = leader.ok_or(Kernel::InvalidArgument.status(0))?;
+            Self::make_controlling(this, leader)?;
+            // One that ended meanwhile no longer looks for its terminal.
+            if leader.state().0 == ProcessState::Exited {
+                this.leader_exited(saved.session);
+                return Err(Kernel::InvalidArgument.status(0));
+            }
+            if posix::group_in_session(saved.foreground, saved.session) {
+                this.foreground.store(saved.foreground, Ordering::Release);
+            }
+            for member in &members {
+                member.posix.lock().terminal = Some(this.clone());
+            }
+        }
+        {
+            let mut state = this.state.lock();
+            state.ldisc.set(Settings::from_bytes(&saved.termios));
+            state.window = saved.window;
+            this.mirror(&state);
+            this.restored.store(true, Ordering::Release);
         }
         this.changed();
         Ok(())

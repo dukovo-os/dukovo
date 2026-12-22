@@ -513,6 +513,12 @@ pub struct OpenFile {
     /// which of process 1's standard descriptors it was, which a restore
     /// gives the new runtime's of that number.
     pub stdio: Option<u32>,
+    /// For a terminal whose other end is outside the container and which is
+    /// none of process 1's standard descriptors: that the terminal is
+    /// theirs, the container's console, as a shell opens it again through
+    /// `/dev/tty`. A restore opens the new console again for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub console: bool,
     /// For a Unix socket bound to a name: what the name showed, if a
     /// socket's name was still there.
     pub name_access: Option<NameAccess>,
@@ -1082,6 +1088,9 @@ fn check_files(files: &Files, pids: &BTreeSet<u32>, data_len: u64) -> Result<(),
         }
         if file.stdio.is_some_and(|n| n > 2) {
             return Err(format!("the file {token:#x} is no standard descriptor"));
+        }
+        if file.console && (file.stdio.is_some() || record.kind != FileKind::Terminal) {
+            return Err(format!("the file {token:#x} is no other opening of the console"));
         }
         if let Some(pid) = file.opener.filter(|pid| !pids.contains(pid)) {
             return Err(format!(

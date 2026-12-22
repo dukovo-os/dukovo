@@ -6,8 +6,11 @@
 //! container, checked field by field before Podman sees any of it, and the
 //! words of Podman's `create` it becomes.
 //!
-//! Every folder goes through [`rules::allowed_source`] and every name
-//! through [`rules::check_name`]; nothing in a spec reaches Podman as an
+//! What a spec says by itself is checked by [`check_alone`], which the web
+//! console asks too before it starts anything, and what depends on who
+//! gives it and on the machine by [`check`]. Every folder goes through
+//! [`rules::allowed_source`] and every name through
+//! [`rules::check_name`]; nothing in a spec reaches Podman as an
 //! option of its own, as each value is the argument of the option before
 //! it or joined to it with `=`.
 
@@ -230,18 +233,77 @@ fn check_target(target: &str) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Checks `spec` for `caller`, as `run` takes it (ADR 1156): a full image
-/// reference or ID, names, at most [`PORTS_MAX`] ports (1 to 65535; below
-/// [`FIRST_FREE_PORT`] on the host for root alone; no host port twice for
-/// one protocol), at most [`FOLDERS_MAX`] folders, each a source the
-/// folder rule takes or a volume's name, at most [`ENVIRONMENT_MAX`]
-/// environment names with secrets, each once, and limits in range.
+/// What `folder` gives, by its row alone: a source that is a clean full
+/// path, or a volume's name, at a clean target.
+fn given(folder: &Folder) -> Result<Given, Fail> {
+    check_target(&folder.target)?;
+    match (&folder.source, &folder.volume) {
+        (Some(source), None) => {
+            let clean = rules::clean_source(source)?;
+            if clean.contains([':', ',']) {
+                return Err(wrong(&format!("folder source {source:?}"), "has a : or a ,"));
+            }
+            Ok(Given::Source(clean))
+        }
+        (None, Some(volume)) => {
+            rules::check_name("volume", volume)?;
+            Ok(Given::Volume(volume.clone()))
+        }
+        _ => Err(wrong("folders", "need a source or a volume in each row, not both")),
+    }
+}
+
+/// The network `spec` names.
+fn network(spec: &Spec) -> Result<Network, Fail> {
+    Ok(match spec.network.as_deref() {
+        None | Some("default") => Network::Default,
+        Some("none") => Network::None,
+        Some("host") => Network::Host,
+        Some(name) => {
+            rules::check_name("network", name)?;
+            Network::Named(name.to_string())
+        }
+    })
+}
+
+/// Checks `spec` for `caller`, as `run` takes it (ADR 1156): what it says
+/// by itself ([`check_alone`]), a port below [`FIRST_FREE_PORT`] on the
+/// host for root alone, and each folder one that the caller may give.
 ///
 /// # Errors
 ///
-/// A usage failure, CTR-104 for the image, CTR-107 for a port only root may
-/// publish, or CTR-110 for a folder.
+/// As [`check_alone`], CTR-107 for a port only root may publish, or CTR-110
+/// for a folder.
 pub fn check(spec: Spec, caller: &Caller) -> Result<Checked, Fail> {
+    check_alone(&spec)?;
+    let low = spec.ports.iter().find(|port| port.host < FIRST_FREE_PORT);
+    if let Some(port) = low.filter(|_| !caller.is_root()) {
+        return Err(fail(format!(
+            "port {} on the machine is below {FIRST_FREE_PORT}, which only the administrator may publish (CTR-107)",
+            port.host
+        )));
+    }
+    let allowed = |folder| match given(folder)? {
+        Given::Source(source) => rules::allowed_source(caller, &source).map(Given::Source),
+        volume @ Given::Volume(_) => Ok(volume),
+    };
+    let given = spec.folders.iter().map(allowed).collect::<Result<_, Fail>>()?;
+    let network = network(&spec)?;
+    Ok(Checked { spec, network, given })
+}
+
+/// Checks what `spec` says by itself, whoever gives it and on whatever
+/// machine: a full image reference or ID, names, at most [`PORTS_MAX`]
+/// ports (1 to 65535; no host port twice for one protocol), at most
+/// [`FOLDERS_MAX`] folders, each a full path or a volume's name at a full
+/// path, at most [`ENVIRONMENT_MAX`] environment names with secrets, each
+/// once, and limits in range.
+///
+/// # Errors
+///
+/// A usage failure, CTR-104 for the image, or CTR-110 for a folder that is
+/// no full path.
+pub fn check_alone(spec: &Spec) -> Result<(), Fail> {
     rules::check_image(&spec.image, true)?;
     if let Some(name) = &spec.name {
         rules::check_name("container", name)?;
@@ -253,12 +315,6 @@ pub fn check(spec: Spec, caller: &Caller) -> Result<Checked, Fail> {
     for (n, port) in spec.ports.iter().enumerate() {
         if port.host == 0 || port.container == 0 {
             return Err(wrong("ports", "has a port 0: give 1 to 65535"));
-        }
-        if port.host < FIRST_FREE_PORT && !caller.is_root() {
-            return Err(fail(format!(
-                "port {} on the machine is below {FIRST_FREE_PORT}, which only the administrator may publish (CTR-107)",
-                port.host
-            )));
         }
         let twice = spec.ports[..n]
             .iter()
@@ -273,23 +329,8 @@ pub fn check(spec: Spec, caller: &Caller) -> Result<Checked, Fail> {
     if spec.folders.len() > FOLDERS_MAX {
         return Err(wrong("folders", &format!("has more than {FOLDERS_MAX} rows")));
     }
-    let mut given = Vec::with_capacity(spec.folders.len());
     for folder in &spec.folders {
-        check_target(&folder.target)?;
-        given.push(match (&folder.source, &folder.volume) {
-            (Some(source), None) => {
-                let clean = rules::allowed_source(caller, source)?;
-                if clean.contains([':', ',']) {
-                    return Err(wrong(&format!("folder source {source:?}"), "has a : or a ,"));
-                }
-                Given::Source(clean)
-            }
-            (None, Some(volume)) => {
-                rules::check_name("volume", volume)?;
-                Given::Volume(volume.clone())
-            }
-            _ => return Err(wrong("folders", "need a source or a volume in each row, not both")),
-        });
+        given(folder)?;
     }
     let names = spec.environment.iter().map(|variable| &variable.name).chain(&spec.secret_names);
     let names: Vec<&String> = names.collect();
@@ -315,15 +356,7 @@ pub fn check(spec: Spec, caller: &Caller) -> Result<Checked, Fail> {
             ));
         }
     }
-    let network = match spec.network.as_deref() {
-        None | Some("default") => Network::Default,
-        Some("none") => Network::None,
-        Some("host") => Network::Host,
-        Some(name) => {
-            rules::check_name("network", name)?;
-            Network::Named(name.to_string())
-        }
-    };
+    network(spec)?;
     if let Some(cpus) = spec.cpus
         && !(cpus > 0.0 && cpus <= CPUS_MAX)
     {
@@ -341,7 +374,7 @@ pub fn check(spec: Spec, caller: &Caller) -> Result<Checked, Fail> {
             return Err(wrong("health every", &format!("is not 1 to {HEALTH_EVERY_MAX} seconds")));
         }
     }
-    Ok(Checked { spec, network, given })
+    Ok(())
 }
 
 impl Checked {
@@ -463,6 +496,8 @@ mod tests {
                 r#""image": "IMG", "folders": [{"source": "/system/settings", "target": "/s"}]"#,
                 "CTR-110",
             ),
+            (r#""image": "IMG", "folders": [{"source": "data", "target": "/s"}]"#, "full path"),
+            (r#""image": "IMG", "folders": [{"source": "/a:b", "target": "/s"}]"#, "has a :"),
             (r#""image": "IMG", "folders": [{"volume": "v", "target": "s"}]"#, "clean full path"),
             (r#""image": "IMG", "folders": [{"volume": "v", "target": "/"}]"#, "clean full path"),
             (r#""image": "IMG", "folders": [{"volume": "v", "target": "/a:b"}]"#, "has a :"),
@@ -486,6 +521,11 @@ mod tests {
             let json = format!("{{{}}}", json.replace("IMG", ALPINE));
             let refused = checked(&json, &caller).unwrap_err().message;
             assert!(refused.contains(why), "{json}: {refused}");
+            // What needs no caller is refused in the same words before one
+            // is known, and what needs one is not.
+            let alone = check_alone(&parse(&json).unwrap()).err().map(|failure| failure.message);
+            let needs_caller = json.contains("/system/settings") || why == "CTR-107";
+            assert_eq!(alone, (!needs_caller).then_some(refused), "{json}");
         }
         let root = Caller { uid: 0, asker: 0, home: None };
         assert!(

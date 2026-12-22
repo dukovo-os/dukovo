@@ -412,7 +412,7 @@ fn a_copy_under_a_day_old_is_used_without_fetching() {
     let now = SystemTime::now();
     let (_scratch, file) = kept(23 * 3600, now);
     let fetched = Cell::new(false);
-    let copy = obtain(&file, now, false, &mut |_| {
+    let copy = obtain(&file, now, Fetch::WhenOld, &mut |_| {
         fetched.set(true);
         Ok(())
     })
@@ -425,12 +425,12 @@ fn a_copy_under_a_day_old_is_used_without_fetching() {
 #[test]
 fn a_copy_a_day_old_or_a_refresh_fetches_a_new_one() {
     let now = SystemTime::now();
-    for (age, refresh) in [(24 * 3600, false), (60, true)] {
+    for (age, asked) in [(24 * 3600, Fetch::WhenOld), (60, Fetch::Always)] {
         let (_scratch, file) = kept(age, now);
         let copy =
-            obtain(&file, now, refresh, &mut |to| fs::write(to, b"new").map_err(|e| e.to_string()))
+            obtain(&file, now, asked, &mut |to| fs::write(to, b"new").map_err(|e| e.to_string()))
                 .unwrap();
-        assert_eq!(fs::read(&copy.path).unwrap(), b"new", "{age} {refresh}");
+        assert_eq!(fs::read(&copy.path).unwrap(), b"new", "{age} {asked:?}");
         assert!(copy.not_fetched.is_none());
     }
 }
@@ -439,7 +439,7 @@ fn a_copy_a_day_old_or_a_refresh_fetches_a_new_one() {
 fn with_no_network_an_older_copy_is_used_and_says_why() {
     let now = SystemTime::now();
     let (_scratch, file) = kept(5 * 24 * 3600, now);
-    let copy = obtain(&file, now, false, &mut |_| Err("no route to host".into())).unwrap();
+    let copy = obtain(&file, now, Fetch::WhenOld, &mut |_| Err("no route to host".into())).unwrap();
     assert_eq!(fs::read(&copy.path).unwrap(), b"old");
     assert_eq!(copy.not_fetched.as_deref(), Some("no route to host"));
     assert_eq!(copy.made, now - Duration::from_hours(5 * 24));
@@ -449,10 +449,41 @@ fn with_no_network_an_older_copy_is_used_and_says_why() {
 fn with_no_network_and_no_copy_the_command_fails() {
     let scratch = Scratch::new("no-copy");
     let file = scratch.path().join("Alpine.zip");
-    let why = obtain(&file, SystemTime::now(), false, &mut |_| Err("no route to host".into()))
-        .err()
-        .unwrap();
+    let fetch = &mut |_: &Path| Err("no route to host".into());
+    let why = obtain(&file, SystemTime::now(), Fetch::WhenOld, fetch).err().unwrap();
     assert_eq!(why, "cannot fetch OSV's list and there is no copy: no route to host");
+}
+
+#[test]
+fn the_kept_copy_is_read_whatever_its_age_and_nothing_is_fetched() {
+    let now = SystemTime::now();
+    let never = &mut |_: &Path| -> Result<(), String> { panic!("it fetched") };
+    let (_scratch, file) = kept(400 * 24 * 3600, now);
+    let copy = obtain(&file, now, Fetch::Never, never).unwrap();
+    assert_eq!(fs::read(&copy.path).unwrap(), b"old");
+    assert_eq!((copy.made, copy.not_fetched), (now - Duration::from_hours(400 * 24), None));
+    let none = Scratch::new("none-kept");
+    let why = obtain(&none.path().join("Alpine.zip"), now, Fetch::Never, never).err().unwrap();
+    assert_eq!(why, "no list of known flaws is kept: check the image first");
+}
+
+#[test]
+fn a_fetch_that_was_ended_leaves_no_file_past_the_next_one() {
+    let folder = Scratch::new("abandoned");
+    // A process that has ended and been waited for, so that no process has
+    // its number.
+    let mut ended = Command::new("true").spawn().unwrap();
+    ended.wait().unwrap();
+    let gone = format!("Alpine.zip.part{}", ended.id());
+    let own = format!("Debian.zip.part{}", std::process::id());
+    for name in [gone.as_str(), &own, "Alpine.zip", "Alpine.zip.partial"] {
+        folder.put(name, "");
+    }
+    remove_abandoned(folder.path());
+    assert!(!folder.path().join(gone).exists());
+    for name in [own.as_str(), "Alpine.zip", "Alpine.zip.partial"] {
+        assert!(folder.path().join(name).exists(), "{name}");
+    }
 }
 
 #[test]
@@ -464,7 +495,7 @@ fn the_command_exits_3_with_flaws_and_0_without_reading_the_file_it_is_given() {
     let options = |osv: &Path| ImageFlaws {
         target: image.path().to_str().unwrap().into(),
         json: true,
-        refresh: false,
+        fetch: Fetch::WhenOld,
         osv: Some(osv.to_str().unwrap().into()),
         service: None,
     };

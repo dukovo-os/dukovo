@@ -177,6 +177,7 @@ impl Walk<'_, '_> {
             content,
             holders: holder.into_iter().collect(),
             stdio: None,
+            console: false,
             name_access,
             opener: None,
         });
@@ -302,11 +303,13 @@ pub fn split_inet(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), Failed> {
 /// Marks each pipe, socket and terminal whose other end no process of the
 /// container holds as the standard descriptor of process 1's that holds
 /// it, which a restore gives the new runtime's of the same number: the
-/// ends hull-monitor or conmon gave `create`.
+/// ends hull-monitor or conmon gave `create`. A terminal that is one of
+/// those descriptors is the container's console, which a program may open
+/// again (`/dev/tty`): each such file is marked as one of the console.
 ///
 /// # Errors
 ///
-/// Such a file process 1 does not hold as its 0, 1 or 2.
+/// Any other such file, which process 1 does not hold as its 0, 1 or 2.
 fn standard(files: &mut [OpenFile]) -> Result<(), String> {
     let mut ways: BTreeMap<u64, (bool, bool)> = BTreeMap::new();
     let mut reads = BTreeSet::new();
@@ -327,6 +330,12 @@ fn standard(files: &mut [OpenFile]) -> Result<(), String> {
         inboxes.extend(record.datagram.map(|datagram| datagram.inbox));
         masters.extend(record.terminal.filter(|t| t.master).map(|terminal| terminal.token));
     }
+    let consoles: BTreeSet<u64> = files
+        .iter()
+        .zip(&records)
+        .filter(|(file, _)| standard_descriptor(file).is_some())
+        .filter_map(|(_, record)| record.terminal.map(|terminal| terminal.token))
+        .collect();
     let mut outside = Vec::new();
     for (index, record) in records.iter().enumerate() {
         let alone = match record.kind {
@@ -350,14 +359,18 @@ fn standard(files: &mut [OpenFile]) -> Result<(), String> {
             _ => false,
         };
         if alone {
-            outside.push((index, record.kind));
+            let console = record.terminal.is_some_and(|t| consoles.contains(&t.token));
+            outside.push((index, record.kind, console));
         }
     }
     drop(records);
-    for (index, kind) in outside {
+    for (index, kind, console) in outside {
         let file = &mut files[index];
-        let first = file.holders.iter().filter(|holder| holder.process == 1 && holder.fd <= 2);
-        let Some(fd) = first.map(|holder| holder.fd).min() else {
+        let Some(fd) = standard_descriptor(file) else {
+            if console {
+                file.console = true;
+                continue;
+            }
             let held = file.holders.first().map_or_else(
                 || "a file in flight".to_string(),
                 |holder| format!("descriptor {} of process {}", holder.fd, holder.process),
@@ -371,6 +384,12 @@ fn standard(files: &mut [OpenFile]) -> Result<(), String> {
         file.stdio = Some(fd);
     }
     Ok(())
+}
+
+/// The lowest of process 1's standard descriptors that holds `file`.
+fn standard_descriptor(file: &OpenFile) -> Option<u32> {
+    let own = file.holders.iter().filter(|holder| holder.process == 1 && holder.fd <= 2);
+    own.map(|holder| holder.fd).min()
 }
 
 /// Marks each file process 1 holds as its 0, 1 or 2 by a path that names
@@ -389,8 +408,7 @@ fn from_the_machine(
     log: &mut Log,
 ) -> Result<(), String> {
     for file in files.iter_mut().filter(|file| file.stdio.is_none()) {
-        let standard = file.holders.iter().filter(|holder| holder.process == 1 && holder.fd <= 2);
-        let Some(fd) = standard.map(|holder| holder.fd).min() else { continue };
+        let Some(fd) = standard_descriptor(file) else { continue };
         let record = FileRecord::read(&file.record).map_err(record_error)?;
         if !matches!(record.kind, FileKind::File | FileKind::Directory | FileKind::Fifo) {
             continue;

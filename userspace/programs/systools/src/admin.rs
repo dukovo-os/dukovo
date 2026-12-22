@@ -171,7 +171,7 @@ fn actions_table(actions: &[&'static dyn Registered]) -> String {
     for &action in actions {
         let method = if action.changes() { "POST" } else { "GET" };
         let runs = match action.runs() {
-            actions::Runs::AsThePerson => "the person",
+            actions::Runs::AsThePerson | actions::Runs::InSession => "the person",
             actions::Runs::AsAdministrator => "administrator",
         };
         rows.push(vec![

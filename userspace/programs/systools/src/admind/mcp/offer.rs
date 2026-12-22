@@ -51,7 +51,7 @@ pub enum Never {
     /// It changes who gets in.
     WhoGetsIn,
     /// It is a change that runs as the person, not as an administrator:
-    /// to their own account or their own files. An approved change runs
+    /// to their own account, their own files or their own containers. An approved change runs
     /// as the administrator who approved it, so it would be done to that
     /// person's, which is not what the client's owner asked for.
     OwnChange,
@@ -66,8 +66,8 @@ impl Never {
             Never::LongRead => "runs as a task, which no AI client reads",
             Never::WhoGetsIn => "changes who gets in, which no AI client may ask for",
             Never::OwnChange => {
-                "changes what is a person's own, their account or their files, which no AI \
-                 client may ask for"
+                "changes what is a person's own, their account, their files or their containers, \
+                 which no AI client may ask for"
             }
         }
     }
@@ -91,7 +91,8 @@ pub fn offer(action: &dyn Registered) -> Result<Offer, Never> {
         (false, Runs::AsThePerson) => Ok(Offer::Read),
         (false, Runs::AsAdministrator) => Ok(Offer::ReadAll),
         (true, _) if WHO_GETS_IN.contains(&action.area()) => Err(Never::WhoGetsIn),
-        (true, Runs::AsThePerson) => Err(Never::OwnChange),
+        // What runs in a session is a change (the registry's rules).
+        (true, Runs::AsThePerson) | (_, Runs::InSession) => Err(Never::OwnChange),
         (true, Runs::AsAdministrator) => Ok(Offer::Ask),
     }
 }
@@ -296,7 +297,7 @@ mod tests {
         assert!(refused(&all, "accounts.token-revoke").contains("who gets in"));
         assert!(
             refused(&all, "snapshots.restore")
-                .contains("a person's own, their account or their files")
+                .contains("a person's own, their account, their files or their containers")
         );
     }
 }

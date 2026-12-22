@@ -892,6 +892,19 @@ fn a_cgroup_namespace_joined_by_its_path_is_a_file_the_keeper_holds_and_none_is_
 }
 
 #[test]
+fn a_process_with_a_terminal_leads_a_session_on_it() {
+    let mut plan = plan();
+    plan.process.terminal = true;
+    let (made, fake) = first_of(&plan, None, None);
+    let first = made.unwrap().slot;
+    let terminal = FIRST_FDS[0].0;
+    assert!(fake.has(&format!("join {first} {terminal}")), "{:#?}", fake.calls);
+    // Its other descriptors, and those of a process with no terminal, are
+    // files as any.
+    assert_eq!(fake.all("join ").len(), 5, "{:#?}", fake.calls);
+}
+
+#[test]
 fn every_process_joins_the_ipc_and_cgroup_files_after_its_numbers() {
     let joined = Joined { ipc: Some(96), cgroup: Some(97), ..JOINED };
     let mut fake = Fake::new();

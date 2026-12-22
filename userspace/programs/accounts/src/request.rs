@@ -1666,6 +1666,15 @@ impl KeepRunning {
 /// and holds the rest until one ends.
 pub const JOBS_MAX: usize = 16;
 
+/// The most commands that run at once as an administrator for the web
+/// console, everyone's together (ADR 0514): admind asks for no more.
+pub const CONSOLE_ELEVATED_MAX: usize = 32;
+
+/// The most of people's own commands that authd runs at once for the web
+/// console, everyone's together (ADR 1150): admind asks for no more, and
+/// has a task wait until one ends.
+pub const CONSOLE_RUNS_MAX: usize = 24;
+
 /// Why a job did not run: its owner is signed out, and does not keep
 /// their jobs running.
 pub const JOB_SIGNED_OUT: &str = "its owner is signed out and does not keep their jobs running: crontab --keep-running on \

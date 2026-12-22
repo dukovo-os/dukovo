@@ -58,8 +58,12 @@ pub const PATH: &str = "/system/state/admind/store.db";
 pub const BUSY_TIME: Duration = Duration::from_secs(5);
 
 /// The schema, a list of statements for each version, the first being
-/// version 1. A version is applied whole or not at all.
-const SCHEMA: &[&[&str]] = &[&[
+/// version 1. A version is applied whole or not at all, and one that a
+/// release had is not edited: the files it made are at it.
+const SCHEMA: &[&[&str]] = &[VERSION_1, VERSION_2];
+
+/// The journal, the watched files and the tasks (ADR 0516).
+const VERSION_1: &[&str] = &[
     // What changed. `how` is `console`, `token NAME` or `by hand`. `files`
     // is JSON: what each file was before and after, by its SHA-256.
     "CREATE TABLE changes (
@@ -123,7 +127,38 @@ const SCHEMA: &[&[&str]] = &[&[
         changed INTEGER
     ) STRICT",
     "CREATE INDEX tasks_ended ON tasks (ended)",
-]];
+];
+
+/// Who reads each task and change (ADR 1150): the number of the account
+/// that asked for it, and whether it is of a private action. No action was
+/// private in version 1, so its rows are for everyone, and what numbers
+/// their accounts had is not known.
+///
+/// The indexes hold all that [`readable`] asks of a row. The table keeps the
+/// two columns after a task's log, and reading them there would read the
+/// log of every row that is passed over.
+const VERSION_2: &[&str] = &[
+    "ALTER TABLE changes ADD COLUMN uid INTEGER",
+    "ALTER TABLE changes ADD COLUMN private INTEGER NOT NULL DEFAULT 0",
+    // The rows for everyone in the order of their numbers, and each
+    // account's private ones, for what is forgotten.
+    "CREATE INDEX changes_private ON changes (private)",
+    "CREATE INDEX changes_readers ON changes (private, uid)",
+    "ALTER TABLE tasks ADD COLUMN uid INTEGER",
+    "ALTER TABLE tasks ADD COLUMN private INTEGER NOT NULL DEFAULT 0",
+    "CREATE INDEX tasks_readers ON tasks (private, uid)",
+    "CREATE INDEX tasks_uid_ended ON tasks (uid, ended)",
+];
+
+/// The test, in SQL, that a reader reads a row of `table`, `changes` or
+/// `tasks`: the rule of [`Reader::reads`](super::reader::Reader::reads),
+/// with `:admin` whether they are an administrator and `:uid` their
+/// account's number, null when they have none. A null is equal to no
+/// number, so a private row whose account is not known is for administrators
+/// alone.
+fn readable(table: &str) -> String {
+    format!("(:admin OR id IN (SELECT id FROM {table} WHERE private = 0 OR uid = :uid))")
+}
 
 /// What went wrong with the store, in words.
 #[derive(Debug, PartialEq, Eq)]

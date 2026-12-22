@@ -37,6 +37,10 @@
 # chapter of the handbook says, so the Python bundle of the catalog is
 # installed for everyone first and taken away at the end.
 #
+# The containers' actions (containers.* and containers-machine.*) are tried
+# after the others, in a round of their own on containers this test makes,
+# whose changes report no change the second time (ansible.py says which).
+#
 # What Ansible says to sudo: `sudo -H -S -p PROMPT -u root` (-n instead of
 # the prompt when it has no password), and Dukovo's sudo(8) takes every
 # one: elevate.rs reads -H as a flag that does nothing, since the home it
@@ -49,7 +53,7 @@
 # the test is skipped. The token is taken away again, and no account is
 # made.
 about = "Ansible on the lab PC runs the task that the web console shows for each action, over SSH with sudo, twice in a row: every task succeeds, a read changes nothing, a change of a service by the module dukovo.system.service reports no change the second time (a restart always does something), a command reports changed both times, each leaves its service as its route does, and check mode agrees with Ansible"
-time = "40m"
+time = "60m"
 host_needs = ["python3", "ssh", "ssh-keyscan", "sha256sum", "scp", "curl"]
 
 # Python comes from the lab's catalog, `labtest`, as every lab test that
@@ -85,6 +89,76 @@ expect = [
     "state after each change is what its route leaves",
     "check mode agreed with Ansible on each change",
 ]
+# The containers' round: Podman, which the lab account may run only after a
+# person at the console has allowed it, and root with elevate; alpine, pulled
+# or loaded from the lab PC (ADR 0429); and, for each owner, what the round
+# changes. Removing Podman first forgets what was allowed before.
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/../containers/copy-pull-images.sh {machine} {machine-port:22} alpine"
+expect = "copied: the images alpine"
+[[step]]
+host = "sh {here}/../services/copy-file.sh {here}/ansible-containers.sh {machine} {machine-port:22}"
+expect = "copied: ansible-containers.sh"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+root = true
+expect = "installed io.podman.podman"
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+[[step]]
+screen = "lab@"
+[[step]]
+type = "clear; podman --version\n"
+[[step]]
+screen = "A: always"
+[[step]]
+type = "a"
+[[step]]
+screen = "podman version 6.2.1"
+[[step]]
+type = "clear; elevate podman --version\n"
+[[step]]
+screen = "[elevate] Password for lab"
+[[step]]
+type = "{password}\n"
+[[step]]
+screen = "A: always"
+[[step]]
+type = "a"
+[[step]]
+screen = "podman version 6.2.1"
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"
+[[step]]
+run = "sh /users/lab/ansible-containers.sh own"
+expect = "ready: own"
+[[step]]
+run = "sh /users/lab/ansible-containers.sh root"
+root = true
+expect = "ready: root"
+[[step]]
+host = "python3 {here}/ansible.py {machine} {machine-port:22} {machine-port:9090} containers"
+expect = [
+    "containers: reads reported no change",
+    "containers: changes reported no change the second time",
+]
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; rm -rf /users/lab/ansible-containers.sh /users/lab/podman-images; echo cleaned'"
+root = true
+expect = "cleaned"
 [[step]]
 run = "sh -c 'bundle remove --for-everyone --purge org.python.python@3.15 && bundle catalog remove labtest > /dev/null 2>&1; rm -rf /users/lab/lab-catalog /shared/lab-catalog'"
 root = true

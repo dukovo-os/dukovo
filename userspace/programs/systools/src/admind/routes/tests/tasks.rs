@@ -9,8 +9,10 @@
 
 use super::*;
 use crate::admind::actions::tests::LAB;
-use crate::admind::run::Place;
-use crate::admind::store::tasks::State;
+use crate::admind::reader::Reader;
+use crate::admind::run::{Place, Pool};
+use crate::admind::store::tasks::{State, Task};
+use crate::admind::tasks::tests::task as waiting_task;
 use crate::admind::tasks::{Limits, STOP_GRACE};
 
 fn lab_world(what: &str) -> World {
@@ -122,15 +124,15 @@ fn a_long_action_answers_202_and_its_task_runs_with_steps_progress_and_a_log_to_
         assert_eq!(listed["tasks"][0]["id"], id);
         assert!(listed["tasks"][0].get("log").is_none());
         // The change is in the journal, with its task, and the place is back.
-        let rows = store(&world).changes(0, 10).unwrap();
+        let rows = store(&world).changes(0, 10, Reader::Administrator).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(
             (rows[0].action.as_deref(), rows[0].task, rows[0].status),
             (Some("lab.long"), Some(id), Some(0))
         );
         assert_eq!(rows[0].argv.as_deref().unwrap(), ["admin", "lab-steps", "1"]);
-        assert_eq!(world.console.shared.elevating.get(), 0);
-        assert_eq!(world.console.shared.tasks.waiting(), 0);
+        assert!(world.console.shared.places.all_given_back());
+        assert_eq!(world.console.shared.tasks.waiting(&Pool::Administrators), 0);
     });
 }
 
@@ -146,7 +148,7 @@ fn a_task_whose_command_fails_is_failed_with_its_last_error_line_and_a_row_of_it
         assert_eq!(failed["note"], "lab-steps: it broke");
         assert_eq!(failed["log"], json!(["lab-steps: it broke"]));
         assert_eq!((failed["step"].as_i64(), failed["steps"].as_i64()), (Some(1), Some(3)));
-        let rows = store(&world).changes(0, 10).unwrap();
+        let rows = store(&world).changes(0, 10, Reader::Administrator).unwrap();
         assert_eq!((rows[0].task, rows[0].status), (Some(id), Some(1)));
         assert_eq!(rows[0].note.as_deref(), Some("lab-steps: it broke"));
     });
@@ -192,7 +194,7 @@ fn a_task_is_stopped_by_sigterm_through_the_relay_by_its_person_or_an_administra
         assert_eq!(stopped["note"], "stopped by alice");
         assert_eq!(stopped["status"], 0);
         assert!(stopped["log"].as_array().unwrap().iter().any(|line| line == "stopping"));
-        let rows = store(&world).changes(0, 10).unwrap();
+        let rows = store(&world).changes(0, 10, Reader::Administrator).unwrap();
         assert_eq!((rows[0].task, rows[0].note.as_deref()), (Some(id), Some("stopped by alice")));
         // An ended task cannot be stopped, and one there is not is not there.
         let again = send(&world, stop(id).by(&chase)).await;
@@ -201,7 +203,7 @@ fn a_task_is_stopped_by_sigterm_through_the_relay_by_its_person_or_an_administra
             let missing = send(&world, post(path, &json!({})).by(&chase)).await;
             assert_eq!((missing.status, missing.error().as_str()), (404, "ADM-127"), "{path}");
         }
-        assert_eq!(world.console.shared.elevating.get(), 0);
+        assert!(world.console.shared.places.all_given_back());
     });
 }
 
@@ -257,7 +259,8 @@ fn tasks_wait_for_a_place_in_the_order_they_were_asked_and_a_waiting_one_may_be_
         unlock(&world, &chase).await;
         let shared = &*world.console.shared;
         // Every place is taken by commands that are not tasks.
-        let mut held: Vec<Place<'_>> = (0..32).map(|_| Place::take(shared).unwrap()).collect();
+        let mut held: Vec<Place<'_>> =
+            (0..32).map(|_| Place::take(shared, &Pool::Administrators).unwrap()).collect();
         let first = start(&world, &chase, 1).await;
         let second = start(&world, &chase, 1).await;
         let third = start(&world, &chase, 1).await;
@@ -266,7 +269,7 @@ fn tasks_wait_for_a_place_in_the_order_they_were_asked_and_a_waiting_one_may_be_
             let waiting = task(&world, &chase, id).await;
             assert_eq!(waiting["state"], "waiting", "{waiting}");
         }
-        assert_eq!(shared.tasks.waiting(), 3);
+        assert_eq!(shared.tasks.waiting(&Pool::Administrators), 3);
         // A short elevated command finds no place.
         let short = send(&world, post("/api/1/lab/nginx/restart", &json!({})).by(&chase)).await;
         assert_eq!((short.status, short.error().as_str()), (429, "ADM-105"));
@@ -277,17 +280,17 @@ fn tasks_wait_for_a_place_in_the_order_they_were_asked_and_a_waiting_one_may_be_
         let left = until(&world, &chase, second, "stopped").await;
         assert_eq!(left["note"], "stopped by chase before it began");
         assert_eq!((left["status"].clone(), left["step"].as_i64()), (Value::Null, Some(0)));
-        assert_eq!(shared.tasks.waiting(), 2);
+        assert_eq!(shared.tasks.waiting(&Pool::Administrators), 2);
         // A place is given back: the first runs, the third waits its turn.
         drop(held.pop());
         until(&world, &chase, first, "done").await;
         until(&world, &chase, third, "done").await;
         // Only the two that ran made rows.
-        let rows = store(&world).changes(0, 10).unwrap();
+        let rows = store(&world).changes(0, 10, Reader::Administrator).unwrap();
         let tasks: Vec<Option<i64>> = rows.iter().map(|row| row.task).collect();
         assert_eq!(tasks, [Some(third), Some(first)]);
         drop(held);
-        assert_eq!(shared.elevating.get(), 0);
+        assert!(shared.places.all_given_back());
     });
 }
 
@@ -298,7 +301,8 @@ fn at_most_64_tasks_wait() {
         let chase = sign_in(&world, "chase").await;
         unlock(&world, &chase).await;
         let shared = &*world.console.shared;
-        let held: Vec<Place<'_>> = (0..32).map(|_| Place::take(shared).unwrap()).collect();
+        let held: Vec<Place<'_>> =
+            (0..32).map(|_| Place::take(shared, &Pool::Administrators).unwrap()).collect();
         for _ in 0..64 {
             start(&world, &chase, 1).await;
         }
@@ -326,7 +330,7 @@ fn a_long_action_is_asked_for_as_an_action_is_and_a_token_asks_for_it_too() {
         let read_only = send(&world, with_token(long(), TOKEN_READ)).await;
         assert_eq!(read_only.error(), "ADM-124");
         // None of them made a task.
-        assert!(store(&world).tasks(0, 10).unwrap().is_empty());
+        assert!(store(&world).tasks(0, 10, Reader::Administrator, None).unwrap().is_empty());
         let asked = send(&world, with_token(long(), TOKEN_ALL)).await;
         assert_eq!(asked.status, 202, "{}", asked.body);
         let id = asked.json()["task"].as_i64().unwrap();
@@ -356,7 +360,7 @@ fn a_long_action_is_asked_for_as_an_action_is_and_a_token_asks_for_it_too() {
             send(&world, list(TOKEN_OTHER)).await.json()["tasks"].as_array().unwrap().is_empty()
         );
         // The journal names the token.
-        let rows = store(&world).changes(0, 10).unwrap();
+        let rows = store(&world).changes(0, 10, Reader::Administrator).unwrap();
         assert_eq!(
             (rows[0].how.as_str(), rows[0].who.as_str(), rows[0].task),
             ("token ci", "chase", Some(id))
@@ -385,23 +389,22 @@ fn a_token_stops_a_task_if_its_scopes_change_the_area_and_its_owner_is_the_perso
 }
 
 #[test]
-fn a_token_may_not_stop_a_task_whose_action_the_console_no_longer_has() {
+fn a_task_whose_action_the_console_no_longer_has_is_none_a_token_may_stop() {
     run(async {
         let world = lab_world("tasks-token-stop-gone");
         // A task the store has of an action that is not registered now, as
         // after an update that took the action away: its area is not known,
         // so no scope of a token can be checked against it.
-        let id = store(&world)
-            .add_task("gone.action", &json!({}), &[], "chase", "console", unix_now())
-            .unwrap();
+        let gone = Task { action: "gone.action".into(), ..waiting_task(0) };
+        let id = store(&world).add_task(&gone).unwrap();
         let before = store(&world).task(id).unwrap().unwrap();
         let stop =
             |token: &str| with_token(post(&format!("/api/1/tasks/{id}/stop"), &json!({})), token);
         for token in [TOKEN_READ, TOKEN_ALL] {
             let refused = send(&world, stop(token)).await;
-            assert_eq!((refused.status, refused.error().as_str()), (403, "ADM-124"), "{token}");
-            let detail = refused.json()["error"]["detail"].as_str().unwrap().to_string();
-            assert!(detail.contains("gone.action"), "{detail}");
+            // As when it reads the task: not one that it is told of.
+            assert_eq!((refused.status, refused.error().as_str()), (404, "ADM-127"), "{token}");
+            assert!(!refused.body.contains("gone.action"), "{}", refused.body);
         }
         // Nothing was stopped.
         assert_eq!(store(&world).task(id).unwrap().unwrap(), before);

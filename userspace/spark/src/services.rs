@@ -54,6 +54,7 @@ use manifest::service::{
 use radix_rt::fs::Dir;
 use radix_rt::println;
 use spark_api::graph::Link;
+use spark_api::show;
 
 use crate::views;
 
@@ -126,8 +127,8 @@ pub struct Spec {
     /// account's: a container service's state and live folders and those
     /// Podman keeps its files in.
     pub folders: Vec<String>,
-    /// Whether it runs a container, with Podman: its file's `[container]`.
-    pub container: bool,
+    /// The container it runs, with Podman: its file's `[container]`.
+    pub container: Option<show::Container>,
     /// The folder its view attaches at `/system/state/hull`, in place of
     /// the machine's, for a container service without an account.
     pub hull_state: Option<String>,
@@ -276,7 +277,10 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
         people: file.permissions.people,
         places,
         folders,
-        container: file.container.is_some(),
+        container: file.container.as_ref().map(|container| show::Container {
+            image: container.image.clone(),
+            ports: container.publish.iter().map(ToString::to_string).collect(),
+        }),
         hull_state,
         mounts: file.permissions.files.mount.clone(),
         whole_tree: file.permissions.runs_with_your_access,

@@ -216,6 +216,21 @@ fn step_of(status: &libc::stat) -> Step {
     }
 }
 
+/// The clean form of `path`, a folder or file to give a container, by its
+/// words alone: absolute, with no `.` or `..` part, and not too long.
+///
+/// # Errors
+///
+/// CTR-110, as [`allowed_source`]'s.
+pub fn clean_source(path: &str) -> Result<String, Fail> {
+    parts(path).map(|parts| joined(&parts)).map_err(|why| not_given(path, &why))
+}
+
+/// The failure of a folder or file, `path`, that may not be given.
+fn not_given(path: &str, why: &str) -> Fail {
+    fail(format!("{path} may not be given to a container: {why} (CTR-110)"))
+}
+
 /// Checks `path`, a folder or file the caller asks a container to bind,
 /// and gives its clean form (ADR 1156): a place [`layout::refused_place`]
 /// takes for the caller's home folder, reached from `/` part by part with
@@ -230,8 +245,7 @@ fn step_of(status: &libc::stat) -> Step {
 ///
 /// CTR-110, naming the folder and the rule.
 pub fn allowed_source(caller: &Caller, path: &str) -> Result<String, Fail> {
-    source_rule(caller, path)
-        .map_err(|why| fail(format!("{path} may not be given to a container: {why} (CTR-110)")))
+    source_rule(caller, path).map_err(|why| not_given(path, &why))
 }
 
 /// [`allowed_source`]'s check, which a restored file's mounts meet too.

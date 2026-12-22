@@ -9,7 +9,8 @@
 //! [`read`], [`logs`], [`follow`], [`images`], [`resources`] or
 //! [`change`], on the store [`podman`] opens. What a container may be
 //! given is [`rules`]' and [`spec`]'s, and what a checkpoint file may hold
-//! [`archive`]'s and [`dumps`]'. When an answer is wrong, run the
+//! [`archive`]'s and [`dumps`]'. What the web console follows and opens is
+//! written by [`console`]. When an answer is wrong, run the
 //! matching `podman` command; the boot test `containers-cli` covers the
 //! whole command on a real machine.
 
@@ -17,6 +18,7 @@ pub(crate) mod archive;
 pub(crate) mod change;
 pub(crate) mod checkpoint;
 pub(crate) mod cli;
+pub(crate) mod console;
 pub(crate) mod dumps;
 pub(crate) mod errors;
 pub(crate) mod follow;
@@ -62,11 +64,12 @@ fn carry_out(invocation: &Invocation) -> Result<i32, Fail> {
         Command::Follow(asked) => follow::follow(podman, asked)?,
         Command::Logs { container, lines } => logs::logs(podman, container, *lines, json)?,
         Command::Images => images::images(podman, json)?,
-        Command::ImageFlaws(id) => return images::flaws(podman, id, json),
+        Command::ImageFlaws { id, kept } => images::flaws(podman, id, *kept, json)?,
         Command::ImageRemove { id, force } => images::remove(podman, id, *force, json)?,
         Command::ImagePrune { all } => images::prune(podman, *all, json)?,
         Command::Pull(reference) => images::pull(podman, reference, json)?,
         Command::Search(term) => images::search(podman, term, json)?,
+        Command::Checkpoints => checkpoint::list(&caller, json)?,
         Command::Trust => images::trust(podman, json)?,
         Command::Usage => images::usage(podman, json)?,
         Command::Networks => resources::networks(podman, json)?,

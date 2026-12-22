@@ -118,6 +118,23 @@ const ENTRIES = [
     },
   },
   {
+    id: 'containers', title: 'Containers', path: '/containers', icon: 'containers', nav: { order: 95 },
+    keywords: ['podman', 'image', 'compose', 'volume', 'devbox'],
+    children: [
+      { title: 'Images', path: '/containers/images' },
+      { title: 'Networks', path: '/containers/networks' },
+      { title: 'Volumes', path: '/containers/volumes' },
+      { title: 'Secrets', path: '/containers/secrets' },
+    ],
+    css: ['dialogs.css', 'boards.css', 'pages.css', 'pages/services/svc.css', 'pages/containers/ct.css', 'pages/containers/ct-forms.css'],
+    load: () => import('./pages/containers/page.js'),
+    parts: {
+      overview: () => import('./pages/containers/overview.js'),
+      palette: () => import('./pages/containers/palette.js'),
+      badge: () => import('./pages/containers/badge.js'),
+    },
+  },
+  {
     id: 'apps', title: 'Apps', path: '/apps', icon: 'apps', nav: { order: 100 },
     keywords: ['bundle', 'install', 'remove', 'catalog', 'rollback', 'licence'],
     css: ['pages.css', 'pages/apps/apps.css'],

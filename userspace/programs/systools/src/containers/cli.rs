@@ -14,13 +14,13 @@ use crate::util::{Fail, usage};
 const LINES_DEFAULT: u32 = 200;
 
 /// The most lines `--lines` takes.
-const LINES_MAX: u32 = 5000;
+pub const LINES_MAX: u32 = 5000;
 
 /// The longest search term taken.
-const TERM_MAX: usize = 256;
+pub const TERM_MAX: usize = 256;
 
 /// The options that take no value.
-const FLAGS: [&str; 9] = [
+const FLAGS: [&str; 10] = [
     "json",
     "stats",
     "logs",
@@ -30,6 +30,7 @@ const FLAGS: [&str; 9] = [
     "leave-running",
     "tcp-established",
     "to-file",
+    "kept",
 ];
 
 /// The options that take a value.
@@ -46,7 +47,7 @@ pub enum Command {
     Follow(Follow),
     Logs { container: String, lines: u32 },
     Images,
-    ImageFlaws(String),
+    ImageFlaws { id: String, kept: bool },
     ImageRemove { id: String, force: bool },
     ImagePrune { all: bool },
     Pull(String),
@@ -60,6 +61,7 @@ pub enum Command {
     VolumePrune,
     Secrets,
     SecretRemove(String),
+    Checkpoints,
     Trust,
     Usage,
     State { verb: Verb, container: String },
@@ -88,7 +90,7 @@ impl Command {
                 | Command::Processes(_)
                 | Command::Follow(_)
                 | Command::Logs { .. }
-                | Command::ImageFlaws(_)
+                | Command::ImageFlaws { .. }
         )
     }
 }
@@ -193,7 +195,7 @@ pub fn parse(args: &mut Args) -> Result<Invocation, Fail> {
     }
     let service = given.value("service")?;
     if let Some(service) = &service {
-        rules::check_name("service", service)?;
+        manifest::service::check_name(service).map_err(usage)?;
     }
     let json = given.flag("json");
     let mut words = Operands(words.into_iter());
@@ -250,6 +252,7 @@ fn command(words: &mut Operands, given: &mut Given) -> Result<Command, Fail> {
             "remove" => Command::SecretRemove(words.name("secret")?),
             other => return Err(wrong(&format!("there is no `secret {other}`"))),
         },
+        "checkpoints" => Command::Checkpoints,
         "trust" => Command::Trust,
         "usage" => Command::Usage,
         "remove" => Command::Remove {
@@ -306,7 +309,7 @@ fn verb(word: &str) -> Option<Verb> {
 
 fn image(words: &mut Operands, given: &mut Given) -> Result<Command, Fail> {
     Ok(match words.next("image command")?.as_str() {
-        "flaws" => Command::ImageFlaws(words.image()?),
+        "flaws" => Command::ImageFlaws { id: words.image()?, kept: given.flag("kept") },
         "remove" => Command::ImageRemove { id: words.image()?, force: given.flag("force") },
         "prune" => Command::ImagePrune { all: given.flag("all") },
         other => return Err(wrong(&format!("there is no `image {other}`"))),
@@ -401,7 +404,8 @@ mod tests {
                 Command::Follow(Follow { container: None, stats: true, logs: None }),
             ),
             (&["images"], Command::Images),
-            (&["image", "flaws", ID], Command::ImageFlaws(ID.into())),
+            (&["image", "flaws", ID], Command::ImageFlaws { id: ID.into(), kept: false }),
+            (&["image", "flaws", ID, "--kept"], Command::ImageFlaws { id: ID.into(), kept: true }),
             (
                 &["image", "remove", "sha256:0123456789ab", "--force"],
                 Command::ImageRemove { id: ID.into(), force: true },
@@ -472,6 +476,9 @@ mod tests {
         let read_of = read(&["--service", "web", "list", "--json"]).unwrap();
         assert_eq!((read_of.service.as_deref(), read_of.json), (Some("web"), true));
         assert!(read(&["--service", "web", "image", "flaws", ID]).is_ok());
+        // A service's name may start with `_`, where a container's may not.
+        assert_eq!(read(&["--service", "_web", "list"]).unwrap().service.unwrap(), "_web");
+        assert!(read(&["--service", "-web", "list"]).unwrap_err().usage);
         for words in [&["stop", "web"][..], &["images"], &["run", "--spec", "{}"], &["shell", "x"]]
         {
             let mut line = vec!["--service", "web"];

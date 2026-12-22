@@ -534,7 +534,11 @@ presses.
 	*health* (*state*: *unknown*, *passing* or *failing*, *failures*,
 	*restart_after*, the failed checks in a row after which Spark
 	restarts it, *last_failure* and *checked_ms*) when its file has a
-	check; *complaint*, what is wrong with its file while it runs its
+	check; *container*, for a service whose file has a *[container]*
+	table, an object of *image*, its reference, and *ports*, the ports
+	it publishes as *publish* writes them (*"8080:80"*,
+	*"127.0.0.1:53:53/udp"*), and *null* for any other service;
+	*complaint*, what is wrong with its file while it runs its
 	last good copy; *cause*, the service its *why* names, when it names one
 	(a requirement that stopped, failed, was given up on, is off or
 	has no file); *last_line*, the last line its output wrote, up to

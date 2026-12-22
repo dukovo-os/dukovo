@@ -25,7 +25,7 @@ use sysapi::signal::{self, Caught};
 use super::logs::{self, Line, Stream};
 use super::output;
 use super::podman::{Podman, failure};
-use super::read::{self, Usage};
+use super::read::{self, Meter, Usage};
 use crate::util::{self, Fail, fail};
 
 /// The time between two `stats` lines.
@@ -212,8 +212,8 @@ fn read_into(
 }
 
 /// A `stats` line for `follow`, `false` once the standard output closed.
-fn emit_stats(podman: &Podman, container: Option<&str>) -> Result<bool, Fail> {
-    let rows = read::usage(podman, container)?;
+fn emit_stats(podman: &Podman, container: Option<&str>, meter: &mut Meter) -> Result<bool, Fail> {
+    let rows = read::usage(podman, container, meter)?;
     let now = i64::try_from(util::now_ns() / 1_000_000_000).unwrap_or(0);
     let at = util::time_text(now, "%Y-%m-%dT%H:%M:%SZ", true);
     emit(&Event::Stats { at, rows: &rows })
@@ -238,9 +238,10 @@ pub fn follow(podman: &Podman, asked: &Follow) -> Result<(), Fail> {
     };
     let mut watch = container.map(|container| Watch { podman, container, waiting: None });
     let mut next_stats = Instant::now();
+    let mut meter = Meter::default();
     while !reader_gone() && !STOP.is_set() {
         if asked.stats && running && Instant::now() >= next_stats {
-            match emit_stats(podman, container) {
+            match emit_stats(podman, container, &mut meter) {
                 Ok(true) => {}
                 Ok(false) => return Ok(()),
                 // A container that just stopped has no figures to give;

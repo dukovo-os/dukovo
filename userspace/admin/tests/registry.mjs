@@ -9,10 +9,12 @@
 // The reader knows the few shapes the registry is written in: the action
 // types listed by `registry!`, each with `type Args`, either in its own
 // `impl Action`, as the arguments in a `change!` or `link_change!` macro
-// call, or none in a `bmc_read!` or `link_read!` call; the
-// arguments' `FIELDS`, in `impl Args` or an `arguments!` call, built with `Field::text`, `one_of`, `number`, `flag`
-// and `secret` (and `.optional()`), possibly through a `const fn` of the file;
-// sums and products of whole numbers; and constants of the same file, or of
+// call, or none in a `bmc_read!` or `link_read!` call; the verbs of
+// containers(1), each a `verb!` call that two owners make an action of, whose
+// arguments may be one name, `one_name!`; the arguments' `FIELDS`, in `impl
+// Args` or an `arguments!` call, built with `Field::text`, `one_of`, `number`,
+// `flag` and `secret` (and `.optional()`), possibly through a `const fn` of the
+// file; sums and products of whole numbers; and constants of the same file, or of
 // the other crates it takes them from, in the places `CRATES` names.
 // Anything else stops the reader with a message that says where, so that a
 // new shape is taught here rather than skipped.
@@ -28,6 +30,13 @@ const CRATES = {
   'manifest::service': 'userspace/programs/manifest/src/service.rs',
   // The accounts library's limits: `accounts::NAME_MAX`.
   accounts: 'userspace/programs/accounts/src/lib.rs',
+  // containers(1)'s limits, which the containers' actions hold names, lines and requests to.
+  'crate::containers::cli': 'userspace/programs/systools/src/containers/cli.rs',
+  'crate::containers::rules': 'userspace/programs/systools/src/containers/rules.rs',
+  'crate::containers::spec': 'userspace/programs/systools/src/containers/spec.rs',
+  spec: 'userspace/programs/systools/src/containers/spec.rs',
+  'crate::admind::actions': `${ACTIONS}mod.rs`,
+  'crate::admind::actions::containers': `${ACTIONS}containers.rs`,
   // A managed account's limits, which the accounts' actions hold managers, hours and more time to.
   'accounts::managed': 'userspace/programs/accounts/src/managed.rs',
   // The words network(8) takes for a bond.
@@ -53,6 +62,7 @@ const CRATES = {
   'super::apps': `${ACTIONS}apps.rs`,
   'super::backups': `${ACTIONS}backups.rs`,
   'super::metrics': `${ACTIONS}metrics.rs`,
+  'super::service': `${ACTIONS}service.rs`,
   'super::snapshots': `${ACTIONS}snapshots.rs`,
   'super::trial': `${ACTIONS}trial.rs`,
 };
@@ -237,8 +247,19 @@ function parseAt(file, start, env = new Map()) {
     return value;
   }
 
-  /** A sum or difference of products, as a limit of the registry is written. */
+  /** A sum, or one moved left by another, `64 << 10`, as a limit of the registry is written. */
   function expression() {
+    let value = sum();
+    while (peek()?.value === '<' && file.tokens[at + 1]?.value === '<') {
+      take('<');
+      take('<');
+      value *= 2 ** sum();
+    }
+    return value;
+  }
+
+  /** A sum or difference of products. */
+  function sum() {
     let value = product();
     while (peek()?.value === '+' || peek()?.value === '-') {
       const sign = take().value === '+' ? 1 : -1;
@@ -344,17 +365,42 @@ function callFn(name, args, file) {
   throw new Error(`${file.name}: no function ${name}`);
 }
 
-/** The id list of `registry!`: `[module, Type]` for each action type, in order. */
+/** What the ids of each owner of a `verb!` start with (containers.rs, `names!`). */
+const OWNERS = { Mine: 'containers', Machine: 'containers-machine' };
+
+/**
+ * The id list of `registry!`: `[module, Type]` for each action type, in
+ * order, and for a verb of an owner's, `containers::Mine<containers::verbs::List>`,
+ * the owner after them.
+ */
 function registered(mod) {
   const start = mod.find('registry', 0);
   const found = [];
   for (let at = mod.find('[', mod.find('!', start)) + 1; mod.tokens[at].value !== ']'; at += 1) {
     if (mod.tokens[at].kind === 'id' && mod.tokens[at + 1].value === '::') {
-      found.push([mod.tokens[at].value, mod.tokens[at + 2].value]);
-      at += 2;
+      const type = mod.tokens[at + 2].value;
+      if (mod.tokens[at + 3].value === '<') {
+        const names = [];
+        for (at += 4; mod.tokens[at].value !== '>'; at += 1) if (mod.tokens[at].kind === 'id') names.push(mod.tokens[at].value);
+        found.push([names.slice(0, -1).join('/'), names.at(-1), type]);
+      } else {
+        found.push([mod.tokens[at].value, type]);
+        at += 2;
+      }
     }
   }
   return found;
+}
+
+/** The arguments' type and the id of the verb `type` of `file`, which a `verb!` call declares, for `owner`. */
+function verbOf(file, type, owner) {
+  for (let at = file.find('verb'); at !== -1; at = file.find('verb', at + 1)) {
+    const t = file.tokens;
+    if (t[at + 1].value !== '!' || t[at + 3].value !== type) continue;
+    // verb! { Type(Args): Kind "verb" at "/path", "Title", ... }
+    return { id: `${OWNERS[owner]}.${t[at + 9].value}`, args: t[at + 5].value };
+  }
+  throw new Error(`${file.name}: no verb ${type}`);
 }
 
 /** The type that is the arguments of the action `type` of `file`, and the id: from its `impl Action`, or from a `change!` call. */
@@ -412,6 +458,12 @@ function fieldsOf(file, type) {
     const t = file.tokens;
     if (t[at + 1].value !== '!' || t[at + 3].value !== type) continue;
     return parseAt(file, at + 5).value;
+  }
+  for (let at = file.find('one_name'); at !== -1; at = file.find('one_name', at + 1)) {
+    const t = file.tokens;
+    if (t[at + 1].value !== '!' || t[at + 3].value !== type) continue;
+    // one_name! { Args, field, "what", "About it." }
+    return [callFn('name_field', [t[at + 5].value, t[at + 9].value], file)];
   }
   throw new Error(`${file.name}: no impl Args for ${type}`);
 }
@@ -482,9 +534,9 @@ export function inputSchemas() {
   const found = new Map();
   const types = registered(mod);
   types.push(...[...mod.text.matchAll(/Entry<lab::(\w+)>/g)].map((one) => ['lab', one[1]]));
-  for (const [name, type] of types) {
+  for (const [name, type, owner] of types) {
     const file = source(`${ACTIONS}${name}.rs`);
-    const { id, args } = actionOf(file, type);
+    const { id, args } = owner ? verbOf(file, type, owner) : actionOf(file, type);
     // `Nothing` is in mod.rs; every other arguments type is in the action's file.
     found.set(id, schemaOf(fieldsOf(file, args)));
   }

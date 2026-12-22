@@ -36,6 +36,13 @@ pub const BUNDLE_ID: &str = "io.podman.podman";
 /// the bundle's program with the caller's access once it is allowed.
 pub const COMMAND: &str = "/applications/commands/podman";
 
+/// What Podman's `exec` is given for a shell on the caller's terminal: the
+/// mark that has Hull end the shell when the terminal goes, as closing a
+/// terminal's window or locking the web console does, where conmon would
+/// leave it running; and no keys that detach, so that Ctrl+P, the first of
+/// Podman's two, is the shell's.
+pub const SHELL_OPTIONS: [&str; 3] = ["--env", crate::hull::HANGS_UP, "--detach-keys="];
+
 /// Which Podman store a command reaches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Store {
@@ -72,20 +79,30 @@ impl Store {
     }
 
     /// Podman's global options for this store, as Spark gives them
-    /// (`manifest::service::arguments`): none for the caller's own.
+    /// (`manifest::service::arguments`): none for the caller's own. Hull
+    /// keeps the containers of a service without an account in a folder of
+    /// the service's (`manifest::service::hull_state`), which only the
+    /// service's own view shows it at root's usual place, so Podman is told
+    /// to name that folder to Hull; what asks Hull, as `stats` and `top` do,
+    /// finds no container otherwise. The Hull of a service with an account
+    /// keeps them where only that service's view reaches.
     pub fn words(&self) -> Vec<String> {
         match self {
             Store::Own => Vec::new(),
             Store::Service { name, account } => {
                 let live = live_folder(name, account.as_deref());
-                vec![
+                let mut words: Vec<String> = vec![
                     "--root".into(),
                     format!("{}/storage", state_folder(name)),
                     "--runroot".into(),
                     format!("{live}/storage"),
                     "--tmpdir".into(),
                     format!("{live}/libpod"),
-                ]
+                ];
+                if account.is_none() {
+                    words.extend(["--runtime-flag".into(), format!("root={live}/hull")]);
+                }
+                words
             }
         }
     }
@@ -260,8 +277,12 @@ mod tests {
                 "/system/live/containers/services/web/storage",
                 "--tmpdir",
                 "/system/live/containers/services/web/libpod",
+                "--runtime-flag",
+                "root=/system/live/containers/services/web/hull",
             ]
         );
+        let theirs = Store::Service { name: "web".into(), account: Some("web".into()) };
+        assert!(!theirs.words().contains(&"--runtime-flag".to_string()));
         assert!(Store::Own.words().is_empty());
     }
 

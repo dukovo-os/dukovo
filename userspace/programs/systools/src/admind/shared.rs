@@ -36,6 +36,7 @@ use super::limits::{Connections, Endings, Quiet, Tickets, Tries};
 use super::link::Link;
 use super::log;
 use super::reach::{self, Network};
+use super::run::Places;
 use super::sessions::{Session, Sessions};
 use super::store::Store;
 use super::tasks::Tasks;
@@ -190,8 +191,8 @@ pub struct Shared {
     ///
     /// [`tools::ASK_WAIT`]: super::mcp::tools::ASK_WAIT
     pub ask_wait: Cell<Duration>,
-    /// The elevated commands running now, of every session and token.
-    pub elevating: Cell<usize>,
+    /// The commands authd runs for the console now, by whose they are.
+    pub places: Places,
     /// The actions the API offers: [`actions::offered`], or a test's own.
     pub actions: Cell<&'static [&'static dyn Registered]>,
     /// The store of the journal and the tasks; none when it would not
@@ -203,7 +204,8 @@ pub struct Shared {
     pub tasks: Tasks,
     /// The console's terminals, their panes and their sockets.
     pub terminals: RefCell<Terminals>,
-    /// The follows of the log that run (ADR 0518).
+    /// The follows of the log (ADR 0518) and of containers (ADR 1150) that
+    /// run.
     pub follows: RefCell<Follows>,
     /// The trials of settings, as admind knows them (ADR 0518).
     pub trials: RefCell<Trials>,
@@ -261,7 +263,7 @@ impl Shared {
             client_requests: RefCell::default(),
             client_history: RefCell::default(),
             ask_wait: Cell::new(super::mcp::tools::ASK_WAIT),
-            elevating: Cell::new(0),
+            places: Places::default(),
             actions: Cell::new(actions::offered()),
             store,
             journal: Journal::new(Path::new(SETTINGS)),

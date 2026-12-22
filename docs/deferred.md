@@ -420,6 +420,10 @@ machine with AMT, an AMD machine and a laptop; see
 | `devbox export`, a command on the host that runs a devbox's command (ADR 1154) | A wrapper for each exported command, with its own place on the `PATH` and its removal with the devbox | The developer track, D0 |
 | Graphical Linux programs from a devbox (ADR 1154) | They need Wayland and X11 for Linux programs | Phase 34 |
 | Containers: a checkpoint of a container on the machine's network, such as a devbox: Hull refuses it (ADRs 0958, 1154) | The network is the machine's own, which a checkpoint cannot carry | A need |
+| Containers in the web console: another person's containers are not shown (ADR 1150) | Root cannot open another person's rootless store; the Accounts page shows what each person uses of the machine | A need, and a way into a person's store that they grant |
+| Containers in the web console: no history charts for a container that is not a service; its figures are live while the page is open (ADR 1150) | metricsd keeps a service's figures, not each container's, as Cockpit and Portainer show a container's live | A need |
+| Containers in the web console: deploying a Compose file, pods beyond naming the one a container is in, `podman commit`, `build`, `cp` and `export`, signing in to a registry, editing the signature policy (shown read-only), and automatic image updates (Podman's `auto-update` is systemd's; a container service with `pull = "always"` updates at each start) | The page does what `containers` does (ADR 1156), which has none of these; `podman` does them at a terminal | A need |
+| Containers in the web console: moving a running container to another machine while it runs (pre-copy migration) | `hull checkpoint --pre-dump` does it at a terminal; the console is one machine's, and a move is between two | A console that manages more than one server |
 
 ### Phase 19: server hardware
 

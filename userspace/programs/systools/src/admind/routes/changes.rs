@@ -4,8 +4,9 @@
 //! The journal's routes (ADR 0516): "What changed", one change with the
 //! diff of each file, Keep it, and Put back.
 //!
-//! Everyone who is signed in reads the journal, locked or not; an API
-//! token does not, since the journal names people and files and a token is
+//! Everyone who is signed in reads the journal, locked or not, but for
+//! another person's change by a private action, which administrators read
+//! ([`reader`](crate::admind::reader)); an API token does not, since the journal names people and files and a token is
 //! for the actions. It never has the text of a secret, nor of a file that
 //! not everyone may read (see [`journal`](crate::admind::journal)).
 //!
@@ -31,13 +32,14 @@ use super::{Context, Live, Outcome, Reply};
 use crate::admind::actions::{self, show};
 use crate::admind::diff;
 use crate::admind::errors::{Failure, Kind};
-use crate::admind::journal::{self, Ended};
+use crate::admind::journal::{self, Ended, PUT_BACK_ID};
 use crate::admind::log;
+use crate::admind::reader::{Audience, Reader};
 use crate::admind::run;
 use crate::admind::shared::{Shared, unix_now};
 use crate::admind::store::Store;
 use crate::admind::store::changes::{Change, FileChange, Seen};
-use crate::admind::who::{self, Account};
+use crate::admind::who::{self, Account, Who};
 
 /// How many changes a list gives when it is not told.
 const LIMIT_DEFAULT: usize = 50;
@@ -48,8 +50,6 @@ const LIMIT_MAX: usize = 200;
 /// together.
 const DIFF_LINES_MAX: usize = 2000;
 
-/// The ID a put back has in the journal, as an action has its own.
-pub const PUT_BACK_ID: &str = "changes.put-back";
 /// The title a put back has in the journal.
 const PUT_BACK_TITLE: &str = "Put a change back";
 
@@ -119,12 +119,21 @@ pub(super) fn number(
 /// Answers `GET /api/1/changes?since=&limit=`: the changes made at Unix
 /// time `since` or later, newest first, at most `limit` (50 when it is not
 /// given, and at most 200).
-pub fn list(cx: &Context<'_>) -> Outcome {
+pub fn list(cx: &Context<'_>, live: &Live) -> Outcome {
     let since = number(cx, "since", 0, i64::MAX)?.unwrap_or(0);
     let limit = number(cx, "limit", 1, LIMIT_MAX as i64)?.map_or(LIMIT_DEFAULT, |n| n as usize);
-    let changes = store(cx.shared)?.changes(since, limit).map_err(stored)?;
+    let reader = Reader::of(cx.shared, &live.name);
+    let changes = store(cx.shared)?.changes(since, limit, reader).map_err(stored)?;
     let rows: Vec<Value> = changes.iter().map(|change| change_json(cx.shared, change)).collect();
     Ok(Reply::json(json!({ "changes": rows })))
+}
+
+/// The change the address names, if the session `live` reads it: of
+/// another, it is told as of one that is not kept.
+fn found(cx: &Context<'_>, live: &Live) -> Result<Change, Failure> {
+    let reader = Reader::of(cx.shared, &live.name);
+    let change = store(cx.shared)?.change(cx.id()?).map_err(stored)?;
+    change.filter(|change| reader.reads(change.audience)).ok_or_else(not_kept)
 }
 
 /// What a file's side is, as its text: the version the store kept of
@@ -195,9 +204,9 @@ fn command_line(argv: &[String]) -> String {
 /// Answers `GET /api/1/changes/{id}`: the change with a unified diff of
 /// each file it changed (at most 2,000 lines of diff in all), and whether
 /// it can be put back and the command that does.
-pub fn one(cx: &Context<'_>) -> Outcome {
+pub fn one(cx: &Context<'_>, live: &Live) -> Outcome {
     let store = store(cx.shared)?;
-    let change = store.change(cx.id()?).map_err(stored)?.ok_or_else(not_kept)?;
+    let change = found(cx, live)?;
     let mut budget = DIFF_LINES_MAX;
     let files: Vec<Value> =
         change.files.iter().map(|file| file_json(store, file, &mut budget)).collect();
@@ -216,11 +225,11 @@ pub fn one(cx: &Context<'_>) -> Outcome {
 ///
 /// # Errors
 ///
-/// ADM-106 for a locked session, ADM-127 for no such change, ADM-128 for
-/// one that was not made by hand.
+/// ADM-106 for a locked session, ADM-127 for no such change or one that the
+/// person does not read, ADM-128 for one that was not made by hand.
 pub fn keep(cx: &Context<'_>, live: &Live) -> Outcome {
     let store = store(cx.shared)?;
-    let id = cx.id()?;
+    let id = found(cx, live)?.id;
     if !super::unlocked(cx.shared, &live.cookie) {
         return Err(Failure::new(Kind::Locked, "unlock the console to keep a change"));
     }
@@ -250,12 +259,12 @@ pub fn keep(cx: &Context<'_>, live: &Live) -> Outcome {
 ///
 /// # Errors
 ///
-/// ADM-122 and ADM-106 as an action is refused, ADM-127 for no such
-/// change, ADM-128 when its earlier text is not all kept, ADM-123 when the
-/// command did not work.
+/// ADM-122 and ADM-106 as an action is refused, ADM-127 for no such change
+/// or one that the person does not read, ADM-128 when its earlier text is
+/// not all kept, ADM-123 when the command did not work.
 pub async fn put_back(cx: &Context<'_>, live: &Live) -> Outcome {
     let store = store(cx.shared)?;
-    let change = store.change(cx.id()?).map_err(stored)?.ok_or_else(not_kept)?;
+    let change = found(cx, live)?;
     let who = who::read(&cx.shared.accounts, Account::Name(&live.name))
         .map_err(|why| Failure::new(Kind::Internal, why))?;
     let unlocked = super::unlocked(cx.shared, &live.cookie);
@@ -263,11 +272,10 @@ pub async fn put_back(cx: &Context<'_>, live: &Live) -> Outcome {
     let plan =
         journal::restore_plan(store, &change).map_err(|why| Failure::new(Kind::Cannot, why))?;
     let files: Vec<String> = plan.into_iter().map(|restore| restore.path).collect();
-    let (shared, peer, name, authd) =
-        (Rc::clone(cx.shared), cx.peer, live.name.clone(), live.authd.clone());
+    let (shared, peer, authd) = (Rc::clone(cx.shared), cx.peer, live.authd.clone());
     let id = change.id;
     let job = tokio::task::spawn_local(async move {
-        put_back_run(&shared, peer, &name, authd, id, &files).await
+        put_back_run(&shared, peer, &who, authd, id, &files).await
     });
     match job.await {
         Ok(answer) => Ok(Reply::json(answer?)),
@@ -275,12 +283,12 @@ pub async fn put_back(cx: &Context<'_>, live: &Live) -> Outcome {
     }
 }
 
-/// Runs the put back of change `id` for `name`, whose session in authd is
+/// Runs the put back of change `id` for `who`, whose session in authd is
 /// `authd`, and keeps its row. `files` are those it writes.
 async fn put_back_run(
     shared: &Rc<Shared>,
     peer: std::net::IpAddr,
-    name: &str,
+    who: &Who,
     authd: String,
     id: i64,
     files: &[String],
@@ -292,19 +300,21 @@ async fn put_back_run(
         Ok(ran) => format!("ended with status {}", ran.status),
         Err(failure) => format!("was not run: {}", failure.kind.id()),
     };
-    log(6, &format!("{} from {peer}: {PUT_BACK_ID} {id} {what}", super::shown(name)));
+    log(6, &format!("{} from {peer}: {PUT_BACK_ID} {id} {what}", super::shown(&who.name)));
     let mut row = None;
     match run::ending(&ran) {
         Some((status, note)) => {
             let puts = format!("puts back change {id}");
             let ended = Ended {
-                who: name,
+                who: &who.name,
                 how: "console",
                 action: PUT_BACK_ID,
                 argv: &argv,
                 status,
                 task: None,
                 note: Some(note.unwrap_or(&puts)),
+                // The machine's files are put back, which is no one's own.
+                audience: Audience { uid: Some(who.uid), private: false },
             };
             row = begun.end(shared.store.as_ref(), &ended, unix_now()).row;
         }

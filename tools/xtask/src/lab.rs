@@ -1476,6 +1476,39 @@ mod tests {
         assert!(toml.contains(&copy), "lan.toml copies {loaded}");
     }
 
+    #[test]
+    fn the_console_s_container_tests_name_the_fixtures_in_full() {
+        let fixtures = crate::test::container_fixtures::fixtures().unwrap();
+        let references: Vec<String> =
+            fixtures.values().map(crate::test::container_fixtures::Fixture::reference).collect();
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lab/tests/web-console");
+        let mut loads = 0;
+        for name in ["containers.sh", "containers.mjs", "ansible-containers.sh"] {
+            let text = std::fs::read_to_string(tests.join(name)).unwrap();
+            let named: Vec<&str> = text
+                .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';'))
+                .filter(|word| word.starts_with("docker.io/"))
+                .collect();
+            assert!(!named.is_empty(), "{name} names no image");
+            for word in named {
+                assert!(references.iter().any(|one| one == word), "{name}: {word}");
+            }
+            // Each archive a script loads is the one of the name it asks for.
+            for call in text.split("pull-or-load.sh").skip(1) {
+                let mut words = call
+                    .split_whitespace()
+                    .map(|word| word.trim_matches(['"', '\'']))
+                    .filter(|word| !word.is_empty());
+                let (Some(image), Some(reference)) = (words.next(), words.next()) else { continue };
+                if reference.starts_with("docker.io/") {
+                    assert_eq!(fixtures[image].reference(), reference, "{name}");
+                    loads += 1;
+                }
+            }
+        }
+        assert_eq!(loads, 4);
+    }
+
     const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGv8yKkzUYtD3Q5jzN7mKpWv0bL3Vx2m5C9E4fQwZr8T dukovo-lab\n";
 
     #[test]

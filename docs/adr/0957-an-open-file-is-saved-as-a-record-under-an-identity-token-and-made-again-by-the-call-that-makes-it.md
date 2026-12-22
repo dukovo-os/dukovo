@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0957. An open file is saved as a record under an identity token, and made again by the call that makes it
 
-- Status: Accepted
+- Status: Accepted; amended by [1158](1158-a-process-s-maker-gives-it-a-session-on-a-terminal-before-it-runs.md): a new console takes part of the old one's record
 - Date: 2026-12-12
 
 ## Context

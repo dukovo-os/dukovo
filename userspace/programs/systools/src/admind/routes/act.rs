@@ -13,7 +13,9 @@
 //! A change says whether it changed anything ([`changed`]): an action
 //! with a probe has it run as the person before the command and after it,
 //! and the journal reads the files the action names before and after. It
-//! changed nothing only when each of those reads the same.
+//! changed nothing only when each of those reads the same. An action whose
+//! command says so itself is taken at its word
+//! ([`run::answer_changed`], ADR 1150).
 //!
 //! A change that restarts the machine (ADR 0565) is refused before it runs
 //! while a trial of settings runs, and while the other kind of restart is
@@ -47,7 +49,7 @@ use crate::admind::actions::{
     self, Browser, Caller, CutsOffRead, Params, Prepared, Registered, Restarts, Runs, Through,
     Trial,
 };
-use crate::admind::caller::{self, TokenCall};
+use crate::admind::caller::{self, Asker, TokenCall};
 use crate::admind::errors::{Failure, Kind};
 use crate::admind::journal::{self, Ended};
 use crate::admind::link::Link;
@@ -59,15 +61,6 @@ use crate::admind::shared::{Shared, unix_now};
 use crate::admind::tasks;
 use crate::admind::trials;
 use crate::admind::who::{self, Account};
-
-/// Who asks for a change, as the journal names them.
-pub(super) struct Asker {
-    /// The person: the session's, or the token's owner.
-    pub who: String,
-    /// `console`, `token NAME`, or `client NAME of OWNER` for a change an
-    /// administrator approved for an MCP client.
-    pub how: String,
-}
 
 /// Answers `action` at the address that gave `params`, for the session
 /// `live` or the token `token`, one of which the request has.
@@ -128,21 +121,23 @@ pub(super) async fn start(
     token: Option<TokenCall>,
     for_client: Option<String>,
 ) -> Result<Started, Failure> {
-    let (asker, whose) = match (&live, &token) {
+    let (who, how, whose) = match (&live, &token) {
         (Some(live), None) => match for_client {
             Some(client) => {
                 let whose = format!("{}, for AI {client}", shown(&live.name));
-                (Asker { who: live.name.clone(), how: client }, whose)
+                (&live.name, client, whose)
             }
-            None => (Asker { who: live.name.clone(), how: "console".into() }, shown(&live.name)),
+            None => (&live.name, "console".into(), shown(&live.name)),
         },
         (None, Some(token)) => (
-            Asker { who: token.owner.clone(), how: format!("token {}", token.name) },
+            &token.owner,
+            format!("token {}", token.name),
             format!("{} (API token {})", shown(&token.owner), shown(&token.name)),
         ),
         // `check` lets an action through with exactly one of them.
         _ => return Err(super::ended()),
     };
+    let asker = Asker::of(cx.shared, who, how);
     // What could lock the caller out is not done to their own account from
     // the console or with their token (ADR 0562).
     if prepared.not_self.as_deref() == Some(asker.who.as_str()) {
@@ -244,6 +239,7 @@ pub(super) async fn start(
                         status,
                         task: None,
                         note,
+                        audience: asker.audience(prepared.action),
                     };
                     files_same = begun.end(shared.store.as_ref(), &ended, unix_now()).same;
                 }
@@ -251,7 +247,11 @@ pub(super) async fn start(
             }
         }
         let done = probed.map(|Probed { ran, same }| {
-            let changed = changed(&prepared, same, files_same);
+            let changed = if prepared.action.changed_from_answer() && ran.status == 0 {
+                run::answer_changed(&ran.output)
+            } else {
+                changed(&prepared, same, files_same)
+            };
             Done { ran, changed }
         });
         said(peer, prepared.action, &whose, &done);
@@ -307,13 +307,13 @@ fn permit_token(prepared: &Prepared, token: &TokenCall) -> Result<(), Failure> {
     actions::authorize(&caller, prepared.action)
 }
 
-/// The right an administrator's command runs by for the session `live`.
+/// The right a command that authd runs has for the session `live`.
 fn session_elevator(live: &Live) -> Elevator {
     Elevator::Session(live.authd.clone())
 }
 
-/// The right an administrator's command runs by for the API token
-/// `token`, which authd checks the scopes of for the action's area again.
+/// The right a command that authd runs has for the API token `token`,
+/// which authd checks the scopes of for the action's area again.
 fn token_elevator(prepared: &Prepared, token: &TokenCall) -> Elevator {
     Elevator::Token {
         token: token.token.bytes().to_vec(),
@@ -321,8 +321,9 @@ fn token_elevator(prepared: &Prepared, token: &TokenCall) -> Elevator {
     }
 }
 
-/// Runs `prepared` for the session `live`: as the person, or as an
-/// administrator when the person is one and the session is unlocked.
+/// Runs `prepared` for the session `live`: as the person, in their worker
+/// or through authd, or as an administrator when the person is one and the
+/// session is unlocked.
 async fn for_session(
     shared: &Rc<Shared>,
     prepared: &Prepared,
@@ -330,23 +331,27 @@ async fn for_session(
 ) -> Result<Probed, Failure> {
     permit_session(shared, prepared, live)?;
     let probes = Probes::Worker(&live.link);
+    let (argv, input) = (&prepared.argv, prepared.input.as_ref());
     match prepared.action.runs() {
         Runs::AsAdministrator => {
+            let command = run::elevated(shared, session_elevator(live), argv, input, run::RUN_TIME);
+            probed(shared, prepared, &probes, command).await
+        }
+        Runs::InSession => {
             let by = session_elevator(live);
-            let input = prepared.input.as_ref();
-            let command = run::elevated(shared, by, &prepared.argv, input, run::RUN_TIME);
+            let command = run::in_session(shared, &live.name, by, argv, input, run::RUN_TIME);
             probed(shared, prepared, &probes, command).await
         }
         Runs::AsThePerson => {
-            let command = run::as_the_person(&live.link, &prepared.argv, prepared.input.as_ref());
+            let command = run::as_the_person(&live.link, argv, input);
             probed(shared, prepared, &probes, command).await
         }
     }
 }
 
-/// Runs `prepared` for the API token `token`: in its owner's worker, or as
-/// an administrator by authd's leave, which checks the token's scopes for
-/// the action's area again.
+/// Runs `prepared` for the API token `token`: in its owner's worker, or by
+/// authd's leave as its owner or as an administrator, for which authd checks
+/// the token's scopes for the action's area again.
 async fn for_token(
     shared: &Rc<Shared>,
     prepared: &Prepared,
@@ -354,16 +359,21 @@ async fn for_token(
 ) -> Result<Probed, Failure> {
     permit_token(prepared, token)?;
     let probes = Probes::Token(token);
+    let (argv, input) = (&prepared.argv, prepared.input.as_ref());
     match prepared.action.runs() {
         Runs::AsAdministrator => {
             let by = token_elevator(prepared, token);
-            let input = prepared.input.as_ref();
-            let command = run::elevated(shared, by, &prepared.argv, input, run::RUN_TIME);
+            let command = run::elevated(shared, by, argv, input, run::RUN_TIME);
+            probed(shared, prepared, &probes, command).await
+        }
+        Runs::InSession => {
+            let by = token_elevator(prepared, token);
+            let command = run::in_session(shared, &token.owner, by, argv, input, run::RUN_TIME);
             probed(shared, prepared, &probes, command).await
         }
         Runs::AsThePerson => {
             let link = caller::worker(shared, token).await?;
-            let command = run::as_the_person(&link, &prepared.argv, prepared.input.as_ref());
+            let command = run::as_the_person(&link, argv, input);
             probed(shared, prepared, &probes, command).await
         }
     }
@@ -628,9 +638,9 @@ fn changed(prepared: &Prepared, probe_same: Option<bool>, files_same: bool) -> b
 /// Starts the long action `prepared` as a task for the session `live` or
 /// the token `token`, and gives the task's number, which is answered 202. The checks
 /// are the short action's; the command is not run in the request, so a
-/// long action runs as an administrator only: a person's own worker does
-/// not stream what a command writes (a unit test keeps the actions to
-/// that).
+/// long action runs through authd, as an administrator or in the person's
+/// session: a person's own worker does not stream what a command writes (a
+/// unit test keeps the actions to that).
 ///
 /// A refusal is in the log as a short action's is ([`said`]).
 ///
@@ -665,11 +675,11 @@ fn start_task(
     live: Option<&Live>,
     token: Option<&TokenCall>,
 ) -> Result<i64, Failure> {
-    if prepared.action.runs() != Runs::AsAdministrator {
+    if prepared.action.runs() == Runs::AsThePerson {
         return Err(Failure::new(
             Kind::Internal,
             format!(
-                "{} is long, and only an administrator's action can run as a task",
+                "{} is long, and an action of the person's worker does not run as a task",
                 prepared.action.id()
             ),
         ));
@@ -686,7 +696,7 @@ fn start_task(
         _ => return Err(super::ended()),
     };
     let action = prepared.action.id();
-    let id = tasks::start(shared, prepared, &asker.who, &asker.how, by)?;
+    let id = tasks::start(shared, prepared, asker.clone(), by)?;
     log(6, &format!("{whose} from {peer}: {action} is task {id}"));
     Ok(id)
 }
@@ -811,12 +821,16 @@ pub(in crate::admind) async fn would(
 /// None for one it cannot tell of).
 ///
 /// It would when any part it compares would move, and would not only when
-/// every part is settled; otherwise it cannot tell, None. A change that
-/// compares nothing always does something, as its `changed` says once it
-/// runs, and a read changes nothing.
+/// every part is settled; otherwise it cannot tell, None, as for one whose
+/// command says only once it ran. A change that compares nothing always
+/// does something, as its `changed` says once it runs, and a read changes
+/// nothing.
 fn would_change(prepared: &Prepared, now: Option<&str>, kept: &[Option<bool>]) -> Option<bool> {
     if !prepared.action.changes() {
         return Some(false);
+    }
+    if prepared.action.changed_from_answer() {
+        return None;
     }
     if prepared.probe.is_none() && prepared.files.is_empty() {
         return Some(true);

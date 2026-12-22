@@ -51,10 +51,12 @@ use super::health::HealthTimer;
 use super::logfile::FileLog;
 use super::logs::K8sLog;
 use super::serve::{AttachServer, ControlFifo};
-use super::session::{Ended, Input, OomWatcher, Output, Session, watch_signals};
+use super::session::{Ended, HangUp, Input, OomWatcher, Output, Session, watch_signals};
 use super::sync::{self, RUNTIME_ERROR_MAX, pipe_fd_from_env};
 use super::{error, say, warn};
 use crate::args::Args;
+use crate::hull::config::Process;
+use crate::hull::exec;
 use crate::util::Fail;
 
 /// The pipes Podman gave the monitor, claimed from the environment.
@@ -235,6 +237,7 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
         }
     }
     let log = open_log(options)?;
+    let hang_up = if hangs_up(options) { HangUp::WhenLeft } else { HangUp::Never };
     let attached = !options.log.passthrough && (!options.exec || options.exec_attach);
     let mut server = if attached {
         AttachServer::create(options)
@@ -305,6 +308,7 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
         deadline: exit::timeout_seconds(options)
             .map(|seconds| Instant::now() + Duration::from_secs(u64::from(seconds))),
         oom: OomWatcher::of_process(container),
+        hang_up,
     };
     let status = end(options, &mut session)?;
     // The sockets go before the exit command, which may remove the bundle.
@@ -319,9 +323,25 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
     Ok(status.code)
 }
 
+/// Whether the session's terminal is hung up when its last client goes: an
+/// exec on a terminal whose process spec has the mark `exec::HANGS_UP`. A
+/// spec that does not read is the runtime's to refuse.
+fn hangs_up(options: &Options) -> bool {
+    options.exec
+        && options.terminal
+        && std::fs::read(&options.exec_process_spec).is_ok_and(|text| marked(&text))
+}
+
+/// Whether the process spec `text` has the mark.
+fn marked(text: &[u8]) -> bool {
+    serde_json::from_slice::<Process>(text).is_ok_and(|process| exec::hangs_up(&process.env))
+}
+
 fn report(pipe: &mut Option<File>, line: &[u8]) {
     if let Some(pipe) = pipe
         && let Err(failure) = pipe.write_all(line)
+        // Podman ends with the terminal an exec session is hung up with.
+        && failure.kind() != io::ErrorKind::BrokenPipe
     {
         warn(&format!("Failed to write to the sync pipe: {failure}"));
     }

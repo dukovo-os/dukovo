@@ -20,7 +20,7 @@ use manifest::service::{self, STATES};
 use serde::Serialize;
 
 use crate::containers::rules::{self, Caller};
-use crate::containers::spec::{self, Checked, Given, Network, Protocol};
+use crate::containers::spec::{self, Checked, Given, Network, Protocol, Spec};
 use crate::util::{self, Fail, fail, usage};
 use crate::{json, servicefiles, subvolume};
 
@@ -116,6 +116,8 @@ struct Added {
 /// `service add --dry-run --json`, as the console's review step reads it.
 #[derive(Serialize)]
 struct Review<'a> {
+    /// False: it writes nothing.
+    changed: bool,
     file: &'a str,
     permissions: &'a [String],
 }
@@ -147,7 +149,7 @@ pub(super) fn add(operands: &[String]) -> Result<i32, Fail> {
     let name = options.name;
     match (options.dry_run, options.json) {
         (true, true) => {
-            json::print(&Review { file: &added.text, permissions: &added.permissions })?;
+            json::print(&review(&added))?;
         }
         (true, false) => {
             println!("{}\nPermissions:", added.text);
@@ -168,13 +170,32 @@ pub(super) fn add(operands: &[String]) -> Result<i32, Fail> {
     Ok(0)
 }
 
+/// What `service add --dry-run --json` prints of `added`.
+fn review(added: &Added) -> Review<'_> {
+    Review { changed: false, file: &added.text, permissions: &added.permissions }
+}
+
+/// Checks `text`, the spec of the service `name`, by what it says itself,
+/// as `service add` does before it asks who gives it: for the web console,
+/// which refuses a wrong one before it runs anything.
+///
+/// # Errors
+///
+/// As [`spec::check_alone`], and a usage failure for what a service does
+/// not take.
+pub(crate) fn check_spec(name: &str, text: &str) -> Result<(), Fail> {
+    let spec = spec::parse(text)?;
+    spec::check_alone(&spec)?;
+    refuse(name, &spec)
+}
+
 /// Checks the request and writes the file into `places`, unless it is a
 /// dry run.
 fn add_in(places: &Places, options: &Add, caller: &Caller) -> Result<Added, Fail> {
     let name = options.name;
     service::check_name(name).map_err(usage)?;
     let checked = spec::check(spec::parse(options.spec)?, caller)?;
-    refuse(name, &checked)?;
+    refuse(name, &checked.spec)?;
     let path = places.file(name);
     let taken = || {
         fail(format!(
@@ -199,8 +220,7 @@ fn add_in(places: &Places, options: &Add, caller: &Caller) -> Result<Added, Fail
 }
 
 /// What `containers run` takes and a service does not.
-fn refuse(name: &str, checked: &Checked) -> Result<(), Fail> {
-    let spec = &checked.spec;
+fn refuse(name: &str, spec: &Spec) -> Result<(), Fail> {
     let why = if spec.name.is_some() {
         &format!(
             "name is not taken: the service's container is called {}",
@@ -214,7 +234,7 @@ fn refuse(name: &str, checked: &Checked) -> Result<(), Fail> {
         "health is not taken: a container service has no health check of Podman's"
     } else if !spec.secret_names.is_empty() {
         "secret_names are not taken: a service file holds no secrets"
-    } else if checked.network == Network::Host {
+    } else if spec.network.as_deref() == Some("host") {
         "network \"host\" is refused: a service does not take the machine's network"
     } else if spec.cpus.is_some() {
         "cpus is not taken: a service has no limit of processors"

@@ -48,6 +48,7 @@ use crate::admind::actions::{REGISTRY, Registered, Runs};
 use crate::admind::guard::CSRF_HEADER;
 use crate::admind::limits::Tries;
 use crate::admind::reach;
+use crate::admind::reader::Reader;
 
 /// xorshift64*: enough to bend requests, and the same every run.
 struct Rng(u64);
@@ -1184,7 +1185,9 @@ impl Traces {
             newest: shared
                 .store
                 .as_ref()
-                .and_then(|store| store.changes(0, 1).unwrap().first().map(|row| row.id))
+                .and_then(|store| {
+                    store.changes(0, 1, Reader::Administrator).unwrap().first().map(|row| row.id)
+                })
                 .unwrap_or(0),
             tries: shared.tries.borrow().count(address),
             wrong_tokens: shared.wrong_tokens.borrow().count(address),
@@ -1580,9 +1583,9 @@ fn every_route_of_the_table_has_a_request_to_start_from() {
     let actions: Vec<&'static dyn Registered> = REGISTRY.to_vec();
     let seeds = seeds(&actions);
     for entry in TABLE {
-        // The event stream and a follow of the log do not end; the lab's
-        // own route is no installed console's.
-        if matches!(entry.path, "/api/1/events" | "/api/1/logs/follow")
+        // The event stream and the follows do not end; the lab's own route
+        // is no installed console's.
+        if matches!(entry.path, "/api/1/events" | "/api/1/logs/follow" | "/api/1/containers/follow")
             || entry.path.starts_with("/api/1/test/")
         {
             continue;

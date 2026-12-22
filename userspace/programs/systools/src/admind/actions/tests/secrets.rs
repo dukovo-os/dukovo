@@ -12,7 +12,13 @@ use crate::admind::actions::{DOCUMENT_MAX, DOCUMENT_PATTERN};
 /// The actions whose command may be given more than a pipe holds (ADR
 /// 0567): each takes a document, which is written while it runs. The last
 /// is these tests' own.
-const LARGE_INPUT: &[&str] = &["certificate.add", "reports.redact", "lab.certificate"];
+const LARGE_INPUT: &[&str] = &[
+    "certificate.add",
+    "containers.run",
+    "containers-machine.run",
+    "reports.redact",
+    "lab.certificate",
+];
 
 /// What each secret is replaced with in the rules' run of an example: text
 /// that no command, address or task would make by itself, with a space,
@@ -21,8 +27,13 @@ fn marker(name: &str) -> String {
     format!("mk-{name} 5f1e")
 }
 
+/// The reads whose arguments may be too long for an address, which are
+/// `POST`s for that alone.
+const LONG_ARGUMENTS: &[&str] = &["service.plan-container"];
+
 /// The rules every action keeps of secrets and documents: its route is a
-/// `POST` when it takes either or answers a secret; what its command reads
+/// `POST` when it takes either or answers a secret, and else only for a
+/// change or one of [`LONG_ARGUMENTS`]; what its command reads
 /// fits its [`Registered::input_max`], which is a pipe's unless the action
 /// is one of [`LARGE_INPUT`]; neither is in its address, and a secret is
 /// named as a shell's variables are, in small letters; an action that
@@ -39,9 +50,12 @@ pub(super) fn keeps_secrets(action: &'static dyn Registered) {
     let inputs: Vec<&Field> = action.fields().iter().filter(|field| field.is_input()).collect();
     assert_eq!(
         action.posts(),
-        action.changes() || action.secret_answer() || !inputs.is_empty(),
-        "{id}: a change's route is a POST, as is a read's that takes a secret or a document or \
-         answers a secret"
+        action.changes()
+            || action.secret_answer()
+            || !inputs.is_empty()
+            || LONG_ARGUMENTS.contains(&id),
+        "{id}: a change's route is a POST, as is a read's that takes a secret or a document, \
+         answers a secret, or has arguments too long for an address"
     );
     let method = if action.posts() { "POST" } else { "GET" };
     let listed = listed(&[action]);
