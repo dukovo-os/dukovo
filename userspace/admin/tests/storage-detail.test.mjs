@@ -152,26 +152,26 @@ test('the check\'s answer is the disk\'s object, whether diskhealth gave a list 
 // ---- the steps to use or replace a disk ----------------------------------------------------
 
 test('the steps for a mirror that lost a disk are about its mount and the disk that is left', () => {
-  assert.deepEqual(stepsOf(showMissing(), null), { mount: '/volumes/data', survivor: 'sda' });
+  assert.deepEqual(stepsOf(showMissing(), null), { mount: '/volumes/data', survivor: 'sda', pulled: null });
 });
 
 test('the steps from a mirror disk\'s page name the other disk of the mirror', () => {
-  assert.deepEqual(stepsOf(show(), 'sdb'), { mount: '/volumes/data', survivor: 'sda' });
-  assert.deepEqual(stepsOf(show(), 'sda'), { mount: '/volumes/data', survivor: 'sdb' });
+  assert.deepEqual(stepsOf(show(), 'sdb'), { mount: '/volumes/data', survivor: 'sda', pulled: 'sdb' });
+  assert.deepEqual(stepsOf(show(), 'sda'), { mount: '/volumes/data', survivor: 'sdb', pulled: 'sda' });
 });
 
 test('with no mirror open, the steps are about the mirror, else a volume that is not the system', () => {
-  assert.deepEqual(stepsOf(show(), null), { mount: '/volumes/data', survivor: 'sda' });
+  assert.deepEqual(stepsOf(show(), null), { mount: '/volumes/data', survivor: 'sda', pulled: null });
   const spread = show();
   spread.volumes[1] = data({ profiles: { data: ['single'], metadata: ['raid1'], system: ['raid1'] } });
   assert.equal(stepsOf(spread, null).mount, '/volumes/data');
 });
 
 test('a machine with one disk has no disk that is left, and a mount to use when no volume is known', () => {
-  assert.deepEqual(stepsOf(showAlone(), null), { mount: '/volumes/data', survivor: null });
-  assert.deepEqual(stepsOf(showAlone(), 'nvme0'), { mount: '/', survivor: null });
-  assert.deepEqual(stepsOf({ disks: [], volumes: [] }, null), { mount: '/volumes/data', survivor: null });
-  assert.deepEqual(stepsOf(null, 'sdb'), { mount: '/volumes/data', survivor: null });
+  assert.deepEqual(stepsOf(showAlone(), null), { mount: '/volumes/data', survivor: null, pulled: null });
+  assert.deepEqual(stepsOf(showAlone(), 'nvme0'), { mount: '/', survivor: null, pulled: 'nvme0' });
+  assert.deepEqual(stepsOf({ disks: [], volumes: [] }, null), { mount: '/volumes/data', survivor: null, pulled: null });
+  assert.deepEqual(stepsOf(null, 'sdb'), { mount: '/volumes/data', survivor: null, pulled: null });
 });
 
 test('the panel of a disk that is a RAID volume has no health record and no self-test, and says whose it is', () => {

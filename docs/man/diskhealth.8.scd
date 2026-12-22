@@ -82,10 +82,11 @@ disk's of the system is; the model, serial number and firmware shown are
 those the controller gives. Opening that file fails as a disk's
 GET_HEALTH does: a disk in standby is not woken and is reported as
 asleep, and a disk that keeps no record, as one behind a controller that
-does not pass the request on, shows dashes. A member disk has no
-self-test to start and no log of tests of its own to ask for, apart from
-what a SCSI disk's log pages hold, and *--watch* keeps its live file and
-alerts as for any disk.
+does not pass the request on, shows dashes. A member disk's self-tests
+are started with *storage raid test* (*storage*(8)) or *hardware check*,
+and its log, which the controller gives in _/kernel/raid/n/test/id_, is
+listed with its details and in *--json*. *--watch* keeps its live file
+and alerts as for any disk.
 
 # OPTIONS
 
@@ -118,9 +119,11 @@ diskhealth: sda: WARNING: 8 sectors were reallocated
 	uncorrectable sectors, an NVMe drive's media errors, a SCSI disk's
 	grown defects and the errors it could not correct), and while an
 	NVMe drive or solid state disk has used 90% or more of its rated
-	endurance. Disks
-	often fail within weeks of these counts starting to rise. A disk
-	with no serial number is named by its device name.
+	endurance. Disks often fail within weeks of these counts starting
+	to rise. *smart-test:*_serial_, a warning, is there while the newest
+	self-test in the disk's log that passed or failed is a failed one;
+	the log is read once an hour. A disk with no serial number is named
+	by its device name.
 
 	A SATA disk that the kernel says is in standby is not read, so that
 	it is not woken: its live file keeps what the last look read and its
@@ -249,7 +252,7 @@ warns and 8 if one is failing.
 
 # FILES
 
-_/kernel/raid/n/health/id_
+_/kernel/raid/n/health/id_, _/kernel/raid/n/test/id_
 	The health of a disk behind a RAID controller (above).
 
 _/system/state/diskhealth/serial_

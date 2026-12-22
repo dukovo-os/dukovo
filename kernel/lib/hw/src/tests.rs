@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
+use crate::pci::card::{self, NoRoom, Windows};
 use crate::pci::{self, Address, Bar, CONFIG_SIZE, Function, Given, Msi, MsiX};
 use crate::{Dma, Mmio, MsiMessage, Registers};
 
@@ -694,4 +695,157 @@ fn a_bridge_has_a_subordinate_bus() {
     assert_eq!(pci::SUBORDINATE_BUS, 0x1a);
     assert_eq!(pci::BRIDGE_CONTROL, 0x3e);
     assert_eq!(pci::BRIDGE_CONTROL_SERR, 0x2);
+}
+
+/// A port at 00:01.0 whose windows are `memory` (its register) and
+/// `prefetchable` (its three), and a card with a function for each of
+/// `cards`' lists of BARs: (index, flags, mask).
+fn port_and_card(
+    memory: u32,
+    prefetchable: [u32; 3],
+    cards: &[&[(usize, u32, u32)]],
+) -> (Function, Vec<Function>) {
+    let mut bus = Bus::new();
+    let [low, first_high, last_high] = prefetchable.map(le32);
+    let port = [
+        (0x00, &le32(0x000c_1b36)[..]),
+        (0x0e, &[1]),
+        (0x20, &le32(memory)),
+        (0x24, &low),
+        (0x28, &first_high),
+        (0x2c, &last_high),
+    ];
+    // Header type 1: no BAR masks, and the windows' registers keep what
+    // is written.
+    bus.add(1, 0, &port);
+    for (function, bars) in cards.iter().enumerate() {
+        let base = bus.add(2, function as u8, &[(0x00, &le32(0x0010_1b36))]);
+        for &(index, flags, mask) in *bars {
+            let register = 0x10 + 4 * index;
+            let config = bus.config.get_mut().unwrap().get_mut(&base).unwrap();
+            config[register..register + 4].copy_from_slice(&le32(flags));
+            bus.bar_masks.insert((base, register), mask);
+            if flags & 0x4 != 0 {
+                bus.bar_masks.insert((base, register + 4), u32::MAX);
+            }
+        }
+    }
+    let window = Mmio::fake(Arc::new(bus), pci::BUS_SIZE);
+    let at = |device, function| {
+        let address = Address { segment: 0, bus: 0, device, function };
+        let config = window.window(address.offset_in_bus(), CONFIG_SIZE).unwrap();
+        Function::probe(address, config).unwrap()
+    };
+    (at(1, 0), (0..cards.len()).map(|function| at(2, function as u8)).collect())
+}
+
+/// The address of memory BAR `index`, as sized and as its register has it.
+fn placed(function: &Function, index: usize) -> u64 {
+    let Some(Bar::Memory { address, .. }) = function.bar(index) else { panic!("no memory BAR") };
+    assert_eq!(function.bar_address(index), Some(address));
+    address
+}
+
+#[test]
+fn a_card_gets_addresses_in_the_windows_of_its_port() {
+    // Memory 0xfe80_0000 to 0xfe9f_ffff, prefetchable 32 MiB at 256 GiB.
+    let (port, mut card) = port_and_card(
+        0xfe90_fe80,
+        [0x01f1_0001, 0x40, 0x40],
+        &[
+            // An NVMe disk's: 16 KiB of 64-bit registers; and a small BAR.
+            &[(0, 0x4, 0xffff_c000), (4, 0, 0xffff_f000)],
+            // Prefetchable, 64-bit and then 32-bit; and an I/O BAR.
+            &[(0, 0xc, 0xff00_0000), (2, 0x8, 0xfff0_0000), (3, 0x1, 0xffff_ffe1)],
+        ],
+    );
+    card::place(&mut card, Windows::of(&port)).unwrap();
+    // The largest first: 1 MiB, 16 KiB, 4 KiB in the memory window.
+    assert_eq!(placed(&card[1], 2), 0xfe80_0000, "it holds no 64-bit address");
+    assert_eq!(placed(&card[0], 0), 0xfe90_0000);
+    assert_eq!(placed(&card[0], 4), 0xfe90_4000);
+    assert_eq!(placed(&card[1], 0), 0x40_0000_0000);
+    assert_eq!(card[1].read32(0x1c) & !0x3, 0, "an I/O BAR gets no address");
+}
+
+#[test]
+fn bars_of_one_size_each_get_their_own_addresses() {
+    let bars: &[(usize, u32, u32)] =
+        &[(0, 0, 0xffff_0000), (1, 0, 0xffff_0000), (5, 0, 0xffff_0000)];
+    let (port, mut card) = port_and_card(0xfe80_fe80, [0xfff0, 0, 0], &[bars, bars]);
+    card::place(&mut card, Windows::of(&port)).unwrap();
+    let mut all: Vec<u64> =
+        card.iter().flat_map(|function| [0, 1, 5].map(|index| placed(function, index))).collect();
+    all.sort_unstable();
+    assert_eq!(all, (0..6).map(|n| 0xfe80_0000 + n * 0x1_0000).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_card_too_large_for_its_port_is_refused() {
+    let big: &[(usize, u32, u32)] = &[(0, 0, 0xffff_0000), (2, 0xc, 0xffc0_0000)];
+    let (port, mut card) = port_and_card(0xfe80_fe80, [0xfff0, 0, 0], &[big]);
+    let function = card[0].address();
+    let refused = card::place(&mut card, Windows::of(&port));
+    assert_eq!(refused, Err(NoRoom { function, bar: 2, size: 0x40_0000 }));
+    // A port the firmware gave no window: first past last, or nothing.
+    for shut in [0x0000_fff0, 0] {
+        let (port, mut card) = port_and_card(shut, [shut, 0, 0], &[&[(0, 0, 0xffff_f000)]]);
+        assert!(card::place(&mut card, Windows::of(&port)).is_err());
+    }
+}
+
+#[test]
+fn a_function_that_is_not_ready_does_not_answer() {
+    let config = |vendor: u16| {
+        let mut bytes = std::vec![0u8; CONFIG_SIZE];
+        bytes[..2].copy_from_slice(&le16(vendor));
+        Mmio::fake(Arc::new(Memory(Mutex::new(bytes))), CONFIG_SIZE)
+    };
+    assert!(Function::answers(&config(0x8086)));
+    assert!(!Function::answers(&config(0xffff)) && !Function::answers(&config(0x0001)));
+}
+
+#[test]
+fn settings_lost_in_a_reset_are_written_back() {
+    let fresh = || {
+        let mut bytes = std::vec![0u8; CONFIG_SIZE];
+        bytes[..4].copy_from_slice(&le32(0x0010_1b36));
+        bytes[0x06] = 1 << 4;
+        bytes[0x08..0x0c].copy_from_slice(&le32(0x0108_0202));
+        // The PCI Express capability, and AER.
+        bytes[0x34] = 0x40;
+        bytes[0x40] = 0x10;
+        bytes[0x100..0x104].copy_from_slice(&le32(0x0002_0001));
+        bytes
+    };
+    let memory = Arc::new(Memory(Mutex::new(fresh())));
+    let address = Address { segment: 0, bus: 1, device: 0, function: 0 };
+    let config = Mmio::fake(memory.clone(), CONFIG_SIZE);
+    let function = Function::attach(address, config).unwrap();
+    let settings: [(usize, u32); 6] = [
+        (0x10, 0xfe80_0004),
+        (0x14, 0x1),
+        (0x48, 0x2817),
+        (0x68, 0x9),
+        (0x108, 0x10_0000),
+        (0x114, 0x2000),
+    ];
+    for (at, value) in settings {
+        function.write32(at, value);
+    }
+    function.set_command(0x406);
+    let saved = function.save().unwrap();
+    assert!(function.keeps(&saved));
+    *memory.0.lock().unwrap() = fresh();
+    assert!(!function.keeps(&saved));
+    assert!(function.restore(&saved) && function.keeps(&saved));
+    for (at, value) in settings {
+        assert_eq!(function.read32(at), value, "{at:#x}");
+    }
+    assert_eq!(function.command(), 0x406);
+    // Another card is there now, or none.
+    memory.0.lock().unwrap()[2] = 0x11;
+    assert!(!function.restore(&saved));
+    memory.0.lock().unwrap().fill(0xff);
+    assert!(!function.restore(&saved) && function.save().is_none());
 }

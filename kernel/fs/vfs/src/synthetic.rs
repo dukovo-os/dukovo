@@ -65,6 +65,11 @@ impl Node for Generated {
         self.access
     }
 
+    // The kernel makes what it holds.
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn stat(&self) -> Stat {
         // As on Linux, a generated file's size is unknown until read.
         Stat {
@@ -112,6 +117,11 @@ pub struct Snapshot {
 }
 
 impl Node for Snapshot {
+    // The kernel makes what it holds.
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn stat(&self) -> Stat {
         Stat {
             kind: Kind::File,
@@ -563,27 +573,15 @@ impl Node for BlockNode {
 pub struct SyntheticFs {
     kind: FsKind,
     root: NodeRef,
-    /// Whether some of its files take writes, which a read-only
-    /// filesystem would refuse before they reach the file.
-    written: bool,
 }
 
 impl SyntheticFs {
     /// The filesystem of kind `kind` whose root is `root`: read-only,
-    /// unless it is devfs, whose devices are written to.
+    /// unless some of its files take writes, as devfs's devices and
+    /// sysfs's settings do. The rest are read-only themselves, and its
+    /// directories refuse every change.
     pub fn make(kind: FsKind, root: NodeRef) -> Result<crate::FsRef> {
-        SyntheticFs::with(kind, root, kind == FsKind::Dev)
-    }
-
-    /// The filesystem of kind `kind` whose root is `root`, some of whose
-    /// files take writes, as a test kernel's hooks in sysfs do. The rest
-    /// refuse them themselves, and its directories refuse every change.
-    pub fn written(kind: FsKind, root: NodeRef) -> Result<crate::FsRef> {
-        SyntheticFs::with(kind, root, true)
-    }
-
-    fn with(kind: FsKind, root: NodeRef, written: bool) -> Result<crate::FsRef> {
-        Ok(mem::arc(SyntheticFs { kind, root, written })?)
+        Ok(mem::arc(SyntheticFs { kind, root })?)
     }
 }
 
@@ -601,7 +599,7 @@ impl FileSystem for SyntheticFs {
     }
 
     fn read_only(&self) -> bool {
-        !self.written
+        !matches!(self.kind, FsKind::Dev | FsKind::Sys)
     }
 
     fn light_drops(&self) -> bool {

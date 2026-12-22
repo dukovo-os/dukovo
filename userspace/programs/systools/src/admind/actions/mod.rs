@@ -80,6 +80,7 @@ mod sign_in_screen;
 mod snapshots;
 mod ssh;
 mod storage;
+mod storage_raid;
 mod trial;
 mod updates;
 mod websites;
@@ -1183,9 +1184,26 @@ registry![
     storage::Health,
     storage::Scrub,
     storage::Grow,
+    storage::DiskBlink,
+    storage::DiskRemove,
+    storage::Rescan,
     storage::Log,
     storage::LogSet,
     storage::LogTrim,
+    storage_raid::Levels,
+    storage_raid::Tested,
+    storage_raid::Blink,
+    storage_raid::Create,
+    storage_raid::Delete,
+    storage_raid::Set,
+    storage_raid::Spare,
+    storage_raid::Unspare,
+    storage_raid::DiskState,
+    storage_raid::Remove,
+    storage_raid::Patrol,
+    storage_raid::Import,
+    storage_raid::Clear,
+    storage_raid::Test,
     snapshots::List,
     snapshots::Browse,
     snapshots::BrowseAll,

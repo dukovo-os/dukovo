@@ -11,7 +11,8 @@
       "bus": null,
       "partitions": [],
       "free_after": null,
-      "health": null
+      "health": null,
+      "bay": null
     },
     {
       "name": "vda",
@@ -59,7 +60,8 @@
         "media_errors": 0,
         "used_percent": 3,
         "rose": null
-      }
+      },
+      "bay": null
     },
     {
       "name": "vdb",
@@ -98,7 +100,8 @@
           "at_ms": 1763080000000,
           "title": "vdb moved 8 worn-out sectors to spares"
         }
-      }
+      },
+      "bay": null
     },
     {
       "name": "vdc",
@@ -123,7 +126,8 @@
         }
       ],
       "free_after": 535805440,
-      "health": null
+      "health": null,
+      "bay": null
     }
   ],
   "volumes": [

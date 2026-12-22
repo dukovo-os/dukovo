@@ -589,6 +589,8 @@ fn seen(document: &Value, name: &str) -> Result<Seen, String> {
 /// - `reports.redact` cuts words from the draft its example names, which
 ///   reportd never made: RPT-101, 422. The lab test web-console/report
 ///   drafts a report and cuts from it.
+/// - `storage.raid-levels` and `storage.raid-tests` ask controller 0, and
+///   this guest has no RAID controller: ADM-123, 422.
 /// - `updates.slots` reads the slots of an installed system, which this
 ///   guest, started from a USB stick, has none of: sysupdate ends with its
 ///   own words, ADM-123, 422. `admin-updates` reads them on an installed
@@ -606,6 +608,7 @@ fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
         | "hardware.bmc-power"
         | "hardware.bmc-boot" => &[(422, "ADM-123")],
         "storage.health" => &[(422, "DSK-101")],
+        "storage.raid-levels" | "storage.raid-tests" => &[(422, "ADM-123")],
         "snapshots.browse" | "snapshots.browse-all" => &[(422, "ADM-123"), (422, "BAK-105")],
         "backups.show" | "backups.key" => &[(422, "BAK-101")],
         "move.plan" => &[(422, "ADM-123")],

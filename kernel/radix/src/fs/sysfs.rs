@@ -22,9 +22,7 @@
 //!   them;
 //! - `/kernel/test/acpi-method`, the root's, in a kernel started with
 //!   `selftest=acpi-method` only: the path of an AML method written to it
-//!   is run ([`crate::acpi::hook`]). Such a kernel's sysfs is not
-//!   read-only, which would refuse the write; its other files and its
-//!   directories refuse changes themselves;
+//!   is run ([`crate::acpi::hook`]);
 //! - `/kernel/test/ps2-pad`, the root's, in a kernel started with
 //!   `selftest=ps2-pad` only: a simulated touchpad's kind written to it
 //!   is put behind the second PS/2 port and probed, `play` and a stream's
@@ -77,8 +75,12 @@
 //!   one, its ACPI name (`PNP0C50:00`, the `nn`th of its `_HID`);
 //! - `/kernel/raid/<n>`, for each RAID controller the kernel drives
 //!   (ADR 0664, [`raid`]): its `controller`, `volumes`, `disks`,
-//!   `battery` and `events`, as its firmware last told them, and each
-//!   physical disk's `health/<device id>`, asked when opened;
+//!   `battery`, `patrol`, `foreign` and `events`, as its firmware last
+//!   told them; each physical disk's `health/<device id>` and
+//!   `test/<device id>`, asked when opened; and `control`, which takes
+//!   changes from root (ADR 0670). A machine with a controller has a sysfs
+//!   that is not read-only, which would refuse the write; its other files
+//!   and its directories refuse changes themselves;
 //! - `/kernel/firmware/memmap/<n>/start`, `end` (its last byte, in
 //!   hexadecimal) and `type` (Linux's names: `System RAM`, `Reserved`,
 //!   `ACPI Tables`...), for each range of the firmware's memory map
@@ -240,6 +242,7 @@ mod net;
 mod pci;
 mod processors;
 mod raid;
+mod setting;
 mod usb;
 use crate::{Arch, hwmon, i2c, pstate, serial};
 
@@ -257,7 +260,7 @@ pub fn set_command_line(line: &'static str) {
 #[inline(never)]
 pub fn make() -> Result<FsRef> {
     if let Some(root) = ROOT.get() {
-        return filesystem(root.clone());
+        return SyntheticFs::make(FsKind::Sys, root.clone());
     }
     let root = FixedDir::new(next_id())?;
     root.add("version", Generated::from_fn(next_id(), version)?)?;
@@ -270,7 +273,7 @@ pub fn make() -> Result<FsRef> {
     // Only a kernel started with `selftest=acpi-method` or
     // `selftest=ps2-pad` has them, for the `acpi-power` and
     // `input-ps2-pads` boot tests.
-    if test_hooks() {
+    if crate::acpi::hook::allowed() || crate::input::ps2_pad_hook_allowed() {
         let test = root.add_dir("test", next_id())?;
         if crate::acpi::hook::allowed() {
             test.add("acpi-method", crate::acpi::hook::node()?)?;
@@ -367,22 +370,7 @@ pub fn make() -> Result<FsRef> {
         Ok(root) => root.clone(),
         Err(root) => root,
     };
-    filesystem(root)
-}
-
-/// The filesystem of the tree at `root`: read-only, but in a kernel with
-/// a test hook, which is written to.
-fn filesystem(root: NodeRef) -> Result<FsRef> {
-    if test_hooks() {
-        SyntheticFs::written(FsKind::Sys, root)
-    } else {
-        SyntheticFs::make(FsKind::Sys, root)
-    }
-}
-
-/// Whether the kernel has a test hook: `/kernel/test` and its files.
-fn test_hooks() -> bool {
-    crate::acpi::hook::allowed() || crate::input::ps2_pad_hook_allowed()
+    SyntheticFs::make(FsKind::Sys, root)
 }
 
 /// `/kernel/bus/i2c/devices`: the SMBus adapter, and the memory modules'
@@ -1110,6 +1098,9 @@ impl Listing for Blocks {
             let firmware = value(move |text| writeln!(text, "{}", ident.firmware()))?;
             device.add("firmware_rev", firmware)?;
         }
+        if let Some(bay) = disk::bay::of(name) {
+            add_bay(&dir, bay)?;
+        }
         if device.stats().is_some() {
             let device = device.clone();
             dir.add("stat", value(move |text| stat(text, &device.stats().unwrap_or_default()))?)?;
@@ -1129,6 +1120,29 @@ impl Listing for Blocks {
         }
         Ok(dir)
     }
+}
+
+/// The files of a disk's bay: where it is and what it can do (`bay`), its
+/// light (`locate`), and the end of the disk's use, before it is pulled out
+/// (`remove`).
+fn add_bay(dir: &FixedDir, bay: disk::bay::Bay) -> Result<()> {
+    let bay = mem::arc(bay)?;
+    if bay.has_light() {
+        let (shown, changed) = (bay.clone(), bay.clone());
+        let show = move |text: &mut Text| writeln!(text, "{}", u8::from(shown.is_lit()));
+        let light = setting::setting(show, move |number| match number {
+            0 | 1 if changed.set_light(number == 1) => Ok(()),
+            0 | 1 => Err(Error::Io),
+            _ => Err(Error::InvalidArgument),
+        })?;
+        dir.add("locate", light)?;
+    }
+    if bay.is_removable() {
+        let taken = bay.clone();
+        let remove = move || taken.take_out().map_err(|why| pci::refused(&why));
+        dir.add("remove", setting::trigger(remove)?)?;
+    }
+    dir.add("bay", value(move |text| bay.write(text))?)
 }
 
 /// A disk's `stat`, as Linux writes it: reads, reads merged, sectors

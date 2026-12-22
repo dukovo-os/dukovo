@@ -105,6 +105,15 @@ at a step, or no value yet, is missing for it.
 |  btrfs.missing, btrfs.behind
 :  the volume's label, else its UUID
 :  disks
+|  raid.rebuild
+:  the RAID controller's number
+:  percent done of the disk furthest behind, only while one is rebuilt
+|  raid.battery
+:  the RAID controller's number
+:  percent the battery is charged
+|  raid.temperature
+:  the RAID controller's number
+:  degrees Celsius
 |  ras.corrected, ras.uncorrected
 :  none
 :  hardware errors the kernel counted in the step, corrected and not
@@ -332,6 +341,14 @@ set in *metrics.toml*(5).
 :  the controller reports a fault
 :  critical
 :  it no longer does
+|  raid-foreign:_controller_
+:  disks of the controller hold another controller's setup
+:  warning
+:  it is imported or cleared
+|  raid-test:_controller_-_id_
+:  the newest self-test in the log of a disk behind a RAID controller that passed or failed is a failed one (read once an hour from _/kernel/raid/n/test/id_)
+:  warning
+:  a later test passes, or the disk is gone
 
 A filesystem mounted read-only is not checked, since freeing space on it
 is not something its owner can do. A sensor with neither a critical
@@ -362,8 +379,8 @@ for a disk that is too hot, whose title has the disk's model, *MET-109*
 for a hardware error and *MET-110* for a memory device with many
 corrected errors. A RAID volume that is degraded or offline is
 *MET-111*, a disk behind a RAID controller that failed or is expected to
-*MET-112*, a controller's battery *MET-113* and a controller in fault
-*MET-114*. The support center has a page for each.
+*MET-112*, a controller's battery *MET-113*, a controller in fault
+*MET-114*, a foreign setup *MET-115* and a failed self-test *MET-116*. The support center has a page for each.
 
 # PROMETHEUS
 

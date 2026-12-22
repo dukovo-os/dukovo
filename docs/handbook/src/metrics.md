@@ -102,6 +102,8 @@ means and what to do.
 | A disk behind a RAID controller failed | The controller says a disk failed (critical), or expects it to fail (a warning) | MET-112 |
 | A RAID controller's battery needs replacing | It failed or is missing (critical), or it is worn or its last test failed (a warning) | MET-113 |
 | A RAID controller is in fault | The controller reports a fault; critical | MET-114 |
+| Disks hold another controller's setup | A RAID controller sees volumes of another controller on its disks; a warning | MET-115 |
+| A disk behind a RAID controller failed its self-test | The newest result of its own log is a failure; a warning | MET-116 |
 
 A filesystem mounted read-only is not checked, since freeing space on it
 is not something its owner can do. A filesystem that fills at a steady

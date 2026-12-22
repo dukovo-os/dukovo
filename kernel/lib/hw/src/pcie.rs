@@ -18,12 +18,16 @@
 pub mod express {
     /// The PCI Express capabilities register (16 bits).
     pub const CAPABILITIES: usize = 0x02;
+    /// Device capabilities (32 bits).
+    pub const DEVICE_CAPABILITIES: usize = 0x04;
     /// Device control (16 bits).
     pub const DEVICE_CONTROL: usize = 0x08;
     /// Device status (16 bits); bits 0 to 3 are write-1-to-clear.
     pub const DEVICE_STATUS: usize = 0x0a;
     /// Link capabilities (32 bits).
     pub const LINK_CAPABILITIES: usize = 0x0c;
+    /// Link control (16 bits).
+    pub const LINK_CONTROL: usize = 0x10;
     /// Link status (16 bits).
     pub const LINK_STATUS: usize = 0x12;
     /// Root control (16 bits; root ports and event collectors).
@@ -50,11 +54,31 @@ pub mod express {
     pub const DEVICE_STATUS_ERRORS: u16 = 0xf;
     /// Link capabilities: the port reports when its link comes up.
     pub const LINK_ACTIVE_REPORTING: u32 = 1 << 20;
+    /// Link control: the link is turned off.
+    pub const LINK_DISABLE: u16 = 1 << 4;
     /// Link status: the link is up.
     pub const LINK_ACTIVE: u16 = 1 << 13;
     /// Root control: the three bits that turn error messages into system
     /// errors (correctable, non-fatal, fatal).
     pub const SYSTEM_ERRORS: u16 = 0x7;
+
+    /// The largest packet a function takes (Max Payload Size Supported),
+    /// from its device capabilities: 0 for 128 bytes, 1 for 256 and so on
+    /// to 5 for 4096.
+    pub fn largest_packet(capabilities: u32) -> u8 {
+        (capabilities & 0x7) as u8
+    }
+
+    /// The size of the packets a function sends and takes, from device
+    /// control, as [`largest_packet`] has it.
+    pub fn packet_size(control: u16) -> u8 {
+        ((control >> 5) & 0x7) as u8
+    }
+
+    /// Device control with that size of packet.
+    pub fn with_packet_size(control: u16, size: u8) -> u16 {
+        control & !(0x7 << 5) | u16::from(size & 0x7) << 5
+    }
 
     /// The MSI or MSI-X vector the capability's interrupts use (bits
     /// 13:9 of the capabilities register).
@@ -62,6 +86,8 @@ pub mod express {
         ((capabilities >> 9) & 0x1f) as u8
     }
 }
+
+pub mod slot;
 
 /// What kind of port or endpoint a PCI Express capability says its
 /// function is (bits 7:4 of the capabilities register).
@@ -613,8 +639,9 @@ pub mod osc {
     pub const LTR: u32 = 1 << 5;
     /// Control: Downstream Port Containment.
     pub const DPC: u32 = 1 << 7;
-    /// What the kernel asks for: AER, the PCIe capability and DPC.
-    pub const ASKED: u32 = AER | CAPABILITY | DPC;
+    /// What the kernel asks for: native hot-plug, AER, the PCIe
+    /// capability and DPC.
+    pub const ASKED: u32 = HOTPLUG | AER | CAPABILITY | DPC;
 
     /// The three dwords of a call: the query flag, what the kernel
     /// supports, and the `control` bits it asks for.
@@ -623,13 +650,14 @@ pub mod osc {
     }
 
     /// What to ask for in the call that sets control after a query
-    /// offered `offered`: what the kernel asks for of it, but not AER
-    /// without the PCIe capability (AER needs it to find its registers)
-    /// and not DPC without AER (containment hands its errors to AER).
+    /// offered `offered`: what the kernel asks for of it, but neither AER
+    /// nor hot-plug without the PCIe capability (both write its
+    /// registers) and not DPC without AER (containment hands its errors
+    /// to AER).
     pub fn to_take(offered: u32) -> u32 {
         let mut take = offered & ASKED;
         if take & CAPABILITY == 0 {
-            take &= !AER;
+            take &= !(AER | HOTPLUG);
         }
         if take & AER == 0 {
             take &= !DPC;

@@ -5,15 +5,47 @@ storage(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-storage - show the disks and the filesystems on them and the RAID controllers, and grow a disk's last partition and its filesystem
+storage - show the disks and the filesystems on them, grow a disk's last partition and its filesystem, take disks out and look for new ones, and manage RAID controllers
 
 # SYNOPSIS
 
 *storage* [*show*] [*--json*]
 
-*storage raid* [*events*] [*--json*]
+*storage raid* [*events*] [*-c* _n_] [*--json*]
+
+*storage raid levels* *--bays* _bay_,_bay_... [*--stripe* _size_] [*--json*]
+
+*storage raid blink* [*--off*] _bay_...|_volume_
+
+*storage raid create* *--level* _level_ *--bays* _bay_,_bay_... [*--size* _size_] [*--name* _name_] [*--stripe* _size_] [*--spans* _n_] [*--write* *back*|*through*] [*--read* *ahead*|*none*] [*--full*]
+
+*storage raid delete* _volume_ [*--yes*]
+
+*storage raid rename* _volume_ _name_ [*--write* *back*|*through*] [*--read* *ahead*|*none*] [*--disk-cache* *on*|*off*|*default*]
+
+*storage raid cache* _volume_ [*--write* *back*|*through*] [*--read* *ahead*|*none*] [*--disk-cache* *on*|*off*|*default*]
+
+*storage raid spare* _bay_ [*--for* _volume_]
+
+*storage raid unspare*|*online*|*rebuild*|*without-raid*|*remove* _bay_
+
+*storage raid offline*|*with-raid* _bay_ [*--yes*]
+
+*storage raid patrol* [*start*|*stop*]
+
+*storage raid patrol schedule* *auto*|*manual*|*off* [*--every* _time_] [*--next* _time_]
+
+*storage raid foreign* [*import*|*clear* [*--yes*]]
+
+*storage raid test* [_bay_ [*short*|*extended* [*--wait*]|*stop*]] [*--json*]
 
 *storage grow* _disk_
+
+*storage blink* [*--off*] _disk_ [*--json*]
+
+*storage remove* _disk_ [*--json*]
+
+*storage rescan* [*--json*]
 
 # DESCRIPTION
 
@@ -42,13 +74,19 @@ everything else the machine does not say, and do not stop the command.
 _/kernel/raid_ (*radix-sysfs*(5)), which it refreshes from the controller
 and never makes a reader wait for: each controller, its volumes, the disks
 behind it by bay, and its battery. A machine with no controller is told
-so, and the exit status is 0.
+so, and the exit status is 0. The other verbs of *raid* change a
+controller and need root (*elevate storage raid* ...).
 
 *grow* needs root, and gives a disk's last partition the free space after
 it, and the Btrfs filesystem on that partition the room of the partition.
 
-*storage --help* prints a summary. *--json* goes with *show* and *raid*,
-and may come before the words or after them.
+*blink*, *remove* and *rescan* are for disks that are put in and taken out
+while the machine runs (NVMe disks in slots and SATA disks in bays). They
+need root.
+
+*storage --help* prints a summary. *--json* goes with *show*, *blink*,
+*remove*, *rescan* and *raid*, and with those verbs of *raid* that answer
+something, and may come before the words or after them.
 
 # COMMANDS
 
@@ -86,6 +124,122 @@ With no command, *storage* does *show*.
 	has told it the time, has that time: "start +00:01:35". *--json* is
 	refused: the events are in the document of *raid --json*.
 
+*raid* and the verbs below take *-c* _n_ when the machine has more than
+one controller, _n_ being its number. A _bay_ is a slot, as _4_, or a
+backplane and slot, as _0:4_, the backplanes counted from 0 (_1:4_ is
+"Bay 4, backplane 2"), or the name _raid0:bay4_, which also says the
+controller. A _volume_ is named by its name, else its *sd* name, or by
+its number when it has neither. _raid0:vol1_ names volume number 1 of
+controller 0, whatever any volume is called. A word that names nothing, or more than
+one thing, is refused with a list of what there is.
+
+Each change is asked of the driver through
+_/kernel/raid/n/control_, which checks what it would harm (ADR 0670): a
+volume in use is not deleted, and a disk is not taken from a volume that
+would lose its data without it. A refusal says why. *delete*, *offline*,
+*with-raid* and *foreign clear* lose data or protection, so they ask for
+the volume, the bay or the word _clear_ to be typed; *--yes* answers for
+a script.
+
+*raid levels* *--bays* _bay_,_bay_... [*--stripe* _size_]
+	Says which volumes the disks in those bays can make: for each level,
+	the spans it can have, how much it holds at its largest and how many
+	disks may fail, or why it cannot be made. It changes nothing and runs
+	as anyone. With *--json*: *levels*, an array of objects with *level*,
+	*shapes* (objects with *spans*, *usable* in bytes and *survives*) and
+	*why_not*.
+
+*raid blink* [*--off*] _bay_...|_volume_
+	Blinks the lights of the bays, or of every bay of the volume, or
+	stops them.
+
+*raid create* *--level* _level_ *--bays* _bay_,_bay_... [_options_]
+	Makes a volume of disks that are not in use, all SAS or all SATA and
+	all hard disks or all solid state disks. _level_ is _0_, _1_, _5_,
+	_6_, _10_, _50_ or _60_, or _raid5_ and so on. RAID 1 is two disks;
+	more make RAID 10. The disks are taken span after span in the order
+	given. RAID 10, 50 and 60 take the fewest spans that divide the disks
+	evenly and fit the controller, unless *--spans* says another. The
+	volume is as large as the smallest disk allows, in whole stripes, or
+	*--size* (bytes, or with _K_, _M_, _G_ or _T_). *--stripe* is a power
+	of two, 256K if not given. *--write* and *--read* set the cache; both
+	default to on. A volume can be used at once while the controller
+	fills in its parity in the background; with *--full*, every block is
+	written first. *--name* is at most 15 printable ASCII characters.
+	With *--json*: *volume* and *os*.
+
+*raid delete* _volume_
+	Deletes the volume and everything on it.
+
+*raid rename* _volume_ _name_ [_options_]
+	Gives the volume a name, and with the options of *raid cache*, sets
+	its cache in the same change.
+
+*raid cache* _volume_ [_options_]
+	Sets whether writes are held in the controller's cache (*--write*),
+	whether reads go ahead (*--read*) and what the disks' own caches do
+	(*--disk-cache*). At least one is needed.
+
+*raid spare* _bay_ [*--for* _volume_]
+	Makes a free disk a hot spare for every volume, or for one. When a
+	disk of a volume fails, the controller rebuilds onto the spare, and
+	moves the data back once the failed disk's bay has a new one.
+
+*raid unspare* _bay_
+	Makes a spare a free disk again.
+
+*raid offline* _bay_
+	Takes a disk out of use in its volume.
+
+*raid online* _bay_
+	Puts an offline or failed disk back as it is, which the driver only
+	does for a volume that stopped without it.
+
+*raid rebuild* _bay_
+	Puts an offline or failed disk back and writes it anew, in the
+	background.
+
+*raid without-raid* _bay_
+	Passes a free disk through to the system, as a disk of its own. With
+	*--json*: *os*.
+
+*raid with-raid* _bay_
+	Takes a passed-through or unusable disk back, ready for a volume.
+
+*raid remove* _bay_
+	Spins down a disk in no volume and blinks its bay, to take it out.
+
+*raid patrol*
+	Shows when the controller reads its disks for errors by itself, its
+	state and when the next read is. *start* and *stop* start and stop
+	one now.
+
+*raid patrol schedule* *auto*|*manual*|*off* [*--every* _time_] [*--next* _time_]
+	Sets whether patrol reads run by themselves, and with *auto*, how far
+	apart and how soon the next is. _time_ is a number with _s_, _m_,
+	_h_, _d_ or _w_, or of seconds: _7d_.
+
+*raid foreign* [*import*|*clear*]
+	Lists the volumes of setups that moved in from another controller,
+	takes them all over, or forgets them and what is on their disks. With
+	*--json*, the list, or the count of volumes and their *sd* names.
+
+*raid test* _bay_ [*short*|*extended*|*stop*]
+	With no word, shows the test that runs, how long the disk says each
+	takes and its log of tests. *short* and *extended* start one, which
+	the disk runs while it is used; *--wait* follows it until it ends,
+	with status 1 if it failed. *stop* aborts it. With *--json*: *disk*,
+	*running*, *percent_left*, *short_minutes*, *extended_minutes* and
+	*self_tests*, as *diskhealth*(8) gives them.
+
+*raid test*
+	With no bay, shows the self-tests of every disk, of one controller
+	with *-c*. Like *raid test* _bay_, it needs root. With *--json*:
+	*disks*, an array of objects with *id*, *bay*, *disk* (the name the
+	disk is tested by), *running*, *percent_left*, *short_minutes*,
+	*extended_minutes* and *self_tests*. For a disk that runs no
+	self-test, or cannot be asked, the last five are *null*.
+
 *grow* _disk_
 	Gives _disk_'s last partition, the one that ends last on the disk,
 	the free space after it, and the Btrfs filesystem on it the room of
@@ -114,6 +268,37 @@ With no command, *storage* does *show*.
 
 	A filesystem is grown and never shrunk, so a grow loses nothing,
 	cannot cut anyone off, and has no undo. It is not a trial.
+
+*blink* [*--off*] _disk_
+	Turns on the light at _disk_'s bay, so that it can be found, or with
+	*--off*, turns it off. The light stays on until it is turned off or
+	the disk is out. For a disk that is a volume of a RAID controller, or
+	one the controller passes through, it does what *raid blink* does,
+	and *--json* is refused as *raid blink* refuses it. A disk with no
+	light says so, and says which slot or SATA port it is in when the
+	kernel tells. A partition is refused with the name of its disk. With
+	*--json*: *{"disk": D, "locate": B}*.
+
+*remove* _disk_
+	Lets _disk_ go, so that it can be taken out while the machine runs.
+	It refuses, before it changes anything, when the disk or one of its
+	partitions is in use, and says by what: mounted where, swap that is
+	on, or part of a Btrfs volume or mirror. Else it turns on the light
+	at the bay, if it has one, has the kernel let the disk go (the disk's
+	cache is emptied, it stops and it leaves _/devices_), and says that
+	it can be taken out and where it is. All disks of an NVMe card go
+	together: each must be free, and those that went with _disk_ are
+	named. If the kernel refuses, a light that *remove* turned on goes
+	off again. It can take a minute. A RAID volume is refused: *raid
+	remove* _bay_ is the way to take out a disk behind a RAID controller.
+	Nothing on the disk is lost, so it asks no question. A disk let go of
+	and left in comes back with *rescan*. With *--json*:
+	*{"removed": [D, ...]}*, the disks that left.
+
+*rescan*
+	Looks again for cards in slots and disks on SATA ports, and sets up
+	those not in use, then says which disks are new, or that no new disk
+	was found. With *--json*: *{"new": [D, ...]}*.
 
 # OUTPUT
 
@@ -203,6 +388,15 @@ A disk has these fields, in this order:
 	where the disk does not say, and *rose*, the early warning that
 	stands, *{"at_ms": N, "title": T}*, or *null* when none does
 	(*diskhealth*(8)).
+
+*bay*
+	Where the disk is, for an NVMe disk in a slot or a SATA disk, an
+	object, else *null* (as from a kernel without the file *bay*,
+	*radix-sysfs*(5)). Its fields are *place* (*slot* or *port*),
+	*number* (text, as a slot may be *3-1*), *controller* (the PCI
+	address of the disk's controller), *light* (*npem*, *slot* or *ahci*,
+	whose light the bay has, or *null* for none), *locate* (whether that
+	light is on) and *removable* (whether *remove* can let the disk go).
 
 A partition has these fields, in this order:
 
@@ -297,7 +491,11 @@ controller has these fields, in this order:
 	*battery* (*none*, *battery* or *cachevault*), *temperature* (degrees
 	Celsius), *state* (*operational* or *fault*), *fault* (the
 	firmware's code when it is in fault), *volumes*, *degraded*,
-	*offline*, *disks*, *critical* and *failed* (counts) and *commands*.
+	*offline*, *disks*, *critical* and *failed* (counts), *commands*,
+	*foreign* (how many setups of other controllers its disks hold),
+	*jbod* (a boolean: disks can be used without RAID), *levels* (an
+	array), *max_disks* (in one array), *max_spans*, *stripe_min*,
+	*stripe_max* (bytes) and *max_volumes*.
 
 *volumes*
 	An array with an object for each volume: *target*, *name*, *level*
@@ -308,7 +506,8 @@ controller has these fields, in this order:
 	for it), *read*, *disk_cache*, *disks* (the device IDs of its member
 	disks, in the order of its spans), *os* (its name as a disk of the
 	system), *task* (*none*, *check*, *init*, *background-init* or
-	*reconstruct*), *percent* and *elapsed* (seconds) of the task.
+	*reconstruct*), *percent* and *elapsed* (seconds) of the task, and
+	*consistent* (a boolean: its copies or parity agree with its data).
 
 *disks*
 	An array with an object for each physical disk, in the order of
@@ -320,7 +519,9 @@ controller has these fields, in this order:
 	*volume* (the target of the volume it is in), *spare* (*global* or
 	*dedicated*), *os* (its name as a disk of the system, when it is
 	passed through), *task* (*none*, *rebuild*, *patrol*, *clear* or
-	*copyback*), *percent* and *elapsed*. *bay* is "Bay 4" from the slot
+	*copyback*), *percent*, *elapsed*, *foreign* (a boolean: it holds
+	another controller's setup), *spun_down* and *blink* (booleans).
+	*bay* is "Bay 4" from the slot
 	when the controller's disks are in one enclosure, which is the
 	machine's backplane; "Bay 4, backplane 2" when they are in more; and
 	"Slot 4" for a disk attached directly.
@@ -342,13 +543,32 @@ controller has these fields, in this order:
 	array), *code*, *volume*, *disk*, *enclosure*, *slot*, *bay*,
 	*percent* and *text*, the controller's description.
 
-A value the controller does not give is *null*; sizes are bytes.
+*foreign*
+	An array with an object for each volume of another controller's setup:
+	*config*, *name*, *level*, *size*, *disks* (the device IDs of those
+	here), *members* (how many it was made of), *missing* and *after*
+	(*optimal*, *degraded* or *offline*, once imported).
+
+*patrol*
+	An object, or *null* where the kernel does not say: *mode* (*auto*,
+	*manual* or *off*), *every* and *next_in* (seconds), *continuous* (a
+	boolean), *state* (*stopped*, *ready*, *active* or *aborted*) and
+	*runs*.
+
+A value the controller does not give is *null*, as is one of an older
+kernel; sizes are bytes.
 
 # FILES
 
 _/kernel/raid/n/_
 	What the driver keeps of each controller: _controller_, _volumes_,
-	_disks_, _battery_ and _events_ (*radix-sysfs*(5)).
+	_disks_, _battery_, _events_, _foreign_ and _patrol_, the file
+	_control_ that changes are asked through, and _test/_*id*, a disk's
+	self-tests (*radix-sysfs*(5)).
+
+_/kernel/block/_*disk*_/bay_, _locate_, _remove_, _/kernel/bus/pci/rescan_
+	Where a disk is, its bay's light, and what lets it go and looks for
+	disks (*radix-sysfs*(5)).
 
 _/kernel/block_, _/processes/mounts_, _/kernel/fs/btrfs_
 	The disks and partitions, the mounts, and the Btrfs volumes
@@ -363,8 +583,11 @@ _/system/state/scrub/_*uuid*_.json_
 # EXIT STATUS
 
 0 when the machine was shown, even with no disk or no RAID controller, and when a disk was
-grown or has no room to grow. 1 for a disk the machine does not have
-(*DSK-101*), for a last partition that is not Btrfs, for a disk with no
+grown or has no room to grow, and when a light was turned on or off, a
+disk was let go of or disks were looked for. 1 for a disk the machine does
+not have (*DSK-101*), for a partition named to *blink* or *remove*, for a
+disk with no light, for one that is in use or cannot be taken out, for a change of a RAID controller that was refused or not
+confirmed, for a self-test waited for that failed, for a last partition that is not Btrfs, for a disk with no
 partition, when *grow* does not run as root, and when a step of *grow*
 fails, with what *rdisk* or *device* says; 1 for a mistake in the command
 line, which also prints its usage.

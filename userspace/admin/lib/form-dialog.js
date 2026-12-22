@@ -26,10 +26,12 @@ const TYPING_MS = 400;
  * `submit(button, slot)` makes the change: `button` is the one that goes
  * busy, `slot` is where its problems go, and it gives true when the change
  * was made, which closes the dialog, and false when it was not, which
- * leaves it open for the person to put right.
+ * leaves it open for the person to put right. `ready(button)` is given the
+ * button that goes on, for a dialog whose fields say when it may be pressed
+ * and what it says; `wide` is for one that holds a table or a drawing.
  */
 export function openFormDialog(view, {
-  title, icon = 'info', lead = [], fields = [], label, danger = false, cancel = 'Cancel', typed = null, command = null, submit,
+  title, icon = 'info', lead = [], fields = [], label, danger = false, cancel = 'Cancel', typed = null, command = null, submit, ready = null, wide = false,
 }) {
   const id = uniqueId('form-dialog');
   const confirm = h('button', { class: danger ? 'btn danger' : 'btn default', type: 'submit' }, label);
@@ -57,7 +59,7 @@ export function openFormDialog(view, {
     fill(shown, call && [h('h3', {}, 'This runs'), view.api.panel(call.action, call.args)]);
   };
 
-  const dialog = h('dialog', { class: 'dialog medium', 'aria-labelledby': `${id}-h`, 'aria-describedby': `${id}-lead` },
+  const dialog = h('dialog', { class: wide ? 'dialog' : 'dialog medium', 'aria-labelledby': `${id}-h`, 'aria-describedby': `${id}-lead` },
     h('form', { method: 'dialog', novalidate: true },
       head(`${id}-h`, icon, title),
       h('div', { class: 'dialog-body' },
@@ -67,6 +69,8 @@ export function openFormDialog(view, {
         errors,
         shown),
       h('div', { class: 'dialog-foot' }, close, confirm)));
+
+  ready?.(confirm);
 
   let working = false;
   let waiting = null;

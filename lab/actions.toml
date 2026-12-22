@@ -911,6 +911,42 @@ compares = true
 tests = { checks = "admind::actions::storage::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
 
 [[action]]
+id = "storage.disk-blink"
+title = "Blink a disk's bay light"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/disks/{disk}/blink"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.disk-remove"
+title = "Take a disk out"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/disks/{disk}/remove"
+runs = "as-administrator"
+long = true
+compares = false
+tests = { checks = "admind::actions::storage::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.rescan"
+title = "Look for disks"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/rescan"
+runs = "as-administrator"
+long = true
+compares = false
+tests = { checks = "admind::actions::storage::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
 id = "storage.log"
 title = "Show the log's space"
 area = "storage"
@@ -945,6 +981,174 @@ runs = "as-administrator"
 long = false
 compares = false
 tests = { checks = "admind::actions::storage::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-levels"
+title = "Show the RAID levels some disks can make"
+area = "storage"
+changes = false
+method = "GET"
+path = "/api/1/storage/raid/{controller}/levels"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-tests"
+title = "Show the self-tests of a RAID controller's disks"
+area = "storage"
+changes = false
+method = "GET"
+path = "/api/1/storage/raid/{controller}/tests"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-blink"
+title = "Blink bays' lights"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/blink"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-create"
+title = "Make a RAID volume"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/volumes"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-delete"
+title = "Delete a RAID volume"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/volumes/{volume}/delete"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-set"
+title = "Change a RAID volume"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/volumes/{volume}"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-spare"
+title = "Make a disk a hot spare"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/spares"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-unspare"
+title = "Take a hot spare out of use"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/spares/remove"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-disk"
+title = "Change a RAID disk's state"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/disks/state"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-remove"
+title = "Get a disk ready to take out"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/disks/remove"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-patrol"
+title = "Start, stop or schedule patrol reads"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/patrol"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-import"
+title = "Import another controller's volumes"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/foreign/import"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-clear"
+title = "Forget another controller's setups"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/foreign/clear"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
+
+[[action]]
+id = "storage.raid-test"
+title = "Test a RAID disk"
+area = "storage"
+changes = true
+method = "POST"
+path = "/api/1/storage/raid/{controller}/test"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::storage_raid::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/storage", ansible = "web-console/ansible" }
 
 [[action]]
 id = "snapshots.list"

@@ -10,7 +10,9 @@
 import { h, icon, uniqueId } from '../../dom.js';
 import { COPIED, copyText, PRESS_CTRL_C } from '../../lib/copy.js';
 import { head, openModal } from '../../shell/dialogs.js';
+import { inPlace } from './bay-model.js';
 import { stepsOf } from './disk-detail.js';
+import { findDisk } from './model.js';
 import { replaceSteps as raidReplaceSteps } from './raid-model.js';
 
 /** A command in a box with a button that copies it. */
@@ -26,7 +28,7 @@ function code(command) {
 }
 
 /** A dialog named by `title`, with `body` and one button to close it. */
-function dialog(title, body) {
+export function dialog(title, body) {
   const id = uniqueId('sto-steps');
   return h('dialog', { class: 'dialog', 'aria-labelledby': id },
     h('form', { method: 'dialog' },
@@ -35,10 +37,28 @@ function dialog(title, body) {
       h('div', { class: 'dialog-foot' }, h('button', { class: 'btn default', type: 'submit', value: 'close' }, 'Close'))));
 }
 
-/** The steps to replace a disk of a mirror at `mount`, with `survivor` the disk that is left (null when it is not known). */
-function replaceSteps(mount, survivor) {
+/** The disk to pull out, where it is and a button for its bay light; `blink(button, slot)` turns it on or off. */
+function pulledOf(pulled, blink) {
+  const words = () => (pulled.bay.locate ? 'Stop blinking' : 'Blink its bay light');
+  const button = h('button', { class: 'btn small', type: 'button' }, words());
+  const slot = h('div', { class: 'sto-errors' });
+  button.addEventListener('click', async () => {
+    if (!(await blink(pulled, { button, slot }))) return;
+    pulled = { ...pulled, bay: { ...pulled.bay, locate: !pulled.bay.locate } };
+    button.textContent = words();
+  });
+  return [h('p', {}, `The disk to replace is `, h('b', {}, pulled.name), `, ${inPlace(pulled.bay)}. `, button), slot];
+}
+
+/**
+ * The steps to replace a disk of a mirror at `mount`, with `survivor` the disk
+ * that is left (null when it is not known) and `lit` the paragraph of the disk
+ * to pull out when its bay has a light.
+ */
+function replaceSteps(mount, survivor, lit) {
   return [
     h('p', {}, 'The console does not rebuild a disk for you: each step can erase a disk if the wrong one is named. Run these at a terminal, as an administrator.'),
+    ...lit,
     h('ol', { class: 'sto-steps-list' },
       h('li', {}, h('p', {}, 'Look after the disk that is left. While one disk is missing or failing, the other holds the only full copy. Copy what matters off it if you can.')),
       h('li', {}, h('p', {}, 'Put the new disk in. It shows on this page as Not used yet, and it must be as big as the disk it replaces, or bigger.')),
@@ -81,11 +101,17 @@ function raidSteps(raid) {
  * and `disk` the name of the disk whose page is open, or null; `backups` says
  * whether the Snapshots page exists. `raid` (`{bays, volume}`, from
  * raid-model.js) makes the replace steps those of a failed disk in a
- * controller's bay, in place of a mirror's. Resolves when the dialog closes.
+ * controller's bay, in place of a mirror's. `blink(disk, {button, slot})`,
+ * given to an administrator, lights the bay of the disk to pull out.
+ * Resolves when the dialog closes.
  */
-export function openSteps(kind, { answer, disk = null, backups = false, raid = null }) {
+export function openSteps(kind, {
+  answer, disk = null, backups = false, raid = null, blink = null,
+}) {
   if (kind === 'replace' && raid) return openModal(dialog('Replace a failed disk', raidSteps(raid)));
-  const { mount, survivor } = stepsOf(answer, disk);
+  const { mount, survivor, pulled } = stepsOf(answer, disk);
   if (kind === 'new') return openModal(dialog('Use a new disk', newSteps(mount, backups)));
-  return openModal(dialog('Replace a mirror disk', replaceSteps(mount, survivor)));
+  const found = pulled && findDisk(answer, pulled);
+  const lit = blink && found?.bay?.light ? pulledOf(found, blink) : [];
+  return openModal(dialog('Replace a mirror disk', replaceSteps(mount, survivor, lit)));
 }

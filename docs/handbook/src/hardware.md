@@ -12,7 +12,7 @@ acceleration, Wi-Fi and Bluetooth, and full audio come in later releases.
 <div class="hwkinds">
 <div><span class="hwpill hw-ok">Works</span><h3>Virtual machines and clouds</h3><p>QEMU and KVM, VMware, Hyper-V and Azure, AWS, Google Cloud and VirtualBox. Every paravirtual disk and network card they offer has a driver.</p></div>
 <div><span class="hwpill hw-ok">Works</span><h3>Desktops on a wired network</h3><p>NVMe and SATA disks, Intel, Realtek, Broadcom and Killer Ethernet up to 10 Gb/s, and every kind of USB port. After signing in at the text console, `desktop` starts the desktop; see [The desktop](desktop.md).</p></div>
-<div><span class="hwpill hw-part">Partly</span><h3>Servers</h3><p>One- and two-socket Xeon and EPYC servers work with their onboard SATA and NVMe disks and 1 to 10 Gb/s ports, every PCIe slot found and each device on its NUMA node, and with the disks behind a Broadcom MegaRAID controller (Dell PERC). The BMC's sensors, event log, watchdog and identify light work through IPMI, and the firmware's hardware error reports are read, with a failing memory module named by its slot. The console's Hardware page shows each processor with its power and temperature, a map of the memory slots with their errors by day, and each card's slot, link and driver. Other RAID and SAS controllers (Broadcom HBAs, HPE Smart Array from Gen8), 10 to 100 Gb/s cards (Intel, Broadcom, QLogic, Mellanox), storage networks over iSCSI and NVMe over TCP, installs over the network, PCIe error recovery, disk hot-swap and firmware updates come before 1.0.</p></div>
+<div><span class="hwpill hw-part">Partly</span><h3>Servers</h3><p>One- and two-socket Xeon and EPYC servers work with their onboard SATA and NVMe disks and 1 to 10 Gb/s ports, every PCIe slot found and each device on its NUMA node, and with the disks behind a Broadcom MegaRAID controller (Dell PERC). The BMC's sensors, event log, watchdog and identify light work through IPMI, and the firmware's hardware error reports are read, with a failing memory module named by its slot. The console's Hardware page shows each processor with its power and temperature, a map of the memory slots with their errors by day, and each card's slot, link and driver. Disks are replaced while the server runs, found by the light at their bay, and an NVMe disk runs on after a PCIe error reset its link. Other RAID and SAS controllers (Broadcom HBAs, HPE Smart Array from Gen8), 10 to 100 Gb/s cards (Intel, Broadcom, QLogic, Mellanox), storage networks over iSCSI and NVMe over TCP, installs over the network and firmware updates come before 1.0.</p></div>
 <div><span class="hwpill hw-part">Partly</span><h3>Laptops</h3><p>Everything a desktop has, plus SD card readers and USB-C port status. Connect with an Ethernet port, a USB Ethernet adapter or a phone's USB tethering until Wi-Fi arrives.</p></div>
 <div><span class="hwpill hw-plan">Planned</span><h3>Gaming and graphics work</h3><p>Every graphics card shows a picture through the firmware's framebuffer. Acceleration for AMD, Intel and NVIDIA comes later, and so do several monitors and HDR.</p></div>
 </div>
@@ -60,13 +60,15 @@ the exact chips.
 | USB sticks and disks: bulk-only, UAS and USB floppy drives | Works | usb-storage |
 | SD card readers on PCI and in chipsets, and Realtek's RTS5209, RTS5227, RTS5229, RTS522A, RTS5249, RTS525A, RTL8402, RTL8411 and RTL8411B | Works | sdhci, rtsx |
 | PC floppy drives | Works | fdc |
-| Broadcom MegaRAID RAID controllers: Dell PERC 9 to 11 (H740P included), Lenovo, and Broadcom 93xx to 95xx | Works | megaraid |
+| Broadcom MegaRAID RAID controllers: Dell PERC 9 to 11 (H740P included), Lenovo, and Broadcom 93xx to 95xx; volumes are made and disks replaced while the machine runs | Works | megaraid |
 | Broadcom SAS HBAs: Dell HBA330 and HBA355i, LSI 9207, 9211 and 9300 to 9500 | Planned, 1.0 | |
 | HPE Smart Array Gen10 and later, Microchip SmartRAID and SmartHBA | Planned, 1.0 | |
 | Dell PERC 12 and Broadcom 9600 | Planned, 1.0 | |
-| Hot-swap of NVMe and SAS or SATA disks, with the drive bay lights | Planned, 1.0 | |
+| Hot-swap of NVMe disks in PCIe hot-plug slots, of SATA disks on AHCI controllers and of disks behind MegaRAID controllers, with the drive bay lights | Works | nvme, ahci, megaraid |
+| Hot-swap and bay lights behind SAS HBAs and other RAID controllers | Planned, 1.0 | |
 | HPE Gen8 and Gen9 Smart Array: P420i, P440ar, P840, H240 and the rest | Planned, 1.0 | |
-| Disk health behind RAID and SAS controllers: SMART, temperatures, predicted failures, degraded arrays and the cache battery | Planned, 1.0 | |
+| Disk health behind MegaRAID controllers: SMART, temperatures, predicted failures, the disks' own tests, degraded volumes and the cache battery | Works | megaraid |
+| Disk health behind SAS HBAs and other RAID controllers | Planned, 1.0 | |
 | Adaptec RAID | Planned | |
 | Intel firmware RAID on SATA (Intel RST and VROC SATA volumes, Dell S140 and S150) | Planned | |
 | LTO tape drives | Planned | |
@@ -180,12 +182,12 @@ the exact chips.
 | More than 256 CPU threads and more than 8 NUMA nodes | Planned, 1.0 | |
 | Each processor's use, power, temperature, memory and errors; the power on Intel processors from Sandy Bridge and AMD processors from Zen | Works | hardware(8), radix-sysfs(5) |
 | Where a card sits: its slot, its NUMA node, and its PCIe link's width and speed beside the most it can do, with a warning for a link that got less | Works | hardware(8), radix-sysfs(5) |
-| A map of the memory slots with each module and its errors by day, and advice when channels are empty or uneven; laid out by processor and channel on the Dell PowerEdge R740, as the firmware names the slots on every other machine | Works | hardware(8) |
+| A map of the memory slots with each module and its errors by day, and advice when channels are empty or uneven; laid out by processor and channel where Dukovo knows the machine's layout, as the firmware names the slots on every other machine | Works | hardware(8) |
 | Serial-over-LAN on a BMC (iDRAC, iLO and any BMC that offers a serial port as COM2) | Works | uart(4) |
 | IPMI: BMC sensors, event log, watchdog and the identify light | Works | radix-ipmi(4) |
 | Hardware errors the firmware reports (APEI): memory, PCIe and processor errors, a failing memory module named by its slot, the errors that ended the last boot, and a bad page taken out of use | Works | `/kernel/ras`, radix-sysfs(5) |
 | PCIe errors (AER): the kernel takes the errors from the firmware when it is offered them, counts them for each device and root port, logs each with the device that sent it, records it in the error log, and marks a device that had a fatal error as failed | Works | `/kernel/bus/pci/devices`, radix-sysfs(5), hardware(8) |
-| Containment (DPC): where the firmware offers it, a port shuts the link when a device below it has a fatal error, and the kernel resets the link and marks the device below as failed; the device's driver recovering it without a restart comes in 1.0 | Partly | `/kernel/bus/pci/devices`, radix-sysfs(5) |
+| Containment (DPC): where the firmware offers it, a port shuts the link when a device below it has a fatal error, and the kernel resets the link; an NVMe disk below it then runs on without a restart, and any other device is marked as failed until the next one | Partly | `/kernel/bus/pci/devices`, radix-sysfs(5) |
 | Memory modules named by slot where the firmware reports no errors | Planned, 1.0 | |
 | Link aggregation (LACP and active-backup), LLDP, jumbo frames, a queue per CPU, checksum and segmentation offloads | Planned, 1.0 | |
 | Disks on a storage network over iSCSI and NVMe over TCP | Planned, 1.0 | |

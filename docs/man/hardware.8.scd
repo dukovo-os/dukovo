@@ -332,8 +332,9 @@ person to look at them. Name one or more to check only those: *memory*,
 	or its last test of its capacity failed. A controller with no battery
 	skips that line, and a machine with no controller skips the area. The
 	*disks* area checks the health of the disks behind a controller as
-	well, named as *raid0:bay4* (*diskhealth*(8)); a disk behind a
-	controller has no self-test and no read scan of its own.
+	well, named as *raid0:bay4* (*diskhealth*(8)), and runs their
+	self-tests through the controller; a disk behind a controller has no
+	read scan of its own.
 
 *screens*
 	Each screen, as a person sees it: checked only when it is named.

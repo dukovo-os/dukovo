@@ -34,7 +34,7 @@ and `aer_rootport_total_err_*` are what monitoring tools read.
   configuration space, segments and MSI, and asks for AER, the PCIe
   capability (AER's device control writes need it) and DPC. AER without
   the capability, and DPC without AER, are not asked for. Native hot-plug
-  waits for step 10 (disk hot-swap), PME and LTR for something that
+  is asked for since ADR 0672; PME and LTR for something that
   handles them. Ownership comes from `_OSC` alone, as in current Linux:
   HEST's firmware-first flags are not read, and a bridge with no `_OSC`
   keeps AER. One line per bridge says what it gave.
@@ -59,7 +59,8 @@ and `aer_rootport_total_err_*` are what monitoring tools read.
   cleared.
 - **Recovery**: a corrected error needs none; after a non-fatal one the
   driver carries on; a fatal one marks the function failed
-  (`error_state`), as its driver cannot be told to reset it yet.
+  (`error_state`). ADR 0672 resets its link and has its driver start again
+  where the driver can.
 - **DPC**, on root and downstream ports where the bridge also gave DPC:
   the trigger on ERR_FATAL and its interrupt on. When it fires, the
   kernel logs the reason and the sender, waits for the link to go down,
@@ -91,7 +92,7 @@ and `aer_rootport_total_err_*` are what monitoring tools read.
   one read-modify-write; a driver that rewrites device control later may
   clear them, which no driver here does.
 - A device behind a fatal error or a containment stays failed until the
-  machine restarts: driver recovery is step 10's, with hot-plug.
+  machine restarts, unless its driver can set it up again (ADR 0672).
 - Functions behind an Intel VMD are not watched: their configuration
   space is reached through the VMD, which the walk does not use. Linux
   handles them through the VMD's own host bridge flags.
@@ -107,7 +108,8 @@ and `aer_rootport_total_err_*` are what monitoring tools read.
   step that drives it.
 - **A reset of the link after every fatal error without DPC** (Linux's
   secondary bus reset). Without a driver that can set its device up
-  again the reset only loses the device's state; it comes with step 10.
+  again the reset only loses the device's state; ADR 0672 has it for
+  the drivers that can.
 - **Keeping the counts in the record alone.** Monitoring tools read
   Linux's per-device files, and the console wants the count per device
   without reading the whole record.

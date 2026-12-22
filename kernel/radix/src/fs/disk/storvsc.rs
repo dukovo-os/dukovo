@@ -28,7 +28,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use radix_block::{DeviceRef, Error, Health, Info, Page, SECTOR};
+use radix_block::{DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState};
 use radix_hal::Hyperv;
 use radix_hw::Dma;
 use radix_hyperv::ring::{self, COMPLETION, INBAND, Range, Rings};
@@ -36,7 +36,6 @@ use radix_hyperv::storage::{self, Direction, Reply as Answer, operation, srb_sta
 use radix_hyperv::{Guid, PAGE};
 use radix_klog::{info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
-use radix_scsi::health::{SMART_READ_DATA, SMART_READ_THRESHOLDS};
 use radix_scsi::{
     Absent, Cdb, Data, Found, Meaning, Reply, Sense, Transport as Commands, TransportError,
     device_type, probe,
@@ -44,9 +43,9 @@ use radix_scsi::{
 use radix_sync::{Once, SpinLock};
 
 use super::queue::{self, Controller as Lane, Disk, Op, Outcome, Request, SLOTS, Volume};
-use super::scsi_health::{self, ATA_VENDOR, query_cdb};
+use super::scsi_health::{self, ATA_VENDOR};
 use super::virtio_scsi::{ident, serial_number, units};
-use super::{Entry, Name, SERIAL, Size, partitions, register};
+use super::{Entry, Name, SERIAL, Size, partitions, register, selftest};
 use crate::hyperv::{self, Channel};
 use crate::{Arch, sched};
 
@@ -313,11 +312,10 @@ impl Lane for StorLun {
                 (cdb.ok_or(Error::OutOfRange)?, direction)
             }
             Op::Flush => (Cdb::synchronize_cache(), Direction::None),
-            Op::Query(query) => (query_cdb(query, data), Direction::In),
-            Op::Smart(feature @ (SMART_READ_DATA | SMART_READ_THRESHOLDS), _) => {
-                (Cdb::smart_read(feature), Direction::In)
+            Op::Query(_) | Op::Smart(..) | Op::Discard(_) | Op::PowerMode => {
+                let cdb = scsi_health::question(op, data).ok_or(Error::Unsupported)?;
+                (cdb, if data.is_empty() { Direction::None } else { Direction::In })
             }
-            Op::Discard(_) | Op::Smart(..) | Op::PowerMode => return Err(Error::Unsupported),
         };
         let asked = data.iter().map(|&(_, len)| len).sum::<u32>();
         let packet = storage::execute(self.target, self.lun, cdb.bytes(), direction, asked);
@@ -326,7 +324,7 @@ impl Lane for StorLun {
         let mut shared = self.controller.shared.lock_irq();
         let signal = send(&shared.rings, &packet, data, transaction)?;
         if let Some(place) = shared.in_flight.get_mut(at) {
-            let query = matches!(op, Op::Query(_) | Op::Smart(..));
+            let query = scsi_health::may_refuse(op, data);
             *place = InFlight { asked, flush: op == Op::Flush, query };
         }
         shared.signal |= signal;
@@ -352,6 +350,16 @@ impl Lane for StorLun {
     fn health(disk: &Disk<Self>, _target: u32, page: &mut Page) -> Result<Health, Error> {
         let ata = disk.controller(|lane| lane.ata).ok_or(Error::Io)?;
         scsi_health::health(disk, page, ata)
+    }
+
+    fn self_test(
+        disk: &Disk<Self>,
+        _target: u32,
+        test: SelfTest,
+        page: &mut Page,
+    ) -> Result<SelfTestState, Error> {
+        let ata = disk.controller(|lane| lane.ata).ok_or(Error::Io)?;
+        selftest::scsi(disk, ata, test, page)
     }
 }
 

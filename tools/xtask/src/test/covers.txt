@@ -630,6 +630,11 @@ dirty-limit kernel/fs/vfs/src/cache.rs kernel/radix/src/fs/writeback.rs kernel/f
 disk-grow kernel/fs/block/ kernel/fs/btrfs/src/balance.rs kernel/fs/btrfs/src/grow.rs
 disk-grow userspace/programs/disk/src/table.rs userspace/programs/systools/src/device.rs
 disk-grow userspace/programs/systools/src/rdisk.rs
+disk-hotplug kernel/radix/src/pcie/ kernel/lib/hw/src/pcie/ kernel/lib/hw/src/pcie.rs kernel/lib/hw/src/pci/
+disk-hotplug kernel/drivers/nvme/ kernel/drivers/ahci/ kernel/radix/src/fs/disk/nvme.rs
+disk-hotplug kernel/radix/src/fs/disk/ahci.rs kernel/radix/src/fs/disk/bay.rs kernel/radix/src/fs/disk/mod.rs
+disk-hotplug kernel/radix/src/fs/disk/queue.rs kernel/radix/src/fs/sysfs/pci.rs
+disk-hotplug kernel/radix/src/fs/sysfs/setting.rs userspace/programs/systools/src/storage/bay.rs
 disk-health kernel/drivers/nvme/ userspace/programs/systools/src/diskhealth.rs
 disk-health userspace/programs/systools/src/nvme.rs
 disk-raw kernel/drivers/ahci/ kernel/drivers/nvme/ kernel/fs/block/ kernel/fs/fat/
@@ -987,7 +992,9 @@ managed-accounts userspace/programs/systools/src/account/ userspace/programs/sys
 managed-accounts userspace/programs/systools/src/authd/ userspace/programs/systools/src/bundled.rs
 managed-accounts userspace/programs/systools/src/login.rs userspace/programs/consoled/
 megaraid kernel/drivers/megaraid/ kernel/radix/src/fs/disk/megaraid.rs kernel/radix/src/fs/sysfs/raid.rs
+megaraid kernel/radix/src/fs/disk/megaraid/ userspace/programs/systools/src/raid/
 megaraid userspace/programs/systools/src/raid.rs userspace/programs/systools/src/storage/raid.rs
+megaraid userspace/programs/systools/src/storage/raid/
 memory-test image/grub/installed.cfg.in image/grub/menu.cfg image/grub/rescue.cfg
 memory-test tools/xtask/src/grub.rs tools/xtask/src/image.rs tools/xtask/src/memtest.rs
 memory-test-bios image/grub/installed.cfg.in image/grub/menu.cfg image/grub/rescue.cfg
@@ -1420,7 +1427,7 @@ storage-ide kernel/radix/src/fs/disk/ide.rs
 storage-nvme kernel/drivers/nvme/ kernel/fs/block/ userspace/programs/systools/src/nvme.rs
 storage-nvme userspace/storage/
 storage-megaraid kernel/drivers/megaraid/ kernel/drivers/scsi/ kernel/fs/block/ userspace/storage/
-storage-megaraid kernel/radix/src/fs/disk/megaraid.rs
+storage-megaraid kernel/radix/src/fs/disk/megaraid.rs kernel/radix/src/fs/disk/megaraid/
 storage-pvscsi kernel/drivers/pvscsi/ kernel/drivers/scsi/ kernel/fs/block/ userspace/storage/
 storage-pvscsi kernel/radix/src/fs/disk/pvscsi.rs kernel/radix/src/fs/disk/virtio_scsi.rs
 storage-sata kernel/drivers/ahci/ kernel/fs/block/ userspace/storage/

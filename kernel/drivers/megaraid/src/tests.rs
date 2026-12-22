@@ -7,7 +7,8 @@
 //! exercises, drives it through the public API and checks both what it
 //! answers and what the simulated firmware saw: the bytes of the frames,
 //! the doorbell, the reply index. The files in `tests/` group them:
-//! bring-up, commands, the queues and faults.
+//! bring-up, commands, the queues and faults. `report` and `change` test
+//! what is told of a controller and what is changed, without a transport.
 
 use std::sync::Arc;
 use std::vec::Vec;
@@ -18,9 +19,11 @@ use crate::sim::{Inner, Sim};
 use crate::{Answer, Direction, Error, Family, MegaRaid, Target};
 
 mod bring_up;
+mod change;
 mod commands;
 mod faults;
 mod fusion_frames;
+mod ids;
 mod mfi_frames;
 mod queues;
 mod report;

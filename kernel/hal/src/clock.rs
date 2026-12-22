@@ -454,6 +454,15 @@ pub fn first_tick_at(ns: u64, ns_per_tick: u64) -> u64 {
     u64::try_from(ticks).unwrap_or(u64::MAX)
 }
 
+/// What a counter that read `start` when the clock read 0 reads at
+/// [`first_tick_at`] for `ns`. For a time so far off that the counter does
+/// not get there it is the counter's last value, never one from the past:
+/// a timer armed for that would fire at once, and again each time it is
+/// armed, and leave its CPU no time for anything else.
+pub fn counter_at(start: u64, ns: u64, ns_per_tick: u64) -> u64 {
+    start.saturating_add(first_tick_at(ns, ns_per_tick))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,6 +613,26 @@ mod tests {
         let (hz, ns) = (2_995_200_001u64, 86_400 * 1_000_000_000u64);
         let scaled = (u128::from(ns) * u128::from(hz) / 1_000_000_000) as u64;
         assert!(ticks_to_ns(scaled, ns_per_tick(hz)) < ns);
+    }
+
+    #[test]
+    fn a_far_deadline_is_never_in_the_counters_past() {
+        // The counter runs since the machine was turned on, the clock since
+        // the kernel started.
+        let start = 60_000_000_000;
+        for hz in [1_000_000_000, 2_419_200_000, 5_700_000_000] {
+            let scale = ns_per_tick(hz);
+            assert_eq!(
+                counter_at(start, 1_000_000_000, scale),
+                start + first_tick_at(1_000_000_000, scale)
+            );
+            let mut last = start;
+            for ns in [1 << 40, 1 << 50, 1 << 60, 1 << 62, 1 << 63, u64::MAX - 1] {
+                let at = counter_at(start, ns, scale);
+                assert!(at >= last, "{hz} Hz, {ns} ns: {at} before {last}");
+                last = at;
+            }
+        }
     }
 
     #[test]

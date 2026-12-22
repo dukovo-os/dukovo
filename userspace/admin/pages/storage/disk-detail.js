@@ -8,6 +8,7 @@
 
 import { disksOf, healthWords, isMirror, layoutWords, usedFor, volumeName, volumeOf } from '../../lib/disk-model.js';
 import { bytesWords, counted, roughly } from '../../lib/size-words.js';
+import { placeWords } from './bay-model.js';
 import { capital, findDisk, listOf, seenWords, volumesOfDisk } from './model.js';
 
 /** "2 years 6 months powered on (21,804 hours)": how long a disk has been on, from its hours. */
@@ -114,6 +115,7 @@ export function detailOf(disk, answer, { time, now, checked = null, admin = fals
   }
   const rows = [
     { label: 'Model', value: [disk.model || 'Unknown model', disk.serial ? `serial ${disk.serial}` : null].filter(Boolean).join(' · ') },
+    ...(disk.bay ? [{ label: 'Where it is', value: placeWords(disk.bay) }] : []),
     { label: 'Used for', items: usedWords.length > 0 ? usedWords : ['Unused'] },
   ];
   if (health) {
@@ -148,6 +150,7 @@ export function detailOf(disk, answer, { time, now, checked = null, admin = fals
     rows,
     scrub: scrubOf(volume),
     grow: growOf(disk, answer),
+    bay: disk.bay ?? null,
   };
 }
 
@@ -166,11 +169,13 @@ export function attributeRows(checked) {
 // ---- the steps to use or replace a disk -----------------------------------------------
 
 /**
- * What the steps to replace a mirror's disk are about, `{mount, survivor}`:
+ * What the steps to replace a mirror's disk are about, `{mount, survivor, pulled}`:
  * the volume (the mirror of the disk `diskName` when one is open, else the
  * one that lost a disk, else any mirror, else a volume that is not the
- * system) and the name of a disk of it that is not `diskName`, which is the
- * one that is left. `mount` is `/volumes/data` when no volume is known.
+ * system), the name of the disk to pull out (`diskName` when it is one of the
+ * volume's, else the one that says it is failing or has a count that rose, or
+ * null) and the name of another disk of the volume, which is the one that is
+ * left. `mount` is `/volumes/data` when no volume is known.
  */
 export function stepsOf(answer, diskName) {
   const volumes = listOf(answer, 'volumes');
@@ -178,5 +183,8 @@ export function stepsOf(answer, diskName) {
   const volume = own.find(isMirror) ?? volumes.find((one) => one.missing > 0) ?? volumes.find(isMirror) ?? own[0]
     ?? volumes.find((one) => one.mount !== '/') ?? null;
   const names = volume ? disksOf(volume, listOf(answer, 'disks')) : [];
-  return { mount: volume?.mount ?? '/volumes/data', survivor: names.find((name) => name !== diskName) ?? null };
+  const health = (name) => findDisk(answer, name)?.health;
+  const pulled = names.includes(diskName) ? diskName
+    : names.find((name) => health(name)?.verdict === 'failing') ?? names.find((name) => health(name)?.rose) ?? null;
+  return { mount: volume?.mount ?? '/volumes/data', survivor: names.find((name) => name !== (pulled ?? diskName)) ?? null, pulled };
 }
