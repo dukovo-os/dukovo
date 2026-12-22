@@ -41,7 +41,7 @@ use std::path::Path;
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::network::{
-    self, InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind,
+    self, BondSettings, InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind,
 };
 use radix_abi::startup::{NETWORK_SLOTS, SLOT_NETWORK};
 
@@ -256,6 +256,10 @@ pub enum Kind {
     Bridge {
         ports: Vec<String>,
     },
+    /// A bond (ADR 0677), and its ports.
+    Bond {
+        ports: Vec<String>,
+    },
     /// A VLAN, its number, on the interface named `parent`.
     Vlan {
         id: u16,
@@ -276,6 +280,7 @@ pub fn parse_link(text: &str) -> (Kind, Option<String>) {
         match words[..] {
             ["loopback"] => kind = Kind::Loopback,
             ["bridge"] => kind = Kind::Bridge { ports: Vec::new() },
+            ["bond"] => kind = Kind::Bond { ports: Vec::new() },
             ["tunnel"] => kind = Kind::Tunnel,
             ["vlan", id, "on", parent] => {
                 if let Ok(id) = id.parse() {
@@ -283,7 +288,7 @@ pub fn parse_link(text: &str) -> (Kind, Option<String>) {
                 }
             }
             ["port", port] => {
-                if let Kind::Bridge { ports } = &mut kind {
+                if let Kind::Bridge { ports } | Kind::Bond { ports } = &mut kind {
                     ports.push(port.to_string());
                 }
             }
@@ -415,15 +420,31 @@ pub trait Network {
         router: Option<Ipv6Addr>,
     ) -> Result<(), Status>;
 
-    /// Makes a bridge, or a VLAN numbered `vlan` on interface `parent`,
-    /// named `name`: its number.
+    /// Makes a bridge, a bond, or a VLAN numbered `vlan` on interface
+    /// `parent`, named `name`: its number.
     fn add_link(&self, kind: LinkKind, parent: u32, vlan: u16, name: &str) -> Result<u32, Status>;
 
-    /// Makes interface `index` a port of bridge `bridge`, or of none.
+    /// Makes interface `index` a port of the bridge or bond `bridge`, or
+    /// of none.
     fn set_master(&self, index: u32, bridge: Option<u32>) -> Result<(), Status>;
 
-    /// Takes bridge or VLAN `index` away.
+    /// Takes bridge, bond or VLAN `index` away.
     fn remove_link(&self, index: u32) -> Result<(), Status>;
+
+    /// Has interface `index` send packets of up to `mtu` bytes, or as it
+    /// would untold for 0 (ADR 0676).
+    fn set_mtu(&self, index: u32, mtu: u32) -> Result<(), Status>;
+
+    /// Has bond `index` use its ports as `settings` say (ADR 0677).
+    fn set_bond(&self, index: u32, settings: &BondSettings) -> Result<(), Status>;
+
+    /// Has card `index` send `unit`, an LLDP data unit, from now on, or
+    /// nothing if it is empty (ADR 0678).
+    fn announce(&self, index: u32, unit: &[u8]) -> Result<(), Status>;
+
+    /// Has the lights of card `index` blink for `seconds`, or stop for 0.
+    #[allow(dead_code)]
+    fn blink(&self, index: u32, seconds: u32) -> Result<(), Status>;
 }
 
 /// Calls `call` with each network capability's slot in turn until one
@@ -503,6 +524,31 @@ impl Network for Slots {
 
     fn remove_link(&self, index: u32) -> Result<(), Status> {
         through_slots(|slot| network::remove_link(&SYS, slot, index))
+    }
+
+    fn set_mtu(&self, index: u32, mtu: u32) -> Result<(), Status> {
+        through_slots(|slot| network::set_mtu(&SYS, slot, index, mtu))
+    }
+
+    fn set_bond(&self, index: u32, settings: &BondSettings) -> Result<(), Status> {
+        let mut bytes = [0u8; BondSettings::SIZE];
+        for (at, value) in [
+            (BondSettings::OFFSET_MODE, settings.mode),
+            (BondSettings::OFFSET_HASH, settings.hash),
+            (BondSettings::OFFSET_FAST, settings.fast),
+            (BondSettings::OFFSET_PRIMARY, settings.primary),
+        ] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        through_slots(|slot| network::set_bond(&SYS, slot, index, &bytes))
+    }
+
+    fn announce(&self, index: u32, unit: &[u8]) -> Result<(), Status> {
+        through_slots(|slot| network::announce(&SYS, slot, index, unit))
+    }
+
+    fn blink(&self, index: u32, seconds: u32) -> Result<(), Status> {
+        through_slots(|slot| network::blink(&SYS, slot, index, seconds))
     }
 }
 
@@ -845,6 +891,7 @@ fn heading(
     if command.details {
         match &interface.kind {
             Kind::Bridge { .. } => writeln!(out, "    bridge ")?,
+            Kind::Bond { .. } => writeln!(out, "    bond ")?,
             Kind::Vlan { id, .. } => writeln!(out, "    vlan protocol 802.1Q id {id} ")?,
             Kind::Card | Kind::Loopback | Kind::Tunnel => {}
         }
@@ -1672,6 +1719,27 @@ mod tests {
 
         fn remove_link(&self, index: u32) -> Result<(), Status> {
             self.2.borrow_mut().push(format!("remove {index}"));
+            Ok(())
+        }
+
+        fn set_mtu(&self, index: u32, mtu: u32) -> Result<(), Status> {
+            self.2.borrow_mut().push(format!("mtu {index} {mtu}"));
+            Ok(())
+        }
+
+        fn set_bond(&self, index: u32, settings: &BondSettings) -> Result<(), Status> {
+            let BondSettings { mode, hash, fast, primary } = *settings;
+            self.2.borrow_mut().push(format!("bond {index} {mode} {hash} {fast} {primary}"));
+            Ok(())
+        }
+
+        fn announce(&self, index: u32, unit: &[u8]) -> Result<(), Status> {
+            self.2.borrow_mut().push(format!("announce {index} {}", unit.len()));
+            Ok(())
+        }
+
+        fn blink(&self, index: u32, seconds: u32) -> Result<(), Status> {
+            self.2.borrow_mut().push(format!("blink {index} {seconds}"));
             Ok(())
         }
     }

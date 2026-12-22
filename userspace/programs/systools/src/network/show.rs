@@ -20,7 +20,6 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::dhcp::Lease;
-use crate::dhcp_server::mac_of;
 use crate::ip::{self, Interface, Origin};
 use crate::net_errors;
 use crate::netd::{self, Setup};
@@ -211,7 +210,7 @@ fn lease_of(sources: &Sources, interface: &Interface, setup: &Setup) -> Option<(
     if !setup.dhcp() {
         return None;
     }
-    let file = sources.leases.join(netd::lease_name(mac_of(&interface.mac)?));
+    let file = sources.leases.join(netd::lease_file(interface)?);
     let (lease, obtained) = netd::parse_lease(&fs::read_to_string(file).ok()?)?;
     interface.addresses.iter().any(|cidr| cidr.ip == lease.address.ip).then_some((lease, obtained))
 }
@@ -290,7 +289,7 @@ fn report(sources: &Sources, card: Option<&str>, trial: Option<u64>) -> Result<R
         {
             continue;
         }
-        let section = netd::section_of(&settings, &interface.name, &interface.mac);
+        let section = netd::section_of(&settings, &interface.name, netd::settings_mac(interface));
         let setup = section.map_or_else(Setup::default, |(_, setup)| setup.clone());
         let lease = lease_of(sources, interface, &setup);
         cards.push(Card {

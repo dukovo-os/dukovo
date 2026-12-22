@@ -345,7 +345,8 @@ pub fn check(set: &Set) -> Result<Checked, Bad> {
 }
 
 /// A card of the machine: the name the kernel gives it, and its MAC
-/// address, in lower case.
+/// address, in lower case, empty for a bond or a VLAN, which a section
+/// names by its name alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
     pub name: String,
@@ -358,10 +359,12 @@ fn card_of(interfaces: &[ip::Interface], wanted: &str) -> Option<Card> {
     interfaces
         .iter()
         .filter(|interface| netd::sets_up(interface))
-        .find(|interface| interface.name == wanted || interface.mac.eq_ignore_ascii_case(wanted))
+        .find(|interface| {
+            interface.name == wanted || netd::settings_mac(interface).eq_ignore_ascii_case(wanted)
+        })
         .map(|interface| Card {
             name: interface.name.clone(),
-            mac: interface.mac.to_ascii_lowercase(),
+            mac: netd::settings_mac(interface).to_ascii_lowercase(),
         })
 }
 
@@ -432,7 +435,11 @@ fn edited(text: &str, card: &Card, checked: &Checked) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
-        let _ = writeln!(out, "[{}]\n# {}, set by network(8)", card.mac, card.name);
+        if card.mac.is_empty() {
+            let _ = writeln!(out, "[{}]\n# Set by network(8)", card.name);
+        } else {
+            let _ = writeln!(out, "[{}]\n# {}, set by network(8)", card.mac, card.name);
+        }
         out.extend(new);
         return out;
     };

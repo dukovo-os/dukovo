@@ -43,8 +43,10 @@
 //! still fit it.
 //!
 //! Bridges and VLANs that ip(8) makes (ADR 0333) are set up as cards are,
-//! by their names; a bridge's port is not, while it is one: its bridge
-//! has the addresses.
+//! by their names; a port of a bridge or a bond is not, while it is one:
+//! the bridge or bond has the addresses. The bonds and VLANs of the
+//! settings netd makes itself, and it gives their MTUs and what each card
+//! says over LLDP (see `netd/links.rs`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -73,6 +75,10 @@ use crate::dhcp_server::{
 use crate::dhcp6;
 use crate::ip::{self, Cidr, Cidr6, Interface, Network};
 use crate::util::{self, Fail};
+
+mod links;
+
+pub use links::BondLines;
 
 /// The settings file, the leases' directory and the resolver's file.
 pub const SETTINGS: &str = "/system/settings/network";
@@ -144,6 +150,15 @@ pub struct Setup {
     pub metered: Option<bool>,
     /// Its DHCP server, if `dhcp-server` names a range.
     pub server: ServerSetup,
+    /// The longest packet it sends, `Some(0)` for `default`.
+    pub mtu: Option<u32>,
+    /// Whether the card says who the machine is over LLDP: not unless it
+    /// says so.
+    pub lldp: Option<bool>,
+    /// Whether the section is a VLAN netd makes.
+    pub vlan: Option<bool>,
+    /// The bond netd makes of it, if it names ports.
+    pub bond: BondLines,
 }
 
 /// A card's DHCP server, as the `dhcp-server` lines of the settings give
@@ -359,7 +374,9 @@ pub fn parse_settings(text: &str) -> (Vec<(String, Setup)>, Vec<String>) {
                 "auto" => true,
                 _ => false,
             },
-            _ => match server_line(&mut setup.server, key, value, at) {
+            _ => match links::line(setup, key, value)
+                .or_else(|| server_line(&mut setup.server, key, value, at))
+            {
                 Some(ok) => ok,
                 None => {
                     wrong.push(format!("{SETTINGS}:{at}: no setting is called {key}"));
@@ -391,6 +408,7 @@ pub fn parse_settings(text: &str) -> (Vec<(String, Setup)>, Vec<String>) {
                 .push(format!("{SETTINGS}: [{name}]'s router {router} is on none of its networks"));
         }
     }
+    links::check(&mut cards, &mut wrong);
     cards.retain(|(name, _)| !name.is_empty());
     (cards, wrong)
 }
@@ -664,6 +682,11 @@ struct Card {
     name: String,
     index: u32,
     mac: [u8; 6],
+    /// The MAC address a section may name it by, empty for an interface
+    /// that is no card.
+    section_mac: String,
+    /// The file in [`LEASES`] that keeps its lease.
+    lease: String,
     carrier: bool,
     how: How,
     /// What netd gave it: addresses, router, DNS servers and domain.
@@ -1041,6 +1064,7 @@ struct Netd {
     state: Option<String>,
     /// Whether the last write of it failed, which is said once.
     state_failed: bool,
+    links: links::Links,
 }
 
 /// The section of `settings` that sets up the card named `name`, with the
@@ -1060,8 +1084,14 @@ pub(crate) fn setup_of(settings: &[(String, Setup)], name: &str, mac: &str) -> S
     section_of(settings, name, mac).map_or_else(Setup::default, |(_, setup)| setup.clone())
 }
 
-/// Whether netd sets the interface up: not the loopback, not a bridge's
-/// port (the bridge has its addresses), and not a tunnel, whose addresses
+/// The MAC address a section may name `interface` by: a card's. A bond
+/// and a VLAN have a card's address, and are named by their names.
+pub(crate) fn settings_mac(interface: &Interface) -> &str {
+    if interface.kind == ip::Kind::Card { &interface.mac } else { "" }
+}
+
+/// Whether netd sets the interface up: not the loopback, not a bridge's or
+/// bond's port (that has its addresses), and not a tunnel, whose addresses
 /// are its program's to give, as wgd(8) gives a WireGuard interface's (ADR
 /// 0340). These are the cards network(8) shows.
 pub(crate) fn sets_up(interface: &Interface) -> bool {
@@ -1089,16 +1119,19 @@ impl Netd {
     fn scan(&mut self, now: Instant) {
         let first = self.scanned.is_none();
         self.scanned = Some(now);
-        let Ok(interfaces) = ip::read_interfaces(Path::new(ip::INTERFACES), Path::new(ip::ROUTES))
-        else {
-            return;
-        };
+        let read = || ip::read_interfaces(Path::new(ip::INTERFACES), Path::new(ip::ROUTES));
+        let Ok(mut interfaces) = read() else { return };
+        if self.links.look(&self.settings, &interfaces, self.network)
+            && let Ok(again) = read()
+        {
+            interfaces = again;
+        }
         let known = self.cards.len();
         self.cards.retain(|card| {
             let found = interfaces.iter().find(|i| i.index == card.index && i.name == card.name);
             match found.map(|interface| &interface.master) {
                 None => eprintln!("netd: {} went", card.name),
-                // A bridge's port has no addresses: the bridge has them.
+                // A port has no addresses: its bridge or bond has them.
                 Some(Some(bridge)) => eprintln!("netd: {} is a port of {bridge} now", card.name),
                 Some(None) => return true,
             }
@@ -1146,11 +1179,14 @@ impl Netd {
     /// look, one set up already is left as it is.
     fn card(&self, interface: &Interface, now: Instant, first: bool) -> Option<Card> {
         let mac = mac_of(&interface.mac)?;
-        let setup = self.setup(&interface.name, &interface.mac);
+        let setup = self.setup(&interface.name, settings_mac(interface));
+        let lease = lease_file(interface)?;
         let mut card = Card {
             name: interface.name.clone(),
             index: interface.index,
             mac,
+            section_mac: settings_mac(interface).to_string(),
+            lease,
             carrier: interface.carrier,
             how: How::Alone,
             given: Vec::new(),
@@ -1179,7 +1215,7 @@ impl Netd {
         if first
             && setup.addresses.is_empty()
             && !interface.addresses.is_empty()
-            && read_lease(card.mac).is_none()
+            && read_lease(&card.lease).is_none()
         {
             // Set up already: by the kernel's ip= flag, or by hand.
             let addresses: Vec<String> = interface.addresses.iter().map(Cidr::to_string).collect();
@@ -1227,7 +1263,7 @@ impl Netd {
             let mut card = std::mem::replace(&mut self.cards[at], placeholder());
             card.held = None;
             if let Some(interface) = Netd::interface(card.index) {
-                let setup = self.setup(&card.name, &interface.mac);
+                let setup = self.setup(&card.name, settings_mac(&interface));
                 let lost: Vec<String> = card.given.iter().map(Cidr::to_string).collect();
                 if self.give(&mut card, &interface, &setup.addresses, setup.router) {
                     eprintln!(
@@ -1259,7 +1295,7 @@ impl Netd {
                 return;
             }
         };
-        let client = match read_lease(card.mac) {
+        let client = match read_lease(&card.lease) {
             Some((lease, obtained)) => {
                 let ago = Duration::from_secs(wall().saturating_sub(obtained));
                 let given = now.checked_sub(ago).unwrap_or(now);
@@ -1279,7 +1315,7 @@ impl Netd {
                     (None, dhcp::Phase::Rebooting) => {
                         eprintln!("netd: {}: asking for the address it had", card.name);
                     }
-                    (None, _) => forget_lease(card.mac),
+                    (None, _) => forget_lease(&card.lease),
                 }
                 client
             }
@@ -1344,7 +1380,7 @@ impl Netd {
     /// with the server it had before the settings were read again, now
     /// with the pool they give.
     fn start_serving(&mut self, card: &mut Card) {
-        let setup = self.setup(&card.name, &mac_text(card.mac));
+        let setup = self.setup(&card.name, &card.section_mac);
         let Some(pool) = self.pool_of(&card.name, &setup, &timed_settings()) else { return };
         // It answers from the card's address, which the kernel must have
         // taken.
@@ -1395,7 +1431,7 @@ impl Netd {
     /// Whether `card`'s connection is metered: as its `metered` setting
     /// says, else as the server of its DHCP lease says.
     fn is_metered(&self, card: &Card) -> bool {
-        let setup = self.setup(&card.name, &mac_text(card.mac));
+        let setup = self.setup(&card.name, &card.section_mac);
         setup.metered.unwrap_or_else(|| match &card.how {
             How::Dhcp { client, .. } => client.lease().is_some_and(|lease| lease.metered),
             _ => false,
@@ -1463,7 +1499,7 @@ impl Netd {
     fn refresh_pools(&self) {
         for card in &self.cards {
             let Some(serving) = &card.serving else { continue };
-            let setup = self.setup(&card.name, &mac_text(card.mac));
+            let setup = self.setup(&card.name, &card.section_mac);
             if let Some(pool) = self.pool_of(&card.name, &setup, &timed_settings()) {
                 serving.set_pool(pool);
             }
@@ -1706,7 +1742,7 @@ impl Netd {
     fn bind(&mut self, at: usize, lease: &Lease) {
         let Some(interface) = Netd::interface(self.cards[at].index) else { return };
         let mut card = std::mem::replace(&mut self.cards[at], placeholder());
-        let setup = self.setup(&card.name, &interface.mac);
+        let setup = self.setup(&card.name, settings_mac(&interface));
         // A card that held the addresses of its old settings has the
         // lease's alone now, whichever they were.
         let held = card.held.take().is_some();
@@ -1717,7 +1753,7 @@ impl Netd {
         let mut ours = vec![lease.address];
         ours.extend(setup.addresses.iter().filter(|cidr| cidr.ip != lease.address.ip));
         let name = format!("{} ({})", card.name, interface.mac);
-        if let Err(err) = write_lease(card.mac, &lease_text(lease, &name, wall())) {
+        if let Err(err) = write_lease(&card.lease, &lease_text(lease, &name, wall())) {
             eprintln!("netd: {}: cannot keep its lease: {err}", card.name);
         }
         if !changed || self.give(&mut card, &interface, &ours, lease.router) {
@@ -1748,9 +1784,9 @@ impl Netd {
     fn unbind(&mut self, at: usize) {
         let mut card = std::mem::replace(&mut self.cards[at], placeholder());
         card.held = None;
-        forget_lease(card.mac);
+        forget_lease(&card.lease);
         if let Some(interface) = Netd::interface(card.index) {
-            let setup = self.setup(&card.name, &interface.mac);
+            let setup = self.setup(&card.name, settings_mac(&interface));
             let lost: Vec<String> = card.given.iter().map(Cidr::to_string).collect();
             if self.give(&mut card, &interface, &setup.addresses, setup.router) {
                 eprintln!("netd: {} gave up {}; asking for another", card.name, lost.join(", "));
@@ -1890,6 +1926,7 @@ impl Netd {
     fn reload(&mut self) {
         eprintln!("netd: reading {SETTINGS} again");
         self.read_settings();
+        self.links.forget();
         let now = Instant::now();
         let cards = std::mem::take(&mut self.cards);
         self.ipv6_before =
@@ -1904,9 +1941,9 @@ impl Netd {
                     }
                     _ => Vec::new(),
                 };
-                let setup = self.setup(&card.name, &interface.mac);
+                let setup = self.setup(&card.name, settings_mac(&interface));
                 if !setup.dhcp() && !leased.is_empty() {
-                    forget_lease(card.mac);
+                    forget_lease(&card.lease);
                 }
                 let asks_anew = setup.dhcp() && leased.is_empty();
                 let (keep, router) = kept_through_reload(&card.given, card.router, leased, &setup);
@@ -1982,6 +2019,8 @@ fn placeholder() -> Card {
         name: String::new(),
         index: 0,
         mac: [0; 6],
+        section_mac: String::new(),
+        lease: String::new(),
         carrier: false,
         how: How::Alone,
         given: Vec::new(),
@@ -2174,18 +2213,24 @@ pub(crate) fn lease_name(mac: [u8; 6]) -> String {
     format!("{}.lease", name.join("-"))
 }
 
-/// The file of the lease of the card with the address `mac`.
-fn lease_path(mac: [u8; 6]) -> String {
-    format!("{LEASES}/{}", lease_name(mac))
+/// The file that keeps the lease of `interface`, in [`LEASES`]: a card's
+/// is named by its MAC address, which a bond and a VLAN share with it, so
+/// theirs by their names.
+pub(crate) fn lease_file(interface: &Interface) -> Option<String> {
+    if interface.kind == ip::Kind::Card {
+        Some(lease_name(mac_of(&interface.mac)?))
+    } else {
+        Some(format!("{}.lease", interface.name))
+    }
 }
 
-fn read_lease(mac: [u8; 6]) -> Option<(Lease, u64)> {
-    parse_lease(&fs::read_to_string(lease_path(mac)).ok()?)
+fn read_lease(file: &str) -> Option<(Lease, u64)> {
+    parse_lease(&fs::read_to_string(format!("{LEASES}/{file}")).ok()?)
 }
 
-fn write_lease(mac: [u8; 6], text: &str) -> io::Result<()> {
+fn write_lease(file: &str, text: &str) -> io::Result<()> {
     fs::create_dir_all(LEASES)?;
-    let path = lease_path(mac);
+    let path = format!("{LEASES}/{file}");
     let new = format!("{path}.new");
     let mut file = fs::File::create(&new)?;
     file.write_all(text.as_bytes())?;
@@ -2193,8 +2238,8 @@ fn write_lease(mac: [u8; 6], text: &str) -> io::Result<()> {
     fs::rename(new, path)
 }
 
-fn forget_lease(mac: [u8; 6]) {
-    let _ = fs::remove_file(lease_path(mac));
+fn forget_lease(file: &str) {
+    let _ = fs::remove_file(format!("{LEASES}/{file}"));
 }
 
 /// netd(8).
@@ -2227,6 +2272,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         metered: None,
         state: None,
         state_failed: false,
+        links: links::Links::read(),
     };
     netd.read_settings();
     netd.run().map_err(|e| util::failed(&"netd", e))?;
@@ -2682,6 +2728,7 @@ mod tests {
             metered: None,
             state: None,
             state_failed: false,
+            links: links::Links::default(),
         }
     }
 
@@ -3044,10 +3091,7 @@ mod tests {
         assert_eq!(mac_of("52:54:00:12:34"), None);
         assert_eq!(mac_of("52:54:00:12:34:56:78"), None);
         assert_eq!(mac_of("zz:54:00:12:34:56"), None);
-        assert_eq!(
-            lease_path([0x52, 0x54, 0, 0x12, 0x34, 0x56]),
-            "/system/state/netd/52-54-00-12-34-56.lease"
-        );
+        assert_eq!(lease_name([0x52, 0x54, 0, 0x12, 0x34, 0x56]), "52-54-00-12-34-56.lease");
         assert_eq!(lasting(86_400), "1 day");
         assert_eq!(lasting(7200), "2 hours");
         assert_eq!(lasting(90), "90 seconds");

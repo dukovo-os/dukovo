@@ -107,6 +107,7 @@ fn driver(interface: &Interface) -> &str {
         (_, Some(driver)) => driver,
         (Kind::Loopback, None) => "loopback",
         (Kind::Bridge { .. }, None) => "bridge",
+        (Kind::Bond { .. }, None) => "bonding",
         (Kind::Vlan { .. }, None) => "802.1Q VLAN Support",
         (Kind::Tunnel, None) => "tun",
         (Kind::Card, None) => "",
