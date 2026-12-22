@@ -14,7 +14,9 @@
 //! A tab that opens is told where each task is that waits, runs or ended
 //! in the last minute, so that it has no gap between what it asked for and
 //! what came after. Later a task is told at most four times a second: what
-//! comes sooner waits, and only the latest is sent. A row is told once to
+//! comes sooner waits, and only the latest is sent. Another person's task
+//! of a private action is told to administrators' tabs alone
+//! ([`reader`](crate::admind::reader)). A row is told once to
 //! every open tab of every session, as the journal is everyone's to read,
 //! and says its number, how it was made and when, with no file's name and
 //! no person's; a tab that opens is told of the rows after it opened.
@@ -65,10 +67,11 @@ use super::{Content, Live, Outcome, Reply};
 use crate::admind::authd;
 use crate::admind::journal::Row;
 use crate::admind::log;
+use crate::admind::reader::Reader;
 use crate::admind::shared::{Shared, seconds_left, unix_now};
+use crate::admind::store::tasks::Task;
 use crate::admind::tasks::Told;
 use crate::admind::trials::Running;
-use crate::admind::who::{self, Account};
 use crate::power::Pending;
 
 /// How long a stream may say nothing.
@@ -158,11 +161,10 @@ pub fn open(cx: &super::Context<'_>, live: &Live) -> Outcome {
         session.closed = None;
     });
     // An account that cannot be read is told nothing of the clients.
-    let admin =
-        who::read(&cx.shared.accounts, Account::Name(&live.name)).is_ok_and(|who| who.admin);
+    let reader = Reader::of(cx.shared, &live.name);
     tokio::task::spawn_local(stream(
         Rc::clone(cx.shared),
-        Tab { cookie: live.cookie.clone(), authd: live.authd.clone(), admin },
+        Tab { cookie: live.cookie.clone(), authd: live.authd.clone(), reader },
         sender,
     ));
     Ok(Reply {
@@ -232,15 +234,15 @@ struct Tab {
     cookie: String,
     /// The session, as authd names it.
     authd: String,
-    /// Whether the session is an administrator's, who is told of the AI
-    /// clients' requests.
-    admin: bool,
+    /// Whose it is: an administrator is told of the AI clients' requests
+    /// and of every task, anyone else of the tasks they read.
+    reader: Reader,
 }
 
 /// Tells a tab of its session until the session or the tab ends, then
 /// counts the tab out.
 async fn stream(shared: Rc<Shared>, tab: Tab, sender: mpsc::Sender<Bytes>) {
-    let Tab { cookie, authd, admin } = tab;
+    let Tab { cookie, authd, reader } = tab;
     let mut changes = shared.changes.subscribe();
     let mut task_news = shared.tasks.subscribe();
     let mut row_news = shared.journal.news.subscribe();
@@ -290,12 +292,14 @@ async fn stream(shared: Rc<Shared>, tab: Tab, sender: mpsc::Sender<Bytes>) {
         }
         // And the requests of AI clients that wait, to an administrator.
         let (times, waiting) = shared.client_requests.borrow().told();
-        let clients_due = admin && told_clients.map_or(waiting > 0, |told| told != times);
+        let clients_due =
+            reader.is_admin() && told_clients.map_or(waiting > 0, |told| told != times);
         told_clients = Some(times);
         if clients_due && !tell(&sender, clients_event(waiting)).await {
             break;
         }
-        let (due, held) = shared.tasks.events(&mut told_tasks, tokio::time::Instant::now());
+        let shown = |task: &Task| reader.task(shared.actions.get(), task);
+        let (due, held) = shared.tasks.events(&mut told_tasks, tokio::time::Instant::now(), shown);
         let mut gone = false;
         for event in due {
             if !tell(&sender, event).await {
@@ -366,7 +370,7 @@ pub(super) async fn left(shared: &Rc<Shared>, cookie: &str, authd: &str, after: 
     if due != Some(true) {
         return;
     }
-    // A follow of the whole log ends as locked, before authd ends its command.
+    // An administrator's follow ends as locked, before authd ends its command.
     shared.follows.borrow_mut().lock(cookie);
     match authd::ask(&shared.authd, Console::Lock { session: authd.to_string() }, &[]).await {
         Ok(_) => {

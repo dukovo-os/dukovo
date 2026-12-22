@@ -218,17 +218,24 @@ impl Store {
     }
 
     /// The rows made at Unix time `since` or later, newest first, at most
-    /// `limit` of them.
+    /// `limit` of those that `shown` lets through.
     ///
     /// # Errors
     ///
     /// If the store fails, or a row does not read.
-    pub fn changes(&self, since: i64, limit: usize) -> Result<Vec<Change>> {
-        let mut query = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM changes WHERE at >= ?1 ORDER BY id DESC LIMIT ?2"
-        ))?;
-        let rows = query.query_map(params![since, limit as i64], Change::read)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    pub fn changes(
+        &self,
+        since: i64,
+        limit: usize,
+        shown: impl Fn(&Change) -> bool,
+    ) -> Result<Vec<Change>> {
+        let mut query = self
+            .conn
+            .prepare(&format!("SELECT {COLUMNS} FROM changes WHERE at >= ?1 ORDER BY id DESC"))?;
+        // Each row is read as it is asked for, and none after the last.
+        let rows = query.query_map(params![since], Change::read)?;
+        let shown = rows.filter(|row| row.as_ref().map_or(true, &shown)).take(limit);
+        Ok(shown.collect::<std::result::Result<_, _>>()?)
     }
 
     /// The row numbered `id`.

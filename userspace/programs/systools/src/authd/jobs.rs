@@ -25,7 +25,9 @@ use accounts::User;
 use accounts::request::{self, Answer, KeepRunning};
 use serde::Deserialize;
 
-use super::{Authd, Files, Peer, SHARE_TERMINAL, Session, WHEN, read_text, replace, shown};
+use super::{
+    Authd, Files, Peer, SHARE_TERMINAL, Session, WHEN, console, read_text, replace, shown,
+};
 use crate::{signin, util};
 
 /// What authd keeps of each person's jobs, one line for each number:
@@ -236,9 +238,21 @@ pub(super) struct JobAsked<'a> {
 
 impl Session {
     /// Whether it is a person's own: a sign-in at a console or over SSH,
-    /// and not a share's, an elevated command or a job.
+    /// and not a share's, an elevated command, a job or a command of the web
+    /// console's.
     pub(super) fn is_signed_in(&self) -> bool {
         !self.elevated && self.job.is_none() && self.terminal != SHARE_TERMINAL
+    }
+
+    /// Whether it is a job of timerd's.
+    pub(super) fn is_timer_job(&self) -> bool {
+        self.job.is_some() && self.terminal == JOB_TERMINAL
+    }
+
+    /// Whether it is a web console session's worker, whose end ends the
+    /// session, and not a command the console runs beside it.
+    pub(super) fn is_console_worker(&self) -> bool {
+        !self.elevated && self.job.is_none() && self.terminal == console::TERMINAL
     }
 }
 
@@ -265,7 +279,7 @@ impl Authd {
                  = true`",
             );
         };
-        let running = self.sessions.values().filter(|s| s.job.is_some()).count();
+        let running = self.sessions.values().filter(|s| s.is_timer_job()).count();
         if running >= request::JOBS_MAX {
             return Answer::Refused(format!(
                 "there are {} jobs running at once already",

@@ -55,6 +55,7 @@ mod bisect;
 mod certificate;
 pub mod checks;
 mod console;
+pub mod containers;
 mod databases;
 mod firewall;
 mod groups;
@@ -101,6 +102,11 @@ use super::scopes::{Needed, Scopes};
 pub enum Runs {
     /// The person's worker, with the person's own rights.
     AsThePerson,
+    /// authd, as the person, in their resource domain, which their worker
+    /// does not hold and a container of theirs needs (ADR 1150): a change
+    /// that starts or ends the person's programs, for any session of
+    /// theirs, locked or not, or a token of theirs.
+    InSession,
     /// authd, as an administrator, for an unlocked session or a token
     /// whose owner is an administrator.
     AsAdministrator,
@@ -604,6 +610,16 @@ pub trait Action: 'static {
     /// Whether it may take longer than a request waits, and so runs as a
     /// task (C2c).
     const LONG: bool = false;
+    /// Whether what it was asked with and what its command printed are for
+    /// the person who asked and administrators alone to read, in the tasks
+    /// and in the journal, as the environment of a container is. That of an
+    /// action that runs in the person's session always is
+    /// ([`Registered::private`]).
+    const PRIVATE: bool = false;
+    /// Whether its command says itself if it changed anything, in the
+    /// `changed` field of the JSON it answers (ADR 1150): `containers`
+    /// does, by what it read before and after. Such a change has no probe.
+    const CHANGED_FROM_ANSWER: bool = false;
     /// The error IDs its command can give, besides the console's own.
     const ERRORS: &'static [&'static str] = &[];
     /// The exit statuses after which its command's output is the answer:
@@ -841,6 +857,12 @@ pub trait Registered: Sync + fmt::Debug {
     fn errors(&self) -> &'static [&'static str];
     /// [`Action::ANSWERS`].
     fn answers(&self) -> &'static [i32];
+    /// Whether its arguments and its output are for the person who asked
+    /// and administrators alone to read: [`Action::PRIVATE`], or that it
+    /// runs in the person's session.
+    fn private(&self) -> bool;
+    /// [`Action::CHANGED_FROM_ANSWER`].
+    fn changed_from_answer(&self) -> bool;
     /// [`Action::LINES`].
     fn lines(&self) -> bool;
     /// [`Action::SECRET_ANSWER`].
@@ -868,8 +890,8 @@ pub trait Registered: Sync + fmt::Debug {
     fn tests(&self) -> Tests;
     fn title(&self) -> &'static str;
     /// Whether a change's `changed` comes from comparing, its probe's
-    /// reads or the files it names (the journal's), and not from being
-    /// always true. A read has none, so it is false.
+    /// reads or the files it names (the journal's), or from its command's
+    /// answer, and not from being always true. A read has none, so it is false.
     fn compares(&self) -> bool;
     /// The arguments it takes.
     fn fields(&self) -> &'static [Field];
@@ -943,6 +965,12 @@ impl<A: Action> Registered for Entry<A> {
     fn answers(&self) -> &'static [i32] {
         A::ANSWERS
     }
+    fn private(&self) -> bool {
+        A::PRIVATE || A::RUNS == Runs::InSession
+    }
+    fn changed_from_answer(&self) -> bool {
+        A::CHANGED_FROM_ANSWER
+    }
     fn lines(&self) -> bool {
         A::LINES
     }
@@ -980,10 +1008,11 @@ impl<A: Action> Registered for Entry<A> {
         // An action has a probe, and files, for all its arguments or for
         // none, which its tests keep, so its first example tells.
         A::CHANGES
-            && A::examples()
-                .good
-                .first()
-                .is_some_and(|args| A::probe(args).is_some() || !A::files(args).is_empty())
+            && (A::CHANGED_FROM_ANSWER
+                || A::examples()
+                    .good
+                    .first()
+                    .is_some_and(|args| A::probe(args).is_some() || !A::files(args).is_empty()))
     }
 
     fn prepare(&'static self, args: Value) -> Result<Prepared, Failure> {
@@ -1387,7 +1416,8 @@ pub fn offered() -> &'static [&'static dyn Registered] {
 /// The list `GET /api/1/actions` answers and `admin actions` prints: each
 /// action's id, title, area, whether it changes anything, its method and
 /// address, who runs it, whether it is a task, whether its `changed` is
-/// compared from a probe (`compares`), the field naming an account it is
+/// compared, from a probe, its files or its command's answer
+/// (`compares`), the field naming an account it is
 /// never done to by the caller's own (`not_self`, null for none), the
 /// card whose browsers it is refused for when it would cut them off
 /// (`cuts_off`, null for none), whether it restarts the machine

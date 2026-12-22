@@ -150,7 +150,7 @@ pub fn command(prepared: &Prepared) -> String {
     let line = words.join(" ");
     match prepared.action.runs() {
         Runs::AsAdministrator => format!("elevate {line}"),
-        Runs::AsThePerson => line,
+        Runs::AsThePerson | Runs::InSession => line,
     }
 }
 

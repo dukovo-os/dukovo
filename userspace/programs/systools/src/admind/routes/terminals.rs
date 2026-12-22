@@ -12,6 +12,11 @@
 //! with a shell (ADM-132). An administrator's pane also needs an
 //! administrator whose session is unlocked now; authd checks it all
 //! again as it starts the shell.
+//!
+//! A pane runs the account's shell, or one in a container or a devbox that
+//! the request names (ADR 1151). One of the machine's containers is an
+//! administrator's pane, by every rule of one. The names are checked here
+//! and by authd, which writes the command: a request has no words of one.
 
 use std::rc::Rc;
 
@@ -20,10 +25,11 @@ use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::json;
 
-use accounts::console::Console;
+use accounts::console::{Console, Owner, Pane as Runs};
 use accounts::request::Answer;
 
 use super::{Context, Live, Outcome, Reply, shown, single, unlocked};
+use crate::admind::actions::containers::Whose;
 use crate::admind::errors::{Failure, Kind};
 use crate::admind::guard;
 use crate::admind::shared::{Shared, unix_now};
@@ -35,6 +41,7 @@ use crate::admind::terminal::{
 use crate::admind::websocket;
 use crate::admind::who::{self, Account};
 use crate::admind::{audit, authd, log};
+use crate::containers;
 
 /// Whether the account of `live` may use the console's terminals, and
 /// whether it is an administrator.
@@ -123,6 +130,54 @@ fn may_be_root(cx: &Context<'_>, live: &Live, admin: bool) -> Result<(), Failure
     Ok(())
 }
 
+/// A container that a new pane runs a shell in.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InContainer {
+    owner: Whose,
+    name: String,
+}
+
+/// What a new pane runs, and whether as root, as the request's `admin`,
+/// `container` and `devbox` ask, checked.
+fn runs(
+    admin: bool,
+    container: Option<InContainer>,
+    devbox: Option<String>,
+) -> Result<(Runs, bool), Failure> {
+    match (container, devbox) {
+        (None, None) => Ok((Runs::Shell, admin)),
+        (Some(container), None) => {
+            let machine = container.owner.owner() == Owner::Machine;
+            if admin && !machine {
+                return Err(bad("admin", "a container of yours has no administrator's shell"));
+            }
+            containers::console::shell(&container.name).map_err(|why| bad("container", why))?;
+            Ok((Runs::Container(container.name), machine))
+        }
+        (None, Some(_)) if admin => {
+            Err(bad("admin", "a devbox is its person's, with no administrator's shell"))
+        }
+        (None, Some(name)) => {
+            containers::console::devbox(&name).map_err(|why| bad("devbox", why))?;
+            Ok((Runs::Devbox(name), false))
+        }
+        (Some(_), Some(_)) => {
+            Err(bad("devbox", "a pane runs a shell in a container or in a devbox, not both"))
+        }
+    }
+}
+
+/// What the log says of who a pane is for and what it runs.
+fn opened_for(live: &Live, runs: &Runs, admin: bool) -> String {
+    let who = if admin { format!("{} as an administrator", live.name) } else { live.name.clone() };
+    match runs {
+        Runs::Shell => who,
+        Runs::Container(name) => format!("{who}, in the container {name}"),
+        Runs::Devbox(name) => format!("{who}, in the devbox {name}"),
+    }
+}
+
 /// `GET /api/1/terminals`.
 pub fn list(cx: &Context<'_>, live: &Live) -> Outcome {
     may_use(cx, live)?;
@@ -140,6 +195,8 @@ pub async fn add(cx: &Context<'_>, live: &Live) -> Outcome {
         rows: u16,
         #[serde(default)]
         admin: bool,
+        container: Option<InContainer>,
+        devbox: Option<String>,
         keep_days: Option<u32>,
     }
     let is_admin = may_use(cx, live)?;
@@ -149,25 +206,22 @@ pub async fn add(cx: &Context<'_>, live: &Live) -> Outcome {
     if !(1..=KEEP_DAYS_MAX).contains(&keep_days) {
         return Err(bad("keep_days", "a terminal is kept 1 to 30 days"));
     }
+    let (runs, admin) = runs(body.admin, body.container, body.devbox)?;
     let host = cx.shared.identity.borrow().host.clone();
-    let name = match &body.name {
-        Some(given) => name(given)?,
-        None if body.admin => format!("root@{host}"),
-        None => format!("{}@{host}", live.name),
+    let name = match (&body.name, &runs) {
+        (Some(given), _) => name(given)?,
+        // The start of a container's name that is longer than a terminal's.
+        (None, Runs::Container(name) | Runs::Devbox(name)) => name.chars().take(NAME_MAX).collect(),
+        (None, Runs::Shell) if admin => format!("root@{host}"),
+        (None, Runs::Shell) => format!("{}@{host}", live.name),
     };
-    if body.admin {
+    if admin {
         may_be_root(cx, live, is_admin)?;
     }
     cx.shared.terminals.borrow().room_for_terminal(&live.name, most(cx.shared))?;
     let (terminal_id, pane_id) = cx.shared.terminals.borrow_mut().next_ids();
-    let asked = Asked {
-        id: pane_id,
-        terminal: terminal_id,
-        session: &live.authd,
-        admin: body.admin,
-        cols,
-        rows,
-    };
+    let asked =
+        Asked { id: pane_id, terminal: terminal_id, session: &live.authd, admin, runs, cols, rows };
     let (pane, reader, writer) = shells::start(cx.shared, &asked).await?.into_parts();
     let tty = pane.tty().to_string();
     let now = unix_now();
@@ -194,9 +248,8 @@ pub async fn add(cx: &Context<'_>, live: &Live) -> Outcome {
     log(
         6,
         &format!(
-            "terminal {terminal_id} pane {pane_id} opened for {}{} from {} ({tty})",
-            live.name,
-            if body.admin { " as an administrator" } else { "" },
+            "terminal {terminal_id} pane {pane_id} opened for {} from {} ({tty})",
+            opened_for(live, &asked.runs, admin),
             cx.peer
         ),
     );
@@ -214,6 +267,8 @@ pub async fn add_pane(cx: &Context<'_>, live: &Live) -> Outcome {
         rows: u16,
         #[serde(default)]
         admin: bool,
+        container: Option<InContainer>,
+        devbox: Option<String>,
         layout: Option<String>,
     }
     let is_admin = may_use(cx, live)?;
@@ -224,6 +279,7 @@ pub async fn add_pane(cx: &Context<'_>, live: &Live) -> Outcome {
         Some(word) => Some(Layout::of(word).ok_or_else(|| bad("layout", "no such layout"))?),
         None => None,
     };
+    let (runs, admin) = runs(body.admin, body.container, body.devbox)?;
     let full = || {
         let why = format!("a terminal has {PANES_PER_TERMINAL} panes at most");
         Failure::new(Kind::TooManyTerminals, why)
@@ -235,12 +291,11 @@ pub async fn add_pane(cx: &Context<'_>, live: &Live) -> Outcome {
         }
         terminals.room_for_pane()?;
     }
-    if body.admin {
+    if admin {
         may_be_root(cx, live, is_admin)?;
     }
     let pane_id = cx.shared.terminals.borrow_mut().next_pane_id();
-    let asked =
-        Asked { id: pane_id, terminal: id, session: &live.authd, admin: body.admin, cols, rows };
+    let asked = Asked { id: pane_id, terminal: id, session: &live.authd, admin, runs, cols, rows };
     let (pane, reader, writer) = shells::start(cx.shared, &asked).await?.into_parts();
     let tty = pane.tty().to_string();
     {
@@ -263,9 +318,8 @@ pub async fn add_pane(cx: &Context<'_>, live: &Live) -> Outcome {
     log(
         6,
         &format!(
-            "terminal {id} pane {pane_id} opened for {}{} from {} ({tty})",
-            live.name,
-            if body.admin { " as an administrator" } else { "" },
+            "terminal {id} pane {pane_id} opened for {} from {} ({tty})",
+            opened_for(live, &asked.runs, admin),
             cx.peer
         ),
     );

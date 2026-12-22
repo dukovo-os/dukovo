@@ -11,6 +11,7 @@ use serde_json::json;
 use super::*;
 use crate::admind::run::error_id;
 
+pub mod own;
 pub mod secrets;
 pub mod validate;
 
@@ -741,7 +742,9 @@ fn keeps_the_rules(actions: &'static [&'static dyn Registered]) {
         assert!(crate::admind::scopes::area_name_ok(action.area()), "{id}'s area");
         assert!(action.path().starts_with("/api/1/"), "{id}'s address");
         // A read runs as the person, or as an administrator when its
-        // command needs root (ADR 0518).
+        // command needs root (ADR 0518), and in the person's session a
+        // change alone (ADR 1150).
+        assert!(action.changes() || action.runs() != Runs::InSession, "{id} is a read");
         assert!(
             !action.lines() || !action.changes(),
             "{id}: only a read answers in lines; a change answers its output"
@@ -756,9 +759,8 @@ fn keeps_the_rules(actions: &'static [&'static dyn Registered]) {
         }
         assert!(!action.title().is_empty(), "{id}'s title");
         assert!(
-            !action.long() || (action.changes() && action.runs() == Runs::AsAdministrator),
-            "{id}: a long action is a change that runs as an administrator, which is all a task \
-             runs as"
+            !action.long() || (action.changes() && action.runs() != Runs::AsThePerson),
+            "{id}: a long action is a change that authd runs, which is all a task runs"
         );
         // A change that could cut off its browser is refused before it
         // runs, which a task, started first and answered later, is not.
@@ -811,7 +813,19 @@ fn keeps_the_rules(actions: &'static [&'static dyn Registered]) {
             // example or for none, which `compares` says, and a read has
             // neither.
             let compared = prepared.probe.is_some() || !prepared.files.is_empty();
-            assert_eq!(compared, action.compares(), "{id}: its probe and files");
+            if action.changed_from_answer() {
+                assert!(
+                    action.changes() && prepared.probe.is_none(),
+                    "{id}: a change whose command says what it changed has no probe"
+                );
+                let argv = &prepared.argv;
+                assert!(
+                    action.long() || argv.iter().any(|word| word == "--json"),
+                    "{id}: its command answers JSON"
+                );
+            } else {
+                assert_eq!(compared, action.compares(), "{id}: its probe and files");
+            }
             // admind's service sees the settings and its own folders, and no
             // home or other service's state (service.toml(5)): the journal
             // would find any other file absent, before a change and after
@@ -832,6 +846,7 @@ fn keeps_the_rules(actions: &'static [&'static dyn Registered]) {
 #[test]
 fn every_action_keeps_the_rules() {
     keeps_the_rules(LAB);
+    keeps_the_rules(own::OWN);
     keeps_the_rules(secrets::SECRETS);
     keeps_the_rules(secrets::DOCUMENTS);
     keeps_the_rules(REGISTRY);

@@ -14,7 +14,7 @@ use crate::util::{Fail, usage};
 const LINES_DEFAULT: u32 = 200;
 
 /// The most lines `--lines` takes.
-const LINES_MAX: u32 = 5000;
+pub const LINES_MAX: u32 = 5000;
 
 /// The longest search term taken.
 const TERM_MAX: usize = 256;

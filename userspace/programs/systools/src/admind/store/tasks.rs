@@ -257,18 +257,26 @@ impl Store {
     }
 
     /// The tasks that wait or run, and those that ended at Unix time
-    /// `since` or later, newest first, at most `limit` of them.
+    /// `since` or later, newest first, at most `limit` of those that
+    /// `shown` lets through.
     ///
     /// # Errors
     ///
     /// If the store fails.
-    pub fn tasks(&self, since: i64, limit: usize) -> Result<Vec<Task>> {
+    pub fn tasks(
+        &self,
+        since: i64,
+        limit: usize,
+        shown: impl Fn(&Task) -> bool,
+    ) -> Result<Vec<Task>> {
         let mut query = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM tasks
-             WHERE state IN ('waiting', 'running') OR ended >= ?1 ORDER BY id DESC LIMIT ?2"
+             WHERE state IN ('waiting', 'running') OR ended >= ?1 ORDER BY id DESC"
         ))?;
-        let rows = query.query_map(params![since, limit as i64], Task::read)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        // Each row is read as it is asked for, and none after the last.
+        let rows = query.query_map(params![since], Task::read)?;
+        let shown = rows.filter(|row| row.as_ref().map_or(true, &shown)).take(limit);
+        Ok(shown.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Ends every task that waits or runs as stopped at Unix time `at`,

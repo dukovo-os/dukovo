@@ -1805,8 +1805,8 @@ A follow stops by itself, and the page says why, with **Follow again**:
 | **Following stopped: the connection to the server was lost.** | The connection went with no word from the server |
 
 When more than 100 lines come in a second, the page shows the first 100 and
-says how many it left out. A ninth follow on the machine is refused with
-ADM-134, and the page counts down the 30 seconds to wait. The page never
+says how many it left out. A follow is refused with ADM-134 when the machine
+has 16, and the page counts down the 30 seconds to wait. The page never
 opens a follow again by itself.
 
 A follow goes with the tab. A tab that stays hidden for a minute closes its

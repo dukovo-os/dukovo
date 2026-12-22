@@ -4,10 +4,11 @@
 //! The tasks' routes (ADR 0516): the list, one task with its log, and
 //! Stop.
 //!
-//! A signed-in session reads every task, as it reads the journal. An API
-//! token reads the tasks of the actions whose area its scopes let it read,
-//! which is how a script that asked for a long action finds out how it
-//! went. Stop is for the task's own person or an administrator, from a
+//! A signed-in session reads every task, as it reads the journal, but for
+//! another person's of a private action, unless it is an administrator's
+//! ([`reader`](crate::admind::reader)). An API token reads the tasks that
+//! its owner does, of the actions whose area its scopes let it read, which
+//! is how a script that asked for a long action finds out how it went. Stop is for the task's own person or an administrator, from a
 //! session, locked or not (a stop only has the command put back what it
 //! did), or from a token whose scopes let it change the action's area and
 //! whose owner is such a person.
@@ -22,6 +23,7 @@ use super::{Context, Live, Outcome, Reply};
 use crate::admind::actions::{self, Registered, show};
 use crate::admind::caller::TokenCall;
 use crate::admind::errors::{Failure, Kind};
+use crate::admind::reader::Reader;
 use crate::admind::shared::{Shared, unix_now};
 use crate::admind::store::tasks::Task;
 use crate::admind::who::{self, Account};
@@ -44,11 +46,30 @@ fn area_of(shared: &Shared, task: &Task) -> Option<&'static str> {
     show::lookup(shared.actions.get(), &task.action).ok().map(Registered::area)
 }
 
-/// Whether the token reads `task`: its scopes name the area of its
-/// action.
+/// Whether the token's scopes let it read `task`: they name the area of
+/// its action.
 fn token_reads(shared: &Shared, token: &TokenCall, task: &Task) -> bool {
     area_of(shared, task)
         .is_some_and(|area| actions::token_may(&token.name, &token.scopes, area, false).is_ok())
+}
+
+/// The tasks that the session `live` or the token `token` reads, as a test
+/// of each.
+fn read_by<'a>(
+    shared: &'a Shared,
+    live: Option<&Live>,
+    token: Option<&'a TokenCall>,
+) -> Result<impl Fn(&Task) -> bool + 'a, Failure> {
+    let name = match (live, token) {
+        (Some(live), _) => &live.name,
+        (None, Some(token)) => &token.owner,
+        (None, None) => return Err(super::ended()),
+    };
+    let reader = Reader::of(shared, name);
+    Ok(move |task: &Task| {
+        reader.task(shared.actions.get(), task)
+            && token.is_none_or(|token| token_reads(shared, token, task))
+    })
 }
 
 /// `task` as the answers give it: its summary, and the action's title.
@@ -63,23 +84,21 @@ fn task_json(shared: &Shared, task: &Task, with_log: bool) -> Value {
 /// and those that ended at Unix time `since` or later (the last 24 hours
 /// when it is not given), newest first, at most `limit` (50, and at most
 /// 200).
-pub fn list(cx: &Context<'_>, token: Option<&TokenCall>) -> Outcome {
+pub fn list(cx: &Context<'_>, live: Option<&Live>, token: Option<&TokenCall>) -> Outcome {
+    let shown = read_by(cx.shared, live, token)?;
     let since = number(cx, "since", 0, i64::MAX)?.unwrap_or_else(|| unix_now() - SINCE_DEFAULT);
     let limit = number(cx, "limit", 1, LIMIT_MAX as i64)?.map_or(LIMIT_DEFAULT, |n| n as usize);
-    let tasks = cx.shared.tasks.list(store(cx.shared)?, since, limit).map_err(stored)?;
-    let shown: Vec<Value> = tasks
-        .iter()
-        .filter(|task| token.is_none_or(|token| token_reads(cx.shared, token, task)))
-        .map(|task| task_json(cx.shared, task, false))
-        .collect();
-    Ok(Reply::json(json!({ "tasks": shown })))
+    let tasks = cx.shared.tasks.list(store(cx.shared)?, since, limit, shown).map_err(stored)?;
+    let tasks: Vec<Value> = tasks.iter().map(|task| task_json(cx.shared, task, false)).collect();
+    Ok(Reply::json(json!({ "tasks": tasks })))
 }
 
 /// Answers `GET /api/1/tasks/{id}`: the task with its log.
-pub fn one(cx: &Context<'_>, token: Option<&TokenCall>) -> Outcome {
+pub fn one(cx: &Context<'_>, live: Option<&Live>, token: Option<&TokenCall>) -> Outcome {
+    let shown = read_by(cx.shared, live, token)?;
     let task = found(cx)?;
-    if token.is_some_and(|token| !token_reads(cx.shared, token, &task)) {
-        // A task the token may not read is not one it knows of.
+    if !shown(&task) {
+        // A task the caller may not read is not one it knows of.
         return Err(not_kept());
     }
     Ok(Reply::json(task_json(cx.shared, &task, true)))

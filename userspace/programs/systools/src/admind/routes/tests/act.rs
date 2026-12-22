@@ -199,7 +199,7 @@ fn an_administrator_s_change_needs_an_administrator_whose_session_is_unlocked() 
         assert_eq!(ran.len(), 1);
         assert!(ran[0].starts_with("elevate session "), "{}", ran[0]);
         assert!(ran[0].ends_with(" -- service nginx restart"), "{}", ran[0]);
-        assert_eq!(world.console.shared.elevating.get(), 0);
+        assert!(world.console.shared.places.all_given_back());
         // A change is a POST, which carries the session's token as every
         // change does.
         let forged = post("/api/1/lab/nginx/restart", &json!({}))

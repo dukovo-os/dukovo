@@ -4,8 +4,8 @@
 //! The web console's sign-ins and second steps (ADR 0514). For admind(8),
 //! which runs as root: signing people in with a password and a second
 //! step, or with a passkey alone; starting each session's worker as the
-//! person; unlocking a session, and running its elevated commands; and
-//! checking API tokens. For each person, from their worker or from
+//! person; unlocking a session, and running its elevated commands and the
+//! person's own; and checking API tokens. For each person, from their worker or from
 //! `admin` at a terminal: their own second steps and tokens.
 //!
 //! Each account's are in one file, `/system/state/authd/console/NAME.toml`,
@@ -67,8 +67,8 @@ use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use accounts::User;
-use accounts::console::{Assertion, Console, Elevator, Proof, Purpose, from_hex};
-use accounts::request::{self, Answer, Mode, hex};
+use accounts::console::{Assertion, Console, Proof, Purpose, from_hex};
+use accounts::request::{self, Answer, hex};
 use accounts::signins::{self, Event, Seat};
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -161,7 +161,7 @@ pub(super) struct State {
     /// The shells started on the console's terminals, by their first
     /// processes (ADR 0517).
     shells: HashMap<i32, terminal::Shell>,
-    /// The follows of the log started for the console's Logs page, by
+    /// The follows of the log and of containers started for its pages, by
     /// their processes (ADR 0518).
     follows: HashMap<i32, follow::Follow>,
     /// The passes given to the MCP clients that connect over SSH
@@ -1179,6 +1179,9 @@ impl Authd {
             Console::Elevate { by, language, command } => {
                 self.console_elevate(i, files, by, language, command, now)
             }
+            Console::Run { by, language, command } => {
+                self.console_run(i, files, by, language, command, now)
+            }
             Console::Token { token, from } => self.console_token(files, token, from, now),
             Console::TokenStart { token } => self.console_token_start(i, files, token, now),
             Console::Client { token, from } => self.console_client(files, token, from, now),
@@ -1191,12 +1194,10 @@ impl Authd {
             Console::ClientRemoveOf { owner, name } => {
                 self.console_client_remove_of(files, owner, name, peer, now)
             }
-            Console::Terminal { session, admin, term, language } => {
-                self.console_terminal(i, files, session, *admin, term, language, now)
+            Console::Terminal { session, admin, term, pane, language } => {
+                self.console_terminal(i, files, session, *admin, term, pane, language, now)
             }
-            Console::Follow { session, all, filter } => {
-                self.console_follow(i, files, session, *all, filter, now)
-            }
+            Console::Follow { session, what } => self.console_follow(i, files, session, what, now),
             Console::FollowEnd { session, process } => {
                 self.console_follow_end(session, *process, now)
             }
@@ -1824,113 +1825,6 @@ impl Authd {
         (Answer::Done(unix_at(now, until).to_string()), now)
     }
 
-    /// `console-elevate`: runs a command as an administrator, as elevate
-    /// does (ADR 0219), for an unlocked session or an API token whose
-    /// owner is an administrator, with the three descriptors and the pipe
-    /// client `i` sent. The client then waits for the command's end.
-    fn console_elevate(
-        &mut self,
-        i: usize,
-        files: &Files,
-        by: &Elevator,
-        language: &[String],
-        command: &[Vec<u8>],
-        now: Instant,
-    ) -> (Answer, Instant) {
-        let mut descriptors = std::mem::take(&mut self.clients[i].descriptors);
-        if descriptors.len() != 4 {
-            return no("an elevated command comes with its three descriptors and a pipe", now);
-        }
-        // An MCP client's token or pass runs no command, whatever admind
-        // asks with it (ADR 0690): its reads go through `client-read`,
-        // and what it asks to change runs by an administrator's session.
-        if let Elevator::Token { token, .. } = by
-            && clients::is_clients(token)
-        {
-            audit!(
-                "refused a command asked with an AI client's token or pass: {}",
-                elevate::shown_command(command)
-            );
-            return no(
-                "ADM-144: an AI client changes nothing by itself: it asks, and an administrator \
-                 approves in the console",
-                now,
-            );
-        }
-        // Whose right, the audit log's words for it, and the journal's.
-        let (name, whose, tag) = match by {
-            Elevator::Session(session) => match self.usable(session, now) {
-                Ok(live) if live.unlocked.is_some_and(|until| until > now) => (
-                    live.name.clone(),
-                    format!("in the web console session {}", short(session)),
-                    session.chars().take(8).collect::<String>(),
-                ),
-                Ok(_) => return no("the session is locked: unlock it to make changes", now),
-                Err(why) => return no(why, now),
-            },
-            Elevator::Token { token, area } => match find_token(token, unix_now()) {
-                Ok(given) if may_change(&given.scopes, area) => (
-                    given.owner,
-                    format!("with the API token \"{}\", for {}", given.name, shown(area)),
-                    format!("token {}", given.name),
-                ),
-                Ok(given) => {
-                    return no(
-                        format!(
-                            "the API token \"{}\" may not change {} as an administrator",
-                            given.name,
-                            shown(area)
-                        ),
-                        now,
-                    );
-                }
-                Err(why) => return no(why, now),
-            },
-        };
-        let user = match files.user(&name).filter(|u| may_sign_in(files, u).is_ok()) {
-            Some(user) if accounts::is_admin(user, &files.groups) => user.clone(),
-            _ => {
-                audit!(
-                    "{name}, not an administrator, asked to elevate {whose}: {}",
-                    elevate::shown_command(command)
-                );
-                return no(format!("{name} is not an administrator, and makes no changes"), now);
-            }
-        };
-        let root = elevate::root_account(files.users.entries().cloned());
-        let plan = match elevate::plan(Mode::Command, command, b"/", &root) {
-            Ok(plan) => plan,
-            Err(why) => return no(why, now),
-        };
-        if let Some(why) = console_command_refusal(command, &plan.program) {
-            audit!("refused {name} a command {whose}: {why}");
-            return no(why, now);
-        }
-        let mut env = elevate::environment(&root, &user, "", language, &plan.shown);
-        // For the journal: which session, or which token, ran it.
-        env.push(format!("DUKOVO_CONSOLE_SESSION={tag}"));
-        let relay = descriptors.pop();
-        let process = match elevate::start(&descriptors, &plan, &env, None, 0) {
-            Ok(process) => process as i32,
-            Err(why) => return no(why, now),
-        };
-        audit!("{name} elevated {whose}: process {process} runs {}", plan.shown);
-        let session = Session {
-            name,
-            terminal: TERMINAL.into(),
-            from: String::new(),
-            number: user.uid,
-            group: user.gid,
-            elevated: true,
-            remote: false,
-            recorded: false,
-            job: None,
-        };
-        self.sessions.insert(process, session);
-        self.hold(i, process, relay);
-        (Answer::Done(process.to_string()), now)
-    }
-
     /// `console-token`: whether a call's API token is one, and what it
     /// gives. A wrong one waits as a wrong password does.
     fn console_token(
@@ -2487,6 +2381,7 @@ pub(super) fn token_remove_of(files: &Files, name: &str, token: &str, peer: Peer
 
 pub(crate) mod clients;
 mod follow;
+mod run;
 mod terminal;
 
 #[cfg(test)]

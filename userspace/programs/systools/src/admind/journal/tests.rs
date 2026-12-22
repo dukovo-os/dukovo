@@ -40,18 +40,18 @@ impl Machine {
                 (path.to_string(), Editor { name: who.to_string(), in_terminal: false })
             })
             .collect();
-        let before = self.store.changes(0, 1000).unwrap().len();
+        let before = self.store.changes(0, 1000, |_| true).unwrap().len();
         self.journal.record(&self.store, &scan, &who, now).unwrap();
-        let rows = self.store.changes(0, 1000).unwrap();
+        let rows = self.store.changes(0, 1000, |_| true).unwrap();
         rows[..rows.len() - before].to_vec()
     }
 
     /// The rows that recording `scan`, by no one, at the Unix time `now`
     /// made.
     fn round_of(&self, scan: &Scan, now: i64) -> Vec<Change> {
-        let before = self.store.changes(0, 1000).unwrap().len();
+        let before = self.store.changes(0, 1000, |_| true).unwrap().len();
         self.journal.record(&self.store, scan, &BTreeMap::new(), now).unwrap();
-        let rows = self.store.changes(0, 1000).unwrap();
+        let rows = self.store.changes(0, 1000, |_| true).unwrap();
         rows[..rows.len() - before].to_vec()
     }
 }
@@ -194,7 +194,7 @@ fn a_change_in_an_administrators_terminal_has_a_row_of_its_own_that_says_so() {
     let rooted = [Rooted { account: "alice".into(), started: 1_005, ended: None }];
     audit::add_terminal_editors(&mut who, &rooted, &scan.times(1_030));
     machine.journal.record(&machine.store, &scan, &who, 1_030).unwrap();
-    let rows = machine.store.changes(0, 10).unwrap();
+    let rows = machine.store.changes(0, 10, |_| true).unwrap();
     let mut found: Vec<(&str, Option<&str>, &str)> = rows[..2]
         .iter()
         .map(|row| (row.who.as_str(), row.note.as_deref(), row.files[0].path.as_str()))
@@ -337,7 +337,7 @@ fn a_command_that_changed_nothing_still_names_its_files_and_one_not_run_has_no_r
     assert_eq!(machine.journal.pending.borrow().len(), 1);
     begun.cancel();
     assert!(machine.journal.pending.borrow().is_empty());
-    assert_eq!(machine.store.changes(0, 10).unwrap().len(), 1);
+    assert_eq!(machine.store.changes(0, 10, |_| true).unwrap().len(), 1);
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn a_file_a_console_change_takes_while_the_person_is_looked_for_is_left_to_it() 
     let made = machine.journal.record(&machine.store, &scan, &BTreeMap::new(), 1_034).unwrap();
     assert_eq!(made, 0);
     // The console's change is the only row, and its state is the one noted.
-    assert_eq!(machine.store.changes(0, 10).unwrap().len(), 1);
+    assert_eq!(machine.store.changes(0, 10, |_| true).unwrap().len(), 1);
     assert!(machine.round(1_060, &[]).is_empty());
 }
 
@@ -754,7 +754,7 @@ fn an_undo_spark_made_by_itself_has_a_row_of_its_own_once_and_is_no_hand_edit() 
     let again = Trials::default().undos(&later, 1_101);
     assert_eq!(again[0].at, 1_069);
     assert_eq!(machine.journal.undone(&machine.store, &again[0], 1_101).unwrap(), None);
-    assert_eq!(machine.store.changes(0, 100).unwrap().len(), 2);
+    assert_eq!(machine.store.changes(0, 100, |_| true).unwrap().len(), 2);
 }
 
 #[test]

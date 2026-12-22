@@ -68,6 +68,9 @@ use crate::bundles::folder::{self, Dir};
 pub const SPARK: &str = "Spark";
 pub const UNDONE: &str = "undone";
 
+/// The ID a put back has in the journal, as an action has its own.
+pub const PUT_BACK_ID: &str = "changes.put-back";
+
 /// How far apart, in seconds, a row of an undo and the undo may be and
 /// still be the same: the time comes from Spark's clock, read again.
 const SAME_UNDO: i64 = 2;
@@ -653,7 +656,7 @@ impl Journal {
                     && (change.at - undo.at).abs() <= SAME_UNDO
                     && change.files.iter().map(|file| &file.path).eq(undo.files.iter())
             };
-            if store.changes(undo.at - SAME_UNDO, 64)?.iter().any(same) {
+            if store.changes(undo.at - SAME_UNDO, 64, |_| true)?.iter().any(same) {
                 return Ok(None);
             }
             let watched = store.watched()?;

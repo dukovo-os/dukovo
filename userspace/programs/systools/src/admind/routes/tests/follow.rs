@@ -8,6 +8,8 @@
 
 use http_body_util::combinators::UnsyncBoxBody;
 
+use accounts::console::{Filter, What};
+
 use super::*;
 use crate::admind::follow::FOLLOWS_MAX;
 
@@ -45,6 +47,11 @@ async fn eventually(done: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("it did not happen in 5 seconds");
+}
+
+/// A person's own log.
+fn own_log() -> What {
+    What::Log { all: false, filter: Filter::default() }
 }
 
 async fn unlock(world: &World, session: &Session) {
@@ -169,7 +176,7 @@ fn a_follow_s_query_is_checked_as_a_read_s_before_authd_is_asked() {
 }
 
 #[test]
-fn a_ninth_follow_is_told_to_wait_thirty_seconds() {
+fn a_seventeenth_follow_is_told_to_wait_thirty_seconds() {
     run(async {
         let world = world("follow-many");
         for n in 0..FOLLOWS_MAX {
@@ -178,7 +185,7 @@ fn a_ninth_follow_is_told_to_wait_thirty_seconds() {
                 .shared
                 .follows
                 .borrow_mut()
-                .begin(&format!("elsewhere-{n}"), false)
+                .begin(&format!("elsewhere-{n}"), &own_log())
                 .unwrap();
         }
         let chase = sign_in(&world, "chase").await;
@@ -220,5 +227,95 @@ fn a_hundred_records_go_in_a_second_and_the_rest_are_counted() {
             assert_eq!(record, format!("event: record\ndata: {{\"n\":{n}}}\n\n"));
         }
         assert_eq!(next(&mut stream).await.unwrap(), "event: skipped\ndata: {\"count\":50}\n\n");
+    });
+}
+
+#[test]
+fn a_follow_of_containers_tells_their_use_and_lines_and_stands_beside_the_log_s() {
+    run(async {
+        let world = world("follow-containers");
+        let dave = sign_in(&world, "dave").await;
+        let mut log = opened(&world, get("/api/1/logs/follow").by(&dave)).await;
+        assert!(next(&mut log).await.unwrap().starts_with("event: command\n"));
+        let query = "/api/1/containers/follow?owner=mine&name=stops&stats=true&logs=true&lines=20";
+        let mut stream = opened(&world, get(query).by(&dave)).await;
+        assert_eq!(
+            next(&mut stream).await.unwrap(),
+            "event: command\ndata: {\"shown\":\"containers follow stops --stats --logs --lines 20 \
+             --output json\"}\n\n"
+        );
+        assert_eq!(
+            next(&mut stream).await.unwrap(),
+            "event: stats\ndata: {\"kind\":\"stats\",\"rows\":[]}\n\n"
+        );
+        assert_eq!(
+            next(&mut stream).await.unwrap(),
+            "event: line\ndata: {\"kind\":\"line\",\"text\":\"hello\"}\n\n"
+        );
+        assert_eq!(
+            next(&mut stream).await.unwrap(),
+            "event: ended\ndata: {\"why\":\"container-stopped\"}\n\n"
+        );
+        assert_eq!(next(&mut stream).await, None);
+        let follows = asked(&world, "follow");
+        assert!(follows[1].ends_with(" containers mine stops stats logs 20"), "{}", follows[1]);
+        // The log's goes on.
+        assert!(next(&mut log).await.unwrap().starts_with("event: record\n"));
+    });
+}
+
+#[test]
+fn the_machine_s_containers_are_followed_by_an_unlocked_administrator_until_the_lock() {
+    run(async {
+        let world = world("follow-machine");
+        let machine = "/api/1/containers/follow?owner=machine&stats=true";
+        let dave = sign_in(&world, "dave").await;
+        assert_eq!(send(&world, get(machine).by(&dave)).await.error(), "ADM-122");
+        let chase = sign_in(&world, "chase").await;
+        assert_eq!(send(&world, get(machine).by(&chase)).await.error(), "ADM-106");
+        unlock(&world, &chase).await;
+        let foreign = get(machine).by(&chase).with("sec-fetch-site", Some("cross-site"));
+        assert_eq!(send(&world, foreign).await.error(), "ADM-109");
+        assert!(asked(&world, "follow").is_empty());
+        let mut stream = opened(&world, get(machine).by(&chase)).await;
+        assert_eq!(
+            next(&mut stream).await.unwrap(),
+            "event: command\ndata: {\"shown\":\"elevate containers follow --stats --output json\"}\n\n"
+        );
+        let mine = "/api/1/containers/follow?owner=mine&stats=true";
+        let mut own = opened(&world, get(mine).by(&chase)).await;
+        assert!(next(&mut own).await.unwrap().starts_with("event: command\n"));
+        let locked = send(&world, post("/api/1/lock", &json!({})).by(&chase)).await;
+        assert_eq!(locked.status, 200, "{}", locked.body);
+        let mut told = String::new();
+        while let Some(event) = next(&mut stream).await {
+            told = event;
+        }
+        assert_eq!(told, "event: ended\ndata: {\"why\":\"locked\"}\n\n");
+    });
+}
+
+#[test]
+fn a_follow_of_containers_that_cannot_work_names_its_field() {
+    run(async {
+        let world = world("follow-containers-bad");
+        let dave = sign_in(&world, "dave").await;
+        for (query, id, field) in [
+            ("owner=mine", "ADM-125", Some("stats")),
+            ("owner=mine&logs=true", "ADM-125", Some("logs")),
+            ("owner=mine&stats=true&name=-x", "ADM-125", Some("name")),
+            ("owner=mine&name=web&logs=true&lines=5001", "ADM-125", Some("lines")),
+            ("stats=true", "ADM-108", None),
+            ("owner=service&stats=true", "ADM-108", None),
+            ("owner=mine&stats=true&command=id", "ADM-108", None),
+        ] {
+            let path = format!("/api/1/containers/follow?{query}");
+            let refused = send(&world, get(&path).by(&dave)).await;
+            assert_eq!((refused.status, refused.error().as_str()), (400, id), "{query}");
+            if let Some(field) = field {
+                assert_eq!(refused.json()["error"]["field"], field, "{query}");
+            }
+        }
+        assert!(asked(&world, "follow").is_empty());
     });
 }

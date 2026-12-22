@@ -151,7 +151,7 @@ fn a_transaction_keeps_all_its_calls_or_none() {
         Err(Error::new("no"))
     });
     assert!(failed.is_err());
-    assert!(store.changes(0, 10).unwrap().is_empty());
+    assert!(store.changes(0, 10, |_| true).unwrap().is_empty());
     store
         .atomically(|| {
             store.add_change(&console_change("alice", &[]))?;
@@ -159,7 +159,7 @@ fn a_transaction_keeps_all_its_calls_or_none() {
             store.atomically(|| store.add_change(&console_change("bob", &[])))
         })
         .unwrap();
-    assert_eq!(store.changes(0, 10).unwrap().len(), 2);
+    assert_eq!(store.changes(0, 10, |_| true).unwrap().len(), 2);
 }
 
 #[test]
@@ -333,11 +333,11 @@ fn the_journal_lists_the_newest_first_from_a_time_and_up_to_a_limit() {
         row.at = at;
         store.add_change(&row).unwrap();
     }
-    let all = store.changes(0, 10).unwrap();
+    let all = store.changes(0, 10, |_| true).unwrap();
     assert_eq!(all.iter().map(|row| row.at).collect::<Vec<_>>(), [400, 300, 200, 100]);
-    let recent = store.changes(250, 10).unwrap();
+    let recent = store.changes(250, 10, |_| true).unwrap();
     assert_eq!(recent.iter().map(|row| row.at).collect::<Vec<_>>(), [400, 300]);
-    let limited = store.changes(0, 3).unwrap();
+    let limited = store.changes(0, 3, |_| true).unwrap();
     assert_eq!(limited.iter().map(|row| row.at).collect::<Vec<_>>(), [400, 300, 200]);
 }
 
@@ -352,7 +352,7 @@ fn the_journal_keeps_the_newest_rows_only() {
             Ok(())
         })
         .unwrap();
-    let all = store.changes(0, 20_000).unwrap();
+    let all = store.changes(0, 20_000, |_| true).unwrap();
     assert_eq!(all.len() as i64, ROWS_MAX);
     assert_eq!(all[0].id, ROWS_MAX + 5);
     assert_eq!(all.last().unwrap().id, 6);
@@ -440,11 +440,12 @@ fn the_list_has_what_waits_or_runs_and_what_ended_lately() {
     let mut task = store.task(running).unwrap().unwrap();
     task.state = State::Running;
     store.save_task(&task).unwrap();
-    let ids =
-        |since| store.tasks(since, 10).unwrap().iter().map(|task| task.id).collect::<Vec<_>>();
+    let ids = |since| {
+        store.tasks(since, 10, |_| true).unwrap().iter().map(|task| task.id).collect::<Vec<_>>()
+    };
     assert_eq!(ids(500), [waiting, running, recent]);
     assert_eq!(ids(0), [waiting, running, recent, old]);
-    assert_eq!(store.tasks(0, 2).unwrap().len(), 2);
+    assert_eq!(store.tasks(0, 2, |_| true).unwrap().len(), 2);
 }
 
 #[test]

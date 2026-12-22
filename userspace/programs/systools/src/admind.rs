@@ -90,6 +90,7 @@ mod openapi;
 pub(crate) mod preferences;
 mod reach;
 mod read;
+mod reader;
 pub(crate) mod routes;
 mod run;
 pub(crate) mod scopes;

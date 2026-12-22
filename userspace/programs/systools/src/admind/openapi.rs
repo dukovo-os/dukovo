@@ -48,7 +48,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 use spark_api::trial;
 
-use super::actions::{self, Field, Registered, Runs, Through, logs};
+use super::actions::{self, Field, Registered, Runs, Through, containers, logs};
 use super::errors::Kind;
 use super::guard::{CSRF_HEADER, SESSION_COOKIE};
 use super::mcp::offer::{Offer, offer};
@@ -254,9 +254,13 @@ fn route_operation(entry: &Entry, actions: &[&dyn Registered]) -> Value {
     if !parameters.is_empty() {
         operation["parameters"] = parameters.into();
     }
-    if entry.route == Route::Follow {
-        let query: Vec<Value> =
-            logs::Follow::FIELDS.iter().map(|field| parameter(field, None, "query")).collect();
+    let query: &[Field] = match entry.route {
+        Route::Follow => &logs::Follow::FIELDS,
+        Route::ContainersFollow => &containers::Follow::FIELDS,
+        _ => &[],
+    };
+    if !query.is_empty() {
+        let query: Vec<Value> = query.iter().map(|field| parameter(field, None, "query")).collect();
         operation["parameters"] = query.into();
     }
     if matches!(entry.route, Route::Show | Route::Check) {
@@ -413,7 +417,7 @@ fn describe(action: &dyn Registered) -> String {
     let needed = Needed { area: action.area(), changes: action.changes() };
     match (action.changes(), action.runs()) {
         (false, _) => format!("Reads, as the person who asks. A token needs the scope {needed}."),
-        (true, Runs::AsThePerson) => {
+        (true, Runs::AsThePerson | Runs::InSession) => {
             format!("Changes something, as the person who asks. A token needs the scope {needed}.")
         }
         (true, Runs::AsAdministrator) => format!(
@@ -742,7 +746,7 @@ fn own_kinds(route: Route) -> &'static [Kind] {
         // A probe that does not answer makes check mode say it cannot
         // tell, not an error.
         Route::Show | Route::Check => &[Kind::BadValue, Kind::OutOfScope],
-        Route::Follow => FOLLOW,
+        Route::Follow | Route::ContainersFollow => FOLLOW,
         // A trial's ID that is none, and a connection opened before the
         // change or a trial that has ended (ADR 0518).
         Route::Fresh => &[Kind::BadRequest, Kind::OldConnection, Kind::NoTrial, Kind::Internal],
@@ -1068,6 +1072,16 @@ fn success_of(route: Route) -> (&'static str, Value) {
                 "content": { "text/event-stream": {} },
             }),
         ),
+        Route::ContainersFollow => (
+            "200",
+            json!({
+                "description": "A stream of server-sent events: what the containers use every 5 \
+                    seconds, and each line of the log of the one that is named. It goes on until \
+                    the tab closes, the container ends, the session ends or, for the machine's, \
+                    locks.",
+                "content": { "text/event-stream": {} },
+            }),
+        ),
         Route::Fresh => ok(
             "The request came by a connection opened after the change took effect.",
             Some(json!({
@@ -1221,6 +1235,9 @@ fn summary(route: Route) -> &'static str {
         Route::Task => "One task, with its log.",
         Route::StopTask => "Asks a task to stop.",
         Route::Follow => "Follows the log as it is written, filtered, as the person may read it.",
+        Route::ContainersFollow => {
+            "Follows what containers use, and the log of one of them, as they are written."
+        }
         Route::Fresh => {
             "Says whether the browser reaches the console by a connection opened after a tried \
              change took effect."

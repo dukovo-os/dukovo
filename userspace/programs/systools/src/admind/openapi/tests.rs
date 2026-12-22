@@ -148,7 +148,8 @@ fn every_route_of_the_table_is_an_operation_named_for_it_and_there_are_no_others
                 let kind = if text { "string" } else { "integer" };
                 assert_eq!(parameter["schema"]["type"], kind, "{}", entry.path);
             }
-            assert_eq!(place("query").is_empty(), entry.route != Route::Follow, "{}", entry.path);
+            let asks = matches!(entry.route, Route::Follow | Route::ContainersFollow);
+            assert_eq!(place("query").is_empty(), !asks, "{}", entry.path);
             assert_eq!(parameters.len(), place("path").len() + place("query").len());
         }
         let all: usize = document["paths"]

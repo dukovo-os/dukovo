@@ -1,28 +1,33 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The follows of the log (ADR 0518): what admind keeps of each, and the
-//! task that reads one and tells its tab. The route,
-//! `GET /api/1/logs/follow`, is `routes::follow`'s.
+//! The follows of the log (ADR 0518) and of containers (ADR 1150): what
+//! admind keeps of each, and the task that reads one and tells its tab. The
+//! routes, `GET /api/1/logs/follow` and `GET /api/1/containers/follow`,
+//! are `routes::follow`'s.
 //!
 //! A follow is one command for as long as the page follows: authd starts
-//! `log --output json --follow --lines 0` on two pipes whose read ends
-//! admind keeps, its output and its errors. Each record is a line of its
-//! output, which the task sends as a server-sent event:
+//! `log --output json --follow --lines 0`, or `containers follow --output
+//! json`, on two pipes whose read ends admind keeps, its output and its
+//! errors. Each line of its output is a JSON value, which the task sends as
+//! a server-sent event:
 //!
 //! - `command`, once: `{"shown": "elevate log --output json ..."}`;
-//! - `record`, a record each, as log prints it;
-//! - `skipped`, `{"count": N}`, when more than [`PER_SECOND`] records came
-//!   in a second: the first are sent, then the count;
-//! - `ended`, `{"why": W}`, before the stream closes, with `error`, log's
-//!   last line of errors, when it is `failed`.
+//! - of the log, `record`, a record each, as log prints it;
+//! - of containers, `stats`, what they use, and `line`, a line of a
+//!   container's log, each as `containers follow` prints it;
+//! - `skipped`, `{"count": N}`, when more than [`PER_SECOND`] records or
+//!   lines came in a second: the first are sent, then the count;
+//! - `ended`, `{"why": W}`, before the stream closes, with `error`, the
+//!   command's last line of errors, when it is `failed`.
 //!
-//! [`Why`] says each reason. A session has one follow: a second ends the
-//! first (`replaced`). admind runs [`FOLLOWS_MAX`] at once, each for
-//! [`FOLLOW_TIME`] at most, and ends one whose tab leaves [`UNSENT_MAX`]
-//! unread. When admind ends a follow, it asks authd to end its process,
-//! which authd reaps; authd also ends it by itself when the session ends,
-//! and, for the whole log, when the session locks.
+//! [`Why`] says each reason. A session has one follow of each [`Subject`]: a
+//! second ends the first (`replaced`). admind runs [`FOLLOWS_MAX`] at once,
+//! each for [`FOLLOW_TIME`] at most, and ends one whose tab leaves
+//! [`UNSENT_MAX`] unread. When admind ends a follow, it asks authd to end
+//! its process, which authd reaps; authd also ends it by itself when the
+//! session ends, and, for one that runs as an administrator, when the
+//! session locks.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -37,7 +42,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{self, Poll};
 use std::time::Duration;
 
-use accounts::console::Console;
+use accounts::console::{Console, Owner, What};
 use bytes::Bytes;
 use http_body::Frame;
 use serde_json::{Value, json};
@@ -54,7 +59,7 @@ use super::errors::{self, Attempt, Failure, Kind};
 use super::shared::{Shared, unix_now};
 
 /// The most follows admind runs at once, of every session together.
-pub const FOLLOWS_MAX: usize = 8;
+pub const FOLLOWS_MAX: usize = 16;
 
 /// How long a follow lasts: an hour, or a minute in the lab's build, for
 /// the boot test.
@@ -64,7 +69,7 @@ pub const FOLLOW_TIME: Duration =
 /// How long a refused follow is told to wait before it asks again.
 pub const RETRY_AFTER: u64 = 30;
 
-/// The most records sent in a second; the rest are counted.
+/// The most records and lines sent in a second; the rest are counted.
 const PER_SECOND: u32 = 100;
 
 /// The most bytes a tab may leave unread before its follow ends.
@@ -73,10 +78,11 @@ const UNSENT_MAX: usize = 256 * 1024;
 /// The most events waiting for the tab: far more than a second's.
 const QUEUED_MAX: usize = 1024;
 
-/// The longest record read: a longer one is skipped.
+/// The longest line of a command's output read: a longer one is skipped.
+/// It has room for what 250 containers use, in one line.
 const LINE_MAX: usize = 64 * 1024;
 
-/// The most of log's last line of errors kept.
+/// The most of a command's last line of errors kept.
 const ERROR_MAX: usize = 1024;
 
 /// How long a stream may say nothing.
@@ -85,13 +91,13 @@ const KEEP_TIME: Duration = Duration::from_secs(25);
 /// Why a follow ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// The session locked, and the follow read the whole log.
+    /// The session locked, and the follow ran as an administrator.
     Locked,
     /// The session's unlock ran out, likewise.
     UnlockEnded,
     /// The session ended.
     SessionEnded,
-    /// The session began another follow.
+    /// The session began another follow of the same kind.
     Replaced,
     /// [`FOLLOW_TIME`] passed.
     Time,
@@ -99,7 +105,11 @@ pub enum Why {
     Slow,
     /// admind is stopping.
     Stopped,
-    /// log ended by itself.
+    /// The followed container stopped.
+    ContainerStopped,
+    /// The followed container was removed.
+    ContainerRemoved,
+    /// The command ended by itself, though nothing it follows did.
     Failed,
     /// The tab went: no one is told.
     Gone,
@@ -116,6 +126,8 @@ impl Why {
             Why::Time => "time",
             Why::Slow => "slow",
             Why::Stopped => "stopped",
+            Why::ContainerStopped => "container-stopped",
+            Why::ContainerRemoved => "container-removed",
             Why::Failed => "failed",
             Why::Gone => "gone",
         }
@@ -139,53 +151,73 @@ impl Stop {
     }
 }
 
-/// A follow that runs: its number, whether it reads the whole log, and
+/// What a session has one follow of at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Subject {
+    /// The log.
+    Log,
+    /// Containers of the person, or the machine's: the page's list shows
+    /// both at once.
+    Containers(Owner),
+}
+
+impl Subject {
+    /// What `what` is a follow of.
+    pub fn of(what: &What) -> Subject {
+        match what {
+            What::Log { .. } => Subject::Log,
+            What::Containers(asked) => Subject::Containers(asked.owner),
+        }
+    }
+}
+
+/// A follow that runs: its number, whether it runs as an administrator, and
 /// what ends it.
 struct Running {
     id: u64,
-    all: bool,
+    elevated: bool,
     stop: Rc<Stop>,
 }
 
-/// The follows that run, one for each session at most.
+/// The follows that run, by their session's cookie and what each is of.
 #[derive(Default)]
 pub struct Follows {
-    running: HashMap<String, Running>,
+    running: HashMap<(String, Subject), Running>,
     next: u64,
 }
 
 impl Follows {
-    /// Takes a place for a follow of the session `cookie`, of the whole
-    /// log when `all`, whose follow before, if it had one, ends as
-    /// replaced. None when [`FOLLOWS_MAX`] other sessions follow.
-    pub fn begin(&mut self, cookie: &str, all: bool) -> Option<(u64, Rc<Stop>)> {
-        if !self.running.contains_key(cookie) && self.running.len() >= FOLLOWS_MAX {
+    /// Takes a place for a follow of `what` for the session `cookie`, whose
+    /// follow of that kind before, if it had one, ends as replaced. None
+    /// when [`FOLLOWS_MAX`] others run.
+    pub fn begin(&mut self, cookie: &str, what: &What) -> Option<(u64, Rc<Stop>)> {
+        let key = (cookie.to_string(), Subject::of(what));
+        if !self.running.contains_key(&key) && self.running.len() >= FOLLOWS_MAX {
             return None;
         }
         self.next += 1;
         let stop = Rc::new(Stop::default());
-        let running = Running { id: self.next, all, stop: Rc::clone(&stop) };
-        if let Some(before) = self.running.insert(cookie.to_string(), running) {
+        let running = Running { id: self.next, elevated: what.elevated(), stop: Rc::clone(&stop) };
+        if let Some(before) = self.running.insert(key, running) {
             before.stop.end(Why::Replaced);
         }
         Some((self.next, stop))
     }
 
-    /// Gives back the place of the follow `id` of the session `cookie`, if
-    /// it still has it.
-    pub fn end(&mut self, cookie: &str, id: u64) {
-        if self.running.get(cookie).is_some_and(|running| running.id == id) {
-            self.running.remove(cookie);
-        }
+    /// Gives back the place of the follow `id`, if it still has it.
+    pub fn end(&mut self, id: u64) {
+        self.running.retain(|_, running| running.id != id);
     }
 
-    /// Ends the session `cookie`'s follow of the whole log as locked,
-    /// before authd locks the session and so ends its command: the follow
-    /// then tells the lock, not that the command ended. A follow of the
-    /// signed-in person's own records goes on.
+    /// Ends the session `cookie`'s follows that run as an administrator as
+    /// locked, before authd locks the session and so ends their commands:
+    /// each then tells the lock, not that its command ended. A follow of
+    /// what is the signed-in person's own goes on.
     pub fn lock(&mut self, cookie: &str) {
-        if let Some(running) = self.running.get(cookie).filter(|running| running.all) {
-            running.stop.end(Why::Locked);
+        for ((of, _), running) in &self.running {
+            if of == cookie && running.elevated {
+                running.stop.end(Why::Locked);
+            }
         }
     }
 
@@ -266,19 +298,46 @@ pub fn command_event(shown: &str) -> Bytes {
     Bytes::from(format!("event: command\ndata: {}\n\n", json!({ "shown": shown })))
 }
 
-/// The `record` event of a line of log's output, if it is a JSON value:
-/// written again, so that it is one line, whatever spaces it had.
-fn record_event(line: &[u8]) -> Option<Bytes> {
-    let value: Value = serde_json::from_slice(line).ok()?;
-    Some(Bytes::from(format!("event: record\ndata: {value}\n\n")))
+/// What a line of a command's output is to its follow.
+#[derive(Debug, PartialEq, Eq)]
+enum Read {
+    /// An event for the tab. One that is `counted`, as a record of the log
+    /// or a line of a container's is, may be skipped when many come at once.
+    Event { event: Bytes, counted: bool },
+    /// The command says that what it follows has ended.
+    Ended(Why),
+    /// Nothing the tab is told: it does not read as what the command prints.
+    Nothing,
 }
 
-/// The `skipped` event: `count` records were not sent.
+/// Reads `line` of the output of the command that a follow of `subject` runs.
+/// What the tab is told is the line's JSON written again, so that it is one
+/// line, whatever spaces it had.
+fn read_line(subject: Subject, line: &[u8]) -> Read {
+    let Ok(value) = serde_json::from_slice::<Value>(line) else { return Read::Nothing };
+    let event = |name: &str, counted| Read::Event {
+        event: Bytes::from(format!("event: {name}\ndata: {value}\n\n")),
+        counted,
+    };
+    match subject {
+        Subject::Log => event("record", true),
+        Subject::Containers(_) => match value["kind"].as_str() {
+            Some("stats") => event("stats", false),
+            Some("line") => event("line", true),
+            Some("ended") if value["why"] == "removed" => Read::Ended(Why::ContainerRemoved),
+            Some("ended") => Read::Ended(Why::ContainerStopped),
+            _ => Read::Nothing,
+        },
+    }
+}
+
+/// The `skipped` event: `count` records or lines were not sent.
 fn skipped_event(count: u64) -> Bytes {
     Bytes::from(format!("event: skipped\ndata: {}\n\n", json!({ "count": count })))
 }
 
-/// The `ended` event, with log's last line of errors when it failed.
+/// The `ended` event, with the command's last line of errors when it
+/// failed.
 fn ended_event(why: Why, error: &str) -> Bytes {
     let data = if why == Why::Failed {
         json!({ "why": why.word(), "error": error })
@@ -289,7 +348,7 @@ fn ended_event(why: Why, error: &str) -> Bytes {
 }
 
 /// A pipe: its read end, which admind keeps and reads without blocking,
-/// and its write end, which authd gives log.
+/// and its write end, which authd gives the command.
 fn pipe() -> io::Result<(pipe::Receiver, OwnedFd)> {
     let (read, write) = fd::pipe()?;
     fd::set_nonblocking(&read, true)?;
@@ -302,16 +361,14 @@ pub struct Asked {
     pub cookie: String,
     /// The session's ID at authd.
     pub authd: String,
-    /// Whether it reads the whole log.
-    pub all: bool,
-    /// The request authd starts it with.
-    pub request: Console,
+    /// What it follows.
+    pub what: What,
     /// The command, as a person types it.
     pub shown: String,
 }
 
 /// Starts the follow `asked`, in the place `id` that [`Follows::begin`]
-/// gave with `stop`: authd starts log on two new pipes, and a task reads
+/// gave with `stop`: authd starts its command on two new pipes, and a task reads
 /// them and tells the tab. Answers the tab's body.
 ///
 /// # Errors
@@ -335,10 +392,11 @@ pub async fn start(
         let (output, output_end) = pipe().map_err(failed)?;
         let (errors, errors_end) = pipe().map_err(failed)?;
         let fds = [output_end.as_fd(), errors_end.as_fd()];
-        let (answer, _) = authd::ask(&shared.authd, asked.request.clone(), &fds)
+        let request = Console::Follow { session: asked.authd.clone(), what: asked.what.clone() };
+        let (answer, _) = authd::ask(&shared.authd, request, &fds)
             .await
             .map_err(|why| Failure::new(Kind::AuthdSilent, why))?;
-        // log holds the write ends now, if it started; the reads end when
+        // The command holds the write ends now, if it started; the reads end when
         // it does.
         drop((output_end, errors_end));
         match answer {
@@ -354,12 +412,13 @@ pub async fn start(
     let (process, output, errors) = match started.await {
         Ok(started) => started,
         Err(why) => {
-            shared.follows.borrow_mut().end(&asked.cookie, id);
+            shared.follows.borrow_mut().end(id);
             return Err(why);
         }
     };
     let (tab, body) = Tab::new();
-    let reading = Reading { shared: Rc::clone(shared), asked, id, stop, process, tab };
+    let subject = Subject::of(&asked.what);
+    let reading = Reading { shared: Rc::clone(shared), asked, subject, id, stop, process, tab };
     tokio::task::spawn_local(reading.run(output, errors));
     Ok(body)
 }
@@ -368,6 +427,7 @@ pub async fn start(
 struct Reading {
     shared: Rc<Shared>,
     asked: Asked,
+    subject: Subject,
     id: u64,
     stop: Rc<Stop>,
     process: i32,
@@ -415,7 +475,7 @@ enum Woke {
     Count,
     /// The stream has said nothing for [`KEEP_TIME`].
     Keep,
-    /// A line of log's output was read, or its end.
+    /// A line of the command's output was read, or its end.
     Read(io::Result<bool>),
 }
 
@@ -425,15 +485,16 @@ impl Reading {
         let until = self.shared.with_session(&self.asked.cookie, |session| session.unlocked_until);
         match until {
             None => Some(Why::SessionEnded),
-            Some(None) if self.asked.all => Some(Why::Locked),
-            Some(Some(until)) if self.asked.all && until <= unix_now() => Some(Why::UnlockEnded),
-            Some(_) => None,
+            Some(_) if !self.asked.what.elevated() => None,
+            Some(None) => Some(Why::Locked),
+            Some(Some(until)) => (until <= unix_now()).then_some(Why::UnlockEnded),
         }
     }
 
-    /// When the session's unlock runs out, for a follow of the whole log.
+    /// When the session's unlock runs out, for a follow that runs as an
+    /// administrator.
     fn unlock_ends(&self) -> Option<Instant> {
-        if !self.asked.all {
+        if !self.asked.what.elevated() {
             return None;
         }
         let until = self.shared.with_session(&self.asked.cookie, |s| s.unlocked_until)??;
@@ -441,8 +502,8 @@ impl Reading {
         Some(Instant::now() + Duration::from_secs(left))
     }
 
-    /// Reads log's records from `output` and tells the tab, until the
-    /// follow ends; then tells why, and ends log if it runs.
+    /// Reads the command's lines from `output` and tells the tab, until the
+    /// follow ends; then tells why, and ends the command if it runs.
     async fn run(self, output: pipe::Receiver, errors: pipe::Receiver) {
         let last_error = tokio::task::spawn_local(last_line(errors));
         let why = self.follow(output).await;
@@ -455,19 +516,20 @@ impl Reading {
         if why != Why::Gone {
             self.tab.tell_last(ended_event(why, &error));
         }
-        // log ended by itself, or authd ends it: the session ended or
-        // locked. Else authd ends it now.
+        // The command ended by itself, or authd ends it: the session ended
+        // or locked. Else authd ends it now, one that says its container has
+        // ended too, which it has nothing more to say after.
         if !matches!(why, Why::Failed | Why::SessionEnded | Why::Locked | Why::UnlockEnded) {
             let end =
                 Console::FollowEnd { session: self.asked.authd.clone(), process: self.process };
             if let Err(why) = authd::ask(&self.shared.authd, end, &[]).await {
-                super::log(4, &format!("a follow of the log was not ended: {why}"));
+                super::log(4, &format!("a follow was not ended: {why}"));
             }
         }
-        self.shared.follows.borrow_mut().end(&self.asked.cookie, self.id);
+        self.shared.follows.borrow_mut().end(self.id);
     }
 
-    /// Tells the tab each record until the follow ends, and says why.
+    /// Tells the tab each line until the follow ends, and says why.
     async fn follow(&self, output: pipe::Receiver) -> Why {
         if let Err(why) = self.tab.tell(command_event(&self.asked.shown)) {
             return why;
@@ -551,18 +613,21 @@ impl Reading {
                     told = Instant::now();
                 }
                 Woke::Read(Ok(true)) => {
-                    let event = record_event(&line);
+                    let read = read_line(self.subject, &line);
                     line.clear();
-                    if let Some(event) = event
-                        && second.take(Instant::now())
-                    {
+                    let (event, counted) = match read {
+                        Read::Event { event, counted } => (event, counted),
+                        Read::Ended(why) => return why,
+                        Read::Nothing => continue,
+                    };
+                    if !counted || second.take(Instant::now()) {
                         if let Err(why) = self.tab.tell(event) {
                             return why;
                         }
                         told = Instant::now();
                     }
                 }
-                // log ended: by itself, or authd ended it, as the
+                // The command ended: by itself, or authd ended it, as the
                 // session's state or the stop says.
                 Woke::Read(Ok(false) | Err(_)) => {
                     tokio::task::yield_now().await;
@@ -589,7 +654,7 @@ async fn next_line(
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
-            // A last line with no newline is not a whole record.
+            // A last line with no newline is not a whole one.
             return Ok(false);
         }
         let (taken, ended) = match available.iter().position(|&byte| byte == b'\n') {
@@ -637,28 +702,50 @@ async fn last_line(errors: pipe::Receiver) -> String {
 
 #[cfg(test)]
 mod tests {
+    use accounts::console::{Containers, Filter};
+
     use super::*;
 
+    /// The log, whole or the person's own.
+    fn log(all: bool) -> What {
+        What::Log { all, filter: Filter::default() }
+    }
+
+    /// What `owner`'s containers use.
+    fn containers(owner: Owner) -> What {
+        What::Containers(Containers { owner, name: None, stats: true, logs: false, lines: 0 })
+    }
+
+    /// The event `text`.
+    fn event(text: &'static str, counted: bool) -> Read {
+        Read::Event { event: Bytes::from_static(text.as_bytes()), counted }
+    }
+
     #[test]
-    fn a_session_has_one_follow_and_admind_eight() {
+    fn a_session_has_one_follow_of_each_subject_and_admind_sixteen() {
         let mut follows = Follows::default();
-        let (first, stop) = follows.begin("a", true).unwrap();
-        let (second, _) = follows.begin("a", true).unwrap();
+        let (first, stop) = follows.begin("a", &log(true)).unwrap();
+        let (second, _) = follows.begin("a", &log(false)).unwrap();
         assert_ne!(first, second);
         assert_eq!(stop.why.get(), Some(Why::Replaced));
         assert_eq!(follows.running.len(), 1);
         // The first's end does not take the second's place.
-        follows.end("a", first);
+        follows.end(first);
         assert_eq!(follows.running.len(), 1);
-        for name in ["b", "c", "d", "e", "f", "g", "h"] {
-            assert!(follows.begin(name, true).is_some(), "{name}");
+        // Its containers and the machine's are followed beside the log.
+        let (_, mine) = follows.begin("a", &containers(Owner::Mine)).unwrap();
+        let (_, machine) = follows.begin("a", &containers(Owner::Machine)).unwrap();
+        assert_eq!((mine.why.get(), machine.why.get()), (None, None));
+        for name in 3..FOLLOWS_MAX {
+            assert!(follows.begin(&name.to_string(), &log(true)).is_some(), "{name}");
         }
         assert_eq!(follows.running.len(), FOLLOWS_MAX);
-        assert!(follows.begin("i", true).is_none());
-        // A session that follows already may begin again.
-        assert!(follows.begin("h", true).is_some());
-        follows.end("a", second);
-        assert!(follows.begin("i", true).is_some());
+        assert!(follows.begin("i", &log(true)).is_none());
+        assert!(follows.begin("3", &containers(Owner::Mine)).is_none());
+        // One that a session has already may begin again.
+        assert!(follows.begin("3", &log(true)).is_some());
+        follows.end(second);
+        assert!(follows.begin("i", &log(true)).is_some());
         let stops: Vec<Rc<Stop>> =
             follows.running.values().map(|running| Rc::clone(&running.stop)).collect();
         follows.stop_all();
@@ -666,17 +753,20 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_ends_only_a_follow_of_the_whole_log() {
+    fn a_lock_ends_only_what_a_session_follows_as_an_administrator() {
         let mut follows = Follows::default();
-        let (_, all) = follows.begin("a", true).unwrap();
-        let (_, own) = follows.begin("b", false).unwrap();
+        let (_, all) = follows.begin("a", &log(true)).unwrap();
+        let (_, machine) = follows.begin("a", &containers(Owner::Machine)).unwrap();
+        let (_, mine) = follows.begin("a", &containers(Owner::Mine)).unwrap();
+        let (_, own) = follows.begin("b", &log(false)).unwrap();
+        let (_, other) = follows.begin("c", &log(true)).unwrap();
         follows.lock("a");
         follows.lock("b");
-        follows.lock("c");
-        assert_eq!(all.why.get(), Some(Why::Locked));
-        assert_eq!(own.why.get(), None);
+        follows.lock("d");
+        assert_eq!((all.why.get(), machine.why.get()), (Some(Why::Locked), Some(Why::Locked)));
+        assert_eq!((mine.why.get(), own.why.get(), other.why.get()), (None, None, None));
         // The place is given back when the follow's task ends.
-        assert_eq!(follows.running.len(), 2);
+        assert_eq!(follows.running.len(), 5);
     }
 
     #[test]
@@ -694,11 +784,13 @@ mod tests {
             Bytes::from("event: command\ndata: {\"shown\":\"elevate log --output json\"}\n\n")
         );
         // A record spread over a line's spaces is written again whole.
-        let record = record_event(b"{ \"text\": \"a\\nevent: x\",\r\t\"level\": 3 }").unwrap();
-        let text = String::from_utf8(record.to_vec()).unwrap();
-        assert_eq!(text, "event: record\ndata: {\"level\":3,\"text\":\"a\\nevent: x\"}\n\n");
-        assert_eq!(record_event(b"not json"), None);
-        assert_eq!(record_event(b""), None);
+        let line = b"{ \"text\": \"a\\nevent: x\",\r\t\"level\": 3 }";
+        assert_eq!(
+            read_line(Subject::Log, line),
+            event("event: record\ndata: {\"level\":3,\"text\":\"a\\nevent: x\"}\n\n", true)
+        );
+        assert_eq!(read_line(Subject::Log, b"not json"), Read::Nothing);
+        assert_eq!(read_line(Subject::Log, b""), Read::Nothing);
         assert_eq!(skipped_event(7), Bytes::from("event: skipped\ndata: {\"count\":7}\n\n"));
         assert_eq!(
             ended_event(Why::Failed, "log: logd is not running"),
@@ -710,6 +802,28 @@ mod tests {
             ended_event(Why::UnlockEnded, "ignored"),
             Bytes::from("event: ended\ndata: {\"why\":\"unlock-ended\"}\n\n")
         );
+    }
+
+    #[test]
+    fn a_line_of_a_containers_follow_is_an_event_of_its_kind_or_its_end() {
+        let read = |line: &str| read_line(Subject::Containers(Owner::Mine), line.as_bytes());
+        assert_eq!(
+            read(r#"{"kind":"stats","at":"t","rows":[]}"#),
+            event("event: stats\ndata: {\"at\":\"t\",\"kind\":\"stats\",\"rows\":[]}\n\n", false)
+        );
+        // What a container writes is text, whatever it says.
+        assert_eq!(
+            read(r#"{"kind":"line","text":"{\"kind\":\"ended\"}"}"#),
+            event(
+                "event: line\ndata: {\"kind\":\"line\",\"text\":\"{\\\"kind\\\":\\\"ended\\\"}\"}\n\n",
+                true
+            )
+        );
+        assert_eq!(read(r#"{"kind":"ended","why":"stopped"}"#), Read::Ended(Why::ContainerStopped));
+        assert_eq!(read(r#"{"kind":"ended","why":"removed"}"#), Read::Ended(Why::ContainerRemoved));
+        for other in ["{}", "[]", "3", r#"{"kind":"command","shown":"x"}"#] {
+            assert_eq!(read(other), Read::Nothing, "{other}");
+        }
     }
 
     #[test]

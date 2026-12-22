@@ -485,27 +485,33 @@ pub fn ssh_environment(
 /// any colour, and a program may tell it is in the console.
 pub const WEB_TERMINAL_SETTINGS: [&str; 2] = ["COLORTERM=truecolor", "DUKOVO_CONSOLE=1"];
 
-/// The environment a shell of the web console's terminal starts with
-/// (ADR 0517): a console session's on terminal type `term`, with the
-/// browser's `language` settings over `LANG`, and
-/// [`WEB_TERMINAL_SETTINGS`].
-pub fn web_terminal_environment(user: &User, term: &str, language: &[String]) -> Vec<String> {
+/// The environment a program of the web console starts with as `user`: a
+/// console session's on terminal type `term`, with the browser's
+/// `language` settings over `LANG`.
+pub fn web_environment(user: &User, term: &str, language: &[String]) -> Vec<String> {
     let mut env: Vec<String> = environment(user, term)
         .into_iter()
         .filter(|v| !(v.starts_with("LANG=") && language.iter().any(|l| l.starts_with("LANG="))))
         .collect();
     env.extend(language.iter().cloned());
+    env
+}
+
+/// The environment a shell of the web console's terminal starts with
+/// (ADR 0517): [`web_environment`]'s and [`WEB_TERMINAL_SETTINGS`].
+pub fn web_terminal_environment(user: &User, term: &str, language: &[String]) -> Vec<String> {
+    let mut env = web_environment(user, term, language);
     env.extend(WEB_TERMINAL_SETTINGS.map(String::from));
     env
 }
 
-/// Starts `user`'s shell on a terminal of the web console (ADR 0517), as
+/// Starts a pane of the web console's terminal as `user` (ADR 0517), as
 /// an SSH session on a terminal starts: `login --session` on `tty`, which
 /// becomes its controlling terminal, acting for them and the groups
 /// `groups`, with the names capability in `names`, in the environment
-/// `env`, in the domain in slot `domain` if there is one; with
-/// `change_password`, login asks for a new password first (ADR 1115).
-/// Returns the number of its first process, a child of authd's.
+/// `env`, in the domain in slot `domain` if there is one, doing what
+/// `first` says: their login shell, or a container's (ADR 1151). Returns
+/// the number of its first process, a child of authd's.
 pub fn start_web_terminal(
     names: u32,
     user: &User,
@@ -513,10 +519,10 @@ pub fn start_web_terminal(
     tty: &OwnedFd,
     env: Vec<String>,
     domain: Option<u32>,
-    change_password: bool,
+    first: First<'_>,
 ) -> Result<u64, String> {
     let tty = tty.as_fd();
-    let args = First { command: None, change_password }.args();
+    let args = first.args();
     let program = Program {
         what: "the console terminal's shell",
         path: FIRST_PROGRAM,
@@ -842,6 +848,43 @@ pub fn start_console_follow(
         shares: None,
         domain,
         divides: false,
+        login: Login::New(LoginKind::Web),
+    };
+    launch(names, user, groups, &program)
+}
+
+/// Starts `command`, the program at `path` and its arguments, its name
+/// first, as `user` for the web console (ADR 1150), acting for them and
+/// the groups `groups`, with the names capability in `names`, in the
+/// environment `env`, with `fds` as its 0, 1 and 2. It has what a shell of
+/// theirs on the console's terminal has: their own view, the network, the
+/// jit capability, and the domain in slot `domain`, if there is one, held
+/// with the rights [`DIVIDE`], which a container it starts needs. Returns
+/// the number of its process, a child of authd's.
+#[allow(clippy::too_many_arguments)]
+pub fn start_console_run(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    path: &str,
+    command: &[Vec<u8>],
+    env: Vec<String>,
+    [input, output, errors]: [&OwnedFd; 3],
+    domain: Option<u32>,
+) -> Result<u64, String> {
+    let args: Vec<&[u8]> = command.iter().map(Vec::as_slice).collect();
+    let program = Program {
+        what: "the console's command",
+        path,
+        args: &args,
+        folder: b"/",
+        env,
+        descriptors: &[(input.as_fd(), 0), (output.as_fd(), 1), (errors.as_fd(), 2)],
+        network: true,
+        jit: true,
+        shares: None,
+        domain,
+        divides: true,
         login: Login::New(LoginKind::Web),
     };
     launch(names, user, groups, &program)

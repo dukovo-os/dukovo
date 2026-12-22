@@ -3,9 +3,10 @@
 
 //! What the web console asks authd(8) (ADR 0514): signing people in with
 //! a password and a second step, starting each session's worker,
-//! unlocking a session to make changes, running its elevated commands,
-//! checking API tokens, each person's own second steps and tokens, and
-//! the MCP clients an administrator lets in (ADR 0690).
+//! unlocking a session to make changes, running its elevated commands and
+//! the person's own (ADR 1150), checking API tokens, each person's own
+//! second steps and tokens, and the MCP clients an administrator lets in
+//! (ADR 0690).
 //!
 //! These are [`Request::Console`](crate::request::Request::Console)'s,
 //! sent as any request is, with `console` and a verb first:
@@ -20,9 +21,12 @@
 //! console\0unlock\03f9a...\0password\0secret\0
 //! console\0extend\03f9a...\0
 //! console\0elevate\0session\03f9a...\0LANG=C.UTF-8\0--\0service\0restart\0nginx\0
+//! console\0run\0session\03f9a...\0LANG=C.UTF-8\0--\0containers\0stop\0web\0--json\0
 //! console\0token\0dkv_ansible_...\0192.0.2.7\0
-//! console\0terminal\03f9a...\0own\0xterm-256color\0LANG=en_US.UTF-8\0
-//! console\0follow\03f9a...\0all\0nginx\0\0warning\0timed out\0
+//! console\0terminal\03f9a...\0own\0xterm-256color\0shell\0\0LANG=en_US.UTF-8\0
+//! console\0terminal\03f9a...\0own\0xterm-256color\0container\0web\0LANG=en_US.UTF-8\0
+//! console\0follow\03f9a...\0log\0all\0nginx\0\0warning\0timed out\0\0
+//! console\0follow\03f9a...\0containers\0machine\0web\0stats\0logs\0200\0
 //! console\0follow-end\03f9a...\04321\0
 //! console\0steps\0
 //! console\0token-add\0\0ansible\0*\0365\0
@@ -116,7 +120,8 @@ impl Way {
     }
 }
 
-/// Whose right an elevated command runs by.
+/// Whose right a command of the console's runs by: an elevated one, or the
+/// person's own ([`Console::Run`]).
 #[derive(Clone, PartialEq, Eq)]
 pub enum Elevator {
     /// An unlocked session's, by its ID.
@@ -147,6 +152,178 @@ pub struct Filter {
     pub priority: Option<String>,
     /// What a record's text matches (`--grep`).
     pub grep: Option<String>,
+}
+
+/// Whose containers a request is about (ADR 1150).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Owner {
+    /// The person's own.
+    Mine,
+    /// The machine's, which are root's.
+    Machine,
+}
+
+impl Owner {
+    /// Its word in a request and in the console's API.
+    pub fn word(self) -> &'static str {
+        match self {
+            Owner::Mine => "mine",
+            Owner::Machine => "machine",
+        }
+    }
+
+    /// The owner whose word is `word`.
+    pub fn of(word: &[u8]) -> Option<Owner> {
+        match word {
+            b"mine" => Some(Owner::Mine),
+            b"machine" => Some(Owner::Machine),
+            _ => None,
+        }
+    }
+}
+
+/// What a follow of containers shows (ADR 1150): `containers follow`'s
+/// options. authd checks them and writes the command itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Containers {
+    /// Whose containers.
+    pub owner: Owner,
+    /// One container (`NAME`); each of the owner's when it is not given.
+    pub name: Option<String>,
+    /// Whether it tells what they use (`--stats`).
+    pub stats: bool,
+    /// Whether it tells the lines of the one container's log (`--logs`).
+    pub logs: bool,
+    /// How many of the log's last lines come first (`--lines`).
+    pub lines: u32,
+}
+
+/// What a follow shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum What {
+    /// The log (ADR 0518): `log --output json --follow --lines 0` with
+    /// `filter`'s options, of the person's own programs, or with `all` the
+    /// whole of it, as root.
+    Log {
+        /// Whether the whole log is read, as root.
+        all: bool,
+        /// What is shown of it.
+        filter: Filter,
+    },
+    /// Containers (ADR 1150): `containers follow --output json`, of the
+    /// person's own, or of the machine's, as root.
+    Containers(Containers),
+}
+
+impl What {
+    /// Whether it runs as root, for an administrator whose session is
+    /// unlocked.
+    pub fn elevated(&self) -> bool {
+        match self {
+            What::Log { all, .. } => *all,
+            What::Containers(asked) => asked.owner == Owner::Machine,
+        }
+    }
+
+    /// Its fields in a request, its kind first.
+    fn fields(&self) -> Vec<Vec<u8>> {
+        let given = |text: &Option<String>| text.as_deref().unwrap_or("").as_bytes().to_vec();
+        let flag = |set: bool, word: &[u8]| if set { word.to_vec() } else { Vec::new() };
+        match self {
+            What::Log { all, filter } => vec![
+                b"log".to_vec(),
+                if *all { b"all".to_vec() } else { b"own".to_vec() },
+                given(&filter.service),
+                flag(filter.kernel, b"kernel"),
+                given(&filter.priority),
+                given(&filter.grep),
+                given(&filter.source),
+            ],
+            What::Containers(Containers { owner, name, stats, logs, lines }) => vec![
+                b"containers".to_vec(),
+                owner.word().as_bytes().to_vec(),
+                given(name),
+                flag(*stats, b"stats"),
+                flag(*logs, b"logs"),
+                lines.to_string().into_bytes(),
+            ],
+        }
+    }
+
+    /// Reads back [`What::fields`].
+    fn decode(fields: &[&[u8]]) -> Option<What> {
+        let given = |field: &[u8]| -> Option<Option<String>> {
+            if field.is_empty() { Some(None) } else { text(field).map(Some) }
+        };
+        Some(match *fields {
+            [
+                b"log",
+                whose @ (b"own" | b"all"),
+                service,
+                kernel @ (b"" | b"kernel"),
+                priority,
+                grep,
+                source,
+            ] => What::Log {
+                all: whose == b"all",
+                filter: Filter {
+                    service: given(service)?,
+                    kernel: kernel == b"kernel",
+                    source: given(source)?,
+                    priority: given(priority)?,
+                    grep: given(grep)?,
+                },
+            },
+            [
+                b"containers",
+                owner,
+                name,
+                stats @ (b"" | b"stats"),
+                logs @ (b"" | b"logs"),
+                lines,
+            ] => What::Containers(Containers {
+                owner: Owner::of(owner)?,
+                name: given(name)?,
+                stats: stats == b"stats",
+                logs: logs == b"logs",
+                lines: text(lines)?.parse().ok()?,
+            }),
+            _ => return None,
+        })
+    }
+}
+
+/// What a pane of the console's terminal runs (ADRs 0517 and 1151). authd
+/// checks a name and writes the command itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pane {
+    /// The account's login shell.
+    Shell,
+    /// A shell in the container with this name (`containers shell NAME`).
+    Container(String),
+    /// A shell in the devbox with this name (`devbox enter NAME`).
+    Devbox(String),
+}
+
+impl Pane {
+    /// Its two fields in a request: its kind, and the name if it has one.
+    fn fields(&self) -> [&[u8]; 2] {
+        match self {
+            Pane::Shell => [b"shell", b""],
+            Pane::Container(name) => [b"container", name.as_bytes()],
+            Pane::Devbox(name) => [b"devbox", name.as_bytes()],
+        }
+    }
+
+    /// Reads back [`Pane::fields`].
+    fn decode(kind: &[u8], name: &[u8]) -> Option<Pane> {
+        match (kind, name) {
+            (b"shell", b"") => Some(Pane::Shell),
+            (b"container", name) => Some(Pane::Container(text(name)?)),
+            (b"devbox", name) => Some(Pane::Devbox(text(name)?)),
+            _ => None,
+        }
+    }
 }
 
 /// A request of the web console's.
@@ -267,6 +444,19 @@ pub enum Console {
         /// The command and its arguments.
         command: Vec<Vec<u8>>,
     },
+    /// Run `command` as the person whose session or token `by` names, with
+    /// their own rights, in their resource domain, which it holds as a
+    /// shell of theirs does (ADR 1150), with the four descriptors sent, as
+    /// [`Console::Elevate`]'s are. It asks for no unlocked session and no
+    /// administrator. Answered as `elevate` is.
+    Run {
+        /// Whose command: `area` is the action's, as for `elevate`.
+        by: Elevator,
+        /// The language settings, as `NAME=value`.
+        language: Vec<String>,
+        /// The command and its arguments.
+        command: Vec<Vec<u8>>,
+    },
     /// Whether `token` is an API token, used from `from`. The answer is
     /// `ok NAME SCOPES UNTIL`.
     Token {
@@ -329,36 +519,36 @@ pub enum Console {
         /// Its name.
         name: String,
     },
-    /// Start a shell for session `session` on the terminal sent, the one
-    /// descriptor, whose other side admind keeps (ADR 0517): the person's
-    /// own login shell, as an SSH session's on a terminal, or, with
-    /// `admin`, root's login shell for an administrator whose session is
-    /// unlocked, which ends when the session locks. The answer is `ok
-    /// PROCESS`; authd does not hold the request.
+    /// Start `pane` for session `session` on the terminal sent, the one
+    /// descriptor, whose other side admind keeps (ADR 0517): as the person,
+    /// as an SSH session on a terminal is started, or, with `admin`, as
+    /// root for an administrator whose session is unlocked, which ends when
+    /// the session locks. The answer is `ok PROCESS`; authd does not hold
+    /// the request.
     Terminal {
         /// The console session.
         session: String,
-        /// Whether it is root's shell.
+        /// Whether it is root's.
         admin: bool,
         /// The terminal's type, as `TERM`.
         term: String,
+        /// What it runs.
+        pane: Pane,
         /// The browser's language settings, as `NAME=value`.
         language: Vec<String>,
     },
-    /// Follow the log for session `session` (ADR 0518): `log --output
-    /// json --follow --lines 0` with `filter`'s options, which authd checks
-    /// and writes itself, on the two descriptors sent, the write ends of
-    /// the pipes admind reads its output and its errors from. As the
-    /// person, or with `all` as root for an administrator whose session is
+    /// Follow `what` for session `session` (ADRs 0518 and 1150): a
+    /// command that authd writes itself, from options it checks, on the two
+    /// descriptors sent, the write ends of the pipes admind reads its output
+    /// and its errors from. As the person, or for the whole log and the
+    /// machine's containers as root for an administrator whose session is
     /// unlocked, which ends when the session locks. The answer is `ok
     /// PROCESS`; authd does not hold the request.
     Follow {
         /// The console session.
         session: String,
-        /// Whether the whole log is read, as root.
-        all: bool,
-        /// What is shown of it.
-        filter: Filter,
+        /// What is followed.
+        what: What,
     },
     /// Administrator `by` ended terminal `title` of account `name` from the
     /// console's Accounts page (ADR 0562). admind ends it; authd writes the
@@ -560,6 +750,55 @@ impl Assertion {
     }
 }
 
+/// `field` as text, if it is UTF-8.
+fn text(field: &[u8]) -> Option<String> {
+    String::from_utf8(field.to_vec()).ok()
+}
+
+/// Each of `fields` as text, if each is UTF-8.
+fn texts(fields: &[&[u8]]) -> Option<Vec<String>> {
+    fields.iter().map(|field| text(field)).collect()
+}
+
+/// The fields of a request to run a command, after its `verb`: whose right,
+/// the language settings, `--`, and the command's words.
+fn command_fields(
+    verb: &[u8],
+    by: &Elevator,
+    language: &[String],
+    command: &[Vec<u8>],
+) -> Vec<Vec<u8>> {
+    let mut fields = vec![verb.to_vec()];
+    match by {
+        Elevator::Session(session) => {
+            fields.extend([b"session".to_vec(), session.as_bytes().to_vec()]);
+        }
+        Elevator::Token { token, area } => {
+            fields.extend([b"token".to_vec(), hex(token).into_bytes(), area.as_bytes().to_vec()]);
+        }
+    }
+    fields.extend(language.iter().map(|setting| setting.as_bytes().to_vec()));
+    fields.push(b"--".to_vec());
+    fields.extend(command.iter().cloned());
+    fields
+}
+
+/// Reads back [`command_fields`], after the verb. A command has at least
+/// its program.
+fn command_of(fields: &[&[u8]]) -> Option<(Elevator, Vec<String>, Vec<Vec<u8>>)> {
+    let (by, rest) = match *fields {
+        [b"session", session, ref rest @ ..] => (Elevator::Session(text(session)?), rest),
+        [b"token", token, area, ref rest @ ..] => {
+            (Elevator::Token { token: from_hex(token)?, area: text(area)? }, rest)
+        }
+        _ => return None,
+    };
+    let split = rest.iter().position(|field| *field == b"--")?;
+    let language = texts(&rest[..split])?;
+    let command: Vec<Vec<u8>> = rest[split + 1..].iter().map(|word| word.to_vec()).collect();
+    (!command.is_empty()).then_some((by, language, command))
+}
+
 impl Console {
     /// Its fields after `console`, as [`Request::encode`] sends them.
     ///
@@ -612,19 +851,9 @@ impl Console {
                 words(&[b"end", session.as_bytes(), b"by", by.as_bytes()])
             }
             Console::Elevate { by, language, command } => {
-                let mut fields = match by {
-                    Elevator::Session(session) => {
-                        words(&[b"elevate", b"session", session.as_bytes()])
-                    }
-                    Elevator::Token { token, area } => {
-                        words(&[b"elevate", b"token", hex(token).as_bytes(), area.as_bytes()])
-                    }
-                };
-                fields.extend(language.iter().map(|s| s.as_bytes().to_vec()));
-                fields.push(b"--".to_vec());
-                fields.extend(command.iter().cloned());
-                fields
+                command_fields(b"elevate", by, language, command)
             }
+            Console::Run { by, language, command } => command_fields(b"run", by, language, command),
             Console::Token { token, from } => {
                 words(&[b"token", hex(token).as_bytes(), from.as_bytes()])
             }
@@ -646,21 +875,16 @@ impl Console {
             Console::ClientRemoveOf { owner, name } => {
                 words(&[b"client-remove-of", owner.as_bytes(), name.as_bytes()])
             }
-            Console::Terminal { session, admin, term, language } => {
+            Console::Terminal { session, admin, term, pane, language } => {
                 let whose: &[u8] = if *admin { b"admin" } else { b"own" };
                 let mut fields = words(&[b"terminal", session.as_bytes(), whose, term.as_bytes()]);
+                fields.extend(pane.fields().map(<[u8]>::to_vec));
                 fields.extend(language.iter().map(|s| s.as_bytes().to_vec()));
                 fields
             }
-            Console::Follow { session, all, filter } => {
-                let whose: &[u8] = if *all { b"all" } else { b"own" };
-                let kernel: &[u8] = if filter.kernel { b"kernel" } else { b"" };
-                let given =
-                    |text: &Option<String>| text.as_deref().unwrap_or("").as_bytes().to_vec();
-                let mut fields = words(&[b"follow", session.as_bytes(), whose]);
-                fields.extend([given(&filter.service), kernel.to_vec()]);
-                fields.extend([given(&filter.priority), given(&filter.grep)]);
-                fields.push(given(&filter.source));
+            Console::Follow { session, what } => {
+                let mut fields = words(&[b"follow", session.as_bytes()]);
+                fields.extend(what.fields());
                 fields
             }
             Console::TerminalEnded { name, by, title } => {
@@ -726,7 +950,6 @@ impl Console {
 
     /// The request whose fields after `console` are `fields`.
     pub fn decode(fields: &[&[u8]]) -> Option<Console> {
-        let text = |field: &[u8]| String::from_utf8(field.to_vec()).ok();
         let scopes_of = |field: &[u8]| -> Option<Vec<String>> {
             Some(text(field)?.split(',').filter(|s| !s.is_empty()).map(String::from).collect())
         };
@@ -773,59 +996,35 @@ impl Console {
             [b"end", session, b"by", by] => {
                 Console::End { session: text(session)?, by: Some(text(by)?) }
             }
-            [b"elevate", kind, by, ref rest @ ..] => {
-                let (by, rest) = match kind {
-                    b"session" => (Elevator::Session(text(by)?), rest),
-                    b"token" => {
-                        let (area, rest) = rest.split_first()?;
-                        (Elevator::Token { token: from_hex(by)?, area: text(area)? }, rest)
-                    }
-                    _ => return None,
-                };
-                let split = rest.iter().position(|field| *field == b"--")?;
-                let language = rest[..split].iter().map(|f| text(f)).collect::<Option<Vec<_>>>()?;
-                let command: Vec<Vec<u8>> = rest[split + 1..].iter().map(|f| f.to_vec()).collect();
-                if command.is_empty() {
-                    return None;
-                }
+            [b"elevate", ref rest @ ..] => {
+                let (by, language, command) = command_of(rest)?;
                 Console::Elevate { by, language, command }
+            }
+            [b"run", ref rest @ ..] => {
+                let (by, language, command) = command_of(rest)?;
+                Console::Run { by, language, command }
             }
             [b"token", token, from] => {
                 Console::Token { token: from_hex(token)?, from: text(from)? }
             }
             [b"token-start", token] => Console::TokenStart { token: from_hex(token)? },
-            [b"terminal", session, whose @ (b"own" | b"admin"), term, ref language @ ..] => {
-                Console::Terminal {
-                    session: text(session)?,
-                    admin: whose == b"admin",
-                    term: text(term)?,
-                    language: language.iter().map(|f| text(f)).collect::<Option<Vec<_>>>()?,
-                }
-            }
             [
-                b"follow",
+                b"terminal",
                 session,
-                whose @ (b"own" | b"all"),
-                service,
-                kernel @ (b"" | b"kernel"),
-                priority,
-                grep,
-                source,
-            ] => {
-                let given = |field: &[u8]| -> Option<Option<String>> {
-                    if field.is_empty() { Some(None) } else { text(field).map(Some) }
-                };
-                Console::Follow {
-                    session: text(session)?,
-                    all: whose == b"all",
-                    filter: Filter {
-                        service: given(service)?,
-                        kernel: kernel == b"kernel",
-                        source: given(source)?,
-                        priority: given(priority)?,
-                        grep: given(grep)?,
-                    },
-                }
+                whose @ (b"own" | b"admin"),
+                term,
+                kind,
+                name,
+                ref language @ ..,
+            ] => Console::Terminal {
+                session: text(session)?,
+                admin: whose == b"admin",
+                term: text(term)?,
+                pane: Pane::decode(kind, name)?,
+                language: texts(language)?,
+            },
+            [b"follow", session, ref what @ ..] => {
+                Console::Follow { session: text(session)?, what: What::decode(what)? }
             }
             [b"terminal-ended", name, by, title] => {
                 Console::TerminalEnded { name: text(name)?, by: text(by)?, title: text(title)? }
@@ -918,6 +1117,7 @@ impl Console {
                 | Console::Lock { .. }
                 | Console::End { .. }
                 | Console::Elevate { .. }
+                | Console::Run { .. }
                 | Console::Token { .. }
                 | Console::TokenStart { .. }
                 | Console::Client { .. }
@@ -954,6 +1154,7 @@ impl Console {
             | Console::Start { ticket, .. } => wipe(ticket),
             Console::Unlock { proof: Proof::Password(secret) | Proof::Code(secret), .. }
             | Console::Elevate { by: Elevator::Token { token: secret, .. }, .. }
+            | Console::Run { by: Elevator::Token { token: secret, .. }, .. }
             | Console::Token { token: secret, .. }
             | Console::TokenStart { token: secret }
             | Console::Client { token: secret, .. }
@@ -974,6 +1175,7 @@ impl Console {
             | Console::Lock { .. }
             | Console::End { .. }
             | Console::Elevate { by: Elevator::Session(_), .. }
+            | Console::Run { by: Elevator::Session(_), .. }
             | Console::Terminal { .. }
             | Console::Follow { .. }
             | Console::FollowEnd { .. }
@@ -1007,6 +1209,7 @@ impl Console {
             Console::Lock { .. } => "lock",
             Console::End { .. } => "end",
             Console::Elevate { .. } => "elevate",
+            Console::Run { .. } => "run",
             Console::Token { .. } => "token",
             Console::TokenStart { .. } => "token-start",
             Console::Terminal { .. } => "terminal",
@@ -1049,6 +1252,10 @@ impl std::fmt::Debug for Console {
             Console::Elevate { command, .. } => {
                 let command: Vec<_> = command.iter().map(|w| String::from_utf8_lossy(w)).collect();
                 write!(f, "Console::Elevate {{ command: {command:?} }}")
+            }
+            Console::Run { command, .. } => {
+                let command: Vec<_> = command.iter().map(|w| String::from_utf8_lossy(w)).collect();
+                write!(f, "Console::Run {{ command: {command:?} }}")
             }
             Console::Token { from, .. } => write!(f, "Console::Token {{ from: {from:?} }}"),
             Console::PasskeyRename { name, .. } | Console::PasskeyAdd { name, .. } => {
@@ -1100,6 +1307,10 @@ mod tests {
             signature: vec![0x30, 0x45, 0],
             user_handle: Vec::new(),
         }
+    }
+
+    fn log_follow(all: bool, filter: Filter) -> Console {
+        Console::Follow { session: "3f9a".into(), what: What::Log { all, filter } }
     }
 
     fn round_trip(request: &Console) -> Option<Console> {
@@ -1160,41 +1371,71 @@ mod tests {
                 language: vec![],
                 command: vec![b"id".to_vec()],
             },
+            Console::Run {
+                by: Elevator::Session("3f9a".into()),
+                language: vec!["LANG=C.UTF-8".into()],
+                command: vec![b"containers".to_vec(), b"stop".to_vec(), b"--".to_vec()],
+            },
+            Console::Run {
+                by: Elevator::Token { token: vec![5; 40], area: "containers".into() },
+                language: vec![],
+                command: vec![b"id".to_vec()],
+            },
             Console::Token { token: vec![5; 40], from: "2001:db8::7".into() },
             Console::TokenStart { token: vec![5; 40] },
             Console::Terminal {
                 session: "3f9a".into(),
                 admin: false,
                 term: "xterm-256color".into(),
+                pane: Pane::Shell,
                 language: vec!["LANG=en_US.UTF-8".into(), "LC_TIME=de_DE.UTF-8".into()],
             },
             Console::Terminal {
                 session: "3f9a".into(),
                 admin: true,
                 term: "xterm-256color".into(),
+                pane: Pane::Container("web".into()),
                 language: vec![],
             },
-            Console::Follow { session: "3f9a".into(), all: false, filter: Filter::default() },
-            Console::Follow {
+            Console::Terminal {
                 session: "3f9a".into(),
-                all: true,
-                filter: Filter {
+                admin: false,
+                term: "xterm-256color".into(),
+                pane: Pane::Devbox("dev".into()),
+                language: vec!["LANG=en_US.UTF-8".into()],
+            },
+            log_follow(false, Filter::default()),
+            log_follow(
+                true,
+                Filter {
                     service: Some("nginx".into()),
                     kernel: false,
                     priority: Some("warning".into()),
                     grep: Some("timed out".into()),
                     source: None,
                 },
+            ),
+            log_follow(true, Filter { source: Some("bmc".into()), ..Filter::default() }),
+            log_follow(false, Filter { kernel: true, ..Filter::default() }),
+            Console::Follow {
+                session: "3f9a".into(),
+                what: What::Containers(Containers {
+                    owner: Owner::Mine,
+                    name: None,
+                    stats: true,
+                    logs: false,
+                    lines: 0,
+                }),
             },
             Console::Follow {
                 session: "3f9a".into(),
-                all: true,
-                filter: Filter { source: Some("bmc".into()), ..Filter::default() },
-            },
-            Console::Follow {
-                session: "3f9a".into(),
-                all: false,
-                filter: Filter { kernel: true, ..Filter::default() },
+                what: What::Containers(Containers {
+                    owner: Owner::Machine,
+                    name: Some("web".into()),
+                    stats: true,
+                    logs: true,
+                    lines: 200,
+                }),
             },
             Console::FollowEnd { session: "3f9a".into(), process: 4321 },
             Console::Steps,
@@ -1283,19 +1524,37 @@ mod tests {
             &[b"elevate", b"session", b"s", b"LANG=C"],
             &[b"elevate", b"session", b"s", b"--"],
             &[b"elevate", b"password", b"s", b"--", b"id"],
+            &[b"run", b"session", b"s", b"--"],
+            &[b"run", b"session", b"s", b"id"],
+            &[b"run", b"token", b"zz", b"containers", b"--", b"id"],
+            &[b"run", b"token", b"00", b"--", b"id"],
             &[b"token-add", b"", b"n", b"*", b"many"],
             &[b"steps", b"more"],
-            &[b"terminal", b"s", b"root", b"xterm"],
+            &[b"terminal", b"s", b"root", b"xterm", b"shell", b""],
             &[b"terminal", b"s", b"own"],
-            &[b"terminal", b"s", b"own", b"xterm", b"\xff"],
-            // A follow has its eight fields, and says whose and kernel or
-            // nothing in its own words; a NUL in one of them is one more.
-            &[b"follow", b"s", b"root", b"", b"", b"", b"", b""],
-            &[b"follow", b"s", b"own", b"", b"yes", b"", b"", b""],
-            &[b"follow", b"s", b"own", b"", b"", b"", b""],
-            &[b"follow", b"s", b"own", b"a", b"b", b"", b"", b"", b""],
-            &[b"follow", b"s", b"own", b"\xff", b"", b"", b"", b""],
-            &[b"follow", b"s", b"own", b"", b"", b"", b"", b"\xff"],
+            // A pane has its kind and its name, and a shell has none.
+            &[b"terminal", b"s", b"own", b"xterm"],
+            &[b"terminal", b"s", b"own", b"xterm", b"shell"],
+            &[b"terminal", b"s", b"own", b"xterm", b"shell", b"web"],
+            &[b"terminal", b"s", b"own", b"xterm", b"command", b"id"],
+            &[b"terminal", b"s", b"own", b"xterm", b"container", b"\xff"],
+            &[b"terminal", b"s", b"own", b"xterm", b"shell", b"", b"\xff"],
+            // A follow of the log has its nine fields, and says whose and
+            // kernel or nothing in its own words; a NUL in one of them is
+            // one more.
+            &[b"follow", b"s", b"log", b"root", b"", b"", b"", b"", b""],
+            &[b"follow", b"s", b"log", b"own", b"", b"yes", b"", b"", b""],
+            &[b"follow", b"s", b"log", b"own", b"", b"", b"", b""],
+            &[b"follow", b"s", b"log", b"own", b"a", b"b", b"", b"", b"", b""],
+            &[b"follow", b"s", b"log", b"own", b"\xff", b"", b"", b"", b""],
+            &[b"follow", b"s", b"log", b"own", b"", b"", b"", b"", b"\xff"],
+            &[b"follow", b"s", b"own", b"", b"", b"", b"", b""],
+            &[b"follow", b"s", b"containers", b"root", b"", b"stats", b"", b"0"],
+            &[b"follow", b"s", b"containers", b"mine", b"", b"yes", b"", b"0"],
+            &[b"follow", b"s", b"containers", b"mine", b"", b"stats", b"", b"-1"],
+            &[b"follow", b"s", b"containers", b"mine", b"", b"stats", b""],
+            &[b"follow", b"s", b"containers", b"mine", b"\xff", b"", b"", b"0"],
+            &[b"follow", b"s"],
             &[b"follow-end", b"s", b"0"],
             &[b"follow-end", b"s", b"-1"],
             &[b"follow-end", b"s", b"x"],

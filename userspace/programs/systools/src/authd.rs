@@ -417,8 +417,9 @@ struct Session {
     /// Whether its sign-in is in the records, for last(1): all but an
     /// SSH command's without a terminal, as on Linux.
     recorded: bool,
-    /// For a person's job that authd runs for timerd (ADR 0478), what
-    /// the log calls it: `crontab alice`, `at 12`.
+    /// For what authd runs as a person that is no sign-in, what the log
+    /// calls it: a job, for timerd (ADR 0478), as `crontab alice` or `at
+    /// 12`; or a command of the web console's (ADR 1150), by its words.
     job: Option<String>,
 }
 
@@ -1691,13 +1692,14 @@ impl Authd {
             self.console.shell_ended(process);
             self.console.follow_ended(process);
             if let Some(session) = self.sessions.remove(&process) {
-                if session.terminal == console::TERMINAL && !session.elevated {
+                if session.is_console_worker() {
                     self.console.worker_ended(process);
                 }
                 if let Some(label) = &session.job {
                     audit!(
-                        "{}'s job {}, process {process}, ended with status {status:#x}",
+                        "{}'s {} {}, process {process}, ended with status {status:#x}",
                         session.name,
+                        if session.is_timer_job() { "job" } else { "command" },
                         shown(label)
                     );
                 } else if session.elevated {

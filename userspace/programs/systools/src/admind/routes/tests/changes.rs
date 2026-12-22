@@ -34,7 +34,7 @@ fn add(world: &World, how: &str, at: i64, files: &[FileChange]) -> i64 {
             at,
             who: "alice",
             how,
-            action: (how != "by hand").then_some("lab.restart"),
+            action: (how != "by hand").then_some("service.restart"),
             argv: None,
             status: (how != "by hand").then_some(0),
             task: None,
@@ -83,8 +83,8 @@ fn every_signed_in_session_reads_the_list_newest_first_and_a_token_and_no_one_do
         assert_eq!(ats, [300, 200, 100]);
         assert_eq!(rows[0]["who"], "alice");
         assert_eq!(rows[0]["how"], "console");
-        assert_eq!(rows[0]["action"], "lab.restart");
-        assert_eq!(rows[0]["title"], Value::Null);
+        assert_eq!(rows[0]["action"], "service.restart");
+        assert_eq!(rows[0]["title"], "Restart a service");
         assert_eq!(rows[0]["files"], json!([]));
         assert_eq!(rows[0]["seen"], Value::Null);
         // Only a token does not.
@@ -344,7 +344,7 @@ fn put_back_runs_admin_put_back_as_an_administrator_and_has_a_row_of_its_own() {
         // It is on the list with its title.
         let listed = send(&world, get("/api/1/changes?limit=1").by(&chase)).await.json();
         assert_eq!(listed["changes"][0]["title"], "Put a change back");
-        assert_eq!(world.console.shared.elevating.get(), 0);
+        assert!(world.console.shared.places.all_given_back());
     });
 }
 
@@ -386,7 +386,7 @@ fn a_change_that_runs_has_a_row_with_who_how_and_the_command_and_one_not_run_has
         // Refused, locked: nothing ran, and nothing is kept.
         send(&world, restart("nginx").by(&dave)).await;
         send(&world, restart("nginx").by(&chase)).await;
-        assert!(store(&world).changes(0, 10).unwrap().is_empty());
+        assert!(store(&world).changes(0, 10, |_| true).unwrap().is_empty());
         unlock(&world, &chase).await;
         assert_eq!(send(&world, restart("nginx").by(&chase)).await.status, 200);
         assert_eq!(send(&world, restart("broken").by(&chase)).await.status, 422);
@@ -394,7 +394,7 @@ fn a_change_that_runs_has_a_row_with_who_how_and_the_command_and_one_not_run_has
         assert_eq!(by_token.status, 200, "{}", by_token.body);
         // A read is not a change.
         send(&world, get("/api/1/lab").by(&dave)).await;
-        let rows = store(&world).changes(0, 10).unwrap();
+        let rows = store(&world).changes(0, 10, |_| true).unwrap();
         assert_eq!(rows.len(), 3);
         let (token, broken, nginx) = (&rows[0], &rows[1], &rows[2]);
         assert_eq!((nginx.who.as_str(), nginx.how.as_str()), ("chase", "console"));
@@ -433,7 +433,7 @@ fn every_signed_in_tab_is_told_of_a_row_as_it_ends_with_no_person_action_or_file
         let mut chase_tab = tab(&world, &chase).await;
         let mut other_tab = tab(&world, &chase).await;
         assert_eq!(send(&world, restart("nginx").by(&chase)).await.status, 200);
-        let row = store(&world).changes(0, 10).unwrap().pop().unwrap();
+        let row = store(&world).changes(0, 10, |_| true).unwrap().pop().unwrap();
         for next in [&mut dave_tab, &mut chase_tab, &mut other_tab] {
             let told = next().await;
             let event = change(&told);
@@ -450,7 +450,7 @@ fn every_signed_in_tab_is_told_of_a_row_as_it_ends_with_no_person_action_or_file
         assert_eq!(by_token.status, 200, "{}", by_token.body);
         assert_eq!(send(&world, restart("broken").by(&chase)).await.status, 422);
         // The newest is first on the list; the tabs are told oldest first.
-        let mut rows = store(&world).changes(0, 10).unwrap();
+        let mut rows = store(&world).changes(0, 10, |_| true).unwrap();
         rows.reverse();
         assert_eq!(rows.len(), 3);
         for next in [&mut dave_tab, &mut chase_tab] {
