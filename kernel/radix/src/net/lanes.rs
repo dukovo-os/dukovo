@@ -382,6 +382,9 @@ fn run(place: usize) {
     let mut gather = Gather::new();
     let mut batches = 0;
     loop {
+        // While the machine sleeps, the queue fills and its interrupt stays
+        // off (ADR 1180).
+        crate::sleep::devices::stay("net");
         let (frames, end) = round(&mut *lane, &mut gather, &mut batches);
         side.frames.fetch_add(frames, Ordering::Relaxed);
         side.dropped.store(lane.dropped(), Ordering::Relaxed);
