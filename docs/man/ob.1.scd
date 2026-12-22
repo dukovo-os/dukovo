@@ -233,11 +233,13 @@ _target/userspace/_).
 	and a _bundle.toml_ with the app's ID, name and an icon of the
 	system's set), for Dukovo, against the toolchain *ports* builds. The
 	app keeps its own _Cargo.lock_, and its build goes to
-	_target/apps/_. An app without a lock gets the programs'. The build
-	takes, of the crates the tree and the ports patch, those the lock
-	reaches; a crate that the lock has at another version than the patch
-	is moved to the patch's with *cargo update*, and *ob* says so in a
-	line. Its bundle, with the manifest *ob* writes from
+	_target/apps/_. An app without a lock gets that of the programs' host
+	builds, as *dukui new* gives it. The build takes, of the crates the
+	tree and the ports patch, those the lock reaches; a crate that the
+	lock has at another version than the patch is moved to the patch's
+	with *cargo update*, and *ob* says so in a line. The build works on a
+	copy of the lock beside what it builds, so that *cargo test* in the
+	app's folder finds every crate where it was. Its bundle, with the manifest *ob* writes from
 	_bundle.toml_, the program, the icon and the _i18n_ folder, is signed
 	with the build's key (see *PORTS*) and packed into _out/apps/_; the
 	command prints the file. Without *--no-open* it then boots an

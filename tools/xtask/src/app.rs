@@ -246,31 +246,37 @@ fn build(ctx: &Ctx, app: &App) -> Result<PathBuf> {
     seed_lock(ctx, app)?;
     let manifest = app.folder.join("Cargo.toml");
     let patches = patches::all(ctx, &ports.toolchain)?;
-    // Resolving takes every patched crate, as what the app reaches is not
-    // known before it; the build takes only those.
-    let used = patches::settle(ctx, app, &patches, |subcommand, used| {
-        let mut cmd = userspace::std_cargo_at(ctx, subcommand, &ports.toolchain, &manifest)?;
-        cmd.env("CARGO_TARGET_DIR", &target).args(patches::tree_configs(used));
-        Ok(cmd)
+    let used = patches::settle(ctx, app, &patches, |subcommand| {
+        let mut cmd = process::cargo(ctx);
+        cmd.args([subcommand, "--manifest-path"]).arg(&manifest);
+        cmd
     })?;
+    // The build has a lock of its own, in which Cargo puts the patched
+    // crates in place of crates.io's.
+    let lock = target.join("Cargo.lock");
+    process::copy(&app.folder.join("Cargo.lock"), &lock)?;
     let cargo = target.join("cargo");
     ports.toolchain.write_cargo_of(ctx, &patches::port_crates(&used), &cargo)?;
     let mut cmd = userspace::std_cargo_with(ctx, &cargo, "build", &manifest)?;
-    cmd.env("CARGO_TARGET_DIR", &target).arg("--release").args(patches::tree_configs(&used));
+    cmd.env("CARGO_TARGET_DIR", &target)
+        .arg("--release")
+        .arg("--config")
+        .arg(format!("resolver.lockfile-path={:?}", lock.display().to_string()))
+        .args(patches::tree_configs(&used));
     process::run(ctx, &mut cmd)?;
     Ok(target.join(userspace::STD_TARGET_NAME).join("release").join(&app.package))
 }
 
-/// Gives an app that has no `Cargo.lock` the programs' own, so that its
-/// build takes the versions of the crates the tree builds and patches
-/// for Dukovo and not the newest ones crates.io has. Cargo keeps the
-/// entries the app uses, adds its own package and drops the rest.
+/// Gives an app that has no `Cargo.lock` that of the programs' host builds,
+/// as `dukui new` does, so that it is built with the tree's versions of its
+/// crates and not the newest ones crates.io has. Cargo keeps the entries
+/// the app uses, adds its own package and drops the rest.
 fn seed_lock(ctx: &Ctx, app: &App) -> Result<()> {
     let lock = app.folder.join("Cargo.lock");
     if lock.exists() {
         return Ok(());
     }
-    process::copy(&ctx.root.join(userspace::STD_LOCK), &lock)
+    process::copy(&ctx.root.join(userspace::HOST_LOCK), &lock)
 }
 
 /// Makes the bundle's folder from the built `program` and packs it.
@@ -502,7 +508,7 @@ mod tests {
     fn an_app_without_a_lock_takes_the_programs_and_one_with_its_own_keeps_it() {
         let ctx = scratch("lock");
         let app = counter(&ctx);
-        let programs = ctx.root.join(userspace::STD_LOCK);
+        let programs = ctx.root.join(userspace::HOST_LOCK);
         std::fs::create_dir_all(programs.parent().unwrap()).unwrap();
         std::fs::write(&programs, "version = 4\n").unwrap();
         seed_lock(&ctx, &app).unwrap();

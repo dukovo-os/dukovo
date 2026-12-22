@@ -681,9 +681,6 @@ fn std_sums(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<String> {
 /// The workspace of programs on Rust's standard library.
 pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 
-/// The lock of that workspace, which `ob app` gives an app that has none.
-pub const STD_LOCK: &str = "userspace/programs/Cargo.lock";
-
 /// Features that a release build leaves out, each with its package: the
 /// package's host tests and Clippy run again with the features on (a
 /// comma-separated list, as Cargo's `--features` takes), so that code no
@@ -772,6 +769,7 @@ pub const HOST_TESTED: &[&str] = &[
 /// library. They take the crates the ports patch for Radix from
 /// crates.io, so they keep a lock of their own: with one lock for both,
 /// each build locked the other's crates afresh, to crates.io's newest.
+/// `ob app` gives it to an app that has no lock.
 pub const HOST_LOCK: &str = "userspace/programs/host/Cargo.lock";
 
 /// A Cargo command for the workspace of programs on Rust's standard

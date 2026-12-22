@@ -11,8 +11,20 @@ a window. The full references are dukui(1) and dukui-commands(5).
 
 Dukovo cannot build Rust programs on itself yet, so you build on another
 machine, inside a checkout of the Dukovo source tree, which provides the
-build that `dukui run` uses. Build the tree's tools once first
-([Building Dukovo with ob](building.md)).
+build that `dukui run` uses. Build the tree once first
+([Building Dukovo with ob](building.md)), then the `dukui` command from
+the tree's root:
+
+```
+$ ./ob crates
+$ export CARGO_RESOLVER_LOCKFILE_PATH=$PWD/userspace/programs/host/Cargo.lock
+$ cargo build -p dukui-tool --manifest-path userspace/programs/Cargo.toml --target-dir target/programs-host
+$ unset CARGO_RESOLVER_LOCKFILE_PATH
+$ export PATH=$PWD/target/programs-host/debug:$PATH
+```
+
+The variable gives Cargo the lock of the tree's host builds, and is unset
+since an app has a lock of its own.
 
 ## Write the app
 
