@@ -54,7 +54,7 @@ export async function show(view) {
     const done = await openFormDialog(view, {
       title: 'Remove unused volumes?',
       icon: 'warn',
-      lead: ['Every volume that no container uses is removed, with everything in it. It cannot be got back.'],
+      lead: ['Every volume that no container uses is removed, the ones you named too, with all the data in them. It cannot be got back.'],
       label: 'Delete them',
       danger: true,
       command: { action, args: {} },

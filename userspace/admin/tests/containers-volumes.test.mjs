@@ -41,6 +41,7 @@ test('removing a volume, and removing the unused ones, say that the data is lost
   await world.submit();
   await world.press(buttonOf(world.view.main, 'Remove unused volumes'));
   assert.match(world.dialog().textContent, /cannot be got back/);
+  assert.match(world.dialog().textContent, /the ones you named too, with all the data in them/);
   await world.submit();
   assert.deepEqual(world.ranOf('containers.volume-remove'), [{ volume: 'old-test' }]);
   assert.deepEqual(world.ranOf('containers.volume-prune'), [{}]);
