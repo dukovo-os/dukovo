@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# libgit2 (ADR 0069): Git's core as a library, with which delta, Cargo and
+# editors read and write repositories without running git. A static library
+# for the catalog's bundles that link it, in no image and not in the
+# sysroot, as it links OpenSSL, which the openssl port keeps for bundles
+# (ADR 0491). It reaches remotes over https:// with OpenSSL, and over SSH
+# by running ssh, OpenSSH's client (ADR 0289), as git does. Its own tests
+# run in the posix boot test (radix-posix(7)). libgit2 is its
+# contributors', under version 2 of the GPL only with an exception that
+# lets any program link it. Its diff engine (LibXDiff) is under the LGPL
+# 2.1 or later; PCRE2, for its regular expressions, under the BSD 3-clause
+# license with PCRE2's exception; Google's reftable code and a search from
+# the C library of BSD under the BSD 3-clause license; a path function of
+# Android's under the BSD 2-clause license; its HTTP parser (llhttp), the
+# SHA-1 that detects collisions, its hash table and its sort under the MIT
+# license; its random numbers under CC0; and clar, which runs its tests,
+# under the ISC license.
+name = "libgit2"
+version = "2.0.0"
+summary = "Git's core as a library, and its test suite"
+license = "GPL-2.0-only WITH GCC-exception-2.0 AND LGPL-2.1-or-later AND BSD-3-Clause WITH PCRE2-exception AND BSD-3-Clause AND BSD-2-Clause AND MIT AND CC0-1.0 AND ISC"
+homepage = "https://libgit2.org"
+depends = ["mlibc", "zlib", "openssl"]
+notices = ["COPYING", "deps/reftable/LICENSE"]
+image = ["system/tests/libgit2/"]
+
+[source]
+git = "https://github.com/libgit2/libgit2.git"
+commit = "b12839275d3de04acc82014fd689c507afd8d416"
+tag = "v2.0.0"
