@@ -198,17 +198,22 @@ enum Pm {
 /// An SMBus host controller.
 pub struct Smbus<P> {
     platform: P,
+    address: Address,
     base: u16,
     kind: Kind,
     /// The FCH's power management registers.
     pm: Option<Pm>,
 }
 
+/// Where `device`.`function` of bus 0 is.
+fn address((device, function): (u8, u8)) -> Address {
+    Address { segment: 0, bus: 0, device, function }
+}
+
 /// The configuration space of `device`.`function` on bus 0, if the
 /// function is there.
-fn function(bus: &Mmio, (device, function): (u8, u8)) -> Option<Mmio> {
-    let address = Address { segment: 0, bus: 0, device, function };
-    let config = bus.window(address.offset_in_bus(), pci::CONFIG_SIZE)?;
+fn function(bus: &Mmio, at: (u8, u8)) -> Option<Mmio> {
+    let config = bus.window(address(at).offset_in_bus(), pci::CONFIG_SIZE)?;
     (config.read16(0x00) != 0xffff).then_some(config)
 }
 
@@ -221,7 +226,7 @@ pub fn find<P: Platform>(
 ) -> Option<Smbus<P>> {
     let found = find_intel(bus).or_else(|| find_fch(bus, &platform))?;
     match found {
-        Ok((base, kind, pm)) => Some(Smbus { platform, base, kind, pm }),
+        Ok((address, base, kind, pm)) => Some(Smbus { platform, address, base, kind, pm }),
         Err(why) => {
             unusable(why);
             None
@@ -229,7 +234,7 @@ pub fn find<P: Platform>(
     }
 }
 
-type Search = Result<(u16, Kind, Option<Pm>), Unusable>;
+type Search = Result<(Address, u16, Kind, Option<Pm>), Unusable>;
 
 /// Intel's SMBus function, if the bus has one: its base turned on.
 fn find_intel(bus: &Mmio) -> Option<Search> {
@@ -249,7 +254,7 @@ fn find_intel(bus: &Mmio) -> Option<Search> {
         if hostc & HST_EN == 0 {
             config.write8(HOSTC, hostc | HST_EN);
         }
-        Some(Ok((base, Kind::Intel(config.read16(0x02)), None)))
+        Some(Ok((address(at), base, Kind::Intel(config.read16(0x02)), None)))
     })
 }
 
@@ -273,7 +278,7 @@ fn find_fch<P: Platform>(bus: &Mmio, platform: &P) -> Option<Search> {
     if !enabled || base == 0 {
         return Some(Err(Unusable::FchOff));
     }
-    Some(Ok((base, Kind::Fch(revision), Some(pm))))
+    Some(Ok((address(FCH_SMBUS), base, Kind::Fch(revision), Some(pm))))
 }
 
 fn pm_read<P: Platform>(platform: &P, pm: &Pm, index: u8) -> u8 {
@@ -300,6 +305,11 @@ impl<P: Platform> Smbus<P> {
     /// Its I/O base.
     pub fn base(&self) -> u16 {
         self.base
+    }
+
+    /// The PCI function it is.
+    pub fn address(&self) -> Address {
+        self.address
     }
 
     /// Which it is.

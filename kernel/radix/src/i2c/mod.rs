@@ -59,7 +59,8 @@ struct Read {
 /// leaving the touchpads among them alone if `touchpads_off` (the boot
 /// setting `i2c-hid.touchpads=off`).
 pub fn find(touchpads_off: bool) {
-    if Arch::find_smbus(wait) {
+    if let Some(address) = Arch::find_smbus(wait) {
+        crate::fs::disk::set_driver(address, "radix-smbus");
         FOUND.store(true, Ordering::Release);
         find_spds();
     } else {

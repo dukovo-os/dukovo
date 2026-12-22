@@ -181,6 +181,20 @@ pub(crate) struct Voltage {
     state: &'static str,
 }
 
+impl LogFill {
+    /// Whether it lost entries or is at 90 percent or more.
+    pub(crate) fn nearly_full(&self) -> bool {
+        self.overflow || (self.capacity > 0 && self.entries * 100 >= self.capacity * 90)
+    }
+}
+
+impl Supply {
+    /// Whether it failed or has no power.
+    pub(crate) fn is_down(&self) -> bool {
+        matches!(self.state, "failed" | "no-power")
+    }
+}
+
 /// What the snapshot says of the machine's parts.
 #[derive(Debug, Default)]
 pub(crate) struct Picture {

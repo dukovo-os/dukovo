@@ -12,7 +12,7 @@
 import { fill, h } from '../../dom.js';
 import { keep, recall } from '../../lib/store.js';
 import {
-  ALERT_WITH_DISKS, ALERT_WORDS, fanRows, NO_FAN, NO_TEMPERATURE, noRecordWords, startTimes, tempRows, UNIT_KEY, UNITS, unitOf,
+  ALERT_WITH_DISKS, ALERT_WORDS, fanRows, isServer, NO_FAN, NO_TEMPERATURE, noRecordWords, serverGroups, startTimes, tempRows, UNIT_KEY, UNITS, unitOf,
 } from './sensors-model.js';
 
 const COLUMNS = ['Sensor', 'Now', 'Highest, 30 days', 'Limit'];
@@ -32,6 +32,17 @@ const tableOf = (rows) => h('div', { class: 'tbl-box' }, h('table', { class: 'tb
     h('td', { 'data-label': COLUMNS[0] }, h('b', {}, row.name), row.small && h('small', {}, row.small)),
     [row.now, row.highest, row.limit].map((cell, at) => h('td', { 'data-label': COLUMNS[at + 1] }, cellOf(cell))))))));
 
+/** A server's table: the groups with a row of their own, and where each sensor is read. */
+const groupedTableOf = (groups) => h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
+  h('caption', { class: 'sr-only' }, 'Temperatures now, and the highest of the last 30 days'),
+  h('thead', {}, h('tr', {}, [...COLUMNS, 'From'].map((name) => h('th', { scope: 'col' }, name)))),
+  groups.map((group) => h('tbody', {},
+    h('tr', { class: 'hw-grp' }, h('th', { scope: 'colgroup', colspan: String(COLUMNS.length + 1) }, group.title)),
+    group.rows.map((row) => h('tr', {},
+      h('td', { 'data-label': COLUMNS[0] }, h('b', {}, row.name), row.small && h('small', {}, row.small)),
+      [row.now, row.highest, row.limit].map((cell, at) => h('td', { 'data-label': COLUMNS[at + 1] }, cellOf(cell))),
+      h('td', { 'data-label': 'From' }, row.from)))))));
+
 /** The body of `card`, made by cards.js, drawn from `ctx` (see page.js). Gives `{draw}`. */
 export function makeTemps(ctx, card) {
   let unit = unitOf(recall(UNIT_KEY));
@@ -44,6 +55,12 @@ export function makeTemps(ctx, card) {
     });
   }
   const rows = h('div', { class: 'hw-body' });
+  let all = false;
+  const toggle = h('button', { type: 'button', class: 'btn' });
+  toggle.addEventListener('click', () => {
+    all = !all;
+    draw();
+  });
   fill(card.body, h('div', { class: 'hw-unit' },
     h('span', { id: 'temps-unit', class: 'muted' }, 'Show in'),
     h('span', { class: 'seg', role: 'group', 'aria-labelledby': 'temps-unit' }, buttons)), rows);
@@ -64,14 +81,24 @@ export function makeTemps(ctx, card) {
     });
     const fans = fanRows(data.sensors);
     const noRecord = noRecordWords(data.storage, data.raid);
+    const server = isServer(data.sensors) ? serverGroups(data.sensors, found, unit) : null;
+    const shown = server && server.groups.map((group) => ({ ...group, rows: group.rows.filter((row) => all || !row.extra) })).filter((group) => group.rows.length > 0);
+    const kept = document.activeElement === toggle;
+    if (server) {
+      toggle.textContent = all ? 'Show fewer sensors' : `Show all ${server.total} sensors`;
+      toggle.setAttribute('aria-expanded', String(all));
+    }
     fill(rows,
       none && h('p', {}, NO_TEMPERATURE),
-      found.length > 0 && tableOf(found),
+      found.length > 0 && (server ? groupedTableOf(shown) : tableOf(found)),
+      server?.folded > 0 && h('div', { class: 'btns' }, toggle),
       found.length > 0 && h('p', { class: 'small muted' }, found.some((row) => row.name.startsWith('Disk ')) ? ALERT_WITH_DISKS : ALERT_WORDS),
       noRecord && h('p', { class: 'small muted' }, noRecord),
       fans.length > 0
         ? h('dl', { class: 'rows' }, fans.flatMap((fan) => [h('dt', {}, fan.name), h('dd', {}, fan.tone === 'ok' ? fan.words : h('span', { class: `st ${fan.tone}` }, fan.words))]))
-        : h('p', {}, NO_FAN));
+        : h('p', {}, NO_FAN),
+      data.sensors?.bmc && fans.length > 0 && h('p', { class: 'small muted' }, "The fans' history and redundancy are on the ", h('a', { href: '/server' }, 'Server page'), '.'));
+    if (kept) toggle.focus();
   }
 
   return { draw };

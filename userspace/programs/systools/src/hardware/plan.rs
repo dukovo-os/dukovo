@@ -38,6 +38,8 @@ pub(crate) struct Options {
 /// What a run does.
 #[derive(Debug)]
 pub(crate) struct Plan {
+    /// Whether the areas were named on the command line.
+    pub(crate) named: bool,
     pub(crate) areas: Vec<Area>,
     pub(crate) full: bool,
     /// The disks to check, each with the minutes its self-test takes.
@@ -143,6 +145,7 @@ pub(crate) fn build(
         if options.areas.is_empty() { Area::UNATTENDED.to_vec() } else { options.areas.clone() };
     let default = if options.full { FULL_SECONDS } else { QUICK_SECONDS };
     Plan {
+        named: !options.areas.is_empty(),
         areas,
         full: options.full,
         disks,

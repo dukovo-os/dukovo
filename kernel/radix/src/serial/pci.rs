@@ -105,6 +105,7 @@ pub fn bind(function: &Function, kind: radix_uart::Kind) {
         warn!("Serial: the {name} at {address} does not answer at I/O port {base:#x}");
         return;
     }
+    crate::fs::disk::set_driver(address, "radix-uart");
     let lines = &lines[..count];
     take_interrupt(function, lines);
     if THREAD.get().is_some() {

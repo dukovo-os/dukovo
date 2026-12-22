@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use super::sample::{Disk, Filesystem, Network as Card, Service, Snapshot, Volume};
 use super::settings::Network;
 use crate::alerts::protocol::{Active, End, Refusal, Request, Severity};
+use crate::hardware::topology::Node;
 use crate::util;
 use crate::wake::{Poke, Wake};
 use sysapi::deadline::Deadline;
@@ -525,6 +526,32 @@ fn system_metrics(out: &mut String, snapshot: &Snapshot, machine: &Machine, now:
             family(out, name, GAUGE, help, &[sample(&[], bytes(kib))]);
         }
     }
+    let joules =
+        per(&snapshot.energy, |e| vec![("index", e.package.to_string())], |e| e.uj as f64 / 1e6);
+    family(
+        out,
+        "node_rapl_package_joules_total",
+        COUNTER,
+        "Energy the processor package has used, in joules.",
+        &joules,
+    );
+    for (name, help, read) in [
+        (
+            "node_memory_numa_MemTotal_bytes",
+            "Memory of the NUMA node.",
+            (|node| node.bytes) as fn(&Node) -> u64,
+        ),
+        ("node_memory_numa_MemFree_bytes", "Memory of the NUMA node that is free.", |node| {
+            node.free
+        }),
+    ] {
+        let nodes = per(
+            &snapshot.topology.nodes,
+            |node| vec![("node", node.id.to_string())],
+            |node| read(node) as f64,
+        );
+        family(out, name, GAUGE, help, &nodes);
+    }
     let temperatures = per(
         &snapshot.temperatures,
         |t| vec![("chip", t.chip.clone()), ("sensor", t.sensor.clone())],
@@ -668,7 +695,9 @@ fn dukovo_metrics(out: &mut String, snapshot: &Snapshot, alerts: Option<(u64, u6
 mod tests {
     use super::*;
     use crate::hardware::ras::Record;
+    use crate::hardware::topology::Topology;
     use crate::metricsd::sample::Temperature;
+    use crate::metricsd::sockets::Energy;
     use crate::proc::{CpuTimes, Memory};
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
@@ -684,6 +713,8 @@ mod tests {
     fn fixture() -> Snapshot {
         Snapshot {
             monotonic_ns: 5,
+            topology: Topology::default(),
+            energy: vec![Energy { package: 0, uj: 2_500_000, range: 10_000_000 }],
             at: 1_800_000_000,
             boot_time_ns: 1_799_000_000_500_000_000,
             cpus: vec![
@@ -844,6 +875,7 @@ mod tests {
             "node_network_transmit_errs_total{device=\"net0\"} 3",
             "node_network_receive_bytes_total{device=\"lo\"} 1",
             "node_hwmon_temp_celsius{chip=\"coretemp-isa-0000\",sensor=\"temp1\"} 45.5",
+            "node_rapl_package_joules_total{index=\"0\"} 2.5",
             "node_boot_time_seconds 1799000000.5",
             "node_time_seconds 1800000001.25",
             "node_uname_info{sysname=\"Dukovo\",release=\"0.16.0\",machine=\"x86_64\",nodename=\"dukovo-1\"} 1",

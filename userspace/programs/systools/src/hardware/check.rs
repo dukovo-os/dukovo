@@ -22,11 +22,14 @@ pub(crate) enum Area {
     Raid,
     /// The screens, as a person sees them: checked only when named.
     Screens,
+    Bmc,
+    Power,
+    Population,
 }
 
 impl Area {
     /// Every area.
-    pub(crate) const ALL: [Area; 9] = [
+    pub(crate) const ALL: [Area; 12] = [
         Area::Memory,
         Area::Disks,
         Area::Cpu,
@@ -36,11 +39,14 @@ impl Area {
         Area::Errors,
         Area::Raid,
         Area::Screens,
+        Area::Bmc,
+        Area::Power,
+        Area::Population,
     ];
 
     /// The areas a check looks at when none is named: those that need
     /// no person at the machine.
-    pub(crate) const UNATTENDED: [Area; 8] = [
+    pub(crate) const UNATTENDED: [Area; 11] = [
         Area::Memory,
         Area::Disks,
         Area::Cpu,
@@ -49,6 +55,9 @@ impl Area {
         Area::Network,
         Area::Errors,
         Area::Raid,
+        Area::Bmc,
+        Area::Power,
+        Area::Population,
     ];
 
     /// The area `name` names on the command line.
@@ -67,6 +76,9 @@ impl Area {
             Area::Errors => "errors",
             Area::Raid => "raid",
             Area::Screens => "screens",
+            Area::Bmc => "bmc",
+            Area::Power => "power",
+            Area::Population => "population",
         }
     }
 }
@@ -130,12 +142,20 @@ pub(crate) enum Problem {
     ScreenUneven,
     ScreenCut,
     ScreenBacklight,
+    MemoryMissing,
+    MemoryChannels,
+    MemoryUneven,
+    BmcSilent,
+    BmcLogFull,
+    BmcFactoryPassword,
+    SupplyDown,
+    SuppliesNotRedundant,
 }
 
 impl Problem {
     /// Every problem, for the tests that check each one's ID and advice.
     #[cfg(test)]
-    pub(crate) const ALL: [Problem; 30] = [
+    pub(crate) const ALL: [Problem; 38] = [
         Problem::MemoryCorrected,
         Problem::MemoryUncorrected,
         Problem::MemoryTest,
@@ -166,6 +186,14 @@ impl Problem {
         Problem::ScreenUneven,
         Problem::ScreenCut,
         Problem::ScreenBacklight,
+        Problem::MemoryMissing,
+        Problem::MemoryChannels,
+        Problem::MemoryUneven,
+        Problem::BmcSilent,
+        Problem::BmcLogFull,
+        Problem::BmcFactoryPassword,
+        Problem::SupplyDown,
+        Problem::SuppliesNotRedundant,
     ];
 
     pub(crate) fn id(self) -> &'static str {
@@ -200,6 +228,14 @@ impl Problem {
             Problem::ScreenUneven => "HW-183",
             Problem::ScreenCut => "HW-184",
             Problem::ScreenBacklight => "HW-185",
+            Problem::MemoryMissing => "HW-191",
+            Problem::MemoryChannels => "HW-192",
+            Problem::MemoryUneven => "HW-193",
+            Problem::BmcSilent => "HW-201",
+            Problem::BmcLogFull => "HW-202",
+            Problem::BmcFactoryPassword => "HW-203",
+            Problem::SupplyDown => "HW-211",
+            Problem::SuppliesNotRedundant => "HW-212",
         }
     }
 
@@ -299,6 +335,36 @@ impl Problem {
                 "Turn off overscan in the screen's own menu, or set its picture size to fit, so \
                  that the white line shows at every edge."
             }
+            Problem::MemoryMissing => {
+                "Move some of the memory to the slots of the processor that has none."
+            }
+            Problem::MemoryChannels => {
+                "Add modules to the empty channels when you next open the case, so that the \
+                 memory is read as fast as it can be."
+            }
+            Problem::MemoryUneven => {
+                "Fill the channels of both processors alike when you next open the case."
+            }
+            Problem::BmcSilent => {
+                "Check that metricsd runs, and if it does, restart the BMC by taking the \
+                 machine's power away for a minute."
+            }
+            Problem::BmcLogFull => {
+                "Read the event log with `bmc events` and then clear it, so that new events are \
+                 kept."
+            }
+            Problem::BmcFactoryPassword => {
+                "Give the account a password of its own with `bmc users password`, since anyone \
+                 who reaches the BMC knows the factory one."
+            }
+            Problem::SupplyDown => {
+                "Check the supply's cord and the outlet, and replace the supply if it still has \
+                 no power."
+            }
+            Problem::SuppliesNotRedundant => {
+                "Check that each supply is in and has its own cord plugged in, so that one can \
+                 fail without stopping the machine."
+            }
             Problem::ScreenBacklight => {
                 "Set the brightness with `brightness` and the keyboard's keys; if the panel does \
                  not follow, start with the other backlight, backlight=video or backlight=native, \
@@ -358,6 +424,11 @@ impl Check {
 
     pub(crate) fn failed(area: Area, name: &str, problem: Problem, detail: String) -> Check {
         Check::make(area, name, Outcome::Failed, detail, Some(problem))
+    }
+
+    /// A check that passed but has something worth knowing, with its page.
+    pub(crate) fn note(area: Area, name: &str, problem: Problem, detail: String) -> Check {
+        Check::make(area, name, Outcome::Passed, detail, Some(problem))
     }
 
     /// The line of the check, and under a warning's or a failure's, a
@@ -452,7 +523,7 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), Problem::ALL.len());
         for problem in Problem::ALL {
-            assert!(problem.id().starts_with("HW-1"), "{problem:?}");
+            assert!(problem.id().starts_with("HW-"), "{problem:?}");
             assert!(problem.advice().ends_with('.'), "{problem:?}");
             assert_eq!(problem.advice().matches(". ").count(), 0, "{problem:?}: one sentence");
         }

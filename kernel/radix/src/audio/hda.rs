@@ -160,7 +160,7 @@ impl Drop for Output {
 /// log if it cannot be.
 pub fn bind(function: &Function) {
     match try_bind(function) {
-        Ok(()) => {}
+        Ok(()) => crate::fs::disk::set_driver(function.address(), "radix-hda"),
         // A display's controller, with HDMI codecs only, is for later.
         Err(why @ "no codec has an analog output") => {
             info!("Audio: the HD Audio controller at {} is not used: {why}", function.address());

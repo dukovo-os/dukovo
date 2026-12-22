@@ -8,7 +8,7 @@
 
 import { fill, h } from '../../dom.js';
 import { setOff } from './cards.js';
-import { devicesOf, hiddenWords, NO_DEVICES } from './devices-model.js';
+import { boardOf, devicesOf, hiddenWords, NO_DEVICES } from './devices-model.js';
 
 const COLUMNS = ['Device', 'Driver', 'State', 'Where'];
 
@@ -22,17 +22,33 @@ const tableOf = (title, rows) => h('div', { class: 'tbl-box' }, h('table', { cla
     h('td', { 'data-label': COLUMNS[2] }, row.state ? h('span', { class: `st ${row.state.tone}` }, row.state.word) : h('span', { class: 'muted' }, '—')),
     h('td', { 'data-label': COLUMNS[3] }, row.where))))));
 
+/** A cell of the board's table: its words, with a dot and a note for one that needs a look. */
+const cellOf = (cell) => [
+  cell.tone ? h('span', { class: `st ${cell.tone}` }, cell.text) : h('span', { class: cell.muted ? 'muted' : (cell.mono ? 'mono' : null) }, cell.text),
+  cell.note && h('small', {}, cell.note),
+];
+
+const boardTable = (caption, columns, rows) => h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
+  h('caption', { class: 'sr-only' }, caption),
+  h('thead', {}, h('tr', {}, columns.map((name) => h('th', { scope: 'col' }, name)))),
+  h('tbody', {}, rows.map((row) => h('tr', {},
+    h('td', { 'data-label': columns[0] }, h('b', {}, row.name), h('small', {}, [row.group, row.small].filter(Boolean).join(' · ')),
+      row.state && h('small', {}, h('span', { class: `st ${row.state.tone}` }, row.state.word)), row.notes.map((note) => h('small', {}, note))),
+    row.cells.map((cell, at) => h('td', { 'data-label': columns[at + 1] }, cellOf(cell))))))));
+
 /** Reads the devices and draws them into `card` (made by makeCard); `one` is the button that was pressed. */
 export async function drawDevices(ctx, card, one) {
   const { view } = ctx;
   setOff(one, true);
   try {
-    const { groups, hidden } = devicesOf(await view.api.get('/api/1/hardware/devices'));
+    const answer = await view.api.get('/api/1/hardware/devices');
+    const board = boardOf(answer, ctx.data.machine?.nodes?.length ?? 0);
+    const { groups, hidden } = board ? { groups: board.rows, hidden: board.hidden } : devicesOf(answer);
     fill(card.errors);
     fill(card.body,
       groups.length === 0 && hidden.length === 0 && h('p', {}, NO_DEVICES),
-      groups.map((group) => tableOf(`${group.title} · ${group.rows.length}`, group.rows)),
-      hidden.length > 0 && h('details', {}, h('summary', {}, hiddenWords(hidden.length)), tableOf('Hidden devices', hidden)),
+      board ? boardTable('Devices', board.columns, board.rows) : groups.map((group) => tableOf(`${group.title} · ${group.rows.length}`, group.rows)),
+      hidden.length > 0 && h('details', {}, h('summary', {}, hiddenWords(hidden.length)), board ? boardTable('Hidden devices', board.columns, hidden) : tableOf('Hidden devices', hidden)),
       h('p', { class: 'small muted' }, 'A device with no driver that you need? ', h('a', { href: '/report?about=hardware' }, 'Report it'), '; the report carries its IDs (vendor and device numbers, never a serial).'));
     card.heading.focus();
   } catch (error) {

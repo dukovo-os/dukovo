@@ -1162,6 +1162,15 @@ impl UsersView {
         UsersView { channel, users }
     }
 
+    /// The accounts that are on and still have the maker's password.
+    pub(super) fn still_factory(&self) -> Vec<String> {
+        self.users
+            .iter()
+            .filter(|user| user.factory_password == Some(true) && user.enabled != Some(false))
+            .map(|user| user.name.clone())
+            .collect()
+    }
+
     fn text(&self) -> String {
         if self.users.is_empty() {
             return "The BMC has no accounts on its network channel.\n".into();

@@ -137,6 +137,11 @@ export class Element {
     this.append(...nodes);
   }
 
+  after(node) {
+    node.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
+  }
+
   remove() {
     this.parent?.children.splice(this.parent.children.indexOf(this), 1);
     this.parent = null;

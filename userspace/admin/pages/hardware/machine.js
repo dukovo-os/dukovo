@@ -9,7 +9,7 @@
 import { fill, h } from '../../dom.js';
 import { button, makeCard } from './cards.js';
 import {
-  firmwareWords, memoryWords, modelWords, moduleWords, processorWords, tookBackWords, upWords,
+  firmwareWords, memoryWords, modelWords, moduleWords, nodeWords, processorWords, tookBackWords, upWords,
 } from './model.js';
 
 /** The card, drawn from `ctx` (see page.js). Gives `{element, draw}`. */
@@ -29,7 +29,18 @@ export function makeMachine(ctx) {
     const ask = data.access === 'locked' && button('Show the modules', async () => {
       if (await ctx.readInventory()) card.body.querySelector('summary')?.focus();
     }, 'small');
-    return [words, ask && [' ', ask], data.access === 'ok' && Array.isArray(memory?.modules) && modulesOf(memory.modules)];
+    const map = data.map?.groups?.length > 0 && [' · ', jump('#memorymap', 'The memory map', () => ctx.openMemory())];
+    return [words, map, ask && [' ', ask], data.access === 'ok' && Array.isArray(memory?.modules) && modulesOf(memory.modules)];
+  }
+
+  /** A link to a card of this page, which the page scrolls to and focuses. */
+  function jump(href, words, go) {
+    const link = h('a', { href }, words);
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      go();
+    });
+    return link;
   }
 
   function upRow() {
@@ -49,7 +60,8 @@ export function makeMachine(ctx) {
     const firmware = firmwareWords(data.machine.firmware);
     const rows = [
       ['Model', modelWords(data.machine)],
-      ['Processor', processorWords(data.machine.processor)],
+      [data.machine.processor?.sockets > 1 ? 'Processors' : 'Processor', processorWords(data.machine.processor)],
+      ['NUMA nodes', nodeWords(data.machine.nodes)],
       ['Memory', memoryRow(data.machine)],
       ['Firmware', firmware && [firmware, ' · ', h('a', { href: '/updates#firmware' }, 'Firmware sets on the Updates page')]],
       ['Up for', upRow()],

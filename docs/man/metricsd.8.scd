@@ -111,6 +111,18 @@ at a step, or no value yet, is missing for it.
 |  ras.dimm
 :  the memory device's place on the board, else its handle
 :  corrected errors of the device in the step
+|  cpu
+:  _socket0_, _socket1_..., only with two or more processors
+:  percent of the processor's time at work
+|  cpu.power
+:  the processor's socket
+:  watts
+|  memory.used
+:  _node0_, _node1_..., only with two or more NUMA nodes
+:  bytes of the node not free, the file cache among them
+|  ras.processor
+:  the processor's socket
+:  corrected errors of the processor in the step
 
 Rates are over the real time between two readings, on the monotonic
 clock. The first reading after metricsd starts has no rates, and a
@@ -143,6 +155,16 @@ the first after the machine starts again have no value, and a machine
 whose kernel keeps no such record has no *ras* series. A memory device
 is the place its locator names in the firmware's tables, such as
 *DIMM_A1*, and its handle, as *0x1100*, where the tables give none.
+
+The kernel forgets its counts of errors when the machine starts again, so
+metricsd also keeps them by local day, for each memory device
+(_dimm:DIMM A1_) and processor (_processor:1_), in
+_errors-by-day.json_, which *hardware memory* and *hardware processors*
+read. It is written when a count grew, and once when there is none, so
+that it says since when no error has been seen. A day's growth of the
+counts goes to the day it is read, 400 days are kept for each part, and
+the totals keep growing. A file that does not read is begun again, which
+the log says.
 
 # THE BMC
 
@@ -364,7 +386,10 @@ and *node_disk_io_time_seconds_total*{device};
 *node_network_transmit_errs_total*{device};
 *node_hwmon_temp_celsius*{chip,sensor}, a disk's with the chip *disk*;
 *node_boot_time_seconds* and
-*node_time_seconds*; *node_uname_info*{sysname,release,machine,nodename}.
+*node_time_seconds*; *node_uname_info*{sysname,release,machine,nodename};
+*node_rapl_package_joules_total*{index}, the energy a processor has used;
+and *node_memory_numa_MemTotal_bytes* and
+*node_memory_numa_MemFree_bytes*{node}.
 
 Dukovo's own are *dukovo_service_cpu_seconds_total*{service} and
 *dukovo_service_memory_bytes*{service}; *dukovo_btrfs_disks_missing*{volume}
@@ -404,6 +429,12 @@ _/system/state/metrics/minutes/_YYYY-MM-DD_
 
 _/system/state/metrics/hours/_YYYY-MM
 	A UTC month's hours.
+
+_/system/state/metrics/errors-by-day.json_
+	The hardware errors of each memory device and processor by day.
+
+_/system/live/metrics/errors-boot_
+	Says which start of the machine the ledger's last counts are of.
 
 _/system/state/metrics/ras-seen_
 	The number of the last hardware error alerted, and the start of the
