@@ -37,7 +37,7 @@ mod queue;
 mod record;
 mod security;
 mod server;
-mod settings;
+pub(crate) mod settings;
 mod signature;
 mod socket;
 mod store;

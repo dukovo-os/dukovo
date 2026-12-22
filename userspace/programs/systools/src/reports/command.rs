@@ -574,7 +574,7 @@ fn write(client: &Client, run: &Run, subject: Subject) -> Result<i32, Fail> {
                 Err(why) => println!("{}\n", why.message),
             },
             Choice::Save => {
-                if let Some(path) = ask_file()? {
+                if let Some(path) = ask_file(save::FILE_NAME)? {
                     match save_file(&path, &drafted.text) {
                         Ok(()) => return Ok(0),
                         Err(why) => println!("{}\n", why.message),
@@ -633,7 +633,7 @@ fn sent_words(sent: &Sent) -> String {
 }
 
 /// Saves `text` to the file `path`, and says so.
-fn save_file(path: &std::path::Path, text: &str) -> Result<(), Fail> {
+pub(crate) fn save_file(path: &std::path::Path, text: &str) -> Result<(), Fail> {
     save::to_file(path, text.as_bytes()).map_err(|err| util::failed(&path.display(), err))?;
     println!("Saved to {}, readable by you alone. Nothing was sent.", path.display());
     Ok(())
@@ -656,20 +656,29 @@ fn phone(text: &str, port: Option<u16>) -> Result<bool, Fail> {
     }
 }
 
-/// The name of the file to save to, as a person types it: `report.txt`
-/// in the current folder when they only press Enter; none to go back.
-fn ask_file() -> Result<Option<PathBuf>, Fail> {
-    let text =
-        line(&format!("File name ({} when you press Enter, - to go back): ", save::FILE_NAME))?;
-    Ok(match text.as_str() {
+/// The name of the file to save to, as a person types it: `proposed` in
+/// the current folder when they only press Enter; none to go back.
+fn ask_file(proposed: &str) -> Result<Option<PathBuf>, Fail> {
+    let text = line(&file_question(proposed))?;
+    Ok(file_named(&text, proposed))
+}
+
+/// The question for the file to save to.
+pub(crate) fn file_question(proposed: &str) -> String {
+    format!("File name ({proposed} when you press Enter, - to go back): ")
+}
+
+/// The file `typed` names; none to go back.
+pub(crate) fn file_named(typed: &str, proposed: &str) -> Option<PathBuf> {
+    match typed {
         "-" => None,
-        "" => Some(PathBuf::from(save::FILE_NAME)),
+        "" => Some(PathBuf::from(proposed)),
         name => Some(PathBuf::from(name)),
-    })
+    }
 }
 
 /// A line typed after `prompt_text`, trimmed.
-fn line(prompt_text: &str) -> Result<String, Fail> {
+pub(crate) fn line(prompt_text: &str) -> Result<String, Fail> {
     match prompt::ask(prompt_text, true) {
         Ok(Answer::Line(line)) => Ok(String::from_utf8_lossy(&line).trim().to_string()),
         Ok(Answer::Stopped) => Err(fail("stopped: nothing was sent or saved".into())),
@@ -859,7 +868,7 @@ fn crashes(client: &Client) -> Result<i32, Fail> {
 }
 
 /// Prints `rows`, whose first is the header, or `none` if it has only that.
-fn table(
+pub(crate) fn table(
     rows: &[Vec<String>],
     right: &[bool],
     width: Option<usize>,

@@ -131,7 +131,8 @@ A hardware profile tells the project which parts a machine has and whether
 each one works, so that the drivers people need are written first. An
 administrator sends one with `hardware share` or from the web console's
 Hardware page, and only after reading it: the preview shows every byte, and
-exactly that text is sent. Nothing sends one by itself, and nothing in
+exactly that text is sent ([Sharing a hardware
+profile](hardware-check.md#sharing-a-hardware-profile)). Nothing sends one by itself, and nothing in
 Dukovo sends a second one because you sent a first.
 
 It holds the Dukovo version, the maker and model of the machine, its board,

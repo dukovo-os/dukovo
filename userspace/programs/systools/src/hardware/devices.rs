@@ -602,6 +602,21 @@ impl Devices {
         }
         text
     }
+
+    /// What follows the text on a machine with a device that no driver
+    /// took: where to tell the developers which (ADR 0750).
+    pub(crate) fn share_line(&self) -> Option<String> {
+        let count = self.devices.iter().filter(|d| d.state == Some(State::NoDriver)).count();
+        let (devices, which) = match count {
+            0 => return None,
+            1 => ("device has", "one"),
+            _ => ("devices have", "ones"),
+        };
+        Some(format!(
+            "{count} {devices} no driver. \"hardware share\" tells the Dukovo developers which \
+             {which}, and shows every line first."
+        ))
+    }
 }
 
 impl Device {
@@ -1046,6 +1061,27 @@ mod tests {
         assert!(
             text.contains(": driver radix-ahci, failed (it did not reset: 0x80); PCI"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn a_device_without_a_driver_is_followed_by_where_to_tell_of_it() {
+        let machine = Machine::new("share");
+        let line = |machine: &Machine| gather(&machine.sources()).share_line();
+        machine.function("0000:00:1d.0", 0x8086, 0xa110, 0x060400);
+        assert_eq!(line(&machine), None);
+        machine.function("0000:05:00.0", 0x10ec, 0x8168, 0x020000);
+        assert_eq!(
+            line(&machine).unwrap(),
+            "1 device has no driver. \"hardware share\" tells the Dukovo developers which one, \
+             and shows every line first."
+        );
+        machine.usb_device("1-2", (0x1234, 0x0001), 0, "Strange Gadget");
+        machine.interface("1-2", 0xff, None);
+        assert_eq!(
+            line(&machine).unwrap(),
+            "2 devices have no driver. \"hardware share\" tells the Dukovo developers which \
+             ones, and shows every line first."
         );
     }
 

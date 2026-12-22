@@ -8,8 +8,9 @@
 //! `hardware screens` its graphics cards and screens, `hardware inputs`
 //! its keyboards, mice and other input devices (ADR 0706), `hardware
 //! server` and `hardware firmware` a server's parts and their firmware
-//! (ADR 0666), and `hardware memtest` asks for the memory to be tested at
-//! the next start.
+//! (ADR 0666), `hardware share` sends a list of the machine's parts to the
+//! Dukovo developers (ADR 0750), and `hardware memtest` asks for the memory
+//! to be tested at the next start.
 //!
 //! A check looks at eleven areas: the memory (the errors the memory
 //! controller counted, and a test of a share of the free memory), the
@@ -39,7 +40,8 @@
 //! and the area, and the reading of it; `memtest` the memory test at the
 //! next start; one module for each area (`seen` for the screens as a
 //! person sees them);
-//! and `drivetest` and `scan` for a disk's self-test and read scan.
+//! `share` the hardware profile, which reportd makes and sends; and
+//! `drivetest` and `scan` for a disk's self-test and read scan.
 
 mod backlight;
 mod battery;
@@ -70,6 +72,7 @@ pub(crate) mod screens;
 mod seen;
 mod sensors;
 mod server;
+mod share;
 pub(crate) mod show;
 pub(crate) mod topology;
 mod words;
@@ -97,7 +100,10 @@ const USAGE: &str = "usage: hardware check [AREA...] [--full] [--disk DISK] [--t
                      screens [--json]\n       hardware inputs [--json | --hid NAME | --record \
                      NAME SECONDS]\n       hardware server [--json]\n       hardware server set \
                      rack TEXT|--none\n       hardware server set rate N CURRENCY|--none\n       \
-                     hardware firmware [--json]\n       hardware memtest --next-start | --cancel \
+                     hardware firmware [--json]\n       hardware share [--leave-out N[,N...]] \
+                     [--problems N[,N...]] [--save FILE]\n       hardware share list \
+                     [--json]\n       hardware share text ID\n       hardware share delete \
+                     ID\n       hardware memtest --next-start | --cancel \
                      | --status [--json]";
 
 /// Set by SIGINT, SIGTERM or SIGHUP: the check stops, and aborts the
@@ -121,6 +127,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some(command) if command == "screens" => screens_command(args),
         Some(command) if command == "inputs" => inputs::command(args),
         Some(command) if command == "server" => server::command(args),
+        Some(command) if command == "share" => share::command(args),
         Some(command) if command == "firmware" => firmware::command(args),
         // A refusal of memtest is a status 1 of its own, as `changes bisect`'s.
         Some(command) if command == "memtest" => {
@@ -370,6 +377,10 @@ fn devices_command(args: &mut Args) -> Result<i32, Fail> {
         writeln!(out, "{text}")?;
     } else {
         write!(out, "{}", found.text())?;
+        let offered = crate::reportd::settings::Settings::load().0.profiles;
+        if let Some(line) = found.share_line().filter(|_| offered) {
+            writeln!(out, "\n{line}")?;
+        }
     }
     Ok(0)
 }
@@ -480,6 +491,8 @@ mod tests {
         assert_eq!(ended(&["server", "set", "rate", "free", "EUR"]), Err(3));
         assert_eq!(ended(&["firmware", "--now"]), Err(3));
         assert_eq!(ended(&["firmware", "bios"]), Err(3));
+        assert_eq!(ended(&["share", "--now"]), Err(3));
+        assert_eq!(ended(&["share", "draft"]), Err(3));
     }
 
     fn folder(call: &str) -> std::path::PathBuf {

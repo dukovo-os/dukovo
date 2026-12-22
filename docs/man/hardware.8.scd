@@ -7,7 +7,7 @@ hardware(8) "Dukovo" "Dukovo Manual"
 
 hardware - check the memory, the disks, the processors, the sensors, the
 battery, the network cards, the hardware errors and the RAID controllers
-for faults, and say what the machine is and has
+for faults, say what the machine is and has, and share its list of parts
 
 # SYNOPSIS
 
@@ -46,6 +46,20 @@ for faults, and say what the machine is and has
 *hardware server set rate* _number_ _currency_ | *--none*
 
 *hardware firmware* [*--json*]
+
+*hardware share* [*--leave-out* _n_[,_n_...]] [*--problems* _n_[,_n_...]] [*--save* _file_]
+
+*hardware share list* [*--json*]
+
+*hardware share text* _id_
+
+*hardware share delete* _id_
+
+*hardware share draft --json*
+
+*hardware share change* _draft_ *--sha256* _hash_ [*--leave-out* _n_[,_n_...]] [*--problems* _n_[,_n_...]] *--json*
+
+*hardware share send* _draft_ *--sha256* _hash_ *--json*
 
 *hardware memtest* *--next-start*
 
@@ -212,6 +226,11 @@ server set* changes the rack location and the electricity rate that
 *hardware firmware* lists the firmware the machine runs, a line for each
 part: the BIOS, the BMC, each RAID controller, the disks, and the
 processors' microcode. It needs no rights. See *FIRMWARE*.
+
+*hardware share* lists the machine's parts and whether each one works,
+and sends the list to the Dukovo developers, only after you have read all
+of it and said so. It needs an administrator. See *SHARING A HARDWARE
+PROFILE*.
 
 *hardware memtest* asks the kernel to test the free memory at the next
 start only, before it starts the first program. *--next-start* asks, and
@@ -428,6 +447,23 @@ and the *bmc*, *power* and *population* lines where they do not apply.
 *--none*
 	With *server set*, take the rack location, or the rate and its
 	currency, away.
+
+*--leave-out* _n_[,_n_...]
+	With *share* and *share change*, the parts that are not in the
+	profile, by their numbers in the list.
+
+*--problems* _n_[,_n_...]
+	With *share* and *share change*, the devices that are marked as
+	having problems, by their numbers in the list.
+
+*--save* _file_
+	With *share*, write the exact text of the profile to _file_ and
+	send nothing. The file is new, readable by you alone; one that is
+	there is not replaced.
+
+*--sha256* _hash_
+	With *share change* and *share send*, the SHA-256 of the draft's
+	text, so that only the text that was read is changed or sent.
 
 # RESULT
 
@@ -1242,6 +1278,70 @@ card's firmware is told by no driver yet, so it has no row.
 The text has a line for each part: the part, the version and date, and in
 brackets who said it.
 
+# SHARING A HARDWARE PROFILE
+
+A hardware profile says which parts a machine has and whether each one
+works, so that the drivers people need are written first (ADR 0750).
+*reportd*(8) makes it from a fixed list of fields, which *dukovo-privacy*(7)
+names in full; nothing is typed into it, and it holds no name, address,
+serial number or ID of the machine or of a person. Only an administrator
+drafts, sends and deletes one, and *profiles = false* in *report.toml*(5)
+refuses them all (RPT-107).
+
+*hardware share* drafts a profile and shows it in the pager (_$PAGER_, or
+*less*(1)): the parts by number, with the devices that are plugged in
+apart, as they may say something about their owner; what was left out by
+itself, because it held a serial number or a name of this machine, is a
+device for personal health, or is past what a profile holds; what is
+never sent; and then the exact text. A part the machine has several of is
+listed once, with the count, which is not sent. Then one key:
+
+|[ *Key*
+:< *Does*
+|  *S*
+:  sends the text that was shown
+|  *L*
+:  leaves a part out, or puts it back, by number
+|  *P*
+:  marks a device as having problems, or takes the mark away
+|  *W*
+:  writes the text to a file (_profile.json_) and ends
+|  *Q*
+:  quits
+
+After *L* and *P* the text is shown again, and *S* sends what was shown
+last. Nothing is sent before *S*.
+
+```
+Sent profile 4f3a9c0e. It counts on dukovo.org/hardware from 2026-12-02; "hardware share delete 4f3a9c0e" removes it.
+```
+
+When the server cannot be reached, the profile waits, *reportd*(8) tries
+again for 30 days, and the command says why it waits. A server that takes
+no profiles is RPT-106.
+
+*hardware share list* shows the profiles sent, each with the start of its
+ID, when it was sent, how many devices it lists and the first day whose
+totals count it, and those that still wait, with why. *hardware share
+text* _id_ prints the exact text of one, and *hardware share delete* _id_
+has the server delete it, without asking first: it leaves the totals with
+the next count. _id_ is 8 or more digits of the profile's ID.
+
+*draft*, *change* and *send* are for the web console and scripts, and
+print one line of JSON. *draft* and *change* print the draft: _draft_,
+its ID, and _sha256_, the hash of its text, which *change* and *send*
+name; _server_; _text_, the exact bytes; _parts_, each with its
+_number_, _group_ (*device*, *plugged-in*, *disk* or *monitor*), _name_,
+_class_, _count_, _id_, _driver_, _state_, _error_, _included_ and
+_problems_; and _matched_, _health_ and _past_limits_, what was left out
+by itself. *change* takes the whole choice each time: a part it does not
+name is in the profile and unmarked. *send* prints _id_, _counted_from_
+and _waiting_, why it waits, or _null_. *list --json* prints _enabled_,
+_server_, _version_, _offer_, _sent_ and _waiting_.
+
+*hardware devices* ends with a line that names *hardware share* when a
+device has no driver, unless *report.toml*(5) refuses profiles.
+
 # THE MEMORY TEST AT THE START
 
 *hardware memtest --next-start* writes the file _/system/state/hardware/memtest-asked.json_
@@ -1464,6 +1564,10 @@ for *hardware inputs --record* a caller who is not an administrator.
 the command line, for a person who is not an administrator, and for a
 file it cannot read or write.
 
+*hardware share* gives 0 when it did what was asked, or when you quit
+without sending; 3 for a mistake in the command line, for what reportd
+refuses, and when reportd does not answer.
+
 *hardware memtest*: 0 when it did what was asked, or when there was
 nothing to take back; 1 when it was refused, because the person is not an
 administrator or the next start is taken (*HW-105*); 3 for a mistake in
@@ -1548,6 +1652,13 @@ _/system/state/hardware/input-N-DATE-TIME.events_
 _/kernel/devices/system/edac_, _/kernel/class/hwmon_,
 _/kernel/class/power_supply_, _/kernel/class/net_, _/kernel/block_
 	What the checks and *hardware power* read (*radix-sysfs*(5)).
+
+_/system/live/reports/socket_
+	Where *hardware share* asks *reportd*(8).
+
+_/system/settings/report.toml_
+	The reports server, and whether profiles are sent
+	(*report.toml*(5)).
 
 _/devices/kmsg_
 	The kernel's log, which the check reads for machine checks and
@@ -1657,6 +1768,25 @@ elevate hardware server set rate 0.25 EUR
 elevate hardware server set rate --none
 ```
 
+Read what would be shared, and send it or not:
+
+```
+hardware share
+```
+
+The same with the third part left out, written to a file and not sent:
+
+```
+hardware share --leave-out 3 --save profile.json
+```
+
+See what was sent, and take one back:
+
+```
+hardware share list
+hardware share delete 4f3a9c0e
+```
+
 The memory tested at the next start, and the restart that takes it:
 
 ```
@@ -1672,4 +1802,5 @@ hardware memtest --status
 *radix-block*(2), *radix-display*(2), *radix-input*(2), *radix-sysfs*(5), *log*(1), *metrics*(1),
 *metricsd*(8),
 *changes*(1), *alertd*(8), *shutdown*(8), *screen-check*(8), *desktop*(1), *systools*(1), *bmc*(8),
-*radix-ipmi*(4), *server.toml*(5), *storage*(8)
+*radix-ipmi*(4), *server.toml*(5), *storage*(8), *reportd*(8),
+*report.toml*(5), *dukovo-privacy*(7)
