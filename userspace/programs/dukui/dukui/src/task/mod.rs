@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_core::Stream;
 
-pub(crate) use shared::{Event, Inbox, TaskShared, current_inbox, current_work};
+pub(crate) use shared::{Event, Inbox, TaskId, TaskShared, current_inbox, current_work};
 
 use crate::chain::Chain;
 use crate::command::AnyCommand;
@@ -293,6 +293,8 @@ pub(crate) type Begin = Box<dyn FnOnce(Progress) -> Work>;
 pub(crate) enum Make {
     Once(MakeOnce),
     Each(MakeEach),
+    /// The one command was made.
+    Made,
 }
 
 /// Makes the owner's command from a task's output, or none when the task's

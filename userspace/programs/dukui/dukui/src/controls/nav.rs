@@ -39,7 +39,7 @@ use dukui_tokens::Token;
 use super::look::{LookState, Shown, Touch, from_start, same_act};
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
-use crate::element::{Act, Element, ElementKind, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::log;
 use crate::render::Painter;
 use crate::text::Text;
@@ -160,6 +160,9 @@ where
         }
     }
     let expansion = Rc::new(Expansion::default());
+    // Rows are keyed, so the keyboard stays with its row when rows appear
+    // or go above it. Rows of one name are told apart by their order.
+    let mut namesakes: HashMap<String, usize> = HashMap::new();
     let rows: Vec<Element<C>> = metas
         .iter()
         .map(|meta| {
@@ -169,7 +172,10 @@ where
                 gate: gate.clone(),
                 expansion: Rc::clone(&expansion),
             };
+            let namesake = namesakes.entry(meta.key.clone()).or_default();
+            *namesake += 1;
             Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+                .key((meta.key.clone(), *namesake))
         })
         .collect();
     let pane = PaneKind { tree, gate, metas: Rc::new(metas), expansion };
@@ -621,6 +627,7 @@ impl AnyWidget for RowWidget {
         let Some(kind) = element.downcast_ref::<RowKind>() else { return };
         let (words, selected, available) =
             (self.words.clone(), self.kind.meta.selected, self.shown.available);
+        let (tree, position) = (self.kind.tree, self.kind.meta.position);
         let acted = match (&kind.meta.act, &self.kind.meta.act) {
             (Some(new), Some(old)) => !same_act(new, old),
             (None, None) => false,
@@ -628,13 +635,13 @@ impl AnyWidget for RowWidget {
         };
         self.kind = kind.clone();
         self.read(cx.env);
-        if words != self.words || kind.tree != self.kind.tree {
+        if words != self.words || tree != self.kind.tree {
             cx.relayout();
             cx.accessibility_changed();
         } else if selected != self.kind.meta.selected || available != self.shown.available {
             cx.repaint();
             cx.accessibility_changed();
-        } else if acted {
+        } else if acted || position != self.kind.meta.position {
             cx.accessibility_changed();
         }
     }

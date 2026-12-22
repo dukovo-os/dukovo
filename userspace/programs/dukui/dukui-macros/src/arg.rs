@@ -202,13 +202,13 @@ fn union_error(name: &syn::Ident, span: Span, noun: Noun) -> syn::Error {
 
 /// Checks that each variant of the enum is plain and has its Fluent
 /// message, and returns the tokens that make the compiler watch the
-/// files the messages are in, with each variant's message ID in the
-/// order of the variants.
+/// files the messages are in, with each variant's message in the order
+/// of the variants: its ID, and its English entry.
 fn require_choices(
     context: &Context,
     name: &syn::Ident,
     data: &syn::DataEnum,
-) -> syn::Result<(TokenStream, Vec<String>)> {
+) -> syn::Result<(TokenStream, Vec<(String, String)>)> {
     if data.variants.is_empty() {
         return Err(syn::Error::new_spanned(
             name,
@@ -233,7 +233,7 @@ fn require_choices(
     let messages =
         context.messages.as_ref().map_err(|reason| syn::Error::new(name.span(), reason))?;
     let enum_id = kebab(&name.to_string());
-    let mut ids = Vec::new();
+    let mut found = Vec::new();
     for variant in &data.variants {
         let variant_id = kebab(&variant.ident.to_string());
         let id = match &context.library {
@@ -241,16 +241,24 @@ fn require_choices(
             None => format!("{enum_id}-{variant_id}"),
         };
         refuse_kept_message_id(&id, variant.ident.span())?;
-        messages.require(&id, &in_words(&variant_id), variant.ident.span())?;
-        ids.push(id);
+        let message = messages.require(&id, &in_words(&variant_id), variant.ident.span())?;
+        let source = message.source.clone();
+        found.push((id, source));
     }
-    Ok((messages.tracking(), ids))
+    Ok((messages.tracking(), found))
 }
 
 /// The `Choices` impl of an enum of plain variants: the variants in the
-/// order they are declared, each read through its message `ids`.
-fn choices_impl(name: &syn::Ident, data: &syn::DataEnum, ids: &[String]) -> TokenStream {
+/// order they are declared, each read through its one of `messages`, which
+/// carries its English entry for a person whose languages the app has no
+/// translation for.
+fn choices_impl(
+    name: &syn::Ident,
+    data: &syn::DataEnum,
+    messages: &[(String, String)],
+) -> TokenStream {
     let variants: Vec<_> = data.variants.iter().map(|variant| &variant.ident).collect();
+    let (ids, sources): (Vec<_>, Vec<_>) = messages.iter().map(|(id, source)| (id, source)).unzip();
     quote! {
         impl ::dukui::Choices for #name {
             fn all() -> &'static [#name] {
@@ -259,7 +267,7 @@ fn choices_impl(name: &syn::Ident, data: &syn::DataEnum, ids: &[String]) -> Toke
 
             fn label(&self) -> ::dukui::Text {
                 match self {
-                    #(#name::#variants => ::dukui::Text::message(#ids),)*
+                    #(#name::#variants => ::dukui::Text::message_in(#ids, #sources),)*
                 }
             }
         }
@@ -454,6 +462,9 @@ mod tests {
         assert!(tokens.contains("Shape::Variants"));
         assert!(tokens.contains(r#"name:"title".to_owned()"#));
         assert!(tokens.contains(r#"name:"date-changed".to_owned()"#));
+        assert!(tokens.contains(
+            r#"NoteOrder::Title=>::dukui::Text::message_in("note-order-title","note-order-title=Title\n")"#
+        ));
     }
 
     #[test]

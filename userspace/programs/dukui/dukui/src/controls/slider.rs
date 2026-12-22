@@ -237,9 +237,13 @@ where
 }
 
 /// A value of the type other than `value`, for the check of `make`; none
-/// where a float is too large to tell its neighbors apart.
+/// where a float is too large to tell its neighbors apart, or is NaN,
+/// which makes no command equal to another.
 fn different<V: SliderValue>(value: V) -> Option<V> {
     let position = value.position();
+    if position.is_nan() {
+        return None;
+    }
     [position + 1.0, position - 1.0]
         .into_iter()
         .map(V::at_position)
@@ -310,8 +314,15 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue> IntoElement<C> for 
     fn into_element(self) -> Element<C> {
         let route = C::route();
         let scale = self.spanned();
-        let value = self.value.position();
-        let command = self.command;
+        let mut value = self.value.position();
+        let mut command = self.command;
+        // A NaN is the range's start, as for a meter. The command takes it
+        // too: one holding NaN is the same as no other, itself included,
+        // so its state could not be found.
+        if value.is_nan() {
+            value = scale.low;
+            command = command.with_value(V::at_position(value));
+        }
         let shown = Act::new(Rc::new(command.clone()), route);
         let send = move |position: f64| {
             let command = command.clone().with_value(V::at_position(position));
@@ -454,7 +465,8 @@ impl SliderWidget {
     /// hold, unless the slider is there already. Returns the place it sent.
     fn go_to(&self, cx: &mut EventCx<'_>, wanted: f64) -> Option<f64> {
         let place = (self.kind.normalize)(self.kind.scale.settle(wanted));
-        if place == self.kind.value {
+        // A drag may outlast the command's being able to run.
+        if !self.shown.available || place == self.kind.value {
             return None;
         }
         cx.send_edit((self.kind.send)(place));
@@ -545,9 +557,7 @@ impl SliderWidget {
             Action::SetValue(wanted) => *wanted,
             _ => return Handled::No,
         };
-        if self.shown.available {
-            self.go_to(cx, wanted);
-        }
+        self.go_to(cx, wanted);
         Handled::Yes
     }
 }

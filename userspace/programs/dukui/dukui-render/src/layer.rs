@@ -159,7 +159,8 @@ pub enum Change {
     /// A property's new target, which `motion` reaches from the value it
     /// has at the first frame that draws it, moving as fast as it then
     /// moves, or at `velocity` a second where that is given, as when a
-    /// finger lifts.
+    /// finger lifts. A coast given no velocity takes the one that stops it
+    /// at the target.
     Animate {
         /// The layer.
         layer: LayerId,
@@ -180,6 +181,16 @@ pub enum Change {
         property: Property,
         /// Its value.
         value: f64,
+    },
+    /// A property moved at once with the motion it is in, which goes on as
+    /// far and as fast, as when a scroll's content grows above its view.
+    Shift {
+        /// The layer.
+        layer: LayerId,
+        /// The property.
+        property: Property,
+        /// How far it moves.
+        by: f64,
     },
     /// The order layers are drawn in, bottom first; a layer not in it is
     /// not drawn until a later order names it. A layer made after the
@@ -275,7 +286,7 @@ impl Layer {
     }
 
     /// Sends `property` to `target` by `motion`, from its value at `time`,
-    /// moving as fast as it moves there or at `velocity`.
+    /// at `velocity`, else as [`Moving::retarget`] does.
     pub(crate) fn animate(
         &mut self,
         property: Property,
@@ -298,6 +309,13 @@ impl Layer {
         let moving = &mut self.moving[property as usize];
         *moving = Moving::still(value, moving.settle());
         self.values[property as usize] = value;
+    }
+
+    /// Moves `property` and its motion `by` at once.
+    pub(crate) fn shift(&mut self, property: Property, by: f64) {
+        let moving = &mut self.moving[property as usize];
+        *moving = moving.shifted(by);
+        self.values[property as usize] += by;
     }
 
     /// Samples every property at `time`, starting the motions no frame has

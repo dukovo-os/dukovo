@@ -185,16 +185,6 @@ impl<P: Platform> AppHost<P> {
     pub(crate) fn is_connected(&self) -> bool {
         self.away.is_none()
     }
-
-    /// Moves the waits of an app with no window server on by `time`, as a
-    /// test's clock moves.
-    #[cfg(feature = "testing")]
-    pub(crate) fn elapse_away(&mut self, time: Duration) {
-        let Some(away) = &mut self.away else { return };
-        for at in std::iter::once(&mut away.since).chain(&mut away.next) {
-            *at = at.saturating_sub(nanos(time));
-        }
-    }
 }
 
 impl WindowHost {

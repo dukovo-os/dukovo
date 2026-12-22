@@ -77,6 +77,9 @@ pub(crate) enum Gesture {
     Extend(usize),
     /// Every item, as Ctrl+A does.
     All,
+    /// The selected items after `folder` and before `end`, which a tree's
+    /// collapse hides, give way to the folder.
+    Collapse { folder: usize, end: usize },
 }
 
 /// How a list's sections fold.
@@ -130,6 +133,13 @@ pub(crate) trait ListSource {
         self.position(snapshot, key)
     }
 
+    /// The index of the item whose key is `key`, which the snapshot this
+    /// one was compared with did not hold: looked for among what arrived,
+    /// where the source can.
+    fn position_if_arrived(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
+        self.position(snapshot, key)
+    }
+
     /// The key of section `section`.
     fn section_key(&self, snapshot: &Snapshot, section: usize) -> Option<ElementKey>;
 
@@ -139,8 +149,36 @@ pub(crate) trait ListSource {
     /// Whether item `index` is selected.
     fn selected(&self, snapshot: &Snapshot, index: usize) -> bool;
 
+    /// Whether the item `item` is selected, which is its row where a row
+    /// holds one item.
+    fn item_selected(&self, snapshot: &Snapshot, item: usize) -> bool {
+        self.selected(snapshot, item)
+    }
+
     /// The selected items, in the list's order.
     fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize>;
+
+    /// What keeps the item `item` across snapshots, which is its row's key
+    /// where a row holds one item.
+    fn item_key(&self, snapshot: &Snapshot, item: usize) -> ElementKey {
+        self.key(snapshot, item)
+    }
+
+    /// Where the item [`item_key`](Self::item_key) gave `key` for is.
+    fn item_position(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
+        self.position(snapshot, key)
+    }
+
+    /// The item Shift extends the selection from, if the items hold it.
+    fn anchor(&self, _snapshot: &Snapshot) -> Option<usize> {
+        None
+    }
+
+    /// The key of the item the selection starts from: its anchor, or else
+    /// its first.
+    fn selection_start(&self) -> Option<ElementKey> {
+        None
+    }
 
     /// The command that changes the selection as `gesture` asks, if any
     /// would change it.
@@ -215,6 +253,17 @@ pub(crate) trait ListSource {
     /// `cell` gives its last item.
     fn item_of(&self, _snapshot: &Snapshot, row: usize, _cell: usize) -> usize {
         row
+    }
+
+    /// The row that holds the item `item`.
+    fn row_of(&self, _snapshot: &Snapshot, item: usize) -> Option<usize> {
+        Some(item)
+    }
+
+    /// How many items the list has, which is a row each unless the source
+    /// is a grid's.
+    fn items(&self, snapshot: &Snapshot) -> usize {
+        snapshot.len
     }
 
     /// What a tree adds to a list: its items' levels and what expands
@@ -637,6 +686,7 @@ where
                 }
                 Gesture::Toggle(index) => one(index),
                 Gesture::All => None,
+                Gesture::Collapse { folder, .. } => one(folder),
             };
         }
         match gesture {
@@ -663,6 +713,24 @@ where
                 Some((self.keys_at(held, range), key(from)))
             }
             Gesture::All => Some((self.all_keys(held), selection.anchor().cloned())),
+            Gesture::Collapse { folder, end } => {
+                let positions = self.positions(held);
+                let hidden = |at: usize| at > folder && at < end;
+                let mut indices: Vec<usize> = selection
+                    .keys()
+                    .iter()
+                    .filter_map(|key| positions.get(key).copied())
+                    .filter(|at| !hidden(*at) && *at != folder)
+                    .collect();
+                indices.push(folder);
+                indices.sort_unstable();
+                let anchor = selection
+                    .anchor()
+                    .filter(|key| !positions.get(*key).is_some_and(|at| hidden(*at)))
+                    .cloned()
+                    .or_else(|| key(folder));
+                Some((self.keys_at(held, indices.into_iter()), anchor))
+            }
         }
     }
 }
@@ -777,6 +845,19 @@ where
         self.positions(held).get(key.downcast::<K>()?).copied()
     }
 
+    fn position_if_arrived(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
+        let held = Self::held(snapshot)?;
+        let Some(since) = &held.since else {
+            return snapshot.changed.then(|| self.position(snapshot, key)).flatten();
+        };
+        let wanted = key.downcast::<K>()?;
+        since
+            .added
+            .iter()
+            .flat_map(Range::clone)
+            .find(|at| held.items.get(*at).is_some_and(|item| (self.key_of)(item) == *wanted))
+    }
+
     fn position_since(&self, snapshot: &Snapshot, key: &ElementKey, was: usize) -> Option<usize> {
         let held = Self::held(snapshot)?;
         let wanted = key.downcast::<K>()?;
@@ -831,6 +912,17 @@ where
             selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();
         indices.sort_unstable();
         indices
+    }
+
+    fn anchor(&self, snapshot: &Snapshot) -> Option<usize> {
+        let (selection, _) = self.selection.as_ref()?;
+        let held = Self::held(snapshot)?;
+        self.positions(held).get(selection.anchor()?).copied()
+    }
+
+    fn selection_start(&self) -> Option<ElementKey> {
+        let (selection, _) = self.selection.as_ref()?;
+        selection.anchor().or_else(|| selection.first()).cloned().map(ElementKey::new)
     }
 
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {

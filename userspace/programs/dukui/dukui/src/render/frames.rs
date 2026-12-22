@@ -7,11 +7,13 @@
 //! (section 45.7, PRs 2f and 4b). Other tests hand the frames a real
 //! window built to the [`Rig`] here, to see what the screen shows.
 
+use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dukui_platform::{
-    Event, FrameTiming, Headless, Platform, Presenter, Size, WindowId, WindowOptions, WindowState,
+    Canvas, Commit, Event, FrameTiming, Headless, Held, Interest, Platform, PlatformError,
+    Presenter, Size, WindowId, WindowOptions, WindowState,
 };
 use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size as Area};
@@ -556,6 +558,147 @@ fn a_frame_the_window_cannot_take_fails_once_and_is_not_due_again() {
     rig.step(REFRESH);
 }
 
+/// What goes wrong in a presenter that is otherwise the one it holds.
+enum Fault {
+    /// The next commit fails.
+    Commit,
+    /// The next canvas cannot be had.
+    Canvas,
+    /// The next canvas panics.
+    Panic,
+    None,
+}
+
+/// A presenter where one thing goes wrong once.
+struct Faulty {
+    presenter: Box<dyn Presenter>,
+    fault: Fault,
+}
+
+impl Presenter for Faulty {
+    fn prepare(&mut self) -> Result<Interest, PlatformError> {
+        self.presenter.prepare()
+    }
+
+    fn fd(&self) -> Option<BorrowedFd<'_>> {
+        self.presenter.fd()
+    }
+
+    fn ready(&mut self, readable: bool, writable: bool) -> Result<(), PlatformError> {
+        self.presenter.ready(readable, writable)
+    }
+
+    fn events(&mut self) -> Vec<Event> {
+        self.presenter.events()
+    }
+
+    fn canvas(
+        &mut self,
+        window: WindowId,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<Canvas<'_>>, PlatformError> {
+        match self.fault {
+            Fault::Canvas => {
+                self.fault = Fault::None;
+                return Err(PlatformError::Io(std::io::ErrorKind::OutOfMemory.into()));
+            }
+            Fault::Panic => panic!("the canvas panics, as the test asks"),
+            Fault::Commit | Fault::None => {}
+        }
+        self.presenter.canvas(window, width, height)
+    }
+
+    fn commit(&mut self, window: WindowId, commit: &Commit<'_>) -> Result<(), PlatformError> {
+        if matches!(self.fault, Fault::Commit) {
+            self.fault = Fault::None;
+            return Err(PlatformError::Io(std::io::ErrorKind::StorageFull.into()));
+        }
+        self.presenter.commit(window, commit)
+    }
+
+    fn commit_color(
+        &mut self,
+        window: WindowId,
+        argb: u32,
+        size: (u32, u32),
+        commit: &Commit<'_>,
+    ) -> Result<bool, PlatformError> {
+        self.presenter.commit_color(window, argb, size, commit)
+    }
+
+    fn configured(&mut self, window: WindowId, serial: u32) -> Result<(), PlatformError> {
+        self.presenter.configured(window, serial)
+    }
+
+    fn spare(&mut self, window: WindowId) -> Result<Option<Canvas<'_>>, PlatformError> {
+        self.presenter.spare(window)
+    }
+
+    fn caught_up(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.presenter.caught_up(window)
+    }
+
+    fn free_spare(&mut self, window: WindowId) {
+        self.presenter.free_spare(window);
+    }
+
+    fn trim(&mut self, window: WindowId) {
+        self.presenter.trim(window);
+    }
+
+    fn reserve(&mut self, window: WindowId, screen: Option<(u32, u32)>) {
+        self.presenter.reserve(window, screen);
+    }
+
+    fn held(&self, window: WindowId) -> Held {
+        self.presenter.held(window)
+    }
+
+    fn forget(&mut self, window: WindowId) {
+        self.presenter.forget(window);
+    }
+}
+
+#[test]
+fn what_a_frame_that_failed_changed_shows_with_the_next_frame() {
+    for fault in [Fault::Commit, Fault::Canvas] {
+        let mut rig = Rig::new();
+        rig.window.frame(based((320, 200)));
+        rig.step(0);
+        let mut frame = Frame::new((320, 200), 1.0, (0, 0));
+        frame.configure = Some(7);
+        card_at(&mut frame, CARD, Color::rgb8(255, 0, 0), 50.0);
+        rig.window.frame(frame);
+        let mut faulty = Faulty { presenter: rig.presenter, fault };
+        let failed = rig.window.work(REFRESH, &mut faulty, &rig.renderer, &|_| {});
+        assert!(failed.is_err());
+        assert_eq!(rig.window.due(REFRESH), None, "nothing is due until the next frame");
+        rig.presenter = faulty.presenter;
+        rig.step(2 * REFRESH);
+        assert_eq!(rig.shown_at(60, 10), 0xff80_8080, "the card has not shown");
+        // The next frame changes nothing the failed one did not.
+        rig.window.frame(Frame::new((320, 200), 1.0, (0, 0)));
+        rig.step(3 * REFRESH);
+        assert_eq!(rig.shown_at(60, 10), 0xffff_0000);
+        assert_eq!(rig.screen.acknowledged(rig.id), [7]);
+    }
+}
+
+#[test]
+fn a_render_thread_that_panics_says_that_it_ended() {
+    let mut screen = Headless::with_scale(1.0);
+    let id = screen.open(&WindowOptions::default()).unwrap();
+    let faulty = Faulty { presenter: screen.presenter().unwrap(), fault: Fault::Panic };
+    let (sender, reports) = std::sync::mpsc::channel();
+    let tell = move |report| drop(sender.send(report));
+    let render = RenderThread::start(Box::new(faulty), Box::new(tell)).unwrap();
+    render.note(Note::State(id, WindowState { active: true, ..WindowState::default() }, None));
+    render.put(id, based((320, 200)));
+    let report = reports.recv_timeout(Duration::from_secs(10)).expect("the thread says so");
+    assert!(matches!(report, Report::Failed(None, _)), "{report:?}");
+}
+
 /// A list's rows striped every 20 rows, so a scroll shows as stripes that
 /// move: dark from row 0 to 20, light from 20 to 40, and so on.
 fn striped(size: (u16, u32)) -> Arc<Scene> {
@@ -597,6 +740,7 @@ fn a_list_s_pinned_header_and_thumb_follow_its_coast_while_the_ui_thread_sends_n
         follows: Follows::Thumb(Track { start: 0.0, length: 200.0 }),
     };
     let list = |scroll: Scrolled| ScrollLayer {
+        going: None,
         serial: 1,
         at: (0.0, 0.0),
         size: (300, 200),

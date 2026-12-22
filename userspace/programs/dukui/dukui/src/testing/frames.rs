@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! DukUI's render thread for a window a test opened itself, before an
-//! app's own window has one (PR 2e): `dukui-test frames` and the boot
-//! test `dukui-frames` draw through it, and read its frame timeline.
+//! DukUI's render thread for a window a test opened itself, beside the
+//! one an app's own window has: `dukui-test frames` and the boot test
+//! `dukui-frames` draw through it, and read its frame timeline.
 //!
 //! The test's thread is the UI thread: it hands each frame over with
 //! [`Frames::frame`], passes on what the platform told it of a window's

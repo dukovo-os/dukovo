@@ -75,12 +75,38 @@ lived for years, so each one is written in safe Rust or sandboxed.
   only up to 64 KiB, and neither is read past the end of the file. An SVG
   has no pixels of its own, so past the pixel cap it is drawn smaller
   rather than refused; one whose entities would expand to more than
-  1 MiB is refused as `TooLarge`, and one nested more than 128 deep as
-  `Damaged`. A picture past a limit fails with `TooLarge` and shows its
-  placeholder. These limits are `Limits`' constants, and the
-  fuzz target `dukui-image` runs every decoder, the Exif reader, the
-  profile reader and the conversion on arbitrary bytes under them, with
-  any one allocation of more than 512 MiB failing the run.
+  1 MiB is refused, and one nested more than 128 deep. A picture past a
+  limit fails with `TooLarge` and shows its placeholder. These limits are
+  `Limits`' constants, and the fuzz target `dukui-image` runs every
+  decoder, the Exif reader, the profile reader and the conversion on
+  arbitrary bytes under them, with any one allocation of more than 512 MiB
+  failing the run.
+- **An SVG is refused by what it would cost, before it is drawn.** An SVG of
+  a few kilobytes can ask for any amount of work: its elements are used
+  again through `use`, masks, clip paths, patterns and markers, each filter,
+  group and mask is drawn in layers of its own, and a few long lines may
+  cross a million times. So it is held to bounds in three steps. First its
+  markup is gone over (`svg::markup`): a file of more than 16 MiB, an
+  element with more than 128 attributes, more than 64 namespaces, more than
+  256 entities or tags nested more than 256 deep is refused, as the XML
+  reader takes time and memory by the square of those. What is left it
+  parses in about a second. As the file is then read, each element counts
+  every time it is used, with the bytes, gradient stops, dashes and CSS
+  rules read again for it, and a file of more than a million is refused, or
+  one that this takes more than ten seconds for (`usvg` and `simplecss` are
+  patched for it, ADR 0182). Last, `svg::cost` walks what was read as
+  `resvg` would draw it, at the size it is drawn at, and adds up the pixels
+  held at once and the work, which counts each kind of step as it was
+  measured, and the edges of each path with the places where they may cross.
+  More than 128 megapixels held is refused, and more work than about five
+  seconds of one core for a small picture and up to twenty for the largest.
+  The work is counted and not timed, so that a picture draws or not alike on
+  every computer, and since `resvg` cannot be stopped part way. An estimate
+  this simple may be wrong by a few times, mostly by counting too much; a
+  hostile picture that it counts too little for takes a minute or so of one
+  of the pool's workers. Where `usvg` or `resvg` panics, as they do for some
+  filters of extreme sizes, the picture is damaged; `tiny-skia` is patched
+  where it panicked in a way that ended the app.
 - **One cache, bounded, per app.** Decoded pictures are kept by source and
   decoded size, 64 MB by default (`App::image_cache(bytes)` sets another).
   Each picture handed to a widget comes with a lease that marks it on
@@ -137,7 +163,8 @@ lived for years, so each one is written in safe Rust or sandboxed.
   scroll never waits on a decode.
 - A hostile file costs at most what the limits allow: every size the file
   gives, a frame's, a profile's, its metadata's and an SVG's entities and
-  nesting among them, is checked before the allocation it sizes.
+  nesting among them, is checked before the allocation it sizes, and an
+  SVG's elements, layers and steps before it is drawn.
 - A JPEG, PNG or WebP is decoded whole before it is scaled, so its peak
   memory is its own decoded size, within the 64 megapixel limit, until a
   JPEG decoder with scaled decoding is used and PNG and WebP rows are

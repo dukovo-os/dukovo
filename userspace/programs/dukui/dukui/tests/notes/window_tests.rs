@@ -204,8 +204,8 @@ fn a_title_a_client_changes_moves_its_row_to_the_top_and_each_save_adds_no_undo_
 
 #[test]
 fn a_run_of_edits_to_one_note_is_one_undo_step() {
-    // The title's field comes with PR 3b; the pin is a control that edits a
-    // note's value too, so its run of clicks merges as a run of keys will.
+    // The pin edits a value of the note, as a title's field would, so its
+    // run of clicks merges as a run of typed letters does.
     let mut app = app();
     app.click(Role::ListItem, "Plans");
     for _ in 0..3 {
@@ -325,4 +325,13 @@ fn a_new_note_ends_a_search_that_would_hide_it() {
     app.settle();
     assert!(app.find(Role::ListItem, "Untitled").is_selected());
     assert_eq!(listed(&mut app).len(), 4);
+}
+
+#[test]
+fn a_person_who_reads_german_reads_in_german_what_is_translated() {
+    let mut app = app_over(vec![note(1, "Milch", "Zwei Liter", true, "2026-12-01T10:00:00Z")]);
+    app.set_languages(&["de"], "de");
+    app.expect(Role::Label, "Wählen Sie eine Notiz oder legen Sie eine neue an");
+    assert_eq!(app.find(Role::ListItem, "Milch").description(), "Angeheftet. Zwei Liter");
+    app.expect(Role::List, "Notes");
 }

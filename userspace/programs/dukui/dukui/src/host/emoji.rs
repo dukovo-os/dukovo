@@ -32,6 +32,7 @@ use crate::keymap;
 use crate::layout::{Point, Rect, Size};
 use crate::popover::with_gap;
 use crate::widget::{Edge, Event, SurfaceKind};
+use crate::window_tree::NodeRef;
 use crate::window_tree::env::Direction;
 
 use super::palette::OVERLAY;
@@ -60,9 +61,9 @@ struct Open {
     anchor: Rect,
     /// What a pick does.
     purpose: Purpose,
-    /// The serial of the widget that had the focus, which stays its own
-    /// when the view changes while the picker is open.
-    restore: Option<u64>,
+    /// The widget that had the focus, which has it again once the picker
+    /// closes, wherever a view that has come since has moved it.
+    restore: Option<NodeRef>,
     /// The root's child of the surface the focus was in, which the picker
     /// opens over: a dialog's field's picker is placed against the dialog.
     within: Option<usize>,
@@ -174,7 +175,7 @@ impl WindowHost {
     pub(super) fn emoji_restores_focus(&mut self, path: &[usize]) -> bool {
         match &mut self.emoji.open {
             Some(open) => {
-                open.restore = self.tree.serial_at(path);
+                open.restore = self.tree.node_ref(path);
                 true
             }
             None => false,
@@ -223,7 +224,7 @@ impl WindowHost {
             .focused_caret()
             .or_else(|| self.tree.focused_place())
             .unwrap_or_else(|| self.middle());
-        let restore = self.tree.focused_serial();
+        let restore = self.tree.focused_ref();
         let within = self.surface_of(self.tree.focus());
         let remembered = app.runtime.remembered_emoji();
         let picker = Picker::new(remembered.recent().to_vec(), remembered.tone());
@@ -359,18 +360,8 @@ impl WindowHost {
         text: Option<String>,
     ) -> bool {
         let Some(open) = self.emoji.open.take() else { return true };
-        self.reshow(app);
-        self.lay_out(app);
-        let opener = open.restore.and_then(|serial| self.tree.path_of_serial(serial));
-        let restored = opener.is_some();
-        match opener {
-            Some(path) => {
-                self.tree.set_focus(Some(path));
-            }
-            None => {
-                self.tree.focus_first();
-            }
-        }
+        self.overlay_closed(app, open.restore.as_ref());
+        let restored = open.restore.is_some_and(|opener| self.tree.focused_ref() == Some(opener));
         if let Some(text) = &text
             && !self.hints.private
         {

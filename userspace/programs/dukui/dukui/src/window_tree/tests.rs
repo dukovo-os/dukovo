@@ -18,13 +18,13 @@ use super::access::Numbers;
 use super::env::Env;
 use crate::access::{Action, Role};
 use crate::command::Route;
-use crate::element::{Act, Element, IntoElement};
+use crate::element::{Act, Element, IntoElement, Kind};
 use crate::layout::{
     Children, Constraints, Layout, Length, Point, Rect, Size, Vector, layout, scroll,
 };
 use crate::style::{Border, ControlSize, Elevation, Outline, Scheme};
 use crate::widget::probe::{Tracer, probe, reading};
-use crate::widget::{Event, KeyEvent, KeySet, PointerPhase, pointer, wheel};
+use crate::widget::{Event, Focus, KeyEvent, KeySet, PointerPhase, pointer, wheel};
 use crate::{Attributes, Commands, Text, col, row};
 
 type E = Element<()>;
@@ -677,4 +677,23 @@ fn a_drag_over_a_flat_window_paints_all_of_its_scene_again() {
     drop(window.paint());
     assert_eq!(window.take_damage().window(), None);
     assert!(window.take_element_layers().is_empty());
+}
+
+#[test]
+fn the_items_of_groups_that_have_gone_are_forgotten() {
+    let of = |focus: Focus| Tracer { focus, ..Tracer::new(20.0, 20.0) };
+    let bar = |key: u64| {
+        let items = vec![of(Focus::Stop).element(), of(Focus::Stop).element()];
+        let group = Element::new(Kind::Widget(Rc::new(of(Focus::Group))), items, false);
+        col![Element::<()>::key(group, key)]
+    };
+    let mut window = WindowTree::new(Env::for_tests());
+    for key in 0..500 {
+        window.show(&bar(key).node);
+        window.layout(Size::new(200.0, 100.0));
+        window.refocus();
+        window.focus_first();
+        assert!(window.focus().is_some());
+        assert!(window.focus.remembered.len() <= super::focus::REMEMBERED + 1);
+    }
 }

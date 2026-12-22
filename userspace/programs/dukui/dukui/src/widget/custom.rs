@@ -60,8 +60,8 @@ use crate::render::Painter;
 /// use dukui::render::Painter;
 /// use dukui::style::Token;
 /// use dukui::widget::{
-///     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerPhase,
-///     UpdateCx, Widget, value_command,
+///     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerButton,
+///     PointerPhase, UpdateCx, Widget, value_command,
 /// };
 /// use dukui::{Element, IntoElement, SetsValue, Uses};
 ///
@@ -132,7 +132,10 @@ use crate::render::Painter;
 ///         let new = match event {
 ///             Event::Key(key) if key.is_forward(cx.direction()) => self.value.saturating_add(1).min(5),
 ///             Event::Key(key) if key.is_backward(cx.direction()) => self.value.saturating_sub(1),
-///             Event::Pointer(pointer) if pointer.phase() == PointerPhase::Down => {
+///             Event::Pointer(pointer)
+///                 if pointer.phase() == PointerPhase::Down
+///                     && pointer.button() == Some(PointerButton::Primary) =>
+///             {
 ///                 (pointer.position().x / self.star).clamp(0.0, 4.0) as u8 + 1
 ///             }
 ///             Event::Action(Action::Increment) => self.value.saturating_add(1).min(5),

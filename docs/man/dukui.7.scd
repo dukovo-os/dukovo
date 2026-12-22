@@ -39,7 +39,7 @@ A window has one focused element at a time, and keys go to it first.
   first control of the nearest group around it, and the screen reader
   says where it went.
 - A disabled control, and one that is not shown, takes no focus.
-- Touch takes no focus, except into text controls and lists.
+- Touch takes no focus.
 
 ## KEYS AND THE NEAREST COMMAND
 

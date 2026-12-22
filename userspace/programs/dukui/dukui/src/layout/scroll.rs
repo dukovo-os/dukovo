@@ -13,7 +13,7 @@
 //!
 //! The bar is a 10 px track with a thumb drawn as a button is, from the
 //! `button.*` tokens; after a touchpad scrolls it is a slim thumb over the
-//! content. Keys come with PR 3a.
+//! content.
 //!
 //! `.on_scroll` tells the app where the scroll is as it comes to rest and,
 //! while it moves, four times a second; `.anchor(Edge::Bottom)` keeps a
@@ -298,6 +298,7 @@ impl AnyWidget for ScrollWidget {
         } else if at_end && !self.coasting.active() {
             self.offset.y = self.limit.y;
         }
+        self.coasting.held_to(self.limit.y);
         // A stretch past an end, and the spring back from it, hold the
         // offset where they put it.
         let down = if self.coasting.active() {
@@ -465,6 +466,7 @@ impl ScrollWidget {
 
     /// Moves to `edge` along an axis the scroll runs on.
     fn go_to(&mut self, edge: Edge) {
+        let was = self.offset.y;
         match edge {
             Edge::Top => self.offset.y = 0.0,
             Edge::Bottom => self.offset.y = self.limit.y,
@@ -473,6 +475,8 @@ impl ScrollWidget {
         }
         if matches!(edge, Edge::Top | Edge::Bottom) {
             self.coasting.rested();
+            // The fingers on the touchpad go on from there.
+            self.coasting.shifted(self.offset.y - was);
         }
     }
 
@@ -512,6 +516,7 @@ impl ScrollWidget {
             content: Arc::new(content),
             length: rows(self.content.height * scale),
             recorded: rows(top * scale)..rows(bottom * scale),
+            going: self.coasting.going(scale),
             scroll: self.coasting.change(self.shown.y, scale),
             offset: self.shown.y * scale,
             headers: Vec::new(),

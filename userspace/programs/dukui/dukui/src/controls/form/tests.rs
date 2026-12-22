@@ -392,3 +392,12 @@ fn a_form_is_as_wide_as_its_widest_row_and_as_tall_as_its_rows() {
     assert!(form.width() >= 120.0 + 5.0, "a label and a control");
     assert!(form.height() >= 4.0 * 30.0, "four rows of choices are at least this tall");
 }
+
+#[test]
+fn a_control_with_a_context_menu_keeps_its_label_in_a_form() {
+    let mut app = showing(|| {
+        let menu = crate::context_menu![crate::menu::item(Prefs::Admin(true))];
+        form![choice("Name").context_menu(menu)]
+    });
+    app.expect(Role::Label, "Name");
+}

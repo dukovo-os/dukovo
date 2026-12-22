@@ -86,6 +86,10 @@ pub(crate) struct CxCore {
     pub(crate) links: Vec<Url>,
     /// What was asked of the permissions and of Settings.
     pub(crate) permission_calls: Vec<PermissionCall>,
+    /// The kinds of permission asked for, those answered at once included,
+    /// for a test to read.
+    #[cfg(feature = "testing")]
+    pub(crate) permissions_asked: Vec<crate::PermissionKind>,
     /// The notifications posted and withdrawn, in order.
     pub(crate) notices: Vec<NotifyCall>,
     /// The sign-ins asked for.
@@ -135,6 +139,8 @@ impl CxCore {
             shortcuts: Vec::new(),
             links: Vec::new(),
             permission_calls: Vec::new(),
+            #[cfg(feature = "testing")]
+            permissions_asked: Vec::new(),
             notices: Vec::new(),
             sign_ins: Vec::new(),
         }
@@ -234,6 +240,22 @@ impl UiCall {
             | UiCall::PickEmoji(_)
             | UiCall::Bar(_)
             | UiCall::Window(_) => None,
+        }
+    }
+
+    /// Whether `newer`, made while the window was hidden too, leaves this
+    /// call nothing to do once the window shows.
+    pub(crate) fn is_replaced_by(&self, newer: &UiCall) -> bool {
+        match (self, newer) {
+            (UiCall::Focus(_), UiCall::Focus(_))
+            | (UiCall::Announce(_), UiCall::Announce(_))
+            | (UiCall::Bar(_), UiCall::Bar(_)) => true,
+            (UiCall::Reveal { list: of, .. }, UiCall::Reveal { list, .. })
+            | (UiCall::EditRow { list: of, .. }, UiCall::EditRow { list, .. })
+            | (UiCall::ScrollTo { name: of, .. }, UiCall::ScrollTo { name: list, .. }) => {
+                of == list
+            }
+            _ => false,
         }
     }
 }
@@ -759,8 +781,10 @@ impl<T: Component> Cx<T> {
     /// which runs the step Ctrl+Z would. The bar stays for the time the
     /// person's accessibility setting gives, longer while the pointer or
     /// the focus is in it, and goes when the person does something else
-    /// that records a step; a newer offer replaces it. A command that
-    /// recorded no step shows no bar, which a debug build's log says.
+    /// that records a step; a newer offer replaces it. Where a task does
+    /// the work, the bar shows once the task's result records the step. A
+    /// command that recorded no step shows no bar, which a debug build's
+    /// log says.
     ///
     /// The screen reader reads `text` politely, and F6 reaches the bar.
     /// Call it from a command that can be undone, as the better answer to

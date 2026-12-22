@@ -26,7 +26,6 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -48,7 +47,7 @@ use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::i18n::Translations;
 use crate::log;
 use crate::render::Painter;
-use crate::text::Text;
+use crate::text::{Parts, Text};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
     LayoutCx, PaintCx, PointerButton, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
@@ -196,8 +195,8 @@ pub fn command_bar_of<C>(fill: impl FnOnce(&mut Collector<C>)) -> CommandBar<C> 
 impl<C> CommandBar<C> {
     /// Lets the person add, remove and reorder the bar's entries from its
     /// context menu, choosing from the entries given and the `.optional`
-    /// ones, and put the app's layout back. The layout lasts for the app's
-    /// life, under `name`, which no other bar of the app has.
+    /// ones, and put the app's layout back. The layout is kept for the next
+    /// time the app runs, under `name`, which no other bar of the app has.
     #[must_use]
     pub fn customizable(mut self, name: impl AsRef<str>) -> CommandBar<C> {
         self.name = Some(Rc::from(name.as_ref()));
@@ -231,28 +230,25 @@ struct Known {
     keep: bool,
 }
 
-/// The command `act` holds, written as `Debug` writes it.
-struct Written<'a>(&'a dyn AnyCommand);
-
-impl fmt::Debug for Written<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt_command(f)
-    }
-}
-
 /// The keys of `specs`, each different from the others: a command's id,
-/// with its value for a radio item, which is the choice it stands for,
-/// and the place of a separator. A check item's value and a command's
-/// target change from view to view, so they are no part of its key.
+/// with the message or the words of the choice's label for a radio item,
+/// and for a separator the key of the entry before it, which an entry that
+/// comes or goes elsewhere does not move. They are written to disk, so what
+/// changes from view to view or with a translation is no part of them: a
+/// check item's value, a command's target, a label's English and arguments.
 fn keys_of(specs: &[Spec]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::with_capacity(specs.len());
-    for (at, spec) in specs.iter().enumerate() {
+    for spec in specs {
         let mut key = match spec {
-            Spec::Command { act, check: Check::Radio(_), .. } => {
-                format!("{:?}", Written(&*act.command))
+            Spec::Command { act, label, check: Check::Radio(_), .. } => {
+                let label = label.as_ref().map(|label| match label.parts() {
+                    Parts::Message { id, .. } => id,
+                    Parts::Words(words) => words,
+                });
+                format!("{} {}", act.command.id(), label.unwrap_or_default())
             }
             Spec::Command { act, .. } => act.command.id().to_owned(),
-            _ => format!("-{at}"),
+            _ => format!("-{}", keys.last().map_or("", String::as_str)),
         };
         while keys.contains(&key) {
             key.push('+');
@@ -284,7 +280,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
         // The children follow the person's layout, the entries it leaves
         // out after the rest, so Tab, the arrows and the screen reader
         // meet the entries in the order the bar shows them (section 20.1).
-        let layout = self.name.as_deref().and_then(customize::stored);
+        let layout = self.name.as_deref().map(|name| customize::keys(name, &defaults));
         let shown = places_of(&in_app_order, layout.as_ref().unwrap_or(&defaults));
         let order: Vec<usize> = shown
             .iter()
@@ -422,7 +418,8 @@ impl BarWidget {
     /// view was built is followed here until the view that follows it
     /// comes.
     fn present(&self) -> Vec<usize> {
-        let layout = self.kind.name.as_deref().and_then(customize::stored);
+        let defaults = &self.kind.defaults;
+        let layout = self.kind.name.as_deref().map(|name| customize::keys(name, defaults));
         places_of(&self.kind.known, layout.as_ref().unwrap_or(&self.kind.defaults))
     }
 
@@ -535,6 +532,10 @@ impl AnyWidget for BarWidget {
         let Some(kind) = element.downcast_ref::<BarKind>() else { return };
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
+        // The open dialog lists the new view's entries, in its words.
+        if self.session.mode.get() == Mode::Dialog {
+            self.session.changes.set(self.session.changes.get() + 1);
+        }
         cx.relayout();
         cx.accessibility_changed();
     }
@@ -608,6 +609,10 @@ impl AnyWidget for BarWidget {
 
     fn focus(&self) -> Focus {
         Focus::Group
+    }
+
+    fn opens_menu(&self) -> bool {
+        self.kind.name.is_some()
     }
 
     fn surface(&self) -> Option<Surface> {
@@ -930,4 +935,30 @@ impl AnyWidget for DividerWidget {
     }
 
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::command_tests::{Order, Shelve};
+    use super::{Entry, IntoBarEntries, Spec, keys_of};
+    use crate::Text;
+    use crate::controls::menu::radio_items;
+
+    #[test]
+    fn the_key_of_a_radio_item_stays_when_the_words_of_its_label_change() {
+        let keys = |words: &'static str| {
+            let entries: Entry<Shelve> = radio_items(Order::Title, |order| Shelve::Sort(order, 0));
+            let mut specs: Vec<Spec> =
+                entries.into_bar_entries().0.into_iter().map(|slot| slot.spec).collect();
+            for (at, spec) in specs.iter_mut().enumerate() {
+                if let Spec::Command { label, .. } = spec {
+                    let id = format!("order-{at}");
+                    *label = Some(Text::message_in(id, words).arg("words", words));
+                }
+            }
+            keys_of(&specs)
+        };
+        assert_eq!(keys("By title"), ["shelf.sort order-0", "shelf.sort order-1"]);
+        assert_eq!(keys("Sorted by title"), keys("By title"));
+    }
 }

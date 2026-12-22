@@ -38,9 +38,10 @@ with the enum and with what the group's owner declares:
   while another writes it never sees half a file.
 
 Where a type is written depends on the other files (see *TYPES*), and
-each group's test reads them as it finds them. So when a change moves a
-type from one file to another, the first *DUKUI_BLESS=1 cargo test* may
-leave a file that the next run reports: run it once more. When a group is
+each group's test reads them as it finds them. So when two new groups use
+one type, or a change moves a type from one file to another, the first run
+that writes the files may leave one that the next run reports: run
+*DUKUI_BLESS=1 cargo test* once more. When a group is
 removed, remove its file too, since its types are still taken as written
 there.
 

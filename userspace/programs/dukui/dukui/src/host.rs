@@ -106,11 +106,11 @@ use crate::render::Record;
 use crate::render::{Frame, Layering, Note, RenderThread, Report};
 use crate::runtime::Runtime;
 use crate::window::{WindowId as PublicId, WindowKind, WindowSpec};
-use crate::window_tree::WindowTree;
 #[cfg(feature = "testing")]
 use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
 use crate::window_tree::window_mods::WindowMods;
+use crate::window_tree::{NodeRef, WindowTree};
 use crate::{CommandState, DateTime, Text};
 use plan::Planner;
 use sizes::Sizes;
@@ -119,6 +119,8 @@ use sizes::Sizes;
 pub(crate) use deferred::REBUILDS;
 #[cfg(feature = "testing")]
 pub(crate) use drag::START as DRAG_START;
+#[cfg(feature = "testing")]
+pub(crate) use input::LONG_PRESS;
 pub(crate) use notices::Answer as NoticeAnswer;
 pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
 
@@ -282,7 +284,7 @@ pub(crate) struct WindowHost {
     surfaces: surfaces::Surfaces,
     /// Where the focus goes back to once a surface that took it closed:
     /// nowhere when it was nowhere.
-    focus_back: Option<Option<Vec<usize>>>,
+    focus_back: Option<Option<NodeRef>>,
     /// The element whose hover card a menu's Show Details chose, to open
     /// once the menus have closed.
     details_chosen: Option<Vec<usize>>,
@@ -439,8 +441,9 @@ impl WindowHost {
 
     /// How long the loop may sleep for the window: until its next frame is
     /// due, a slow click renames a list's row, a tooltip shows or hides,
-    /// the bar at its foot goes, or a widget's timer ends, which each need
-    /// a batch to run with no event to bring one.
+    /// a drag's rest springs, a finger has been held for long enough, the
+    /// bar at its foot goes, or a widget's timer ends, which each need a
+    /// batch to run with no event to bring one.
     pub(crate) fn wake_in<P: Platform>(
         &mut self,
         app: &mut Common<P>,
@@ -453,8 +456,9 @@ impl WindowHost {
         let tip = self.tips_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
         let bar = self.bar_left(app);
         let drag = self.drag_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
+        let touch = self.touch_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
         let widgets = self.widgets_due_in(app);
-        [frame, slow_click, tip, drag, bar, widgets].into_iter().flatten().min()
+        [frame, slow_click, tip, drag, touch, bar, widgets].into_iter().flatten().min()
     }
 
     /// Starts the window's turn: a view this turn shows starts its changes
@@ -493,6 +497,7 @@ impl WindowHost {
         let tipped = self.tip_now(app);
         self.tick_tips(app, tipped);
         self.tick_drag(app, tipped);
+        self.tick_touch(app, tipped);
         self.tick_widgets(app);
         self.retire_bar(app);
         // A list or a scroll the render thread moves is followed at each
@@ -575,8 +580,10 @@ impl WindowHost {
             Event::Act { request, .. } => {
                 app.runtime.person_input();
                 self.lay_out(app);
-                let dispatched = self.tree.perform(&request);
-                self.send(app, &dispatched.sent);
+                if !self.list_act(app, &request) {
+                    let dispatched = self.tree.perform(&request);
+                    self.send(app, &dispatched.sent);
+                }
             }
             Event::TextInput { event, .. } => {
                 app.runtime.person_input();
@@ -753,19 +760,34 @@ impl WindowHost {
         if taken.is_none() && !ran && !dock_changed {
             return;
         }
-        let Some(shown) = taken.clone().or_else(|| self.app_view()) else { return };
-        let states = self.ask_states(app, &shown);
-        if taken.is_none() && !dock_changed && same_states(&states, &self.states) {
+        if taken.is_none()
+            && !dock_changed
+            && let Some(view) = self.view.clone()
+            && same_states(&self.ask_states(app, &view), &self.states)
+        {
             return;
         }
-        self.states = Rc::new(states);
-        self.tree.set_command_states(answers(&self.states));
+        let Some(shown) = taken.or_else(|| self.app_view()) else { return };
         let view = self.stacked(app, &shown, true);
-        self.tree.show(&view);
+        let first = self.view.is_none();
+        self.show_whole(app, view);
         self.keys.access_due = true;
-        let first = self.view.replace(view).is_none();
         self.focus_due = Some(self.focus_due.unwrap_or(false) || first);
         self.apply_mods(app, first);
+    }
+
+    /// Has the window's tree show `view`, the whole stack with its rows
+    /// and deferred views built, its controls as what `command_state`
+    /// answers now for the commands in it: those of a row that scrolls
+    /// into sight, of a page or of a dialog are first asked here.
+    fn show_whole<P: Platform>(&mut self, app: &mut Common<P>, view: Rc<Node>) {
+        let states = self.ask_states(app, &view);
+        if !same_states(&states, &self.states) {
+            self.states = Rc::new(states);
+            self.tree.set_command_states(answers(&self.states));
+        }
+        self.tree.show(&view);
+        self.view = Some(view);
     }
 
     /// What `command_state` answers now for each command `view` holds.
@@ -806,8 +828,7 @@ impl WindowHost {
                 && let Some(view) = self.view.clone()
             {
                 let filled = self.fill_rows(app, &view, false);
-                self.tree.show(&filled);
-                self.view = Some(filled);
+                self.show_whole(app, filled);
             }
             self.send_list_commands(app);
             if !self.tree.needs_layout() {
@@ -833,6 +854,7 @@ impl WindowHost {
         }
         self.open_surfaces(app);
         self.give_focus_back();
+        self.behind_dialog(app);
         self.run_chosen_standard(app);
         self.run_chosen_details(app);
         // What shows may have changed, and access keys go only to the

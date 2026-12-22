@@ -93,6 +93,8 @@ struct Files {
     reorders: bool,
     /// Whether `.row_name` names the rows, as their texts do otherwise.
     named: bool,
+    /// `.version`, which `Loaded` bumps.
+    version: Option<u64>,
 }
 
 impl Files {
@@ -106,6 +108,7 @@ impl Files {
             keeps,
             reorders: false,
             named: true,
+            version: None,
         }
     }
 
@@ -171,6 +174,9 @@ impl Component for Files {
         if self.reorders {
             files = files.reorder(File::Moved);
         }
+        if let Some(version) = self.version {
+            files = files.version(version);
+        }
         files.accessible_name(Text::verbatim("Files")).id("files")
     }
 
@@ -181,7 +187,10 @@ impl Component for Files {
             File::Load(key) => HELD.with_borrow_mut(|held| held.loads.push(key)),
             File::Expanded(keys) => self.expanded = keys,
             File::Moved(moved) => HELD.with_borrow_mut(|held| held.moved.push(moved)),
-            File::Loaded => self.loaded = true,
+            File::Loaded => {
+                self.loaded = true;
+                self.version = self.version.map(|version| version + 1);
+            }
             File::Reveal(key) => cx.reveal("files", key),
         }
     }
@@ -372,6 +381,19 @@ fn collapsing_a_folder_by_its_arrow_moves_a_selection_inside_it_to_the_folder() 
     app.tap_at((f64::from(row[0]) + 8.0, f64::from(row[1] + row[3] / 2)));
     assert_eq!(selected(), [1]);
     app.expect_none(Role::TreeItem, "Q2");
+}
+
+#[test]
+fn collapsing_a_folder_keeps_the_selected_items_outside_it_selected() {
+    let mut app = kept_by_the_widget();
+    app.click(Role::TreeItem, "Documents");
+    app.press("Right");
+    app.click(Role::TreeItem, "Readme");
+    app.click_with(Role::TreeItem, "Reports", Modifiers::CTRL);
+    assert_eq!(selected(), [2, 7]);
+    let row = app.find(Role::TreeItem, "Documents").place().expect("the row shows");
+    app.tap_at((f64::from(row[0]) + 8.0, f64::from(row[1] + row[3] / 2)));
+    assert_eq!(selected(), [1, 7], "Documents takes the place of Reports alone");
 }
 
 #[test]
@@ -878,4 +900,34 @@ fn a_tree_takes_marks_and_draws_a_tick_for_each_item_that_is_shown() {
     app.resize(400, 300);
     let layer = app.scroll_layers().remove(0);
     assert_eq!(layer.marks.len(), 1, "the second mark names an item the tree does not hold");
+}
+
+#[test]
+fn alt_and_down_on_a_folder_s_second_to_last_child_move_it_to_the_folder_s_end() {
+    let mut app = reordering();
+    expand(&mut app, &["Documents"]);
+    app.click(Role::TreeItem, "Reports");
+    app.press("Alt+Down");
+    let moved = held().moved;
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    // Before Music, the next row, would take Reports out of Documents.
+    assert_eq!((moved[0].keys.to_vec(), &moved[0].to), (vec![2], &Place::On(1)));
+}
+
+#[test]
+fn a_tree_with_a_version_asks_no_children_again_until_it_moves() {
+    let mut files = Files::new(false);
+    files.version = Some(0);
+    let mut app = showing(files);
+    expand(&mut app, &["Documents", "Reports", "Music"]);
+    app.settle();
+    ASKED.with(Cell::take);
+    app.run(File::Reveal(7));
+    let asked = ASKED.with(Cell::take);
+    assert_eq!(asked, 0, "children asked {asked} times by a command that changed nothing");
+    app.run(File::Loaded);
+    app.expect(Role::TreeItem, "Song A");
+    app.click(Role::TreeItem, "Documents");
+    app.press("Left");
+    app.expect_none(Role::TreeItem, "Reports");
 }

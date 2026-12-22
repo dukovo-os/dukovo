@@ -37,6 +37,7 @@ use crate::dialog::{self, Open, Press};
 use crate::element::{Element, Node};
 use crate::ids::{Address, StepId};
 use crate::text::Text;
+use crate::window_tree::NodeRef;
 
 /// The root stack's child the dock fills.
 const SLOT: usize = 1;
@@ -56,7 +57,7 @@ pub(super) struct Dock {
     /// The app's name, while the window shows that it was updated.
     pub(super) updated: Option<String>,
     /// Where the focus was when F6 moved it into the bar.
-    back: Option<Option<Vec<usize>>>,
+    back: Option<Option<NodeRef>>,
 }
 
 /// The bar that shows.
@@ -170,7 +171,7 @@ impl WindowHost {
     /// Whether the pointer or the focus is in the bar.
     fn bar_held(&self) -> bool {
         let bar = [SLOT, 0];
-        self.pointer.hovered.iter().any(|path| path.starts_with(&bar))
+        self.hovered().iter().any(|path| path.starts_with(&bar))
             || self.tree.focus().is_some_and(|path| path.starts_with(&bar))
     }
 
@@ -235,17 +236,13 @@ impl WindowHost {
         let here = at.unwrap_or(0);
         let next = if back { (here + count - 1) % count } else { (here + 1) % count };
         if here == 0 {
-            self.dock.back = Some(held);
+            self.dock.back = Some(self.tree.focused_ref());
         }
         if next == 0 {
             match self.dock.back.take() {
-                Some(Some(path)) if self.tree.node(&path).is_some() => {
-                    self.tree.set_focus(Some(path));
-                }
-                _ => {
-                    self.tree.focus_first();
-                }
-            }
+                Some(Some(before)) => self.tree.return_focus(&before),
+                _ => self.tree.focus_first(),
+            };
         } else {
             self.tree.set_focus(Some(regions[next - 1].1.clone()));
         }

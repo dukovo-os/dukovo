@@ -253,6 +253,11 @@ dukui-suggestions-count = { $count ->
    *[other] { $count } suggestions
 }
 
+# What the screen reader hears of a calendar's day besides its date
+# (section 12).
+dukui-calendar-today = Today
+dukui-calendar-marked = Has entries
+
 # The token field (section 12).
 dukui-token-added = Added { $name }
 dukui-tokens-added = { $count ->
@@ -312,6 +317,7 @@ dukui-field-length-limit =
         [one] No more than { NUMBER($count) } character
        *[other] No more than { NUMBER($count) } characters
     }
+dukui-field-paste-cut = Only the first part was pasted
 dukui-field-copied = Copied
 dukui-field-nothing-selected = Nothing is selected.
 dukui-field-secret-not-copied = A password is never copied.

@@ -38,7 +38,9 @@ impl ListWidget {
     /// where a row holds one item.
     pub(in super::super) fn cell_rect(&self, row: Rect, direction: Direction) -> Rect {
         let columns = self.source.columns();
-        let Some(Entry::Item(at)) = self.cursor.filter(|_| columns > 1) else { return row };
+        let Some(Entry::Item(at)) = self.keyboard_entry().filter(|_| columns > 1) else {
+            return row;
+        };
         let Some(snapshot) = &self.snapshot else { return row };
         let first = self.source.item_of(snapshot, at, 0);
         let cell = self.source.item_of(snapshot, at, self.cell) - first;
@@ -53,7 +55,8 @@ impl ListWidget {
     /// The child of the keyboard's row that the reader's focus is on, as
     /// the cell the keyboard is on, within the row.
     pub(in super::super) fn focused_cell(&self) -> Option<usize> {
-        let (Some(Entry::Item(at)), Some(snapshot)) = (self.cursor, &self.snapshot) else {
+        let (Some(Entry::Item(at)), Some(snapshot)) = (self.keyboard_entry(), &self.snapshot)
+        else {
             return None;
         };
         (self.source.columns() > 1).then(|| {
@@ -71,7 +74,9 @@ impl ListWidget {
         key: &KeyEvent,
     ) -> Option<Handled> {
         let columns = self.source.columns();
-        let Some(Entry::Item(row)) = self.cursor.filter(|_| columns > 1) else { return None };
+        let Some(Entry::Item(row)) = self.keyboard_entry().filter(|_| columns > 1) else {
+            return None;
+        };
         let held = key.modifiers();
         let forward = match key.key() {
             Key::Named(Named::Right) => cx.direction() == Direction::LeftToRight,

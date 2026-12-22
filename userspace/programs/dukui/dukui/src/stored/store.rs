@@ -372,17 +372,4 @@ impl Store {
     pub(crate) fn refuse(&mut self, kind: Option<FileErrorKind>) {
         self.refuse = kind;
     }
-
-    /// Moves every wait on by `time`, as a test's clock moves.
-    #[cfg(feature = "testing")]
-    pub(crate) fn elapse(&mut self, time: Duration) {
-        let earlier = |at: &mut u64| *at = at.saturating_sub(nanos(time));
-        for file in &mut self.files {
-            if let Some(waiting) = &mut file.waiting {
-                earlier(&mut waiting.first);
-                earlier(&mut waiting.last);
-            }
-            file.again.iter_mut().for_each(earlier);
-        }
-    }
 }

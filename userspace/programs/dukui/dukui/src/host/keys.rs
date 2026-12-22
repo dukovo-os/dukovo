@@ -719,12 +719,20 @@ impl WindowHost {
     /// Undoes the window's last step, or redoes the last undone when
     /// `redo`: a step whose inverse can no longer run is dropped, and the
     /// person told so; one that cannot run yet stays, and the person is
-    /// told why (section 9.10).
+    /// told why (section 9.10). An inverse is asked when its turn comes, so
+    /// either may show only as the step runs.
     pub(super) fn replay<P: Platform>(&mut self, app: &mut Common<P>, redo: bool) {
         let root = Some(self.root);
         let done = if redo { app.runtime.redo(root) } else { app.runtime.undo(root) };
+        let done = match done {
+            Undone::Ran => {
+                self.run_batch(app);
+                app.runtime.take_fell_short().unwrap_or(Undone::Ran)
+            }
+            other => other,
+        };
         match done {
-            Undone::Ran => self.run_batch(app),
+            Undone::Ran => {}
             Undone::Nothing => {
                 let words = self.tree.env().text(&crate::text::nothing_to_undo(redo));
                 self.tree.say(words, Politeness::Polite);
@@ -826,9 +834,12 @@ impl WindowHost {
         let Some(view) = self.view.clone() else { return };
         for (instance, name) in app.runtime.take_focus_asks(self.root) {
             match named_path(&view, self.root, instance, &name, &mut Vec::new()) {
-                Some(path) if self.overlay_restores_focus(path.clone()) => {}
                 Some(path) => {
-                    self.tree.focus_within(&path);
+                    if let Some(stop) = self.tree.stop_within(&path)
+                        && !self.overlay_restores_focus(&stop)
+                    {
+                        self.ask_focus(stop);
+                    }
                 }
                 None => crate::log::debug(format_args!("cx.focus({name:?}) names nothing shown")),
             }
