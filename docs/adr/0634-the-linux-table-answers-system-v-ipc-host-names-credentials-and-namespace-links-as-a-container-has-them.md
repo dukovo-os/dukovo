@@ -9,7 +9,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
   [0638](0638-a-network-space-gives-containers-addresses-and-ports-of-their-own-on-the-machine-s-sockets.md),
   and `setns` takes any namespace, `unshare` and `clone` make them, and the
   links of the other processes are the kernel's, since
-  [0639](0639-a-namespace-call-only-ever-narrows-what-a-process-sees.md)
+  [0639](0639-a-namespace-call-only-ever-narrows-what-a-process-sees.md); `join` takes a terminal too since [1158](1158-a-process-s-maker-gives-it-a-session-on-a-terminal-before-it-runs.md)
 - Date: 2026-12-01
 
 ## Context

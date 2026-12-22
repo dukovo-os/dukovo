@@ -60,6 +60,7 @@ use radix_vfs::mount::{Location, OpenFlags};
 use radix_vfs::{NodeRef, SliceMut, want};
 
 use super::{kmalloc, with_tree};
+use crate::fs::tty::Tty;
 use crate::fs::{self, FileRef};
 use crate::sched::{self, Name, wait};
 use crate::user::files;
@@ -881,7 +882,8 @@ fn replace_own(
 /// A process `create` made, whose capability is in `user`'s slot `slot`,
 /// runs the new program, at `path`: it gets `space`, its own process in
 /// SLOT_PROCESS if that slot is empty, a place in the tree as the caller's
-/// child, and a thread at `start`.
+/// child, and a thread at `start`. It is in the caller's session, or leads
+/// its own on the terminal the caller joined it to.
 #[allow(clippy::too_many_arguments)]
 fn start_created(
     user: &UserRef,
@@ -898,10 +900,14 @@ fn start_created(
         let how = Derivation { rights: Rights::READ.union(Rights::CONTROL), ..Derivation::COPY };
         caps::derive(SlotRef::new(me.cspace(), slot), own, how).map_err(cap_error)?;
     }
+    let leads = process.posix.lock().leads.take();
     with_tree(|tree| -> Result<()> {
         super::join(tree, me)?;
         tree.insert_child(process.number(), me.number(), process.clone())
             .map_err(super::tree_error)?;
+        if leads.is_some() {
+            tree.new_session(process.number()).map_err(super::tree_error)?;
+        }
         // Its own number space, which may be below its maker's (ADR 0631).
         tree.set_space(process.number(), process.space_first());
         if let Some(member) = tree.get_mut(process.number()) {
@@ -918,6 +924,9 @@ fn start_created(
         posix.terminal.clone_from(&parent.terminal);
         posix.inherit(&parent);
         process.set_file_size_limit(posix.limits.get(LimitKind::FileSize).current);
+    }
+    if let Some(terminal) = leads {
+        Tty::opened_by(&terminal, process);
     }
     let (class, level) = me.io_priority();
     process.set_io_priority(class, level);

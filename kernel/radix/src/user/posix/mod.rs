@@ -165,6 +165,10 @@ pub struct PosixState {
     /// Its session's controlling terminal, as it was when it last looked:
     /// the terminal says whose it is now (`crate::fs::tty`).
     pub terminal: Option<crate::fs::tty::TtyRef>,
+    /// The terminal its maker joined it to (radix-process(2)'s `join`): as
+    /// it first runs it leads a session of its own, whose controlling
+    /// terminal this becomes. None from then on.
+    pub leads: Option<crate::fs::tty::TtyRef>,
     /// Its resource limits, by LimitKind (on the heap: the kernel's stack
     /// frames are too small for them).
     pub limits: Box<limits::Limits, Kmalloc>,
@@ -257,6 +261,7 @@ impl PosixState {
             timers: [timer::Timer::OFF; 3],
             posix_timers: Vec::new_in(kmalloc()),
             terminal: None,
+            leads: None,
             limits: Box::try_new_in(limits::Limits::DEFAULT, kmalloc()).ok()?,
             started_limits: 0,
             file_mask: 0o022,
@@ -287,6 +292,7 @@ impl PosixState {
             timers: _,
             posix_timers: _,
             terminal: _,
+            leads: _,
             limits,
             started_limits: _,
             file_mask,

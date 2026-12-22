@@ -33,9 +33,9 @@
 //!   sends `exited STATUS`, the wait status, when the process ends. A
 //!   process whose caller leaves first is killed: no one else can wait
 //!   for it, as the keeper is its parent. A caller that sends `hangup`
-//!   has the process hung up, with what it started: the processes of
-//!   `exec` are in the keeper's session, which has no terminal, so the
-//!   kernel signals none of them when the terminal goes;
+//!   has the process hung up, with what it started: when a terminal
+//!   goes, the kernel hangs up its foreground process group alone, and a
+//!   shell that waits for a program is not in it;
 //! - `signal N`: it sends signal N to process 1 (`kill`), which is its
 //!   child, and which the person's session may not signal itself: a
 //!   process may signal its own user's only in its session or domain, or

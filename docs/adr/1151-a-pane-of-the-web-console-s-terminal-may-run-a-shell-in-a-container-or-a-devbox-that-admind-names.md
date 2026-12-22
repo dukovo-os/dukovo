@@ -44,8 +44,9 @@ anything as the person or as root.
   `containers shell` and `devbox enter` give Podman a variable for the
   process, `HULL_EXEC_HANGS_UP=1`, which hull takes out of the shell's
   environment. When the last client of a session with it has gone, the monitor
-  closes the terminal and the container's keeper sends SIGHUP to the shell and
-  to what it started; a shell that is there 5 seconds later is killed. Podman
+  closes the terminal, which hangs up the program in its foreground (ADR 1158),
+  and the container's keeper sends SIGHUP to the shell and to what it started
+  in its session; a shell that is there 5 seconds later is killed. Podman
   is left as it is, and so is every other exec session. The two commands also
   give Podman no keys that detach, so that Ctrl+P is the shell's own.
 

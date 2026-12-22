@@ -161,6 +161,9 @@ const SERVICE_ACTIONS: [(&str, bool); 6] = [
 /// `sh -c`, so the two do not meet.
 const PANE_SHELL: &str = "/bin/sh";
 
+/// A program that shell runs and waits for, which goes with the pane too.
+const PANE_PROGRAM: &str = "sleep 301";
+
 /// How long a container may still run the shell of a pane that has ended:
 /// Hull hangs the shell up at once and kills what ignores that 5 s later.
 const SHELL_ENDS: Duration = Duration::from_secs(15);
@@ -1451,6 +1454,12 @@ fn terminals(vm: &Vm, test: &mut Test) -> Result<(), String> {
     let (mut socket, pane) = pane_in(vm, test, Owner::Machine, name, "#")?;
     socket.type_in(pane, "echo; echo \"at $HOSTNAME\"\r")?;
     socket.wait_output(pane, &format!("\r\nat {host}\r\n"), 60)?;
+    // Ctrl+C reaches the program the shell waits for, and not the shell.
+    socket.type_in(pane, &format!("echo; echo going; {PANE_PROGRAM}\r"))?;
+    socket.wait_output(pane, "\r\ngoing\r\n", 30)?;
+    socket.type_in(pane, "\u{3}")?;
+    socket.type_in(pane, "echo; echo back-$((40+2))\r")?;
+    socket.wait_output(pane, "\r\nback-42\r\n", 30)?;
     shell_runs(test, name)?;
     let end = format!("/api/1/terminals/panes/{pane}/end");
     test.post(Who::Alice, &end, &json!({}))?.must("the pane's close", 200)?;
@@ -1460,6 +1469,8 @@ fn terminals(vm: &Vm, test: &mut Test) -> Result<(), String> {
     test.unlocked()?;
     let (mut socket, pane) = pane_in(vm, test, Owner::Machine, name, "#")?;
     shell_runs(test, name)?;
+    socket.type_in(pane, &format!("echo; echo going; {PANE_PROGRAM}\r"))?;
+    socket.wait_output(pane, "\r\ngoing\r\n", 30)?;
     test.lock()?;
     let ended = socket.wait_said("ended", 10)?;
     if ended["ended"] != json!(pane) || ended["why"] != json!("locked") {
@@ -1468,12 +1479,14 @@ fn terminals(vm: &Vm, test: &mut Test) -> Result<(), String> {
     shell_is_gone(test, name, "the console locked")
 }
 
-/// Whether the machine's container `name` runs the shell of a pane, and its
-/// processes as they were read.
+/// Whether the machine's container `name` runs the shell of a pane, or the
+/// program typed there, and its processes as they were read.
 fn pane_shell(test: &mut Test, name: &str) -> Result<(bool, Value), String> {
     let processes = test.read(Owner::Machine, "processes", &json!({"name": name}))?;
     let rows = processes.as_array().ok_or_else(|| format!("no processes: {processes}"))?;
-    let runs = rows.iter().any(|row| row["command"] == PANE_SHELL);
+    let runs = rows
+        .iter()
+        .any(|row| row["command"] == PANE_SHELL || row["command"] == PANE_PROGRAM);
     Ok((runs, processes))
 }
 
