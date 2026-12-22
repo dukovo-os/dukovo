@@ -85,16 +85,23 @@ fn squeezed(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// The files of an interface that hold a hardware address: the one it uses,
+/// and a card's own while it is a bond's port and uses the bond's.
+const ADDRESSES: [&str; 2] = ["address", "bonding_slave/perm_hwaddr"];
+
 /// The hardware addresses of the network cards in `interfaces`, but the
 /// loopback's, which is all zeros.
 fn hardware_addresses(interfaces: &Path) -> io::Result<Vec<String>> {
     let mut addresses = Vec::new();
     for entry in fs::read_dir(interfaces)? {
-        match fs::read_to_string(entry?.path().join("address")) {
-            Ok(address) => addresses.push(address.trim().to_string()),
-            // An interface that has none, or went just now.
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
+        let interface = entry?.path();
+        for file in ADDRESSES {
+            match fs::read_to_string(interface.join(file)) {
+                Ok(address) => addresses.push(address.trim().to_string()),
+                // An interface that has none, or went just now.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
         }
     }
     addresses.retain(|address| address.bytes().any(|b| b.is_ascii_hexdigit() && b != b'0'));
@@ -176,6 +183,10 @@ mod tests {
         // One that has no address.
         fs::create_dir_all(dir.join("tun0")).unwrap();
         assert_eq!(hardware_addresses(&dir).unwrap(), ["52:54:00:12:34:56"]);
+        // A bond's port uses the bond's address, and has its own still.
+        fs::create_dir_all(dir.join("net0/bonding_slave")).unwrap();
+        fs::write(dir.join("net0/bonding_slave/perm_hwaddr"), "52:54:00:ab:cd:ef\n").unwrap();
+        assert_eq!(hardware_addresses(&dir).unwrap(), ["52:54:00:12:34:56", "52:54:00:ab:cd:ef"]);
         // One whose address cannot be read is not passed over.
         fs::create_dir_all(dir.join("net1/address")).unwrap();
         assert!(hardware_addresses(&dir).is_err());
