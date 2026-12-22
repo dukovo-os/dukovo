@@ -40,7 +40,10 @@
 //! to its end, and `session alone` what of it needs nobody at the
 //! keyboard ([`session`]). `access` is a window that says what it holds,
 //! for the boot test of the desktop's screen reader, in version 2 of the
-//! accessibility protocol with `access v2` ([`access`]).
+//! accessibility protocol with `access v2` ([`access`]). For the boot
+//! test of the cards that ask the person the program stands in the places
+//! of actionsd(8) and its command, and is an app as `notes`
+//! ([`actions`]).
 //!
 //! `in-desktop` starts the desktop itself, with the program in it, once
 //! consoled is there to lend the screens. A boot test's command starts
@@ -50,6 +53,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod actions;
 mod apps;
 mod cost;
 mod keys;
@@ -167,7 +171,11 @@ fn does(command: &[&str]) -> Outcome {
 /// Says `line` in the log: on the program's output, which Spark puts
 /// there for a program it started, or in the log itself.
 fn say(line: &Said) {
-    let line = line.said_by(WINDOW_START);
+    write(&line.said_by(WINDOW_START));
+}
+
+/// Writes `line` where the program's lines go, as [`say`] does.
+fn write(line: &str) {
     match LOG.get() {
         // One write is one line of the log.
         Some(mut log) => {
@@ -473,10 +481,27 @@ fn in_desktop(inside: &[&str]) -> Outcome {
     ensure(ended.success(), || format!("{DESKTOP_COMMAND}: {ended}"))
 }
 
+/// How a program ends that says it failed, and nothing when it did not.
+fn quietly(outcome: Outcome) -> ExitCode {
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            say(&Said::Failed(why));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // As the window server starts actionsd, whose place this may have.
+    let handed = words.first().and_then(|word| actions::handed(word));
     let outcome = match words[..] {
+        [_] if let Some(handed) = handed => return quietly(actions::serve(handed)),
+        ["call", ref asks @ ..] => return quietly(actions::call(asks)),
+        ["notes"] => return quietly(actions::app(false)),
+        ["notes", "propose"] => return quietly(actions::app(true)),
         ["steps"] => steps(false),
         ["steps", "pointer-drawn"] => steps(true),
         ["alone"] => alone(),
@@ -504,14 +529,8 @@ fn main() -> ExitCode {
                 .into())
         }
     };
-    match outcome {
-        Ok(()) => {
-            say(&Said::Passed);
-            ExitCode::SUCCESS
-        }
-        Err(why) => {
-            say(&Said::Failed(why));
-            ExitCode::FAILURE
-        }
+    if outcome.is_ok() {
+        say(&Said::Passed);
     }
+    quietly(outcome)
 }

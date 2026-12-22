@@ -60,13 +60,19 @@ fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
     set_up(vm, case, 0, &["screen-off = 0", "sign-in-screen-off = 0"])
 }
 
-fn prompts(vm: &mut Vm, _case: &Case) -> Result<(), String> {
+/// Alice signs in at her tile, the first: her session's number.
+pub(super) fn alice_in_front(vm: &mut Vm) -> Result<u64, String> {
     vm.expect("sessiond: the screens show the people")?;
     vm.press(&["ret"])?;
     vm.expect("sessiond: the screens show the panel of alice")?;
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
     let alice = opened(vm, "alice")?;
     vm.expect(&format!("sessiond: session {alice} is in front"))?;
+    Ok(alice)
+}
+
+fn prompts(vm: &mut Vm, _case: &Case) -> Result<(), String> {
+    let alice = alice_in_front(vm)?;
     terminal(vm, alice)?;
 
     vm.press(&["ctrl-alt-f1"])?;
@@ -94,20 +100,28 @@ fn prompts(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 }
 
 /// Ctrl+Alt+T: sessiond has authd start the terminal as alice, and its
-/// shell is in her own domain, not in her window server's.
-fn terminal(vm: &mut Vm, alice: u64) -> Result<(), String> {
+/// shell is in her own domain, not in her window server's. Returns the
+/// terminal's process.
+pub(super) fn terminal(vm: &mut Vm, alice: u64) -> Result<u64, String> {
     vm.press(&["ctrl-alt-t"])?;
     vm.expect(&format!("sessiond: session {alice} has a new terminal: process "))?;
+    let process = rest_of_line(vm)?;
+    let process = process.parse().map_err(|_| format!("the terminal is process `{process}`"))?;
     window_shows(vm)?;
     vm.type_text("logger terminal-in \"$(grep '^domain:' /processes/$$/status)\"\n")?;
     vm.expect("alice: terminal-in domain: ")?;
-    let from = vm.cursor;
-    vm.expect("\n")?;
-    let domain = vm.log().get(from..vm.cursor).unwrap_or_default().trim_end().to_owned();
+    let domain = rest_of_line(vm)?;
     if domain != "people/alice" {
         return Err(format!("the terminal's shell is in the domain {domain}, not people/alice"));
     }
-    Ok(())
+    Ok(process)
+}
+
+/// What follows the last match on its line of the log.
+pub(super) fn rest_of_line(vm: &mut Vm) -> Result<String, String> {
+    let from = vm.cursor;
+    vm.expect("\n")?;
+    Ok(vm.log().get(from..vm.cursor).unwrap_or_default().trim().to_owned())
 }
 
 /// Back at the graphical console, alice's session is in front and the
