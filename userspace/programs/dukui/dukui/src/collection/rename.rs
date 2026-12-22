@@ -196,6 +196,12 @@ impl ListWidget {
         self.slow_click.as_ref().map(|click| click.due)
     }
 
+    /// Renames no row for the slow click the list waits on, if it waits
+    /// on one.
+    pub(crate) fn forget_slow_click(&mut self) {
+        self.slow_click = None;
+    }
+
     /// Starts renaming the row a slow click pressed, if it is due at `now`.
     /// Returns whether it started.
     pub(crate) fn rename_slow_click(&mut self, now: u64) -> bool {

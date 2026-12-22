@@ -31,6 +31,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 pub use iter::Iter;
 use node::Node;
 
@@ -206,6 +208,20 @@ impl<K: Hash> Hash for Keys<K> {
 impl<K: fmt::Debug> fmt::Debug for Keys<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self).finish()
+    }
+}
+
+/// Written as a list, so a record that holds a selection is stored and
+/// read as one that holds a `Vec`.
+impl<K: Serialize> Serialize for Keys<K> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self)
+    }
+}
+
+impl<'de, K: Clone + Deserialize<'de>> Deserialize<'de> for Keys<K> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Keys<K>, D::Error> {
+        Vec::deserialize(deserializer).map(Keys::from_vec)
     }
 }
 

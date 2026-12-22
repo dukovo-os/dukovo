@@ -11,13 +11,16 @@
 use std::any::Any;
 use std::fmt;
 
+use super::OpenedLink;
+use crate::bar::BarAsk;
 use crate::command::{AnyCommand, downcast};
 use crate::cx::{CxCore, UiCall};
+use crate::feedback::{Feedback, Haptic, Sound};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Edge;
 use crate::task::tasks::task_priority;
 use crate::task::{KeyMode, TaskRecord};
-use crate::{Commands, Priority, Report, Text};
+use crate::{Commands, PermissionKind, Priority, Report, Text};
 
 /// What a command run alone asked for: see the module's `testing::run`.
 /// `C` is the owner's command group, the type of its undo step.
@@ -31,6 +34,11 @@ pub struct Effects<C> {
     touched_all: bool,
     failed: Option<Text>,
     ui: Vec<UiCall>,
+    chain: Vec<&'static str>,
+    permissions: Vec<&'static str>,
+    links: Vec<OpenedLink>,
+    feedback: Vec<Feedback>,
+    asked: Vec<PermissionKind>,
 }
 
 impl<C: Commands> Effects<C> {
@@ -48,8 +56,14 @@ impl<C: Commands> Effects<C> {
             ui,
             tasks,
             progress,
+            chain,
+            links,
+            feedback,
+            permissions_asked,
             ..
         } = core;
+        let seen = chain.seen().clone();
+        let opened = |url| OpenedLink { url, origin: chain.origin().clone() };
         // `run_apart` sends are recorded with the others: the test reads
         // everything the command sent, and the order of each kind is kept.
         let sent = outgoing.into_iter().map(|out| out.command).chain(apart).collect();
@@ -63,7 +77,33 @@ impl<C: Commands> Effects<C> {
             touched_all,
             failed,
             ui,
+            chain: seen.commands,
+            permissions: seen.used,
+            links: links.into_iter().map(opened).collect(),
+            feedback,
+            asked: permissions_asked,
         }
+    }
+
+    /// The IDs of the commands the chain ran, in order from the first:
+    /// this command alone, since what it sends is recorded and not run.
+    /// [`TestApp::chains`](super::TestApp::chains) gives the whole chain's.
+    #[must_use]
+    pub fn chain(&self) -> Vec<&'static str> {
+        self.chain.clone()
+    }
+
+    /// The identifiers of `dukui::command::uses` that the command's own
+    /// work used, without its tasks', which do not run here.
+    #[must_use]
+    pub fn permissions(&self) -> Vec<&'static str> {
+        self.permissions.clone()
+    }
+
+    /// Each address the command opened outside the app, in order.
+    #[must_use]
+    pub fn opened_links(&self) -> &[OpenedLink] {
+        &self.links
     }
 
     /// The inverses the step holds, in the order recorded (an undo runs
@@ -129,6 +169,65 @@ impl<C: Commands> Effects<C> {
     #[must_use]
     pub fn failed(&self) -> Option<Text> {
         self.failed.clone()
+    }
+
+    /// The text given to `cx.offer_undo`, when the command offered to undo
+    /// its step and showed no note after it.
+    #[must_use]
+    pub fn undo_offer(&self) -> Option<Text> {
+        self.bar().filter(|bar| bar.undo).map(|bar| bar.text.clone())
+    }
+
+    /// The text given to `cx.show_note`, when the command showed a note and
+    /// offered no undo after it.
+    #[must_use]
+    pub fn note(&self) -> Option<Text> {
+        self.bar().filter(|bar| !bar.undo).map(|bar| bar.text.clone())
+    }
+
+    /// What the bar at the window's foot was asked to show last.
+    fn bar(&self) -> Option<&BarAsk> {
+        self.ui.iter().rev().find_map(|call| match call {
+            UiCall::Bar(bar) => Some(bar),
+            _ => None,
+        })
+    }
+
+    /// The texts given to `cx.announce`, in order.
+    #[must_use]
+    pub fn announcements(&self) -> Vec<Text> {
+        let texts = self.ui.iter().filter_map(|call| match call {
+            UiCall::Announce(text) => Some(text.clone()),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    /// The sounds given to `cx.play_sound`, in order.
+    #[must_use]
+    pub fn sounds(&self) -> Vec<Sound> {
+        let sounds = self.feedback.iter().filter_map(|given| match given {
+            Feedback::Sound(sound) => Some(sound.clone()),
+            Feedback::Haptic(_) => None,
+        });
+        sounds.collect()
+    }
+
+    /// The taps given to `cx.haptic`, in order.
+    #[must_use]
+    pub fn haptics(&self) -> Vec<Haptic> {
+        let haptics = self.feedback.iter().filter_map(|given| match given {
+            Feedback::Haptic(haptic) => Some(*haptic),
+            Feedback::Sound(_) => None,
+        });
+        haptics.collect()
+    }
+
+    /// The kinds of permission the command asked for, in order, one that a
+    /// client's or a page's chain was answered without a question included.
+    #[must_use]
+    pub fn permission_requests(&self) -> Vec<PermissionKind> {
+        self.asked.clone()
     }
 
     /// The ID given to `cx.focus` last, when it is of type `I`.

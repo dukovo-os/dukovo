@@ -10,14 +10,12 @@
 //! change to some notes reaches it as `NotesChanged` with the notes touched,
 //! before any view is described again, so the list places only those.
 //!
-//! The search's text field and the editor's title and text fields wait for
-//! `text_field` and `text_area` (PR 3b): `SetSearch` is what the search
-//! field will send, and the tests send it by command.
+//! It has no text fields: the tests send `SetSearch`, a search field's
+//! command, themselves, and the note's title and text only show.
 
 use std::cell::Cell;
 
 use dukui::prelude::*;
-use dukui::{Changed, Subscriptions, changed_keys, subscriptions};
 
 use crate::library::{Library, NoteCommand};
 use crate::listing::NoteList;
@@ -256,8 +254,7 @@ fn section_header(section: &NoteSection) -> Element<NotesCommand> {
     .into_element()
 }
 
-/// The open note: whether it is pinned, and its words. The title and
-/// text fields come with `text_field` (PR 3b).
+/// The open note: whether it is pinned, and its words.
 fn editor(note: &Note) -> Element<NotesCommand> {
     col![
         text(title_of(note)).heading(),

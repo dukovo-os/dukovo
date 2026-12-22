@@ -209,12 +209,16 @@ impl ListWidget {
         Some((self.source.item_of(snapshot, row, cell), row))
     }
 
-    /// The keys of the rows a drag from `point` takes: the selection when
-    /// the item at `point` is in it, else that item alone; none where no
-    /// row is. Asked once, when the drag starts.
-    pub(super) fn dragged_keys(&self, point: Point) -> Option<Rc<dyn Any>> {
+    /// The keys of the rows a drag of `part`, a row's or a cell's path as
+    /// [`ListWidget::dragged_part`] gives it, takes: the selection when
+    /// its item is in it, else that item alone. Asked once, when the drag
+    /// starts, by which time the row may have moved from where it was
+    /// pressed.
+    pub(super) fn dragged_keys(&self, part: &[usize]) -> Option<Rc<dyn Any>> {
         let snapshot = self.snapshot.as_ref()?;
-        let (item, _) = self.item_under(point)?;
+        let Entry::Item(row) = *self.shown.get(*part.first()?)? else { return None };
+        let cell = if self.source.columns() <= 1 { 0 } else { *part.get(2)? };
+        let item = self.source.item_of(snapshot, row, cell);
         let mut indices = self.source.selected_indices(snapshot);
         if indices.binary_search(&item).is_err() {
             indices = vec![item];

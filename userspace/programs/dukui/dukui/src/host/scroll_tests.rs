@@ -426,13 +426,13 @@ fn frames_of_a_still_window(reach: u32) -> usize {
 }
 
 #[test]
-fn audit_d1_a_still_scroll_on_a_screen_as_high_as_its_window_goes_idle() {
+fn a_still_scroll_on_a_screen_as_high_as_its_window_goes_idle() {
     let frames = frames_of_a_still_window(200);
     assert!(frames <= 3, "{frames} frames in 20 refreshes of a window where nothing moves");
 }
 
 #[test]
-fn audit_d1_a_still_scroll_shorter_than_the_screen_goes_idle() {
+fn a_still_scroll_shorter_than_the_screen_goes_idle() {
     let frames = frames_of_a_still_window(1080);
     assert!(frames <= 3, "{frames} frames in 20 refreshes of a window where nothing moves");
 }

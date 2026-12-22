@@ -15,6 +15,7 @@
 
 pub use crate::clipboard::current as clipboard;
 pub use crate::deferred::{Idiom, SizeClass};
+pub use crate::permission::current as permission;
 pub use crate::time::settings::{now, time_settings, today};
 
 use std::cell::Cell;

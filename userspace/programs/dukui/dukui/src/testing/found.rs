@@ -703,6 +703,12 @@ impl<'a> Found<'a> {
         is_enabled(self.node())
     }
 
+    /// Whether it has the keyboard's focus.
+    #[must_use]
+    pub fn has_focus(&self) -> bool {
+        focus_of(self.app.tree()).is_some_and(|node| node.id == self.id)
+    }
+
     /// Whether it is checked, on or pressed: a check box, a switch, a
     /// radio button or a toggle button.
     #[must_use]

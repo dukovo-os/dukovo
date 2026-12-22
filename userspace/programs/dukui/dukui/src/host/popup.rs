@@ -58,6 +58,27 @@ impl WindowHost {
     }
 }
 
+impl WindowHost {
+    /// Takes the screen reader's press on a row of a list a widget shows,
+    /// which picks it as the pointer's press does. Returns whether the
+    /// request was one.
+    pub(super) fn list_act<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        request: &accesskit::ActionRequest,
+    ) -> bool {
+        if request.action != accesskit::Action::Click {
+            return false;
+        }
+        let Some(path) = self.tree.path_of(request.target_node) else { return false };
+        let &[layer, 0, row] = path.as_slice() else { return false };
+        let Some(owner) = self.list_owner(layer) else { return false };
+        let dispatched = self.tree.deliver(&[owner], &Event::Popup(PopupEvent::Pick(row)));
+        self.send(app, &dispatched.sent);
+        true
+    }
+}
+
 /// How many rows the wheel's `delta` moves a list: one for each notch, in
 /// the direction it points.
 fn rows(delta: f64) -> isize {

@@ -171,7 +171,9 @@ Escape to leave it) and Quit (Ctrl+Q), which closes them all. An app
 with one window at most says `.single_window()`, and New Window is not
 offered. `.preferences(Settings::default)` gives the app a Preferences
 window, which Preferences in the Edit menu (Ctrl+Comma) opens, and
-brings forward when it is open.
+brings forward when it is open. About in the Help menu opens a window
+that says what the bundle's manifest does of the app, with a page of the
+licenses of everything the app was built from.
 
 A component opens a window of another kind with `cx.open_window`, which
 returns the window's ID. `Window::new` gives it options: its size and

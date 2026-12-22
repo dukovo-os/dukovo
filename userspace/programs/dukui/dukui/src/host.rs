@@ -34,6 +34,9 @@
 //! window tree's places with its view; when frames come late, read the
 //! render thread's frame timeline beside `plan`.
 
+#[cfg(feature = "testing")]
+mod chooser;
+mod connection;
 mod deferred;
 mod dock;
 mod drag;
@@ -48,11 +51,18 @@ mod look;
 mod menus;
 #[cfg(test)]
 mod motion_tests;
+mod notices;
+mod notifications;
+mod opening;
 mod palette;
 mod plan;
 mod popup;
+mod quit_window;
+mod quitting;
+mod saving;
 #[cfg(test)]
 mod scroll_tests;
+mod session;
 mod shortcuts;
 mod sizes;
 mod spots;
@@ -81,23 +91,27 @@ use dukui_render::tiles::PixelRect;
 
 use crate::access::Politeness;
 use crate::app;
+#[cfg(feature = "testing")]
+use crate::chain::DialogKind;
 use crate::deferred::{Idiom, SizeClass};
 use crate::element::{Act, Kind, Node};
 #[cfg(feature = "testing")]
 use crate::feedback::Feedback;
 use crate::ids::InstanceId;
+use crate::keep::Here;
+use crate::launch::single::Serving;
 use crate::log;
 #[cfg(feature = "testing")]
 use crate::render::Record;
 use crate::render::{Frame, Layering, Note, RenderThread, Report};
 use crate::runtime::Runtime;
 use crate::window::{WindowId as PublicId, WindowKind, WindowSpec};
-use crate::window_tree::WindowTree;
 #[cfg(feature = "testing")]
 use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
 use crate::window_tree::window_mods::WindowMods;
-use crate::{CommandState, DateTime};
+use crate::window_tree::{NodeRef, WindowTree};
+use crate::{CommandState, DateTime, Text};
 use plan::Planner;
 use sizes::Sizes;
 
@@ -105,7 +119,10 @@ use sizes::Sizes;
 pub(crate) use deferred::REBUILDS;
 #[cfg(feature = "testing")]
 pub(crate) use drag::START as DRAG_START;
-pub(crate) use windows::{OwnWindow, OwnWindows};
+#[cfg(feature = "testing")]
+pub(crate) use input::LONG_PRESS;
+pub(crate) use notices::Answer as NoticeAnswer;
+pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
 
 /// What every window of an app shares: the connection to the window
 /// server, the runtime its components run in, the loop that waits for
@@ -131,6 +148,10 @@ pub(crate) struct Common<P: Platform> {
     /// A drag that left the window it began in, while windowd carries it
     /// to the app's other windows.
     drag: Option<drag::AppDrag>,
+    /// What DukUI tells the person of the app.
+    notices: notices::Notices,
+    /// The way to notifyd, in a running app.
+    outbox: Option<crate::notification::Outbox>,
     /// How many of the app's windows are open.
     open_windows: usize,
     /// Whether `app.new-window` opens another window of the app.
@@ -160,6 +181,17 @@ pub(crate) struct AppHost<P: Platform> {
     /// The windows the app described in `main`, which its own commands
     /// open.
     own: Option<OwnWindows>,
+    /// What it keeps to save its windows.
+    saving: saving::Saving,
+    /// While there is no window server: since when, and when to look for
+    /// it again.
+    away: Option<connection::Away>,
+    /// The session's end, and a restart.
+    session: session::Session,
+    /// Once the windows are gone, what the app waits for.
+    leaving: Option<quitting::Leaving>,
+    /// What brings the requests of the launches after this one.
+    serving: Option<Serving>,
     /// When the hidden windows' views were last read for what they say
     /// of their windows, which is at most once a second (section 7.3).
     peeked: u64,
@@ -179,6 +211,8 @@ pub(crate) struct WindowHost {
     public: PublicId,
     /// The window it belongs to, for an `.owned()` window.
     owner: Option<PublicId>,
+    /// The lasting name windowd knows it by, unless it is private.
+    named: Option<String>,
     /// What the window's view last said about the window (section 7.3).
     mods: WindowMods,
     /// What windowd was last told to show of the window beside its
@@ -188,10 +222,17 @@ pub(crate) struct WindowHost {
     sizes: Sizes,
     /// Whether windowd was last asked to show the window full screen.
     full_screen: bool,
+    /// Whether it had the keyboard as the last connection ended.
+    had_keyboard: bool,
     /// The window's size class and idiom, which its views and layout read.
     class: (SizeClass, Idiom),
     /// The window's root component.
     root: InstanceId,
+    /// What the window is saved as.
+    lasting: saving::Lasting,
+    /// The sizes of its splits, and the arrangement of its command bars,
+    /// which the windows of its kind share.
+    here: Here,
     tree: WindowTree,
     /// The window's whole view as last shown: the window tree's paths are
     /// its paths.
@@ -220,6 +261,8 @@ pub(crate) struct WindowHost {
     configured: bool,
     /// The size changed since the last frame.
     resized: bool,
+    /// When, on the frames' clock, the window drew its first frame.
+    drawn: Option<u64>,
     /// The configure the next frame answers.
     configure: Option<u32>,
     /// The window's title, which its tree gives the screen reader too.
@@ -241,7 +284,7 @@ pub(crate) struct WindowHost {
     surfaces: surfaces::Surfaces,
     /// Where the focus goes back to once a surface that took it closed:
     /// nowhere when it was nowhere.
-    focus_back: Option<Option<Vec<usize>>>,
+    focus_back: Option<Option<NodeRef>>,
     /// The element whose hover card a menu's Show Details chose, to open
     /// once the menus have closed.
     details_chosen: Option<Vec<usize>>,
@@ -302,7 +345,7 @@ impl WindowHost {
     ///
     /// # Errors
     ///
-    /// When the window server is gone or lacks what a window needs.
+    /// When the window server lacks what a window needs.
     pub(crate) fn open<P: Platform>(
         app: &mut Common<P>,
         public: PublicId,
@@ -336,11 +379,15 @@ impl WindowHost {
             public,
             root,
             owner,
+            named: base.name.clone(),
             mods: WindowMods::default(),
             hints,
             sizes,
             full_screen,
+            had_keyboard: false,
             class: (SizeClass::Regular, Idiom::Desk),
+            lasting: saving::Lasting::default(),
+            here: Here::default(),
             tree,
             view: None,
             states: Rc::default(),
@@ -353,6 +400,7 @@ impl WindowHost {
             state: WindowState::default(),
             configured: false,
             resized: true,
+            drawn: None,
             configure: None,
             opened_title: title.clone(),
             title,
@@ -393,8 +441,9 @@ impl WindowHost {
 
     /// How long the loop may sleep for the window: until its next frame is
     /// due, a slow click renames a list's row, a tooltip shows or hides,
-    /// the bar at its foot goes, or a widget's timer ends, which each need
-    /// a batch to run with no event to bring one.
+    /// a drag's rest springs, a finger has been held for long enough, the
+    /// bar at its foot goes, or a widget's timer ends, which each need a
+    /// batch to run with no event to bring one.
     pub(crate) fn wake_in<P: Platform>(
         &mut self,
         app: &mut Common<P>,
@@ -407,8 +456,9 @@ impl WindowHost {
         let tip = self.tips_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
         let bar = self.bar_left(app);
         let drag = self.drag_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
+        let touch = self.touch_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
         let widgets = self.widgets_due_in(app);
-        [frame, slow_click, tip, drag, bar, widgets].into_iter().flatten().min()
+        [frame, slow_click, tip, drag, touch, bar, widgets].into_iter().flatten().min()
     }
 
     /// Starts the window's turn: a view this turn shows starts its changes
@@ -447,6 +497,7 @@ impl WindowHost {
         let tipped = self.tip_now(app);
         self.tick_tips(app, tipped);
         self.tick_drag(app, tipped);
+        self.tick_touch(app, tipped);
         self.tick_widgets(app);
         self.retire_bar(app);
         // A list or a scroll the render thread moves is followed at each
@@ -529,8 +580,10 @@ impl WindowHost {
             Event::Act { request, .. } => {
                 app.runtime.person_input();
                 self.lay_out(app);
-                let dispatched = self.tree.perform(&request);
-                self.send(app, &dispatched.sent);
+                if !self.list_act(app, &request) {
+                    let dispatched = self.tree.perform(&request);
+                    self.send(app, &dispatched.sent);
+                }
             }
             Event::TextInput { event, .. } => {
                 app.runtime.person_input();
@@ -540,11 +593,15 @@ impl WindowHost {
             Event::ShowCanceled(_) => app.render.note(Note::ShowCanceled(self.id)),
             Event::Focus { focused: false, .. } => self.keyboard_left(app),
             // The app host takes what no one window owns.
-            Event::Look(_)
+            Event::Connected
+            | Event::Look(_)
             | Event::Clipboard(_)
             | Event::Drag { .. }
             | Event::DragEnded { .. }
-            | Event::Shortcut(_) => {}
+            | Event::Shortcut(_)
+            | Event::SigningOut { .. }
+            | Event::SignOutCanceled { .. }
+            | Event::Updated { .. } => {}
             // The frames' presentation and buffers go to the render
             // thread, which took the presenter.
             Event::Focus { focused: true, .. }
@@ -688,30 +745,49 @@ impl WindowHost {
         app.feedback.extend(feedback);
         #[cfg(not(feature = "testing"))]
         drop(feedback);
+        for link in app.runtime.take_links(self.root) {
+            if !app.platform.open_link(link.as_str()) {
+                let text = Text::message("dukui-link-no-app").arg("site", link.host().to_owned());
+                app.runtime.show_note(self.root, text);
+            }
+        }
         for text in app.runtime.take_announcements(self.root) {
             let words = self.tree.env().text(&text);
             self.tree.say(words, Politeness::Polite);
         }
-        let dock_changed = self.take_bar(app);
+        let dock_changed = self.take_bar(app) | self.take_chooser(app);
         let taken = app.runtime.take_window_view(self.root);
         if taken.is_none() && !ran && !dock_changed {
             return;
         }
-        let Some(shown) = taken.clone().or_else(|| self.app_view()) else { return };
-        let states = self.ask_states(app, &shown);
-        if taken.is_none() && !dock_changed && same_states(&states, &self.states) {
+        if taken.is_none()
+            && !dock_changed
+            && let Some(view) = self.view.clone()
+            && same_states(&self.ask_states(app, &view), &self.states)
+        {
             return;
         }
-        self.states = Rc::new(states);
-        self.tree.set_command_states(answers(&self.states));
-        let framed = self.frame(app, &shown);
-        let built = self.fill_deferred(app, &framed, false);
-        let view = self.fill_rows(app, &built, true);
-        self.tree.show(&view);
+        let Some(shown) = taken.or_else(|| self.app_view()) else { return };
+        let view = self.stacked(app, &shown, true);
+        let first = self.view.is_none();
+        self.show_whole(app, view);
         self.keys.access_due = true;
-        let first = self.view.replace(view).is_none();
         self.focus_due = Some(self.focus_due.unwrap_or(false) || first);
         self.apply_mods(app, first);
+    }
+
+    /// Has the window's tree show `view`, the whole stack with its rows
+    /// and deferred views built, its controls as what `command_state`
+    /// answers now for the commands in it: those of a row that scrolls
+    /// into sight, of a page or of a dialog are first asked here.
+    fn show_whole<P: Platform>(&mut self, app: &mut Common<P>, view: Rc<Node>) {
+        let states = self.ask_states(app, &view);
+        if !same_states(&states, &self.states) {
+            self.states = Rc::new(states);
+            self.tree.set_command_states(answers(&self.states));
+        }
+        self.tree.show(&view);
+        self.view = Some(view);
     }
 
     /// What `command_state` answers now for each command `view` holds.
@@ -752,8 +828,7 @@ impl WindowHost {
                 && let Some(view) = self.view.clone()
             {
                 let filled = self.fill_rows(app, &view, false);
-                self.tree.show(&filled);
-                self.view = Some(filled);
+                self.show_whole(app, filled);
             }
             self.send_list_commands(app);
             if !self.tree.needs_layout() {
@@ -779,6 +854,7 @@ impl WindowHost {
         }
         self.open_surfaces(app);
         self.give_focus_back();
+        self.behind_dialog(app);
         self.run_chosen_standard(app);
         self.run_chosen_details(app);
         // What shows may have changed, and access keys go only to the
@@ -892,6 +968,9 @@ impl WindowHost {
             handed.push((self.id, frame.clone()));
         }
         self.resized = false;
+        if self.drawn.is_none() {
+            self.drawn = Some((app.clock)());
+        }
         app.render.put(self.id, frame);
         self.draw_surfaces(app, (start, end), &damaged);
         self.planner.built((start, end));
@@ -1072,6 +1151,12 @@ impl<P: Platform> AppHost<P> {
         window.answer_emoji(app, text)
     }
 
+    /// The person's own dialog open in the driven window.
+    pub(crate) fn open_dialog(&self) -> Option<DialogKind> {
+        self.open_chooser()
+            .or_else(|| self.shown().emoji.is_open().then_some(DialogKind::EmojiPicker))
+    }
+
     /// Drops `paths` from outside the app at `at` in the driven window.
     pub(crate) fn drop_files(&mut self, at: crate::layout::Point, paths: &[std::path::PathBuf]) {
         let (window, app) = self.split();
@@ -1135,19 +1220,6 @@ impl<P: Platform> AppHost<P> {
         window.tree.repaint_window();
         let now = (app.clock)();
         window.draw(app, now);
-    }
-
-    /// Waits until something wakes the loop: the platform, a task's result
-    /// or the render thread, or `until` passes.
-    ///
-    /// # Errors
-    ///
-    /// When the loop cannot wait.
-    pub(crate) fn wait(&mut self, until: std::time::Instant) -> Result<(), PlatformError> {
-        let timer = self.app.event_loop.at(until);
-        let waited = self.app.event_loop.wait_with(&mut self.app.platform, &mut []);
-        self.app.event_loop.cancel(timer);
-        waited.map(|_| ())
     }
 }
 

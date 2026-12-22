@@ -155,6 +155,8 @@ impl<T: Component, I> TableColumn<T, I> {
 pub struct Table<T: Component, I, K = I, S = ()> {
     list: List<T, I, K, S>,
     shared: Rc<Shared>,
+    /// The name `cx.focus` finds the rows by, apart from the headers.
+    rows_name: Option<&'static str>,
 }
 
 /// A table of the items `items` gives, one row for each, laid out in
@@ -187,7 +189,7 @@ where
         let shared = Rc::clone(&shared);
         move |component: &T, item: &I| describe_row(&shared, &cells, component, item)
     };
-    Table { list: list(items, row), shared }
+    Table { list: list(items, row), shared, rows_name: None }
 }
 
 /// The row of `item`: a cell for each column that shows.
@@ -284,23 +286,30 @@ where
         self,
         name: impl Fn(&T, &I) -> N + 'static,
     ) -> Table<T, I, K, S> {
-        Table { list: self.list.row_name(name), shared: self.shared }
+        Table { list: self.list.row_name(name), ..self }
     }
 
     /// Lets the person move rows with Alt+Up and Alt+Down.
     #[must_use]
     pub fn reorder(self, make: impl Fn(Move<K, S>) -> T::Command + 'static) -> Table<T, I, K, S> {
-        Table { list: self.list.reorder(make), shared: self.shared }
+        Table { list: self.list.reorder(make), ..self }
+    }
+
+    /// Names the rows, so that `cx.focus` puts the focus on them and not
+    /// on a header, which the table's own `.id` would.
+    pub(crate) fn rows_id(mut self, name: &'static str) -> Table<T, I, K, S> {
+        self.rows_name = Some(name);
+        self
     }
 
     /// Lets `.reorder`'s moves cross sections.
     #[must_use]
     pub fn reorder_across_sections(self) -> Table<T, I, K, S> {
-        Table { list: self.list.reorder_across_sections(), shared: self.shared }
+        Table { list: self.list.reorder_across_sections(), ..self }
     }
 }
 
-list_options!(Table { shared });
+list_options!(Table { shared, rows_name });
 
 /// The act that sends `command` to the component whose view holds the
 /// table.
@@ -321,7 +330,10 @@ where
         let kind = ListKind { source, scrolling, filled: None };
         let rows = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             .modified(|modifiers| modifiers.clip = Some(Outline::Rect));
-        let rows = drag.apply(rows);
+        let mut rows = drag.apply(rows);
+        if let Some(name) = self.rows_name {
+            rows = rows.id(name);
+        }
         let cells = self
             .shared
             .arrange()

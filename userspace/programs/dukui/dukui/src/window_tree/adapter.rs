@@ -154,6 +154,7 @@ impl Adapter {
     pub(crate) fn update_dialog(
         &mut self,
         nodes: &[AccessNode],
+        popups: &[AccessNode],
         (title, modal): (&str, bool),
         focus: Option<u32>,
         env: &Env,
@@ -161,7 +162,7 @@ impl Adapter {
         let mut built = Vec::new();
         self.widgets.clear();
         self.runs.clear();
-        for node in nodes {
+        for node in nodes.iter().chain(popups) {
             self.build(node, env, &mut built);
         }
         let framed =
@@ -185,6 +186,9 @@ impl Adapter {
             }
             if modal {
                 kit.set_modal();
+            }
+            for popup in popups {
+                kit.push_child(NodeId(popup.id.into()));
             }
         }
         self.finish(built, top, focus)

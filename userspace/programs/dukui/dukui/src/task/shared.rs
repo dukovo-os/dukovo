@@ -18,7 +18,7 @@ use std::fmt;
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -27,10 +27,14 @@ use futures_core::Stream;
 use tokio::sync::oneshot;
 
 use super::{Priority, Report};
-use crate::chain::{Chain, Refusal};
+use crate::FileError;
+use crate::Text;
+use crate::app::Folders;
+use crate::chain::{Chain, Refusal, WorkOf};
 use crate::command::AnyCommand;
 use crate::ids::Address;
 use crate::pool::{self, Job, Role};
+use crate::stored::store::FileId;
 
 /// A task's number in its runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -64,9 +68,12 @@ pub(crate) enum Event {
     /// use `identifier`; the runtime answers with its refusal, if any.
     Outbound {
         chain: Arc<Chain>,
+        work: WorkOf,
         identifier: &'static str,
         answer: oneshot::Sender<Option<Refusal>>,
     },
+    /// The write of one of the app's stored files ended.
+    Stored { file: FileId, written: Result<(), FileError> },
 }
 
 /// The queue of what comes back to the UI thread, with how to wake it.
@@ -75,9 +82,21 @@ pub(crate) struct Inbox {
     events: Mutex<VecDeque<Event>>,
     arrived: Condvar,
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    folders: OnceLock<Folders>,
 }
 
 impl Inbox {
+    /// Sets the app's folders, once, as the app starts.
+    pub(crate) fn set_folders(&self, folders: Folders) {
+        let first = self.folders.set(folders).is_ok();
+        debug_assert!(first, "an app's folders are set once");
+    }
+
+    /// The folders of the app this is the inbox of, for its tasks.
+    pub(crate) fn folders(&self) -> Option<&Folders> {
+        self.folders.get()
+    }
+
     fn lock(&self) -> MutexGuard<'_, VecDeque<Event>> {
         self.events.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -126,30 +145,49 @@ pub(crate) struct TaskShared {
     pub(crate) id: TaskId,
     pub(crate) priority: Priority,
     pub(crate) chain: Arc<Chain>,
+    /// The command that spawned it.
+    work: WorkOf,
     inbox: Arc<Inbox>,
     canceled: AtomicBool,
     waker: Mutex<Option<Waker>>,
     report: Mutex<Option<Report>>,
+    /// What the newest report with words said the task is doing.
+    said: Mutex<Option<Text>>,
     /// A report waits for the UI thread to take it.
     reported: AtomicBool,
+    /// The stream's items the UI thread has not taken yet.
+    untaken: AtomicUsize,
 }
+
+/// How many items of a stream wait for the UI thread before the stream
+/// itself waits: a source faster than the app's `run` fills no more memory
+/// than these.
+const MOST_UNTAKEN: usize = 1024;
+
+/// How many items of a stream that is always ready are sent before the
+/// other tasks of its thread get their turn.
+const ITEMS_A_TURN: usize = 64;
 
 impl TaskShared {
     pub(crate) fn new(
         id: TaskId,
         priority: Priority,
         chain: Arc<Chain>,
+        work: WorkOf,
         inbox: Arc<Inbox>,
     ) -> Arc<TaskShared> {
         Arc::new(TaskShared {
             id,
             priority,
             chain,
+            work,
             inbox,
             canceled: AtomicBool::new(false),
             waker: Mutex::new(None),
             report: Mutex::new(None),
+            said: Mutex::new(None),
             reported: AtomicBool::new(false),
+            untaken: AtomicUsize::new(0),
         })
     }
 
@@ -167,7 +205,15 @@ impl TaskShared {
         }
     }
 
+    /// What the task last said it is doing, if it said.
+    pub(crate) fn said(&self) -> Option<Text> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     pub(crate) fn report(&self, report: Report) {
+        if let Some(text) = report.text() {
+            *self.said.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.clone());
+        }
         *self.report.lock().unwrap_or_else(PoisonError::into_inner) = Some(report);
         if !self.reported.swap(true, Ordering::AcqRel) {
             self.inbox.push(Event::Reported { task: self.id });
@@ -178,6 +224,17 @@ impl TaskShared {
     pub(crate) fn take_report(&self) -> Option<Report> {
         self.reported.store(false, Ordering::Release);
         self.report.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// The UI thread took an item, which lets a stream that waited for room
+    /// go on.
+    pub(crate) fn item_taken(&self) {
+        if self.untaken.fetch_sub(1, Ordering::AcqRel) == MOST_UNTAKEN {
+            let waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
     }
 
     fn finish(&self, output: Box<dyn Any + Send>) {
@@ -255,9 +312,14 @@ thread_local! {
     static CURRENT: RefCell<Option<Arc<TaskShared>>> = const { RefCell::new(None) };
 }
 
-/// The chain of the task whose work runs on this thread now.
-pub(crate) fn current_chain() -> Option<Arc<Chain>> {
-    CURRENT.with(|current| current.borrow().as_ref().map(|task| Arc::clone(&task.chain)))
+/// The chain of the task whose work runs on this thread now, the command
+/// it is the work of, and its runtime's inbox.
+pub(crate) fn current_work() -> Option<(Arc<Chain>, WorkOf, Arc<Inbox>)> {
+    CURRENT.with(|current| {
+        let current = current.borrow();
+        let task = current.as_ref()?;
+        Some((Arc::clone(&task.chain), task.work, Arc::clone(&task.inbox)))
+    })
 }
 
 /// The inbox of the runtime whose task runs on this thread now.
@@ -325,7 +387,7 @@ impl Future for Watched {
 }
 
 /// Polls a future to its output, or a stream to its end, sending its
-/// items as they come.
+/// items as they come, while the UI thread keeps up with them.
 fn poll_work(
     work: &mut Polled,
     task: &TaskShared,
@@ -333,18 +395,30 @@ fn poll_work(
 ) -> Poll<Option<Box<dyn Any + Send>>> {
     match work {
         Polled::Future(future) => future.as_mut().poll(context).map(Some),
-        Polled::Stream(stream) => loop {
-            if task.is_canceled() {
-                // Woken again by the cancel, the task ends at its next poll.
-                context.waker().wake_by_ref();
-                return Poll::Pending;
+        Polled::Stream(stream) => {
+            for _ in 0..ITEMS_A_TURN {
+                if task.is_canceled() {
+                    break;
+                }
+                // The waker was stored before this poll, so an item taken
+                // from now on wakes it.
+                if task.untaken.load(Ordering::Acquire) >= MOST_UNTAKEN {
+                    return Poll::Pending;
+                }
+                match stream.as_mut().poll_next(context) {
+                    Poll::Ready(Some(item)) => {
+                        task.untaken.fetch_add(1, Ordering::AcqRel);
+                        task.inbox.push(Event::Item { task: task.id, item });
+                    }
+                    Poll::Ready(None) => return Poll::Ready(None),
+                    Poll::Pending => return Poll::Pending,
+                }
             }
-            match stream.as_mut().poll_next(context) {
-                Poll::Ready(Some(item)) => task.inbox.push(Event::Item { task: task.id, item }),
-                Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Pending => return Poll::Pending,
-            }
-        },
+            // Its turn is over, or it was canceled and ends at its next
+            // poll.
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
     }
 }
 

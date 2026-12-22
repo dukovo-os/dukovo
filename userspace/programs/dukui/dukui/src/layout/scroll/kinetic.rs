@@ -158,6 +158,11 @@ impl Kinetic {
         self.motion = self.motion.map(|motion| motion.shifted(by));
     }
 
+    /// The motion that runs, whatever its place and speed.
+    pub(crate) fn motion(&self) -> Option<Motion> {
+        self.motion.map(|motion| motion.motion())
+    }
+
     /// Where the motion that runs comes to rest.
     pub(crate) fn target(&self) -> Option<f64> {
         self.motion.map(|motion| motion.target())

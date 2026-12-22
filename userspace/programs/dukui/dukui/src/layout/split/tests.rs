@@ -6,14 +6,17 @@
 //! stack a split becomes in a compact room.
 
 use super::{DIVIDER, KEY_STEP, MOST_PANES, MOST_SPLITS, PaneSpec, RAIL, Sizes, distribute};
-use super::{SIZES, keep, pane, sizes, split};
+use super::{Splits, keep, pane, sizes, split};
 use crate::access::{Action, Role};
 use crate::command::SetsValue;
+use crate::keep::{KindPlace, Place};
 use crate::key::ElementKey;
 use crate::layout::{Length, Vector};
-use crate::testing::TestApp;
+use crate::testing::{Ending, TestApp};
 use crate::widget::Direction;
-use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text};
+use crate::{
+    App, Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Cmd {
@@ -200,7 +203,7 @@ fn the_table_keeps_a_bounded_number_of_splits_and_panes() {
     for number in 0..MOST_SPLITS + 10 {
         keep(&ElementKey::new(("many", number)), |kept| kept.set_wanted(0, 1.0));
     }
-    let count = SIZES.with_borrow(|table| table.sizes.len());
+    let count = crate::keep::with_splits(|table| table.sizes.len());
     assert_eq!(count, MOST_SPLITS);
     assert_eq!(sizes(&ElementKey::new(("many", MOST_SPLITS + 9))).wanted, [Some(1.0)]);
     assert_eq!(sizes(&key), Sizes::default(), "the first split kept went first");
@@ -325,6 +328,22 @@ fn enter_on_the_focused_handle_folds_and_opens_a_collapsible_pane() {
 }
 
 #[test]
+fn a_pane_unfolded_in_a_window_opens_unfolded_in_the_next_of_its_kind() {
+    let key = ElementKey::new("panes");
+    let mut kind = KindPlace::default();
+    for folded in [true, false] {
+        let mut splits = Splits::from_saved(kind.place().splits);
+        splits.keep(&key, |sizes| sizes.set_collapsed(0, folded));
+        kind.follow(&Place { splits: splits.to_save(), ..Place::default() });
+        let next = Splits::from_saved(kind.place().splits);
+        assert_eq!(next.get(&key).is_collapsed(0), folded);
+    }
+    let mut untouched = Splits::default();
+    untouched.keep(&key, |sizes| sizes.laid = vec![100.0, 200.0]);
+    assert!(untouched.to_save().is_empty(), "a layout alone is nothing to keep");
+}
+
+#[test]
 fn enter_on_a_handle_between_panes_that_do_not_fold_does_nothing() {
     let mut app = Window::showing(with_id("fixed"));
     focus_handle(&mut app);
@@ -416,17 +435,17 @@ fn f6_moves_the_focus_from_pane_to_pane_and_shift_f6_back() {
 }
 
 #[test]
-fn the_sizes_a_person_chose_last_for_the_apps_life_under_the_splits_id() {
-    let mut app = Window::showing(with_id("lasting"));
-    let from = handle(&mut app);
-    app.drag_by(from, Vector::new(-100.0, 0.0));
-    app.settle();
-    assert_eq!(width_of(&mut app, "Folders"), 200);
-    drop(app);
-    let mut again = Window::showing(with_id("lasting"));
+fn the_sizes_a_person_chose_are_there_the_next_time_the_app_runs() {
+    let app =
+        |id| App::new("org.example.panes").window(move || Window { layout: with_id(id), pane: 0 });
+    let mut first = Window::showing(with_id("lasting"));
+    let from = handle(&mut first);
+    first.drag_by(from, Vector::new(-100.0, 0.0));
+    first.settle();
+    assert_eq!(width_of(&mut first, "Folders"), 200);
+    let mut again = first.restarted(Ending::Quit, app("lasting"));
     assert_eq!(width_of(&mut again, "Folders"), 200);
-    drop(again);
-    let mut other = Window::showing(with_id("another"));
+    let mut other = again.restarted(Ending::Quit, app("another"));
     assert_eq!(width_of(&mut other, "Folders"), 300);
 }
 

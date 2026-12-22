@@ -6,13 +6,13 @@
 //! that change them.
 //!
 //! A layout is the keys of the entries a bar shows, in order, and the
-//! keys the person removed. It lasts for the app's life, on the thread of
-//! the window, and is keyed by the name given to `.customizable(name)`;
-//! the file the window's state is saved in comes with the window's second
-//! life (`docs/deferred.md`). A key the bar does not have now is passed
-//! over when the layout is read, and keeps its place for when it does. An
-//! entry of the app's that is in neither list, as one that a view leaves
-//! out while the person arranges the bar, shows at the app's place for it.
+//! keys the person removed. Every window of its kind has it, in this run
+//! of the app and the next ones (`keep.rs`), and it is keyed by the name
+//! given to `.customizable(name)`. A key the bar does not have now is
+//! passed over when the layout is read, and keeps its place for when it
+//! does. An entry of the app's that is in neither list, as one that a view
+//! leaves out while the person arranges the bar, or one a new version of
+//! the app brings, shows at the app's place for it.
 //!
 //! The menu and the dialog are surfaces of the bar's widget. Their buttons
 //! change the layout through a [`Session`] they share with the widget,
@@ -21,19 +21,21 @@
 //! children in the layout's order. Each row of the dialog is keyed by its
 //! entry, so the focus stays on the button it was on as the row moves.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dukui_render::geometry::{Point, Size};
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
+use serde::{Deserialize, Serialize};
 
 use crate::access::{self, Action, Role};
 use crate::controls::look::{Face, LookState, Touch, button_face, control_height, from_start};
 use crate::controls::text;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
+use crate::keep;
 use crate::layout::{Arrangement, Length, Space, arrange};
 use crate::render::Painter;
 use crate::style::{Border, Elevation};
@@ -43,8 +45,8 @@ use crate::widget::{
     UpdateCx,
 };
 
-/// How many layouts the thread keeps: one for each customizable bar of
-/// the app, which has a handful.
+/// How many layouts a kind of window keeps: one for each customizable bar
+/// of it, which has a handful.
 const MOST_LAYOUTS: usize = 256;
 
 /// How many entries a layout holds.
@@ -53,17 +55,18 @@ pub(super) const MOST_ENTRIES: usize = 128;
 /// Room between a button's edge and its label.
 const PADDING: f64 = 10.0;
 
-thread_local! {
-    /// The layouts, by the name of the bar they belong to.
-    static LAYOUTS: RefCell<HashMap<String, Layout>> = RefCell::default();
-}
+/// The layouts of the bars of a kind of window, by the bar's name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Bars(BTreeMap<String, Layout>);
 
 /// What the person made of a bar.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Layout {
     /// The keys of the entries in the bar, in order.
     shown: Vec<String>,
     /// The keys the person removed.
+    #[serde(default)]
     removed: Vec<String>,
 }
 
@@ -89,7 +92,7 @@ impl Layout {
 /// The keys of the bar named `name`, in order: the person's layout over
 /// `defaults`, the app's own.
 pub(super) fn keys(name: &str, defaults: &[String]) -> Vec<String> {
-    LAYOUTS.with_borrow(|layouts| {
+    keep::with_bars(|Bars(layouts)| {
         layouts.get(name).map_or_else(|| defaults.to_vec(), |layout| layout.keys(defaults))
     })
 }
@@ -100,7 +103,7 @@ fn rearrange(name: &str, defaults: &[String], change: impl FnOnce(Vec<String>) -
     let was = keys(name, defaults);
     let mut shown = change(was.clone());
     shown.truncate(MOST_ENTRIES);
-    LAYOUTS.with_borrow_mut(|layouts| {
+    keep::with_bars(|Bars(layouts)| {
         if layouts.len() >= MOST_LAYOUTS && !layouts.contains_key(name) {
             return;
         }
@@ -114,7 +117,7 @@ fn rearrange(name: &str, defaults: &[String], change: impl FnOnce(Vec<String>) -
 
 /// Puts the app's own layout of `name` back.
 pub(super) fn reset(name: &str) {
-    LAYOUTS.with_borrow_mut(|layouts| {
+    keep::with_bars(|Bars(layouts)| {
         layouts.remove(name);
     });
 }

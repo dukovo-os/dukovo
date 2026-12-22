@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
 use http::Uri;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A web address with a scheme and a host: `https://example.org/notes`.
 /// It reads back exactly as it was given; two addresses are the same when
@@ -151,6 +152,20 @@ impl fmt::Display for UrlError {
 }
 
 impl Error for UrlError {}
+
+/// Written as its text, as a command and a file carry it.
+impl Serialize for Url {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Url {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Url, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Url::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
 
 #[cfg(test)]
 mod tests {

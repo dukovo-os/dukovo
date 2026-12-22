@@ -72,7 +72,7 @@ fn instant(text: &str) -> crate::DateTime {
 #[test]
 fn a_view_that_reads_today_is_described_again_at_midnight_and_not_before() {
     let mut app = TestApp::showing(Diary::default());
-    app.set_zone(TimeZone::UTC);
+    app.set_time_zone(TimeZone::UTC);
     app.set_now(instant("2026-12-12T23:50:00Z"));
     app.expect(Role::Label, "Today 2026-12-12");
     app.expect(Role::Label, "Described 1");
@@ -87,7 +87,7 @@ fn a_view_that_reads_today_is_described_again_at_midnight_and_not_before() {
 #[test]
 fn midnight_is_the_midnight_of_the_persons_zone() {
     let mut app = TestApp::showing(Diary::default());
-    app.set_zone(zone("America/Denver"));
+    app.set_time_zone(zone("America/Denver"));
     // 23:59 on the 12th in Denver, the 13th in UTC.
     app.set_now(instant("2026-12-13T06:59:00Z"));
     app.expect(Role::Label, "Today 2026-12-12");
@@ -98,10 +98,10 @@ fn midnight_is_the_midnight_of_the_persons_zone() {
 #[test]
 fn a_change_of_zone_describes_the_views_again_with_the_new_day() {
     let mut app = TestApp::showing(Diary::default());
-    app.set_zone(zone("America/Denver"));
+    app.set_time_zone(zone("America/Denver"));
     app.set_now(instant("2026-12-12T20:00:00Z"));
     app.expect(Role::Label, "Today 2026-12-12");
-    app.set_zone(zone("Asia/Tokyo"));
+    app.set_time_zone(zone("Asia/Tokyo"));
     app.expect(Role::Label, "Today 2026-12-13");
     app.expect(Role::Label, "Described 2");
 }
@@ -117,11 +117,11 @@ fn a_change_of_hour_cycle_describes_the_views_again() {
 #[test]
 fn a_command_reads_the_persons_day_through_cx_today() {
     let mut app = TestApp::showing(Diary::default());
-    app.set_zone(zone("Asia/Tokyo"));
+    app.set_time_zone(zone("Asia/Tokyo"));
     app.set_now(instant("2026-12-12T20:00:00Z"));
     app.run(DayCommand::Note);
     app.expect(Role::Label, "Noted 2026-12-13");
-    app.set_zone(zone("America/Denver"));
+    app.set_time_zone(zone("America/Denver"));
     app.run(DayCommand::Note);
     app.expect(Role::Label, "Noted 2026-12-12");
 }
@@ -129,7 +129,7 @@ fn a_command_reads_the_persons_day_through_cx_today() {
 #[test]
 fn an_idle_window_asks_to_be_woken_at_the_end_of_the_persons_day() {
     let mut app = TestApp::showing(Diary::default());
-    app.set_zone(TimeZone::UTC);
+    app.set_time_zone(TimeZone::UTC);
     app.set_now(instant("2026-12-12T23:50:00Z"));
     app.expect(Role::Label, "Today 2026-12-12");
     let wake = app.engine_mut().host.wake_in();
@@ -143,7 +143,7 @@ fn an_idle_window_asks_to_be_woken_at_the_end_of_the_persons_day() {
 #[test]
 fn the_wake_for_midnight_follows_the_persons_zone() {
     let mut app = TestApp::showing(Diary::default());
-    app.set_zone(zone("America/Denver"));
+    app.set_time_zone(zone("America/Denver"));
     app.set_now(instant("2026-12-13T06:59:00Z"));
     app.expect(Role::Label, "Today 2026-12-12");
     assert_eq!(app.engine_mut().host.wake_in(), Duration::from_secs(60));

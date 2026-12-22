@@ -439,6 +439,12 @@ impl Moving {
         Moving { from: self.from + by, target: self.target + by, ..self }
     }
 
+    /// How it goes to its target.
+    #[must_use]
+    pub fn motion(&self) -> Motion {
+        self.motion
+    }
+
     /// The value the motion moves toward.
     #[must_use]
     pub fn target(&self) -> f64 {

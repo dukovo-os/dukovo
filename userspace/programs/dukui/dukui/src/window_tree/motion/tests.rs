@@ -15,7 +15,9 @@ use dukui_render::tiles::{CallingThread, Renderer};
 use super::Channel;
 use crate::col;
 use crate::element::{Element, IntoElement};
-use crate::layout::{Arrangement, Edge, Size, arrange};
+use crate::layout::{
+    Arrangement, Children, Constraints, Edge, Layout, Point, Rect, Size, arrange, layout,
+};
 use crate::motion::{Motion, Transition};
 use crate::reconcile::Retained;
 use crate::widget::probe::probe;
@@ -264,6 +266,38 @@ fn an_element_moving_at_the_top_level_is_lifted_and_the_window_is_not_painted_fo
     assert!(window.motion.moving(child(&window, 0)), "a parent still reads it as moving");
     window.set_motion_time(nanos(MEDIUM) / 2);
     assert!(!window.needs_paint(), "the render thread moves it");
+}
+
+/// A timeline: its child is as tall as the app's data makes it, however
+/// tall the window is.
+struct Timeline;
+
+impl Layout for Timeline {
+    fn size(&self, room: Constraints, _children: &mut Children<'_>) -> Size {
+        room.max
+    }
+
+    fn place(&self, _bounds: Rect, children: &mut Children<'_>) {
+        let size = children.measure(0, Constraints::width(100.0));
+        children.place(0, Point::default(), size);
+    }
+}
+
+#[test]
+fn an_element_far_larger_than_the_window_moves_with_no_layer_of_its_own() {
+    let tall = |x: f64| {
+        let row = probe::<()>(100.0, 1_000_000.0).offset_x(x);
+        layout(Timeline, [row.animate(Motion::Medium)])
+    };
+    let mut window = lifting();
+    drop(painted(&mut window, &tall(0.0)));
+    let scene = painted(&mut window, &tall(40.0));
+    assert_eq!(child(&window, 0).place.size.height, 1_000_000.0);
+    assert!(window.take_element_layers().is_empty(), "a layer of 100 megapixels");
+    assert!(window.moving(), "the window draws a frame for each refresh instead");
+    let before = pixel(&scene, 60, 50);
+    window.set_motion_time(nanos(MEDIUM));
+    assert_ne!(pixel(&window.paint(), 5, 50), before, "it moved on");
 }
 
 #[test]

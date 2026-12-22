@@ -35,6 +35,7 @@ mod adapter;
 pub(crate) mod env;
 pub(crate) mod focus;
 mod hit;
+mod kept;
 mod lists;
 mod menus;
 pub(crate) mod motion;
@@ -46,7 +47,8 @@ mod surfaces;
 mod waits;
 pub(crate) mod window_mods;
 
-pub(crate) use surfaces::Declared;
+pub(crate) use focus::NodeRef;
+pub(crate) use surfaces::{Declared, popover_surface};
 #[cfg(test)]
 mod tests;
 
@@ -65,10 +67,11 @@ use crate::access::{Action, Politeness};
 use crate::access_keys::AccessKey;
 use crate::command::Route;
 use crate::element::{Act, Kind, Node};
+use crate::keep::Place;
 use crate::key::ElementKey;
 use crate::layout::Layers;
 use crate::modifiers::Modifiers;
-use crate::reconcile::{Retained, StashKey, reconcile_keeping};
+use crate::reconcile::{Retained, StashKey, path_in, reconcile_keeping};
 use crate::render::{ElementLayer, Lift, Painter};
 use crate::style::{ControlSize, Scheme};
 use crate::widget::{
@@ -123,6 +126,9 @@ pub(crate) struct WindowTree {
     /// The first of the root's children that are drawn on surfaces of
     /// their own, if any are.
     surfaces_from: Option<usize>,
+    /// The root's child a modal dialog is on, while one shows: the person
+    /// is kept from what is on those before it.
+    modal: Option<usize>,
     /// The root's children the window's own tree for the screen reader
     /// leaves out: dialogs', which are read as windows of their own, and
     /// popups' not yet placed, which are nowhere yet.
@@ -143,6 +149,12 @@ pub(crate) struct WindowTree {
     drop_highlight: Option<Rect>,
     /// What a drag under way shows at the pointer.
     preview: Option<Box<preview::Preview>>,
+    /// What the window's last run kept for elements that have not shown
+    /// yet.
+    returning: Place,
+    /// The serial the first node made since `give_kept` last ran has, or
+    /// one before it.
+    given_to: u64,
 }
 
 /// How thick the drop highlight is, in logical pixels: an insertion line
@@ -234,6 +246,7 @@ impl WindowTree {
             scroll_layers: Vec::new(),
             element_layers: Vec::new(),
             surfaces_from: None,
+            modal: None,
             read_apart: Vec::new(),
             tips: Vec::new(),
             dialogs: Vec::new(),
@@ -241,6 +254,8 @@ impl WindowTree {
             stashed_focus: HashMap::new(),
             drop_highlight: None,
             preview: None,
+            returning: Place::default(),
+            given_to: 0,
         }
     }
 
@@ -303,6 +318,12 @@ impl WindowTree {
         }
     }
 
+    /// Has the next frame draw the whole window, for a render thread that
+    /// has nothing of it.
+    pub(crate) fn draw_anew(&mut self) {
+        self.damage = Damage::All;
+    }
+
     /// The layers the last paint's lists drew into, in paint order.
     pub(crate) fn take_scroll_layers(&mut self) -> Vec<crate::render::ScrollLayer> {
         std::mem::take(&mut self.scroll_layers)
@@ -350,7 +371,14 @@ impl WindowTree {
         self.root = Some(retained);
         self.view = Some(Rc::clone(root));
         self.motion.leave(left, self.env.device_scale());
+        self.give_kept();
         self.drop_orphans();
+    }
+
+    /// Where in `view`, which the window shows next, the element is that
+    /// the widget at `path` goes on to show, if one is.
+    pub(crate) fn path_in(&self, view: &Node, path: &[usize]) -> Option<Vec<usize>> {
+        path_in(self.root.as_ref()?, view, path)
     }
 
     /// Whether a layout pass has work to do.
@@ -387,6 +415,7 @@ impl WindowTree {
             .map(|child| (child.laid.placed && !child.dirty.layout).then(|| arranged(child)))
             .collect();
         self.size = size;
+        self.motion.window = size;
         self.pass += 1;
         let pass = Pass { env: &self.env, number: self.pass, motion: &self.motion };
         let around = Inherited::root(&self.env);
@@ -829,22 +858,33 @@ impl WindowTree {
     /// The tree of the dialog on the root's child `layer`, shown on the
     /// platform's window `window` titled `title`, and `modal` or not, for
     /// the screen reader, as
-    /// [`WindowTree::access`] gives the window's: its bounds are in the
-    /// dialog's points, as the dialog's content is laid out at the
-    /// window's corner.
+    /// [`WindowTree::access`] gives the window's, with the popups that
+    /// opened from it, on the root's children `popups`: its bounds are in
+    /// the dialog's points, as its content and theirs are laid out from
+    /// the window's corner.
     pub(crate) fn dialog_access(
         &mut self,
         window: WindowId,
         layer: usize,
+        popups: &[usize],
         (title, modal): (&str, bool),
     ) -> Option<TreeUpdate> {
         let focus_path = self.focus_path();
-        let content = self.root.as_mut()?.children.get_mut(layer)?.children.get_mut(0)?;
+        let root = self.root.as_mut()?;
+        let points = geometry::Transform::scale(self.env.text_size);
         let mut nodes = Vec::new();
+        let content = root.children.get_mut(layer)?.children.get_mut(0)?;
         if content.laid.placed {
-            let dialog = geometry::Transform::scale(self.env.text_size);
-            access::describe(content, dialog, &mut vec![layer, 0], &mut self.numbers, &mut nodes);
+            access::describe(content, points, &mut vec![layer, 0], &mut self.numbers, &mut nodes);
         }
+        let own = nodes.len();
+        for &popup in popups {
+            let Some(child) = root.children.get_mut(popup).filter(|child| child.laid.placed) else {
+                continue;
+            };
+            access::describe(child, points, &mut vec![popup], &mut self.numbers, &mut nodes);
+        }
+        link_tips(&mut nodes, &self.tips);
         let focus = focus_path.as_deref().and_then(|path| focused(&nodes, path));
         let at = match self.dialogs.iter().position(|(shown, _)| *shown == window) {
             Some(at) => at,
@@ -853,7 +893,8 @@ impl WindowTree {
                 self.dialogs.len() - 1
             }
         };
-        self.dialogs[at].1.update_dialog(&nodes, (title, modal), focus, &self.env)
+        let (content, popups) = nodes.split_at(own);
+        self.dialogs[at].1.update_dialog(content, popups, (title, modal), focus, &self.env)
     }
 
     /// A dialog's window closed: its tree is forgotten.
@@ -1021,10 +1062,14 @@ impl WindowTree {
         opened
     }
 
-    /// The keys of the rows a drag from `point`, from the corner of the
+    /// The keys of the rows a drag of `part`, the path of a node below the
     /// widget at `path`, takes, as the widget says.
-    pub(crate) fn drag_keys(&self, path: &[usize], point: Point) -> Option<Rc<dyn std::any::Any>> {
-        self.node(path)?.state.as_ref()?.drag_keys(point)
+    pub(crate) fn drag_keys(
+        &self,
+        path: &[usize],
+        part: &[usize],
+    ) -> Option<Rc<dyn std::any::Any>> {
+        self.node(path)?.state.as_ref()?.drag_keys(part)
     }
 
     /// The path, below the widget at `path`, of the node a drag from

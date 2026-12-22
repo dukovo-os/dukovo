@@ -24,7 +24,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use crate::render::Scrolled;
+use crate::render::{Going, Scrolled};
 use crate::widget::{ScrollDelta, ScrollPhase};
 
 use super::{Kinetic, Released};
@@ -66,6 +66,9 @@ struct Shift {
 #[derive(Debug)]
 pub(crate) struct Coasting {
     kinetic: Kinetic,
+    /// How fast the motion that runs moved the content when it was last
+    /// followed, in logical pixels a second.
+    speed: f64,
     /// The coast or the spring that began when the fingers lifted, which
     /// the next paint hands the render thread.
     released: Cell<Option<Released>>,
@@ -85,6 +88,7 @@ impl Default for Coasting {
     fn default() -> Self {
         Self {
             kinetic: Kinetic::default(),
+            speed: 0.0,
             released: Cell::new(None),
             stop: Cell::new(None),
             shift: Cell::new(Shift::default()),
@@ -129,7 +133,9 @@ impl Coasting {
         }
         if scroll.phase() == ScrollPhase::End {
             self.shift.take();
-            self.released.set(self.kinetic.release(shown, limit, time, snap));
+            let released = self.kinetic.release(shown, limit, time, snap);
+            self.speed = released.map_or(0.0, |released| released.velocity);
+            self.released.set(released);
             return Moved { offset: shown, handled: true };
         }
         Moved { offset: shown, handled: handled || shown != offset }
@@ -212,7 +218,16 @@ impl Coasting {
         if sample.settled {
             self.kinetic.rested();
         }
+        self.speed = sample.velocity;
         Some(sample.value)
+    }
+
+    /// The motion the content moves on by now, at `scale` device pixels to
+    /// a logical one, for a layer that the render thread has just been
+    /// given and that nothing moves yet.
+    pub(crate) fn going(&self, scale: f64) -> Option<Going> {
+        let (motion, target) = (self.kinetic.motion()?, self.kinetic.target()?);
+        Some(Going { motion, target: target * scale, velocity: self.speed * scale })
     }
 
     /// The render thread's latest motion of the scroll arrived at `value`,
@@ -251,6 +266,13 @@ impl Coasting {
         self.sent.set(None);
         self.stop.set(None);
         self.shift.set(Shift { due: 0.0, ..self.shift.get() });
+    }
+
+    /// The render thread is gone, with every motion it was told or was to
+    /// be: the next is told the offset alone.
+    pub(crate) fn unmoved(&mut self) {
+        self.rested();
+        self.resend();
     }
 
     /// The offset was set by other means, which end the motion, a lift's

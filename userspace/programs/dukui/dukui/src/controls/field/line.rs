@@ -50,6 +50,7 @@ use crate::command::{Commands, Route, SetsValue, Uses, label_message};
 use crate::component::Component;
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node, RunMark};
 use crate::i18n::Translations;
+use crate::keep::Kept;
 use crate::secret::Secret;
 use crate::standard::Standard;
 use crate::widget::{
@@ -780,6 +781,12 @@ impl<V: Value> LineWidget<V> {
         self.shown = Shown::of(env, &self.kind.shown);
     }
 
+    /// Whether the field holds a secret, of which nothing is kept, not
+    /// even where the cursor was, which tells its length.
+    fn secret(&self) -> bool {
+        V::SECRET || self.kind.content.is_secret()
+    }
+
     fn rules(&self) -> Rules {
         Rules {
             multiline: self.kind.look == Look::Area,
@@ -1042,6 +1049,21 @@ impl Drop for Taken<'_> {
 }
 
 impl<V: Value> AnyWidget for LineWidget<V> {
+    fn kept(&self) -> Option<Kept> {
+        if self.secret() {
+            return None;
+        }
+        Some(Kept { text: Some(self.input.place()), ..Kept::default() })
+    }
+
+    fn take_kept(&mut self, kept: &Kept) {
+        if let Some(place) = kept.text
+            && !self.secret()
+        {
+            self.input.return_to(place);
+        }
+    }
+
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<LineKind<V>>() else { return };

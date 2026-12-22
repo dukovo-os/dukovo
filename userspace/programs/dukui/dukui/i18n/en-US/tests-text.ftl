@@ -14,3 +14,4 @@ tests-text-renamed = Renamed { $old-title } to { $title }
 tests-text-disk-full = The disk is full.
 -tests-text-app = Notes
 tests-text-welcome = Welcome to { -tests-text-app }. { tests-text-failed }
+tests-clock-copy = Copy the time

@@ -5,9 +5,13 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::thread::{self, ThreadId};
+
+use futures_core::Stream;
 
 use crate::command::uses;
 use crate::ids::Address;
@@ -44,6 +48,7 @@ impl Drop for Probe {
 struct Jobs {
     gate: Gate,
     dropped: Arc<Mutex<Vec<ThreadId>>>,
+    given: Arc<AtomicU64>,
     items: BTreeSet<u64>,
     sender: Option<Sender<JobCommand>>,
 }
@@ -77,6 +82,8 @@ enum JobCommand {
     Reached(Result<(), OutboundError>),
     StopSearch,
     StopThenSearch(u64),
+    /// Reads numbers without end.
+    Flood,
 }
 
 impl Commands for JobCommand {
@@ -108,6 +115,7 @@ impl Commands for JobCommand {
             JobCommand::Reached(_) => "jobs.reached",
             JobCommand::StopSearch => "jobs.stop-search",
             JobCommand::StopThenSearch(_) => "jobs.stop-then-search",
+            JobCommand::Flood => "jobs.flood",
         }
     }
 
@@ -213,6 +221,11 @@ impl Model for Jobs {
                 cx.cancel("search");
                 cx.spawn(async move { n }, JobCommand::Found).replacing("search");
             }
+            JobCommand::Flood => {
+                let probe = Probe(Arc::clone(&self.dropped));
+                let numbers = Numbers { given: Arc::clone(&self.given), _probe: probe };
+                cx.stream(numbers, JobCommand::Note);
+            }
             JobCommand::Reach(url) | JobCommand::ReachDeclared(url) => {
                 let url = Url::parse(url).unwrap();
                 cx.spawn(async move { outbound(&url).await }, JobCommand::Reached);
@@ -232,9 +245,11 @@ impl Model for Jobs {
 }
 
 fn jobs() -> (Runtime, Shared<Jobs>) {
-    let runtime = App::new("org.dukovo.test")
-        .model(Jobs::default())
-        .start(Box::new(|| "2026-12-12T12:00:00Z".parse().unwrap()), crate::rng::Rng::seeded(1));
+    let runtime = App::new("org.dukovo.test").model(Jobs::default()).start(
+        Box::new(|| "2026-12-12T12:00:00Z".parse().unwrap()),
+        crate::rng::Rng::seeded(1),
+        crate::app::Folders::nowhere(),
+    );
     (runtime, Shared::of_app())
 }
 
@@ -586,7 +601,7 @@ fn a_cancel_reaches_a_task_spawned_earlier_in_the_same_batch_and_none_after_it()
 }
 
 #[test]
-fn audit_r3_a_result_after_its_step_was_undone_records_a_step_of_its_own() {
+fn a_result_after_its_step_was_undone_records_a_step_of_its_own() {
     let (mut runtime, jobs) = jobs();
     send(&mut runtime, &jobs, JobCommand::Stock(5));
     send(&mut runtime, &jobs, JobCommand::Stock(6));
@@ -611,7 +626,7 @@ fn audit_r3_a_result_after_its_step_was_undone_records_a_step_of_its_own() {
 }
 
 #[test]
-fn audit_r4_a_command_that_records_nothing_keeps_redo() {
+fn a_command_that_records_nothing_keeps_redo() {
     let (mut runtime, jobs) = jobs();
     send(&mut runtime, &jobs, JobCommand::Stock(5));
     send(&mut runtime, &jobs, JobCommand::Delete(5));
@@ -625,15 +640,73 @@ fn audit_r4_a_command_that_records_nothing_keeps_redo() {
 }
 
 #[test]
-fn audit_r6_a_cancel_stops_a_result_that_came_but_has_not_run() {
+fn a_cancel_stops_a_result_that_came_but_has_not_run() {
     let (mut runtime, jobs) = jobs();
     send(&mut runtime, &jobs, JobCommand::Search(2));
     runtime.run_until_idle();
-    // The task ends while the UI thread is elsewhere.
-    thread::sleep(std::time::Duration::from_millis(200));
+    come_back(&runtime);
     take_trace();
     send(&mut runtime, &jobs, JobCommand::StopSearch);
     runtime.settle();
     let trace = take_trace();
     assert!(!trace.iter().any(|line| line.starts_with("Found")), "{trace:?}");
+    assert!(trace.iter().any(|line| line.starts_with("Ended(Canceled(")), "{trace:?}");
+
+    // A search that replaces it stops its result as well.
+    send(&mut runtime, &jobs, JobCommand::Search(3));
+    runtime.run_until_idle();
+    come_back(&runtime);
+    take_trace();
+    send(&mut runtime, &jobs, JobCommand::Search(4));
+    runtime.settle();
+    assert_eq!(
+        take_trace(),
+        ["Search(4) from Person", "Ended(Replaced) from Person", "Found(4) from Person"]
+    );
+}
+
+/// Waits until a task hands something back, which the next batch takes.
+fn come_back(runtime: &Runtime) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    assert!(runtime.wait_for_tasks(deadline), "no task came back");
+}
+
+/// Numbers without end, always ready.
+struct Numbers {
+    given: Arc<AtomicU64>,
+    _probe: Probe,
+}
+
+impl Stream for Numbers {
+    type Item = u64;
+
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<u64>> {
+        Poll::Ready(Some(self.given.fetch_add(1, Ordering::Relaxed)))
+    }
+}
+
+/// Waits until `is_so`, for ten seconds at most.
+fn wait_until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !is_so() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn a_stream_that_is_always_ready_waits_for_the_ui_thread_and_ends_with_the_app() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Flood);
+    runtime.run_batch();
+    let given = Arc::clone(&jobs.get().given);
+    let given = || given.load(Ordering::Relaxed);
+    wait_until("the stream never filled its room", || given() == 1024);
+    thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(given(), 1024, "it went on with nobody taking its items");
+    runtime.run_batch();
+    wait_until("the stream never went on", || given() > 1024);
+    let dropped = Arc::clone(&jobs.get().dropped);
+    drop((runtime, jobs));
+    wait_until("the stream outlived its app", || !dropped.lock().unwrap().is_empty());
 }

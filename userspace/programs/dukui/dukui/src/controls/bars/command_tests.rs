@@ -13,10 +13,10 @@ use crate::access::Role;
 use crate::controls::menu::item;
 use crate::controls::menu::{check_item, radio_items, separator};
 use crate::element::{Element, IntoElement};
-use crate::testing::TestApp;
+use crate::testing::{Ending, TestApp};
 use crate::window_tree::env::Direction;
 use crate::{
-    Attributes, CommandArg, CommandState, Commands, Component, Cx, SetsValue, Text, col,
+    App, Attributes, CommandArg, CommandState, Commands, Component, Cx, SetsValue, Text, col,
     command_bar,
 };
 
@@ -492,8 +492,10 @@ fn moving_an_entry_changes_the_order_of_the_bar_and_of_the_arrows() {
     let first = app.find(Role::Button, "Rename").place().expect("a place")[0];
     let second = app.find(Role::Button, "New folder").place().expect("a place")[0];
     assert!(first < second);
-    app.press("Tab");
-    assert_eq!(focused(&mut app).as_deref(), Some("Rename"), "Tab lands on the first entry");
+    let back = focused(&mut app);
+    assert_eq!(back.as_deref(), Some("New folder"), "the entry that had it before the dialog");
+    app.press("Left");
+    assert_eq!(focused(&mut app).as_deref(), Some("Rename"));
     app.press("Right");
     app.press("Right");
     assert_eq!(focused(&mut app).as_deref(), Some("Organize"), "the arrows follow the bar");
@@ -548,16 +550,18 @@ fn escape_closes_the_dialog_and_keeps_what_was_changed() {
 }
 
 #[test]
-fn the_layout_lasts_for_the_apps_life_under_its_name() {
+fn the_layout_is_there_the_next_time_the_app_runs_under_its_name() {
+    let next = |name| {
+        let files = move || Files { shape: Shape::Customizable, name, pinned: false, folder: 0 };
+        App::new("org.example.files").window(files)
+    };
     let mut app = app_named(Shape::Customizable, "files-lasting");
     customize(&mut app);
     app.click(Role::Button, "Remove Organize");
     app.click(Role::Button, "Done");
-    drop(app);
-    let mut again = app_named(Shape::Customizable, "files-lasting");
+    let mut again = app.restarted(Ending::Quit, next("files-lasting"));
     assert_eq!(shown(&mut again), ["New folder", "Rename"]);
-    drop(again);
-    let mut other = app_named(Shape::Customizable, "files-other");
+    let mut other = again.restarted(Ending::Quit, next("files-other"));
     assert_eq!(shown(&mut other), ["New folder", "Organize", "Rename"]);
 }
 
@@ -694,7 +698,7 @@ fn an_entry_left_out_while_the_bar_is_arranged_shows_in_its_place_when_it_comes(
     // The line has no node: it shows as the room it takes between the
     // entries of the two groups.
     let extra = app.find(Role::Button, "Extra").place().expect("a place");
-    let next = app.find(Role::ToggleButton, "order-title").place().expect("a place");
+    let next = app.find(Role::ToggleButton, "Title").place().expect("a place");
     assert!(next[0] - (extra[0] + extra[2]) > 4, "the line is gone: {extra:?} {next:?}");
 }
 

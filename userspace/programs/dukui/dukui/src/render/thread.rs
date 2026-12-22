@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -51,9 +52,14 @@ impl RenderThread {
         let timelines = Timelines::default();
         let thread = {
             let (handover, timelines) = (Arc::clone(&handover), Arc::clone(&timelines));
-            std::thread::Builder::new()
-                .name("dukui-render".into())
-                .spawn(move || run(event_loop, presenter, &handover, &timelines, &*tell))?
+            std::thread::Builder::new().name("dukui-render".into()).spawn(move || {
+                let drawing = || run(event_loop, presenter, &handover, &timelines, &*tell);
+                // A panic leaves nothing half done that is read again:
+                // the windows go with the thread, and the app ends.
+                if panic::catch_unwind(AssertUnwindSafe(drawing)).is_err() {
+                    tell(Report::Failed(None, "it panicked while it drew".into()));
+                }
+            })?
         };
         Ok(Self { handover, timelines, thread: Some(thread) })
     }

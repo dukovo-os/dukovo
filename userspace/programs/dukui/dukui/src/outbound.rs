@@ -46,7 +46,9 @@ impl OutboundError {
     #[must_use]
     pub fn identifier(&self) -> &'static str {
         match self.refusal {
-            Refusal::Undeclared(identifier) | Refusal::Marked(identifier) => identifier,
+            Refusal::Undeclared(identifier)
+            | Refusal::Marked(identifier)
+            | Refusal::Unknown(identifier) => identifier,
             Refusal::NotScriptable => uses::NETWORK_OUTBOUND,
         }
     }
@@ -66,6 +68,9 @@ impl fmt::Display for OutboundError {
             }
             Refusal::Marked(identifier) => {
                 write!(f, "a mark the chain met was not allowed for {identifier}")
+            }
+            Refusal::Unknown(identifier) => {
+                write!(f, "no chain can be told for a use of {identifier}")
             }
             Refusal::NotScriptable => f.write_str("the chain may not send"),
         }
@@ -91,31 +96,33 @@ impl std::error::Error for OutboundError {}
 ///
 /// An [`OutboundError`] when the chain may not send there: a client's or
 /// a page's chain whose first command did not declare the identifier, or
-/// a chain that met a mark not allowed for it.
+/// a chain that met a mark not allowed for it; and, in a release build,
+/// where no task runs, since no one can say for whom the send is.
 pub async fn outbound(url: &Url) -> Result<(), OutboundError> {
     let identifier = identifier_of(url);
-    let Some(chain) = task::current_chain() else {
+    let Some((chain, work, inbox)) = task::current_work() else {
         log::bug(format_args!(
             "outbound({}) was called outside a task, so its chain was lost",
             url.as_str()
         ));
-        return Ok(());
+        return Err(OutboundError { refusal: Refusal::Unknown(identifier) });
     };
-    chain.note_use(identifier);
+    chain.note_use(work, identifier);
     if let Some(refusal) = chain.refusal(&attributes_of(identifier)) {
         log::info(format_args!(
-            "{} may not reach {} ({identifier}): its chain's first command does not declare it",
-            chain.first(),
-            url.origin().as_str()
+            "{} may not reach {} ({identifier}): {}, its chain's first command, does not declare \
+             it",
+            work.id,
+            url.origin().as_str(),
+            chain.first()
         ));
         return Err(OutboundError { refusal });
     }
     if !chain.may_meet_marks() {
         return Ok(());
     }
-    let Some(inbox) = task::current_inbox() else { return Ok(()) };
     let (answer, answered) = tokio::sync::oneshot::channel();
-    inbox.push(Event::Outbound { chain, identifier, answer });
+    inbox.push(Event::Outbound { chain, work, identifier, answer });
     match answered.await {
         Ok(None) => Ok(()),
         Ok(Some(refusal)) => Err(OutboundError { refusal }),

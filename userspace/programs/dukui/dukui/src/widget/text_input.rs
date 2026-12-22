@@ -136,6 +136,9 @@ pub(crate) struct TextInputState {
     pub(crate) submit: SubmitLabel,
     /// Whether Enter puts a line break in.
     pub(crate) multiline: bool,
+    /// Whether the control shows text the input method composes, which it
+    /// lets go when the app gives it another value.
+    pub(crate) composing: bool,
     /// The caret, from the widget's top-left corner, in logical pixels.
     pub(crate) caret: Rect,
 }
@@ -169,6 +172,7 @@ impl TextInputState {
             autocorrect: content.autocorrect(),
             submit: SubmitLabel::Return,
             multiline: false,
+            composing: editing.composition().is_some(),
             caret,
         }
     }

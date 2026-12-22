@@ -222,10 +222,10 @@ fn radio_items_show_the_choice_made_and_send_the_one_pressed() {
     let mut app = app();
     app.click(Role::MenuItem, "Note");
     app.click(Role::MenuItem, "Sort By");
-    app.expect(Role::RadioMenuItem, "order-date");
-    assert!(app.find(Role::RadioMenuItem, "order-title").is_checked());
-    assert!(!app.find(Role::RadioMenuItem, "order-date").is_checked());
-    app.click(Role::RadioMenuItem, "order-date");
+    app.expect(Role::RadioMenuItem, "Date");
+    assert!(app.find(Role::RadioMenuItem, "Title").is_checked());
+    assert!(!app.find(Role::RadioMenuItem, "Date").is_checked());
+    app.click(Role::RadioMenuItem, "Date");
     assert_eq!(ran(), vec![NoteCommand::Sort(Order::Date)]);
     assert!(app.surfaces().is_empty(), "an item of a submenu closes every menu");
 }
@@ -242,7 +242,7 @@ fn f10_opens_the_first_menu_and_the_arrows_move_among_the_menus_and_items() {
     app.press("Right");
     // Right on a submenu opens it and the keyboard goes into it.
     assert_eq!(app.surfaces().len(), 2);
-    assert_eq!(focused(&mut app).as_deref(), Some("order-title"));
+    assert_eq!(focused(&mut app).as_deref(), Some("Title"));
     app.press("Left");
     assert_eq!(app.surfaces().len(), 1, "Left closes the submenu alone");
     assert_eq!(focused(&mut app).as_deref(), Some("Sort By"));
@@ -412,9 +412,9 @@ fn the_arrows_that_open_and_close_a_submenu_swap_in_a_right_to_left_window() {
     app.click(Role::MenuItem, "Note");
     app.press("Down");
     app.press("Left");
-    app.expect(Role::RadioMenuItem, "order-title");
+    app.expect(Role::RadioMenuItem, "Title");
     app.press("Right");
-    app.expect_none(Role::RadioMenuItem, "order-title");
+    app.expect_none(Role::RadioMenuItem, "Title");
 }
 
 /// Where the one popup the window shows is, as `[left, top, right, bottom]`.

@@ -257,12 +257,11 @@ fn the_standard_rename_from_the_palette_opens_the_field() {
 #[test]
 fn a_click_on_the_text_of_a_selected_row_after_a_pause_opens_the_field() {
     let mut app = showing();
-    std::thread::sleep(PAUSE);
+    app.advance(PAUSE);
     click_title(&mut app, "Milk");
     // The field waits out the time of a double-click.
     app.expect_none(Role::TextField, "Rename");
-    std::thread::sleep(PAUSE);
-    app.settle();
+    app.advance(PAUSE);
     assert_eq!(app.find(Role::TextField, "Rename").value(), "Milk");
     assert!(focus_on(&mut app, Role::TextField, "Rename"));
 }
@@ -270,22 +269,19 @@ fn a_click_on_the_text_of_a_selected_row_after_a_pause_opens_the_field() {
 #[test]
 fn a_click_beside_the_text_on_a_row_not_selected_or_a_double_click_opens_no_field() {
     let mut app = showing();
-    std::thread::sleep(PAUSE);
+    app.advance(PAUSE);
     app.click(Role::ListItem, "Milk");
-    std::thread::sleep(PAUSE);
-    app.settle();
+    app.advance(PAUSE);
     // A click beside the title only selects.
     app.expect_none(Role::TextField, "Rename");
     click_title(&mut app, "Eggs");
-    std::thread::sleep(PAUSE);
-    app.settle();
+    app.advance(PAUSE);
     // The first click only selects.
     app.expect_none(Role::TextField, "Rename");
-    std::thread::sleep(PAUSE);
+    app.advance(PAUSE);
     click_title(&mut app, "Eggs");
     click_title(&mut app, "Eggs");
-    std::thread::sleep(PAUSE);
-    app.settle();
+    app.advance(PAUSE);
     // A double-click activates the row.
     app.expect_none(Role::TextField, "Rename");
 }

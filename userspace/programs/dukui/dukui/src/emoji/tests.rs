@@ -383,6 +383,7 @@ mod marks {
         let mut runtime = App::new("org.dukovo.test").model(Board::default()).start(
             Box::new(|| "2026-12-12T12:00:00Z".parse().unwrap()),
             crate::rng::Rng::seeded(1),
+            crate::app::Folders::nowhere(),
         );
         let board = Shared::<Board>::of_app();
         runtime.send(Address::Model(board.id()), Box::new(Add(5)), Origin::client("Terminal"));

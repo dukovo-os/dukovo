@@ -10,6 +10,11 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use serde::Serialize;
+use toml::Value;
+
+use crate::stored::encode::Tree;
+
 /// A value compared and hashed as itself, whatever its type; two values of
 /// different types are never equal.
 pub(crate) trait AnyKey: Any + fmt::Debug {
@@ -45,12 +50,38 @@ impl ElementKey {
 
 /// A key a model's command touched, which travels with commands and chains
 /// to other threads.
+/// The key of an item in a model, or of a table's column.
 #[derive(Clone)]
-pub(crate) struct ModelKey(Arc<dyn AnyKey + Send + Sync>);
+pub(crate) struct ModelKey(Arc<dyn AnyKey + Send + Sync>, Encode);
+
+/// The text of a key in its encoding, or none for one that has none.
+type Encode = fn(&dyn Any) -> Option<String>;
+
+/// The text of `key` in the encoding a stored value has.
+pub(crate) fn encoded<K: Serialize>(key: &K) -> Option<String> {
+    match Tree::of(key).ok()?.into_value() {
+        Value::String(text) => Some(text),
+        value => Some(value.to_string()),
+    }
+}
 
 impl ModelKey {
     pub(crate) fn new<K: Hash + Eq + fmt::Debug + Send + Sync + 'static>(key: K) -> ModelKey {
-        ModelKey(Arc::new(key))
+        ModelKey(Arc::new(key), |_| None)
+    }
+
+    /// The key of an item, which its text names in a file too.
+    pub(crate) fn of_item<K>(key: K) -> ModelKey
+    where
+        K: Hash + Eq + fmt::Debug + Serialize + Send + Sync + 'static,
+    {
+        ModelKey(Arc::new(key), |key| encoded(key.downcast_ref::<K>()?))
+    }
+
+    /// The text that names the item, in the encoding a stored value has:
+    /// `3` for an ID made of a number.
+    pub(crate) fn text(&self) -> Option<String> {
+        (self.1)(&*self.0)
     }
 
     /// The key as a `K`, when it is one.
@@ -101,5 +132,21 @@ mod tests {
         assert_eq!(set.len(), 2);
         assert_eq!(ModelKey::new(9_u64).downcast::<u64>(), Some(&9));
         assert_eq!(format!("{:?}", ElementKey::new("title")), "\"title\"");
+    }
+
+    #[test]
+    fn an_item_s_key_has_the_text_a_file_holds() {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+        struct DraftId(u64);
+
+        let text = |key: ModelKey| key.text();
+        assert_eq!(text(ModelKey::of_item(DraftId(3))).as_deref(), Some("3"));
+        assert_eq!(text(ModelKey::of_item(3_u32)).as_deref(), Some("3"));
+        assert_eq!(text(ModelKey::of_item("inbox".to_owned())).as_deref(), Some("inbox"));
+        assert_ne!(
+            text(ModelKey::of_item((1_u32, "a".to_owned()))),
+            text(ModelKey::of_item((1_u32, "b".to_owned())))
+        );
+        assert_eq!(text(ModelKey::new(3_u32)), None);
     }
 }

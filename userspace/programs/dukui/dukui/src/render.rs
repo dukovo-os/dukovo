@@ -21,7 +21,9 @@ pub use dukui_render::stroke::{Cap, Join, StrokeStyle};
 pub use timeline::Record;
 
 pub(crate) use handover::{Frame, Note};
-pub(crate) use layers::{ElementLayer, Follower, Follows, Layering, Lift, ScrollLayer, Scrolled};
+pub(crate) use layers::{
+    ElementLayer, Follower, Follows, Going, Layering, Lift, ScrollLayer, Scrolled,
+};
 pub(crate) use thread::RenderThread;
 
 use dukui_platform::WindowId;

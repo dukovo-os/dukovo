@@ -13,7 +13,7 @@
 //!
 //! The bar is a 10 px track with a thumb drawn as a button is, from the
 //! `button.*` tokens; after a touchpad scrolls it is a slim thumb over the
-//! content. Keys come with PR 3a.
+//! content.
 //!
 //! `.on_scroll` tells the app where the scroll is as it comes to rest and,
 //! while it moves, four times a second; `.anchor(Edge::Bottom)` keeps a
@@ -47,6 +47,7 @@ use crate::IntoElement;
 use crate::access;
 use crate::command::Commands;
 use crate::element::{Act, Element, ElementKind, Kind};
+use crate::keep::{Kept, ScrollPlace};
 use crate::layout::{Point, Rect, Size, Vector};
 use crate::render::{Painter, ScrollLayer};
 use crate::style::Outline;
@@ -173,6 +174,7 @@ impl ElementKind for ScrollKind {
             touchpad: false,
             coasting: Coasting::default(),
             moving_to: None,
+            returning: None,
         })
     }
 }
@@ -207,6 +209,9 @@ pub(crate) struct ScrollWidget {
     /// The edge `cx.scroll_to` asked for, which the next layout moves to
     /// once it knows how far the content scrolls.
     moving_to: Option<Edge>,
+    /// Where the window's last run left the scroll, while the content is
+    /// too short to scroll there and nobody has scrolled it since.
+    returning: Option<Vector>,
 }
 
 impl AnyWidget for ScrollWidget {
@@ -285,6 +290,11 @@ impl AnyWidget for ScrollWidget {
         );
         if let Some(edge) = self.moving_to.take() {
             self.go_to(edge);
+        } else if let Some(place) = self.returning {
+            self.offset = place;
+            if place.x <= self.limit.x && place.y <= self.limit.y {
+                self.returning = None;
+            }
         } else if at_end && !self.coasting.active() {
             self.offset.y = self.limit.y;
         }
@@ -345,8 +355,25 @@ impl AnyWidget for ScrollWidget {
             return Handled::No;
         }
         self.offset = wanted;
+        self.returning = None;
         cx.relayout();
         Handled::Yes
+    }
+
+    fn kept(&self) -> Option<Kept> {
+        let offset = self.returning.unwrap_or(self.offset);
+        // A stretch past an end springs back to it.
+        let down = if self.returning.is_some() { offset.y } else { offset.y.min(self.limit.y) };
+        let scroll = ScrollPlace { across: offset.x.max(0.0), down: down.max(0.0) };
+        Some(Kept { scroll: Some(scroll), ..Kept::default() })
+    }
+
+    fn take_kept(&mut self, kept: &Kept) {
+        let along = |runs: bool, place: f64| if runs && place.is_finite() { place } else { 0.0 };
+        self.returning = kept.scroll.map(|place| {
+            let across = along(self.axes.across(), place.across);
+            Vector::new(across, along(self.axes.down(), place.down))
+        });
     }
 
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
@@ -367,6 +394,7 @@ impl ScrollWidget {
             // At its end, the wheel goes to the scroll around it.
             return Handled::No;
         }
+        self.returning = None;
         cx.relayout();
         Handled::Yes
     }
@@ -393,6 +421,12 @@ impl ScrollWidget {
         let Some(offset) = self.coasting.follow(now) else { return false };
         self.offset.y = offset;
         true
+    }
+
+    /// The render thread that moved the scroll is gone: the scroll stays
+    /// where it is, which the next is told.
+    pub(crate) fn unmoved(&mut self) {
+        self.coasting.unmoved();
     }
 
     /// What `.on_scroll` sends at `now`, in nanoseconds: where the scroll
@@ -424,6 +458,7 @@ impl ScrollWidget {
         };
         if along {
             self.moving_to = Some(edge);
+            self.returning = None;
         }
         along
     }
@@ -480,6 +515,7 @@ impl ScrollWidget {
             content: Arc::new(content),
             length: rows(self.content.height * scale),
             recorded: rows(top * scale)..rows(bottom * scale),
+            going: self.coasting.going(scale),
             scroll: self.coasting.change(self.shown.y, scale),
             offset: self.shown.y * scale,
             headers: Vec::new(),

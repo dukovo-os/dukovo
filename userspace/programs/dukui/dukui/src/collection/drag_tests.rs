@@ -505,7 +505,7 @@ fn files_dropped_from_outside_arrive_at_the_row_they_are_over() {
     // The middle of a row in a list that does not ask goes after it.
     assert_eq!(drops[0].place::<u32, ()>(), Place::Before(4));
     let files = drops[0].files().expect("the drop holds the files");
-    assert_eq!(files, [std::path::PathBuf::from("/tmp/a.txt"), "/tmp/b.txt".into()]);
+    assert_eq!(files, ["/tmp/a.txt", "/tmp/b.txt"].map(crate::FileRef::at));
     assert_eq!(drops[0].own::<Keys<u32>>(), None, "a drag from outside holds no keys");
 }
 
@@ -516,7 +516,8 @@ fn the_drop_line_and_the_dragged_row_show_in_a_golden_image() {
     app.click_with(ROW, "Bravo", Modifiers::CTRL);
     let at = down_row(&mut app, ROW, "Delta", 0.25);
     hold(&mut app, ROW, "Alpha", at);
-    app.snapshot_flat("collection-drag-between-rows");
+    app.settle();
+    app.snapshot("collection-drag-between-rows");
     release(&mut app, at);
 }
 
@@ -525,7 +526,8 @@ fn the_row_outline_shows_where_a_drop_on_a_row_goes() {
     let mut app = Shelves::showing(Shown::ListOnRows);
     let at = down_row(&mut app, ROW, "Charlie", 0.5);
     hold(&mut app, ROW, "Alpha", at);
-    app.snapshot_flat("collection-drag-on-a-row");
+    app.settle();
+    app.snapshot("collection-drag-on-a-row");
     release(&mut app, at);
 }
 

@@ -604,7 +604,7 @@ impl Manager {
                     match button {
                         Button::Minimize => shell.minimize(&window),
                         Button::Maximize => toggle(shell, &window),
-                        Button::Close => close(&window),
+                        Button::Close => close(shell, &window),
                     }
                 }
             }
@@ -807,7 +807,7 @@ impl Manager {
                 let Some(window) = shell.active().cloned() else { return };
                 let Some(framed) = shell.windows.framed(&window) else { return };
                 match ask {
-                    Ask::Close => close(&window),
+                    Ask::Close => close(shell, &window),
                     Ask::Menu => {
                         let under_bar = framed.at() + Point::from((0, framed.layout().bar_rows()));
                         self.menu(shell, window, under_bar);
@@ -1020,7 +1020,7 @@ impl Manager {
                 Some(Item::Restore) => shell.windows.restore(&window),
                 Some(Item::Maximize) => shell.windows.maximize(&window),
                 Some(Item::Minimize) => shell.minimize(&window),
-                Some(Item::Close) => close(&window),
+                Some(Item::Close) => close(shell, &window),
                 Some(Item::Above) => {
                     let above = TitleBar::of(&window).above();
                     shell.keep_above(&window, !above);
@@ -1078,9 +1078,11 @@ fn toggle(shell: &mut Shell, window: &Window) {
     }
 }
 
-/// Asks the program of `window` to close it.
-fn close(window: &Window) {
+/// Asks the program of `window` to close it, as the person wants: what it
+/// asks them first comes forward.
+fn close(shell: &mut Shell, window: &Window) {
     if let Some(toplevel) = window.toplevel() {
         toplevel.send_close();
+        shell.brought_to(window);
     }
 }

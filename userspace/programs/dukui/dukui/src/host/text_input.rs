@@ -52,6 +52,15 @@ pub(super) struct Typing {
     focused: Option<u64>,
 }
 
+impl Typing {
+    /// The platform's windows are gone, with what it was told of a field
+    /// in one of them: the next is told anew.
+    pub(super) fn untold(&mut self) {
+        self.told = None;
+        self.told_in = None;
+    }
+}
+
 impl WindowHost {
     /// Sends what the input method asks, `event`, to the focused control.
     pub(super) fn text_input<P: Platform>(&mut self, app: &mut Common<P>, event: TextInputEvent) {
@@ -129,7 +138,8 @@ impl WindowHost {
         app: &mut Common<P>,
         key: &PlatformKey,
     ) -> bool {
-        if !key.pressed || key.key != Key::Named(Named::Escape) || !self.typing.composing {
+        let shown = || self.tree.focused_text_input().is_some_and(|(state, _)| state.composing);
+        if !key.pressed || key.key != Key::Named(Named::Escape) || !shown() {
             return false;
         }
         self.end_composition(app);
@@ -200,8 +210,7 @@ impl WindowHost {
     /// it, so the next field is told anew.
     pub(super) fn forget_text_input(&mut self, window: dukui_platform::WindowId) {
         if self.typing.told_in == Some(window) {
-            self.typing.told_in = None;
-            self.typing.told = None;
+            self.typing.untold();
         }
     }
 

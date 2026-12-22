@@ -757,9 +757,9 @@ fn is_bool(ty: &Type) -> bool {
 }
 
 /// The first value only the person can give in `ty`, wherever it is
-/// held (`Option<FileRef>`, `Vec<Secret>`, `(Edit, u8)`), with its kind: a
-/// `Secret`, a `FileRef` or an `Edit`, spelled by name, since those types
-/// come with the PRs that build password fields, choosers and editors.
+/// held (`Option<FileRef>`, `Vec<Secret>`, `(Edit, u8)`), with its kind, as
+/// its name spells it, for an error that says which. A type under another
+/// name is refused all the same, by the `BridgeArg` bound of each field.
 fn person_only(ty: &Type) -> Option<(&Type, &'static str)> {
     let mut inside = Vec::new();
     collect_types(ty, &mut inside);
@@ -1420,6 +1420,9 @@ impl Group {
                 for field in &command.fields {
                     let ty = &field.ty;
                     checks.push(quote_spanned!(ty.span()=> command_arg::<#ty>();));
+                    if command.attrs.has("bridge") {
+                        checks.push(quote_spanned!(ty.span()=> bridge_arg::<#ty>();));
+                    }
                 }
             }
             for constant in &command.attrs.uses_constants {
@@ -1440,6 +1443,7 @@ impl Group {
         quote! {
             const _: () = {
                 fn command_arg<T: ::dukui::CommandArg>() {}
+                fn bridge_arg<T: ::dukui::__private::BridgeArg>() {}
                 fn number<T: ::dukui::__private::Number>() {}
                 fn bounds<T>(_: impl ::core::ops::RangeBounds<T>) {}
                 fn answer<T: ::dukui::__private::folder::FolderType + 'static>() {}

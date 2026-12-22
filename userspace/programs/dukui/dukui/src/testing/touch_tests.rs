@@ -3,7 +3,8 @@
 
 //! Touch through `TestApp` (section 16.3): a tap beside a small control
 //! lands on it, within its 40 by 40 target, and one far from every
-//! control lands on none.
+//! control lands on none. A finger held on an element opens its context
+//! menu (section 16.6).
 
 use std::cell::RefCell;
 
@@ -37,11 +38,23 @@ impl Commands for Tap {
 
 struct Taps;
 
+impl Taps {
+    #[allow(clippy::unused_self, reason = "a context menu's signature")]
+    fn menu(&self) -> crate::menu::ContextMenu<Tap> {
+        crate::context_menu![crate::menu::item(Tap::Go)]
+    }
+}
+
 impl Component for Taps {
     type Command = Tap;
 
     fn view(&self) -> Element<Tap> {
-        col![text(Text::verbatim("A heading over the button")), button(Tap::Go)].into_element()
+        col![
+            text(Text::verbatim("A heading over the button")),
+            button(Tap::Go),
+            text(Text::verbatim("Held")).context_menu(Taps::menu)
+        ]
+        .into_element()
     }
 
     fn run(&mut self, command: Tap, _cx: &mut Cx<Taps>) {
@@ -75,4 +88,23 @@ fn a_tap_far_from_every_control_lands_on_none() {
     let [x, y, ..] = go_place(&mut app);
     app.tap_at((f64::from(x) + 300.0, f64::from(y) + 300.0));
     assert!(RAN.with_borrow_mut(std::mem::take).is_empty());
+}
+
+#[test]
+fn a_finger_held_on_an_element_opens_its_context_menu() {
+    let mut app = TestApp::showing(Taps);
+    app.tap(Role::Label, "Held");
+    app.expect_none(Role::MenuItem, "Go");
+    app.long_press(Role::Label, "Held");
+    app.expect(Role::MenuItem, "Go");
+    assert!(RAN.with_borrow_mut(std::mem::take).is_empty(), "the finger that lifts picks nothing");
+    app.tap(Role::MenuItem, "Go");
+    assert_eq!(RAN.with_borrow_mut(std::mem::take), ["tap.go"]);
+}
+
+#[test]
+fn a_finger_held_on_a_button_without_a_menu_presses_it_as_it_lifts() {
+    let mut app = TestApp::showing(Taps);
+    app.long_press(Role::Button, "Go");
+    assert_eq!(RAN.with_borrow_mut(std::mem::take), ["tap.go"]);
 }

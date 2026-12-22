@@ -583,3 +583,44 @@ fn the_reasons_for_each_error_have_words() {
         assert!(words.ends_with('.'), "{words}");
     }
 }
+
+#[test]
+fn a_picture_in_a_file_shows_and_a_written_file_shows_its_new_picture() {
+    let bundle = Bundle::new("file");
+    bundle.add("picture.svg", &square(40, 20, "red"));
+    let path = bundle.0.join("images/picture.svg");
+    let file = crate::FileRef::at(&path);
+    let size = Size::new(100.0, 50.0);
+    let show = |env: Env| {
+        let view: E = col![image(ImageSource::file(&file), Text::verbatim("Photo"))];
+        let mut window = window_in(env, &view, size);
+        settle(&mut window, size);
+        pixel(&pixels(&mut window, 100, 50), 100, 20, 10)
+    };
+    let env = env_in(&bundle, 1.0);
+    let pictures = Rc::clone(&env.pictures);
+    assert!(near(show(env), RED));
+    let before = ImageSource::file(&file);
+    assert_eq!(ImageSource::file(&file), before);
+    file.write_blocking(&square(40, 20, "#00ff00")).unwrap();
+    assert_ne!(ImageSource::file(&file), before);
+    let mut env = env_in(&bundle, 1.0);
+    env.pictures = pictures;
+    assert!(near(show(env), GREEN));
+}
+
+#[test]
+fn a_file_that_is_not_there_says_the_picture_was_not_found() {
+    let bundle = Bundle::new("nofile");
+    let source = ImageSource::file(&crate::FileRef::at(bundle.0.join("gone.png")));
+    let view: E = col![image(source, Text::verbatim("Gone")).size_hint(40.0, 20.0)];
+    let size = Size::new(100.0, 50.0);
+    let mut window = window_in(env_in(&bundle, 1.0), &view, size);
+    settle(&mut window, size);
+    let found = nodes(&mut window);
+    let picture = found.iter().find(|node| node.node.name() == Some(&Text::verbatim("Gone")));
+    assert_eq!(
+        picture.and_then(|node| node.node.description()),
+        Some(&Text::message("dukui-image-missing"))
+    );
+}

@@ -22,7 +22,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{from_start, two_stops};
-use crate::access::{self, Role, State};
+use crate::access::{self, Action, Role, State};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
 use crate::style::{Border, Corner, Elevation, Outline};
@@ -235,8 +235,11 @@ impl AnyWidget for RowWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::ListItem);
         node.set_name(Text::data(&self.row.words));
+        // A row that stands for no choice has nothing to pick. The press
+        // is `host::popup`'s to take, as the pointer's is.
         if let Some((position, count)) = self.row.place {
             node.set_position(position, count);
+            node.add_action(Action::Default);
         }
         if self.row.lit {
             node.set_state(State::Selected);

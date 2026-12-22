@@ -15,11 +15,15 @@
 //! The focus is held by path and by the serial of its node, which a node
 //! keeps from view to view while it matches (`reconcile`). After each view
 //! is shown, [`WindowTree::refocus`] finds the node again by its serial;
-//! when it is gone, the focus moves to what took its place. When the focus
-//! lands somewhere wrong, compare the window's stops (`stops`) with the
-//! view: an unplaced node or one whose widget is disabled is no stop.
+//! when it is gone, the focus moves to what took its place. What closes
+//! and gives the focus back finds where it was the same way ([`NodeRef`]).
+//! Of itself the focus never leaves a surface for the window or another
+//! surface, and nothing gives it to what a modal dialog keeps the person
+//! from. When the focus lands somewhere wrong, compare the window's stops
+//! (`stops`) with the view: an unplaced node or one whose widget is
+//! disabled is no stop.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::reconcile::Retained;
 use crate::window_tree::WindowTree;
@@ -74,6 +78,34 @@ pub(crate) struct Moved {
     pub(crate) chooses: bool,
 }
 
+/// A widget as what is outside the tree keeps it from view to view, such
+/// as where a dialog gives the focus back to, or what a press went to:
+/// where it was, and the serial that finds it where it is now
+/// ([`WindowTree::find`]). Two are equal when they are of one widget,
+/// wherever it was.
+#[derive(Clone, Debug)]
+pub(crate) struct NodeRef {
+    path: Vec<usize>,
+    serial: u64,
+}
+
+impl NodeRef {
+    /// Where the widget was when it was noted.
+    pub(crate) fn path(&self) -> &[usize] {
+        &self.path
+    }
+}
+
+impl PartialEq for NodeRef {
+    fn eq(&self, other: &NodeRef) -> bool {
+        self.serial == other.serial
+    }
+}
+
+/// How many groups' items are remembered before those of the groups that
+/// have gone are forgotten.
+pub(super) const REMEMBERED: usize = 64;
+
 /// The window's focus: where it is, the serial of its node, and the item
 /// each group last had focused.
 #[derive(Debug, Default)]
@@ -81,7 +113,10 @@ pub(crate) struct Held {
     pub(crate) path: Option<Vec<usize>>,
     serial: Option<u64>,
     /// For a group, by its node's serial: its focused item's path under it.
-    remembered: HashMap<u64, Vec<usize>>,
+    pub(super) remembered: HashMap<u64, Vec<usize>>,
+    /// How many `remembered` may hold before the groups that have gone
+    /// are looked for: twice those there were when they last were.
+    room: usize,
     /// Whether the ring shows: after the keyboard moved the focus or was
     /// typed with, until the pointer or a touch is used.
     pub(crate) ring: bool,
@@ -110,7 +145,14 @@ impl WindowTree {
     /// Gives the focus to the widget at `path`, or takes it from every
     /// widget. Returns the move when the focus is somewhere else now.
     pub(crate) fn set_focus(&mut self, path: Option<Vec<usize>>) -> Option<Moved> {
-        if path == self.focus.path {
+        self.give_focus(path, true)
+    }
+
+    /// Gives the focus as [`WindowTree::set_focus`] does, scrolling what
+    /// takes it into sight only if `reveals`. A widget that a modal dialog
+    /// keeps the person from is not given it.
+    fn give_focus(&mut self, path: Option<Vec<usize>>, reveals: bool) -> Option<Moved> {
+        if path == self.focus.path || path.as_deref().is_some_and(|path| self.is_behind(path)) {
             return None;
         }
         self.repaint_focus();
@@ -121,10 +163,67 @@ impl WindowTree {
         if let Some(path) = &path {
             self.remember(path);
             // What takes the focus scrolls into sight (section 11.6).
-            self.reveal(path);
+            if reveals {
+                self.reveal(path);
+            }
         }
         self.repaint_focus();
         Some(Moved { from, to: path, chooses: false })
+    }
+
+    /// Whether the widget at `path` is behind a modal dialog.
+    fn is_behind(&self, path: &[usize]) -> bool {
+        self.modal.is_some_and(|modal| path.first().is_none_or(|root| *root < modal))
+    }
+
+    /// The widget at `path`, to be found again in later views.
+    pub(crate) fn node_ref(&self, path: &[usize]) -> Option<NodeRef> {
+        Some(NodeRef { path: path.to_vec(), serial: self.retained(path)?.serial })
+    }
+
+    /// The widgets at `paths`, to be found again in later views.
+    pub(crate) fn node_refs(&self, paths: &[Vec<usize>]) -> Vec<NodeRef> {
+        paths.iter().filter_map(|path| self.node_ref(path)).collect()
+    }
+
+    /// The widget with the focus, to be found again in later views.
+    pub(crate) fn focused_ref(&self) -> Option<NodeRef> {
+        self.node_ref(self.focus()?)
+    }
+
+    /// Where the widget `node` is now, if it still shows.
+    pub(crate) fn find(&self, node: &NodeRef) -> Option<Vec<usize>> {
+        let root = self.root.as_ref()?;
+        let there = placed_at(root, &node.path).is_some_and(|there| there.serial == node.serial);
+        if there { Some(node.path.clone()) } else { find_serial(root, node.serial) }
+    }
+
+    /// Where those of `nodes` that still show are now.
+    pub(crate) fn find_all(&self, nodes: &[NodeRef]) -> Vec<Vec<usize>> {
+        nodes.iter().filter_map(|node| self.find(node)).collect()
+    }
+
+    /// Gives the focus back to the widget `node`, where it was before
+    /// something that has closed took it, or to what took the widget's
+    /// place, where it has gone or takes no focus now.
+    pub(crate) fn return_focus(&mut self, node: &NodeRef) -> Option<Moved> {
+        let found = self.find(node);
+        let at = found.as_deref().unwrap_or(&node.path);
+        let takes = found.as_deref().and_then(|path| self.retained(path)).map(focusable);
+        let target = match takes {
+            Some(Focus::None) | None => self.taking_place(at).or(found),
+            Some(_) => found,
+        };
+        self.set_focus(target)
+    }
+
+    /// Where the focus goes when the node it was on at `old` has left the
+    /// view: within the surface it was in, or the window.
+    fn taking_place(&self, old: &[usize]) -> Option<Vec<usize>> {
+        let first = self.surfaces_from.unwrap_or(usize::MAX);
+        let was = old.first().copied().unwrap_or(0);
+        let within = |root: usize| if was >= first { root == was } else { root < first };
+        taking_place(self.root.as_ref()?, old, &within)
     }
 
     /// The window's regions that F6 goes round, in view order, each with
@@ -144,7 +243,10 @@ impl WindowTree {
                 path.pop();
             }
         }
-        let Some(root) = &self.root else { return Vec::new() };
+        // F6 does not leave a modal dialog.
+        let Some(root) = self.root.as_ref().filter(|_| self.modal.is_none()) else {
+            return Vec::new();
+        };
         let mut wholes = Vec::new();
         walk(root, &mut Vec::new(), &mut wholes);
         let stops = self.stops();
@@ -216,9 +318,15 @@ impl WindowTree {
         Some(if forward { Step::Forward } else { Step::Backward })
     }
 
-    /// Gives the focus its place when the window first shows: the widget
-    /// marked `.initial_focus()`, else the first stop.
+    /// Gives the focus its place when the window first shows: where it was
+    /// in the window's last run, else the widget marked
+    /// `.initial_focus()`, else the first stop.
     pub(crate) fn focus_first(&mut self) -> Option<Moved> {
+        // The window's scrolls are where the last run left them, which the
+        // focus may have been scrolled out of.
+        if let Some(target) = self.returning_focus() {
+            return self.give_focus(Some(target), false);
+        }
         let target =
             self.marked_within(&[]).or_else(|| self.stops().first().map(|s| s.landing.clone()))?;
         self.set_focus(Some(target))
@@ -258,7 +366,7 @@ impl WindowTree {
             }
             return None;
         }
-        let target = taking_place(root, &old);
+        let target = self.taking_place(&old);
         self.repaint_focus();
         self.focus.serial =
             target.as_deref().and_then(|path| self.retained(path)).map(|node| node.serial);
@@ -279,8 +387,10 @@ impl WindowTree {
         // A surface's stops are its own: Tab goes round the surface that
         // has the focus, and the window's round passes its surfaces by.
         if let Some(first) = self.surfaces_from {
+            // With a modal dialog open, the round is never the window's.
             let surface_of = |path: &[usize]| path.first().copied().filter(|index| *index >= first);
-            let within = self.focus.path.as_deref().and_then(surface_of);
+            let within = self.focus.path.as_deref().filter(|path| !self.is_behind(path));
+            let within = within.and_then(surface_of).or(self.modal);
             stops.retain(|stop| surface_of(&stop.whole) == within);
         }
         stops
@@ -294,9 +404,26 @@ impl WindowTree {
             if focusable(node).is_group() {
                 self.focus.remembered.insert(node.serial, path[depth..].to_vec());
             }
-            let Some(child) = node.children.get(index) else { return };
+            let Some(child) = node.children.get(index) else { break };
             node = child;
         }
+        self.forget_gone();
+    }
+
+    /// Forgets the items of the groups that have gone, once more are
+    /// remembered than there is room for: each opening of a dialog has
+    /// groups of its own.
+    fn forget_gone(&mut self) {
+        if self.focus.remembered.len() <= self.focus.room.max(REMEMBERED) {
+            return;
+        }
+        let mut shown = HashSet::new();
+        if let Some(root) = &self.root {
+            serials(root, &mut shown);
+        }
+        self.focus.remembered.retain(|serial, _| shown.contains(serial));
+        self.stashed_focus.retain(|(stack, _), _| shown.contains(stack));
+        self.focus.room = self.focus.remembered.len() * 2;
     }
 
     /// Marks the focused widget's place for repainting, where its ring is.
@@ -511,9 +638,21 @@ pub(super) fn walk(
     }
 }
 
+/// Adds the serial of `node`, and of each node in it or in the pages it
+/// keeps, to `into`.
+fn serials(node: &Retained, into: &mut HashSet<u64>) {
+    into.insert(node.serial);
+    let kept = node.stash.iter().map(|stashed| &stashed.node);
+    node.children.iter().chain(kept).for_each(|node| serials(node, into));
+}
+
 /// Where the focus goes when the node it was on at `old` has left the
-/// view.
-fn taking_place(root: &Retained, old: &[usize]) -> Option<Vec<usize>> {
+/// view, in the children of `root` that `within` takes.
+fn taking_place(
+    root: &Retained,
+    old: &[usize],
+    within: &dyn Fn(usize) -> bool,
+) -> Option<Vec<usize>> {
     if let Some(group) = group_above(root, old) {
         let items = items_of(root, &group);
         let index = old[group.len()];
@@ -532,6 +671,9 @@ fn taking_place(root: &Retained, old: &[usize]) -> Option<Vec<usize>> {
         let mut after = Vec::new();
         let mut before = Vec::new();
         for (at, child) in holder.children.iter().enumerate() {
+            if parent.is_empty() && !within(at) {
+                continue;
+            }
             let mut path = parent.to_vec();
             path.push(at);
             let mut found = Vec::new();

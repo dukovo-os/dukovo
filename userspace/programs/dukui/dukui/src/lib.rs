@@ -20,25 +20,24 @@
 //! it; `main` returns the [`Error`] that stopped it, if one did.
 
 #![forbid(unsafe_code)]
-// Until PR 2e's widgets and accessibility use them, only the runtime's
-// tests drive parts of it.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "PR 2e's widgets and accessibility use the rest")
-)]
+// The widget API is behind a feature, and the tests alone call some parts
+// until the rest of DukUI does.
+#![cfg_attr(not(test), expect(dead_code, reason = "a feature or the tests alone call it"))]
 
 // The derives name DukUI's items as `::dukui::..`, as they are named in
 // an app, so DukUI's own tests can use them too.
 extern crate self as dukui;
 
+mod about;
 pub mod access;
 mod access_keys;
-mod app;
+pub mod app;
 mod arg;
 mod bar;
 mod carried;
 mod chain;
 mod changed;
+mod chooser;
 pub mod clipboard;
 pub mod collate;
 mod collection;
@@ -55,41 +54,51 @@ mod element;
 mod emoji;
 mod error;
 pub mod feedback;
+mod file;
 #[doc(hidden)]
 pub mod folder;
 pub mod format;
 pub mod gates;
 mod global_shortcuts;
 pub mod gpu;
+mod holders;
 mod host;
 pub mod i18n;
 pub mod icon;
 mod ids;
 pub mod image;
+mod keep;
 mod key;
 mod keymap;
 mod keys;
+mod launch;
 pub mod layout;
 mod log;
 mod model;
 mod modifiers;
 pub mod motion;
+mod notification;
 mod number;
+mod opened;
 mod origin;
 pub mod outbound;
 pub mod par;
 mod part;
+mod permission;
 mod pool;
 mod popover;
 pub mod prelude;
 mod query;
 mod reconcile;
 pub mod render;
+mod restore;
 mod rng;
 mod runtime;
 mod secret;
+mod sign_in;
 mod sorted;
 mod standard;
+mod stored;
 pub mod style;
 mod subscription;
 pub mod system;
@@ -109,8 +118,8 @@ mod window_tree;
 #[doc(hidden)]
 pub mod __private {
     pub use crate::command::{
-        CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field, eq_field,
-        fill_value, float_range, in_range, no_value_field,
+        BridgeArg, CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field,
+        eq_field, fill_value, float_range, in_range, no_value_field,
     };
     pub use crate::controls::{command_bar_of, form, section, status_bar_of};
     pub use crate::folder;
@@ -118,6 +127,13 @@ pub mod __private {
         Declared, DocumentPrompts, DocumentQueries, Prompts, Queries, component_declared,
         model_declared,
     };
+    /// What `#[derive(Stored)]` names.
+    pub mod stored {
+        pub use serde;
+        pub use toml::Table;
+
+        pub use crate::stored::{Fields, deserialize, migrate, serialize};
+    }
     pub use crate::text::{Probe, Readable, TextArg, Unreadable};
 }
 
@@ -125,6 +141,7 @@ pub use app::App;
 pub use arg::{Choices, CommandArg};
 pub use carried::Carried;
 pub use changed::Changed;
+pub use chooser::{FileRequest, FolderRequest, OpenAnswer, OpenMany, OpenOne, SaveAs};
 pub use collection::{
     Activate, ChildrenMethod, ColumnLayout, GridList, IntoItems, IntoSections, IntoTreeChildren,
     Items, ItemsMethod, List, MOST_SORTS, MarkKind, Move, Place, ScrollMark, SectionsMethod,
@@ -151,28 +168,46 @@ pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
 pub use deferred::{Idiom, SizeClass};
 pub use dialog::{Dialog, dialog, task_dialog};
 pub use document::{Edit, EditKind, TextDocument};
-pub use dukui_macros::{CommandArg, Commands, QueryValue, Reason, library, prompts, queries, t};
+pub use dukui_macros::{
+    CommandArg, Commands, QueryValue, Reason, Settings, Stored, library, prompts, queries, t,
+};
 pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};
 pub use error::{Error, Result};
+pub use file::{
+    Access, FileError, FileErrorKind, FileHandle, FileInfo, FileKind, FileRef, FileToken, Files,
+    READ_MOST, RelativePath,
+};
 pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
 pub use layout::{Adaptive, Pane, Room, Split, adaptive, pane, responsive, split, wrap};
 pub use model::{Model, Read, Shared};
+pub use notification::{LockScreen, Notification, NotificationKey, NotifyAt, Recurrence, Urgency};
 pub use number::{
     Currency, Decimal, Number, NumberError, NumberFormat, NumberStyle, ParseDecimalError,
 };
+pub use opened::Opened;
 pub use origin::{ClientName, Origin};
 pub use part::{Part, PartCollection, PartElement, PartField, part};
+pub use permission::{
+    PermissionKind, PermissionRequest, PermissionState, ReasonedRequest, SettingsPage,
+};
 pub use popover::popover_button;
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use restore::Restore;
 pub use secret::Secret;
+/// The version of serde that DukUI stores values with: an app's own field
+/// type derives its traits, with `#[serde(crate = "dukui::serde")]`.
+#[doc(no_inline)]
+pub use serde;
+pub use sign_in::Authentication;
 pub use sorted::{Rebuilding, Sorted};
 pub use standard::{Standard, StandardGroup};
+pub use stored::{Stored, StoredFile, StoredStatus};
 pub use subscription::{Subscription, Subscriptions, changed_keys, changes};
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};
 pub use text::{Arg, Reason, Text};
 pub use time::{DateTime, DateTimeError};
 pub use url::{Url, UrlError};
 pub use widget::{Capitalize, Content, SubmitLabel};
-pub use window::{IntoWindow, Tabbing, Window, WindowId, WindowKind};
+pub use window::{IntoWindow, Tabbing, Window, WindowId, WindowKey, WindowKind};

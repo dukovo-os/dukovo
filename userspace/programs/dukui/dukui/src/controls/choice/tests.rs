@@ -14,7 +14,7 @@ use std::time::Duration;
 use reading::tree::State;
 
 use super::{choice, choices};
-use crate::access::Role;
+use crate::access::{Action, Role};
 use crate::command::SetsValue;
 use crate::controls::tests::{Cmd, shown_in};
 use crate::element::{Element, IntoElement};
@@ -267,27 +267,27 @@ fn tab_to_control(app: &mut TestApp) {
 fn up_to_five_variants_are_a_radio_group_in_the_enums_order() {
     let mut app = showing(Show::Lid);
     app.expect(Role::RadioGroup, "When the lid closes");
-    for label in ["lid-sleep", "lid-dim", "lid-nothing"] {
+    for label in ["Sleep", "Turn off the screen", "Do nothing"] {
         app.expect(Role::RadioButton, label);
     }
-    assert!(app.find(Role::RadioButton, "lid-dim").is_checked());
-    assert!(!app.find(Role::RadioButton, "lid-sleep").is_checked());
-    assert!(!app.find(Role::RadioButton, "lid-nothing").is_checked());
+    assert!(app.find(Role::RadioButton, "Turn off the screen").is_checked());
+    assert!(!app.find(Role::RadioButton, "Sleep").is_checked());
+    assert!(!app.find(Role::RadioButton, "Do nothing").is_checked());
 }
 
 #[test]
 fn clicking_a_radio_button_sends_the_command_with_its_variant() {
     let mut app = showing(Show::Lid);
-    app.click(Role::RadioButton, "lid-nothing");
+    app.click(Role::RadioButton, "Do nothing");
     assert_eq!(ran(), [Prefs::Lid(Lid::Nothing)]);
-    assert!(app.find(Role::RadioButton, "lid-nothing").is_checked());
-    assert!(!app.find(Role::RadioButton, "lid-dim").is_checked());
+    assert!(app.find(Role::RadioButton, "Do nothing").is_checked());
+    assert!(!app.find(Role::RadioButton, "Turn off the screen").is_checked());
 }
 
 #[test]
 fn clicking_the_chosen_radio_button_sends_nothing() {
     let mut app = showing(Show::Lid);
-    app.click(Role::RadioButton, "lid-dim");
+    app.click(Role::RadioButton, "Turn off the screen");
     assert_eq!(ran(), []);
 }
 
@@ -295,11 +295,11 @@ fn clicking_the_chosen_radio_button_sends_nothing() {
 fn a_radio_group_is_one_stop_that_lands_on_the_chosen_item() {
     let mut app = showing(Show::Lid);
     tab_to_control(&mut app);
-    assert_eq!(focused(&mut app), "lid-dim");
+    assert_eq!(focused(&mut app), "Turn off the screen");
     app.press("Tab");
     assert_eq!(focused(&mut app), "After");
     app.press("Shift+Tab");
-    assert_eq!(focused(&mut app), "lid-dim");
+    assert_eq!(focused(&mut app), "Turn off the screen");
     app.press("Shift+Tab");
     assert_eq!(focused(&mut app), "Before");
 }
@@ -309,23 +309,23 @@ fn the_arrows_move_within_a_radio_group_and_choose_the_item_they_reach() {
     let mut app = showing(Show::Lid);
     tab_to_control(&mut app);
     app.press("Down");
-    assert_eq!(focused(&mut app), "lid-nothing");
+    assert_eq!(focused(&mut app), "Do nothing");
     assert_eq!(ran(), [Prefs::Lid(Lid::Nothing)]);
     app.press("Down");
-    assert_eq!(focused(&mut app), "lid-nothing", "the group stops at its end");
+    assert_eq!(focused(&mut app), "Do nothing", "the group stops at its end");
     assert_eq!(ran(), []);
     app.press("Up");
     app.press("Up");
-    assert_eq!(focused(&mut app), "lid-sleep");
+    assert_eq!(focused(&mut app), "Sleep");
     assert_eq!(ran(), [Prefs::Lid(Lid::Dim), Prefs::Lid(Lid::Sleep)]);
-    assert!(app.find(Role::RadioButton, "lid-sleep").is_checked());
+    assert!(app.find(Role::RadioButton, "Sleep").is_checked());
 }
 
 #[test]
 fn space_on_the_chosen_radio_button_sends_nothing() {
     let mut app = showing(Show::Lid);
     tab_to_control(&mut app);
-    assert_eq!(focused(&mut app), "lid-dim");
+    assert_eq!(focused(&mut app), "Turn off the screen");
     app.press("Space");
     assert_eq!(ran(), [], "it is chosen already");
 }
@@ -338,7 +338,7 @@ fn six_variants_are_a_combo_box_unless_radio_buttons_are_asked_for() {
     drop(app);
     let mut app = showing(Show::ShadeRadios);
     app.expect(Role::RadioGroup, "Color");
-    app.expect(Role::RadioButton, "shade-violet");
+    app.expect(Role::RadioButton, "Violet");
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn a_group_is_named_by_the_title_of_its_commands_label() {
     app.expect(Role::RadioGroup, "When the lid closes");
     drop(app);
     let mut app = showing(Show::Shade);
-    assert_eq!(app.find(Role::ComboBox, "Color").value(), "shade-green");
+    assert_eq!(app.find(Role::ComboBox, "Color").value(), "Green");
 }
 
 #[test]
@@ -370,12 +370,12 @@ fn a_group_whose_command_cannot_run_is_disabled_and_skipped_by_tab() {
     let mut app = showing(Show::Frozen);
     let group = app.find(Role::RadioGroup, "Frozen");
     assert!(!group.is_enabled());
-    assert!(!app.find(Role::RadioButton, "lid-sleep").is_enabled());
+    assert!(!app.find(Role::RadioButton, "Sleep").is_enabled());
     app.press("Tab");
     assert_eq!(focused(&mut app), "After");
     app.press("Tab");
     assert_eq!(focused(&mut app), "Before");
-    app.click(Role::RadioButton, "lid-sleep");
+    app.click(Role::RadioButton, "Sleep");
     assert_eq!(ran(), []);
 }
 
@@ -401,11 +401,11 @@ fn a_make_of_choices_that_does_more_than_place_the_set_is_refused_in_a_debug_bui
 fn a_strip_of_one_choice_reads_as_a_radio_group_of_radio_buttons() {
     let mut app = showing(Show::LidStrip);
     app.expect(Role::RadioGroup, "When the lid closes");
-    for label in ["lid-sleep", "lid-dim", "lid-nothing"] {
+    for label in ["Sleep", "Turn off the screen", "Do nothing"] {
         app.expect(Role::RadioButton, label);
     }
-    assert!(app.find(Role::RadioButton, "lid-dim").is_checked());
-    app.click(Role::RadioButton, "lid-sleep");
+    assert!(app.find(Role::RadioButton, "Turn off the screen").is_checked());
+    app.click(Role::RadioButton, "Sleep");
     assert_eq!(ran(), [Prefs::Lid(Lid::Sleep)]);
 }
 
@@ -413,9 +413,9 @@ fn a_strip_of_one_choice_reads_as_a_radio_group_of_radio_buttons() {
 fn the_arrows_of_a_strip_move_the_focus_and_space_chooses() {
     let mut app = showing(Show::LidStrip);
     tab_to_control(&mut app);
-    assert_eq!(focused(&mut app), "lid-dim");
+    assert_eq!(focused(&mut app), "Turn off the screen");
     app.press("Right");
-    assert_eq!(focused(&mut app), "lid-nothing");
+    assert_eq!(focused(&mut app), "Do nothing");
     assert_eq!(ran(), [], "an arrow only moves the focus along a strip");
     app.press("Space");
     assert_eq!(ran(), [Prefs::Lid(Lid::Nothing)]);
@@ -426,11 +426,11 @@ fn a_strip_remembers_the_item_last_focused_when_the_focus_comes_back() {
     let mut app = showing(Show::LidStrip);
     tab_to_control(&mut app);
     app.press("Left");
-    assert_eq!(focused(&mut app), "lid-sleep");
+    assert_eq!(focused(&mut app), "Sleep");
     app.press("Tab");
     assert_eq!(focused(&mut app), "After");
     app.press("Shift+Tab");
-    assert_eq!(focused(&mut app), "lid-sleep", "not the chosen item, which is one over");
+    assert_eq!(focused(&mut app), "Sleep", "not the chosen item, which is one over");
 }
 
 #[test]
@@ -439,14 +439,10 @@ fn the_arrows_of_a_strip_follow_the_way_it_reads() {
     app.set_direction(Direction::RightToLeft);
     tab_to_control(&mut app);
     app.press("Right");
-    assert_eq!(
-        focused(&mut app),
-        "lid-sleep",
-        "Right goes back in a strip that reads from the right"
-    );
+    assert_eq!(focused(&mut app), "Sleep", "Right goes back in a strip that reads from the right");
     app.press("Left");
     app.press("Left");
-    assert_eq!(focused(&mut app), "lid-nothing");
+    assert_eq!(focused(&mut app), "Do nothing");
 }
 
 // Several choices.
@@ -455,19 +451,19 @@ fn the_arrows_of_a_strip_follow_the_way_it_reads() {
 fn several_choices_are_check_boxes_checked_for_the_set() {
     let mut app = showing(Show::Faces);
     app.expect(Role::Group, "Text style");
-    for label in ["face-bold", "face-italic", "face-underline"] {
+    for label in ["Bold", "Italic", "Underline"] {
         app.expect(Role::CheckBox, label);
     }
-    assert!(app.find(Role::CheckBox, "face-bold").is_checked());
-    assert!(!app.find(Role::CheckBox, "face-italic").is_checked());
+    assert!(app.find(Role::CheckBox, "Bold").is_checked());
+    assert!(!app.find(Role::CheckBox, "Italic").is_checked());
 }
 
 #[test]
 fn a_check_box_sends_the_set_with_its_variant_flipped_in_the_enums_order() {
     let mut app = showing(Show::Faces);
-    app.click(Role::CheckBox, "face-underline");
-    app.click(Role::CheckBox, "face-italic");
-    app.click(Role::CheckBox, "face-bold");
+    app.click(Role::CheckBox, "Underline");
+    app.click(Role::CheckBox, "Italic");
+    app.click(Role::CheckBox, "Bold");
     assert_eq!(
         ran(),
         [
@@ -482,9 +478,9 @@ fn a_check_box_sends_the_set_with_its_variant_flipped_in_the_enums_order() {
 fn check_boxes_are_a_stop_each() {
     let mut app = showing(Show::Faces);
     tab_to_control(&mut app);
-    assert_eq!(focused(&mut app), "face-bold");
+    assert_eq!(focused(&mut app), "Bold");
     app.press("Tab");
-    assert_eq!(focused(&mut app), "face-italic");
+    assert_eq!(focused(&mut app), "Italic");
     app.press("Space");
     assert_eq!(ran(), [Prefs::Faces(vec![Face::Bold, Face::Italic])]);
 }
@@ -492,9 +488,9 @@ fn check_boxes_are_a_stop_each() {
 #[test]
 fn toggle_buttons_in_a_strip_are_one_stop_that_toggles_with_space() {
     let mut app = showing(Show::FaceStrip);
-    assert!(app.find(Role::ToggleButton, "face-bold").is_checked());
+    assert!(app.find(Role::ToggleButton, "Bold").is_checked());
     tab_to_control(&mut app);
-    assert_eq!(focused(&mut app), "face-bold");
+    assert_eq!(focused(&mut app), "Bold");
     app.press("Right");
     app.press("Space");
     assert_eq!(ran(), [Prefs::Faces(vec![Face::Bold, Face::Italic])]);
@@ -505,12 +501,12 @@ fn toggle_buttons_in_a_strip_are_one_stop_that_toggles_with_space() {
 #[test]
 fn a_press_on_an_item_of_a_strip_sets_the_item_the_group_remembers() {
     let mut app = showing(Show::FaceStrip);
-    app.click(Role::ToggleButton, "face-underline");
+    app.click(Role::ToggleButton, "Underline");
     ran();
     app.press("Tab");
     assert_eq!(focused(&mut app), "After");
     app.press("Shift+Tab");
-    assert_eq!(focused(&mut app), "face-underline", "where the press was, not the first one on");
+    assert_eq!(focused(&mut app), "Underline", "where the press was, not the first one on");
 }
 
 // Values known when the app runs.
@@ -571,6 +567,17 @@ fn a_row_says_its_place_among_all_the_choices() {
     app.press("End");
     let last = ZONES[ZONES.len() - 1];
     assert_eq!(app.find(Role::ListItem, last).position(), Some((ZONES.len(), ZONES.len())));
+}
+
+#[test]
+fn the_reader_picks_a_row_of_an_open_list() {
+    let mut app = showing(Show::Zone);
+    tab_to_control(&mut app);
+    app.press("Down");
+    app.find(Role::ListItem, "Cairo").perform(Action::Default);
+    app.settle();
+    assert_eq!(ran(), [Prefs::Zone("Cairo".to_owned())]);
+    app.expect_none(Role::List, "Time zone");
 }
 
 #[test]
@@ -667,9 +674,7 @@ fn typing_starts_again_after_a_pause() {
     app.press("Enter");
     app.type_text("p");
     assert!(has(&mut app, Role::ListItem, "Paris", State::Selected));
-    // The pause is read from the key's own time, which the test's clock
-    // does not move.
-    std::thread::sleep(Duration::from_millis(1_100));
+    app.advance(Duration::from_millis(1_100));
     app.type_text("o");
     assert!(has(&mut app, Role::ListItem, "Oslo", State::Selected), "not \"po\"");
 }
@@ -773,13 +778,11 @@ fn the_list_opens_over_the_box_when_the_window_has_more_room_there() {
 fn a_derived_enums_combo_lists_its_variants_by_their_messages() {
     let mut app = showing(Show::Shade);
     app.click(Role::ComboBox, "Color");
-    for shade in
-        ["shade-red", "shade-orange", "shade-yellow", "shade-green", "shade-blue", "shade-violet"]
-    {
+    for shade in ["Red", "Orange", "Yellow", "Green", "Blue", "Violet"] {
         app.expect(Role::ListItem, shade);
     }
-    assert!(has(&mut app, Role::ListItem, "shade-green", State::Selected));
-    app.click(Role::ListItem, "shade-violet");
+    assert!(has(&mut app, Role::ListItem, "Green", State::Selected));
+    app.click(Role::ListItem, "Violet");
     assert_eq!(ran(), [Prefs::Shade(Shade::Violet)]);
 }
 
@@ -863,9 +866,9 @@ fn a_combo_boxs_list_hangs_from_the_edge_the_box_starts_at() {
 }
 
 #[test]
-fn audit_m1_a_choice_reads_in_english_where_the_app_has_no_translation() {
+fn a_choice_reads_in_english_where_the_app_has_no_translation() {
     use crate::i18n::Translations;
     let label = |lid: Lid| crate::arg::Choices::label(&lid);
     let said = Translations::new(&["fr-FR"], &Catalog::new()).format(&label(Lid::Sleep));
-    assert_ne!(said, "lid-sleep", "the message's ID shows");
+    assert_eq!(said, "Sleep");
 }

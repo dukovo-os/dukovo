@@ -27,8 +27,12 @@ use crate::widget::{Focus, Surface, SurfaceKind};
 
 /// A surface a widget of the window shows.
 pub(crate) struct Declared {
-    /// The path of the widget, which is sent the surface's dismissal.
+    /// The path of the widget, which is sent the surface's dismissal;
+    /// empty for a surface of the host's own.
     pub(crate) owner: Vec<usize>,
+    /// The serial of that widget, which it keeps wherever a later view
+    /// has it.
+    pub(crate) serial: u64,
     /// The rectangle the surface is placed against, in the window's
     /// logical pixels: the widget's place, or the part of it the
     /// surface names.
@@ -46,16 +50,16 @@ impl WindowTree {
         let mut popovers = Vec::new();
         focus::walk(root, &mut Vec::new(), &mut |node, path| {
             if let Some(surface) = node.state.as_ref().and_then(|widget| widget.surface()) {
-                found.push((path.to_vec(), surface));
+                found.push((path.to_vec(), node.serial, surface));
             }
             if let Some(popover) = &node.modifiers.popover {
                 popovers.push((path.to_vec(), popover.placement));
-                found.push((path.to_vec(), popover_surface(popover)));
+                found.push((path.to_vec(), node.serial, popover_surface(popover)));
             }
         });
         found
             .into_iter()
-            .filter_map(|(owner, surface)| {
+            .filter_map(|(owner, serial, surface)| {
                 let place = window_place(root, &owner)?;
                 let anchor = match surface.kind {
                     SurfaceKind::Popup { anchor: Some(part), .. } => Rect::new(
@@ -70,7 +74,7 @@ impl WindowTree {
                         None => place,
                     },
                 };
-                Some(Declared { owner, anchor, surface })
+                Some(Declared { owner, serial, anchor, surface })
             })
             .collect()
     }
@@ -110,15 +114,17 @@ impl WindowTree {
             .filter(|path| {
                 focus::node_at(root, path).is_some_and(|node| focus::focusable(node) != Focus::None)
             });
-        if let Some(target) = marked.or(field).or(default).or(first) {
-            self.set_focus(Some(target));
-        }
+        // A dialog with nothing to focus takes the focus from the window
+        // all the same: what the person types is not the window's.
+        self.set_focus(marked.or(field).or(default).or(first));
     }
 
     /// Has the root's children from `first` on be drawn on surfaces of
-    /// their own, or none of them.
-    pub(crate) fn set_surfaces_from(&mut self, first: Option<usize>) {
+    /// their own, or none of them, and those before `modal` be kept from
+    /// the focus by the modal dialog on that one.
+    pub(crate) fn set_surfaces_from(&mut self, first: Option<usize>, modal: Option<usize>) {
         self.surfaces_from = first;
+        self.modal = modal;
     }
 
     /// The paths of the widgets under `point` of the window, as
@@ -204,8 +210,9 @@ impl WindowTree {
 const POPOVER_GAP: f64 = 2.0;
 
 /// The surface of an open `.popover(..)`: its content in a bubble, placed
-/// on the side its element prefers.
-fn popover_surface(popover: &Popover) -> Surface {
+/// on the side its element prefers. The host makes it again from each new
+/// view, before the window tree has that view.
+pub(crate) fn popover_surface(popover: &Popover) -> Surface {
     let ground = Ground::Panel { toward: popover.arrow.then(|| facing(popover.placement)) };
     let edge = popover.placement;
     // The content stays as the method built it while its pointer does, so

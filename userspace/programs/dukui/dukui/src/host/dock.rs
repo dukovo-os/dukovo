@@ -7,7 +7,7 @@
 //! `confirm` runs (section 20.3 of the design).
 //!
 //! Both live in one element, the dock, in the root stack's place for an
-//! overlay (`palette::frame`), so neither moves a widget of the app's.
+//! overlay (`palette/layer.rs`), so neither moves a widget of the app's.
 //!
 //! The bar goes when its time ends (`system::accessibility().timeout(..)`
 //! of the bar's five seconds; it starts again while the pointer or the
@@ -18,7 +18,7 @@
 //! was, no drops it. A drop's command held so tells the drag's source
 //! and the reader how the drag ended only once the person answers
 //! (`host/drag.rs`). When a bar or a question looks wrong, compare
-//! `Dock` with what `frame` stacks.
+//! `Dock` with what `WindowHost::stacked` puts in the root stack.
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -27,6 +27,7 @@ use std::time::Duration;
 use dukui_platform::Platform;
 
 use super::drag::HeldDrop;
+use super::notices::Told;
 use super::{Common, WindowHost};
 use crate::Origin;
 use crate::access::Politeness;
@@ -36,6 +37,7 @@ use crate::dialog::{self, Open, Press};
 use crate::element::{Element, Node};
 use crate::ids::{Address, StepId};
 use crate::text::Text;
+use crate::window_tree::NodeRef;
 
 /// The root stack's child the dock fills.
 const SLOT: usize = 1;
@@ -44,11 +46,18 @@ const SLOT: usize = 1;
 #[derive(Default)]
 pub(super) struct Dock {
     bar: Option<Shown>,
+    /// The dialog of the chooser open over the window (`runtime/chooser.rs`).
+    chooser: Option<Rc<Node>>,
     /// The questions asked, the first showing; a command held while one
     /// is open waits its turn.
     confirm: VecDeque<Asked>,
+    /// What DukUI tells the person of the app, in a bar of its own under
+    /// the dock (`host/notices.rs`).
+    pub(super) notice: Option<Told>,
+    /// The app's name, while the window shows that it was updated.
+    pub(super) updated: Option<String>,
     /// Where the focus was when F6 moved it into the bar.
-    back: Option<Option<Vec<usize>>>,
+    back: Option<Option<NodeRef>>,
 }
 
 /// The bar that shows.
@@ -82,7 +91,8 @@ pub(super) struct Held {
 impl WindowHost {
     /// The dock for the root stack, when there is a bar or a question.
     pub(super) fn dock_node(&self) -> Option<Rc<Node>> {
-        if self.dock.bar.is_none() && self.dock.confirm.is_empty() {
+        let chooser = self.dock.chooser.clone();
+        if self.dock.bar.is_none() && self.dock.confirm.is_empty() && chooser.is_none() {
             return None;
         }
         let bar: Element<()> = match &self.dock.bar {
@@ -98,7 +108,21 @@ impl WindowHost {
         };
         let question =
             dialog::hosting::<()>(None, self.dock.confirm.front().map(|asked| asked.open.clone()));
-        Some(bar::dock(bar, question).node)
+        let chooser = chooser.map_or_else(Element::empty, Element::from_rc);
+        Some(bar::dock(bar, question, chooser).node)
+    }
+
+    /// Takes the chooser's dialog as the runtime has it. Returns whether
+    /// it changed, which the view must show.
+    pub(super) fn take_chooser<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
+        let node = app.runtime.chooser_node(self.root);
+        let same = match (&self.dock.chooser, &node) {
+            (Some(was), Some(now)) => Rc::ptr_eq(was, now),
+            (None, None) => true,
+            _ => false,
+        };
+        self.dock.chooser = node;
+        !same
     }
 
     /// Shows the bar the batch asked for, and takes the bar down when the
@@ -147,7 +171,7 @@ impl WindowHost {
     /// Whether the pointer or the focus is in the bar.
     fn bar_held(&self) -> bool {
         let bar = [SLOT, 0];
-        self.pointer.hovered.iter().any(|path| path.starts_with(&bar))
+        self.hovered().iter().any(|path| path.starts_with(&bar))
             || self.tree.focus().is_some_and(|path| path.starts_with(&bar))
     }
 
@@ -176,14 +200,14 @@ impl WindowHost {
             return;
         }
         self.dock.bar = None;
-        self.shown_again(app);
+        self.show_dock(app);
     }
 
     /// The person pressed the bar's button: Undo runs the step Ctrl+Z
     /// would, and a note's button sends its command.
     pub(super) fn press_bar<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(shown) = self.dock.bar.take() else { return };
-        self.shown_again(app);
+        self.show_dock(app);
         if shown.undo {
             // Another step may have come since, which the bar did not offer.
             if shown.step.is_some() && shown.step == app.runtime.next_undo(self.root) {
@@ -212,17 +236,13 @@ impl WindowHost {
         let here = at.unwrap_or(0);
         let next = if back { (here + count - 1) % count } else { (here + 1) % count };
         if here == 0 {
-            self.dock.back = Some(held);
+            self.dock.back = Some(self.tree.focused_ref());
         }
         if next == 0 {
             match self.dock.back.take() {
-                Some(Some(path)) if self.tree.node(&path).is_some() => {
-                    self.tree.set_focus(Some(path));
-                }
-                _ => {
-                    self.tree.focus_first();
-                }
-            }
+                Some(Some(before)) => self.tree.return_focus(&before),
+                _ => self.tree.focus_first(),
+            };
         } else {
             self.tree.set_focus(Some(regions[next - 1].1.clone()));
         }
@@ -282,14 +302,14 @@ impl WindowHost {
             ));
             return;
         }
-        self.shown_again(app);
+        self.show_dock(app);
     }
 
     /// The person answered the question: yes sends the held command as it
     /// was, no drops it. The next question waiting shows after.
     pub(super) fn answer_confirm<P: Platform>(&mut self, app: &mut Common<P>, yes: bool) {
         let Some(asked) = self.dock.confirm.pop_front() else { return };
-        self.shown_again(app);
+        self.show_dock(app);
         let Held { to, command, drop } = asked.held;
         match drop {
             Some(drop) => self.answer_drop(app, drop, yes, (to, command)),
@@ -299,7 +319,7 @@ impl WindowHost {
     }
 
     /// Shows the stack again with the dock as it is, and lays it out.
-    fn shown_again<P: Platform>(&mut self, app: &mut Common<P>) {
+    pub(super) fn show_dock<P: Platform>(&mut self, app: &mut Common<P>) {
         self.reshow(app);
         self.lay_out(app);
     }

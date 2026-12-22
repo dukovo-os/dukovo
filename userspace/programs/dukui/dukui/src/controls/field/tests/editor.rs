@@ -5,6 +5,8 @@
 //! the undo steps they make, and the cursor across a change the editor did
 //! not make.
 
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use dukui_platform::Key;
@@ -200,6 +202,20 @@ fn typing_is_undone_in_steps_that_a_click_elsewhere_ends() {
     app.press("Ctrl+z");
     assert_eq!(text(&mut app, "Notes"), "");
     assert_eq!(app.redo_label(), "Redo Typing");
+}
+
+#[test]
+fn undoing_a_long_run_of_typing_puts_the_caret_where_it_began_and_a_redo_where_it_ended() {
+    let mut app = notes("Notes: ");
+    app.click(Role::TextField, "Notes");
+    app.press("Ctrl+End");
+    app.type_text(&"typing ".repeat(100));
+    app.press("Home");
+    app.press("Ctrl+z");
+    assert_eq!(text(&mut app, "Notes"), "Notes: ");
+    assert_eq!(selection(&mut app, "Notes"), Some([0, 7, 0, 7]));
+    app.press("Ctrl+Shift+z");
+    assert_eq!(text(&mut app, "Notes").len(), 707);
 }
 
 #[test]
@@ -453,22 +469,42 @@ fn the_wheel_scrolls_the_text_and_leaves_the_cursor() {
     assert_eq!(first(&mut app), "xLine 0");
 }
 
-/// The median time from a key to its frame, over `keys` typed at the
-/// end of the notes, which then end with them.
-fn typing_median(app: &mut TestApp, keys: usize) -> Duration {
-    app.click(Role::TextField, "Notes");
-    app.press("Ctrl+End");
-    let mut times: Vec<Duration> = (0..keys)
-        .map(|_| {
-            let started = Instant::now();
-            app.type_text("x");
-            started.elapsed()
+/// The median time from a key to its frame in the notes of each of
+/// `texts`, over `keys` typed at their end, which then end with them. A
+/// thread runs one app at a time, so each app has a thread of its own, and
+/// each key goes to one right after the other, so that whatever else the
+/// machine runs slows both alike.
+fn typing_medians(texts: [String; 2], keys: usize) -> [Duration; 2] {
+    thread::scope(|scope| {
+        let typists = texts.map(|text| {
+            let (key, keys_in) = mpsc::channel::<()>();
+            let (took, time) = mpsc::channel();
+            scope.spawn(move || {
+                let mut app = notes(&text);
+                app.click(Role::TextField, "Notes");
+                app.press("Ctrl+End");
+                for () in keys_in {
+                    let started = Instant::now();
+                    app.type_text("x");
+                    took.send(started.elapsed()).expect("the test waits for each key");
+                }
+                let lines = node(&mut app, Role::TextField, "Notes").lines;
+                assert_eq!(lines.last().map(String::as_str), Some("x".repeat(keys).as_str()));
+            });
+            (key, time)
+        });
+        let mut times = [Vec::new(), Vec::new()];
+        for _ in 0..keys {
+            for ((key, time), times) in typists.iter().zip(&mut times) {
+                key.send(()).expect("the app's thread runs");
+                times.push(time.recv().expect("the app's thread runs"));
+            }
+        }
+        times.map(|mut times| {
+            times.sort();
+            times[times.len() / 2]
         })
-        .collect();
-    let lines = node(app, Role::TextField, "Notes").lines;
-    assert_eq!(lines.last().map(String::as_str), Some("x".repeat(keys).as_str()));
-    times.sort();
-    times[times.len() / 2]
+    })
 }
 
 /// Section 45.7's bar: a key in a 10 MB document costs what it costs in
@@ -478,8 +514,8 @@ fn typing_median(app: &mut TestApp, keys: usize) -> Duration {
 #[test]
 fn typing_in_a_ten_megabyte_document_is_as_quick_as_in_a_short_one() {
     let line = "A line of the notes, with plain words that fill it out.\n";
-    let short = typing_median(&mut notes(&line.repeat(200)), 25);
-    let long = typing_median(&mut notes(&line.repeat(10 * 1024 * 1024 / line.len())), 25);
+    let texts = [200, 10 * 1024 * 1024 / line.len()].map(|lines| line.repeat(lines));
+    let [short, long] = typing_medians(texts, 25);
     assert!(long <= short * 2 + Duration::from_millis(2), "{long:?} a key, against {short:?}");
     if !cfg!(debug_assertions) {
         assert!(long <= budget::TYPING_MEDIAN, "{long:?} a key");

@@ -61,15 +61,15 @@ encoding_rs = "0.8.35"
 futures-core = "0.3.34"
 # Parsing a URL's scheme, host and port; no type of it is in DukUI's API.
 http = "1.4.0"
-# The pixels: the scene, the painter and the tile renderer (PR 2b).
+# The pixels: the scene, the painter and the tile renderer.
 dukui-render = { path = "../dukui-render" }
 # The design tokens a window's scheme resolves: spacing, corners, colors
-# and shadows (PR 2c).
+# and shadows.
 dukui-tokens = { path = "../dukui-tokens" }
 # Text: the fonts, the layout cache and the glyph runs a text's node and
-# its painting read (PR 2e).
+# its painting read.
 dukui-text = { path = "../dukui-text" }
-# The window server: the render thread's presenter, its buffers and frame timing (PR 2f).
+# The window server: the render thread's presenter, its buffers and frame timing.
 dukui-platform = { path = "../dukui-platform" }
 # The dead keys' accents and what each makes of the letter after it,
 # which a window composes for its focused text control (section 14.6).
@@ -82,11 +82,13 @@ ropey = "1.6.1"
 manifest = { path = "../../manifest", features = ["bundle"] }
 sysapi = { path = "../../sysapi" }
 # The names DukUI keeps (interface/reserved.toml) and the folder's other
-# files, read as tables of values; the same features as dukui-macros.
-toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+# files, read as tables of values, and the form of the app's stored files.
+toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde"] }
 # The async runtime `cx.spawn`'s futures run on, with every driver on, so
 # an app's tokio-based crates work in its tasks.
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "net"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
+# The digest that tells whether another program changed a stored file.
+sha2 = { version = "0.10.9", default-features = false }
 # Dates, times, zones, decimals and documents written as their text in
 # commands, files and queries.
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }

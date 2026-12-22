@@ -48,6 +48,9 @@ pub(crate) struct ScrollLayer {
     pub(crate) recorded: Range<u32>,
     /// How the scroll moves in this frame.
     pub(crate) scroll: Scrolled,
+    /// The motion that runs now, whether the render thread was told it or
+    /// not: a layer made again in the middle of a coast goes on with it.
+    pub(crate) going: Option<Going>,
     /// The content row at the view's top, as the UI thread has it: where a
     /// layer made again for a scroll that was painted without one, as
     /// inside a lifted element or a stashed page, starts.
@@ -62,6 +65,15 @@ pub(crate) struct ScrollLayer {
     pub(crate) marks: Vec<Follower>,
     /// The highlight of the section index's strip, while the list has one.
     pub(crate) index: Option<Follower>,
+}
+
+/// A motion of a scroll's content that runs already: where it comes to
+/// rest, and how many device pixels a second it goes now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Going {
+    pub(crate) motion: Motion,
+    pub(crate) target: f64,
+    pub(crate) velocity: f64,
 }
 
 /// How a list's scroll moved since the last frame.
@@ -271,6 +283,19 @@ impl Layering {
                 layer: list,
                 property: Property::Scroll,
                 value: layer.offset,
+            });
+        }
+        if made
+            && matches!(layer.scroll, Scrolled::Kept | Scrolled::Shifted(_))
+            && let Some(Going { motion, target, velocity }) = layer.going
+        {
+            kept.told = self.frame;
+            changes.push(Change::Animate {
+                layer: list,
+                property: Property::Scroll,
+                motion,
+                target,
+                velocity: Some(velocity),
             });
         }
         // A shift leaves the motion that was told before as the latest one.
@@ -563,6 +588,8 @@ fn same(one: &Spec, other: &Spec) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use dukui_render::motion::Coast;
+
     use super::*;
 
     fn scene() -> Arc<Scene> {
@@ -585,6 +612,7 @@ mod tests {
             length: 24_000_000,
             recorded: 0..300,
             scroll,
+            going: None,
             offset: 0.0,
             headers: Vec::new(),
             thumb: Some(thumb),
@@ -850,6 +878,27 @@ mod tests {
             )),
             "{again:?}"
         );
+    }
+
+    #[test]
+    fn a_scroll_layer_made_again_in_the_middle_of_a_coast_goes_on_with_it() {
+        let mut layering = Layering::default();
+        let scenes = (scene(), scene());
+        let mut coasting = list(7, &scenes, Scrolled::Kept);
+        coasting.going =
+            Some(Going { motion: Motion::Coast(Coast::new(0.3)), target: 900.0, velocity: 400.0 });
+        let animates = |changes: &[Change]| {
+            changes.iter().any(|change| {
+                matches!(
+                    change,
+                    Change::Animate { property: Property::Scroll, target, velocity, .. }
+                        if *target == 900.0 && *velocity == Some(400.0)
+                )
+            })
+        };
+        assert!(animates(&layering.changes(vec![coasting.clone()], Vec::new())), "a layer made");
+        let kept = layering.changes(vec![coasting], Vec::new());
+        assert!(!animates(&kept), "one that is there coasts by itself: {kept:?}");
     }
 
     #[test]

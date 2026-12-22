@@ -49,6 +49,7 @@ use crate::access_keys;
 use crate::command::{AnyCommand, ErasedMake};
 use crate::document::EditKind;
 use crate::element::{Act, Kind, Node};
+use crate::holders::{Holders, component_in};
 use crate::ids::{Address, InstanceId};
 use crate::key::ElementKey;
 use crate::keymap::{self, Keymap, Shortcut};
@@ -112,12 +113,15 @@ pub(super) enum Own {
     Quit,
     NewWindow,
     Preferences,
+    About,
     Close,
     FullScreen,
+    /// Offered once a newer version is installed.
+    Restart,
 }
 
 impl Own {
-    const ALL: [(Own, &'static str); 9] = [
+    const ALL: [(Own, &'static str); 11] = [
         (Own::Undo, "edit.undo"),
         (Own::Redo, "edit.redo"),
         (Own::Palette, keymap::PALETTE),
@@ -125,8 +129,10 @@ impl Own {
         (Own::Quit, "app.quit"),
         (Own::NewWindow, "app.new-window"),
         (Own::Preferences, "app.preferences"),
+        (Own::About, "app.about"),
         (Own::Close, "app.close"),
         (Own::FullScreen, "view.full-screen"),
+        (Own::Restart, "app.restart"),
     ];
 
     /// The ID of the command in the keymap.
@@ -645,7 +651,10 @@ impl WindowHost {
                 Own::Palette | Own::ShowShortcuts => scope.is_none() || dialog,
                 Own::NewWindow => scope.is_none() && app.new_window,
                 Own::Preferences => scope.is_none() && app.preferences,
-                Own::Undo | Own::Redo | Own::Quit | Own::Close | Own::FullScreen => scope.is_none(),
+                Own::Restart => scope.is_none() && app.notices.installed(),
+                Own::Undo | Own::Redo | Own::Quit | Own::About | Own::Close | Own::FullScreen => {
+                    scope.is_none()
+                }
             };
             if reaches {
                 reachable
@@ -700,20 +709,30 @@ impl WindowHost {
             Reached::Own(Own::Quit) => app.asks.push(AppAsk::Quit),
             Reached::Own(Own::NewWindow) => app.asks.push(AppAsk::NewWindow),
             Reached::Own(Own::Preferences) => app.asks.push(AppAsk::Preferences),
+            Reached::Own(Own::About) => app.asks.push(AppAsk::About),
             Reached::Own(Own::Close) => self.ask_close(app),
             Reached::Own(Own::FullScreen) => self.toggle_full_screen(app),
+            Reached::Own(Own::Restart) => app.asks.push(AppAsk::Restart),
         }
     }
 
     /// Undoes the window's last step, or redoes the last undone when
     /// `redo`: a step whose inverse can no longer run is dropped, and the
     /// person told so; one that cannot run yet stays, and the person is
-    /// told why (section 9.10).
+    /// told why (section 9.10). An inverse is asked when its turn comes, so
+    /// either may show only as the step runs.
     pub(super) fn replay<P: Platform>(&mut self, app: &mut Common<P>, redo: bool) {
         let root = Some(self.root);
         let done = if redo { app.runtime.redo(root) } else { app.runtime.undo(root) };
+        let done = match done {
+            Undone::Ran => {
+                self.run_batch(app);
+                app.runtime.take_fell_short().unwrap_or(Undone::Ran)
+            }
+            other => other,
+        };
         match done {
-            Undone::Ran => self.run_batch(app),
+            Undone::Ran => {}
             Undone::Nothing => {
                 let words = self.tree.env().text(&crate::text::nothing_to_undo(redo));
                 self.tree.say(words, Politeness::Polite);
@@ -815,9 +834,12 @@ impl WindowHost {
         let Some(view) = self.view.clone() else { return };
         for (instance, name) in app.runtime.take_focus_asks(self.root) {
             match named_path(&view, self.root, instance, &name, &mut Vec::new()) {
-                Some(path) if self.overlay_restores_focus(path.clone()) => {}
                 Some(path) => {
-                    self.tree.focus_within(&path);
+                    if let Some(stop) = self.tree.stop_within(&path)
+                        && !self.overlay_restores_focus(&stop)
+                    {
+                        self.ask_focus(stop);
+                    }
                 }
                 None => crate::log::debug(format_args!("cx.focus({name:?}) names nothing shown")),
             }
@@ -976,18 +998,7 @@ pub(super) fn node_at<'a>(node: &'a Node, path: &[usize]) -> Option<&'a Node> {
 /// The component whose view holds the element at `path` of `node`, the
 /// window's view of `root`.
 pub(super) fn owner_at(node: &Node, root: InstanceId, path: &[usize]) -> InstanceId {
-    let mut owner = root;
-    let mut node = node;
-    for &index in path {
-        if let Kind::Part(part) = &node.kind {
-            owner = part.id;
-        }
-        match node.children.get(index) {
-            Some(child) => node = child,
-            None => break,
-        }
-    }
-    owner
+    Holders::along(root, node, path).0.component()
 }
 
 /// The path, under `node` at `path`, of the element named `name` in the
@@ -1002,10 +1013,7 @@ pub(super) fn named_path(
     if owner == instance && node.name.as_ref() == Some(name) {
         return Some(path.clone());
     }
-    let owner = match &node.kind {
-        Kind::Part(part) => part.id,
-        Kind::Empty | Kind::Widget(_) => owner,
-    };
+    let owner = component_in(node, owner);
     for (index, child) in node.children.iter().enumerate() {
         path.push(index);
         let found = named_path(child, owner, instance, name, path);

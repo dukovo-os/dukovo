@@ -33,6 +33,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod activation;
 mod appearance;
 mod apps;
 mod banners;

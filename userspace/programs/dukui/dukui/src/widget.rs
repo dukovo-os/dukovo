@@ -81,6 +81,7 @@ use crate::access;
 use crate::controls::menu;
 use crate::controls::{Offered, SuggestionsAsk, TokenLook};
 use crate::element::{ElementKind, Node};
+use crate::keep::Kept;
 use crate::layout::{Rect, Size};
 use crate::render::Painter;
 use crate::standard::Standard;
@@ -256,6 +257,20 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
+    /// What it keeps for the window's next run, once its element is named
+    /// with `.id(..)` (section 21.2): how far it is scrolled, a text
+    /// control's selection, a table's columns.
+    fn kept(&self) -> Option<Kept> {
+        None
+    }
+
+    /// Takes back what it kept in the last run, as its element first
+    /// shows, before its first layout. What it cannot follow now, such as
+    /// a place past the end of a content that is still being read, it
+    /// keeps to follow later, and answers in [`AnyWidget::kept`] until
+    /// then.
+    fn take_kept(&mut self, _kept: &Kept) {}
+
     /// Writes its node of the accessibility tree. A node left without a
     /// role is not read by itself: the reader reads its children.
     fn accessibility(&self, cx: &AccessCx, node: &mut access::Node);
@@ -303,10 +318,11 @@ pub(crate) trait AnyWidget: Any {
     }
 
     /// For a widget whose rows are dragged, as a list's: the keys of the
-    /// rows a drag from `point` takes, with their type hidden as the
+    /// rows a drag of `part`, the path `drag_part` gave for the press or
+    /// where its node is by now, takes, with their type hidden as the
     /// list's `Keys` are, which its `.drag` method is given. None drags
     /// the whole element.
-    fn drag_keys(&self, _point: crate::layout::Point) -> Option<Rc<dyn Any>> {
+    fn drag_keys(&self, _part: &[usize]) -> Option<Rc<dyn Any>> {
         None
     }
 

@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_core::Stream;
 
-pub(crate) use shared::{Event, Inbox, TaskShared, current_chain, current_inbox};
+pub(crate) use shared::{Event, Inbox, TaskId, TaskShared, current_inbox, current_work};
 
 use crate::chain::Chain;
 use crate::command::AnyCommand;
@@ -160,8 +160,9 @@ pub struct Sender<C> {
     inbox: Arc<Inbox>,
     owner: Address,
     life: Arc<AtomicBool>,
-    /// The chain of a client's or a page's command it was made in; each
-    /// send of one made elsewhere begins a chain of the app's own.
+    /// The chain it was made in, when it leaves marks: a client's or a
+    /// page's, or one such a chain set going apart. Each send of a sender
+    /// made elsewhere begins a chain of the app's own.
     chain: Option<Arc<Chain>>,
     command: PhantomData<fn(C)>,
 }
@@ -292,6 +293,8 @@ pub(crate) type Begin = Box<dyn FnOnce(Progress) -> Work>;
 pub(crate) enum Make {
     Once(MakeOnce),
     Each(MakeEach),
+    /// The one command was made.
+    Made,
 }
 
 /// Makes the owner's command from a task's output, or none when the task's
@@ -315,6 +318,9 @@ pub(crate) struct TaskRecord {
     pub(crate) priority: Option<Priority>,
     pub(crate) on_progress: Option<OnProgress>,
     pub(crate) on_end: Option<OnEnd>,
+    /// The label of the command that spawned a `.latest` write, which
+    /// names the write if it is still waiting when the windows are gone.
+    pub(crate) label: Option<Text>,
 }
 
 impl TaskRecord {
@@ -327,6 +333,7 @@ impl TaskRecord {
             priority: None,
             on_progress: None,
             on_end: None,
+            label: None,
         }
     }
 

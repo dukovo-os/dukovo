@@ -12,7 +12,7 @@
 //! ends it: the text is committed to the control that had the focus, or
 //! sent as the answer of `cx.pick_emoji`; closing it any other way answers
 //! `None`. What the person picked and their skin tone are kept by the
-//! runtime (`emoji::Remembered`). When the picker opens in the wrong
+//! runtime (`emoji::Remembered`), but for a private window's. When the picker opens in the wrong
 //! place, compare its anchor with `WindowTree::focused_caret`.
 
 use std::rc::Rc;
@@ -32,6 +32,7 @@ use crate::keymap;
 use crate::layout::{Point, Rect, Size};
 use crate::popover::with_gap;
 use crate::widget::{Edge, Event, SurfaceKind};
+use crate::window_tree::NodeRef;
 use crate::window_tree::env::Direction;
 
 use super::palette::OVERLAY;
@@ -46,6 +47,13 @@ pub(super) struct Emoji {
     open: Option<Open>,
 }
 
+impl Emoji {
+    #[cfg(feature = "testing")]
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
 /// The picker while it is open.
 struct Open {
     picker: Picker,
@@ -55,7 +63,7 @@ struct Open {
     purpose: Purpose,
     /// The serial of the widget that had the focus, which stays its own
     /// when the view changes while the picker is open.
-    restore: Option<u64>,
+    restore: Option<NodeRef>,
     /// The root's child of the surface the focus was in, which the picker
     /// opens over: a dialog's field's picker is placed against the dialog.
     within: Option<usize>,
@@ -167,7 +175,7 @@ impl WindowHost {
     pub(super) fn emoji_restores_focus(&mut self, path: &[usize]) -> bool {
         match &mut self.emoji.open {
             Some(open) => {
-                open.restore = self.tree.serial_at(path);
+                open.restore = self.tree.node_ref(path);
                 true
             }
             None => false,
@@ -216,7 +224,7 @@ impl WindowHost {
             .focused_caret()
             .or_else(|| self.tree.focused_place())
             .unwrap_or_else(|| self.middle());
-        let restore = self.tree.focused_serial();
+        let restore = self.tree.focused_ref();
         let within = self.surface_of(self.tree.focus());
         let remembered = app.runtime.remembered_emoji();
         let picker = Picker::new(remembered.recent().to_vec(), remembered.tone());
@@ -336,7 +344,10 @@ impl WindowHost {
         if let Some(open) = &mut self.emoji.open {
             open.picker.set_tone(tone);
         }
-        app.runtime.remembered_emoji().set_tone(tone);
+        // Nothing of a private window is kept.
+        if !self.hints.private {
+            app.runtime.remember_emoji(|remembered| remembered.set_tone(tone));
+        }
     }
 
     /// Closes the picker, gives the focus back to where it was, and does
@@ -349,20 +360,12 @@ impl WindowHost {
         text: Option<String>,
     ) -> bool {
         let Some(open) = self.emoji.open.take() else { return true };
-        self.reshow(app);
-        self.lay_out(app);
-        let opener = open.restore.and_then(|serial| self.tree.path_of_serial(serial));
-        let restored = opener.is_some();
-        match opener {
-            Some(path) => {
-                self.tree.set_focus(Some(path));
-            }
-            None => {
-                self.tree.focus_first();
-            }
-        }
-        if let Some(text) = &text {
-            app.runtime.remembered_emoji().picked(text);
+        self.overlay_closed(app, open.restore.as_ref());
+        let restored = open.restore.is_some_and(|opener| self.tree.focused_ref() == Some(opener));
+        if let Some(text) = &text
+            && !self.hints.private
+        {
+            app.runtime.remember_emoji(|remembered| remembered.picked(text));
         }
         match (open.purpose, text) {
             (Purpose::Ask(ask), text) => self.answer_ask(app, ask, text),
@@ -378,10 +381,16 @@ impl WindowHost {
         true
     }
 
-    /// Sends the command `ask` builds from `text`, as the person's own.
+    /// Sends the command `ask` builds from `text`, as the person's own when
+    /// their command asked, and else in the chain that asked.
     fn answer_ask<P: Platform>(&mut self, app: &mut Common<P>, ask: Pick, text: Option<String>) {
-        let (to, command) = ask.answer(text);
-        self.send_to(app, to, command);
+        let (to, command, chain) = ask.answer(text);
+        if chain.origin().is_person() {
+            self.send_to(app, to, command);
+        } else {
+            app.runtime.send_answer(to, command, chain);
+            self.run_batch(app);
+        }
     }
 
     /// Whether the picker is open.

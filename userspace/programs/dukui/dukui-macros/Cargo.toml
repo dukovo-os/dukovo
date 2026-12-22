@@ -3,7 +3,7 @@
 
 [package]
 name = "dukui-macros"
-description = "DukUI's macros: the derives of commands, their arguments, queries' answers and errors, the queries and prompts blocks, t!, and library!, each checked against the app's Fluent files and the names DukUI keeps"
+description = "DukUI's macros: the derives of commands, their arguments, queries' answers, errors and stored values, the queries and prompts blocks, t!, and library!, each checked against the app's Fluent files and the names DukUI keeps"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

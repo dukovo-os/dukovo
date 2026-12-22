@@ -16,31 +16,37 @@ use std::fmt;
 use std::future::Future;
 use std::hash::Hash;
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use futures_core::Stream;
+use serde::Serialize;
 
 use crate::bar::BarAsk;
-use crate::chain::Chain;
+use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::context;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
+use crate::file::FileRef;
 use crate::global_shortcuts::Proposal;
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Edge;
 use crate::log;
 use crate::model::{Model, Shared};
+use crate::notification::NotifyCall;
 use crate::part::Part;
+use crate::permission::PermissionCall;
 use crate::rng::Rng;
-use crate::runtime::Runtime;
+use crate::runtime::Ask;
+use crate::sign_in::SignInCall;
 use crate::task::{Inbox, Progress, Sender, Spawning, TaskRecord};
 use crate::time::{Date, settings::time_settings};
 use crate::window::{IntoWindow, MakeRoot, WindowCall, WindowId};
-use crate::{Commands, Component, DateTime, NewId, Origin, Priority, Reason, Report, Text};
+use crate::{Commands, Component, DateTime, NewId, Origin, Priority, Reason, Report, Text, Url};
 
 /// What a `cx` holds for one `run` or `start`, and what it gathers.
 pub(crate) struct CxCore {
@@ -76,6 +82,18 @@ pub(crate) struct CxCore {
     pub(crate) clipboard: Calls,
     /// The commands proposed as global shortcuts.
     pub(crate) shortcuts: Vec<Proposal>,
+    /// The addresses to open outside the app.
+    pub(crate) links: Vec<Url>,
+    /// What was asked of the permissions and of Settings.
+    pub(crate) permission_calls: Vec<PermissionCall>,
+    /// The kinds of permission asked for, those answered at once included,
+    /// for a test to read.
+    #[cfg(feature = "testing")]
+    pub(crate) permissions_asked: Vec<crate::PermissionKind>,
+    /// The notifications posted and withdrawn, in order.
+    pub(crate) notices: Vec<NotifyCall>,
+    /// The sign-ins asked for.
+    pub(crate) sign_ins: Vec<SignInCall>,
 }
 
 /// What a `cx` needs for the tasks it spawns: the runtime's inbox, the
@@ -119,6 +137,12 @@ impl CxCore {
             feedback: Vec::new(),
             clipboard: Calls::default(),
             shortcuts: Vec::new(),
+            links: Vec::new(),
+            permission_calls: Vec::new(),
+            #[cfg(feature = "testing")]
+            permissions_asked: Vec::new(),
+            notices: Vec::new(),
+            sign_ins: Vec::new(),
         }
     }
 
@@ -195,6 +219,8 @@ pub(crate) enum UiCall {
     EditRow { list: ElementKey, key: ElementKey },
     Announce(Text),
     PickEmoji(Pick),
+    Choose(Box<Ask>),
+    Chosen(Vec<FileRef>, Option<PathBuf>),
     Bar(BarAsk),
     Window(WindowCall),
 }
@@ -208,7 +234,28 @@ impl UiCall {
             | UiCall::Reveal { list: name, .. }
             | UiCall::ScrollTo { name, .. }
             | UiCall::EditRow { list: name, .. } => Some(name),
-            UiCall::Announce(_) | UiCall::PickEmoji(_) | UiCall::Bar(_) | UiCall::Window(_) => None,
+            UiCall::Announce(_)
+            | UiCall::Choose(_)
+            | UiCall::Chosen(..)
+            | UiCall::PickEmoji(_)
+            | UiCall::Bar(_)
+            | UiCall::Window(_) => None,
+        }
+    }
+
+    /// Whether `newer`, made while the window was hidden too, leaves this
+    /// call nothing to do once the window shows.
+    pub(crate) fn is_replaced_by(&self, newer: &UiCall) -> bool {
+        match (self, newer) {
+            (UiCall::Focus(_), UiCall::Focus(_))
+            | (UiCall::Announce(_), UiCall::Announce(_))
+            | (UiCall::Bar(_), UiCall::Bar(_)) => true,
+            (UiCall::Reveal { list: of, .. }, UiCall::Reveal { list, .. })
+            | (UiCall::EditRow { list: of, .. }, UiCall::EditRow { list, .. })
+            | (UiCall::ScrollTo { name: of, .. }, UiCall::ScrollTo { name: list, .. }) => {
+                of == list
+            }
+            _ => false,
         }
     }
 }
@@ -392,13 +439,13 @@ macro_rules! shared_calls {
 
             /// Puts `data` on the clipboard, after this command. It copies
             /// only what the person asked: in a chain begun by a client or
-            /// a page it does nothing, and in the app's own only within a
-            /// second of the person's real input. The log names the command
-            /// when it does nothing.
+            /// a page, or one that such a chain set going, it does nothing,
+            /// and in the app's own it copies only within a second of the
+            /// person's real input. The log names the command when it does
+            /// nothing.
             pub fn copy(&mut self, data: ClipboardData) {
                 let what = self.core.what();
-                let origin = self.core.chain.origin().clone();
-                self.core.clipboard.copy(&origin, what, data);
+                self.core.clipboard.copy(&self.core.chain, what, data);
             }
 
             /// Asks for the clipboard's data in the first of `kinds` it
@@ -594,26 +641,38 @@ macro_rules! shared_calls {
                 self.core.progress.push(Report::new(Some(fraction), Some(text)));
             }
 
+            /// Opens `url` outside the app: a web address in the person's
+            /// browser, once the batch is done. The command names
+            /// `link.open` in its `uses`.
+            ///
+            /// In a client's or a page's chain, and in one of the app's own
+            /// that met a mark of one, it opens nothing until the system
+            /// can ask the person about the address.
+            pub fn open_url(&mut self, url: &Url) {
+                self.core.links.push(url.clone());
+            }
+
             /// A sender of commands to this component or model, from any
-            /// thread. Made in a client's or a page's chain, it carries
-            /// that chain; otherwise each send begins one of the app's own.
+            /// thread. Made in a client's or a page's chain, or in one that
+            /// such a chain set going apart, it carries that chain;
+            /// otherwise each send begins one of the app's own.
             #[must_use]
             pub fn sender(&self) -> Sender<T::Command> {
-                let chain = self.core.chain.is_outside().then(|| Arc::clone(&self.core.chain));
+                let chain = self.core.chain.leaves_marks().then(|| Arc::clone(&self.core.chain));
                 Sender::new(Arc::clone(&self.core.inbox), self.core.me, Arc::clone(&self.core.life), chain)
             }
 
             /// Names the item a later sending call in this chain sends: a
             /// model and one of its keys. A chain of the app's own then
-            /// meets that key's marks and no others; in any other chain it
-            /// changes nothing.
+            /// meets that key's marks and no others of what it read; in
+            /// any other chain it changes nothing.
             pub fn sending_from<M, K>(&mut self, model: &Shared<M>, key: &K)
             where
                 M: Model,
-                K: Hash + Eq + fmt::Debug + Clone + Send + Sync + 'static,
+                K: Hash + Eq + fmt::Debug + Clone + Serialize + Send + Sync + 'static,
             {
                 if *self.core.chain.origin() == Origin::App {
-                    self.core.chain.name_key(model.id(), ModelKey::new(key.clone()));
+                    self.core.chain.name_key(model.id(), ModelKey::of_item(key.clone()));
                 } else {
                     log::debug(format_args!(
                         "{} named what it sends in a chain that is not the app's own; it changes nothing",
@@ -676,7 +735,10 @@ impl<T: Component> Cx<T> {
         }
         let id = WindowId::new();
         context::window_asked(id, kind, spec.unique.clone());
-        let make: MakeRoot = Box::new(move |runtime: &mut Runtime| runtime.open_root(component));
+        // What a client's command makes a window of is the client's.
+        let marks = self.core.chain.leaves(self.core.what(), self.core.now);
+        let make: MakeRoot =
+            Box::new(move |runtime| runtime.made_with(marks, |made| made.open_root(component)));
         self.core.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
         id
     }
@@ -719,8 +781,10 @@ impl<T: Component> Cx<T> {
     /// which runs the step Ctrl+Z would. The bar stays for the time the
     /// person's accessibility setting gives, longer while the pointer or
     /// the focus is in it, and goes when the person does something else
-    /// that records a step; a newer offer replaces it. A command that
-    /// recorded no step shows no bar, which a debug build's log says.
+    /// that records a step; a newer offer replaces it. Where a task does
+    /// the work, the bar shows once the task's result records the step. A
+    /// command that recorded no step shows no bar, which a debug build's
+    /// log says.
     ///
     /// The screen reader reads `text` politely, and F6 reaches the bar.
     /// Call it from a command that can be undone, as the better answer to
@@ -772,6 +836,7 @@ impl<T: Component> Cx<T> {
                  and is answered with None",
                 self.core.what()
             ));
+            chain.note_canceled(DialogKind::EmojiPicker);
             self.run_next(make(None));
             return;
         }
@@ -837,9 +902,9 @@ impl<T: Model> ModelCx<T> {
     /// subscribers and for a client's mark (section 18.2).
     pub fn touched<K>(&mut self, key: K)
     where
-        K: Hash + Eq + fmt::Debug + Clone + Send + Sync + 'static,
+        K: Hash + Eq + fmt::Debug + Clone + Serialize + Send + Sync + 'static,
     {
-        let key = ModelKey::new(key);
+        let key = ModelKey::of_item(key);
         if !self.core.touched.contains(&key) {
             self.core.touched.push(key);
         }
@@ -852,5 +917,8 @@ impl<T: Model> ModelCx<T> {
     }
 }
 
+mod chooser;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use chooser::dialog_kind;

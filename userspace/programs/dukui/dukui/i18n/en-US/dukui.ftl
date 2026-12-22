@@ -9,6 +9,7 @@ dukui-task-stopped = The task was stopped.
 dukui-refused-not-scriptable = This command is not open to scripts or clients.
 dukui-refused-undeclared = This chain did not declare { $identifier }, which a command in it uses.
 dukui-refused-marked = The person did not allow { $identifier } for this chain.
+dukui-refused-unknown = No one can say for whom { $identifier } is used here.
 dukui-refused-out-of-range = The value is outside the range this accepts.
 
 # The standard commands' labels (section 9.6), which an app's standard command takes.
@@ -393,6 +394,44 @@ dukui-dialog-show-details = Show details
 dukui-dialog-hide-details = Hide details
 dukui-bar-undo = Undo
 
+# What DukUI tells the person of the app itself (section 21.1), in a bar at
+# a window's foot: that writing its files fails, and that a damaged file was
+# renamed.
+
+dukui-notice-not-saved = Your changes are not being saved. { $reason }
+dukui-notice-try-again = Try Again
+dukui-notice-set-aside = A settings file was damaged, so its settings are back to the defaults. The damaged file was kept as { $file }.
+dukui-notice-seen = OK
+dukui-notice-not-restored = Your windows from last time were not opened, because the app quit while it was opening them.
+dukui-notice-restore = Restore Windows
+
+## Links
+
+# { $site } is the host of a web address, such as "example.org".
+dukui-link-no-app = No app on this computer opens links to { $site }.
+dukui-notice-not-now = Not Now
+dukui-notice-updated = { $app } was updated. Restart to use the new version.
+dukui-notice-restart = Restart
+dukui-notice-close = Close
+dukui-quit-saving = { $app } is saving { $what }.
+dukui-quit-settings = its settings
+dukui-quit-keep-waiting = Keep Waiting
+dukui-quit-stop = Stop
+
+## Notifications
+
+# The last line of a notification that something other than the person
+# asked for: { $client } is a client's name, and { $site } the host of a
+# web address.
+dukui-notification-client = At { $client }'s client's request
+dukui-notification-page = At { $site }'s request
+
+## Signing in
+
+dukui-sign-in-canceled = Signing in was canceled.
+dukui-sign-in-busy = Another sign-in is open.
+dukui-sign-in-no-browser = Signing in needs a web browser, and none is installed yet.
+
 # Menus (section 20.1): the standard menus' titles, the Find submenu, and
 # the reason of a standard item that nothing in the window handles.
 
@@ -483,6 +522,16 @@ dukui-image-pause = Pause
 dukui-image-playing = Playing
 dukui-image-paused = Paused
 
+# Files (section 20.6): why a file call failed.
+dukui-file-not-found = The file was not found.
+dukui-file-denied = You are not allowed to do that with this file.
+dukui-file-exists = Something with that name is already there.
+dukui-file-full = The disk is full.
+dukui-file-gone = The drive or network folder with the file is no longer there.
+dukui-file-too-large = The file is too large.
+dukui-file-damaged = The disk could not read the file.
+dukui-file-failed = The file could not be used.
+
 # What the reader says of a drag (section 16.4).
 dukui-drag-started = { $count ->
     [one] Dragging { $count } item
@@ -516,3 +565,64 @@ dukui-drag-canceled = Drag canceled
 dukui-drag-failed = The dropped items could not be made: { $reason }
 dukui-drag-not-made = The dropped items could not be made.
 dukui-drag-gone = The place the items were dropped on closed before they arrived.
+
+# The About window (section 9.6).
+dukui-about-title = About { $name }
+dukui-about-version = Version { $says }
+dukui-about-publisher = Published by { $says }
+dukui-about-license = License: { $says }
+dukui-about-website = Website: { $says }
+dukui-about-support = Support: { $says }
+dukui-about-system = This app is part of Dukovo.
+dukui-about-licenses = Licenses
+dukui-about-components = Components
+dukui-about-loading = Loading…
+dukui-about-none = This app lists no components.
+dukui-about-unread = The licenses could not be read: { $reason }
+dukui-about-no-text = The app came with no text for this component.
+
+# The file and folder choosers (section 20.6).
+dukui-chooser-open-title = Open a file
+dukui-chooser-open-many-title = Open files
+dukui-chooser-save-title = Save as
+dukui-chooser-folder-title = Choose a folder
+dukui-chooser-open = Open
+dukui-chooser-save = Save
+dukui-chooser-choose = Choose
+dukui-chooser-go = Go
+dukui-chooser-create = Create
+dukui-chooser-replace = Replace
+dukui-chooser-up = Up
+dukui-chooser-new-folder = New Folder
+dukui-chooser-home = Home
+dukui-chooser-places = Places
+dukui-chooser-files = Files
+dukui-chooser-kinds = File type
+dukui-chooser-name = Name
+dukui-chooser-size = Size
+dukui-chooser-modified = Modified
+dukui-chooser-file-name = File name:
+dukui-chooser-folder-name = Folder name:
+dukui-chooser-path = Folder:
+dukui-chooser-loading = Loading
+dukui-chooser-empty = This folder is empty.
+dukui-chooser-no-type = No files of this type here.
+dukui-chooser-choose-first = Choose a file first.
+dukui-chooser-bad-name = A name cannot be empty, “.” or “..”, or hold “/”.
+dukui-chooser-exists = “{ $name }” is already here. Replace it?
+dukui-chooser-cut = Only the first { $count } entries of this folder are listed.
+dukui-chooser-all-kinds = All supported files
+dukui-chooser-all-files = All files
+dukui-chooser-kind-folder = Folder
+dukui-chooser-kind-text = Text
+dukui-chooser-kind-markdown = Markdown
+dukui-chooser-kind-html = Web pages
+dukui-chooser-kind-pdf = PDF documents
+dukui-chooser-kind-csv = CSV
+dukui-chooser-kind-json = JSON
+dukui-chooser-kind-png = PNG pictures
+dukui-chooser-kind-jpeg = JPEG pictures
+dukui-chooser-kind-image = Pictures
+dukui-chooser-kind-video = Videos
+dukui-chooser-kind-audio = Audio
+dukui-chooser-kind-captions = Captions

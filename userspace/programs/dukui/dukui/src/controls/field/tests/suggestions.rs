@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use crate::access::Role;
+use crate::access::{Action, Role};
 use crate::testing::TestApp;
 use crate::{
     Attributes, Commands, Component, Cx, Element, IntoElement, SetsValue, Suggestion, Text,
@@ -413,6 +413,18 @@ fn a_press_on_a_suggestion_picks_it() {
     app.type_text("sa");
     ran();
     app.click(Role::ListItem, "Sasha Adams");
+    assert_eq!(ran(), [Cmd::Show("Sasha Adams")]);
+    app.expect_none(Role::List, "Search mail");
+}
+
+#[test]
+fn the_reader_picks_a_suggestion() {
+    let mut app = mail();
+    app.click(Role::SearchField, "Search mail");
+    app.type_text("sa");
+    ran();
+    app.find(Role::ListItem, "Sasha Adams").perform(Action::Default);
+    app.settle();
     assert_eq!(ran(), [Cmd::Show("Sasha Adams")]);
     app.expect_none(Role::List, "Search mail");
 }

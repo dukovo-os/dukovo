@@ -44,8 +44,10 @@ use crate::command::{Commands, SetsValue, Uses};
 use crate::controls::look::{Shown, control_height, same_act};
 use crate::document::{Edit, EditKind, TextDocument};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, RunMark};
+use crate::keep::Kept;
 use crate::log;
 use crate::render::Painter;
+use crate::runtime::MOST_IN_A_RUN;
 use crate::standard::Standard;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Content, Event, EventCx, Focus, Handled, LayoutCx,
@@ -60,9 +62,10 @@ const LINES: f64 = 12.0;
 /// bytes; a longer document is read by its lines.
 const READABLE: usize = 64 * 1024;
 
-/// How many of its own edits the editor remembers that the app has not yet
-/// given back.
-const REMEMBERED: usize = 256;
+/// How many of its own edits the editor remembers, both those the app has
+/// not yet given back and those an undo takes back: as many as the longest
+/// run of typing that is one step of the history.
+const REMEMBERED: usize = MOST_IN_A_RUN;
 
 /// An editor of the document the view gives it, whose changes send the
 /// command `make` gives for each [`Edit`].
@@ -341,6 +344,16 @@ fn changes_of(edit: &Edit) -> Changes {
 }
 
 impl AnyWidget for EditorWidget {
+    fn kept(&self) -> Option<Kept> {
+        Some(Kept { text: Some(self.input.place()), ..Kept::default() })
+    }
+
+    fn take_kept(&mut self, kept: &Kept) {
+        if let Some(place) = kept.text {
+            self.input.return_to(place);
+        }
+    }
+
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<EditorKind>() else { return };

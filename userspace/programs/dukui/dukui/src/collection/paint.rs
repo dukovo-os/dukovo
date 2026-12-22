@@ -75,6 +75,7 @@ impl ListWidget {
             content: Arc::new(content),
             length: rows(self.entries.total() * scale),
             recorded: rows(top * scale)..rows(bottom * scale),
+            going: self.coasting.going(scale),
             scroll: self.coasting.change(self.offset, scale),
             offset: self.offset * scale,
             headers,
