@@ -146,14 +146,23 @@ fn status_of(session: &Session) -> Result<i32, Fail> {
 /// Forks the stand-in that waits for `session`'s process in this one's
 /// place, as [`wait_for`] does, and ends with its status: its number, for
 /// the pid file. The stand-in's 0, 1 and 2 are the null device, so that
-/// the process's streams end when the process does.
+/// the process's streams end when the process does. It leads a process
+/// group, as a process runc starts does: Podman sends the signals that
+/// `podman exec` gets, the terminal's hang-up among them, to the group of
+/// the pid file's number, and takes a group that is not there for a process
+/// that has ended.
 ///
 /// # Errors
 ///
 /// When no process can be forked.
 pub fn stand_in(session: &Session) -> Result<Pid, Fail> {
     match process::fork().map_err(|error| fail(format!("a process to wait for it: {error}")))? {
-        Fork::Parent(pid) => Ok(pid),
+        Fork::Parent(pid) => {
+            // From here, so that the group is there before the pid file is.
+            // It fails only for a stand-in that has ended with its process.
+            let _ = process::set_process_group(pid, pid);
+            Ok(pid)
+        }
         Fork::Child => {
             if let Ok(null) = OpenOptions::new().read(true).write(true).open(NULL) {
                 for which in [Standard::Input, Standard::Output, Standard::Error] {
