@@ -43,6 +43,7 @@ use crate::bundled;
 use crate::bundles::folder::Dir;
 use crate::bundles::protocol::Find;
 use crate::bundles::run::{self, Given, Sealed, Target};
+use crate::bundles::started;
 use crate::util::{self, Fail, fail_with, strip_os_error};
 
 const USAGE: &str =
@@ -198,6 +199,9 @@ fn run(options: &Options) -> Result<i32, Fail> {
         ask: true,
         jit_hint: "run it with linux run --allow-jit",
         follow: None,
+        caller: run::caller_environment(),
+        private: private::TMP,
+        run: None,
         program,
         user,
     })
@@ -244,6 +248,12 @@ struct Launch<'a> {
     /// writable and executable.
     jit_hint: &'a str,
     follow: Option<sandbox::Follow>,
+    /// The environment of the program that asked.
+    caller: Vec<(String, String)>,
+    /// The folder the run's private folder is made in.
+    private: &'a str,
+    /// The run authd started, for its runner.
+    run: Option<&'a started::Run>,
 }
 
 /// Plans the view of `run`, makes its private folder and starts it.
@@ -255,7 +265,7 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
     let uid = run.user.uid;
     let home = run.user.home.trim_end_matches('/').to_string();
     let home_env = if run.your_home { home.clone() } else { run.data.clone() };
-    let private = private::Private::make(private::TMP, uid, std::process::id()).map_err(refused)?;
+    let private = private::Private::make(run.private, uid, std::process::id()).map_err(refused)?;
     let etc = write_etc(&private, &run.user, &home_env, &home)?;
     let network = network(&run.given);
 
@@ -293,7 +303,7 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
 
     let mut argv: Vec<Vec<u8>> = vec![run.arg0.as_bytes().to_vec()];
     argv.extend(run.args.iter().map(|arg| arg.as_bytes().to_vec()));
-    let mut env = environment::environment(&run.user, &home_env, &run::caller_environment());
+    let mut env = environment::environment(&run.user, &home_env, &run.caller);
     if !run.path_first.is_empty() {
         let path = format!("PATH={}:{}", run.path_first.join(":"), environment::PATH);
         env.retain(|entry| !entry.starts_with("PATH="));
@@ -316,6 +326,7 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
         given: &run.given,
         bundle: run.bundle,
         jit_hint: run.jit_hint,
+        run: run.run,
     };
     sandbox::run(&plan, run.follow).map_err(refused)
 }
@@ -346,6 +357,8 @@ pub(crate) struct BundleRun<'a> {
     pub add_ons: Option<(String, Vec<String>)>,
     /// bundled's connection, to stop it by.
     pub follow: Option<sandbox::Follow>,
+    /// How the run came to be.
+    pub by: run::By<'a>,
 }
 
 /// Runs a Linux bundle's program in a Linux view, as `linux run` runs one,
@@ -393,6 +406,7 @@ pub(crate) fn run_bundle(run: BundleRun<'_>) -> Result<i32, Fail> {
         given
     };
     let hint = format!("{} does not ask for memory.jit", run.id);
+    let private = run.by.private().to_string();
     launch(Launch {
         program,
         arg0: run.arg0.into(),
@@ -412,6 +426,9 @@ pub(crate) fn run_bundle(run: BundleRun<'_>) -> Result<i32, Fail> {
         ask: run.your_access,
         jit_hint: &hint,
         follow: run.follow,
+        private: &private,
+        run: run.by.run,
+        caller: run.by.caller,
     })
 }
 

@@ -803,6 +803,7 @@ fn a_managed_account(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     let strict = rules["managers"] == json!([READER])
         && rules["preset"] == json!("strict")
         && rules["installs"] == json!("ask")
+        && rules["ai_actions"] == json!("never")
         && rules["places"] == json!(["screen"])
         && rules["hours"] == json!(["daily 07:00-20:00"]);
     if !strict {

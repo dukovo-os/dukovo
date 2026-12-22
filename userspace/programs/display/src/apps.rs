@@ -14,6 +14,13 @@
 //! on, a program that connects to the app's socket is that app to the
 //! window server, with the grants the runner named.
 //!
+//! In a screen session the runner does not connect itself, as any
+//! program of the person's could: authd(8), which started the runner,
+//! connects as root, writes [`Noted`], the app it started that runner
+//! for, and hands the connection to it (ADR 1098). What was written
+//! first cannot be taken back, so the window server takes the runner's
+//! word for that app alone.
+//!
 //! The runner keeps its connection open for as long as the app runs.
 //! When it closes, the window server stops listening at the app's
 //! socket; the programs that are connected stay until they end.
@@ -38,6 +45,9 @@ pub const LINE_MAX: usize = 512;
 /// another program has the keyboard: the permission's own name.
 pub const READS_CLIPBOARD: &str = "clipboard.read";
 
+/// The word for an app that is not to come to the front as it opens.
+const QUIET: &str = "quiet";
+
 /// Where the desktop's socket is as a program's environment names it:
 /// `named` is what WAYLAND_DISPLAY says, a whole path or a name in the
 /// folder `folder`, which is what XDG_RUNTIME_DIR says. `None` when
@@ -58,6 +68,26 @@ fn one_word(word: &str) -> bool {
     !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
+/// What authd writes on a runner's connection before it hands it over:
+/// the ID of the app it started that runner for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Noted(pub String);
+
+impl Noted {
+    /// The line that says it; `None` for an ID no line can hold, which is
+    /// none a bundle has.
+    pub fn line(&self) -> Option<String> {
+        let line = format!("noted {}\n", self.0);
+        (one_word(&self.0) && line.len() <= LINE_MAX).then_some(line)
+    }
+
+    /// What `line` notes, with or without its newline, if it does.
+    pub fn parse(line: &str) -> Option<Noted> {
+        let id = line.strip_suffix('\n').unwrap_or(line).strip_prefix("noted ")?;
+        one_word(id).then(|| Noted(id.to_owned()))
+    }
+}
+
 /// What a runner asks of the window server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
@@ -65,15 +95,23 @@ pub struct Ask {
     pub id: String,
     /// Whether the app was given `clipboard.read`.
     pub reads_clipboard: bool,
+    /// Whether the app was started for something that is not to bring it
+    /// up, such as what an AI client asked of it: its first window opens
+    /// behind the one in front.
+    pub quiet: bool,
 }
 
 impl Ask {
     /// The line that says it, or `None` when the ID is not one word or
     /// the line would be longer than [`LINE_MAX`].
     pub fn line(&self) -> Option<String> {
-        let grant =
-            if self.reads_clipboard { format!(" {READS_CLIPBOARD}") } else { String::new() };
-        let line = format!("app {}{grant}\n", self.id);
+        let mut line = format!("app {}", self.id);
+        for (said, word) in [(self.reads_clipboard, READS_CLIPBOARD), (self.quiet, QUIET)] {
+            if said {
+                line.extend([" ", word]);
+            }
+        }
+        line.push('\n');
         (one_word(&self.id) && line.len() <= LINE_MAX).then_some(line)
     }
 
@@ -83,12 +121,19 @@ impl Ask {
         let line = line.strip_suffix('\n').unwrap_or(line);
         let mut words = line.strip_prefix("app ")?.split(' ');
         let id = words.next().filter(|id| one_word(id))?;
-        let reads_clipboard = match words.next() {
-            None => false,
-            Some(READS_CLIPBOARD) => true,
-            Some(_) => return None,
-        };
-        words.next().is_none().then(|| Ask { id: id.to_owned(), reads_clipboard })
+        let mut ask = Ask { id: id.to_owned(), reads_clipboard: false, quiet: false };
+        for word in words {
+            let said = match word {
+                READS_CLIPBOARD => &mut ask.reads_clipboard,
+                QUIET => &mut ask.quiet,
+                _ => return None,
+            };
+            // Each once.
+            if core::mem::replace(said, true) {
+                return None;
+            }
+        }
+        Some(ask)
     }
 }
 
@@ -131,12 +176,13 @@ mod tests {
     use super::*;
 
     fn ask(id: &str, reads_clipboard: bool) -> Ask {
-        Ask { id: id.to_owned(), reads_clipboard }
+        Ask { id: id.to_owned(), reads_clipboard, quiet: false }
     }
 
     #[test]
     fn every_line_is_read_as_what_it_was_written_for() {
-        for asked in [ask("org.example.notes", false), ask("org.example.notes@2", true)] {
+        let quiet = Ask { quiet: true, ..ask("org.example.notes", true) };
+        for asked in [ask("org.example.notes", false), ask("org.example.notes@2", true), quiet] {
             let line = asked.line().unwrap();
             assert!(line.ends_with('\n') && line.len() <= LINE_MAX, "{line:?}");
             assert_eq!(Ask::parse(&line), Some(asked.clone()));
@@ -150,9 +196,24 @@ mod tests {
     }
 
     #[test]
+    fn what_authd_notes_is_no_runner_s_line() {
+        let noted = Noted("org.example.notes".to_owned());
+        let line = noted.line().unwrap();
+        assert_eq!((line.as_str(), Ask::parse(&line)), ("noted org.example.notes\n", None));
+        assert_eq!(Noted::parse(&line), Some(noted));
+        for line in ["", "noted", "noted ", "noted a b", "app a", "Noted a"] {
+            assert_eq!(Noted::parse(line), None, "{line:?}");
+        }
+        for id in ["", "two words", "line\nbreak", &"a".repeat(LINE_MAX)] {
+            assert_eq!(Noted(id.to_owned()).line(), None);
+        }
+    }
+
+    #[test]
     fn a_line_that_is_none_of_them_is_nothing() {
         let lines = ["", "app", "app ", "app  x", "app a b", "app a clipboard.read b", "App a"];
-        for line in lines.into_iter().chain(["app a\tb", "app a clipboard.write", "ok app a"]) {
+        let more = ["app a\tb", "app a clipboard.write", "ok app a", "app a quiet quiet"];
+        for line in lines.into_iter().chain(more) {
             assert_eq!(Ask::parse(line), None, "{line:?}");
         }
         for line in ["", "OK", "ok ", "refused", "lent 1"] {

@@ -9,27 +9,21 @@
 //! connection to the desktop: the other end is the one connection
 //! windowd offers the reader's protocol on.
 //!
-//! A reader that ends on its own is started again, [`STARTS_MOST`]
-//! times in a minute at the most: one that cannot run is not started
+//! A reader that ends on its own is started again, a few times in a
+//! minute at the most ([`Starts`]): one that cannot run is not started
 //! over and over, and one that fell over once is back at once.
 
-use std::collections::VecDeque;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child as Process, Command};
 
-use sysapi::numbered;
+use crate::handed::Handed;
+use crate::starts::Starts;
 
 /// Where the desktop's screen reader is.
 pub const PROGRAM: &str = "/system/commands/desktop-reader";
-
-/// How many times within [`MINUTE_NS`] the reader is started.
-const STARTS_MOST: usize = 3;
-
-/// A minute, on the monotonic clock.
-const MINUTE_NS: u64 = 60_000_000_000;
 
 /// A reader that was started for the desktop.
 #[derive(Debug)]
@@ -50,8 +44,7 @@ pub struct Child {
     running: Option<Process>,
     /// The readers that were ended and have not been waited for yet.
     ending: Vec<Process>,
-    /// When the reader was started, within the last minute.
-    starts: VecDeque<u64>,
+    starts: Starts,
     /// Whether one was started since something began to read.
     started: bool,
 }
@@ -64,7 +57,7 @@ impl Child {
             wanted: false,
             running: None,
             ending: Vec::new(),
-            starts: VecDeque::new(),
+            starts: Starts::default(),
             started: false,
         }
     }
@@ -78,7 +71,7 @@ impl Child {
         }
         self.wanted = wanted;
         self.started = false;
-        self.starts.clear();
+        self.starts = Starts::default();
         if let Some(mut running) = self.running.take().filter(|_| !wanted) {
             // One that ended already has nothing to be told.
             let _ = running.kill();
@@ -87,11 +80,9 @@ impl Child {
     }
 
     /// When the reader, which is to run and does not, may next be
-    /// started, on the monotonic clock: once the first of as many
-    /// starts as a minute may have is a minute past.
+    /// started, on the monotonic clock, if it was started too often.
     pub fn due(&self) -> Option<u64> {
-        let waits = self.wanted && self.running.is_none() && self.starts.len() >= STARTS_MOST;
-        self.starts.front().filter(|_| waits).map(|first| first.saturating_add(MINUTE_NS))
+        self.starts.due().filter(|_| self.wanted && self.running.is_none())
     }
 
     /// Looks after the process at `now_ns`: a reader that ended is
@@ -105,23 +96,17 @@ impl Child {
             eprintln!("desktop: the screen reader ended");
             self.running = None;
         }
-        if !self.wanted || self.running.is_some() {
+        if !self.wanted || self.running.is_some() || !self.starts.may(now_ns) {
             return None;
         }
-        while self.starts.front().is_some_and(|first| now_ns.saturating_sub(*first) >= MINUTE_NS) {
-            self.starts.pop_front();
-        }
-        if self.starts.len() >= STARTS_MOST {
-            return None;
-        }
-        self.starts.push_back(now_ns);
+        self.starts.started(now_ns);
         match self.start() {
             Ok(connection) => {
                 let again = core::mem::replace(&mut self.started, true);
                 Some(Started { connection, again })
             }
             Err(why) => {
-                if self.starts.len() == 1 {
+                if self.starts.is_first() {
                     eprintln!("desktop: the screen reader could not be started: {why}");
                 }
                 None
@@ -132,13 +117,9 @@ impl Child {
     /// Starts the reader. Returns windowd's end of its connection.
     fn start(&mut self) -> io::Result<UnixStream> {
         let (ours, theirs) = UnixStream::pair()?;
-        // The reader's end is a number that stays open across its
-        // start, and is closed here once it has started.
-        let number = numbered::keep(OwnedFd::from(theirs));
-        let started = numbered::set_close_on_exec(number, false)
-            .and_then(|()| Command::new(&self.program).arg(number.to_string()).spawn());
-        let _ = numbered::close(number);
-        self.running = Some(started?);
+        let mut handed = Handed::default();
+        handed.give(OwnedFd::from(theirs))?;
+        self.running = Some(Command::new(&self.program).arg(handed.argument()).spawn()?);
         Ok(ours)
     }
 
@@ -157,6 +138,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::starts::MINUTE_NS;
 
     /// A stand-in reader: a script in a folder of the test's own.
     struct Script(PathBuf);
@@ -254,7 +236,6 @@ mod tests {
         for now in 0..5 {
             assert!(child.look_after(now).is_none());
         }
-        assert_eq!(child.starts.len(), STARTS_MOST);
         assert_eq!(child.due(), Some(MINUTE_NS));
         // When something begins to read again, it is tried anew.
         child.want(false);

@@ -265,6 +265,14 @@ fn typed(press: &Press<'_>, tab: Tab) -> Vec<u8> {
     }
 }
 
+/// The serial to tell the window server of, for a key of the symbol
+/// `sym` whose press goes to the program in a tab: that of an Enter's
+/// own key event. `serial` is none for a repeat, and nothing else a
+/// tab is sent has one.
+pub fn enter(sym: u32, serial: Option<u32>) -> Option<u32> {
+    serial.filter(|_| matches!(sym, sym::KEY_Return | sym::KEY_KP_Enter))
+}
+
 /// What `press` does in a tab in the state `tab`.
 pub fn pressed(press: &Press<'_>, tab: Tab) -> Pressed {
     if press.mods.logo {
@@ -280,6 +288,17 @@ pub fn pressed(press: &Press<'_>, tab: Tab) -> Pressed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_enter_s_own_key_event_is_told_to_the_window_server() {
+        assert_eq!(enter(sym::KEY_Return, Some(7)), Some(7));
+        assert_eq!(enter(sym::KEY_KP_Enter, Some(7)), Some(7));
+        // A repeat has no event of its own.
+        assert_eq!(enter(sym::KEY_Return, None), None);
+        for other in [sym::KEY_Tab, sym::KEY_space, sym::KEY_j, sym::KEY_m] {
+            assert_eq!(enter(other, Some(7)), None, "{other:#x}");
+        }
+    }
 
     const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false, logo: false };
     const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false, logo: false };

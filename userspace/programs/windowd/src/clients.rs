@@ -42,6 +42,10 @@ pub struct App {
     pub id: String,
     /// Whether the person gave it `clipboard.read`.
     pub reads_clipboard: bool,
+    /// Whether it was started for something that is not to bring it up,
+    /// such as what an AI client asked of it: its windows open behind
+    /// the one in front until the person has used one (ADR 1098).
+    pub quiet: bool,
 }
 
 /// What a program is to the desktop.
@@ -124,6 +128,17 @@ pub fn kind_of(surface: &WlSurface) -> Option<Kind> {
     Some(Peer::of(&client).who.kind.clone())
 }
 
+/// What a program windowd started itself does for the desktop: each has a
+/// protocol that no other program is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Serves {
+    /// It reads the screens to the person ([`crate::reader`], ADR 0881).
+    Reader,
+    /// It is actionsd(8), which AI clients ask ([`crate::consent`], ADR
+    /// 1048).
+    Actions,
+}
+
 /// What windowd keeps for a program.
 #[derive(Debug)]
 pub struct Peer {
@@ -131,9 +146,9 @@ pub struct Peer {
     pub who: Who,
     /// Its surfaces' state between its requests.
     pub compositor: CompositorClientState,
-    /// Whether it is the desktop's screen reader, which windowd started
-    /// itself with this connection (ADR 0881).
-    reads: bool,
+    /// What it does for the desktop, if windowd started it itself with
+    /// this connection.
+    serves: Option<Serves>,
     /// Whether it is gone: it closed its connection, or broke a
     /// protocol's rule.
     gone: AtomicBool,
@@ -150,9 +165,9 @@ impl Peer {
         client.get_data::<Peer>().expect("a client windowd did not take in")
     }
 
-    /// Whether the program is the desktop's screen reader.
-    pub fn reads(&self) -> bool {
-        self.reads
+    /// What the program does for the desktop, if windowd started it.
+    pub fn serves(&self) -> Option<Serves> {
+        self.serves
     }
 
     /// The ID of the bundle the program is in its sandbox, which no
@@ -202,23 +217,24 @@ impl Clients {
         stream: UnixStream,
         who: Who,
     ) -> io::Result<()> {
-        self.take(display, stream, who, false)
+        self.take(display, stream, who, None)
     }
 
-    /// Takes in the desktop's screen reader, which windowd started as
-    /// `who` with the other end of `stream`: the one connection that
-    /// is offered the reader's protocol ([`crate::reader`]).
+    /// Takes in a program of the desktop's own, which windowd started as
+    /// `who` with the other end of `stream`: the one connection that is
+    /// offered the protocol of what it `serves` as.
     ///
     /// # Errors
     ///
     /// As [`Clients::take_in`].
-    pub fn take_in_reader(
+    pub fn take_in_started(
         &mut self,
         display: &Display<Shell>,
         stream: UnixStream,
         who: Who,
+        serves: Serves,
     ) -> io::Result<()> {
-        self.take(display, stream, who, true)
+        self.take(display, stream, who, Some(serves))
     }
 
     fn take(
@@ -226,7 +242,7 @@ impl Clients {
         display: &Display<Shell>,
         stream: UnixStream,
         who: Who,
-        reads: bool,
+        serves: Option<Serves>,
     ) -> io::Result<()> {
         if self.connections.len() >= CLIENTS_MAX {
             return Err(io::Error::from_raw_os_error(libc::EMFILE));
@@ -236,7 +252,7 @@ impl Clients {
         let peer = Arc::new(Peer {
             who,
             compositor: CompositorClientState::default(),
-            reads,
+            serves,
             gone: AtomicBool::new(false),
         });
         let client = display.handle().insert_client(stream, peer.clone())?;
@@ -288,7 +304,7 @@ mod tests {
     use super::*;
 
     fn app() -> Arc<App> {
-        Arc::new(App { id: "org.example.notes".to_owned(), reads_clipboard: false })
+        Arc::new(App { id: "org.example.notes".to_owned(), reads_clipboard: false, quiet: false })
     }
 
     #[test]

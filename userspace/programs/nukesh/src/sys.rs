@@ -236,6 +236,11 @@ pub fn isatty(fd: i32) -> bool {
     numbered::lend(fd).is_ok_and(|lent| lent.as_fd().is_terminal())
 }
 
+/// Whether `fd` is the controlling terminal of the shell's session.
+pub fn is_controlling(fd: i32) -> bool {
+    numbered::lend(fd).is_ok_and(sysapi::terminal::is_controlling)
+}
+
 /// The path of the terminal on `fd`, as `/dev/pts/3`.
 pub fn tty_path(fd: i32) -> Option<String> {
     let path = sysapi::terminal::path(numbered::lend(fd).ok()?).ok()?;

@@ -11,12 +11,13 @@
 //! the person's own, where no program of theirs can signal it (ADR 0526)
 //! and a freeze of theirs leaves it drawing (ADR 0941); and the folder
 //! `/system/live/authd/screens/N/`, root's, with the listening sockets
-//! `wayland-0` and `wayland-0.apps`, the person's, mode 0600, which no
-//! program of theirs can remove or replace. It starts the session's
-//! keeper there, `windowd --keep-screen`, as the person, in a new login
-//! session of kind `screen` (ADR 1121) whose number N is the keeper's
-//! process number and the session's, and hands it the holder, the link
-//! and the two sockets. Once sessiond says the window server is up and
+//! `wayland-0` and, for AI clients, `actions-0`, the person's, and
+//! `wayland-0.apps`, root's, which only authd connects to (ADR 1098), all
+//! of mode 0600, which no program of theirs can remove or replace. It
+//! starts the session's keeper there, `windowd --keep-screen`, as the
+//! person, in a new login session of kind `screen` (ADR 1121) whose number
+//! N is the keeper's process number and the session's, and hands it the
+//! holder, the link and the three sockets. Once sessiond says the window server is up and
 //! in front (`screen-ready`), authd starts the person's first program,
 //! `login --screen`, in their own domain, joined to login session N.
 //!
@@ -44,12 +45,13 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use accounts::managed::Place as Where;
 use accounts::request::Answer;
-use accounts::screens::{Ended, LoginReport, ScreenEvent, ScreenRefusal, Tile};
+use accounts::screens::{Ended, KeptScreen, LoginReport, ScreenEvent, ScreenRefusal, Tile};
 use accounts::signins::{self, Event, Seat};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
 use radix_abi::process::LoginKind;
@@ -58,7 +60,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use super::people::{self, People};
 use super::{Authd, Checked, Files, Peer, Session, disabled_words, guest, lifecycle, managing};
 use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
-use crate::signin::{self, Keeper, Spares};
+use crate::signin::{self, Keeper, Spares, Starts};
 use crate::{proc, sessions, sys};
 
 /// The most screen sessions at once (SES-101).
@@ -108,7 +110,7 @@ pub(super) struct Screen {
     /// --screen` starts in place of the person's `at_sign_in`; empty for
     /// theirs.
     command: Vec<String>,
-    /// The terminals authd started in it for Ctrl+Alt+T that still run.
+    /// The terminals authd started in it that still run.
     terminals: Vec<u64>,
 }
 
@@ -144,6 +146,11 @@ impl Screens {
     /// The open session of the person `uid`, if they have one.
     pub(super) fn of(&self, uid: u32) -> Option<&Screen> {
         self.open.iter().find(|screen| screen.uid == uid)
+    }
+
+    /// The numbers of the open screen sessions of `uid`.
+    pub(super) fn numbers_of(&self, uid: u32) -> impl Iterator<Item = u64> + '_ {
+        self.open.iter().filter(move |screen| screen.uid == uid).map(|screen| screen.number)
     }
 
     /// The numbers of the people with a screen session, whose keyrings
@@ -277,7 +284,7 @@ fn not_sessiond() -> Answer {
     failed("only sessiond, as the account session, asks for the screens")
 }
 
-fn failed(words: &str) -> Answer {
+pub(super) fn failed(words: &str) -> Answer {
     Answer::Refused(ScreenRefusal::Failed(words.into()).encode())
 }
 
@@ -338,24 +345,42 @@ fn folder(number: u64) -> String {
     format!("{}/{number}", signin::SCREENS)
 }
 
-/// Makes screen session `number`'s folder, root's, mode 0755, and its two
-/// listening sockets in it, `user`'s, mode 0600: what its keeper gets.
-fn bind_sockets(number: u64, user: &User) -> io::Result<[OwnedFd; 2]> {
+/// The socket at which the window server of screen session `number` takes
+/// the runners of apps, which authd alone connects to for them.
+pub(super) fn runners_socket(number: u64) -> PathBuf {
+    PathBuf::from(format!("{}{}", signin::wayland_display(number), display::apps::SUFFIX))
+}
+
+/// Makes screen session `number`'s folder, root's, mode 0755, and its
+/// three listening sockets in it, mode 0600: what its keeper gets. Two are
+/// `user`'s, for their programs. The runners' stays root's: a program that
+/// connects there may pass for any app (ADR 0841), and authd connects for
+/// each runner it started. The kernel keeps the lineage of each program
+/// that connects to `actions-0` (ADR 1097), by which the service there
+/// names its clients: from the start, as one may connect before the
+/// service runs.
+fn bind_sockets(number: u64, user: &User) -> io::Result<[OwnedFd; 3]> {
     let folder = folder(number);
-    // The folder opens to all only once both sockets are the person's
-    // alone. The number is a process's, which no other has while the
+    // The folder opens to all only once each socket has its owner and
+    // its mode. The number is a process's, which no other has while the
     // machine runs, so no folder of it is there already.
     fs::DirBuilder::new().mode(0o700).create(&folder)?;
-    let bind = |name: &str| -> io::Result<OwnedFd> {
-        let path = format!("{folder}/{name}");
-        let listener = UnixListener::bind(&path)?;
-        std::os::unix::fs::chown(&path, Some(user.uid), Some(user.gid))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        Ok(OwnedFd::from(listener))
+    let bind = |path: &Path, theirs: bool| -> io::Result<UnixListener> {
+        let listener = UnixListener::bind(path)?;
+        if theirs {
+            std::os::unix::fs::chown(path, Some(user.uid), Some(user.gid))?;
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
     };
-    let sockets = [bind("wayland-0")?, bind("wayland-0.apps")?];
+    let sockets = [
+        bind(Path::new(&signin::wayland_display(number)), true)?,
+        bind(&runners_socket(number), false)?,
+        bind(&Path::new(&folder).join("actions-0"), true)?,
+    ];
+    sysapi::lineage::keep(&sockets[2])?;
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
-    Ok(sockets)
+    Ok(sockets.map(OwnedFd::from))
 }
 
 /// Removes screen session `number`'s folder.
@@ -735,7 +760,13 @@ impl Authd {
     /// in front, so its person's first program starts, `login --screen`,
     /// in their own domain, joined to the session; and the sign-in is
     /// recorded. Once only.
-    pub(super) fn screen_ready(&mut self, files: &Files, number: u64, peer: Peer) -> Answer {
+    pub(super) fn screen_ready(
+        &mut self,
+        files: &Files,
+        number: u64,
+        terminal: bool,
+        peer: Peer,
+    ) -> Answer {
         if !is_sessiond(files, peer) {
             return not_sessiond();
         }
@@ -758,8 +789,16 @@ impl Authd {
         let groups = guest::other_groups(files, &user);
         let domain = self.people.of(&user);
         let command = screen.command.clone();
+        // The terminal is authd's to start, so that it is known for the
+        // system's (ADR 1098).
+        let terminal = terminal && command.is_empty();
+        let starts = match &command[..] {
+            [] if terminal => Starts::Nothing,
+            [] => Starts::Theirs,
+            command => Starts::Command(command),
+        };
         let started =
-            signin::start_screen(names, &user, &groups, number, null.as_fd(), domain, &command);
+            signin::start_screen(names, &user, &groups, number, null.as_fd(), domain, starts);
         let first = match started {
             Ok(first) => first,
             Err(why) => return failed(&why),
@@ -798,7 +837,18 @@ impl Authd {
                 job: None,
             },
         );
-        Answer::Done(String::new())
+        if !terminal {
+            return Answer::Done(String::new());
+        }
+        // A session with no terminal is one its person can still press
+        // Ctrl+Alt+T in.
+        match self.start_terminal(files, number, &user) {
+            Ok(process) => Answer::Done(process.to_string()),
+            Err(why) => {
+                audit!("the terminal of screen session {number} did not start: {why}");
+                Answer::Done(String::new())
+            }
+        }
     }
 
     /// `screen-unlock`: whether `password` is the person's of screen
@@ -845,6 +895,28 @@ impl Authd {
         (Answer::Done(String::new()), now)
     }
 
+    /// The person of screen session `number`, for a request that `peer`
+    /// makes of it as it runs: sessiond's alone.
+    pub(super) fn running_screen(
+        &mut self,
+        files: &Files,
+        number: u64,
+        peer: Peer,
+    ) -> Result<User, Answer> {
+        if !is_sessiond(files, peer) {
+            return Err(not_sessiond());
+        }
+        let Some(screen) = self.screens.by_number(number) else {
+            return Err(failed(&format!("there is no screen session {number}")));
+        };
+        if !screen.ready || screen.ending.is_some() {
+            return Err(failed(&format!("screen session {number} is not running")));
+        }
+        let uid = screen.uid;
+        let user = files.users.entries().find(|user| user.uid == uid).cloned();
+        user.ok_or_else(|| failed(&format!("the account of screen session {number} is gone")))
+    }
+
     /// `screen-terminal`: the person in screen session `number` pressed
     /// Ctrl+Alt+T, which its window server told sessiond: the terminal
     /// starts as their first program does, as them, in their own domain
@@ -852,41 +924,30 @@ impl Authd {
     /// itself: what it starts runs in the screen domain, out of the
     /// person's limits and able to signal it (ADR 1120).
     pub(super) fn screen_terminal(&mut self, files: &Files, number: u64, peer: Peer) -> Answer {
-        if !is_sessiond(files, peer) {
-            return not_sessiond();
-        }
-        let Some(screen) = self.screens.by_number(number) else {
-            return failed(&format!("there is no screen session {number}"));
+        let user = match self.running_screen(files, number, peer) {
+            Ok(user) => user,
+            Err(refusal) => return refusal,
         };
-        if !screen.ready || screen.ending.is_some() {
-            return failed(&format!("screen session {number} is not running"));
-        }
-        let uid = screen.uid;
-        let Some(user) = files.users.entries().find(|user| user.uid == uid).cloned() else {
-            return failed(&format!("the account of screen session {number} is gone"));
-        };
-        let Some(names) = self.names else {
-            return failed("authd holds no names capability to start programs with");
-        };
-        let null = match fs::File::open("/devices/null") {
-            Ok(null) => null,
-            Err(err) => return failed(&format!("cannot open /devices/null: {err}")),
-        };
-        let groups = guest::other_groups(files, &user);
-        let domain = self.people.of(&user);
-        match signin::start_terminal(names, &user, &groups, number, null.as_fd(), domain) {
-            Ok(process) => {
-                if let Some(screen) = self.screens.by_number(number) {
-                    screen.terminals.push(process);
-                }
-                audit!(
-                    "{} started a terminal in screen session {number}: process {process}",
-                    user.name
-                );
-                Answer::Done(process.to_string())
-            }
+        match self.start_terminal(files, number, &user) {
+            Ok(process) => Answer::Done(process.to_string()),
             Err(why) => failed(&why),
         }
+    }
+
+    /// Starts the system's terminal in `user`'s screen session `number`:
+    /// its process number.
+    fn start_terminal(&mut self, files: &Files, number: u64, user: &User) -> Result<u64, String> {
+        let names = self.names.ok_or("authd holds no names capability to start programs with")?;
+        let null = fs::File::open("/devices/null")
+            .map_err(|err| format!("cannot open /devices/null: {err}"))?;
+        let groups = guest::other_groups(files, user);
+        let domain = self.people.of(user);
+        let process = signin::start_terminal(names, user, &groups, number, null.as_fd(), domain)?;
+        if let Some(screen) = self.screens.by_number(number) {
+            screen.terminals.push(process);
+        }
+        audit!("{} started a terminal in screen session {number}: process {process}", user.name);
+        Ok(process)
     }
 
     /// `screen-start`: opens `name`'s screen session with no password, as
@@ -1075,8 +1136,8 @@ impl Authd {
 
     /// `screen-sessions`: which of `numbers` authd keeps, taking back each
     /// that it lost track of as it started again. A session it has open
-    /// stays, named or not, until its keeper ends. Answers the numbers
-    /// named that it keeps, spaced.
+    /// stays, named or not, until its keeper ends. Answers those named that
+    /// it keeps, each with the terminals it started there.
     pub(super) fn screen_sessions(&mut self, files: &Files, numbers: &[u64], peer: Peer) -> Answer {
         if !is_sessiond(files, peer) {
             return not_sessiond();
@@ -1109,12 +1170,12 @@ impl Authd {
                 terminals: Vec::new(),
             });
         }
-        let kept: Vec<String> = self
+        let kept: Vec<KeptScreen> = self
             .screens
             .open
             .iter()
             .filter(|screen| numbers.contains(&screen.number))
-            .map(|screen| screen.number.to_string())
+            .map(|screen| KeptScreen { number: screen.number, terminals: screen.terminals.clone() })
             .collect();
         // The folders of sessions no one keeps hold nothing anyone uses.
         if let Ok(entries) = fs::read_dir(signin::SCREENS) {
@@ -1125,7 +1186,7 @@ impl Authd {
                 }
             }
         }
-        Answer::Done(kept.join(" "))
+        Answer::Done(KeptScreen::encode_all(&kept))
     }
 
     /// `session-of`: who login session `login` is (ADR 1121), for root and

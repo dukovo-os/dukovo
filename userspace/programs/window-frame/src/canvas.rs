@@ -351,6 +351,18 @@ impl<'a> Canvas<'a> {
         self.rect
     }
 
+    /// The canvas of the rows of this one from `top` up to `bottom`,
+    /// on the same pixels: what is drawn in it is cut to those rows.
+    pub fn band(&mut self, top: i32, bottom: i32) -> Canvas<'_> {
+        let top = top.clamp(self.rect.y, self.rect.bottom());
+        let bottom = bottom.clamp(top, self.rect.bottom());
+        let row = self.rect.w.max(0) as usize * PIXEL;
+        let from = (top - self.rect.y) as usize * row;
+        let rect = Rect::new(self.rect.x, top, self.rect.w, bottom - top);
+        let pixels = &mut self.pixels[from..from + Canvas::bytes_of(&rect)];
+        Canvas { rect, pixels }
+    }
+
     /// Makes every pixel see-through.
     pub fn clear(&mut self) {
         self.pixels.fill(0);

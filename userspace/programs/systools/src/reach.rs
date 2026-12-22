@@ -379,9 +379,11 @@ struct Attached {
     permission: Option<&'static str>,
 }
 
-/// A person's home, as their apps' views hold it: its path, and the name
-/// bundled gives each app's folders (ADR 0930), each by full ID.
+/// A person's home, as their apps' views hold it: whose it is, its path,
+/// and the name bundled gives each app's folders (ADR 0930), each by full
+/// ID.
 struct Home<'a> {
+    uid: u32,
     path: &'a str,
     names: &'a [(String, String)],
 }
@@ -456,7 +458,8 @@ fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attac
         }
     }
     all.push(at(bundle.into(), false, "its own files".into(), None));
-    all.push(at(format!("/tmp/.app-{}", home.name_of(id)), true, "its /tmp".into(), None));
+    let tmp = format!("{}/{}/{}", signin::APPS_TMP, home.uid, home.name_of(id));
+    all.push(at(tmp, true, "its /tmp".into(), None));
     all
 }
 
@@ -565,7 +568,7 @@ fn apps_reaching(way: &Way, person: &User, who: &Who) -> Result<Vec<Line>, Strin
     // The names of their folders, asked once for all (ADR 0930).
     let all: Vec<String> = ids.iter().map(|(_, id)| id.clone()).collect();
     let named = run::folder_names(&all)?;
-    let home = Home { path: person.home.trim_end_matches('/'), names: &named };
+    let home = Home { uid: person.uid, path: person.home.trim_end_matches('/'), names: &named };
     let mut lines = Vec::new();
     for (_, id) in ids {
         let Some((found, said)) = find(&id)? else { continue };

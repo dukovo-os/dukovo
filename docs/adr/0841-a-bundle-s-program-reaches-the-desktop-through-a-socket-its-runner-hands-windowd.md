@@ -50,9 +50,14 @@ is a bundle's, which bundle's, and what the person allowed it (ADR
   the app's socket, and the runner takes the folder away. Programs
   that are connected stay until they end, which the runner sees to as
   it does for every run.
-- **A runner is a program that could show windows itself**: windowd
-  takes a runner's connection only from the person's own account or
-  root's. At most 64 runners are connected, and one more is refused.
+- **Who may bring an app.** Whatever connects to the runners' socket names
+  the app it brings, so in a screen session (ADR 1120) the socket is root's
+  and windowd takes apps from root's connections alone: authd connects for
+  each runner it started, writes `noted ID` first, and windowd takes the
+  runner for that app and no other (ADR 1098). On a desktop a person started
+  at a console, windowd takes a runner's connection from the person's own
+  account or root's. A program of theirs outside a sandbox can pass for any
+  app there. At most 64 runners are connected, and one more is refused.
 - **Without `display` there is nothing.** No socket, no variable, no
   folder in the view. With `display` and no desktop named, the program
   runs the same way. When the desktop refuses or does not answer, the
@@ -87,7 +92,8 @@ is a bundle's, which bundle's, and what the person allowed it (ADR
   in, with no step of the person's.
 - The desktop knows each window's bundle from a fact, and the rules
   that follow (the title bar's choice, the places of named windows,
-  the clipboard) hold whatever the program claims.
+  the clipboard) hold whatever a program in a sandbox claims, and in a
+  screen session whatever any program of the person's does.
 - Taking `display` or `clipboard.read` away stops the program, as
   taking any permission it holds does (ADR 0225): the socket outlives
   the grant, so the run does not.

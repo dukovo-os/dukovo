@@ -11,6 +11,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The sealed memory a card's file is sent in (dukovo-consent-v1.xml).
+sysapi = { path = "../sysapi" }
 # What a table of a Wayland interface is made of. The protocol is
 # spoken by the crate's own Rust code on both sides, with no C library.
 # With `log`, what the crate has to say of a lost connection goes to

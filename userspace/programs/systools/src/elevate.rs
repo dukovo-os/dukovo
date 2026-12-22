@@ -241,7 +241,7 @@ pub fn environment(
 
 /// The socket of the desktop this program was started in, as its
 /// environment names it; empty when it names none.
-fn own_display() -> Vec<u8> {
+pub(crate) fn own_display() -> Vec<u8> {
     let (named, folder) =
         (std::env::var_os("WAYLAND_DISPLAY"), std::env::var_os("XDG_RUNTIME_DIR"));
     let socket = display::apps::socket_named(named.as_deref(), folder.as_deref());
@@ -354,10 +354,8 @@ pub fn start(
         }
     }
     .map_err(failed("making its process"))?;
-    if login != 0 {
-        signin::give_login(child, signin::Login::Join(login))
-            .map_err(failed("joining its asker's login session"))?;
-    }
+    signin::give_login(child, signin::Login::Join(login))
+        .map_err(failed("joining its asker's login session"))?;
     let mut shares = vec![
         (startup::SLOT_ROOT, startup::SLOT_ROOT),
         (startup::SLOT_RANDOM, startup::SLOT_RANDOM),
@@ -433,7 +431,7 @@ fn started(words: &[OsString]) -> Result<i32, Fail> {
 }
 
 /// Descriptors 0 to 2.
-fn standard() -> [BorrowedFd<'static>; 3] {
+pub(crate) fn standard() -> [BorrowedFd<'static>; 3] {
     [Standard::Input, Standard::Output, Standard::Error].map(Standard::fd)
 }
 
@@ -687,6 +685,27 @@ pub(crate) fn ask_with(
         .read_line(&mut line)
         .map_err(|err| fail(format!("authd did not answer: {}", util::strip_os_error(&err))))?;
     Ok((Answer::decode(&line), reader))
+}
+
+/// Asks authd `request`, whose answer comes with one descriptor: that.
+pub(crate) fn ask_for(request: &Request) -> Result<OwnedFd, Fail> {
+    let failed = |err: io::Error| fail(format!("cannot ask authd: {}", util::strip_os_error(&err)));
+    let stream = connect()?;
+    (&stream)
+        .write_all(&request.encode())
+        .and_then(|()| stream.shutdown(Shutdown::Write))
+        .map_err(failed)?;
+    let (mut line, mut fds, mut buffer) = (Vec::new(), Vec::new(), [0u8; 512]);
+    while !line.contains(&b'\n') {
+        match signin::receive(&stream, &mut buffer, &mut fds) {
+            Ok(0) => break,
+            Ok(read) => line.extend_from_slice(&buffer[..read]),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(failed(err)),
+        }
+    }
+    done(Answer::decode(&String::from_utf8_lossy(&line)))?;
+    fds.pop().ok_or_else(|| fail("authd's answer came with nothing".into()))
 }
 
 fn ask(request: &Request, fds: &[BorrowedFd<'_>]) -> Result<Answer, Fail> {

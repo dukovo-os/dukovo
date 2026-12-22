@@ -96,8 +96,8 @@ them from there, keeping the version each update replaced to go back to
 The person of a managed account (*user*(8)) installs for themselves what
 their managers allow. Where the rule is to ask, the first install of an
 app, and an update that asks for more than the version before, stop
-with *waits for a manager's yes* and the number of the ask that went to
-their managers; once one says yes, the install works (ADR 1113).
+with *waits for a manager's yes* as the ask goes to their managers; once
+one says yes, the install works (ADR 1113).
 
 A signed bundle has _files.sha256_, the SHA-256 of each of its other
 files as *sha256sum*(1) writes them, and _signature_, minisign's Ed25519
@@ -488,7 +488,9 @@ sandbox (ADR 0225), a process whose root is a view of:
 - the bundle's own folder, read-only, at its path;
 - its data folder, _~/app-data/NAME_, which it may change, made if it
   is not there, mode 0700, and its home;
-- a _/tmp_ of its own, which is _/tmp/.app-NAME_ of yours;
+- a _/tmp_ of its own, which none of your other programs reaches: it is
+  _/system/live/bundled/tmp/NUMBER/NAME_, with NUMBER yours, in a folder
+  only an administrator opens;
 - the links of _/_ and _/system_, so _/bin/sh_ is there;
 - what you allowed it (PERMISSIONS).
 
@@ -501,6 +503,12 @@ network at all, so it cannot make a socket. Its environment is clean:
 *LANG*, *LC\_\** and *TZ*, and for a program with a desktop
 *WAYLAND_DISPLAY* and *XDG_RUNTIME_DIR* (PERMISSIONS). Its descriptors
 0 to 2 are yours; bundle waits for it and exits with its status.
+
+*authd*(8) starts the program, through a second bundle process, its runner
+(ADR 1098). The program is part of the job your shell started: Ctrl+C, Ctrl+\\
+and Ctrl+Z reach it as they reach any other. *SIGTERM*, *SIGHUP*, *SIGUSR1*
+and *SIGUSR2* sent to either bundle process are passed on to the program. If
+the bundle you started ends first, however it ends, the program is hung up.
 
 # FOLDERS
 
@@ -678,7 +686,9 @@ while the program runs; when it ends, the desktop stops listening and
 the socket and its folder go. Where no desktop is named, or the desktop
 does not take the socket, the program runs without one, and in the
 second case bundle says why: *bundle:* _id_*: no windows:* and the
-reason. Without *display* nothing of a desktop is in the view or the
+reason. It does so too for a desktop you started at a console with
+*desktop*(1) while you are signed in at the screen as well (*authd*(8),
+*APPS*). Without *display* nothing of a desktop is in the view or the
 environment.
 
 When the desktop's window server is started again while the program

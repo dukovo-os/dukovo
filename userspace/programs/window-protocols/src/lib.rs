@@ -22,6 +22,7 @@ use wayland_backend::protocol::Interface;
 
 pub mod accessibility;
 pub mod client;
+pub mod consent;
 pub mod frame_clock;
 pub mod global_shortcuts;
 pub mod look;
@@ -30,6 +31,7 @@ pub mod reader;
 pub mod session;
 pub mod test_input;
 pub mod title_bar;
+pub mod typed;
 #[cfg(test)]
 mod xml;
 

@@ -33,6 +33,11 @@ use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
+use crate::access::Accessible;
+use crate::clients::{self, Peer, Serves};
+use crate::shell::{Shell, app_of};
+use crate::windows::zones::{Fills, Level, Side, Zone};
+use crate::windows::{Framed, Windows};
 use display::loan::reader::{Rows, Screen, Shape, Speech, TEXT_MAX};
 use reading::tree::{Say, Update};
 use smithay::desktop::Window;
@@ -48,13 +53,7 @@ pub use window_protocols::reader::Typed as Went;
 use window_protocols::reader::{self as protocol, HELD_SHIFT, HOW_NOW, Kind, READER};
 use window_protocols::reader::{event, request};
 
-use crate::access::Accessible;
-use crate::clients::{self, Peer};
-use crate::shell::{Shell, app_of};
-use crate::windows::zones::{Fills, Level, Side, Zone};
-use crate::windows::{Framed, Windows};
-
-use own::Own;
+use own::{Asking, Own};
 
 /// How many things the reader has asked to have said may wait for the
 /// session to pass them on. Of more, a plain one is dropped.
@@ -107,6 +106,10 @@ pub struct Reader {
     own_serial: u32,
     /// The notices the reader has been told show.
     notices: Vec<String>,
+    /// The AI clients the reader has been told act, by number.
+    acting: Vec<u32>,
+    /// The card the reader has been told shows.
+    card: Option<Asking>,
     /// What a key of the desktop's did, to be said when the desktop
     /// next settles.
     did: Vec<String>,
@@ -198,6 +201,8 @@ impl Reader {
             own: Vec::new(),
             own_serial: 0,
             notices: Vec::new(),
+            acting: Vec::new(),
+            card: None,
             did: Vec::new(),
             spots: false,
             speech: Vec::new(),
@@ -572,6 +577,12 @@ impl Reader {
     /// than the reader has, with `say` to be said: as the tree of
     /// window 0, in a file of its own.
     fn own(&mut self, own: &Own, mut say: Vec<Say>) {
+        for (number, name) in own.acting() {
+            if !self.acting.contains(number) {
+                say.push(Say { text: format!("{name}, an AI client, is acting."), now: false });
+            }
+        }
+        self.acting = own.acting().iter().map(|(number, _)| *number).collect();
         let notices = own.notices();
         for notice in &notices {
             if !self.notices.contains(notice) {
@@ -579,6 +590,14 @@ impl Reader {
             }
         }
         self.notices = notices;
+        let same = match (&self.card, own.card()) {
+            (Some(before), Some(card)) => card.same_as(before),
+            (before, card) => before.is_none() && card.is_none(),
+        };
+        if !same {
+            self.card = own.card().cloned();
+            say.extend(self.card.iter().map(|card| Say { text: card.said.clone(), now: false }));
+        }
         let tree = own.update().written();
         if tree == self.own && say.is_empty() {
             return;
@@ -630,7 +649,7 @@ impl GlobalHandler<Shell> for Global {
         // Who a program is, is what windowd took it in as: the reader
         // is the one it started itself. No other is offered the
         // global, and none can bind it.
-        data.downcast_ref::<Peer>().is_some_and(Peer::reads)
+        data.downcast_ref::<Peer>().is_some_and(|peer| peer.serves() == Some(Serves::Reader))
     }
 
     fn bind(

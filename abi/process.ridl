@@ -451,7 +451,7 @@ enum LoginKind: u8 {
 }
 
 /// A process.
-interface process = 0x000a version 19 {
+interface process = 0x000a version 20 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -559,7 +559,7 @@ interface process = 0x000a version 19 {
     method exec = 12 (file: slot, block: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 no_memory, bad_address, gone, is_directory, io, corrupt, not_executable,
-                arguments_too_long, not_found, denied];
+                arguments_too_long, not_found, denied, no_such_process];
     /// Waits for a child of the caller to end (or with `flags`, to stop or
     /// continue), and returns its number and wait status and the CPU time
     /// it used, in user mode and in the kernel (as `times` splits it).
@@ -1327,4 +1327,19 @@ interface process = 0x000a version 19 {
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 occupied, not_permitted, not_supported, gone, bad_address, no_memory,
                 too_many_threads];
+    /// Has the process in slot `process`, which the caller made and which
+    /// has not run (busy once it has), start beside process `pid`, as a
+    /// child `pid` forked would: in its process group and session, so that
+    /// a terminal's keys and a shell's `fg` and `kill` reach both, and with
+    /// its resource limits, file mode mask and I/O class rather than the
+    /// caller's. It is the caller's child all the same, for `wait` and in a
+    /// lineage (radix-file(2)). `exec` starts it so, and fails with
+    /// no_such_process when `pid` has ended. `logins` is as `new_login`
+    /// takes it. This is how authd starts an app for the program that
+    /// asked for it, at that program's terminal. Needs the control right on
+    /// the caller's own process and on `process`. (Since version 20, ADR
+    /// 1098.)
+    method start_beside = 88 (logins: slot, process: slot, pid: u64) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_permitted, busy,
+                invalid_argument];
 }

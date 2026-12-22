@@ -4,7 +4,8 @@
 //! The test of Rust's standard library on Radix (the `std-test` test of
 //! the posix boot test, radix-posix(7)): the environment, files,
 //! threads and their synchronisation, time, processes, pipes and socket
-//! pairs, panics and backtraces, and memory, through `std` as programs use it. Like
+//! pairs, panics and backtraces, and memory, through `std` as programs use it,
+//! and what a listener learns of who connects to it ([`lineage`]). Like
 //! the C tests, it prints "std-test: <part>" before each part, a line for
 //! each check that fails, and "std-test: every check passed"; it exits
 //! with how many checks failed.
@@ -61,6 +62,8 @@ macro_rules! check {
     };
 }
 
+mod lineage;
+
 /// What a part of the test returns: an error it could not go on after.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -79,6 +82,11 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("child") {
         child(&args[2..]);
     }
+    // A script whose interpreter this is: its name comes before what it was
+    // given.
+    if args.get(1).map(String::as_str) == Some("lineage-script") {
+        lineage::child(&args[3..]);
+    }
     run("environment", environment);
     run("files", files);
     run("threads", threads);
@@ -87,6 +95,7 @@ fn main() {
     run("processes", processes);
     run("pipes", pipes);
     run("sockets", sockets);
+    run("lineages", lineage::checks);
     run("polling", polling);
     run("panics", panics);
     run("backtraces", backtraces);
@@ -130,6 +139,7 @@ fn child(args: &[String]) -> ! {
             thread::sleep(Duration::from_secs(60));
             process::exit(0)
         }
+        Some("lineage") => lineage::child(&args[1..]),
         Some("panic") => panic!("the child panics"),
         Some("abort") => process::abort(),
         _ => process::exit(98),

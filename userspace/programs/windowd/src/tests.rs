@@ -5,11 +5,13 @@
 //! the kernel's own display layer on the other ([`rig`]), and the
 //! desktop told of each thing as `main` tells it.
 
+mod acting;
 mod activation;
 mod again;
 mod appearance;
 mod checked;
 mod clipboard;
+mod consent;
 mod desks;
 mod dialogs;
 mod direct;
@@ -40,6 +42,7 @@ mod screens;
 mod seeing;
 mod session;
 mod shared;
+mod shortcuts;
 mod snap;
 mod suspended;
 #[cfg(feature = "test-input")]
@@ -49,6 +52,7 @@ mod test_input;
 #[cfg(not(feature = "test-input"))]
 use dukui_driver as _;
 mod text_input;
+mod typed;
 mod typing;
 mod who;
 mod zoomed;
@@ -70,7 +74,7 @@ use window_frame::panel::Entry;
 use window_frame::{Bar, Canvas, Layout, Lit, Look, Rect, Shape, Theme};
 use window_test::{Client, Heard};
 
-use crate::clients::{Kind, Who};
+use crate::clients::{Kind, Serves, Who};
 use crate::desktop::Desktop;
 use crate::keys::Chord;
 use crate::screens::BACKGROUND;
@@ -204,7 +208,7 @@ impl World {
     fn reader(&mut self) -> Program {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let who = Who { user: PERSON, process: 0, kind: Kind::Own };
-        self.desktop.take_in_reader(ours, who).unwrap();
+        self.desktop.take_in_started(ours, who, Serves::Reader).unwrap();
         Program::on(theirs)
     }
 
@@ -496,6 +500,7 @@ fn middle(size: (u32, u32)) -> (u32, u32) {
 fn look(active: bool) -> Look<'static> {
     Look {
         title: "window-test",
+        acting: None,
         active,
         elevated: false,
         edited: false,

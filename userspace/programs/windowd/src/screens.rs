@@ -472,6 +472,16 @@ where
         Some((named.name.as_str(), Zoom::nearest(named.zoom.number() * view.times())))
     }
 
+    /// The area of the screen a part of which shows over all of it, and
+    /// that part, both on the desktop. `None` while no screen does.
+    pub fn viewed(&self) -> Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)> {
+        let (of, view) = self.view?;
+        let screen = self.shown.get(of)?.area();
+        let part = view.area();
+        let at = screen.loc + Point::from((part.x as i32, part.y as i32));
+        Some((screen, Rectangle::new(at, (part.width as i32, part.height as i32).into())))
+    }
+
     /// How many times the magnifier enlarges what is at `at` of the
     /// desktop, and the width and the height of its lens in points if it
     /// is a lens, which is about the pointer: one, and none, away from
@@ -643,12 +653,14 @@ where
         // done, and show with the frame after these.
         let banners = Banners::default();
         let scene = Scene {
+            card: None,
             windows: &shell.windows,
             over: None,
             help: None,
             preview: None,
             banners: &banners,
             level: None,
+            acting: None,
             mark: None,
             locator: None,
         };
@@ -979,6 +991,12 @@ where
     /// Which screen the place `at` of the desktop is on.
     fn on(&self, at: Point<f64, Logical>) -> Option<usize> {
         self.shown.iter().position(|screen| screen.area().to_f64().contains(at))
+    }
+
+    /// Whether the screen the place `at` of the desktop is on has had a
+    /// frame drawn since anything it shows last changed.
+    pub fn is_drawn(&self, at: Point<f64, Logical>) -> bool {
+        self.front && self.on(at).is_some_and(|at| !self.shown[at].pace.is_stale())
     }
 
     /// The place nearest to `at` that is on a screen.

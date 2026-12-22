@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The mark that shows in a corner of the first screen while an AI
+//! client acts for the person, and what its list says (ADR 1049).
+//!
+//! It is in front of every window and every banner, a full-screen
+//! window's too, so that no program hides it: only a card is in front of
+//! it. A press on it, or Super+A while no card shows, opens the list of
+//! what each client does now, which leads to the log of what they did.
+
+use smithay::utils::{Logical, Point, Rectangle};
+use window_frame::Rect;
+use window_frame::panel::Mark;
+use window_frame::pill::{self, Stands, Who};
+
+use super::Consents;
+#[cfg(test)]
+use super::acting::{Acting, STAYS_NS};
+use crate::look::Dress;
+use crate::panel::Row;
+use crate::picture::{On, Picture};
+use crate::scene::Over;
+
+/// What the list says over the clients.
+pub const HEADING: &str = "AI clients acting for you now";
+
+/// What the list says with no client.
+const NOBODY: &str = "No AI client is acting for you now";
+
+/// The row that opens the log.
+const LOG: &str = "Open the actions log";
+
+/// The mark.
+#[derive(Debug)]
+pub struct Status {
+    /// The first client that acts, and how many more do.
+    name: String,
+    more: usize,
+    /// Whether it is in the bottom left corner, and not the right one.
+    left: bool,
+    on: On,
+    area: Rectangle<i32, Logical>,
+    picture: Picture,
+}
+
+impl Status {
+    /// The mark that names `name` and says that `more` act beside it, in the
+    /// bottom left corner of the area of the desktop `on` has, with its
+    /// zoom, if `left`, and else in its bottom right corner: the first
+    /// screen's, or the part of it the magnifier shows. It takes a third of
+    /// that width at the most, or what its sign needs.
+    pub fn new(dress: &Dress, (name, more): (String, usize), left: bool, on: On) -> Status {
+        let (screen, zoom) = on;
+        let (theme, letters) = (&dress.theme, &*dress.letters);
+        let margin = theme.banner.margin;
+        let room = (screen.size.w / 3).min(screen.size.w - 2 * margin);
+        let who = Who { name: &name, more };
+        let (width, height) = pill::size(theme, letters, Stands::Alone, who, room)
+            .unwrap_or_else(|| pill::sign_size(theme, letters, Stands::Alone, who, room));
+        let from = if left { margin } else { screen.size.w - margin - width };
+        let at = screen.loc + Point::from((from, screen.size.h - margin - height));
+        // It is laid out again in the screen's own pixels, in the box it
+        // has on the desktop.
+        let theme = theme.zoomed(zoom);
+        let all = Rect::new(0, 0, zoom.pixels(width), zoom.pixels(height));
+        let picture = Picture::of(zoom, all, |canvas| {
+            canvas.clear();
+            pill::draw(&theme, letters, Stands::Alone, who, all, canvas);
+        });
+        let area = Rectangle::new(at, (width, height).into());
+        Status { name, more, left, on, area, picture }
+    }
+
+    /// Whether it is as [`Status::new`] would make it.
+    pub fn is_for(&self, (name, more): &(String, usize), left: bool, on: On) -> bool {
+        self.name == *name && self.more == *more && self.left == left && self.on == on
+    }
+
+    /// What it says, where all of it fits.
+    #[cfg(test)]
+    pub fn words(&self) -> String {
+        match self.more {
+            0 => self.name.clone(),
+            more => format!("{} and {more} more", self.name),
+        }
+    }
+
+    /// Its area of the desktop.
+    pub fn area(&self) -> Rectangle<i32, Logical> {
+        self.area
+    }
+
+    /// Whether the place `at` of the desktop is on it.
+    pub fn holds(&self, at: Point<f64, Logical>) -> bool {
+        self.area.to_f64().contains(at)
+    }
+
+    /// Its picture, and where that lies on the desktop.
+    pub fn over(&self) -> Over<'_> {
+        Over { at: self.area.loc, picture: &self.picture }
+    }
+}
+
+/// What the tests of the marks take to try them with times of their own.
+#[cfg(test)]
+impl Consents {
+    /// How long a mark stays, in nanoseconds.
+    pub const STAYS_NS: u64 = STAYS_NS;
+
+    /// The marks of no client yet.
+    pub fn no_marks() -> Acting {
+        Acting::default()
+    }
+}
+
+impl Consents {
+    /// Whom the mark names, and how many more act: None while nobody does.
+    pub fn status(&self) -> Option<(String, usize)> {
+        let mut clients = self.acting.clients();
+        let first = clients.next()?.name;
+        Some((first.to_owned(), clients.count()))
+    }
+
+    /// The rows of the list of what the clients do now, and which of them
+    /// opens the log: none while there is no actionsd to show it.
+    pub fn listed(&self) -> (Vec<Row>, Option<usize>) {
+        let mut rows: Vec<Row> = self
+            .acting
+            .clients()
+            .map(|client| {
+                let (name, doing) = (client.name.to_owned(), client.doing.to_owned());
+                Row::Client { name, doing }
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(Row::Says(NOBODY.to_owned()));
+        } else {
+            rows.insert(0, Row::Says(HEADING.to_owned()));
+            rows.insert(1, Row::Gap);
+        }
+        let log = self.object.is_some().then(|| {
+            rows.push(Row::Gap);
+            let words = LOG.to_owned();
+            rows.push(Row::Line { words, key: "", mark: Mark::None, off: false });
+            rows.len() - 1
+        });
+        (rows, log)
+    }
+}

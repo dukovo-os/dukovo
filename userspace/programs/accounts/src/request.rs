@@ -29,10 +29,14 @@
 //! set\0bob\0full-name\0Bob Smith\0admin\0no\0
 //! set\0dana\0managers\0chase\0
 //! rules\0dana\0
+//! rules\0dana\0ask\0\0
 //! rules\0dana\0password\0secret\0installs\0never\0hours\0mon-fri 07:00-20:00;sat,sun 08:00-21:00\0
 //! ask-time\030\0
 //! install-check\01002\0first\0org.example.meander\0RWQf6...\0Meander\01.4.0\0Example Games\0network\0
 //! asks\0
+//! asks\0password\0secret\0
+//! ai-actions\01002\0
+//! ask-ai-actions\01002\0python3 export.py\0
 //! answer\07\0yes\0ask\0\0
 //! elevate\0command\0ask\0\0linux\0/users/alice\0\0LANG=C.UTF-8\0--\0dmesg\0-w\0
 //! unlock\0password\0secret\0
@@ -77,6 +81,8 @@
 //! end-screen-session\0412\0asked\0
 //! screen-events\0
 //! screen-sessions\0412,530\0
+//! app-desktop\0
+//! app-again\0
 //! session-of\0412\0
 //! guest\0on\0
 //! guest\0off\0now\0
@@ -110,6 +116,9 @@
 //! (SCM_RIGHTS), and its answer is `ok` and the number of the session's
 //! first process; the connection then stays open until that process
 //! ends, when authd writes [`ended`]'s line and closes it (ADR 0250).
+//!
+//! A right `app-desktop` or `app-again` (ADR 1098) is answered `ok` with one
+//! descriptor, the runner's connection to its window server or to bundled.
 //!
 //! An `ssh-session` request (ADR 0347) comes with a terminal, or with
 //! the three descriptors the session is to have as its 0, 1 and 2, and
@@ -152,7 +161,7 @@
 use crate::console::Console;
 use crate::group::Members;
 use crate::lifecycle::LifecycleChange;
-use crate::managed::{self, Installs, Places, RulesChange};
+use crate::managed::{self, AiActions, Installs, Places, RulesChange};
 use crate::policy::{self, Policy};
 use crate::wipe;
 
@@ -477,6 +486,29 @@ pub enum Request {
         /// `-c`, if anything.
         command: Vec<Vec<u8>>,
     },
+    /// Runs the app `id` in its sandbox for the program that asks, in the
+    /// asker's process group and at its terminal (ADR 1098): authd starts
+    /// the app's runner, so that nothing of the person's makes it. Comes
+    /// with the app's three descriptors and the runner's end of the link
+    /// on which the asker says what to run and hears how it ended.
+    RunApp {
+        /// The bundle's full ID.
+        id: String,
+        /// The path of the socket of the desktop the asker is in; empty
+        /// for none.
+        display: Vec<u8>,
+    },
+    /// The runner that asks, which authd started for an app in a screen
+    /// session, wants the window server of that session: `ok`, with one
+    /// descriptor, a connection to its socket for runners on which authd
+    /// noted which app it is (ADR 1098). As the runner starts, and when
+    /// another window server took the place of the last.
+    AppDesktop,
+    /// The runner that asks, which authd started for an app on a desktop, is
+    /// to start its app again, which was updated while it ran (ADR 1093):
+    /// `ok`, with one descriptor, a connection to bundled for another run of
+    /// that app.
+    AppAgain,
     /// Unlock elevate in the asker's terminal pane for 15 minutes, or for
     /// 15 more, as `sudo -v` does: after the password, unless it is
     /// unlocked already.
@@ -795,9 +827,10 @@ pub enum Request {
         id: String,
     },
     /// The rules of the managed account `name`, or with `change` a change
-    /// to them (ADR 1110). Root, the account and its managers read them;
-    /// root and its managers change them, a manager with their password
-    /// unless their terminal pane typed it in the last 15 minutes.
+    /// to them (ADR 1110). Root, the system's own accounts and its managers
+    /// read them; root and its managers change them. A manager gives their
+    /// password for both, unless their terminal pane typed it in the last 15
+    /// minutes. Anyone else, the account itself included, has one refusal.
     Rules {
         /// The account.
         name: String,
@@ -810,7 +843,8 @@ pub enum Request {
         ask: bool,
     },
     /// More time past their hours, which the managed person who asks
-    /// asks their managers for (ADR 1111).
+    /// asks their managers for (ADR 1111). The answer is [`SENT`] on every
+    /// account.
     AskTime {
         /// How many minutes, 1 to [`managed::MORE_MAX`].
         minutes: u32,
@@ -819,9 +853,33 @@ pub enum Request {
     /// bundled(8) asks before it does, and which files an ask for a
     /// managed person whose rule is to ask (ADR 1113): bundled's to ask.
     InstallCheck(InstallCheck),
-    /// The asks the one who asks may see: their own, those of the
-    /// accounts they manage, or every one for root (ADR 1111).
-    Asks,
+    /// The asks the one who asks may see (ADR 1111): every one for root and
+    /// the system's own accounts, those of the accounts they manage for a
+    /// manager, with their password as for [`Request::Rules`], and none for
+    /// anyone else.
+    Asks {
+        /// The manager's password, when it came.
+        password: Option<Vec<u8>>,
+        /// Whether the console may ask for the password.
+        ask: bool,
+    },
+    /// The `ai-actions` rule of the account numbered `number` (ADR 1110),
+    /// `allowed` when it is not managed: root's and the system's own
+    /// accounts' to ask.
+    AiActions {
+        /// The person's number.
+        number: u32,
+    },
+    /// Files an ask for a manager's yes to the AI client `client` acting for
+    /// the person numbered `number` (ADR 1111): a system account's or root's
+    /// to ask. It is filed only where the rule is to ask; elsewhere the
+    /// answer is the rule's word.
+    AskAiActions {
+        /// The person's number.
+        number: u32,
+        /// The client's name, as a manager reads it.
+        client: String,
+    },
     /// Answers the ask `id`: root's, or a manager's of the account that
     /// asked, with their password as for [`Request::Rules`].
     AnswerAsk {
@@ -859,15 +917,41 @@ pub enum Request {
         new: Vec<u8>,
     },
     /// The window server of screen session `number` is up and in front:
-    /// authd starts the person's first program in it.
+    /// authd starts the person's first program in it. Answered `ok`, or
+    /// `ok PROCESS` where that is the system's terminal, started with no
+    /// program of the person's between (ADR 1098).
     ScreenReady {
         /// The session.
         number: u64,
+        /// Whether the person's settings name no command of their own to
+        /// start with.
+        terminal: bool,
     },
     /// The person in screen session `number` pressed Ctrl+Alt+T: authd
     /// starts a terminal in it, as their own program in their own
     /// domain, as it starts their first (sessiond's to ask).
     ScreenTerminal {
+        /// The session.
+        number: u64,
+    },
+    /// The desktop of screen session `number` starts the app `id` in it,
+    /// as it starts a terminal: with no program of the person's between
+    /// (ADR 1098). A `quiet` one was started for a call an AI client made:
+    /// its first window opens behind the one in front.
+    ScreenApp {
+        /// The session.
+        number: u64,
+        /// The bundle's full ID.
+        id: String,
+        /// Whether its windows wait behind.
+        quiet: bool,
+    },
+    /// The window server of screen session `number` starts actionsd(8), the
+    /// service that answers AI clients for the session's person, and asks
+    /// for what it needs: `ok`, with two descriptors, the folder in which
+    /// it keeps what it knows of them and a connection to bundled that
+    /// speaks for their account (ADR 1098). sessiond's to ask.
+    ScreenAiService {
         /// The session.
         number: u64,
     },
@@ -890,7 +974,8 @@ pub enum Request {
     /// writes it [`ScreenEvent`](crate::screens::ScreenEvent) lines.
     ScreenEvents,
     /// After sessiond or authd started again: which of the screen
-    /// sessions `numbers` authd still keeps.
+    /// sessions `numbers` authd still keeps, each a
+    /// [`KeptScreen`](crate::screens::KeptScreen).
     ScreenSessions {
         /// The sessions sessiond knows.
         numbers: Vec<u64>,
@@ -1056,6 +1141,9 @@ fn rules_fields(change: &RulesChange) -> Vec<Vec<u8>> {
     if let Some(more) = change.more {
         fields.extend([b"more".to_vec(), more.to_string().into_bytes()]);
     }
+    if let Some(ai_actions) = change.ai_actions {
+        fields.extend([b"ai-actions".to_vec(), ai_actions.word().as_bytes().to_vec()]);
+    }
     fields
 }
 
@@ -1085,6 +1173,9 @@ fn rules_change(pairs: &[&[u8]]) -> Option<RulesChange> {
                     return None;
                 }
                 change.more = Some(minutes);
+            }
+            b"ai-actions" if change.ai_actions.is_none() => {
+                change.ai_actions = Some(AiActions::parse(value)?);
             }
             _ => return None,
         }
@@ -1773,8 +1864,12 @@ pub const NEEDS_PASSWORD: &str = "password";
 /// install the bundle.
 pub const INSTALL_ALLOWED: &str = "allowed";
 
+/// What `ok` says to a [`Request::AskTime`] on every account, so that it
+/// tells nothing of whether the account is managed.
+pub const SENT: &str = "sent";
+
 /// What `ok` says, followed by the ask's number, to a
-/// [`Request::InstallCheck`] or [`Request::AskTime`] that filed an ask
+/// [`Request::InstallCheck`] or [`Request::AskAiActions`] that filed an ask
 /// for the person's managers: `asked 12`.
 pub const ASKED: &str = "asked ";
 
@@ -1989,6 +2084,9 @@ impl Request {
                 fields.extend(command.iter().map(Vec::as_slice));
                 fields
             }
+            Request::RunApp { id, display } => vec![b"run-app", id.as_bytes(), display],
+            Request::AppDesktop => vec![b"app-desktop"],
+            Request::AppAgain => vec![b"app-again"],
             Request::Unlock { password, ask } => {
                 let [kind, password] = password_fields(password, *ask);
                 vec![b"unlock", kind, password]
@@ -2155,8 +2253,10 @@ impl Request {
             Request::SshHelpEnded { id } => vec![b"ssh-help-ended", id.as_bytes()],
             Request::Rules { name, change, password, ask } => {
                 let mut fields: Vec<&[u8]> = vec![b"rules", name.as_bytes()];
-                if let Some(change) = change {
+                if change.is_some() || password.is_some() || *ask {
                     fields.extend(password_fields(password, *ask));
+                }
+                if let Some(change) = change {
                     owned = rules_fields(change);
                     fields.extend(owned.iter().map(Vec::as_slice));
                 }
@@ -2172,7 +2272,21 @@ impl Request {
                 fields.extend(owned.iter().map(Vec::as_slice));
                 fields
             }
-            Request::Asks => vec![b"asks"],
+            Request::Asks { password, ask } => {
+                let mut fields: Vec<&[u8]> = vec![b"asks"];
+                if password.is_some() || *ask {
+                    fields.extend(password_fields(password, *ask));
+                }
+                fields
+            }
+            Request::AiActions { number: person } => {
+                number = person.to_string();
+                vec![b"ai-actions", number.as_bytes()]
+            }
+            Request::AskAiActions { number: person, client } => {
+                number = person.to_string();
+                vec![b"ask-ai-actions", number.as_bytes(), client.as_bytes()]
+            }
             Request::AnswerAsk { id, yes, password, ask } => {
                 id_text = id.to_string();
                 let answer: &[u8] = if *yes { b"yes" } else { b"no" };
@@ -2188,13 +2302,24 @@ impl Request {
                 hexed = [hex(ticket), String::new(), String::new()];
                 vec![b"screen-new-password", hexed[0].as_bytes(), new]
             }
-            Request::ScreenReady { number: session } => {
+            Request::ScreenReady { number: session, terminal } => {
                 number = session.to_string();
-                vec![b"screen-ready", number.as_bytes()]
+                let mut fields: Vec<&[u8]> = vec![b"screen-ready", number.as_bytes()];
+                fields.extend(terminal.then_some(&b"terminal"[..]));
+                fields
             }
             Request::ScreenTerminal { number: session } => {
                 number = session.to_string();
                 vec![b"screen-terminal", number.as_bytes()]
+            }
+            Request::ScreenAiService { number: session } => {
+                number = session.to_string();
+                vec![b"screen-ai-service", number.as_bytes()]
+            }
+            Request::ScreenApp { number: session, id, quiet } => {
+                number = session.to_string();
+                let how: &[u8] = if *quiet { b"quiet" } else { b"shown" };
+                vec![b"screen-app", number.as_bytes(), id.as_bytes(), how]
             }
             Request::ScreenUnlock { number: session, password } => {
                 number = session.to_string();
@@ -2453,6 +2578,11 @@ impl Request {
                     command,
                 })
             }
+            [b"app-desktop"] => Ok(Request::AppDesktop),
+            [b"app-again"] => Ok(Request::AppAgain),
+            [b"run-app", id, display] => {
+                Ok(Request::RunApp { id: text(id)?, display: display.to_vec() })
+            }
             [b"unlock", kind, password] => {
                 let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
                 Ok(Request::Unlock { password, ask })
@@ -2665,8 +2795,13 @@ impl Request {
             }
             [b"rules", name, kind, password, ref pairs @ ..] => {
                 let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
-                let change = rules_change(pairs).ok_or_else(malformed)?;
-                Ok(Request::Rules { name: text(name)?, change: Some(change), password, ask })
+                // With no pair, the fields are a manager's password to
+                // read with, so there is one, or the console is to ask.
+                let change = match pairs {
+                    [] if password.is_some() || ask => None,
+                    _ => Some(rules_change(pairs).ok_or_else(malformed)?),
+                };
+                Ok(Request::Rules { name: text(name)?, change, password, ask })
             }
             [b"ask-time", minutes] => {
                 let minutes: u32 = text(minutes)?.parse().map_err(|_| malformed())?;
@@ -2678,7 +2813,25 @@ impl Request {
             [b"install-check", ref fields @ ..] => {
                 Ok(Request::InstallCheck(InstallCheck::from_fields(fields).ok_or_else(malformed)?))
             }
-            [b"asks"] => Ok(Request::Asks),
+            [b"asks"] => Ok(Request::Asks { password: None, ask: false }),
+            [b"asks", kind @ (b"password" | b"ask"), password] => {
+                let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
+                Ok(Request::Asks { password, ask })
+            }
+            [b"ai-actions", number] => {
+                Ok(Request::AiActions { number: text(number)?.parse().map_err(|_| malformed())? })
+            }
+            [b"ask-ai-actions", number, client] => {
+                let number = text(number)?.parse().map_err(|_| malformed())?;
+                let client = text(client)?;
+                let shown = !client.is_empty()
+                    && client.len() <= INSTALL_FIELD_MAX
+                    && !client.chars().any(char::is_control);
+                if !shown {
+                    return Err(malformed());
+                }
+                Ok(Request::AskAiActions { number, client })
+            }
             [b"answer", id, answer @ (b"yes" | b"no"), kind, password] => {
                 let id = text(id)?.parse().map_err(|_| malformed())?;
                 let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
@@ -2693,11 +2846,24 @@ impl Request {
                 let ticket = ticket.filter(|t| !t.is_empty()).ok_or_else(malformed)?;
                 Ok(Request::ScreenNewPassword { ticket, new: new.to_vec() })
             }
-            [b"screen-ready", number] => {
-                Ok(Request::ScreenReady { number: text(number)?.parse().map_err(|_| malformed())? })
-            }
+            [b"screen-ready", number] => Ok(Request::ScreenReady {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                terminal: false,
+            }),
+            [b"screen-ready", number, b"terminal"] => Ok(Request::ScreenReady {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                terminal: true,
+            }),
             [b"screen-terminal", number] => Ok(Request::ScreenTerminal {
                 number: text(number)?.parse().map_err(|_| malformed())?,
+            }),
+            [b"screen-ai-service", number] => Ok(Request::ScreenAiService {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+            }),
+            [b"screen-app", number, id, how @ (b"quiet" | b"shown")] => Ok(Request::ScreenApp {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                id: text(id)?,
+                quiet: how == b"quiet",
             }),
             [b"screen-unlock", number, password] => Ok(Request::ScreenUnlock {
                 number: text(number)?.parse().map_err(|_| malformed())?,
@@ -2793,6 +2959,7 @@ impl Request {
             Request::Elevate { password, .. }
             | Request::Unlock { password, .. }
             | Request::Rules { password, .. }
+            | Request::Asks { password, .. }
             | Request::AnswerAsk { password, .. } => {
                 if let Some(password) = password {
                     wipe(password);
@@ -2866,10 +3033,16 @@ impl Request {
             | Request::SshHelp { proof: HelpProof::Key { .. }, .. }
             | Request::AskTime { .. }
             | Request::InstallCheck(_)
-            | Request::Asks
+            | Request::AiActions { .. }
+            | Request::AskAiActions { .. }
             | Request::Tiles
             | Request::ScreenReady { .. }
             | Request::ScreenTerminal { .. }
+            | Request::ScreenApp { .. }
+            | Request::ScreenAiService { .. }
+            | Request::RunApp { .. }
+            | Request::AppDesktop
+            | Request::AppAgain
             | Request::EndScreenSession { .. }
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
@@ -3057,7 +3230,13 @@ impl std::fmt::Debug for Request {
             ),
             Request::AskTime { minutes } => write!(f, "AskTime {{ minutes: {minutes} }}"),
             Request::InstallCheck(check) => write!(f, "{check:?}"),
-            Request::Asks => write!(f, "Asks"),
+            Request::Asks { password, ask } => {
+                write!(f, "Asks {{ password: {}, ask: {ask} }}", password.is_some())
+            }
+            Request::AiActions { number } => write!(f, "AiActions {{ number: {number} }}"),
+            Request::AskAiActions { number, client } => {
+                write!(f, "AskAiActions {{ number: {number}, client: {client:?} }}")
+            }
             Request::AnswerAsk { id, yes, password, ask } => write!(
                 f,
                 "AnswerAsk {{ id: {id}, yes: {yes}, password: {}, ask: {ask} }}",
@@ -3073,9 +3252,23 @@ impl std::fmt::Debug for Request {
             Request::Tiles => write!(f, "Tiles"),
             Request::ScreenSession { name, .. } => write!(f, "ScreenSession {{ name: {name:?} }}"),
             Request::ScreenNewPassword { .. } => write!(f, "ScreenNewPassword"),
-            Request::ScreenReady { number } => write!(f, "ScreenReady {{ number: {number} }}"),
+            Request::ScreenReady { number, terminal } => {
+                write!(f, "ScreenReady {{ number: {number}, terminal: {terminal} }}")
+            }
             Request::ScreenTerminal { number } => {
                 write!(f, "ScreenTerminal {{ number: {number} }}")
+            }
+            Request::ScreenAiService { number } => {
+                write!(f, "ScreenAiService {{ number: {number} }}")
+            }
+            Request::ScreenApp { number, id, quiet } => {
+                write!(f, "ScreenApp {{ number: {number}, id: {id:?}, quiet: {quiet} }}")
+            }
+            Request::AppDesktop => f.write_str("AppDesktop"),
+            Request::AppAgain => f.write_str("AppAgain"),
+            Request::RunApp { id, display } => {
+                let display = String::from_utf8_lossy(display);
+                write!(f, "RunApp {{ id: {id:?}, display: {display:?} }}")
             }
             Request::ScreenUnlock { number, .. } => {
                 write!(f, "ScreenUnlock {{ number: {number} }}")

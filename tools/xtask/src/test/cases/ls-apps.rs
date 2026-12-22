@@ -64,14 +64,20 @@ fn ls_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "Notes sealed bin",
         "Notes sealed manifest.json",
     ])?;
-    // Its data and its /tmp folder, and a file of no app beside them.
+    // Its data, and a file of no app beside it.
     answer_prompt(
         vm,
         "$",
-        "clear; echo mine > mine.txt; ls -ld --app mine.txt app-data/notes \
-         /tmp/.app-notes | tr -s ' '",
+        "clear; echo mine > mine.txt; ls -ld --app mine.txt app-data/notes | tr -s ' '",
     )?;
-    vm.expect_screen(&[" - mine.txt", "Notes data app-data/notes", "Notes temp /tmp/.app-notes"])?;
+    vm.expect_screen(&[" - mine.txt", "Notes data app-data/notes"])?;
+    // Its own /tmp, which her other programs do not reach (ADR 1098).
+    answer_prompt(
+        vm,
+        "$",
+        "clear; ls /system/live/bundled/tmp/1000 /tmp/.app-notes 2>&1 | cut -d: -f3 | sort",
+    )?;
+    vm.expect_screen(&["No such file or directory", "Permission denied"])?;
     // A listing with nothing of an app has no column.
     answer_prompt(vm, "$", "clear; ls -l --app --header . | head -2 | tail -1 | tr -s ' '")?;
     vm.expect_screen(&["Permissions Links Owner Group Size Modified Name"])?;
@@ -85,6 +91,13 @@ fn ls_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     answer_prompt(vm, "chmod 755 applications/notes:", "queen of hearts")?;
     vm.expect_screen(&["notes not sealed manifest.json"])?;
+    // Her app's own /tmp, which an administrator sees.
+    answer_prompt(
+        vm,
+        "$",
+        "clear; sudo ls -ld --app /system/live/bundled/tmp/1000/notes | tr -s ' '",
+    )?;
+    vm.expect_screen(&["notes temp /system/live/bundled/tmp/1000/notes"])?;
 
     // The subvolumes, asked for; her home is a folder of /users'.
     answer_prompt(

@@ -32,6 +32,11 @@ pub enum Row {
         /// Whether it cannot be chosen now.
         off: bool,
     },
+    /// Words to read, which nobody chooses.
+    Says(String),
+    /// A name, and on a second line what goes on in that name, which
+    /// nobody chooses.
+    Client { name: String, doing: String },
     /// The room between two groups of lines.
     Gap,
 }
@@ -42,6 +47,8 @@ impl Row {
             Row::Line { words, key, mark, off } => {
                 Entry::Line { words, key, mark: *mark, off: *off }
             }
+            Row::Says(words) => Entry::Says(words),
+            Row::Client { name, doing } => Entry::Two(name, doing),
             Row::Gap => Entry::Gap,
         }
     }
@@ -52,8 +59,8 @@ impl Row {
 pub struct Panel {
     at: Point<i32, Logical>,
     width: i32,
-    /// How high the panel may be: its screen's height.
-    room: i32,
+    /// The screen it shows on, which it is no higher than.
+    screen: Rectangle<i32, Logical>,
     rows: Vec<Row>,
     /// The first row that shows. A panel with more rows than its screen
     /// has room for shows as many as fit, the chosen one among them.
@@ -61,6 +68,8 @@ pub struct Panel {
     /// Where the rows that show lie.
     placed: Placed,
     chosen: Option<usize>,
+    /// How far a drag or a touchpad has gone towards the next row.
+    owed: f64,
     /// The zoom of the screen the panel shows on, and its picture for
     /// that screen's pixels.
     zoom: Zoom,
@@ -81,9 +90,18 @@ impl Panel {
     ) -> Panel {
         let width = width.min(screen.size.w).max(1);
         let placed = Placed { size: (width, 0), entries: Vec::new() };
-        let (room, picture) = (screen.size.h, Picture::default());
-        let mut panel =
-            Panel { at, width, room, rows, first: 0, placed, chosen: None, zoom, picture };
+        let mut panel = Panel {
+            at,
+            width,
+            screen,
+            rows,
+            first: 0,
+            placed,
+            chosen: None,
+            owed: 0.0,
+            zoom,
+            picture: Picture::default(),
+        };
         panel.chosen = chosen.filter(|chosen| panel.can_choose(*chosen));
         panel.show_from(&dress.theme, 0);
         panel.draw(dress);
@@ -110,24 +128,122 @@ impl Panel {
         panel
     }
 
-    /// Places the rows from `first` on that the panel has room for, and
-    /// from further on if that takes the chosen row to show.
-    fn show_from(&mut self, theme: &Theme, first: usize) {
+    /// A panel over the box `under`, a gap above it and as far to the
+    /// right, as near to that as leaves it whole on its screen.
+    pub fn above(
+        dress: &Dress,
+        width: i32,
+        rows: Vec<Row>,
+        chosen: Option<usize>,
+        (under, screen): (Rectangle<i32, Logical>, On),
+    ) -> Panel {
+        let mut panel = Panel::new(dress, width, rows, chosen, screen.0.loc, screen);
+        let size = panel.area().size;
+        let at = under.loc + Point::from((under.size.w - size.w, -size.h - dress.theme.banner.gap));
+        panel.at = Point::from((at.x.max(screen.0.loc.x), at.y.max(screen.0.loc.y)));
+        panel
+    }
+
+    /// Whether these are its rows.
+    pub fn is_of(&self, rows: &[Row]) -> bool {
+        self.rows == rows
+    }
+
+    /// Places the rows from `first` on that the panel has room for.
+    fn place_from(&mut self, theme: &Theme, first: usize) {
         self.first = first.min(self.rows.len().saturating_sub(1));
+        let entries: Vec<Entry<'_>> = self.rows[self.first..].iter().map(Row::entry).collect();
+        // At least one row shows, however low the screen.
+        let mut shown = entries.len();
+        let mut placed = panel::place(theme, self.width, &entries);
+        while placed.size.1 > self.screen.size.h && shown > 1 {
+            shown -= 1;
+            placed = panel::place(theme, self.width, &entries[..shown]);
+        }
+        self.placed = placed;
+    }
+
+    /// Places the rows from `first` on, and from further on if that takes
+    /// the chosen row to show.
+    fn show_from(&mut self, theme: &Theme, first: usize) {
+        self.place_from(theme, first);
+        while self.chosen.is_some_and(|chosen| chosen >= self.end())
+            && self.first + 1 < self.rows.len()
+        {
+            self.place_from(theme, self.first + 1);
+        }
+    }
+
+    /// The place after the last row that shows.
+    fn end(&self) -> usize {
+        self.first + self.placed.entries.len()
+    }
+
+    /// Whether it has more rows than show.
+    pub fn scrolls(&self) -> bool {
+        self.first > 0 || self.end() < self.rows.len()
+    }
+
+    /// The first row that shows.
+    pub fn first(&self) -> usize {
+        self.first
+    }
+
+    /// Shows the rows `by` rows further on, or further back for less than
+    /// none, as far as the ends, through rows that cannot be chosen too. A
+    /// chosen row that then does not show is chosen no more. Returns
+    /// whether other rows show.
+    pub fn scroll_rows(&mut self, dress: &Dress, by: isize) -> bool {
+        let before = self.first;
+        for _ in 0..by.unsigned_abs() {
+            if by < 0 && self.first > 0 {
+                self.place_from(&dress.theme, self.first - 1);
+            } else if by > 0 && self.end() < self.rows.len() {
+                self.place_from(&dress.theme, self.first + 1);
+            } else {
+                break;
+            }
+        }
+        if self.first == before {
+            return false;
+        }
+        self.chosen = self.chosen.filter(|chosen| (self.first..self.end()).contains(chosen));
+        // Rows of other heights leave the box as near to its place as
+        // keeps it on its screen.
+        let lowest = self.screen.loc.y + self.screen.size.h - self.placed.size.1;
+        self.at.y = self.at.y.min(lowest).max(self.screen.loc.y);
+        self.draw(dress);
+        true
+    }
+
+    /// Scrolls by `rows` of the desktop, as a wheel, a touchpad or a drag
+    /// says: down the list for more than none. Returns whether other rows
+    /// show.
+    pub fn scroll(&mut self, dress: &Dress, rows: f64) -> bool {
+        self.owed += rows;
+        let mut moved = false;
         loop {
-            let entries: Vec<Entry<'_>> = self.rows[self.first..].iter().map(Row::entry).collect();
-            // At least one row shows, however low the screen.
-            let mut shown = entries.len();
-            let mut placed = panel::place(theme, self.width, &entries);
-            while placed.size.1 > self.room && shown > 1 {
-                shown -= 1;
-                placed = panel::place(theme, self.width, &entries[..shown]);
+            let back = self.owed < 0.0;
+            // The row that leaves the top, or the one that comes back.
+            let at = if back { self.first.checked_sub(1) } else { Some(self.first) };
+            let row = at.filter(|_| back || self.end() < self.rows.len());
+            let Some(row) = row.and_then(|at| self.rows.get(at)) else {
+                self.owed = 0.0;
+                return moved;
+            };
+            let height = panel::place(&dress.theme, self.width, &[row.entry()]).entries[0].h;
+            if self.owed.abs() < f64::from(height) {
+                return moved;
             }
-            self.placed = placed;
-            if self.chosen.is_none_or(|chosen| chosen < self.first + shown) {
-                return;
-            }
-            self.first += 1;
+            self.owed -= f64::from(height).copysign(self.owed);
+            moved |= self.scroll_rows(dress, if back { -1 } else { 1 });
+        }
+    }
+
+    /// Chooses `row` if it shows.
+    pub fn choose_shown(&mut self, dress: &Dress, row: usize) {
+        if (self.first..self.end()).contains(&row) {
+            self.choose(dress, Some(row));
         }
     }
 
@@ -242,6 +358,32 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_over_a_box_ends_a_gap_above_it_and_stays_on_the_screen() {
+        let dress = Dress::default();
+        let gap = dress.theme.banner.gap;
+        let under = Rectangle::new((900, 700).into(), (110, 40).into());
+        let area = Panel::above(&dress, 330, rows(), None, (under, screen())).area();
+        assert_eq!((area.loc.x + area.size.w, area.loc.y + area.size.h), (1010, 700 - gap));
+        // A box at the left or at the top leaves it no more room.
+        let under = Rectangle::new((14, 20).into(), (110, 40).into());
+        let area = Panel::above(&dress, 330, rows(), None, (under, screen())).area();
+        assert_eq!(area.loc, Point::from((0, 0)));
+    }
+
+    #[test]
+    fn words_to_read_are_not_chosen() {
+        let dress = Dress::default();
+        let says = |words: &str| Row::Says(words.to_owned());
+        let rows = [vec![says("One"), Row::Gap], rows(), vec![says("Two")]].concat();
+        let mut panel = Panel::new(&dress, 330, rows, Some(0), (0, 0).into(), screen());
+        assert_eq!(panel.chosen(), None);
+        for chosen in [3, 5, 3] {
+            panel.step(&dress, false);
+            assert_eq!(panel.chosen(), Some(chosen));
+        }
+    }
+
+    #[test]
     fn only_a_line_that_is_on_is_chosen() {
         let dress = Dress::default();
         let mut panel = Panel::new(&dress, 330, rows(), Some(0), (100, 100).into(), screen());
@@ -272,6 +414,32 @@ mod tests {
         let mut panel = Panel::new(&dress, 330, rows(), None, (100, 100).into(), screen());
         panel.step(&dress, true);
         assert_eq!(panel.chosen(), Some(3));
+    }
+
+    #[test]
+    fn a_panel_scrolls_through_rows_that_cannot_be_chosen() {
+        let dress = Dress::default();
+        let client = |at: usize| Row::Client { name: format!("Client {at}"), doing: "x".into() };
+        let rows: Vec<Row> = (0..10).map(client).collect();
+        let low = Rectangle::new((0, 0).into(), (640, 200).into());
+        let mut panel = Panel::in_the_middle(&dress, 480, rows, None, (low, Zoom::ONE));
+        assert!(panel.scrolls() && panel.first() == 0);
+        assert!(panel.scroll_rows(&dress, 2));
+        assert_eq!(panel.first(), 2);
+        // As far as the last row, and back as far as the first.
+        assert!(panel.scroll_rows(&dress, 100));
+        assert!(panel.rows().last().unwrap().1.is_some());
+        assert!(!panel.scroll_rows(&dress, 1));
+        assert!(panel.scroll_rows(&dress, -100));
+        assert_eq!(panel.first(), 0);
+        // A drag moves a row once it has gone as far as the row is high.
+        assert!(!panel.scroll(&dress, 30.0));
+        assert!(panel.scroll(&dress, 30.0));
+        assert_eq!(panel.first(), 1);
+        assert!(panel.scroll(&dress, -70.0));
+        assert_eq!(panel.first(), 0);
+        let area = panel.area();
+        assert!(area.loc.y >= 0 && area.loc.y + area.size.h <= 200);
     }
 
     #[test]
