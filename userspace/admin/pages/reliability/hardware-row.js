@@ -39,6 +39,29 @@ export function hardwareEvents(history) {
   });
 }
 
+/** The row of the days with corrected memory errors, drawn only when there are some. */
+export const ERRORS_KIND = Object.freeze({ id: 'memory-errors', title: 'Memory errors', optional: true });
+
+/**
+ * An event for each day of `map` (`hardware memory`) on which a slot had
+ * corrected errors. Its days are oldest first and end today, `now` being in
+ * milliseconds; each event is at noon of its day.
+ */
+export function errorEvents(map, now) {
+  const days = new Map();
+  for (const slot of (map?.groups ?? []).flatMap((group) => group.slots ?? [])) {
+    const counts = slot.errors?.days ?? [];
+    counts.forEach((count, at) => {
+      if (count > 0) days.set(counts.length - 1 - at, [...(days.get(counts.length - 1 - at) ?? []), `${slot.slot}: ${count}`]);
+    });
+  }
+  const noon = new Date(now);
+  noon.setHours(12, 0, 0, 0);
+  return [...days].map(([back, slots]) => ({
+    kind: ERRORS_KIND.id, at: noon.getTime() - back * 86_400_000, dot: 'warn', title: 'Corrected memory errors', sub: slots.join(', '), href: '/hardware#memorymap', link: 'Open the memory map',
+  }));
+}
+
 /** What one cell says of the checks of its day: `{count, dot, words}`, the dot that of the worst. */
 export function hardwareCell(list) {
   const failed = list.filter((event) => event.failed).length;
