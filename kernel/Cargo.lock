@@ -771,6 +771,7 @@ dependencies = [
  "managed",
  "radix-abi",
  "radix-bpf",
+ "radix-packet",
  "radix-random",
  "radix-sync",
  "sha2",
@@ -804,6 +805,10 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
 ]
+
+[[package]]
+name = "radix-packet"
+version = "1.0.0-alpha.1"
 
 [[package]]
 name = "radix-posix"

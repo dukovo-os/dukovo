@@ -16,8 +16,9 @@ use smoltcp::socket::{icmp, tcp, udp};
 use smoltcp::wire::{IpAddress, IpEndpoint, IpVersion, Ipv6Address, Ipv6Cidr};
 
 use crate::{
-    Across, ConnectError, FRAME, Ipv4Address, Ipv4Cidr, Link, Loopback, Medium, Memory, OtherEnd,
-    PingError, PingMemory, Pinger, Stack, Tap, TcpMemory, UdpMemory, parse_cidr,
+    Across, ConnectError, FRAME, Ipv4Address, Ipv4Cidr, LARGE, Link, Loopback, Medium, Memory,
+    Note, OtherEnd, PingError, PingMemory, Pinger, Stack, Taken, Tap, TcpMemory, UdpMemory,
+    parse_cidr,
 };
 
 pub(crate) type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
@@ -40,11 +41,11 @@ impl Link for End {
         self.mac
     }
 
-    fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
+    fn receive(&mut self, frame: &mut [u8]) -> Option<Taken> {
         let got = self.inbox.borrow_mut().pop_front()?;
         let len = got.len().min(frame.len());
         frame[..len].copy_from_slice(&got[..len]);
-        Some(len)
+        Some(Taken::frame(len))
     }
 
     fn can_send(&mut self) -> bool {
@@ -72,8 +73,11 @@ fn leak<T: Clone>(value: T, len: usize) -> &'static mut [T] {
 
 pub(crate) fn memory() -> Memory {
     Memory {
-        receive: leak(0u8, FRAME),
-        transmit: leak(0u8, FRAME),
+        receive: leak(0u8, LARGE),
+        ahead: leak(0u8, FRAME),
+        transmit: leak(0u8, LARGE),
+        frame: leak(0u8, FRAME),
+        mtu: 1500,
         sockets: Box::leak(Box::new([SocketStorage::EMPTY; 4])),
     }
 }
@@ -541,7 +545,10 @@ fn knows_its_addresses_and_routes() {
 pub(crate) fn loopback() -> Stack<Loopback> {
     let memory = Memory {
         receive: leak(0u8, 4096),
+        ahead: leak(0u8, 0),
         transmit: leak(0u8, 4096),
+        frame: leak(0u8, 4096),
+        mtu: 4096,
         sockets: Box::leak(Box::new([SocketStorage::EMPTY; 4])),
     };
     let mut stack = Stack::new(Loopback::new(leak(0u8, 16384), 4096), memory, 3, 0);
@@ -561,9 +568,13 @@ fn the_loopback_link_gives_back_what_is_sent_in_order() {
         assert!(link.send(&[round + 100; 5]));
         assert!(!link.can_send(), "two packets leave no room for a third of 30 bytes");
         assert!(!link.send(&[0; 30]));
-        assert_eq!(link.receive(&mut frame), Some(30));
+        assert_eq!(link.receive(&mut frame), Some(Taken { len: 30, note: Note::MADE }));
         assert_eq!(frame[..30], [round; 30]);
-        assert_eq!(link.receive(&mut frame[..3]), Some(3), "a short buffer takes what fits");
+        assert_eq!(
+            link.receive(&mut frame[..3]),
+            Some(Taken { len: 3, note: Note::MADE }),
+            "a short buffer takes what fits"
+        );
         assert_eq!(frame[..3], [round + 100; 3]);
         assert_eq!(link.receive(&mut frame), None);
     }

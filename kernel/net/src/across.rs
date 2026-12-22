@@ -191,8 +191,8 @@ impl<L: Link> Stack<L> {
         };
         end.receive_across(IpEndpoint::new(from, bound.port), to.addr, payload);
         let len = datagram_len(to.addr, payload.len());
-        self.counted.sent(len);
-        self.counted.received(len);
+        self.counted.handed(true, 1, len);
+        self.counted.received(1, len);
         true
     }
 

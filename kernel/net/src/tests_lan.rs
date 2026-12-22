@@ -11,7 +11,7 @@ use std::vec::Vec;
 use smoltcp::wire::{IpAddress, IpCidr};
 
 use crate::tests::{End, pair, ping_memory};
-use crate::{Hooks, Ipv4Address, Ipv4Cidr, Pinger, Stack, filter};
+use crate::{Hooks, Ipv4Address, Ipv4Cidr, Note, Pinger, Stack, Taken, filter};
 
 std::thread_local! {
     /// The frames the stack's divert hook took.
@@ -25,12 +25,12 @@ std::thread_local! {
 /// The other end's MAC address, which the divert hook takes frames for.
 const PORT: [u8; 6] = [2, 0, 0, 0, 0, 2];
 
-fn sift(_: usize, _: &[u8]) -> bool {
+fn sift(_: usize, _: &[u8], _: Note) -> bool {
     SIFTED.with(|sifted| *sifted.borrow_mut() += 1);
     false
 }
 
-fn next(_: usize, _: &mut [u8]) -> Option<usize> {
+fn next(_: usize, _: &mut [u8]) -> Option<Taken> {
     None
 }
 
@@ -38,7 +38,7 @@ fn admit(_: usize, _: &filter::Inbound, _: u64) -> bool {
     true
 }
 
-fn divert(_: usize, frame: &[u8]) -> bool {
+fn divert(_: usize, frame: &[u8], _: Note) -> bool {
     let taken = frame.get(..6) == Some(&PORT[..]);
     if taken {
         DIVERTED.with(|diverted| diverted.borrow_mut().push_back(frame.to_vec()));
@@ -46,10 +46,10 @@ fn divert(_: usize, frame: &[u8]) -> bool {
     taken
 }
 
-fn inward(_: usize, frame: &mut [u8]) -> Option<usize> {
+fn inward(_: usize, frame: &mut [u8]) -> Option<Taken> {
     let given = INWARD.with(|inward| inward.borrow_mut().pop_front())?;
     frame[..given.len()].copy_from_slice(&given);
-    Some(given.len())
+    Some(Taken { len: given.len(), note: Note::MADE })
 }
 
 /// Polls both stacks, a millisecond apart, `rounds` times.
