@@ -4,13 +4,15 @@
 
 # Builds tree-sitter for Radix (ob(1), PORTS) with CMake, as a static
 # library of position independent code, and installs it, its header and
-# tree-sitter.pc into the sysroot. Its support for grammars compiled to
-# WebAssembly is off, as it needs the Wasmtime engine. test.c, linked with
-# the library and the JSON grammar, goes in /system/tests/tree-sitter.
+# tree-sitter.pc into the sysroot. HAVE_ENDIAN_H is the library's own
+# switch for a system it doesn't list that has <endian.h>. Its support for
+# grammars compiled to WebAssembly is off, as it needs the Wasmtime engine.
+# test.c, linked with the library and the JSON grammar, goes in
+# /system/tests/tree-sitter.
 set -eu
 
 cd "$PORT_BUILD"
-cmake -G Ninja -S "$PORT_SRC" -B . -Wno-dev \
+CFLAGS="$CFLAGS -DHAVE_ENDIAN_H" cmake -G Ninja -S "$PORT_SRC" -B . -Wno-dev \
 	-DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE" \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_INSTALL_PREFIX="$PREFIX" \

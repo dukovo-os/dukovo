@@ -118,7 +118,7 @@ static void queried(TSParser *parser) {
 		TSNode key = match.captures[0].node;
 		uint32_t start = ts_node_start_byte(key), end = ts_node_end_byte(key);
 		CHECK(found < 2 && end - start == strlen(KEYS[found]) &&
-				!strncmp(TEXT + start, KEYS[found], end - start));
+				!strncmp(&TEXT[start], KEYS[found], end - start));
 	}
 	CHECK(found == 2);
 	ts_query_cursor_delete(cursor);
