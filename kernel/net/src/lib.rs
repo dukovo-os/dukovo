@@ -80,9 +80,9 @@ pub mod layer2;
 mod loopback;
 mod phy;
 pub mod ports;
-pub mod queue;
 #[cfg(kani)]
 mod proofs;
+pub mod queue;
 pub mod reports;
 mod sockets;
 pub mod subnet;
@@ -90,6 +90,8 @@ pub mod subnet;
 mod tests;
 #[cfg(test)]
 mod tests6;
+#[cfg(test)]
+mod tests_buffers;
 #[cfg(test)]
 mod tests_full;
 #[cfg(test)]
@@ -126,7 +128,8 @@ pub use smoltcp::wire::{
     EthernetAddress, IpAddress, IpCidr, IpVersion, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr,
 };
 pub use sockets::{
-    Congestion, ConnectError, Shown, TcpMemory, UdpMemory, congestion, set_congestion,
+    BUFFERS_MOST, Buffer, Congestion, ConnectError, Shown, TcpMemory, UdpMemory, congestion,
+    set_congestion,
 };
 
 use core::cell::{Cell, RefCell};

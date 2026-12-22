@@ -121,11 +121,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>, P: AsRef<[Place]> + AsMut<[Place]>> Queue<B, 
     /// Puts a packet of `len` bytes in that `write` writes, of which
     /// nothing more is known: `None` if there is no room for it, else
     /// whether `write` wrote it, and it is in.
-    pub fn push_with(
-        &mut self,
-        len: usize,
-        write: impl FnOnce(&mut [u8]) -> bool,
-    ) -> Option<bool> {
+    pub fn push_with(&mut self, len: usize, write: impl FnOnce(&mut [u8]) -> bool) -> Option<bool> {
         let room = (len > 0).then(|| self.room(len)).flatten()?;
         let at = room.start;
         let wrote = write(&mut self.bytes.as_mut()[room]);

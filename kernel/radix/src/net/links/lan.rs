@@ -43,8 +43,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use radix_klog::{info, warn};
 use radix_mm::Kmalloc;
 use radix_net::layer2::{self, Target};
-use radix_net::subnet::MEMBERS_MAX;
 use radix_net::queue::Packet;
+use radix_net::subnet::MEMBERS_MAX;
 use radix_net::{IpAddress, Ipv4Address, Ipv6Address, Note, Taken};
 
 use super::{

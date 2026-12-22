@@ -112,7 +112,7 @@ fn the_sum_is_rfc_1071s() {
         let bytes = noise(len, len as u32 + 1);
         assert_eq!(sum::of(&bytes), plain_sum(&bytes), "{len}");
     }
-    let ones = [0xff; 65_536];
+    let ones = std::vec![0xff; 65_536];
     assert_eq!(sum::of(&ones), 0xffff);
     let bytes = noise(3000, 77);
     let (a, b) = bytes.split_at(1448);

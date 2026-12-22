@@ -576,8 +576,11 @@ many connections as its backlog on each interface, up to 128, being made
 or waiting for *accept*; a SYN that comes when it holds that many, or
 faster than it makes room, is not answered, so its client sends it again
 a second later, as when a Linux listener's queue is full (ADR 0494).
-Each TCP socket has 64 KiB each way, and each UDP socket 64 KiB and 16
-datagrams each way. Each interface holds up to 16,384 sockets, and
+Each TCP socket has 64 KiB each way as it is made. Each of the two buffers
+doubles, up to 4 MiB, when the connection goes faster than it lets it, and
+goes back to 64 KiB once the connection was quiet for a minute, or for a
+second when memory is short. All longer buffers take an eighth of memory at
+most (ADR 0679). Each UDP socket has 64 KiB and 16 datagrams each way. Each interface holds up to 16,384 sockets, and
 ENOBUFS says it holds that many. A TCP connection closed by its program
 holds no buffers in TIME-WAIT. A TCP connection over the loopback interface passes
 its bytes straight into the other end's buffer, so while it does, it
@@ -598,7 +601,7 @@ was reset or closed both ways fails with ENOTCONN, as on Linux.
 
 *getsockopt* and *setsockopt* take *SO_REUSEADDR* (kept, changing
 nothing), *SO_KEEPALIVE*, *SO_BROADCAST*, *SO_BINDTODEVICE*, *SO_RCVBUF*
-and *SO_SNDBUF* (fixed sizes), *SO_RCVTIMEO*, *SO_SNDTIMEO*,
+and *SO_SNDBUF* (the sizes now, which cannot be set), *SO_RCVTIMEO*, *SO_SNDTIMEO*,
 *TCP_NODELAY*, *TCP_KEEPIDLE*, *TCP_KEEPINTVL*, *TCP_KEEPCNT* and
 *IP_TTL*, and since ADR 0496 *SO_LINGER*, *TCP_QUICKACK* and
 *SO_OOBINLINE*. A *close* with *SO_LINGER* on and 0 seconds resets the

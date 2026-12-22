@@ -73,8 +73,10 @@
 //! [`checkpoint`] says (ADR 0958).
 
 mod checkpoint;
+mod grown;
 
 pub use checkpoint::restore;
+pub use grown::look as look_at_long_buffers;
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -98,7 +100,10 @@ use radix_net::smoltcp::socket::{icmp, tcp, udp};
 use radix_net::smoltcp::time::Duration;
 use radix_net::smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
 use radix_net::subnet::{self, GatewayWay};
-use radix_net::{Across, ConnectError, IpVersion, Ipv4Address, Ipv6Address, OtherEnd, TcpMemory};
+use radix_net::{
+    Across, BUFFERS_MOST, Buffer, ConnectError, IpVersion, Ipv4Address, Ipv6Address, OtherEnd,
+    TcpMemory,
+};
 use radix_sync::{Mutex, MutexGuard, Once};
 use radix_vfs::mount::Location;
 use radix_vfs::{In, Kind as NodeKind, Node, NodeRef, Out, Stat, mem, next_id};
@@ -367,6 +372,8 @@ struct Part {
     /// The address the part's socket is bound to, when it is on a segment's
     /// stack, where it holds one address of the space's two.
     bound: Option<IpAddress>,
+    /// Before when it asks for no longer buffer, as it got none ([`grown`]).
+    grows_at_ns: u64,
     /// The pool it came from, if a pool's: its [`ListenPool::id`].
     pool: u64,
     /// The publication it serves, if one (ADR 0638): its [`Entry::id`].
@@ -388,6 +395,7 @@ impl Part {
             held: None,
             shows: None,
             bound: None,
+            grows_at_ns: 0,
             pool: 0,
             publish: 0,
             counters: None,
@@ -697,6 +705,8 @@ struct State {
     pools: Vec<Arc<ListenPool, Kmalloc>, Kmalloc>,
     /// When its connection began to be made.
     connect_started_ns: u64,
+    /// Whether it is noted as one with longer buffers ([`grown`]).
+    noted: bool,
     /// Why its last connection failed, for SO_ERROR: 0 for none.
     error: u64,
     shut_read: bool,
@@ -730,6 +740,20 @@ impl State {
             (true, true) => Versions::Ipv6,
             (true, false) => Versions::Both,
         }
+    }
+
+    /// The bytes its connection's buffer that `option` names holds, or a new
+    /// connection's would.
+    fn stream_buffer(&self, option: SocketOption) -> u64 {
+        let way = match option {
+            SocketOption::ReceiveBuffer => Buffer::Receive,
+            _ => Buffer::Transmit,
+        };
+        let leases = self.parts.iter().find_map(|part| match &part.leases {
+            Leases::Tcp(leases) => Some(leases),
+            _ => None,
+        });
+        leases.map_or(memory::TCP_BUFFER, |leases| leases.capacity(way)) as u64
     }
 
     /// The version of IP its parts on any address are kept to, if one.
@@ -1038,7 +1062,7 @@ impl State {
     fn connect_socket(&self, way: &Egress, from: u16) -> Result<(SocketHandle, TcpLeases), Status> {
         let interface = &way.interface;
         let (leases, tcp_memory) = memory::lend_tcp().ok_or(status(Kernel::NoMemory))?;
-        let mut socket = tcp_socket(tcp_memory);
+        let mut socket = tcp_socket(interface, tcp_memory);
         self.options.apply(&mut socket, interface, false);
         let mut stack = interface.stack.lock();
         let handle = match interface.add_socket(&mut stack, socket) {
@@ -1220,7 +1244,7 @@ pub struct InetSocket {
     waiters: Arc<Waiters, Kmalloc>,
     /// A weak reference to itself, set when it is made a node, for a
     /// socket of a space: its space notes it, to give it what it publishes
-    /// (ADR 0638).
+    /// (ADR 0638); and for a stream socket, whose buffers grow ([`grown`]).
     me: Once<Weak<InetSocket, Kmalloc>>,
     /// Whether it is of a space.
     in_space: bool,
@@ -1261,10 +1285,15 @@ fn status(kind: Kernel) -> Status {
     kind.status(0)
 }
 
-/// A TCP socket made with `memory`, which sends timestamps (RFC 7323), as
-/// Linux's do: in milliseconds, from a random start of its own.
-fn tcp_socket(memory: TcpMemory) -> tcp::Socket<'static> {
+/// A TCP socket for `interface`, made with `memory`, which sends timestamps
+/// (RFC 7323), as Linux's do: in milliseconds, from a random start of its
+/// own. Its buffers grow, but on the loopback interface, where the bytes go
+/// from one program to the other as they are.
+fn tcp_socket(interface: &Interface, memory: TcpMemory) -> tcp::Socket<'static> {
     let mut socket = memory.socket();
+    if !interface.is_loopback() {
+        socket.set_buffers_most(BUFFERS_MOST);
+    }
     socket.set_tsval_generator(Some(tsval));
     socket.set_tsval_offset(crate::user::random::u64() as u32);
     socket
@@ -1389,6 +1418,7 @@ impl InetSocket {
                 parts,
                 pools: Vec::new_in(kmalloc()),
                 connect_started_ns: 0,
+                noted: false,
                 error: 0,
                 shut_read: false,
                 shut_write: false,
@@ -1929,16 +1959,20 @@ impl InetSocket {
                     // program does (ADR 0186); else into the connection's own,
                     // for the stack to send.
                     let now = sched::now_ns();
+                    // Whether it would go faster with a longer buffer.
+                    let mut slow = false;
                     let (wrote, across) =
                         match stack.send_across(part.handle, &mut part.other, now, &mut write) {
                             Across::Passed(wrote, _) => (wrote, true),
                             Across::Full => (0, true),
                             Across::Packets => {
                                 let socket = stack.socket_mut::<tcp::Socket<'static>>(part.handle);
-                                (
-                                    socket.map_or(0, |socket| socket.send(&mut write).unwrap_or(0)),
-                                    false,
-                                )
+                                let wrote = socket.map_or(0, |socket| {
+                                    let wrote = socket.send(&mut write).unwrap_or(0);
+                                    slow = socket.wants_transmit_buffer();
+                                    wrote
+                                });
+                                (wrote, false)
                             }
                         };
                     let mtu = stack.mtu();
@@ -1965,6 +1999,12 @@ impl InetSocket {
                     }
                     if matches!(copied, Ok(false)) {
                         continue;
+                    }
+                    if slow && part.grow(Buffer::Transmit) {
+                        self.note_grown(state);
+                        if sent < data.len() {
+                            continue;
+                        }
                     }
                     if sent == data.len() || (non_blocking && sent > 0) {
                         return Ok(Some(()));
@@ -2137,7 +2177,7 @@ impl InetSocket {
             }
             match self.kind {
                 Kind::Stream if peek => peek_stream(state, out),
-                Kind::Stream => receive_stream(state, out),
+                Kind::Stream => receive_stream(self, state, out),
                 Kind::Datagram => receive_datagram(state, out, peek),
                 Kind::Ping => receive_ping(state, out, peek),
             }
@@ -2326,6 +2366,7 @@ impl InetSocket {
     /// `socket_option`), returning it as it was.
     pub fn option(&self, option: SocketOption, set: Option<u64>) -> Result<u64, Status> {
         let mut state = self.locked();
+        let held = state.stream_buffer(option);
         let flag = |on: bool| u64::from(on);
         let options = &mut state.options;
         let old = match option {
@@ -2375,7 +2416,7 @@ impl InetSocket {
                 return self.bind_to_device(&mut state, value).map(|()| old);
             }
             SocketOption::ReceiveBuffer | SocketOption::SendBuffer => match self.kind {
-                Kind::Stream => memory::TCP_BUFFER as u64,
+                Kind::Stream => held,
                 Kind::Datagram => memory::UDP_BUFFER as u64,
                 Kind::Ping => memory::PING_BUFFER as u64,
             },
@@ -2923,7 +2964,7 @@ impl ListenPool {
         members.parts.try_reserve(1).map_err(|_| status(Kernel::NoMemory))?;
         let Shape { address, port, version, options } = self.shape;
         let (leases, tcp_memory) = memory::lend_tcp().ok_or(status(Kernel::NoMemory))?;
-        let mut socket = tcp_socket(tcp_memory);
+        let mut socket = tcp_socket(&self.interface, tcp_memory);
         // Its handshake has a minute, as a connection being made has:
         // `accept` gives it the connected socket's timeout.
         options.apply(&mut socket, &self.interface, false);
@@ -3110,7 +3151,11 @@ fn connection_events(state: &mut State) -> u16 {
 }
 
 /// One try at receiving from a stream socket's connection into `out`.
-fn receive_stream(state: &mut State, out: &mut dyn Out) -> Result<Option<Received>, Status> {
+fn receive_stream(
+    socket: &InetSocket,
+    state: &mut State,
+    out: &mut dyn Out,
+) -> Result<Option<Received>, Status> {
     loop {
         let Some(index) = state.connection()? else { return Ok(None) };
         let (peer, scope) = (state.peer, state.scope);
@@ -3131,6 +3176,8 @@ fn receive_stream(state: &mut State, out: &mut dyn Out) -> Result<Option<Receive
             copied = out.put_now(0, &bytes[..tried]);
             if matches!(copied, Ok(true)) { (tried, tried) } else { (0, 0) }
         });
+        // Whether it would go faster with a longer buffer.
+        let slow = connection.wants_receive_buffer();
         // The window the read opened goes straight to the other end when
         // it is a socket on the same interface (ADR 0186), in no packet:
         // whether it has bytes to send, which a poll sends.
@@ -3170,6 +3217,11 @@ fn receive_stream(state: &mut State, out: &mut dyn Out) -> Result<Option<Receive
                     }
                     None if narrow => interface.kick(),
                     None => {}
+                }
+                if slow && part.grow(Buffer::Receive) {
+                    // The window doubled.
+                    part.interface.kick();
+                    socket.note_grown(state);
                 }
                 Ok(Some(Received::of(n, peer, scope)))
             }
@@ -3419,10 +3471,11 @@ pub fn file(
     flags: PipeFlags,
 ) -> Result<FileRef, Status> {
     let mount = pipe::mount().map_err(super::status)?;
-    let in_space = socket.in_space;
+    let found = socket.in_space || socket.kind == Kind::Stream;
     let socket = mem::arc(socket).map_err(|_| status(Kernel::NoMemory))?;
-    if in_space {
-        // Its space finds it through this, to give it what it publishes.
+    if found {
+        // Its space finds it through this, to give it what it publishes, and
+        // the reclaim thread, to have it give longer buffers back.
         let _ = socket.me.set(Arc::downgrade(&socket));
     }
     let node: NodeRef = socket;

@@ -39,12 +39,12 @@ use radix_checkpoint::socket::{
 use radix_checkpoint::tags::socket as tag;
 use radix_checkpoint::{RecordError, Writer};
 use radix_mm::Kmalloc;
-use radix_net::Stack;
 use radix_net::ports::{Protocol, Ranges, Reuse, Tables, Versions};
 use radix_net::smoltcp::iface::SocketHandle;
 use radix_net::smoltcp::socket::tcp;
 use radix_net::smoltcp::time::Instant;
 use radix_net::smoltcp::wire::{IpAddress, IpEndpoint, Ipv4Address, Ipv6Address, TcpSeqNumber};
+use radix_net::{BUFFERS_MOST, Stack};
 use radix_vfs::{NodeRef, SliceMut};
 
 use super::{
@@ -480,8 +480,14 @@ fn repaired_part(
     options: &Options,
     wakers: Option<&Wakers>,
 ) -> Result<Part, Status> {
-    let (leases, memory) = memory::lend_tcp().ok_or(status(Kernel::NoMemory))?;
-    let mut socket = tcp_socket(memory);
+    // Room for what it holds, and for what the other end may send for the
+    // window it was told last (ADR 0679).
+    let window = usize::from(connection.window_sent) << connection.window_shift.min(14);
+    let receive = connection.receive_len as usize;
+    let receive = receive.saturating_add(window).min(BUFFERS_MOST).max(receive);
+    let (leases, memory) = memory::lend_tcp_for(receive, connection.send_len as usize)
+        .ok_or(status(Kernel::NoMemory))?;
+    let mut socket = tcp_socket(&interface, memory);
     options.apply(&mut socket, &interface, true);
     let mut stack = interface.stack.lock();
     let handle = match interface.add_socket(&mut stack, socket) {

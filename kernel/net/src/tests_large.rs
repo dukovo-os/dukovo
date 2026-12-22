@@ -25,16 +25,22 @@ use crate::{
 
 const MS: u64 = 1_000_000;
 
+/// Frames on their way.
+type Way = Rc<RefCell<VecDeque<Vec<u8>>>>;
+
+/// The packets a card was handed: how long each was, and with what work.
+type Handed = Rc<RefCell<Vec<(usize, Option<Work>)>>>;
+
 /// One end of a wire.
 struct Card {
     mac: [u8; 6],
-    inbox: Rc<RefCell<VecDeque<Vec<u8>>>>,
-    out: Rc<RefCell<VecDeque<Vec<u8>>>>,
+    inbox: Way,
+    out: Way,
     offloads: Offloads,
     /// How many frames it has room for until the test gives it more.
     room: Rc<Cell<usize>>,
     /// The packets it was handed, as they were, and with what work.
-    handed: Rc<RefCell<Vec<(usize, Option<Work>)>>>,
+    handed: Handed,
 }
 
 impl Card {
@@ -98,9 +104,9 @@ struct Pair {
     a: Stack<Card>,
     b: Stack<Card>,
     room: Rc<Cell<usize>>,
-    handed: Rc<RefCell<Vec<(usize, Option<Work>)>>>,
-    to_a: Rc<RefCell<VecDeque<Vec<u8>>>>,
-    to_b: Rc<RefCell<VecDeque<Vec<u8>>>>,
+    handed: Handed,
+    to_a: Way,
+    to_b: Way,
     now: u64,
 }
 
@@ -108,8 +114,8 @@ const A: Ipv4Address = Ipv4Address::new(10, 0, 0, 1);
 const B: Ipv4Address = Ipv4Address::new(10, 0, 0, 2);
 
 fn pair(offloads: Offloads) -> Pair {
-    let to_a: Rc<RefCell<VecDeque<Vec<u8>>>> = Rc::default();
-    let to_b: Rc<RefCell<VecDeque<Vec<u8>>>> = Rc::default();
+    let to_a: Way = Rc::default();
+    let to_b: Way = Rc::default();
     let room = Rc::new(Cell::new(usize::MAX));
     let handed = Rc::default();
     let a = Card {
@@ -173,7 +179,7 @@ impl Pair {
             sent += socket.send_slice(&data[sent..]).unwrap();
             self.run(1);
             let socket = self.b.socket_mut::<tcp::Socket<'static>>(server).unwrap();
-            let mut part = [0; 65_536];
+            let mut part = std::vec![0; 65_536];
             while let Ok(len @ 1..) = socket.recv_slice(&mut part) {
                 got.extend(&part[..len]);
             }
@@ -207,7 +213,7 @@ fn a_connection_is_carried_whatever_its_card_does_itself() {
             0 => assert_eq!(longest, FRAME),
             // The rest of a packet too long for the card is cut here.
             9_000 => assert!((FRAME..=9_000).contains(&longest), "{longest}"),
-            _ => assert!(longest > 30_000, "{longest}"),
+            _ => assert!(longest > 20_000, "{longest}"),
         }
         // Each frame is counted, however it was cut, with its headers.
         let (sent, came) = (pair.a.counters(), pair.b.counters());

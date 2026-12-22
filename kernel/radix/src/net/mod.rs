@@ -432,6 +432,11 @@ impl StackLock {
     pub fn lock(&self) -> StackGuard<'_> {
         StackGuard(ManuallyDrop::new(self.0.lock()))
     }
+
+    /// Takes the lock if no thread holds it.
+    pub fn try_lock(&self) -> Option<StackGuard<'_>> {
+        self.0.try_lock().map(|guard| StackGuard(ManuallyDrop::new(guard)))
+    }
 }
 
 /// An interface's stack, held.
