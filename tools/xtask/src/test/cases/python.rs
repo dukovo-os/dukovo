@@ -282,7 +282,7 @@ fn python(vm: &mut Vm, case: &Case) -> Result<(), String> {
          's/^/venv /' > /tmp/pips; pip3 --version | cut -d' ' -f1,2 >> /tmp/pips",
     )?;
     answer_prompt_within(vm, "$", "clear; cat /tmp/pips", 300)?;
-    vm.expect_screen(&["venv pip 26.2.2 /tmp/v/lib/python3.15/site-packages/pip", "pip 26.2.2"])?;
+    vm.expect_screen(&["venv pip 26.3 /tmp/v/lib/python3.15/site-packages/pip", "pip 26.3"])?;
     // That pip takes wheels for Dukovo 1.0, which every later release
     // runs, and none for Linux.
     answer_prompt(
