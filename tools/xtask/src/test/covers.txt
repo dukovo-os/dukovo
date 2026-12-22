@@ -1117,7 +1117,8 @@ postgresql-service userspace/programs/systools/src/bundled.rs
 postgresql-service userspace/programs/systools/src/bundles/ userspace/spark/src/supervisor/
 posix docs/man/ kernel/lib/posix/ ports/7zip/ ports/bc/ ports/bzip2/ ports/curl/ ports/db1/
 posix ports/diffutils/ ports/file/ ports/git/ ports/grep/ ports/gzip/ ports/iperf3/ ports/jq/
-posix ports/ipmitool/ ports/less/ ports/libarchive/ ports/libc-test/ ports/libevent/ ports/libpcap/ ports/libuv/
+posix ports/ipmitool/ ports/less/ ports/libarchive/ ports/libc-test/ ports/libevent/ ports/libgit2/
+posix ports/libpcap/ ports/libuv/
 posix ports/locales/
 posix ports/lua/ ports/lz4/ ports/mandoc/ ports/mlibc-tests/ ports/mtr/ ports/nano/ ports/ncurses/
 posix ports/netcat/ ports/nvi/ ports/onetrueawk/ ports/openssh/ ports/openssl/ ports/patch/
