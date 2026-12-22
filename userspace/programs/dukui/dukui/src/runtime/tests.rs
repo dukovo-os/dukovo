@@ -1287,3 +1287,202 @@ fn another_controls_text_edit_is_a_step_of_its_own_though_the_core_runs_it_on() 
     send(&mut runtime, TypeCommand::Type('c'), 2, false);
     assert_eq!(runtime.history_len(), 2);
 }
+
+/// A holder that shows its leaf or not, and names it while it is hidden.
+struct Folding {
+    leaf: Part<Leaf>,
+    shown: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum FoldCommand {
+    Show(bool),
+    Name(&'static str),
+    Apart,
+}
+
+impl Commands for FoldCommand {
+    fn id(&self) -> &'static str {
+        "fold.any"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl Component for Folding {
+    type Command = FoldCommand;
+
+    fn view(&self) -> Element<FoldCommand> {
+        boxed("fold", self.shown.then(|| part!(self.leaf).into_element()).into_iter().collect())
+    }
+
+    fn run(&mut self, command: FoldCommand, cx: &mut Cx<Folding>) {
+        match command {
+            FoldCommand::Show(shown) => self.shown = shown,
+            FoldCommand::Name(name) => self.leaf.name = name,
+            FoldCommand::Apart => cx.run_apart(FoldCommand::Show(false)),
+        }
+    }
+}
+
+#[test]
+fn audit_r1_a_part_shown_again_shows_what_its_holder_set_while_it_was_hidden() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window =
+        runtime.open_root(Folding { leaf: Part::new(Leaf { name: "old" }), shown: true });
+    runtime.run_until_idle();
+    take_trace();
+    for command in [FoldCommand::Show(false), FoldCommand::Name("new"), FoldCommand::Show(true)] {
+        runtime.send(Address::Instance(window), Box::new(command), Origin::Person);
+        runtime.run_until_idle();
+    }
+    let trace = take_trace();
+    assert!(trace.iter().any(|line| line == "view new"), "{trace:?}");
+}
+
+/// A model that makes a model and follows it.
+#[derive(Default)]
+struct Shelf {
+    draft: Option<Shared<Library>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ShelfCommand {
+    Make,
+    Heard,
+}
+
+impl Commands for ShelfCommand {
+    fn id(&self) -> &'static str {
+        "shelf.any"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl ModelCommands for ShelfCommand {
+    type Model = Shelf;
+}
+
+impl Model for Shelf {
+    type Command = ShelfCommand;
+
+    fn run(&mut self, command: ShelfCommand, _: &mut ModelCx<Shelf>) {
+        trace(format!("shelf {command:?}"));
+        if command == ShelfCommand::Make {
+            self.draft = Some(Shared::new(Library::default()));
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<ShelfCommand> {
+        match &self.draft {
+            Some(draft) => Subscriptions::none().add(changes(draft, ShelfCommand::Heard)),
+            None => Subscriptions::none(),
+        }
+    }
+}
+
+#[test]
+fn audit_r7_a_model_hears_the_model_it_made_and_follows() {
+    let mut runtime = App::new("org.dukovo.test")
+        .model(Shelf::default())
+        .start(Box::new(|| NOW.parse().unwrap()), crate::rng::Rng::seeded(1));
+    let shelf: Shared<Shelf> = Shared::of_app();
+    runtime.send(Address::Model(shelf.id()), Box::new(ShelfCommand::Make), Origin::Person);
+    runtime.run_until_idle();
+    let draft = shelf.get().draft.as_ref().expect("made").id();
+    runtime.send(
+        Address::Model(draft),
+        Box::new(NoteCommand::Add(1, "Draft".into())),
+        Origin::Person,
+    );
+    runtime.run_until_idle();
+    let trace = take_trace();
+    let lines = crate::log::take();
+    assert!(trace.iter().any(|line| line == "shelf Heard"), "{trace:?} {lines:?}");
+}
+
+/// Notes whose title command is gone once the note is.
+struct Titles {
+    notes: BTreeMap<u64, String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum TitleCommand {
+    Create(u64),
+    Remove(u64),
+    Restore(u64, String),
+    Title(u64, String),
+}
+
+impl Commands for TitleCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            TitleCommand::Create(_) => "title.create",
+            TitleCommand::Remove(_) => "title.remove",
+            TitleCommand::Restore(..) => "title.restore",
+            TitleCommand::Title(..) => "title.title",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl Component for Titles {
+    type Command = TitleCommand;
+
+    fn view(&self) -> Element<TitleCommand> {
+        Element::empty()
+    }
+
+    fn run(&mut self, command: TitleCommand, cx: &mut Cx<Titles>) {
+        match command {
+            TitleCommand::Create(id) => {
+                self.notes.insert(id, String::new());
+                cx.undo(TitleCommand::Remove(id));
+                cx.run_next(TitleCommand::Title(id, "Untitled".into()));
+            }
+            TitleCommand::Remove(id) => {
+                if let Some(title) = self.notes.remove(&id) {
+                    cx.undo(TitleCommand::Restore(id, title));
+                }
+            }
+            TitleCommand::Restore(id, title) => {
+                self.notes.insert(id, title);
+                cx.undo(TitleCommand::Remove(id));
+            }
+            TitleCommand::Title(id, title) => {
+                if let Some(kept) = self.notes.get_mut(&id) {
+                    let before = std::mem::replace(kept, title);
+                    cx.undo(TitleCommand::Title(id, before));
+                }
+            }
+        }
+    }
+
+    fn command_state(&self, command: &TitleCommand) -> CommandState {
+        match command {
+            TitleCommand::Title(id, _) if !self.notes.contains_key(id) => {
+                CommandState::gone(Text::verbatim("That note no longer exists"))
+            }
+            _ => CommandState::available(),
+        }
+    }
+}
+
+#[test]
+fn audit_r5_redo_brings_back_a_step_whose_second_command_needs_its_first() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(Titles { notes: BTreeMap::new() });
+    runtime.send(Address::Instance(window), Box::new(TitleCommand::Create(1)), Origin::Person);
+    runtime.run_until_idle();
+    assert!(matches!(runtime.undo(Some(window)), Undone::Ran));
+    runtime.run_until_idle();
+    assert!(matches!(runtime.redo(Some(window)), Undone::Ran), "the redo is dropped as gone");
+}

@@ -574,3 +574,62 @@ fn a_split_of_no_panes_in_a_compact_room_shows_nothing() {
     app.settle();
     app.expect_none(Role::Toolbar, "");
 }
+
+#[test]
+fn audit_c3_the_screen_readers_default_action_opens_a_folded_pane() {
+    let mut app = Window::showing(Layout { collapsible: true, ..with_id("rail-act") });
+    focus_handle(&mut app);
+    app.press("Enter");
+    app.settle();
+    app.find(Role::Button, "Folders").perform(Action::Default);
+    app.settle();
+    app.expect(Role::Button, "Open folder");
+}
+
+#[test]
+fn audit_c3_control_a_click_opens_the_folded_pane() {
+    let mut app = Window::showing(Layout { collapsible: true, ..with_id("rail-click") });
+    focus_handle(&mut app);
+    app.press("Enter");
+    app.settle();
+    app.click(Role::Button, "Folders");
+    app.settle();
+    app.expect(Role::Button, "Open folder");
+}
+
+struct Nested;
+
+impl Component for Nested {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let inner = split([
+            pane(button(Cmd::Notes)).min_width(60.0).into_element(),
+            pane(button(Cmd::Detail)).min_width(60.0).into_element(),
+        ]);
+        split([
+            pane(button(Cmd::Folders)).min_width(60.0).into_element(),
+            pane(inner).min_width(60.0).into_element(),
+        ])
+        .into_element()
+    }
+
+    fn run(&mut self, _: Cmd, _: &mut Cx<Nested>) {}
+}
+
+#[test]
+fn audit_c2_the_handle_of_a_nested_split_moves_its_own_panes_alone() {
+    let mut app = TestApp::showing(Nested);
+    app.resize(801, 300);
+    app.settle();
+    let place = |app: &mut TestApp, name: &str| {
+        app.find(Role::Button, name).place().expect("the button shows")[0]
+    };
+    let (outer, inner) = (place(&mut app, "Open note"), place(&mut app, "Open detail"));
+    // The inner divider is just left of the inner split's second pane.
+    app.drag_by((f64::from(inner) - 1.0, 150.0), Vector::new(20.0, 0.0));
+    app.settle();
+    let (outer_after, inner_after) = (place(&mut app, "Open note"), place(&mut app, "Open detail"));
+    assert_eq!(outer_after, outer, "the outer divider stays");
+    assert_eq!(inner_after, inner + 20, "the inner divider follows the pointer");
+}

@@ -850,3 +850,11 @@ fn a_combo_boxs_list_hangs_from_the_edge_the_box_starts_at() {
         assert_eq!(app.declared_popups(), [(from, toward)], "rtl {rtl}");
     }
 }
+
+#[test]
+fn audit_m1_a_choice_reads_in_english_where_the_app_has_no_translation() {
+    use crate::i18n::Translations;
+    let label = |lid: Lid| crate::arg::Choices::label(&lid);
+    let said = Translations::new(&["fr-FR"], &Catalog::new()).format(&label(Lid::Sleep));
+    assert_ne!(said, "lid-sleep", "the message's ID shows");
+}
