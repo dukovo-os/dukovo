@@ -261,8 +261,10 @@ pub struct Net {
     sending: Dma,
     info: Info,
     offloads: Offloads,
-    /// Whether packets of more than a frame are received, each in as many
-    /// buffers as it takes.
+    /// Whether what is received comes in as many buffers as it takes: a
+    /// long frame, or a packet the host has joined.
+    pieces: bool,
+    /// Whether the host gives packets of more than a frame.
     joins: bool,
     /// How many slots the longest packet to send takes.
     most: usize,
@@ -321,18 +323,23 @@ impl Net {
         let sending = feature::CSUM | feature::HOST_TSO;
         wanted |=
             if offered & sending == sending && roomy(TRANSMIT) { sending } else { feature::CSUM };
-        let receiving = feature::GUEST_CSUM | feature::GUEST_TSO | feature::MRG_RXBUF;
-        let joins = offered & receiving == receiving && roomy(RECEIVE);
+        let pieces = offered & feature::MRG_RXBUF != 0 && roomy(RECEIVE);
+        if pieces {
+            wanted |= feature::MRG_RXBUF;
+        }
+        let receiving = feature::GUEST_CSUM | feature::GUEST_TSO;
+        let joins = pieces && offered & receiving == receiving;
         wanted |= if joins { receiving } else { feature::GUEST_CSUM };
         // The commands are of no use without the queue they go on.
         let filtering = feature::CTRL_VQ | feature::CTRL_RX;
         if offered & filtering == filtering && transport.queues() > CONTROL {
             wanted |= filtering;
         }
-        // Frames longer than a slot need several each way. A host whose
-        // network takes longer packets than the driver can receive is told
-        // that the driver does not know its MTU.
-        let jumbo = joins && roomy(TRANSMIT);
+        // Frames longer than a slot need several each way, and no offload:
+        // a host whose network has none takes them too. One whose network
+        // takes longer packets than the driver can receive is told that the
+        // driver does not know its MTU.
+        let jumbo = pieces && roomy(TRANSMIT);
         let mtu = (offered & feature::MTU != 0)
             .then(|| transport.read_config(|config| config.read16(CONFIG_MTU)))
             .filter(|&mtu| mtu >= MTU_LEAST && (jumbo || usize::from(mtu) + BESIDES <= MAX_FRAME));
@@ -415,6 +422,7 @@ impl Net {
             sending,
             info,
             offloads,
+            pieces,
             joins,
             most: if cuts { PIECES } else { 1 },
             sends: MAX_FRAME,
@@ -501,7 +509,7 @@ impl Net {
             let header = Header::read(&header);
             // The card puts all the buffers of a packet in the queue at
             // once.
-            for _ in 1..if self.joins { header.buffers } else { 1 } {
+            for _ in 1..if self.pieces { header.buffers } else { 1 } {
                 let at = len.unwrap_or(0).min(frame.len());
                 let Some(more) = self.piece(&mut [], &mut frame[at..]) else {
                     len = None;

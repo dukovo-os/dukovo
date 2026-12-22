@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
 use radix_hw::{Mmio, Registers, fake_memory, fake_memory_write};
-use radix_nic::{Filtered, LARGE, MAX_FRAME, Note, Receive, Taken, Work};
+use radix_nic::{Filtered, LARGE, MAX_FRAME, Note, Offloads, Receive, Taken, Work};
 use radix_packet::{Cutter, Headers, is_sound};
 
 use crate::net::{HEADER, Net, SLOT, feature};
@@ -616,15 +616,34 @@ fn large_packets_are_asked_for_only_with_all_they_need() {
     };
     let all = LARGE_FEATURES & !FEATURES;
     assert_eq!(asked(LARGE_FEATURES), (all, true, LARGE, true));
-    let sums = feature::CSUM | feature::GUEST_CSUM;
+    let (sums, pieces) = (feature::CSUM | feature::GUEST_CSUM, feature::MRG_RXBUF);
     assert_eq!(asked(FEATURES | sums), (sums, true, 0, false));
     // No buffers for them, or no checksums.
     let sending = feature::HOST_TSO | sums;
-    assert_eq!(asked(LARGE_FEATURES & !feature::MRG_RXBUF), (sending, true, LARGE, false));
+    assert_eq!(asked(LARGE_FEATURES & !pieces), (sending, true, LARGE, false));
     let bare = LARGE_FEATURES & !sums;
-    assert_eq!(asked(bare), (0, false, 0, false));
+    assert_eq!(asked(bare), (pieces, false, 0, false));
     // Only one of the two versions of IP.
-    assert_eq!(asked(LARGE_FEATURES & !(1 << 7) & !(1 << 11)), (sums, true, 0, false));
+    let one = LARGE_FEATURES & !(1 << 7) & !(1 << 11);
+    assert_eq!(asked(one), (sums | pieces, true, 0, false));
+}
+
+#[test]
+fn long_frames_come_in_several_slots_from_a_host_without_offloads() {
+    let (card, mut net) = setup(FEATURES | feature::MRG_RXBUF);
+    assert_eq!((net.offloads(), net.joins()), (Offloads::default(), false));
+    net.set_longest(9018).unwrap();
+    let mut buf = std::vec![0; LARGE];
+    for round in 0..300 {
+        for len in [60, SLOT - HEADER, SLOT - HEADER + 1, 9018] {
+            let sent = frame(round as u8, len);
+            card.deliver_with([0; HEADER], &sent, 0);
+            assert_eq!(net.receive(&mut buf), Some(Taken::frame(len)));
+            assert!(buf[..len] == sent);
+            net.notify();
+        }
+    }
+    assert_eq!((net.dropped(), net.bad_entries()), (0, 0));
 }
 
 #[test]
@@ -659,15 +678,18 @@ fn a_large_packet_goes_to_the_card_in_one() {
 #[test]
 fn frames_are_as_long_as_the_card_is_told() {
     let whole = LARGE_FEATURES | feature::MTU;
-    // Without what it takes to receive or send a frame in several slots,
-    // its frames stay as they are, and so does what the host is told.
+    // A frame needs several slots, and no offload. Without them its frames
+    // stay as they are, and so does what the host is told.
     let plain = FEATURES | feature::MTU;
+    let pieces = plain | feature::MRG_RXBUF;
     for (features, mtu, longest) in [
         (LARGE_FEATURES, 9000, LARGE),
         (whole, 9000, 9018),
         (whole, 1400, 1418),
         (whole, 65_535, LARGE),
         (whole, 1279, LARGE),
+        (FEATURES | feature::MRG_RXBUF, 9000, LARGE),
+        (pieces, 9000, 9018),
         (plain, 1400, 1418),
         (plain, 1500, 1518),
         (plain, 9000, 1518),
