@@ -966,9 +966,28 @@ fn the_golden_list_is_toml_that_says_what_the_registry_says() {
 /// action, so it is not held to a scenario of its own.
 const GENERIC_BROWSER_TEST: &str = "web-console/actions";
 
+/// Why no scenario drives a RAID controller's actions.
+const NO_CONTROLLER: &str =
+    "neither QEMU nor the lab has a RAID controller, so the page shows none";
+
 /// The actions no page can drive, each with why: the scenario test of an
 /// action left out here need not name it.
-const NO_PAGE_DRIVES: &[(&str, &str)] = &[];
+const NO_PAGE_DRIVES: &[(&str, &str)] = &[
+    ("storage.raid-levels", NO_CONTROLLER),
+    ("storage.raid-tests", NO_CONTROLLER),
+    ("storage.raid-blink", NO_CONTROLLER),
+    ("storage.raid-create", NO_CONTROLLER),
+    ("storage.raid-delete", NO_CONTROLLER),
+    ("storage.raid-set", NO_CONTROLLER),
+    ("storage.raid-spare", NO_CONTROLLER),
+    ("storage.raid-unspare", NO_CONTROLLER),
+    ("storage.raid-disk", NO_CONTROLLER),
+    ("storage.raid-remove", NO_CONTROLLER),
+    ("storage.raid-patrol", NO_CONTROLLER),
+    ("storage.raid-import", NO_CONTROLLER),
+    ("storage.raid-clear", NO_CONTROLLER),
+    ("storage.raid-test", NO_CONTROLLER),
+];
 
 /// Whether `text` names the action `id` as a whole word: `updates.check`
 /// is not named by `updates.check-add`, nor `service.start` by
@@ -1381,6 +1400,10 @@ const CODE_DECIDES: &[(&str, &str)] = &[
     ("network.set", "dns"),
     // Force is for over only, which the schema cannot say of one field.
     ("databases.restore", "force"),
+    // A patrol read's schedule does not go with its start or stop.
+    ("storage.raid-patrol", "mode"),
+    ("storage.raid-patrol", "every"),
+    ("storage.raid-patrol", "next"),
     ("firewall.test", "from"),
     ("firewall.add", "protocol"),
     ("firewall.add", "ports"),
@@ -1548,6 +1571,12 @@ const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
     ("metrics.around", r#"{"at":1,"range":"1h"}"#),
     ("storage.scrub", r#"{"mount":"/volumes/../etc"}"#),
     ("storage.log-set", "{}"),
+    // One of name, write, read and disk_cache at least; to or mode, and
+    // every and next with mode auto alone.
+    ("storage.raid-set", r#"{"controller":0,"volume":0}"#),
+    ("storage.raid-patrol", r#"{"controller":0}"#),
+    ("storage.raid-patrol", r#"{"controller":0,"mode":"auto","to":"start"}"#),
+    ("storage.raid-patrol", r#"{"controller":0,"every":60,"mode":"off"}"#),
     ("network.set", r#"{"card":"net0","mode":"fixed"}"#),
     ("network.set", r#"{"addresses":"10.0.2.15/24","card":"net0","mode":"dhcp"}"#),
     (

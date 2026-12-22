@@ -15,7 +15,7 @@
 //!
 //! `storage.raid` runs `storage raid --json` as the person too: the
 //! RAID controllers, their volumes, disks and battery, which the kernel
-//! shows to anyone.
+//! shows to anyone. What changes a controller is in `storage_raid`.
 //!
 //! The rest are an administrator's: `storage.health` is `diskhealth --json
 //! DISK`, which opens the disk, so it is root's, and its answer comes with
@@ -781,7 +781,11 @@ mod tests {
             assert_eq!(tests.ansible, "web-console/ansible", "{id}");
             assert!(!action.lines(), "{id}");
         }
-        let ours: Vec<_> = REGISTRY.iter().filter(|a| a.id().starts_with("storage.")).collect();
+        // The RAID controllers' changes and their reads are `storage_raid`'s.
+        let ours: Vec<_> = REGISTRY
+            .iter()
+            .filter(|a| a.id().starts_with("storage.") && !a.id().starts_with("storage.raid-"))
+            .collect();
         assert_eq!(ours.len(), ACTIONS.len());
     }
 
