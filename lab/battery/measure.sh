@@ -12,7 +12,7 @@
 # Runs as root. It counts by the energy left in the battery before and
 # after, never by the power the battery says it gives, which is a moment's
 # and rounded. The result is printed, and kept in the working folder as
-# RUN-SYSTEM.txt for compare.sh.
+# RUN-SYSTEM-START.txt for compare.sh, START being the day and the time.
 #
 # The run is refused, or given up, when what it counts would not be the
 # laptop's own draw: plugged in, a battery nearly full or nearly empty,
@@ -98,6 +98,7 @@ fi
 light=$(brightness)
 first=$(energy now)
 begun=$(date +%s)
+start=$(date +%Y%m%d-%H%M)
 end=$((begun + minutes * 60))
 naps=0
 while now=$(date +%s) && [ "$now" -lt "$end" ]; do
@@ -127,4 +128,4 @@ system=$(. /etc/os-release && echo "$PRETTY_NAME")
     echo "used_mwh = $used"
     echo "full_mwh = $full"
     echo "naps = $naps"
-} | tee "$run-$(echo "$system" | tr -c 'A-Za-z0-9.\n' -).txt"
+} | tee "$run-$(echo "$system" | tr -c 'A-Za-z0-9.\n' -)-$start.txt"

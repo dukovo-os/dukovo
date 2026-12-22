@@ -32,11 +32,12 @@
 //!
 //! What needs no kernel is plain functions with host tests: reading a
 //! profile and the kernel's lines, the plan of what to set, the report of
-//! what came of it, which profile fits, and what the battery makes of it. The boot test `tune` and the
-//! lab test `system/tune` run the rest; when a profile does not take
-//! effect, `log tune` has the service's lines.
+//! what came of it, which profile fits, and what the battery makes of it.
+//! The boot tests `tune` and `tune-battery` and the lab test `system/tune`
+//! run the rest; when a profile does not take effect, `log tune` and
+//! `log tune-battery` have the services' lines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -630,7 +631,11 @@ fn recommend() -> Result<i32, Fail> {
 /// the charge at which a low battery has [`SAVER`] in use, and has the
 /// `tune` service apply what that comes to.
 fn set(name: Option<&str>, saver: Option<u8>) -> Result<i32, Fail> {
-    let mut chosen = chosen()?;
+    let mut chosen = chosen().unwrap_or_else(|unread| {
+        // Choosing again is the way out of a file that somebody broke.
+        eprintln!("{}; it is written afresh", unread.message);
+        Chosen::default()
+    });
     let mut done = Vec::new();
     if let Some(name) = name {
         profile(name)?;
@@ -721,7 +726,7 @@ fn take(change: &Change) -> Taken {
 fn apply() -> Result<i32, Fail> {
     let _lock = one_at_a_time()?;
     let chosen = chosen()?;
-    let faulty = give(&now(&chosen))?;
+    let faulty = give(&now(&chosen), &mut problems_kept())?;
     tell_virtual_machine(chosen.profile.is_some());
     Ok(i32::from(faulty))
 }
@@ -735,13 +740,15 @@ fn follow() -> Result<i32, Fail> {
         return Ok(0);
     }
     let mut changes = DeviceChanges::supplies(|line| println!("{line}"));
+    // The charger that comes and goes meets the same lacks each time.
+    let mut said = problems_kept();
     loop {
         changes.note();
         {
             let _lock = one_at_a_time()?;
             let now = now(&chosen()?);
             if Now::kept(Path::new(power::STATE)).as_ref() != Some(&now) {
-                give(&now)?;
+                give(&now, &mut said)?;
             }
         }
         changes.wait(None, None);
@@ -754,7 +761,9 @@ fn follow() -> Result<i32, Fail> {
 /// leaves the settings right.
 fn one_at_a_time() -> Result<File, Fail> {
     let open = || {
-        if let Some(folder) = Path::new(LOCK).parent() {
+        // The folder of what is in use, in the lock's own, is there from
+        // here on even if no profile can be given: sessiond(8) watches it.
+        if let Some(folder) = Path::new(power::STATE).parent() {
             fs::create_dir_all(folder)?;
         }
         // Root's alone: whoever can open a file can hold its lock.
@@ -766,9 +775,17 @@ fn one_at_a_time() -> Result<File, Fail> {
     open().map_err(|err: std::io::Error| fail(format!("cannot lock {LOCK}: {err}")))
 }
 
+/// The lines the last `tune apply` or `tune follow` kept of what it could
+/// not do.
+fn problems_kept() -> BTreeSet<String> {
+    let kept = fs::read_to_string(PROBLEMS).unwrap_or_default();
+    kept.lines().map(str::to_string).collect()
+}
+
 /// Gives the kernel what `now` says, keeps that, and says in the log what it
-/// did and could not do. Whether the profile has a fault of its own.
-fn give(now: &Now) -> Result<bool, Fail> {
+/// did and could not do, but for the lines in `said`, where it adds the
+/// others. Whether the profile has a fault of its own.
+fn give(now: &Now, said: &mut BTreeSet<String>) -> Result<bool, Fail> {
     let profile = profile(&now.in_use)?;
     let (changes, unknown) = plan(&held_settings()?, &profile, now.on_battery);
     let results: Vec<(Change, Taken)> = changes
@@ -780,10 +797,10 @@ fn give(now: &Now) -> Result<bool, Fail> {
         .collect();
     println!("{}", summary(&now.words(), &results));
     let (lines, faulty) = problems(&results, &unknown);
-    // The charger that comes and goes meets the same lacks each time.
-    let said = fs::read_to_string(PROBLEMS).unwrap_or_default();
-    for line in lines.iter().filter(|line| !said.lines().any(|before| before == line.as_str())) {
-        eprintln!("{line}");
+    for line in &lines {
+        if said.insert(line.clone()) {
+            eprintln!("{line}");
+        }
     }
     keep_problems(&lines);
     if let Err(err) = now.keep(Path::new(power::STATE)) {

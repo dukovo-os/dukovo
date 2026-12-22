@@ -33,6 +33,10 @@ const SOON_US: u64 = 15_000;
 const LATER_MS: u64 = 2_000;
 const LATER_US: u64 = 100_000;
 
+/// The models, by how their names start, that stop answering when they rest
+/// by themselves, as users of Linux found.
+const NEVER: [&str; 1] = ["THNSF5256GPUK TOSHIBA"];
+
 /// The models, by how their names start, that do not come back from their
 /// deepest state on every machine, as users of Linux found.
 const NOT_THE_DEEPEST: [&str; 4] =
@@ -74,10 +78,15 @@ impl State {
 }
 
 /// The table for the controller named `model` with the power states
-/// `states`, at most [`STATES`]: `None` when it has none to go to.
+/// `states`, at most [`STATES`]: `None` when it has none to go to, or is
+/// not to go to any.
 pub fn table(model: &[u8], states: &[State]) -> Option<[u64; STATES]> {
     let model = trimmed(model);
-    let not_the_deepest = NOT_THE_DEEPEST.iter().any(|start| model.starts_with(start));
+    let named = |list: &[&str]| list.iter().any(|start| model.starts_with(start));
+    if named(&NEVER) {
+        return None;
+    }
+    let not_the_deepest = named(&NOT_THE_DEEPEST);
     let deepest = states.len().checked_sub(1 + usize::from(not_the_deepest))?;
     let mut table = [0u64; STATES];
     // From the deepest up, each state goes to the nearest one below it that
@@ -135,6 +144,7 @@ mod tests {
         assert_eq!(table(b"Simulated SSD", &DRIVE[..3]), None);
         assert_eq!(table(b"Simulated SSD", &[]), None);
         assert_eq!(table(b"KINGSTON SA2000", &DRIVE[..1]), None);
+        assert_eq!(table(b"THNSF5256GPUK TOSHIBA   ", &DRIVE), None);
     }
 
     #[test]

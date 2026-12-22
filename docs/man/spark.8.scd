@@ -942,8 +942,9 @@ The kernel gives Spark the kernel settings capability, with the rights to
 read the settings and to change them (*radix-kernel-settings*(2), ADR
 0476). A service whose file says *admin.tune = true* gets a copy in
 _SLOT_SETTINGS_ (*radix-startup*(2)), with the copy and transfer rights.
-Only the *tune* service's file asks, to give the kernel the performance
-profile an administrator chose (*tune*(8)); every setting's value is
+Only the files of the services *tune* and *tune-battery* ask, to give the
+kernel the performance profile an administrator chose, or the one for a low
+battery (*tune*(8)); every setting's value is
 readable by everyone in _/kernel/settings_ (*radix-sysfs*(5)). A service
 that does not ask cannot change them.
 

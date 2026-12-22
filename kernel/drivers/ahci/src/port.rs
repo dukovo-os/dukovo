@@ -1105,8 +1105,15 @@ impl Port {
         if relink && self.link_rests {
             self.start_resting();
             // The reset may have the disk forget that it was told to.
-            if self.disk_rests_link() {
-                self.send_waited(Taskfile::link_rest(true), &[], delay);
+            if self.disk_rests_link() && !self.send_waited(Taskfile::link_rest(true), &[], delay) {
+                // The link rests all the same, by the controller alone. A
+                // refusal stops the port as any error does.
+                if !self.stop_engine(delay) {
+                    return false;
+                }
+                self.regs.write32(reg::SERR, u32::MAX);
+                self.regs.write32(reg::IS, u32::MAX);
+                return self.start_engine();
             }
         }
         true

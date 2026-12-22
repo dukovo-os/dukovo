@@ -37,8 +37,9 @@ plugged in: it runs as it starts. A machine nobody chose a profile for runs
 it.
 
 The choice is kept in _/system/settings/tune.toml_ and given to the kernel
-by the *tune* service (*service*(8)), the only service that may set the
-kernel's settings (*admin.tune* in *service.toml*(5)). It runs at each
+by the *tune* service (*service*(8)). It and *tune-battery* (*ON THE
+BATTERY*) are the only services that may set the kernel's settings
+(*admin.tune* in *service.toml*(5)). It runs at each
 boot, because the kernel keeps nothing when the machine stops, and again
 whenever a profile is chosen. A setting this machine cannot have, such as
 an energy preference on CPUs whose speed the firmware keeps, is said in one
@@ -77,12 +78,14 @@ Everyone may run it and the commands that only read.
 	The profile chosen, and whether an administrator chose it or it is
 	the default, with what it is for; on the battery, whether its
 	settings for that are in use, or *power-saver* for a low battery;
-	then each of the kernel's settings and its value. A *\** before a setting marks one the
-	profile set. A setting the profile asks for that is not in effect,
+	then each of the kernel's settings and its value. A *\** before a
+	setting marks one the profile set. A setting the profile asks for that is not in effect,
 	because this machine cannot have it, says so.
 
 *list*
 	Each profile with what it is for, the one in use marked *(in use)*.
+	While a low battery has *power-saver* in use, the one that was
+	chosen is marked *(chosen)*.
 
 *show* _name_
 	What the profile _name_ is for, each setting it sets with its value
@@ -213,8 +216,10 @@ gives as the reason. The profiles Dukovo has:
 
 *nvme.idle_power*
 	Whether an NVMe drive goes to its resting states while it is idle:
-	*performance* (the start value) or *save*. The first read after a
-	pause then waits up to a tenth of a second.
+	*save*, or *performance* (the start value), which leaves the drive
+	as its maker set it. With *save* the first read after a pause waits
+	up to a tenth of a second. Drives known not to bear it are left
+	alone.
 
 *usb.unused*
 	Whether a USB device that no driver runs, such as a fingerprint

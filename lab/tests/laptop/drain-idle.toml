@@ -25,9 +25,10 @@ or_skip = "needs a laptop that runs on its battery, from 30% to 95% full: pull i
 run = "tune"
 expect = "In use: its settings for a machine that runs on its battery."
 
-# The screen stays on, as the script gives up when it does not.
+# The screen stays on, as the script gives up when it does not, and the
+# laptop awake: 0 is never.
 [[step]]
-run = '''sh -c 'echo "sign-in-screen-off = 86400" >> /system/settings/session.toml && service sessiond restart -q && echo "stays" "on"' '''
+run = '''sh -c 'printf "sign-in-screen-off = 0\nsleep-on-battery = 0\n" >> /system/settings/session.toml && service sessiond restart -q && echo "stays" "on"' '''
 root = true
 expect = "stays on"
 [[step]]

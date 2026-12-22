@@ -251,6 +251,8 @@ pub struct Nvme {
     shadow: Option<&'static Shadow>,
     /// Whether it was told to rest while it is idle.
     idle_rest: bool,
+    /// Whether it did before it was first told to, and its table for that.
+    made_rest: Option<(bool, [u8; power::TABLE_SIZE])>,
 }
 
 impl fmt::Debug for Nvme {
@@ -310,6 +312,7 @@ impl Nvme {
             granted: 0,
             shadow: None,
             idle_rest: false,
+            made_rest: None,
         };
         nvme.enable(delay)?;
         let buffer = nvme.admin.phys() + BUFFER as u64;
@@ -412,23 +415,47 @@ impl Nvme {
         Ok(())
     }
 
-    /// Has the controller rest by itself while it is idle, or no longer
-    /// ([`power`]). Returns whether it rests: false too for one that cannot,
-    /// or has no power state worth it. An admin command, polled.
+    /// Has the controller rest by itself while it is idle ([`power`]), or,
+    /// without `on`, do as its maker had it do. Returns whether it rests. One
+    /// that cannot, or has no power state worth it, is left as it is. Admin
+    /// commands, polled.
     pub fn set_idle_rest(&mut self, on: bool, delay: &mut dyn FnMut(u32)) -> Result<bool, Error> {
         if !self.identity.idle_rest {
             return Ok(false);
         }
-        let table = if on { self.rest_table(delay)? } else { None };
-        let mut bytes = [0u8; power::TABLE_SIZE];
-        for (entry, target) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(table.iter().flatten()) {
-            *entry = target.to_le_bytes();
-        }
+        let (rests, bytes) = if on {
+            let Some(table) = self.rest_table(delay)? else { return Ok(false) };
+            if self.made_rest.is_none() {
+                self.made_rest = Some(self.how_it_rests(delay)?);
+            }
+            let mut bytes = [0u8; power::TABLE_SIZE];
+            for (entry, target) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(table) {
+                *entry = target.to_le_bytes();
+            }
+            (true, bytes)
+        } else {
+            let Some(made) = self.made_rest else { return Ok(false) };
+            made
+        };
         self.admin.write(BUFFER, &bytes);
         let buffer = self.admin.phys() + BUFFER as u64;
-        self.command(Command::idle_rest(table.is_some(), buffer), delay)?;
-        self.idle_rest = table.is_some();
-        Ok(self.idle_rest)
+        self.command(Command::idle_rest(rests, buffer), delay)?;
+        self.idle_rest = on;
+        Ok(rests)
+    }
+
+    /// Whether the controller rests by itself now, and the table it goes by.
+    fn how_it_rests(
+        &mut self,
+        delay: &mut dyn FnMut(u32),
+    ) -> Result<(bool, [u8; power::TABLE_SIZE]), Error> {
+        let mut table = [0u8; power::TABLE_SIZE];
+        self.admin.write(BUFFER, &table);
+        let buffer = self.admin.phys() + BUFFER as u64;
+        let answer = self.command(Command::how_idle_rests(buffer), delay)?;
+        device_barrier();
+        self.admin.read(BUFFER, &mut table);
+        Ok((answer & command::IDLE_REST_ON != 0, table))
     }
 
     /// The table of the power states the controller is to rest in, from what

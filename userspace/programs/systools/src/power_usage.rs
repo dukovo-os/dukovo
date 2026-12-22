@@ -23,11 +23,14 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use radix_abi::process::{self, ClockKind};
+use radix_abi::startup::SLOT_PROCESS;
 use serde::Serialize;
 use supplies::{Charge, words};
 
 use crate::proc;
-use crate::util::{self, Fail};
+use crate::sys::{SYS, status_name};
+use crate::util::{self, Fail, fail};
 
 /// How long it counts unless told otherwise, in seconds.
 pub const SECONDS: u64 = 10;
@@ -45,6 +48,11 @@ const WAKE_NS: u64 = 100_000;
 /// for the moment, and the energy moves in steps of a few seconds' worth.
 const BY_ENERGY: f64 = 300.0;
 
+/// How often the energy counters are read during a long count: one of a
+/// server's starts again after a few minutes, and two readings cannot tell
+/// how often it did.
+const ENERGY_EVERY: Duration = Duration::from_secs(60);
+
 /// The processors' folders.
 const PROCESSORS: &str = "/kernel/devices/system/cpu";
 
@@ -53,14 +61,20 @@ const POWERCAP: &str = "/kernel/class/powercap";
 
 /// What the counters said at one moment.
 struct Counted {
+    /// The time by the clock that stands while the machine sleeps, as its
+    /// programs do.
     at: Instant,
+    /// The time since the machine started, with what it slept, during which
+    /// it draws power too.
+    since_start: Duration,
     charge: Option<Charge>,
     /// Each process by its number.
     processes: BTreeMap<u64, Work>,
     idle: Idle,
-    /// Each package's counter with where it starts again, in microjoules.
-    energy: Vec<(u64, u64)>,
 }
+
+/// Each package's energy counter with where it starts again, in microjoules.
+type Energy = Vec<(u64, u64)>;
 
 /// What a process has done.
 #[derive(Clone, Debug, Default)]
@@ -122,9 +136,21 @@ pub struct Usage {
 /// If the processes cannot be listed.
 pub fn measure(seconds: u64) -> Result<Usage, Fail> {
     let before = count()?;
-    thread::sleep(Duration::from_secs(seconds));
+    let end = Instant::now() + Duration::from_secs(seconds);
+    let mut last = energy(Path::new(POWERCAP));
+    let mut energy_uj = Some(0);
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        thread::sleep(left.min(ENERGY_EVERY));
+        let next = energy(Path::new(POWERCAP));
+        energy_uj = energy_uj.zip(energy_used(&last, &next)).map(|(all, more)| all + more);
+        last = next;
+    }
     let after = count()?;
-    Ok(compare(&before, &after))
+    Ok(compare(&before, &after, energy_uj))
 }
 
 /// Reads every counter once, but for this process's own.
@@ -143,12 +169,14 @@ fn count() -> Result<Counted, Fail> {
             (process.number, work)
         })
         .collect();
+    let since_start = process::clock(&SYS, SLOT_PROCESS, ClockKind::Boottime)
+        .map_err(|status| fail(format!("cannot read the clock: {}", status_name(status.0))))?;
     Ok(Counted {
         at: Instant::now(),
+        since_start: Duration::from_nanos(since_start.ns),
         charge: supplies::charge(Path::new(supplies::POWER_SUPPLY)),
         processes,
         idle: idle(Path::new(PROCESSORS)),
-        energy: energy(Path::new(POWERCAP)),
     })
 }
 
@@ -189,7 +217,7 @@ fn idle(folder: &Path) -> Idle {
 
 /// What the packages in `folder` have used; nothing where they count
 /// nothing, or for a user who may not read it.
-fn energy(folder: &Path) -> Vec<(u64, u64)> {
+fn energy(folder: &Path) -> Energy {
     numbered(folder, "intel-rapl:")
         .iter()
         .filter(|zone| {
@@ -201,38 +229,43 @@ fn energy(folder: &Path) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// What was used from `before` to `after`.
-fn compare(before: &Counted, after: &Counted) -> Usage {
-    let time = after.at.duration_since(before.at);
-    let seconds = time.as_secs_f64().max(0.001);
+/// What the packages used from the reading `first` to `last`, in
+/// microjoules; none where nothing counts it.
+fn energy_used(first: &Energy, last: &Energy) -> Option<u64> {
+    let used = |(&(first, _), &(last, range)): (&(u64, u64), &(u64, u64))| {
+        if last >= first { last - first } else { last + range.saturating_sub(first) }
+    };
+    (!last.is_empty() && first.len() == last.len()).then(|| first.iter().zip(last).map(used).sum())
+}
+
+/// What was used from `before` to `after`, in which the processors used
+/// `energy_uj` microjoules, if they count them.
+fn compare(before: &Counted, after: &Counted, energy_uj: Option<u64>) -> Usage {
+    let seconds = after.at.duration_since(before.at).as_secs_f64().max(0.001);
     let a_second = |count: u64| count as f64 / seconds;
+    // Energy goes on being used while the machine sleeps.
+    let with_sleep =
+        after.since_start.saturating_sub(before.since_start).as_secs_f64().max(seconds);
     let charge = after.charge.filter(|charge| !charge.on_mains);
     // Both ends on the battery.
     let battery_uw = before.charge.filter(|charge| !charge.on_mains).and_then(|first| {
         let last = charge?;
-        let by_energy = (seconds >= BY_ENERGY)
+        let by_energy = (with_sleep >= BY_ENERGY)
             .then(|| Some(first.energy_uwh?.saturating_sub(last.energy_uwh?)))
             .flatten()
-            .map(|used| (a_second(used) * 3600.0) as u64);
+            .map(|used| (used as f64 * 3600.0 / with_sleep) as u64);
         let by_power = || Some(first.power_uw?.midpoint(last.power_uw?));
         by_energy.filter(|&power| power > 0).or_else(by_power).filter(|&power| power > 0)
     });
     let battery_seconds = battery_uw
         .and_then(|power| charge?.energy_uwh.map(|energy| energy.saturating_mul(3600) / power));
-    let processor_uj = (!after.energy.is_empty() && before.energy.len() == after.energy.len())
-        .then(|| {
-            let used = |(&(first, _), &(last, range)): (&(u64, u64), &(u64, u64))| {
-                if last >= first { last - first } else { last + range.saturating_sub(first) }
-            };
-            before.energy.iter().zip(&after.energy).map(used).sum::<u64>()
-        });
     let rested = (after.idle.processors > 0).then(|| {
         let us = after.idle.rested_us.saturating_sub(before.idle.rested_us) as f64;
         (us / 10_000.0 / seconds / after.idle.processors as f64).min(100.0)
     });
     let wakes = (after.idle.processors > 0)
         .then(|| a_second(after.idle.rests.saturating_sub(before.idle.rests)));
-    let processor_watts = processor_uj.map(|used| a_second(used) / 1e6);
+    let processor_watts = energy_uj.map(|used| used as f64 / 1e6 / with_sleep);
     Usage {
         seconds,
         on_battery: charge.is_some(),
@@ -354,6 +387,7 @@ mod tests {
         let start = Instant::now();
         let before = Counted {
             at: start,
+            since_start: Duration::from_secs(100),
             charge: discharging(Some(6_000_000)),
             processes: [
                 (3, work("windowd", 1000, 500)),
@@ -362,10 +396,10 @@ mod tests {
             ]
             .into(),
             idle: Idle { rests: 1000, rested_us: 5_000_000, processors: 4 },
-            energy: vec![(262_143_000_000, 262_143_999_938)],
         };
         let after = Counted {
             at: start + Duration::from_secs(10),
+            since_start: Duration::from_secs(110),
             charge: discharging(Some(8_000_000)),
             processes: [
                 (3, work("windowd", 1150, 1100)),
@@ -376,7 +410,6 @@ mod tests {
             ]
             .into(),
             idle: Idle { rests: 2420, rested_us: 43_800_000, processors: 4 },
-            energy: vec![(19_000_062, 262_143_999_938)],
         };
         (before, after)
     }
@@ -384,11 +417,11 @@ mod tests {
     #[test]
     fn two_readings_say_what_was_used() {
         let (before, after) = readings();
-        let usage = compare(&before, &after);
+        let usage = compare(&before, &after, Some(20_000_000));
         assert_eq!(usage.battery_watts, Some(7.0));
         // 30 Wh at 7 W.
         assert_eq!(usage.battery_seconds, Some(15_428));
-        // The counter started again on the way: 20 J in 10 s.
+        // 20 J in 10 s.
         assert!((usage.processor_watts.unwrap() - 2.0).abs() < 0.001);
         assert!((usage.rested_percent.unwrap() - 97.0).abs() < 0.001);
         assert!((usage.wakes_per_second.unwrap() - 142.0).abs() < 0.001);
@@ -409,19 +442,34 @@ mod tests {
     fn a_long_count_goes_by_the_energy_left() {
         let (before, mut after) = readings();
         after.at = before.at + Duration::from_mins(30);
+        after.since_start = before.since_start + Duration::from_mins(30);
         // 2.5 Wh in half an hour, whatever power it says at the ends.
         after.charge = after.charge.map(|c| Charge { energy_uwh: Some(27_500_000), ..c });
-        assert_eq!(compare(&before, &after).battery_watts, Some(5.0));
+        assert_eq!(compare(&before, &after, None).battery_watts, Some(5.0));
+        // It slept on the way, and used that much in five hours.
+        after.since_start = before.since_start + Duration::from_hours(5);
+        let usage = compare(&before, &after, Some(1_800_000_000));
+        assert_eq!((usage.battery_watts, usage.processor_watts), (Some(0.5), Some(0.1)));
         // A battery whose energy did not move says its power.
         after.charge = after.charge.map(|c| Charge { energy_uwh: Some(30_000_000), ..c });
-        assert_eq!(compare(&before, &after).battery_watts, Some(7.0));
+        assert_eq!(compare(&before, &after, None).battery_watts, Some(7.0));
+    }
+
+    #[test]
+    fn a_counter_that_started_again_is_counted_on() {
+        let first = vec![(262_143_000_000, 262_143_999_938), (5, 100)];
+        let last = vec![(19_000_062, 262_143_999_938), (8, 100)];
+        assert_eq!(energy_used(&first, &last), Some(20_000_003));
+        // Nothing counts it, or one of two answered once only.
+        assert_eq!(energy_used(&vec![], &vec![]), None);
+        assert_eq!(energy_used(&first, &vec![(8, 100)]), None);
     }
 
     #[test]
     fn what_it_found_reads_as_lines() {
         let (before, after) = readings();
         assert_eq!(
-            shown(&compare(&before, &after), false),
+            shown(&compare(&before, &after, Some(20_000_000)), false),
             [
                 "The machine drew 7.0 W from its battery: it lasts about 4 h 17 min at that.",
                 "Its processors used 2.0 W.",
@@ -438,8 +486,7 @@ mod tests {
     fn a_plugged_in_machine_does_not_say_what_it_draws() {
         let (mut before, mut after) = readings();
         after.charge = after.charge.map(|charge| Charge { on_mains: true, ..charge });
-        after.energy.clear();
-        let usage = compare(&before, &after);
+        let usage = compare(&before, &after, None);
         assert_eq!(
             (usage.on_battery, usage.battery_watts, usage.processor_watts),
             (false, None, None)
@@ -451,7 +498,7 @@ mod tests {
         // Unplugged on the way, it drew nothing at first.
         after.charge = discharging(Some(8_000_000));
         before.charge = None;
-        let usage = compare(&before, &after);
+        let usage = compare(&before, &after, None);
         assert_eq!((usage.on_battery, usage.battery_watts), (true, None));
     }
 

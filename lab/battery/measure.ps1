@@ -10,7 +10,8 @@
 #   powershell -ExecutionPolicy Bypass -File measure.ps1 asleep MINUTES
 #
 # It needs an administrator's window, and the PowerShell 5.1 every Windows
-# has. The result is kept in the working folder as RUN-Windows.txt.
+# has. The result is kept in the working folder as RUN-Windows-START.txt,
+# START being the day and the time.
 
 param(
     [Parameter(Mandatory)] [ValidateSet('idle', 'asleep')] [string] $Run,
@@ -85,6 +86,7 @@ $script:Modern = Test-ModernStandby
 $light = Get-Brightness
 $first = $battery.RemainingCapacity
 $begun = [datetime]::UtcNow
+$start = Get-Date -Format 'yyyyMMdd-HHmm'
 $end = $begun.AddMinutes($Minutes)
 $naps = 0
 if ($Run -eq 'idle') {
@@ -117,5 +119,5 @@ $lines = @(
     "full_mwh = $full"
     "naps = $naps"
 )
-Set-Content -Path "$Run-Windows.txt" -Value $lines -Encoding ascii
+Set-Content -Path "$Run-Windows-$start.txt" -Value $lines -Encoding ascii
 $lines

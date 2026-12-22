@@ -41,7 +41,10 @@ awk '
         systems[count] = is["system"]
         draws[count] = watts
         lines[count] = sprintf("%-7s %-32s %6.2f W  %6.1f h", is["run"], is["system"], watts, hours)
-        if (is["system"] ~ /^Dukovo/) ours[is["run"]] = watts
+        if (is["system"] ~ /^Dukovo/) {
+            if (is["run"] in ours) fault(name ": there is a result of " is["run"] " on another Dukovo already")
+            ours[is["run"]] = watts
+        }
         delete is
     }
 

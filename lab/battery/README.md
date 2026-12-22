@@ -27,9 +27,8 @@ for a browser on Dukovo, and a video, for its media player. The list of
 1. Install the system as it comes, bring it up to date, and leave its
    settings and its power profile as they are, but for these:
    - The screen stays on while the laptop runs on its battery. On Dukovo,
-     *screen-off-on-battery* and *sign-in-screen-off* are 86400 in
-     `/system/settings/session.toml`, and `session settings
-     --sleep-on-battery off` is given; on Ubuntu, Settings has *Screen
+     *sleep-on-battery*, *screen-off-on-battery* and *sign-in-screen-off*
+     are 0, which is never, in `/system/settings/session.toml`; on Ubuntu, Settings has *Screen
      Blank* and *Automatic Suspend* under Power, and *Dim Screen* and
      *Automatic Screen Brightness* are off; on Windows, the script keeps
      the screen on by itself.
@@ -56,20 +55,22 @@ for a browser on Dukovo, and a video, for its media player. The list of
 A run is refused, or given up on the way, when the laptop is plugged in,
 when the screen's brightness changes, and when the battery is nearly full
 or nearly empty. It counts by the energy left in the battery before and
-after. Run each at least three times, on different days, and keep the
-middle one.
+after. Run each at least three times, on different days, and compare the
+one in the middle of them. Each result is a file that names the run, the
+system, and when it started.
 
 ## The comparison
 
-Bring the results together and give them to `compare.sh`:
+Bring together the one result of each run on each system, and give them to
+`compare.sh`:
 
 ```
-$ ./compare.sh idle-*.txt asleep-*.txt
+$ ./compare.sh idle-Dukovo-1.3.0-20270112-1904.txt idle-Ubuntu-26.04.1-LTS-20270114-1911.txt
 ```
 
 It prints what each run drew and how long a full battery lasts at that,
 and ends with status 1 if Dukovo drew more than Linux in one of them.
-Results of two laptops are not compared.
+Results of two laptops, or two of one run on Dukovo, are refused.
 
 While the laptop runs Dukovo, `power usage` says which programs use the
 power ([power(8)](../../docs/man/power.8.scd)). The lab tests

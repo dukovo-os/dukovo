@@ -372,6 +372,16 @@ impl State {
                 self.rest_table = (cdw11 == 1).then(|| targets.collect());
                 0
             }
+            admin::GET_FEATURES if cdw10 == 0x0c && self.rests => {
+                let mut table = [0u8; power::TABLE_SIZE];
+                let targets = self.rest_table.iter().flatten();
+                for (entry, target) in table.as_chunks_mut::<8>().0.iter_mut().zip(targets) {
+                    *entry = target.to_le_bytes();
+                }
+                fake_memory_write(prp1, &table);
+                result = u32::from(self.rest_table.is_some());
+                0
+            }
             admin::CREATE_CQ => {
                 let id = cdw10 as u16;
                 let entries = (cdw10 >> 16) as u16 + 1;
@@ -1030,6 +1040,16 @@ fn an_idle_controller_rests_when_told_to_also_after_a_reset() {
     assert_eq!(sim.state().rest_table, None);
     nvme.restart(&mut |_| {}).unwrap();
     assert_eq!(sim.state().rest_table, None);
+    // One that rested of its own is put back to that.
+    let (sim, mut nvme) = setup_with(|state| state.rests = true);
+    let made = std::vec![1 << 3 | 700 << 8; power::STATES];
+    sim.state().rest_table = Some(made.clone());
+    assert_eq!(nvme.set_idle_rest(false, &mut |_| {}), Ok(false));
+    assert_eq!(nvme.set_idle_rest(true, &mut |_| {}), Ok(true));
+    assert_eq!(nvme.set_idle_rest(true, &mut |_| {}), Ok(true));
+    assert_ne!(sim.state().rest_table.as_ref(), Some(&made));
+    assert_eq!(nvme.set_idle_rest(false, &mut |_| {}), Ok(true));
+    assert_eq!(sim.state().rest_table.as_ref(), Some(&made));
     // One that cannot is not asked to.
     let (_, mut awake) = setup();
     assert_eq!(awake.set_idle_rest(true, &mut |_| {}), Ok(false));

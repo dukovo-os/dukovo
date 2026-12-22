@@ -77,6 +77,11 @@ fn what_cannot_be_compared_is_refused() {
     assert_eq!(status, Some(2), "{text}");
     assert!(text.contains("there is a result of idle on Dukovo 1.3.0 already"), "{text}");
 
+    let newer = result("idle", "Dukovo 1.3.1", "Dell Inc. Test", 5000);
+    let (text, status) = compare("two-of-ours", &[ours.clone(), newer]);
+    assert_eq!(status, Some(2), "{text}");
+    assert!(text.contains("there is a result of idle on another Dukovo already"), "{text}");
+
     let (text, status) = compare("torn", &[ours, "run = idle\n".into()]);
     assert_eq!(status, Some(2), "{text}");
     assert!(text.contains("it says no "), "{text}");

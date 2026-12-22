@@ -1452,11 +1452,13 @@ struct TestHost {
     sim: Arc<Sim>,
     now: u64,
     others: Vec<Event>,
+    /// The most that a wait takes before an interrupt ends it.
+    longest_wait: u64,
 }
 
 impl Host for TestHost {
     fn wait(&mut self, us: u32) {
-        self.now += u64::from(us);
+        self.now += u64::from(us).min(self.longest_wait);
         let mut s = self.sim.state();
         s.now = self.now;
         if let Some((at, port)) = s.pull_at
@@ -1485,7 +1487,7 @@ fn alloc(below: &mut Vec<bool>) -> impl FnMut(usize, bool) -> Option<Dma> + '_ {
 }
 
 fn host(sim: &Arc<Sim>) -> TestHost {
-    TestHost { sim: sim.clone(), now: 0, others: Vec::new() }
+    TestHost { sim: sim.clone(), now: 0, others: Vec::new(), longest_wait: u64::MAX }
 }
 
 /// Starts a driver on `sim`.
@@ -1775,7 +1777,11 @@ fn a_device_is_suspended_and_resumed_on_its_port() {
         xhci.suspend_port(port);
         assert_eq!(xhci.port_status(port).link_state(), portsc::LINK_SUSPENDED);
         assert!(xhci.port_status(port).enabled());
+        // The resume is signalled in full while other devices interrupt.
+        host.longest_wait = 300;
+        let begun = host.now;
         assert!(xhci.resume_port(port, &mut host));
+        assert!(host.now - begun >= if speed == 3 { 20_000 } else { 0 });
 
         let written: Vec<u8> = sim
             .state()

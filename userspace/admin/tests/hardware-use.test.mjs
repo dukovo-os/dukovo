@@ -118,6 +118,20 @@ test('the card says the profile, and counts what uses power when it is asked', a
   assert.equal(card.querySelector('caption').textContent, 'Programs that use the most power');
 });
 
+test('the card stays as it is while the machine says the same, and is drawn again when it says another thing', async (context) => {
+  const world = await openHardware(context, { world: { reads: { [USAGE]: powerUsage() } } });
+  const card = world.card('use');
+  await world.press(card, 'Show what uses power');
+  const change = buttonOf(card, 'Change…');
+  await world.tick(60_000);
+  assert.equal(world.calls.filter((path) => path === PROFILE).length, 2);
+  assert.ok(buttonOf(card, 'Change…') === change, 'a button that has the focus keeps it');
+  world.answers[PROFILE] = tuned({ on_battery: true });
+  await world.tick(60_000);
+  assert.match(text(card), /This machine runs on its battery\./);
+  assert.match(text(card), /The machine draws 6\.4 W from its battery/);
+});
+
 test('a reader sees the profile and no button', async (context) => {
   const world = await openHardware(context, { session: { admin: false }, unlocked: false });
   assert.match(text(world.card('use')), /balanced: The default.*An administrator can choose the profile/);

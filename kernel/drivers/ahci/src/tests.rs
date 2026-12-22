@@ -55,6 +55,8 @@ struct Disk {
     power_mode: Option<u8>,
     /// Whether it puts its link to rest itself.
     rests_link: bool,
+    /// Whether it aborts the command that asks it to.
+    refuses_rest: bool,
 }
 
 /// What sector `sector` holds before it is written.
@@ -85,6 +87,7 @@ impl Disk {
             drive: None,
             power_mode: Some(0xff),
             rests_link: false,
+            refuses_rest: false,
         }
     }
 }
@@ -330,6 +333,10 @@ impl PortRegs {
                 assert!(buffers.is_empty(), "it moves no data");
                 assert_eq!(count, 3, "only the link's rest is ever set");
                 assert_ne!(self.sctl >> 8 & 3, 3, "the controller refuses the link's rest");
+                if disk.refuses_rest {
+                    self.fail(slot);
+                    return;
+                }
                 disk.rests_link = match features {
                     0x10 => true,
                     0x90 => false,
@@ -1047,6 +1054,21 @@ fn a_link_rests_and_its_changes_are_no_errors_until_it_is_woken() {
     sim.with(|s| s.ports[0].is |= PHY_CHANGED);
     assert_eq!(port.complete(), None);
     assert!(port.stopped());
+}
+
+#[test]
+fn a_disk_that_refuses_to_rest_its_link_goes_on_after_a_reset() {
+    let sim = resting("Simulated SSD");
+    let (_, mut port) = one_port(&sim);
+    let (_memory, list) = buffers(1);
+    sim.disk(0, |disk| disk.refuses_rest = true);
+    assert!(port.let_link_rest());
+
+    port.reset(&mut no_delay);
+    assert!(port.link_rests());
+    port.submit(Op::Read, 0, &list).unwrap();
+    assert_eq!(wait_all(&mut port), [(0, Outcome::Done)]);
+    assert!(!sim.disk(0, |disk| disk.rests_link));
 }
 
 #[test]

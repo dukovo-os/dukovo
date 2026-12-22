@@ -520,7 +520,8 @@ pub fn idle_rest() -> bool {
 }
 
 /// Has the controllers rest by themselves while they are idle
-/// ([`radix_nvme::power`]), or stay awake. From a thread that may sleep.
+/// ([`radix_nvme::power`]), or do as their makers had them do. From a thread
+/// that may sleep.
 pub fn set_idle_rest(rest: bool) {
     let mut now = IDLE_REST.lock();
     if *now == rest {

@@ -879,8 +879,7 @@ fn powercap_zone(dir: &FixedDir, name: &str, zone: energy::Zone, access: Access)
         writeln!(text, "{}", count.microjoules)
     };
     files.add("energy_uj", Generated::with_access(next_id(), mem::boxed(used)?, access)?)?;
-    let range =
-        move |text: &mut Text| writeln!(text, "{}", energy::read(zone).ok_or(fmt::Error)?.range);
+    let range = move |text: &mut Text| writeln!(text, "{}", energy::range(zone).ok_or(fmt::Error)?);
     files.add("max_energy_range_uj", value(range)?)
 }
 

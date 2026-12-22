@@ -841,8 +841,8 @@ _/kernel/class/powercap/intel-rapl:_*n*_/name_, _energy_uj_, _max_energy_range_u
 	_max\_energy\_range\_uj_; two readings and the time between them give
 	watts. Only root reads it (mode 0400): how fast it moves tells of
 	what other programs compute. Nothing sets a limit here. A machine
-	whose processors count nothing, as most virtual ones, has the class
-	with nothing in it.
+	whose processors count nothing, as most virtual ones, does not have
+	the class.
 
 _/kernel/class/thermal/thermal_zone_*n*_/type_, _temp_
 	For each thermal zone of the firmware's (*dukovo-boot*(7)'s *ACPI*),

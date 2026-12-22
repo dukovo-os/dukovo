@@ -27,6 +27,7 @@ const tableOf = ({ columns, rows }) => h('div', { class: 'tbl-box' }, h('table',
 export function makeUse(ctx, card) {
   const { view } = ctx;
   let report = null;
+  let drawn = null;
   let latest = 0;
   // What was counted stays while the profile above it is read again.
   const found = h('div', { class: 'hw-body', 'aria-live': 'polite' });
@@ -85,6 +86,11 @@ export function makeUse(ctx, card) {
       if (mine !== latest || view.signal.aborted) return;
       view.problem(error, { slot: card.errors });
     }
+    // The page reads it again on a timer: the card stays as it is until
+    // something differs, with the focus on whatever button has it.
+    const words = JSON.stringify(report);
+    if (words === drawn) return;
+    drawn = words;
     draw();
   }
 

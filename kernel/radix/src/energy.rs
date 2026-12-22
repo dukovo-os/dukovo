@@ -83,6 +83,11 @@ pub fn read(zone: Zone) -> Option<Count> {
     counts.of(zone.domain)
 }
 
+/// Where the counter `zone` comes back to 0, in microjoules.
+pub fn range(zone: Zone) -> Option<u64> {
+    kept(zone.package)?.of(zone.domain).map(|count| count.range)
+}
+
 /// Writes `zone`'s name, as Linux names it: `package-0`, `core`.
 pub fn write_name(zone: Zone, out: &mut dyn Write) -> fmt::Result {
     out.write_str(zone.domain.name())?;

@@ -348,7 +348,7 @@ const POWER_US: u64 = 20_000;
 /// How long a USB 2 device's resume is signalled (USB 2.0 7.1.7.7: 20 ms
 /// at least; Linux signals 40), how long its port or a USB 3 device's may
 /// then take, and how often that is looked at.
-const RESUME_US: u32 = 40_000;
+const RESUME_US: u64 = 40_000;
 const RESUMED_US: u64 = 100_000;
 const RESUME_POLL_US: u32 = 1_000;
 /// How often registers are read while waiting for them, and how long the
@@ -1105,7 +1105,7 @@ impl Xhci {
             // The controller signals the resume for as long as software
             // has it, 20 ms at least (USB 2.0, 7.1.7.7).
             self.set_link(port, portsc::LINK_RESUME);
-            host.wait(RESUME_US);
+            sleep(host, RESUME_US);
         }
         self.set_link(port, portsc::LINK_UP);
         let deadline = host.now_us() + RESUMED_US;

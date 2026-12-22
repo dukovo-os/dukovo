@@ -43,7 +43,9 @@ profiles choose otherwise (ADR 1185).
   controller a table for its Autonomous Power State Transitions: after
   100 milliseconds of idleness it goes to a state it leaves within 15
   milliseconds, and after 2 seconds to one it leaves within 100. A
-  command that comes meanwhile waits that long, once.
+  command that comes meanwhile waits that long, once. *performance*
+  gives the drive back the table its maker gave it. Models known to stop
+  answering are left out, or kept from their deepest state.
 - **`usb.unused`** is *on* or *suspended*. A device that no driver runs,
   such as a fingerprint reader, is suspended as soon as it is set up. One
   that charges from the port, as a phone does, is not.

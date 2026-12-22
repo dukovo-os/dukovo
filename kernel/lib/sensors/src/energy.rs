@@ -86,6 +86,13 @@ const AMD_PACKAGE: u32 = 0xc001_029b;
 /// 2^-16 J, whatever 606h says: Haswell, Broadwell, Broadwell-D, Skylake,
 /// Knights Landing, Knights Mill, and Ice Lake with Ice Lake-D.
 const MEMORY_UNIT_16: [u32; 8] = [0x3f, 0x4f, 0x56, 0x55, 0x57, 0x85, 0x6a, 0x6c];
+/// The server processors whose platform counter is in whole joules:
+/// Sapphire Rapids and Emerald Rapids.
+const PLATFORM_JOULES: [u32; 2] = [0x8f, 0xcf];
+/// The Atoms of the Silvermont and Airmont cores, whose 606h says the unit
+/// in microjoules, as a power of two, and not the other processors' part of
+/// a joule.
+const MICROJOULES: [u32; 6] = [0x37, 0x4a, 0x4c, 0x4d, 0x5a, 0x5d];
 
 /// What a processor's counters say, each in microjoules.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,10 +107,22 @@ pub struct Count {
     pub range: u64,
 }
 
+/// The unit a counter counts in.
+#[derive(Clone, Copy, Debug)]
+enum Unit {
+    /// 2^-n joules.
+    Joules(u32),
+    /// 2^n microjoules.
+    Microjoules(u32),
+}
+
 impl Count {
-    /// The count `raw` of a 32-bit counter in units of 2^-`unit` joules.
-    fn of(raw: u64, unit: u32) -> Count {
-        let microjoules = |raw: u64| (raw * 1_000_000) >> unit;
+    /// The count `raw` of a 32-bit counter in units of `unit`.
+    fn of(raw: u64, unit: Unit) -> Count {
+        let microjoules = |raw: u64| match unit {
+            Unit::Joules(n) => (raw * 1_000_000) >> n,
+            Unit::Microjoules(n) => raw << n,
+        };
         Count { microjoules: microjoules(raw & 0xffff_ffff), range: microjoules(0xffff_ffff) }
     }
 }
@@ -121,7 +140,13 @@ impl Counts {
         let unit = match msrs.read(register)? {
             // A hypervisor's answer, where the processor always gives one.
             0 => return None,
-            value => ((value >> 8) & 0x1f) as u32,
+            value => {
+                let n = ((value >> 8) & 0x1f) as u32;
+                match kind {
+                    Kind::Intel { model } if MICROJOULES.contains(&model) => Unit::Microjoules(n),
+                    _ => Unit::Joules(n),
+                }
+            }
         };
         let mut counts = Counts::default();
         for domain in Domain::ALL {
@@ -131,7 +156,12 @@ impl Counts {
                 Kind::Intel { model }
                     if domain == Domain::Memory && MEMORY_UNIT_16.contains(&model) =>
                 {
-                    (domain.register(), 16)
+                    (domain.register(), Unit::Joules(16))
+                }
+                Kind::Intel { model }
+                    if domain == Domain::Platform && PLATFORM_JOULES.contains(&model) =>
+                {
+                    (domain.register(), Unit::Joules(0))
                 }
                 Kind::Intel { .. } => (domain.register(), unit),
             };
@@ -183,6 +213,24 @@ mod tests {
         let mut msrs = Sim(&[(0x606, 0x000a_0e03), (0x611, 0x4000), (0x619, 0x1_0000)]);
         let counts = Counts::read(Kind::Intel { model: 0x55 }, &mut msrs).unwrap();
         assert_eq!(counts.of(Domain::Memory).unwrap().microjoules, 1_000_000);
+    }
+
+    #[test]
+    fn a_newer_servers_platform_counts_in_joules() {
+        let mut msrs = Sim(&[(0x606, 0x000a_0e03), (0x611, 0x4000), (0x64d, 7)]);
+        let counts = Counts::read(Kind::Intel { model: 0x8f }, &mut msrs).unwrap();
+        assert_eq!(counts.of(Domain::Package).unwrap().microjoules, 1_000_000);
+        assert_eq!(counts.of(Domain::Platform).unwrap().microjoules, 7_000_000);
+    }
+
+    #[test]
+    fn a_small_atom_says_its_unit_in_microjoules() {
+        // Units of 2^5 microjoules.
+        let mut msrs = Sim(&[(0x606, 0x0000_0505), (0x611, 0x7a12)]);
+        let counts = Counts::read(Kind::Intel { model: 0x37 }, &mut msrs).unwrap();
+        let package = counts.of(Domain::Package).unwrap();
+        assert_eq!(package.microjoules, 1_000_000);
+        assert_eq!(package.range, 0xffff_ffff * 32);
     }
 
     #[test]
