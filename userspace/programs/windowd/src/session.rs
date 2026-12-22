@@ -51,7 +51,7 @@ use sysapi::signal::Caught;
 use sysapi::{fd, net, process, time};
 use window_frame::theme::Size;
 
-use crate::clients::{App, Who};
+use crate::clients::{App, Serves, Who};
 use crate::desktop::Desktop;
 use crate::devices::{self, Devices};
 use crate::keeper;
@@ -418,7 +418,7 @@ impl Session {
     fn look_after_reader(&mut self, now_ns: u64) -> bool {
         let Some(started) = self.reading.look_after(now_ns) else { return false };
         let taken = Who::connected(&started.connection, process::euid(), None)
-            .and_then(|who| self.desktop.take_in_reader(started.connection, who));
+            .and_then(|who| self.desktop.take_in_started(started.connection, who, Serves::Reader));
         if let Err(error) = taken {
             eprintln!("desktop: the screen reader was not taken in: {error}");
             return false;
@@ -642,10 +642,12 @@ impl Session {
                 Said::Lid { closed } => {
                     eprintln!("desktop: the lid {}", if closed { "closed" } else { "opened" });
                 }
-                Said::Terminal(process) => {
-                    self.desktop.typed_keys().add_terminal(process);
+                Said::Terminal(process) => self.desktop.terminal_started(process),
+                Said::Started { serial, process } => {
+                    self.desktop
+                        .app_started(serial, process.as_ref().copied().map_err(|why| &**why));
                 }
-                Said::Started { .. } | Said::AiActions { .. } => {}
+                Said::AiActions { serial, rule } => self.desktop.ai_rule(serial, rule),
                 // The layer says when the front is here.
                 Said::Front | Said::ConsoleDone => {}
             }

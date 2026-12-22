@@ -107,6 +107,7 @@ use crate::appearance::{self, Appearance};
 use crate::cards::Cards;
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
+use crate::consent::{self, Consents};
 use crate::constraints::{self, Held};
 use crate::frame_clock;
 use crate::global_shortcuts::{self, Shortcuts};
@@ -184,6 +185,8 @@ pub struct Shell {
     /// must arrive.
     _frame_clocks: GlobalId,
     _global_shortcuts: GlobalId,
+    /// Kept for as long as actionsd may have the person asked.
+    _consent: GlobalId,
     /// Kept for as long as tests may drive the desktop's input (ADR
     /// 1039).
     #[cfg(feature = "test-input")]
@@ -237,6 +240,8 @@ pub struct Shell {
     pub test_input: TestInput,
     /// The programs' session objects, and what is asked through them.
     pub sessions: Sessions,
+    /// What actionsd has windowd do for the person's AI clients.
+    pub consents: Consents,
     /// The cards the person is asked with (ADR 1048).
     pub cards: Cards,
     /// The shortcuts that work from anywhere.
@@ -286,6 +291,7 @@ impl Shell {
             _look: appearance::offer(display),
             _frame_clocks: frame_clock::offer(display),
             _global_shortcuts: global_shortcuts::offer(display),
+            _consent: consent::offer(display),
             #[cfg(feature = "test-input")]
             _test_input: test_input::offer(display),
             appearance: Appearance::new(display),
@@ -299,6 +305,7 @@ impl Shell {
             clipboard: Clipboard::offer(display),
             text_input: TextInput::offer(display),
             sessions: Sessions::new(display),
+            consents: Consents::new(display),
             cards: Cards::new(0),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             typed: Typed::new(display),

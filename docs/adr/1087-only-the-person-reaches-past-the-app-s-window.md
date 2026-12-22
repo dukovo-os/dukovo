@@ -60,11 +60,14 @@ person's choice, made where an app cannot fake or hide it.
   kept, so the app proposes again when it next starts. A proposal that
   cannot be had is refused at once; the card asks for another key only
   when the person's own choice cannot be had.
-- **Not built.** Starting an app that is not running when its key is
-  pressed waits for one process per app and starting by activation (DukUI's
-  windows pull request, 5a), and Settings' list
-  of every app's shortcuts for Phase 27. The capture half (the picker,
-  the indicator and the composition rule) is Phase 26.
+- **Phase 23b, PR 1: an app that does not run.** A key the person
+  allowed starts its app when the app does not run (ADR 1098: the
+  session's own way of starting an app). The press waits for the app to
+  propose the command again, for 30 seconds at the most, and is told to
+  it then, so an app needs no code of its own for this.
+- **Not built.** Settings' list of every app's shortcuts is Phase 27.
+  The capture half (the picker, the indicator and the composition rule)
+  is Phase 26.
 
 ## Alternatives
 

@@ -314,9 +314,12 @@ impl Placed {
     }
 }
 
-/// A card laid out.
-struct Layout<'s, 'a> {
-    placed: Placed,
+/// A card laid out, to be drawn as often as something of it is lit or it
+/// is scrolled: its words are wrapped once, and they can be many.
+#[derive(Debug, Default)]
+pub struct Laid {
+    /// How large it is, and where what can be pressed lies.
+    pub placed: Placed,
     /// The card's box, without the edges behind it.
     around: Rect,
     /// The line around the box.
@@ -328,7 +331,11 @@ struct Layout<'s, 'a> {
     icon: Rect,
     /// Where the column of parts starts, unscrolled.
     column_at: (i32, i32),
-    column: Column<'s, 'a>,
+    /// What is drawn in the column.
+    items: Vec<Item>,
+    /// The rectangle of each part in the column.
+    #[cfg(test)]
+    parts: Vec<Rect>,
     foot: Vec<flow::Line>,
 }
 
@@ -371,8 +378,10 @@ fn width_of(set: Set<'_>, buttons: &[Button<'_>]) -> i32 {
     set.em(3300).max(widest + 2 * (set.em(60) + set.frame(1)))
 }
 
-fn layout<'s, 'a>(set: Set<'s>, card: &Card<'a>, most: i32, lit: Lit) -> Layout<'s, 'a> {
-    let theme = set.theme;
+/// Lays `card` out, whose words are written in `letters`, for a screen
+/// that leaves it `most` rows.
+pub fn lay(theme: &Theme, letters: &dyn Letters, card: &Card<'_>, most: i32) -> Laid {
+    let set = Set { theme, letters };
     let (hairline, frame) = (theme.hairline, set.frame(1));
     let width = width_of(set, card.buttons);
     let pad = set.em(110);
@@ -395,7 +404,7 @@ fn layout<'s, 'a>(set: Set<'s>, card: &Card<'a>, most: i32, lit: Lit) -> Layout<
 
     let side = set.em(260);
     let column_x = frame + pad + side + set.em(80);
-    let column = Column::of(set, width - column_x - frame - pad, card.parts, lit);
+    let column = Column::of(set, width - column_x - frame - pad, card.parts);
     let whole = set.em(100) + column.height().max(side) + set.em(90);
 
     let edge = set.em(65);
@@ -427,13 +436,19 @@ fn layout<'s, 'a>(set: Set<'s>, card: &Card<'a>, most: i32, lit: Lit) -> Layout<
     };
     placed.spots = placed.spots_at(0);
     let icon = Rect::new(frame + pad, column_at.1, side, side);
-    Layout { placed, around, frame, strip, band, icon, column_at, column, foot }
-}
-
-/// Places `card`, whose words are written in `letters`, on a screen
-/// that leaves it `most` rows.
-pub fn place(theme: &Theme, letters: &dyn Letters, card: &Card<'_>, most: i32) -> Placed {
-    layout(Set { theme, letters }, card, most, Lit::default()).placed
+    Laid {
+        placed,
+        around,
+        frame,
+        strip,
+        band,
+        icon,
+        column_at,
+        items: column.items,
+        #[cfg(test)]
+        parts: column.parts,
+        foot,
+    }
 }
 
 /// The color of the card's fill at the row `y` of its box.
@@ -449,7 +464,7 @@ fn radius_of(theme: &Theme) -> i32 {
 
 /// Draws what lies behind the card and its empty box: the shadow, the
 /// edges of the cards that wait, the frame and the fill.
-fn draw_box(set: Set<'_>, laid: &Layout<'_, '_>, behind: usize, canvas: &mut Canvas<'_>) {
+fn draw_box(set: Set<'_>, laid: &Laid, behind: usize, canvas: &mut Canvas<'_>) {
     let theme = set.theme;
     let colors = theme.consent;
     let (around, frame, line) = (laid.around, laid.frame, theme.hairline);
@@ -500,7 +515,7 @@ fn locked_tag(set: Set<'_>, (right, top, rows): (i32, i32, i32), canvas: &mut Ca
 }
 
 /// Draws the strip with windowd's mark.
-fn draw_strip(set: Set<'_>, laid: &Layout<'_, '_>, card: &Card<'_>, canvas: &mut Canvas<'_>) {
+fn draw_strip(set: Set<'_>, laid: &Laid, card: &Card<'_>, canvas: &mut Canvas<'_>) {
     let theme = set.theme;
     let colors = theme.consent;
     let (strip, line) = (laid.strip, theme.hairline);
@@ -528,7 +543,7 @@ fn draw_strip(set: Set<'_>, laid: &Layout<'_, '_>, card: &Card<'_>, canvas: &mut
 }
 
 /// Draws one thing of the column of parts, moved (`x`, `y`).
-fn draw_item(set: Set<'_>, item: &Item<'_>, (x, y): (i32, i32), canvas: &mut Canvas<'_>) {
+fn draw_item(set: Set<'_>, item: &Item, lit: Lit, (x, y): (i32, i32), canvas: &mut Canvas<'_>) {
     let theme = set.theme;
     let colors = theme.consent;
     match item {
@@ -543,9 +558,23 @@ fn draw_item(set: Set<'_>, item: &Item<'_>, (x, y): (i32, i32), canvas: &mut Can
         }
         Item::Bar { rect, color } => canvas.fill(rect.moved(x, y), *color),
         Item::Text { at, text, face, color } => {
-            set.letters.write(canvas, (at.0 + x, at.1 + y), *face, text, *color);
+            let (at, shown) = ((at.0 + x, at.1 + y), canvas.rect());
+            // Most of a long card's lines are scrolled away.
+            if at.1 < shown.bottom() && at.1 + set.letters.rows(*face) > shown.y {
+                set.letters.write(canvas, at, *face, text, *color);
+            }
         }
         Item::Icon { rect, icon } => icons::draw(canvas, theme, *icon, rect.moved(x, y)),
+        Item::Picture { rect, size, pixels } => {
+            let icon = Icon::App { size: *size, pixels };
+            icons::draw(canvas, theme, icon, rect.moved(x, y));
+        }
+        Item::Lit { spot, on, off } => {
+            let item = if lit.hot == Some(*spot) { Some(on) } else { off.as_ref() };
+            if let Some(item) = item {
+                draw_item(set, item, lit, (x, y), canvas);
+            }
+        }
         Item::Radio { rect, on, line } => {
             let rect = rect.moved(x, y);
             icons::disc(canvas, rect, colors.background);
@@ -576,7 +605,7 @@ fn focus_ring(set: Set<'_>, rect: Rect, radius: i32, canvas: &mut Canvas<'_>) {
 
 /// Draws the sign at a cut of the view, at its top edge or at its
 /// bottom edge: the parts fade into the card there, up to a line.
-fn draw_cut(set: Set<'_>, laid: &Layout<'_, '_>, top: bool, canvas: &mut Canvas<'_>) {
+fn draw_cut(set: Set<'_>, laid: &Laid, top: bool, canvas: &mut Canvas<'_>) {
     let theme = set.theme;
     let (view, line) = (laid.placed.view, theme.hairline);
     let rows = set.em(120).min(view.h / 2);
@@ -598,9 +627,9 @@ fn draw_cut(set: Set<'_>, laid: &Layout<'_, '_>, top: bool, canvas: &mut Canvas<
 /// than it has, the signs of that.
 fn draw_parts(
     set: Set<'_>,
-    laid: &Layout<'_, '_>,
+    laid: &Laid,
     card: &Card<'_>,
-    keyed: Option<Spot>,
+    lit: Lit,
     scrolled: i32,
     canvas: &mut Canvas<'_>,
 ) {
@@ -610,10 +639,10 @@ fn draw_parts(
     let big = laid.icon.moved(0, -scrolled);
     icons::draw(&mut band, set.theme, card.icon, big);
     let at = (laid.column_at.0, laid.column_at.1 - scrolled);
-    for item in &laid.column.items {
-        draw_item(set, item, at, &mut band);
+    for item in &laid.items {
+        draw_item(set, item, lit, at, &mut band);
     }
-    if let Some((_, rect)) = placed.inside.iter().find(|(spot, _)| Some(*spot) == keyed) {
+    if let Some((_, rect)) = placed.inside.iter().find(|(spot, _)| Some(*spot) == lit.keyed) {
         focus_ring(set, rect.moved(0, -scrolled), 3 * set.theme.hairline, &mut band);
     }
     let most = placed.most_scrolled();
@@ -689,13 +718,7 @@ fn draw_button(
 }
 
 /// Draws the band of the buttons and the foot below it.
-fn draw_bottom(
-    set: Set<'_>,
-    laid: &Layout<'_, '_>,
-    card: &Card<'_>,
-    lit: Lit,
-    canvas: &mut Canvas<'_>,
-) {
+fn draw_bottom(set: Set<'_>, laid: &Laid, card: &Card<'_>, lit: Lit, canvas: &mut Canvas<'_>) {
     let theme = set.theme;
     let colors = theme.consent;
     let (band, line) = (laid.band, theme.hairline);
@@ -731,7 +754,7 @@ fn draw_bottom(
 }
 
 /// Fades the card and writes over it that it was withdrawn.
-fn draw_withdrawn(set: Set<'_>, laid: &Layout<'_, '_>, canvas: &mut Canvas<'_>) {
+fn draw_withdrawn(set: Set<'_>, laid: &Laid, canvas: &mut Canvas<'_>) {
     let theme = set.theme;
     let colors = theme.consent;
     let (around, frame) = (laid.around, laid.frame);
@@ -752,29 +775,29 @@ fn draw_withdrawn(set: Set<'_>, laid: &Layout<'_, '_>, canvas: &mut Canvas<'_>) 
     set.letters.write(canvas, at, face, WITHDRAWN, colors.text);
 }
 
-/// Draws `card`, placed on a screen that leaves it `most` rows as
-/// [`place`] had it, with what `lit` names shown so and its parts
-/// scrolled `scrolled` rows, where it lies in `canvas`, its words
-/// written in `letters`. The canvas's rectangle is [`Placed::bounds`]
-/// for all of the card to show. What the canvas held is gone.
+/// Draws `card`, which [`lay`] laid out as `laid` with the same theme and
+/// letters, with what `lit` names shown so and its parts scrolled
+/// `scrolled` rows, where it lies in `canvas`. The canvas's rectangle is
+/// [`Placed::bounds`] for all of the card to show. What the canvas held
+/// is gone. The card's state and which buttons are off may be others than
+/// when it was laid out; nothing else may.
 pub fn draw(
     theme: &Theme,
     letters: &dyn Letters,
+    laid: &Laid,
     card: &Card<'_>,
-    most: i32,
     lit: Lit,
     scrolled: i32,
     canvas: &mut Canvas<'_>,
 ) {
     let set = Set { theme, letters };
-    let laid = layout(set, card, most, lit);
     let scrolled = scrolled.clamp(0, laid.placed.most_scrolled());
     canvas.clear();
-    draw_box(set, &laid, card.behind, canvas);
-    draw_strip(set, &laid, card, canvas);
-    draw_parts(set, &laid, card, lit.keyed, scrolled, canvas);
-    draw_bottom(set, &laid, card, lit, canvas);
+    draw_box(set, laid, card.behind, canvas);
+    draw_strip(set, laid, card, canvas);
+    draw_parts(set, laid, card, lit, scrolled, canvas);
+    draw_bottom(set, laid, card, lit, canvas);
     if card.state == State::Withdrawn {
-        draw_withdrawn(set, &laid, canvas);
+        draw_withdrawn(set, laid, canvas);
     }
 }

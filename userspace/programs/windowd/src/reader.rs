@@ -49,7 +49,7 @@ use window_protocols::reader::{self as protocol, HELD_SHIFT, HOW_NOW, Kind, READ
 use window_protocols::reader::{event, request};
 
 use crate::access::Accessible;
-use crate::clients::{self, Peer};
+use crate::clients::{self, Peer, Serves};
 use crate::shell::{Shell, app_of};
 use crate::windows::zones::{Fills, Level, Side, Zone};
 use crate::windows::{Framed, Windows};
@@ -622,7 +622,7 @@ impl GlobalHandler<Shell> for Global {
         // Who a program is, is what windowd took it in as: the reader
         // is the one it started itself. No other is offered the
         // global, and none can bind it.
-        data.downcast_ref::<Peer>().is_some_and(Peer::reads)
+        data.downcast_ref::<Peer>().is_some_and(|peer| peer.serves() == Some(Serves::Reader))
     }
 
     fn bind(

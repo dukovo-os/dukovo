@@ -1,0 +1,562 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What actionsd(8) has windowd do for the person's AI clients
+//! (`dukovo_consent_v1`, ADRs 1048 and 1049): ask the person, mark where
+//! a client acts, start an app, and say what only the desktop knows.
+//!
+//! **Who is offered it.** Only the connection windowd made for the
+//! actionsd it started itself. A program that connects to the desktop,
+//! whatever it calls itself, is not offered the global and cannot bind it.
+//!
+//! **What it can do.** actionsd hands over a card as data
+//! ([`consent::Card`]); the words around the data are windowd's
+//! ([`words`]), and so are when the card shows and what answers it
+//! ([`crate::cards`]). Its place in the line goes by client. A card that
+//! `follows` the last shows next, but only for the client whose card the
+//! person said yes to a moment ago.
+
+use std::ffi::CString;
+use std::os::fd::{OwnedFd, RawFd};
+use std::os::unix::fs::FileExt;
+use std::sync::Arc;
+
+use consent::Card;
+use display::screen_link::AiRule;
+use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
+use smithay::reexports::wayland_server::backend::{
+    ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
+};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{DisplayHandle, Resource};
+use sysapi::time::monotonic_ns;
+use window_protocols::consent::{
+    Answer, CARDS_MOST, CONSENT, FILE_MOST, How, Rule, TEXT_MOST, card, object,
+};
+
+use crate::cards::{Cards, Id, Owner, Place, Told};
+use crate::clients::{Peer, Serves};
+use crate::session_protocol::Sessions;
+use crate::shell::Shell;
+
+mod acting;
+mod words;
+
+use acting::Acting;
+use words::Worded;
+
+/// How long after the person's yes a card that follows it may show before
+/// the others that wait, in nanoseconds.
+const FOLLOWS_NS: u64 = 10_000_000_000;
+
+/// A card actionsd asked for that nobody has answered.
+#[derive(Debug)]
+struct Asked {
+    /// Its object, which hears the answer.
+    object: ObjectId,
+    id: Id,
+    /// The client's number.
+    client: u32,
+    /// What each of its buttons answers.
+    means: Vec<Answer>,
+    /// Whether the person picks an app of a list on it.
+    picks: bool,
+    /// What the client is called.
+    name: String,
+}
+
+/// A question actionsd asked that sessiond answers.
+#[derive(Debug)]
+struct Question {
+    /// windowd's number for it.
+    ours: u32,
+    /// actionsd's number for it.
+    theirs: u32,
+}
+
+/// What windowd does for actionsd.
+#[derive(Debug)]
+pub struct Consents {
+    display: DisplayHandle,
+    /// actionsd's object, while it is there.
+    object: Option<ObjectId>,
+    /// The login session the desktop is of, 0 for none.
+    login: u64,
+    locked: bool,
+    asked: Vec<Asked>,
+    /// The client whose card the person last said yes to, and when.
+    allowed: Option<(u32, u64)>,
+    /// The apps that are being started, and the rules asked for.
+    starts: Vec<Question>,
+    rules: Vec<Question>,
+    /// What the clients do now.
+    pub acting: Acting,
+}
+
+/// A number of 64 bits as two arguments, its high half first.
+fn halves(number: u64) -> [Argument<ObjectId, RawFd>; 2] {
+    // Each cast takes the 32 bits it is meant to.
+    [Argument::Uint((number >> 32) as u32), Argument::Uint(number as u32)]
+}
+
+/// The number whose halves are `high` and `low`.
+fn long(high: u32, low: u32) -> u64 {
+    u64::from(high) << 32 | u64::from(low)
+}
+
+/// What actionsd did wrong, which ends its connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    BadText,
+    BadCard,
+    TooMany,
+}
+
+impl Fault {
+    fn post(self, handle: &Handle, sender: ObjectId) {
+        let (code, said) = match self {
+            Fault::BadText => (object::BAD_TEXT, c"a text is empty, too long or not UTF-8"),
+            Fault::BadCard => (object::BAD_CARD, c"the file does not read as a card"),
+            Fault::TooMany => (object::TOO_MANY, c"more cards wait, or clients act, than may"),
+        };
+        handle.post_error(sender, code, said.to_owned());
+    }
+}
+
+impl Consents {
+    /// Nothing is asked yet on the desktop of `display`.
+    pub fn new(display: &DisplayHandle) -> Consents {
+        Consents {
+            display: display.clone(),
+            object: None,
+            login: 0,
+            locked: false,
+            asked: Vec::new(),
+            allowed: None,
+            starts: Vec::new(),
+            rules: Vec::new(),
+            acting: Acting::default(),
+        }
+    }
+
+    fn send(
+        &self,
+        object: &ObjectId,
+        opcode: u16,
+        args: impl IntoIterator<Item = Argument<ObjectId, RawFd>>,
+    ) {
+        let event = Message { sender_id: object.clone(), opcode, args: args.into_iter().collect() };
+        // An object whose program is gone hears nothing.
+        let _ = self.display.backend_handle().send_event(event);
+    }
+
+    /// Tells actionsd the event `opcode`, if it is there.
+    fn tell(&self, opcode: u16, args: impl IntoIterator<Item = Argument<ObjectId, RawFd>>) {
+        if let Some(object) = &self.object {
+            self.send(object, opcode, args);
+        }
+    }
+
+    /// The desktop is of the login session `login`: a client of another is
+    /// a remote one.
+    pub fn set_login(&mut self, login: u64) {
+        self.login = login;
+    }
+
+    /// The session is locked, or no longer is.
+    pub fn set_locked(&mut self, locked: bool) {
+        if std::mem::replace(&mut self.locked, locked) != locked {
+            self.tell(object::LOCKED, [Argument::Uint(locked.into())]);
+        }
+    }
+
+    /// The system started a terminal as the process `process`.
+    pub fn terminal(&self, process: u64) {
+        self.tell(object::TERMINAL, halves(process));
+    }
+
+    /// The person wants to see the log of what clients did.
+    pub fn open_log(&self) {
+        self.tell(object::OPEN_LOG, []);
+    }
+
+    /// actionsd made its object `object`: it hears how things are now, with
+    /// `terminals` the ones the system started.
+    fn bound(&mut self, object: ObjectId, terminals: impl Iterator<Item = u64>) {
+        self.object = Some(object);
+        self.tell(object::SESSION, halves(self.login));
+        self.tell(object::LOCKED, [Argument::Uint(self.locked.into())]);
+        for process in terminals {
+            self.terminal(process);
+        }
+    }
+
+    /// actionsd is done, or gone: every mark goes. Its cards go with their
+    /// own objects or with this, whichever is first.
+    fn unbound(&mut self) -> Vec<Asked> {
+        self.object = None;
+        self.allowed = None;
+        self.starts.clear();
+        self.rules.clear();
+        self.acting = Acting::default();
+        std::mem::take(&mut self.asked)
+    }
+
+    /// Takes the card of the object `object` back, if nobody answered it.
+    fn take_back(&mut self, object: &ObjectId) -> Option<Asked> {
+        let at = self.asked.iter().position(|asked| asked.object == *object)?;
+        Some(self.asked.remove(at))
+    }
+
+    /// Asks the person with `file`, a card's of `size` bytes, for the
+    /// client `client`, at `now_ns`. The object `object` hears the answer.
+    fn ask(
+        &mut self,
+        cards: &mut Cards,
+        now_ns: u64,
+        object: ObjectId,
+        (client, follows): (u32, bool),
+        (file, size): (OwnedFd, u32),
+    ) -> Result<(), Fault> {
+        if self.asked.len() >= CARDS_MOST {
+            return Err(Fault::TooMany);
+        }
+        let card = held_in(file, size).and_then(|bytes| Card::read(&bytes).ok());
+        let card = card.ok_or(Fault::BadCard)?;
+        let follows = follows
+            && self
+                .allowed
+                .take_if(|(whose, _)| *whose == client)
+                .is_some_and(|(_, at)| now_ns.saturating_sub(at) < FOLLOWS_NS);
+        let Worded { sheet, means, client: name } = words::worded(&card, follows);
+        let picks = sheet.picks();
+        let place = if follows { Place::Next } else { Place::InLine };
+        let id = cards.ask(now_ns, Owner::Client(client), place, sheet);
+        self.asked.push(Asked { object, id, client, means, picks, name });
+        Ok(())
+    }
+
+    /// `told` became of the card `id`, at `now_ns`. Returns whether it is
+    /// one of these.
+    pub fn told(&mut self, sessions: &mut Sessions, now_ns: u64, id: Id, told: Told) -> bool {
+        let Some(at) = self.asked.iter().position(|asked| asked.id == id) else { return false };
+        let (answer, choice) = match told {
+            Told::Shown => {
+                self.send(&self.asked[at].object, card::SHOWN, []);
+                return true;
+            }
+            Told::Unanswered => (Answer::Unanswered, 0),
+            Told::Waited => (Answer::Waited, 0),
+            Told::Away => (Answer::Away, 0),
+            Told::Answered(answer) => {
+                let asked = &self.asked[at];
+                // A button there is has a meaning; none is a no.
+                let means = asked.means.get(answer.button).copied().unwrap_or(Answer::Refused);
+                let means = match means {
+                    Answer::Allowed if answer.ticked => Answer::Relaxed,
+                    means => means,
+                };
+                (means, if asked.picks { answer.picked } else { 0 })
+            }
+        };
+        let asked = self.asked.remove(at);
+        match answer {
+            Answer::Allowed | Answer::Relaxed | Answer::Always => {
+                self.allowed = Some((asked.client, now_ns));
+            }
+            Answer::AskManager => sessions.ask_manager(&asked.name),
+            _ => {}
+        }
+        // A card lists at most a few apps.
+        let choice = u32::try_from(choice).unwrap_or(0);
+        let args = [Argument::Uint(answer as u32), Argument::Uint(choice)];
+        self.send(&asked.object, card::ANSWERED, args);
+        true
+    }
+
+    /// sessiond answered the start windowd numbered `ours`: the process of
+    /// the app's runner, or why there is none. Returns whether actionsd
+    /// asked for it.
+    pub fn started(&mut self, ours: u32, process: Result<u64, &str>) -> bool {
+        let Some(theirs) = answered(&mut self.starts, ours) else { return false };
+        self.tell_started(theirs, process);
+        true
+    }
+
+    fn tell_started(&self, serial: u32, process: Result<u64, &str>) {
+        let [high, low] = halves(process.unwrap_or(0));
+        let why = CString::new(process.err().unwrap_or_default()).unwrap_or_default();
+        let args = [Argument::Uint(serial), high, low, Argument::Str(Some(Box::new(why)))];
+        self.tell(object::STARTED, args);
+    }
+
+    /// sessiond answered the question windowd numbered `ours`: what the
+    /// account's managers allow.
+    pub fn rule(&mut self, ours: u32, rule: AiRule) {
+        let Some(theirs) = answered(&mut self.rules, ours) else { return };
+        self.tell_rule(
+            theirs,
+            match rule {
+                AiRule::Allowed => Rule::Allowed,
+                AiRule::Ask => Rule::Ask,
+                AiRule::Never => Rule::Never,
+                AiRule::Unknown => Rule::Unknown,
+            },
+        );
+    }
+
+    fn tell_rule(&self, serial: u32, rule: Rule) {
+        self.tell(object::RULE, [Argument::Uint(serial), Argument::Uint(rule as u32)]);
+    }
+
+    /// There is no sessiond to answer any more: what waits for it is
+    /// answered now.
+    pub fn unlinked(&mut self) {
+        for Question { theirs, .. } in std::mem::take(&mut self.starts) {
+            self.tell_started(theirs, Err("The session lost its sign-in screen."));
+        }
+        for Question { theirs, .. } in std::mem::take(&mut self.rules) {
+            self.tell_rule(theirs, Rule::Unknown);
+        }
+    }
+}
+
+/// actionsd's number for the question windowd numbered `ours`, which is
+/// answered now.
+fn answered(questions: &mut Vec<Question>, ours: u32) -> Option<u32> {
+    let at = questions.iter().position(|question| question.ours == ours)?;
+    Some(questions.remove(at).theirs)
+}
+
+/// The `size` bytes `file` begins with, or nothing if it has fewer or a
+/// card has no room for so many.
+fn held_in(file: OwnedFd, size: u32) -> Option<Vec<u8>> {
+    let file = std::fs::File::from(file);
+    let size = usize::try_from(size).ok().filter(|size| *size <= FILE_MOST)?;
+    if file.metadata().ok()?.len() < u64::try_from(size).ok()? {
+        return None;
+    }
+    let mut bytes = vec![0; size];
+    file.read_exact_at(&mut bytes, 0).ok().map(|()| bytes)
+}
+
+/// A client's name, or what it does: a text there is, of [`TEXT_MOST`]
+/// bytes at the most.
+fn text_of(text: &CString) -> Result<&str, Fault> {
+    let text = text.to_str().map_err(|_| Fault::BadText)?;
+    if text.is_empty() || text.len() > TEXT_MOST { Err(Fault::BadText) } else { Ok(text) }
+}
+
+/// The global, and actionsd's bound object: both keep nothing.
+#[derive(Debug)]
+struct Offer;
+
+/// The object of a card, which keeps nothing either.
+#[derive(Debug)]
+struct OfCard;
+
+/// Offers the protocol on `display`, to actionsd's connection alone. The
+/// global stays for as long as the display does.
+pub fn offer(display: &DisplayHandle) -> GlobalId {
+    display.backend_handle().create_global::<Shell>(&CONSENT, CONSENT.version, Arc::new(Offer))
+}
+
+impl GlobalHandler<Shell> for Offer {
+    fn can_view(&self, _client: ClientId, data: &Arc<dyn ClientData>, _global: GlobalId) -> bool {
+        data.downcast_ref::<Peer>().is_some_and(|peer| peer.serves() == Some(Serves::Actions))
+    }
+
+    fn bind(
+        self: Arc<Self>,
+        _handle: &Handle,
+        shell: &mut Shell,
+        _client: ClientId,
+        _global: GlobalId,
+        object: ObjectId,
+    ) -> Arc<dyn ObjectData<Shell>> {
+        // actionsd binds once. Were it to bind again, the newer object is
+        // the one that is heard.
+        shell.consents.bound(object, shell.typed.terminals());
+        self
+    }
+}
+
+impl ObjectData<Shell> for Offer {
+    fn request(
+        self: Arc<Self>,
+        handle: &Handle,
+        shell: &mut Shell,
+        _client: ClientId,
+        request: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData<Shell>>> {
+        let Message { sender_id: sender, opcode, args } = request;
+        if shell.consents.object.as_ref() != Some(&sender) {
+            // An object of before keeps nothing, but a card it asks for
+            // is an object all the same.
+            return (opcode == object::CARD).then(|| Arc::new(OfCard) as _);
+        }
+        if opcode == object::CARD {
+            let mut args = args.into_iter();
+            if let (
+                Some(Argument::NewId(card)),
+                Some(Argument::Uint(client)),
+                Some(Argument::Uint(follows)),
+                Some(Argument::Fd(file)),
+                Some(Argument::Uint(size)),
+            ) = (args.next(), args.next(), args.next(), args.next(), args.next())
+            {
+                let Shell { consents, cards, .. } = &mut *shell;
+                let whose = (client, follows != 0);
+                let asked = consents.ask(cards, monotonic_ns(), card, whose, (file, size));
+                if let Err(fault) = asked {
+                    fault.post(handle, sender);
+                }
+                shell.changed.windows = true;
+            }
+            return Some(Arc::new(OfCard));
+        }
+        if let Err(fault) = shell.hear_actionsd(opcode, &args) {
+            fault.post(handle, sender);
+        }
+        None
+    }
+
+    fn destroyed(
+        self: Arc<Self>,
+        _handle: &Handle,
+        shell: &mut Shell,
+        _client: ClientId,
+        object: ObjectId,
+    ) {
+        if shell.consents.object == Some(object) {
+            let asked = shell.consents.unbound();
+            shell.withdraw(asked);
+        }
+    }
+}
+
+impl ObjectData<Shell> for OfCard {
+    fn request(
+        self: Arc<Self>,
+        _handle: &Handle,
+        shell: &mut Shell,
+        _client: ClientId,
+        request: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData<Shell>>> {
+        if request.opcode == card::WITHDRAW {
+            let asked = shell.consents.take_back(&request.sender_id);
+            shell.withdraw(asked);
+        }
+        None
+    }
+
+    fn destroyed(
+        self: Arc<Self>,
+        _handle: &Handle,
+        shell: &mut Shell,
+        _client: ClientId,
+        object: ObjectId,
+    ) {
+        let asked = shell.consents.take_back(&object);
+        shell.withdraw(asked);
+    }
+}
+
+impl Shell {
+    /// Takes the cards `asked` off the screen and out of the line.
+    fn withdraw(&mut self, asked: impl IntoIterator<Item = Asked>) {
+        let dress = self.windows.dress();
+        for asked in asked {
+            self.cards.withdraw(dress, monotonic_ns(), asked.id);
+        }
+        self.changed.windows = true;
+    }
+
+    /// The window's own surface that the program of the process `process`
+    /// made as its object `number`, if it is of a window that shows.
+    fn surface_of(&self, process: u64, number: u32) -> Option<WlSurface> {
+        self.toplevels().into_iter().map(|toplevel| toplevel.wl_surface().clone()).find(|surface| {
+            surface.id().protocol_id() == number
+                && surface.client().is_some_and(|client| Peer::of(&client).who.process == process)
+        })
+    }
+
+    /// Does what the request `opcode` of actionsd's object asks with
+    /// `args`: any but `card`, and `destroy`, which is told of as the
+    /// object goes.
+    fn hear_actionsd(
+        &mut self,
+        opcode: u16,
+        args: &[Argument<ObjectId, OwnedFd>],
+    ) -> Result<(), Fault> {
+        let now_ns = monotonic_ns();
+        match (opcode, args) {
+            (
+                object::CLIENT,
+                [Argument::Uint(client), Argument::Str(Some(name)), Argument::Str(Some(doing))],
+            ) => {
+                let (name, doing) = (text_of(name)?, text_of(doing)?);
+                self.consents.acting.does(*client, name, doing).map_err(|_| Fault::TooMany)?;
+            }
+            (object::CLIENT_GONE, [Argument::Uint(client)]) => {
+                self.consents.acting.gone(*client, now_ns);
+            }
+            (
+                object::ACTS | object::DONE,
+                [
+                    Argument::Uint(client),
+                    Argument::Uint(high),
+                    Argument::Uint(low),
+                    Argument::Uint(surface),
+                ],
+            ) => {
+                let Some(surface) = self.surface_of(long(*high, *low), *surface) else {
+                    return Ok(());
+                };
+                if opcode == object::ACTS {
+                    self.consents.acting.acts(*client, &surface);
+                } else {
+                    self.consents.acting.done(*client, &surface, now_ns);
+                }
+            }
+            (
+                object::START,
+                [Argument::Uint(serial), Argument::Str(Some(app)), Argument::Uint(how)],
+            ) => {
+                let app = text_of(app)?;
+                // Either way its windows open behind the one the person
+                // works in. That it is to open none, it hears with the
+                // call it was started for.
+                let _: Option<How> = How::of(*how);
+                match self.sessions.start_app(app, true) {
+                    Some(ours) => {
+                        self.consents.starts.push(Question { ours, theirs: *serial });
+                    }
+                    None => self.consents.tell_started(*serial, Err("There is no such app.")),
+                }
+            }
+            (
+                object::TYPED,
+                [
+                    Argument::Uint(serial),
+                    Argument::Uint(high),
+                    Argument::Uint(low),
+                    Argument::Uint(terminal_high),
+                    Argument::Uint(terminal_low),
+                ],
+            ) => {
+                let (process, terminal) = (long(*high, *low), long(*terminal_high, *terminal_low));
+                let typed = self.typed.take(process, terminal, now_ns);
+                let args = [Argument::Uint(*serial), Argument::Uint(typed.into())];
+                self.consents.tell(object::WAS_TYPED, args);
+            }
+            (object::ASK_RULE, [Argument::Uint(serial)]) => {
+                let ours = self.sessions.ask_rule();
+                self.consents.rules.push(Question { ours, theirs: *serial });
+            }
+            _ => {}
+        }
+        self.changed.windows = true;
+        Ok(())
+    }
+}

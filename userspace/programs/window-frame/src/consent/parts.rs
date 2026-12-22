@@ -7,7 +7,7 @@
 //! scrolled.
 
 use super::flow::{self, Piece};
-use super::{Icon, Kind, Lit, Part, Row, Span, Spot};
+use super::{Icon, Kind, Part, Row, Span, Spot};
 use crate::canvas::{Colour, Rect};
 use crate::letters::{Face, Letters};
 use crate::theme::Theme;
@@ -57,7 +57,7 @@ impl Set<'_> {
 
 /// Something to draw.
 #[derive(Clone, Debug)]
-pub(super) enum Item<'a> {
+pub(super) enum Item {
     /// A box with round corners, a line `width` wide around it, and a
     /// fill from the first color at its top to the second at its
     /// bottom.
@@ -66,8 +66,10 @@ pub(super) enum Item<'a> {
     Bar { rect: Rect, color: Colour },
     /// Words.
     Text { at: (i32, i32), text: String, face: Face, color: Colour },
-    /// An icon.
-    Icon { rect: Rect, icon: Icon<'a> },
+    /// An icon of the card's own.
+    Icon { rect: Rect, icon: Icon<'static> },
+    /// An app's own icon.
+    Picture { rect: Rect, size: i32, pixels: Vec<u8> },
     /// A round button of a list, filled if it is the one picked.
     Radio { rect: Rect, on: bool, line: Colour },
     /// A tick in its box.
@@ -75,16 +77,38 @@ pub(super) enum Item<'a> {
     /// The triangle before the details, pointing down when they are
     /// open.
     Triangle { rect: Rect, open: bool },
+    /// One thing while the pointer is on `spot`, and another, or nothing,
+    /// while it is not.
+    Lit { spot: Spot, on: Box<Item>, off: Option<Box<Item>> },
+}
+
+impl Item {
+    /// The icon `icon` in `rect`.
+    fn icon(rect: Rect, icon: Icon<'_>) -> Item {
+        let icon = match icon {
+            Icon::App { size, pixels } => {
+                return Item::Picture { rect, size, pixels: pixels.to_vec() };
+            }
+            Icon::Client => Icon::Client,
+            Icon::Note => Icon::Note,
+            Icon::Warning => Icon::Warning,
+            Icon::Blocked => Icon::Blocked,
+            Icon::Lock => Icon::Lock,
+            Icon::Address => Icon::Address,
+            Icon::Person => Icon::Person,
+            Icon::Key => Icon::Key,
+        };
+        Item::Icon { rect, icon }
+    }
 }
 
 /// The column of a card's parts.
-pub(super) struct Column<'s, 'a> {
+pub(super) struct Column<'s> {
     set: Set<'s>,
-    lit: Lit,
     width: i32,
     /// Where the next thing goes.
     y: i32,
-    pub items: Vec<Item<'a>>,
+    pub items: Vec<Item>,
     pub spots: Vec<(Spot, Rect)>,
     /// The rectangle of each part.
     pub parts: Vec<Rect>,
@@ -113,18 +137,11 @@ pub(super) fn plain(text: &str, face: Face, color: Colour) -> Piece<'_> {
     Piece { text, face, color, underline: false }
 }
 
-impl<'s, 'a> Column<'s, 'a> {
-    /// The parts `parts` in a column `width` wide, lit as `lit` says.
-    pub fn of(set: Set<'s>, width: i32, parts: &[Part<'a>], lit: Lit) -> Column<'s, 'a> {
-        let mut column = Column {
-            set,
-            lit,
-            width,
-            y: 0,
-            items: Vec::new(),
-            spots: Vec::new(),
-            parts: Vec::new(),
-        };
+impl<'s> Column<'s> {
+    /// The parts `parts` in a column `width` wide.
+    pub fn of(set: Set<'s>, width: i32, parts: &[Part<'_>]) -> Column<'s> {
+        let mut column =
+            Column { set, width, y: 0, items: Vec::new(), spots: Vec::new(), parts: Vec::new() };
         for part in parts {
             if column.y > 0 {
                 column.y += set.em(60);
@@ -191,7 +208,7 @@ impl<'s, 'a> Column<'s, 'a> {
     }
 
     /// Lays out one part below what the column holds.
-    fn part(&mut self, part: Part<'a>) {
+    fn part(&mut self, part: Part<'_>) {
         let set = self.set;
         let colors = set.theme.consent;
         let body = set.body();
@@ -238,7 +255,7 @@ impl<'s, 'a> Column<'s, 'a> {
             let side = set.em(125);
             let icon = if warns { Icon::Warning } else { Icon::Note };
             let rect = Rect::new(x, column.y + set.em(5), side, side);
-            column.items.push(Item::Icon { rect, icon });
+            column.items.push(Item::icon(rect, icon));
             let taken = side + set.em(50);
             let top = column.y;
             column.text(x + taken, room - taken, &pieces(set, words, set.body(), colors.text));
@@ -286,14 +303,14 @@ impl<'s, 'a> Column<'s, 'a> {
     }
 
     /// The framed line that says who the client is.
-    fn who(&mut self, icon: Icon<'a>, words: &[Span<'_>], tag: Option<&str>) {
+    fn who(&mut self, icon: Icon<'_>, words: &[Span<'_>], tag: Option<&str>) {
         let set = self.set;
         let colors = set.theme.consent;
         let frame = (set.frame(1), colors.border, colors.sunken);
         self.framed(frame, (set.em(65), set.em(45)), |column, x, room| {
             let side = set.em(140);
             let rect = Rect::new(x, column.y + set.em(5), side, side);
-            column.items.push(Item::Icon { rect, icon });
+            column.items.push(Item::icon(rect, icon));
             let taken = side + set.em(55);
             let mut room = room - taken;
             let top = column.y;
@@ -340,7 +357,7 @@ impl<'s, 'a> Column<'s, 'a> {
     }
 
     /// The list of apps to pick one of.
-    fn pick(&mut self, rows: &[Row<'a>], picked: usize) {
+    fn pick(&mut self, rows: &[Row<'_>], picked: usize) {
         let set = self.set;
         let colors = set.theme.consent;
         let frame = (set.frame(1), colors.border, colors.background);
@@ -352,7 +369,7 @@ impl<'s, 'a> Column<'s, 'a> {
         });
     }
 
-    fn row(&mut self, (x, room): (i32, i32), place: usize, row: &Row<'a>, on: bool) {
+    fn row(&mut self, (x, room): (i32, i32), place: usize, row: &Row<'_>, on: bool) {
         let set = self.set;
         let colors = set.theme.consent;
         let (top, under) = (self.y, self.items.len());
@@ -397,19 +414,20 @@ impl<'s, 'a> Column<'s, 'a> {
                 let ground = rect.grown(2 * line);
                 self.items.push(Item::Box { rect: ground, radius, width, line: fill[0], fill });
             }
-            self.items.push(Item::Icon { rect, icon });
+            self.items.push(Item::icon(rect, icon));
         }
         let rect = Rect::new(x, top, self.width - 2 * x, self.y - top);
-        let hot = self.lit.hot == Some(Spot::Row(place));
-        let look = if on {
-            Some((colors.picked_border, colors.picked))
-        } else {
-            hot.then_some((colors.row_hover_border, colors.row_hover))
-        };
-        if let Some((line, fill)) = look {
+        let under_it = |line, fill| {
             let (radius, width) = (3 * set.theme.hairline, set.theme.hairline);
-            self.items.insert(under, Item::Box { rect, radius, width, line, fill });
-        }
+            Item::Box { rect, radius, width, line, fill }
+        };
+        let ground = if on {
+            under_it(colors.picked_border, colors.picked)
+        } else {
+            let hover = under_it(colors.row_hover_border, colors.row_hover);
+            Item::Lit { spot: Spot::Row(place), on: Box::new(hover), off: None }
+        };
+        self.items.insert(under, ground);
         self.spots.push((Spot::Row(place), rect));
     }
 
@@ -427,14 +445,12 @@ impl<'s, 'a> Column<'s, 'a> {
         let rows = set.letters.rows(set.body());
         self.y = self.y.max(from + side) + room;
         let rect = Rect::new(room, from + (rows - side).max(0) / 2, side, side);
-        let hot = self.lit.hot == Some(Spot::Tick);
-        self.items.push(Item::Box {
-            rect,
-            radius: 2 * set.theme.hairline,
-            width: set.theme.hairline,
-            line: if hot { colors.hover_border } else { colors.control },
-            fill: [colors.background; 2],
-        });
+        let empty = |line| {
+            let (radius, width) = (2 * set.theme.hairline, set.theme.hairline);
+            Box::new(Item::Box { rect, radius, width, line, fill: [colors.background; 2] })
+        };
+        let (on_it, off) = (empty(colors.hover_border), Some(empty(colors.control)));
+        self.items.push(Item::Lit { spot: Spot::Tick, on: on_it, off });
         if on {
             self.items.push(Item::Tick { rect });
         }
@@ -448,7 +464,6 @@ impl<'s, 'a> Column<'s, 'a> {
         let (face, room) = (set.body(), set.em(20));
         let (top, rows) = (self.y, set.letters.rows(face));
         let side = set.em(60);
-        let hot = self.lit.hot == Some(Spot::Details);
         let at = (room + side + set.em(45), top + room);
         let wide = set.letters.width(face, DETAILS);
         self.items.push(Item::Triangle {
@@ -457,11 +472,10 @@ impl<'s, 'a> Column<'s, 'a> {
         });
         let color = colors.link;
         self.items.push(Item::Text { at, text: DETAILS.to_owned(), face, color });
-        if hot {
-            let line = set.theme.hairline;
-            let rect = Rect::new(at.0, at.1 + rows - line, wide, line);
-            self.items.push(Item::Bar { rect, color });
-        }
+        let line = set.theme.hairline;
+        let rect = Rect::new(at.0, at.1 + rows - line, wide, line);
+        let on = Box::new(Item::Bar { rect, color });
+        self.items.push(Item::Lit { spot: Spot::Details, on, off: None });
         self.y += rows + 2 * room;
         self.spots.push((Spot::Details, Rect::new(0, top, at.0 + wide + room, self.y - top)));
     }

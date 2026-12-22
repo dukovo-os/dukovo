@@ -40,6 +40,10 @@
 //! ([`Shortcuts::told`]) and which key was pressed while a card waits for
 //! one ([`Shortcuts::key`]).
 //!
+//! **An app that does not run** is started when the person presses the key
+//! they chose for one of its commands, and is sent the press once it has
+//! proposed the command again ([`waking`]).
+//!
 //! The tests are in `global_shortcuts/tests.rs`, and the keys' in
 //! `chord.rs`.
 
@@ -56,6 +60,7 @@ use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
+use sysapi::time::monotonic_ns;
 use window_frame::consent::Icon;
 use window_protocols::global_shortcuts::{
     COMMAND_MOST, COMMANDS_MOST, GLOBAL_SHORTCUTS, KEY_MOST, LABEL_MOST, Reason, object,
@@ -72,8 +77,10 @@ use crate::shell::Shell;
 mod chord;
 #[cfg(test)]
 mod tests;
+mod waking;
 
 pub use chord::{Chord, Layout, Parsed, is_key};
+use waking::Waking;
 
 /// What the person has chosen, by bundle ID and then command ID: the
 /// key, or no text for a shortcut they did not allow.
@@ -271,6 +278,8 @@ pub struct Shortcuts {
     asking: Vec<Asked>,
     /// The cards of those whose app is gone or proposed again.
     gone: Vec<Id>,
+    /// The apps that are being started for a key that was pressed.
+    waking: Waking,
     kept: Kept,
     /// What the person chose since this was last asked, for their
     /// settings file.
@@ -291,6 +300,7 @@ impl Shortcuts {
             held: Vec::new(),
             asking: Vec::new(),
             gone: Vec::new(),
+            waking: Waking::default(),
             kept: Kept::new(),
             chose: Vec::new(),
             locked: false,
@@ -351,7 +361,11 @@ impl Shortcuts {
     /// The object `id` is gone, or its program is: its shortcuts stop
     /// working, and its proposals are dropped.
     pub fn unbound(&mut self, id: &ObjectId) {
-        self.objects.retain(|bound| bound.id != *id);
+        for gone in self.objects.extract_if(.., |bound| bound.id == *id) {
+            if let Some(bundle) = &gone.bundle {
+                self.waking.ended(bundle);
+            }
+        }
         self.entries.retain(|entry| entry.object != *id);
         self.held.retain(|held| held.object != *id);
         self.drop_asked(|asked| asked.object == *id);
@@ -413,7 +427,7 @@ impl Shortcuts {
         self.withdraw(id, command);
         match self.layout.read(key) {
             Ok(proposed) => {
-                self.consider(id, (&bundle, &app), (command, &consent::plain(label)), proposed)
+                self.consider(id, (&bundle, &app), (command, &consent::plain(label)), proposed);
             }
             Err(reason) => self.refuse(id, command, reason),
         }
@@ -499,6 +513,11 @@ impl Shortcuts {
         }
         let opcode = if key.written == proposed { object::ACCEPTED } else { object::CHANGED };
         self.tell(id, opcode, vec![text(command), text(&key.written)]);
+        if self.waking.take(bundle, command, monotonic_ns()) {
+            // The key that started the app may be up by now.
+            self.tell(id, object::PRESSED, vec![text(command)]);
+            self.tell(id, object::RELEASED, vec![text(command)]);
+        }
         let (object, bundle, command) = (id.clone(), bundle.to_owned(), command.to_owned());
         self.entries.push(Entry { object, bundle, command, key });
     }
@@ -518,12 +537,17 @@ impl Shortcuts {
     /// The accepted shortcut that pressing the key `code` with `held`
     /// held down is, if there is one and the session is unlocked with
     /// this desktop in front. The program that owns it is sent
-    /// `pressed`; the key is the desktop's and goes to no other program.
+    /// `pressed`, and an app that does not run is started for it; the key
+    /// is the desktop's and goes to no other program.
     pub fn fired(&mut self, held: &ModifiersState, code: u16) -> Option<Fired> {
         if self.locked || !self.front {
             return None;
         }
-        let entry = self.entries.iter().find(|entry| entry.key.chord.is(held, code))?;
+        let Some(entry) = self.entries.iter().find(|entry| entry.key.chord.is(held, code)) else {
+            let sleeps = self.kept_as(held, code)?;
+            self.waking.wake(&sleeps.bundle, &sleeps.command, monotonic_ns());
+            return Some(sleeps);
+        };
         let down = |other: &Held| other.object == entry.object && other.command == entry.command;
         if !self.held.iter().any(down) {
             self.tell(&entry.object, object::PRESSED, vec![text(&entry.command)]);
@@ -531,6 +555,37 @@ impl Shortcuts {
             self.held.push(Held { object, command, chord: entry.key.chord });
         }
         Some(Fired { bundle: entry.bundle.clone(), command: entry.command.clone() })
+    }
+
+    /// The shortcut the person chose the key `code` with `held` held down
+    /// for, of an app that does not run.
+    fn kept_as(&self, held: &ModifiersState, code: u16) -> Option<Fired> {
+        // No key alone is a shortcut, so what is typed is not looked up.
+        if !(held.ctrl || held.alt || held.logo) {
+            return None;
+        }
+        let runs = |bundle: &String| {
+            self.objects.iter().any(|bound| bound.bundle.as_ref() == Some(bundle))
+        };
+        let is_this = |key: &String| {
+            let read = self.layout.read(key).map(|key| key.chord);
+            read.is_ok_and(|chord| chord.is(held, code) && chord.refusal().is_none())
+        };
+        self.kept.iter().filter(|(bundle, _)| !runs(bundle)).find_map(|(bundle, commands)| {
+            let (command, _) = commands.iter().find(|(_, key)| is_this(key))?;
+            Some(Fired { bundle: bundle.clone(), command: command.clone() })
+        })
+    }
+
+    /// Has `start` start the apps a key was pressed for, each once, which
+    /// returns the request's number.
+    pub fn start_apps(&mut self, start: impl FnMut(&str) -> Option<u32>) {
+        self.waking.start(start);
+    }
+
+    /// The request `serial` to start an app started none.
+    pub fn not_started(&mut self, serial: u32) {
+        self.waking.failed(serial);
     }
 
     /// The key `code` was let go: each shortcut it or a modifier of it

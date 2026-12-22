@@ -533,7 +533,84 @@ fn a_program_that_goes_takes_its_shortcuts_and_its_card_with_it() {
     assert!(rig.shortcuts.asking.is_empty());
     assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_some());
     rig.shortcuts.unbound(&id);
+    assert!(rig.shortcuts.entries.is_empty() && rig.shortcuts.held.is_empty());
+}
+
+/// A rig in which the person allowed a key of an app that ended since.
+fn ended() -> Rig {
+    let (mut rig, _notes, id) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    rig.shortcuts.unbound(&id);
+    rig
+}
+
+#[test]
+fn a_key_of_an_app_that_does_not_run_starts_it_and_reaches_it_then() {
+    let mut rig = ended();
+    let mut starts = Vec::new();
+    for _ in 0..2 {
+        let fired = rig.shortcuts.fired(&ctrl_alt(), KEY_N).unwrap();
+        assert_eq!((&fired.bundle[..], &fired.command[..]), ("org.example.notes", "quick"));
+        rig.shortcuts.released(KEY_N);
+        rig.shortcuts.start_apps(|app| {
+            starts.push(app.to_owned());
+            Some(7)
+        });
+    }
+    assert_eq!(starts, ["org.example.notes"]);
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "other", "Ctrl+Alt+O");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.flush();
+    let heard = [accepted("quick", "Ctrl+Alt+N"), pressed("quick"), released("quick")];
+    assert_eq!(notes.heard(), heard);
+    // The next start is not for this press.
+    rig.shortcuts.unbound(&id);
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.flush();
+    assert_eq!(notes.heard(), [accepted("quick", "Ctrl+Alt+N")]);
+}
+
+#[test]
+fn a_key_starts_no_app_that_runs_or_that_the_person_refused_one_and_none_while_locked() {
+    let nothing = |rig: &mut Rig| {
+        rig.shortcuts.start_apps(|app| panic!("{app} is started"));
+    };
+    let mut rig = ended();
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_M).is_none());
+    assert!(rig.shortcuts.fired(&held(false, false, false, false), KEY_N).is_none());
+    rig.shortcuts.set_session(true, true);
     assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+    rig.shortcuts.set_session(false, true);
+    // It runs, and has yet to propose the command.
+    let (_notes, id) = rig.app("org.example.notes");
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+    rig.shortcuts.unbound(&id);
+    let refused = [("quick".to_owned(), String::new())].into();
+    rig.shortcuts.set_kept(&[("org.example.notes".to_owned(), refused)].into());
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+    nothing(&mut rig);
+}
+
+#[test]
+fn a_press_that_started_no_app_is_forgotten() {
+    let mut rig = ended();
+    let mut starts = 0;
+    for answer in [Some(7), None, Some(8)] {
+        assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_some());
+        rig.shortcuts.start_apps(|_| {
+            starts += 1;
+            answer
+        });
+        rig.shortcuts.not_started(7);
+    }
+    assert_eq!(starts, 3);
+    // The last one still starts, and is not waited for forever.
+    let mut waking = Waking::default();
+    waking.wake("org.example.notes", "quick", 0);
+    assert!(!waking.take("org.example.notes", "other", SECOND));
+    waking.wake("org.example.notes", "other", 30 * SECOND - 1);
+    assert!(!waking.take("org.example.notes", "quick", 30 * SECOND));
 }
 
 #[test]

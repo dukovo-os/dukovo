@@ -44,6 +44,12 @@ impl Words {
         self.and(Kind::Code, code)
     }
 
+    /// These words, and then all of `words`.
+    pub fn and_all(mut self, words: Words) -> Words {
+        self.0.extend(words.0);
+        self
+    }
+
     fn spans(&self) -> Vec<Span<'_>> {
         self.0.iter().map(|(kind, text)| Span { text, kind: *kind }).collect()
     }
@@ -184,6 +190,11 @@ struct Lent<'a> {
 }
 
 impl Sheet {
+    /// Whether the person picks an app of a list on it.
+    pub fn picks(&self) -> bool {
+        self.parts.iter().any(|part| matches!(part, Part::Pick(_)))
+    }
+
     /// Whether the button at place `at` is off by itself, with what the
     /// person `made` of the card.
     pub fn is_off(&self, at: usize, made: Made) -> bool {

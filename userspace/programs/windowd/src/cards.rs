@@ -368,6 +368,9 @@ impl Cards {
 
     /// Draws the card anew, for a change of the look.
     pub fn dress_in(&mut self, dress: &Dress) {
+        if let Some(shown) = &mut self.shown {
+            shown.showing.dress_anew();
+        }
         self.redraw(dress);
     }
 
@@ -407,6 +410,12 @@ impl Cards {
         let area = self.shown.as_ref().and_then(|shown| shown.showing.area_of(spot));
         let area = area.expect("a card that shows it");
         area.loc + area.size.downscale(2.0).to_point()
+    }
+
+    /// Whether a card shows or waits that the person can answer.
+    #[cfg(test)]
+    pub fn takes_answers(&self) -> bool {
+        self.queue.len() > 0 || self.shown.as_ref().is_some_and(|shown| !shown.withdrawn)
     }
 
     /// The card's area of the desktop, if one shows.

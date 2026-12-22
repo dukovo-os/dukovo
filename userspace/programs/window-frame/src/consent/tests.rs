@@ -76,15 +76,20 @@ fn themes() -> [Theme; 3] {
     Scheme::ALL.map(|scheme| source.theme(Chosen { scheme, ..source.first() }))
 }
 
+/// The card, placed on a screen that leaves it `most` rows.
+fn place(theme: &Theme, letters: &dyn Letters, card: &Card<'_>, most: i32) -> Placed {
+    lay(theme, letters, card, most).placed
+}
+
 /// The card's pixels, over the rectangle of its bounds.
 fn drawn(theme: &Theme, card: &Card<'_>, most: i32, lit: Lit, scrolled: i32) -> (Placed, Vec<u8>) {
     let letters = Fixed::new();
-    let placed = place(theme, &letters, card, most);
-    let rect = placed.bounds(theme);
+    let laid = lay(theme, &letters, card, most);
+    let rect = laid.placed.bounds(theme);
     let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
     let canvas = &mut Canvas::over(rect, &mut pixels);
-    draw(theme, &letters, card, most, lit, scrolled, canvas);
-    (placed, pixels)
+    draw(theme, &letters, &laid, card, lit, scrolled, canvas);
+    (laid.placed, pixels)
 }
 
 /// Whether more than one color is in `area`.
@@ -231,10 +236,9 @@ fn each_scheme_draws_something_in_each_parts_place() {
         let (placed, pixels) = drawn(&theme, &card, TALL, Lit::default(), 0);
         let rect = placed.bounds(&theme);
         let letters = Fixed::new();
-        let set = Set { theme: &theme, letters: &letters };
-        let laid = layout(set, &card, TALL, Lit::default());
-        assert_eq!(laid.column.parts.len(), EVERY.len());
-        for (index, part) in laid.column.parts.iter().enumerate() {
+        let laid = lay(&theme, &letters, &card, TALL);
+        assert_eq!(laid.parts.len(), EVERY.len());
+        for (index, part) in laid.parts.iter().enumerate() {
             let area = part.moved(laid.column_at.0, laid.column_at.1);
             assert!(has_something(&pixels, rect, area), "part {index}");
         }
@@ -407,7 +411,7 @@ fn a_tag_for_a_locked_session_shows_at_the_strips_end() {
 fn written(parts: &[Part<'_>]) -> Vec<(Rect, String)> {
     let (theme, letters) = (Theme::basic(), Fixed::new());
     let set = Set { theme: &theme, letters: &letters };
-    let column = Column::of(set, 320, parts, Lit::default());
+    let column = Column::of(set, 320, parts);
     let runs = column.items.iter().filter_map(|item| match item {
         Item::Text { at, text, face, .. } => {
             let rect = Rect::new(at.0, at.1, letters.width(*face, text), letters.rows(*face));
@@ -454,7 +458,7 @@ fn the_host_of_an_address_is_underlined() {
     let (theme, letters) = (Theme::basic(), Fixed::new());
     let set = Set { theme: &theme, letters: &letters };
     let parts = [Part::Address { before: "https://", host: "example.com", after: "/" }];
-    let column = Column::of(set, 320, &parts, Lit::default());
+    let column = Column::of(set, 320, &parts);
     let lines: Vec<i32> = column
         .items
         .iter()
@@ -488,8 +492,8 @@ fn a_name_written_right_to_left_stays_in_its_own_place() {
     let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627}";
     let spans = [words("Let "), name(arabic), words(" 2 (more)?")];
     let parts = [Part::Sentence(&spans)];
-    let column = Column::of(set, 320, &parts, Lit::default());
-    let runs: Vec<(&Item<'_>, (i32, i32), i32)> = column
+    let column = Column::of(set, 320, &parts);
+    let runs: Vec<(&Item, (i32, i32), i32)> = column
         .items
         .iter()
         .filter_map(|item| match item {
@@ -503,7 +507,7 @@ fn a_name_written_right_to_left_stays_in_its_own_place() {
     assert!(runs[0].1.0 + runs[0].2 < runs[1].1.0 && runs[1].1.0 + runs[1].2 < runs[2].1.0);
     let rect = Rect::new(0, 0, 320, column.height());
     let mut pixels = vec![0; Canvas::bytes_of(&rect)];
-    draw_item(set, runs[1].0, (0, 0), &mut Canvas::over(rect, &mut pixels));
+    draw_item(set, runs[1].0, Lit::default(), (0, 0), &mut Canvas::over(rect, &mut pixels));
     let lit: Vec<i32> = (0..rect.w)
         .filter(|&x| (0..rect.h).any(|y| at(&pixels, rect, x, y) != [0; PIXEL]))
         .collect();

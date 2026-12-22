@@ -35,7 +35,7 @@ use super::notices::{notice, notify};
 use super::who::app;
 use super::{PATIENCE, PERSON, Program, World, middle};
 use crate::access::UNREAD_MOST;
-use crate::clients::{Kind, Who};
+use crate::clients::{Kind, Serves, Who};
 use crate::settings::{Looks, Settings};
 
 /// The size of the windows' own pixels.
@@ -903,7 +903,7 @@ fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
     // windowd takes in the one it started.
     let (ours, theirs) = UnixStream::pair().unwrap();
     let who = Who { user: PERSON, process: 0, kind: Kind::Own };
-    world.desktop.take_in_reader(ours, who).unwrap();
+    world.desktop.take_in_started(ours, who, Serves::Reader).unwrap();
     let (ended, end) = mpsc::channel();
     std::thread::spawn(move || ended.send(desktop_reader::read_desktop(theirs)));
     // It names the window that has the keyboard, and the program is

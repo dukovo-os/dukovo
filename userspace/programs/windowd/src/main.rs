@@ -40,6 +40,7 @@ mod came_up;
 mod cards;
 mod clients;
 mod clipboard;
+mod consent;
 mod constraints;
 mod curve;
 mod desktop;

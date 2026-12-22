@@ -9,7 +9,7 @@
 //! in what was drawn: a button is where the person sees it, at every zoom.
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
-use window_frame::consent::{self, Lit, Placed, Spot, State};
+use window_frame::consent::{self, Laid, Lit, Placed, Spot, State};
 
 use super::sheet::{Made, Sheet, Shows};
 use crate::look::Dress;
@@ -58,7 +58,9 @@ impl Foot {
 pub struct Showing {
     on: On,
     at: Point<i32, Logical>,
-    placed: Placed,
+    laid: Laid,
+    /// Whether what it was laid out for has changed since.
+    stale: bool,
     picture: Picture,
     look: Look,
     /// What the person has made of it.
@@ -74,7 +76,8 @@ impl Showing {
         let mut showing = Showing {
             on,
             at: Point::default(),
-            placed: Placed::default(),
+            laid: Laid::default(),
+            stale: true,
             picture: Picture::default(),
             look,
             made: Made::default(),
@@ -85,9 +88,10 @@ impl Showing {
         showing
     }
 
-    /// Lays the card out and draws it as `sheet` says and the person has
-    /// it. Returns whether any of what can be pressed lies elsewhere than
-    /// before.
+    /// Draws the card as `sheet` says and the person has it, laid out anew
+    /// if that is due: its texts can be long, and it is drawn for every
+    /// row it is scrolled. Returns whether any of what can be pressed lies
+    /// elsewhere than before.
     pub fn draw(&mut self, dress: &Dress, sheet: &Sheet) -> bool {
         let (screen, zoom) = self.on;
         let (theme, letters) = (dress.theme.zoomed(zoom), &*dress.letters);
@@ -100,24 +104,38 @@ impl Showing {
             behind: self.look.behind,
             state: self.look.state,
         };
-        let placed =
-            sheet.as_card(shows(self.made), |card| consent::place(&theme, letters, card, most));
-        let wide = (f64::from(placed.size.0) / zoom.number()).ceil() as i32;
-        let across = screen.loc.x + (screen.size.w - wide) / 2;
-        let at = Point::from((across, screen.loc.y + free));
-        let still = self.at == at
-            && self.placed.view == placed.view
-            && self.placed.spots_at(0) == placed.spots_at(0);
+        let mut still = true;
+        if std::mem::take(&mut self.stale) {
+            let laid =
+                sheet.as_card(shows(self.made), |card| consent::lay(&theme, letters, card, most));
+            let (before, placed) = (&self.laid.placed, &laid.placed);
+            let wide = (f64::from(placed.size.0) / zoom.number()).ceil() as i32;
+            let across = screen.loc.x + (screen.size.w - wide) / 2;
+            let at = Point::from((across, screen.loc.y + free));
+            still = self.at == at
+                && before.view == placed.view
+                && before.spots_at(0) == placed.spots_at(0);
+            (self.at, self.laid) = (at, laid);
+        }
+        let placed = &self.laid.placed;
         self.scrolled = self.scrolled.clamp(0, placed.most_scrolled());
         self.made.seen |= self.scrolled >= placed.most_scrolled();
-        (self.at, self.placed) = (at, placed);
-        let (lit, scrolled) = (self.lit, self.scrolled);
-        self.picture.draw(zoom, self.placed.bounds(&theme), |canvas| {
+        let (lit, scrolled, laid) = (self.lit, self.scrolled, &self.laid);
+        self.picture.draw(zoom, placed.bounds(&theme), |canvas| {
             sheet.as_card(shows(self.made), |card| {
-                consent::draw(&theme, letters, card, most, lit, scrolled, canvas);
+                consent::draw(&theme, letters, laid, card, lit, scrolled, canvas);
             });
         });
         !still
+    }
+
+    fn placed(&self) -> &Placed {
+        &self.laid.placed
+    }
+
+    /// The desktop's look changed: the card is laid out in it next.
+    pub fn dress_anew(&mut self) {
+        self.stale = true;
     }
 
     /// The screen it shows on.
@@ -128,12 +146,16 @@ impl Showing {
     /// Has the card show on the screen `on`. Returns whether that is
     /// another than before.
     pub fn show_on(&mut self, on: On) -> bool {
-        std::mem::replace(&mut self.on, on) != on
+        let other = std::mem::replace(&mut self.on, on) != on;
+        self.stale |= other;
+        other
     }
 
     /// Has the card look as `look` says. Returns whether it did not.
     pub fn set_look(&mut self, look: Look) -> bool {
-        std::mem::replace(&mut self.look, look) != look
+        let before = std::mem::replace(&mut self.look, look);
+        self.stale |= (before.foot, before.behind) != (look.foot, look.behind);
+        before != look
     }
 
     /// How it looks.
@@ -148,6 +170,7 @@ impl Showing {
 
     /// As [`Showing::made`], to change.
     pub fn made_mut(&mut self) -> &mut Made {
+        self.stale = true;
         &mut self.made
     }
 
@@ -161,44 +184,44 @@ impl Showing {
     pub fn set_keyed(&mut self, spot: Option<Spot>) {
         self.lit.keyed = spot;
         if let Some(spot) = spot {
-            self.scrolled = self.placed.shows(spot, self.scrolled);
+            self.scrolled = self.placed().shows(spot, self.scrolled);
         }
     }
 
     /// Everything of the card that can be pressed, in its order, whether
     /// it shows or is scrolled away.
     pub fn every_spot(&self) -> Vec<Spot> {
-        self.placed.every_spot().collect()
+        self.placed().every_spot().collect()
     }
 
     /// Scrolls the parts by `rows` of the desktop, down if they are more
     /// than none. Returns whether that moved them.
     pub fn scroll(&mut self, rows: f64) -> bool {
         let by = (rows * self.on.1.number()).round() as i32;
-        let to = self.scrolled.saturating_add(by).clamp(0, self.placed.most_scrolled());
+        let to = self.scrolled.saturating_add(by).clamp(0, self.placed().most_scrolled());
         std::mem::replace(&mut self.scrolled, to) != to
     }
 
     /// The rows of the desktop the parts show in.
     pub fn view_rows(&self) -> f64 {
-        f64::from(self.placed.view.h) / self.on.1.number()
+        f64::from(self.placed().view.h) / self.on.1.number()
     }
 
     /// Whether the parts take more rows than show.
     pub fn scrolls(&self) -> bool {
-        self.placed.most_scrolled() > 0
+        self.placed().most_scrolled() > 0
     }
 
     /// The card's area of the desktop.
     pub fn area(&self) -> Rectangle<i32, Logical> {
         let points = |pixels: i32| (f64::from(pixels) / self.on.1.number()).ceil() as i32;
-        let (width, height) = self.placed.size;
+        let (width, height) = self.placed().size;
         Rectangle::new(self.at, Size::from((points(width), points(height))))
     }
 
     /// The area of the desktop of what shows of `spot`.
     pub fn area_of(&self, spot: Spot) -> Option<Rectangle<f64, Logical>> {
-        let spots = self.placed.spots_at(self.scrolled);
+        let spots = self.placed().spots_at(self.scrolled);
         let (_, rect) = spots.into_iter().find(|(other, _)| *other == spot)?;
         let points = |pixels: i32| f64::from(pixels) / self.on.1.number();
         let from = Point::from((points(rect.x), points(rect.y)));
@@ -210,7 +233,7 @@ impl Showing {
     pub fn spot_at(&self, at: Point<f64, Logical>) -> Option<Spot> {
         let zoom = self.on.1.number();
         let within = (at - self.at.to_f64()).upscale(zoom).to_i32_floor::<i32>();
-        let spots = self.placed.spots_at(self.scrolled);
+        let spots = self.placed().spots_at(self.scrolled);
         spots.into_iter().find(|(_, rect)| rect.contains(within.x, within.y)).map(|(spot, _)| spot)
     }
 

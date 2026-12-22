@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod appearance;
+mod asks;
 mod clipboard;
 mod described;
 mod dialogs;
@@ -300,6 +301,11 @@ struct Told {
     /// The global a terminal says where Enter went through, if the
     /// window server offers it to the program.
     typed: Option<client::Global>,
+    /// The global actionsd asks the person through, which the window
+    /// server offers to none but the one it started.
+    consent: Option<client::Global>,
+    /// The global an app proposes shortcuts through.
+    shortcuts: Option<client::Global>,
     /// The global through which a program says what its windows hold,
     /// and the screen reader's, which only the reader is offered.
     describes: Option<client::Global>,
@@ -1792,6 +1798,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
         match event {
             wl_registry::Event::Global { name, interface, version } => match interface.as_str() {
                 "dukovo_typed_v1" => told.typed = Some((name, version)),
+                "dukovo_consent_v1" => told.consent = Some((name, version)),
+                "dukovo_global_shortcuts_v1" => told.shortcuts = Some((name, version)),
                 "wl_compositor" => {
                     told.compositor = Some(registry.bind(name, version.min(6), handle, ()));
                 }

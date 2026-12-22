@@ -28,6 +28,7 @@ use display::Holder;
 use display::abi::DisplayEvent;
 use display::loan::Asked;
 use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
+use display::screen_link::AiRule;
 use input::abi::{
     BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_N, KEY_RIGHTALT,
 };
@@ -51,7 +52,7 @@ use window_protocols::accessibility::Spot;
 
 use crate::access::Accessible;
 use crate::banners::Banners;
-use crate::clients::{Clients, Who};
+use crate::clients::{Clients, Serves, Who};
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::frame_clock;
@@ -80,6 +81,7 @@ use crate::shell::Shell;
 use crate::test_input;
 use crate::tinting;
 use crate::tips::{self, Help};
+#[cfg(test)]
 use crate::typed::Typed;
 use crate::windows::Under;
 use screen_colors::filter::{self, Filter};
@@ -516,6 +518,7 @@ where
     /// banner shows, those that came wait until the unlock.
     pub fn lock(&mut self, locked: bool, now_ns: u64) {
         self.shell.sessions.set_locked(locked);
+        self.shell.consents.set_locked(locked);
         self.locked = locked;
         if !locked {
             self.color();
@@ -571,6 +574,9 @@ where
     /// Whether a sessiond is there to confirm the person on.
     pub fn sessiond_is_there(&mut self, linked: bool) {
         self.shell.sessions.set_linked(linked);
+        if !linked {
+            self.shell.consents.unlinked();
+        }
     }
 
     /// sessiond answered the request to confirm the person that
@@ -1081,14 +1087,19 @@ where
         self.clients.take_in(&self.display, stream, who)
     }
 
-    /// Takes in the desktop's screen reader, which windowd started as
-    /// `who` with the other end of `stream`.
+    /// Takes in a program of the desktop's own, which windowd started as
+    /// `who` with the other end of `stream`, for what it `serves` as.
     ///
     /// # Errors
     ///
     /// As [`Clients::take_in`].
-    pub fn take_in_reader(&mut self, stream: UnixStream, who: Who) -> io::Result<()> {
-        self.clients.take_in_reader(&self.display, stream, who)
+    pub fn take_in_started(
+        &mut self,
+        stream: UnixStream,
+        who: Who,
+        serves: Serves,
+    ) -> io::Result<()> {
+        self.clients.take_in_started(&self.display, stream, who, serves)
     }
 
     /// What the screen reader asked to have said, and the text screen
@@ -1404,9 +1415,46 @@ where
         self.shell.typed.device_key(None);
     }
 
+    /// The cards the person is asked with.
+    #[cfg(test)]
+    pub fn cards(&self) -> &crate::cards::Cards {
+        &self.shell.cards
+    }
+
     /// The word of the lines the person typed.
+    #[cfg(test)]
     pub fn typed_keys(&mut self) -> &mut Typed {
         &mut self.shell.typed
+    }
+
+    /// The desktop is of the login session `login`, 0 for none.
+    pub fn set_login(&mut self, login: u64) {
+        self.shell.consents.set_login(login);
+    }
+
+    /// The system started a terminal of the session as the process
+    /// `process`.
+    pub fn terminal_started(&mut self, process: u64) {
+        self.shell.typed.add_terminal(process);
+        self.shell.consents.terminal(process);
+    }
+
+    /// sessiond answered the start windowd numbered `serial`: the process
+    /// of the app's runner, or why there is none.
+    pub fn app_started(&mut self, serial: u32, started: Result<u64, &str>) {
+        if self.shell.consents.started(serial, started) {
+            return;
+        }
+        if let Err(why) = started {
+            eprintln!("desktop: an app was not started for its shortcut: {why}");
+            self.shell.shortcuts.not_started(serial);
+        }
+    }
+
+    /// sessiond answered the question windowd numbered `serial`: what the
+    /// account's managers allow AI clients.
+    pub fn ai_rule(&mut self, serial: u32, rule: AiRule) {
+        self.shell.consents.rule(serial, rule);
     }
 
     /// A key that counts went down or up at `time_ns`. While a screen
@@ -1691,7 +1739,7 @@ where
         let (locked, front) = (self.locked, self.screens.front());
         let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
         let now_ns = monotonic_ns();
-        let Shell { cards, shortcuts, changed, .. } = &mut self.shell;
+        let Shell { cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
         shortcuts.set_session(locked, front);
         cards.set_away(locked || !front);
         let mut told = cards.take_told();
@@ -1699,7 +1747,9 @@ where
         // the others that wait.
         loop {
             for (id, told) in told {
-                shortcuts.told(&dress, cards, id, told);
+                if !shortcuts.told(&dress, cards, id, told) {
+                    consents.told(sessions, now_ns, id, told);
+                }
             }
             shortcuts.settle(now_ns, &dress, cards);
             changed.windows |= cards.settle(now_ns, &dress, on, self.banners.areas());
@@ -1709,6 +1759,7 @@ where
             }
         }
         self.chose.extend(shortcuts.take_chose());
+        shortcuts.start_apps(|app| sessions.start_app(app, false));
     }
 
     /// A key or a button of a real device went down, and is given to
