@@ -238,6 +238,8 @@ error that starts with the tool's name.
 :  what each process uses
 |  *ping*(8)
 :  ask a machine whether it answers, and how soon
+|  *power*(8)
+:  put the machine to sleep, keep it awake, and say how it last slept
 |  *ps*(1)
 :  the processes
 |  *quota*(8)

@@ -4,20 +4,22 @@
 //! `session settings`: says, or sets, what the sign-in screen's file
 //! session.toml(5) holds for the web console's Accounts page: whether the
 //! screen shows the people, who may shut down from it, which account signs
-//! in at start and the longest a session may idle before it locks. The
-//! file's other keys (`screen-off`, `sign-in-screen-off` and the rest) are
-//! the administrator's to write with an editor, and stay as they are, with
+//! in at start and the longest a session may idle before it locks; and for
+//! its Hardware page, when the machine sleeps and what the lid, the power
+//! button and an almost empty battery do ([`KEYS`]). The file's other keys
+//! (`screen-off`, `sign-in-screen-off` and the rest) are the
+//! administrator's to write with an editor, and stay as they are, with
 //! every comment, as [`settings_edit`] keeps them.
 //!
-//! sessiond(8) reads the file when it starts, and `auto-sign-in` at its
-//! first start since the boot alone, so a change takes effect after the
-//! next restart of the machine, or of sessiond, which locks every session;
-//! `auto-sign-in` after the next restart of the machine. The command never
-//! restarts it.
+//! sessiond(8) reads the file when it starts, and again when this command
+//! changed it: `show-people` counts from its next start on, `auto-sign-in`
+//! from the next restart of the machine, and the rest at once. The command
+//! never restarts sessiond, as that locks every session.
 //!
 //! When a value does not take, `session settings` says which and why;
 //! `log sessiond` says what sessiond made of the file.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Serialize;
@@ -40,7 +42,96 @@ const SECONDS_MOST: i64 = 86_400;
 /// What the usage line says.
 const USAGE: &str = "usage: session settings [--json] [--show-people on|off] [--power-at-sign-in \
                      anyone|administrators] [--auto-sign-in off|NAME] [--lock-after-most \
-                     off|SECONDS]";
+                     off|SECONDS] [--sleep off|SECONDS] [--sleep-on-battery off|SECONDS] \
+                     [--lid-close sleep|lock|nothing] [--lid-close-on-battery \
+                     sleep|lock|nothing] [--power-button shut-down|sleep|nothing] \
+                     [--battery-critical off|PERCENT] [--battery-critical-does \
+                     shut-down|sleep]";
+
+/// The most `battery-critical` may be, in percent, as sessiond reads it.
+const CRITICAL_MOST: i64 = 20;
+
+/// A value of one of [`KEYS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+enum Value {
+    /// Seconds or percent; 0 is off.
+    Number(i64),
+    Word(&'static str),
+}
+
+/// What one of [`KEYS`] takes.
+#[derive(Clone, Copy, Debug)]
+enum Takes {
+    /// 0 to this many, and `off` for 0.
+    Number(i64, &'static str),
+    Words(&'static [&'static str]),
+}
+
+/// A key of the machine's sleep and power: its name, which is the option's
+/// too, what it takes, and what sessiond has without it.
+struct Key {
+    name: &'static str,
+    takes: Takes,
+    built_in: Value,
+}
+
+const LID: Takes = Takes::Words(&["sleep", "lock", "nothing"]);
+const SECONDS: Takes = Takes::Number(SECONDS_MOST, "seconds");
+
+/// The keys of the machine's sleep and power (ADR 1183).
+const KEYS: [Key; 7] = [
+    Key { name: "sleep", takes: SECONDS, built_in: Value::Number(0) },
+    Key { name: "sleep-on-battery", takes: SECONDS, built_in: Value::Number(900) },
+    Key { name: "lid-close", takes: LID, built_in: Value::Word("sleep") },
+    Key { name: "lid-close-on-battery", takes: LID, built_in: Value::Word("sleep") },
+    Key {
+        name: "power-button",
+        takes: Takes::Words(&["shut-down", "sleep", "nothing"]),
+        built_in: Value::Word("shut-down"),
+    },
+    Key {
+        name: "battery-critical",
+        takes: Takes::Number(CRITICAL_MOST, "percent"),
+        built_in: Value::Number(3),
+    },
+    Key {
+        name: "battery-critical-does",
+        takes: Takes::Words(&["shut-down", "sleep"]),
+        built_in: Value::Word("shut-down"),
+    },
+];
+
+impl Key {
+    /// The value the option was given as `text`, or what it takes.
+    fn asked(&self, text: &str) -> Result<Value, String> {
+        let value = match self.takes {
+            Takes::Number(_, _) if text == "off" => Some(Value::Number(0)),
+            Takes::Number(most, _) => {
+                let number = text.parse().ok().filter(|number| (0..=most).contains(number));
+                number.map(Value::Number)
+            }
+            Takes::Words(words) => {
+                words.iter().find(|word| **word == text).map(|word| Value::Word(word))
+            }
+        };
+        value.ok_or_else(|| match self.takes {
+            Takes::Number(most, unit) => format!("{} is off, or 1 to {most} {unit}", self.name),
+            Takes::Words(words) => format!("{} is {}", self.name, words.join(" or ")),
+        })
+    }
+
+    /// What the file's `table` says, as sessiond reads it: a value that is
+    /// none of the key's is as built.
+    fn read(&self, table: &toml::Table) -> Value {
+        let text = match table.get(self.name) {
+            Some(toml::Value::Integer(number)) => number.to_string(),
+            Some(toml::Value::String(word)) if word != "off" => word.clone(),
+            _ => return self.built_in,
+        };
+        self.asked(&text).unwrap_or(self.built_in)
+    }
+}
 
 /// Who may shut down or restart from the sign-in screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +163,8 @@ struct Asked {
     power: Option<Power>,
     auto_sign_in: Option<Wanted<String>>,
     lock_after_most: Option<Wanted<i64>>,
+    /// Those of [`KEYS`] to set, by their names.
+    keys: BTreeMap<&'static str, Value>,
 }
 
 /// What the file says, as `--json` prints it.
@@ -85,19 +178,31 @@ struct Report {
     auto_sign_in: Option<String>,
     /// The longest idle time in seconds, null for the person's own.
     lock_after_most: Option<i64>,
+    /// Each of [`KEYS`], its name written with `_`: seconds and percent, 0
+    /// for never, and words.
+    #[serde(flatten)]
+    keys: BTreeMap<String, Value>,
+    /// Whether the graphical sign-in is on, which alone heeds the file.
+    graphical_sign_in: bool,
     /// Why the file does not read, null when it does.
     wrong: Option<String>,
 }
 
 /// The settings `text` gives, or why it does not read. A key of the wrong
-/// kind is as built, as sessiond reads it.
-fn report(text: &str) -> Report {
+/// kind is as built, as sessiond reads it. `graphical` is whether the
+/// graphical sign-in is on.
+fn report(text: &str, graphical: bool) -> Report {
+    let of = |table: &toml::Table| {
+        KEYS.iter().map(|key| (key.name.replace('-', "_"), key.read(table))).collect()
+    };
     let mut report = Report {
         format: 1,
         show_people: true,
         power_at_sign_in: Power::Anyone.word(),
         auto_sign_in: None,
         lock_after_most: None,
+        keys: of(&toml::Table::new()),
+        graphical_sign_in: graphical,
         wrong: None,
     };
     let table: toml::Table = match text.parse() {
@@ -118,18 +223,30 @@ fn report(text: &str) -> Report {
         .get("lock-after-most")
         .and_then(toml::Value::as_integer)
         .filter(|seconds| (1..=SECONDS_MOST).contains(seconds));
+    report.keys = of(&table);
     report
 }
 
 /// The report as the list a person reads.
 fn list(report: &Report) -> String {
     let mut shown = format!(
-        "show-people          {}\npower-at-sign-in     {}\nauto-sign-in         {}\nlock-after-most      {}\n",
+        "show-people            {}\npower-at-sign-in       {}\nauto-sign-in           {}\nlock-after-most        {}\n",
         report.show_people,
         report.power_at_sign_in,
         report.auto_sign_in.as_deref().unwrap_or("off"),
         report.lock_after_most.map_or_else(|| "off".to_string(), |seconds| seconds.to_string()),
     );
+    for key in &KEYS {
+        let value = match report.keys.get(&key.name.replace('-', "_")) {
+            None | Some(Value::Number(0)) => "off".to_string(),
+            Some(Value::Number(number)) => number.to_string(),
+            Some(Value::Word(word)) => (*word).to_string(),
+        };
+        shown += &format!("{:<22} {value}\n", key.name);
+    }
+    if !report.graphical_sign_in {
+        shown += "The graphical sign-in is off, and nothing else heeds these.\n";
+    }
     if let Some(wrong) = &report.wrong {
         shown += &format!("{wrong}\nThe file does not read, so the defaults are shown.\n");
     }
@@ -197,6 +314,14 @@ fn asked(args: &mut Args) -> Result<(Asked, bool), Fail> {
                 };
                 once(&mut asked.lock_after_most, "--lock-after-most", wanted)?;
             }
+            Arg::Long(option) if KEYS.iter().any(|key| key.name == option) => {
+                for key in KEYS.iter().filter(|key| key.name == option) {
+                    let value = key.asked(&args.text()?).map_err(usage)?;
+                    if asked.keys.insert(key.name, value).is_some() {
+                        return Err(usage(format!("--{option} is given twice")));
+                    }
+                }
+            }
             other => return Err(args.unknown(&other)),
         }
     }
@@ -230,6 +355,12 @@ fn set(path: &Path, asked: &Asked) -> Result<bool, Fail> {
             }
             None => {}
         }
+        for (key, value) in &asked.keys {
+            match value {
+                Value::Number(number) => settings_edit::set_integer(root, key, *number),
+                Value::Word(word) => settings_edit::set_string(root, key, word),
+            }
+        }
         Ok(())
     };
     match settings_edit::change(path, MODE, edit) {
@@ -249,7 +380,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(err) => return Err(util::failed(&PATH, err)),
         };
-        let report = report(&text);
+        let report = report(&text, crate::session::graphical_sign_in_on());
         if json {
             let line = serde_json::to_string(&report).map_err(|err| fail(err.to_string()))?;
             println!("{line}");
@@ -279,10 +410,20 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         println!("{PATH} says so already.");
         return Ok(0);
     }
-    println!(
-        "{PATH} is changed. The sign-in screen uses it after the next restart of the machine, \
-         or of sessiond, which locks every session."
-    );
+    // A machine whose graphical sign-in is off has nobody to tell.
+    let told = crate::session::tell("settings")?;
+    if told && asked.show_people.is_none() && asked.auto_sign_in.is_none() {
+        println!("{PATH} is changed, and counts from now on.");
+    } else if told {
+        println!(
+            "{PATH} is changed. What the sign-in screen shows changes after the next restart of \
+             the machine, or of sessiond, which locks every session."
+        );
+    } else {
+        println!(
+            "{PATH} is changed. The graphical sign-in is not running, and heeds it once it is."
+        );
+    }
     if let Some(Wanted::Is(name)) = &asked.auto_sign_in {
         println!("{name}'s session opens by itself from the next start of the machine.");
     }
@@ -351,20 +492,68 @@ mod tests {
     fn the_file_is_read_as_sessiond_reads_it() {
         let got = report(
             "show-people = false\npower-at-sign-in = \"administrators\"\nauto-sign-in = \"ana\"\nlock-after-most = 600\n",
+            true,
         );
         assert!(!got.show_people);
         assert_eq!(got.power_at_sign_in, "administrators");
         assert_eq!(got.auto_sign_in.as_deref(), Some("ana"));
         assert_eq!(got.lock_after_most, Some(600));
         assert_eq!(got.wrong, None);
-        let none = report("");
+        let none = report("", true);
         assert!(none.show_people);
         assert_eq!(
             (none.power_at_sign_in, none.auto_sign_in, none.lock_after_most),
             ("anyone", None, None)
         );
-        assert_eq!(report("lock-after-most = 0\n").lock_after_most, None);
-        assert!(report("show-people = \n").wrong.is_some());
+        assert_eq!(report("lock-after-most = 0\n", true).lock_after_most, None);
+        assert!(report("show-people = \n", true).wrong.is_some());
+    }
+
+    #[test]
+    fn the_keys_of_sleep_are_read_as_built_or_as_set_and_written_out() {
+        let built = report("", true);
+        assert_eq!(built.keys["sleep_on_battery"], Value::Number(900));
+        assert_eq!(built.keys["lid_close"], Value::Word("sleep"));
+        let text = "sleep = 3600\nlid-close = \"lock\"\npower-button = \"off\"\n\
+                    battery-critical = 50\nbattery-critical-does = \"sleep\"\n";
+        let set = report(text, false);
+        assert_eq!(set.keys["sleep"], Value::Number(3600));
+        assert_eq!(set.keys["lid_close"], Value::Word("lock"));
+        assert_eq!(set.keys["battery_critical_does"], Value::Word("sleep"));
+        // What sessiond does not take is as built.
+        assert_eq!(set.keys["power_button"], Value::Word("shut-down"));
+        assert_eq!(set.keys["battery_critical"], Value::Number(3));
+        let json = serde_json::to_value(&set).unwrap();
+        assert_eq!((&json["sleep"], &json["lid_close"]), (&3600.into(), &"lock".into()));
+        let list = list(&set);
+        assert!(list.contains("sleep                  3600\n"), "{list}");
+        assert!(list.contains("The graphical sign-in is off"), "{list}");
+        assert!(super::list(&built).contains("\nsleep                  off\n"));
+    }
+
+    #[test]
+    fn the_keys_of_sleep_are_asked_for_by_their_names_and_written() {
+        let asked = |words: &[&str]| {
+            let words = words.iter().map(std::ffi::OsString::from).collect();
+            super::asked(&mut Args::new("session", words)).map(|(asked, _)| asked)
+        };
+        let wanted = ["--sleep", "off", "--lid-close", "nothing", "--battery-critical", "5"];
+        let asks = asked(&wanted).unwrap_or_default();
+        assert_eq!(
+            edited("sleep = 60\n", &asks).unwrap(),
+            "sleep = 0\nbattery-critical = 5\nlid-close = \"nothing\"\n"
+        );
+        for wrong in [
+            &["--sleep", "soon"][..],
+            &["--sleep", "-1"],
+            &["--sleep", "86401"],
+            &["--lid-close", "shut-down"],
+            &["--power-button", "restart"],
+            &["--battery-critical", "21"],
+            &["--sleep", "1", "--sleep", "2"],
+        ] {
+            assert!(asked(wrong).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]

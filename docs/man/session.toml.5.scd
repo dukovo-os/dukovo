@@ -5,7 +5,7 @@ session.toml(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-session.toml - what the sign-in screen shows, who may shut down, and when screens turn off
+session.toml - what the sign-in screen shows, who may shut down, and when screens turn off and the machine sleeps
 
 # SYNOPSIS
 
@@ -15,14 +15,18 @@ _/system/settings/session.toml_
 
 *sessiond*(8) reads this file when it starts. It is an administrator's
 to write, and it need not exist. A key it does not have is as built.
-After a change, tell *sessiond*:
+
+*session settings* (*session*(1)) and the web console change the file and
+have *sessiond* read it again: *show-people* counts from the next start of
+*sessiond*, *auto-sign-in* from the next restart of the machine, and every
+other key at once. After a change with an editor, start *sessiond* again:
 
 ```
 elevate service sessiond restart
 ```
 
-Restarting *sessiond* locks every session, which is the safe state, and
-a person unlocks theirs with their password.
+This locks every session, which is the safe state, and a person unlocks
+theirs with their password.
 
 # KEYS
 
@@ -70,6 +74,44 @@ a person unlocks theirs with their password.
 	that must choose a new password are refused too. The sign-in screen
 	shows as usual then, and the log says why. Not set as built.
 
+The keys below are what the machine does with its power (ADR 1183). A
+machine that is plugged in never sleeps by itself as built, since others
+may be using it over the network.
+
+*sleep =* _seconds_
+	How long without input before the machine sleeps while it is
+	plugged in. 0, as built, never. A program that keeps the screen on,
+	as a player does, and *power awake* (*power*(8)) keep it awake too.
+
+*sleep-on-battery =* _seconds_
+	The same on battery. 900 as built. 0 never.
+
+*lid-close =* *"sleep"* | *"lock"* | *"nothing"*
+	What closing the lid does while the machine is plugged in. *"sleep"*,
+	as built, locks the session as *"lock"* does and puts the machine to
+	sleep, unless another screen shows. *"lock"* locks the session, if its
+	person has it so (*session.lock_on_lid*, *windowd.json*(5)), and
+	turns the screens off. *"nothing"* leaves both alone.
+
+*lid-close-on-battery =* *"sleep"* | *"lock"* | *"nothing"*
+	The same on battery. *"sleep"* as built.
+
+*power-button =* *"shut-down"* | *"sleep"* | *"nothing"*
+	What a press of the machine's power button does. *"shut-down"* as
+	built. Holding it for several seconds turns off any machine, as its
+	firmware sees to that.
+
+*battery-critical =* _percent_
+	The charge at which the battery is almost empty and the machine
+	does what *battery-critical-does* says, 60 seconds after the person
+	at the screen is told. Plugging the machine in calls it off. 0 to
+	20; 3 as built; 0 never.
+
+*battery-critical-does =* *"shut-down"* | *"sleep"*
+	What the machine does then. *"shut-down"*, as built, stops every
+	program in order. *"sleep"* keeps what is open for as long as the
+	last of the charge lasts, and it is lost when that is gone.
+
 A value of the wrong kind is said in the log and the key is as built.
 A key that is not in this list is kept and said once in the log.
 
@@ -91,6 +133,14 @@ power-at-sign-in = "administrators"
 show-people = false
 ```
 
+Sleep after half an hour while plugged in too, and only lock when the
+lid of a laptop on a desk is closed:
+
+```
+sleep = 1800
+lid-close = "lock"
+```
+
 # FILES
 
 _/system/settings/session.toml_
@@ -98,4 +148,4 @@ _/system/settings/session.toml_
 
 # SEE ALSO
 
-*sessiond*(8), *session*(1), *authd*(8), *windowd.json*(5), *prompt.toml*(5), SES-104
+*sessiond*(8), *session*(1), *power*(8), *authd*(8), *windowd.json*(5), *prompt.toml*(5), SES-104

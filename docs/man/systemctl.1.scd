@@ -123,7 +123,8 @@ Each of these says in one line what to run, and ends with status 1:
 - *isolate*, *default*, *rescue*, *emergency*: there are no targets;
   *service list* shows what runs.
 - *poweroff*, *reboot*, *halt*, *kexec*: *elevate poweroff*, *reboot* or
-  *halt* (*shutdown*(8)). *suspend* and *hibernate* are not there.
+  *halt* (*shutdown*(8)). *suspend*: *elevate power sleep* (*power*(8)).
+  *hibernate* is not there.
 - *list-dependencies*: *service* _name_ *status* and *explain*.
 - *list-unit-files*: *service list*. *list-sockets*: *ss -l*.
 - *try-restart*, *reload-or-restart*, *reenable*: *elevate service*

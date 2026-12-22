@@ -1186,6 +1186,7 @@ impl Sessiond {
             | Asking::Start { .. }
             | Asking::Follow
             | Asking::Updated { .. }
+            | Asking::Settings
                 if !peer.is_root() =>
             {
                 refused("only root may ask that")
@@ -1208,6 +1209,10 @@ impl Sessiond {
                 for link in self.links.values_mut() {
                     link.say(&Said::Updated { app: app.clone(), version: version.clone() });
                 }
+                Answer::Done(String::new())
+            }
+            Asking::Settings => {
+                self.set_again(now);
                 Answer::Done(String::new())
             }
             Asking::List => Answer::Done(self.list()),
@@ -1239,6 +1244,23 @@ impl Sessiond {
             }
         };
         Some(answer)
+    }
+
+    /// Reads the settings again at `now` and takes those that a change of
+    /// takes nothing from anyone: the idle times, what the lid, the power
+    /// button and the battery do, and who may shut down. How the screens
+    /// look and what they ask for stay as they were at the start.
+    fn set_again(&mut self, now: u64) {
+        let (settings, problems) = Settings::read();
+        for problem in problems {
+            eprintln!("sessiond: {problem}");
+        }
+        eprintln!("sessiond: the settings were read again");
+        self.settings.power_at_sign_in = settings.power_at_sign_in;
+        self.settings.idle = settings.idle;
+        self.settings.power = settings.power;
+        self.sleeping.set_button(settings.power.button, now);
+        self.watch_critical(now);
     }
 
     /// The sessions sessiond knows, with `new` if one is: each is named

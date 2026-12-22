@@ -492,6 +492,9 @@ The boot tests are:
   acpi-thermal     a thermal zone of an ACPI table of the test's, in
                    /sys/class/thermal, warms past its trip points to the
                    critical one, which powers the machine off
+  power-sleep      the machine sleeps with its programs and its clock
+                   stopped; its timer, a key, the lid and the power button
+                   wake it
   usb-devices      the xHCI controller names the boot stick, a keyboard, two
                    hubs and the devices behind them, follows devices
                    plugged in and pulled out, and has no Debug Capability

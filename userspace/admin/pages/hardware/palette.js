@@ -3,8 +3,8 @@
 
 // What the palette finds of the hardware: the check, with the state of its
 // last result to filter by (`state:warning`), the temperatures, and, for an
-// administrator, the restart and the shut down, each of which opens its card
-// to ask first.
+// administrator, the sleep, the restart and the shut down, each of which opens
+// its card to ask first.
 
 // The states the last result is in, the ones to look at first.
 export const STATES = ['failed', 'warning', 'passed'];
@@ -21,6 +21,7 @@ export function itemsOf(last, admin) {
       key: 'temps', title: 'Temperatures', detail: 'What the sensors and the disks read now, and the highest of 30 days', href: '/hardware#temps',
     },
     ...(admin ? [
+      { key: 'sleep', title: 'Put this machine to sleep…', detail: 'Now, or when nobody has used it for a while', href: '/hardware#sleep' },
       { key: 'restart', title: 'Restart this machine…', detail: 'It restarts a minute after you ask', href: '/hardware#power' },
       { key: 'shutdown', title: 'Shut down this machine…', detail: 'It stays off until someone turns it on', href: '/hardware#power' },
     ] : []),

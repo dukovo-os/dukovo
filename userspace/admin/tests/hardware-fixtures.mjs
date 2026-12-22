@@ -375,3 +375,36 @@ export const bmcEvents = (count = 14) => plain({
   ],
   cleared: false,
 });
+
+/** `power status --json`: what keeps the machine awake, and its last sleep, which ended at 7:40 AM today. */
+export const sleepStatus = (more = {}) => plain({
+  awake: [],
+  sleeps: 3,
+  last: {
+    woke_at: Date.UTC(2026, 10, 14, 7, 40, 0) / 1000, seconds: 28_800, woken_by: 'lid', at_rest: 28_500,
+  },
+  ...more,
+});
+
+/** `session settings --json` of a machine whose file says nothing: each setting as built. */
+export const sleepSettings = (more = {}) => plain({
+  show_people: true,
+  power_at_sign_in: 'anyone',
+  auto_sign_in: null,
+  lock_after_most: null,
+  sleep: 0,
+  sleep_on_battery: 900,
+  lid_close: 'sleep',
+  lid_close_on_battery: 'sleep',
+  power_button: 'shut-down',
+  battery_critical: 3,
+  battery_critical_does: 'shut-down',
+  graphical_sign_in: true,
+  wrong: null,
+  ...more,
+});
+
+/** A laptop's battery, as `hardware power` lists it. */
+export const battery = (more = {}) => plain({
+  name: 'BAT0', kind: 'battery', model: 'DELL 33YDH', maker: 'SMP', status: 'Discharging', percent: 80, ...more,
+});

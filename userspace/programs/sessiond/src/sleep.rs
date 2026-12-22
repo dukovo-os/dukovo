@@ -82,6 +82,11 @@ impl Sleeping {
         }
     }
 
+    /// The power button does what `button` says from `now` on.
+    pub fn set_button(&mut self, button: PowerButton, now: u64) {
+        self.spark.set_button(button != PowerButton::ShutDown, now);
+    }
+
     /// Idle asks for no sleep before this time.
     pub fn awake_until(&self) -> u64 {
         self.awake_until

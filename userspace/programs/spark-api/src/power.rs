@@ -202,7 +202,7 @@ impl Woken {
     /// The reason in words that follow "woken by".
     pub fn words(self) -> &'static str {
         match self {
-            Woken::Timer => "the time it was to sleep for",
+            Woken::Timer => "its timer",
             Woken::PowerButton => "the power button",
             Woken::Lid => "the lid",
             Woken::Key => "a key or a mouse button",

@@ -224,8 +224,9 @@ sign-out sheet and wait for the person (ADR 1129).
 # THE POWER BUTTON
 
 At the bottom right of the sign-in, lock and secure screens, the power
-button offers Shut down and Restart. Before it does either, sessiond
-looks at who is signed in:
+button offers Sleep, Shut down and Restart. Sleep ends nothing and asks
+nothing (*SLEEP*). Before it does either of the others, sessiond looks at
+who is signed in:
 
 - With no one signed in, anyone may. With *power-at-sign-in =
   "administrators"* (*session.toml*(5)), the screen asks first for the
@@ -276,6 +277,8 @@ step. It does not poll. The steps are counted from that time:
   and after *sign-in-screen-off* (60 seconds) at the sign-in screen. The
   next key or click wakes the screens and reaches no program. If the
   lock time has passed, the lock screen shows.
+- The machine sleeps after *sleep-on-battery* (900 seconds) on battery,
+  and after *sleep* (never, as built) while it is plugged in (*SLEEP*).
 
 A window server that asks for the screen to stay on sends *inhibit*. While
 one is held, no step runs, except the lock that *lock-after-most*
@@ -302,7 +305,39 @@ is read when *inputd* hands it over and again when its reports resume
 after a hold, so a change made meanwhile, or while *inputd* started
 again, is acted on then. A machine
 started with its lid closed keeps its screens on until the lid opens and
-closes. Sleeping when the lid closes is not done.
+closes.
+
+What closing the lid does is the machine's to set, with *lid-close* and
+*lid-close-on-battery* (*session.toml*(5)). As built the machine sleeps
+too, unless a screen other than the laptop's own shows. With *"lock"* it
+does the above alone, and with *"nothing"* it says the line in the log and
+nothing more.
+
+# SLEEP
+
+sessiond asks *spark*(8) to put the machine to sleep (*power*(8), ADR
+1183) when the lid closes, when nobody has used it for a time, when
+Sleep is chosen in the power menu, when the sleep key is pressed, here or
+in a session, and when the power button is pressed if *power-button* is
+*"sleep"*. The log says which: *sessiond:* _WHY_ *puts the machine to
+sleep*. If it cannot, it says *sessiond: the machine stays awake:* _WHY_.
+
+Whoever asks for a sleep, sessiond hears of it first and gets the screens
+ready. It locks the session in front if its person's
+*session.lock_on_lid* is on, tells every window server, which tells the
+programs (*dukovo-power*(7)), and turns the screens off. The programs
+have half a second. The machine sleeps once the front is back with
+sessiond, so that it never wakes to an unlocked desktop that was to be
+locked.
+
+When the person woke the machine, with a key, the power button or the
+lid, the screens turn on. After any other reason, such as the end of
+*power sleep --for*, they stay off, and a machine that would sleep by
+itself does so again after a minute without input.
+
+sessiond hears the presses of the power button while *power-button* is
+*"sleep"* or *"nothing"*. Otherwise they are Spark's, which shuts the
+machine down, and so they are if sessiond does not answer.
 
 # BRIGHTNESS
 
@@ -331,8 +366,13 @@ Plugging the charger in or pulling it shows the level, *Charging* or *On
 battery*, on the screen in front, and says the words in the log
 (*sessiond: Charging, 75%*). At 10 percent the person is warned once,
 and at 5 percent again, urgently; the warnings come again only after the
-battery has charged. What to do at a critical battery is not decided
-here.
+battery has charged.
+
+At *battery-critical* percent (3 as built, *session.toml*(5)) the battery
+is almost empty. The person is told, on the screen in front, that the
+machine shuts down in 60 seconds, or sleeps with *battery-critical-does =
+"sleep"*. Plugging it in calls that off. A machine that sleeps wakes
+when its battery falls to that charge, so that it can shut down.
 
 # THE LINK
 
@@ -375,6 +415,18 @@ From sessiond:
 	Warn of a low battery, with the time left if it is known; at 5
 	percent or less, urgently.
 
+*battery-critical* _PERCENT_ *shut-down*|*sleep* _SECONDS_
+	The battery is almost empty, and the machine shuts down or sleeps
+	in so many seconds.
+
+*power mains*|*battery normal*|*saving*
+	What powers the machine, and how much it is to use. A window server
+	takes *mains* and *normal* until it is told.
+
+*sleep*, *wake* _SECONDS_
+	The machine is about to sleep; it woke after so many seconds, 0 if
+	it did not sleep.
+
 From the window server:
 
 *up*
@@ -388,6 +440,9 @@ From the window server:
 
 *lock*, *switch*, *console* _N_
 	The person asked (Super+L, Ctrl+Alt+F1 to F6).
+
+*sleep*
+	The person pressed the sleep key.
 
 *terminal*
 	The person pressed Ctrl+Alt+T. While the session is in front and
@@ -458,6 +513,10 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	level bounds. The answer is _PERCENT_ _NAME_ _TYPE_, or *no this
 	machine has no backlight Dukovo can set*.
 
+*settings*
+	Root. sessiond reads _session.toml_ again: *show-people* and
+	*auto-sign-in* wait for its next start, and the rest counts at once.
+
 *session*(1) is the command for these, *brightness*(1) for
 *brightness*, and *bundled*(8) sends *updated*.
 
@@ -504,6 +563,10 @@ _/system/settings/windowd.json_
 _/system/live/sessiond/socket_
 	The socket of *THE SOCKET*.
 
+_/system/live/spark/power_
+	Spark's power socket, through which the machine sleeps
+	(*spark*(8), *POWER SOCKET*).
+
 _/system/live/sessiond/screens_
 	The socket that the window servers of the sessions connect to when
 	sessiond starts again.
@@ -532,6 +595,6 @@ _/system/state/pictures/_number
 
 # SEE ALSO
 
-*session*(1), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
+*session*(1), *power*(8), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
 *windowd*(1), *desktop*(1), *consoled*(8), *authd*(8), *login*(1),
 *radix-display*(2), *radix-input*(2), SES-101, SES-102, SES-104

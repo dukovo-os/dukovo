@@ -1883,6 +1883,54 @@ compares = true
 tests = { checks = "admind::actions::power::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
 
 [[action]]
+id = "power.sleep-status"
+title = "Show what keeps this machine awake, and its last sleep"
+area = "power"
+changes = false
+method = "GET"
+path = "/api/1/power/sleep"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::sleep::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "power.sleep"
+title = "Put this machine to sleep"
+area = "power"
+changes = true
+method = "POST"
+path = "/api/1/power/sleep/now"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::sleep::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "power.sleep-settings"
+title = "Show when this machine sleeps"
+area = "power"
+changes = false
+method = "GET"
+path = "/api/1/power/sleep/settings"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::sleep::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "power.sleep-settings-set"
+title = "Change when this machine sleeps"
+area = "power"
+changes = true
+method = "POST"
+path = "/api/1/power/sleep/settings/set"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::sleep::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
 id = "updates.bisect-status"
 title = "Show the search for a bad change"
 area = "updates"

@@ -77,6 +77,7 @@ mod server;
 mod service;
 pub mod show;
 mod sign_in_screen;
+mod sleep;
 mod snapshots;
 mod ssh;
 mod storage;
@@ -1265,6 +1266,10 @@ registry![
     power::Restart,
     power::Shutdown,
     power::Cancel,
+    sleep::Status,
+    sleep::Sleep,
+    sleep::Settings,
+    sleep::SettingsSet,
     bisect::Status,
     bisect::Begin,
     bisect::Stop,

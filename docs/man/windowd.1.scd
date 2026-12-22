@@ -89,6 +89,9 @@ windowd offers these Wayland globals:
    (*THE SESSION OBJECT*).
 |  *zxdg_decoration_manager_v1*
 :  Who draws a window's frame: windowd always answers that it does.
+|  *dukovo_power_v1*
+:  That the machine is about to sleep or woke, and what powers it
+   (*dukovo-power*(7)).
 |  *dukovo_title_bar_manager_v1*
 :  A part of the window's title bar for the program to draw (*TITLE
    BARS*).
@@ -734,7 +737,9 @@ pass over it, and a screen reader reads it with the list. Plugging the
 charger in or pulling it shows the level, *Charging* or *On battery*,
 with the charge. At 10 percent a notification from *System* says
 *Battery low:* _P_*%* and the time left; at 5 percent a critical one
-says *Battery very low:* _P_*%* and stays until it is taken away.
+says *Battery very low:* _P_*%* and stays until it is taken away. When
+the battery is almost empty a critical one says that the computer shuts
+down, or sleeps, in 60 seconds, and goes when the machine is plugged in.
 sessiond decides when; windowd shows what it is told.
 
 *The lid.* sessiond locks the session and turns the screens off when
@@ -742,6 +747,11 @@ the lid closes. windowd is told *lid closed* or *lid open* and writes
 *desktop: the lid closed* or *desktop: the lid opened* in its log; it
 does nothing more with it until a display driver can tell the built-in
 panel from other screens.
+
+*Sleep.* The sleep key asks sessiond to put the machine to sleep. Whoever
+asked for a sleep, windowd is told before and after it, and tells every
+program that bound *dukovo_power_v1* (*dukovo-power*(7), ADR 1183). In a
+desktop started from a console the key does nothing.
 
 # THE HELP LINE
 
@@ -1119,8 +1129,10 @@ screens, and it says *up* on the link, not on a pipe. It speaks to
   *updated* on to the programs.
 - It asks *sessiond* for a brightness step when a brightness key is
   pressed, and shows what *sessiond* says of the brightness, the
-  charger, the battery and a low battery (*level*, *battery*,
-  *battery-low*), and hears *lid closed* and *lid open* (*LAPTOPS*).
+  charger, the battery and a low or almost empty battery (*level*,
+  *battery*, *battery-low*, *battery-critical*), and hears *lid closed*
+  and *lid open*, *sleep* and *wake*, and what powers the machine
+  (*power*; *LAPTOPS*).
 - It asks for the screen to lock with Super+L, and for a text console
   with Ctrl+Alt+F1 to F6. *sessiond* shows the console and gives the screens
   back. Ctrl+Alt+Backspace does not end a screen session, whose person

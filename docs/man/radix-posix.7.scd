@@ -692,7 +692,10 @@ Phase 9, holds a master for each virtual terminal.
 *clock_gettime* reads Linux's clocks by Linux's numbers: *CLOCK_REALTIME*
 from the hardware's wall clock, *CLOCK_MONOTONIC* and *CLOCK_BOOTTIME*
 from the scheduler's clock, their *\_COARSE* and *\_RAW* forms, and
-*CLOCK_PROCESS_CPUTIME_ID* and *CLOCK_THREAD_CPUTIME_ID*. Every clock
+*CLOCK_PROCESS_CPUTIME_ID* and *CLOCK_THREAD_CPUTIME_ID*. While the
+machine sleeps (*power*(8)) *CLOCK_MONOTONIC* stands still with every
+sleep and timer on it, as on Linux, and *CLOCK_BOOTTIME* and
+*CLOCK_REALTIME* go on; what fell due on those ends at the wake. Every clock
 counts in nanoseconds. Nobody may set the clock yet (*clock_settime*
 fails with EPERM). The real-time, monotonic and boot-time clocks are read
 without a system call, through the vDSO that *exec* maps into every

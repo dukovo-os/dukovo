@@ -90,6 +90,15 @@ impl Spark {
         spark
     }
 
+    /// Hears the power button from `now` on if `button`, or no longer.
+    pub fn set_button(&mut self, button: bool, now: u64) {
+        if self.button != button {
+            self.button = button;
+            self.watch = None;
+            self.connect(now);
+        }
+    }
+
     /// Makes the open connection at `now`.
     fn connect(&mut self, now: u64) {
         match Connection::ask(&Request::Watch { button: self.button }) {

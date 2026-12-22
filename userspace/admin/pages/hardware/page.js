@@ -3,15 +3,16 @@
 
 // Hardware: what this machine is, its last check and the check itself, the
 // temperatures and fans, the UPS and battery, the disks and their own tests,
-// the memory test, the devices, the screens, the input devices, and restarting or shutting it down. The page reads what it shows
-// when it opens and again when a check of its own ends; the memory's modules
-// and the disks' own tests only for an administrator whose console is
-// unlocked. The temperatures and the hardware errors are read apart from the
+// the memory test, the devices, the screens, the input devices, its sleep,
+// and restarting or shutting it down. The page reads what it shows when it
+// opens and again when a check of its own ends; the memory's modules and the
+// disks' own tests only for an administrator whose console is unlocked. The temperatures and the hardware errors are read apart from the
 // rest, since the cards do not wait for them, and the errors card's own module
 // comes with its answer; both are read again every minute, as is the UPS and
 // battery. A machine with a BMC, which an administrator whose console is
 // unlocked sees named in `hardware show`, has a BMC card of its own, and its
-// temperatures and fans join the temperatures'. The dialog that checks, the
+// temperatures and fans join the temperatures'. The Sleep card reads its own
+// module and what it shows after the rest. The dialog that checks, the
 // dialog that asks for the memory test, the restart's dialogs and the lists of
 // devices, of screens and of input devices are read when a button asks.
 
@@ -179,17 +180,21 @@ export async function show(view) {
   const suppliesCard = makeCard('supplies', 'Battery and UPS');
   suppliesCard.element.hidden = true;
   let supplies = null;
+  // Sleep's own module comes after the cards are drawn, and reads what it shows itself.
+  const sleepCard = makeCard('sleep', 'Sleep');
+  let sleep = null;
   const power = makePower(ctx);
   ctx.pendingHost = power.host;
 
   // The cards come in when the first read is in, so that none says "Not checked yet" before it knows.
-  const order = [machine, check, errorsCard, tempsCard, suppliesCard, disks, memory, devicesCard, screensCard, inputsCard, power]
+  const order = [machine, check, errorsCard, tempsCard, suppliesCard, disks, memory, devicesCard, screensCard, inputsCard, sleepCard, power]
     .map((one) => one.element);
   let cards = order;
   tempsCard.element.classList.add('hw-wide');
   devicesCard.element.classList.add('hw-wide');
   screensCard.element.classList.add('hw-wide');
   inputsCard.element.classList.add('hw-wide');
+  sleepCard.element.classList.add('hw-wide');
   power.element.classList.add('hw-wide');
   view.head({ title: 'Hardware', commands: true, buttons: admin ? [checkNow] : [] });
   const host = h('div', { class: 'hw' }, lead, !admin && h('p', { class: 'muted' }, 'An administrator can check the hardware and restart or shut down this machine.'), say);
@@ -323,6 +328,7 @@ export async function show(view) {
     disks.read(false);
     if (first) readTemps(Object.keys(TEMPS));
     readErrors();
+    readSleep();
     for (const name of ['machine', 'last']) if (found[names.indexOf(name)].status === 'rejected') view.problem(found[names.indexOf(name)].reason, { slot: name === 'machine' ? machine.errors : check.errors });
     const status = await view.api.get('/api/1/power').catch(() => null);
     if (mine !== latest || view.signal.aborted) return;
@@ -354,6 +360,7 @@ export async function show(view) {
   });
   view.on('unlock', async () => {
     disks.read(false);
+    readSleep();
     if (data.access !== 'ok' && await readInventory(false)) drawAll();
   });
   view.on('online', () => read());
@@ -373,6 +380,12 @@ export async function show(view) {
       return;
     }
     if (!view.signal.aborted) await drawSupplies();
+  }
+
+  /** Reads what the Sleep card shows, and its module the first time. */
+  async function readSleep() {
+    sleep ??= (await import('./sleep.js')).makeSleep(ctx, sleepCard);
+    await sleep.read();
   }
 
   /** Draws the Battery and UPS card, reading its module the first time the machine has one of them. */

@@ -89,6 +89,7 @@ test('the palette has the check, with the state of its last result, the temperat
   assert.deepEqual(items(last(), true).map((one) => [one.key, one.title, one.state, one.href]), [
     ['check', 'Check the hardware', 'warning', '/hardware#check'],
     ['temps', 'Temperatures', undefined, '/hardware#temps'],
+    ['sleep', 'Put this machine to sleep…', undefined, '/hardware#sleep'],
     ['restart', 'Restart this machine…', undefined, '/hardware#power'],
     ['shutdown', 'Shut down this machine…', undefined, '/hardware#power'],
   ]);
@@ -105,13 +106,13 @@ test('the provider reads the last check once and knows who may restart', async (
   assert.deepEqual([provider.group, provider.kind], ['Hardware', 'hardware']);
   assert.deepEqual(provider.filters.state, ['failed', 'warning', 'passed']);
   const cx = fakeCx({ '/api/1/hardware/check': last() });
-  assert.equal((await provider.items(cx)).length, 4);
+  assert.equal((await provider.items(cx)).length, 5);
   assert.equal((await provider.items(fakeCx({ '/api/1/hardware/check': last() }, { admin: false }))).length, 2);
   assert.deepEqual(cx.calls, ['/api/1/hardware/check']);
   assert.equal((await provider.items(fakeCx({ '/api/1/hardware/check': new Error('down') }))).at(0).detail, 'Not checked yet');
 });
 
-test('the palette finds the check, the temperatures, the restart and the shut down, and filters by the state of the last check', async () => {
+test('the palette finds the check, the temperatures, the sleep, the restart and the shut down, and filters by the state of the last check', async () => {
   const [provider] = palette.providers;
   const cx = fakeCx({ '/api/1/hardware/check': broken() });
   const collected = [{

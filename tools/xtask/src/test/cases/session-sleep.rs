@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The machine's sleep at the screens (ADR 1183), on the machine of
-//! `session-laptop`: the test's SSDT closes and opens the lid, pulls the
-//! adapter and empties the battery, some of it while the machine sleeps.
+//! The machine's sleep at the screens (ADR 1183), on session-laptop's
+//! machine: the test's SSDT closes and opens the lid, pulls the adapter and
+//! empties the battery, some of it while the machine sleeps.
 //!
 //! The first boot sets sessiond up as session-sign-in does, with nothing
 //! that locks or turns the screens off on its own time, and an idle time of

@@ -65,6 +65,15 @@
 //! Ctrl+Alt+Delete holds nothing; and no member of the document is a
 //! serial number.
 //!
+//! The sleep. `GET /api/1/power/sleep` is one document for bob and for
+//! alice, and what `power status --json` prints in alice's pane: nothing
+//! keeps the machine awake, and it has not slept. Reading when it sleeps by
+//! itself and changing that, and putting it to sleep, are ADM-122 for bob
+//! and ADM-106 for alice while locked. Unlocked, she has what the closed lid
+//! does changed in _/system/settings/session.toml_, and puts the machine to
+//! sleep for a minute: her answer comes once the machine woke by itself,
+//! over the connection that was open before, and the status has that sleep.
+//!
 //! What the pane's commands print reaches the host through nc, to a port on
 //! the host's loopback that QEMU's user network gives the guest at
 //! 10.0.2.2.
@@ -91,7 +100,7 @@ const CHECK_SECONDS: u64 = 420;
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-hardware",
-    about: "The web console's Hardware: GET /api/1/hardware is what hardware show --json prints in alice's pane, for bob and for alice, with no memory modules, no sockets and no serial number; hardware.inventory is ADM-122 for bob and ADM-106 for alice locked, and unlocked the same document with the memory's slots and modules and the one socket from the tables of QEMU's SMBIOS; before any check hardware.last is null and hardware last --json prints null and ends with status 3, and hardware.history is the empty list; hardware.check is ADM-122 for bob and ADM-106 for alice locked, an area that is none, an area named twice and a disk with another area are ADM-125 with their fields, none of them starts a check, and for the sensors and the processors it is a task that counts each check as a step, to the last; bob then reads the result it kept, as hardware last --json prints it in alice's pane, and the history has its one line, as hardware history --json prints it; hardware.sensors, hardware.highest, hardware.devices and hardware.errors are the same document for bob and for alice, as the commands print it in alice's pane with status 0: QEMU has no sensor, and its virtio network card is driven by radix-virtio and working; hardware.bmc-sensors, hardware.bmc-events and hardware.identify are ADM-122 for bob and ADM-106 for alice locked; hardware.screens is the same document for both, as hardware screens --json prints it: the firmware's card with its one screen in the one mode it has, consoled in front, and no serial number; hardware.inputs is the same document for both, as hardware inputs --json prints it: the PS/2 keyboard with its lock lights and the PS/2 mouse with five buttons and a wheel, and no serial number",
+    about: "The web console's Hardware: GET /api/1/hardware is what hardware show --json prints in alice's pane, for bob and for alice, with no memory modules, no sockets and no serial number; hardware.inventory is ADM-122 for bob and ADM-106 for alice locked, and unlocked the same document with the memory's slots and modules and the one socket from the tables of QEMU's SMBIOS; before any check hardware.last is null and hardware last --json prints null and ends with status 3, and hardware.history is the empty list; hardware.check is ADM-122 for bob and ADM-106 for alice locked, an area that is none, an area named twice and a disk with another area are ADM-125 with their fields, none of them starts a check, and for the sensors and the processors it is a task that counts each check as a step, to the last; bob then reads the result it kept, as hardware last --json prints it in alice's pane, and the history has its one line, as hardware history --json prints it; hardware.sensors, hardware.highest, hardware.devices and hardware.errors are the same document for bob and for alice, as the commands print it in alice's pane with status 0: QEMU has no sensor, and its virtio network card is driven by radix-virtio and working; hardware.bmc-sensors, hardware.bmc-events and hardware.identify are ADM-122 for bob and ADM-106 for alice locked; hardware.screens is the same document for both, as hardware screens --json prints it: the firmware's card with its one screen in the one mode it has, consoled in front, and no serial number; hardware.inputs is the same document for both, as hardware inputs --json prints it: the PS/2 keyboard with its lock lights and the PS/2 mouse with five buttons and a wheel, and no serial number; power.sleep-status is the same document for both, as power status --json prints it, power.sleep-settings, power.sleep-settings-set and power.sleep are ADM-122 for bob and ADM-106 for alice locked, and unlocked she sets what the closed lid does in session.toml and puts the machine to sleep for a minute, which answers once the timer woke it (ADR 1183)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind among them.
@@ -305,6 +314,7 @@ fn admin_hardware(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // The PS/2 mouse is probed once the firmware's USB is handed off.
     vm.expect_anywhere(super::input_follow::PS2_MOUSE)?;
     the_inputs(vm, &mut test)?;
+    the_sleep(vm, &mut test)?;
     //
     // Step 5 goes after it, and ends the test in place of the power button
     // below: power.restart while the console trial runs, and the restart
@@ -703,6 +713,48 @@ fn the_inputs(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     });
     if !same {
         return Err(format!("the PS/2 mouse is shown as {mouse}"));
+    }
+    Ok(())
+}
+
+/// The sleep: what keeps the machine awake and its last sleep as the route
+/// and the command say them, when it sleeps by itself, and a minute's sleep.
+fn the_sleep(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
+    let status = "/api/1/power/sleep";
+    let at_first = read_as_printed(vm, test, status, "power status --json", as_it_is)?;
+    if at_first["awake"] != json!([]) || !at_first["last"].is_null() {
+        return Err(format!("a machine that never slept says {at_first}"));
+    }
+
+    let settings = "/api/1/power/sleep/settings";
+    let set = "/api/1/power/sleep/settings/set";
+    let lock = json!({ "lid_close": "lock" });
+    test.read_refused_for_both("power.sleep-settings", settings)?;
+    test.refused_for_both("power.sleep-settings-set", set, &lock)?;
+    let minute = json!({ "minutes": 1 });
+    test.refused_for_both("power.sleep", "/api/1/power/sleep/now", &minute)?;
+
+    test.unlocked()?;
+    let built = test.read(Who::Alice, settings)?;
+    if built["lid_close"] != json!("sleep") || built["graphical_sign_in"] != json!(false) {
+        return Err(format!("a machine with no session.toml of its own has {built}"));
+    }
+    test.post(Who::Alice, set, &lock)?.must("the lid's setting", 200)?;
+    let changed = test.read(Who::Alice, settings)?;
+    if changed["lid_close"] != json!("lock") {
+        return Err(format!("the closed lid was to lock, and the settings are {changed}"));
+    }
+    let kept = test.pane.output(vm, "cat /system/settings/session.toml")?;
+    if !kept.contains("lid-close = \"lock\"") {
+        return Err(format!("session.toml has no lid-close: {kept}"));
+    }
+
+    test.post(Who::Alice, "/api/1/power/sleep/now", &minute)?.must("a minute's sleep", 200)?;
+    vm.expect_anywhere("Power: woken by its timer after ")?;
+    let last = &test.read(Who::Alice, status)?["last"];
+    let slept = number(&last["seconds"], "the length of the sleep")?;
+    if last["woken_by"] != json!("timer") || !(55..=65).contains(&slept) {
+        return Err(format!("the machine was to sleep for a minute, and its last sleep is {last}"));
     }
     Ok(())
 }

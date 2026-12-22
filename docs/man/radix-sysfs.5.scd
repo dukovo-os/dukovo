@@ -85,7 +85,9 @@ _/kernel/supply_changes_
 	(much firmware notifies only the adapter when the charger is
 	pulled), and on a timer while a battery is charging or
 	discharging: every 60 seconds, every 20 under 10 percent. A
-	battery that is full or not charging has no timer. Radix's own.
+	battery that is full or not charging has no timer. While the
+	machine sleeps a battery is looked at every ten minutes. Radix's
+	own.
 
 _/kernel/test/acpi-method_
 	Only in a kernel started with *selftest=acpi-method* (*radix-debug*(7)),
@@ -93,8 +95,11 @@ _/kernel/test/acpi-method_
 	a method of the firmware's AML written to it, as _\_SB.TEST.LIDC_,
 	is run in the thread _acpi-notify_, and the write ends once it has
 	run. It fails with *ENOENT* for a path that names no method and with
-	*EIO* for one that fails, or that does not end in five seconds. Radix's
-	own, for the *acpi-power* test of *ob*(1).
+	*EIO* for one that fails, or that does not end in five seconds. With
+	a number of milliseconds after the path, as _\_SB.TEST.LIDO 3000_, the
+	write ends at once and the method runs that much later, counted from
+	when the machine sleeps if it is about to. Radix's own, for the
+	*acpi-power* and *power-sleep* tests of *ob*(1).
 
 _/kernel/test/ps2-pad_
 	Only in a kernel started with *selftest=ps2-pad* (*radix-debug*(7)),

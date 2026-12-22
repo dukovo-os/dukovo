@@ -118,7 +118,7 @@ fn for_a_time(vm: &mut Vm) -> Result<(), String> {
         ),
     )?;
     vm.expect("Power: going to sleep")?;
-    vm.expect("Power: woken by the time it was to sleep until after ")?;
+    vm.expect("Power: woken by its timer after ")?;
     let line = program_line(vm, " s of sleep; the clock stood for ")?;
     let stood: Option<f64> = line.split(' ').next().and_then(|seconds| seconds.parse().ok());
     if stood.is_none_or(|stood| stood < FOR as f64 - 1.0) {
@@ -126,7 +126,7 @@ fn for_a_time(vm: &mut Vm) -> Result<(), String> {
     }
     vm.expect(&format!("spark: awake after {FOR} s of sleep, woken by the time it was to "))?;
     vm.expect_screen(&[
-        &format!("Woken by the time it was to sleep for after {FOR} seconds."),
+        &format!("Woken by its timer after {FOR} seconds."),
         "sleeptest: every check passed",
     ])?;
     answer_prompt(vm, "#", "clear; power")?;
@@ -158,10 +158,10 @@ fn held_awake(vm: &mut Vm) -> Result<(), String> {
         "clear; power awake --why \"Copying files\" sleep 1000 & sleep 1; power; \
          power sleep --for 2; kill $!; sleep 1; power",
     )?;
-    vm.expect("Power: woken by the time it was to sleep until after ")?;
+    vm.expect("Power: woken by its timer after ")?;
     vm.expect_screen(&[
         "sleep keeps the machine awake: Copying files (process ",
-        "Woken by the time it was to sleep for after 2 seconds.",
+        "Woken by its timer after 2 seconds.",
         "Nothing keeps the machine awake.",
     ])
 }

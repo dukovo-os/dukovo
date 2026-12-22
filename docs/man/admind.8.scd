@@ -640,7 +640,8 @@ command reads it from its standard input, and it is one line of at most
 	*auto\_sign\_in* (*off* or an account's name) and *lock\_after\_most*
 	(0 for off, or 1 to 86400 seconds); at least one. It names and
 	compares _/system/settings/session.toml_, and keeps its comments and
-	other keys. The screen uses it after the next restart of *sessiond*(8),
+	other keys. *power\_at\_sign\_in* and *lock\_after\_most* count at
+	once. The other two count after the next restart of *sessiond*(8),
 	which locks every session, so the action does not restart it.
 
 *GET /api/1/accounts/{name}/picture* (a route, not an action)
@@ -944,6 +945,31 @@ console to answer again.
 *POST /api/1/power/cancel* (*power.cancel*, area *power*)
 	*shutdown -c --no-wall*: cancels what is set. With nothing set it
 	changes nothing, and says so.
+
+*GET /api/1/power/sleep* (*power.sleep-status*, area *power*)
+	*power status --json*: who keeps the machine from going to sleep by
+	itself, and how it last slept (*power*(8)). Anyone signed in.
+
+*POST /api/1/power/sleep/now* (*power.sleep*, area *power*)
+	*power sleep*: puts the machine to sleep, with optional *minutes* (1
+	to 43200) after which it wakes by itself. Without them only someone at
+	the machine wakes it. The answer comes when it is awake again, as
+	admind sleeps too, so a client whose connection ends sooner asks
+	*power.sleep-status* what became of it.
+
+*GET /api/1/power/sleep/settings* (*power.sleep-settings*, area *power*)
+	*session settings --json*: when the machine sleeps by itself and what
+	the lid, the power button and an almost empty battery do
+	(*session.toml*(5)), and in *graphical\_sign\_in* whether the machine
+	has the graphical sign-in that acts on them.
+
+*POST /api/1/power/sleep/settings/set* (*power.sleep-settings-set*, area *power*)
+	*session settings*: optional *sleep*, *sleep\_on\_battery* (seconds, 0
+	for never), *lid\_close*, *lid\_close\_on\_battery* (*sleep*, *lock* or
+	*nothing*), *power\_button* (*shut-down*, *sleep* or *nothing*),
+	*battery\_critical* (percent, 0 for never) and
+	*battery\_critical\_does* (*shut-down* or *sleep*); at least one. It
+	names and compares _/system/settings/session.toml_, and counts at once.
 
 A change with *restarts* set is refused before it runs while a trial of
 settings runs (ADM-142), which the restart would undo half way: keep or

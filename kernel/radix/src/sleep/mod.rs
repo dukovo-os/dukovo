@@ -293,7 +293,7 @@ fn round(most_ns: u64, hurried: bool) -> bool {
 /// `reason`, as the log says it.
 fn describe(reason: WakeReason) -> &'static str {
     match reason {
-        WakeReason::Timer => "the time it was to sleep until",
+        WakeReason::Timer => "its timer",
         WakeReason::PowerButton => "the power button",
         WakeReason::Lid => "the lid",
         WakeReason::Key => "a key",

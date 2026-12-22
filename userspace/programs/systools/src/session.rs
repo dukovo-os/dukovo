@@ -242,6 +242,14 @@ pub(crate) fn ask(request: &str) -> Result<String, Fail> {
     answer_of(&mut reader)
 }
 
+/// Tells sessiond `request`, if it runs: whether it does.
+pub(crate) fn tell(request: &str) -> Result<bool, Fail> {
+    match try_send(request)? {
+        Some(mut reader) => answer_of(&mut reader).map(|_| true),
+        None => Ok(false),
+    }
+}
+
 /// Sends sessiond `request`, and gives the connection to read its answer.
 fn send(request: &str) -> Result<BufReader<UnixStream>, Fail> {
     try_send(request)?.ok_or_else(|| fail(NOT_RUNNING.to_string()))
@@ -288,7 +296,7 @@ fn sessions_of(answer: Option<String>, on: impl FnOnce() -> bool) -> Result<Vec<
 
 /// Whether sessiond starts at boot. A service file that cannot be read
 /// counts as on, so that the failure is not taken for no sessions.
-fn graphical_sign_in_on() -> bool {
+pub(crate) fn graphical_sign_in_on() -> bool {
     servicefiles::text("sessiond")
         .ok()
         .and_then(|text| service::from_toml(&text).ok())

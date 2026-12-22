@@ -28,7 +28,8 @@
 # question read and cancelled (`GET /api/1/hardware/memtest`,
 # `POST /api/1/hardware/memtest/next-start`, `POST /api/1/hardware/memtest/cancel`).
 # The machine is never restarted: the test that restarts it for the memory is
-# hardware/memtest-start's.
+# hardware/memtest-start's. In Chromium it sleeps once, for a minute, and
+# wakes by itself.
 #
 # A check takes minutes, so the script runs one engine after the other, each on
 # a machine that has kept no check: the steps before each engine remove the
@@ -44,6 +45,8 @@
 #
 # The console's actions (lab/actions.toml) that this test uses through its
 # page, by id: power.status, power.restart, power.shutdown, power.cancel,
+# power.sleep-status, power.sleep, power.sleep-settings,
+# power.sleep-settings-set,
 # hardware.show, hardware.inventory, hardware.last, hardware.history,
 # hardware.check, hardware.sensors, hardware.highest, hardware.devices, hardware.errors,
 # hardware.power, hardware.screens, hardware.inputs, hardware.memtest,
@@ -52,7 +55,7 @@
 # are the BMC card's, which a machine with a BMC has: a lab machine in QEMU has
 # none, so the browser steps hold only that the card is not there, and the
 # card's drawing is held by the page's own tests (userspace/admin/tests).
-about = "The web console's Hardware page in each engine: This machine from hardware show and the slots once unlocked, Check the hardware run to its end and held to hardware last and hardware history, the temperatures and fans from hardware sensors, the disks' own tests, the devices from hardware devices held to lspci, the hardware errors card from hardware errors, the screens from hardware screens, the input devices from hardware inputs, the memory test asked for the next restart and taken back, Restart and Shut down asked and cancelled, a restart at a time and its Cancel, a shut down with the typed name taken back within its minute, a reader, and the phone"
+about = "The web console's Hardware page in each engine: This machine from hardware show and the slots once unlocked, Check the hardware run to its end and held to hardware last and hardware history, the temperatures and fans from hardware sensors, the disks' own tests, the devices from hardware devices held to lspci, the hardware errors card from hardware errors, the screens from hardware screens, the input devices from hardware inputs, the memory test asked for the next restart and taken back, Restart and Shut down asked and cancelled, a restart at a time and its Cancel, a shut down with the typed name taken back within its minute, the Sleep card with its last sleep and its settings changed and put back, Sleep now asked and cancelled, a minute's sleep in Chromium, a reader, and the phone"
 time = "30m"
 host_needs = ["curl"]
 
@@ -81,6 +84,15 @@ expect = ["\"ids\"", "\"driver\"", "\"where\""]
 [[step]]
 run = "hardware errors --json"
 expect = ["\"format\":1", "\"errors\"", "\"counts\""]
+# What keeps the machine awake, its last sleep, and when it sleeps by itself,
+# which the Sleep card shows.
+[[step]]
+run = "power status --json"
+expect = ["\"awake\"", "\"last\""]
+[[step]]
+run = "session settings --json"
+root = true
+expect = ["\"sleep_on_battery\"", "\"power_button\"", "\"graphical_sign_in\""]
 # The batteries and UPSes, which the Battery and UPS card shows.
 [[step]]
 run = "hardware power --json"

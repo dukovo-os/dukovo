@@ -621,6 +621,7 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "power.restart",
             "power.shutdown",
             "power.cancel",
+            "power.sleep-settings-set",
             "updates.bisect",
             "updates.bisect-stop",
             "updates.bisect-confirm",
@@ -1522,6 +1523,7 @@ const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
     // The guest ends a session only as it goes off; a change needs a setting.
     ("accounts.guest-set", r#"{"now":true,"on":true}"#),
     ("accounts.sign-in-screen-set", "{}"),
+    ("power.sleep-settings-set", "{}"),
     ("accounts.rules-set", r#"{"name":"lab-made"}"#),
     ("accounts.rules-set", r#"{"hours":"mon-fri 20:00-07:00","installs":"ask","name":"lab-made"}"#),
     ("accounts.rules-set", r#"{"hours":";","installs":"ask","name":"lab-made"}"#),
