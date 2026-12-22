@@ -33,7 +33,7 @@ folder of its own with these files:
 | `bundle.toml` | The bundle's manifest: the app's ID (`org.example.counter`), its name and its icon |
 | `src/main.rs` | The app and its test |
 | `i18n/en-US/main.ftl` | The English messages |
-| `.gitignore` | What a repository leaves out: the build's `target/` and `commands/.tests/`, what the tests saw the commands do |
+| `.gitignore` | What a repository leaves out: the build's `target/`, `.radix-rust`, the link to the toolchain that a build for Dukovo makes, and `commands/.tests/`, what the tests saw the commands do |
 | `Cargo.lock` | Inside the tree, a copy of the lock of the tree's host builds, so that the app is built with the tree's versions of its crates |
 | `commands/` | Empty until the first `cargo test` writes `counter.toml`, the record of the app's commands |
 

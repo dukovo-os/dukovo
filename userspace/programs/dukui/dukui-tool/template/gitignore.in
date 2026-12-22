@@ -1,2 +1,3 @@
 /target/
+/.radix-rust
 /commands/.tests/
