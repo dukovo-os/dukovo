@@ -340,7 +340,9 @@ impl Location {
 /// so made and the caller's inside ids go in the node's owner record
 /// ([`owners::InsideWho::made`]), and the node itself gets
 /// [`owners::forced_mode`]'s mode and no access lists, so that the person
-/// it truly belongs to can always read and write it.
+/// it truly belongs to can always read and write it. The map's maker
+/// standing as themselves ([`owners::InsideWho::is_maker`]) makes their own
+/// file, as outside, with no record (ADR 1157).
 pub fn made_with(who: &Who, dir: &Location, access: Access, kind: Kind) -> Result<Made> {
     let parent = dir.node.access();
     let mut access = access;
@@ -355,7 +357,7 @@ pub fn made_with(who: &Who, dir: &Location, access: Access, kind: Kind) -> Resul
             None => access.mode &= !(who.file_mask & 0o777),
         }
     }
-    if let Some(inside) = &who.inside {
+    if let Some(inside) = who.inside.as_ref().filter(|inside| !inside.is_maker()) {
         let record = inside.made(&*dir.node, kind, access.mode);
         let mode = owners::forced_mode(kind, access.mode);
         let group = if parent.mode & mode::SET_GROUP != 0 { parent.group } else { access.group };

@@ -57,6 +57,10 @@ is the runtime on Dukovo and takes runc's command line, and
     from `network.status` is the one hull-network made from the container's
     IPv4 address, which it takes with the same IPv4 address and refuses
     with another (hull-network(8)).
+  - An import forgets the places of the store that its archive came from,
+    which a file made elsewhere may name as it likes: the mounts of the
+    container's own files and of its volumes, and the paths of its process
+    ID files. Podman makes them anew (ADR 1156).
 - **`stats-dump` and `stats-restore`** are CRIU's `StatsEntry` protobuf behind
   CRIU's image magic (`0x55105940` and `0x57093306`, then the payload's
   size), with the dump's freezing, frozen, memory dump and write times and

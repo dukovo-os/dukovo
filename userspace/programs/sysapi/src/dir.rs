@@ -179,6 +179,23 @@ impl Dir {
         Ok(())
     }
 
+    /// Gives the file `name` beneath it a second name, `new` beneath `to`,
+    /// not following `name` if it is a link: what was at `new` is never
+    /// replaced.
+    ///
+    /// # Errors
+    ///
+    /// EEXIST when something has the name `new`; EXDEV when `to` is on
+    /// another file system.
+    pub fn link_to(&self, name: &str, to: &Dir, new: &str) -> io::Result<()> {
+        let (name, new) = (c_name(name)?, c_name(new)?);
+        // SAFETY: both names are C strings, which linkat only reads.
+        checked(unsafe {
+            libc::linkat(self.0.as_raw_fd(), name.as_ptr(), to.0.as_raw_fd(), new.as_ptr(), 0)
+        })?;
+        Ok(())
+    }
+
     /// The names in it, but `.` and `..`; a name that is not UTF-8 is
     /// given with U+FFFD for its bytes that are not.
     ///
@@ -486,6 +503,21 @@ mod tests {
         assert!(dir.stat_at("inner").unwrap().is_none());
         dir.unlink("renamed").unwrap();
         assert!(dir.names().unwrap().is_empty());
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn a_second_name_never_replaces_a_file() {
+        let (path, dir) = scratch("link-to");
+        dir.make("inner", 0o700).unwrap();
+        let inner = dir.dir_at("inner").unwrap();
+        std::fs::File::from(dir.create_new("file", 0o600).unwrap()).write_all(b"one").unwrap();
+        drop(inner.create_new("taken", 0o600).unwrap());
+        dir.link_to("file", &inner, "second").unwrap();
+        assert_eq!(inner.read("second", 16).unwrap().0, b"one");
+        let taken = dir.link_to("file", &inner, "taken").unwrap_err();
+        assert_eq!(taken.raw_os_error(), Some(libc::EEXIST));
+        assert!(inner.read("taken", 16).unwrap().0.is_empty(), "left as it was");
         std::fs::remove_dir_all(&path).unwrap();
     }
 

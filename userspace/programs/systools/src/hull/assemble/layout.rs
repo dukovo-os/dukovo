@@ -23,6 +23,13 @@
 //! whose folders Hull does not look in, so a mask or a read-only place
 //! beneath them is left out with a note; linuxd serves `/sys/fs/cgroup`
 //! beneath its `/sys` already.
+//!
+//! What a bind's source holds is the container's to change, and a volume
+//! may hold a link made to lead a mask or a read-only place to a file of
+//! the machine. So a masked or read-only path follows links as a mount's
+//! destination does, within the container, and a place beneath a source's
+//! folder is opened from that folder ([`Source::Within`]), which no link
+//! leads out of, whatever changes after Hull looked.
 
 use std::collections::BTreeSet;
 
@@ -52,6 +59,9 @@ pub enum Source {
     /// A path of the person's own root: a bind mount's source, or a device
     /// of `/devices`.
     Person(String),
+    /// `path`, a relative path, beneath the person's folder at `folder`:
+    /// opened from that folder, so that no link in it leads out of it.
+    Within { folder: String, path: String },
     /// A folder of the container's linuxd: `proc` or `sys`.
     Linuxd(String),
     /// A memory filesystem of its own: a `tmpfs` or `mqueue` mount, or the
@@ -76,12 +86,19 @@ pub enum Source {
 
 impl Source {
     /// The source of `name` beneath this one, for the sources that have
-    /// paths.
+    /// paths. The person's root is all theirs: what is in it is a path of
+    /// its own, and a folder below it is one to stay in.
     fn join(&self, name: &str) -> Option<Source> {
         match self {
             Source::Rootfs(path) if path.is_empty() => Some(Source::Rootfs(name.into())),
             Source::Rootfs(path) => Some(Source::Rootfs(format!("{path}/{name}"))),
-            Source::Person(path) => Some(Source::Person(join(path, name))),
+            Source::Person(path) if path == "/" => Some(Source::Person(join(path, name))),
+            Source::Person(path) => {
+                Some(Source::Within { folder: path.clone(), path: name.into() })
+            }
+            Source::Within { folder, path } => {
+                Some(Source::Within { folder: folder.clone(), path: format!("{path}/{name}") })
+            }
             Source::Linuxd(path) => Some(Source::Linuxd(format!("{path}/{name}"))),
             Source::Memory
             | Source::Ipc
@@ -92,16 +109,9 @@ impl Source {
         }
     }
 
-    /// The source of `rest`, a relative path of names, beneath this one.
-    fn join_all(&self, rest: &str) -> Option<Source> {
-        rest.split('/')
-            .filter(|name| !name.is_empty())
-            .try_fold(self.clone(), |at, name| at.join(name))
-    }
-
     /// Whether the source has a folder whose names Hull looks at.
     fn listed(&self) -> bool {
-        matches!(self, Source::Rootfs(_) | Source::Person(_))
+        matches!(self, Source::Rootfs(_) | Source::Person(_) | Source::Within { .. })
     }
 }
 
@@ -144,8 +154,8 @@ pub struct Entry {
 /// How the layout looks at the root filesystem and the person's files:
 /// the system's filesystem for `hull create`, a table for the tests.
 pub trait Look {
-    /// The entries of the folder `source` names, a [`Source::Rootfs`] or
-    /// [`Source::Person`].
+    /// The entries of the folder `source` names, one of the sources whose
+    /// names Hull looks at.
     ///
     /// # Errors
     ///
@@ -157,10 +167,171 @@ pub trait Look {
 
     /// The path of the person's that `path` leads to, its links followed,
     /// as mount(2) follows a bind source's; `path` itself where nothing
-    /// is there to follow.
+    /// is there to follow, or where [`check_root_binds`] found no link.
     fn follow(&self, path: &str) -> String {
         path.to_string()
     }
+
+    /// What `path` itself is, not followed if it is a link, for
+    /// [`check_root_binds`]; `None` if there is nothing there.
+    fn step(&self, _path: &str) -> Option<Step> {
+        None
+    }
+}
+
+/// The annotation that names the administrator a root container was made
+/// for (ADR 1156): Podman's patch sets it from `SUDO_USER` on a root
+/// `create` or `run`, and containers(1) through it.
+pub const ASKER: &str = "io.dukovo.asker";
+
+/// The annotation that lists, a line each, the folders and files a root
+/// container made for an administrator binds as it was asked to: the
+/// sources [`check_root_binds`] checks at each create. Podman's own binds
+/// (the container's `hosts`, its secrets, its named volumes) are not in it.
+pub const BINDS: &str = "io.dukovo.binds";
+
+/// The sources of [`BINDS`] in `plan`, a line each, if it is a container
+/// made for an administrator. What [`check_root_binds`] found on the way to
+/// one may be another by the time it is opened, where a container has a
+/// folder on that way to write in. So each is opened a part at a time, and
+/// a link that has come there is refused, not followed.
+pub fn checked_binds(plan: &Plan) -> Option<&str> {
+    plan.annotations
+        .contains_key(ASKER)
+        .then(|| plan.annotations.get(BINDS).map_or("", String::as_str))
+}
+
+/// The folders no container is given whole: each holds folders that no
+/// container may be given (ADR 1156).
+const WHOLE: [&str; 5] = ["/", "/users", "/shared", "/shared/services", "/volumes"];
+
+/// The system's own folders, nothing beneath which a container is given.
+/// The snapshots hold what the others held, `/system/state` too.
+const SYSTEMS: [&str; 7] =
+    ["/system", "/kernel", "/devices", "/processes", "/applications", "/boot", "/snapshots"];
+
+/// The folder of root's checkpoint files, which `containers` restores from
+/// ([`refused_place`]).
+pub const ROOT_CHECKPOINTS: &str = "/shared/checkpoints";
+
+/// The subvolume of `/system/state`, which tells a system's partition from
+/// another volume (ADR 0137).
+const STATE: &str = "@state";
+
+/// One part of a path as `lstat` sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// Its owner.
+    pub owner: u32,
+    /// Its mode's permission bits.
+    pub mode: u32,
+    /// Whether it is a symbolic link.
+    pub link: bool,
+}
+
+/// Why `path`, absolute and clean, may not be given to a container made
+/// for the person whose home is `home`, or `None` if it may (ADR 1156):
+/// the folders [`WHOLE`] lists, the system's folders and what is beneath
+/// them, a system's subvolumes and a disk's snapshots where the volume is
+/// mounted, the services' own folders, other people's home folders, and the
+/// checkpoint files of root's containers, which a container could change
+/// between the check of one and its restore.
+pub fn refused_place(path: &str, home: Option<&str>) -> Option<String> {
+    if WHOLE.contains(&path) {
+        return Some(format!("{path} holds folders that no container may be given"));
+    }
+    if let Some(system) = SYSTEMS.iter().find(|system| path == **system || beneath(path, system)) {
+        return Some(format!("{path} is in {system}, the system's own"));
+    }
+    if on_volume(path).is_some_and(|(_, rest)| rest.starts_with('@')) {
+        return Some(format!("{path} is in a subvolume that the system keeps on that disk"));
+    }
+    if beneath(path, "/shared/services") {
+        return Some(format!("{path} is a service's own folder"));
+    }
+    if path == ROOT_CHECKPOINTS || beneath(path, ROOT_CHECKPOINTS) {
+        return Some(format!("{path} is where the checkpoints of root's containers are"));
+    }
+    let own = home.is_some_and(|home| path == home || beneath(path, home));
+    if beneath(path, "/users") && !own {
+        return Some(format!("{path} is in another person's home folder"));
+    }
+    None
+}
+
+/// The volume of `path`, a clean path in `/volumes`, and the rest of the
+/// path, empty for the volume itself.
+fn on_volume(path: &str) -> Option<(&str, &str)> {
+    let path = path.strip_prefix("/volumes/")?;
+    Some(path.split_once('/').unwrap_or((path, "")))
+}
+
+/// Why `path`, which [`refused_place`] takes, may not be given whole, or
+/// `None` if it may: it is a volume that holds a system, as `there` tells
+/// of a path in it.
+pub fn refused_volume(path: &str, there: impl Fn(&str) -> bool) -> Option<String> {
+    let (_, rest) = on_volume(path)?;
+    (rest.is_empty() && there(&join(path, STATE))).then(|| format!("{path} holds a Dukovo system"))
+}
+
+/// Why the part `at` of a root container's bind source, as `step` shows
+/// it, lets an account other than root and the asker `asker` change what
+/// the source leads to, or `None` if only they can: a link may be swapped
+/// by whoever may write its folder, so none is taken, and a part owned by
+/// another account, or that its group or others may write, may be
+/// replaced or renamed by them.
+pub fn refused_step(at: &str, step: Step, asker: u32) -> Option<String> {
+    if step.link {
+        return Some(format!("{at} is a symbolic link: give the folder it leads to"));
+    }
+    if step.owner != 0 && step.owner != asker {
+        return Some(format!("{at} belongs to an account other than root and the asker"));
+    }
+    if step.mode & 0o022 != 0 {
+        return Some(format!("{at} may be changed by its group or by others"));
+    }
+    None
+}
+
+/// Checks the bind sources of a container that root makes for the
+/// administrator `asker`, of home `home`, as [`BINDS`] lists them (ADR
+/// 1156): each is a place [`refused_place`] takes, and each part on the
+/// way to it, itself included, passes [`refused_step`], so that no other
+/// account can make it lead elsewhere. Podman keeps a source's path and
+/// Hull follows it again at every create, which a container's every start
+/// is, so the check is made each time.
+///
+/// # Errors
+///
+/// The source and why it is refused.
+pub fn check_root_binds(
+    sources: &str,
+    asker: u32,
+    home: Option<&str>,
+    look: &dyn Look,
+) -> Result<(), String> {
+    for source in sources.lines().filter(|line| !line.is_empty()) {
+        let refused = |why: String| format!("the bind of {source} is refused: {why}");
+        if !source.starts_with('/') || clean(source) != source {
+            return Err(refused("give a full path with no `.` or `..`".into()));
+        }
+        let there = |path: &str| look.step(path).is_some();
+        if let Some(why) = refused_place(source, home).or_else(|| refused_volume(source, there)) {
+            return Err(refused(why));
+        }
+        let mut at = String::from("/");
+        let parts = source.split('/').filter(|part| !part.is_empty());
+        for part in std::iter::once("").chain(parts) {
+            if !part.is_empty() {
+                at = join(&at, part);
+            }
+            let step = look.step(&at).ok_or_else(|| refused(format!("{at} is not there")))?;
+            if let Some(why) = refused_step(&at, step, asker) {
+                return Err(refused(why));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The whole view: its places in the order to attach them, the lines of
@@ -319,7 +490,7 @@ fn view_files(attaches: &[Attach]) -> usize {
 ///
 /// If the person's root cannot be listed.
 pub fn linuxd_root(look: &dyn Look) -> Result<Vec<Attach>, String> {
-    let mut attaches = entries(look, "/", "/", true)?;
+    let mut attaches = entries(look, "/", &Source::Person("/".into()), true)?;
     attaches.retain(|attach| attach.at != "/processes");
     attaches.push(Attach {
         at: "/processes".into(),
@@ -331,7 +502,7 @@ pub fn linuxd_root(look: &dyn Look) -> Result<Vec<Attach>, String> {
     Ok(attaches)
 }
 
-/// The places that show the person's folder `path` at `at` entry by entry:
+/// The places that show the person's folder `source` at `at` entry by entry:
 /// what Hull attaches in its stead when the folder is a view's own, which
 /// no view may attach whole, as the folders a service's view makes for the
 /// places it attaches are (ADR 0646). Each folder is a place, writable if
@@ -343,14 +514,21 @@ pub fn linuxd_root(look: &dyn Look) -> Result<Vec<Attach>, String> {
 /// # Errors
 ///
 /// If the folder cannot be listed.
-pub fn entries(look: &dyn Look, at: &str, path: &str, write: bool) -> Result<Vec<Attach>, String> {
+pub fn entries(
+    look: &dyn Look,
+    at: &str,
+    source: &Source,
+    write: bool,
+) -> Result<Vec<Attach>, String> {
     let mut attaches = Vec::new();
-    for entry in look.list(&Source::Person(path.into()))? {
+    for entry in look.list(source)? {
         let folder = entry.kind == Kind::Folder;
         let source = match entry.kind {
             Kind::Link(target) => Source::Link(target),
             Kind::Other => continue,
-            Kind::Folder | Kind::File | Kind::Device => Source::Person(join(path, &entry.name)),
+            Kind::Folder | Kind::File | Kind::Device => source
+                .join(&entry.name)
+                .ok_or_else(|| format!("{source:?} has no entries to attach"))?,
         };
         let at = join(at, &entry.name);
         attaches.push(Attach { at, source, write: write && folder, folder, under: false });
@@ -413,49 +591,66 @@ impl Planner {
     }
 
     /// What `path` of the container is, as the place that covers it
-    /// shows it.
+    /// shows it. A path through a link is not there: [`Planner::resolve`]
+    /// has followed the links that lead somewhere.
     fn find(&self, path: &str, look: &dyn Look) -> Found {
         let Some((place, rest)) = self.covering(path) else { return Found::Missing };
         match &place.source {
             Source::Linuxd(_) => Found::Linuxd(place.at.clone()),
             source if source.listed() => {
-                let found = source.join_all(&rest).and_then(|joined| {
-                    let kind = look.kind(&joined)?;
-                    Some(Found::There(joined, kind))
-                });
-                found.unwrap_or(Found::Missing)
+                Self::beneath(source, &rest, look).unwrap_or(Found::Missing)
             }
             // A memory filesystem is empty and a link is not followed.
             _ => Found::Missing,
         }
     }
 
-    /// `path` with each link of the root filesystem on the way followed.
-    fn resolve(&self, path: &str, look: &dyn Look) -> String {
-        let mut path = clean(path);
-        // As many links as Linux follows in one walk.
-        for _ in 0..40 {
-            let names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
-            let mut prefix = String::from("/");
-            let mut followed = None;
-            for (index, name) in names.iter().enumerate() {
-                let here = join(&prefix, name);
-                if let Found::There(_, Kind::Link(target)) = self.find(&here, look) {
-                    let base =
-                        if target.starts_with('/') { target } else { join(&prefix, &target) };
-                    let rest = names[index + 1..].join("/");
-                    let whole = if rest.is_empty() { base } else { format!("{base}/{rest}") };
-                    followed = Some(clean(&whole));
-                    break;
-                }
-                prefix = here;
+    /// What `rest`, a relative path, is beneath `source`; `None` if it is
+    /// not there or a name on the way to it is no folder.
+    fn beneath(source: &Source, rest: &str, look: &dyn Look) -> Option<Found> {
+        let mut here = source.clone();
+        for name in rest.split('/').filter(|name| !name.is_empty()) {
+            if here != *source && look.kind(&here)? != Kind::Folder {
+                return None;
             }
-            match followed {
-                Some(next) => path = next,
-                None => break,
+            here = here.join(name)?;
+        }
+        let kind = look.kind(&here)?;
+        Some(Found::There(here, kind))
+    }
+
+    /// `path` with each link on the way, and one at its end, followed
+    /// within the container, as the places shown so far have it. A `..` in
+    /// a link's target leads up from where the names before it lead.
+    fn resolve(&self, path: &str, look: &dyn Look) -> String {
+        let path = clean(path);
+        // The names still to walk, the next one last.
+        let mut left: Vec<String> = path.rsplit('/').map(String::from).collect();
+        let mut at = String::from("/");
+        // As many links as Linux follows in one walk; one more is a name.
+        let mut links = 40;
+        while let Some(name) = left.pop() {
+            match name.as_str() {
+                "" | "." => continue,
+                ".." => {
+                    at.truncate(at.rfind('/').unwrap_or(0).max(1));
+                    continue;
+                }
+                _ => {}
+            }
+            let here = join(&at, &name);
+            match self.find(&here, look) {
+                Found::There(_, Kind::Link(target)) if links > 0 => {
+                    links -= 1;
+                    left.extend(target.rsplit('/').map(String::from));
+                    if target.starts_with('/') {
+                        at = String::from("/");
+                    }
+                }
+                _ => at = here,
             }
         }
-        path
+        at
     }
 
     /// The default devices that `/devices` has, and `linux.devices`. A
@@ -526,11 +721,13 @@ impl Planner {
     }
 
     /// `maskedPaths`: the null device over a file, an empty folder over a
-    /// folder, as runc attaches them; a path that is not there, or is
-    /// beneath one masked already, is left alone.
+    /// folder, as runc attaches them, at the end of the path's links; a
+    /// path that is not there, or is beneath one masked already, is left
+    /// alone.
     fn masks(&mut self, paths: &[String], look: &dyn Look) {
         let mut masked: Vec<String> = Vec::new();
-        for path in paths.iter().map(|path| clean(path)) {
+        for path in paths {
+            let path = self.resolve(path, look);
             if path == "/" || masked.iter().any(|done| path == *done || beneath(&path, done)) {
                 continue;
             }
@@ -549,9 +746,11 @@ impl Planner {
         }
     }
 
-    /// `readonlyPaths`: each attached again without the right to write.
+    /// `readonlyPaths`: what each leads to, attached again without the
+    /// right to write.
     fn read_only(&mut self, paths: &[String], look: &dyn Look) {
-        for path in paths.iter().map(|path| clean(path)) {
+        for path in paths {
+            let path = self.resolve(path, look);
             if path == "/" {
                 continue;
             }
@@ -668,6 +867,96 @@ mod tests {
     use super::*;
     use crate::hull::plan::{Ids, from_json};
 
+    /// Parts of paths by path, as `lstat` shows them.
+    struct Steps(BTreeMap<&'static str, Step>);
+
+    impl Look for Steps {
+        fn list(&self, _source: &Source) -> Result<Vec<Entry>, String> {
+            Ok(Vec::new())
+        }
+
+        fn kind(&self, _source: &Source) -> Option<Kind> {
+            None
+        }
+
+        fn step(&self, path: &str) -> Option<Step> {
+            self.0.get(path).copied()
+        }
+    }
+
+    const ALICE: u32 = 1000;
+
+    fn steps(extra: &[(&'static str, Step)]) -> Steps {
+        let root = |mode| Step { owner: 0, mode, link: false };
+        let alice = |mode| Step { owner: ALICE, mode, link: false };
+        let mut table = BTreeMap::from([
+            ("/", root(0o755)),
+            ("/users", root(0o755)),
+            ("/users/alice", alice(0o700)),
+            ("/users/alice/web", alice(0o755)),
+            ("/users/bob", Step { owner: 1001, mode: 0o700, link: false }),
+            ("/users/bob/web", Step { owner: 1001, mode: 0o755, link: false }),
+            ("/srv", root(0o755)),
+            ("/srv/site", root(0o755)),
+            ("/srv/drop", root(0o777)),
+        ]);
+        table.extend(extra.iter().copied());
+        Steps(table)
+    }
+
+    #[test]
+    fn a_container_is_given_no_system_folder_and_no_one_elses_home() {
+        let home = Some("/users/alice");
+        for refused in ["/", "/users", "/shared", "/shared/services", "/system", "/system/settings"]
+            .into_iter()
+            .chain(["/kernel/x", "/devices/sda", "/processes/1", "/applications/a", "/boot/efi"])
+            .chain(["/shared/services/web", "/users/bob", "/users/bob/web", "/users/alicex"])
+            .chain(["/snapshots", "/snapshots/state/monday/authd", "/volumes"])
+            .chain(["/volumes/sda5/@state/authd", "/volumes/sda5/@snapshots"])
+            .chain(["/shared/checkpoints", "/shared/checkpoints/.work"])
+        {
+            assert!(refused_place(refused, home).is_some(), "{refused}");
+        }
+        for allowed in ["/users/alice", "/users/alice/web", "/shared/projects", "/srv"]
+            .into_iter()
+            .chain(["/volumes/USB", "/volumes/USB/photos", "/volumes/USB/x/@y"])
+        {
+            assert_eq!(refused_place(allowed, home), None, "{allowed}");
+            assert_eq!(refused_volume(allowed, |_| false), None, "{allowed}");
+        }
+        let system = |path: &str| path == "/volumes/sda5/@state";
+        assert!(refused_volume("/volumes/sda5", system).is_some());
+        assert_eq!(refused_volume("/volumes/USB", system), None);
+        assert!(refused_place("/users/alice", None).is_some());
+    }
+
+    #[test]
+    fn a_root_containers_binds_are_checked_part_by_part() {
+        let look = steps(&[]);
+        let home = Some("/users/alice");
+        let check = |sources: &str| check_root_binds(sources, ALICE, home, &look);
+        assert_eq!(check("/users/alice/web\n/srv/site\n"), Ok(()));
+        assert_eq!(check(""), Ok(()));
+        let refused = |sources: &str, why: &str| {
+            let error = check(sources).unwrap_err();
+            assert!(error.contains(why), "{sources}: {error}");
+        };
+        refused("/users/bob/web", "another person's home folder");
+        refused("/system/settings", "the system's own");
+        refused("/srv/drop", "/srv/drop may be changed by its group or by others");
+        refused("/srv/gone", "/srv/gone is not there");
+        refused("/srv/../system", "no `.` or `..`");
+        refused("srv/site", "a full path");
+        // A link swapped in for the folder is refused, wherever it leads.
+        let swapped = steps(&[("/srv/site", Step { owner: 0, mode: 0o777, link: true })]);
+        let error = check_root_binds("/srv/site", ALICE, home, &swapped).unwrap_err();
+        assert!(error.contains("/srv/site is a symbolic link"), "{error}");
+        // A part another account owns could be renamed by it.
+        let theirs = steps(&[("/srv/site", Step { owner: 1001, mode: 0o755, link: false })]);
+        let error = check_root_binds("/srv/site", ALICE, home, &theirs).unwrap_err();
+        assert!(error.contains("an account other than root and the asker"), "{error}");
+    }
+
     /// A root filesystem and a person's files, as listings by path.
     struct Table(BTreeMap<String, Vec<Entry>>);
 
@@ -681,6 +970,7 @@ mod tests {
             Source::Rootfs(path) => format!("rootfs:/{path}"),
             Source::Person(path) if path == "/" => "person:".into(),
             Source::Person(path) => format!("person:{path}"),
+            Source::Within { folder, path } => format!("person:{folder}/{path}"),
             other => format!("{other:?}"),
         }
     }
@@ -940,6 +1230,110 @@ mod tests {
             layout.notes.iter().any(|note| note.starts_with("/proc/sys is not made read-only"))
         );
         assert!(at(&layout, "/gone").is_none());
+    }
+
+    #[test]
+    fn a_masked_or_read_only_path_follows_its_links_within_the_container() {
+        // /bin is a link to usr/bin.
+        let paths = r#", "linux": {"maskedPaths": ["/bin/sh"], "readonlyPaths": ["/bin"]}"#;
+        let layout = layout(&plan(&format!("{MOUNTS}{paths}")), "/b", &table()).unwrap();
+        let null = Source::Person("/devices/null".into());
+        assert_eq!(at(&layout, "/usr/bin/sh").map(|sh| &sh.source), Some(&null));
+        let bin = at(&layout, "/usr/bin").unwrap();
+        assert_eq!((bin.source.clone(), bin.write), (Source::Rootfs("usr/bin".into()), false));
+        assert!(at(&layout, "/bin").is_none());
+    }
+
+    #[test]
+    fn a_links_way_up_starts_where_the_names_before_it_lead() {
+        // /way/../secret, with /way a link to /usr/lib, is /usr/secret.
+        let mut table = table();
+        let root = table.0.get_mut("rootfs:").unwrap();
+        root.push(entry("way", Kind::Link("usr/lib".into())));
+        root.push(entry("x", Kind::Link("way/../secret/.".into())));
+        table.0.get_mut("rootfs:/usr").unwrap().push(entry("secret", Kind::Folder));
+        table.0.insert("rootfs:/usr/secret".into(), vec![entry("file", Kind::File)]);
+        let mask = r#", "linux": {"maskedPaths": ["/x/file"]}"#;
+        let layout = layout(&plan(mask), "/b", &table).unwrap();
+        let null = Source::Person("/devices/null".into());
+        assert_eq!(at(&layout, "/usr/secret/file").map(|file| &file.source), Some(&null));
+    }
+
+    /// Alice's folder `b` bound at /data, holding a folder, a file and
+    /// links as the container may leave them there, and `linux`.
+    fn over_a_bind(linux: &str) -> Layout {
+        let mut table = table();
+        table.0.insert(
+            "person:/home/alice/b".into(),
+            vec![
+                entry("data", Kind::Folder),
+                entry("etc", Kind::Link("/etc".into())),
+                entry("up", Kind::Link("../../hosts".into())),
+                entry("gone", Kind::Link("/system/settings".into())),
+                entry("loop", Kind::Link("loop".into())),
+            ],
+        );
+        table.0.insert(
+            "person:/home/alice/b/data".into(),
+            vec![entry("file", Kind::File), entry("deep", Kind::Folder)],
+        );
+        table.0.insert("person:/system".into(), vec![entry("settings", Kind::Folder)]);
+        table.0.insert("person:/system/settings".into(), vec![entry("shadow", Kind::File)]);
+        table.0.insert("person:/etc".into(), vec![entry("passwd", Kind::File)]);
+        let bind = r#", "mounts": [{"destination": "/data", "type": "bind", "source": "/home/alice/b", "options": ["bind"]}]"#;
+        layout(&plan(&format!("{bind}{linux}")), "/b", &table).unwrap()
+    }
+
+    fn within(path: &str) -> Source {
+        Source::Within { folder: "/home/alice/b".into(), path: path.into() }
+    }
+
+    #[test]
+    fn a_place_in_a_binds_source_is_opened_from_its_folder() {
+        let layout =
+            over_a_bind(r#", "linux": {"readonlyPaths": ["/data/data/deep", "/data/data/file"]}"#);
+        let places: Vec<(&str, &Source, bool, bool)> = layout
+            .attaches
+            .iter()
+            .filter(|place| place.at.starts_with("/data"))
+            .map(|place| (place.at.as_str(), &place.source, place.write, place.under))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                ("/data", &Source::Person("/home/alice/b".into()), true, true),
+                ("/data/data", &within("data"), true, true),
+                ("/data/data/deep", &within("data/deep"), false, false),
+                ("/data/data/file", &within("data/file"), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_in_a_binds_source_leads_to_no_file_of_the_machine() {
+        let paths = r#"["/data/gone/shadow", "/data/etc/passwd", "/data/up", "/data/loop/x"]"#;
+        for list in ["readonlyPaths", "maskedPaths"] {
+            let layout = over_a_bind(&format!(r#", "linux": {{"{list}": {paths}}}"#));
+            // The bind is whole, and /etc/passwd is the image's own.
+            let data = at(&layout, "/data").unwrap();
+            assert_eq!(
+                (&data.source, data.under),
+                (&Source::Person("/home/alice/b".into()), false)
+            );
+            let passwd = at(&layout, "/etc/passwd").unwrap();
+            let shown = if list == "maskedPaths" {
+                Source::Person("/devices/null".into())
+            } else {
+                Source::Rootfs("etc/passwd".into())
+            };
+            assert_eq!((&passwd.source, passwd.write), (&shown, false), "{list}");
+            let given = |place: &&Attach| match &place.source {
+                Source::Person(path) => !path.starts_with("/devices/") && path != "/home/alice/b",
+                Source::Within { .. } => true,
+                _ => false,
+            };
+            assert_eq!(layout.attaches.iter().find(given), None, "{list}");
+        }
     }
 
     #[test]

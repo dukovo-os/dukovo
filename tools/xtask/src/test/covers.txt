@@ -399,6 +399,11 @@ containers-checkpoint userspace/programs/systools/src/hull/ userspace/programs/l
 containers-checkpoint userspace/posix/linux/checkpoint-probe.c userspace/posix/checkpoint-guard.c
 containers-checkpoint tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
 containers-checkpoint tools/xtask/src/test/cases/containers-podman.rs tools/xtask/src/test/cases/containers-cpu.rs
+containers-cli userspace/programs/systools/src/containers/ userspace/programs/systools/src/containers.rs
+containers-cli userspace/programs/systools/src/service.rs userspace/programs/systools/src/servicefiles.rs
+containers-cli userspace/programs/systools/src/hull/ ports/podman/
+containers-cli tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-cli tools/xtask/src/test/cases/containers-podman.rs
 containers-compose ports/podman/ ports/docker-compose/ userspace/programs/systools/src/hull/
 containers-compose userspace/programs/systools/src/hull_dns/ userspace/programs/systools/src/hull_network/
 containers-compose tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
@@ -420,6 +425,11 @@ containers-lan userspace/programs/systools/src/hull/ userspace/programs/linuxd/ 
 containers-lan tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
 containers-lan tools/xtask/src/test/cases/containers-podman.rs
 containers-lan kernel/net/ kernel/drivers/intel/ kernel/drivers/nic/
+containers-devbox userspace/programs/systools/src/devbox.rs userspace/programs/systools/src/devbox/
+containers-devbox userspace/programs/systools/src/containers/ userspace/programs/systools/src/hull/
+containers-devbox kernel/fs/vfs/src/owners.rs kernel/fs/vfs/src/mount.rs ports/podman/
+containers-devbox tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-devbox tools/xtask/src/test/cases/containers-podman.rs
 containers-images ports/podman/ userspace/programs/systools/src/hull/ userspace/programs/dkv/src/packages.rs
 containers-images userspace/programs/dkv/src/flaws.rs userspace/programs/dkv/src/zip.rs
 containers-images tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml

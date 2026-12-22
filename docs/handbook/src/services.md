@@ -531,6 +531,39 @@ takes for that, or `"restart"`, or `"none"` for a service that opens
 its file for every line. `elevate logturn --now NAME` turns a service's
 files over now. See `man logturn` and `man service.toml`.
 
+## A container as a service with service add
+
+A service can run a container (see [A container as a
+service](containers.md#a-container-as-a-service)). `service add` writes such a
+service's file from one description of the container, so that you need not
+write the file and its permissions yourself. Install Podman for everyone
+first, then look at what the file would hold:
+
+```
+$ elevate service add web --container --spec '{"image":"docker.io/library/nginx:1.29.3","ports":[{"host":8080,"container":80,"protocol":"tcp"}],"folders":[{"source":"/shared/www","target":"/usr/share/nginx/html","read_only":true}]}' --dry-run
+```
+
+`--dry-run` prints the file and the permissions it asks for, and writes
+nothing. Run the command without it to write
+`/system/settings/spark/services/web.toml`, then start the service and have it
+start at boot:
+
+```
+$ elevate service web start
+$ elevate service web enable
+```
+
+The permissions come from the description: each published port may be
+listened on, each folder read or written as you say, and the service may
+connect out, to pull its image (`--no-outbound` takes that away). A service
+takes no secrets, no restart setting, no health check and no host network.
+Anyone who reads service files reads the environment values in it.
+
+`service remove web` stops the service and removes its file. It removes only
+a file that `service add` made. The service's images and volumes stay;
+`--forget` removes them too, also later, once the service is gone. service(8)
+has the options.
+
 ## Commands you know from other Linux servers
 
 An administrator used to a Linux server can type what they know. These
