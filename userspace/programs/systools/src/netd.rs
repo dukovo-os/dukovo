@@ -2108,7 +2108,7 @@ fn carries(interface: &Interface, interfaces: &[Interface]) -> bool {
         && match &interface.kind {
             ip::Kind::Card => !interface.loopback,
             ip::Kind::Loopback => false,
-            ip::Kind::Bridge { ports } => ports.iter().any(below),
+            ip::Kind::Bridge { ports } | ip::Kind::Bond { ports } => ports.iter().any(below),
             ip::Kind::Vlan { parent, .. } => below(parent),
             ip::Kind::Tunnel => interfaces
                 .iter()
@@ -2859,6 +2859,7 @@ mod tests {
             ..fourth.clone()
         };
         let bridge = |router| of(ip::Kind::Bridge { ports: vec!["net0".to_string()] }, router);
+        let bond = |router| of(ip::Kind::Bond { ports: vec!["net0".to_string()] }, router);
         let vlan = |router| of(ip::Kind::Vlan { id: 7, parent: "net0".to_string() }, router);
         let tunnel = |router| of(ip::Kind::Tunnel, router);
         for (interfaces, metered, says) in [
@@ -2878,9 +2879,11 @@ mod tests {
             // is out, and `metered` is of that one too.
             (vec![unplugged.clone(), routed("net1", router, None)], false, "offline\n"),
             (vec![routed("net0", router, None), other.clone()], false, "online\n"),
-            // A bridge and a VLAN say they are up without a cable.
+            // A bridge, a bond and a VLAN say they are up without a cable.
             (vec![unplugged.clone(), bridge(router)], false, "offline\n"),
             (vec![bare.clone(), bridge(router)], false, "online\n"),
+            (vec![unplugged.clone(), bond(router)], false, "offline\n"),
+            (vec![bare.clone(), bond(router)], false, "online\n"),
             (vec![unplugged.clone(), vlan(router)], false, "offline\n"),
             (vec![bare.clone(), vlan(router)], false, "online\n"),
             // So does a tunnel, which is no network around the machine.
