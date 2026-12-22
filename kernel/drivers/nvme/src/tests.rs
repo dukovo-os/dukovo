@@ -1050,6 +1050,30 @@ fn shuts_down() {
 }
 
 #[test]
+fn a_controller_let_go_leaves_its_registers_alone() {
+    let (sim, mut nvme) = setup();
+    nvme.request_queues(1, &mut |_| {}).unwrap();
+    let mut lane = lane(&mut nvme, 1);
+    assert!(nvme.let_go(&mut |_| {}));
+    lane.kill();
+    let stopped = sim.state().cc;
+    assert_eq!(stopped & 1, 0, "it is disabled, and uses no memory");
+    // Another controller is in its place, and runs.
+    sim.state().cc = 0x0046_0001;
+    let mut log = [0; command::LOG_HEALTH_SIZE];
+    assert_eq!(nvme.health(&mut |_| {}, &mut log), Err(Error::Dead));
+    assert_eq!(nvme.restart(&mut |_| {}), Err(Error::Dead));
+    assert!(nvme.failed() && nvme.shutdown(&mut |_| {}));
+    let commands = sim.state().commands.len();
+    assert_eq!(lane.submit(0, Op::Flush, 1, 512, 0, &[], true), Err(Error::Dead));
+    lane.ring();
+    assert_eq!(lane.complete(), None);
+    drop((nvme, lane));
+    let state = sim.state();
+    assert_eq!((state.cc, state.commands.len()), (0x0046_0001, commands));
+}
+
+#[test]
 fn a_lane_takes_its_memory_in_pages() {
     assert_eq!(MEMORY_PAGES, 18);
     assert_eq!(command::LIST_ENTRIES * 8 * crate::SLOTS, 65_536);

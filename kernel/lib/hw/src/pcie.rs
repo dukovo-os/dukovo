@@ -18,12 +18,16 @@
 pub mod express {
     /// The PCI Express capabilities register (16 bits).
     pub const CAPABILITIES: usize = 0x02;
+    /// Device capabilities (32 bits).
+    pub const DEVICE_CAPABILITIES: usize = 0x04;
     /// Device control (16 bits).
     pub const DEVICE_CONTROL: usize = 0x08;
     /// Device status (16 bits); bits 0 to 3 are write-1-to-clear.
     pub const DEVICE_STATUS: usize = 0x0a;
     /// Link capabilities (32 bits).
     pub const LINK_CAPABILITIES: usize = 0x0c;
+    /// Link control (16 bits).
+    pub const LINK_CONTROL: usize = 0x10;
     /// Link status (16 bits).
     pub const LINK_STATUS: usize = 0x12;
     /// Root control (16 bits; root ports and event collectors).
@@ -50,11 +54,31 @@ pub mod express {
     pub const DEVICE_STATUS_ERRORS: u16 = 0xf;
     /// Link capabilities: the port reports when its link comes up.
     pub const LINK_ACTIVE_REPORTING: u32 = 1 << 20;
+    /// Link control: the link is turned off.
+    pub const LINK_DISABLE: u16 = 1 << 4;
     /// Link status: the link is up.
     pub const LINK_ACTIVE: u16 = 1 << 13;
     /// Root control: the three bits that turn error messages into system
     /// errors (correctable, non-fatal, fatal).
     pub const SYSTEM_ERRORS: u16 = 0x7;
+
+    /// The largest packet a function takes (Max Payload Size Supported),
+    /// from its device capabilities: 0 for 128 bytes, 1 for 256 and so on
+    /// to 5 for 4096.
+    pub fn largest_packet(capabilities: u32) -> u8 {
+        (capabilities & 0x7) as u8
+    }
+
+    /// The size of the packets a function sends and takes, from device
+    /// control, as [`largest_packet`] has it.
+    pub fn packet_size(control: u16) -> u8 {
+        ((control >> 5) & 0x7) as u8
+    }
+
+    /// Device control with that size of packet.
+    pub fn with_packet_size(control: u16, size: u8) -> u16 {
+        control & !(0x7 << 5) | u16::from(size & 0x7) << 5
+    }
 
     /// The MSI or MSI-X vector the capability's interrupts use (bits
     /// 13:9 of the capabilities register).

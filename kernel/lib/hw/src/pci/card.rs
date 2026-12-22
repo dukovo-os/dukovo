@@ -154,7 +154,7 @@ pub struct Saved {
 }
 
 /// The PCI Express capability's registers [`Saved::express`] keeps.
-const EXPRESS: [usize; 4] = [express::DEVICE_CONTROL, 0x10, 0x28, 0x30];
+const EXPRESS: [usize; 4] = [express::DEVICE_CONTROL, express::LINK_CONTROL, 0x28, 0x30];
 /// The AER capability's registers [`Saved::errors`] keeps.
 const ERRORS: [usize; 3] =
     [aer::UNCORRECTABLE_MASK, aer::UNCORRECTABLE_SEVERITY, aer::CORRECTABLE_MASK];
@@ -194,6 +194,15 @@ impl Function {
             express: EXPRESS.map(|at| express.map_or(0, |start| self.read16(start + at))),
             errors: ERRORS.map(|at| errors.map_or(0, |start| self.read32(start + at))),
         })
+    }
+
+    /// Whether the function still has the settings `saved` holds: it was
+    /// not reset since.
+    pub fn keeps(&self, saved: &Saved) -> bool {
+        let bars = BAR0 / 4..BAR0 / 4 + BARS;
+        self.read32(0) == saved.header[0]
+            && self.command() == saved.header[COMMAND / 4] as u16
+            && bars.into_iter().all(|at| self.read32(4 * at) == saved.header[at])
     }
 
     /// Writes back the settings [`Function::save`] kept, if the function

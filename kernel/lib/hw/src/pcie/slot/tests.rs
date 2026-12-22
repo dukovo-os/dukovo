@@ -177,15 +177,16 @@ fn a_program_is_told_why_not() {
     assert_eq!(slot.ask(true, OUT), Err(Refused::Empty));
     assert_eq!(slot.ask(false, OUT), Err(Refused::Empty));
     let mut slot = running();
-    slot.ask(true, IN).unwrap();
-    assert_eq!(slot.next(QUIET, IN, 0), Action::Nothing, "it runs already");
-    slot.ask(false, IN).unwrap();
+    assert_eq!(slot.ask(true, IN), Ok(false), "it runs already");
+    assert_eq!(slot.next(QUIET, IN, 0), Action::Nothing);
+    assert_eq!(slot.ask(false, IN), Ok(true));
+    assert!(slot.is_asked());
     assert_eq!(slot.ask(false, IN), Err(Refused::Busy));
     assert_eq!(slot.next(QUIET, IN, 0), Action::LetGo);
     assert_eq!(slot.ask(true, IN), Err(Refused::Busy), "it is being let go");
     slot.let_go(true);
-    slot.ask(false, IN).unwrap();
-    assert_eq!(slot.next(QUIET, IN, 0), Action::Nothing, "it is off already");
+    assert!(!slot.is_asked());
+    assert_eq!(slot.ask(false, IN), Ok(false), "it is off already");
 }
 
 #[test]

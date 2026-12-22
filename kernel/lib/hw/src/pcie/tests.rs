@@ -53,6 +53,14 @@ fn interrupt_messages_come_from_their_bits() {
 }
 
 #[test]
+fn packet_sizes_have_their_bits() {
+    assert_eq!(express::largest_packet(0xffff_fff9), 1);
+    assert_eq!(express::packet_size(0x2857), 2);
+    assert_eq!(express::with_packet_size(0x2857, 1), 0x2837);
+    assert_eq!(express::packet_size(express::with_packet_size(0, 5)), 5);
+}
+
+#[test]
 fn names_text_lists_bits_in_order() {
     assert_eq!(names(1 << 0, true), "RxErr");
     assert_eq!(names(1 << 6 | 1 << 12, true), "BadTLP, Timeout");

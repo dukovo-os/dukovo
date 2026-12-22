@@ -634,13 +634,54 @@ impl<C: Controller> Disk<C> {
     }
 
     /// Recovers a controller an error stopped or, with `reset`, resets
-    /// one that left a request unanswered: with every lane's part out of
-    /// its lock, so that it may sleep. Another thread at it already does
-    /// it for both.
+    /// one that left a request unanswered. Another thread at it already
+    /// does it for both.
     fn attend(&self, reset: bool) {
         if self.recovering.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.work_on(|lanes| {
+            if lanes.iter().any(|part| part.stopped()) {
+                C::recover(lanes);
+            } else if reset && !C::reset(lanes) {
+                warn!("Disk: {}: a request has gone unanswered for 30 s", self.name);
+            }
+        });
+    }
+
+    /// Whether an error stopped the controller, and no thread is at it
+    /// yet.
+    pub fn needs_attention(&self) -> bool {
+        self.attention.load(Ordering::Acquire)
+    }
+
+    /// Recovers a controller an error stopped, for a driver's own thread:
+    /// a disk no thread waits for has none to see to it.
+    pub fn attend_if_stopped(&self) {
+        if self.needs_attention() {
+            self.attend(false);
+        }
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &Name {
+        &self.name
+    }
+
+    /// Runs `work` on the controller, given every lane's part in order,
+    /// once no thread recovers or resets it: a driver's own, when the
+    /// controller was let go, is gone, or had its link reset. It may sleep;
+    /// requests wait meanwhile, and those `work` ends are collected after.
+    pub fn with_lanes(&self, work: impl FnOnce(&mut [Part<C>])) {
+        while self.recovering.swap(true, Ordering::AcqRel) {
+            sched::sleep_ns(LOOK_NS);
+        }
+        self.work_on(work);
+    }
+
+    /// Runs `work` with every lane's part out of its lock, so that it may
+    /// sleep, for the thread that set `recovering`, which ends with it.
+    fn work_on(&self, work: impl FnOnce(&mut [Part<C>])) {
         self.attention.store(false, Ordering::Release);
         let mut taken = core::mem::replace(
             &mut *self.spare.lock_irq(),
@@ -653,11 +694,7 @@ impl<C: Controller> Disk<C> {
             }
         }
         if taken.len() == self.lanes.len() {
-            if taken.iter().any(|part| part.stopped()) {
-                C::recover(&mut taken);
-            } else if reset && !C::reset(&mut taken) {
-                warn!("Disk: {}: a request has gone unanswered for 30 s", self.name);
-            }
+            work(&mut taken);
         }
         // Back where they were taken from, the last first: each lane's own
         // part.

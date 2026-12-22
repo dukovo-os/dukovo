@@ -345,30 +345,36 @@ impl Slot {
         }
     }
 
-    /// A program asks for the slot to be switched `on` or off: the next
-    /// [`Slot::next`] says what to do for it.
+    /// A program asks for the slot to be switched `on` or off. Returns
+    /// whether there is something to do for it, which the next
+    /// [`Slot::next`] says.
     ///
     /// # Errors
     ///
     /// Why it is not.
-    pub fn ask(&mut self, on: bool, seen: Seen) -> Result<(), Refused> {
+    pub fn ask(&mut self, on: bool, seen: Seen) -> Result<bool, Refused> {
         if !seen.card {
             return Err(Refused::Empty);
         }
         if on && seen.latch_open {
             return Err(Refused::LatchOpen);
         }
-        let working = matches!(self.state, State::Starting | State::Stopping)
-            && self.until == u64::MAX;
+        let working =
+            matches!(self.state, State::Starting | State::Stopping) && self.until == u64::MAX;
         if working || self.asked.is_some() || self.settle.is_some() {
             return Err(Refused::Busy);
         }
-        match self.state {
-            State::On if on => {}
-            State::Empty | State::Off | State::Fault if !on => {}
-            _ => self.asked = Some(on),
-        }
-        Ok(())
+        self.asked = match self.state {
+            State::On if on => None,
+            State::Empty | State::Off | State::Fault if !on => None,
+            _ => Some(on),
+        };
+        Ok(self.asked.is_some())
+    }
+
+    /// Whether what a program asked for is still to be begun.
+    pub fn is_asked(&self) -> bool {
+        self.asked.is_some()
     }
 
     /// What to do now that `happened`, with the slot as `seen`, at `now`.

@@ -835,8 +835,10 @@ fn settings_lost_in_a_reset_are_written_back() {
     }
     function.set_command(0x406);
     let saved = function.save().unwrap();
+    assert!(function.keeps(&saved));
     *memory.0.lock().unwrap() = fresh();
-    assert!(function.restore(&saved));
+    assert!(!function.keeps(&saved));
+    assert!(function.restore(&saved) && function.keeps(&saved));
     for (at, value) in settings {
         assert_eq!(function.read32(at), value, "{at:#x}");
     }

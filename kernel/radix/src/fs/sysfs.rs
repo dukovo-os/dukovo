@@ -244,6 +244,7 @@ mod net;
 mod pci;
 mod processors;
 mod raid;
+mod setting;
 mod usb;
 use crate::{Arch, hwmon, i2c, pstate, serial};
 
@@ -1115,6 +1116,9 @@ impl Listing for Blocks {
             let firmware = value(move |text| writeln!(text, "{}", ident.firmware()))?;
             device.add("firmware_rev", firmware)?;
         }
+        if let Some(bay) = disk::bay::of(name) {
+            add_bay(&dir, bay)?;
+        }
         if device.stats().is_some() {
             let device = device.clone();
             dir.add("stat", value(move |text| stat(text, &device.stats().unwrap_or_default()))?)?;
@@ -1134,6 +1138,29 @@ impl Listing for Blocks {
         }
         Ok(dir)
     }
+}
+
+/// The files of a disk's bay: where it is and what it can do (`bay`), its
+/// light (`locate`), and the end of the disk's use, before it is pulled out
+/// (`remove`).
+fn add_bay(dir: &FixedDir, bay: disk::bay::Bay) -> Result<()> {
+    let bay = mem::arc(bay)?;
+    if bay.has_light() {
+        let (shown, changed) = (bay.clone(), bay.clone());
+        let show = move |text: &mut Text| writeln!(text, "{}", u8::from(shown.is_lit()));
+        let light = setting::setting(show, move |number| match number {
+            0 | 1 if changed.set_light(number == 1) => Ok(()),
+            0 | 1 => Err(Error::Io),
+            _ => Err(Error::InvalidArgument),
+        })?;
+        dir.add("locate", light)?;
+    }
+    if bay.is_removable() {
+        let taken = bay.clone();
+        let remove = move || taken.take_out().map_err(|why| pci::refused(&why));
+        dir.add("remove", setting::trigger(remove)?)?;
+    }
+    dir.add("bay", value(move |text| bay.write(text))?)
 }
 
 /// A disk's `stat`, as Linux writes it: reads, reads merged, sectors
