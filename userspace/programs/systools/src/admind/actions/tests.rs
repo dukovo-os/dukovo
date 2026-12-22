@@ -1165,7 +1165,7 @@ fn the_list_gives_each_action_the_schema_of_what_it_takes() {
     assert_eq!(name["properties"]["name"]["maxLength"], 23);
     assert_eq!(
         name["properties"]["name"]["pattern"],
-        "^(?!(check|new|edit|try|keep|undo|secret|admind|authd)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+        "^(?!(check|new|edit|try|keep|undo|secret|add|remove|admind|authd)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$"
     );
     let certificate = input_of(REGISTRY, "certificate.show");
     assert_eq!(certificate["properties"]["name"]["maxLength"], 64);
@@ -1390,6 +1390,7 @@ fn the_service_patterns_are_made_of_the_words_the_checks_refuse() {
 const CODE_DECIDES: &[(&str, &str)] = &[
     // A request's text is JSON of the shape its command reads, its secrets
     // are those it names, and an image's name is one with its registry.
+    ("service.plan-container", "spec"),
     ("service.add-container", "spec"),
     ("containers.run", "spec"),
     ("containers.run", "secrets"),
@@ -1550,11 +1551,13 @@ const CODE_DECIDES: &[(&str, &str)] = &[
 /// out.
 const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
     // What a request's text says, and an image's name without its registry.
-    ("containers.run", r#"{"spec":"{\"image\":\"a\",\"privileged\":true}"}"#),
+    ("service.plan-container", r#"{"name":"web","spec":"{\"image\":\"nginx\"}"}"#),
+    ("service.add-container", r#"{"name":"web","spec":"{\"image\":\"nginx\"}"}"#),
+    ("containers.run", r#"{"spec":"{\"image\":\"nginx\"}"}"#),
     ("containers.pull", r#"{"image":"nginx"}"#),
     ("containers.network-create", r#"{"spec":"{}"}"#),
     ("containers.network-create", r#"{"spec":"{\"name\":\"lan\",\"options\":[]}"}"#),
-    ("containers-machine.run", r#"{"spec":"{\"image\":\"a\",\"privileged\":true}"}"#),
+    ("containers-machine.run", r#"{"spec":"{\"image\":\"nginx\"}"}"#),
     ("containers-machine.pull", r#"{"image":"nginx"}"#),
     ("containers-machine.network-create", r#"{"spec":"{}"}"#),
     ("containers-machine.network-create", r#"{"spec":"{\"name\":\"lan\",\"options\":[]}"}"#),

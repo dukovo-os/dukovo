@@ -1842,9 +1842,9 @@ signatures](containers.md#registries-and-signatures)).
 network** asks for a name, a subnet and a gateway; a network of the machine's
 may also be `macvlan` or `ipvlan` on one of the machine's interfaces, or
 internal. **Volumes** lists each volume with its size and what uses it, and has
-**Make a volume**, **Remove** and **Remove unused volumes**, which removes
-every volume that no container uses, named ones too, with their data, and asks
-first. **Secrets** lists the names, the container each
+**Make a volume**, **Remove** and **Remove unused volumes**, which removes every
+volume that no container uses, also those you gave a name, and asks first,
+since it deletes their data. **Secrets** lists the names, the container each
 was made for and when, never a value, and **Remove** warns while that
 container is there.
 
@@ -1871,7 +1871,9 @@ and follows every rule of a terminal's pane (see "The terminal"): yours is
 yours and recorded as a sign-in, and a shell in one of the machine's
 containers is an administrator's pane, which needs the console unlocked and
 ends when it locks. When the shell ends, the pane says so and offers to open it
-again. A split of such a pane opens another shell in the same container.
+again. When the pane is closed or ends, so does the shell, with what it
+started: a program that is to go on is started with `setsid`. A split of such a
+pane opens another shell in the same container.
 
 ### How the figures stay current
 

@@ -144,6 +144,9 @@ fn add_writes_once_and_a_dry_run_writes_nothing() {
     let spec = spec_of(r#", "ports": [{"host": 8082, "container": 80}]"#);
     let looked = add_in(&places, &request("web", &spec, true), &caller()).unwrap();
     assert!(looked.text.contains("network.listen = [8082]"), "{}", looked.text);
+    let shown = serde_json::to_value(review(&looked)).unwrap();
+    assert_eq!(shown["changed"], false);
+    assert_eq!((shown["file"].as_str(), looked.permissions.len()), (Some(&*looked.text), 2));
     assert!(!looked.environment);
     assert_eq!(fs::read_dir(&places.services).unwrap().count(), 0);
 

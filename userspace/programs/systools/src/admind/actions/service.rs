@@ -72,8 +72,8 @@ pub(super) const CONSOLE: [&str; 2] = ["admind", "authd"];
 
 /// The words `service` takes as commands of its own where a service's name
 /// would be (service.rs).
-pub(super) const OWN_COMMANDS: [&str; 7] =
-    ["check", "new", "edit", "try", "keep", "undo", "secret"];
+pub(super) const OWN_COMMANDS: [&str; 9] =
+    ["check", "new", "edit", "try", "keep", "undo", "secret", "add", "remove"];
 
 /// The service the examples use: every image runs it, nothing needs it,
 /// and neither the console nor the tests depend on it, so that stopping
@@ -181,13 +181,13 @@ const NAME_MAX: usize = radix_abi::resource_domain::NAME_MAX as usize;
 /// What a service's name matches, as `check_name` checks it, apart from its
 /// length: one letter, digit or underscore, then more of them, and hyphens
 /// and dots; and none of `OWN_COMMANDS`.
-const NAME_PATTERN: &str =
-    "^(?!(check|new|edit|try|keep|undo|secret)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+pub(super) const NAME_PATTERN: &str =
+    "^(?!(check|new|edit|try|keep|undo|secret|add|remove)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$";
 
 /// [`NAME_PATTERN`] without the console's own services, which [`Guarded`]
 /// refuses too.
-const GUARDED_PATTERN: &str =
-    "^(?!(check|new|edit|try|keep|undo|secret|admind|authd)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+const GUARDED_PATTERN: &str = "^(?!(check|new|edit|try|keep|undo|secret|add|remove|admind|authd)$)\
+                               [A-Za-z0-9_][A-Za-z0-9_.-]*$";
 
 /// The field of a service's name.
 const fn name_field(pattern: &'static str) -> Field {

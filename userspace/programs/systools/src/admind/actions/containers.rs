@@ -101,10 +101,10 @@ pub trait Verb: 'static {
     const TELLS: bool = true;
     /// As [`Action::ERRORS`].
     const ERRORS: &'static [&'static str];
-    /// As [`Action::ANSWERS`].
-    const ANSWERS: &'static [i32] = &[0];
     /// As [`Action::SECRET_ANSWER`].
     const SECRET_ANSWER: bool = false;
+    /// As [`Action::INPUT_WORDS`].
+    const INPUT_WORDS: Option<&'static str> = None;
     /// As [`Action::INPUT_MAX`].
     const INPUT_MAX: usize = secret::INPUT_MAX;
 
@@ -151,8 +151,8 @@ macro_rules! owner {
             const PRIVATE: bool = true;
             const CHANGED_FROM_ANSWER: bool = Self::CHANGES && V::TELLS;
             const ERRORS: &'static [&'static str] = V::ERRORS;
-            const ANSWERS: &'static [i32] = V::ANSWERS;
             const SECRET_ANSWER: bool = V::SECRET_ANSWER;
+            const INPUT_WORDS: Option<&'static str> = V::INPUT_WORDS;
             const INPUT_MAX: usize = V::INPUT_MAX;
             const TESTS: Tests = TESTS;
             const TITLE: &'static str = V::NAMES.titles[$at];

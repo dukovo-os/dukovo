@@ -418,17 +418,17 @@ fn action_operation(action: &dyn Registered) -> Value {
 
 /// What an action does and who may ask for it, in words.
 fn describe(action: &dyn Registered) -> String {
-    let needed = Needed { area: action.area(), changes: action.changes() };
-    match (action.changes(), action.runs()) {
-        (false, _) => format!("Reads, as the person who asks. A token needs the scope {needed}."),
-        (true, Runs::AsThePerson | Runs::InSession) => {
-            format!("Changes something, as the person who asks. A token needs the scope {needed}.")
-        }
-        (true, Runs::AsAdministrator) => format!(
-            "Changes something, as an administrator: for an unlocked session of an \
-             administrator, or a token of one. A token needs the scope {needed}."
-        ),
-    }
+    let elevated = action.runs() == Runs::AsAdministrator;
+    // A token reads as an administrator with its area's full scope alone
+    // (`actions::authorize`).
+    let needed = Needed { area: action.area(), changes: action.changes() || elevated };
+    let does = if action.changes() { "Changes something" } else { "Reads" };
+    let who = if elevated {
+        "as an administrator: for an unlocked session of an administrator, or a token of one"
+    } else {
+        "as the person who asks"
+    };
+    format!("{does}, {who}. A token needs the scope {needed}.")
 }
 
 /// The parameter that `field` describes, `place` being `path` for a part
@@ -838,8 +838,16 @@ fn action_kinds(action: &dyn Registered) -> Vec<Kind> {
     if parameters_of(action.path()).next().is_some() {
         kinds.push(Kind::NoRoute);
     }
-    if action.changes() {
+    let elevated = action.runs() == Runs::AsAdministrator;
+    if action.changes() || elevated {
         kinds.extend([Kind::Locked, Kind::NotAdmin, Kind::Refused]);
+    }
+    if elevated {
+        // A read as an administrator is refused to another site's page,
+        // as a change is.
+        kinds.push(Kind::ForeignRequest);
+    }
+    if action.changes() {
         if action.not_self().is_some() {
             kinds.push(Kind::NotSelf);
         }

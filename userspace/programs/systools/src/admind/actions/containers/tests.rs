@@ -57,7 +57,7 @@ fn both_owners_have_the_same_verbs_arguments_and_commands_and_differ_in_who_runs
         assert_eq!(format!("{} (the machine's)", own.title()), machine.title());
         assert_eq!(own.fields(), machine.fields(), "{id}");
         assert_eq!((own.changes(), own.long()), (machine.changes(), machine.long()), "{id}");
-        assert_eq!(own.answers(), machine.answers(), "{id}");
+        assert_eq!((own.answers(), machine.answers()), (&[0][..], &[0][..]), "{id}");
         assert_eq!(own.secret_answer(), machine.secret_answer(), "{id}");
         let runs = if own.changes() { Runs::InSession } else { Runs::AsThePerson };
         assert_eq!((own.runs(), machine.runs()), (runs, Runs::AsAdministrator), "{id}");
@@ -107,7 +107,7 @@ fn each_command_is_what_a_person_would_type() {
         "logs: logs web",
         "logs: logs web --lines 50",
         "images: images",
-        "image-flaws: image flaws 0123456789ab",
+        "image-flaws: image flaws 0123456789ab --kept",
         "search: search docker.io/nginx",
         "networks: networks",
         "volumes: volumes",
@@ -196,10 +196,9 @@ fn a_task_of_a_playbook_takes_changed_from_the_answer() {
     assert!(machine.ansible.become_root);
     let list = mine("list", json!({})).ansible;
     assert_eq!(list.changed_when.as_deref(), Some("false"));
-    // The check of an image cannot say, and answers with 3 as well.
+    // The check of an image cannot say.
     let check = mine("image-check", json!({ "id": "0123456789ab" })).ansible;
-    assert_eq!(check.changed_when, None);
-    assert_eq!(check.failed_when.as_deref(), Some("answer.rc not in [0, 3]"));
+    assert_eq!((check.changed_when, check.failed_when), (None, None));
 }
 
 /// The request to run a container with the secrets `names`.
@@ -221,6 +220,12 @@ fn the_secrets_of_a_container_go_to_its_command_s_input_as_pairs_and_nowhere_els
     let shown = show::shown(&run, "https://nas.example:9090");
     let everywhere = format!("{:?} {} {shown:?}", run.argv, run.args);
     assert!(!everywhere.contains("marker"), "{everywhere}");
+    // The command does not read the JSON the action takes, so what it does
+    // read is said.
+    assert_eq!(
+        shown["typed"],
+        "with each secret's name and value on its input, each ended by a NUL"
+    );
     // A playbook makes the same pairs from a dictionary, with no line end
     // after them, and shows none of it.
     let task = &run.ansible;
@@ -234,7 +239,7 @@ fn the_secrets_of_a_container_go_to_its_command_s_input_as_pairs_and_nowhere_els
     // Without secrets the command reads nothing.
     let plain = mine("run", json!({ "spec": spec(&[]) }));
     assert!(plain.input.is_none() && !plain.ansible.no_log);
-    assert!(plain.ansible.params.get("stdin").is_none());
+    assert!(plain.ansible.params.get("stdin").is_none() && show::typed(&plain).is_none());
 }
 
 #[test]
@@ -264,6 +269,23 @@ fn a_request_is_read_before_anything_runs() {
     assert!(why.contains("privileged"), "{why}");
     let long = json!({ "image": "x".repeat(17 << 10) }).to_string();
     assert_eq!(refused("run", &json!({ "spec": long })).0, Some("spec"));
+    // The rules of a request that need no caller are met too.
+    let image = "docker.io/library/nginx:1.29.3";
+    let port = |host: u16| json!({ "host": host, "container": 80 });
+    for (spec, words) in [
+        (json!({ "image": "nginx" }), "is a short name"),
+        (json!({ "image": image, "ports": [port(8080), port(8080)] }), "publish 8080/tcp twice"),
+        (json!({ "image": image, "folders": [{ "source": "data", "target": "/d" }] }), "full path"),
+    ] {
+        let (field, why) = refused("run", &json!({ "spec": spec.to_string() }));
+        assert_eq!(field, Some("spec"), "{why}");
+        assert!(why.contains(words), "{why}");
+    }
+    // Those that need one are the command's: root may publish port 80, and
+    // whether a folder may be given depends on whose it is.
+    let folders = json!([{ "source": "/users/bob/data", "target": "/data" }]);
+    let asked = json!({ "image": image, "ports": [port(80)], "folders": folders });
+    mine("run", json!({ "spec": asked.to_string() }));
     let (field, why) = refused("network-create", &json!({ "spec": r#"{"name":"-l"}"# }));
     assert_eq!(field, Some("spec"));
     assert!(why.contains("network name"), "{why}");

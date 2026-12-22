@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The container services' actions (ADR 1150): what a service's container
-//! is, its image's known flaws, and making and removing a service that
-//! runs one. The reads run `containers --service NAME` (ADR 1156), as an
-//! administrator, since the store is the service's; the changes run
-//! `service add` and `service remove` (ADR 1152).
+//! is, its image's known flaws, and planning, making and removing a
+//! service that runs one. The reads run `containers --service NAME` (ADR
+//! 1156), as an administrator, since the store is the service's; the plan
+//! and the changes run `service add` and `service remove` (ADR 1152).
 //!
 //! A service that is made neither starts nor starts at boot until
 //! `service.start` and `service.enable` say so.
@@ -13,9 +13,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::service::{NAME_PATTERN, OWN_COMMANDS};
 use super::{Action, Args, Bad, Examples, Field, Runs, Tests};
 use crate::containers::rules::is_image_id;
-use crate::containers::spec::{self, SPEC_MAX};
+use crate::containers::spec::SPEC_MAX;
 
 /// The area of these actions: the services', as those that start and stop
 /// one are.
@@ -32,15 +33,6 @@ const TESTS: Tests = Tests {
 
 /// The most characters of a service's name: a resource domain's.
 const NAME_MAX: usize = radix_abi::resource_domain::NAME_MAX as usize;
-
-/// What a service's name matches, as `check_name` checks it, apart from
-/// its length: none of the words `service` takes as a command of its own.
-const NAME_PATTERN: &str =
-    "^(?!(check|new|edit|try|keep|undo|secret|add|remove)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$";
-
-/// The words of `service` that [`NAME_PATTERN`] leaves out.
-const OWN_COMMANDS: [&str; 9] =
-    ["check", "new", "edit", "try", "keep", "undo", "secret", "add", "remove"];
 
 /// What an image's ID matches, as `containers` checks it.
 const ID_PATTERN: &str = "^[0-9a-f]{12,64}$";
@@ -141,16 +133,11 @@ impl Args for Checked {
 }
 
 /// The command that looks an image of a service's store up in the
-/// advisories, which it fetches first when the machine has none of them or
-/// old ones.
-fn flaws(args: &Checked) -> Vec<String> {
-    ["containers", "--service", &args.name, "image", "flaws", &args.id, "--json"]
-        .map(String::from)
-        .to_vec()
+/// advisories, with `options`.
+fn flaws(args: &Checked, options: &[&str]) -> Vec<String> {
+    let words = ["containers", "--service", &args.name, "image", "flaws", &args.id];
+    words.iter().chain(options).map(ToString::to_string).collect()
 }
-
-/// The statuses [`flaws`] answers with: 3 is an image with known flaws.
-const FLAWS_ANSWERS: &[i32] = &[0, 3];
 
 /// The arguments the two examples of [`flaws`] take, and those they do not.
 fn flaws_examples() -> Examples<Checked> {
@@ -161,8 +148,9 @@ fn flaws_examples() -> Examples<Checked> {
     }
 }
 
-/// `containers --service NAME image flaws ID`: the known flaws of a
-/// service's image, once [`Check`] has fetched the advisories.
+/// `containers --service NAME image flaws ID --kept`: the known flaws of a
+/// service's image, by the advisories the machine keeps, whatever their
+/// age, since a read may not wait for new ones: [`Check`] fetches them.
 pub struct Flaws;
 
 impl Action for Flaws {
@@ -172,13 +160,12 @@ impl Action for Flaws {
     const PATH: &'static str = "/api/1/services/{name}/container/flaws/{id}";
     const RUNS: Runs = Runs::AsAdministrator;
     const ERRORS: &'static [&'static str] = &["CTR-101", "CTR-102", "CTR-103", "CTR-114"];
-    const ANSWERS: &'static [i32] = FLAWS_ANSWERS;
     const TESTS: Tests = TESTS;
     const TITLE: &'static str = "Show the known flaws of a service's image";
     type Args = Checked;
 
     fn argv(args: &Checked) -> Vec<String> {
-        flaws(args)
+        flaws(args, &["--kept", "--json"])
     }
 
     fn subject(args: &Checked) -> Option<String> {
@@ -190,9 +177,9 @@ impl Action for Flaws {
     }
 }
 
-/// The same command as a task, since it fetches the advisories of the
-/// image's packages, up to about 1 GB the first time, which a read may not
-/// wait for.
+/// The same command as a task, which fetches the advisories of the image's
+/// packages first when the machine has none of them or old ones: up to
+/// about 1 GB the first time.
 pub struct Check;
 
 impl Action for Check {
@@ -203,13 +190,12 @@ impl Action for Check {
     const RUNS: Runs = Runs::AsAdministrator;
     const LONG: bool = true;
     const ERRORS: &'static [&'static str] = &["CTR-101", "CTR-102", "CTR-103", "CTR-114"];
-    const ANSWERS: &'static [i32] = FLAWS_ANSWERS;
     const TESTS: Tests = TESTS;
     const TITLE: &'static str = "Check a service's image for known flaws";
     type Args = Checked;
 
     fn argv(args: &Checked) -> Vec<String> {
-        flaws(args)
+        flaws(args, &["--json"])
     }
 
     fn subject(args: &Checked) -> Option<String> {
@@ -229,8 +215,6 @@ pub struct Added {
     pub spec: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_outbound: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dry_run: Option<bool>,
 }
 
 impl Args for Added {
@@ -242,14 +226,74 @@ impl Args for Added {
             "Whether the service may not reach the network, not even to fetch its image.",
         )
         .optional(),
-        Field::flag("dry_run", "Whether it only shows the file it would write.").optional(),
     ];
 
     fn check(&self) -> Result<(), Bad> {
         check_name(&self.name)?;
-        spec::parse(&self.spec)
-            .map(drop)
+        crate::service::check_spec(&self.name, &self.spec)
             .map_err(|refused| Bad { field: "spec", why: refused.message })
+    }
+}
+
+impl Added {
+    /// `service add NAME --container --spec JSON` with what it was asked,
+    /// and `options`.
+    fn command(&self, options: &[&str]) -> Vec<String> {
+        let outbound = (self.no_outbound == Some(true)).then_some("--no-outbound");
+        ["service", "add", &self.name, "--container", "--spec", &self.spec]
+            .into_iter()
+            .chain(outbound)
+            .chain(options.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+}
+
+/// The arguments the two examples of [`Added`] take, and those they do not.
+fn added_examples() -> Examples<Added> {
+    let spec = r#"{"image":"docker.io/library/nginx:1.29.3"}"#;
+    let added = |no_outbound| Added { name: EXAMPLE.into(), spec: spec.into(), no_outbound };
+    Examples {
+        good: vec![added(None), added(Some(true))],
+        bad: vec![
+            json!({ "name": EXAMPLE, "spec": "{" }),
+            json!({ "name": EXAMPLE, "spec": r#"{"image":"nginx"}"# }),
+            json!({ "name": "remove", "spec": spec }),
+            json!({ "name": EXAMPLE }),
+        ],
+        undo: None,
+    }
+}
+
+/// `service add NAME --container --spec JSON --dry-run`: the file that
+/// [`Add`] would write and what it lets the service do, for the page's
+/// review. It is an administrator's, as the folders a service may be given
+/// are checked as [`Add`] checks them.
+pub struct Plan;
+
+impl Action for Plan {
+    const ID: &'static str = "service.plan-container";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/services/plan-container";
+    const RUNS: Runs = Runs::AsAdministrator;
+    /// A spec has up to [`SPEC_MAX`] bytes.
+    const POSTS: bool = true;
+    const ERRORS: &'static [&'static str] = &["CTR-104", "CTR-106", "CTR-110"];
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Plan a service that runs a container";
+    type Args = Added;
+
+    fn argv(args: &Added) -> Vec<String> {
+        args.command(&["--dry-run", "--json"])
+    }
+
+    fn subject(args: &Added) -> Option<String> {
+        Some(args.name.clone())
+    }
+
+    fn examples() -> Examples<Added> {
+        added_examples()
     }
 }
 
@@ -273,16 +317,7 @@ impl Action for Add {
     type Args = Added;
 
     fn argv(args: &Added) -> Vec<String> {
-        let mut argv = ["service", "add", &args.name, "--container", "--spec", &args.spec]
-            .map(String::from)
-            .to_vec();
-        for (flag, on) in [("--no-outbound", args.no_outbound), ("--dry-run", args.dry_run)] {
-            if on == Some(true) {
-                argv.push(flag.into());
-            }
-        }
-        argv.push("--json".into());
-        argv
+        args.command(&["--json"])
     }
 
     fn subject(args: &Added) -> Option<String> {
@@ -290,29 +325,7 @@ impl Action for Add {
     }
 
     fn examples() -> Examples<Added> {
-        let spec = r#"{"image":"docker.io/library/nginx:1.29.3"}"#;
-        Examples {
-            good: vec![
-                Added {
-                    name: EXAMPLE.into(),
-                    spec: spec.into(),
-                    no_outbound: None,
-                    dry_run: Some(true),
-                },
-                Added {
-                    name: EXAMPLE.into(),
-                    spec: spec.into(),
-                    no_outbound: Some(true),
-                    dry_run: None,
-                },
-            ],
-            bad: vec![
-                json!({ "name": EXAMPLE, "spec": "{" }),
-                json!({ "name": "remove", "spec": spec }),
-                json!({ "name": EXAMPLE }),
-            ],
-            undo: None,
-        }
+        added_examples()
     }
 }
 
@@ -392,6 +405,9 @@ mod tests {
         show::command(&action(id).prepare(args).unwrap())
     }
 
+    /// The least a spec says.
+    const SPEC: &str = r#"{"image":"localhost/a"}"#;
+
     #[test]
     fn each_runs_the_command_of_the_service_s_store_or_file() {
         for (id, args, command) in [
@@ -403,7 +419,7 @@ mod tests {
             (
                 "service.container-flaws",
                 json!({ "name": "web", "id": "0123456789ab" }),
-                "elevate containers --service web image flaws 0123456789ab --json",
+                "elevate containers --service web image flaws 0123456789ab --kept --json",
             ),
             (
                 "service.container-check",
@@ -412,13 +428,18 @@ mod tests {
             ),
             (
                 "service.add-container",
-                json!({ "name": "web", "spec": "{\"image\":\"a\"}", "no_outbound": true }),
-                "elevate service add web --container --spec '{\"image\":\"a\"}' --no-outbound --json",
+                json!({ "name": "web", "spec": SPEC, "no_outbound": true }),
+                "elevate service add web --container --spec '{\"image\":\"localhost/a\"}' --no-outbound --json",
             ),
             (
-                "service.add-container",
-                json!({ "name": "web", "spec": "{\"image\":\"a\"}", "dry_run": true, "no_outbound": false }),
-                "elevate service add web --container --spec '{\"image\":\"a\"}' --dry-run --json",
+                "service.plan-container",
+                json!({ "name": "web", "spec": SPEC, "no_outbound": true }),
+                "elevate service add web --container --spec '{\"image\":\"localhost/a\"}' --no-outbound --dry-run --json",
+            ),
+            (
+                "service.plan-container",
+                json!({ "name": "web", "spec": SPEC, "no_outbound": false }),
+                "elevate service add web --container --spec '{\"image\":\"localhost/a\"}' --dry-run --json",
             ),
             (
                 "service.remove",
@@ -439,11 +460,41 @@ mod tests {
     }
 
     #[test]
-    fn a_spec_that_does_not_read_is_refused_under_its_field() {
-        let refused = action("service.add-container")
-            .prepare(json!({ "name": "web", "spec": "{\"image\":\"a\",\"privileged\":true}" }))
-            .unwrap_err();
-        assert_eq!(refused.field, Some("spec"));
-        assert!(refused.detail.contains("privileged"), "{}", refused.detail);
+    fn a_wrong_spec_is_refused_under_its_field_before_anything_runs() {
+        for id in ["service.plan-container", "service.add-container"] {
+            for (spec, words) in [
+                (json!({ "image": "localhost/a", "privileged": true }), "privileged"),
+                (json!({ "image": "nginx" }), "is a short name"),
+                (
+                    json!({ "image": "localhost/a", "ports": [{ "host": 0, "container": 80 }] }),
+                    "port 0",
+                ),
+                // What `containers run` takes and a service does not.
+                (json!({ "image": "localhost/a", "restart": "always" }), "restart is not taken"),
+                (json!({ "image": "localhost/a", "network": "host" }), "network \"host\""),
+            ] {
+                let args = json!({ "name": "web", "spec": spec.to_string() });
+                let refused = action(id).prepare(args).unwrap_err();
+                assert_eq!(refused.field, Some("spec"), "{id}");
+                assert!(refused.detail.contains(words), "{id}: {}", refused.detail);
+            }
+        }
+    }
+
+    #[test]
+    fn a_plan_is_a_read_whose_spec_goes_in_a_body() {
+        let plan = action("service.plan-container");
+        assert!(plan.posts() && !plan.changes() && !plan.secret_answer());
+        assert_eq!(plan.runs(), Runs::AsAdministrator);
+        let prepared = plan.prepare(json!({ "name": "web", "spec": SPEC })).unwrap();
+        let shown = show::shown(&prepared, "https://nas.example:9090");
+        assert_eq!(
+            shown["api"],
+            r#"curl -sS -X POST -H "Authorization: Bearer $DUKOVO_TOKEN" -H "Content-Type: application/json" -d '{"name":"web","spec":"{\"image\":\"localhost/a\"}"}' https://nas.example:9090/api/1/services/plan-container"#
+        );
+        assert_eq!(prepared.ansible.changed_when.as_deref(), Some("false"));
+        // The dry run is the plan's alone.
+        let dry = json!({ "name": "web", "spec": SPEC, "dry_run": true });
+        assert!(action("service.add-container").prepare(dry).is_err());
     }
 }

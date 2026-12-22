@@ -64,7 +64,7 @@ fn carry_out(invocation: &Invocation) -> Result<i32, Fail> {
         Command::Follow(asked) => follow::follow(podman, asked)?,
         Command::Logs { container, lines } => logs::logs(podman, container, *lines, json)?,
         Command::Images => images::images(podman, json)?,
-        Command::ImageFlaws(id) => return images::flaws(podman, id, json),
+        Command::ImageFlaws { id, kept } => images::flaws(podman, id, *kept, json)?,
         Command::ImageRemove { id, force } => images::remove(podman, id, *force, json)?,
         Command::ImagePrune { all } => images::prune(podman, *all, json)?,
         Command::Pull(reference) => images::pull(podman, reference, json)?,

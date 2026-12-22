@@ -107,10 +107,14 @@ fn secrets_given(prepared: &Prepared) -> Vec<(&'static str, bool)> {
 }
 
 /// What a person gives the command as it runs: "then the password, typed
-/// when asked", and "with the pem on its input" for a document. None for
-/// a command that reads neither.
+/// when asked", and "with the pem on its input" for a document, or the
+/// action's own words ([`Action::INPUT_WORDS`](super::Action::INPUT_WORDS)).
+/// None for a command that reads neither.
 pub fn typed(prepared: &Prepared) -> Option<String> {
     let given = inputs_given(prepared);
+    if let Some(words) = prepared.action.input_words().filter(|_| !given.is_empty()) {
+        return Some(words.to_string());
+    }
     let names = |documents: bool| -> Option<String> {
         let names: Vec<String> = given
             .iter()
@@ -156,8 +160,8 @@ pub fn command(prepared: &Prepared) -> String {
 
 /// The `curl` line that asks the console at `origin` for the action, as a
 /// script with a token does. A read's arguments that the address does not
-/// hold go in its query, a change's in its body, as do those of a read that
-/// takes or answers a secret. A secret is the shell's variable of its
+/// hold go in its query, and those of an action that is a `POST`
+/// ([`Registered::posts`]) in its body. A secret is the shell's variable of its
 /// field's name in capitals, inside a body in double quotes.
 fn curl(prepared: &Prepared, origin: &str) -> String {
     let action = prepared.action;
@@ -280,7 +284,8 @@ fn percent_encode(text: &str) -> String {
 /// Each string is written as a JSON
 /// string, which YAML reads as the same string; a list is a block list,
 /// and a list or mapping inside one is written as JSON, which is YAML's
-/// flow style.
+/// flow style. A string that Ansible would take for a template is tagged
+/// `!unsafe`, so that the task gives it as it is, but for [`TEMPLATE`].
 pub fn yaml(task: &Ansible) -> String {
     let mut out = format!("- name: {}\n  {}:\n", Value::from(task.name.as_str()), task.module);
     for (key, value) in &task.params {
@@ -323,6 +328,30 @@ const COMES_BACK: &str = "- name: \"Wait for the machine to answer again\"\n  \
                           ansible.builtin.wait_for_connection:\n    delay: 120\n    \
                           timeout: 1800\n";
 
+/// The parameter that is a template: the command's input, from the
+/// playbook's variables ([`Ansible::keeping_secrets`]).
+const TEMPLATE: &str = "stdin";
+
+/// `value` on one line: JSON, with `!unsafe` before each string that holds
+/// the start of a template.
+fn on_a_line(value: &Value) -> String {
+    match value {
+        Value::String(text) if ["{{", "{%", "{#"].iter().any(|start| text.contains(start)) => {
+            format!("!unsafe {value}")
+        }
+        Value::Array(items) => {
+            format!("[{}]", items.iter().map(on_a_line).collect::<Vec<_>>().join(","))
+        }
+        Value::Object(map) => {
+            let rows = map
+                .iter()
+                .map(|(key, value)| format!("{}:{}", Value::from(key.as_str()), on_a_line(value)));
+            format!("{{{}}}", rows.collect::<Vec<_>>().join(","))
+        }
+        other => other.to_string(),
+    }
+}
+
 /// Writes the parameter `key` of `value` at `indent` spaces: a list or a
 /// mapping with something in it on the lines below, anything else on the
 /// line.
@@ -333,7 +362,7 @@ fn parameter(out: &mut String, indent: usize, key: &str, value: &Value) {
         Value::Array(items) if !items.is_empty() => {
             out.push_str(&format!("{pad}{key}:\n"));
             for item in items {
-                out.push_str(&format!("{pad}  - {item}\n"));
+                out.push_str(&format!("{pad}  - {}\n", on_a_line(item)));
             }
         }
         Value::Object(map) if !map.is_empty() => {
@@ -342,7 +371,8 @@ fn parameter(out: &mut String, indent: usize, key: &str, value: &Value) {
                 parameter(out, indent + 2, inner, value);
             }
         }
-        scalar => out.push_str(&format!("{pad}{key}: {scalar}\n")),
+        template if key == TEMPLATE => out.push_str(&format!("{pad}{key}: {template}\n")),
+        scalar => out.push_str(&format!("{pad}{key}: {}\n", on_a_line(scalar))),
     }
 }
 
@@ -593,6 +623,20 @@ mod tests {
         assert_eq!(
             yaml(&task),
             "- name: \"Say \\\"hi\\\": a\\\\b\\nc\\td\"\n  ansible.builtin.command:\n    argv:\n      - \"echo\"\n      - \"caf\u{e9} 'x'\"\n      - \"\"\n      - \"- y\"\n"
+        );
+    }
+
+    #[test]
+    fn what_ansible_would_take_for_a_template_is_tagged_and_the_input_is_one() {
+        let spec = r#"{"command":["echo","{{ x }}"]}"#;
+        let argv = ["run", spec, "{% x", "{# x", "{ x }}"].map(String::from);
+        let mut task = Ansible::command("Run", &argv, false, true);
+        task.params.insert("nested".into(), json!([[1, "{{ x }}"], { "a": "{% x" }]));
+        task.params.insert("removes".into(), "/a/{{ x }}".into());
+        task.params.insert("stdin".into(), "{{ secrets }}".into());
+        assert_eq!(
+            yaml(&task),
+            "- name: \"Run\"\n  ansible.builtin.command:\n    argv:\n      - \"run\"\n      - !unsafe \"{\\\"command\\\":[\\\"echo\\\",\\\"{{ x }}\\\"]}\"\n      - !unsafe \"{% x\"\n      - !unsafe \"{# x\"\n      - \"{ x }}\"\n    nested:\n      - [1,!unsafe \"{{ x }}\"]\n      - {\"a\":!unsafe \"{% x\"}\n    removes: !unsafe \"/a/{{ x }}\"\n    stdin: \"{{ secrets }}\"\n"
         );
     }
 

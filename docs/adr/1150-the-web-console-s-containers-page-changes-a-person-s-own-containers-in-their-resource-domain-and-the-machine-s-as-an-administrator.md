@@ -120,8 +120,13 @@ seconds.
   cannot be asked in a browser.
 - Changes to a container service are Spark's (ADR 1152): the page shows it
   with the services and uses the services' actions, which gain what a
-  container service needs: its container, making and removing one, and a
-  check of its image for known flaws.
+  container service needs: its container, planning, making and removing one,
+  and a check of its image for known flaws. The plan is a read, so that a
+  page can ask for it as a form is filled in and leave nothing in the
+  journal.
+- A read of an image's known flaws uses the advisories the machine keeps,
+  whatever their age, and says when they were fetched. Only the check, which
+  is a task, fetches them: they may be 1 GB, and a read may not wait for that.
 
 ## Alternatives considered
 

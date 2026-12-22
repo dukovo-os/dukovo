@@ -260,9 +260,10 @@ Nothing about the image leaves the machine. The command downloads OSV's
 whole export for the distribution (Ubuntu's is about 1 GB), keeps it in
 `~/.cache/hull/osv` (`/system/state/hull/osv` for root), and matches there.
 A copy under a day old is used as it is, `--refresh` fetches a new one, and
-with no network the older copy is used and the output says its date. An
-image of Fedora, Red Hat, SUSE or Amazon Linux is refused by name, since its
-packages are kept in a database the check does not read.
+with no network the older copy is used and the output says its date. `--kept`
+downloads nothing and uses the copy there is, whatever its age. An image of
+Fedora, Red Hat, SUSE or Amazon Linux is refused by name, since its packages are
+kept in a database the check does not read.
 
 ### A container as a service
 

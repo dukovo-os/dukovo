@@ -167,6 +167,18 @@ compares = false
 tests = { checks = "admind::actions::container_service::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
 
 [[action]]
+id = "service.plan-container"
+title = "Plan a service that runs a container"
+area = "services"
+changes = false
+method = "POST"
+path = "/api/1/services/plan-container"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::container_service::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
 id = "service.add-container"
 title = "Make a service that runs a container"
 area = "services"

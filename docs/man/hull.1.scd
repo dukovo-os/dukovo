@@ -233,7 +233,7 @@ network namespace of its own is.
 	read-only Btrfs snapshot for each layer made from the one below it,
 	named for its chain ID, and writes the top layer's chain ID.
 
-*image flaws* [*--json*] [*--refresh*] [*--osv* _file_] [*--service* _name_] _image_|_folder_
+*image flaws* [*--json*] [*--refresh*|*--kept*] [*--osv* _file_] [*--service* _name_] _image_|_folder_
 	Says which known flaws the packages inside an image have (KNOWN
 	FLAWS OF AN IMAGE): a table of each package that has any, its
 	version, the version that fixes it, how bad it is, and the
@@ -784,8 +784,10 @@ _/system/state/hull/osv_. A copy under a day old is used as it is;
 *--refresh* fetches a new one anyway. With no network, an older copy is
 used, the date of it is on the output's first line, and a note on the
 standard error says why a new one was not fetched; with no copy at all
-the command fails. The Ubuntu export is about 1 GB: it is fetched once
-a day at most, and read without being held in memory. A file in an export
+the command fails. *--kept* never fetches: it reads the copy there is,
+whatever its age, and fails when there is none. A fetch first removes what
+one that was ended left unfinished. The Ubuntu export is about 1 GB: it is
+fetched once a day at most, and read without being held in memory. A file in an export
 that cannot be read is counted on the standard error and the rest are
 used.
 

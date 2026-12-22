@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `hull image flaws IMAGE|FOLDER [--json] [--refresh] [--osv FILE]
+//! `hull image flaws IMAGE|FOLDER [--json] [--refresh|--kept] [--osv FILE]
 //! [--service NAME]`: which known flaws the packages inside an image have
 //! (ADR 0647).
 //!
@@ -16,7 +16,9 @@
 //! (`Alpine/all.zip`), kept in the person's cache ([`cache_dir`]) so that
 //! no list of packages ever leaves the machine; [`obtain`] fetches a new
 //! copy when the one kept is a day old, and falls back to the old one
-//! when the network fails. The match itself is `dkv::flaws`'s ([`check`]).
+//! when the network fails. With `--kept` it never fetches, for a caller
+//! that has to answer at once. The match itself is `dkv::flaws`'s
+//! ([`check`]).
 //!
 //! Exit status 0 means no known flaws, 3 means some, 1 a failure. A zip
 //! that will not read, or a package database that is not where it should
@@ -37,7 +39,7 @@ use dkv::zip::{Archive, Source};
 use serde::Serialize;
 use sysapi::dir::Dir;
 
-use super::cli::ImageFlaws;
+use super::cli::{Fetch, ImageFlaws};
 use crate::containers::podman::Store;
 use crate::json;
 use crate::util::{self, Fail, fail, usage};
@@ -86,7 +88,7 @@ pub(super) fn run(options: &ImageFlaws) -> Result<i32, Fail> {
                 .map_err(fail)?
                 .join(format!("{}.zip", bucket(&image.release)));
             let url = format!("{OSV}/{}/all.zip", bucket(&image.release));
-            obtain(&file, SystemTime::now(), options.refresh, &mut |to| download(&url, to))
+            obtain(&file, SystemTime::now(), options.fetch, &mut |to| download(&url, to))
                 .map_err(fail)?
         }
     };
@@ -341,25 +343,28 @@ fn given(file: &Path) -> Result<Copy, Fail> {
 }
 
 /// The copy of the export kept at `file`: itself when it is less than a
-/// day old at `now` and `refresh` is not asked, else a new one that
+/// day old at `now` or `asked` is to fetch none, else a new one that
 /// `fetch` writes there, and the old one if the fetch fails.
 ///
 /// # Errors
 ///
-/// Why the fetch failed, when there is no old copy to read.
+/// When there is no copy to read: why the fetch failed, or that none was
+/// to be made.
 fn obtain(
     file: &Path,
     now: SystemTime,
-    refresh: bool,
+    asked: Fetch,
     fetch: &mut dyn FnMut(&Path) -> Result<(), String>,
 ) -> Result<Copy, String> {
     let kept =
         fs::metadata(file).ok().filter(fs::Metadata::is_file).and_then(|s| s.modified().ok());
     if let Some(made) = kept {
-        let age = now.duration_since(made).unwrap_or_default();
-        if !refresh && age < FRESH {
+        let fresh = now.duration_since(made).unwrap_or_default() < FRESH;
+        if asked == Fetch::Never || (asked == Fetch::WhenOld && fresh) {
             return Ok(Copy { path: file.to_path_buf(), made, not_fetched: None });
         }
+    } else if asked == Fetch::Never {
+        return Err("no list of known flaws is kept: check the image first".into());
     }
     match (fetch(file), kept) {
         (Ok(()), _) => {
@@ -385,6 +390,7 @@ fn download(url: &str, file: &Path) -> Result<(), String> {
         .mode(0o700)
         .create(folder)
         .map_err(|why| format!("{}: {}", folder.display(), util::strip_os_error(&why)))?;
+    remove_abandoned(folder);
     let partial = file.with_extension(format!("zip.part{}", std::process::id()));
     let result = fetch_into(url, &partial).and_then(|()| {
         fs::rename(&partial, file)
@@ -396,6 +402,25 @@ fn download(url: &str, file: &Path) -> Result<(), String> {
         let _ = fs::remove_file(&partial);
     }
     result
+}
+
+/// Removes from `folder` the partial files of fetches that were ended
+/// before they were done, as with the machine or by the time limit of
+/// whatever ran them: each may hold up to the whole export. One whose
+/// process still runs is left to it.
+fn remove_abandoned(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let maker = name.to_str().and_then(|name| name.rsplit_once(".zip.part"));
+        let Some(maker) = maker.and_then(|(_, number)| number.parse().ok()) else { continue };
+        let gone = sysapi::process::kill(maker, 0)
+            .is_err_and(|why| why.raw_os_error() == Some(libc::ESRCH));
+        if gone {
+            // One that stays only takes room, and the next fetch tries again.
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn fetch_into(url: &str, partial: &Path) -> Result<(), String> {

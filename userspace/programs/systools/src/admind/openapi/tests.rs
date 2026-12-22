@@ -270,6 +270,38 @@ fn every_action_s_good_examples_fit_what_the_document_says_and_its_bad_ones_do_n
 }
 
 #[test]
+fn a_read_as_an_administrator_says_who_may_ask_and_the_scope_it_needs() {
+    let document = document(REGISTRY);
+    let read = |id: &str| {
+        let action = REGISTRY.iter().find(|action| action.id() == id).unwrap();
+        assert!(!action.changes(), "{id}");
+        let method = if action.posts() { "post" } else { "get" };
+        operation(&document, method, action.path()).clone()
+    };
+    let own = read("containers.list");
+    assert_eq!(
+        own["description"],
+        "Reads, as the person who asks. A token needs the scope containers:read, containers or *."
+    );
+    assert!(!own["responses"].to_string().contains("ADM-122"));
+    for (id, area) in
+        [("containers-machine.list", "containers-machine"), ("service.plan-container", "services")]
+    {
+        let machine = read(id);
+        assert_eq!(
+            machine["description"],
+            format!(
+                "Reads, as an administrator: for an unlocked session of an administrator, or a \
+                 token of one. A token needs the scope {area} or *."
+            )
+        );
+        for error in ["ADM-106", "ADM-122", "ADM-109"] {
+            assert!(machine["responses"].to_string().contains(error), "{id}: {error}");
+        }
+    }
+}
+
+#[test]
 fn a_body_that_has_nothing_required_is_optional_and_one_that_has_is_not() {
     let document = document(REGISTRY);
     let body = |id: &str| {

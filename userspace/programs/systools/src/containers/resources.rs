@@ -284,9 +284,13 @@ pub fn remove_volume(podman: &Podman, name: &str, json: bool) -> Result<(), Fail
     Change::new(true).print(json, &format!("removed volume {name}"))
 }
 
+/// Podman's words that remove every volume that no container uses: without
+/// `--all` it removes only those that have no name.
+const PRUNE_VOLUMES: [&str; 4] = ["volume", "prune", "--all", "--force"];
+
 /// `containers volume prune`.
 pub fn prune_volumes(podman: &Podman, json: bool) -> Result<(), Fail> {
-    let removed = podman.output(&["volume", "prune", "--force"])?;
+    let removed = podman.output(&PRUNE_VOLUMES)?;
     let changed = !removed.iter().all(u8::is_ascii_whitespace);
     let said = if changed { "removed unused volumes" } else { "no volume to remove" };
     Change::new(changed).print(json, said)
@@ -411,6 +415,11 @@ mod tests {
         let lan =
             network_spec(r#"{"name": "n", "driver": "macvlan", "parent": "eth0"}"#, &root).unwrap();
         assert!(lan.words().contains(&"--opt=parent=eth0".to_string()));
+    }
+
+    #[test]
+    fn a_prune_of_the_volumes_takes_those_with_a_name() {
+        assert!(PRUNE_VOLUMES.contains(&"--all"));
     }
 
     #[test]

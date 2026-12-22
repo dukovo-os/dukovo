@@ -239,8 +239,9 @@ An action's route is *GET* for a read and *POST* for a change, at an
 address under _/api/1_ that the list gives, such as
 *POST /api/1/services/{name}/restart*. A read that takes a secret, or
 answers with one, is a *POST* too, with its arguments in the body, so that
-no secret is ever in an address (see *Secrets*, below). The services' and the certificates'
-actions are listed by *admin actions*, and the console's pages add their
+no secret is ever in an address (see *Secrets*, below), and so is one whose
+arguments may be too long for an address: *service.plan-container*. The
+services' and the certificates' actions are listed by *admin actions*, and the console's pages add their
 areas'. Besides the routes of the actions there are these:
 
 *GET /api/1/actions*
@@ -261,10 +262,12 @@ areas'. Besides the routes of the actions there are these:
 	runs nothing. It answers *command*, the command the action runs as
 	one line for Dukovo's shell and for sh, with *elevate* in front when it
 	runs as an administrator; *api*, a *curl* line for the same action
-	against the address the browser used; *ansible*, the YAML of one task;
-	*typed*, what the command reads when it asks, such as "then the
-	password, typed when asked", or null; and *files*, the paths a change
-	writes. It needs no secret, and drops one it is sent: each is shown as
+	against the address the browser used; *ansible*, the YAML of one task,
+	where a word that Ansible would take for a template, as one with
+	*{{* in it, is tagged *!unsafe* so that the command gets it as it is;
+	*typed*, what the command reads when it asks or on its input, such
+	as "then the password, typed when asked", or null; and *files*, the
+	paths a change writes. It needs no secret, and drops one it is sent: each is shown as
 	*(secret)*. Any signed-in session may ask,
 	locked or not, and so may a token whose scopes read the action's
 	area. *admin show* prints the same.
@@ -1097,24 +1100,35 @@ changes are all *POST*. Those of one container, *start*, *stop*,
 An image's *{id}* is 12 to 64 lowercase hex digits, without *sha256:*.
 *stop*, *restart*, *remove*, *health*, *checkpoint*, *restore*,
 *restore-file*, the three of a project, *run*, *pull*, *image-check*,
-*image-prune* and *volume-prune* are tasks. *run* takes *spec*, the JSON
+*image-prune* and *volume-prune* are tasks. *image-flaws* reads the
+advisories the machine keeps, whatever their age, and never fetches them;
+*image-check* fetches them. *volume-prune* removes every volume that no
+container uses, those with a name too. *run* takes *spec*, the JSON
 that *containers run --spec* takes, as text of at most 16 KiB, and
 *secrets*, the text of a JSON object of names and values whose names are the
 spec's *secret_names*; it is write-only, and its command reads it as
 *containers*(1) says, each name and value ended by a NUL. *network-create* takes *spec* too. A value
-that cannot work is ADM-125 with its *field*, and the command's own refusal
+that cannot work is ADM-125 with its *field*: a *spec* is checked before
+anything runs for all that it says by itself, as the image's full name, the
+names, the ports, the folders' form and the limits, in the words the command
+has for it. What depends on who asks or on the machine, as a port below 1024
+or a folder they may not give, is the command's own refusal, which
 is ADM-123 or its CTR ID, with Podman's first line.
 
-A service that runs a container has five actions more, in the area
+A service that runs a container has six actions more, in the area
 *services*, each as an administrator: *service.container* (*GET
 /api/1/services/{name}/container*) and *service.container-flaws* (*GET
 /api/1/services/{name}/container/flaws/{id}*), which read it with
 *containers --service*; *service.container-check* (*POST
 /api/1/services/{name}/container/check*; *name*, *id*), a task that fetches
-the advisories *container-flaws* reads; and *service.add-container* (*POST
-/api/1/services/add-container*; *name*, *spec*, *no_outbound*, *dry_run*)
-and *service.remove* (*POST /api/1/services/{name}/remove*; *name*,
-*forget*), which run *service add* and *service remove* (*service*(8)).
+the advisories *container-flaws* reads, which itself fetches none;
+*service.plan-container* (*POST /api/1/services/plan-container*; *name*,
+*spec*, *no_outbound*), a read that answers what *service add* prints with
+*--dry-run* and *--json*, *changed* (false), *file* and *permissions*, and
+leaves no line in the journal; and *service.add-container* (*POST
+/api/1/services/add-container*, with the same arguments) and *service.remove*
+(*POST /api/1/services/{name}/remove*; *name*, *forget*), which run *service
+add* and *service remove* (*service*(8)).
 *add-container* does not start the service.
 
 ## Secrets

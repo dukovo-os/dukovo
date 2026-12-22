@@ -22,7 +22,7 @@ a service's
 
 *containers images* [*--json*]
 
-*containers image flaws* _id_ [*--json*]
+*containers image flaws* _id_ [*--kept*] [*--json*]
 
 *containers image remove* _id_ [*--force*] [*--json*]
 
@@ -150,11 +150,20 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 	*elapsed* and *command*.
 
 *logs*
-	An array of *at*, *stream* (*out* or *err*) and *text*.
+	An array of *at*, *stream* (*out* or *err*) and *text*. It holds at
+	most 900 KiB: of a longer log, the oldest of the lines asked for are
+	left out.
 
 *images*
 	An array of *id*, *names*, *size*, *created*, *containers* and
 	*flaws*, which is *null*: *image flaws* _id_ checks them.
+
+*image flaws*
+	The document of *hull image flaws --json* (*hull*(1)). Flaws found
+	are an answer, and containers exits 0. OSV's list is fetched first
+	when the one kept is a day old or there is none. With *--kept* it is
+	never fetched: the one kept is read whatever its age, which
+	*osv.made* tells, and with none the command fails (CTR-114).
 
 *search*
 	An array of *name*, *index*, *description*, *stars* and *official*.
@@ -182,6 +191,10 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 	Disk use in bytes: *totals* (each *type*, *total*, *active*, *size*
 	and *reclaimable*), *images* as *images* gives them, and *volumes*
 	(each *name*, *size* and *containers*).
+
+*volume prune*
+	*changed*. It removes every volume that no container uses, those with
+	a name too, with their data.
 
 *health*
 	*changed* and *health*, the container's health after the check. A

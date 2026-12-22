@@ -8,8 +8,8 @@
 //! A name is checked as `containers` checks it, and a request to run a
 //! container is read as `containers run` reads it, so that a wrong one is
 //! refused under its field before anything runs. The rules that need the
-//! machine, such as which folders a container may be given, are the
-//! command's own.
+//! caller or the machine, such as which folders a container may be given,
+//! are the command's own.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -463,6 +463,7 @@ impl Args for Asked {
 
     fn check(&self) -> Result<(), Bad> {
         let spec = spec::parse(&self.spec)
+            .and_then(|spec| spec::check_alone(&spec).map(|()| spec))
             .map_err(|refused| Bad { field: "spec", why: refused.message })?;
         // The command is shown with `(secret)` in place of what is given.
         if self.secrets.as_ref().is_some_and(|secrets| secrets.bytes() == SHOWN.as_bytes()) {
@@ -636,15 +637,14 @@ verb! {
 }
 
 verb! {
-    /// `containers image flaws ID`: an image's known flaws, by the
-    /// advisories the machine keeps. Exit status 3 says that there are
-    /// some, which is an answer.
+    /// `containers image flaws ID --kept`: an image's known flaws, by the
+    /// advisories the machine keeps, whatever their age, since a read may
+    /// not wait for new ones: [`ImageCheck`] fetches them.
     ImageFlaws(Image): Read "image-flaws" at "/image/{id}/flaws", "Show an image's known flaws",
     errors [],
-    words |args| words(&["image", "flaws", &args.id]),
+    words |args| words(&["image", "flaws", &args.id, "--kept"]),
     subject |args| Some(&args.id),
-    good [Image { id: IMAGE_ID.into() }], bad [{ "id": "nginx" }, { "id": "0123456789AB" }],
-    { const ANSWERS: &'static [i32] = &[0, 3]; }
+    good [Image { id: IMAGE_ID.into() }], bad [{ "id": "nginx" }, { "id": "0123456789AB" }]
 }
 
 verb! {
@@ -924,10 +924,12 @@ verb! {
         spec: r#"{"image":"docker.io/library/nginx:1.29.3","name":"web"}"#.into(),
         secrets: None,
     }],
-    bad [{ "spec": "{" }, { "spec": "{\"image\":\"a\",\"privileged\":true}" }, {}],
+    bad [{ "spec": "{" }, { "spec": "{\"image\":\"nginx\"}" }, {}],
     undo Remove { "name": WEB, "force": true },
     {
         const INPUT_MAX: usize = DOCUMENT_MAX;
+        const INPUT_WORDS: Option<&'static str> =
+            Some("with each secret's name and value on its input, each ended by a NUL");
 
         fn input(args: &Asked) -> Option<Secret> {
             // Pairs, as `containers run` reads them. What does not read as
@@ -971,10 +973,7 @@ verb! {
     words |args| words(&["image", "flaws", &args.id]),
     subject |args| Some(&args.id),
     good [Image { id: IMAGE_ID.into() }], bad [{ "id": "nginx" }],
-    {
-        const ANSWERS: &'static [i32] = &[0, 3];
-        const TELLS: bool = false;
-    }
+    { const TELLS: bool = false; }
 }
 
 verb! {

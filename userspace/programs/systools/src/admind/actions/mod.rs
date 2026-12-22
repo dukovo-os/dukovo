@@ -642,6 +642,14 @@ pub trait Action: 'static {
     /// recovery key (ADR 0561). Its route is a `POST`, a read's too, and it
     /// is never a task, which keeps what its command prints.
     const SECRET_ANSWER: bool = false;
+    /// Whether its arguments may be too long for an address, as a
+    /// container's request is: its route is then a `POST`, a read's too.
+    const POSTS: bool = false;
+    /// What a person gives its command on its input, in words ("with each
+    /// name on its input"), when the command reads its secrets and its
+    /// documents in another form than the arguments have. None, the
+    /// default, is for one that reads them as they are.
+    const INPUT_WORDS: Option<&'static str> = None;
     /// The most bytes its command is given on its input: what a pipe
     /// holds, unless it takes a document that does not fit (ADR 0567),
     /// which is written while the command runs. The registry's rules hold
@@ -875,6 +883,14 @@ pub trait Registered: Sync + fmt::Debug {
     fn lines(&self) -> bool;
     /// [`Action::SECRET_ANSWER`].
     fn secret_answer(&self) -> bool;
+    /// Whether its route is a `POST`: a change's, a read's that takes a
+    /// secret or a document or answers a secret, so that the secret is in
+    /// a body and never in an address, a browser's history or a log of
+    /// addresses (ADR 0561), and a read's whose arguments may be too long
+    /// for an address ([`Action::POSTS`]). Any other read is a `GET`.
+    fn posts(&self) -> bool;
+    /// [`Action::INPUT_WORDS`].
+    fn input_words(&self) -> Option<&'static str>;
     /// [`Action::INPUT_MAX`], which the registry's rules check.
     #[cfg_attr(not(test), allow(dead_code))]
     fn input_max(&self) -> usize;
@@ -923,14 +939,6 @@ pub trait Registered: Sync + fmt::Debug {
     fn keeps_file(&self, args: &Value, path: &str, text: Option<&str>) -> Option<bool>;
     /// The examples, as JSON.
     fn example_values(&self) -> (Vec<Value>, Vec<Value>, Option<Undo>);
-
-    /// Whether its route is a `POST`: a change's, and a read's that takes a
-    /// secret or a document or answers a secret, so that the secret is in
-    /// a body and never in an address, a browser's history or a log of
-    /// addresses (ADR 0561). Any other read is a `GET`.
-    fn posts(&self) -> bool {
-        self.changes() || self.secret_answer() || self.fields().iter().any(Field::is_input)
-    }
 }
 
 /// [`Registered`] for the action `A`.
@@ -984,6 +992,12 @@ impl<A: Action> Registered for Entry<A> {
     }
     fn secret_answer(&self) -> bool {
         A::SECRET_ANSWER
+    }
+    fn posts(&self) -> bool {
+        A::CHANGES || A::SECRET_ANSWER || A::POSTS || A::Args::FIELDS.iter().any(Field::is_input)
+    }
+    fn input_words(&self) -> Option<&'static str> {
+        A::INPUT_WORDS
     }
     fn input_max(&self) -> usize {
         A::INPUT_MAX
@@ -1158,6 +1172,7 @@ registry![
     container_service::Show,
     container_service::Flaws,
     container_service::Check,
+    container_service::Plan,
     container_service::Add,
     container_service::Remove,
     containers::Mine<containers::verbs::List>,
