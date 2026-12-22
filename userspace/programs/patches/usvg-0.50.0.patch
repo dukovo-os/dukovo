@@ -29,7 +29,7 @@ warn of nothing.
 diff -ruN a/src/parser/budget.rs b/src/parser/budget.rs
 --- a/src/parser/budget.rs
 +++ b/src/parser/budget.rs
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,98 @@
 +// Copyright 2026 The Dukovo contributors
 +// SPDX-License-Identifier: Apache-2.0 OR MIT
 +
@@ -50,8 +50,9 @@ diff -ruN a/src/parser/budget.rs b/src/parser/budget.rs
 +
 +/// The longest that a document is read. What an element takes besides the
 +/// memory that it counts for, such as looking for an attribute on each of
-+/// its ancestors, has no other limit.
-+const LONGEST: Duration = Duration::from_secs(10);
++/// its ancestors, has no other limit. A build without optimizations reads
++/// more than ten times slower, and is given that much longer.
++const LONGEST: Duration = Duration::from_secs(if cfg!(debug_assertions) { 120 } else { 10 });
 +
 +/// How many elements, or uses of the budget, there are between two looks at
 +/// the clock.

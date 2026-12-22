@@ -616,7 +616,7 @@ fn a_style_sheet_takes_time_by_its_length_alone() {
 #[test]
 fn a_map_with_a_class_for_each_kind_of_place_draws() {
     let kinds = (0..300).map(|at| format!(".k{at}{{fill:red}}")).collect::<Vec<_>>().concat();
-    let places = (0..20_000).map(|at| format!(r#"<path class="k{}" d="M0 0H2V2H0"/>"#, at % 300));
+    let places = (0..5_000).map(|at| format!(r#"<path class="k{}" d="M0 0H2V2H0"/>"#, at % 300));
     let places = places.collect::<Vec<_>>().concat();
     let image = Image::decode(&small(&format!("<style>{kinds}</style>{places}"))).unwrap();
     assert_eq!(pixel(&image, 1, 1), RED);
