@@ -719,6 +719,7 @@ pub const HOST_TESTED: &[&str] = &[
     "keymap",
     "linuxd",
     "manifest",
+    "mcp",
     "meander",
     "mosaic",
     "netproto",

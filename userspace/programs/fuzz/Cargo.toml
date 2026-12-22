@@ -3,8 +3,9 @@
 
 # The fuzz targets of the update path's parsers (ADR 0536), of linuxd's
 # netlink request parser (ADR 0621) and of the kernel's classic BPF
-# (radix-bpf: packet filters and seccomp filters, ADRs 0346 and 0623) and of
-# Hull's seccomp profiles (ADR 0637), run by `./ob test fuzz` with
+# (radix-bpf: packet filters and seccomp filters, ADRs 0346 and 0623), of
+# Hull's seccomp profiles (ADR 0637) and of the MCP server's messages (ADR
+# 0692), run by `./ob test fuzz` with
 # cargo-fuzz on the pinned nightly. They build on the host, in a workspace
 # and with a Cargo.lock of their own, apart from the programs' for Radix
 # and from their host builds.
@@ -33,6 +34,7 @@ font-index = { path = "../font-index" }
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 libfuzzer-sys = "0.4.13"
 linuxd = { path = "../linuxd" }
+mcp = { path = "../mcp" }
 moxcms = { version = "0.9.3", default-features = false }
 png = "0.18.1"
 radix-bpf = { path = "../../../kernel/lib/bpf" }
@@ -209,6 +211,13 @@ bench = false
 [[bin]]
 name = "dukui-text-edit"
 path = "fuzz_targets/dukui-text-edit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp-messages"
+path = "fuzz_targets/mcp-messages.rs"
 test = false
 doc = false
 bench = false

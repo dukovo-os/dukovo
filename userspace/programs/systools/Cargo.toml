@@ -38,6 +38,9 @@ libc = "0.2.191"
 # resolved(8)'s DNS messages (ADR 0193), and timed(8)'s NTP and Network
 # Time Security (ADR 0194).
 netproto = { path = "../netproto" }
+# The protocol of admind(8)'s MCP server (ADR 0692), which actionsd(8)
+# shares.
+mcp = { path = "../mcp" }
 # service(8)'s check, new and edit read service files as Spark does
 # (ADR 0216); bundle(1) reads bundle manifests and prints their schema
 # (ADR 0221).

@@ -44,8 +44,8 @@ use super::areas;
 use super::client::{self, Client};
 use super::history::{Entry, What};
 use super::offer::{Level, Offer, offer};
-use super::protocol::Tool;
 use super::requests::Asking;
+use super::server::Tool;
 
 /// The most bytes of a call's arguments, as JSON.
 pub const ARGUMENTS_MAX: usize = 16 * 1024;

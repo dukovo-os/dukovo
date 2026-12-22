@@ -6,8 +6,9 @@
 //!
 //! Nothing here knows a method or a way in. [`parse`] reads one message
 //! or one batch; [`answer`] writes the answer to a request. What a
-//! method means is [`protocol`](super::protocol)'s, and the bytes come
-//! and go by `/mcp` or by the socket.
+//! method means is [`protocol`](crate::protocol)'s, and the bytes come
+//! and go by whatever carries them: admind's `/mcp` and socket, or a
+//! pipe ([`stdio`](crate::stdio)).
 //!
 //! MCP is narrower than JSON-RPC in three ways, and so is this: an ID is
 //! a string or a whole number and never null, parameters are an object
@@ -33,8 +34,12 @@ pub const PARAMS: i64 = -32602;
 pub const INTERNAL: i64 = -32603;
 /// An HTTPS request's headers and its body disagree.
 pub const HEADER_MISMATCH: i64 = -32020;
+/// The request needs a capability that its client does not declare.
+pub const MISSING_CAPABILITY: i64 = -32021;
 /// The revision of the protocol that was asked for is not served.
 pub const UNSUPPORTED_VERSION: i64 = -32022;
+/// There is no such resource, as the revisions before 2026-07-28 say it.
+pub const NO_RESOURCE: i64 = -32002;
 
 /// The ID a client gave a request, which its answer carries back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -159,6 +164,25 @@ impl Error {
         Error::new(INTERNAL, why, 500)
     }
 
+    /// The request needs the capabilities `required`, which its client
+    /// does not declare.
+    pub fn missing_capability(required: &Value) -> Error {
+        Error {
+            data: Some(json!({ "requiredCapabilities": required })),
+            ..Error::new(MISSING_CAPABILITY, "the client lacks a capability this needs", 400)
+        }
+    }
+
+    /// There is no resource at `uri`, in the words of a revision before
+    /// 2026-07-28 when `handshake` is set.
+    pub fn no_resource(uri: &str, handshake: bool) -> Error {
+        let code = if handshake { NO_RESOURCE } else { PARAMS };
+        Error {
+            data: Some(json!({ "uri": uri })),
+            ..Error::new(code, format!("there is no resource {}", shown(uri)), 200)
+        }
+    }
+
     /// An HTTPS request's headers and its body disagree, as `why` says.
     pub fn header_mismatch(why: impl Into<String>) -> Error {
         Error::new(HEADER_MISMATCH, why, 400)
@@ -194,7 +218,7 @@ impl Error {
 
 /// A client's word as an error's sentence shows it: its first 64
 /// characters, with none that could break a line or a terminal.
-pub(super) fn shown(word: &str) -> String {
+pub(crate) fn shown(word: &str) -> String {
     let safe: String =
         word.chars().take(64).map(|c| if c.is_control() { '?' } else { c }).collect();
     format!("\"{safe}\"")

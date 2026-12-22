@@ -39,6 +39,7 @@
 //! brings only passes authd has just given it, so nothing that works is
 //! held back.
 
+use ::mcp::rpc::{self, MESSAGE_MAX};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
@@ -59,7 +60,6 @@ use super::super::log;
 use super::super::shared::Shared;
 use super::super::who::{self, Account};
 use super::client::{self, Client, Door, PASS_PREFIX};
-use super::rpc::{self, MESSAGE_MAX};
 use super::server;
 use crate::util;
 
