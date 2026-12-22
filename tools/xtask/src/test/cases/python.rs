@@ -173,7 +173,7 @@ fn python(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&["[warning] ", "A: always"])?;
     vm.type_text("a")?;
-    vm.expect_screen(&["radix (3, 15, 2)"])?;
+    vm.expect_screen(&["radix (3, 15, 3)"])?;
     // Its modules in C are built in; TLS trusts the system's roots.
     answer_prompt(
         vm,
