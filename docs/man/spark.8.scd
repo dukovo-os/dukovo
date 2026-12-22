@@ -940,6 +940,11 @@ that does not ask cannot
 change them; the hardware monitor's files under _/kernel/class/hwmon_
 still show the fans and sensors to everyone (*radix-sysfs*(5)).
 
+A service whose file says *admin.hardware-read = true* gets the copy
+with the right to ask and not the right to change: it reads the
+firmware's SMBIOS tables and variables and the fan curves, as
+*reportd*(8)'s does. With both settings, *admin.hardware* holds.
+
 # THE KERNEL'S SETTINGS
 
 The kernel gives Spark the kernel settings capability, with the rights to

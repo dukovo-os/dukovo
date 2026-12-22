@@ -56,7 +56,8 @@ the first time takes up to a second. For example:
 
 The tables come whole from the kernel through the platform capability
 (*radix-platform*(2)), which a program holds when Spark gave it
-admin.hardware (*spark*(8)), as the console's shell has it. Without the
+admin.hardware or admin.hardware-read (*spark*(8)), as the console's
+shell has it. Without the
 capability, hwinfo shows what anyone may read in _/kernel/class/dmi/id_
 (*radix-sysfs*(5)): the system, board, chassis and firmware, without
 the processors and memory, and says so.

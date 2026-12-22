@@ -8,8 +8,8 @@
 //! `/kernel/class/dmi/id`, the processor's own CPUID, and what the kernel
 //! counts of CPUs and memory. What the memory is made of, its modules and
 //! whether it corrects errors, is in SMBIOS's tables, which a program
-//! reads whole only with the platform capability that admin.hardware gives
-//! (hwinfo(8)). Without them those members are `null`, which says they were
+//! reads whole only with the platform capability that admin.hardware or
+//! admin.hardware-read gives (hwinfo(8)). Without them those members are `null`, which says they were
 //! not read; with them `modules` lists the modules that are there.
 //!
 //! No serial number or UUID is read, so that the answer can be shown and
