@@ -28,6 +28,7 @@
 //! rescan`.
 
 use super::super::*;
+use super::crash_dump::answer_within;
 
 /// What QEMU is given: the root ports, and the SATA disk.
 const DEVICES: &[&str] = &[
@@ -165,28 +166,30 @@ fn disk_hotplug(vm: &mut Vm, case: &Case) -> Result<(), String> {
     }
     vm.expect("uncorrected fatal error: DLP")?;
     vm.expect("was reset after the fatal error, and what is behind it runs again")?;
-    answer_prompt_within(vm, "#", COPIED, 180)?;
+    // The error is a critical alert, whose notification stays below the
+    // prompt until a key is pressed.
+    answer_within(vm, "#", COPIED, 180)?;
     shows_within(vm, &["same 6", "failed 0"], 60)?;
 
-    answer_prompt(vm, "#", KEPT)?;
+    answer_within(vm, "#", KEPT, 60)?;
     vm.expect_screen(&["remove 1", "file 1", "power 1", "still on 1"])?;
     vm.monitor("device_del card1")?;
     vm.expect("PCIe: slot 31: its button was pressed: its card is let go in 5 s")?;
     vm.expect("PCIe: slot 31: its card is not let go: nvme0n1 is in use")?;
-    answer_prompt(vm, "#", LET_GO)?;
+    answer_within(vm, "#", LET_GO, 60)?;
     vm.expect("PCIe: slot 31: its card was let go and can be taken out")?;
     vm.expect_screen(&["said 1", "left 0"])?;
 
     put_in(vm, &image, "bay2", "card2")?;
     vm.expect("PCIe: slot 32: a card with 1 function is in")?;
-    answer_prompt(vm, "#", MOVED)?;
+    answer_within(vm, "#", MOVED, 60)?;
     shows_within(vm, &["bay 1", "files 7", "first empty 0"], 60)?;
     vm.monitor("device_del card2")?;
     vm.expect("PCIe: slot 32: its card was let go and can be taken out")?;
-    answer_prompt(vm, "#", PRESSED)?;
+    answer_within(vm, "#", PRESSED, 60)?;
     vm.expect_screen(&["second empty 0"])?;
 
-    answer_prompt(vm, "#", SATA)?;
+    answer_within(vm, "#", SATA, 60)?;
     vm.expect("Disk: sda: let go; it can be taken out")?;
     vm.expect_screen(&["port 2", "said 1", "left 0", "found New: sda.", "back bay-sata"])?;
     if vm.log().contains("Radix panic") {
