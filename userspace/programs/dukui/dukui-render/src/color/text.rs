@@ -248,7 +248,11 @@ fn eight_bits(value: f32) -> Option<u8> {
     (f32::from(byte) / 255.0 == value).then_some(byte)
 }
 
+/// Writes a channel so that it reads back: a value that CSS has no number
+/// for becomes the one CSS calculations give it, 0 for NaN and the largest
+/// number for an infinity.
 fn write_number(f: &mut fmt::Formatter<'_>, value: f32) -> fmt::Result {
+    let value = if value.is_nan() { 0.0 } else { value.clamp(f32::MIN, f32::MAX) };
     // Negative zero would print as "-0"; one canonical zero keeps texts equal.
     if value == 0.0 { f.write_str("0") } else { write!(f, "{value}") }
 }

@@ -7,16 +7,20 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use futures_core::Stream;
 
 use super::{Ending, TestApp, run_as};
 use crate::access::Role;
 use crate::command::uses;
-use crate::element::Element;
+use crate::element::{Element, IntoElement};
 use crate::ids::Address;
-use crate::outbound::outbound;
+use crate::outbound::{OutboundError, outbound};
 use crate::{
     App, Attributes, Commands, Component, Cx, Model, ModelCommands, ModelCx, Origin, Restore,
-    Shared, Stored, Text, Url, button, col, text,
+    Shared, Stored, Subscriptions, Text, Url, button, col, subscription, subscriptions, text,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -367,6 +371,86 @@ fn an_address_opens_for_the_person_and_for_no_client() {
     assert_eq!(app.last_chain().unwrap().permissions, [uses::LINK_OPEN]);
     app.send_as(MailCommand::Site, terminal());
     assert_eq!(app.opened_links().len(), 1, "nobody could be asked about the address");
+}
+
+/// A window that follows the feed a command names.
+#[derive(Default)]
+struct Reader {
+    feed: Option<u64>,
+    came: Vec<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ReaderCommand {
+    Follow(u64),
+    Came(u64),
+}
+
+impl Commands for ReaderCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            ReaderCommand::Follow(_) => "reader.follow",
+            ReaderCommand::Came(_) => "reader.came",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+/// One article, and then the end.
+struct Article(Option<u64>);
+
+impl Stream for Article {
+    type Item = u64;
+
+    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<u64>> {
+        Poll::Ready(self.0.take())
+    }
+}
+
+impl Component for Reader {
+    type Command = ReaderCommand;
+
+    fn view(&self) -> Element<ReaderCommand> {
+        text(self.came.len().to_string()).into_element()
+    }
+
+    fn subscriptions(&self) -> Subscriptions<ReaderCommand> {
+        subscriptions![self.feed.map(|feed| {
+            subscription::stream(feed, move || async move {
+                let address = format!("https://feed.example/{feed}");
+                outbound(&Url::parse(&address).expect("an address")).await?;
+                Ok::<_, OutboundError>(Article(Some(feed)))
+            })
+            .map(ReaderCommand::Came)
+        })]
+    }
+
+    fn run(&mut self, command: ReaderCommand, _cx: &mut Cx<Reader>) {
+        match command {
+            ReaderCommand::Follow(feed) => self.feed = Some(feed),
+            ReaderCommand::Came(article) => self.came.push(article),
+        }
+    }
+}
+
+#[test]
+fn a_stream_connects_where_the_person_said() {
+    let mut app = TestApp::showing(Reader::default());
+    app.run(ReaderCommand::Follow(3));
+    app.settle();
+    let chain = app.last_chain().expect("the article began a chain");
+    assert_eq!((chain.first, &chain.origin), ("reader.came", &Origin::App));
+}
+
+#[test]
+#[should_panic(expected = "met a mark of Client(\"Terminal\"), and `reader.follow`, which began")]
+fn a_stream_that_connects_where_a_client_said_fails_the_test() {
+    let mut app = TestApp::showing(Reader::default());
+    app.send_as(ReaderCommand::Follow(3), terminal());
+    app.settle();
 }
 
 /// A window that shows the app's site as it opens.

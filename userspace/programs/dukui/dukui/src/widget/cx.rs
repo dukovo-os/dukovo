@@ -236,6 +236,11 @@ impl LayoutCx<'_> {
         &self.children[index].modifiers
     }
 
+    /// Whether child `index` stands for nothing, so it takes no gap either.
+    pub(crate) fn is_nothing(&self, index: usize) -> bool {
+        self.children[index].is_nothing()
+    }
+
     /// Where child `index`'s first line of text sits, from its top, as it
     /// was last laid out, for a widget that aligns its children by their
     /// baselines.

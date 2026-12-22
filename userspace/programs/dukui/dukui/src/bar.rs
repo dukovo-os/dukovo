@@ -49,8 +49,9 @@ pub(crate) struct BarAsk {
     pub(crate) text: Text,
     /// Whether it carries the Undo of the step just recorded.
     pub(crate) undo: bool,
-    /// The step that Undo undoes, which the window sets when it takes the
-    /// ask; the bar's button runs only while that step is still the next.
+    /// The step that Undo undoes: until the runtime shows the bar, the step
+    /// of the command that asked. The bar's button runs only while that step
+    /// is still the next.
     pub(crate) step: Option<StepId>,
     /// A note's one button: where its command goes, and the command.
     pub(crate) command: Option<(Address, Box<dyn AnyCommand>)>,

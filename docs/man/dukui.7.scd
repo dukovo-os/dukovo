@@ -39,7 +39,7 @@ A window has one focused element at a time, and keys go to it first.
   first control of the nearest group around it, and the screen reader
   says where it went.
 - A disabled control, and one that is not shown, takes no focus.
-- Touch takes no focus, except into text controls and lists.
+- Touch takes no focus.
 
 ## KEYS AND THE NEAREST COMMAND
 
@@ -423,7 +423,34 @@ when the person does something that records an undo step. _F6_ moves the
 focus into the bar and back to where it was. The screen reader reads the
 bar's text as a polite status.
 
+# WHILE AN APP RUNS
+
+## SUBSCRIPTIONS AND THE DATE
+
+An app's timers, streams and file watches last as long as its state asks
+for them. While none of a component's windows can be seen, its timers pause
+and its reconnecting streams are not connected, unless the app keeps them
+going in the background. A timer fires once when the window shows again,
+and does not make up the times it missed. A view that reads
+*system::today* is built again after midnight.
+
+## ENERGY, MEMORY AND THE NETWORK
+
+On battery, and while the machine saves power or runs hot, an animation
+that runs by itself shows fewer frames a second. DukUI holds background
+tasks on a low battery. When the system wants memory back, DukUI gives up
+its caches and asks the app's components and models to trim theirs. An app
+reads how far the network reaches and whether it is metered, and needs no
+permission for it. A reconnecting stream waits while there is no network.
+
+## THE INSPECTOR
+
+*Ctrl+Shift+I* in a debug build, or in an app run with *DUKUI_INSPECT=1*,
+opens a window that shows what the app is made of and what it does; see
+*dukui-inspector*(7).
+
 # SEE ALSO
 
-*dukui*(1), *dukui-commands*(5), *dukui-reserved*(7),
+*dukui*(1), *dukui-gallery*(1), *dukui-commands*(5),
+*dukui-inspector*(7), *dukui-reserved*(7),
 *dukovo-global-shortcuts*(7), *dukovo-accessibility*(7), *windowd*(1)

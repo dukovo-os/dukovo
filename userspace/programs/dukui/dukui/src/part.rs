@@ -21,7 +21,7 @@ use crate::Component;
 use crate::command::AnyCommand;
 use crate::component::AnyComponent;
 use crate::context;
-use crate::element::{Element, IntoElement, Kind};
+use crate::element::{Element, IntoElement, Kind, MadeAt};
 use crate::ids::InstanceId;
 
 /// A component held by another, with an identity: replacing it with a new
@@ -116,6 +116,7 @@ where
 /// `part!(self.folders)` writes this call; the function form is for what
 /// the macro does not cover, such as a part found by key in a map:
 /// `part(&self.tabs[&id], move |this: &mut Self| this.tabs.get_mut(&id))`.
+#[track_caller]
 pub fn part<H, P, F>(part: &Part<P>, reach: F) -> PartElement<H, P>
 where
     H: Component,
@@ -133,6 +134,7 @@ where
             reach,
             on_command: None,
         },
+        made: MadeAt::here(),
         _types: PhantomData,
     }
 }
@@ -140,6 +142,8 @@ where
 /// A part in its holder's view, which `part!` gives.
 pub struct PartElement<H, P> {
     node: PartNode,
+    /// Where the app's code made it.
+    made: MadeAt,
     _types: PhantomData<fn() -> (H, P)>,
 }
 
@@ -161,7 +165,8 @@ impl<H: Component, P: Component> PartElement<H, P> {
 
 impl<H: Component, P: Component> IntoElement<H::Command> for PartElement<H, P> {
     fn into_element(self) -> Element<H::Command> {
-        Element::new(Kind::Part(self.node), Vec::new(), false)
+        let made = self.made;
+        Element::new(Kind::Part(self.node), Vec::new(), false).made(made)
     }
 }
 

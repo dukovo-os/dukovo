@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{CpuRules, Engine, Role};
+use super::{CpuRules, Engine, JobId, Role};
 use crate::{Priority, context, log};
 
 /// A loop on the UI thread longer than this holds up the frame.
@@ -113,6 +113,18 @@ pub(crate) fn run_loop<T: Send>(
     results
 }
 
+/// The helpers of a loop, which leave the pool's queue with it.
+struct Withdrawn<'a> {
+    cpu: &'a Engine<CpuRules>,
+    helpers: Vec<JobId>,
+}
+
+impl Drop for Withdrawn<'_> {
+    fn drop(&mut self) {
+        self.cpu.withdraw(&self.helpers);
+    }
+}
+
 fn shared_out<T: Send>(
     priority: Priority,
     pieces: usize,
@@ -147,12 +159,14 @@ fn shared_out<T: Send>(
                 )
             })
             .collect();
+        // Withdrawn even when the caller's own piece panics, which would
+        // otherwise wait here for helpers still queued behind other work.
+        let _withdrawn = Withdrawn { cpu, helpers };
         if waits {
             shared.wait_all();
         } else {
             shared.claim(None);
         }
-        cpu.withdraw(&helpers);
     });
     shared
         .results

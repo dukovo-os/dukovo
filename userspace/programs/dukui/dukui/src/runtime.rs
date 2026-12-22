@@ -17,7 +17,7 @@
 //!    its holders up to the window and every part inside it; and every
 //!    component whose last view read a model that changed;
 //! 4. focus, reveal and renaming, on the rebuilt views;
-//! 5. the frame (from PR 2e on);
+//! 5. the frame, which the window host builds;
 //! 6. the rest: `run_apart`'s commands for the next batch, and the tasks
 //!    the batch's commands spawned.
 //!
@@ -32,6 +32,8 @@
 //! and delivered before it shows or before any command reaches it.
 
 mod chooser;
+mod flows;
+pub(crate) mod frames;
 
 pub(crate) use chooser::{Ask, Mode};
 
@@ -39,7 +41,7 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::app::Folders;
 use crate::bar::BarAsk;
@@ -59,27 +61,33 @@ use crate::feedback::Feedback;
 use crate::global_shortcuts::Shortcuts;
 use crate::holders::Holders;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
+use crate::inspector::record::{Because, Place, Recorder, SystemValue, Via};
 use crate::keep::{self, Here};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Edge;
 use crate::log;
 use crate::model::{AnyModel, Model, Shared};
+use crate::network::{self, Connectivity, Network};
 use crate::part::{OnCommand, PartNode, Reach};
 use crate::permission::{NoService, Permissions};
+use crate::power::{self, Power};
 use crate::reconcile::{Retained, reconcile};
 use crate::rng::Rng;
 use crate::stored::StoredFile;
 use crate::stored::encode::Tree;
 use crate::stored::store::{FileId, Notice, Store};
-use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity};
-use crate::task::KeyMode;
-use crate::task::tasks::{self, Asked, Outcome, Tasks};
+use crate::subscription::{Change, Delivery, ErasedSubscription, SubscriptionIdentity, What};
+use crate::system_event::SystemEvent;
+use crate::task::tasks::{self, Asked, Outcome, Spawner, Tasks};
+use crate::task::{KeyMode, TaskId};
 #[cfg(feature = "testing")]
 use crate::testing::OpenedLink;
 use crate::time;
 use crate::window::WindowCall;
 use crate::window_tree::window_mods::watches_window;
-use crate::{Attributes, CommandState, Component, DateTime, Origin, Priority, Text, Url};
+use crate::{
+    Attributes, CommandState, Component, DateTime, Origin, Priority, Text, TrimLevel, Url,
+};
 
 /// The UI thread's runtime: every component and model of a running app,
 /// and the commands on their way to them.
@@ -101,6 +109,14 @@ pub(crate) struct Runtime {
     history: Vec<UndoStep>,
     /// The steps undone, the last undone last, which redo runs.
     redo: Vec<UndoStep>,
+    /// The steps that ran, or were dropped, while tasks still held them
+    /// open, emptied: what a result records after that comes back as a step
+    /// under the same name (section 9.10).
+    cut_short: Vec<CutShort>,
+    /// How the undo or the redo that runs falls short.
+    shortfall: Shortfall,
+    /// What the person is told of the last undo or redo, which fell short.
+    fell_short: Option<Undone>,
     /// The windows' roots, the one the person used last last: a closing
     /// window's model steps join the last one's history.
     used: Vec<InstanceId>,
@@ -147,6 +163,14 @@ pub(crate) struct Runtime {
     feedback: Vec<Feedback>,
     clock: Box<dyn FnMut() -> DateTime>,
     now: DateTime,
+    /// The clock was set since the last batch.
+    clock_set: bool,
+    timers: timers::Timers,
+    /// The streams that subscriptions run.
+    flows: flows::Flows,
+    /// Who draws animations of their own.
+    frames: Vec<frames::Follower>,
+    listeners: subscriptions::Listeners,
     rng: Rng,
     tasks: Tasks,
     /// The undo step of the group running now, and the tasks its commands
@@ -177,6 +201,11 @@ pub(crate) struct Runtime {
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
     signing_in: Option<sign_in::SigningIn>,
+    /// What the app does, while an inspector is open.
+    recorder: Option<Box<Recorder>>,
+    /// How the command the host is about to send came, until the batch
+    /// that runs it.
+    arriving: Via,
     /// Every chain that ran a command, and every `start`'s, for a test.
     #[cfg(feature = "testing")]
     chains: Vec<Arc<Chain>>,
@@ -230,6 +259,8 @@ struct Instance {
     offers: Vec<Offer>,
     subscriptions: Vec<ErasedSubscription>,
     marks: Vec<Mark>,
+    /// Why its view is to be built again, while an inspector is open.
+    because: Vec<Because>,
 }
 
 impl Instance {
@@ -258,6 +289,7 @@ impl Instance {
             offers: Vec::new(),
             subscriptions: Vec::new(),
             marks: Vec::new(),
+            because: Vec::new(),
         }
     }
 }
@@ -318,15 +350,23 @@ pub(crate) struct Queued {
     /// The priority it passes on to the tasks its `run` spawns: the one
     /// of the task whose work it continues, or else its chain's.
     priority: Option<Priority>,
-    /// The undo step it records into, a task's result's: the step of the
-    /// command that spawned the task.
+    /// The undo step it records into: for a task's result the step of the
+    /// command that spawned the task, for a held change the step that
+    /// changed the model.
     joins: Option<StepId>,
+    /// The task that handed it back, whose cancel stops it until it runs.
+    task: Option<TaskId>,
+    /// Whether it is one of the inverses an undo or a redo runs, rather
+    /// than a command one of them sent on.
+    inverse: bool,
     /// Which control sent it as the person's edit, so that its step may
     /// merge with the last (section 9.10).
     edit_by: Option<EditBy>,
     /// On the first command of an undo or a redo: what its inverses
     /// record.
     replay: Option<Replay>,
+    /// How it came, for an inspector.
+    via: Via,
 }
 
 /// A step's inverses, each with where it goes.
@@ -373,6 +413,30 @@ pub(crate) enum Undone {
     Refused(CommandState),
 }
 
+/// A step out of the histories that tasks still hold open.
+struct CutShort {
+    step: UndoStep,
+    /// Whether it was a step to redo.
+    redo: bool,
+}
+
+/// What of an undo or a redo did not run.
+#[derive(Default)]
+struct Shortfall {
+    /// Why the first inverse that did not run did not.
+    reason: Option<Text>,
+    /// The inverses that may still run, in the order recorded: the ones
+    /// after one that failed, or from one on that could not run now.
+    left: Inverses,
+}
+
+/// How many steps a window's history keeps, the oldest given up first.
+pub(crate) const MOST_STEPS: usize = 1000;
+
+/// How many inverses a run of typing in an editor merges into one step:
+/// typing that never pauses begins a new one after these.
+pub(crate) const MOST_IN_A_RUN: usize = 1000;
+
 /// The pause that ends a run of a control's steps.
 const RUN_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -383,6 +447,15 @@ struct Run {
     to: Address,
     of: RunOf,
     at: DateTime,
+}
+
+/// What became of an edit that might merge into the last step.
+enum Merged {
+    No,
+    /// It is in this step.
+    Into(StepId),
+    /// It is, and the step went, as it would set what the edit set.
+    Away,
 }
 
 /// Whose run of edits a step holds.
@@ -409,8 +482,11 @@ impl Queued {
             after_report: false,
             priority: None,
             joins: None,
+            task: None,
+            inverse: false,
             edit_by: None,
             replay: None,
+            via: Via::App,
         }
     }
 }
@@ -421,7 +497,9 @@ struct Held {
     identity: SubscriptionIdentity,
     chain: Arc<Chain>,
     window: Option<InstanceId>,
-    delivery: Delivery,
+    change: Change,
+    /// The undo step of the group that changed the model.
+    step: StepId,
 }
 
 /// One undo step: the inverses its commands recorded, in order, and the
@@ -438,6 +516,9 @@ pub(crate) struct UndoStep {
     edit: Option<EditKind>,
     /// The run of a control's edits it holds, while it may merge.
     run: Option<Run>,
+    /// The bar `cx.offer_undo` asked for before the step held anything,
+    /// with who asked, which shows once a result records into it.
+    bar: Option<(InstanceId, BarAsk)>,
 }
 
 impl UndoStep {
@@ -445,6 +526,20 @@ impl UndoStep {
     /// a step made while no window was open is in every window's.
     fn in_window(&self, root: Option<InstanceId>) -> bool {
         root.is_none() || self.window.is_none() || self.window == root
+    }
+
+    /// The step without its inverses, for the tasks that still hold it.
+    fn emptied(&self) -> UndoStep {
+        UndoStep {
+            id: self.id,
+            window: self.window,
+            inverses: Vec::new(),
+            open: self.open,
+            lead: self.lead.as_ref().map(|lead| lead.clone_command()),
+            edit: self.edit,
+            run: None,
+            bar: None,
+        }
     }
 }
 
@@ -490,6 +585,8 @@ impl Runtime {
         context::set_folders(folders.clone());
         time::settings::forget_batches();
         clipboard::hold(Vec::new());
+        power::hold(Power::default());
+        network::hold(Network::default());
         let mut clock = clock;
         let now = clock();
         let tasks = Tasks::new();
@@ -507,6 +604,9 @@ impl Runtime {
             unshown: HashMap::new(),
             history: Vec::new(),
             redo: Vec::new(),
+            cut_short: Vec::new(),
+            shortfall: Shortfall::default(),
+            fell_short: None,
             used: Vec::new(),
             ui: Vec::new(),
             focus_asks: Vec::new(),
@@ -523,6 +623,11 @@ impl Runtime {
             feedback: Vec::new(),
             clock,
             now,
+            clock_set: false,
+            timers: timers::Timers::default(),
+            flows: flows::Flows::default(),
+            frames: Vec::new(),
+            listeners: subscriptions::Listeners::default(),
             rng,
             tasks,
             step: StepId::new(),
@@ -538,6 +643,8 @@ impl Runtime {
             links: Vec::new(),
             notifications: notifications::Notifications::default(),
             signing_in: None,
+            recorder: None,
+            arriving: Via::App,
             #[cfg(feature = "testing")]
             chains: Vec::new(),
             #[cfg(feature = "testing")]
@@ -558,19 +665,57 @@ impl Runtime {
         self.clipboard.person_input(at);
     }
 
-    /// The clipboard now holds the kinds `mimes`: every view is built
-    /// again, as one that reads `system::clipboard()` must be.
+    /// The clipboard now holds the kinds `mimes`, which what reads
+    /// `system::clipboard()` must see.
     pub(crate) fn clipboard_changed(&mut self, mimes: Vec<String>) {
         clipboard::hold(mimes);
-        self.rebuild_every_view();
+        self.system_changed(SystemValue::Clipboard);
     }
 
-    /// Every view is built again at the next frame, as a change of a system
-    /// value a view may have read requires.
-    pub(crate) fn rebuild_every_view(&mut self) {
+    /// Every view is built again at the next frame, as a change of `value`,
+    /// which a view may have read, requires.
+    pub(crate) fn rebuild_every_view(&mut self, value: SystemValue) {
         for instance in self.instances.values_mut() {
             instance.needs_view = true;
         }
+        self.recorded_change(value, None);
+    }
+
+    /// Has every model and component give memory back as `level` asks, and
+    /// every view built again, as one may have read what is gone. It is no
+    /// command: nothing is recorded, sent or saved.
+    pub(crate) fn trim(&mut self, level: TrimLevel) {
+        for model in self.models.values().filter_map(|entry| entry.model.upgrade()) {
+            model.trim(level);
+        }
+        let instances: Vec<InstanceId> = self.instances.keys().copied().collect();
+        for instance in instances {
+            reach(&mut self.roots, &self.instances, instance, |component| component.trim(level));
+        }
+        self.rebuild_every_view(SystemValue::Memory);
+    }
+
+    /// The machine's power is `power` now: views and subscriptions that
+    /// may have read it hear of a change, and background tasks go on at
+    /// the pace it gives.
+    pub(crate) fn power_changed(&mut self, power: Power) {
+        if power::hold(power) {
+            self.tasks.pace_background(power.background());
+            self.tell_of_system(SystemEvent::Power);
+            self.system_changed(SystemValue::Power);
+        }
+    }
+
+    /// The machine's network is `network` now: views and subscriptions that
+    /// read it are built again, and streams wait while there is none.
+    pub(crate) fn network_changed(&mut self, network: Network) {
+        let Some(before) = network::hold(network) else { return };
+        self.flows_online(network.connectivity() != Connectivity::Offline);
+        if network.online() && !before.online() {
+            self.flows_try_now();
+        }
+        self.tell_of_system(SystemEvent::Network);
+        self.system_changed(SystemValue::Network);
     }
 
     /// How long until the app's copy expires, if one will.
@@ -685,7 +830,7 @@ impl Runtime {
             rebuild |= context::set_stored_status(model, status);
         }
         if rebuild {
-            self.rebuild_every_view();
+            self.rebuild_every_view(SystemValue::Stored);
         }
     }
 
@@ -739,7 +884,8 @@ impl Runtime {
         // that changed a model and a component keeps the model's part.
         self.end_instance(root);
         self.take_lives();
-        for step in self.history.iter_mut().chain(&mut self.redo) {
+        let cut_short = self.cut_short.iter_mut().map(|cut| &mut cut.step);
+        for step in self.history.iter_mut().chain(&mut self.redo).chain(cut_short) {
             if step.window == Some(root)
                 && step.inverses.iter().all(|(to, _)| matches!(to, Address::Model(_)))
             {
@@ -762,6 +908,7 @@ impl Runtime {
                 instance.needs_view = true;
             }
         }
+        self.recorded_change(SystemValue::SizeClass, Some(root));
     }
 
     /// The window whose root is `root` keeps its views' arrangement in
@@ -785,16 +932,26 @@ impl Runtime {
         if let Some(window) = self.roots.get_mut(&root) {
             window.hidden = hidden;
         }
-        if !hidden && let Some(held) = self.held.remove(&root) {
-            let group = held.into_iter().filter_map(|held| self.held_command(held)).collect();
-            self.input.push_front(group);
+        if hidden {
+            self.rest_frames(root);
+        } else {
+            for held in self.held.remove(&root).unwrap_or_default().into_iter().rev() {
+                if let Some(item) = self.held_command(held) {
+                    self.input.push_front(vec![item]);
+                }
+            }
         }
     }
 
     /// Sends `command` to `to` in a new chain begun by `origin`.
-    pub(crate) fn send(&mut self, to: Address, command: Box<dyn AnyCommand>, origin: Origin) {
+    pub(crate) fn send(
+        &mut self,
+        to: Address,
+        command: Box<dyn AnyCommand>,
+        origin: Origin,
+    ) -> Arc<Chain> {
         let window = self.window_of(to);
-        self.queue_new_chain(to, command, origin, window);
+        self.queue_new_chain(to, command, origin, window)
     }
 
     /// The whole element tree of the window whose root is `root`, if one of
@@ -869,15 +1026,16 @@ impl Runtime {
         }
         let command = act.command.clone_command();
         let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
-        let queued = Queued { window: Some(root), edit_by, ..Queued::new(to, command, chain) };
+        let via = self.arrives_from(view, path);
+        let queued = Queued { window: Some(root), edit_by, via, ..Queued::new(to, command, chain) };
         self.input.push_back(vec![queued]);
     }
 
     /// What `command_state` answers now for `act`, held by the element at
     /// `path` of `view`, the window view of `root`: asked of where
-    /// [`Runtime::send_act`] would send it. A command nothing receives any
-    /// more, and an internal one, which `command_state` is never asked of,
-    /// can run.
+    /// [`Runtime::send_act`] would send it, unless a value it carries is out
+    /// of range. A command nothing receives any more, and an internal one,
+    /// which `command_state` is never asked of, can run.
     pub(crate) fn act_state(
         &mut self,
         root: InstanceId,
@@ -885,6 +1043,9 @@ impl Runtime {
         path: &[usize],
         act: &Act,
     ) -> CommandState {
+        if !act.command.in_range() {
+            return CommandState::unavailable(out_of_range());
+        }
         if act.command.attributes().internal {
             return CommandState::available();
         }
@@ -988,9 +1149,12 @@ impl Runtime {
         command: Box<dyn AnyCommand>,
         origin: Origin,
         window: Option<InstanceId>,
-    ) {
+    ) -> Arc<Chain> {
         let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
-        self.input.push_back(vec![Queued { window, ..Queued::new(to, command, chain) }]);
+        let via = self.arriving;
+        let queued = Queued { window, via, ..Queued::new(to, command, Arc::clone(&chain)) };
+        self.input.push_back(vec![queued]);
+        chain
     }
 
     /// Goes on in `chain` with `command`, for `to`: the answer to what the
@@ -1011,7 +1175,8 @@ impl Runtime {
         asked: Arc<Chain>,
     ) {
         if asked.origin().is_person() {
-            return self.send(to, command, Origin::Person);
+            self.send(to, command, Origin::Person);
+            return;
         }
         let window = self.window_of(to);
         let queued = Queued { window, reports: true, ..Queued::new(to, command, asked) };
@@ -1321,18 +1486,20 @@ impl Runtime {
     }
 
     /// Whether the window's next undo (or redo) can run now: unavailable
-    /// with the reason when an inverse cannot run yet, or when there is
-    /// nothing to undo. An inverse refused as gone leaves it available,
-    /// since pressing it drops that step (section 9.10).
+    /// with the reason when its first inverse to run cannot yet, or when
+    /// there is nothing to undo. One refused as gone leaves it available,
+    /// since pressing it drops that step (section 9.10). What the other
+    /// inverses answer now says nothing: they run after the first, which
+    /// may bring back what they name.
     pub(crate) fn undo_state(&mut self, root: Option<InstanceId>, redo: bool) -> CommandState {
         let Some((_, inverses)) = self.next_step(root, redo) else {
             return CommandState::unavailable(crate::text::nothing_to_undo(redo));
         };
-        let refused = inverses
-            .iter()
-            .filter_map(|(to, command)| self.state_at(*to, &**command))
-            .find(|state| !state.is_available() && !state.is_gone());
-        refused.unwrap_or_else(CommandState::available)
+        inverses
+            .last()
+            .and_then(|(to, command)| self.state_at(*to, &**command))
+            .filter(|state| !state.is_available() && !state.is_gone())
+            .unwrap_or_else(CommandState::available)
     }
 
     /// Where the window's next step to undo (or redo) is, with copies of
@@ -1349,21 +1516,21 @@ impl Runtime {
 
     fn replay(&mut self, root: Option<InstanceId>, redo: bool) -> Undone {
         let Some((at, inverses)) = self.next_step(root, redo) else { return Undone::Nothing };
-        let states: Vec<CommandState> = inverses
-            .iter()
-            .filter_map(|(to, command)| self.state_at(*to, &**command))
-            .filter(|state| !state.is_available())
-            .collect();
-        let stack = if redo { &mut self.redo } else { &mut self.history };
-        if let Some(gone) = states.iter().find(|state| state.is_gone()) {
-            let step = stack.remove(at);
-            let reason = gone.reason().cloned().unwrap_or_else(crate::text::no_answer);
+        // The first to run is the last recorded. The others are asked as
+        // they run, for they may name what it brings back.
+        let state = inverses
+            .last()
+            .and_then(|(to, command)| self.state_at(*to, &**command))
+            .filter(|state| !state.is_available());
+        if let Some(state) = state {
+            if !state.is_gone() {
+                return Undone::Refused(state);
+            }
+            let step = self.take_step(at, redo);
+            let reason = state.reason().cloned().unwrap_or_else(crate::text::no_answer);
             return Undone::Gone { lead: step.lead, edit: step.edit, reason };
         }
-        if let Some(refused) = states.into_iter().next() {
-            return Undone::Refused(refused);
-        }
-        let step = stack.remove(at);
+        let step = self.take_step(at, redo);
         // The history changed under any run of edits: the next edit is a
         // step of its own.
         self.end_run();
@@ -1379,6 +1546,8 @@ impl Runtime {
             .map(|(to, command)| Queued {
                 window: step.window,
                 undo: true,
+                inverse: true,
+                via: if redo { Via::Redo } else { Via::Undo },
                 ..Queued::new(to, command, Arc::clone(&chain))
             })
             .collect();
@@ -1387,6 +1556,23 @@ impl Runtime {
         }
         self.input.push_back(group);
         Undone::Ran
+    }
+
+    /// Takes the step at `at` out of the history, or out of the redo steps.
+    /// What its open tasks record later is a step again.
+    fn take_step(&mut self, at: usize, redo: bool) -> UndoStep {
+        let step = if redo { self.redo.remove(at) } else { self.history.remove(at) };
+        if step.open > 0 {
+            self.cut_short.push(CutShort { step: step.emptied(), redo });
+        }
+        step
+    }
+
+    /// How the undo or the redo that just ran fell short, if it did: a
+    /// step whose inverse could no longer run, or one that stays, in part,
+    /// for an inverse that could not run now. Reads once.
+    pub(crate) fn take_fell_short(&mut self) -> Option<Undone> {
+        self.fell_short.take()
     }
 
     /// The focus moved in a window, which ends a run of edits (section
@@ -1400,76 +1586,118 @@ impl Runtime {
     /// Runs one batch. Returns whether it ran a command: one sent, or a
     /// task's result.
     pub(crate) fn run_batch(&mut self) -> bool {
-        self.now = (self.clock)();
-        if time::settings::begin_batch(self.now) {
-            self.rebuild_every_view();
+        self.arriving = Via::App;
+        if let Some(record) = &mut self.recorder {
+            record.batch_began();
         }
+        self.now = (self.clock)();
+        let began = time::settings::begin_batch(self.now);
+        self.take_time(began);
         self.clipboard.expire(self.now);
         self.show_due_notifications();
         self.recorded.clear();
         let mut arrived = Outcome::default();
         self.tasks.arrived(&mut arrived);
         self.deliver(arrived);
+        self.queue_subscriptions();
         let ran = !self.input.is_empty();
-        while let Some(mut group) = self.input.pop_front() {
-            let Some(first) = group.first_mut() else { continue };
-            let (window, undo, edit_by) = (first.window, first.undo, first.edit_by.take());
-            let replay = first.replay.take();
-            // A task's result leads a group of its own, which records into
-            // the step of the command that spawned the task.
-            let joins = first.joins;
-            // What `record` compares the step with; an undo or a result
-            // records no step of its own.
-            let lead =
-                (!undo && joins.is_none()).then(|| (first.to, first.command.clone_command()));
-            self.step = joins.unwrap_or_else(StepId::new);
-            self.opening = 0;
-            let mut queue: VecDeque<Queued> = group.into();
-            let mut step = Vec::new();
-            while let Some(item) = queue.pop_front() {
-                self.process(item, &mut queue, &mut step);
-            }
-            match joins {
-                Some(joins) => {
-                    self.join_step(joins, step);
-                    // The result has run: its task holds the step no more.
-                    self.release_step(joins);
-                }
-                None => {
-                    if let Some(lead) = lead {
-                        self.record(window, step, lead, edit_by);
-                    } else if let Some(replay) = replay {
-                        self.replayed(window, step, replay);
-                    }
-                }
-            }
-        }
+        self.run_input();
         self.views();
+        for _ in 0..subscriptions::TICK_ROUNDS {
+            if !self.queue_first_ticks() {
+                break;
+            }
+            self.run_input();
+            self.views();
+        }
         self.check_parts_shown_once();
         self.apply_ui();
-        // Step 5, the frame, is PR 2e's; step 6 runs here.
+        // Step 5, the frame, is the window host's; step 6 runs here.
         for item in std::mem::take(&mut self.later) {
             self.input.push_back(vec![item]);
         }
         let mut started = Outcome::default();
-        self.tasks.start_spawned(&mut started);
+        self.tasks.start_spawned(self.now, &mut started);
         self.deliver(started);
         ran
+    }
+
+    /// Runs what waits in the input, each group an undo step of its own.
+    fn run_input(&mut self) {
+        while let Some(group) = self.input.pop_front() {
+            self.run_group(group);
+        }
+    }
+
+    /// Runs one group, a command and what follows in its step, and records
+    /// the step.
+    fn run_group(&mut self, mut group: Vec<Queued>) {
+        let Some(first) = group.first_mut() else { return };
+        // The cancel let go of the step the result would have joined.
+        if let Some(task) = first.task
+            && !self.tasks.landed(task)
+        {
+            log::debug(format_args!(
+                "{} is dropped: the task it comes from was canceled",
+                first.command.id()
+            ));
+            return;
+        }
+        let (window, undo, edit_by) = (first.window, first.undo, first.edit_by.take());
+        let replay = first.replay.take();
+        if replay.is_some() {
+            self.shortfall = Shortfall::default();
+        }
+        // A task's result leads a group of its own, which records into the
+        // step of the command that spawned the task.
+        let (joins, of_task) = (first.joins, first.task.is_some());
+        // What `record` compares the step with; an undo or a result records
+        // no step of its own.
+        let lead = (!undo && (joins.is_none() || !of_task))
+            .then(|| (first.to, first.command.clone_command()));
+        // A held change runs in the middle of the group of the command that
+        // reaches its window, whose step goes on after it.
+        let around = std::mem::replace(&mut self.step, joins.unwrap_or_else(StepId::new));
+        let opening = std::mem::take(&mut self.opening);
+        let mut queue: VecDeque<Queued> = group.into();
+        let mut step = Vec::new();
+        while let Some(item) = queue.pop_front() {
+            self.process(item, &mut queue, &mut step);
+        }
+        match (joins, replay, lead) {
+            (Some(joins), _, lead) => {
+                self.join_step(joins, window, step, lead);
+                if of_task {
+                    // The result has run: its task holds the step no more.
+                    self.release_step(joins);
+                }
+            }
+            (None, Some(replay), _) => self.replayed(window, step, replay),
+            (None, None, Some(lead)) => self.record(window, step, lead, edit_by),
+            (None, None, None) => {}
+        }
+        self.step = around;
+        self.opening = opening;
     }
 
     /// Queues what tasks handed back, each command a group of its own, and
     /// lets go of the undo steps tasks no longer hold.
     fn deliver(&mut self, outcome: Outcome) {
         for delivery in outcome.deliveries {
-            let tasks::Delivery { owner, command, chain, priority, joins } = delivery;
+            let tasks::Delivery { owner, command, chain, priority, joins, task } = delivery;
             let window = self.window_of(owner);
             self.input.push_back(vec![Queued {
                 window,
                 reports: true,
                 priority,
                 joins,
+                task,
+                via: Via::Task,
                 ..Queued::new(owner, command, chain)
             }]);
+        }
+        for (task, told) in outcome.flowed {
+            self.flowed(task, told);
         }
         for step in outcome.released {
             self.release_step(step);
@@ -1517,13 +1745,19 @@ impl Runtime {
         if found.open == 0 && found.inverses.is_empty() {
             self.history.retain(|kept| kept.id != step);
             self.redo.retain(|kept| kept.id != step);
+            self.cut_short.retain(|cut| cut.step.id != step);
         }
     }
 
-    /// The step `id` in the undo or the redo history: a task an undo or
-    /// a redo spawned records into the other way's step.
+    /// The step `id` in the undo or the redo history, for a task an undo or
+    /// a redo spawned records into the other way's step, or one cut short.
     fn step_mut(&mut self, id: StepId) -> Option<&mut UndoStep> {
-        self.history.iter_mut().chain(self.redo.iter_mut()).find(|found| found.id == id)
+        let cut_short = self.cut_short.iter_mut().map(|cut| &mut cut.step);
+        self.history
+            .iter_mut()
+            .chain(self.redo.iter_mut())
+            .chain(cut_short)
+            .find(|found| found.id == id)
     }
 
     /// Ends every task but `.latest` ones, which then run past the pools'
@@ -1563,6 +1797,12 @@ impl Runtime {
         }
     }
 
+    /// Waits until a task hands something back, or until `deadline`.
+    #[cfg(test)]
+    pub(crate) fn wait_for_tasks(&self, deadline: std::time::Instant) -> bool {
+        self.tasks.inbox().wait_until(deadline)
+    }
+
     /// Runs batches until nothing is left to run.
     #[cfg(test)]
     pub(crate) fn run_until_idle(&mut self) {
@@ -1584,8 +1824,9 @@ impl Runtime {
     ) {
         // A step whose inverse is the command that recorded it changes
         // nothing, as when a client sets a value to what it was. Tasks
-        // still open keep it, empty, for their results; `release_step`
-        // drops it if none records anything.
+        // still open keep it, empty, for their results, in its place in the
+        // history, and it changes nothing there until one records:
+        // `release_step` drops it if none does.
         let opening = std::mem::take(&mut self.opening);
         let changes_nothing =
             matches!(step.as_slice(), [(to, inverse)] if *to == lead.0 && inverse.same(&*lead.1));
@@ -1596,35 +1837,35 @@ impl Runtime {
         // Only an edit that changed the one place it was sent to merges, so
         // that no other change leaves the history with it.
         let one_place = matches!(step.as_slice(), [(to, _)] if *to == lead.0);
-        let before = self.history.len();
         let merges =
             edit_by.is_some() && one_place && opening == 0 && !lead.1.attributes().no_merge;
-        let merged = merges
-            && match &edit_by {
-                Some(EditBy::Text { control, mark }) => {
-                    !mark.starts_new_step
-                        && self.merge_text(window, &lead, (*control, mark.whole), &mut step)
-                }
-                _ => self.merge(window, &lead),
-            };
-        if merged {
-            // A merge that took the step away leaves nothing to undo.
-            let kept = self.history.len() == before;
-            let id = self.history.last().filter(|_| kept).map(|top| top.id);
-            self.recorded.push((window, id));
-            return;
+        let merged = match &edit_by {
+            Some(EditBy::Text { control, mark }) if merges && !mark.starts_new_step => {
+                self.merge_text(window, &lead, (*control, mark.whole), &mut step)
+            }
+            Some(EditBy::Value) if merges => self.merge(window, &lead),
+            _ => Merged::No,
+        };
+        match merged {
+            Merged::No => {}
+            Merged::Into(id) => return self.recorded.push((window, Some(id))),
+            // The merge took the step away: there is nothing to undo.
+            Merged::Away => return self.recorded.push((window, None)),
         }
         let inverses = if changes_nothing { Vec::new() } else { step };
         if inverses.is_empty() && opening == 0 {
             return;
         }
-        self.redo.clear();
+        if !inverses.is_empty() {
+            self.redo.clear();
+            self.recorded.push((window, Some(self.step)));
+        }
         let (of, edit) = match edit_by {
             Some(EditBy::Text { control, mark }) => (RunOf::Text(control), Some(mark.kind)),
             _ => (RunOf::Value(lead.1.clone_command()), None),
         };
         let run = (merges && !inverses.is_empty()).then(|| Run { to: lead.0, of, at: self.now });
-        self.history.push(UndoStep {
+        self.push_step(UndoStep {
             id: self.step,
             window,
             inverses,
@@ -1632,41 +1873,76 @@ impl Runtime {
             lead: Some(lead.1),
             edit,
             run,
+            bar: None,
         });
-        self.recorded.push((window, Some(self.step)));
     }
 
-    /// The last step, when its run of edits may go on with a command sent
-    /// to `to` from `window` now: one no task holds open, whose run went
-    /// to the same place within a second.
-    fn run_going_on(&mut self, window: Option<InstanceId>, to: Address) -> Option<&mut UndoStep> {
-        let now = self.now;
-        let top = self.history.last_mut()?;
+    /// Puts `step` at the top of the history, which gives up the window's
+    /// oldest ones past the most it keeps.
+    fn push_step(&mut self, step: UndoStep) {
+        let window = step.window;
+        self.history.push(step);
+        // A step that is still empty undoes nothing yet.
+        let counts = |step: &UndoStep| step.window == window && !step.inverses.is_empty();
+        let over = self.history.iter().filter(|step| counts(step)).count();
+        for _ in MOST_STEPS..over {
+            if let Some(oldest) = self.history.iter().position(counts) {
+                self.take_step(oldest, false);
+            }
+        }
+    }
+
+    /// Where the last step that holds anything is, when its run of edits
+    /// may go on with a command sent to `to` from `window` now: one no task
+    /// holds open, whose run went to the same place within a second.
+    fn run_going_on(&self, window: Option<InstanceId>, to: Address) -> Option<usize> {
+        let at = self.history.iter().rposition(|step| !step.inverses.is_empty())?;
+        let top = &self.history[at];
         let run = top.run.as_ref()?;
-        let goes_on =
-            top.window == window && top.open == 0 && run.to == to && now.since(run.at) < RUN_PAUSE;
-        goes_on.then_some(top)
+        let goes_on = top.window == window
+            && top.open == 0
+            && run.to == to
+            && self.now.since(run.at) < RUN_PAUSE;
+        goes_on.then_some(at)
     }
 
     /// Merges the step `lead` began into the last step, when that one's
     /// value control's run of edits goes on: the same command but for its
     /// value. The merged step keeps its first inverse, and goes when that
-    /// inverse would set the value `lead` set. Returns whether it merged.
-    fn merge(&mut self, window: Option<InstanceId>, lead: &(Address, Box<dyn AnyCommand>)) -> bool {
+    /// inverse would set the value `lead` set.
+    fn merge(
+        &mut self,
+        window: Option<InstanceId>,
+        lead: &(Address, Box<dyn AnyCommand>),
+    ) -> Merged {
         let now = self.now;
-        let Some(top) = self.run_going_on(window, lead.0) else { return false };
-        let Some(Run { of: RunOf::Value(last), at, .. }) = &mut top.run else { return false };
+        let Some(at) = self.run_going_on(window, lead.0) else { return Merged::No };
+        let top = &mut self.history[at];
+        let Some(Run { of: RunOf::Value(last), at: last_at, .. }) = &mut top.run else {
+            return Merged::No;
+        };
         if !last.same_but_value(&*lead.1) {
-            return false;
+            return Merged::No;
         }
         *last = lead.1.clone_command();
-        *at = now;
-        let back = matches!(top.inverses.as_slice(), [(to, first)] if *to == lead.0 && first.same(&*lead.1));
-        if back {
-            self.history.pop();
-        }
+        *last_at = now;
         self.redo.clear();
-        true
+        self.merged_at(at, lead)
+    }
+
+    /// The step at `at`, into which the edit `lead` merged: gone when its
+    /// one inverse would set what `lead` set.
+    fn merged_at(&mut self, at: usize, lead: &(Address, Box<dyn AnyCommand>)) -> Merged {
+        let top = &self.history[at];
+        let back = matches!(
+            top.inverses.as_slice(),
+            [(to, first)] if *to == lead.0 && first.same(&*lead.1)
+        );
+        if back {
+            self.history.remove(at);
+            return Merged::Away;
+        }
+        Merged::Into(top.id)
     }
 
     /// Merges `step`, the inverses of an edit the text control `control`
@@ -1676,46 +1952,58 @@ impl Runtime {
     /// of it, and the step goes when that inverse would set the value
     /// `lead` set (section 9.10). An editor's inverses each undo their own
     /// splice of the text, so every one is kept, in order, and undo runs
-    /// them last first. Returns whether it merged.
+    /// them last first.
     fn merge_text(
         &mut self,
         window: Option<InstanceId>,
         lead: &(Address, Box<dyn AnyCommand>),
         (control, whole): (u64, bool),
-        step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
-    ) -> bool {
+        step: &mut Inverses,
+    ) -> Merged {
         let now = self.now;
-        let to = lead.0;
-        let Some(top) = self.run_going_on(window, to) else { return false };
-        let Some(run) = &mut top.run else { return false };
-        if !matches!(run.of, RunOf::Text(sent) if sent == control) {
-            return false;
+        let Some(at) = self.run_going_on(window, lead.0) else { return Merged::No };
+        let top = &mut self.history[at];
+        let Some(run) = &mut top.run else { return Merged::No };
+        if !matches!(run.of, RunOf::Text(sent) if sent == control)
+            || top.inverses.len() >= MOST_IN_A_RUN
+        {
+            return Merged::No;
         }
         run.at = now;
-        if whole {
-            let back = matches!(
-                top.inverses.as_slice(),
-                [(at, first)] if *at == to && first.same(&*lead.1)
-            );
-            if back {
-                self.history.pop();
-            }
-        } else {
+        let id = top.id;
+        if !whole {
             top.inverses.append(step);
         }
         self.redo.clear();
-        true
+        if whole { self.merged_at(at, lead) } else { Merged::Into(id) }
     }
 
     /// Records what an undo or a redo's inverses recorded as the other
-    /// way's step, named as the step that ran.
-    fn replayed(
-        &mut self,
-        window: Option<InstanceId>,
-        step: Vec<(Address, Box<dyn AnyCommand>)>,
-        replay: Replay,
-    ) {
+    /// way's step, named as the step that ran. Inverses that may still run
+    /// stay a step of this way.
+    fn replayed(&mut self, window: Option<InstanceId>, step: Inverses, replay: Replay) {
         self.recorded.push((window, None));
+        let Shortfall { reason, left } = std::mem::take(&mut self.shortfall);
+        if let Some(reason) = reason {
+            let lead = replay.lead.as_ref().map(|lead| lead.clone_command());
+            self.fell_short = Some(if left.is_empty() {
+                Undone::Gone { lead, edit: replay.edit, reason }
+            } else {
+                let rest = UndoStep {
+                    id: StepId::new(),
+                    window,
+                    inverses: left,
+                    open: 0,
+                    lead,
+                    edit: replay.edit,
+                    run: None,
+                    bar: None,
+                };
+                let stack = if replay.redo { &mut self.redo } else { &mut self.history };
+                stack.push(rest);
+                Undone::Refused(CommandState::unavailable(reason))
+            });
+        }
         // Tasks the inverses spawned keep the step, empty, for their
         // results, as `record` does.
         let opening = std::mem::take(&mut self.opening);
@@ -1730,23 +2018,60 @@ impl Runtime {
             lead: replay.lead,
             edit: replay.edit,
             run: None,
+            bar: None,
         };
         if replay.redo {
-            self.history.push(made);
+            self.push_step(made);
         } else {
             self.redo.push(made);
         }
     }
 
-    /// Records `inverses` into `step`, the step of the command that spawned
-    /// the task whose result's group recorded them.
-    fn join_step(&mut self, step: StepId, inverses: Vec<(Address, Box<dyn AnyCommand>)>) {
-        match self.step_mut(step) {
-            Some(found) => found.inverses.extend(inverses),
-            None if inverses.is_empty() => {}
-            None => log::debug(format_args!(
-                "a task's result recorded undo for a step already undone; it is dropped"
-            )),
+    /// Records `inverses` into the step `id`: that of the command whose
+    /// task's result recorded them, or whose change the held command that
+    /// recorded them hears. A step cut short while its tasks ran comes back
+    /// with them, at the top. Where the step is gone, a held change that
+    /// `lead` began records a step of its own.
+    fn join_step(
+        &mut self,
+        id: StepId,
+        window: Option<InstanceId>,
+        inverses: Inverses,
+        lead: Option<(Address, Box<dyn AnyCommand>)>,
+    ) {
+        if let Some(at) = self.cut_short.iter().position(|cut| cut.step.id == id) {
+            if !inverses.is_empty() {
+                let CutShort { step, redo } = self.cut_short.remove(at);
+                let step = UndoStep { inverses, ..step };
+                if redo {
+                    self.redo.push(step);
+                } else {
+                    self.redo.clear();
+                    self.recorded.push((step.window, Some(id)));
+                    self.push_step(step);
+                }
+            }
+            return;
+        }
+        if let Some(found) = self.history.iter_mut().find(|step| step.id == id) {
+            let first = found.inverses.is_empty() && !inverses.is_empty();
+            found.inverses.extend(inverses);
+            if first {
+                let (window, bar) = (found.window, found.bar.take());
+                self.redo.clear();
+                self.recorded.push((window, Some(id)));
+                self.ui.extend(bar.map(|(asked, ask)| (asked, UiCall::Bar(ask))));
+            }
+            return;
+        }
+        if let Some(found) = self.redo.iter_mut().find(|step| step.id == id) {
+            found.inverses.extend(inverses);
+        } else if let Some(lead) = lead {
+            self.record(window, inverses, lead, None);
+        } else if !inverses.is_empty() {
+            log::debug(format_args!(
+                "a task's result recorded undo for a step that left the history; it is dropped"
+            ));
         }
     }
 
@@ -1784,7 +2109,7 @@ impl Runtime {
         self.models.get(&id)?.model.upgrade()
     }
 
-    fn type_name(&self, to: Address) -> &'static str {
+    pub(crate) fn type_name(&self, to: Address) -> &'static str {
         match to {
             Address::Instance(instance) => {
                 self.instances.get(&instance).map_or("a component", |found| found.type_name)
@@ -1804,6 +2129,7 @@ impl Runtime {
         let id = item.command.id();
         if item.chain.has_failed() && !item.reports {
             log::debug(format_args!("{id} is dropped: its chain failed before it"));
+            drop_unrun(item, queue);
             return;
         }
         let window = match item.to {
@@ -1816,6 +2142,7 @@ impl Runtime {
                         log::debug(format_args!(
                             "{id} is dropped: the component it was sent to has ended"
                         ));
+                        drop_unrun(item, queue);
                     }
                     return;
                 }
@@ -1823,6 +2150,7 @@ impl Runtime {
             Address::Model(model) => {
                 if self.model(model).is_none() {
                     log::debug(format_args!("{id} is dropped: the model it was sent to has ended"));
+                    drop_unrun(item, queue);
                     return;
                 }
                 None
@@ -1847,11 +2175,11 @@ impl Runtime {
             .or_else(|| self.marks_refusal(&item.chain, id, &attributes))
         {
             item.chain.fail();
-            refuse(item, refusal.reason(), queue);
+            self.refuse(item, refusal.reason(), false, queue);
             return;
         }
         if !item.command.in_range() {
-            refuse(item, Text::message("dukui-refused-out-of-range"), queue);
+            self.refuse(item, out_of_range(), false, queue);
             return;
         }
         if !attributes.internal {
@@ -1859,18 +2187,55 @@ impl Runtime {
                 Some(state) if state.is_available() => {}
                 Some(state) => {
                     let reason = state.reason().cloned().unwrap_or_else(crate::text::no_answer);
-                    refuse(item, reason, queue);
+                    self.refuse(item, reason, !state.is_gone(), queue);
                     return;
                 }
                 None => {
                     log::debug(format_args!(
                         "{id} is dropped: its part is no longer where its holder keeps it"
                     ));
+                    drop_unrun(item, queue);
                     return;
                 }
             }
         }
         self.run(item, id, queue, step);
+    }
+
+    /// Refuses a command: it never reaches `run`, and its sender hears why.
+    /// An inverse of an undo or a redo that may run another time, as
+    /// `stays` says, waits for it with those after it.
+    fn refuse(&mut self, item: Queued, reason: Text, stays: bool, queue: &mut VecDeque<Queued>) {
+        log::debug(format_args!("{} is refused: {reason:?}", item.command.id()));
+        self.record_refusal(&item, &reason);
+        if item.inverse {
+            if stays {
+                let refused = (item.to, item.command.clone_command());
+                self.stop_replay(reason.clone(), Some(refused), queue);
+            } else {
+                self.shortfall.reason.get_or_insert_with(|| reason.clone());
+            }
+        }
+        tell_sender(item, reason, queue);
+    }
+
+    /// Ends the undo or the redo that runs: `refused`, when it may still
+    /// run, and the inverses not run yet stay a step.
+    fn stop_replay(
+        &mut self,
+        reason: Text,
+        refused: Option<(Address, Box<dyn AnyCommand>)>,
+        queue: &mut VecDeque<Queued>,
+    ) {
+        let (unrun, kept): (VecDeque<Queued>, VecDeque<Queued>) =
+            std::mem::take(queue).into_iter().partition(|item| item.inverse);
+        *queue = kept;
+        // They run in the reverse of the order recorded.
+        let unrun = unrun.into_iter().map(|item| (item.to, item.command));
+        let mut left: Inverses = refused.into_iter().chain(unrun).collect();
+        left.reverse();
+        self.shortfall.reason.get_or_insert(reason);
+        self.shortfall.left = left;
     }
 
     fn command_state(&mut self, item: &Queued) -> Option<CommandState> {
@@ -1899,7 +2264,18 @@ impl Runtime {
         step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
     ) {
         let Queued {
-            to, command, chain, window, undo, then, priority, reports, after_report, ..
+            to,
+            command,
+            chain,
+            window,
+            undo,
+            inverse,
+            then,
+            priority,
+            reports,
+            after_report,
+            via,
+            ..
         } = item;
         let reported = reports || after_report;
         // `view` commands record nothing (section 9.5), so their tasks
@@ -1915,10 +2291,22 @@ impl Runtime {
         let work = WorkOf::command(id, &command.attributes());
         let label = command.message();
         self.making = chain.leaves(id, self.now);
+        let recording = self.record_began(to, &*command);
         let Some((core, reads)) = self.call_run(to, id, command, &chain, priority, reported) else {
+            if let Some(record) = &mut self.recorder {
+                record.passed();
+            }
             log::debug(format_args!(
                 "{id} is dropped: its part is no longer where its holder keeps it"
             ));
+            if let Some((sender, then)) = then {
+                let answer = answer(id, None, then, None, Some(crate::text::no_answer()));
+                queue.push_back(Queued {
+                    window,
+                    reports: true,
+                    ..Queued::new(sender, answer, chain)
+                });
+            }
             return;
         };
         let CxCore {
@@ -1968,6 +2356,10 @@ impl Runtime {
                 returns.name()
             ));
         }
+        let recorded = recording.map(|recording| {
+            let kept = if view || failed.is_some() { &[][..] } else { &inverses };
+            recording.ended(self.type_name(to), via, &chain, kept, failed.as_ref())
+        });
         match &failed {
             None if view && !inverses.is_empty() => log::debug(format_args!(
                 "{id} is a view command, which records no undo; its inverses are dropped"
@@ -1975,6 +2367,11 @@ impl Runtime {
             None => step.extend(inverses.into_iter().map(|inverse| (to, inverse))),
             Some(reason) if then.is_none() => log::info(format_args!("{id} failed: {reason:?}")),
             Some(_) => {}
+        }
+        // What an inverse forwarded runs after them all, so the step is
+        // undone whether or not that fails.
+        if inverse && let Some(reason) = &failed {
+            self.stop_replay(reason.clone(), None, queue);
         }
         if !progress.is_empty() {
             log::debug(format_args!(
@@ -2010,6 +2407,7 @@ impl Runtime {
             undo,
             after_report: reported,
             priority,
+            via: Via::Sent(id),
             ..Queued::new(to, command, Arc::clone(&chain))
         };
         for outgoing in outgoing {
@@ -2018,14 +2416,16 @@ impl Runtime {
         }
         for command in apart {
             let apart = chain.apart(command.id(), &command.attributes(), id, self.now);
-            self.later.push(Queued::new(to, command, Arc::new(apart)));
+            let via = Via::Sent(id);
+            self.later.push(Queued { via, ..Queued::new(to, command, Arc::new(apart)) });
         }
         if let Address::Model(model) = to {
             self.model_changed(model, &touched, touched_all, &chain, window, undo, queue);
         }
         if let Some((sender, then)) = then {
             let answer = answer(id, returns.map(Returns::name), then, reply, failed.clone());
-            queue.push_back(Queued { undo: false, reports: true, ..next(sender, answer) });
+            let via = Via::Answer(id);
+            queue.push_back(Queued { undo: false, reports: true, via, ..next(sender, answer) });
         }
         if let (Some(hear), Some(heard), None) = (on_command, heard, &failed)
             && let Some(answer) = hear(&*heard)
@@ -2036,6 +2436,9 @@ impl Runtime {
         }
         self.after_run(to, ui);
         self.making.clear();
+        if let (Some(record), Some(ran)) = (&mut self.recorder, recorded) {
+            record.ended(ran);
+        }
     }
 
     /// Calls `to`'s `run` with `command`, noting the models it reads; a
@@ -2087,7 +2490,9 @@ impl Runtime {
                     if let Some(step) = holds {
                         self.hold_step(step);
                     }
-                    self.tasks.add(to, Arc::clone(chain), work, priority, holds, task);
+                    let chain = Arc::clone(chain);
+                    let by = Spawner { owner: to, chain, work, priority, joins: holds };
+                    self.tasks.add(by, task, &mut outcome);
                 }
                 Asked::Cancel(key, reason) => {
                     self.tasks.cancel_key(to, key, reason, &mut outcome);
@@ -2100,7 +2505,16 @@ impl Runtime {
     /// What follows any command's run in its owner: a component's window
     /// calls and the rebuild rule, the owner's subscriptions read again,
     /// and the models and parts made or dropped.
-    fn after_run(&mut self, to: Address, ui: Vec<UiCall>) {
+    fn after_run(&mut self, to: Address, mut ui: Vec<UiCall>) {
+        for call in &mut ui {
+            if let UiCall::Bar(ask) = call
+                && ask.undo
+            {
+                ask.step = Some(self.step);
+            }
+        }
+        // The models `run` made, which the subscriptions may name.
+        self.take_lives();
         match to {
             Address::Instance(instance) => {
                 self.hold_ui(instance, ui);
@@ -2111,7 +2525,6 @@ impl Runtime {
             }
             Address::Model(_) => self.read_subscriptions(to),
         }
-        self.take_lives();
     }
 
     // Chains and marks.
@@ -2331,15 +2744,18 @@ impl Runtime {
             .models
             .get_mut(&model)
             .map_or_else(Vec::new, |entry| std::mem::take(&mut entry.subscribers));
+        let because = self.because_of_model(model);
         for instance in self.instances.values_mut() {
             if instance.reads.contains(&model) {
                 instance.needs_view = true;
+                keep_reason(&mut instance.because, because);
             }
         }
+        let via = Via::Change(self.type_name(Address::Model(model)));
         for (subscriber, identity) in &subscribers {
             let (subscriber, identity) = (*subscriber, identity);
             let subscriber_window = self.window_of(subscriber);
-            let delivery = Delivery {
+            let change = Change {
                 all,
                 keys: if all { Vec::new() } else { touched.to_vec() },
                 own: window.is_some() && subscriber_window == window,
@@ -2354,15 +2770,18 @@ impl Runtime {
                             identity: identity.clone(),
                             chain: Arc::clone(chain),
                             window,
-                            delivery,
+                            change,
+                            step: self.step,
                         },
                     );
                 }
                 _ => {
-                    if let Some(command) = self.make(subscriber, identity, &delivery) {
+                    if let Some(command) = self.make(subscriber, identity, Delivery::Change(change))
+                    {
                         queue.push_back(Queued {
                             window,
                             reports: true,
+                            via,
                             ..Queued::new(subscriber, command, Arc::clone(chain))
                         });
                     }
@@ -2372,23 +2791,6 @@ impl Runtime {
         if let Some(entry) = self.models.get_mut(&model) {
             entry.subscribers = subscribers;
         }
-    }
-
-    /// The command `subscriber`'s subscription `identity` makes for
-    /// `delivery`, with the subscription's latest `make`.
-    fn make(
-        &self,
-        subscriber: Address,
-        identity: &SubscriptionIdentity,
-        delivery: &Delivery,
-    ) -> Option<Box<dyn AnyCommand>> {
-        let subscriptions = match subscriber {
-            Address::Instance(instance) => &self.instances.get(&instance)?.subscriptions,
-            Address::Model(model) => &self.models.get(&model)?.subscriptions,
-        };
-        let subscription =
-            subscriptions.iter().find(|subscription| subscription.identity == *identity)?;
-        (subscription.make)(delivery)
     }
 
     /// Holds a change for a window nobody can see, merged with what it
@@ -2402,91 +2804,55 @@ impl Runtime {
                 && kept.identity == held.identity
                 && kept.chain.origin() == held.chain.origin()
                 && kept.chain.declares_as(&held.chain)
-                && kept.delivery.own == held.delivery.own
-                && kept.delivery.undo == held.delivery.undo
+                && kept.change.own == held.change.own
+                && kept.change.undo == held.change.undo
         });
         match same {
             Some(kept) => {
                 if !kept.chain.covers(&held.chain) {
                     kept.chain = Arc::new(kept.chain.joined(&held.chain));
                 }
-                kept.delivery.merge(held.delivery);
+                kept.change.merge(held.change);
+                kept.step = held.step;
             }
             None => list.push(held),
         }
     }
 
     fn held_command(&self, held: Held) -> Option<Queued> {
-        let command = self.make(held.to, &held.identity, &held.delivery)?;
+        let command = self.make(held.to, &held.identity, Delivery::Change(held.change))?;
+        let via = match held.identity.what {
+            What::Changes(model) | What::ChangedKeys(model) => {
+                Via::Change(self.type_name(Address::Model(model)))
+            }
+            _ => Via::App,
+        };
         Some(Queued {
             window: held.window,
             reports: true,
+            joins: Some(held.step),
+            via,
             ..Queued::new(held.to, command, held.chain)
         })
     }
 
-    /// Runs what `window` holds, before a command reaches it.
+    /// Runs what `window` holds, before a command reaches it. What a held
+    /// change records belongs to the step that changed the model, which is
+    /// the one that runs now when its own command did.
     fn deliver_held(
         &mut self,
         window: InstanceId,
         queue: &mut VecDeque<Queued>,
-        step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
+        step: &mut Inverses,
     ) {
         for held in self.held.remove(&window).unwrap_or_default() {
-            if let Some(item) = self.held_command(held) {
+            let own = held.step == self.step;
+            let Some(item) = self.held_command(held) else { continue };
+            if own {
                 self.process(item, queue, step);
+            } else {
+                self.run_group(vec![item]);
             }
-        }
-    }
-
-    // Subscriptions.
-
-    /// Reads `owner`'s subscriptions again, starts the new ones and stops
-    /// those that are gone; one that stays keeps running with its new
-    /// `make`.
-    fn read_subscriptions(&mut self, owner: Address) {
-        let new = match owner {
-            Address::Instance(instance) => {
-                reach(&mut self.roots, &self.instances, instance, |component| {
-                    component.subscriptions()
-                })
-            }
-            Address::Model(model) => self.model(model).map(|model| model.subscriptions()),
-        };
-        let Some(new) = new else { return };
-        let old = match owner {
-            Address::Instance(instance) => {
-                self.instances.get_mut(&instance).map(|found| &mut found.subscriptions)
-            }
-            Address::Model(model) => {
-                self.models.get_mut(&model).map(|entry| &mut entry.subscriptions)
-            }
-        };
-        let Some(old) = old else { return };
-        let old = std::mem::replace(old, new.clone());
-        for subscription in &new {
-            if !old.iter().any(|kept| kept.identity == subscription.identity) {
-                match self.models.get_mut(&subscription.identity.source) {
-                    Some(source) => source.subscribers.push((owner, subscription.identity.clone())),
-                    None => log::debug(format_args!(
-                        "{} follows a model that has ended",
-                        self.type_name(owner)
-                    )),
-                }
-            }
-        }
-        for subscription in &old {
-            if !new.iter().any(|kept| kept.identity == subscription.identity) {
-                self.unsubscribe(owner, &subscription.identity);
-            }
-        }
-    }
-
-    fn unsubscribe(&mut self, owner: Address, identity: &SubscriptionIdentity) {
-        if let Some(source) = self.models.get_mut(&identity.source) {
-            source
-                .subscribers
-                .retain(|(subscriber, kept)| !(*subscriber == owner && kept == identity));
         }
     }
 
@@ -2522,6 +2888,8 @@ impl Runtime {
         context::start_reads();
         let core = model.start(core);
         self.started(Address::Model(id), core, context::stop_reads());
+        // The models it made, which its subscriptions may name.
+        self.take_lives();
         self.read_subscriptions(Address::Model(id));
     }
 
@@ -2581,8 +2949,9 @@ impl Runtime {
             match asked {
                 Asked::Spawn(task) => {
                     let (chain, work) = (Arc::clone(&chain), WorkOf::start());
-                    let id = self.tasks.add(me, chain, work, priority, None, task);
-                    self.tasks.start_now(id, &mut outcome);
+                    let by = Spawner { owner: me, chain, work, priority, joins: None };
+                    let id = self.tasks.add(by, task, &mut outcome);
+                    self.tasks.start_now(id, self.now, &mut outcome);
                 }
                 Asked::Cancel(key, reason) => self.tasks.cancel_key(me, key, reason, &mut outcome),
             }
@@ -2600,6 +2969,7 @@ impl Runtime {
             .map(|outgoing| Queued {
                 window,
                 then: outgoing.then.map(|then| (me, then)),
+                via: Via::Start,
                 ..Queued::new(outgoing.to, outgoing.command, Arc::clone(&chain))
             })
             .collect();
@@ -2608,7 +2978,8 @@ impl Runtime {
         }
         for command in apart {
             let apart = chain.apart(command.id(), &command.attributes(), "start", self.now);
-            self.later.push(Queued::new(me, command, Arc::new(apart)));
+            let via = Via::Start;
+            self.later.push(Queued { via, ..Queued::new(me, command, Arc::new(apart)) });
         }
         if let Address::Instance(instance) = me {
             self.hold_ui(instance, ui);
@@ -2656,6 +3027,9 @@ impl Runtime {
                          showed it",
                         waiting.len()
                     ));
+                    let mut answers = VecDeque::new();
+                    waiting.into_iter().for_each(|item| drop_unrun(item, &mut answers));
+                    self.input.extend(answers.into_iter().map(|answer| vec![answer]));
                 }
                 self.end_instance(part);
             }
@@ -2707,20 +3081,31 @@ impl Runtime {
     /// The rebuild rule after a command of `instance`: it, its holders up
     /// to the window, and every part inside it.
     fn ran(&mut self, instance: InstanceId) {
+        let ran = self.instances.get(&instance).map_or("", |found| found.type_name);
+        let because = |place| self.recorder.as_ref()?.because_ran(place);
+        let (here, inside, around) =
+            (because(Place::Here), because(Place::Inside(ran)), because(Place::Around(ran)));
         let mut at = Some(instance);
         while let Some(id) = at
             && let Some(found) = self.instances.get_mut(&id)
         {
             found.needs_view = true;
+            keep_reason(&mut found.because, if id == instance { here } else { inside });
             at = found.parent;
         }
-        // Every part inside it, down the parts each last view showed.
-        let mut inside =
+        let parts =
             self.instances.get(&instance).map_or_else(Vec::new, |found| found.parts.clone());
-        while let Some(id) = inside.pop() {
+        self.view_inside(parts, around);
+    }
+
+    /// `parts` need a view, and so does every part inside them, down the
+    /// parts each last view showed, for the reason `because`.
+    fn view_inside(&mut self, mut parts: Vec<InstanceId>, because: Option<Because>) {
+        while let Some(id) = parts.pop() {
             if let Some(found) = self.instances.get_mut(&id) {
                 found.needs_view = true;
-                inside.extend(found.parts.iter().copied());
+                keep_reason(&mut found.because, because);
+                parts.extend(found.parts.iter().copied());
             }
         }
     }
@@ -2753,7 +3138,9 @@ impl Runtime {
     fn view(&mut self, id: InstanceId) {
         let Some(found) = self.instances.get_mut(&id) else { return };
         found.needs_view = false;
+        let because = std::mem::take(&mut found.because);
         let (type_name, depth, window) = (found.type_name, found.depth, found.window);
+        let began = self.recorder.is_some().then(Instant::now);
         if let Some(root) = self.roots.get(&window) {
             crate::system::enter_window(root.class.0, root.class.1);
             keep::enter(&root.here);
@@ -2766,6 +3153,9 @@ impl Runtime {
         let reads = context::stop_reads();
         let mut memos = context::set_memos(None).unwrap_or_default();
         memos.finish();
+        if let (Some(record), Some(began)) = (&mut self.recorder, began) {
+            record.viewed(window, type_name, because, began.elapsed());
+        }
         let Some(found) = self.instances.get_mut(&id) else { return };
         found.memos = memos;
         let Some(node) = node else { return };
@@ -2815,10 +3205,19 @@ impl Runtime {
             found.on_command = on_command;
         }
         if let Some(found) = self.instances.get_mut(&id) {
-            found.parts = shown.into_iter().map(|(part, _)| part).collect();
+            let parts = shown.into_iter().map(|(part, _)| part).collect();
+            let before = std::mem::replace(&mut found.parts, parts);
             found.names = walk.names;
             found.defers = walk.defers;
             found.offers = offers;
+            // A part that did not show missed the rebuilds of its holder,
+            // which may have changed its fields. A new one has its first
+            // view ahead anyway.
+            let came_back =
+                |part: &&InstanceId| !before.contains(part) && !new_parts.contains(part);
+            let back = found.parts.iter().filter(came_back).copied().collect();
+            let because = self.recorder.as_ref().map(|_| Because::Back);
+            self.view_inside(back, because);
         }
         for part in new_parts {
             self.start_instance(part);
@@ -2899,12 +3298,24 @@ impl Runtime {
         }
     }
 
+    /// The step the bar `ask` of the window `window` undoes, unless its
+    /// command recorded none: the command's own, or the one that merged
+    /// into.
+    fn offered_step(&self, window: InstanceId, ask: &BarAsk) -> Option<StepId> {
+        let own = self.history.iter().find(|step| Some(step.id) == ask.step);
+        match own {
+            Some(own) => (!own.inverses.is_empty()).then_some(own.id),
+            None => self.recorded_in(window),
+        }
+    }
+
     fn apply_ui(&mut self) {
         let calls = std::mem::take(&mut self.ui);
         for (instance, call) in calls {
             let Some(found) = self.instances.get(&instance) else { continue };
             if self.is_hidden(found.window) {
                 // It applies when the window shows, to the view it shows.
+                self.ui.retain(|(of, kept)| *of != instance || !kept.is_replaced_by(&call));
                 self.ui.push((instance, call));
                 continue;
             }
@@ -2914,8 +3325,19 @@ impl Runtime {
             }
             if let UiCall::Bar(ask) = call {
                 let mut ask = ask;
+                let window = found.window;
                 if ask.undo {
-                    ask.step = self.recorded_in(found.window);
+                    let step = self.offered_step(window, &ask);
+                    // A step that holds nothing yet shows it with its task's
+                    // result.
+                    if step.is_none()
+                        && let Some(open) =
+                            self.history.iter_mut().find(|step| Some(step.id) == ask.step)
+                    {
+                        open.bar = Some((instance, ask));
+                        continue;
+                    }
+                    ask.step = step;
                 }
                 if ask.undo && ask.step.is_none() {
                     log::debug(format_args!(
@@ -2925,7 +3347,7 @@ impl Runtime {
                     ));
                     continue;
                 }
-                self.bars.push((found.window, ask));
+                self.bars.push((window, ask));
                 continue;
             }
             if let UiCall::PickEmoji(pick) = call {
@@ -2985,6 +3407,9 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        // Nothing takes what its tasks hand back from now on: they end, but
+        // the `.latest` writes.
+        self.tasks.quit(&mut Outcome::default());
         // The context goes first, so the parts and models dropped with the
         // runtime tell no one.
         context::end();
@@ -2992,7 +3417,6 @@ impl Drop for Runtime {
     }
 }
 
-/// Refuses a command: it never reaches `run`, and its sender hears why.
 /// A part's place in a view, as a bug report names it: `[0 > 2]`.
 fn place_text(place: &[usize]) -> String {
     let steps: Vec<String> = place.iter().map(usize::to_string).collect();
@@ -3018,17 +3442,28 @@ impl Drop for NamedPanic {
     }
 }
 
-fn refuse(item: Queued, reason: Text, queue: &mut VecDeque<Queued>) {
-    let id = item.command.id();
-    log::debug(format_args!("{id} is refused: {reason:?}"));
+/// Drops a command that cannot run: its sender hears that no answer comes.
+fn drop_unrun(item: Queued, queue: &mut VecDeque<Queued>) {
+    tell_sender(item, crate::text::no_answer(), queue);
+}
+
+/// Tells the sender of `item`, which did not run, why, if it asked to hear.
+fn tell_sender(item: Queued, reason: Text, queue: &mut VecDeque<Queued>) {
     if let Some((sender, then)) = item.then {
+        let id = item.command.id();
         let answer = answer(id, None, then, None, Some(reason));
         queue.push_back(Queued {
             window: item.window,
             reports: true,
+            via: Via::Answer(id),
             ..Queued::new(sender, answer, item.chain)
         });
     }
+}
+
+/// Why a command that carries a value out of range does not run.
+pub(crate) fn out_of_range() -> Text {
+    Text::message("dukui-refused-out-of-range")
 }
 
 /// The command that tells a `.then` how the command `id` ended.
@@ -3123,6 +3558,25 @@ impl Runtime {
         window.or_else(|| self.model_running(group))
     }
 
+    /// Reads `command`, given by its ID, as one of the group that has it,
+    /// and says where it goes: to the window's root component, or else to
+    /// the app's model of the group.
+    #[cfg(all(feature = "testing", any(test, feature = "unstable-dynamic")))]
+    pub(crate) fn read_command(
+        &mut self,
+        root: InstanceId,
+        command: &crate::dynamic::Command,
+    ) -> Option<(Address, crate::command::Read)> {
+        let of_window = reach(&mut self.roots, &self.instances, root, |component| {
+            component.read_command(command)
+        });
+        if let Some(read) = of_window.flatten() {
+            return Some((Address::Instance(root), read));
+        }
+        let mut models = self.app_models.iter();
+        models.find_map(|model| Some((Address::Model(model.id()), model.read_command(command)?)))
+    }
+
     /// Sends `to` the command that brings it what the app was opened with,
     /// as `by` asked: the person, or a client or a page in whose chain
     /// another app followed a link. For one of those the chain is the
@@ -3130,7 +3584,8 @@ impl Runtime {
     /// command (section 7.7): the app never takes it for the person's.
     pub(crate) fn send_opened(&mut self, to: Address, command: Box<dyn AnyCommand>, by: Origin) {
         if by.is_person() {
-            return self.send(to, command, by);
+            self.send(to, command, by);
+            return;
         }
         self.send_in(to, command, Arc::new(self.opened_by(by)));
     }
@@ -3222,10 +3677,16 @@ impl Runtime {
     }
 }
 
+mod looking;
 #[cfg(test)]
 mod marks_tests;
 mod notifications;
+mod recording;
+
+use recording::keep_reason;
 mod sign_in;
+mod subscriptions;
 #[cfg(test)]
 mod tests;
+mod timers;
 pub(crate) mod writes;

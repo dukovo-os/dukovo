@@ -1,7 +1,7 @@
 format = 1
 prefix = "notes-window"
 owner = "component"
-uses = ["note"]
+uses = ["note", "prefs"]
 
 [commands.new]
 standard = "New"
@@ -19,12 +19,6 @@ description = "Lists only the notes whose title or text holds this text."
 args = [{ name = "value", type = "string" }]
 value = "value"
 
-[commands.set-order]
-flags = ["view"]
-description = "Lists the notes in this order."
-args = [{ name = "value", type = "note-order" }]
-value = "value"
-
 [internal.created]
 args = [{ name = "value", type = "result", of = "note-id" }]
 value = "value"
@@ -37,5 +31,8 @@ value = "value"
 args = [{ name = "value", type = "changed", of = "note-id" }]
 value = "value"
 
-[types.note-order]
-variants = ["changed", "title"]
+[internal.prefs-changed]
+
+[internal.system]
+args = [{ name = "value", type = "native" }]
+value = "value"

@@ -29,6 +29,7 @@ use serde::ser::{self, Serialize};
 use toml::{Table, Value};
 
 use super::{VERSION_KEY, decode};
+use crate::encoding::DIGITS;
 
 /// The key of the table `None` is written as.
 pub(super) const NONE: &str = "none";
@@ -85,36 +86,39 @@ impl Tree {
         let tree = Tree::of(value)?;
         let read: T = decode::read(tree.clone().into_value())
             .map_err(|why| NoForm(format!("it would not read back: {why}")))?;
-        match tree.read_as_text(&Tree::of(&read)?) {
-            Some(field) => {
-                Err(NoForm(format!("`{field}`: an integer in it would read back as text")))
-            }
+        match tree.read_as_another(&Tree::of(&read)?) {
+            Some(field) => Err(NoForm(format!(
+                "`{field}`: an integer in it would read back as text, or the other way round"
+            ))),
             None => Ok(tree),
         }
     }
 
     /// The field of this record whose digits `again`, what was read back of
-    /// it, holds as text, as an `untagged` type of a number or a name does.
-    /// The leaves are counted, since a set reads back in another order.
-    fn read_as_text(&self, again: &Tree) -> Option<&str> {
+    /// it, holds as something else, or the other way round, as an `untagged`
+    /// type of an ID or a name does. The leaves are counted, since a set
+    /// reads back in another order.
+    fn read_as_another(&self, again: &Tree) -> Option<&str> {
         let (Tree::Record(fields), Tree::Record(again)) = (self, again) else { return None };
         let changed = |(name, field): &(&String, &Tree)| {
             let Some(again) = again.get(*name) else { return false };
-            let ((digits, texts), (digits_again, texts_again)) = (field.leaves(), again.leaves());
-            digits_again < digits && texts_again > texts
+            let ((digits, others), (digits_again, others_again)) = (field.leaves(), again.leaves());
+            (digits_again < digits && others_again > others)
+                || (digits_again > digits && others_again < others)
         };
         fields.iter().find(changed).map(|(name, _)| name.as_str())
     }
 
-    /// How many large integers and how many texts the tree holds.
+    /// How many integers written as digits the tree holds, and how many
+    /// texts and other integers.
     fn leaves(&self) -> (usize, usize) {
-        let sum = |(digits, texts): (usize, usize), tree: &Tree| {
-            let (more_digits, more_texts) = tree.leaves();
-            (digits + more_digits, texts + more_texts)
+        let sum = |(digits, others): (usize, usize), tree: &Tree| {
+            let (more_digits, more_others) = tree.leaves();
+            (digits + more_digits, others + more_others)
         };
         match self {
             Tree::Digits(_) => (1, 0),
-            Tree::Leaf(Value::String(_)) => (0, 1),
+            Tree::Leaf(Value::String(_) | Value::Integer(_)) => (0, 1),
             Tree::Leaf(_) => (0, 0),
             Tree::List(items) => items.iter().fold((0, 0), sum),
             Tree::Map(entries) | Tree::Record(entries) => entries.values().fold((0, 0), sum),
@@ -380,10 +384,13 @@ impl ser::Serializer for Encoder {
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
         self,
-        _name: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<Tree, NoForm> {
-        value.serialize(self)
+        match value.serialize(self)? {
+            Tree::Leaf(Value::String(digits)) if name == DIGITS => Ok(Tree::Digits(digits)),
+            tree => Ok(tree),
+        }
     }
 
     fn serialize_newtype_variant<T: Serialize + ?Sized>(

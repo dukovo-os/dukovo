@@ -24,7 +24,7 @@ use dukui_tokens::Token;
 
 use super::look::from_start;
 use crate::access::{self, Role, State};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, Loop, PaintCx,
@@ -54,26 +54,29 @@ enum Shows {
 
 /// A bar or a ring, as the functions of this module make it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Bar(Shows);
+pub struct Bar(Shows, MadeAt);
 
 /// A bar filled `fraction` of the way, from 0 to 1; a fraction outside
 /// that is held inside it, and one that is not a number is 0.
 #[must_use]
+#[track_caller]
 pub fn progress(fraction: f64) -> Bar {
     let fraction = if fraction.is_nan() { 0.0 } else { fraction.clamp(0.0, 1.0) };
-    Bar(Shows::Fraction(fraction))
+    Bar(Shows::Fraction(fraction), MadeAt::here())
 }
 
 /// A bar for work whose end is not known: a shine sweeps along it.
 #[must_use]
+#[track_caller]
 pub fn busy() -> Bar {
-    Bar(Shows::Busy)
+    Bar(Shows::Busy, MadeAt::here())
 }
 
 /// A small ring that turns, for a row or a button.
 #[must_use]
+#[track_caller]
 pub fn ring() -> Bar {
-    Bar(Shows::Ring)
+    Bar(Shows::Ring, MadeAt::here())
 }
 
 impl<C> IntoElement<C> for Bar {

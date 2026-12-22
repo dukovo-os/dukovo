@@ -86,13 +86,14 @@ impl TestFolder {
     pub fn folder(&self, name: &str) -> TestFile {
         let folder = self.entry(name);
         fs::create_dir_all(&folder.path).expect("a test's folder");
+        folder.stamp();
         folder
     }
 
     fn entry(&self, path: &str) -> TestFile {
         TestFile {
             path: self.path().join(path),
-            _root: Rc::clone(&self.root),
+            root: Rc::clone(&self.root),
             clock: Rc::clone(&self.clock),
         }
     }
@@ -103,7 +104,7 @@ impl TestFolder {
 #[derive(Debug)]
 pub struct TestFile {
     path: PathBuf,
-    _root: Rc<Root>,
+    root: Rc<Root>,
     clock: Rc<Cell<DateTime>>,
 }
 
@@ -143,6 +144,7 @@ impl TestFile {
         let renamed = self.path.with_file_name(name);
         fs::rename(&self.path, &renamed).expect("a test's file is renamed");
         self.path = renamed;
+        self.stamp_folders();
     }
 
     /// Removes it, with whatever a folder holds.
@@ -157,11 +159,27 @@ impl TestFile {
             fs::remove_file(&self.path)
         };
         removed.expect("a test's file is removed");
+        self.stamp_folders();
     }
 
+    /// Gives it the test clock's time, and the folders around it.
     fn stamp(&self) {
-        let file = File::options().write(true).open(&self.path).expect("a test's file opens");
-        file.set_modified(self.clock.get().to_system()).expect("a test's file takes a time");
+        self.stamp_at(&self.path);
+        self.stamp_folders();
+    }
+
+    /// Gives the folders around it the test clock's time, as a change in
+    /// them gives them the system's.
+    fn stamp_folders(&self) {
+        let root = &self.root.0;
+        for folder in self.path.ancestors().skip(1).take_while(|at| at.starts_with(root)) {
+            self.stamp_at(folder);
+        }
+    }
+
+    fn stamp_at(&self, path: &Path) {
+        let opened = File::open(path).expect("a test's file opens");
+        opened.set_modified(self.clock.get().to_system()).expect("a test's file takes a time");
     }
 }
 
@@ -191,6 +209,8 @@ mod tests {
         let mut second = folder.file("b.jpg", b"bb");
         assert!(empty.path().is_dir());
         let modified = |path: &Path| file_ref(path).metadata_blocking().unwrap().modified();
+        assert_eq!(modified(empty.path()), modified(first.path()), "folders take it too");
+        assert_eq!(modified(folder.path()), modified(&folder.path().join("b.jpg")));
         let (early, late) = (modified(first.path()).unwrap(), modified(second.path()).unwrap());
         assert_eq!(late.since(early), Duration::from_secs(90));
         first.write(b"again");

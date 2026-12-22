@@ -41,5 +41,22 @@ value = "value"
 [internal.written]
 args = [{ name = "note", type = "note-id" }, { name = "result", type = "native" }]
 
+[queries.notes]
+description = "Every note, in no particular order, without its text: its ID, its title, whether it is pinned, and when it last changed."
+returns = { type = "list", of = "note-summary" }
+
+[queries.text]
+flags = ["sensitive"]
+description = "The whole text of one note."
+args = [{ name = "note", type = "note-id" }]
+returns = "string"
+
+[prompts.summarize-note]
+description = "Asks for a short summary of one note and the tasks it holds."
+args = [{ name = "note", type = "note-id" }]
+
 [types.note-id]
 type = "u64"
+
+[types.note-summary]
+fields = [{ name = "id", type = "note-id" }, { name = "title", type = "string" }, { name = "pinned", type = "bool" }, { name = "changed", type = "date-time" }]

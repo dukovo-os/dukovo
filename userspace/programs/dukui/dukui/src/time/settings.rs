@@ -11,20 +11,20 @@
 //!
 //! The runtime calls [`begin_batch`] at the start of every batch. It notes
 //! the instant the batch began, which `system::now()` gives to every view of
-//! the frame, and says whether the local day or a setting changed since the
-//! last batch, in which case every view is built again.
+//! the frame, and says what changed since the last batch, in which case
+//! every view is built again.
 
 use std::cell::RefCell;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use super::{Date, DateTime, ParseError, Time, TimeZone, Weekday};
 
 /// The link that names the person's time zone, a file in the time zone
 /// folder.
-const LOCALTIME: &str = "/system/settings/localtime";
+pub(crate) const LOCALTIME: &str = "/system/settings/localtime";
 
 /// How a clock counts the hours of a day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -127,23 +127,33 @@ impl Default for TimeSettings {
         TimeSettings {
             hour_cycle: HourCycle::H23,
             first_day: Weekday::Monday,
-            zone: *SYSTEM_ZONE,
+            zone: *SYSTEM_ZONE.read().unwrap_or_else(PoisonError::into_inner),
             measurement: Measurement::Metric,
             temperature: Temperature::Celsius,
         }
     }
 }
 
+/// The person's zone, as [`linked_zone`] last found it.
+static SYSTEM_ZONE: LazyLock<RwLock<TimeZone>> = LazyLock::new(|| RwLock::new(linked_zone()));
+
+/// Reads the person's zone again, after its link changed. The next batch
+/// finds the difference.
+pub(crate) fn reread_zone() {
+    let zone = linked_zone();
+    *SYSTEM_ZONE.write().unwrap_or_else(PoisonError::into_inner) = zone;
+}
+
 /// The zone `LOCALTIME` links to, or UTC where the link names none this
 /// process can load.
-static SYSTEM_ZONE: LazyLock<TimeZone> = LazyLock::new(|| {
+fn linked_zone() -> TimeZone {
     let Ok(target) = std::fs::read_link(LOCALTIME) else { return TimeZone::UTC };
     let target = target.to_string_lossy();
     let name = ["/system/resources/zoneinfo/", "/usr/share/zoneinfo/"]
         .into_iter()
         .find_map(|folder| target.strip_prefix(folder));
     name.and_then(TimeZone::named).unwrap_or(TimeZone::UTC)
-});
+}
 
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
@@ -201,14 +211,40 @@ pub(crate) fn until_midnight(now: DateTime) -> Duration {
     next.since(now).max(Duration::from_millis(1))
 }
 
-/// Notes that a batch began at `now`, and says whether the local day or a
-/// setting differs from the batch before's.
-pub(crate) fn begin_batch(now: DateTime) -> bool {
+/// What differs between a batch and the one before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Began {
+    /// The local day, if it is another.
+    pub(crate) day: Option<Date>,
+    /// The time zone is another.
+    pub(crate) zone: bool,
+    /// Another of the person's choices is.
+    pub(crate) choices: bool,
+}
+
+impl Began {
+    /// Whether anything a view may have read differs.
+    pub(crate) fn changed(self) -> bool {
+        self != Began::default()
+    }
+}
+
+/// Notes that a batch began at `now`, and says what differs from the batch
+/// before.
+pub(crate) fn begin_batch(now: DateTime) -> Began {
     let settings = time_settings();
-    let current = (now.date_in(settings.zone()), settings);
+    let day = now.date_in(settings.zone());
     BATCH.with_borrow_mut(|batch| {
         batch.now = Some(now);
-        batch.seen.replace(current).is_some_and(|seen| seen != current)
+        let Some((last_day, last)) = batch.seen.replace((day, settings)) else {
+            return Began::default();
+        };
+        let zone = last.zone != settings.zone;
+        Began {
+            day: (last_day != day).then_some(day),
+            zone,
+            choices: TimeSettings { zone: settings.zone, ..last } != settings,
+        }
     })
 }
 

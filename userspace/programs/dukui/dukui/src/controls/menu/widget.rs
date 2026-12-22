@@ -15,6 +15,7 @@
 //! wrongly, check the item's `spec` against `make.rs` first.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,8 +32,8 @@ use super::spec::{Ask, Check, Link, Spec};
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
-use crate::controls::look::{Shown, Touch, from_start, spoken_shortcut};
-use crate::element::{Element, ElementKind, Kind, Node};
+use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, spoken_shortcut};
+use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
 use crate::render::Painter;
 use crate::widget::{
@@ -45,6 +46,9 @@ use crate::window_tree::env::Direction;
 const PAD: f64 = 4.0;
 /// The room before a label for a check mark, a dot or an icon.
 const MARK: f64 = 24.0;
+
+/// How large an item's icon is drawn, in the room for its mark.
+const ICON: f64 = 16.0;
 /// The room at the end of an item for a submenu's arrow.
 const ARROW: f64 = 20.0;
 /// The room between a label and its shortcut.
@@ -91,6 +95,7 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         })
         .collect();
     let slots = Rc::new(slots);
+    let mut seen = HashMap::new();
     let items: Vec<Element<()>> = specs
         .iter()
         .zip(labels.iter().zip(keys))
@@ -110,11 +115,33 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
                 link: Rc::clone(link),
                 slots: Rc::clone(&slots),
             };
-            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            let (name, words) = identity(spec, label);
+            let occurrence = seen.entry((name, words.clone())).or_insert(0_usize);
+            *occurrence += 1;
+            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).key((
+                name,
+                words,
+                *occurrence,
+            ))
         })
         .collect();
     let kind = MenuKind { link: Rc::clone(link), top, slots };
     Element::new(Kind::Widget(Rc::new(kind)), items, false).node
+}
+
+/// What an item is known by while its menu is built again, so that the
+/// focus and an open submenu stay with it when entries appear or go above:
+/// its command and its words. A standard command's words follow what is
+/// done ("Undo Typing"), so its command alone names it.
+fn identity(spec: &Spec, label: &str) -> (&'static str, String) {
+    match spec {
+        Spec::Command { act, .. } => (act.command.id(), label.to_owned()),
+        Spec::Standard { standard, .. } => (standard.id(), String::new()),
+        Spec::Submenu { .. } | Spec::Lazy { .. } => ("submenu", label.to_owned()),
+        Spec::Separator => ("separator", String::new()),
+        Spec::Group { .. } => ("group", String::new()),
+        Spec::Details { .. } => ("details", String::new()),
+    }
 }
 
 /// What a menu knows of an item to find it by letters.
@@ -124,6 +151,9 @@ pub(crate) struct Slot {
     key: Option<char>,
     selectable: bool,
 }
+
+/// The name of a menu's kind, by which the host knows its surface.
+pub(crate) const MENU: &str = "menu";
 
 /// A menu: its items are its children.
 #[derive(Clone)]
@@ -135,7 +165,7 @@ pub(crate) struct MenuKind {
 
 impl ElementKind for MenuKind {
     fn name(&self) -> &'static str {
-        "menu"
+        MENU
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -251,32 +281,6 @@ impl AnyWidget for MenuWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::Menu);
-    }
-}
-
-/// Draws `command`'s icon at its own size in the middle of `place`,
-/// mirrored in a right-to-left window when it points; nothing when the
-/// command names none or the system's set lacks it.
-fn paint_icon(
-    cx: &PaintCx<'_>,
-    painter: &mut Painter<'_>,
-    command: &dyn AnyCommand,
-    place: Rect,
-    direction: Direction,
-) {
-    let Some(icon) = command.attributes().icon.and_then(|name| cx.walk.env.icons.get(name)) else {
-        return;
-    };
-    let side = f64::from(icon.size());
-    let center = place.center();
-    let at = Rect::new(
-        Point::new((center.x - side / 2.0).round(), (center.y - side / 2.0).round()),
-        Size::new(side, side),
-    );
-    if direction == Direction::RightToLeft && icon.mirrors() {
-        painter.icon_mirrored(icon, at);
-    } else {
-        painter.icon(icon, at);
     }
 }
 
@@ -515,10 +519,14 @@ impl AnyWidget for ItemWidget {
             // An item that is not a choice shows its command's icon in the
             // place a mark would have.
             Spec::Command { check: Check::None, act, .. } => {
-                paint_icon(cx, painter, &*act.command, slot, direction);
+                if let Some(icon) = act.command.attributes().icon {
+                    paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
+                }
             }
             Spec::Standard { standard, .. } => {
-                paint_icon(cx, painter, standard, slot, direction);
+                if let Some(icon) = standard.attributes().icon {
+                    paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
+                }
             }
             _ => {}
         }

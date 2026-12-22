@@ -30,7 +30,9 @@ pub struct Move<K, S = ()> {
 pub enum Place<K, S = ()> {
     /// Before the row of this key.
     Before(K),
-    /// Onto the row of this key, as onto a folder; drops send it (PR 4b).
+    /// Onto the row of this key, as onto a folder. Drops send it, and a
+    /// tree's moves and drops past the last row of a folder, which go to
+    /// the folder's end.
     On(K),
     /// At the end of this section, in a list with sections.
     EndOf(S),

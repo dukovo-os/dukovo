@@ -209,12 +209,16 @@ impl ListWidget {
         Some((self.source.item_of(snapshot, row, cell), row))
     }
 
-    /// The keys of the rows a drag from `point` takes: the selection when
-    /// the item at `point` is in it, else that item alone; none where no
-    /// row is. Asked once, when the drag starts.
-    pub(super) fn dragged_keys(&self, point: Point) -> Option<Rc<dyn Any>> {
+    /// The keys of the rows a drag of `part`, a row's or a cell's path as
+    /// [`ListWidget::dragged_part`] gives it, takes: the selection when
+    /// its item is in it, else that item alone. Asked once, when the drag
+    /// starts, by which time the row may have moved from where it was
+    /// pressed.
+    pub(super) fn dragged_keys(&self, part: &[usize]) -> Option<Rc<dyn Any>> {
         let snapshot = self.snapshot.as_ref()?;
-        let (item, _) = self.item_under(point)?;
+        let Entry::Item(row) = *self.shown.get(*part.first()?)? else { return None };
+        let cell = if self.source.columns() <= 1 { 0 } else { *part.get(2)? };
+        let item = self.source.item_of(snapshot, row, cell);
         let mut indices = self.source.selected_indices(snapshot);
         if indices.binary_search(&item).is_err() {
             indices = vec![item];
@@ -226,8 +230,15 @@ impl ListWidget {
     /// under the pointer: the row's, or in a grid the cell's within its
     /// row.
     pub(super) fn dragged_part(&self, point: Point) -> Option<Vec<usize>> {
+        let (item, _) = self.item_under(point)?;
+        self.part_of(item)
+    }
+
+    /// The path, from the widget, of the row of the item `item`, or in a
+    /// grid of its cell, while it is among the rows described.
+    fn part_of(&self, item: usize) -> Option<Vec<usize>> {
         let snapshot = self.snapshot.as_ref()?;
-        let (item, row) = self.item_under(point)?;
+        let row = self.source.row_of(snapshot, item)?;
         let child = self.child_of(Entry::Item(row))?;
         if self.source.columns() <= 1 {
             return Some(vec![child]);
@@ -244,14 +255,16 @@ impl ListWidget {
         let on_rows = self.source.drops_on_rows();
         let (spot, highlight) = self.drop_spot(point, on_rows)?;
         let place = self.source.place_of(snapshot, spot)?;
-        let spring = matches!(spot, Spot::On(item) if self.opens(item));
-        let between = match spot {
-            Spot::On(_) if self.source.columns() <= 1 => self
-                .drop_spot(point, false)
-                .and_then(|(spot, line)| Some((self.source.place_of(snapshot, spot)?, line))),
-            _ => None,
+        let Spot::On(item) = spot else {
+            return Some(DropPlace { place, highlight, spring: false, onto: None, between: None });
         };
-        Some(DropPlace { place, highlight, spring, between })
+        let between = (self.source.columns() <= 1)
+            .then(|| self.drop_spot(point, false))
+            .flatten()
+            .filter(|(between, _)| *between != spot)
+            .and_then(|(spot, line)| Some((self.source.place_of(snapshot, spot)?, line)));
+        let (spring, onto) = (self.opens(item), self.part_of(item));
+        Some(DropPlace { place, highlight, spring, onto, between })
     }
 
     /// Whether a rest on the item `item` opens it: a tree's collapsed
@@ -346,8 +359,15 @@ impl ListWidget {
     }
 
     /// The spot just after the item `row`: before the next one in its
-    /// section, or the end of the section or of the list.
+    /// section, or the end of the section or of the list. In a tree, past
+    /// the last row of a folder it is on the folder, since before the next
+    /// row would be beside that one, outside the folder.
     fn after(&self, row: usize) -> Spot {
+        if let (Some(snapshot), Some(tree)) = (&self.snapshot, self.source.tree())
+            && let Some(folder) = tree.folder_ended_by(snapshot, row)
+        {
+            return Spot::On(folder);
+        }
         match self.entries.section_of(row) {
             Some(section) if row + 1 >= self.entries.section_items(section).end => {
                 Spot::EndOf(section)

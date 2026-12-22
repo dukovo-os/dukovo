@@ -45,6 +45,7 @@ pub struct GridList<T: Component, I, K = I, S = ()> {
 /// A grid list of the items `items` gives, each shown as `cell` describes
 /// it: both are methods of the component whose view shows the grid, as a
 /// list's are.
+#[track_caller]
 pub fn grid_list<T, I, M, R, E>(items: M, cell: R) -> GridList<T, I>
 where
     T: Component,

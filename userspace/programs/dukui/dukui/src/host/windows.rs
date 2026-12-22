@@ -16,6 +16,7 @@
 
 use std::io;
 use std::mem;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,17 +25,30 @@ use dukui_platform::{
     PlatformError, Presenter, WindowId, WindowOptions,
 };
 
+use super::clock::ClockWatch;
 use super::drag::AppDrag;
+use super::inspecting::Machine;
+use super::memory::Unseen;
+use super::network::{self, NetworkWatch};
 use super::notices::Notices;
+use super::power::ChargeWatch;
 use super::saving::{Returning, Saving};
 use super::session::Session;
 use super::{AppHost, Common, WindowHost, lock};
 use crate::context;
 use crate::ids::InstanceId;
+use crate::inspector::Switches;
+use crate::inspector::record::SystemValue;
 use crate::keep;
 use crate::log;
 use crate::render::{RenderThread, Report};
 use crate::runtime::Runtime;
+#[cfg(feature = "testing")]
+use crate::runtime::frames::FramePace;
+use crate::system_event::SystemEvent;
+#[cfg(feature = "testing")]
+use crate::time::FrameTime;
+use crate::time::settings::LOCALTIME;
 use crate::window::{WindowCall, WindowId as PublicId, WindowKind, WindowSpec, claim_of};
 use crate::window_tree::env::Shared;
 use crate::window_tree::window_mods::window_mods;
@@ -60,6 +74,9 @@ pub(crate) enum AppAsk {
     Restore,
     /// Restarts the app for the update installed (section 18.2).
     Restart,
+    /// Opens the inspector on the window `from`, to pick an element there
+    /// if `pick` (section 24.1).
+    Inspect { from: PublicId, pick: bool },
 }
 
 /// How a window comes to open.
@@ -123,6 +140,9 @@ impl<P: Platform> AppHost<P> {
             open_windows: 0,
             new_window: false,
             preferences: false,
+            inspector: None,
+            switches: Switches::default(),
+            machine: Machine::default(),
             #[cfg(feature = "testing")]
             drag_told: None,
             #[cfg(feature = "testing")]
@@ -135,9 +155,14 @@ impl<P: Platform> AppHost<P> {
             own: None,
             saving: Saving::default(),
             away: None,
+            clock: ClockWatch::default(),
+            charge: ChargeWatch::default(),
+            network: NetworkWatch::default(),
+            unseen: Unseen::default(),
             session: Session::default(),
             leaving: None,
             serving: None,
+            inspecting: None,
             peeked: 0,
             #[cfg(feature = "testing")]
             selected: None,
@@ -209,6 +234,9 @@ impl<P: Platform> AppHost<P> {
         self.app.run_batch();
         window.enter();
         window.after_batch(&mut self.app);
+        if self.app.switches != Switches::default() {
+            window.retheme(&mut self.app);
+        }
         self.windows.push(window);
         self.app.open_windows = self.open_count();
         Ok(())
@@ -218,7 +246,31 @@ impl<P: Platform> AppHost<P> {
     /// window is open are built again.
     fn windows_changed(&mut self) {
         if context::take_windows_read() {
-            self.app.runtime.rebuild_every_view();
+            self.app.runtime.rebuild_every_view(SystemValue::Windows);
+        }
+    }
+
+    /// Whether a component of a window that can be seen draws an animation
+    /// of its own now.
+    #[cfg(feature = "testing")]
+    pub(crate) fn wants_frames(&self) -> bool {
+        let wants =
+            |window: &WindowHost| self.app.runtime.frame_pace(window.root) != FramePace::None;
+        self.windows.iter().any(|window| window.open && wants(window))
+    }
+
+    /// Has those components draw the frame shown at the `frame`th refresh
+    /// of a test's animation clock, 60 of them a second and `refresh`
+    /// nanoseconds each, unless they show fewer frames than that.
+    #[cfg(feature = "testing")]
+    pub(crate) fn queue_frames(&mut self, frame: u64, refresh: u64) {
+        let slower = crate::system::power().frame_rate().map_or(1, |most| u64::from(60 / most));
+        let runtime = &mut self.app.runtime;
+        for window in self.windows.iter().filter(|window| window.open && !window.state.suspended) {
+            let by_itself = runtime.frame_pace(window.root) == FramePace::ByItself;
+            if !by_itself || frame.is_multiple_of(slower) {
+                runtime.queue_frame(window.root, FrameTime::at(frame * refresh));
+            }
         }
     }
 
@@ -230,6 +282,21 @@ impl<P: Platform> AppHost<P> {
         !self.app.asks.is_empty()
             || self.app.runtime.windows_wait()
             || !self.windows.iter().all(settled)
+    }
+
+    /// Follows the machine's clock, the person's time zone, the battery's
+    /// charge and the network from now on, as a test's host does not.
+    pub(crate) fn follow_machine(&mut self) {
+        self.clock = ClockWatch::new(Path::new(LOCALTIME));
+        self.charge = ChargeWatch::new(supplies::POWER_SUPPLY, supplies::CHANGES);
+        self.tell_charge();
+        self.network = NetworkWatch::new(Path::new(network::STATE));
+        self.network_is(self.network.network());
+    }
+
+    /// Has the app hear the battery's charge as its watch tells it.
+    fn tell_charge(&mut self) {
+        self.power_is(self.app.machine.power.charged(self.charge.step()));
     }
 
     /// Runs the app until its last window closes, then lets its last
@@ -271,11 +338,13 @@ impl<P: Platform> AppHost<P> {
         let stored = self.app.runtime.store().wake_in(now);
         let expires = self.app.runtime.clipboard_expires_in();
         let notified = self.app.runtime.notification_due_in();
+        let timer = self.app.runtime.timer_in();
         let own = self.saving_due().into_iter().chain(self.connection_due());
-        let own = own.chain(self.leaving_due());
+        let own = own.chain(self.charge.due()).chain(self.trim_due());
+        let own = own.chain(self.leaving_due()).chain(self.inspector_due());
         let own = own.map(|due| Duration::from_nanos(due.saturating_sub(now)));
-        for sooner in animation.into_iter().chain(expires).chain(notified).chain(stored).chain(own)
-        {
+        let others = [animation, expires, notified, stored, timer].into_iter().flatten();
+        for sooner in others.chain(own) {
             left = left.min(sooner);
         }
         if self.peek_waits() {
@@ -307,6 +376,9 @@ impl<P: Platform> AppHost<P> {
             self.carry_out_asks();
         }
         self.answer_launches();
+        if self.charge.turn(woke) {
+            self.tell_charge();
+        }
         self.read_reports()?;
         for window in &mut self.windows {
             window.enter();
@@ -314,6 +386,7 @@ impl<P: Platform> AppHost<P> {
         }
         self.deliver_pictures();
         self.peek_hidden(woke);
+        self.turn_memory(woke);
         self.run_batch();
         self.settle_windows();
         let now = (self.app.clock)();
@@ -325,6 +398,7 @@ impl<P: Platform> AppHost<P> {
             window.enter();
             window.end_turn(&mut self.app, now);
         }
+        self.turn_inspector(now);
         self.turn_closing();
         self.turn_leaving(now);
         Ok(())
@@ -378,8 +452,9 @@ impl<P: Platform> AppHost<P> {
             Event::Key(key) if self.app.drag.is_some() => self.key_in_drag(key),
             Event::Focus { window, focused } => {
                 if let Some(index) = self.index_showing(window) {
-                    if focused {
-                        self.app.runtime.window_used(self.windows[index].root);
+                    let root = self.windows[index].root;
+                    if focused && self.app.inspector != Some(root) {
+                        self.app.runtime.window_used(root);
                     }
                     context::window_active(self.windows[index].public, focused);
                     self.handle_at(index, event);
@@ -388,7 +463,16 @@ impl<P: Platform> AppHost<P> {
             Event::Shortcut(told) => self.global_shortcut(told),
             Event::SigningOut { serial, forced } => self.signing_out(serial, forced),
             Event::SignOutCanceled { serial } => self.sign_out_canceled(serial),
-            Event::Updated { version } => self.app.notices.updated(version),
+            Event::Updated { version } => {
+                if self.app.notices.updated(version.clone()) {
+                    self.app.runtime.tell_of_system(SystemEvent::Updated(version));
+                }
+            }
+            Event::Power { on_battery, saving } => {
+                self.power_is(self.app.machine.power.powered(on_battery, saving));
+            }
+            Event::Sleep => self.app.runtime.tell_of_system(SystemEvent::Sleep),
+            Event::Wake => self.app.runtime.tell_of_system(SystemEvent::Wake),
             event => {
                 let Some(window) = window_of(&event) else { return };
                 if let Some(index) = self.index_showing(window) {
@@ -411,10 +495,11 @@ impl<P: Platform> AppHost<P> {
         self.windows.iter().position(|window| window.open && window.shows_window(id))
     }
 
-    /// The open window the person used last, else the first open.
+    /// The open window the person used last, else the first open: one of
+    /// the app's own, not the inspector's.
     pub(super) fn used_last(&self) -> Option<usize> {
         let used = self.app.runtime.used_last();
-        let open = |window: &WindowHost| window.open;
+        let open = |window: &WindowHost| window.open && self.app.inspector != Some(window.root);
         used.and_then(|root| self.windows.iter().position(|w| w.open && w.root == root))
             .or_else(|| self.windows.iter().position(open))
     }
@@ -440,6 +525,7 @@ impl<P: Platform> AppHost<P> {
                 }
                 AppAsk::Restore => self.restore_held(),
                 AppAsk::Restart => self.restart(),
+                AppAsk::Inspect { from, pick } => self.inspect(from, pick),
             }
         }
     }
@@ -600,6 +686,10 @@ impl<P: Platform> AppHost<P> {
                 Report::Gone => {
                     self.connection_ended(&PlatformError::Gone);
                     return Ok(());
+                }
+                Report::Weighed(weights) => {
+                    self.weighed(weights.clone());
+                    continue;
                 }
                 Report::Failed(None, why) => {
                     return Err(PlatformError::Io(io::Error::other(format!(
@@ -896,7 +986,10 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::DragEnded { .. }
         | Event::SigningOut { .. }
         | Event::SignOutCanceled { .. }
-        | Event::Updated { .. } => None,
+        | Event::Updated { .. }
+        | Event::Power { .. }
+        | Event::Sleep
+        | Event::Wake => None,
     }
 }
 

@@ -18,6 +18,8 @@
 //! would have made: where the host plans a frame for later, `TestApp`
 //! moves the frames' clock to it rather than wait, so a test takes no
 //! longer than its work, and each frame's building is timed as it ran.
+//! Input carries its time, so [`TestApp::advance`], which moves it too,
+//! sets two clicks or two typed letters apart.
 //! [`TestApp::frames`] makes one that waits as a window on a screen does.
 //! The animation clock is the third: element motions are drawn at its
 //! whole 60 Hz refreshes, flat on the UI thread. Input leaves it where it
@@ -32,8 +34,9 @@ mod tests;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
@@ -44,6 +47,7 @@ use dukui_render::scene::Scene;
 use crate::app::Folders;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::host::AppHost;
+use crate::i18n::Catalog;
 use crate::launch::Request;
 use crate::render::Record;
 use crate::rng::Rng;
@@ -52,8 +56,15 @@ use crate::system::Feature;
 use crate::time::{HourCycle, TimeZone, settings};
 use crate::window_tree::env::Shared;
 use crate::{App, Commands, Component, DateTime};
+#[cfg(any(test, feature = "unstable-dynamic"))]
+use crate::{
+    CommandState, Origin,
+    command::AnyCommand,
+    dynamic::{self, SendError},
+    ids::Address,
+};
 
-use super::{Direction, Layout, SEED, TestFolder, fixed_clock};
+use super::{Direction, KeyboardLayout, SEED, TestFolder, fixed_clock};
 
 /// The ID of the app [`TestApp::showing`] makes around a component.
 const SHOWING_ID: &str = "org.dukovo.test";
@@ -67,6 +78,20 @@ const SETTLE_MOST: Duration = Duration::from_secs(10);
 /// The most batches `settle` runs: an app whose commands keep queueing
 /// more never settles.
 const BATCHES_MOST: usize = 10_000;
+
+/// The most times `advance` stops at the app's timers, more than a day of
+/// a clock that shows seconds.
+const STOPS_MOST: usize = 100_000;
+/// The messages of the crate under test, from its `i18n` folder, as the
+/// app's bundle carries them. Cargo names the crate's folder to the test
+/// it runs; a test started by hand has English alone.
+fn messages() -> Catalog {
+    static MESSAGES: LazyLock<Catalog> = LazyLock::new(|| {
+        std::env::var_os("CARGO_MANIFEST_DIR")
+            .map_or_else(Catalog::new, |folder| Catalog::read(Path::new(&folder)))
+    });
+    MESSAGES.clone()
+}
 
 /// The most turns a frame takes to be built: one to plan it, one to build
 /// it once its time comes, and room for the configures and looks that
@@ -121,6 +146,8 @@ pub struct TestApp {
     pub(super) waiting: Option<App>,
     /// What the app is to start with, for a test that opens files with it.
     pub(super) asked: Option<Request>,
+    /// The keys of the streams the test drives, until the app starts.
+    pub(super) streams: Vec<crate::key::ElementKey>,
     pub(super) engine: Option<Engine>,
     /// The test's clock, which `cx.now()` reads.
     pub(super) clock: Rc<Cell<DateTime>>,
@@ -138,7 +165,7 @@ pub struct TestApp {
     /// refreshes, as on a display.
     pub(super) real_frames: bool,
     /// The layout of the keyboard the test types on.
-    pub(super) layout: Layout,
+    pub(super) layout: KeyboardLayout,
     /// The app's data folder.
     pub(super) data: TestFolder,
 }
@@ -180,6 +207,7 @@ impl TestApp {
         TestApp {
             waiting: Some(app),
             asked: None,
+            streams: Vec::new(),
             engine: None,
             data: TestFolder::new(Rc::clone(&clock)),
             clock,
@@ -189,7 +217,7 @@ impl TestApp {
             workers: None,
             settle_most: SETTLE_MOST,
             real_frames: false,
-            layout: Layout::default(),
+            layout: KeyboardLayout::default(),
         }
     }
 
@@ -249,6 +277,7 @@ impl TestApp {
     pub(super) fn settle_work(&mut self) {
         self.start();
         let deadline = Instant::now() + self.settle_most;
+        self.engine_mut().host.runtime_mut().look_at_watched();
         for _ in 0..BATCHES_MOST {
             self.show();
             let engine = self.engine_mut();
@@ -337,16 +366,23 @@ impl TestApp {
             .collect()
     }
 
-    /// Sets the test's clock to `when`, which `cx.now()` then gives.
+    /// Sets the clock to `when`, which `cx.now()` then gives, as a person
+    /// sets a machine's: no time passes, `system::events` tells of it, and
+    /// each `every` fires once and counts on from `when`.
     pub fn set_now(&mut self, when: DateTime) {
         self.clock.set(when);
+        if let Some(engine) = &mut self.engine {
+            engine.host.runtime_mut().clock_was_set();
+        }
         self.settle_if_started();
     }
 
     /// Sets the person's languages (BCP 47 tags, the first preferred), and
     /// the locale numbers and dates are written in, which is the first
     /// language's unless `formats` names another; every view is built again
-    /// as it is on any change of language.
+    /// as it is on any change of language. The app reads in the first of
+    /// them it is translated into, by the files of the crate's own `i18n`
+    /// folder, else in English.
     pub fn set_languages(&mut self, languages: &[&str], formats: &str) {
         self.look.languages = languages.iter().map(|tag| (*tag).to_owned()).collect();
         formats.clone_into(&mut self.look.formats);
@@ -355,7 +391,7 @@ impl TestApp {
 
     /// Sets the person's time zone, which `date()`, `time()`, `Date::at`
     /// and `system::today()` read, and has every view built again.
-    pub fn set_zone(&mut self, zone: TimeZone) {
+    pub fn set_time_zone(&mut self, zone: TimeZone) {
         settings::set_zone_for_test(zone);
         self.settle_if_started();
     }
@@ -367,22 +403,64 @@ impl TestApp {
         self.settle_if_started();
     }
 
-    /// Moves the test's clock on by `by`, and the animation clock with
-    /// it, so a test can take a golden image part-way through a motion.
-    /// Motions are drawn at whole 60 Hz refreshes of the animation clock.
+    /// Moves the test's clock on by `by`, and with it the time the next
+    /// input comes at and every wait of the app's, such as the one for a
+    /// save, so a test sets two clicks apart, and the animation clock, so
+    /// a test can take a golden image part-way through a motion. Motions
+    /// are drawn at whole 60 Hz refreshes of the animation clock.
+    ///
+    /// The clock stops on the way at each moment a timer of the app is due,
+    /// at each of the person's midnights, and at each refresh while the app
+    /// draws an animation by `frames`, and the app settles there, so what
+    /// they send comes as often as it would on a machine. To jump over a long time, use [`TestApp::set_now`].
     ///
     /// # Panics
     ///
-    /// When the clock would pass the last instant it can hold.
+    /// When the clock would pass the last instant it can hold, or stops
+    /// more than 100,000 times.
     pub fn advance(&mut self, by: Duration) {
+        let end = self.clock.get().checked_add(by);
+        let end = end.expect("the test's clock moves on within the instants it holds");
+        for _ in 0..STOPS_MOST {
+            let stop = self.next_stop().map_or(end, |stop| stop.min(end));
+            self.move_on(stop.since(self.clock.get()));
+            if stop == end {
+                return;
+            }
+        }
+        panic!(
+            "the app's timers stopped the clock {STOPS_MOST} times on its way {by:?} on; \
+             TestApp::set_now jumps there"
+        );
+    }
+
+    /// The next moment something of the app comes by itself: a timer, the
+    /// person's midnight, or a frame of an animation the app draws.
+    fn next_stop(&mut self) -> Option<DateTime> {
+        let engine = self.engine.as_mut()?;
+        let wakes = engine.host.runtime_mut().wakes_at();
+        if !engine.host.wants_frames() {
+            return Some(wakes);
+        }
+        let refresh = Duration::from_nanos(REFRESH - engine.animation % REFRESH);
+        Some(self.clock.get().checked_add(refresh).map_or(wakes, |frame| frame.min(wakes)))
+    }
+
+    /// Moves every clock on by `by`, with no stop on the way, and settles.
+    fn move_on(&mut self, by: Duration) {
         let later = self.clock.get().checked_add(by);
-        self.clock.set(later.expect("the test's clock moves on within the instants it holds"));
+        self.clock.set(later.expect("it is no later than the end of the way"));
         if let Some(engine) = &mut self.engine {
             let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+            let last = engine.animation / REFRESH;
             engine.animation = engine.animation.saturating_add(nanos);
-            engine.host.shown_mut().set_motion_clock(engine.animation - engine.animation % REFRESH);
+            engine.pass(nanos);
+            let frame = engine.animation / REFRESH;
+            engine.host.shown_mut().set_motion_clock(frame * REFRESH);
+            if frame != last {
+                engine.host.queue_frames(frame, REFRESH);
+            }
         }
-        self.advance_stored(by);
         self.settle_if_started();
     }
 
@@ -573,8 +651,9 @@ impl TestApp {
     /// # Panics
     ///
     /// When neither the window's component nor a model of the app takes
-    /// commands of the group, and when `command_state` refuses the
-    /// command, naming the reason, as no sender's command is run then.
+    /// commands of the group, when the value the command carries is outside
+    /// its `range`, and when `command_state` refuses the command, naming
+    /// the reason: no sender's command is run then.
     pub fn run<C: Commands>(&mut self, command: C) {
         self.start();
         let engine = self.engine_mut();
@@ -588,6 +667,7 @@ impl TestApp {
                 std::any::type_name::<C>()
             );
         };
+        assert!(command.in_range(), "{}", super::out_of_range(command.id()));
         let attributes = command.attributes();
         if !attributes.internal {
             let state =
@@ -604,6 +684,66 @@ impl TestApp {
         }
         engine.host.runtime_mut().send(to, Box::new(command), crate::Origin::Person);
         self.show();
+    }
+
+    /// What the app answers now for `command`, given by its ID, as
+    /// `command_state` does for one of its own: asked of the window's
+    /// component when its group has the command, or else of the app's
+    /// model whose group does. Whether a client may send it at all only
+    /// [`send_dynamic`](TestApp::send_dynamic) tells.
+    ///
+    /// # Errors
+    ///
+    /// When neither has the command, or its arguments are not the command's.
+    #[cfg(any(test, feature = "unstable-dynamic"))]
+    pub fn dynamic_state(&mut self, command: &dynamic::Command) -> Result<CommandState, SendError> {
+        self.read_dynamic(command).map(|(_, _, state)| state)
+    }
+
+    /// Runs `command`, given by its ID, as `origin` sends it: a script or a
+    /// client, or the person through a program that knows only the commands
+    /// folder.
+    ///
+    /// # Errors
+    ///
+    /// When no part of the app has the command, its arguments are not the
+    /// command's, or the app refuses it: `command_state` does, or a client
+    /// does not reach it.
+    #[cfg(any(test, feature = "unstable-dynamic"))]
+    pub fn send_dynamic(
+        &mut self,
+        command: &dynamic::Command,
+        origin: Origin,
+    ) -> Result<(), SendError> {
+        let (to, command, _) = self.read_dynamic(command)?;
+        let chain = self.engine_mut().host.runtime_mut().send(to, command, origin);
+        self.show();
+        let refused = chain.seen().refused.take();
+        refused.map_or(Ok(()), |reason| {
+            let env = self.engine_mut().host.shown().tree().env();
+            Err(SendError::Refused(env.text(&reason)))
+        })
+    }
+
+    /// `command` as one of the app's own, with where it goes and what is
+    /// answered for it now.
+    #[cfg(any(test, feature = "unstable-dynamic"))]
+    fn read_dynamic(
+        &mut self,
+        command: &dynamic::Command,
+    ) -> Result<(Address, Box<dyn AnyCommand>, CommandState), SendError> {
+        self.start();
+        let engine = self.engine_mut();
+        let root = engine.host.shown().root();
+        let runtime = engine.host.runtime_mut();
+        let (to, read) = runtime.read_command(root, command).ok_or(SendError::NoSuchCommand)?;
+        let command = read.map_err(SendError::Arguments)?;
+        let state = if command.in_range() {
+            runtime.state_at(to, &*command).unwrap_or_else(CommandState::available)
+        } else {
+            CommandState::unavailable(crate::runtime::out_of_range())
+        };
+        Ok((to, command, state))
     }
 
     /// Whether the app runs: it stops when its last window closes.
@@ -631,11 +771,15 @@ impl TestApp {
             ..WindowOptions::default()
         };
         runtime.use_test_permissions();
+        runtime.look_by_hand();
+        for key in self.streams.drain(..) {
+            runtime.stand_in(key);
+        }
         AHEAD.set(0);
         let mut host = AppHost::start(
             Headless::default(),
             runtime,
-            Shared::for_tests(),
+            Shared::for_tests_of(messages()),
             options,
             frames_clock,
         )
@@ -729,7 +873,7 @@ impl TestApp {
             if real_frames {
                 engine.wait_on_screen(Some(due));
             } else {
-                engine.ahead += due - now;
+                engine.pass(due - now);
             }
         }
         panic!("the window still wanted a frame after {TURNS_MOST} turns: its look never settles");
@@ -828,6 +972,12 @@ impl Engine {
         sysapi::time::monotonic_ns().saturating_add(self.ahead)
     }
 
+    /// Moves the frames' clock on by `nanos`.
+    pub(super) fn pass(&mut self, nanos: u64) {
+        self.ahead = self.ahead.saturating_add(nanos);
+        AHEAD.set(self.ahead);
+    }
+
     /// Counts a frame the host built since the last look, and records
     /// what was built and drawn while `frame_times` runs.
     fn heard_frames(&mut self) {
@@ -894,6 +1044,26 @@ impl TestWindow<'_> {
     pub fn title(&self) -> String {
         let engine = self.app.engine();
         engine.host.platform().title(engine.window()).unwrap_or_default().to_owned()
+    }
+
+    /// Puts it out of sight, as minimizing it or another workspace does:
+    /// it draws nothing, and the timers of its components wait.
+    pub fn hide(&mut self) {
+        self.set_hidden(true);
+    }
+
+    /// Puts it in sight again.
+    pub fn show(&mut self) {
+        self.set_hidden(false);
+    }
+
+    fn set_hidden(&mut self, suspended: bool) {
+        let engine = self.app.engine_mut();
+        let window = engine.window();
+        let state = WindowState { suspended, active: !suspended, ..WindowState::default() };
+        let configure = Event::Configure { window, size: None, state, scale: 1.0, serial: None };
+        engine.host.platform_mut().push(configure);
+        self.app.settle_work();
     }
 
     /// Its size in points, as the window server made it: width, height.

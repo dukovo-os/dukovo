@@ -157,6 +157,7 @@ impl AnyWidget for Arranged {
 
 /// A node of `arrangement` holding `children`, for the layout macros.
 #[doc(hidden)]
+#[track_caller]
 pub fn arrange<C>(
     arrangement: Arrangement,
     children: impl IntoIterator<Item = Element<C>>,
@@ -166,6 +167,7 @@ pub fn arrange<C>(
 
 /// The room left over in a row or a column: `row![title, spacer(),
 /// button]` puts the button at the end.
+#[track_caller]
 pub fn spacer<C>() -> Element<C> {
     Element::new(Kind::Widget(Rc::new(SpacerKind)), Vec::new(), false)
         .width(Length::Fill)
@@ -193,6 +195,7 @@ impl ElementKind for SpacerKind {
 /// starts a new line when the next one does not fit, as `wrap!` does for
 /// children written out. Each child of an iterator needs a key, so the
 /// state its widget keeps follows it when the items move.
+#[track_caller]
 pub fn wrap<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Element<C> {
     let children = children.into_iter().map(IntoElement::into_element).collect();
     Element::new(Kind::Widget(Rc::new(Arrangement::Wrap)), children, true)

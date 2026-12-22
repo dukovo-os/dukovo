@@ -20,6 +20,15 @@ radix-abi = { path = "../../../kernel/abi" }
 # The registers and DMA memory of a card a driver program holds, as the
 # kernel's drivers reach theirs (ADR 0198).
 radix-hw = { path = "../../../kernel/lib/hw" }
+# For `watch::AsyncWatch`, which a program with tokio's runtime turns on.
+tokio = { version = "1.54.1", default-features = false, features = ["net"], optional = true }
+
+[features]
+# `watch::AsyncWatch`, a file watch a task of tokio's runtime waits on.
+tokio = ["dep:tokio"]
+
+[dev-dependencies]
+tokio = { version = "1.54.1", default-features = false, features = ["net", "rt", "time"] }
 
 [lints]
 workspace = true

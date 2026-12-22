@@ -39,7 +39,7 @@ use super::super::look::{Shown, control_height, from_start, same_act, spoken_sho
 use super::frame::{
     AREA_LINES, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, ink, paint_box, text_box,
 };
-use super::input::{Input, Outcome, Rules, on_one_line};
+use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules, on_one_line};
 use super::number::Numbers;
 use super::suggestions::{
     Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source,
@@ -48,7 +48,7 @@ use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, Route, SetsValue, Uses, label_message};
 use crate::component::Component;
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node, RunMark};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node, RunMark};
 use crate::i18n::Translations;
 use crate::keep::Kept;
 use crate::secret::Secret;
@@ -277,6 +277,8 @@ pub struct Field<C, G, V> {
     focus: Option<(Act, Act)>,
     error: Option<Text>,
     suggestions: Option<Rc<dyn SuggestionSource>>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -287,6 +289,7 @@ pub struct Field<C, G, V> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn text_field<C, G>(value: &str, make: impl Fn(String) -> G) -> Field<C, G, String>
 where
     G: Commands + SetsValue<String>,
@@ -300,6 +303,7 @@ where
 /// # Panics
 ///
 /// As [`text_field`].
+#[track_caller]
 pub fn search_field<C, G>(value: &str, make: impl Fn(String) -> G) -> Field<C, G, String>
 where
     G: Commands + SetsValue<String>,
@@ -315,6 +319,7 @@ where
 /// # Panics
 ///
 /// As [`text_field`].
+#[track_caller]
 pub fn password_field<C, G>(value: &Secret, make: impl Fn(Secret) -> G) -> Field<C, G, Secret>
 where
     G: Commands + SetsValue<Secret>,
@@ -328,6 +333,7 @@ where
 /// # Panics
 ///
 /// As [`text_field`].
+#[track_caller]
 pub fn text_area<C, G>(value: &str, make: impl Fn(String) -> G) -> Field<C, G, String>
 where
     G: Commands + SetsValue<String>,
@@ -362,6 +368,7 @@ where
     combo
 }
 
+#[track_caller]
 fn field<C, G, V>(value: V, look: Look, content: Content, make: impl Fn(V) -> G) -> Field<C, G, V>
 where
     G: Commands + SetsValue<V>,
@@ -389,6 +396,7 @@ where
         focus: None,
         error: None,
         suggestions: None,
+        made: MadeAt::here(),
         _commands: PhantomData,
     }
 }
@@ -547,6 +555,7 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
 
 impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<C, G, V> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let command = self.command.clone();
         let send = move |value: V| Act::new(Rc::new(command.clone().with_value(value)), route);
@@ -568,7 +577,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             numbers: None,
             suggestions: self.suggestions,
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 
@@ -793,6 +802,7 @@ impl<V: Value> LineWidget<V> {
             read_only: false,
             secret: V::SECRET,
             max_length: self.kind.max_length,
+            paste_most: Some(PASTE_MOST),
         }
     }
 
@@ -922,14 +932,18 @@ impl<V: Value> LineWidget<V> {
             }
             None => self.input.editing.reset(&old, &self.text),
         }
-        self.input.replaced(&self.text);
+        self.input.reshaped(&self.text);
     }
 
-    /// The note a caps lock or an error adds under the field.
+    /// The notes an error, a paste cut short and the caps lock add under
+    /// the field.
     fn note_texts(&self, env: &Env) -> Vec<(String, NoteKind)> {
         let mut notes = Vec::new();
         if let Some(error) = self.kind.error.as_ref().or(self.refusal.as_ref()) {
             notes.push((env.text(error), NoteKind::Error));
+        }
+        if self.input.cut {
+            notes.push((env.text(&Text::message(PASTE_CUT)), NoteKind::Warning));
         }
         if V::SECRET && self.focused && self.caps_lock {
             notes.push((env.text(&Text::message("dukui-field-caps-lock")), NoteKind::Warning));
@@ -1014,17 +1028,44 @@ fn given(event: &Event) -> &str {
 }
 
 /// `event` with the breaks in the text it gives made spaces, as a field of
-/// one line takes it.
-fn on_one_line_event(event: &Event) -> Cow<'_, Event> {
-    match event {
-        Event::Text(text) => Cow::Owned(Event::Text(on_one_line(text).into_owned())),
-        Event::Commit(text) => Cow::Owned(Event::Commit(on_one_line(text).into_owned())),
-        Event::Pasted(text) => Cow::Owned(Event::Pasted(on_one_line(text).into_owned())),
-        _ => Cow::Borrowed(event),
+/// one line takes it: the event itself where its text has none, so that a
+/// password typed or pasted is not copied.
+pub(super) fn on_one_line_event(event: &Event) -> Cow<'_, Event> {
+    let (text, give): (&str, fn(String) -> Event) = match event {
+        Event::Text(text) => (text, Event::Text),
+        Event::Commit(text) => (text, Event::Commit),
+        Event::Pasted(text) => (text, Event::Pasted),
+        _ => return Cow::Borrowed(event),
+    };
+    match on_one_line(text) {
+        Cow::Borrowed(_) => Cow::Borrowed(event),
+        Cow::Owned(one) => Cow::Owned(give(one)),
+    }
+}
+
+/// An event as a field takes it, whose copy of a secret's text, where one
+/// was made, is wiped when it goes.
+struct Taken<'a> {
+    event: Cow<'a, Event>,
+    secret: bool,
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        if self.secret
+            && let Cow::Owned(Event::Text(text) | Event::Commit(text) | Event::Pasted(text)) =
+                &mut self.event
+        {
+            drop(Secret::new(std::mem::take(text)));
+        }
     }
 }
 
 impl<V: Value> AnyWidget for LineWidget<V> {
+    fn inspect(&self) -> Vec<(&'static str, String)> {
+        self.input.place().inspect()
+    }
+
     fn kept(&self) -> Option<Kept> {
         if self.secret() {
             return None;
@@ -1093,18 +1134,18 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let direction = cx.inherited.direction;
         let area = self.kind.look == Look::Area;
         let mut size = Size::new(width, control_height(cx.inherited.tokens, cx.control_size()));
+        let notes = self.note_texts(cx.env());
+        self.notes = Notes::lay_out(cx, &notes, (width - 2.0 * PAD_X).max(0.0));
+        let spare = self.notes.height();
+        let most = room.max.height - spare;
         if area {
             // The text is laid out at the width it will have, which says
             // how tall it is.
             let tall = Size::new(width, f64::MAX / 4.0);
             let view = self.text_view(tall, direction, line);
-            let height = self.input.height_for(cx, &self.text, view);
+            let height = self.input.height_for(cx, &self.text, view, most);
             size.height = height.max(AREA_LINES * line) + 2.0 * PAD_Y;
         }
-        let notes = self.note_texts(cx.env());
-        self.notes = Notes::lay_out(cx, &notes, (width - 2.0 * PAD_X).max(0.0));
-        let spare = self.notes.height();
-        let most = room.max.height - spare;
         if area && most.is_finite() {
             size.height = size.height.min(most.max(line + 2.0 * PAD_Y));
         }
@@ -1210,8 +1251,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         }
         let rules = self.rules();
         let event = if rules.multiline { Cow::Borrowed(event) } else { on_one_line_event(event) };
-        let typed = given(&event);
-        let editable = V::editable(&event);
+        let taken = Taken { event, secret: V::SECRET };
+        let event = &*taken.event;
+        let typed = given(event);
+        let editable = V::editable(event);
         let before = matches!(self.kind.edits, Edits::Drafted)
             .then(|| (self.text.clone(), self.input.editing.selections().to_vec()));
         match self.input.event(cx, &editable, &self.text, rules) {
@@ -1220,7 +1263,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             Outcome::Changed(changes) => {
                 self.commit(cx, &changes, typed);
                 if let Some(before) = before {
-                    let typing = matches!(&*event, Event::Text(_) | Event::Commit(_));
+                    let typing = matches!(event, Event::Text(_) | Event::Commit(_));
                     self.draft_step(before, typing);
                 }
                 Handled::Yes
@@ -1252,7 +1295,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         if self.kind.look == Look::Area {
             node.set_multiline();
         }
-        node.set_name(label_message(&*self.kind.shown.command));
+        node.name_by_command(&*self.kind.shown.command);
         if let Some(keys) = &self.shortcut {
             node.set_shortcut(keys.clone());
         }

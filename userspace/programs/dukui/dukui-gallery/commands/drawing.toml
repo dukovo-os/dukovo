@@ -1,0 +1,12 @@
+format = 1
+prefix = "drawing"
+
+[commands.stars]
+description = "Rates with stars."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[commands.locked]
+description = "Shows an unavailable rating."
+args = [{ name = "value", type = "u8" }]
+value = "value"

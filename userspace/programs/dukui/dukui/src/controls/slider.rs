@@ -43,7 +43,7 @@ use super::look::{Shown, control_height, four_stops, from_start, spoken_shortcut
 use crate::Text;
 use crate::access::{self, Action, Role};
 use crate::command::{Commands, SetsValue, Uses, label_message};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::log;
 use crate::render::{Paint, Painter};
 use crate::widget::{
@@ -208,6 +208,8 @@ pub struct Slider<C, G, V> {
     command: G,
     range: Option<(V, V)>,
     step: Option<V>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -220,6 +222,7 @@ pub struct Slider<C, G, V> {
 /// command's value field, naming the command; and, once it becomes an
 /// element, when it has no range (neither `.range(..)` nor the command's),
 /// a range that ends before it starts, or a step that is not a length.
+#[track_caller]
 pub fn slider<C, G, V>(value: V, make: impl Fn(V) -> G) -> Slider<C, G, V>
 where
     G: Commands + SetsValue<V>,
@@ -233,13 +236,17 @@ where
              command's value field: it must make the same command for either value"
         );
     }
-    Slider { value, command, range: None, step: None, _commands: PhantomData }
+    Slider { value, command, range: None, step: None, made: MadeAt::here(), _commands: PhantomData }
 }
 
 /// A value of the type other than `value`, for the check of `make`; none
-/// where a float is too large to tell its neighbors apart.
+/// where a float is too large to tell its neighbors apart, or is NaN,
+/// which makes no command equal to another.
 fn different<V: SliderValue>(value: V) -> Option<V> {
     let position = value.position();
+    if position.is_nan() {
+        return None;
+    }
     [position + 1.0, position - 1.0]
         .into_iter()
         .map(V::at_position)
@@ -308,10 +315,18 @@ impl<C, G: Commands, V: SliderValue> Slider<C, G, V> {
 
 impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue> IntoElement<C> for Slider<C, G, V> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let scale = self.spanned();
-        let value = self.value.position();
-        let command = self.command;
+        let mut value = self.value.position();
+        let mut command = self.command;
+        // A NaN is the range's start, as for a meter. The command takes it
+        // too: one holding NaN is the same as no other, itself included,
+        // so its state could not be found.
+        if value.is_nan() {
+            value = scale.low;
+            command = command.with_value(V::at_position(value));
+        }
         let shown = Act::new(Rc::new(command.clone()), route);
         let send = move |position: f64| {
             let command = command.clone().with_value(V::at_position(position));
@@ -325,7 +340,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue> IntoElement<C> for 
             normalize: |position| V::at_position(position).position(),
             spoken: V::spoken,
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 
@@ -454,7 +469,8 @@ impl SliderWidget {
     /// hold, unless the slider is there already. Returns the place it sent.
     fn go_to(&self, cx: &mut EventCx<'_>, wanted: f64) -> Option<f64> {
         let place = (self.kind.normalize)(self.kind.scale.settle(wanted));
-        if place == self.kind.value {
+        // A drag may outlast the command's being able to run.
+        if !self.shown.available || place == self.kind.value {
             return None;
         }
         cx.send_edit((self.kind.send)(place));
@@ -545,9 +561,7 @@ impl SliderWidget {
             Action::SetValue(wanted) => *wanted,
             _ => return Handled::No,
         };
-        if self.shown.available {
-            self.go_to(cx, wanted);
-        }
+        self.go_to(cx, wanted);
         Handled::Yes
     }
 }
@@ -645,7 +659,7 @@ impl AnyWidget for SliderWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         let (value, scale) = (self.kind.value, &self.kind.scale);
         node.set_role(Role::Slider);
-        node.set_name(label_message(&*self.kind.shown.command));
+        node.name_by_command(&*self.kind.shown.command);
         node.set_value(value, scale.low..=scale.high);
         node.set_value_text((self.kind.spoken)(value));
         if let Some(keys) = &self.shortcut {

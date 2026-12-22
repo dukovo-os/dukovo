@@ -45,9 +45,20 @@ impl DateTime {
     }
 
     /// This instant as a file's time.
-    #[cfg(feature = "testing")]
     pub(crate) fn to_system(self) -> SystemTime {
         SystemTime::from(self.0)
+    }
+
+    /// The nanoseconds since 1970 began, for what counts whole parts of the
+    /// clock.
+    pub(crate) fn nanoseconds(self) -> i128 {
+        self.0.as_nanosecond()
+    }
+
+    /// How far ahead of UTC the clocks of `zone` are at this instant, in
+    /// seconds.
+    pub(crate) fn offset_seconds_in(self, zone: TimeZone) -> i32 {
+        zone.to_jiff().to_offset(self.0).seconds()
     }
 
     /// The instant the clocks of `zone` show `time` on `date`; a time they
@@ -171,7 +182,13 @@ impl fmt::Display for DateTimeError {
 
 impl std::error::Error for DateTimeError {}
 
-as_text!(DateTime, "an instant as RFC 3339 writes it (2026-12-08T04:58:00Z)");
+as_text!(
+    DateTime,
+    "an instant as RFC 3339 writes it (2026-12-08T04:58:00Z)",
+    "date-time",
+    DateTime::nanoseconds,
+    |nanoseconds| Timestamp::from_nanosecond(nanoseconds).ok().map(DateTime)
+);
 
 #[cfg(test)]
 mod tests {

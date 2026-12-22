@@ -27,6 +27,7 @@ use crate::deferred::{Ask, DeferredKind, DeferredWidget, SizeClass};
 use crate::element::{Kind, Node};
 use crate::holders::component_in;
 use crate::ids::InstanceId;
+use crate::inspector::Switches;
 use crate::log;
 
 use super::{Common, WindowHost};
@@ -178,8 +179,7 @@ impl WindowHost {
             // A list in what was built may stand where another list stood,
             // so every list reads its items again.
             let filled = self.fill_rows(app, &rebuilt, true);
-            self.tree.show(&filled);
-            self.view = Some(filled);
+            self.show_whole(app, filled);
             // The focus follows its widget to the place the new build gave
             // it, and access keys go to the buttons it shows.
             self.focus_due.get_or_insert(false);
@@ -231,8 +231,11 @@ impl WindowHost {
     /// idiom, and has every view built again when either changed, as a
     /// view that read `system::size_class()` or `system::idiom()` needs.
     pub(super) fn sync_window_class<P: Platform>(&mut self, app: &mut Common<P>) {
-        let class = SizeClass::of(self.logical_size().width);
-        self.class = (class, crate::system::chosen_idiom());
+        let switched = self.switched(app);
+        let class = switched.and_then(Switches::class);
+        let class = class.unwrap_or_else(|| SizeClass::of(self.logical_size().width));
+        let idiom = switched.and_then(Switches::idiom);
+        self.class = (class, idiom.unwrap_or_else(crate::system::chosen_idiom));
         self.enter();
         app.runtime.set_window_class(self.root, class, self.class.1);
     }

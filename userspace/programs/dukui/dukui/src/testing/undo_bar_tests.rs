@@ -8,12 +8,15 @@
 use std::cell::RefCell;
 
 use crate::access::Role;
+use crate::test_gate::Gate;
 use crate::testing::TestApp;
 use crate::{Attributes, Commands, Component, Cx, Element, Text, button, col};
 
 thread_local! {
     /// The commands that ran, in order.
     static RAN: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    /// Opens for the shredding to end.
+    static GATE: RefCell<Gate> = RefCell::default();
 }
 
 fn ran() -> Vec<&'static str> {
@@ -28,6 +31,9 @@ enum Step {
     Move,
     /// Changes nothing, and offers an Undo anyway.
     Again,
+    /// Offers the Undo of what its task's result, `Shredded`, records.
+    Shred,
+    Shredded,
     Back,
 }
 
@@ -37,6 +43,8 @@ impl Commands for Step {
             Step::Trash => "step.trash",
             Step::Move => "step.move",
             Step::Again => "step.again",
+            Step::Shred => "step.shred",
+            Step::Shredded => "step.shredded",
             Step::Back => "step.back",
         }
     }
@@ -50,6 +58,8 @@ impl Commands for Step {
             Step::Trash => "Trash",
             Step::Move => "Move",
             Step::Again => "Again",
+            Step::Shred => "Shred",
+            Step::Shredded => "Shredded",
             Step::Back => "Back",
         }))
     }
@@ -61,7 +71,7 @@ impl Component for Steps {
     type Command = Step;
 
     fn view(&self) -> Element<Step> {
-        col![button(Step::Trash), button(Step::Move), button(Step::Again)]
+        col![button(Step::Trash), button(Step::Move), button(Step::Again), button(Step::Shred),]
     }
 
     fn run(&mut self, command: Step, cx: &mut Cx<Steps>) {
@@ -76,6 +86,12 @@ impl Component for Steps {
                 cx.undo(Step::Again);
                 cx.offer_undo(Text::verbatim("Nothing changed"));
             }
+            Step::Shred => {
+                let gate = GATE.with_borrow(Gate::clone);
+                cx.spawn_blocking(move || gate.wait(), |()| Step::Shredded);
+                cx.offer_undo(Text::verbatim("Shredded"));
+            }
+            Step::Shredded => cx.undo(Step::Back),
             Step::Back => {}
         }
     }
@@ -83,6 +99,7 @@ impl Component for Steps {
 
 fn app() -> TestApp {
     RAN.with_borrow_mut(Vec::clear);
+    GATE.take();
     TestApp::showing(Steps)
 }
 
@@ -120,4 +137,16 @@ fn a_command_that_changed_nothing_offers_no_bar_and_keeps_the_one_shown() {
     assert_eq!(ran(), ["step.move", "step.again", "step.trash", "step.again", "step.back"]);
     app.press("Ctrl+z");
     assert_eq!(ran().len(), 6, "the move is still there to undo");
+}
+
+#[test]
+fn the_undo_of_work_a_task_does_is_offered_once_its_result_records_it() {
+    let mut app = app();
+    app.click(Role::Button, "Shred");
+    assert_eq!(app.note(), None, "nothing can be undone yet");
+    GATE.with_borrow(Gate::open);
+    app.settle();
+    assert_eq!(app.note().expect("the step is there").text, "Shredded");
+    app.click(Role::Button, "Undo");
+    assert_eq!(ran(), ["step.shred", "step.shredded", "step.back"]);
 }

@@ -41,6 +41,7 @@ service file asks for.
 | `userspace/libradix`, `userspace/radix-rt` | The system call library and the runtime (heap, threads, `std` support) every Rust program links. |
 | `userspace/spark/` | Spark, the first program and service manager. |
 | `userspace/programs/` | The system programs: Nukesh (the shell), `systools` (the everyday commands), `sshd`, `smbd`, `nfsd`, account tools, the catalog and update tools. |
+| `userspace/programs/dukui/` | DukUI, the UI kit. `dukui` is what an app is written with: components, commands, models, layout, widgets and `dukui::testing`. Below it are `dukui-macros` (its derives), `dukui-text` (fonts and text layout), `dukui-tokens` (the look's colors and sizes), `dukui-render` (drawing) and `dukui-platform` (windows and input, on Wayland or with no screen). `dukui-tool` is the `dukui` command, and `dukui-driver` and `dukui-test` drive apps in tests. The handbook's "Your first DukUI app" is the way in. |
 | `userspace/posix/` | C test programs and C services that run on the POSIX layer (mlibc). |
 | `ports/` | Recipes for third-party software built for Dukovo (git, curl, OpenSSH, zstd and the rest), with their patches. |
 | `tools/xtask/` | `./ob`, the build tool: building, images, QEMU, tests, benchmarks, docs and license checks. |

@@ -61,6 +61,33 @@ pub(crate) struct Node {
     /// Whether the children came from an iterator, so their number may
     /// change and each needs a key.
     pub(crate) from_iterator: bool,
+    /// Where the app's code made it.
+    pub(crate) made: MadeAt,
+}
+
+/// Where in the app's code an element was made, which the inspector shows:
+/// the call of its builder. Only a debug build keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MadeAt(#[cfg(debug_assertions)] &'static Location<'static>);
+
+impl MadeAt {
+    /// The place that called the caller, which is `#[track_caller]`, as
+    /// each function between it and the app's code is.
+    #[track_caller]
+    pub(crate) fn here() -> MadeAt {
+        MadeAt(
+            #[cfg(debug_assertions)]
+            Location::caller(),
+        )
+    }
+
+    /// The place, in a debug build.
+    pub(crate) fn place(self) -> Option<&'static Location<'static>> {
+        #[cfg(debug_assertions)]
+        return Some(self.0);
+        #[cfg(not(debug_assertions))]
+        None
+    }
 }
 
 /// What a node is.
@@ -92,6 +119,12 @@ pub(crate) trait ElementKind: Any {
     /// does after its box, gives none.
     fn form_label(&self) -> Option<Text> {
         None
+    }
+
+    /// Whether it only stands around its one child, as a context menu and a
+    /// badge do.
+    fn wraps(&self) -> bool {
+        false
     }
 
     /// The words a text shows, for the reader of a hover card that holds
@@ -209,6 +242,7 @@ impl<C> Element<C> {
     }
 
     /// An element of `kind` with `children`.
+    #[track_caller]
     pub(crate) fn new(kind: Kind, children: Vec<Element<C>>, from_iterator: bool) -> Element<C> {
         Element::from_node(Node {
             kind,
@@ -219,11 +253,19 @@ impl<C> Element<C> {
             modifiers: Rc::default(),
             children: children.into_iter().map(|child| child.node).collect(),
             from_iterator,
+            made: MadeAt::here(),
         })
+    }
+
+    /// The element as the app's code made it at `made`, by its builder.
+    pub(crate) fn made(mut self, made: MadeAt) -> Element<C> {
+        self.node_mut().made = made;
+        self
     }
 
     /// An element that shows nothing, for a view with nothing to show yet.
     #[must_use]
+    #[track_caller]
     pub fn empty() -> Element<C> {
         Element::new(Kind::Empty, Vec::new(), false)
     }
@@ -250,9 +292,27 @@ impl<C> Element<C> {
             modifiers: std::mem::take(&mut inner.modifiers),
             children: Vec::new(),
             from_iterator: false,
+            made: inner.made,
         };
         outer.children.push(self.node);
         Element::from_node(outer)
+    }
+
+    /// The node of the element that the wrappers around it (a badge, a
+    /// context menu) stand for, which the view's words, names and offers
+    /// are about in whatever order it gives them.
+    fn wrapped_mut(&mut self) -> &mut Node {
+        let mut node = self.node_mut();
+        while node.wraps() {
+            node = Rc::make_mut(&mut node.children[0]);
+        }
+        node
+    }
+
+    /// The element with `change` made to what the reader is told of it.
+    fn said(mut self, change: impl FnOnce(&mut Modifiers)) -> Element<C> {
+        change(Rc::make_mut(&mut self.wrapped_mut().modifiers));
+        self
     }
 
     /// The element with `change` made to its modifiers.
@@ -275,6 +335,19 @@ impl<C> fmt::Debug for Element<C> {
 }
 
 impl Node {
+    fn wraps(&self) -> bool {
+        matches!(&self.kind, Kind::Widget(kind) if kind.wraps())
+    }
+
+    /// The node of the element that the wrappers around it stand for.
+    pub(crate) fn wrapped(&self) -> &Node {
+        let mut node = self;
+        while node.wraps() {
+            node = &node.children[0];
+        }
+        node
+    }
+
     /// What the element shows in a dialog, a popover and a hover card: part
     /// of the view that holds the element, though none is among its
     /// children.
@@ -344,10 +417,12 @@ impl Kind {
 /// methods, so they apply to each alike, and each returns an `Element`.
 pub trait IntoElement<C>: Sized {
     /// The element.
+    #[track_caller]
     fn into_element(self) -> Element<C>;
 
     /// Keys this element among its siblings, so the state its widget keeps
     /// follows its item when the items move (section 8.7).
+    #[track_caller]
     fn key<K: Hash + Eq + fmt::Debug + 'static>(self, key: K) -> Element<C> {
         let mut element = self.into_element();
         element.node_mut().key = Some(ElementKey::new(key));
@@ -357,9 +432,10 @@ pub trait IntoElement<C>: Sized {
     /// Names this element, so `run` can focus it or scroll to it:
     /// `.id("title")`, then `cx.focus("title")`. Names are a component's
     /// own; an enum's variant names as well as a string does.
+    #[track_caller]
     fn id<N: Hash + Eq + fmt::Debug + 'static>(self, name: N) -> Element<C> {
         let mut element = self.into_element();
-        element.node_mut().name = Some(ElementKey::new(name));
+        element.wrapped_mut().name = Some(ElementKey::new(name));
         element
     }
 
@@ -368,6 +444,7 @@ pub trait IntoElement<C>: Sized {
     /// takes no input, the focus moves into the dialog and comes back when
     /// it closes. Escape and the dialog's close button send its
     /// `on_cancel` command.
+    #[track_caller]
     fn dialog(self, dialog: Option<crate::Dialog<C>>) -> Element<C> {
         crate::dialog::attach(self.into_element(), dialog)
     }
@@ -375,18 +452,20 @@ pub trait IntoElement<C>: Sized {
     /// Offers `command` while this element shows, for the shortcut, menu
     /// or palette that runs it (section 9.8). It may be one of the
     /// component's commands, or of a group its commands `uses`.
+    #[track_caller]
     fn offer<G: Commands>(self, command: G) -> Element<C>
     where
         C: Uses<G>,
     {
         let mut element = self.into_element();
-        element.node_mut().offers.push(Act::new(Rc::new(command), C::route()));
+        element.wrapped_mut().offers.push(Act::new(Rc::new(command), C::route()));
         element
     }
 
     /// Sends the commands of `handle`'s model type held in this element to
     /// that instance, when the app has no model of that type of its own: a
     /// document's draft that an editor's controls change.
+    #[track_caller]
     fn model<M: Model>(self, handle: &Shared<M>) -> Element<C> {
         let mut element = self.into_element();
         element.node_mut().models.push(ModelRoute { model: TypeId::of::<M>(), id: handle.id() });
@@ -397,6 +476,7 @@ pub trait IntoElement<C>: Sized {
     /// token, such as `Space::Margin` around a page, or logical pixels.
     ///
     /// [`Space`]: crate::layout::Space
+    #[track_caller]
     fn padding(self, padding: impl Into<Gap>) -> Element<C> {
         let padding = padding.into();
         self.into_element().modified(|m| m.padding = Some(padding))
@@ -404,6 +484,7 @@ pub trait IntoElement<C>: Sized {
 
     /// The gap between a stack's, a grid's or a wrap's children. Stacks
     /// and wraps leave `Space::Related` when it is not set.
+    #[track_caller]
     fn spacing(self, spacing: impl Into<Gap>) -> Element<C> {
         let spacing = spacing.into();
         self.into_element().modified(|m| m.spacing = Some(spacing))
@@ -411,6 +492,7 @@ pub trait IntoElement<C>: Sized {
 
     /// The gap between a wrap's lines, or a grid's rows; `Space::Related`
     /// when it is not set.
+    #[track_caller]
     fn line_spacing(self, spacing: impl Into<Gap>) -> Element<C> {
         let spacing = spacing.into();
         self.into_element().modified(|m| m.line_spacing = Some(spacing))
@@ -418,31 +500,37 @@ pub trait IntoElement<C>: Sized {
 
     /// How wide the element is (section 11.2): `Length::Shrink`, the
     /// default, `Fill`, `Share(n)` or `Fixed(px)`.
+    #[track_caller]
     fn width(self, width: Length) -> Element<C> {
         self.into_element().modified(|m| m.width = width)
     }
 
     /// How tall the element is.
+    #[track_caller]
     fn height(self, height: Length) -> Element<C> {
         self.into_element().modified(|m| m.height = height)
     }
 
     /// The narrowest the element may be, within what its parent allows.
+    #[track_caller]
     fn min_width(self, px: f64) -> Element<C> {
         self.into_element().modified(|m| m.min_width = Some(px))
     }
 
     /// The widest the element may be.
+    #[track_caller]
     fn max_width(self, px: f64) -> Element<C> {
         self.into_element().modified(|m| m.max_width = Some(px))
     }
 
     /// The shortest the element may be.
+    #[track_caller]
     fn min_height(self, px: f64) -> Element<C> {
         self.into_element().modified(|m| m.min_height = Some(px))
     }
 
     /// The tallest the element may be.
+    #[track_caller]
     fn max_height(self, px: f64) -> Element<C> {
         self.into_element().modified(|m| m.max_height = Some(px))
     }
@@ -450,44 +538,52 @@ pub trait IntoElement<C>: Sized {
     /// Keeps the element's width over its height at `ratio`, as a video's
     /// frame or an avatar needs: it takes the largest size of that shape
     /// that its parent allows.
+    #[track_caller]
     fn aspect_ratio(self, ratio: f64) -> Element<C> {
         self.into_element().modified(|m| m.aspect_ratio = Some(ratio))
     }
 
     /// When a row or a column has too little room, a child with a higher
     /// number keeps its size longer (section 11.2); the default is 0.
+    #[track_caller]
     fn shrink_priority(self, priority: i32) -> Element<C> {
         self.into_element().modified(|m| m.shrink_priority = priority)
     }
 
     /// Where a stack places its children across it.
+    #[track_caller]
     fn align(self, align: Align) -> Element<C> {
         self.into_element().modified(|m| m.align = Some(align))
     }
 
     /// Where the element sits in the room its parent gives it.
+    #[track_caller]
     fn align_self(self, align: Align) -> Element<C> {
         self.into_element().modified(|m| m.align_self = Some(align))
     }
 
     /// Centers the element both ways in the room its parent gives it.
+    #[track_caller]
     fn center(self) -> Element<C> {
         self.align_self(Align::Center)
     }
 
     /// Makes a grid's cell cover `columns` columns and `rows` rows.
+    #[track_caller]
     fn span(self, columns: usize, rows: usize) -> Element<C> {
         self.into_element().modified(|m| m.span = Some((columns.max(1), rows.max(1))))
     }
 
     /// Sits a grid's cell at the start, the middle or the end of its cell
     /// rather than filling it.
+    #[track_caller]
     fn cell_align(self, align: Align) -> Element<C> {
         self.into_element().modified(|m| m.cell_align = Some(align))
     }
 
     /// Pins `over`, a small element such as a badge, to a corner or an
     /// edge of this one, without changing this one's size.
+    #[track_caller]
     fn overlay(self, over: impl IntoElement<C>, anchor: Anchor) -> Element<C> {
         let children = vec![self.into_element(), over.into_element()];
         Element::new(Kind::Widget(Rc::new(OverlayKind { anchor })), children, false)
@@ -495,28 +591,33 @@ pub trait IntoElement<C>: Sized {
 
     /// Moves the element from the place the layout gave it, without
     /// moving anything around it (section 11.5).
+    #[track_caller]
     fn offset(self, by: Vector) -> Element<C> {
         self.into_element().modified(|m| m.offset = by)
     }
 
     /// Moves the element across.
+    #[track_caller]
     fn offset_x(self, px: f64) -> Element<C> {
         self.into_element().modified(|m| m.offset.x = px)
     }
 
     /// Moves the element down.
+    #[track_caller]
     fn offset_y(self, px: f64) -> Element<C> {
         self.into_element().modified(|m| m.offset.y = px)
     }
 
     /// Sizes the element by `factor` about its center, without changing
     /// its layout.
+    #[track_caller]
     fn scale(self, factor: f64) -> Element<C> {
         self.into_element().modified(|m| m.scale = Some(factor))
     }
 
     /// Turns the element `degrees` clockwise about its center, without
     /// changing its layout.
+    #[track_caller]
     fn rotate(self, degrees: f64) -> Element<C> {
         self.into_element().modified(|m| m.rotate = degrees)
     }
@@ -524,12 +625,14 @@ pub trait IntoElement<C>: Sized {
     /// The point, in the element from its top-left corner, that `.scale`,
     /// `.rotate` and `.transform` size and turn about instead of its
     /// center.
+    #[track_caller]
     fn anchor_point(self, point: Point) -> Element<C> {
         self.into_element().modified(|m| m.anchor_point = Some(point))
     }
 
     /// Draws the element and everything in it at `fraction` of its
     /// opacity, from 0 (not drawn, though still laid out and read) to 1.
+    #[track_caller]
     fn opacity(self, fraction: f64) -> Element<C> {
         self.into_element().modified(|m| m.opacity = Some(fraction.clamp(0.0, 1.0)))
     }
@@ -538,6 +641,7 @@ pub trait IntoElement<C>: Sized {
     /// its size, opacity, offset, scale and rotation between one view and
     /// the next with `motion` (section 19.2). A change part-way through
     /// starts from where the element is, at the speed it moves.
+    #[track_caller]
     fn animate(self, motion: Motion) -> Element<C> {
         self.into_element().modified(|m| m.motion = Some(motion))
     }
@@ -547,12 +651,14 @@ pub trait IntoElement<C>: Sized {
     /// transition's leaving one when a view no longer has it. A leaving
     /// element is drawn until its motion ends, but is gone at once from
     /// the screen reader's tree and takes no input.
+    #[track_caller]
     fn transition(self, transition: Transition) -> Element<C> {
         self.into_element().modified(|m| m.transition = Some(transition))
     }
 
     /// Moves, sizes and turns the element by `transform`, after its
     /// `.scale` and `.rotate`.
+    #[track_caller]
     fn transform(self, transform: Transform) -> Element<C> {
         self.into_element().modified(|m| m.transform = transform)
     }
@@ -560,34 +666,40 @@ pub trait IntoElement<C>: Sized {
     /// Turns the element `turns` quarters clockwise (counterclockwise when
     /// negative) before it is laid out, so a portrait photo turned once is
     /// given a landscape box.
+    #[track_caller]
     fn quarter_turns(self, turns: i32) -> Element<C> {
         self.into_element().modified(|m| m.quarter_turns = turns)
     }
 
     /// Clips the element and everything in it to `outline`, for drawing
     /// and for the pointer alike.
+    #[track_caller]
     fn clip(self, outline: Outline) -> Element<C> {
         self.into_element().modified(|m| m.clip = Some(outline))
     }
 
     /// Draws a border token around the element, following its clip.
+    #[track_caller]
     fn border(self, border: Border) -> Element<C> {
         self.into_element().modified(|m| m.border = Some(border))
     }
 
     /// Draws the theme's shadow for `elevation` under the element,
     /// following its clip.
+    #[track_caller]
     fn shadow(self, elevation: Elevation) -> Element<C> {
         self.into_element().modified(|m| m.shadow = Some(elevation))
     }
 
     /// Resolves every token in the element in `scheme`, whatever the
     /// person's; in the high-contrast scheme it stays high contrast.
+    #[track_caller]
     fn scheme(self, scheme: Scheme) -> Element<C> {
         self.into_element().modified(|m| m.scheme = Some(scheme))
     }
 
     /// Draws the standard controls in the element at `size`.
+    #[track_caller]
     fn control_size(self, size: ControlSize) -> Element<C> {
         self.into_element().modified(|m| m.control_size = Some(size))
     }
@@ -595,12 +707,14 @@ pub trait IntoElement<C>: Sized {
     /// Keeps the element's content left to right in a right-to-left
     /// language, for content with a direction of its own: a timeline, a
     /// chart's time axis, a map.
+    #[track_caller]
     fn keep_direction(self) -> Element<C> {
         self.into_element().modified(|m| m.keep_direction = true)
     }
 
     /// Gives an app's own layout a value for this child, which it reads
     /// with `children.data::<T>(index)`.
+    #[track_caller]
     fn layout_data<T: 'static>(self, value: T) -> Element<C> {
         let data = LayoutData(Rc::new(value));
         self.into_element().modified(|m| m.layout_data = Some(data))
@@ -608,15 +722,17 @@ pub trait IntoElement<C>: Sized {
 
     /// The name the screen reader reads, when a label alone does not say
     /// enough or the element has none.
+    #[track_caller]
     fn accessible_name(self, name: impl Into<Text>) -> Element<C> {
         let name = name.into();
-        self.into_element().modified(|m| m.accessible_name = Some(name))
+        self.into_element().said(|m| m.accessible_name = Some(name))
     }
 
     /// What the screen reader reads after the name.
+    #[track_caller]
     fn description(self, description: impl Into<Text>) -> Element<C> {
         let description = description.into();
-        self.into_element().modified(|m| m.description = Some(description))
+        self.into_element().said(|m| m.description = Some(description))
     }
 
     /// Shows `text` in a tooltip after the pointer rests on the element,
@@ -624,6 +740,7 @@ pub trait IntoElement<C>: Sized {
     /// as the element's description. A control placed with a command shows
     /// the command's own tooltip, or its label and shortcut, with no call,
     /// and a meter with thresholds what its color means.
+    #[track_caller]
     fn tooltip(self, text: impl Into<Text>) -> Element<C> {
         let text = text.into();
         self.into_element().modified(|m| m.tooltip = Some(text))
@@ -636,6 +753,7 @@ pub trait IntoElement<C>: Sized {
     ///
     /// A component passes its method as `|| self.content()`: an element's
     /// modifier holds no `&Self`.
+    #[track_caller]
     fn popover<G: Commands>(
         self,
         open: bool,
@@ -645,15 +763,13 @@ pub trait IntoElement<C>: Sized {
     where
         C: Uses<G>,
     {
-        let popover = open.then(|| {
-            let dismiss = Act::new(Rc::new(make(false)), C::route());
-            crate::popover::Popover::new(content().node, dismiss)
-        });
+        let popover = crate::popover::Popover::shown(open, make, content);
         self.into_element().modified(|m| m.popover = popover)
     }
 
     /// Says which side of its element the popover before it prefers; it
     /// opens below by default.
+    #[track_caller]
     fn placement(self, edge: crate::widget::Edge) -> Element<C> {
         self.into_element().modified(|m| {
             if let Some(popover) = &mut m.popover {
@@ -663,6 +779,7 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Takes the arrow off the popover before it, or puts it back.
+    #[track_caller]
     fn arrow(self, shown: bool) -> Element<C> {
         self.into_element().modified(|m| {
             if let Some(popover) = &mut m.popover {
@@ -676,6 +793,7 @@ pub trait IntoElement<C>: Sized {
     /// element's context menu. It is never the only way to what it holds.
     ///
     /// A component passes its method as `|| self.content()`.
+    #[track_caller]
     fn hover_card(self, content: impl FnOnce() -> Element<C>) -> Element<C> {
         let card = crate::popover::HoverCard::new(content().node);
         self.into_element().modified(|m| m.hover_card = Some(card))
@@ -683,6 +801,7 @@ pub trait IntoElement<C>: Sized {
 
     /// Has the element's ground be the window's glass: translucent, and
     /// solid when the person reduces transparency.
+    #[track_caller]
     fn extend_glass(self) -> Element<C> {
         self.into_element().modified(|m| m.glass = true)
     }
@@ -691,6 +810,7 @@ pub trait IntoElement<C>: Sized {
     /// it may be anywhere in the window's tree, and of several the one
     /// nearest the keyboard focus on the focus path wins, else the one
     /// nearest the window's root (section 7.3).
+    #[track_caller]
     fn window_title(self, title: impl Into<Option<Text>>) -> Element<C> {
         let title = title.into();
         self.into_element().modified(|m| m.window_title = Some(title))
@@ -699,6 +819,7 @@ pub trait IntoElement<C>: Sized {
     /// Shows the unsaved-changes dot on the close button and in the taskbar
     /// while `edited` is true. A window modifier: the window shows unsaved
     /// changes if any element of its tree says so (section 7.3).
+    #[track_caller]
     fn edited(self, edited: bool) -> Element<C> {
         self.into_element().modified(|m| m.edited = Some(edited))
     }
@@ -707,6 +828,7 @@ pub trait IntoElement<C>: Sized {
     /// says whether it does, and when the person asks for a change DukUI
     /// sends `make(new)`, as `.expanded(value, make)` does for a tree. A
     /// window modifier, as `.window_title` is (sections 7.3 and 7.8).
+    #[track_caller]
     fn full_screen<G: Commands>(self, value: bool, make: impl Fn(bool) -> G) -> Element<C>
     where
         C: Uses<G>,
@@ -720,6 +842,7 @@ pub trait IntoElement<C>: Sized {
     /// tabs or a search box, or in a strip under the title bar when the
     /// person has turned shared title bars off. A window modifier, as
     /// `.window_title` is (section 7.3).
+    #[track_caller]
     fn title_bar(self, content: impl IntoElement<C>) -> Element<C> {
         let title_bar = TitleBar(content.into_element().node);
         self.into_element().modified(|m| m.title_bar = Some(title_bar))
@@ -729,6 +852,7 @@ pub trait IntoElement<C>: Sized {
     /// and its preview; `None` shows none. A fraction outside 0 to 1 is
     /// taken to the nearer end, and one that is not a number to `None`. A
     /// window modifier, as `.window_title` is (section 7.3).
+    #[track_caller]
     fn taskbar_progress(self, fraction: Option<f64>) -> Element<C> {
         let fraction =
             fraction.filter(|fraction| !fraction.is_nan()).map(|fraction| fraction.clamp(0.0, 1.0));
@@ -745,29 +869,34 @@ pub trait IntoElement<C>: Sized {
     /// one node, "Loading", marked busy, and the element's controls cannot
     /// be focused or pressed until it loads. Build the element from sample
     /// values of the right length (`Note::sample()`).
+    #[track_caller]
     fn placeholder_while(self, loading: bool) -> Element<C> {
         self.into_element().wrapped_in(crate::controls::placeholder::kind(loading))
     }
 
     /// Reads a group whose parts mean one thing together as one node, its
     /// parts' names joined.
+    #[track_caller]
     fn read_as_one(self) -> Element<C> {
         self.into_element().modified(|m| m.read_as_one = true)
     }
 
     /// Gives the element the keyboard's focus when its window opens, in
     /// place of the first control (section 16.1).
+    #[track_caller]
     fn initial_focus(self) -> Element<C> {
         self.into_element().modified(|m| m.initial_focus = true)
     }
 
     /// Makes the element a heading of `level`, from 1, for long pages.
+    #[track_caller]
     fn heading_level(self, level: u8) -> Element<C> {
-        self.into_element().modified(|m| m.heading_level = Some(level.max(1)))
+        self.into_element().said(|m| m.heading_level = Some(level.max(1)))
     }
 
     /// Sets the element in by `Space::Indent` in a form, as a dependent
     /// option is set in under the one it depends on.
+    #[track_caller]
     fn indent(self) -> Element<C> {
         self.into_element().modified(|m| m.indent = true)
     }
@@ -775,6 +904,7 @@ pub trait IntoElement<C>: Sized {
     /// Marks a row or a list item with a color from the person's data, a
     /// [`NamedColor`](crate::style::NamedColor) or any color, drawn as a
     /// bar along its start edge.
+    #[track_caller]
     fn marker(self, color: impl Into<DataColor>) -> Element<C> {
         let color = color.into();
         self.into_element().modified(|m| m.marker = Some(color))
@@ -785,6 +915,7 @@ pub trait IntoElement<C>: Sized {
     /// .badge(folder.unread)`. A count of 0 shows nothing. The screen
     /// reader reads it after the name of the list row the element is in,
     /// as "3 unread" (section 13.1); `.badge_label` gives other words.
+    #[track_caller]
     fn badge(self, count: u32) -> Element<C> {
         controls::badge::counted(self.into_element(), count)
     }
@@ -792,6 +923,7 @@ pub trait IntoElement<C>: Sized {
     /// Says in `label` what the count of the `.badge` before it counts,
     /// for the screen reader to read in place of "unread": "2 waiting".
     /// The badge still shows the count.
+    #[track_caller]
     fn badge_label(self, label: impl Into<Text>) -> Element<C> {
         controls::badge::labeled(self.into_element(), label.into())
     }
@@ -800,6 +932,7 @@ pub trait IntoElement<C>: Sized {
     /// secondary button, the Menu key or Shift+F10 (section 16.6). `menu`
     /// is a method of the component that builds it from the state at that
     /// moment, or a [`Menu`](crate::menu::Menu) the view built.
+    #[track_caller]
     fn context_menu<M>(self, menu: impl controls::menu::IntoMenuSource<C, M>) -> Element<C> {
         controls::menu::context_menu_of(self.into_element(), &menu.into_source())
     }
@@ -807,6 +940,7 @@ pub trait IntoElement<C>: Sized {
     /// Lets the person drag the element (section 16.4): `method`, a
     /// method of the component, gives what the drag carries when it
     /// starts, after a press on the element moves 4 logical pixels.
+    #[track_caller]
     fn drag<T, F>(self, method: F) -> Element<C>
     where
         T: crate::Component<Command = C>,
@@ -817,6 +951,7 @@ pub trait IntoElement<C>: Sized {
 
     /// Takes drops of `kinds`: a drop that lands on the element sends
     /// `make` with the data, served once, after the drop.
+    #[track_caller]
     fn drop<G, F>(self, kinds: &[crate::drag::DataKind], make: F) -> Element<C>
     where
         G: Commands,
@@ -828,6 +963,7 @@ pub trait IntoElement<C>: Sized {
 
     /// The operations a drop on the element supports; all three when not
     /// given.
+    #[track_caller]
     fn operations(self, operations: &[crate::drag::DropOperation]) -> Element<C> {
         crate::drag::operations(self.into_element(), operations)
     }
@@ -836,6 +972,7 @@ pub trait IntoElement<C>: Sized {
     /// element: it sees the kinds offered, the place, the proposed
     /// operation and the modifiers, never the data, and answers with the
     /// operation to perform there, or `None` for "not here".
+    #[track_caller]
     fn accepts<T, F>(self, method: F) -> Element<C>
     where
         T: crate::Component<Command = C>,
@@ -847,6 +984,7 @@ pub trait IntoElement<C>: Sized {
     /// Draws `method`'s element at the pointer in place of the element
     /// while it is dragged, at 80 percent opacity: `method` is a method of
     /// the component, called when the drag starts.
+    #[track_caller]
     fn drag_preview<T, F>(self, method: F) -> Element<C>
     where
         T: crate::Component<Command = C>,
@@ -860,6 +998,7 @@ pub trait IntoElement<C>: Sized {
     /// accessibility settings lengthen timeouts), as a folder row or a tab
     /// opens under a drag: a rest that ends sends nothing, and the command
     /// is sent once for a rest.
+    #[track_caller]
     fn spring_loaded<G, F>(self, make: F) -> Element<C>
     where
         G: Commands,
@@ -873,6 +1012,7 @@ pub trait IntoElement<C>: Sized {
     /// [`NamedColor`](crate::style::NamedColor) or any color. The icon is
     /// drawn in its own colors while the painter has no one-color draw
     /// (docs/deferred.md).
+    #[track_caller]
     fn tint(self, color: impl Into<DataColor>) -> Element<C> {
         let color = color.into();
         self.into_element().modified(|m| m.tint = Some(color))
@@ -882,6 +1022,14 @@ pub trait IntoElement<C>: Sized {
 impl<C> IntoElement<C> for Element<C> {
     fn into_element(self) -> Element<C> {
         self
+    }
+}
+
+/// `None` shows nothing and takes no room, a stack's spacing included, and
+/// the elements beside it keep their state as it comes and goes.
+impl<C, E: IntoElement<C>> IntoElement<C> for Option<E> {
+    fn into_element(self) -> Element<C> {
+        self.map_or_else(Element::empty, E::into_element)
     }
 }
 

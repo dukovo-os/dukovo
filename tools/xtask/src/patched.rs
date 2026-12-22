@@ -182,7 +182,7 @@ mod tests {
     fn the_programs_list_parses() {
         let text = include_str!("../../../userspace/programs/patches/crates.toml");
         let crates = parse(text, PROGRAMS.dir).unwrap();
-        for name in ["smithay", "vello_common", "vello_cpu"] {
+        for name in ["smithay", "vello_common", "vello_cpu", "usvg", "simplecss", "tiny-skia"] {
             assert!(crates.iter().any(|krate| krate.name == name), "{name}");
         }
         for krate in &crates {
@@ -190,7 +190,7 @@ mod tests {
             assert!(krate.sha256.bytes().all(|b| b.is_ascii_hexdigit()), "{}", krate.name);
             // Each is under a license the workspace's own allows.
             assert!(
-                ["Apache-2.0 OR MIT", "MIT"].contains(&krate.license.as_str()),
+                ["Apache-2.0 OR MIT", "MIT", "BSD-3-Clause"].contains(&krate.license.as_str()),
                 "{}",
                 krate.name
             );

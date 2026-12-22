@@ -527,6 +527,15 @@ that takes it into account, as updated(8) does on another Dukovo
 machine, then waits to download (see
 [Metered connections](updates.md#metered-connections)).
 
+Apps learn whether the machine has a network, and whether it is a metered
+one, from `/system/live/network/state`, which netd keeps
+([ADR 1174](https://github.com/dukovo-os/dukovo/blob/main/docs/adr/1174-netd-tells-every-app-whether-the-machine-has-a-network-in-one-file.md)):
+
+```
+$ cat /system/live/network/state
+online metered
+```
+
 The server is for IPv4 only. IPv6 computers keep the addresses the
 network's router has them make; netd serves neither DHCPv6 nor router
 advertisements. It answers computers on the card's own cable, not those

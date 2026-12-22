@@ -16,6 +16,10 @@ publish.workspace = true
 # API most likely to change until the SDK preview in Phase 24. System apps
 # enable it.
 unstable-widget-api = []
+# `dukui::dynamic`: a command as its ID and its encoded arguments (sections
+# 27.5 and 41 of the design), which the actions protocol and the apps of
+# other languages send. A preview until the SDK preview in Phase 24.
+unstable-dynamic = []
 # `dukui::testing`: running a component's or a model's command alone and
 # reading what it asked for, and a whole app run headless, found and
 # driven as the screen reader finds and drives it (sections 23.1 to 23.4
@@ -23,7 +27,6 @@ unstable-widget-api = []
 testing = [
     "dukui-render/testing",
     "dukui-text/testing",
-    "dep:reading",
     "dep:screen-colors",
     "dep:window-protocols",
 ]
@@ -61,15 +64,15 @@ encoding_rs = "0.8.35"
 futures-core = "0.3.34"
 # Parsing a URL's scheme, host and port; no type of it is in DukUI's API.
 http = "1.4.0"
-# The pixels: the scene, the painter and the tile renderer (PR 2b).
+# The pixels: the scene, the painter and the tile renderer.
 dukui-render = { path = "../dukui-render" }
 # The design tokens a window's scheme resolves: spacing, corners, colors
-# and shadows (PR 2c).
+# and shadows.
 dukui-tokens = { path = "../dukui-tokens" }
 # Text: the fonts, the layout cache and the glyph runs a text's node and
-# its painting read (PR 2e).
+# its painting read.
 dukui-text = { path = "../dukui-text" }
-# The window server: the render thread's presenter, its buffers and frame timing (PR 2f).
+# The window server: the render thread's presenter, its buffers and frame timing.
 dukui-platform = { path = "../dukui-platform" }
 # The dead keys' accents and what each makes of the letter after it,
 # which a window composes for its focused text control (section 14.6).
@@ -80,7 +83,9 @@ jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 ropey = "1.6.1"
 # The manifest of the bundle an app runs from, whose ID `launch` checks.
 manifest = { path = "../../manifest", features = ["bundle"] }
-sysapi = { path = "../../sysapi" }
+# The battery's charge, which `system::power` tells in steps.
+supplies = { path = "../../supplies" }
+sysapi = { path = "../../sysapi", features = ["tokio"] }
 # The names DukUI keeps (interface/reserved.toml) and the folder's other
 # files, read as tables of values, and the form of the app's stored files.
 toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde"] }
@@ -94,9 +99,10 @@ sha2 = { version = "0.10.9", default-features = false }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 # BCP 47 language identifiers, as the translations name languages.
 unic-langid = "0.9"
-# The tree the screen reader keeps of a window and what it asks of a
-# node, which `TestApp` finds elements in and acts through.
-reading = { path = "../../reading", optional = true }
+# The tree the screen reader keeps of a window, which the inspector shows
+# and holds to its rules and in which `TestApp` finds elements, and what
+# the reader asks of a node.
+reading = { path = "../../reading" }
 window-protocols = { path = "../../window-protocols", optional = true }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
@@ -105,9 +111,8 @@ screen-colors = { path = "../../screen-colors", optional = true }
 dukui-render = { path = "../dukui-render", features = ["testing"] }
 # The fonts every machine has the same, for the tests of text's runs.
 dukui-text = { path = "../dukui-text", features = ["testing"] }
-# The tree a reader keeps and what it asks, for the tests that a window's
-# nodes reach it as section 17.8 names them.
-reading = { path = "../../reading" }
+# What a reader asks, for the tests that a window's nodes reach it as
+# section 17.8 names them.
 window-protocols = { path = "../../window-protocols" }
 # The JSON the time types are written to and read from in the tests.
 serde_json = "1.0.140"
@@ -125,14 +130,19 @@ path = "tests/custom_widget/main.rs"
 required-features = ["testing", "unstable-widget-api"]
 
 [[test]]
-name = "notes"
-path = "tests/notes/main.rs"
-required-features = ["testing"]
-
-[[test]]
 name = "properties"
 path = "tests/properties.rs"
 required-features = ["testing"]
+
+# The sample apps, which build as programs without the `testing` feature and
+# whose tests need it.
+[[example]]
+name = "clock"
+test = true
+
+[[example]]
+name = "notes"
+test = true
 
 [lints]
 workspace = true

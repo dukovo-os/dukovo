@@ -163,6 +163,12 @@ impl Shaper {
         laid
     }
 
+    /// Drops the layouts nothing shows, as when memory is low.
+    pub fn trim(&self) {
+        self.cache().trim();
+        self.contexts().clear();
+    }
+
     fn cache(&self) -> MutexGuard<'_, Cache> {
         // A panic while the cache was held leaves it whole: each change to
         // it is made before the counts that follow it.
@@ -173,8 +179,10 @@ impl Shaper {
         self.shared.contexts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    #[cfg(test)]
-    pub(crate) fn cached_bytes(&self) -> usize {
-        self.cache().used()
+    /// The bytes the layouts it keeps count for, and those of the layouts
+    /// nothing shows, which [`Shaper::trim`] drops.
+    #[must_use]
+    pub fn cached_bytes(&self) -> (usize, usize) {
+        self.cache().held()
     }
 }

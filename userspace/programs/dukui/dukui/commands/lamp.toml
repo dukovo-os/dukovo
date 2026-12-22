@@ -1,0 +1,28 @@
+format = 1
+prefix = "lamp"
+owner = "component"
+
+[commands.light-all]
+description = "Lights every lamp."
+
+[commands.set-lit]
+description = "Lights a lamp, or puts it out."
+args = [{ name = "lamp", type = "lamp-id" }, { name = "lit", type = "bool" }]
+value = "lit"
+
+[commands.set-level]
+description = "Sets how bright the lamps are."
+args = [{ name = "value", type = "f64" }]
+value = "value"
+range = "0.0..=1.0"
+
+[commands.reset]
+flags = ["not-scriptable"]
+description = "Puts the lamps back as they came."
+
+[internal.loaded]
+args = [{ name = "value", type = "list", of = "u8" }]
+value = "value"
+
+[types.lamp-id]
+type = "u64"

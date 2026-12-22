@@ -144,6 +144,7 @@ impl From<Image> for ImageSource {
 /// picture that carries meaning is `image(source, description)`: there is
 /// no third way to make one.
 #[must_use]
+#[track_caller]
 pub fn decorative<C>(source: impl Into<ImageSource>) -> Picture<C> {
     Picture::decorative(source.into())
 }
@@ -204,6 +205,7 @@ impl Reason for ImageFailure {
 
 /// A button that loads the picture of `failure` again, for the element
 /// `.failed(..)` gives; the reason is its tooltip.
+#[track_caller]
 pub fn retry_button<C>(failure: &ImageFailure) -> crate::Element<C> {
     crate::controls::retry_button(failure)
 }

@@ -65,6 +65,16 @@ impl Shared {
         }
     }
 
+    /// The tests' fonts, `catalog`, in English, and the icon set of the
+    /// source tree.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn for_tests_of(catalog: Catalog) -> Shared {
+        i18n::carry(&catalog);
+        let mut shared = Shared { catalog: Rc::new(catalog), ..Shared::for_tests() };
+        shared.translate(&[], None);
+        shared
+    }
+
     /// The tests' fonts, English, and the icon set of the source tree.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn for_tests() -> Shared {

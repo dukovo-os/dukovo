@@ -6,6 +6,7 @@
 
 dukui-no-answer = No answer came.
 dukui-task-stopped = The task was stopped.
+dukui-connection-ended = The connection ended.
 dukui-refused-not-scriptable = This command is not open to scripts or clients.
 dukui-refused-undeclared = This chain did not declare { $identifier }, which a command in it uses.
 dukui-refused-marked = The person did not allow { $identifier } for this chain.
@@ -253,6 +254,11 @@ dukui-suggestions-count = { $count ->
    *[other] { $count } suggestions
 }
 
+# What the screen reader hears of a calendar's day besides its date
+# (section 12).
+dukui-calendar-today = Today
+dukui-calendar-marked = Has entries
+
 # The token field (section 12).
 dukui-token-added = Added { $name }
 dukui-tokens-added = { $count ->
@@ -312,6 +318,7 @@ dukui-field-length-limit =
         [one] No more than { NUMBER($count) } character
        *[other] No more than { NUMBER($count) } characters
     }
+dukui-field-paste-cut = Only the first part was pasted
 dukui-field-copied = Copied
 dukui-field-nothing-selected = Nothing is selected.
 dukui-field-secret-not-copied = A password is never copied.
@@ -620,3 +627,259 @@ dukui-chooser-kind-image = Pictures
 dukui-chooser-kind-video = Videos
 dukui-chooser-kind-audio = Audio
 dukui-chooser-kind-captions = Captions
+
+# The inspector (section 24.1), which app developers read.
+dukui-inspector-title = Inspector
+dukui-inspector-panels = Panel
+dukui-inspector-window = Window
+dukui-inspector-lines = Tree
+dukui-inspector-facts = Details
+dukui-inspector-no-facts = Choose a line to see its details.
+dukui-inspector-wrong = Problem
+
+dukui-inspector-elements = Elements
+dukui-inspector-accessibility = Accessibility
+dukui-inspector-commands = Commands
+dukui-inspector-frames = Frames
+dukui-inspector-state = State
+dukui-inspector-memory = Memory
+dukui-inspector-network = Network
+dukui-inspector-switches = Switches
+
+dukui-inspector-no-elements = The window has not shown a view yet.
+dukui-inspector-no-accessibility = The window has nothing for a screen reader to read.
+dukui-inspector-no-commands = No command has run since the inspector opened.
+dukui-inspector-no-frames = The window has drawn no frame.
+dukui-inspector-no-state = The app holds nothing.
+dukui-inspector-no-memory = DukUI keeps nothing for the app.
+dukui-inspector-no-network = The app has asked to send nothing since the inspector opened.
+dukui-inspector-no-switches = There is nothing to switch.
+
+dukui-inspector-pick = Pick an Element
+dukui-inspector-flash = Flash What Each Frame Draws
+dukui-inspector-clear = Clear
+dukui-inspector-trim-hidden = Free as When Hidden
+dukui-inspector-trim-low = Free as When Memory Is Low
+dukui-inspector-trim-critical = Free as When Memory Is Critical
+
+# Amounts.
+dukui-inspector-place = { $width } × { $height } at { $x }, { $y }
+dukui-inspector-place-of = { $place } of { $count }
+dukui-inspector-bytes = { $count } bytes
+dukui-inspector-kib = { $count } KiB
+dukui-inspector-mib = { $count } MiB
+dukui-inspector-ms = { $time } ms
+
+# Elements.
+dukui-inspector-not-placed = Not in the layout
+dukui-inspector-focused = Has the focus
+dukui-inspector-under-pointer = Under the pointer
+
+# Accessibility.
+dukui-inspector-rules = { $count ->
+    [0] Every element keeps the screen reader’s rules.
+    [one] One element breaks a rule.
+   *[other] { $count } elements break a rule.
+}
+
+dukui-inspector-announced = { $count ->
+    [0] Nothing was announced since the inspector opened.
+    [one] One announcement since the inspector opened.
+   *[other] { $count } announcements since the inspector opened.
+}
+dukui-inspector-announced-often = Up to { $most } announcements came within a second, which is more than a screen reader can read.
+
+# Commands, and the views they built again.
+dukui-inspector-ran = { $via }, in { $to }, { $took }, { $views ->
+    [0] no view built again
+    [one] one view built again
+   *[other] { $views } views built again
+}
+dukui-inspector-first-built = Built for the first time
+dukui-inspector-via-app = sent by the app
+dukui-inspector-via-control = by a { $kind }
+dukui-inspector-via-shortcut = by a shortcut
+dukui-inspector-via-menu = by a menu
+dukui-inspector-via-palette = by the command palette
+dukui-inspector-via-reader = by a screen reader
+dukui-inspector-via-drop = by a drop
+dukui-inspector-via-window = by the window’s Close
+dukui-inspector-via-start = at the start
+dukui-inspector-via-timer = by a timer
+dukui-inspector-via-system = by the system
+dukui-inspector-via-frame = by an animation’s next frame
+dukui-inspector-via-stream = by a subscription
+dukui-inspector-via-task = by a task
+dukui-inspector-via-change = by a change of { $model }
+dukui-inspector-via-answer = as the answer to { $command }
+dukui-inspector-via-sent = sent by { $command }
+dukui-inspector-via-undo = by an undo
+dukui-inspector-via-redo = by a redo
+dukui-inspector-by-person = The person
+dukui-inspector-by-app = The app
+dukui-inspector-by-client = The client { $name }
+dukui-inspector-by-page = The page { $url }
+dukui-inspector-because-here = Rebuilt because { $command } ran in it
+dukui-inspector-because-inside = Rebuilt because { $command } ran in { $component } inside it
+dukui-inspector-because-around = Rebuilt because { $command } ran in { $component } around it
+dukui-inspector-because-model = Rebuilt because { $command } changed { $model }, which it reads
+dukui-inspector-because-look = Rebuilt because the look or the languages changed
+dukui-inspector-because-time = Rebuilt because the time or the time zone changed
+dukui-inspector-because-clipboard = Rebuilt because the clipboard changed
+dukui-inspector-because-power = Rebuilt because the power changed
+dukui-inspector-because-network = Rebuilt because the network changed
+dukui-inspector-because-permission = Rebuilt because a permission changed
+dukui-inspector-because-memory = Rebuilt because memory was given back
+dukui-inspector-because-windows = Rebuilt because a window opened or closed
+dukui-inspector-because-stored = Rebuilt because what the app stores changed
+dukui-inspector-because-size-class = Rebuilt because the size class or the idiom changed
+dukui-inspector-because-room = Rebuilt because it has other room
+dukui-inspector-because-back = Rebuilt because it shows again
+
+# Frames.
+dukui-inspector-frame = Frame { $number }
+dukui-inspector-frame-took = { $time } ms
+dukui-inspector-frame-slow = { $time } ms, over the budget
+dukui-inspector-frame-missed = { $time } ms, shown late
+dukui-inspector-frame-discarded = { $time } ms, never shown
+dukui-inspector-frames-took = A frame takes { $median } ms, and 99 in 100 at most { $p99 } ms, of a budget of { $budget } ms.
+dukui-inspector-frames-answered = Input shows after { $median } ms, and 99 times in 100 within { $p99 } ms.
+dukui-inspector-frames-missed = { $missed } of { $count } frames were shown late.
+dukui-inspector-chart = The last { $count } frames: the slowest took { $slowest } ms, of a budget of { $budget } ms
+dukui-inspector-chart-steps = Each bar, from the bottom: views, layout, drawing, the render thread. The line is the budget.
+
+# State.
+dukui-inspector-components = Components
+dukui-inspector-models = Models
+dukui-inspector-tasks = Tasks
+dukui-inspector-pools = Thread pools
+dukui-inspector-subscription = Subscription
+dukui-inspector-reads = reads { $models }
+dukui-inspector-read-by = { $count ->
+    [0] read by no component
+    [one] read by one component
+   *[other] read by { $count } components
+}
+dukui-inspector-stored = Kept from run to run
+dukui-inspector-task-waits = waits for a thread
+dukui-inspector-task-runs = runs
+dukui-inspector-task-at = { $percent }% { $said }
+dukui-inspector-pool-cpu = CPU pool
+dukui-inspector-pool-blocking = Blocking pool
+dukui-inspector-pool-load = { $running } running, { $queued } waiting, { $threads } threads
+
+# Memory.
+dukui-inspector-memory-total = DukUI keeps { $size } that it can make again.
+dukui-inspector-memory-hidden = Giving memory back as when hidden frees { $size }.
+dukui-inspector-memory-low = Giving memory back as when memory is low frees { $size }.
+dukui-inspector-memory-critical = Giving memory back as when memory is critical frees { $size }.
+dukui-inspector-pictures = Pictures
+dukui-inspector-text = Text layouts
+dukui-inspector-glyphs = Glyphs
+dukui-inspector-layers = Layers
+dukui-inspector-buffers = Window buffers
+
+# Network.
+dukui-inspector-send-by = { $command }
+dukui-inspector-send-refused = { $command }, refused
+
+# Switches.
+dukui-inspector-settings = Settings
+dukui-inspector-features = Features
+dukui-inspector-as-system = As the System
+dukui-inspector-switch-scheme = Scheme
+dukui-inspector-switch-window-color = Window color
+dukui-inspector-switch-text-size = Text size
+dukui-inspector-switch-direction = Direction
+dukui-inspector-switch-languages = Test language
+dukui-inspector-switch-motion = Reduce motion
+dukui-inspector-switch-transparency = Reduce transparency
+dukui-inspector-switch-size-class = Size class
+dukui-inspector-switch-idiom = Used from
+dukui-inspector-switch-saving = Power saving
+dukui-inspector-switch-network = Network
+dukui-inspector-switch-version = Built against DukUI
+dukui-inspector-switch-display = Display
+dukui-inspector-switch-record = Record
+dukui-inspector-switch-feature = { $name }
+dukui-inspector-no-window-color = The desktop mixes the window color, so an app cannot try another.
+dukui-inspector-no-versions = No behavior has changed since the first DukUI.
+dukui-inspector-no-display = Windows draw in standard color, so there is no wide-color or HDR display to try.
+dukui-inspector-no-record = DukUI cannot record and replay what an app does yet.
+dukui-inspector-option-light = Light
+dukui-inspector-option-dark = Dark
+dukui-inspector-option-contrast = High contrast
+dukui-inspector-option-percent = { $percent }%
+dukui-inspector-option-left-to-right = Left to right
+dukui-inspector-option-right-to-left = Right to left
+dukui-inspector-option-on = On
+dukui-inspector-option-off = Off
+dukui-inspector-option-compact = Compact
+dukui-inspector-option-regular = Regular
+dukui-inspector-option-expanded = Expanded
+dukui-inspector-option-desk = The desk
+dukui-inspector-option-couch = The couch
+dukui-inspector-option-online = Online
+dukui-inspector-option-online-metered = Online, metered
+dukui-inspector-option-online-constrained = Online, constrained
+dukui-inspector-option-local = Local network only
+dukui-inspector-option-portal = Behind a sign-in page
+dukui-inspector-option-offline = Offline
+
+# The names of the details.
+dukui-inspector-fact-actions = Actions
+dukui-inspector-fact-address = Address
+dukui-inspector-fact-answered = From input to screen
+dukui-inspector-fact-because = Why
+dukui-inspector-fact-box = Box
+dukui-inspector-fact-buffers = Buffers made
+dukui-inspector-fact-by = Begun by
+dukui-inspector-fact-command = Command
+dukui-inspector-fact-commands = Commands
+dukui-inspector-fact-component = Component
+dukui-inspector-fact-content = Content box
+dukui-inspector-fact-description = Description
+dukui-inspector-fact-drawing-took = Drawing
+dukui-inspector-fact-failed = Failed
+dukui-inspector-fact-frees-critical = Freed when memory is critical
+dukui-inspector-fact-frees-hidden = Freed when hidden
+dukui-inspector-fact-frees-low = Freed when memory is low
+dukui-inspector-fact-label = Label
+dukui-inspector-fact-layers = Layers
+dukui-inspector-fact-layout-took = Layout
+dukui-inspector-fact-level = Level
+dukui-inspector-fact-made = Made at
+dukui-inspector-fact-model = Model
+dukui-inspector-fact-name = Name
+dukui-inspector-fact-owner = Owner
+dukui-inspector-fact-pixels = Pixels drawn
+dukui-inspector-fact-place = Place
+dukui-inspector-fact-placeholder = Placeholder
+dukui-inspector-fact-pool = Pool
+dukui-inspector-fact-priority = Priority
+dukui-inspector-fact-progress = Progress
+dukui-inspector-fact-queued = Waiting
+dukui-inspector-fact-ran-at = Ran at
+dukui-inspector-fact-readers = Read by
+dukui-inspector-fact-reads = Reads
+dukui-inspector-fact-reason = Reason
+dukui-inspector-fact-refused = Refused
+dukui-inspector-fact-render-took = Render thread
+dukui-inspector-fact-role = Role
+dukui-inspector-fact-rule = Rule
+dukui-inspector-fact-run-took = Run
+dukui-inspector-fact-running = Running
+dukui-inspector-fact-saved = Saved
+dukui-inspector-fact-shortcut = Shortcut
+dukui-inspector-fact-state = State
+dukui-inspector-fact-subscription = Subscription
+dukui-inspector-fact-threads-idle = Threads for idle work
+dukui-inspector-fact-threads-normal = Threads for normal work
+dukui-inspector-fact-threads-utility = Threads for utility work
+dukui-inspector-fact-undo = Undone by
+dukui-inspector-fact-uses = Uses
+dukui-inspector-fact-value = Value
+dukui-inspector-fact-via = Came
+dukui-inspector-fact-view-took = Took
+dukui-inspector-fact-views-took = Views
+dukui-inspector-fact-words = Words

@@ -6,8 +6,9 @@
 //!
 //! Clicks and keys select as the platform's lists do: a click selects one
 //! row, Ctrl-click toggles one, Shift-click extends from the anchor; the
-//! arrows move and select, the first row first where no row has the
-//! keyboard, Shift+arrows extend, Ctrl+arrows move without selecting;
+//! arrows move and select, from the selection's anchor (else its first
+//! item, else the first row) where no row has the keyboard, Shift+arrows
+//! extend, Ctrl+arrows move without selecting;
 //! Space toggles the keyboard's row in a list that selects many rows and
 //! selects it alone in one that selects one row, Ctrl+Space toggles it in
 //! either, and a list that selects nothing leaves Space to the window;
@@ -142,23 +143,28 @@ impl ListWidget {
         if self.press_arrow(cx, pointer, index) == Handled::Yes {
             return Handled::Yes;
         }
-        let double = self.last_press.is_some_and(|(at, item)| {
-            item == index && pointer.time().saturating_sub(at) <= DOUBLE_CLICK
+        let Some(snapshot) = &self.snapshot else { return Handled::No };
+        // The items may be read again before the next press or the lift,
+        // so both know the item by its key.
+        let key = self.source.item_key(snapshot, index);
+        let double = self.last_press.as_ref().is_some_and(|(at, item)| {
+            *item == key && pointer.time().saturating_sub(*at) <= DOUBLE_CLICK
         });
-        self.last_press = (!double).then_some((pointer.time(), index));
+        self.last_press = (!double).then(|| (pointer.time(), key.clone()));
         if double {
             self.activate(cx, index);
             return Handled::Yes;
         }
-        let gesture = match pointer.modifiers() {
-            Modifiers { shift: true, .. } => Gesture::Extend(index),
-            Modifiers { control: true, .. } => Gesture::Toggle(index),
-            _ => Gesture::Only(index),
+        let gesture_on: fn(usize) -> Gesture = match pointer.modifiers() {
+            Modifiers { shift: true, .. } => Gesture::Extend,
+            Modifiers { control: true, .. } => Gesture::Toggle,
+            _ => Gesture::Only,
         };
+        let gesture = gesture_on(index);
         if self.waits_for_lift(gesture, index) {
             // The press may begin a drag of the whole selection, so the
             // selection changes only when the button lifts.
-            self.narrows_to = Some(gesture);
+            self.narrows_to = Some((gesture_on, key));
             return Handled::Yes;
         }
         if matches!(gesture, Gesture::Only(_)) {
@@ -176,7 +182,7 @@ impl ListWidget {
     /// those keys ask a drag for a copy or a move (section 16.4).
     fn waits_for_lift(&self, gesture: Gesture, index: usize) -> bool {
         let Some(snapshot) = &self.snapshot else { return false };
-        if !self.source.selected(snapshot, index) {
+        if !self.source.item_selected(snapshot, index) {
             return false;
         }
         match gesture {
@@ -189,11 +195,17 @@ impl ListWidget {
     /// the button lifts; a press that is canceled, as by a drag, leaves the
     /// selection. Returns whether `pointer` was that lift.
     fn settle_pressed(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) -> bool {
-        let Some(gesture) = self.narrows_to else { return false };
+        if self.narrows_to.is_none() {
+            return false;
+        }
         match pointer.phase() {
             PointerPhase::Up => {
-                self.narrows_to = None;
-                self.select(cx, gesture);
+                if let Some((gesture_on, key)) = self.narrows_to.take()
+                    && let Some(snapshot) = &self.snapshot
+                    && let Some(index) = self.source.item_position(snapshot, &key)
+                {
+                    self.select(cx, gesture_on(index));
+                }
                 true
             }
             PointerPhase::Down | PointerPhase::Move | PointerPhase::Enter => false,
@@ -243,14 +255,14 @@ impl ListWidget {
             return self.step(cx, step, held);
         }
         match key.key() {
-            Key::Named(Named::Enter) => match self.cursor {
+            Key::Named(Named::Enter) => match self.keyboard_entry() {
                 Some(Entry::Item(row)) => self.activate(cx, self.item_at(row)),
                 Some(Entry::Header(section)) => self.toggle_fold(cx, section),
                 None => Handled::No,
             },
             // A space within a word being typed goes on with the word.
             Key::Named(Named::Space) if self.find.typing(nanos(key.time())) => self.typed(cx, key),
-            Key::Named(Named::Space) if !held.alt => match self.cursor {
+            Key::Named(Named::Space) if !held.alt => match self.keyboard_entry() {
                 Some(Entry::Item(_)) if self.source.selects() == Selects::Nothing => Handled::No,
                 Some(Entry::Item(row)) => {
                     let index = self.item_at(row);
@@ -295,11 +307,15 @@ impl ListWidget {
         if count == 0 {
             return Handled::No;
         }
-        let from = self.cursor.and_then(|entry| self.entries.index_of(entry));
+        let from = self
+            .cursor
+            .or_else(|| self.selection_start())
+            .and_then(|entry| self.entries.index_of(self.folded_into(entry)));
         let headers_stop = !matches!(self.source.folds(), Folds::Never);
         let stops = |at: usize| headers_stop || matches!(self.entries.entry(at), Entry::Item(_));
         let target = match (step, from) {
-            // With no row the keyboard's, any arrow starts at the first.
+            // With no row the keyboard's and nothing selected, any arrow
+            // starts at the first.
             (Step::First, _) | (Step::On(_) | Step::Back(_), None) => {
                 (0..count).find(|at| stops(*at))
             }
@@ -336,6 +352,33 @@ impl ListWidget {
         Handled::Yes
     }
 
+    /// The row that the keys act on: the keyboard's, or the header of the
+    /// section that it is in while that is folded.
+    pub(super) fn keyboard_entry(&self) -> Option<Entry> {
+        self.cursor.map(|entry| self.folded_into(entry))
+    }
+
+    /// The header of the section `entry` is in where that is folded, else
+    /// `entry`.
+    fn folded_into(&self, entry: Entry) -> Entry {
+        let (Entry::Item(row), None) = (entry, self.entries.index_of(entry)) else { return entry };
+        self.entries.section_of(row).map_or(entry, Entry::Header)
+    }
+
+    /// The row the arrows start from while none has the keyboard: the one
+    /// of the selection's anchor, or else of its first item, as after the
+    /// app restored or set the selection.
+    fn selection_start(&mut self) -> Option<Entry> {
+        let snapshot = self.snapshot.as_ref()?;
+        let item = self
+            .source
+            .anchor(snapshot)
+            .or_else(|| self.source.selected_indices(snapshot).first().copied())?;
+        let row = self.source.row_of(snapshot, item)?;
+        self.cell = item.saturating_sub(self.source.item_of(snapshot, row, 0));
+        Some(Entry::Item(row))
+    }
+
     /// Sends the selection's change `gesture` asks for, if it changes it.
     pub(super) fn select(&mut self, cx: &mut EventCx<'_>, gesture: Gesture) {
         let Some(snapshot) = &self.snapshot else { return };
@@ -365,7 +408,7 @@ impl ListWidget {
         };
         let mut moved = self.source.selected_indices(snapshot);
         if moved.is_empty()
-            && let Some(Entry::Item(index)) = self.cursor
+            && let Some(Entry::Item(index)) = self.keyboard_entry()
         {
             moved.push(index);
         }
@@ -389,7 +432,7 @@ impl ListWidget {
             return Handled::No;
         }
         let fold = matches!(key.key(), Key::Named(Named::Left));
-        let section = match self.cursor {
+        let section = match self.keyboard_entry() {
             Some(Entry::Header(section)) => section,
             Some(Entry::Item(item)) if fold => match self.entries.section_of(item) {
                 Some(section) => section,
@@ -475,7 +518,7 @@ impl ListWidget {
                 Some(entry) => Some(*entry),
                 None => return Handled::No,
             },
-            None => self.cursor,
+            None => self.keyboard_entry(),
         };
         match (action, target) {
             (Action::Focus, Some(entry)) if cx.via_child().is_some() => {

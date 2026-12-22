@@ -1,0 +1,11 @@
+format = 1
+prefix = "gallery"
+
+[commands.go]
+flags = ["view"]
+description = "Shows a page."
+args = [{ name = "value", type = "page-name" }]
+value = "value"
+
+[types.page-name]
+variants = ["welcome", "buttons", "text", "fields", "choices", "sliders", "display", "lists", "containers", "bars", "drawing"]
