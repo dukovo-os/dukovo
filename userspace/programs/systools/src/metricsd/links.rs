@@ -98,7 +98,7 @@ pub(crate) fn read(root: &Path, modules: bool) -> (Vec<Port>, Vec<Bond>) {
         let text = |file: &str| fs::read_to_string(dir.join(file)).unwrap_or_default();
         match text("link").lines().next() {
             Some("card") => ports.push(read_port(&dir, name, modules)),
-            Some("bond") => bonds.push(read_bond(root, name, text("bonding/slaves"))),
+            Some("bond") => bonds.push(read_bond(root, name, &text("bonding/slaves"))),
             _ => {}
         }
     }
@@ -127,7 +127,7 @@ fn read_port(dir: &Path, name: &str, modules: bool) -> Port {
     }
 }
 
-fn read_bond(root: &Path, name: &str, slaves: String) -> Bond {
+fn read_bond(root: &Path, name: &str, slaves: &str) -> Bond {
     let text = |path: PathBuf| fs::read_to_string(path).unwrap_or_default().trim().to_string();
     let mut bond = Bond { name: name.into(), ..Bond::default() };
     for port in slaves.split_whitespace() {

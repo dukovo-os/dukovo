@@ -61,6 +61,7 @@ mod groups;
 mod hardware;
 #[cfg(any(test, feature = "lab"))]
 pub mod lab;
+mod links;
 pub mod logs;
 mod machine;
 mod metrics;
@@ -1153,6 +1154,18 @@ registry![
     network::Change,
     network::Keep,
     network::Revert,
+    links::Ports,
+    links::Bonds,
+    links::Optics,
+    links::History,
+    links::BondAdd,
+    links::BondSet,
+    links::BondRemove,
+    links::VlanAdd,
+    links::VlanRemove,
+    links::Mtu,
+    links::Lldp,
+    links::Blink,
     firewall::List,
     firewall::Test,
     firewall::Status,

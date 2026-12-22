@@ -698,7 +698,8 @@ fn projection(id: &str, answer: &Value) -> Value {
         // shape holds.
         "account.show" | "accounts.last" | "accounts.show" | "firewall.dropped"
         | "firewall.status" | "lab.log" | "logs.read" | "logs.read-all" | "metrics.around"
-        | "network.connections" | "network.show" | "reliability.alerts" | "reliability.dumps"
+        | "network.bonds" | "network.connections" | "network.optics" | "network.ports"
+        | "network.show" | "reliability.alerts" | "reliability.dumps"
         | "reliability.failed" | "reliability.start" | "reliability.starts" | "service.status"
         | "service.timers" | "service.usage" | "storage.health" | "storage.log" | "storage.show"
         | "storage.usage" => shape(answer),

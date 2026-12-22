@@ -579,6 +579,7 @@ async function administrator(t) {
   await cardsAsAnswered(t, a.page, session);
   await trafficShown(t, a.page);
   await connectionsShown(t, a.page, session);
+  await panelsShown(t, a.page);
   await lookAll(t, a.page, "networking-cards");
 
   // The console is locked after signing in: the way to the editor asks to unlock.
@@ -606,6 +607,23 @@ async function administrator(t) {
   await signOut(t, a.page);
   await b.page.context().close();
   await a.page.context().close();
+}
+
+/**
+ * The Ports, Optics and Bonds panels, which QEMU's cards give little to fill: they are read, and Add a bond
+ * opens and is cancelled, so that no card of the machine is changed. The panels read network.ports,
+ * network.bonds and network.optics-history, and an administrator who is unlocked network.optics. Their
+ * forms and rows run network.bond-add, network.bond-set, network.bond-remove, network.vlan-add,
+ * network.vlan-remove and network.blink, which need cards that QEMU does not give; network.mtu and
+ * network.lldp have no control on the page.
+ */
+async function panelsShown(t, page) {
+  for (const name of [/^Ports/, /^Optics/, /^Bonds/]) await t.see(page.getByRole("heading", { level: 2, name }));
+  await page.getByRole("button", { name: "Add a bond", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await t.see(dialog);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await t.gone(dialog);
 }
 
 /** A reader sees the cards and a card's settings, and no way to change them. */

@@ -228,6 +228,12 @@ TRIED = {
     "ssh.set", "ssh.keep", "ssh.undo", "console.keep", "console.undo",
     "console.certificate",
 }
+# The Ports and Bonds panels' changes make bonds and VLANs of cards a machine may not have, change what its
+# cards say and do, or blink their lights: an example must never change a real machine's network.
+LINKS = {
+    "network.bond-add", "network.bond-set", "network.bond-remove", "network.vlan-add", "network.vlan-remove",
+    "network.mtu", "network.lldp", "network.blink",
+}
 UNDER = {"ssh.on", "ssh.off"}
 # The examples of these name the snapshot lab-before of /users, which
 # snapshots.take makes after the reads have run and which has no undo to
@@ -328,7 +334,7 @@ NO_BAY = {"storage.disk-blink", "storage.disk-remove"}
 LEFT_ALONE = {
     "certificate.renew", "checks.last", "checks.run", "lab.missing", "metrics.usage", "metrics.around", "service.usage",
     "storage.usage",
-} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK | NO_CONTROLLER | NO_BAY
+} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK | NO_CONTROLLER | NO_BAY | LINKS
 # The reads whose example names a disk of the boot tests, vda, which ask after this machine's own disk instead.
 ON_THIS_MACHINE = {"storage.health"}
 

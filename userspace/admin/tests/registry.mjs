@@ -8,9 +8,9 @@
 //
 // The reader knows the few shapes the registry is written in: the action
 // types listed by `registry!`, each with `type Args`, either in its own
-// `impl Action`, as the arguments in a `change!` macro call, or none in a
-// `bmc_read!` call; the
-// arguments' `FIELDS`, built with `Field::text`, `one_of`, `number`, `flag`
+// `impl Action`, as the arguments in a `change!` or `link_change!` macro
+// call, or none in a `bmc_read!` or `link_read!` call; the
+// arguments' `FIELDS`, in `impl Args` or an `arguments!` call, built with `Field::text`, `one_of`, `number`, `flag`
 // and `secret` (and `.optional()`), possibly through a `const fn` of the file;
 // sums and products of whole numbers; and constants of the same file, or of
 // the other crates it takes them from, in the places `CRATES` names.
@@ -30,6 +30,8 @@ const CRATES = {
   accounts: 'userspace/programs/accounts/src/lib.rs',
   // A managed account's limits, which the accounts' actions hold managers, hours and more time to.
   'accounts::managed': 'userspace/programs/accounts/src/managed.rs',
+  // The words network(8) takes for a bond.
+  'crate::network::link': 'userspace/programs/systools/src/network/link.rs',
   // systools' own log(1), as `use crate::log` names it.
   log: 'userspace/programs/systools/src/log.rs',
   // update(8)'s checks' limits, which the updates' actions hold a check to: `checks::NAME_MAX`.
@@ -376,6 +378,14 @@ function actionOf(file, type) {
     // bmc_read!(Type, "id", "/api/1/...", "Title", words): a read that takes nothing.
     return { id: t[at + 5].value, args: 'Nothing' };
   }
+  for (const [macro, idAt] of [['link_read', 5], ['link_change', 7]]) {
+    for (let at = file.find(macro); at !== -1; at = file.find(macro, at + 1)) {
+      const t = file.tokens;
+      if (t[at + 1].value !== '!' || t[at + 3].value !== type) continue;
+      // link_read!(Type, "id", ...) takes nothing; link_change!(Type, Args, "id", ...).
+      return { id: t[at + idAt].value, args: macro === 'link_read' ? 'Nothing' : t[at + 5].value };
+    }
+  }
   throw new Error(`${file.name}: no action ${type}`);
 }
 
@@ -396,6 +406,12 @@ function fieldsOf(file, type) {
     if (t[at + 1].value !== 'Args' || t[at + 2].value !== 'for' || t[at + 3].value !== type) continue;
     const from = file.find('FIELDS', at);
     return parseAt(file, file.find('=', from) + 1).value;
+  }
+  // arguments!(Type, [FIELDS], ...), which writes the `impl Args`.
+  for (let at = file.find('arguments'); at !== -1; at = file.find('arguments', at + 1)) {
+    const t = file.tokens;
+    if (t[at + 1].value !== '!' || t[at + 3].value !== type) continue;
+    return parseAt(file, at + 5).value;
   }
   throw new Error(`${file.name}: no impl Args for ${type}`);
 }
