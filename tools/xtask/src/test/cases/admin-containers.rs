@@ -172,6 +172,9 @@ const PANE_BACKGROUND: &str = "sleep 302";
 /// Hull hangs the shell up at once and kills what ignores that 5 s later.
 const SHELL_ENDS: Duration = Duration::from_secs(15);
 
+/// How long the program typed in a pane may take to start.
+const PROGRAM_STARTS: Duration = Duration::from_secs(15);
+
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-containers",
@@ -1475,6 +1478,7 @@ fn terminals(vm: &Vm, test: &mut Test) -> Result<(), String> {
     // Ctrl+C reaches the program the shell waits for, and not the shell.
     socket.type_in(pane, &format!("echo; echo going; {PANE_PROGRAM}\r"))?;
     socket.wait_output(pane, "\r\ngoing\r\n", 30)?;
+    program_runs(test, name)?;
     socket.type_in(pane, "\u{3}")?;
     socket.type_in(pane, "echo; echo back-$((40+2))\r")?;
     socket.wait_output(pane, "\r\nback-42\r\n", 30)?;
@@ -1498,16 +1502,38 @@ fn terminals(vm: &Vm, test: &mut Test) -> Result<(), String> {
     shell_is_gone(test, name, "the console locked")
 }
 
-/// Whether the machine's container `name` runs the shell of a pane, or a
-/// program typed there, and its processes as they were read.
-fn pane_shell(test: &mut Test, name: &str) -> Result<(bool, Value), String> {
+/// Whether the machine's container `name` runs one of `commands`, and its
+/// processes as they were read.
+fn runs_any(test: &mut Test, name: &str, commands: &[&str]) -> Result<(bool, Value), String> {
     let processes = test.read(Owner::Machine, "processes", &json!({"name": name}))?;
     let rows = processes.as_array().ok_or_else(|| format!("no processes: {processes}"))?;
     let runs = rows
         .iter()
         .filter_map(|row| row["command"].as_str())
-        .any(|command| [PANE_SHELL, PANE_PROGRAM, PANE_BACKGROUND].contains(&command));
+        .any(|command| commands.contains(&command));
     Ok((runs, processes))
+}
+
+/// Whether it runs the shell of a pane, or a program typed there.
+fn pane_shell(test: &mut Test, name: &str) -> Result<(bool, Value), String> {
+    runs_any(test, name, &[PANE_SHELL, PANE_PROGRAM, PANE_BACKGROUND])
+}
+
+/// Waits until the container `name` runs [`PANE_PROGRAM`]. A Ctrl+C
+/// that comes while the shell starts the program finds a process that is
+/// still the shell's, and is lost.
+fn program_runs(test: &mut Test, name: &str) -> Result<(), String> {
+    let deadline = Instant::now() + PROGRAM_STARTS;
+    loop {
+        let (runs, processes) = runs_any(test, name, &[PANE_PROGRAM])?;
+        if runs {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("{name} does not run {PANE_PROGRAM}: {processes}"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 /// The shell of an open pane is in the list, without which its absence

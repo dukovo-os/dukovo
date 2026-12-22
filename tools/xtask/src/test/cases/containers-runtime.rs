@@ -232,6 +232,7 @@ EOF
 hull run --bundle "$a" alpine > "$out/alpine.log" 2>&1 < /dev/null
 check apk-version '^apk-tools [0-9]' "$out/alpine.log"
 check apk-info '^apk info: ok$' "$out/alpine.log"
+check signals '^signals: ok$' "$out/alpine.log"
 check chown '^chown: ok$' "$out/alpine.log"
 check nested-stat '^nested: 0:0$' "$out/alpine.log"
 check nested-chown '^nested: chown ok$' "$out/alpine.log"
@@ -415,6 +416,9 @@ apk --version
 # With no repositories, apk info reads the installed packages alone and
 # never tries the network, which the container does not have.
 if apk --repositories-file /dev/null info > /dev/null 2>&1; then echo "apk info: ok"; fi
+# hull run blocks the signals it passes on, and the container has none of
+# them blocked: TERM ends a shell that does not handle it.
+if sh -c 'kill -TERM $$; exit 0'; then echo "signals: held"; else echo "signals: ok"; fi
 if touch /work/owned && chown 33:33 /work/owned; then echo "chown: ok"; fi
 # A user namespace made in the container has the container's files by its
 # own ids (ADR 0639): its root is the container's, so its file shows 0:0

@@ -1237,6 +1237,9 @@ mod running {
         // Out of the terminal's session and its signals, which are the
         // container's to take.
         let _ = sysapi::process::new_session();
+        // `run` blocks the signals it passes on before it makes the keeper,
+        // and the container's processes start with the keeper's mask.
+        sysapi::signal::unblock_all().map_err(|error| fail(format!("its signals: {error}")))?;
         for signal in [libc::SIGPIPE, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
             // sigaction fails only for a number that is no signal.
             let _ = sysapi::signal::ignore(signal);
