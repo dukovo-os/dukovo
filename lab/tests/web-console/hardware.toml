@@ -48,7 +48,8 @@
 # hardware.check, hardware.sensors, hardware.highest, hardware.devices, hardware.errors,
 # hardware.power, hardware.screens, hardware.inputs, hardware.memtest,
 # hardware.memtest-cancel, hardware.memtest-status, hardware.bmc-sensors,
-# hardware.bmc-events, hardware.identify. The last three
+# hardware.bmc-events, hardware.identify, hardware.processors,
+# hardware.memory. hardware.bmc-sensors, hardware.bmc-events and hardware.identify
 # are the BMC card's, which a machine with a BMC has: a lab machine in QEMU has
 # none, so the browser steps hold only that the card is not there, and the
 # card's drawing is held by the page's own tests (userspace/admin/tests).
