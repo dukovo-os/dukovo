@@ -384,7 +384,7 @@ fn ctrl_pressed_with_the_pointer_still_asks_the_target_for_a_copy() {
         (offers.last().map(DropOffer::proposed), app.pointer_shape())
     };
     assert_eq!(asked(&mut app), (Some(DropOperation::Move), Some(CursorShape::Move)));
-    app.press_ctrl_alone();
+    app.hold_modifiers(Modifiers::CTRL);
     assert_eq!(asked(&mut app), (Some(DropOperation::Copy), Some(CursorShape::Copy)));
     app.pointer(primary(false), at, Modifiers::CTRL);
     assert_eq!(app.drag_outcome(), Some(Some(DropOperation::Copy)));

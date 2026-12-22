@@ -235,7 +235,7 @@ fn behind(cancels: bool) -> TestApp {
 /// the window's points: the middle of it.
 fn in_window(app: &mut TestApp, name: &str) -> (f64, f64) {
     app.show();
-    let window = app.engine().window;
+    let window = app.engine().window();
     let tree = app.engine().host.platform().tree(window).expect("the window is open");
     let found =
         tree.order().into_iter().filter_map(|id| tree.node(id)).find(|node| node.name == name);
@@ -392,7 +392,7 @@ fn the_emoji_picker_of_a_field_in_a_dialog_opens_on_the_dialog() {
 fn the_reader_cannot_press_a_button_of_the_window_behind_a_modal_dialog() {
     let mut app = behind(true);
     app.show();
-    let window = app.engine().window;
+    let window = app.engine().window();
     let tree = app.engine().host.platform().tree(window).expect("the window is open");
     let save = tree
         .order()
@@ -417,7 +417,7 @@ fn the_reader_cannot_press_a_button_of_the_window_behind_a_modal_dialog() {
 /// shows over it.
 pub(super) fn click_in_window(app: &mut TestApp, (x, y): (f64, f64)) {
     app.show();
-    let window = app.engine().window;
+    let window = app.engine().window();
     for kind in [
         dukui_platform::PointerKind::Move,
         dukui_platform::PointerKind::Button {
@@ -606,7 +606,7 @@ fn the_keyboard_leaving_the_app_from_a_popup_ends_what_it_held() {
     let mut app = TestApp::showing(Asking { asking: false });
     app.click(Role::Button, "Open");
     let popup = app.surfaces()[0].0;
-    let window = app.engine().window;
+    let window = app.engine().window();
     let platform = app.engine_mut().host.platform_mut();
     platform.push(PlatformEvent::Focus { window, focused: false });
     platform.push(PlatformEvent::Focus { window: popup, focused: true });
@@ -623,11 +623,14 @@ fn the_keyboard_leaving_the_app_from_a_popup_ends_what_it_held() {
     };
     platform.push(PlatformEvent::Key(alt(true)));
     app.show();
-    assert!(app.engine().host.tree().env().access_keys_shown(), "Alt held shows them");
+    assert!(app.engine().host.shown().tree().env().access_keys_shown(), "Alt held shows them");
     let platform = app.engine_mut().host.platform_mut();
     platform.push(PlatformEvent::Focus { window: popup, focused: false });
     app.show();
-    assert!(!app.engine().host.tree().env().access_keys_shown(), "the keyboard left with Alt");
+    assert!(
+        !app.engine().host.shown().tree().env().access_keys_shown(),
+        "the keyboard left with Alt"
+    );
     // Alt let go in another program opens no menu bar when it comes back.
     let platform = app.engine_mut().host.platform_mut();
     platform.push(PlatformEvent::Focus { window: popup, focused: true });
@@ -641,7 +644,7 @@ fn the_keyboard_moving_from_the_window_to_its_popup_stays_in_the_app() {
     reset();
     let mut app = TestApp::showing(Asking { asking: false });
     app.show();
-    let window = app.engine().window;
+    let window = app.engine().window();
     app.engine_mut().host.platform_mut().push(PlatformEvent::Focus { window, focused: true });
     app.click(Role::Button, "Open");
     let popup = app.surfaces()[0].0;
@@ -660,7 +663,7 @@ fn the_keyboard_moving_from_the_window_to_its_popup_stays_in_the_app() {
     platform.push(PlatformEvent::Focus { window, focused: false });
     platform.push(PlatformEvent::Focus { window: popup, focused: true });
     app.show();
-    assert!(app.engine().host.tree().env().access_keys_shown(), "Alt is still held");
+    assert!(app.engine().host.shown().tree().env().access_keys_shown(), "Alt is still held");
 }
 
 #[test]

@@ -163,6 +163,36 @@ by name, with their shortcuts.
 To stop after the bundle is packed, use `dukui run --no-open`. To see
 the command without running it, use `dukui run --dry-run`.
 
+## More windows
+
+Every window has New Window (Ctrl+Shift+N), which opens another window
+of the kind `.window` names, Close (Ctrl+W), Full Screen (F11, and
+Escape to leave it) and Quit (Ctrl+Q), which closes them all. An app
+with one window at most says `.single_window()`, and New Window is not
+offered. `.preferences(Settings::default)` gives the app a Preferences
+window, which Preferences in the Edit menu (Ctrl+Comma) opens, and
+brings forward when it is open.
+
+A component opens a window of another kind with `cx.open_window`, which
+returns the window's ID. `Window::new` gives it options: its size and
+limits, `.keep_above()`, `.owned()` for a window that closes with the
+one that opened it, and `.unique(key)`, with which a second ask for the
+same key brings the open window forward rather than opening another:
+
+```rust
+cx.open_window(Window::new(Inspector::default()).min_size(320.0, 240.0).unique("inspector"));
+```
+
+The view says what the window shows beside its content:
+`.window_title(text)`, `.edited(true)` while changes are not saved, and
+`.full_screen(value, make)` for an app that keeps full screen in its own
+state. When the person closes the window, its component's command
+marked `#[command(standard = Close)]` runs, if it has one, and decides: a
+window with changes to save asks first, then calls `cx.close_window()`.
+
+In a test, `app.windows()` counts the open windows and `app.window(n)`
+drives window `n` from then on.
+
 ## When something goes wrong
 
 - `dukui run` says the folder has no `bundle.toml` or no `Cargo.toml`:

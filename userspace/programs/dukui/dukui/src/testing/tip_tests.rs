@@ -152,7 +152,7 @@ fn app() -> TestApp {
 fn path_of(app: &mut TestApp, role: Role, name: &str) -> Vec<usize> {
     let id = app.find(role, name).id();
     let node = accesskit::NodeId(u64::from(id));
-    app.engine().host.tree().path_of(node).expect("the element is in the tree")
+    app.engine().host.shown().tree().path_of(node).expect("the element is in the tree")
 }
 
 fn ran() -> Vec<Act> {
@@ -367,7 +367,7 @@ fn a_hover_card_shows_after_a_longer_rest_and_grabs_nothing() {
 fn show_details_opens_the_card_as_a_popup_that_grabs_and_has_the_focus() {
     let mut app = app();
     let path = path_of(&mut app, Role::Label, "Ana");
-    assert!(app.engine_mut().host.has_details(&path));
+    assert!(app.engine_mut().host.shown().has_details(&path));
     assert!(app.engine_mut().host.show_details(&path));
     let surfaces = app.surfaces();
     assert_eq!(surfaces.len(), 1);
@@ -515,7 +515,7 @@ fn a_golden_image_of_a_popover_part_way_through_its_fade() {
 /// animation clock: none at rest.
 fn surface_opacity(app: &mut TestApp) -> Option<f64> {
     app.show();
-    let tree = app.engine().host.tree();
+    let tree = app.engine().host.shown().tree();
     let layer = tree.node(&[])?.children.last()?;
     crate::window_tree::motion::opacity(layer, tree.motion().now)
 }
@@ -534,7 +534,7 @@ fn a_popover_fades_in_over_motion_medium_and_closes_at_once() {
     assert_eq!(surface_opacity(&mut app), None, "160 ms on it shows whole");
     app.run(Act::Open(false));
     assert!(app.surfaces().is_empty(), "it closes at once");
-    assert!(app.engine().host.tree().motion().idle(), "with nothing left to draw");
+    assert!(app.engine().host.shown().tree().motion().idle(), "with nothing left to draw");
 }
 
 #[test]

@@ -31,9 +31,10 @@
 //! What is selected, for the middle button, is a second selection of
 //! its own ([`primary`]), off unless the person turns it on.
 //!
-//! Left out, a row of docs/deferred.md: drags between windows, which are
-//! ended as they start, so that the program reads its drag as
-//! cancelled.
+//! A program drags between its own windows ([`drag`]): a drag goes
+//! over the windows of the program that started it, and no other
+//! program hears of it. Drags into another program's windows are left
+//! out, a row of docs/deferred.md.
 //!
 //! A program that is not elevated pastes and copies only as the
 //! person's own input to its window asks it to ([`input`]): a paste is
@@ -43,6 +44,7 @@
 //! the person's own and not held to it.
 
 pub mod control;
+pub mod drag;
 pub mod input;
 pub mod primary;
 
@@ -54,7 +56,7 @@ use smithay::reexports::wayland_protocols::ext::data_control::v1::server::ext_da
 use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
 use smithay::reexports::wayland_server::protocol::wl_data_device::{self, WlDataDevice};
 use smithay::reexports::wayland_server::protocol::wl_data_device_manager::{
-    self, WlDataDeviceManager,
+    self, DndAction, WlDataDeviceManager,
 };
 use smithay::reexports::wayland_server::protocol::wl_data_offer::{self, WlDataOffer};
 use smithay::reexports::wayland_server::protocol::wl_data_source::{self, WlDataSource};
@@ -63,6 +65,7 @@ use smithay::reexports::wayland_server::{
 };
 use sysapi::time::monotonic_ns;
 
+use self::drag::Drag;
 use self::input::{Inputs, Refused, say_refused};
 use self::primary::Primary;
 use crate::clients::{Kind, Peer};
@@ -106,8 +109,8 @@ struct Saying {
     kinds: Vec<String>,
     /// Whether it copied or dragged with it: it serves once.
     used: bool,
-    /// Whether it said which actions a drop may take.
-    drags: bool,
+    /// The actions a drop may take, once it said them: it is a drag's.
+    actions: Option<DndAction>,
 }
 
 impl Said {
@@ -133,9 +136,14 @@ impl Said {
         })
     }
 
+    /// The actions a drop of what the program drags may take.
+    fn actions(&self) -> DndAction {
+        self.with(|saying| saying.actions.unwrap_or(DndAction::empty()))
+    }
+
     /// The program copies or drags with it, which it may once.
     fn used(&self) -> Result<(), Misused> {
-        self.with(|saying| match (saying.used, saying.drags) {
+        self.with(|saying| match (saying.used, saying.actions.is_some()) {
             (true, _) => Err(Misused::Twice),
             (false, drags) => {
                 saying.used = true;
@@ -218,6 +226,8 @@ pub struct Clipboard {
     pub inputs: Inputs,
     /// What the person selected, which a middle click pastes.
     pub primary: Primary,
+    /// The drag under way, if one is.
+    drag: Option<Drag>,
     display: DisplayHandle,
     /// Kept for as long as programs may copy and paste, and watch.
     _offered: [GlobalId; 2],
@@ -235,6 +245,7 @@ impl Clipboard {
             front: None,
             inputs: Inputs::default(),
             primary: Primary::offer(display),
+            drag: None,
             display: display.clone(),
             _offered: [devices, control::offer(display)],
         }
@@ -410,7 +421,7 @@ impl Dispatch<WlDataSource, Said> for Shell {
     fn request(
         _shell: &mut Shell,
         _client: &Client,
-        _source: &WlDataSource,
+        source: &WlDataSource,
         request: wl_data_source::Request,
         said: &Said,
         _display: &DisplayHandle,
@@ -423,13 +434,20 @@ impl Dispatch<WlDataSource, Said> for Shell {
             Request::Offer { mime_type } => {
                 said.has(mime_type);
             }
-            Request::SetActions { .. } => said.with(|saying| saying.drags = true),
+            Request::SetActions { dnd_actions } => match dnd_actions.into_result() {
+                Ok(actions) => said.with(|saying| saying.actions = Some(actions)),
+                Err(_) => {
+                    let why = "the actions are not the protocol's";
+                    source.post_error(wl_data_source::Error::InvalidActionMask, why);
+                }
+            },
             // `destroy` is told of in `destroyed`.
             _ => {}
         }
     }
 
     fn destroyed(shell: &mut Shell, _client: ClientId, source: &WlDataSource, _said: &Said) {
+        shell.drag_source_gone(source);
         shell.clipboard.gone(&Source::Device(source.clone()));
     }
 }
@@ -484,12 +502,12 @@ impl Dispatch<WlDataDevice, ()> for Shell {
                     }
                 }
             }
-            // No drag leaves its window (docs/deferred.md): the program
-            // is told at once that this one is over. A drag with
-            // nothing to give is the program's own, which it goes on
-            // with by the pointer's events as before.
-            Request::StartDrag { source: Some(source), .. } if takes(device, &source, false) => {
-                source.cancelled();
+            // A drag with nothing to give is the program's own, which it
+            // goes on with by the pointer's events.
+            Request::StartDrag { source: Some(source), origin, icon: _, serial }
+                if takes(device, &source, false) =>
+            {
+                shell.start_drag(client, source, origin, serial.into());
             }
             // `release` is told of in `destroyed`.
             _ => {}

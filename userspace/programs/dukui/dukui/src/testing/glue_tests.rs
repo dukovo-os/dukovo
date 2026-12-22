@@ -285,12 +285,12 @@ fn open_menu(app: &mut TestApp, title: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_view_menu_lists_the_zoom_and_refresh_commands_the_window_handles() {
+fn the_view_menu_lists_the_zoom_refresh_and_full_screen_commands_the_window_handles() {
     let mut app = app();
     assert_eq!(
         open_menu(&mut app, "View"),
-        ["Zoom In", "Zoom Out", "Actual Size", "Refresh"],
-        "Full Screen and Picture in Picture are left out: nothing handles them"
+        ["Zoom In", "Zoom Out", "Actual Size", "Refresh", "Full Screen"],
+        "Picture in Picture is left out: nothing handles it; every window goes full screen"
     );
 }
 

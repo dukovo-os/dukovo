@@ -28,31 +28,42 @@ use crate::element::{Kind, Node};
 use crate::ids::InstanceId;
 use crate::log;
 
-use super::WindowHost;
+use super::{Common, WindowHost};
 
 /// How many times one layout builds its deferred views again, as it fills
 /// its lists again at most `lists::REFILLS` times.
 pub(crate) const REBUILDS: usize = super::lists::REFILLS;
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// `view` with each deferred node that has no child yet built, as a
     /// view from the runtime has them, and with each built one whose room
     /// needs another build built again when `relaid`, after a layout.
-    pub(super) fn fill_deferred(&mut self, view: &Rc<Node>, relaid: bool) -> Rc<Node> {
+    pub(super) fn fill_deferred<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Rc<Node>,
+        relaid: bool,
+    ) -> Rc<Node> {
         let root = self.root;
-        self.fill_deferred_at(view, &mut Vec::new(), root, relaid)
+        self.fill_deferred_at(app, view, &mut Vec::new(), root, relaid)
     }
 
     /// `view` with each list in it filled, as `fill_lists` fills it, and
     /// the deferred nodes in the rows the lists added built, as a
     /// `responsive` row's or a `pages` in a table's cell.
-    pub(super) fn fill_rows(&mut self, view: &Rc<Node>, fresh: bool) -> Rc<Node> {
-        let filled = self.fill_lists(view, fresh);
-        self.fill_deferred(&filled, false)
+    pub(super) fn fill_rows<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Rc<Node>,
+        fresh: bool,
+    ) -> Rc<Node> {
+        let filled = self.fill_lists(app, view, fresh);
+        self.fill_deferred(app, &filled, false)
     }
 
-    fn fill_deferred_at(
+    fn fill_deferred_at<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         node: &Rc<Node>,
         path: &mut Vec<usize>,
         owner: InstanceId,
@@ -63,7 +74,7 @@ impl<P: Platform> WindowHost<P> {
             _ => owner,
         };
         let node = match deferred_kind(node) {
-            Some(kind) => self.build_deferred(node, kind, path, owner, relaid),
+            Some(kind) => self.build_deferred(app, node, kind, path, owner, relaid),
             None => Rc::clone(node),
         };
         let children: Vec<Rc<Node>> = node
@@ -72,7 +83,7 @@ impl<P: Platform> WindowHost<P> {
             .enumerate()
             .map(|(index, child)| {
                 path.push(index);
-                let filled = self.fill_deferred_at(child, path, owner, relaid);
+                let filled = self.fill_deferred_at(app, child, path, owner, relaid);
                 path.pop();
                 filled
             })
@@ -86,8 +97,9 @@ impl<P: Platform> WindowHost<P> {
     /// The deferred node `node`, at `path`, with its child built if it
     /// has none or, when `relaid`, if its source wants another build for
     /// the room the last layout gave it.
-    fn build_deferred(
+    fn build_deferred<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         node: &Rc<Node>,
         kind: &DeferredKind,
         path: &[usize],
@@ -113,7 +125,7 @@ impl<P: Platform> WindowHost<P> {
         };
         let source = Rc::clone(&kind.source);
         let child =
-            self.runtime.with_component(owner, |component| source.build(component, &ask)).flatten();
+            app.runtime.with_component(owner, |component| source.build(component, &ask)).flatten();
         let Some(child) = child else {
             log::bug(format_args!(
                 "a deferred view of {} is in the view of another component, which cannot build it",
@@ -133,17 +145,21 @@ impl<P: Platform> WindowHost<P> {
     /// its source wants another build, or whose idiom changed, and shows
     /// and lays out what they built at `size`, before the frame is drawn.
     /// Returns whether the window was laid out again.
-    pub(super) fn rebuild_deferred(&mut self, size: Size) -> bool {
+    pub(super) fn rebuild_deferred<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        size: Size,
+    ) -> bool {
         let mut relaid = false;
         for _ in 0..REBUILDS {
-            if self.restless_deferred().is_none() {
+            if self.restless_deferred(app).is_none() {
                 return relaid;
             }
             let Some(view) = self.view.clone() else { return relaid };
-            let rebuilt = self.fill_deferred(&view, true);
+            let rebuilt = self.fill_deferred(app, &view, true);
             // A list in what was built may stand where another list stood,
             // so every list reads its items again.
-            let filled = self.fill_rows(&rebuilt, true);
+            let filled = self.fill_rows(app, &rebuilt, true);
             self.tree.show(&filled);
             self.view = Some(filled);
             // The focus follows its widget to the place the new build gave
@@ -152,7 +168,7 @@ impl<P: Platform> WindowHost<P> {
             self.keys.access_due = true;
             relaid |= self.tree.layout(size);
         }
-        if let Some((owner, class)) = self.restless_deferred() {
+        if let Some((owner, class)) = self.restless_deferred(app) {
             log::bug(format_args!(
                 "a deferred view of {owner}, last built for a {class:?} room, asked to be built \
                  again after {REBUILDS} builds in one layout; its source's `rebuild` should \
@@ -166,9 +182,10 @@ impl<P: Platform> WindowHost<P> {
     /// of the view shown that wants another build, and the class it was
     /// built for, as the bug line names them: the component's, as a split's
     /// compact pane is built by none of the app's own methods.
-    fn restless_deferred(&self) -> Option<(&'static str, SizeClass)> {
-        fn find<P: Platform>(
-            host: &WindowHost<P>,
+    fn restless_deferred<P: Platform>(&self, app: &Common<P>) -> Option<(&'static str, SizeClass)> {
+        fn find(
+            host: &WindowHost,
+            runtime: &crate::runtime::Runtime,
             node: &Node,
             path: &mut Vec<usize>,
             owner: InstanceId,
@@ -183,26 +200,26 @@ impl<P: Platform> WindowHost<P> {
                     host.tree.widget_at::<DeferredWidget>(path).and_then(DeferredWidget::room)
                 && due(kind, built, now)
             {
-                return Some((host.runtime.component_type(owner), built.class));
+                return Some((runtime.component_type(owner), built.class));
             }
             node.children.iter().enumerate().find_map(|(index, child)| {
                 path.push(index);
-                let found = find(host, child, path, owner);
+                let found = find(host, runtime, child, path, owner);
                 path.pop();
                 found
             })
         }
-        find(self, self.view.as_deref()?, &mut Vec::new(), self.root)
+        find(self, &app.runtime, self.view.as_deref()?, &mut Vec::new(), self.root)
     }
 
     /// Tells the views of this thread the window's size class and the
     /// idiom, and has every view built again when either changed, as a
     /// view that read `system::size_class()` or `system::idiom()` needs.
-    pub(super) fn sync_window_class(&mut self) {
+    pub(super) fn sync_window_class<P: Platform>(&mut self, app: &mut Common<P>) {
         let class = SizeClass::of(self.logical_size().width);
-        if crate::system::set_window(class, crate::system::chosen_idiom()) {
-            self.runtime.rebuild_every_view();
-        }
+        self.class = (class, crate::system::chosen_idiom());
+        self.enter();
+        app.runtime.set_window_class(self.root, class, self.class.1);
     }
 
     /// The window's size in logical pixels, which the window's first

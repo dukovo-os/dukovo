@@ -48,6 +48,7 @@ use smithay::reexports::wayland_protocols::wp::primary_selection::zv1::server::z
 use smithay::reexports::wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_source_v1::{
     self, ZwpPrimarySelectionSourceV1,
 };
+use smithay::wayland::seat::WaylandFocus;
 use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
@@ -281,9 +282,15 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for Shell {
         else {
             return;
         };
+        // What is selected in a private window is no other program's to
+        // paste.
+        let private = shell.active().is_some_and(|window| {
+            shell.windows.private(window)
+                && window.wl_surface().and_then(|surface| surface.client()).as_ref() == Some(client)
+        });
         // Selecting takes the keyboard and the person's input, as
         // copying does, and the person's setting.
-        if shell.clipboard.primary.on {
+        if shell.clipboard.primary.on && !private {
             match shell.refused_selecting(client, serial) {
                 None => return shell.clipboard.primary.select(source),
                 Some(why) => say_refused(client, "set the primary selection", &why),

@@ -49,7 +49,7 @@ fn shared(size: (u32, u32), shape: Shape) -> Layout {
 
 /// The window menu's lines for a window that shares its bar or may,
 /// with the line for the full bar ticked or not.
-fn menu(full: bool) -> [Entry<'static>; 9] {
+fn menu(full: bool) -> [Entry<'static>; 10] {
     let line = |words, key, mark, off| Entry::Line { words, key, mark, off };
     let mark = if full { Mark::Tick } else { Mark::None };
     [
@@ -58,6 +58,7 @@ fn menu(full: bool) -> [Entry<'static>; 9] {
         line("Size", "", Mark::None, false),
         line("Minimize", "", Mark::None, false),
         line("Maximize", "", Mark::None, false),
+        line("Keep Above", "", Mark::None, false),
         Entry::Gap,
         line("Full title bar for this app", "", mark, false),
         Entry::Gap,
@@ -252,6 +253,17 @@ fn a_bar_changes_hands_when_the_program_has_drawn_for_it_and_the_frame_stays() {
 }
 
 #[test]
+fn a_window_that_keeps_its_full_bar_after_sharing_it_is_told_the_bar_is_full() {
+    let mut world = World::one_screen();
+    let program = world.sharing();
+    let said = world.ask(&program, |client| {
+        client.hint(window_protocols::client::TitleBar::keep_full).unwrap();
+        client.bar().unwrap()
+    });
+    assert_eq!(said.map(|said| said.mode), Some(window_test::Mode::Full));
+}
+
+#[test]
 fn a_window_of_a_size_windowd_gave_is_asked_for_the_bar_s_rows_more_or_fewer() {
     let mut world = World::one_screen();
     let program = world.program();
@@ -339,7 +351,7 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     world.tap(KEY_UP);
     world.tap(KEY_UP);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(6), under_bar);
+    world.shows_panel(MENU_WIDTH, &menu(false), Some(7), under_bar);
     world.tap(KEY_ENTER);
     world.settle();
     // Chosen, the program is told the bar is windowd's whole, and

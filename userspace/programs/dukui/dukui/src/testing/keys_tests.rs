@@ -179,9 +179,10 @@ fn ctrl_w_is_the_french_keys_that_the_us_layout_calls_z() {
     app.set_layout(Layout::French);
     app.click(Role::Button, "Add");
     // The key that types W is where the US layout has Z, so it never
-    // undoes: only the key that types Z does.
-    app.press("Ctrl+W");
+    // undoes: it closes the window, as Ctrl+W does, with the step kept.
     assert_eq!(app.undo_names().len(), 1);
+    app.press("Ctrl+W");
+    assert!(!app.is_running(), "Ctrl+W closes the window");
 }
 
 #[test]

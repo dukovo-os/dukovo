@@ -283,7 +283,7 @@ fn the_dialog_is_attached_modal_and_takes_the_focus_on_its_first_field() {
     let surfaces = app.surfaces();
     assert_eq!(surfaces.len(), 1, "{surfaces:?}");
     let shell = app.engine().host.platform().role(surfaces[0].0);
-    let window = app.engine().window;
+    let window = app.engine().window();
     assert_eq!(shell, Some(dukui_platform::Role::Dialog { parent: window, modal: true }));
     assert_eq!(focused(&mut app).as_deref(), Some("Name"));
 }
@@ -294,7 +294,7 @@ fn the_magnifier_is_told_of_the_dialog_s_focus_on_the_dialog_from_its_corner() {
     app.click(Role::Button, "Close");
     let dialog = app.surfaces()[0].0;
     let (width, height) = app.surface_size(dialog).expect("the dialog is configured");
-    let window = app.engine().window;
+    let window = app.engine().window();
     let platform = app.engine().host.platform();
     let spots = platform.spots(dialog);
     let field = spots.focus.expect("the dialog's field has the focus");
@@ -311,7 +311,7 @@ fn the_dialog_is_read_as_a_modal_window_of_its_own_and_not_in_its_window() {
     app.click(Role::Button, "Close");
     let dialog = app.surfaces()[0].0;
     app.show();
-    let window = app.engine().window;
+    let window = app.engine().window();
     let platform = app.engine().host.platform();
     let tree = platform.tree(dialog).expect("the dialog's window is open");
     let root = tree.root().expect("the reader has the dialog's tree");
@@ -387,7 +387,7 @@ fn a_press_in_the_window_behind_the_dialog_does_nothing() {
     app.expect_none(Role::Button, "Trash");
     assert_eq!(app.surfaces().len(), 1);
     app.show();
-    let window = app.engine().window;
+    let window = app.engine().window();
     let behind = app.engine().host.platform().tree(window).expect("the window is open");
     let [x, y, width, height] = behind
         .order()

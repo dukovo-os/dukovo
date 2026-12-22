@@ -69,7 +69,7 @@ use wayland_protocols::xdg::shell::client::{
 use window_protocols::client;
 
 pub use appearance::{LookSaid, WindowColor};
-pub use clipboard::KINDS;
+pub use clipboard::{KINDS, Takes};
 pub use described::ReaderTold;
 pub use dialogs::{Area, Surface};
 pub use paced::{Paced, Timing};
@@ -213,6 +213,20 @@ pub enum Heard {
     /// What the program copied is in the clipboard no longer, or never
     /// was; or what it dragged was not taken.
     CopyOver,
+    /// A drag of the program's came onto one of its surfaces, at this
+    /// place of it ([`Client::drag_came_onto`] says which).
+    DragEnter(f64, f64),
+    /// The drag moved to this place of the surface it is over.
+    DragMotion(f64, f64),
+    /// The drag left the surface it was over.
+    DragLeave,
+    /// The drag was dropped on the surface it is over, which took it
+    /// and finished with it.
+    Dropped,
+    /// What the program dragged was dropped where it was taken.
+    DropPerformed,
+    /// The surface it was dropped on finished with it.
+    DragFinished,
     /// The program, whose window has the keyboard, was told what is
     /// selected ([`Client::use_primary_selection`]): the kinds of data,
     /// or `None` if nothing is.
@@ -1214,6 +1228,38 @@ impl Client {
             window.bar = Some(bar);
         }
         self.sent()
+    }
+
+    /// Says of the window what `say` does, through the title bar object,
+    /// which draws no part of the bar, and commits the window.
+    ///
+    /// # Errors
+    ///
+    /// When there is no window, the window server offers no title bars,
+    /// or it is gone.
+    pub fn hint(
+        &mut self,
+        say: impl FnOnce(&client::TitleBar) -> Result<(), client::NotSent>,
+    ) -> Outcome {
+        if self.window()?.bar.is_none() {
+            self.share_bar()?;
+            self.window()?.bar.as_ref().ok_or("no title bar")?.keep_full()?;
+        }
+        let window = self.window()?;
+        say(window.bar.as_ref().ok_or("no title bar")?)?;
+        window.surface.commit();
+        self.sent()
+    }
+
+    /// Whether the window server last said the window is kept above, once
+    /// the program has all the window server sent.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn above(&mut self) -> Outcome<Option<bool>> {
+        self.sent()?;
+        Ok(self.window.as_ref().and_then(|window| window.bar.as_ref()?.above()))
     }
 
     /// Gives the window the name `name`, which the window server knows

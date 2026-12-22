@@ -10,9 +10,10 @@
 use std::time::{Duration, Instant};
 
 use wayland_client::protocol::{wl_buffer, wl_surface};
-use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
 use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel};
+use window_protocols::client;
 
 use crate::{Client, Heard, Outcome, Role, Told};
 
@@ -57,6 +58,8 @@ pub(crate) struct Kept {
     /// The global the program says a window is a modal dialog through.
     pub(crate) manager: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     dialogs: Vec<DialogTold>,
+    /// Whether each dialog the program shows asks to be kept above.
+    above: bool,
     /// Where the window server last placed the popup, and the token of
     /// the last move of it it answered.
     placed: Option<Area>,
@@ -106,6 +109,15 @@ impl Client {
                 Some(dialog)
             }
         };
+        if self.told.dialogs.above {
+            let backend = self.connection.backend();
+            let (Some(registry), Some(global)) = (&self.told.registry, self.told.title_bars) else {
+                return Err("the window server offers no title bars".into());
+            };
+            let bar = client::TitleBar::of(&backend, &registry.id(), global, &toplevel.id())?;
+            bar.keep_full()?;
+            bar.set_above(true)?;
+        }
         self.told.dialogs.dialogs.push(DialogTold::default());
         surface.commit();
         let serial = self.awaited(|told| told.dialogs.dialogs[number].configured.take())?;
@@ -119,6 +131,12 @@ impl Client {
         let frame = |heard: &Heard| matches!(heard, Heard::Frame(_)).then_some(());
         self.wait(Duration::from_secs(10), frame)?;
         Ok(number)
+    }
+
+    /// Has each dialog the program shows from here on ask to be kept
+    /// above the other windows from its first commit.
+    pub fn keep_dialogs_above(&mut self) {
+        self.told.dialogs.above = true;
     }
 
     /// Says that the dialog numbered `number` is modal, or is not.
@@ -177,11 +195,21 @@ impl Client {
     pub fn keyboard_on(&mut self) -> Outcome<Option<Surface>> {
         self.sent()?;
         let Some(on) = self.told.dialogs.keyboard.as_ref() else { return Ok(None) };
+        Ok(Some(self.surface_of(on)))
+    }
+
+    /// Which of the program's surfaces `on` is.
+    pub(crate) fn surface_of(&self, on: &wl_surface::WlSurface) -> Surface {
         if self.window.as_ref().is_some_and(|window| window.surface == *on) {
-            return Ok(Some(Surface::Window));
+            return Surface::Window;
         }
         let dialog = self.dialogs.iter().position(|dialog| dialog.surface == *on);
-        Ok(Some(dialog.map_or(Surface::Other, Surface::Dialog)))
+        dialog.map_or(Surface::Other, Surface::Dialog)
+    }
+
+    /// The surface of the dialog numbered `number`.
+    pub(crate) fn dialog_surface(&self, number: usize) -> Outcome<wl_surface::WlSurface> {
+        Ok(self.dialogs.get(number).ok_or("no such dialog")?.surface.clone())
     }
 
     /// Shows a menu of the window, `width` by `height` with the pattern
