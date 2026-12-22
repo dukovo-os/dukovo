@@ -28,9 +28,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use radix_block::{
-    DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState,
-};
+use radix_block::{DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState};
 use radix_hal::Hyperv;
 use radix_hw::Dma;
 use radix_hyperv::ring::{self, COMPLETION, INBAND, Range, Rings};

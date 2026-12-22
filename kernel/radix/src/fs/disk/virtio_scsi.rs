@@ -34,9 +34,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use radix_block::{
-    DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState,
-};
+use radix_block::{DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState};
 use radix_hal::Devices;
 use radix_hw::Dma;
 use radix_hw::pci::{Bar, Function, MsiX};
