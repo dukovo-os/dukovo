@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sysapi::net::FDS_MAX;
+
 use super::single::{self, HandedOver, Joined, Serving};
 use super::{Request, opened};
 use crate::opened::Opened;
@@ -130,7 +132,7 @@ fn a_second_launch_hands_over_its_request_and_the_files_it_could_read() {
 fn more_files_than_a_message_takes_all_come() {
     let folder = Folder::new();
     let app = folder.app();
-    let paths: Vec<PathBuf> = (0..40).map(|n| folder.file(&format!("{n}"), "x")).collect();
+    let paths: Vec<PathBuf> = (0..FDS_MAX + 2).map(|n| folder.file(&format!("{n}"), "x")).collect();
     let files = paths.iter().map(|path| FileRef::chosen(path.clone())).collect();
     let opened = Opened { files, links: Vec::new() };
     let launch = folder.launch(Request { opened, ..Request::default() });

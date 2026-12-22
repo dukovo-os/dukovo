@@ -513,15 +513,19 @@ closes the connection, but for a session (below):
 	it has been held 5 minutes. authd keeps 8 tickets at most, and the
 	oldest goes first. Only the process that was given the ticket may.
 
-*screen-ready* _N_
+*screen-ready* _N_ [*terminal*]
 	The session's window server is up and in front. authd records the
 	sign-in (SIGN-IN RECORDS), as on the terminal *screen*, and starts
 	the person's first program, *login --screen* (*login*(1)), joined to
 	login session _N_, with the environment *HOME*, *SHELL*, *USER*,
 	*LOGNAME*, *PATH*, *LANG* and *EDITOR* as for any session, and
 	*XDG_RUNTIME_DIR*, *WAYLAND_DISPLAY*, *XDG_SESSION_TYPE=wayland*,
-	*XDG_SESSION_ID=*_N_ and *XDG_CURRENT_DESKTOP=Dukovo*. Refused for
-	a session that is ready already. Only *sessiond* may ask.
+	*XDG_SESSION_ID=*_N_ and *XDG_CURRENT_DESKTOP=Dukovo*. With
+	*terminal*, the person's settings name no command of their own to
+	start with: *login* starts none, authd starts
+	_/system/commands/terminal_ as for *screen-terminal*, and the
+	answer is *ok* and its process number. Refused for a session that
+	is ready already. Only *sessiond* may ask.
 
 *screen-terminal* _N_
 	Starts _/system/commands/terminal_ (*terminal*(1)) in session _N_,
@@ -532,6 +536,43 @@ closes the connection, but for a session (below):
 	domain. The answer is *ok* and the new process's number, and the
 	start is in the audit log. Refused for a session that is not ready
 	or is ending. Only *sessiond* may ask.
+
+*screen-app* _N_ _id_ *shown*|*quiet*
+	Starts the app _id_ in session _N_, for the session's window
+	server (APPS). A *quiet* one's windows open behind the one in
+	front until the person uses one. The answer is *ok* and the
+	process number of the app's runner, and the start is in the audit
+	log. Refused for a session that is not ready or is ending. Only
+	*sessiond* may ask.
+
+*screen-ai-service* _N_
+	What session _N_'s window server starts *actionsd* with
+	(*windowd*(1), *AI CLIENTS*): the answer *ok* comes with two
+	descriptors, the folder in which the service keeps what it knows of
+	the person, and a connection to *bundled*(8) that authd opened for
+	them. authd makes both anew for each start. Refused for a session
+	that is not ready or is ending. Only *sessiond* may ask.
+
+*run-app* _id_ _display_
+	Runs the app _id_ for the person who asks, or the guest, with four
+	descriptors sent with the request's first bytes: the app's 0, 1
+	and 2, and its runner's end of a link to the asker (APPS).
+	_display_ is the path of the desktop's socket the app is to show
+	its windows on, empty for none. The answer is *ok* and the process
+	number of the app's runner. *bundle*(1) asks this for each run of
+	an app in its sandbox.
+
+*app-desktop*
+	A connection to the window server that shows the asker's app, for the
+	runner of an app on a screen session's desktop (APPS): *ok* and one
+	descriptor. The runner asks as the app starts, and again each time the
+	window server was started again. Any other program is refused.
+
+*app-again*
+	Another connection to *bundled*(8) for a run of the asker's app, for
+	the runner of an app on a desktop whose app was updated while it ran
+	and ended to be started again (*bundle*(1)): *ok* and one descriptor.
+	Any other program is refused.
 
 *screen-unlock* _N_ _password_
 	*ok* if _password_ is the password of session _N_'s person and
@@ -586,7 +627,11 @@ closes the connection, but for a session (below):
 	After *sessiond* or authd started again: names the sessions
 	*sessiond* knows. authd takes back each that the kernel still has as
 	the first process of a *screen* login session of that number, in a
-	screen domain, for a person, and answers the named numbers it keeps.
+	screen domain, for a person, and answers those it keeps, with spaces
+	between: each the session's number, and where authd started terminals
+	there that still run, *=* and their process numbers with commas
+	between, as *412=640,702*. It knows of none that it started before it
+	was started again itself.
 	A session it has open stays, named or not, until its keeper ends.
 	A guest's is never taken back (GUEST). Only *sessiond* may ask.
 
@@ -1026,15 +1071,18 @@ person's keyring. Then it:
   leaves it drawing, and *sessiond*'s end does not stop it. authd holds no
   capability to it once the keeper has started;
 - makes the folder _/system/live/authd/screens/_*N*, root's, mode 0755,
-  and in it the listening sockets *wayland-0* and *wayland-0.apps*, the
-  person's, mode 0600, so that no program of theirs can remove or replace
-  them;
+  and in it three listening sockets, mode 0600, which no program of the
+  person can remove or replace: *wayland-0* and *actions-0*, the person's,
+  and *wayland-0.apps*, root's, to which authd connects for the runners of
+  apps (APPS). AI clients connect to *actions-0*
+  (*windowd*(1), *AI CLIENTS*), and authd has the kernel keep who does
+  (*radix-posix*(7));
 - starts the keeper, *windowd --keep-screen* (*windowd*(1)), as the
   person, in that domain and a POSIX session of its own, in a new login
   session of kind *screen* (LOGIN SESSIONS) whose number _N_ is the
   keeper's process number, with */devices/null* as its descriptors 0 to
-  2, the display holder as 3, the link as 4, and the sockets as 5 and
-  6, and answers *ok* _N_.
+  2, the display holder as 3, the link as 4, and the sockets as 5 to 7,
+  and answers *ok* _N_.
 
 The keeper starts the window server, which tells *sessiond* it is up and
 is lent the screens. *screen-ready* then starts *login --screen* in the
@@ -1069,6 +1117,56 @@ person, in a session of any kind, a job or a help session, has
 *XDG_RUNTIME_DIR* name it, but not an NFS worker (*nfsd*(8)); an elevated
 command runs as root and has none. authd removes it, with what is in it,
 once the person has no session left and no process of theirs runs.
+
+# APPS
+
+authd starts every app that runs in its sandbox for a person or the
+guest, whether they type its command (*run-app*) or their desktop opens it
+(*screen-app*), so that no program of theirs makes an app's process
+(ADR 1098). What it starts is the app's runner, *bundle run-started*
+(*bundle*(1)), as the person, from _/system/commands_, in a view of authd's
+own making and with a clean environment. For *run-app* it is started
+beside the asker (*radix-process*(2)'s *start_beside*): in its process
+group, at its terminal and with its limits, in its login session. For
+*screen-app* it joins login session _N_ with _/devices/null_ as its 0, 1
+and 2.
+
+For each run authd opens a connection to *bundled*(8), says on it whose
+app it is and how it was started, and hands it to the runner as its
+descriptor 4. The link to the asker is its descriptor 3. authd does not
+read the link and has no part in a run: apps go on when authd starts
+again.
+
+The view holds the folder of the person's apps' temporary files, which is
+in _/system/live/bundled/tmp_ and named by the person's number: theirs,
+mode 0700, in a folder of root's with the same mode, which no program of
+the person's walks into. Each app's folder in it is that app's _/tmp_.
+It is erased with the account and at the end of the guest's session.
+
+An app shows its windows on the desktop of the login session it was asked
+for in, and a request that names another is refused. From a login session
+with no desktop, such as an SSH session, it may name any desktop the
+person is signed in to. An app that is asked for on any other desktop runs
+with no windows, and says why.
+
+From a console it may also name a desktop the person started there with
+*desktop*(1), but only while they have no screen session. The socket of such
+a desktop is the person's, and so would be one that a program of theirs
+made to see what an app draws and to type in it: authd cannot tell the two
+apart. So a second desktop at a console shows no app while the person is
+signed in at the screen, and while they are not, a program that waits at a
+console can have an app show on a desktop of its own.
+
+The window server of a screen session takes an app's windows from root
+alone, since whoever brings them says which app they are of
+(*windowd*(1)). authd notes each runner whose app shows on a desktop,
+before it runs: a file in _/system/live/authd/runs_ named by its process,
+with the account, the screen session or *-* for a console's desktop, how the
+app was started, and its ID. A runner that asks *app-desktop* or
+*app-again* is found by its process, which the kernel names. For the
+first authd connects to its session's *wayland-0.apps*, writes the noted ID
+there and hands the connection over. It knows the runners from their notes after it
+was started again, and takes a note away once its runner ended.
 
 # GUEST
 
@@ -1612,22 +1710,43 @@ A managed account (ADR 1110) is a Standard account with one to eight
 managers and rules, which authd keeps in _/system/state/authd/managed_;
 *user*(8) says what they are. These requests read and change them:
 
-*rules* _name_
+No app and no AI client learns whether an account has managers: the rules
+and the asks are told to root, to the system's own accounts (numbers 100
+to 999, as *admind*(8), *sessiond*(8) and *notifyd*(8) are) and to a
+manager who gives their password. Anyone else, the account's own person
+too, has one refusal for each request, the same on every account.
+
+*rules* _name_ [*password*|*ask* _password_]
 	The account's rules, as JSON (*user rules --json*). Root, the
-	account and its managers may ask.
+	system's own accounts and the account's managers may ask. A manager
+	who is not root gives their password, or *ask* lets the console's
+	prompt ask for it, unless their pane typed it in the last 15 minutes,
+	as for *unlock*; the _password_ field is empty after *ask*. Answers
+	*ok password* when one is needed.
 
 *rules* _name_ *password*|*ask*|*none* _password_ _key_ _value_...
-	Changes them: _key_ is *installs*, *places*, *hours* (windows with
-	*;* between them, or empty for any time) or *more* (minutes).
-	Root and the account's managers may; a manager who is not root
-	gives their password, or *ask* lets the console's prompt ask for
-	it, unless their pane typed it in the last 15 minutes, as for
-	*unlock*; the _password_ field is empty but after *password*.
-	Answers *ok password* when one is needed.
+	Changes them: _key_ is *installs*, *ai-actions*, *places*, *hours*
+	(windows with *;* between them, or empty for any time) or *more*
+	(minutes). Root and the account's managers may, a manager with their
+	password as above; the _password_ field is empty but after
+	*password*.
+
+*ai-actions* _number_
+	The *ai-actions* rule of the person _number_: *ok allowed*, *ok ask*
+	or *ok never*. A person with managers and no such rule has *ask*; one
+	with no managers, and a number of no account, has *allowed*. Root and
+	the system's own accounts may ask.
 
 *ask-time* _minutes_
-	Asks the managers of the account that asks for more time (ADR 1111):
-	*ok asked* _N_.
+	Asks the managers of the account that asks for more time (ADR 1111).
+	The answer is *ok sent* on every account, whether or not there was
+	an ask to file; why one was not filed is in the log.
+
+*ask-ai-actions* _number_ _client_
+	Files an ask for a manager's yes to the AI client _client_ acting for
+	the person _number_: *ok asked* _N_ where their rule is to ask, and
+	otherwise *ok* and the rule's word. Root and the system's own
+	accounts may ask.
 
 *install-check* _number_ *first*|*update* _id_ _key_ _name_ _version_ _publisher_ _asks-for_
 	Whether the person _number_ may install the bundle for themselves,
@@ -1635,12 +1754,15 @@ managers and rules, which authd keeps in _/system/state/authd/managed_;
 	after it filed an ask for their managers, or *no* _why_. Only root
 	may.
 
-*asks*
-	The asks the one who asks may see, as JSON (*user asks --json*).
+*asks* [*password*|*ask* _password_]
+	The asks, as JSON (*user asks --json*): every one for root and the
+	system's own accounts, and those of the accounts they manage for a
+	manager, with their password as for *rules*.
 
 *answer* _id_ *yes*|*no* *password*|*ask*|*none* _password_
 	Answers an ask: root, or a manager of the account that asked, with
-	their password as for *rules*.
+	their password as for *rules*. Anyone else has one refusal, whether
+	or not there is such an ask.
 
 A managed person signs in where their rules allow and within their
 hours, at a console, in the desktop, over SSH and to the shared folders:
@@ -1889,8 +2011,20 @@ _/system/live/authd/run/_*uid*
 	*XDG_RUNTIME_DIR* names (SCREEN SESSIONS).
 
 _/system/live/authd/screens/_*N*
-	A screen session's folder, root's, mode 0755, with its sockets
-	*wayland-0* and *wayland-0.apps*, the person's, mode 0600.
+	A screen session's folder, root's, mode 0755, with its sockets,
+	mode 0600: *wayland-0* and *actions-0*, the person's, and
+	*wayland-0.apps*, root's.
+
+_/system/live/authd/runs/_*process*
+	The account, screen session and ID of the app that a runner authd
+	started is of (APPS), in a folder of root's, mode 0700.
+
+_/system/state/actionsd/_*uid*
+	What the service of AI clients keeps of each person, theirs, mode
+	0700, in a folder of root's with the same mode, which no program of
+	the person's walks into. authd makes it when the service first
+	starts, and opens it for the service with the person's rights, not
+	root's (*screen-ai-service*).
 
 _/users/_*name*
 	Each account's home.

@@ -429,10 +429,29 @@ From sessiond:
 	The machine is about to sleep; it woke after so many seconds, 0 if
 	it did not sleep.
 
+*terminal* _PROCESS_
+	*authd*(8) started a terminal in the session, as this process, for
+	*up terminal* or *terminal*. A window server that starts again is
+	told of each there was.
+
+*started* _SERIAL_ _PROCESS_, *not-started* _SERIAL_ _WORDS_
+	The answer to *app*: the process of the app's runner, or why there
+	is none.
+
+*ai-actions* _SERIAL_ *allowed*|*ask*|*never*|*unknown*
+	The answer to *ai-actions*; *unknown* when authd could not say.
+
+*ai-service comes*|*none*
+	The answer to *ai-service*. With *comes* the line carries two
+	descriptors: the folder the service of AI clients keeps what it
+	knows of the person in, and its connection to *bundled*(8).
+
 From the window server:
 
-*up*
-	The server is up.
+*up* [*terminal*]
+	The server is up. With *terminal*, the person's settings name no
+	command of their own to start with, and authd starts the terminal
+	(*screen-ready* _N_ *terminal*).
 
 *look* _SCHEME_ _COLOR_ _INTENSITY_ _SIZE_
 	The person's look, for the lock screen.
@@ -451,6 +470,23 @@ From the window server:
 	unlocked, sessiond has *authd*(8) start the terminal as the person
 	(*screen-terminal*), and logs *sessiond: session* _N_ *has a new
 	terminal: process* _P_, or why it did not start.
+
+*app* _SERIAL_ *shown*|*quiet* _ID_
+	Start the app _ID_ in the session: sessiond has *authd*(8) start
+	it (*screen-app*) and answers *started* or *not-started*.
+
+*ai-actions* _SERIAL_
+	What do the account's managers allow AI clients? sessiond asks
+	*authd*(8) and answers with the same word.
+
+*ai-service*
+	An AI client connected, and the window server is to start their
+	service: sessiond asks *authd*(8) for what that needs
+	(*screen-ai-service*) and answers with the same word.
+
+*ask-manager* _NAME_
+	The person would have a manager allow the AI client _NAME_:
+	sessiond files the ask with *authd*(8).
 
 *inhibit* _ID_ _WORDS_, *uninhibit* _ID_
 	Hold idle off, or stop holding it.
@@ -538,7 +574,10 @@ passes these checks:
   its domain is the session's screen domain;
 - *authd*'s *screen-sessions* keeps the session.
 
-A session that fails them is not taken back. If *authd* ended, sessiond
+With its answer *authd* names the terminals it started in each session, and
+sessiond tells the session's window server of them, so that a line typed in
+one is still the person's to AI clients (*windowd*(1), *AI CLIENTS*).
+A session that fails the checks is not taken back. If *authd* ended, sessiond
 connects again and sends *screen-sessions*. If *consoled* ended, sessiond
 asks for console 7 again with *stands 7* (ADR 0849).
 

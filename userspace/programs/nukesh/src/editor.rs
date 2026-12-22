@@ -39,6 +39,7 @@ use crate::colors::Colors;
 use crate::highlight;
 use crate::parse;
 use crate::shell::Shell;
+use crate::typed::{self, Keys};
 use crate::{prompt, sys, text, trap};
 
 /// What the editor read.
@@ -86,6 +87,10 @@ pub struct Editor {
     synced: Option<(u64, usize)>,
     /// The line reedline read last, which it added to its own history.
     submitted: Option<String>,
+    /// The keys of the line being read, and whether the person typed the
+    /// command read last ([`crate::typed`]).
+    keys: Keys,
+    typed: bool,
 }
 
 impl Editor {
@@ -101,6 +106,8 @@ impl Editor {
             deadline: Arc::new(AtomicU64::new(0)),
             synced: None,
             submitted: None,
+            keys: Keys::default(),
+            typed: false,
         };
         if fancy {
             editor.build();
@@ -118,8 +125,10 @@ impl Editor {
         let handle = Handle::new(&self.shell);
         let (editor, file) = buffer_editor(&self.shell.borrow());
         let grown = abbrs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        let mut line =
-            new_reedline(vi, colors).with_buffer_editor(editor, file).with_abbreviations(grown);
+        let mut line = new_reedline(vi, colors)
+            .with_edit_mode(self.keys.watch(edit_mode(vi)))
+            .with_buffer_editor(editor, file)
+            .with_abbreviations(grown);
         // OSC 133 marks around the prompt and the line typed, so that
         // terminals can jump between commands (ADR 0282); the marks of a
         // command's output are written around it (interactive.rs).
@@ -186,12 +195,25 @@ impl Editor {
 
     /// Shows the prompt (`PS1` expanded) and reads the next command.
     pub fn read_command(&mut self) -> Input {
+        self.typed = false;
         loop {
             match self.read_once() {
                 Ok(input) => return input,
                 Err(key) => self.host_key(&key),
             }
         }
+    }
+
+    /// Whether the person typed the command [`Editor::read_command`] gave
+    /// last: never one of the plain reader.
+    pub fn typed(&self) -> bool {
+        self.typed
+    }
+
+    /// The keys of the line being read, for a test that types them.
+    #[cfg(test)]
+    pub fn keys(&self) -> Keys {
+        self.keys.clone()
     }
 
     /// One of the keys the shell handles itself (ADR 0262): Space after
@@ -289,14 +311,21 @@ impl Editor {
             self.build();
         } else if vi != self.vi {
             self.vi = vi;
-            let line = self.line.take().map(|line| line.with_edit_mode(edit_mode(vi)));
+            let keys = self.keys.clone();
+            let line = self.line.take().map(|line| line.with_edit_mode(keys.watch(edit_mode(vi))));
             self.line = line;
         }
         self.sync_history();
         let due = timeout.map_or(0, |t| now_millis() + t.as_millis() as u64);
         self.deadline.store(due, Ordering::Relaxed);
-        let prompt = ShellPrompt { left: ps1, right, more: ps2 };
+        let keys = Some(self.keys.clone());
+        let prompt = ShellPrompt { left: ps1, right, more: ps2, keys };
         let Some(line) = self.line.as_mut() else { return Ok(Input::Eof) };
+        // The editor reads its keys from descriptor 0.
+        let clean = line.current_buffer_contents().is_empty()
+            && typed::at_own_terminal(&self.shell.borrow(), &[0])
+            && typed::nothing_waits();
+        self.keys.begin(clean);
         crate::hangup::enter_prompt(&self.shell.borrow());
         let read = line.read_line(&prompt);
         crate::hangup::leave_prompt();
@@ -304,6 +333,8 @@ impl Editor {
             Ok(Signal::HostCommand(key)) => return Err(key),
             Ok(Signal::Success(text)) => {
                 self.submitted = Some(text.clone());
+                self.typed =
+                    self.keys.typed(&text) && typed::at_own_terminal(&self.shell.borrow(), &[0]);
                 Input::Command(text)
             }
             Ok(Signal::CtrlC) => {
@@ -762,10 +793,15 @@ struct ShellPrompt {
     left: String,
     right: String,
     more: String,
+    /// Told of each drawing of the prompt.
+    keys: Option<Keys>,
 }
 
 impl Prompt for ShellPrompt {
     fn render_prompt_left(&self) -> Cow<'_, str> {
+        if let Some(keys) = &self.keys {
+            keys.drawn();
+        }
         Cow::Borrowed(&self.left)
     }
 
@@ -907,8 +943,8 @@ pub fn read_line(shell: &mut Shell, prompt: &str, initial: &str) -> Option<Strin
     if !initial.is_empty() {
         line.run_edit_commands(&[EditCommand::InsertString(initial.to_string())]);
     }
-    let prompt =
-        ShellPrompt { left: prompt.to_string(), right: String::new(), more: String::new() };
+    let left = prompt.to_string();
+    let prompt = ShellPrompt { left, right: String::new(), more: String::new(), keys: None };
     match line.read_line(&prompt) {
         Ok(Signal::Success(text)) => Some(text),
         Ok(Signal::CtrlC) => {

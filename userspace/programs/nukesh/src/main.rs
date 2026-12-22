@@ -64,6 +64,7 @@ mod suggest;
 mod sys;
 mod text;
 mod trap;
+mod typed;
 mod vars;
 
 use std::rc::Rc;

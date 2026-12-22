@@ -20,24 +20,31 @@ the `user` command now, the web console and the desktop later.
 
 - authd(8) keeps the asks in `/system/state/authd/asks`, root's, mode
   0600: a first line `next N`, then one JSON line for each ask, with its
-  number, the account, its kind (`install` or `time`, and later
-  `permission`), when it was asked, and its state: `waiting`, `yes`, `no`
-  or `lapsed`. A line that cannot be read is said in the log and left
-  out, and its number is not given again.
+  number, the account, its kind (`install`, `time` or `ai-actions`, and
+  later `permission`), when it was asked, and its state: `waiting`,
+  `yes`, `no` or `lapsed`. A line that cannot be read is said in the log
+  and left out, and its number is not given again.
 - An ask for what waits already is the ask that waits; an ask for time
   takes the minutes of the one before. A person has at most 20 asks
   waiting. An ask lapses after seven days, and goes 30 days after it
   was answered or lapsed.
 - `user ask time MINUTES` asks for time; bundled(8) asks for an app
-  (ADR 1113). The managers are told by a notification and at their next
-  sign-in.
+  (ADR 1113); a system account asks, for a person, for a manager's yes to
+  an AI client by its name (`ai-actions`, ADR 1110), and only where the
+  rule is to ask. `ask time` answers that it is sent on every account,
+  whether or not there was an ask to file. The managers are told by a
+  notification and at their next sign-in.
 - Root, and a manager of the account that asked, answer, the manager
   after their password as for a change of rules. A yes to time gives the
   minutes from the end of the hours the person is in, or from now; a yes
-  to an app lets that app, from that publisher's key, install. The
-  person is told the answer.
-- Root sees every ask; a manager those of the accounts they manage; a
-  person their own.
+  to an app lets that app, from that publisher's key, install. A yes to a
+  client marks the ask and changes no rule. The person is told the
+  answer.
+- Root and the system's own accounts see every ask, and a manager, after
+  their password, those of the accounts they manage. No one else reads an
+  ask or its state, the person who asked included, and an answer by anyone
+  but root and the account's managers has one refusal, whether or not the
+  ask is there.
 
 ## Consequences
 
@@ -45,6 +52,5 @@ the `user` command now, the web console and the desktop later.
   removed account's asks go.
 - A later kind of ask is one more `kind`, with its own fields. These are
   reserved: `permission` (an app's permission, from the system's
-  permission card), `app-time` (more time on one app, from its shield),
-  `site` (a page the web filter blocks) and `ai-actions` (an action an
-  app asks to take for the person, where the rule is to ask).
+  permission card), `app-time` (more time on one app, from its shield)
+  and `site` (a page the web filter blocks).

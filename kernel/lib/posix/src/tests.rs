@@ -348,6 +348,29 @@ fn wait_reports_ends_stops_and_continues() {
 }
 
 #[test]
+fn a_child_started_beside_another_process_is_in_its_group_and_session() {
+    // 1 starts 5 for 3, which leads a job of session 2: 5 is 1's child, to
+    // wait for, and in 3's group, which a terminal's keys reach.
+    let mut tree = T::new(Global);
+    tree.insert_root(1, 1).unwrap();
+    tree.insert_root(2, 2).unwrap();
+    tree.insert_child(3, 2, 3).unwrap();
+    tree.set_group(2, 3, 3).unwrap();
+    tree.insert_child_beside(5, 1, 3, 5).unwrap();
+    let five = tree.get(5).unwrap();
+    assert_eq!((five.parent, five.group, five.session), (1, 3, 2));
+    // Nothing starts beside a process that ended.
+    let mut gone = Vec::new();
+    tree.exit(3, Ended::Exited(0), (0, 0), Reaps::default(), &mut |h| gone.push(h));
+    assert_eq!(tree.insert_child_beside(6, 1, 3, 6), Err(TreeError::NoSuchProcess));
+    assert_eq!(tree.insert_child_beside(6, 1, 9, 6), Err(TreeError::NoSuchProcess));
+    tree.exit(5, Ended::Exited(4), (0, 0), Reaps::default(), &mut |h| gone.push(h));
+    let ended = Found::Child { pid: 5, status: status::exited(4), times: (0, 0), reaped: Some(5) };
+    assert_eq!(tree.wait(1, Which::Any, WaitFor::default()), ended);
+    tree.check().unwrap();
+}
+
+#[test]
 fn wait_can_leave_out_ends() {
     // waitid(WSTOPPED) without WEXITED: an ended child is passed over,
     // left to be reaped later, and a stop of another is reported.

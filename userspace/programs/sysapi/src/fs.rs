@@ -281,7 +281,9 @@ pub fn may_access(path: &Path, mode: c_int) -> bool {
 /// # Errors
 ///
 /// What opening the working folder or changing to either folder fails
-/// with, and what `work` fails with, which comes first.
+/// with, and what `work` fails with, which comes first. On Dukovo that is
+/// ENOSYS for a `folder` this process did not open itself but was started
+/// with: [`crate::dir::Dir`] works beneath such a one.
 pub fn in_folder<T>(folder: impl AsFd, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     static FOLDER_CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = FOLDER_CHANGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

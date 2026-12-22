@@ -741,6 +741,124 @@ pub struct Theme {
     /// Glass (ADR 0879). A theme file has it in its `glass` table.
     #[serde(default)]
     pub pane: Option<Pane>,
+    /// The colors of the card that asks the person yes or no, which
+    /// are the scheme's own of the `app` tables. No key of the frame's
+    /// tables sets them.
+    #[serde(skip, default = "Consent::unread")]
+    pub consent: Consent,
+}
+
+/// The colors of the card that asks the person yes or no
+/// ([`crate::consent`]), each the app token of the same meaning
+/// (dukovo-look(7)), so that the card reads as the programs' own
+/// windows do in every scheme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Consent {
+    /// Whether the scheme is high contrast: its frames are wider, it
+    /// casts no shadow, and buttons that are held have dashed frames.
+    pub contrast: bool,
+    /// Words.
+    pub text: Colour,
+    /// Quieter words.
+    pub muted: Colour,
+    /// The sentence that says what is asked.
+    pub instruction: Colour,
+    /// What opens something.
+    pub link: Colour,
+    /// An icon's fill.
+    pub accent: Colour,
+    /// What is drawn on the accent.
+    pub on_accent: Colour,
+    /// The ring around what has the keyboard.
+    pub focus: Colour,
+    /// The frame of something to know first.
+    pub warn: Colour,
+    /// The fill of that frame.
+    pub warn_soft: Colour,
+    /// The sign that nothing can be allowed.
+    pub bad: Colour,
+    /// The bottom of the card's fill, and the fill of a list.
+    pub background: Colour,
+    /// The top of the card's fill, and the edges behind the card.
+    pub pane: Colour,
+    /// The strip, the buttons' band and the foot.
+    pub area: Colour,
+    /// The lines that set those apart.
+    pub area_border: Colour,
+    /// The fill of a framed part.
+    pub sunken: Colour,
+    /// The frame of a framed part.
+    pub border: Colour,
+    /// The card's own frame, a tag's and a box's to tick.
+    pub control: Colour,
+    /// A button's fill, from its top to its bottom.
+    pub button: [Colour; 4],
+    /// A button's frame.
+    pub button_border: Colour,
+    /// The fill of a button under the pointer.
+    pub hover: [Colour; 4],
+    /// The frame of a button under the pointer, and of the default.
+    pub hover_border: Colour,
+    /// The fill of the row that is picked, top and bottom.
+    pub picked: [Colour; 2],
+    /// That row's frame.
+    pub picked_border: Colour,
+    /// The fill of another row under the pointer.
+    pub row_hover: [Colour; 2],
+    /// That row's frame.
+    pub row_hover_border: Colour,
+}
+
+impl Consent {
+    /// What a theme holds between being read from its tables and being
+    /// given its scheme's tokens.
+    fn unread() -> Consent {
+        Consent::of(Resolved::built_in(), false)
+    }
+
+    /// The card's colors among the tokens `app`.
+    fn of(app: &Resolved, contrast: bool) -> Consent {
+        // Every name here is a token of the built-in theme, which
+        // every table of tokens is laid over.
+        let color = |name: &str| {
+            app.color_named(name).map_or(Colour::BLACK, |color| Colour {
+                red: color.red,
+                green: color.green,
+                blue: color.blue,
+                cover: color.alpha,
+            })
+        };
+        let stops = |of: &str| [1, 2, 3, 4].map(|stop| color(&format!("{of}.{stop}")));
+        let pair = |of: &str| [1, 2].map(|stop| color(&format!("{of}.{stop}")));
+        Consent {
+            contrast,
+            text: color("text"),
+            muted: color("muted"),
+            instruction: color("instruction"),
+            link: color("link"),
+            accent: color("accent"),
+            on_accent: color("on-accent"),
+            focus: color("focus"),
+            warn: color("warn"),
+            warn_soft: color("warn-soft"),
+            bad: color("bad"),
+            background: color("background"),
+            pane: color("pane"),
+            area: color("area"),
+            area_border: color("area-border"),
+            sunken: color("sunken"),
+            border: color("border"),
+            control: color("control"),
+            button: stops("button.fill"),
+            button_border: color("button.border"),
+            hover: stops("button.hover"),
+            hover_border: color("button.hover.border"),
+            picked: pair("item.selected"),
+            picked_border: color("item.selected.border"),
+            row_hover: pair("item.hover"),
+            row_hover_border: color("item.hover.border"),
+        }
+    }
 }
 
 /// The width of the thinnest line of a theme as its file has it.
@@ -1142,7 +1260,11 @@ impl Source {
         {
             lay(elevated, &other);
         }
-        Value::Table(table).try_into().map_err(|error: toml::de::Error| error.message().to_owned())
+        let mut theme: Theme = Value::Table(table)
+            .try_into()
+            .map_err(|error: toml::de::Error| error.message().to_owned())?;
+        theme.consent = Consent::of(&self.app_read(scheme)?, scheme == Scheme::HighContrast);
+        Ok(theme)
     }
 
     /// The theme as `chosen` has it: the sizes and colours of its

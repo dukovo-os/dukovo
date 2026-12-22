@@ -285,6 +285,13 @@ pub fn session(fd: impl AsFd) -> io::Result<Pid> {
     checked(unsafe { libc::tcgetsid(fd.as_fd().as_raw_fd()) })
 }
 
+/// Whether `fd` is the controlling terminal of this process's session.
+pub fn is_controlling(fd: impl AsFd) -> bool {
+    // SAFETY: getsid takes no pointers; 0 is this process.
+    let own = unsafe { libc::getsid(0) };
+    session(fd).is_ok_and(|session| session == own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

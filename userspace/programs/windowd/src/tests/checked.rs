@@ -19,7 +19,7 @@ use screen_check::walk::Step;
 
 use super::seeing::set;
 use super::{PATIENCE, PERSON, World};
-use crate::clients::{Kind, Who};
+use crate::clients::{Kind, Serves, Who};
 
 /// screen-check on the desktop of `world`, checking the screens
 /// `named` or all of them: the lines it gives, and how it ended.
@@ -170,7 +170,7 @@ fn the_reader_says_each_picture_by_its_name_and_reads_the_questions() {
     // desktop-reader(8) itself, as windowd takes in the one it started.
     let (ours, theirs) = UnixStream::pair().unwrap();
     let who = Who { user: PERSON, process: 0, kind: Kind::Own };
-    world.desktop.take_in_reader(ours, who).unwrap();
+    world.desktop.take_in_started(ours, who, Serves::Reader).unwrap();
     std::thread::spawn(move || desktop_reader::read_desktop(theirs));
     assert_eq!(heard(&mut world, "Desktop"), ["Desktop"]);
     let (lines, ended) = checking(&mut world, &[]);

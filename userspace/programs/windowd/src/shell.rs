@@ -105,8 +105,10 @@ use window_frame::{Bar, Edge};
 use crate::access;
 use crate::activation::Forward;
 use crate::appearance::{self, Appearance};
+use crate::cards::Cards;
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
+use crate::consent::{self, Consents};
 use crate::constraints::{self, Held};
 use crate::frame_clock;
 use crate::global_shortcuts::{self, Shortcuts};
@@ -124,6 +126,7 @@ use crate::tearing;
 use crate::test_input::{self, TestInput};
 use crate::text_input::TextInput;
 use crate::titlebar::{self, TitleBar, Tone};
+use crate::typed::Typed;
 use crate::windows::resize::answered;
 use crate::windows::{Desk, Known, Windows, elevated};
 
@@ -186,6 +189,8 @@ pub struct Shell {
     /// must arrive.
     _frame_clocks: GlobalId,
     _global_shortcuts: GlobalId,
+    /// Kept for as long as actionsd may have the person asked.
+    _consent: GlobalId,
     /// Kept for as long as tests may drive the desktop's input (ADR
     /// 1039).
     #[cfg(feature = "test-input")]
@@ -243,9 +248,14 @@ pub struct Shell {
     pub test_input: TestInput,
     /// The programs' session objects, and what is asked through them.
     pub sessions: Sessions,
-    /// The shortcuts that work from anywhere, and the card where the
-    /// person decides on them.
+    /// What actionsd has windowd do for the person's AI clients.
+    pub consents: Consents,
+    /// The cards the person is asked with (ADR 1048).
+    pub cards: Cards,
+    /// The shortcuts that work from anywhere.
     pub shortcuts: Shortcuts,
+    /// Which shells the Enter the person pressed went to.
+    pub typed: Typed,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -290,6 +300,7 @@ impl Shell {
             _power: power::offer(display),
             _frame_clocks: frame_clock::offer(display),
             _global_shortcuts: global_shortcuts::offer(display),
+            _consent: consent::offer(display),
             #[cfg(feature = "test-input")]
             _test_input: test_input::offer(display),
             appearance: Appearance::new(display),
@@ -305,7 +316,10 @@ impl Shell {
             activation: XdgActivationState::new::<Shell>(display),
             text_input: TextInput::offer(display),
             sessions: Sessions::new(display),
+            consents: Consents::new(display),
+            cards: Cards::new(0),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
+            typed: Typed::new(display),
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,
@@ -703,9 +717,11 @@ impl Shell {
         self.windows.show(window.clone(), self.pointer_at(), known, parent);
         // A window that is put back where the person is not, or
         // minimized, leaves the keyboard where it is, and so does one
-        // that is kept above while the person works in another. One that
-        // no input of theirs asked for shows behind theirs.
-        if self.first_shows(&window) == Some(Forward::Behind) {
+        // that is kept above while the person works in another. One that no
+        // input of theirs asked for shows behind theirs, and so does the
+        // first of an app that is not to come up.
+        let unasked = self.first_shows(&window) == Some(Forward::Behind);
+        if unasked || self.windows.opens_behind(&window) {
             self.keep_in_front();
         } else if self.windows.showing(&window)
             && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())

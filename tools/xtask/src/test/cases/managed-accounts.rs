@@ -4,12 +4,13 @@
 //! Managed accounts (ADRs 1110 to 1113). Alice, the owner, makes sam's
 //! account managed by her with the balanced rules, through elevate, and
 //! reads them with *user rules*; making sam an administrator is refused
-//! with ACC-106. She gives sam sign-in hours of tomorrow only: sam's
+//! with ACC-106, and once her pane is locked, reading the rules asks for her
+//! password. She gives sam sign-in hours of tomorrow only: sam's
 //! sign-in on the second console is refused after the right password,
 //! saying when sam may sign in and ACC-109. Alice gives two minutes more,
 //! typing her password at the console's prompt, as her pane is locked;
-//! sam signs in, is told until when, asks for 30 more minutes with *user
-//! ask time*, and installs a bundle of sam's own making, which stops to
+//! sam signs in, is told until when, is refused sam's own rules and the
+//! asks, asks for 30 more minutes with *user ask time*, and installs a bundle of sam's own making, which stops to
 //! wait for a manager's yes. Alice lists the asks and says yes to the app,
 //! and sam's install then works. At the two minutes' end authd pauses
 //! sam's programs, which run nothing typed, and alice's yes to the 30
@@ -98,8 +99,13 @@ fn managed_accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
     sam_signs_in(vm, Some(&["Sam may sign in from 10:00", "(ACC-109)."]))?;
     vm.expect_anywhere("authd: no session for sam: sam may sign in from 10:00")?;
 
-    // Two minutes more, which alice's locked pane asks her password for.
+    // Alice reads the rules with her password alone once her pane is locked.
     vm.press(&["alt-f1"])?;
+    answer_prompt(vm, "$", "clear; elevate -k; user rules sam")?;
+    answer_prompt(vm, "to unlock elevate in this pane:", ALICE_PASSWORD)?;
+    vm.expect_screen(&["sam is managed by alice", "AI actions: ask"])?;
+
+    // Two minutes more, which alice's locked pane asks her password for.
     answer_prompt(vm, "$", "clear; elevate -k; user rules --more 2 sam; echo \"more $?\"")?;
     answer_prompt(vm, "to unlock elevate in this pane:", ALICE_PASSWORD)?;
     vm.expect_screen(&["The rules of sam are changed: more time until", "more 0"])?;
@@ -108,8 +114,15 @@ fn managed_accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Sam signs in, is told until when, asks for time and for an app.
     sam_signs_in(vm, None)?;
     vm.expect_screen(&["You may use this account until"])?;
+    answer_prompt(vm, "$", "clear; user rules; echo \"rules $?\"; user asks; echo \"asks $?\"")?;
+    vm.expect_screen(&[
+        "only root and an account's managers read and change its rules",
+        "rules 1",
+        "only root and a manager read asks",
+        "asks 1",
+    ])?;
     answer_prompt(vm, "$", "clear; user ask time 30")?;
-    vm.expect_screen(&["Asked your managers for 30 more minutes (ask 1)."])?;
+    vm.expect_screen(&["Sent."])?;
     answer_prompt(
         vm,
         "$",
@@ -117,7 +130,7 @@ fn managed_accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
          notes/bin/notes; chmod 755 notes/bin/notes; bundle pack notes -o notes.dkv > /dev/null; \
          bundle install --yes notes.dkv; echo \"installed $?\"",
     )?;
-    vm.expect_screen(&["waits for a manager's yes: ask 2", "installed 1"])?;
+    vm.expect_screen(&["waits for a manager's yes: Sent.", "installed 1"])?;
 
     // Alice says yes to the app, and sam installs it.
     vm.press(&["alt-f1"])?;

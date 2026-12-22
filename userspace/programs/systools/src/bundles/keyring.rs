@@ -258,7 +258,8 @@ mod tests {
                 Request::Rules { name: name.into(), change: None, password: None, ask: false };
             assert_eq!(names(true).forwarded(rules), None);
         }
-        assert_eq!(names(true).forwarded(Request::Asks), None);
+        assert_eq!(names(true).forwarded(Request::Asks { password: None, ask: false }), None);
+        assert_eq!(names(true).forwarded(Request::AiActions { number: 1001 }), None);
         assert_eq!(names(true).forwarded(Request::AskTime { minutes: 1 }), None);
     }
 }

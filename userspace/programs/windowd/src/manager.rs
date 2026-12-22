@@ -28,8 +28,8 @@
 //! Nothing here waits or draws.
 
 use input::abi::{
-    BTN_LEFT, BTN_RIGHT, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_KPENTER, KEY_LEFT, KEY_RIGHT, KEY_SPACE,
-    KEY_TAB, KEY_UP,
+    BTN_LEFT, BTN_RIGHT, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_HOME, KEY_KPENTER, KEY_LEFT,
+    KEY_PAGEDOWN, KEY_PAGEUP, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point};
@@ -81,6 +81,23 @@ enum Item {
     /// Whether the window stays above the others.
     Above,
     Close,
+}
+
+/// How many rows Page Up and Page Down scroll the list of AI clients by.
+const PAGE: isize = 4;
+
+/// How many rows the key `code` scrolls a list by that has more rows than
+/// show, down for more than none.
+fn scroll_key(code: u16) -> Option<isize> {
+    Some(match code {
+        KEY_UP => -1,
+        KEY_DOWN => 1,
+        KEY_PAGEUP => -PAGE,
+        KEY_PAGEDOWN => PAGE,
+        KEY_HOME => isize::MIN,
+        KEY_END => isize::MAX,
+        _ => return None,
+    })
 }
 
 /// The window menu's rows: what each does, or `None` for the room
@@ -161,9 +178,41 @@ enum Hold {
     /// The sign-out sheet shows: `choices` is what each row does
     /// ([`crate::sign_out`]).
     SignOut { panel: Panel, choices: Vec<Option<Choice>> },
+    /// The list of what AI clients do now shows ([`crate::consent`]), over
+    /// the mark at `mark` if that shows: the row `log` opens the log, and
+    /// `drag` scrolls it while the button is down on it.
+    Clients {
+        panel: Panel,
+        log: Option<usize>,
+        mark: Option<Rectangle<i32, Logical>>,
+        drag: Option<Drag>,
+    },
     /// The arrow keys move a window, or resize it, from where its
     /// frame's corner was at `start`; `by` is how far they have.
     Keys { window: Window, size: bool, start: Point<i32, Logical>, by: Point<i32, Logical> },
+}
+
+/// A button that is down on the list of AI clients: once it has gone far
+/// enough it scrolls the list, and its release chooses nothing.
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    /// Where it went down, and where it was when it last scrolled.
+    from: f64,
+    last: f64,
+    moved: bool,
+}
+
+impl Drag {
+    fn at(row: f64) -> Drag {
+        Drag { from: row, last: row, moved: false }
+    }
+
+    /// The pointer is at the row `row`: how many rows down the list that
+    /// scrolls it, once it is a drag.
+    fn to(&mut self, row: f64) -> Option<f64> {
+        self.moved |= (row - self.from).abs() >= SLOP;
+        self.moved.then(|| core::mem::replace(&mut self.last, row) - row)
+    }
 }
 
 /// What windowd shows that has the keys, for the screen reader to be
@@ -179,6 +228,8 @@ pub enum Showing<'a> {
     Offer(&'a Panel, &'a [Window], Zone),
     /// The sign-out sheet.
     SignOut(&'a Panel),
+    /// What AI clients do now.
+    Clients(&'a Panel),
 }
 
 /// A press on a title bar, which a second makes a double click.
@@ -263,7 +314,11 @@ impl Manager {
     pub fn takes_keys(&self) -> bool {
         let keys = matches!(
             self.hold,
-            Hold::Menu { .. } | Hold::List { .. } | Hold::Keys { .. } | Hold::SignOut { .. }
+            Hold::Menu { .. }
+                | Hold::List { .. }
+                | Hold::Keys { .. }
+                | Hold::SignOut { .. }
+                | Hold::Clients { .. }
         );
         keys || self.offers()
     }
@@ -294,6 +349,7 @@ impl Manager {
             Hold::List { panel, listed, first, .. } => Some(Showing::List(panel, listed, *first)),
             Hold::Offer { panel, listed, zone, .. } => Some(Showing::Offer(panel, listed, *zone)),
             Hold::SignOut { panel, .. } => Some(Showing::SignOut(panel)),
+            Hold::Clients { panel, .. } => Some(Showing::Clients(panel)),
             _ => None,
         }
     }
@@ -305,7 +361,8 @@ impl Manager {
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
-            | Hold::SignOut { panel, .. } => Some(panel.over()),
+            | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. } => Some(panel.over()),
             Hold::Picker { picker, .. } => Some(picker.over()),
             Hold::None => {
                 self.tip.as_ref().map(|tip| Over { at: tip.area().loc, picture: tip.picture() })
@@ -499,7 +556,7 @@ impl Manager {
             shell.windows.framed(window).is_some_and(|framed| !framed.minimized())
         };
         let holds = match &self.hold {
-            Hold::None | Hold::Split { .. } | Hold::SignOut { .. } => true,
+            Hold::None | Hold::Split { .. } | Hold::SignOut { .. } | Hold::Clients { .. } => true,
             Hold::Button { window, .. }
             | Hold::Move { window, .. }
             | Hold::Resize { window, .. }
@@ -511,6 +568,93 @@ impl Manager {
         if !holds {
             self.let_go(shell);
         }
+        // The list of AI clients follows what they do.
+        if let Hold::Clients { panel, mark, drag, .. } = &self.hold {
+            let (rows, log) = shell.consents.listed();
+            if !panel.is_of(&rows) {
+                let (mark, at, drag) = (*mark, panel.area().loc.to_f64(), *drag);
+                let (first, chosen) = (panel.first(), panel.chosen().is_some());
+                self.show_clients(shell, (rows, log), mark, at);
+                self.put_back(shell, first, chosen, drag);
+            }
+        }
+    }
+
+    /// Shows what AI clients do now, over the mark at `mark` or, with none,
+    /// in the middle of the screen the pointer, at `at`, is on; or puts it
+    /// away if it shows.
+    pub fn clients(
+        &mut self,
+        shell: &mut Shell,
+        mark: Option<Rectangle<i32, Logical>>,
+        at: Point<f64, Logical>,
+    ) {
+        if self.offers() {
+            self.let_go(shell);
+        }
+        match self.hold {
+            Hold::Clients { .. } => self.let_go(shell),
+            Hold::None => {
+                let listed = shell.consents.listed();
+                self.show_clients(shell, listed, mark, at);
+            }
+            _ => {}
+        }
+    }
+
+    fn show_clients(
+        &mut self,
+        shell: &mut Shell,
+        (rows, log): (Vec<Row>, Option<usize>),
+        mark: Option<Rectangle<i32, Logical>>,
+        at: Point<f64, Logical>,
+    ) {
+        let dress = shell.windows.dress();
+        let width = dress.theme.panel.list_width;
+        let panel = match mark {
+            Some(mark) => {
+                let on = shell.windows.on_at(mark.loc.to_f64());
+                Panel::above(dress, width, rows, None, (mark, on))
+            }
+            None => Panel::in_the_middle(dress, width, rows, None, shell.windows.on_at(at)),
+        };
+        // It opens at its first row, with the log's row chosen if that
+        // shows.
+        let mut panel = panel;
+        if let Some(log) = log {
+            panel.choose_shown(dress, log);
+        }
+        self.hold = Hold::Clients { panel, log, mark, drag: None };
+        shell.changed.windows = true;
+    }
+
+    /// Has the list of AI clients, shown anew, be where it was: scrolled to
+    /// the row `first`, with the log's row chosen if it was and still shows,
+    /// and `drag` going on.
+    fn put_back(&mut self, shell: &Shell, first: usize, chosen: bool, held: Option<Drag>) {
+        let dress = shell.windows.dress();
+        let Hold::Clients { panel, log, drag, .. } = &mut self.hold else { return };
+        *drag = held;
+        let by = isize::try_from(first).unwrap_or(isize::MAX);
+        panel.scroll_rows(dress, by - isize::try_from(panel.first()).unwrap_or(0));
+        match log.filter(|_| chosen) {
+            Some(log) => panel.choose_shown(dress, log),
+            None => {
+                panel.choose(dress, None);
+            }
+        }
+    }
+
+    /// The wheel or a touchpad scrolls by `rows` of the desktop with the
+    /// pointer at `at`. Returns whether that is on the list of AI clients,
+    /// which scrolls: no program hears of it then.
+    pub fn scroll(&mut self, shell: &mut Shell, at: Point<f64, Logical>, rows: f64) -> bool {
+        let Hold::Clients { panel, .. } = &mut self.hold else { return false };
+        if !panel.holds(at) {
+            return false;
+        }
+        shell.changed.windows |= panel.scroll(shell.windows.dress(), rows);
+        true
     }
 
     /// A button of Linux code `code` went down at `at`, which is over
@@ -533,12 +677,18 @@ impl Manager {
             }
             self.let_go(shell);
         }
+        if let Hold::Clients { panel, drag, .. } = &mut self.hold
+            && code == BTN_LEFT
+        {
+            *drag = panel.holds(at).then(|| Drag::at(at.y));
+        }
         match &mut self.hold {
             Hold::None => {}
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
-            | Hold::SignOut { panel, .. } => {
+            | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. } => {
                 // A press beside the panel puts it away, but for the
                 // sign-out sheet's, which only its own buttons end. One
                 // in it chooses the line it is on, which the release
@@ -592,6 +742,12 @@ impl Manager {
         at: Point<f64, Logical>,
         code: u16,
     ) {
+        if let Hold::Clients { drag, .. } = &mut self.hold
+            && code == BTN_LEFT
+            && drag.take().is_some_and(|drag| drag.moved)
+        {
+            return;
+        }
         match &self.hold {
             Hold::Button { window, button } if code == BTN_LEFT => {
                 let (window, button) = (window.clone(), *button);
@@ -630,6 +786,7 @@ impl Manager {
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
             | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. }
                 if code == BTN_LEFT =>
             {
                 if let Some(row) = panel.row_at(at) {
@@ -642,6 +799,12 @@ impl Manager {
 
     /// The pointer moved to `at`.
     pub fn motion(&mut self, shell: &mut Shell, at: Point<f64, Logical>) {
+        if let Hold::Clients { panel, drag: Some(drag), .. } = &mut self.hold
+            && let Some(rows) = drag.to(at.y)
+        {
+            shell.changed.windows |= panel.scroll(shell.windows.dress(), rows);
+            return;
+        }
         match &mut self.hold {
             Hold::Move { window, pressed, grip, was, to, .. } => {
                 let Some(framed) = shell.windows.framed(window) else { return };
@@ -687,7 +850,8 @@ impl Manager {
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
-            | Hold::SignOut { panel, .. } => {
+            | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. } => {
                 // The pointer chooses the line it comes to, and leaves
                 // the keys' choice when it is on none.
                 let row = panel.row_at(at);
@@ -705,11 +869,19 @@ impl Manager {
         let dress = shell.windows.dress().clone();
         let offers = self.offers();
         let sheet = matches!(self.hold, Hold::SignOut { .. });
+        if let Hold::Clients { panel, .. } = &mut self.hold
+            && panel.scrolls()
+            && let Some(by) = scroll_key(code)
+        {
+            shell.changed.windows |= panel.scroll_rows(&dress, by);
+            return;
+        }
         match &mut self.hold {
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
-            | Hold::SignOut { panel, .. } => {
+            | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. } => {
                 let back = match code {
                     KEY_UP | KEY_LEFT => Some(true),
                     KEY_DOWN | KEY_RIGHT => Some(false),
@@ -1014,6 +1186,11 @@ impl Manager {
                 let choice = choices.get(row).cloned().flatten();
                 if let Some(choice) = choice {
                     self.cancel_sheet(shell, Some(choice));
+                }
+            }
+            Hold::Clients { log, .. } => {
+                if log == Some(row) {
+                    shell.consents.open_log();
                 }
             }
             Hold::Menu { window, items, .. } => match items.get(row).copied().flatten() {

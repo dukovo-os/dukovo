@@ -44,7 +44,7 @@ use std::ffi::CString;
 use std::os::fd::{OwnedFd, RawFd};
 use std::sync::Arc;
 
-use display::screen_link::{Says, Verdict, WITHIN_MOST_MS};
+use display::screen_link::{Says, Verdict, WITHIN_MOST_MS, WORDS_MAX, is_id};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{ClientId, Handle, ObjectData, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -299,6 +299,37 @@ impl Sessions {
         }
     }
 
+    /// The next number for a request to sessiond, which is never 0.
+    fn next_number(&mut self) -> u32 {
+        self.numbered = self.numbered.wrapping_add(1).max(1);
+        self.numbered
+    }
+
+    /// Has the app of the bundle `id` started, its windows behind the one
+    /// in front if `quiet` (ADR 1098). Returns the number sessiond answers
+    /// with, or nothing if `id` can be no bundle's.
+    pub fn start_app(&mut self, id: &str, quiet: bool) -> Option<u32> {
+        is_id(id).then(|| {
+            let serial = self.next_number();
+            self.says.push(Says::App { serial, id: id.to_owned(), quiet });
+            serial
+        })
+    }
+
+    /// Asks what the account's managers allow AI clients. Returns the
+    /// number sessiond answers with.
+    pub fn ask_rule(&mut self) -> u32 {
+        let serial = self.next_number();
+        self.says.push(Says::AiActions(serial));
+        serial
+    }
+
+    /// The person would have a manager allow the AI client `name`.
+    pub fn ask_manager(&mut self, name: &str) {
+        let name = &name[..name.floor_char_boundary(WORDS_MAX)];
+        self.says.push(Says::AskManager(name.to_owned()));
+    }
+
     /// What sessiond is to be told, since this was last asked.
     pub fn take_says(&mut self) -> Vec<Says> {
         std::mem::take(&mut self.says)
@@ -470,8 +501,7 @@ impl Sessions {
         if self.canceled.iter().any(|(other, until)| other == client && *until > now_ns) {
             return self.answer(object, ask.id, session::CANCELED, "");
         }
-        self.numbered = self.numbered.wrapping_add(1).max(1);
-        let number = self.numbered;
+        let number = self.next_number();
         self.asking =
             Some(Asking { number, object: object.clone(), client: client.clone(), id: ask.id });
         self.says.push(Says::Verify {
@@ -814,7 +844,7 @@ mod tests {
     const SECOND: u64 = 1_000_000_000;
 
     fn app(id: &str) -> Kind {
-        Kind::App(Arc::new(App { id: id.to_owned(), reads_clipboard: false }))
+        Kind::App(Arc::new(App { id: id.to_owned(), reads_clipboard: false, quiet: false }))
     }
 
     fn open(surface: &WlSurface, title: &str) -> Open {

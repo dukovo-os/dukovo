@@ -23,7 +23,9 @@
 //! the person's windowd.json(5), `terminal` if they set none, or the
 //! command after `--` when root's `session start` named one, in a process
 //! group of its own, and waits for SIGHUP or SIGTERM, which end the
-//! session: it hangs the command up and exits. A command that cannot start
+//! session: it hangs the command up and exits. With `--no-command` it
+//! only waits: the session starts with the system's terminal, which authd
+//! starts itself (ADR 1098). A command that cannot start
 //! is said on standard error, which the null device takes; look for it
 //! with `ps` and the session's `login:` line when no window comes up.
 //!
@@ -682,17 +684,16 @@ fn hang_up(children: &mut [Child]) {
 
 /// A screen session's first process after its keeper (ADR 1121): starts
 /// a POSIX session of its own, as every first program of a sign-in does,
-/// starts the person's command, waits for the session's end and hangs it
-/// up.
-fn screen(given: Vec<String>) -> Result<i32, Fail> {
+/// starts `command`, or the person's own with none, waits for the
+/// session's end and hangs it up.
+fn screen(command: Option<Vec<String>>) -> Result<i32, Fail> {
     sysapi::process::new_session().map_err(|e| util::failed(&"setsid", e))?;
     let wake = Wake::on_each(&[&END, &CHILD]).map_err(|e| util::failed(&"a pipe", e))?;
     for (number, caught) in [(libc::SIGHUP, &END), (libc::SIGTERM, &END), (libc::SIGCHLD, &CHILD)] {
         signal::catch(number, caught, 0).map_err(|e| util::failed(&"a signal", e))?;
     }
     let mut children = Vec::new();
-    let command = if given.is_empty() { personal_command() } else { given };
-    match start_command(&command) {
+    match start_command(&command.unwrap_or_else(personal_command)) {
         Ok(child) => children.extend(child),
         Err(why) => eprintln!("login: cannot start {why}"),
     }
@@ -714,6 +715,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut command = None;
     let mut change = false;
     let mut on_screen = false;
+    let mut none = false;
     let mut given = Vec::new();
     while let Some(arg) = args.next()? {
         match arg {
@@ -725,6 +727,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
                 }
             }
             Arg::Long(name) if name == "screen" => on_screen = true,
+            Arg::Long(name) if name == "no-command" => none = true,
             Arg::Long(name) if name == "session" => in_session = true,
             Arg::Long(name) if name == "command" => command = Some(args.value()?),
             Arg::Long(name) if name == "change-password" => change = true,
@@ -732,14 +735,17 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
     }
     if on_screen && (in_session || command.is_some() || change) {
-        return Err(fail("--screen takes no other option".into()));
+        return Err(fail("--screen takes no other option than --no-command".into()));
     }
     if (command.is_some() || change) && !in_session {
         let what = if change { "--change-password" } else { "--command" };
         return Err(fail(format!("{what} runs only in a session (--session)")));
     }
+    if none && (!on_screen || !given.is_empty()) {
+        return Err(fail("--no-command goes with --screen, and no command".into()));
+    }
     if on_screen {
-        return screen(given);
+        return screen((none || !given.is_empty()).then_some(given));
     }
     let _ = io::stdout().flush();
     if in_session { session(command, change) } else { console() }

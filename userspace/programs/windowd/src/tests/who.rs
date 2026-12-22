@@ -12,11 +12,11 @@ use input::abi::{KEY_LEFTALT, KEY_SPACE, KEY_TAB};
 use window_frame::letters::Fixed;
 use window_frame::panel::{Entry, Mark};
 use window_frame::{Canvas, Layout, Look, Theme};
-use window_test::Open;
+use window_test::{Heard, Open};
 
 use super::kept::{closes, drags, file, opens, world_on};
 use super::shared::{FULL_BAR, SHARED_BAR};
-use super::{World, framed, look};
+use super::{World, framed, look, middle, pattern};
 use crate::clients::{App, Kind};
 use crate::screens::BACKGROUND;
 
@@ -37,9 +37,14 @@ fn elevated(active: bool) -> Look<'static> {
     Look { elevated: true, ..look(active) }
 }
 
+/// A program of the bundle `id`, which was started quietly.
+fn quiet_app(id: &str) -> Kind {
+    Kind::App(Arc::new(App { id: id.to_owned(), reads_clipboard: false, quiet: true }))
+}
+
 /// A program of the bundle `id`.
 pub(super) fn app(id: &str) -> Kind {
-    Kind::App(Arc::new(App { id: id.to_owned(), reads_clipboard: false }))
+    Kind::App(Arc::new(App { id: id.to_owned(), reads_clipboard: false, quiet: false }))
 }
 
 impl World {
@@ -245,7 +250,11 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         WATCHING,
     ];
     const WATCHING: &str = "ext_data_control_manager_v1";
-    let reader = Kind::App(Arc::new(App { id: "org.example.b".to_owned(), reads_clipboard: true }));
+    let reader = Kind::App(Arc::new(App {
+        id: "org.example.b".to_owned(),
+        reads_clipboard: true,
+        quiet: false,
+    }));
     let mut world = World::one_screen();
     for (kind, watches) in
         [(Kind::Own, true), (Kind::Elevated, true), (reader, true), (app("org.example.a"), false)]
@@ -264,4 +273,33 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         wanted.sort_unstable();
         assert_eq!(offered, wanted, "{kind:?}");
     }
+}
+
+#[test]
+fn a_quiet_app_s_windows_open_behind_until_the_person_uses_one() {
+    let mut world = World::one_screen();
+    let own = world.program();
+    world.show(&own, (320, 200), 7);
+    let notes = world.program_as(quiet_app("org.example.notes"));
+    world.show(&notes, (320, 200), 8);
+    // The app's shows a step down and to the right, behind.
+    let (left, top) = middle((320, 200));
+    let at = |world: &mut World, x: u32, y: u32| world.colour(left + x, top + y);
+    assert_eq!(at(&mut world, 40, 40), pattern::colour(7, 40, 40));
+    assert_eq!(at(&mut world, 340, 220), pattern::colour(8, 308, 188));
+    assert!(world.ask(&own, |client| client.active()));
+    assert!(!world.ask(&notes, |client| client.active()));
+    // The person takes it up, and it is like any other app's.
+    world.click(left as i32 + 340, top as i32 + 220);
+    world.settle();
+    assert_eq!(at(&mut world, 40, 40), pattern::colour(8, 8, 8));
+    world.heard(&notes, |heard| *heard == Heard::Active(true));
+}
+
+#[test]
+fn a_quiet_app_takes_no_keyboard_on_an_empty_desktop() {
+    let mut world = World::one_screen();
+    let notes = world.program_as(quiet_app("org.example.notes"));
+    world.show(&notes, (320, 200), 8);
+    assert!(!world.ask(&notes, |client| client.active()));
 }

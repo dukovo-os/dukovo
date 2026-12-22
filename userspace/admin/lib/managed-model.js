@@ -215,12 +215,13 @@ export function orderedAsks(asks) {
 /** Whether `ask` waits for an answer. */
 export const isWaiting = (ask) => ask.state === 'waiting';
 
-/** What `ask` is for, as `{title, detail}`: "30 more minutes", or the bundle with what it asks for. */
+/** What `ask` is for, as `{title, detail}`: "30 more minutes", the bundle with what it asks for, or an AI client's actions. */
 export function askWords(ask) {
   if (ask.kind === 'time') {
     const minutes = ask.minutes ?? 0;
     return { title: `${minutes} more ${minutes === 1 ? 'minute' : 'minutes'}`, detail: '' };
   }
+  if (ask.kind === 'ai-actions') return { title: `Actions by ${ask.client}`, detail: 'an AI client' };
   const bundle = ask.install;
   if (!bundle) return { title: ask.kind, detail: '' };
   const title = bundle.update ? `An update to ${bundle.name} ${bundle.version}` : `Install ${bundle.name} ${bundle.version}`;

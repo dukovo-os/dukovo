@@ -501,6 +501,7 @@ impl Watch {
                     active: *active,
                     elevated: *elevated,
                     edited: false,
+                    acting: None,
                     lit,
                     pressed: None,
                 };

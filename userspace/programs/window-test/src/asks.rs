@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a program has the window server ask the person: a test program in
+//! the place of actionsd(8) asks for their AI clients
+//! (`dukovo_consent_v1`, ADR 1048), and an app for a shortcut that works
+//! in every window (`dukovo_global_shortcuts_v1`, ADR 1087).
+
+use wayland_client::Proxy;
+use window_protocols::client::{Consent, GlobalShortcuts};
+
+use super::{Client, Outcome};
+
+impl Client {
+    /// Binds actionsd's object. What the object asks for, the window
+    /// server has done once [`Client::caught_up`] returns, and what it
+    /// was told by then is there.
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer the program
+    /// `dukovo_consent_v1`, as it offers it to none but the actionsd it
+    /// started itself, or it is gone.
+    pub fn asks_the_person(&mut self) -> Outcome<Consent> {
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.consent) else {
+            return Err("the window server offers no dukovo_consent_v1".to_owned());
+        };
+        let consent = Consent::bind(&self.connection.backend(), &registry.id(), global)?;
+        self.caught_up()?;
+        Ok(consent)
+    }
+
+    /// Binds the object an app proposes shortcuts through.
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer the program
+    /// `dukovo_global_shortcuts_v1`, or it is gone.
+    pub fn proposes_shortcuts(&mut self) -> Outcome<GlobalShortcuts> {
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.shortcuts) else {
+            return Err("the window server offers no dukovo_global_shortcuts_v1".to_owned());
+        };
+        let backend = self.connection.backend();
+        let shortcuts = GlobalShortcuts::bind(&backend, &registry.id(), global)?;
+        self.caught_up()?;
+        Ok(shortcuts)
+    }
+}

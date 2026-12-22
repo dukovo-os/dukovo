@@ -81,6 +81,12 @@ impl Link {
         self.line.say(&said.line());
     }
 
+    /// Says `said` to the window server with `fds`, if the link takes it
+    /// now. Returns whether it was said.
+    pub fn say_with(&mut self, said: &Said, fds: &[BorrowedFd<'_>]) -> bool {
+        self.line.say_with(&said.line(), fds)
+    }
+
     /// Asks the window server for a picture of its first screen, of
     /// `size`, in the memory file lent with the line. Returns whether it
     /// was asked.
@@ -108,7 +114,7 @@ impl Link {
         }
         *asked = size;
         let line = Said::Picture { width, height }.line();
-        self.line.say_with(&line, file.as_fd())
+        self.line.say_with(&line, &[file.as_fd()])
     }
 
     /// The picture the window server drew in the lent memory file, and
@@ -159,7 +165,7 @@ mod tests {
         let (holder, _) = UnixStream::pair().unwrap();
         let mut link = Link::new(40, OwnedFd::from(ours), OwnedFd::from(holder)).unwrap();
         windowd.write_all(b"up\nrm -rf /\nlock\nconsole 2\n").unwrap();
-        assert_eq!(link.hear(40), [Says::Up, Says::Lock, Says::Console(2)]);
+        assert_eq!(link.hear(40), [Says::Up { terminal: false }, Says::Lock, Says::Console(2)]);
         link.say(&Said::GiveBack(Why::Lock));
         let mut got = [0u8; 64];
         let read = windowd.read(&mut got).unwrap();

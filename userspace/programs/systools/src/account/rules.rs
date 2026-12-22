@@ -7,10 +7,12 @@
 //! `user answer`, with which their managers see and answer what they ask.
 //!
 //! authd checks who may do what. A manager who is not root types their
-//! own password to change rules or to answer, unless their terminal pane
-//! typed it in the last 15 minutes, as for elevate.
+//! own password to read or change rules and to see or answer asks, unless
+//! their terminal pane typed it in the last 15 minutes, as for elevate.
+//! Anyone else, a managed person too, is refused the rules and the asks,
+//! and `user ask time` says the same on every account.
 
-use accounts::managed::{Installs, MORE_MAX, Places, Preset, RulesChange, Window};
+use accounts::managed::{AiActions, Installs, MORE_MAX, Places, Preset, RulesChange, Window};
 use accounts::request::{self, Answer, NEEDS_PASSWORD, Request, WRONG_PASSWORD};
 
 use super::{Input, ask, done, own_name};
@@ -84,6 +86,9 @@ pub(super) fn rules(args: &mut Args) -> Result<i32, Fail> {
                 })?;
                 change.installs = Some(parsed);
             }
+            Arg::Long(l) if l == "ai-actions" => {
+                change.ai_actions = Some(ai_actions(&args.text()?)?);
+            }
             Arg::Long(l) if l == "places" => {
                 change.places = Some(Places::parse(&args.text()?).map_err(usage)?);
             }
@@ -96,6 +101,10 @@ pub(super) fn rules(args: &mut Args) -> Result<i32, Fail> {
                 name = Some(
                     operand.into_string().map_err(|_| fail("no account has that name".into()))?,
                 );
+            }
+            // After the name, as `user rules sam ai-actions ask`.
+            Arg::Operand(operand) if operand == "ai-actions" => {
+                change.ai_actions = Some(ai_actions(&args.text()?)?);
             }
             other => return Err(args.unknown(&other)),
         }
@@ -127,6 +136,12 @@ pub(super) fn rules(args: &mut Args) -> Result<i32, Fail> {
     done(answer, |said| println!("The rules of {name} are changed: {said}."))
 }
 
+/// The `ai-actions` rule named `word`.
+fn ai_actions(word: &str) -> Result<AiActions, Fail> {
+    AiActions::parse(word)
+        .ok_or_else(|| usage(format!("ai-actions is allowed, ask or never, not `{word}`")))
+}
+
 /// `change` with what `preset` sets for what it does not set itself.
 fn preset_change(preset: Preset, change: RulesChange) -> RulesChange {
     let base = preset.rules();
@@ -135,6 +150,7 @@ fn preset_change(preset: Preset, change: RulesChange) -> RulesChange {
         places: change.places.or(base.places),
         hours: change.hours.or(base.hours),
         more: change.more,
+        ai_actions: change.ai_actions.or(base.ai_actions),
     }
 }
 
@@ -147,8 +163,12 @@ fn minutes(text: &str, least: u32) -> Result<u32, Fail> {
 
 /// Prints the rules of `name`, as JSON with `json`.
 fn show_rules(name: &str, json: bool) -> Result<i32, Fail> {
-    let answer =
-        ask(&Request::Rules { name: name.into(), change: None, password: None, ask: false })?;
+    let answer = with_password(|password, ask| Request::Rules {
+        name: name.into(),
+        change: None,
+        password,
+        ask,
+    })?;
     done(answer, |text| {
         if json {
             println!("{text}");
@@ -191,11 +211,12 @@ fn rules_text(rules: &RulesShown, now: i64) -> String {
     let hours =
         if rules.hours.is_empty() { "any time".to_string() } else { rules.hours.join("; ") };
     let mut text = format!(
-        "{} is managed by {}, with the {} rules.\nInstalls:  {}\nSigns in:  {}\nHours:     {hours}\n",
+        "{} is managed by {}, with the {} rules.\nInstalls:  {}\nAI actions: {}\nSigns in:  {}\nHours:     {hours}\n",
         rules.account,
         rules.managers.join(", "),
         rules.preset,
         rules.installs,
+        rules.ai_actions,
         if places.is_empty() { "nowhere".into() } else { places.join(", ") },
     );
     if let Some(until) = rules.more_until_ms {
@@ -237,9 +258,12 @@ pub(super) fn ask_for(args: &mut Args) -> Result<i32, Fail> {
     }
     let minutes = minutes(count, 1)?;
     let answer = ask(&Request::AskTime { minutes })?;
-    done(answer, |said| match request::asked(said) {
-        Some(id) => println!("Asked your managers for {minutes} more minutes (ask {id})."),
-        None => println!("{said}"),
+    done(answer, |said| {
+        if said == request::SENT {
+            println!("Sent.");
+        } else {
+            println!("{said}");
+        }
     })
 }
 
@@ -252,7 +276,8 @@ pub(super) fn asks(args: &mut Args) -> Result<i32, Fail> {
             other => return Err(args.unknown(&other)),
         }
     }
-    done(ask(&Request::Asks)?, |text| {
+    let answer = with_password(|password, ask| Request::Asks { password, ask })?;
+    done(answer, |text| {
         if json {
             println!("{text}");
             return;
@@ -273,6 +298,9 @@ pub(super) fn asks(args: &mut Args) -> Result<i32, Fail> {
 /// An ask, as `user asks` prints it at `now`.
 fn ask_line(asked: &AskShown, now: i64) -> String {
     let what = match (&asked.install, asked.minutes) {
+        _ if asked.client.is_some() => {
+            format!("actions by {}", asked.client.as_deref().unwrap_or_default())
+        }
         (Some(install), _) => {
             let update = if install.update { "an update to " } else { "" };
             let more = if install.asks_for.is_empty() {
@@ -341,6 +369,7 @@ mod tests {
             managers: vec!["alice".into()],
             preset: "balanced".into(),
             installs: "ask".into(),
+            ai_actions: "ask".into(),
             places: vec!["screen".into()],
             hours: vec!["mon-fri 07:00-20:00".into()],
             more_until_ms: None,
@@ -355,6 +384,7 @@ mod tests {
     fn rules_read_as_a_person_says_them() {
         let text = rules_text(&shown(), 0);
         assert!(text.starts_with("bob is managed by alice, with the balanced rules.\n"), "{text}");
+        assert!(text.contains("AI actions: ask\n"), "{text}");
         assert!(text.contains("Signs in:  at this machine\n"), "{text}");
         assert!(text.contains("Hours:     mon-fri 07:00-20:00\n"), "{text}");
         assert!(text.contains("may not sign in until a manager gives more time"), "{text}");
@@ -367,6 +397,7 @@ mod tests {
         assert_eq!(change.installs, Some(Installs::Never));
         assert_eq!(change.places, Preset::Light.rules().places);
         assert_eq!(change.hours, Preset::Light.rules().hours);
+        assert_eq!(change.ai_actions, Some(AiActions::Allowed));
     }
 
     #[test]

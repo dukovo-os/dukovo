@@ -148,6 +148,9 @@ pub struct Tab {
     owed: VecDeque<u8>,
     ended: bool,
     number: u32,
+    /// The pseudo-terminal's number, or 0 before it is set, which is no
+    /// pseudo-terminal's.
+    terminal: u64,
     names: Names,
 }
 
@@ -187,6 +190,7 @@ impl Tab {
             owed: VecDeque::new(),
             ended: false,
             number: NEXT.fetch_add(1, Ordering::Relaxed),
+            terminal: 0,
             names: Names::default(),
         }
     }
@@ -196,6 +200,17 @@ impl Tab {
     /// the terminal has it. A screen reader is told of the tab by it.
     pub fn number(&self) -> u32 {
         self.number
+    }
+
+    /// The file number of the pseudo-terminal the tab's program is on.
+    pub fn terminal(&self) -> u64 {
+        self.terminal
+    }
+
+    /// The tab's program is on the pseudo-terminal of the file number
+    /// `terminal`.
+    pub fn set_terminal(&mut self, terminal: u64) {
+        self.terminal = terminal;
     }
 
     /// What the tab's program names for a screen reader.
@@ -494,6 +509,65 @@ pub(crate) mod tests {
         let count = program.read(&mut answered).unwrap();
         let answered = std::str::from_utf8(&answered[..count]).unwrap();
         assert_eq!(answered, "\x1b[1;3R\x1b]11;rgb:0b0b/1212/1d1d\x07\x1b[8;4;20t");
+    }
+
+    /// What the screen answers to what `program` writes to `tab`.
+    fn answer(tab: &mut Tab, program: &mut UnixStream, asked: &str) -> String {
+        program.write_all(asked.as_bytes()).unwrap();
+        take(tab, true);
+        let mut answered = [0u8; 256];
+        let count = program.read(&mut answered).unwrap_or(0);
+        String::from_utf8(answered[..count].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn an_answer_to_a_program_holds_fixed_words_and_numbers_and_no_text_of_a_program_s() {
+        // A shell takes what it reads for keys, so an answer must not
+        // be a way to hand it words (nukesh(1)). Each one starts with
+        // Escape, which no line a person typed holds.
+        let (mut tab, mut program) = tab(20, 4);
+        program.set_nonblocking(true).unwrap();
+        // A title and a color of the program's own, to be asked back.
+        let set = "\x1b]2;rm -rf\x07\x1b]4;1;#102030\x07\x1b]10;#405060\x07\x1b[22t";
+        assert_eq!(answer(&mut tab, &mut program, set), "");
+        let answers = [
+            ("\x1b[c", "\x1b[?6c"),
+            ("\x1bZ", "\x1b[?6c"),
+            ("\x1b[>c", "\x1b[>0;2501;1c"),
+            ("\x1b[5n", "\x1b[0n"),
+            ("ab\x1b[6n", "\x1b[1;3R"),
+            ("\x1b[?2004$p", "\x1b[?2004;2$y"),
+            ("\x1b[?4242$p", "\x1b[?4242;0$y"),
+            ("\x1b[4$p", "\x1b[4;2$y"),
+            ("\x1b[14t", "\x1b[4;84;160t"),
+            ("\x1b[18t", "\x1b[8;4;20t"),
+            ("\x1b]4;1;?\x07", "\x1b]4;1;rgb:1010/2020/3030\x07"),
+            ("\x1b]10;?\x1b\\", "\x1b]10;rgb:4040/5050/6060\x1b\\"),
+        ];
+        for (asked, answered) in answers {
+            assert_eq!(answer(&mut tab, &mut program, asked), answered, "{asked:?}");
+        }
+        // Nothing gives back a title, a setting, a name of the
+        // terminal's or the clipboard.
+        let silent = [
+            "\x1b[20t",
+            "\x1b[21t",
+            "\x1b[23t\x1b[21t",
+            "\x1b]2;?\x07",
+            "\x1bP$qm\x1b\\",
+            "\x1bP$qrm -rf\x1b\\",
+            "\x1bP+q544e\x1b\\",
+            "\x1b]52;c;?\x07",
+            "\x1b]4;1;rm -rf\x07",
+            "\x1b[?u",
+            "\x1b[?4m",
+            "\x1b_Ga=q\x1b\\",
+            "\x05",
+            "\x1b[>q",
+        ];
+        for asked in silent {
+            assert_eq!(answer(&mut tab, &mut program, asked), "", "{asked:?}");
+        }
     }
 
     #[test]

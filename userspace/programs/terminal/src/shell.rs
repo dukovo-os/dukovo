@@ -17,8 +17,10 @@
 //! (`sysapi::process::fork`). The terminal has one.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,6 +50,8 @@ pub struct Launch {
 /// What was started in a tab.
 #[derive(Debug)]
 pub struct Started {
+    /// The pseudo-terminal's number ([`number_of`]).
+    pub terminal: u64,
     /// The terminal emulator's side of the pseudo-terminal, which does
     /// not block.
     pub master: OwnedFd,
@@ -93,12 +97,19 @@ pub fn start(launch: &Launch, size: WindowSize) -> io::Result<Started> {
         command.current_dir(folder);
     }
     let Pty { master, terminal: slave, .. } = terminal::open_pty(Some(size))?;
+    let number = number_of(&slave)?;
     fd::set_nonblocking(&master, true)?;
     let child = match process::fork()? {
         Fork::Child => run(&mut command, &name, master, slave),
         Fork::Parent(child) => child,
     };
-    Ok(Started { master, child, name })
+    Ok(Started { terminal: number, master, child, name })
+}
+
+/// The file number (stat(2)'s st_ino) of a pseudo-terminal's side
+/// `terminal`, by which the kernel names a process's terminal.
+fn number_of(terminal: &OwnedFd) -> io::Result<u64> {
+    Ok(File::from(terminal.try_clone()?).metadata()?.ino())
 }
 
 /// The child's side: takes the terminal as its own and runs the
@@ -119,6 +130,13 @@ fn run(command: &mut Command, name: &str, master: OwnedFd, slave: OwnedFd) -> ! 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pseudo_terminal_s_number_is_its_terminal_side_s() {
+        let pty = terminal::open_pty(None).unwrap();
+        let named = std::fs::metadata(&pty.path).unwrap().ino();
+        assert_eq!(number_of(&pty.terminal).unwrap(), named);
+    }
 
     #[test]
     fn a_program_is_named_by_the_last_part_of_its_path() {

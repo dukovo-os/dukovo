@@ -114,6 +114,39 @@ impl Why {
     }
 }
 
+/// What the account's managers allow AI clients (ADR 1110).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiRule {
+    /// The person decides, as on every account with no managers.
+    Allowed,
+    /// A manager is asked first.
+    Ask,
+    /// No AI client is allowed.
+    Never,
+    /// Nobody could say now.
+    Unknown,
+}
+
+impl AiRule {
+    /// Every rule.
+    pub const ALL: [AiRule; 4] = [AiRule::Allowed, AiRule::Ask, AiRule::Never, AiRule::Unknown];
+
+    /// Its word, authd's own for the first three.
+    pub fn word(self) -> &'static str {
+        match self {
+            AiRule::Allowed => "allowed",
+            AiRule::Ask => "ask",
+            AiRule::Never => "never",
+            AiRule::Unknown => "unknown",
+        }
+    }
+
+    /// The rule of `word`.
+    pub fn of(word: &str) -> Option<AiRule> {
+        AiRule::ALL.into_iter().find(|rule| rule.word() == word)
+    }
+}
+
 /// A line sessiond says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
@@ -228,6 +261,33 @@ pub enum Said {
     Sleep,
     /// It woke after this many seconds, 0 for a sleep that was called off.
     Wake(u32),
+    /// authd started a terminal in the session, as this process: no
+    /// program of the person's chose how it runs, so what it says of
+    /// their typing counts (ADR 1098).
+    Terminal(u64),
+    /// The answer to [`Says::App`] of `serial`.
+    Started {
+        /// The request's number.
+        serial: u32,
+        /// The process of the app's runner, or why there is none, in
+        /// words for the person of at most [`WORDS_MAX`] bytes.
+        process: Result<u64, String>,
+    },
+    /// The answer to [`Says::AiActions`] of `serial`.
+    AiActions {
+        /// The request's number.
+        serial: u32,
+        /// The rule.
+        rule: AiRule,
+    },
+    /// The answer to [`Says::AiService`]. When it `comes`, two
+    /// descriptors come with the line: the folder in which the service
+    /// keeps what it knows of the person, and its connection to
+    /// bundled(8), which speaks for their account.
+    AiService {
+        /// Whether authd gave them.
+        comes: bool,
+    },
 }
 
 /// What the machine does by itself when its battery is almost empty.
@@ -355,6 +415,23 @@ impl Said {
             },
             ("sleep", None, _) => Said::Sleep,
             ("wake", Some(seconds), None) => Said::Wake(number_of(seconds)?),
+            ("terminal", Some(process), None) => Said::Terminal(process_of(process)?),
+            ("started", Some(serial), Some(process)) if words.next().is_none() => {
+                Said::Started { serial: number_of(serial)?, process: Ok(process_of(process)?) }
+            }
+            ("not-started", Some(serial), Some(first)) => {
+                let why = words.fold(first.to_owned(), |why, word| why + " " + word);
+                if why.len() > WORDS_MAX || why.contains(char::is_control) {
+                    return None;
+                }
+                Said::Started { serial: number_of(serial)?, process: Err(why) }
+            }
+            ("ai-actions", Some(serial), Some(rule)) if words.next().is_none() => {
+                Said::AiActions { serial: number_of(serial)?, rule: AiRule::of(rule)? }
+            }
+            ("ai-service", Some(how), None) => {
+                Said::AiService { comes: yes_or_no(how, "comes", "none")? }
+            }
             _ => return None,
         };
         Some(said)
@@ -406,6 +483,19 @@ impl fmt::Display for Said {
             }
             Said::Sleep => f.write_str("sleep"),
             Said::Wake(seconds) => write!(f, "wake {seconds}"),
+            Said::Terminal(process) => write!(f, "terminal {process}"),
+            Said::Started { serial, process: Ok(process) } => {
+                write!(f, "started {serial} {process}")
+            }
+            Said::Started { serial, process: Err(why) } => {
+                write!(f, "not-started {serial} {}", plain(why, WORDS_MAX, ' '))
+            }
+            Said::AiActions { serial, rule } => {
+                write!(f, "ai-actions {serial} {}", rule.word())
+            }
+            Said::AiService { comes } => {
+                write!(f, "ai-service {}", if *comes { "comes" } else { "none" })
+            }
         }
     }
 }
@@ -430,7 +520,12 @@ pub struct Look {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Says {
     /// The server serves.
-    Up,
+    Up {
+        /// Whether the session starts with the system's terminal, as it
+        /// does for a person whose settings name nothing else: authd
+        /// starts it then, and it is known for the system's.
+        terminal: bool,
+    },
     /// How the person's desktop looks.
     Look(Look),
     /// What the person set of locking.
@@ -484,6 +579,25 @@ pub enum Says {
     /// The person pressed Ctrl+Alt+T: authd is to start a terminal in
     /// the session, in the person's own domain.
     Terminal,
+    /// authd is to start an app in the session, as itself starts a
+    /// terminal: [`Said::Started`] answers (ADR 1098).
+    App {
+        /// The window server's number for the request.
+        serial: u32,
+        /// The bundle's ID.
+        id: String,
+        /// Whether its first window waits behind the one in front.
+        quiet: bool,
+    },
+    /// What the account's managers allow AI clients is asked:
+    /// [`Said::AiActions`] with this number answers.
+    AiActions(u32),
+    /// The person would have a manager allow the AI client of this name.
+    AskManager(String),
+    /// The window server is to start the service that answers AI clients,
+    /// for a client that waits for it, and asks what the service needs of
+    /// the system: [`Said::AiService`] answers.
+    AiService,
     /// The person pressed a brightness key: sessiond, which owns the
     /// backlight, steps it and answers with [`Said::Level`].
     Brightness(Step),
@@ -543,7 +657,8 @@ impl Says {
     pub fn parse(line: &str) -> Option<Says> {
         let (head, rest) = line.split_once(' ').unwrap_or((line, ""));
         let said = match (head, rest) {
-            ("up", "") => Says::Up,
+            ("up", "") => Says::Up { terminal: false },
+            ("up", "terminal") => Says::Up { terminal: true },
             ("lock", "") => Says::Lock,
             ("switch", "") => Says::Switch,
             ("console", number) => Says::Console(number_of(number)?),
@@ -567,8 +682,24 @@ impl Says {
             ("picture", "") => Says::Picture,
             ("terminal", "") => Says::Terminal,
             ("sleep", "") => Says::Sleep,
+            ("ai-service", "") => Says::AiService,
             ("brightness", step) => Says::Brightness(Step::of(step)?),
             ("verify", rest) => verify_of(rest)?,
+            ("app", rest) => {
+                let (serial, rest) = rest.split_once(' ')?;
+                let (how, id) = rest.split_once(' ')?;
+                let quiet = yes_or_no(how, "quiet", "shown")?;
+                let id = Some(id).filter(|id| is_id(id))?.to_owned();
+                Says::App { serial: number_of(serial)?, id, quiet }
+            }
+            ("ai-actions", serial) => Says::AiActions(number_of(serial)?),
+            ("ask-manager", client) => {
+                let fits = client.len() <= WORDS_MAX && !client.contains(char::is_control);
+                if !fits || client.trim().is_empty() {
+                    return None;
+                }
+                Says::AskManager(client.to_owned())
+            }
             _ => return None,
         };
         Some(said)
@@ -586,7 +717,8 @@ impl fmt::Display for Says {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let set = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".to_owned());
         match self {
-            Says::Up => f.write_str("up"),
+            Says::Up { terminal: false } => f.write_str("up"),
+            Says::Up { terminal: true } => f.write_str("up terminal"),
             Says::Look(look) => {
                 let intensity = look.intensity.map(|i| i.to_string());
                 let (color, intensity) = (set(&look.color), set(&intensity));
@@ -608,7 +740,15 @@ impl fmt::Display for Says {
             Says::Picture => f.write_str("picture"),
             Says::Terminal => f.write_str("terminal"),
             Says::Sleep => f.write_str("sleep"),
+            Says::AiService => f.write_str("ai-service"),
             Says::Brightness(step) => write!(f, "brightness {}", step.word()),
+            Says::App { serial, id, quiet } => {
+                write!(f, "app {serial} {} {id}", if *quiet { "quiet" } else { "shown" })
+            }
+            Says::AiActions(serial) => write!(f, "ai-actions {serial}"),
+            Says::AskManager(client) => {
+                write!(f, "ask-manager {}", plain(client, WORDS_MAX, ' '))
+            }
             Says::Verify { id, bundle, within_ms, app, words } => {
                 let bundle = bundle.as_deref().unwrap_or("-");
                 let within = (*within_ms).min(WITHIN_MOST_MS);
@@ -673,6 +813,14 @@ fn number_of(text: &str) -> Option<u32> {
         return None;
     }
     text.parse().ok()
+}
+
+/// The number of a process, of decimal digits alone; 0 is none's.
+fn process_of(text: &str) -> Option<u64> {
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|process| *process != 0)
 }
 
 /// A percent: a number from 0 to 100.
@@ -804,6 +952,14 @@ mod tests {
             Said::Power { on_battery: false, saving: false },
             Said::Sleep,
             Said::Wake(3600),
+            Said::Terminal(5_000_000_123),
+            Said::Started { serial: 4, process: Ok(812) },
+            Said::Started { serial: 5, process: Err("the app  is not installed".into()) },
+            Said::Started { serial: 6, process: Err(String::new()) },
+            Said::AiActions { serial: 7, rule: AiRule::Allowed },
+            Said::AiActions { serial: 8, rule: AiRule::Unknown },
+            Said::AiService { comes: true },
+            Said::AiService { comes: false },
         ];
         said.extend(Why::ALL.map(Said::GiveBack));
         said.extend(LevelKind::ALL.map(|kind| Said::Level { kind, percent: 60 }));
@@ -823,6 +979,10 @@ mod tests {
         // A control character in the battery's words never splits the line.
         let said = Said::Battery("72%\nfront".into()).line();
         assert_eq!(said, "battery 72% front\n");
+        // Nor in why an app did not start, however long.
+        let why = format!("no\nterminal 7 {}", "x".repeat(LINE_MAX));
+        let said = Said::Started { serial: u32::MAX, process: Err(why) }.line();
+        assert!(said.len() <= LINE_MAX && said.starts_with("not-started 4294967295 no terminal 7"));
     }
 
     #[test]
@@ -873,6 +1033,18 @@ mod tests {
             "picture 641 360",
             "picture 640 360 more",
             "picture -1 360",
+            "terminal",
+            "terminal 0",
+            "terminal +7",
+            "terminal 7 8",
+            "started 4",
+            "started 4 0",
+            "started 4 7 more",
+            "started x 7",
+            "not-started 4",
+            "ai-actions 4",
+            "ai-actions 4 sometimes",
+            "ai-actions 4 ask me",
         ] {
             assert_eq!(Said::parse(unknown), None, "{unknown:?}");
         }
@@ -881,7 +1053,13 @@ mod tests {
     #[test]
     fn what_the_window_server_says_reads_back_as_it_was_said() {
         let says = [
-            Says::Up,
+            Says::Up { terminal: false },
+            Says::Up { terminal: true },
+            Says::App { serial: 3, id: "org.dukovo.notes".into(), quiet: true },
+            Says::App { serial: 4, id: "org.dukovo.notes".into(), quiet: false },
+            Says::AiActions(5),
+            Says::AskManager("Desk Helper".into()),
+            Says::AiService,
             Says::Look(look()),
             Says::Look(Look { color: None, intensity: None, ..look() }),
             Says::Look(Look { color: Some("#1a2B3c".into()), ..look() }),
@@ -992,6 +1170,16 @@ mod tests {
             "verify 1 org/x 5000 Notes\twhy",
             "verify x - 5000 Notes\twhy",
             "picture now",
+            "up terminal now",
+            "app 3 quiet",
+            "app 3 loud org.dukovo.notes",
+            "app 3 quiet org/dukovo",
+            "app 3 quiet org.dukovo.notes more",
+            "app x quiet org.dukovo.notes",
+            "ai-actions",
+            "ai-actions x",
+            "ask-manager",
+            "ask-manager  ",
         ] {
             assert_eq!(Says::parse(unknown), None, "{unknown:?}");
         }

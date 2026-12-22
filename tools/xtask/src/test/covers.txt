@@ -394,6 +394,10 @@ consoles userspace/defaults/keyboard/ userspace/defaults/nukesh/ userspace/defau
 consoles userspace/programs/consoled/ userspace/programs/keymap/ userspace/programs/nukesh/
 consoles userspace/programs/systools/src/keymaps.rs userspace/programs/systools/src/notifyd.rs
 consoles userspace/programs/systools/src/xxd.rs
+consent-cards userspace/programs/consent/ userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/window-protocols/ userspace/programs/window-frame/
+consent-cards userspace/programs/sessiond/ userspace/programs/screen-loan/ userspace/programs/display/src/screen_link.rs userspace/programs/terminal/ userspace/programs/nukesh/src/typed.rs
+consent-cards userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/ userspace/programs/systools/src/signin.rs
+consent-cards userspace/programs/sysapi/src/lineage.rs kernel/radix/src/user/posix/lineage.rs kernel/radix/src/fs/socket.rs
 containers-checkpoint kernel/radix/src/user/checkpoint/ kernel/lib/checkpoint/ kernel/radix/src/user/memory/ kernel/radix/src/user/linux/
 containers-checkpoint kernel/radix/src/fs/ kernel/radix/src/net/ kernel/radix/src/domains.rs kernel/sched/
 containers-checkpoint userspace/programs/systools/src/hull/ userspace/programs/linuxd/ ports/podman/

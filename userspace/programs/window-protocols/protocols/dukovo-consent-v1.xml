@@ -1,0 +1,295 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_consent_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="the cards that ask the person, and what AI clients do">
+    Programs that speak the Model Context Protocol, such as an AI
+    assistant, use the person's apps through one service of the system,
+    actionsd(8), and only as far as the person lets them. What the person
+    has to answer is asked on a card that the window server draws itself,
+    above every window, and that only real input answers (ADR 1048).
+
+    The window server starts actionsd and gives it one end of a pair of
+    sockets as its connection. This protocol's global shows on that
+    connection and on no other: no program that connects to the desktop's
+    socket is offered it.
+
+    Through it actionsd has a card shown and hears the answer, has the
+    window server mark the windows and the status area while a client
+    acts, has an app started, and learns what only the window server and
+    the service that started the session know: which terminals the system
+    started, and whether the person pressed Enter in one.
+
+    A process is named by its number, which is not used again while the
+    machine runs, and a client by a number actionsd gives it, which it
+    does not use again on its connection. A number of 64 bits is two
+    arguments, its high half first.
+  </description>
+
+  <interface name="dukovo_consent_v1" version="1">
+    <description summary="actionsd's side of the desktop">
+      actionsd binds the global once.
+    </description>
+
+    <enum name="error">
+      <entry name="bad_text" value="0"
+             summary="a text is empty where it may not be, too long or not UTF-8"/>
+      <entry name="bad_card" value="1"
+             summary="a card's file does not read as a card"/>
+      <entry name="too_many" value="2"
+             summary="more cards wait than may, or more clients act"/>
+    </enum>
+
+    <enum name="rule">
+      <description summary="what the account's managers allow AI clients">
+        A value this version does not name is never.
+      </description>
+      <entry name="allowed" value="0"
+             summary="the person decides; every account with no managers has it"/>
+      <entry name="ask" value="1" summary="a manager is asked first"/>
+      <entry name="never" value="2" summary="no AI client is allowed"/>
+      <entry name="unknown" value="3"
+             summary="nobody could say; ask again before going on"/>
+    </enum>
+
+    <enum name="how">
+      <entry name="shown" value="0"
+             summary="its first window shows behind the active one"/>
+      <entry name="quiet" value="1" summary="it opens no window"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="actionsd is done">
+        Every card it asked for goes unanswered, and every mark goes.
+      </description>
+    </request>
+
+    <request name="card">
+      <description summary="ask the person">
+        Has a card shown for the client. The file is sealed memory of
+        size bytes, at most 262144, that holds the card as the crate
+        consent writes it: who the client is, what it asks for and what
+        the person may answer. The window server writes the card's words
+        around what the file says; no text in it is read for anything.
+
+        Cards wait in line. One shows at a time, each client's oldest
+        first and the clients in turn. At most 64 wait; one more is the
+        too_many error.
+
+        With follows not 0, the card takes the place of the last one, to
+        which the person has just said yes but which no longer says what
+        the client would do: it shows next, before the cards that wait,
+        and says that the request changed. The window server follows this
+        only for a card of the same client whose answer it gave less than
+        ten seconds before, and puts any other in line.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_consent_card_v1"/>
+      <arg name="client" type="uint"/>
+      <arg name="follows" type="uint"/>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <request name="client">
+      <description summary="what a client is doing now">
+        The status area shows a mark while any client is named here.
+        Opening it lists the clients, each with its name and what it is
+        doing, in the words given here, of at most 200 bytes each. Again
+        for the same client, it replaces what was said. At most 64
+        clients are named; one more is the too_many error.
+      </description>
+      <arg name="client" type="uint"/>
+      <arg name="name" type="string"/>
+      <arg name="doing" type="string"/>
+    </request>
+
+    <request name="client_gone">
+      <description summary="the client does nothing more">
+        Its place in the status area and its marks on windows go, once
+        they have shown for ten seconds.
+      </description>
+      <arg name="client" type="uint"/>
+    </request>
+
+    <request name="acts">
+      <description summary="a client's call is for this window">
+        The window whose surface the program of this process made, as its
+        wl_surface object of this number, has a mark on its frame with
+        the client's name, from now until ten seconds after done for the
+        same window and client. A window that does not exist, or a client
+        client did not name, is passed over.
+      </description>
+      <arg name="client" type="uint"/>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+      <arg name="surface" type="uint"/>
+    </request>
+
+    <request name="done">
+      <description summary="the client's call for this window is over"/>
+      <arg name="client" type="uint"/>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+      <arg name="surface" type="uint"/>
+    </request>
+
+    <request name="start">
+      <description summary="have an app started">
+        Has the app of this bundle ID started as the launcher starts it,
+        with no arguments. Its windows open behind the active one and do
+        not take the keyboard. The event started answers with the same
+        serial.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="app" type="string"/>
+      <arg name="how" type="uint" enum="how"/>
+    </request>
+
+    <request name="typed">
+      <description summary="did the person press Enter there">
+        Asks whether the terminal of this process, one the event terminal
+        named, passed on an Enter the person pressed on a real key within
+        the last two seconds, to the pseudo-terminal of this number. The
+        event was_typed answers with the same serial. An Enter is told of
+        once: the answer to a second question for the same press is no.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+      <arg name="terminal_high" type="uint"/>
+      <arg name="terminal_low" type="uint"/>
+    </request>
+
+    <request name="ask_rule">
+      <description summary="what do the person's managers allow">
+        The event rule answers with the same serial.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="session">
+      <description summary="the session the window server serves">
+        Sent once, first. A client of another login session than this is
+        a remote one. The number is 0 when the window server does not know
+        it, and every client is remote then.
+      </description>
+      <arg name="login_high" type="uint"/>
+      <arg name="login_low" type="uint"/>
+    </event>
+
+    <event name="terminal">
+      <description summary="the system started a terminal">
+        This process is a terminal the system started in this session, so
+        no program chose how it runs. Sent for each there is already, and
+        for each new one as soon as the system says that it started it.
+      </description>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+    </event>
+
+    <event name="locked">
+      <description summary="the session was locked, or unlocked">
+        Sent at the start, and when it changes.
+      </description>
+      <arg name="locked" type="uint"/>
+    </event>
+
+    <event name="started">
+      <description summary="the app was started, or was not">
+        The process of the app's runner, or 0 and why there is none, in
+        words for the person.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+      <arg name="why" type="string"/>
+    </event>
+
+    <event name="was_typed">
+      <description summary="whether the person pressed Enter there"/>
+      <arg name="serial" type="uint"/>
+      <arg name="typed" type="uint"/>
+    </event>
+
+    <event name="rule">
+      <description summary="what the person's managers allow"/>
+      <arg name="serial" type="uint"/>
+      <arg name="rule" type="uint" enum="rule"/>
+    </event>
+
+    <event name="open_log">
+      <description summary="the person wants to see the log">
+        The person chose Open the actions log in the status area.
+      </description>
+    </event>
+  </interface>
+
+  <interface name="dukovo_consent_card_v1" version="1">
+    <description summary="a card that asks the person">
+      A card is answered once, or goes unanswered. After the event
+      answered, or once it was withdrawn, actionsd destroys the object.
+    </description>
+
+    <enum name="answer">
+      <description summary="what the person answered">
+        A value this version does not name is refused.
+      </description>
+      <entry name="refused" value="0" summary="no, this time"/>
+      <entry name="allowed" value="1" summary="yes, this time"/>
+      <entry name="relaxed" value="2"
+             summary="yes, and do not ask again for this from this client"/>
+      <entry name="always" value="3"
+             summary="yes, and always for what this card names"/>
+      <entry name="never" value="4" summary="no, and stop asking"/>
+      <entry name="ask_manager" value="5"
+             summary="no for now, and ask a manager"/>
+      <entry name="closed" value="6"
+             summary="the person closed a card that offered no yes"/>
+      <entry name="unanswered" value="7"
+             summary="nobody answered within a minute of its showing"/>
+      <entry name="waited" value="8"
+             summary="it did not come to be shown within five minutes"/>
+      <entry name="away" value="9"
+             summary="the session was locked or another was in front for five minutes"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="the card is done with">
+        A card that shows and is not answered is withdrawn, as withdraw
+        does.
+      </description>
+    </request>
+
+    <request name="withdraw">
+      <description summary="the client gave up what it asked for">
+        A card that waits is dropped. One that shows says Withdrawn in
+        its place for two seconds, and nothing answers it.
+      </description>
+    </request>
+
+    <event name="shown">
+      <description summary="the card shows now">
+        Its minute begins. Sent again when the card shows again after the
+        session was locked.
+      </description>
+    </event>
+
+    <event name="answered">
+      <description summary="what the person answered">
+        With choice, the place in the card's list of apps of the one the
+        person chose, or 0 for a card with no list.
+      </description>
+      <arg name="answer" type="uint" enum="answer"/>
+      <arg name="choice" type="uint"/>
+    </event>
+  </interface>
+</protocol>

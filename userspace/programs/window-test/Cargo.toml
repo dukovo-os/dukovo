@@ -11,6 +11,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The cards that ask the person, which the program writes in actionsd's
+# place (ADR 1048).
+consent = { path = "../consent" }
 # Where consoled lends the screens, which `in-desktop` waits for.
 display = { path = "../display" }
 # The test patterns and the lines that say what each screen shows, which

@@ -167,16 +167,23 @@ managers and rules, and nothing about it asks for an age.
 $ elevate user add --managed --manager alice --preset balanced sam
 $ user rules --hours "sun-thu 07:00-21:00" --hours "fri,sat 08:00-22:30" sam
 $ user rules sam
+$ user rules sam ai-actions never
 ```
 
 The rules say whether Sam installs apps freely, asks a manager first, or
 installs none; where Sam signs in (at the machine, over SSH, to the shared
-folders); and when. When Sam's time is up, Sam's programs pause where they
-are, and go on when a manager gives more time or the next day's hours
-start: nothing is closed or lost. Sam asks for more with `user ask time
-30`, and asks for an app by installing it; the managers see the asks with
-`user asks` and answer with `user answer 7 yes`. Sam can read Sam's own
-rules, and is told each time they change. user(8) has the rest.
+folders); when; and whether an AI client may take actions for Sam. When
+Sam's time is up, Sam's programs pause where they are, and go on when a
+manager gives more time or the next day's hours start: nothing is closed
+or lost. Sam asks for more with `user ask time 30`, and asks for an app by
+installing it; the managers see the asks with `user asks` and answer with
+`user answer 7 yes`.
+
+No app or AI client can learn that Sam's account is managed. Only root, the
+system's own services and Sam's managers, after their password, read the
+rules and the asks, so Sam's own `user rules` is refused as it is for any
+account. Sam is told until when Sam may stay, and of each change and each
+answer. user(8) has the rest.
 
 ## Disabling, removing and renaming accounts
 
