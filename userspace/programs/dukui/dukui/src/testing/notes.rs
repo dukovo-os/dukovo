@@ -24,7 +24,7 @@ impl TestApp {
     /// The note or undo offer at the window's foot, if one shows.
     pub fn note(&mut self) -> Option<ShownNote> {
         self.show();
-        let (text, undo, button) = self.engine().host.shown_bar()?;
+        let (text, undo, button) = self.engine().host.shown().shown_bar()?;
         Some(ShownNote { text: as_read(&text), undo, button: button.map(|label| as_read(&label)) })
     }
 }

@@ -207,7 +207,7 @@ impl TestApp {
     pub fn check_accessibility(&mut self) {
         let text_size = self.text_size();
         let reachable = self.reachable_numbers();
-        let given = self.engine().host.tree().given_names();
+        let given = self.engine().host.shown().tree().given_names();
         let twinless = self.engine_mut().host.drags_without_twin();
         let tree = self.reader();
         let mut failures = Vec::new();

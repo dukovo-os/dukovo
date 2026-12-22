@@ -496,7 +496,14 @@ impl Watch {
                     FrameButton::Close => Button::Close,
                 });
                 let lit = Lit::on(hot);
-                let look = Look { title, active: *active, elevated: *elevated, lit, pressed: None };
+                let look = Look {
+                    title,
+                    active: *active,
+                    elevated: *elevated,
+                    edited: false,
+                    lit,
+                    pressed: None,
+                };
                 self.frame(screen, rect, shape, &look)?;
                 self.windows.insert(title.clone(), (*rect, *maximized));
             }

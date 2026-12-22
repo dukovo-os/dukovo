@@ -44,6 +44,7 @@ use crate::command::{AnyCommand, ErasedKeyed, Returns, Route};
 use crate::component::AnyComponent;
 use crate::context;
 use crate::cx::{CxCore, TaskSeam, Then, UiCall};
+use crate::deferred::{Idiom, SizeClass};
 use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
@@ -61,6 +62,8 @@ use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity};
 use crate::task::KeyMode;
 use crate::task::tasks::{self, Asked, Outcome, Tasks};
 use crate::time;
+use crate::window::WindowCall;
+use crate::window_tree::window_mods::watches_window;
 use crate::{Attributes, CommandState, Component, DateTime, Origin, Priority, Text};
 
 /// The UI thread's runtime: every component and model of a running app,
@@ -116,6 +119,10 @@ pub(crate) struct Runtime {
     /// The `cx.pick_emoji` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     emoji_asks: Vec<(InstanceId, Pick)>,
+    /// What the windows' components asked of the app's windows, each with
+    /// the root of the window it came from, which the app host takes after
+    /// the batch.
+    window_calls: Vec<(InstanceId, WindowCall)>,
     /// The emoji the person picked lately and their skin tone, for every
     /// window of the app.
     emoji: Remembered,
@@ -144,6 +151,11 @@ struct Root {
     /// One of the window's components was viewed since the window's view
     /// was last taken.
     viewed: bool,
+    /// The window's size class and idiom, which its views read.
+    class: (SizeClass, Idiom),
+    /// The window is hidden, but its views are built in the next batch,
+    /// for what they say of the window (section 7.3).
+    peek: bool,
 }
 
 /// A component's life: a window's root or a part.
@@ -169,6 +181,9 @@ struct Instance {
     /// Whether the last view holds a deferred node, whose content the
     /// window host builds later, so a name it holds is not in `names`.
     defers: bool,
+    /// Whether the last view says something of the window that is read
+    /// while the window is hidden.
+    watches_window: bool,
     offers: Vec<Offer>,
     subscriptions: Vec<ErasedSubscription>,
     marks: Vec<Mark>,
@@ -196,6 +211,7 @@ impl Instance {
             parts: Vec::new(),
             names: Vec::new(),
             defers: false,
+            watches_window: false,
             offers: Vec::new(),
             subscriptions: Vec::new(),
             marks: Vec::new(),
@@ -437,6 +453,7 @@ impl Runtime {
             bars: Vec::new(),
             recorded: Vec::new(),
             emoji_asks: Vec::new(),
+            window_calls: Vec::new(),
             emoji: Remembered::default(),
             feedback: Vec::new(),
             clock,
@@ -534,7 +551,13 @@ impl Runtime {
         // subscriptions may name.
         self.take_lives();
         let id = InstanceId::new();
-        let root = Root { component: Box::new(component), hidden: false, viewed: false };
+        let root = Root {
+            component: Box::new(component),
+            hidden: false,
+            viewed: false,
+            class: (SizeClass::Regular, Idiom::Desk),
+            peek: false,
+        };
         self.roots.insert(id, root);
         self.instances.insert(id, Instance::new(None, id, 0, std::any::type_name::<C>()));
         self.start_instance(id);
@@ -557,6 +580,22 @@ impl Runtime {
                 && step.inverses.iter().all(|(to, _)| matches!(to, Address::Model(_)))
             {
                 step.window = last;
+            }
+        }
+    }
+
+    /// The window whose root is `root` is of `class` and `idiom`: when they
+    /// changed and a view has read either, its views are built again.
+    pub(crate) fn set_window_class(&mut self, root: InstanceId, class: SizeClass, idiom: Idiom) {
+        let Some(found) = self.roots.get_mut(&root) else { return };
+        if std::mem::replace(&mut found.class, (class, idiom)) == (class, idiom)
+            || !crate::system::window_class_read()
+        {
+            return;
+        }
+        for instance in self.instances.values_mut() {
+            if instance.window == root {
+                instance.needs_view = true;
             }
         }
     }
@@ -787,6 +826,58 @@ impl Runtime {
             .partition(|(window, ..)| *window == root);
         self.focus_asks = kept;
         asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
+    }
+
+    /// What the windows' components asked of the app's windows since this
+    /// was last asked, in order, each with the root of the window it came
+    /// from.
+    pub(crate) fn take_window_calls(&mut self) -> Vec<(InstanceId, WindowCall)> {
+        std::mem::take(&mut self.window_calls)
+    }
+
+    /// The root of the window the person used last, if one is open.
+    pub(crate) fn used_last(&self) -> Option<InstanceId> {
+        self.used.last().copied()
+    }
+
+    /// What the global shortcut of the command `id` sends as the person
+    /// presses it, and to whom: of the models and components that
+    /// proposed it, a model first, then the component in the window the
+    /// person used last.
+    pub(crate) fn shortcut_pressed(&mut self, id: &str) -> Option<(Address, Box<dyn AnyCommand>)> {
+        let (instances, models, used) = (&self.instances, &self.models, &self.used);
+        self.shortcuts.pressed(id, |to| match to {
+            Address::Model(model) => models.contains_key(&model).then_some(usize::MAX),
+            Address::Instance(instance) => {
+                let window = instances.get(&instance)?.window;
+                Some(used.iter().position(|used| *used == window).map_or(0, |at| at + 1))
+            }
+        })
+    }
+
+    /// Whether the next batch has a window's view to build, or a component
+    /// asked something of the app's windows.
+    pub(crate) fn windows_wait(&self) -> bool {
+        !self.window_calls.is_empty()
+            || self.instances.values().any(|found| found.needs_view && self.builds(found.window))
+    }
+
+    /// Has the next batch build the views of the hidden window whose root
+    /// is `root` that changed, for what they say of the window; its held
+    /// changes still wait for it to show.
+    pub(crate) fn peek(&mut self, root: InstanceId) {
+        if let Some(found) = self.roots.get_mut(&root) {
+            found.peek = found.hidden;
+        }
+    }
+
+    /// Whether a component of the window whose root is `root` changed
+    /// whose view says something of the window that its taskbar button
+    /// shows, which is read while the window is hidden (section 7.3).
+    pub(crate) fn peek_wanted(&self, root: InstanceId) -> bool {
+        self.instances
+            .values()
+            .any(|found| found.window == root && found.needs_view && found.watches_window)
     }
 
     /// The `cx.pick_emoji` calls made for the window whose root is `root`,
@@ -1183,6 +1274,12 @@ impl Runtime {
         self.deliver(outcome);
     }
 
+    /// Whether commands wait for the next batch: `run_apart`'s, and what
+    /// tasks and senders handed back.
+    pub(crate) fn has_input(&self) -> bool {
+        !self.input.is_empty() || !self.later.is_empty()
+    }
+
     /// Tasks not yet ended.
     pub(crate) fn tasks_left(&self) -> usize {
         self.tasks.len()
@@ -1405,7 +1502,7 @@ impl Runtime {
         core
     }
 
-    fn window_of(&self, to: Address) -> Option<InstanceId> {
+    pub(crate) fn window_of(&self, to: Address) -> Option<InstanceId> {
         match to {
             Address::Instance(instance) => self.instances.get(&instance).map(|found| found.window),
             Address::Model(_) => None,
@@ -1414,6 +1511,12 @@ impl Runtime {
 
     fn is_hidden(&self, window: InstanceId) -> bool {
         self.roots.get(&window).is_some_and(|root| root.hidden)
+    }
+
+    /// Whether the views of the window whose root is `window` are built:
+    /// it shows, or its hidden views are read once (section 7.3).
+    fn builds(&self, window: InstanceId) -> bool {
+        self.roots.get(&window).is_none_or(|root| !root.hidden || root.peek)
     }
 
     fn model(&self, id: ModelId) -> Option<Rc<dyn AnyModel>> {
@@ -1713,7 +1816,7 @@ impl Runtime {
     fn after_run(&mut self, to: Address, ui: Vec<UiCall>) {
         match to {
             Address::Instance(instance) => {
-                self.ui.extend(ui.into_iter().map(|call| (instance, call)));
+                self.hold_ui(instance, ui);
                 self.ran(instance);
                 if self.window_of(to).is_some_and(|window| self.is_hidden(window)) {
                     self.read_subscriptions(to);
@@ -2121,7 +2224,20 @@ impl Runtime {
             self.later.push(Queued::new(me, command, chain));
         }
         if let Address::Instance(instance) = me {
-            self.ui.extend(ui.into_iter().map(|call| (instance, call)));
+            self.hold_ui(instance, ui);
+        }
+    }
+
+    /// Holds the window calls `instance` made for the batch's end. What it
+    /// asked of the app's windows no longer needs it: a part that opened a
+    /// window and ended in the same batch has its window open.
+    fn hold_ui(&mut self, instance: InstanceId, ui: Vec<UiCall>) {
+        let window = self.window_of(Address::Instance(instance));
+        for call in ui {
+            match (call, window) {
+                (UiCall::Window(call), Some(window)) => self.window_calls.push((window, call)),
+                (call, _) => self.ui.push((instance, call)),
+            }
         }
     }
 
@@ -2227,10 +2343,13 @@ impl Runtime {
             let mut due: Vec<(usize, InstanceId)> = self
                 .instances
                 .iter()
-                .filter(|(_, found)| found.needs_view && !self.is_hidden(found.window))
+                .filter(|(_, found)| found.needs_view && self.builds(found.window))
                 .map(|(id, found)| (found.depth, *id))
                 .collect();
             if due.is_empty() {
+                for root in self.roots.values_mut() {
+                    root.peek = false;
+                }
                 return;
             }
             due.sort_unstable();
@@ -2246,6 +2365,9 @@ impl Runtime {
         let Some(found) = self.instances.get_mut(&id) else { return };
         found.needs_view = false;
         let (type_name, depth, window) = (found.type_name, found.depth, found.window);
+        if let Some(root) = self.roots.get(&window) {
+            crate::system::enter_window(root.class.0, root.class.1);
+        }
         context::set_memos(Some(std::mem::take(&mut found.memos)));
         context::start_reads();
         let named = NamedPanic { of: type_name, running: None };
@@ -2260,6 +2382,7 @@ impl Runtime {
         let retained = reconcile(found.retained.take(), &node, type_name);
         found.retained = Some(retained);
         found.reads = reads;
+        found.watches_window = watches_window(&node);
         found.view = Some(Rc::clone(&node));
         if let Some(root) = self.roots.get_mut(&window) {
             root.viewed = true;
@@ -2438,7 +2561,10 @@ impl Runtime {
                     UiCall::EditRow { list, key } => {
                         self.edit_asks.push((found.window, instance, list, key));
                     }
-                    UiCall::Announce(_) | UiCall::PickEmoji(_) | UiCall::Bar(_) => {}
+                    UiCall::Announce(_)
+                    | UiCall::PickEmoji(_)
+                    | UiCall::Bar(_)
+                    | UiCall::Window(_) => {}
                 }
                 continue;
             }
@@ -2447,7 +2573,9 @@ impl Runtime {
                 UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
                 UiCall::ScrollTo { name, edge } => format!("scroll_to({name:?}, {edge:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
-                UiCall::Announce(_) | UiCall::PickEmoji(_) | UiCall::Bar(_) => continue,
+                UiCall::Announce(_) | UiCall::PickEmoji(_) | UiCall::Bar(_) | UiCall::Window(_) => {
+                    continue;
+                }
             };
             log::debug(format_args!("cx.{what} in {} names nothing in its view", found.type_name));
         }
@@ -2564,12 +2692,6 @@ impl Walk {
 /// What `TestApp` asks of the runtime beside what the window host does.
 #[cfg(feature = "testing")]
 impl Runtime {
-    /// Whether commands wait for the next batch: `run_apart`'s, and what
-    /// tasks and senders handed back.
-    pub(crate) fn has_input(&self) -> bool {
-        !self.input.is_empty() || !self.later.is_empty()
-    }
-
     /// Where a command of the group `group` that a test runs goes, as
     /// section 23.2's `run` sends it: the window's root component when the
     /// group is its own, or else the app's one model of that group.

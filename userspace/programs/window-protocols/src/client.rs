@@ -112,7 +112,7 @@ pub struct ToneSaid {
 /// wherever the connection is read, so they are kept behind a lock for
 /// the program to look at.
 #[derive(Debug, Default)]
-struct Hears(Mutex<(Option<BarSaid>, Option<ToneSaid>)>);
+struct Hears(Mutex<(Option<BarSaid>, Option<ToneSaid>, Option<bool>)>);
 
 impl ObjectData for Hears {
     fn event(
@@ -145,6 +145,7 @@ impl ObjectData for Hears {
                 let (ground, words) = (ground & 0xff_ffff, words & 0xff_ffff);
                 heard.1 = Some(ToneSaid { scheme: Scheme::of(scheme), ground, words });
             }
+            (bar::ABOVE, &[Argument::Uint(above)]) => heard.2 = Some(above != 0),
             _ => {}
         }
         None
@@ -284,6 +285,65 @@ impl TitleBar {
     pub fn region(&self, (x, y, width, height): (i32, i32, i32, i32)) -> Result<(), NotSent> {
         let args = [x, y, width, height].map(Argument::Int);
         request(&self.backend, &self.object, bar::SET_REGION, args, None, None).map(|_| ())
+    }
+
+    /// Says the flags and the kind of the window (the `set_hints`
+    /// request of [`title_bar`]), for the window's next commit.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn hints(&self, flags: u32, kind: title_bar::Kind) -> Result<(), NotSent> {
+        self.hints_numbered(flags, kind as u32)
+    }
+
+    /// As [`TitleBar::hints`], with the kind as the protocol's number,
+    /// for what a window server is to refuse.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn hints_numbered(&self, flags: u32, kind: u32) -> Result<(), NotSent> {
+        let args = [Argument::Uint(flags), Argument::Uint(kind)];
+        request(&self.backend, &self.object, bar::SET_HINTS, args, None, None).map(|_| ())
+    }
+
+    /// Has the window stay above the others, or not, from its next
+    /// commit.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn set_above(&self, above: bool) -> Result<(), NotSent> {
+        let args = [Argument::Uint(u32::from(above))];
+        request(&self.backend, &self.object, bar::SET_ABOVE, args, None, None).map(|_| ())
+    }
+
+    /// Has the window's content keep `ratio`, or none for 0, from its
+    /// next commit.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn aspect(&self, ratio: f64) -> Result<(), NotSent> {
+        // wl_fixed holds 24 bits and 8 of fraction.
+        let args = [Argument::Fixed((ratio * 256.0).round() as i32)];
+        request(&self.backend, &self.object, bar::SET_ASPECT, args, None, None).map(|_| ())
+    }
+
+    /// Says the program draws no part of the bar.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn keep_full(&self) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, bar::KEEP_FULL, [], None, None).map(|_| ())
+    }
+
+    /// Whether the window server last said the window is kept above:
+    /// nothing, from one of an older version.
+    pub fn above(&self) -> Option<bool> {
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).2
     }
 
     /// Gives the bar back to the window server.

@@ -324,3 +324,22 @@ fn the_test_is_told_a_text_input_is_not_enabled_once_its_window_is_gone() {
     world.ask(&program, |client| client.close_window().unwrap());
     said_when(&mut world, &tester, |said| *said == TextInputSaid::default());
 }
+
+#[test]
+fn a_private_window_s_field_is_told_as_none_from_its_commit() {
+    let (mut world, program, tester) = with_text_input();
+    said_when(&mut world, &tester, |said| said.enabled);
+    world.ask(&program, |client| {
+        let private = window_protocols::title_bar::bar::PRIVATE;
+        let kind = window_protocols::title_bar::Kind::Normal;
+        client.hint(|object| object.hints(private, kind)).unwrap();
+    });
+    said_when(&mut world, &tester, |said| *said == TextInputSaid::default());
+    // The program still types in it: only the test is told nothing.
+    world.ask(&program, |client| {
+        let kind = ContentPurpose::Normal;
+        client.enable_text_input(kind, ContentHint::empty(), "secret", 6).unwrap();
+    });
+    world.settle();
+    said_when(&mut world, &tester, |said| *said == TextInputSaid::default());
+}

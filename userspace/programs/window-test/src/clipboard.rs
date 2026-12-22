@@ -21,8 +21,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use wayland_client::backend::ObjectId;
+use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::{
-    wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source,
+    wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
 use wayland_protocols::ext::data_control::v1::client::{
@@ -30,11 +31,47 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_source_v1,
 };
 
-use crate::{Client, Heard, Outcome, Told};
+use crate::{Client, Heard, Outcome, Surface, Told};
 
 /// The kinds of data a text is copied as, and the first is the kind it
 /// is pasted as.
 pub const KINDS: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
+
+/// What the program takes a drag over its windows as
+/// ([`Client::answer_drags`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Takes {
+    /// As text, which it would rather have moved.
+    #[default]
+    Move,
+    /// As text, which it would rather have copied.
+    Copy,
+    /// As text, about which it asks.
+    Ask,
+    /// Not at all.
+    Nothing,
+    /// As text, which it would rather have moved, until the drop: its word
+    /// that it takes nothing, for a motion before the drop, comes late.
+    NothingTooLate,
+}
+
+impl Takes {
+    /// Says it of `offer`, which came onto a window with `serial`.
+    fn answer(self, offer: &wl_data_offer::WlDataOffer, serial: u32) {
+        let (kind, actions, preferred) = match self {
+            Takes::Move | Takes::NothingTooLate => {
+                (true, DndAction::Copy | DndAction::Move, DndAction::Move)
+            }
+            Takes::Copy => (true, DndAction::Copy | DndAction::Move, DndAction::Copy),
+            Takes::Ask => (true, DndAction::Ask, DndAction::Ask),
+            Takes::Nothing => (false, DndAction::empty(), DndAction::empty()),
+        };
+        offer.accept(serial, kind.then(|| KINDS[0].to_owned()));
+        if offer.version() >= 3 {
+            offer.set_actions(actions, preferred);
+        }
+    }
+}
 
 /// How long the program waits for a paste's pipe at a time before it
 /// takes in what the window server sent: the text may be its own.
@@ -92,6 +129,15 @@ pub(crate) struct Kept {
     /// How many times the program wrote what it copied for one that
     /// pasted it.
     served: u32,
+    /// The program's window a drag is over, the drag's offer, and the
+    /// serial it came with.
+    dragged: Option<(wl_surface::WlSurface, wl_data_offer::WlDataOffer, u32)>,
+    /// What the program takes a drag as.
+    takes: Takes,
+    /// What the program last dragged with, while it has it.
+    dragging: Option<wl_data_source::WlDataSource>,
+    /// The window the last drag came onto.
+    pub(crate) drag_came_onto: Option<wl_surface::WlSurface>,
 }
 
 impl Kept {
@@ -157,20 +203,96 @@ impl Client {
         self.connection.flush().map_err(|err| err.to_string())
     }
 
-    /// Starts a drag of `text` out of the window, as on a press of a
-    /// button.
+    /// Starts a drag of `text` out of the window, to be copied or
+    /// moved, with the serial of the last press of a button the program
+    /// was sent. The program takes the drag over each of its windows,
+    /// and finishes with it where it is dropped.
     ///
     /// # Errors
     ///
     /// When the window server offers no clipboard, the program has no
     /// window, or the window server is gone.
     pub fn drag(&mut self, text: &str) -> Outcome {
+        let origin = self.window.as_ref().ok_or("the program has no window")?.surface.clone();
+        self.drag_from(&origin, text)
+    }
+
+    /// As [`Client::drag`], from the dialog numbered `number`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::drag`], and when there is no such dialog.
+    pub fn drag_from_dialog(&mut self, number: usize, text: &str) -> Outcome {
+        let origin = self.dialog_surface(number)?;
+        self.drag_from(&origin, text)
+    }
+
+    /// As [`Client::drag`], with the serial `serial`, whichever
+    /// program's press it is of.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::drag`].
+    pub fn drag_answering(&mut self, text: &str, serial: u32) -> Outcome {
+        let origin = self.window.as_ref().ok_or("the program has no window")?.surface.clone();
+        self.drag_with(&origin, text, serial)
+    }
+
+    /// Takes each drag over the program's windows as `takes` from here
+    /// on, the one over a window now too.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn answer_drags(&mut self, takes: Takes) -> Outcome {
+        self.told.clipboard.takes = takes;
+        if let Some((_, offer, serial)) = &self.told.clipboard.dragged {
+            takes.answer(offer, *serial);
+        }
+        self.sent()
+    }
+
+    /// Destroys what the program drags with, as one does that gives the
+    /// drag up.
+    ///
+    /// # Errors
+    ///
+    /// When the program dragged nothing, or the window server is gone.
+    pub fn destroy_drag(&mut self) -> Outcome {
+        let source = self.told.clipboard.dragging.take().ok_or("the program drags nothing")?;
+        self.told.clipboard.forget(&source.id());
+        source.destroy();
+        self.sent()
+    }
+
+    fn drag_from(&mut self, origin: &wl_surface::WlSurface, text: &str) -> Outcome {
+        let serial = self.told.pressed.unwrap_or(0);
+        self.drag_with(origin, text, serial)
+    }
+
+    fn drag_with(&mut self, origin: &wl_surface::WlSurface, text: &str, serial: u32) -> Outcome {
         self.use_clipboard()?;
         let source = self.source(text)?;
+        if source.version() >= 3 {
+            source.set_actions(DndAction::Copy | DndAction::Move | DndAction::Ask);
+        }
         let device = self.told.clipboard.device.as_ref().ok_or("no clipboard")?;
-        let window = self.window.as_ref().ok_or("the program has no window")?;
-        device.start_drag(Some(&source), &window.surface, None, self.told.pressed.unwrap_or(0));
+        device.start_drag(Some(&source), origin, None, serial);
+        self.told.clipboard.dragging = Some(source);
         self.connection.flush().map_err(|err| err.to_string())
+    }
+
+    /// The surface of the program's the last drag came onto
+    /// ([`Heard::DragEnter`]), once the window server has said all it
+    /// has to and has read how the program takes the drag.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn drag_came_onto(&mut self) -> Outcome<Option<Surface>> {
+        self.caught_up()?;
+        let on = self.told.clipboard.drag_came_onto.clone();
+        Ok(on.map(|on| self.surface_of(&on)))
     }
 
     /// What the program copies or drags with, which says that it has
@@ -338,8 +460,34 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Told {
                 }
                 told.heard.push_back(Heard::Clipboard(kinds));
             }
-            // The rest are a drag's over the window, which no window
-            // server of these tests sends.
+            wl_data_device::Event::Enter { serial, surface, x, y, id } => {
+                told.clipboard.offers.coming.retain(|(coming, _)| Some(coming) != id.as_ref());
+                if let Some(offer) = id {
+                    told.clipboard.takes.answer(&offer, serial);
+                    told.clipboard.dragged = Some((surface.clone(), offer, serial));
+                }
+                told.clipboard.drag_came_onto = Some(surface);
+                told.heard.push_back(Heard::DragEnter(x, y));
+            }
+            wl_data_device::Event::Motion { x, y, .. } => {
+                told.heard.push_back(Heard::DragMotion(x, y));
+            }
+            wl_data_device::Event::Leave => {
+                if let Some((_, offer, _)) = told.clipboard.dragged.take() {
+                    offer.destroy();
+                }
+                told.heard.push_back(Heard::DragLeave);
+            }
+            wl_data_device::Event::Drop => {
+                if let Some((_, offer, serial)) = told.clipboard.dragged.take() {
+                    if told.clipboard.takes == Takes::NothingTooLate {
+                        Takes::Nothing.answer(&offer, serial);
+                    }
+                    offer.finish();
+                    offer.destroy();
+                }
+                told.heard.push_back(Heard::Dropped);
+            }
             _ => {}
         }
     }
@@ -377,10 +525,19 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
             wl_data_source::Event::Send { fd, .. } => told.clipboard.write(&source.id(), fd),
             wl_data_source::Event::Cancelled => {
                 told.clipboard.forget(&source.id());
+                told.clipboard.dragging.take_if(|dragging| dragging == source);
                 source.destroy();
                 told.heard.push_back(Heard::CopyOver);
             }
-            // The rest are a drop's.
+            wl_data_source::Event::DndDropPerformed => told.heard.push_back(Heard::DropPerformed),
+            wl_data_source::Event::DndFinished => {
+                told.clipboard.forget(&source.id());
+                told.clipboard.dragging.take_if(|dragging| dragging == source);
+                source.destroy();
+                told.heard.push_back(Heard::DragFinished);
+            }
+            // `target` and `action`, which say what the window under the
+            // drag would take.
             _ => {}
         }
     }

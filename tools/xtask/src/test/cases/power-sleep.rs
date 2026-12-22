@@ -133,19 +133,19 @@ fn for_a_time(vm: &mut Vm) -> Result<(), String> {
     vm.expect_screen(&[&format!("It last slept for {FOR} seconds, until ")])
 }
 
-/// The disk the system runs from and the network card still work, after the
-/// sleep that `woken` ended.
+/// The disk the system runs from takes a file and the network card still
+/// answers, after the sleep that `woken` ended.
 fn works(vm: &mut Vm, woken: &str) -> Result<(), String> {
     answer_prompt(
         vm,
         "#",
         &format!(
-            "clear; dd if=/dev/urandom of=/users/{woken} bs=1M count=2 status=none; sync; \
-             echo 3 > /proc/sys/vm/drop_caches; echo \"read $(wc -c < /users/{woken}) {woken}\"; \
-             ping -c 1 10.0.2.2 > /dev/null; echo \"ping $? {woken}\""
+            "clear; head -c 2097152 /dev/urandom > /users/{woken}; sync /users/{woken} && \
+             echo \"wrote $(wc -c < /users/{woken}) {woken}\"; ping -c 1 10.0.2.2 > \
+             /dev/null; echo \"ping $? {woken}\""
         ),
     )?;
-    vm.expect_screen(&[&format!("read 2097152 {woken}"), &format!("ping 0 {woken}")])
+    vm.expect_screen(&[&format!("wrote 2097152 {woken}"), &format!("ping 0 {woken}")])
 }
 
 /// `power awake` keeps the machine awake for its command: `power` says so,

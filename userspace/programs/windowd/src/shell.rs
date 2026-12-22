@@ -16,9 +16,8 @@
 //! for the pointer to move or resize the window, or for the window's
 //! menu, with the serial of a button it was told went down: those are
 //! kept in [`Shell::asked`] for the window manager
-//! ([`crate::manager`]). A program that asks for a window to fill the
-//! screen with nothing around it is answered with the window as it is,
-//! in this step of Phase 20 (docs/deferred.md).
+//! ([`crate::manager`]). A program may ask for a window to fill a screen
+//! with nothing around it, and to be as it was again (ADR 0728).
 //!
 //! A popup goes where its positioner asks, flipped, slid or made
 //! smaller as far as the positioner lets it to lie on the screen most
@@ -396,6 +395,14 @@ impl Shell {
         self.windows.bar_told(window, grows);
     }
 
+    /// Keeps `window` above the other windows, or not, as the person
+    /// asks, and tells a program that hears it.
+    pub fn keep_above(&mut self, window: &Window, above: bool) {
+        TitleBar::of(window).keep_above(&self.display, above);
+        self.windows.restack();
+        self.changed.windows = true;
+    }
+
     /// Has every xdg toplevel have the `suspended` state, or not: the
     /// toplevels that are there are configured anew, and those that
     /// come are born with it. A program of version 5 or less of
@@ -571,8 +578,8 @@ impl Shell {
     /// had it is off the screens.
     fn pass_on(&mut self) {
         if self.active.as_ref().is_some_and(|had| !self.windows.showing(had)) {
-            let front = self.windows.front();
-            self.focus(front.as_ref());
+            let next = self.windows.next_for_keys();
+            self.focus(next.as_ref());
         }
         self.changed.windows = true;
     }
@@ -690,8 +697,11 @@ impl Shell {
         let parent = self.parent_of(&toplevel);
         self.windows.show(window.clone(), self.pointer_at(), known, parent);
         // A window that is put back where the person is not, or
-        // minimized, leaves the keyboard where it is.
-        if self.windows.showing(&window) {
+        // minimized, leaves the keyboard where it is, and so does one
+        // that is kept above while the person works in another.
+        if self.windows.showing(&window)
+            && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())
+        {
             self.focus(Some(&window));
         }
         self.changed.windows = true;
@@ -882,16 +892,26 @@ impl CompositorHandler for Shell {
             // configure.
             let _ = popup.send_configure();
         }
+        let mut applied = None;
         if let Some(window) = self.window_with(surface)
             && let Some(toplevel) = window.toplevel()
         {
-            TitleBar::of(&window).committed(answered(toplevel));
+            let said = TitleBar::of(&window).committed(&self.display, answered(toplevel));
+            applied = Some((window.clone(), said));
         }
         if let Some(window) = self.window_of(surface) {
             window.on_commit();
             self.windows.committed(&window);
         }
         self.show(surface);
+        if let Some((window, applied)) = applied {
+            if applied.aspect {
+                self.windows.reshape(&window);
+            }
+            if applied.above {
+                self.windows.restack();
+            }
+        }
         self.changed.pointer |= self.is_pointer(surface);
         self.changed.windows = true;
     }
@@ -934,7 +954,7 @@ impl XdgShellHandler for Shell {
         if self.active.as_ref() == Some(&window) {
             self.active = None;
             let to = parent.filter(|parent| self.windows.showing(parent));
-            let to = to.or_else(|| self.windows.front());
+            let to = to.or_else(|| self.windows.next_for_keys());
             self.focus(to.as_ref());
         }
         self.changed.windows = true;

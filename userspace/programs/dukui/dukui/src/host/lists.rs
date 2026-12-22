@@ -37,27 +37,33 @@ use crate::origin::Origin;
 use crate::render::Arrived;
 use crate::text::Text;
 
-use super::WindowHost;
 use super::keys::named_path;
+use super::{Common, WindowHost};
 
 /// How many times one layout fills its lists again with the rows they
 /// want, so rows whose heights move what shows are described in the same
 /// frame; one more fill waits for the next frame.
 pub(super) const REFILLS: usize = 3;
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// `view` with each list in it filled with the rows its widget wants.
     /// A `fresh` view, which the runtime just gave, has its lists read
     /// their items again; otherwise only lists that want rows are filled,
     /// from the items they hold.
-    pub(super) fn fill_lists(&mut self, view: &Rc<Node>, fresh: bool) -> Rc<Node> {
+    pub(super) fn fill_lists<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Rc<Node>,
+        fresh: bool,
+    ) -> Rc<Node> {
         let mut path = Vec::new();
         let root = self.root;
-        self.fill(view, &mut path, root, fresh)
+        self.fill(app, view, &mut path, root, fresh)
     }
 
-    fn fill(
+    fn fill<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         node: &Rc<Node>,
         path: &mut Vec<usize>,
         owner: InstanceId,
@@ -66,7 +72,7 @@ impl<P: Platform> WindowHost<P> {
         if let Kind::Widget(kind) = &node.kind {
             let kind: &dyn Any = kind.as_ref();
             if let Some(list) = kind.downcast_ref::<ListKind>() {
-                return self.fill_list(node, list, path, owner, fresh);
+                return self.fill_list(app, node, list, path, owner, fresh);
             }
         }
         // The children of a part are its view's, whose lists its
@@ -75,15 +81,16 @@ impl<P: Platform> WindowHost<P> {
             Kind::Part(part) => part.id,
             _ => owner,
         };
-        let children = self.fill_children(&node.children, path, owner, fresh);
+        let children = self.fill_children(app, &node.children, path, owner, fresh);
         if children.iter().zip(&node.children).all(|(new, old)| Rc::ptr_eq(new, old)) {
             return Rc::clone(node);
         }
         Rc::new(Node { children, ..Node::clone(node) })
     }
 
-    fn fill_children(
+    fn fill_children<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         children: &[Rc<Node>],
         path: &mut Vec<usize>,
         owner: InstanceId,
@@ -94,7 +101,7 @@ impl<P: Platform> WindowHost<P> {
             .enumerate()
             .map(|(index, child)| {
                 path.push(index);
-                let filled = self.fill(child, path, owner, fresh);
+                let filled = self.fill(app, child, path, owner, fresh);
                 path.pop();
                 filled
             })
@@ -102,8 +109,9 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// The list `node`, at `path`, filled with the rows its widget wants.
-    fn fill_list(
+    fn fill_list<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         node: &Rc<Node>,
         list: &ListKind,
         path: &mut Vec<usize>,
@@ -116,7 +124,7 @@ impl<P: Platform> WindowHost<P> {
         // rows, which shift, are all described anew.
         let fresh = fresh || self.tree.list_mut(path).is_some_and(|widget| widget.rereads());
         if !fresh && !asks {
-            let children = self.fill_children(&node.children, path, owner, fresh);
+            let children = self.fill_children(app, &node.children, path, owner, fresh);
             return Rc::new(Node { children, ..Node::clone(node) });
         }
         let last = self.tree.list_mut(path).and_then(|widget| widget.snapshot().cloned());
@@ -124,7 +132,7 @@ impl<P: Platform> WindowHost<P> {
             (false, Some(last)) => Some(last),
             (_, last) => {
                 let source = Rc::clone(&list.source);
-                self.runtime
+                app.runtime
                     .with_component(owner, |component| source.read(component, last.as_ref()))
                     .flatten()
             }
@@ -140,7 +148,7 @@ impl<P: Platform> WindowHost<P> {
         let aids = fresh
             .then(|| {
                 let source = Rc::clone(&list.source);
-                self.runtime
+                app.runtime
                     .with_component(owner, |component| source.aids(component, &snapshot))
                     .map(Rc::new)
             })
@@ -183,7 +191,7 @@ impl<P: Platform> WindowHost<P> {
         let source = Rc::clone(&list.source);
         let renamed = widget.renamed_key().cloned();
         let refusal = widget.rename_refusal().cloned();
-        let (described, activations) = self
+        let (described, activations) = app
             .runtime
             .with_component(owner, |component| {
                 let described = wanted
@@ -256,7 +264,7 @@ impl<P: Platform> WindowHost<P> {
         {
             rows.push(empty);
         }
-        let children = self.fill_children(&rows, path, owner, fresh);
+        let children = self.fill_children(app, &rows, path, owner, fresh);
         let filled = ListKind {
             filled: Some(Filled { snapshot, entries, aids, activations, texts }),
             ..list.clone()
@@ -272,8 +280,8 @@ impl<P: Platform> WindowHost<P> {
     /// Sends the commands the window's lists and scrolls have to send: the
     /// selection's keys the items lost, what is in view, the end coming
     /// near, where they scrolled, and what typing to find found.
-    pub(super) fn send_list_commands(&mut self) {
-        let now = (self.clock)();
+    pub(super) fn send_list_commands<P: Platform>(&mut self, app: &mut Common<P>) {
+        let now = (app.clock)();
         let mut sent: Vec<(Vec<usize>, Act)> = Vec::new();
         self.tree.each_list(|path, list| {
             sent.extend(list.take_sends(now).into_iter().map(|act| (path.to_vec(), act)));
@@ -288,20 +296,19 @@ impl<P: Platform> WindowHost<P> {
         }
         if !sent.is_empty() {
             for (path, act) in &sent {
-                self.runtime.send_act(self.root, &view, path, act, Origin::App);
+                app.runtime.send_act(self.root, &view, path, act, Origin::App);
             }
-            let ran = self.runtime.run_batch();
-            self.show_view(ran);
+            self.run_batch(app);
         }
         // What typing to find sent is the person's: a command marked
         // `confirm` is asked about.
-        self.send(&found);
+        self.send(app, &found);
     }
 
     /// Has each list `cx.reveal` named scroll to the row it named, at its
     /// next layout.
-    pub(super) fn reveal_rows(&mut self) {
-        let asks = self.runtime.take_reveal_asks(self.root);
+    pub(super) fn reveal_rows<P: Platform>(&mut self, app: &mut Common<P>) {
+        let asks = app.runtime.take_reveal_asks(self.root);
         let Some(view) = self.view.clone() else { return };
         for (instance, list, key) in asks {
             let Some(path) = named_path(&view, self.root, instance, &list, &mut Vec::new()) else {
@@ -319,8 +326,8 @@ impl<P: Platform> WindowHost<P> {
 
     /// Starts renaming the row each `cx.edit_row` named, in the list it
     /// named, at its next layout.
-    pub(super) fn edit_rows(&mut self) {
-        let asks = self.runtime.take_edit_asks(self.root);
+    pub(super) fn edit_rows<P: Platform>(&mut self, app: &mut Common<P>) {
+        let asks = app.runtime.take_edit_asks(self.root);
         let Some(view) = self.view.clone() else { return };
         for (instance, list, key) in asks {
             let Some(path) = named_path(&view, self.root, instance, &list, &mut Vec::new()) else {
@@ -361,7 +368,12 @@ impl<P: Platform> WindowHost<P> {
     /// the app's `command_state` refuses it, which keeps the field open
     /// with the reason under it. Otherwise, and once it is sent, the field
     /// closes and the focus it had goes back to the list.
-    pub(super) fn renamed(&mut self, serial: u64, text: Option<String>) {
+    pub(super) fn renamed<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        serial: u64,
+        text: Option<String>,
+    ) {
         let Some(field) = self.tree.path_of_serial(serial) else { return };
         let Some(list) = self.renaming_list(&field) else { return };
         let Some(view) = self.view.clone() else { return };
@@ -369,7 +381,7 @@ impl<P: Platform> WindowHost<P> {
         let act = text.and_then(|text| widget.rename_command(text));
         let refusal = act
             .as_ref()
-            .and_then(|act| self.runtime.act_state(self.root, &view, &list, act).reason().cloned());
+            .and_then(|act| app.runtime.act_state(self.root, &view, &list, act).reason().cloned());
         if let Some(reason) = refusal {
             widget.refuse_rename(reason);
             self.tree.relayout_at(&list);
@@ -381,7 +393,7 @@ impl<P: Platform> WindowHost<P> {
             self.tree.set_focus(Some(list.clone()));
         }
         if let Some(act) = act {
-            self.send(&[(list, act)]);
+            self.send(app, &[(list, act)]);
         }
     }
 
@@ -436,8 +448,8 @@ impl<P: Platform> WindowHost<P> {
 
     /// Has each scroll and list `cx.scroll_to` named move to the edge it
     /// named, at its next layout.
-    pub(super) fn scroll_named(&mut self) {
-        let asks = self.runtime.take_scroll_asks(self.root);
+    pub(super) fn scroll_named<P: Platform>(&mut self, app: &mut Common<P>) {
+        let asks = app.runtime.take_scroll_asks(self.root);
         let Some(view) = self.view.clone() else { return };
         for (instance, name, edge) in asks {
             let Some(path) = named_path(&view, self.root, instance, &name, &mut Vec::new()) else {
@@ -463,7 +475,7 @@ impl<P: Platform> WindowHost<P> {
     /// out again, so the next frame comes for its next slice. A list
     /// without searches the rows it described, by the names the screen
     /// reader reads.
-    pub(super) fn find_in_lists(&mut self) {
+    pub(super) fn find_in_lists<P: Platform>(&mut self, app: &mut Common<P>) {
         let mut searching = Vec::new();
         self.tree.each_list(|path, list| {
             if list.find.searching() {
@@ -482,7 +494,7 @@ impl<P: Platform> WindowHost<P> {
                 let folded = widget.folded_items();
                 let env = self.tree.env();
                 let began = Instant::now();
-                let found = self.runtime.with_component(owner, |component| {
+                let found = app.runtime.with_component(owner, |component| {
                     let name_of = |index: usize| {
                         let at = folded.partition_point(|items| items.end <= index);
                         if folded.get(at).is_some_and(|items| items.contains(&index)) {
@@ -530,8 +542,8 @@ impl<P: Platform> WindowHost<P> {
     /// The render thread's scroll of `layer` nears the content it was
     /// given: the list or the scroll is laid out again where it is, so its
     /// rows are described or its content drawn.
-    pub(super) fn scroll_wants(&mut self, layer: LayerId) {
-        let now = (self.clock)();
+    pub(super) fn scroll_wants<P: Platform>(&mut self, app: &mut Common<P>, layer: LayerId) {
+        let now = (app.clock)();
         let Some(serial) = self.layering.scroll_of(layer) else { return };
         if let Some((path, list)) = self.tree.list_by_serial(serial) {
             list.follow(now);

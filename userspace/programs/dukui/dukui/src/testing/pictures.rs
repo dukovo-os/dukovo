@@ -254,7 +254,7 @@ impl TestApp {
             self.apply_look();
             let filter = variant.filter().and_then(|(kind, _)| Filter::of(kind, 100));
             let (scene, size) = self.scene();
-            let surfaces = self.engine().host.surface_scenes();
+            let surfaces = self.engine().host.shown().surface_scenes();
             let crop = element.map(|id| self.pixels_of(id, &scene));
             golden.check_with(&variant.name(name), THREADS, |renderer, workers| {
                 let picture = golden::draw(&scene, size.0, size.1, renderer, workers);
@@ -277,9 +277,9 @@ impl TestApp {
     pub(super) fn scene(&mut self) -> (Arc<Scene>, (f64, f64)) {
         self.show();
         let engine = self.engine_mut();
-        let scene = engine.host.scene().cloned().expect("the window has drawn a frame");
-        let text_size = engine.host.tree().env().text_size;
-        let size = engine.host.size();
+        let scene = engine.host.shown().scene().cloned().expect("the window has drawn a frame");
+        let text_size = engine.host.shown().tree().env().text_size;
+        let size = engine.host.shown().size();
         (scene, (f64::from(size.width) / text_size, f64::from(size.height) / text_size))
     }
 
@@ -292,7 +292,7 @@ impl TestApp {
         let Some(at) = node.at else {
             panic!("{} has no place on screen to take", super::found::described(node));
         };
-        let scale = scene.scale() / self.engine().host.tree().env().text_size;
+        let scale = scene.scale() / self.engine().host.shown().tree().env().text_size;
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,

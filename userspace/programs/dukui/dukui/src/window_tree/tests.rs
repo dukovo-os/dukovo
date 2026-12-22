@@ -603,7 +603,6 @@ fn a_command_the_reader_runs_through_the_platform_reaches_the_window() {
             title: "Notes".into(),
             app_id: "org.example.notes".into(),
             size: dukui_platform::Size { width: 100, height: 100 },
-            min_size: None,
             ..WindowOptions::default()
         })
         .unwrap();

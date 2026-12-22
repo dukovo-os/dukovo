@@ -25,6 +25,7 @@ use crate::bar::BarAsk;
 use crate::chain::Chain;
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
+use crate::context;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::global_shortcuts::Proposal;
@@ -35,8 +36,10 @@ use crate::log;
 use crate::model::{Model, Shared};
 use crate::part::Part;
 use crate::rng::Rng;
+use crate::runtime::Runtime;
 use crate::task::{Inbox, Progress, Sender, Spawning, TaskRecord};
 use crate::time::{Date, settings::time_settings};
+use crate::window::{IntoWindow, MakeRoot, WindowCall, WindowId};
 use crate::{Commands, Component, DateTime, NewId, Origin, Priority, Reason, Report, Text};
 
 /// What a `cx` holds for one `run` or `start`, and what it gathers.
@@ -193,6 +196,7 @@ pub(crate) enum UiCall {
     Announce(Text),
     PickEmoji(Pick),
     Bar(BarAsk),
+    Window(WindowCall),
 }
 
 impl UiCall {
@@ -204,7 +208,7 @@ impl UiCall {
             | UiCall::Reveal { list: name, .. }
             | UiCall::ScrollTo { name, .. }
             | UiCall::EditRow { list: name, .. } => Some(name),
-            UiCall::Announce(_) | UiCall::PickEmoji(_) | UiCall::Bar(_) => None,
+            UiCall::Announce(_) | UiCall::PickEmoji(_) | UiCall::Bar(_) | UiCall::Window(_) => None,
         }
     }
 }
@@ -368,6 +372,22 @@ macro_rules! shared_calls {
             /// after the frame that shows this command's change.
             pub fn haptic(&mut self, haptic: Haptic) {
                 self.core.feedback.push(Feedback::Haptic(haptic));
+            }
+
+            /// Shows `count` on the app's taskbar button, such as unread
+            /// mail, until a call with `None` or the app quits. The taskbar
+            /// shows it from Phase 25; `TestApp::badge` reads it now.
+            pub fn set_badge(&mut self, count: Option<u32>) {
+                context::set_badge(count);
+            }
+
+            /// Has the app's taskbar button ask for attention, without
+            /// taking the focus, until the person comes to the app; while
+            /// one of the app's windows is active it does nothing. The
+            /// taskbar shows it from Phase 25; `TestApp::attention` reads
+            /// it now.
+            pub fn request_attention(&mut self) {
+                context::request_attention();
             }
 
             /// Puts `data` on the clipboard, after this command. It copies
@@ -640,6 +660,47 @@ shared_calls!(Cx, Component);
 shared_calls!(ModelCx, Model);
 
 impl<T: Component> Cx<T> {
+    /// Opens `window` and returns its ID; for a `.unique` key that is
+    /// already open, brings that window forward and returns its ID, making
+    /// nothing new (section 7.2). The window opens once the batch is done;
+    /// an `.owned()` one belongs to this component's window.
+    pub fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
+        let origin = self.core.chain.origin().clone();
+        let (component, spec) = window.into_window().into_parts();
+        let kind = TypeId::of::<C>();
+        if let Some(key) = &spec.unique
+            && let Some(id) = context::unique_window(kind, key)
+        {
+            self.core.ui.push(UiCall::Window(WindowCall::Focus { id, origin }));
+            return id;
+        }
+        let id = WindowId::new();
+        context::window_asked(id, kind, spec.unique.clone());
+        let make: MakeRoot = Box::new(move |runtime: &mut Runtime| runtime.open_root(component));
+        self.core.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
+        id
+    }
+
+    /// Brings the window `id` forward, if it is open.
+    pub fn focus_window(&mut self, id: WindowId) {
+        let origin = self.core.chain.origin().clone();
+        self.core.ui.push(UiCall::Window(WindowCall::Focus { id, origin }));
+    }
+
+    /// Closes the window this component is in, once the batch is done and
+    /// with nothing asked: the window's Close command, which may ask about
+    /// changes not saved, calls it when the window may go.
+    pub fn close_window(&mut self) {
+        self.core.ui.push(UiCall::Window(WindowCall::Close(None)));
+    }
+
+    /// Closes the window `id`, if it is open, as the person's close does:
+    /// its Close command runs if it has one, so it can still ask about
+    /// changes not saved, and with none the window closes.
+    pub fn close_window_id(&mut self, id: WindowId) {
+        self.core.ui.push(UiCall::Window(WindowCall::Close(Some(id))));
+    }
+
     /// Moves the keyboard focus to the element named `name` with `.id`,
     /// in the rebuilt view.
     pub fn focus<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {

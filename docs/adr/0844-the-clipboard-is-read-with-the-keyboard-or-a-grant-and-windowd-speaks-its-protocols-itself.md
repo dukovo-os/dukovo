@@ -61,12 +61,23 @@ program copies must not reach an ordinary one (ADR 0843).
   replaced reads nothing.
 - **The clipboard is empty when its source is.** When the source is
   destroyed or its program ends, every device is told.
+- **A drag goes between one program's windows.** A drag starts only
+  from a pointer button press of the program's that still holds the
+  pointer, by that press's serial, from one of its windows; any other,
+  and one while a drag runs, has its source canceled at once. The drag
+  holds the pointer: the program's windows under it are entered with
+  an offer of the source's types and actions, and every other
+  program's window hears nothing. No window has the pointer, so
+  windowd sets its shape by what a drop would do: a copy's (also for
+  asking), a move's, or that of no drop. It is dropped on a window of
+  the program's whose offer accepted a type and an action, and canceled
+  when let go elsewhere, at Escape, or when its window, its source or
+  its program goes. Its offer is never a selection.
 - **Left out**, each a row of `docs/deferred.md`:
   - the primary selection, pasted with the middle button. There is one
     clipboard, as on Windows and macOS;
-  - drags between windows. A drag a program starts has its source
-    cancelled at once, which a program reads as a drag dropped
-    nowhere;
+  - drags into another program's windows. A drag reaches only the
+    windows of the program that started it;
   - a copy that outlives its program. The data is the program's own
     until something asks; the history that keeps copies is the desktop
     shell's.
@@ -101,5 +112,8 @@ program copies must not reach an ordinary one (ADR 0843).
   after it was set. Rig tests hold the clipboard's rules, and the test
   that pins which globals each kind of program is offered holds the
   control global to the three kinds above.
-- When drags come, they come into the same module, where the rule for
-  who may read already is.
+- Drags reach only the source program's windows, so no program reads
+  or sees what another drags, and the rule for who may read is not
+  asked of a drag. A toolkit drags between its own windows under the
+  pointer's grab, which only windowd can see across. Drags into other
+  programs come into the same module, where that rule already is.

@@ -26,16 +26,17 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1;
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_surface, xdg_toplevel};
-use window_protocols::client::FrameClock;
+use window_protocols::client::{FrameClock, TitleBar};
+use window_protocols::title_bar::{self, bar};
 
 use super::Told;
 use super::access::Access;
-use super::present::{Acks, Surfaces, WaylandPresenter};
+use super::present::{Acks, Surfaces, Turn, WaylandPresenter};
 use crate::ledger::damaged_rows;
 use crate::present::{Commit, PIXEL, Presenter};
 use crate::{
-    Area, CursorShape, Event, Frame, PlatformError, Role, Size, WindowId, WindowOptions,
-    WindowState,
+    Area, CursorShape, Event, Frame, HintKind, Hints, Limits, PlatformError, Role, Size, WindowId,
+    WindowOptions, WindowState,
 };
 
 /// The scale of a window that was told none, as a number of 120ths:
@@ -79,10 +80,20 @@ pub(super) struct Window {
     pub(super) heard: u32,
     pub(super) timed: u32,
     pub(super) hints: (u32, u32),
+    /// Its title bar object, which draws no part of the bar, where
+    /// windowd keeps a window's hints and shape.
+    pub(super) title_bar: Option<TitleBar>,
+    /// Whether windowd last said it keeps the window above, and what was
+    /// last taken of that.
+    pub(super) above_said: Option<bool>,
+    above: bool,
     /// Its accessible object, where windowd asks what windows hold.
     pub(super) access: Option<Access>,
     /// Which configures are acknowledged, which the presenter shares.
     acks: Arc<Mutex<Acks>>,
+    /// Whose turn it is to commit the surface, the presenter's or this
+    /// thread's.
+    turn: Turn,
     /// What the toplevel or the popup said since the surface last
     /// configured.
     pub(super) wish: Wish,
@@ -113,6 +124,9 @@ impl Drop for Window {
         }
         if let Some(access) = self.access.take() {
             access.stop();
+        }
+        if let Some(object) = self.title_bar.take() {
+            let _ = object.give_back();
         }
         if let Some(fraction) = self.fraction.take() {
             fraction.destroy();
@@ -202,9 +216,7 @@ impl Told {
             let toplevel = role.get_toplevel(handle, id);
             toplevel.set_app_id(options.app_id.clone());
             toplevel.set_title(options.title.clone());
-            if let Some(least) = options.min_size {
-                toplevel.set_min_size(signed(least.width), signed(least.height));
-            }
+            set_sizes(&toplevel, options.limits);
             toplevel
         };
         let shell = match options.role {
@@ -255,14 +267,27 @@ impl Told {
             }
             Shell::Popup { .. } => (None, None),
         };
+        let title_bar = match &shell {
+            Shell::Toplevel(toplevel, _) => self.title_bar_of(toplevel, backend),
+            Shell::Popup { .. } => None,
+        };
+        if let Some(object) = &title_bar {
+            // What the window server cannot be told is found when the
+            // connection is read.
+            let _ = object.aspect(options.limits.ratio().unwrap_or(0.0));
+            let _ = object.set_above(options.above);
+            let _ = say_hints(object, options.hints);
+        }
         // A commit with no buffer asks for the first configure.
         surface.commit();
         let acks = Arc::default();
+        let turn = Turn::default();
         let surfaces = Surfaces {
             surface: surface.clone(),
             role: role.clone(),
             viewport: viewport.clone(),
             acks: Arc::clone(&acks),
+            turn: turn.clone(),
         };
         self.doors.lock().unwrap_or_else(PoisonError::into_inner).insert(id, surfaces);
         let window = Window {
@@ -275,8 +300,12 @@ impl Told {
             heard: 0,
             timed: 0,
             hints: (0, 0),
+            title_bar,
+            above_said: None,
+            above: false,
             access,
             acks,
+            turn,
             wish: (None, WindowState::default()),
             configured: None,
             scale_120: UNSCALED,
@@ -333,10 +362,104 @@ impl Told {
             return Err(PlatformError::Lacks("a size for a popup but its placement's"));
         };
         let (width, height) = (signed(size.width), signed(size.height));
+        let _turn = window.turn.take();
         toplevel.set_min_size(width, height);
         toplevel.set_max_size(width, height);
         window.surface.commit();
         Ok(())
+    }
+
+    /// The title bar object of `toplevel`, where windowd offers the
+    /// version that keeps what a program says of its window.
+    fn title_bar_of(
+        &self,
+        toplevel: &xdg_toplevel::XdgToplevel,
+        backend: &Backend,
+    ) -> Option<TitleBar> {
+        let global = self.title_bars.filter(|(_, version)| *version >= bar::HINTS_SINCE)?;
+        let registry = self.registry.as_ref()?.id();
+        let object = TitleBar::of(backend, &registry, global, &toplevel.id()).ok()?;
+        object.keep_full().ok()?;
+        Some(object)
+    }
+
+    /// The window `id`, which is a toplevel or a dialog, with its
+    /// xdg_toplevel.
+    fn toplevel_window(
+        &self,
+        id: WindowId,
+    ) -> Result<(&Window, &xdg_toplevel::XdgToplevel), PlatformError> {
+        let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
+        match &window.shell {
+            Shell::Toplevel(toplevel, _) => Ok((window, toplevel)),
+            Shell::Popup { .. } => Err(PlatformError::Lacks("this of a popup")),
+        }
+    }
+
+    /// Has the window `id` keep `limits`.
+    pub(super) fn limit(&self, id: WindowId, limits: Limits) -> Result<(), PlatformError> {
+        let (window, toplevel) = self.toplevel_window(id)?;
+        let _turn = window.turn.take();
+        set_sizes(toplevel, limits);
+        if let Some(object) = &window.title_bar {
+            object.aspect(limits.ratio().unwrap_or(0.0)).map_err(|_| PlatformError::Gone)?;
+        }
+        window.surface.commit();
+        Ok(())
+    }
+
+    /// Has the window `id` stay above the others, or not.
+    pub(super) fn keep_above(&self, id: WindowId, above: bool) -> Result<(), PlatformError> {
+        let (window, _) = self.toplevel_window(id)?;
+        if let Some(object) = &window.title_bar {
+            let _turn = window.turn.take();
+            object.set_above(above).map_err(|_| PlatformError::Gone)?;
+            window.surface.commit();
+        }
+        Ok(())
+    }
+
+    /// Says `hints` of the window `id`.
+    pub(super) fn hint(&self, id: WindowId, hints: Hints) -> Result<(), PlatformError> {
+        let (window, _) = self.toplevel_window(id)?;
+        if let Some(object) = &window.title_bar {
+            let _turn = window.turn.take();
+            say_hints(object, hints).map_err(|_| PlatformError::Gone)?;
+            window.surface.commit();
+        }
+        Ok(())
+    }
+
+    /// Asks for the window `id` to fill its screen, or to be as it was.
+    pub(super) fn fill(&self, id: WindowId, full: bool) -> Result<(), PlatformError> {
+        let (_, toplevel) = self.toplevel_window(id)?;
+        if full {
+            toplevel.set_fullscreen(None);
+        } else {
+            toplevel.unset_fullscreen();
+        }
+        Ok(())
+    }
+
+    /// Takes what windowd said of keeping windows above, and tells of a
+    /// window whose state that changes. A window that has not been
+    /// configured is told with its first configure.
+    pub(super) fn hear_above(&mut self) {
+        let heard: Vec<(WindowId, bool)> = self
+            .windows
+            .iter_mut()
+            .filter_map(|(id, window)| {
+                let said = window.title_bar.as_ref()?.above()?;
+                if window.above_said.replace(said) == Some(said) {
+                    return None;
+                }
+                window.above = said;
+                window.configured.is_some().then_some((*id, said))
+            })
+            .collect();
+        for (id, _) in heard {
+            self.configured(id, None, None);
+        }
     }
 
     /// Has the pointer show `shape` while it is over the window `id`.
@@ -401,6 +524,7 @@ impl Told {
         let Some(window) = self.windows.get_mut(&id) else { return };
         let scale_120 = scale_120.unwrap_or(window.scale_120);
         let (size, state) = window.wish;
+        let state = WindowState { above: window.above, ..state };
         let changed = window.configured != Some((size, state)) || window.scale_120 != scale_120;
         if let Some(serial) = serial {
             let mut acks = window.acks.lock().unwrap_or_else(PoisonError::into_inner);
@@ -417,6 +541,33 @@ impl Told {
         let serial = serial.filter(|_| !self.presenting);
         self.events.push_back(Event::Configure { window: id, size, state, scale, serial });
     }
+}
+
+/// Gives `toplevel` the least and greatest size of `limits`, where a
+/// side of 0 is no limit.
+fn set_sizes(toplevel: &xdg_toplevel::XdgToplevel, limits: Limits) {
+    let sides = |size: Option<Size>| {
+        let size = size.unwrap_or_default();
+        (signed(size.width), signed(size.height))
+    };
+    let ((least_width, least_height), (most_width, most_height)) =
+        (sides(limits.min), sides(limits.max));
+    toplevel.set_min_size(least_width, least_height);
+    toplevel.set_max_size(most_width, most_height);
+}
+
+/// Says `hints` through `object`.
+fn say_hints(object: &TitleBar, hints: Hints) -> Result<(), window_protocols::client::NotSent> {
+    let flags =
+        [(hints.private, bar::PRIVATE), (hints.edited, bar::EDITED), (hints.glass, bar::GLASS)];
+    let flags = flags.iter().filter(|(on, _)| *on).fold(0, |all, (_, flag)| all | flag);
+    let kind = match hints.kind {
+        HintKind::Normal => title_bar::Kind::Normal,
+        HintKind::Utility => title_bar::Kind::Utility,
+        HintKind::Document => title_bar::Kind::Document,
+        HintKind::Game => title_bar::Kind::Game,
+    };
+    object.hints(flags, kind)
 }
 
 /// Writes the rows `rows` of `frame` into `pixels`, whose rows are
