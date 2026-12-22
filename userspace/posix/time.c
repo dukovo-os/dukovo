@@ -4,14 +4,16 @@
 // Clocks and timers: the clocks clock_gettime reads, sleeping, CPU time
 // as times and getrusage count it and as the CPU-time clocks of threads
 // and processes read it, the interval timers, and POSIX's timers
-// (timer_create), with their overruns. And that setting or turning off a
-// timer wakes no thread, and a nearer timer set while the kernel's timer
+// (timer_create), with their overruns. And that a process that sleeps for
+// centuries holds up no other on its CPU. And that setting or turning off
+// a timer wakes no thread, and a nearer timer set while the kernel's timer
 // thread waits for a far one still fires on time (ADR 0650). And that the
 // clocks are read through the vDSO (ADR 0616), whose clock page programs
 // can read but never write.
 
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <sys/auxv.h>
@@ -697,11 +699,67 @@ static void timer_wakes(void) {
 	signal(SIGPROF, SIG_DFL);
 }
 
+// Has this process run on CPU `cpu` alone.
+static void stay_on(int cpu) {
+	cpu_set_t one;
+	CPU_ZERO(&one);
+	CPU_SET(cpu, &one);
+	CHECK(sched_setaffinity(0, sizeof(one), &one) == 0);
+}
+
+// A process asleep until 285 years from now, which is more than the
+// processor's counter reaches, does not hold up its CPU: another process
+// there answers each time it is asked, after rests long enough for the CPU
+// to be idle with that sleep as the next thing its timer waits for.
+static void centuries(void) {
+	cpu_set_t ours;
+	CHECK(sched_getaffinity(0, sizeof(ours), &ours) == 0);
+	for(int cpu = 0; cpu < 8; cpu++) {
+		if(!CPU_ISSET(cpu, &ours))
+			continue;
+		pid_t sleeper = check_fork();
+		if(sleeper == 0) {
+			stay_on(cpu);
+			struct timespec far = {9000000000, 0};
+			nanosleep(&far, NULL);
+			_exit(1);
+		}
+		int ask[2], answer[2];
+		CHECK(pipe(ask) == 0 && pipe(answer) == 0);
+		pid_t other = check_fork();
+		if(other == 0) {
+			close(ask[1]);
+			stay_on(cpu);
+			char byte;
+			while(read(ask[0], &byte, 1) == 1)
+				CHECK(write(answer[1], &byte, 1) == 1);
+			check_exit_child();
+		}
+		close(ask[0]);
+		close(answer[1]);
+		int answered = 1;
+		for(int i = 0; i < 10 && answered; i++) {
+			check_sleep_ms(30);
+			char byte = 'a';
+			struct pollfd reply = {answer[0], POLLIN, 0};
+			answered = write(ask[1], &byte, 1) == 1 && poll(&reply, 1, 5000) == 1 &&
+					read(answer[0], &byte, 1) == 1;
+		}
+		CHECK(answered);
+		close(ask[1]);
+		CHECK_CHILD(other);
+		close(answer[0]);
+		CHECK(waitpid(sleeper, NULL, WNOHANG) == 0);
+		CHECK(kill(sleeper, SIGKILL) == 0 && waitpid(sleeper, NULL, 0) == sleeper);
+	}
+}
+
 int main(void) {
 	check_start("time");
 	RUN(clocks);
 	RUN(vdso);
 	RUN(sleeps);
+	RUN(centuries);
 	RUN(interrupted_sleeps);
 	RUN(cpu_time);
 	RUN(cpu_clocks);
