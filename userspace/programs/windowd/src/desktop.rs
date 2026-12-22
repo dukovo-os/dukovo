@@ -127,6 +127,10 @@ enum Kept {
     /// A key while the card has the keyboard, with Shift held or not (ADR
     /// 1048).
     Card { shift: bool },
+    /// A key with Ctrl, Alt or Super held while the card has the keyboard,
+    /// which is no chord of the desktop's: it was meant for a window, and
+    /// asks nothing.
+    BesideCard,
     /// Escape while a program drags, which ends the drag.
     Drag,
 }
@@ -146,6 +150,15 @@ struct Looked {
     caret: Option<Thing>,
     /// What the screen reader reads.
     reader: Option<Thing>,
+}
+
+/// What a card took the keyboard from.
+#[derive(Debug)]
+struct KeysFrom {
+    /// The window the person worked in.
+    window: Option<Window>,
+    /// Whether a panel of the window manager's had the keys.
+    panel: bool,
 }
 
 /// A time of the monotonic clock as the protocols carry it: in
@@ -204,6 +217,9 @@ where
     /// is locked, in which it does not.
     help: Option<Help>,
     locked: bool,
+    /// What had the keys as the person sent them to the card, while the
+    /// card has them.
+    keys_from: Option<KeysFrom>,
     /// The mark of the AI clients that act, while one does.
     status: Option<Status>,
     /// The buttons whose press was on a banner or on that mark: their
@@ -373,6 +389,7 @@ where
             held: Vec::new(),
             banners: Banners::default(),
             help: None,
+            keys_from: None,
             status: None,
             locked: false,
             on_banner: Vec::new(),
@@ -838,6 +855,8 @@ where
             Aid::Card => {
                 let dress = self.shell.windows.dress().clone();
                 if self.shell.cards.take_keyboard(&dress) {
+                    let window = self.shell.active().cloned();
+                    self.keys_from = Some(KeysFrom { window, panel: self.manager.takes_keys() });
                     self.shell.changed.windows = true;
                 } else if !self.locked {
                     self.list_clients();
@@ -1096,6 +1115,7 @@ where
         if let Some(pointer) = self.shell.seat.get_pointer() {
             pointer.set_location(middle.to_f64());
         }
+        self.shell.cards.put_pointer(self.shell.windows.dress(), middle.to_f64());
         self.screens.point(middle.to_f64());
     }
 
@@ -1294,7 +1314,8 @@ where
     /// if its window is the one the person works in and the window
     /// manager has no hold of the pointer. A lock that ended leaves the
     /// pointer where its program said it would have it, if that is on
-    /// the surface still.
+    /// the surface still and nothing of the desktop's own covers it: no
+    /// program puts the pointer on a card, a banner or a mark.
     fn constrain(&mut self) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let now = match &self.under {
@@ -1322,11 +1343,11 @@ where
         let Kind::Locked { hint: Some(hint) } = before.kind else { return };
         let to = before.at + hint;
         let on_it = matches!(
-            self.shell.windows.under(to),
+            self.under_at(to),
             Under::Surface { surface, .. } if surface == before.surface
         );
         if on_it && !self.manager.takes_pointer() {
-            self.point(monotonic_ns(), to);
+            self.put(monotonic_ns(), to);
         }
     }
 
@@ -1426,6 +1447,7 @@ where
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = self.screens.within(pointer.current_location());
         pointer.set_location(at);
+        self.shell.cards.put_pointer(self.shell.windows.dress(), at);
         self.screens.point(at);
         self.shell.changed.windows = true;
     }
@@ -1692,6 +1714,7 @@ where
             return;
         }
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        self.settle_card_keys();
         if pressed {
             self.manager.hush(&mut self.shell);
         }
@@ -1740,7 +1763,15 @@ where
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
                 } else if shell.cards.takes_keys() {
-                    Kept::Card { shift: held.shift }
+                    // Never a key of the card's: Alt+Tab goes to a window,
+                    // and Ctrl+Enter was meant for one.
+                    if !(held.ctrl || held.alt || held.logo || held.iso_level3_shift) {
+                        Kept::Card { shift: held.shift }
+                    } else if let Some(ask) = keys::ask(held, code).filter(|_| !takes || offers) {
+                        Kept::Ask(ask)
+                    } else {
+                        Kept::BesideCard
+                    }
                 } else if takes && !(offers && keys::ask(held, code).is_some()) {
                     Kept::Key { ctrl: held.ctrl, shift: held.shift }
                 } else if let Some(ask) = keys::ask(held, code) {
@@ -1798,7 +1829,7 @@ where
                 self.shell.changed.windows = true;
             }
             Some(Kept::Drag) => self.shell.end_drag(),
-            Some(Kept::Secure) | None => {}
+            Some(Kept::Secure | Kept::BesideCard) | None => {}
         }
         if !keyboard.modifier_state().alt {
             self.manager.alt_let_go(&mut self.shell);
@@ -1807,10 +1838,26 @@ where
         self.settle();
     }
 
+    /// Takes the keyboard off the card once the person works elsewhere:
+    /// another window has it than when they sent it to the card, or a panel
+    /// of the window manager's opened.
+    fn settle_card_keys(&mut self) {
+        let from = self.keys_from.take().filter(|_| self.shell.cards.takes_keys());
+        let Some(from) = from else { return };
+        let panel = self.manager.takes_keys();
+        if self.shell.active() == from.window.as_ref() && (from.panel || !panel) {
+            self.keys_from = Some(KeysFrom { panel, ..from });
+            return;
+        }
+        let dress = self.shell.windows.dress().clone();
+        self.shell.changed.windows |= self.shell.cards.give_keyboard_back(&dress);
+    }
+
     /// Has the cards ask what waits for the person, and hands each answer
     /// to whoever asked. No card shows and no global shortcut fires while
     /// the session is locked or not in front.
     fn settle_cards(&mut self) {
+        self.settle_card_keys();
         let (locked, front) = (self.locked, self.screens.front());
         let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
         let now_ns = monotonic_ns();
@@ -1822,7 +1869,7 @@ where
         // the others that wait.
         loop {
             for (id, told) in told {
-                if !shortcuts.told(&dress, cards, id, told) {
+                if !shortcuts.told(now_ns, &dress, cards, id, told) {
                     consents.told(sessions, now_ns, id, told);
                 }
             }
@@ -2017,11 +2064,12 @@ where
         self.steer(time_ns, at);
     }
 
-    /// Moves the pointer to `to`, or as near to it as the surface that
-    /// holds the pointer lets it go: nowhere, if the pointer is locked.
+    /// A device of the person's moves the pointer to `to`, or as near to it
+    /// as the surface that holds the pointer lets it go: nowhere, if the
+    /// pointer is locked.
     fn steer(&mut self, time_ns: u64, to: Point<f64, Logical>) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
-        let to = match &self.shell.held {
+        let nearest = match &self.shell.held {
             None => to,
             Some(Held { kind: Kind::Locked { .. }, .. }) => return,
             Some(Held { surface, at, kind: Kind::Confined }) => {
@@ -2039,19 +2087,24 @@ where
                 constraints::confined(pointer.current_location(), to, bounds, allowed)
             }
         };
-        self.point(time_ns, to);
+        if nearest == to {
+            // The person's own hand brings the pointer there. Where a
+            // program's confines do, it is put there.
+            let dress = self.shell.windows.dress().clone();
+            let at = self.screens.within(to);
+            self.shell.changed.windows |= self.shell.cards.point(&dress, at);
+        }
+        self.put(time_ns, nearest);
     }
 
-    /// Moves the pointer to the place on a screen nearest to `at`, and
+    /// Puts the pointer at the place on a screen nearest to `at`, and
     /// tells the window manager, then the program whose surface is
     /// under it.
-    fn point(&mut self, time_ns: u64, at: Point<f64, Logical>) {
+    fn put(&mut self, time_ns: u64, at: Point<f64, Logical>) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = self.screens.within(at);
         let dress = self.shell.windows.dress().clone();
-        if self.shell.cards.point(&dress, at) {
-            self.shell.changed.windows = true;
-        }
+        self.shell.changed.windows |= self.shell.cards.put_pointer(&dress, at);
         self.manager.motion(&mut self.shell, at);
         self.manager.hint(&self.shell, time_ns);
         self.under = self.under_at(at);
@@ -2339,6 +2392,7 @@ where
         }
         self.kept.clear();
         self.on_banner.clear();
+        self.shell.cards.let_go();
         (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);
         // Nothing waits for slow keys or is held by sticky keys, and
         // mouse keys hold no key; the button they held goes up with
@@ -2503,6 +2557,10 @@ where
         let drawn = glazed.map_err(Failed::from).and_then(|_| {
             self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns)
         });
+        let card = self.shell.cards.area();
+        let card_drawn = card.is_some_and(|area| {
+            self.screens.is_drawn((area.loc + area.size.downscale(2).to_point()).to_f64())
+        });
         if fades || locating {
             self.screens.stale();
         }
@@ -2514,7 +2572,7 @@ where
             }
             drawn => {
                 self.spoiled = 0;
-                if drawn.is_ok() {
+                if drawn.is_ok() && card_drawn {
                     self.shell.cards.drawn(now_ns);
                 }
                 drawn

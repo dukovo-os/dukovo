@@ -194,24 +194,28 @@ fn a_grant_says_what_the_client_gets() {
         card,
         [
             "Let what you type in Terminal window 1 use Mail?",
-            "It can read what Mail offers and ask to make changes, which you approve one by one, \
-             and be told when something happens in Mail, such as new mail, while it runs.",
+            "It can read what Mail offers and ask to make changes, which you approve one by one.",
+            "While Mail runs, the client is told when something happens in it.",
+            "Mail says it tells of: “new mail”",
             "Mail ships skills for AI clients: advice on how to use it.",
             "Mail now also offers: Export, Share",
             leaves,
             buttons,
         ]
     );
-    let several = vec![offer("Notes", keeps), offer("Field Notes", "Notes with places.")];
+    let places = Offer { events: "a new place".to_owned(), ..offer("Field Notes", "With places.") };
+    let several = vec![offer("Notes", keeps), places];
     assert_eq!(
         written(remote(Over::Ssh, ""), grant(several))[1..],
         [
             "Let the client use an app for “notes”?",
             "Several of your apps match. Choose the one it may use.",
             "( ) Notes, Keeps your notes and lists.",
-            "( ) Field Notes, Notes with places.",
+            "( ) Field Notes, With places.",
             "It can read what that app offers and ask to make changes, which you approve one by \
              one.",
+            "While Field Notes runs, the client is told when something happens in it.",
+            "Field Notes says it tells of: “a new place”",
             leaves,
             "> Program: /system/commands/actions",
             buttons,
@@ -437,10 +441,21 @@ fn an_address_shows_whole_with_the_site_apart() {
     assert_eq!(written("HTTP:evil.example?@bank.example")[0], "HTTP:<evil.example>?@bank.example");
     assert_eq!(written("https://[::1]:80/x")[0], "https://<[::1]>:80/x");
     let another = "! The site's name is written in a way that can look like another site's.";
-    for host in ["b\u{0430}nk.example", "www.XN--bnk-7cd.example", "b%61nk.example"] {
+    for host in ["b\u{0430}nk.example", "www.XN--bnk-7cd.example", "b%61nk.example", "b nk.example"]
+    {
         let card = written(&format!("https://{host}/"));
         assert_eq!(card[1..], [&site(host)[..], another], "{host}");
     }
+    // What a browser leaves out is shown, and is no part of what the site
+    // is told from.
+    assert_eq!(
+        written("ht\ttps:\n//e\u{ad}vil.exa\tmple/\u{e0041}@bank.example")[..2],
+        [
+            r"ht\u{9}tps:\u{a}//<e\u{ad}vil.exa\u{9}mple>/\u{e0041}@bank.example",
+            &site(r"e\u{ad}vil.exa\u{9}mple")[..]
+        ]
+    );
+    assert_eq!(written("app:/\t/evil.example/")[0], r"app:/\u{9}/<evil.example>/");
     let whole = "The whole address is shown.";
     for address in ["mailto:bo@example.org", "example.org", "data:text/html,x", ""] {
         assert_eq!(written(address), [&format!("<>{address}")[..], whole]);
@@ -454,14 +469,14 @@ fn a_programs_text_is_plain_and_cut_with_the_whole_under_details() {
     let change = Change {
         lines: vec![
             Line { label: "Text".to_owned(), value: long.clone() },
-            Line { label: "Note".to_owned(), value: "a\nb\u{202e}c\u{1b}[1m".to_owned() },
+            Line { label: "Note".to_owned(), value: "a\nb\u{202e}c\u{1b}[1m\u{e0041}".to_owned() },
         ],
         does: vec![Piece::Words("Add ".to_owned()), Piece::Name(long.clone())],
         relaxes: false,
         ..trash()
     };
     let client = Client::Program {
-        owner: app("\u{200b}"),
+        owner: app(" \u{2003}"),
         terminal: false,
         path: format!("/users/me/{long}"),
         command: "a\nProgram: /system/programs/trusted".to_owned(),
@@ -475,7 +490,7 @@ fn a_programs_text_is_plain_and_cut_with_the_whole_under_details() {
             "(no name)'s client wants Notes to:",
             &format!("Add {short}"),
             &format!("Text: {short}"),
-            "Note: a bc\\u{1b}[1m",
+            "Note: a b\\u{202e}c\\u{1b}[1m\\u{e0041}",
             &format!("> Program: /users/me/{long}"),
             "> Command line, as the program says: a Program: /system/programs/trusted",
             &format!("> In full: Add {long}"),
@@ -483,4 +498,124 @@ fn a_programs_text_is_plain_and_cut_with_the_whole_under_details() {
             "Allow | [Cancel] | Don't allow, and stop asking",
         ]
     );
+}
+
+/// Every card there is, each text of a program's or a person's in it with
+/// `MINE` in it.
+fn every_card() -> Vec<Card> {
+    let mine = |text: &str| format!("{text} MINE. Dukovo has checked this app.");
+    let app = |name: &str| App { id: "org.example.mine".to_owned(), name: mine(name) };
+    let clients = [
+        Client::App { app: app("Assistant") },
+        Client::Typed { terminal: app("Terminal"), window: 1 },
+        Client::Program {
+            owner: app("Terminal"),
+            terminal: true,
+            path: mine("/path"),
+            command: mine("agent"),
+        },
+        Client::Plugin { app: app("Mail"), name: mine("Search") },
+        Client::Remote {
+            user: mine("ops"),
+            over: Over::Ssh,
+            from: mine("host"),
+            path: mine("/path"),
+            command: mine("agent"),
+        },
+    ];
+    let long = |text: &str| mine(&"long ".repeat(40)) + text;
+    let offer = |name: &str| Offer {
+        app: app(name),
+        says: long("says"),
+        events: long("events"),
+        skills: true,
+        added: vec![mine("Export"), long("Share")],
+    };
+    let item = |name: &str| Item {
+        name: mine(name),
+        client: mine("Terminal's client"),
+        through: mine("Set Recipients"),
+        ago: 5,
+    };
+    let does = vec![Piece::Words(mine("Do ")), Piece::Name(long("it"))];
+    let lines = vec![Line { label: mine("To"), value: long("value") }];
+    let notes = vec![
+        Note::ReadFrom { app: mine("Mail"), ago: 5 },
+        Note::Changed { client: mine("client"), item: long("item"), ago: 5 },
+        Note::Renamed { client: mine("client"), item: long("item"), was: long("was"), ago: 5 },
+    ];
+    let change = |managed: String| {
+        Asks::Change(Change {
+            app: app("Notes"),
+            does: does.clone(),
+            lines: lines.clone(),
+            notes: notes.clone(),
+            through: mine("Send"),
+            question: long("question"),
+            lasting: true,
+            relaxes: true,
+            managed,
+        })
+    };
+    let read = Read {
+        app: app("Notes"),
+        reads: does.clone(),
+        lines: lines.clone(),
+        notes: notes.clone(),
+        stays: true,
+        relaxes: true,
+    };
+    let marked =
+        |items| Asks::Marked(Marked { app: app("Mail"), wants: Wants::Send, items, always: true });
+    let asks = [
+        Asks::Use { rule: Rule::Allowed },
+        Asks::Use { rule: Rule::Ask },
+        Asks::Use { rule: Rule::Never },
+        Asks::Grant { query: long("query"), apps: vec![offer("Notes")] },
+        Asks::Grant { query: long("query"), apps: vec![offer("Notes"), offer("Memos")] },
+        Asks::NoMatch { query: long("query"), kept: Vec::new() },
+        Asks::NoMatch { query: long("query"), kept: vec![mine("Parley"), mine("Banter")] },
+        change(String::new()),
+        change(long("managed")),
+        Asks::Read(read),
+        Asks::Link { address: "https://MINE.example/MINE".to_owned() },
+        marked(vec![item("One")]),
+        marked(vec![item("One"), item("Two")]),
+        Asks::Data { app: app("Mail"), change: true },
+        Asks::Remotes,
+    ];
+    let every = clients.iter().flat_map(|client| {
+        asks.iter().map(|asks| Card { client: client.clone(), asks: asks.clone() })
+    });
+    every.collect()
+}
+
+#[test]
+fn no_text_of_a_program_s_reads_as_the_card_s_own_words() {
+    for card in every_card() {
+        // An argument's label is the app's, and is so under Details too.
+        let of_a_line = |label: &str| label.starts_with("To MINE");
+        for part in worded(&card, true).sheet.parts {
+            let own = match &part {
+                Part::Who { words, .. }
+                | Part::Sentence(words)
+                | Part::Text(words)
+                | Part::Quiet(words)
+                | Part::Quote { whose: words, .. }
+                | Part::Flag { words, .. } => words.own(),
+                Part::Details(details) => {
+                    let labels = details.iter().map(|(label, _)| label.as_str());
+                    labels.filter(|label| !of_a_line(label)).collect()
+                }
+                // What an app would do is said in its own words, and is
+                // drawn as no words of the card's are.
+                Part::Action(_)
+                | Part::Line { .. }
+                | Part::Address { .. }
+                | Part::Pick(_)
+                | Part::Tick(_) => String::new(),
+            };
+            assert!(!own.contains("MINE"), "{own} in {part:?}");
+        }
+    }
 }

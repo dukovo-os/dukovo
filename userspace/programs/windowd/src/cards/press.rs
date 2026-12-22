@@ -11,7 +11,10 @@
 //!   [`HOLD_NS`], or for [`LONG_HOLD_NS`] where another card or a banner
 //!   had just been there;
 //! - the last press anywhere was a double click's time ago;
-//! - the pointer moved onto the card since it showed.
+//! - the person moved the pointer from beside the card onto it since it
+//!   showed, or since it showed elsewhere under the pointer: a card that
+//!   comes up where the pointer rests was not gone to, however the pointer
+//!   moves on it.
 //!
 //! Every other press, wherever it is, starts the half second again, so a
 //! steady run of clicks never reaches a button. The keyboard is held to
@@ -39,7 +42,8 @@ pub struct Guard {
     /// When the buttons look so. A press beside the card moves the time
     /// above alone: a card does not blink at each click in a window.
     looks_on_at: u64,
-    /// Whether the pointer moved onto the card since it showed.
+    /// Whether the pointer is on the card, and came there from beside it
+    /// by the person's hand.
     entered: bool,
 }
 
@@ -73,9 +77,17 @@ impl Guard {
         }
     }
 
-    /// The pointer moved, and is on the card.
-    pub fn entered(&mut self) {
-        self.entered = true;
+    /// Whether the person brought the pointer onto the card, on which it
+    /// is.
+    pub fn entered(&self) -> bool {
+        self.entered
+    }
+
+    /// The person brought the pointer onto the card if `entered`; else it
+    /// is beside the card, or on it as it was put there or as the card came
+    /// under it.
+    pub fn set_entered(&mut self, entered: bool) {
+        self.entered = entered;
     }
 
     /// Whether the card takes a key at `now_ns`.
@@ -133,12 +145,12 @@ mod tests {
     const MS: u64 = 1_000_000;
     const DOUBLE: u64 = 400 * MS;
 
-    /// A card on the screen since `at`, with the pointer moved onto it.
+    /// A card on the screen since `at`, with the pointer brought onto it.
     fn shown(at: u64) -> Guard {
         let mut guard = Guard::new(DOUBLE);
         guard.appears(HOLD_NS);
         guard.drawn(at);
-        guard.entered();
+        guard.set_entered(true);
         guard
     }
 
@@ -157,7 +169,7 @@ mod tests {
     fn the_time_starts_when_the_card_is_drawn_and_not_when_it_is_to_be() {
         let mut guard = Guard::new(DOUBLE);
         guard.appears(HOLD_NS);
-        guard.entered();
+        guard.set_entered(true);
         assert!(!guard.press(5000 * MS, true, true) && !guard.is_on(9000 * MS));
         guard.drawn(9000 * MS);
         assert!(!guard.is_on(9499 * MS) && guard.is_on(9500 * MS));
@@ -200,14 +212,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pointer_that_was_there_already_has_to_move() {
+    fn a_pointer_that_was_there_already_has_to_come_onto_the_card() {
         let mut guard = Guard::new(DOUBLE);
         guard.appears(HOLD_NS);
         guard.drawn(1000 * MS);
         assert!(!guard.press(3000 * MS, true, true));
-        guard.entered();
+        guard.set_entered(true);
         assert!(guard.press(4000 * MS, true, true));
-        // For the next card, it has to move again.
+        // For the next card, it has to come again.
         guard.appears(HOLD_NS);
         guard.drawn(5000 * MS);
         assert!(!guard.press(8000 * MS, true, true));

@@ -155,7 +155,7 @@ impl Rig {
 
     fn propose(&mut self, id: &ObjectId, command: &str, key: &str) {
         let label = format!("Label of {command}");
-        self.shortcuts.propose(id, [command, &label, key]).unwrap();
+        self.shortcuts.propose(self.now, id, [command, &label, key]).unwrap();
     }
 
     fn flush(&mut self) {
@@ -169,7 +169,7 @@ impl Rig {
             let told = self.cards.take_told();
             let done = told.is_empty();
             for (id, told) in told {
-                assert!(self.shortcuts.told(&self.dress, &mut self.cards, id, told));
+                assert!(self.shortcuts.told(self.now, &self.dress, &mut self.cards, id, told));
             }
             self.shortcuts.settle(self.now, &self.dress, &mut self.cards);
             let none = std::iter::empty();
@@ -192,6 +192,8 @@ impl Rig {
         self.settle();
         let at = self.front().step.choices().iter().position(|each| *each == choice);
         let at = self.cards.middle_of(Spot::Button(at.expect("a button")));
+        // The pointer comes from beside the card.
+        self.cards.point(&self.dress, (0.0, 0.0).into());
         self.cards.point(&self.dress, at);
         assert!(self.cards.press(&self.dress, self.now, BTN_LEFT, true));
         assert!(self.cards.release(&self.dress, self.now, BTN_LEFT));
@@ -525,21 +527,21 @@ fn a_program_that_goes_takes_its_shortcuts_and_its_card_with_it() {
     rig.propose(&mail_id, "compose", "Ctrl+Alt+M");
     rig.settle();
     assert!(rig.cards.over().is_some());
-    rig.shortcuts.unbound(&mail_id);
+    rig.shortcuts.unbound(rig.now, &mail_id);
     rig.settle();
     rig.now += WITHDRAWN_NS;
     rig.settle();
     assert!(rig.cards.over().is_none());
     assert!(rig.shortcuts.asking.is_empty());
     assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_some());
-    rig.shortcuts.unbound(&id);
+    rig.shortcuts.unbound(rig.now, &id);
     assert!(rig.shortcuts.entries.is_empty() && rig.shortcuts.held.is_empty());
 }
 
 /// A rig in which the person allowed a key of an app that ended since.
 fn ended() -> Rig {
     let (mut rig, _notes, id) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
-    rig.shortcuts.unbound(&id);
+    rig.shortcuts.unbound(rig.now, &id);
     rig
 }
 
@@ -564,7 +566,7 @@ fn a_key_of_an_app_that_does_not_run_starts_it_and_reaches_it_then() {
     let heard = [accepted("quick", "Ctrl+Alt+N"), pressed("quick"), released("quick")];
     assert_eq!(notes.heard(), heard);
     // The next start is not for this press.
-    rig.shortcuts.unbound(&id);
+    rig.shortcuts.unbound(rig.now, &id);
     let (mut notes, id) = rig.app("org.example.notes");
     rig.propose(&id, "quick", "Ctrl+Alt+N");
     rig.flush();
@@ -585,7 +587,7 @@ fn a_key_starts_no_app_that_runs_or_that_the_person_refused_one_and_none_while_l
     // It runs, and has yet to propose the command.
     let (_notes, id) = rig.app("org.example.notes");
     assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
-    rig.shortcuts.unbound(&id);
+    rig.shortcuts.unbound(rig.now, &id);
     let refused = [("quick".to_owned(), String::new())].into();
     rig.shortcuts.set_kept(&[("org.example.notes".to_owned(), refused)].into());
     assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
@@ -619,18 +621,26 @@ fn an_app_that_proposes_for_too_many_commands_or_with_bad_text_is_at_fault() {
     let (_notes, id) = rig.app("org.example.notes");
     for number in 0..COMMANDS_MOST {
         let command = format!("command-{number}");
-        assert_eq!(rig.shortcuts.propose(&id, [&command, "Label", "Ctrl+Alt+Q"]), Ok(()));
+        assert_eq!(rig.shortcuts.propose(rig.now, &id, [&command, "Label", "Ctrl+Alt+Q"]), Ok(()));
     }
-    let more = rig.shortcuts.propose(&id, ["one-more", "Label", "Ctrl+Alt+Q"]);
+    let more = rig.shortcuts.propose(rig.now, &id, ["one-more", "Label", "Ctrl+Alt+Q"]);
     assert_eq!(more, Err(Fault::TooMany));
     // A command that is proposed again is no more.
-    assert_eq!(rig.shortcuts.propose(&id, ["command-0", "Label", "Ctrl+Alt+Q"]), Ok(()));
+    assert_eq!(rig.shortcuts.propose(rig.now, &id, ["command-0", "Label", "Ctrl+Alt+Q"]), Ok(()));
     let long = "x".repeat(COMMAND_MOST + 1);
-    for texts in [["", "Label", "Ctrl+Alt+Q"], ["a", "", "Ctrl+Alt+Q"], [&long, "Label", "x"]] {
-        assert_eq!(rig.shortcuts.propose(&id, texts), Err(Fault::BadText), "{texts:?}");
+    // A label is judged by what shows of it.
+    let bad = [
+        ["", "Label", "Ctrl+Alt+Q"],
+        ["a", "", "Ctrl+Alt+Q"],
+        ["a", " \n\t", "Ctrl+Alt+Q"],
+        ["a", "\u{a0}\u{3000}", "Ctrl+Alt+Q"],
+        [&long, "Label", "x"],
+    ];
+    for texts in bad {
+        assert_eq!(rig.shortcuts.propose(rig.now, &id, texts), Err(Fault::BadText), "{texts:?}");
     }
     let long = "x".repeat(KEY_MOST + 1);
-    assert_eq!(rig.shortcuts.propose(&id, ["a", "Label", &long]), Err(Fault::BadText));
+    assert_eq!(rig.shortcuts.propose(rig.now, &id, ["a", "Label", &long]), Err(Fault::BadText));
 }
 
 #[test]
@@ -762,11 +772,137 @@ fn a_key_with_no_modifier_is_refused_even_beyond_f12_and_with_one_it_is_kept() {
 }
 
 #[test]
-fn an_apps_words_that_would_turn_the_cards_text_are_left_out() {
+fn an_app_s_words_with_no_picture_of_their_own_show_as_what_they_are() {
     let mut rig = Rig::new();
     let program = rig.program();
     let id = rig.object(&program, Some("org.example.Jot\u{202E}evil"));
-    rig.shortcuts.propose(&id, ["quick", "New\u{200B}\nnote", "Ctrl+Alt+N"]).unwrap();
+    let texts = ["quick", " New\u{200B}\nnote ", "Ctrl+Alt+N"];
+    rig.shortcuts.propose(rig.now, &id, texts).unwrap();
     let asked = &rig.shortcuts.asking[0];
-    assert_eq!((&asked.app[..], &asked.label[..]), ("Jotevil", "New note"));
+    let shows = ("Jot\\u{202e}evil", "New\\u{200b} note");
+    assert_eq!((&asked.app[..], &asked.label[..]), shows);
+}
+
+#[test]
+fn no_text_of_an_app_s_reads_as_the_card_s_own_words() {
+    let mut rig = Rig::new();
+    let (_app, id) = rig.app("org.example.APPNAME");
+    rig.shortcuts.propose(rig.now, &id, ["quick", "LABEL", "Ctrl+Alt+N"]).unwrap();
+    for step in [Step::Ask, Step::Press] {
+        rig.shortcuts.asking[0].step = step;
+        rig.shortcuts.asking[0].note = Some(note(Reason::Kept, "Ctrl+Alt+T"));
+        for part in rig.shortcuts.asking[0].sheet().parts {
+            let own = match part {
+                Part::Sentence(words) | Part::Quiet(words) | Part::Flag { words, .. } => {
+                    words.own()
+                }
+                Part::Line { label, .. } => label,
+                other => panic!("{other:?} is looked through here first"),
+            };
+            assert!(!own.contains("APPNAME") && !own.contains("LABEL"), "{own}");
+        }
+    }
+}
+
+/// Lets a minute pass in which nobody answers the card that shows.
+fn ignored(rig: &mut Rig) {
+    rig.settle();
+    assert!(rig.cards.over().is_some());
+    rig.now += ASK_WITHIN_NS;
+    rig.settle();
+}
+
+#[test]
+fn an_app_whose_card_nobody_answered_waits_longer_each_time_for_its_next() {
+    let mut rig = Rig::new();
+    let (mut mail, mail_id) = rig.app("org.example.mail");
+    for minutes in [1, 2, 4] {
+        // Another connection of the app's is the same app's.
+        let (mut notes, id) = rig.app("org.example.notes");
+        rig.propose(&id, "quick", "Ctrl+Alt+N");
+        ignored(&mut rig);
+        rig.now += minutes * 60 * SECOND - 1;
+        rig.propose(&id, "other", "Ctrl+Alt+O");
+        rig.settle();
+        rig.flush();
+        let no = |command| refused(command, Reason::Declined);
+        assert_eq!(notes.heard(), [no("quick"), no("other")], "{minutes}");
+        assert!(rig.cards.over().is_none());
+        rig.now += 1;
+    }
+    // Nothing is kept of it, and no other app waits for it.
+    assert!(rig.shortcuts.take_chose().is_empty());
+    let (_notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    ignored(&mut rig);
+    rig.propose(&mail_id, "compose", "Ctrl+Alt+M");
+    rig.click(Choice::Allow);
+    rig.flush();
+    assert_eq!(mail.heard(), [accepted("compose", "Ctrl+Alt+M")]);
+    // Once the person allows one, the next pause is the first again.
+    rig.now += 8 * 60 * SECOND;
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.click(Choice::Allow);
+    rig.propose(&id, "other", "Ctrl+Alt+O");
+    ignored(&mut rig);
+    rig.now += 60 * SECOND;
+    rig.propose(&id, "third", "Ctrl+Alt+U");
+    rig.settle();
+    assert!(rig.cards.over().is_some());
+}
+
+#[test]
+fn after_a_refusal_what_else_the_app_proposed_is_refused_and_nothing_is_kept_of_it() {
+    let (mut rig, mut notes, id) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    rig.shortcuts.take_chose();
+    let (mut mail, mail_id) = rig.app("org.example.mail");
+    rig.propose(&id, "other", "Ctrl+Alt+O");
+    rig.propose(&id, "third", "Ctrl+Alt+U");
+    rig.propose(&mail_id, "compose", "Ctrl+Alt+M");
+    rig.click(Choice::Refuse);
+    rig.flush();
+    let no = |command| refused(command, Reason::Declined);
+    assert_eq!(notes.heard(), [no("other"), no("third")]);
+    let chose: Vec<String> =
+        rig.shortcuts.take_chose().into_iter().map(|choice| choice.key).collect();
+    assert_eq!(chose, ["other"]);
+    // What the person allowed before is answered without a card.
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.flush();
+    assert_eq!(notes.heard(), [accepted("quick", "Ctrl+Alt+N")]);
+    rig.click(Choice::Allow);
+    rig.flush();
+    assert_eq!(mail.heard(), [accepted("compose", "Ctrl+Alt+M")]);
+}
+
+#[test]
+fn an_app_does_not_keep_a_card_up_by_taking_it_back() {
+    let mut rig = Rig::new();
+    let (_notes, id) = rig.app("org.example.notes");
+    // One that did not show yet was nothing to the person.
+    for key in ["Ctrl+Alt+N", "Ctrl+Alt+O", "Ctrl+Alt+U"] {
+        rig.propose(&id, "quick", key);
+    }
+    rig.settle();
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    rig.now += WITHDRAWN_NS;
+    rig.settle();
+    assert!(rig.cards.takes_answers());
+    // It ends as its second shows.
+    rig.shortcuts.unbound(rig.now, &id);
+    rig.settle();
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.now += 60 * SECOND - 1;
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    rig.flush();
+    let no = || refused("quick", Reason::Declined);
+    assert_eq!(notes.heard(), [no(), no()]);
+    assert!(rig.cards.over().is_none());
+    rig.now += 1;
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.settle();
+    assert!(rig.cards.over().is_some());
 }

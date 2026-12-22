@@ -685,7 +685,10 @@ reader's keys), and when another app holds it. Otherwise windowd asks
 the person once, on a card (*CARDS*), which names the app, the label
 and the key, with *Allow*, *Change key* and *Don't allow*. *Change key*
 takes the next chord the person presses. A card nobody answers in a
-minute goes, and the app is told that the command has no shortcut.
+minute goes, and the app is told that the command has no shortcut. After
+such a card or a refusal the app's next card comes after a minute at the
+soonest, and after twice as long each time in a row, up to an hour; what it
+proposes before is refused. Allowing one ends that.
 
 The answer is kept for the app's bundle ID in the person's settings
 (*windowd.json*(5), *GLOBAL SHORTCUTS*), so that the person is not
@@ -706,7 +709,8 @@ app (*AI CLIENTS*), and before an app has a shortcut that works anywhere
 screen the pointer is on, in front of every window and banner. The words
 are windowd's; what a program chose, as a name or a value, stands apart
 from them, is cut after 160 letters, and is whole under *Details*. An
-address is never cut.
+address is never cut. A character that shows as nothing, or that turns the
+text around it, is written as its number, as *\\u{202e}*.
 
 One card shows at a time. Those that wait show in turns, one of each app
 or client, and one that has waited five minutes goes unanswered. A card
@@ -720,15 +724,30 @@ card does nothing, and no window hears of it:
 - the card has been on the screen, where it is and as it is, for half a
   second, or for a second where another card or a banner had just been;
 - it is no part of a double click (*windowd.json*(5), *pointer.double_click_ms*);
-- the pointer came onto the card since the card showed;
+- the pointer came from beside the card onto it since the card showed, or
+  since it showed elsewhere under the pointer;
 - the button is let go where it went down.
+
+Where a card comes up under the pointer, its buttons look off until the
+pointer is moved off the card and back, or the card has the keyboard. Only
+a mouse, a touchpad or another pointing device brings the pointer onto a
+card. No program can: where one asks for the pointer to be after a lock is
+not gone to if a card, a banner, a panel or a mark is there.
 
 A card never takes the keyboard by itself. Super+A sends the keyboard to
 the card that shows, onto the button that says no, and back. There Tab and
-the arrow keys go from one part to the next, Space and Enter press it, the
-arrow keys, Page Up, Page Down, Home and End scroll a long card, and Esc
-gives the keyboard back without an answer. While more of the card is left
-to scroll to, the buttons that say yes are off.
+the arrow keys go from one part to the next, Shift+Tab goes back, Space and
+Enter press it, the arrow keys, Page Up, Page Down, Home and End scroll a
+long card, and Esc gives the keyboard back without an answer. A press beside
+the card gives it back too, and so does another window that has the focus or
+a panel of the desktop's that opens. A key with Ctrl, Alt or Super held is
+none of the card's: a chord of the desktop's does what it always does, and
+any other does nothing.
+
+The buttons that say yes are off until every part of the card has been on
+the screen, from its top to its end. What was jumped over, as with End, is
+still to be shown: they turn on once the person has gone through the card
+from where they left it. Page Down goes just so far that no line is left out.
 
 windowd takes an answer from the machine's own keyboards and pointers and
 from a braille display alone: no program can send one.

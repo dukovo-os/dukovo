@@ -36,6 +36,14 @@ person's choice, made where an app cannot fake or hide it.
   ID, and no program of the person's can claim them either (ADR 1098). On a
   desktop started at a console the runner of the app's sandbox does, and
   what runs outside a sandbox can pass for one there.
+- **An app does not wear the person down.** After a card that was refused or
+  that nobody answered, the app of that bundle ID has its next one only after
+  a pause: a minute, and twice as long each time in a row, up to an hour.
+  Allowing one forgets it. What the app proposes in the pause, and what it
+  has waiting as the pause begins, is refused at once as declined, and
+  nothing is kept of it. A card that the app takes back while it shows counts
+  as unanswered from the second in a row on. The pauses are in windowd's
+  memory alone.
 - **A proposal cannot take a key the system keeps or another app holds.**
   Keys without Ctrl, Alt or Super are typed with and refused. So are the
   keys windowd and the desktop keep (the consoles' and the session's
@@ -59,9 +67,9 @@ person's choice, made where an app cannot fake or hide it.
   path, card and store, and DukUI's `global_shortcut`,
   `cx.global_shortcut` and `app.press_global(..)`. The card ends after a
   minute: the app is told its shortcut was *declined* and nothing is
-  kept, so the app proposes again when it next starts. A proposal that
-  cannot be had is refused at once; the card asks for another key only
-  when the person's own choice cannot be had.
+  kept, so the app may propose it again once its pause is over. A
+  proposal that cannot be had is refused at once; the card asks for
+  another key only when the person's own choice cannot be had.
 - **Phase 23b, PR 1: an app that does not run.** A key the person
   allowed starts its app when the app does not run (ADR 1098: the
   session's own way of starting an app). The press waits for the app to
@@ -86,6 +94,9 @@ person's choice, made where an app cannot fake or hide it.
 - No app can read a key typed in another, and none learns which keys
   other apps hold.
 - A person who answers a card once is not asked again. A person who
-  ignores one is asked again the next time the app starts.
+  ignores one is asked again when the app proposes after its pause, as it
+  does when it next starts.
+- An app that proposes several shortcuts at once has the others refused with
+  the first that is. It proposes them again later.
 - windowd gains a first card of its own, drawn by the same code as the
   picker's, which later cards use.

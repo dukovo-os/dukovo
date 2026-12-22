@@ -89,9 +89,21 @@ impl Rig {
         self.cards.middle_of(spot)
     }
 
+    /// The person moves the pointer to `spot`, from beside the card.
     fn point(&mut self, spot: Spot) {
+        self.beside();
+        self.moves(spot);
+    }
+
+    /// The person moves the pointer to `spot`, from wherever it is.
+    fn moves(&mut self, spot: Spot) {
         let at = self.middle(spot);
         self.cards.point(&self.dress, at);
+    }
+
+    /// The person moves the pointer off the card.
+    fn beside(&mut self) {
+        self.cards.point(&self.dress, (0.0, 0.0).into());
     }
 
     fn down(&mut self) -> bool {
@@ -112,8 +124,44 @@ impl Rig {
         self.pass(0);
     }
 
+    /// A press and a release where the pointer is, once the card takes
+    /// them for what the time tells.
+    fn presses(&mut self) {
+        self.pass(0);
+        self.pass(2 * SECOND);
+        self.down();
+        self.up();
+        self.pass(0);
+    }
+
     fn told(&mut self) -> Vec<(Id, Told)> {
         self.cards.take_told()
+    }
+
+    /// Whether the card counts as shown to its end.
+    fn is_read(&self) -> bool {
+        self.cards.shown.as_ref().unwrap().showing.made().seen
+    }
+
+    /// How many rows a page of the card is.
+    fn page(&self) -> f64 {
+        self.cards.shown.as_ref().unwrap().showing.page_rows()
+    }
+
+    /// The parts go down by `rows`, and the card is drawn.
+    fn scroll(&mut self, rows: f64) {
+        self.cards.scroll_by(&self.dress, rows);
+        self.pass(0);
+    }
+
+    /// Reads the card from where its parts are, a page for each frame.
+    /// Returns how many pages that took.
+    fn reads(&mut self) -> usize {
+        let pages = (0..100).position(|_| {
+            self.scroll(self.page());
+            self.is_read()
+        });
+        pages.expect("a card that ends") + 1
     }
 
     fn state(&self) -> State {
@@ -227,6 +275,137 @@ fn a_press_that_belongs_to_a_window_is_no_cards() {
     rig.cards.point(&rig.dress, (0.0, 0.0).into());
     assert!(!rig.down(), "beside the card");
     assert_eq!(rig.told(), [(id, Told::Shown)]);
+}
+
+#[test]
+fn a_card_that_comes_up_under_the_pointer_is_answered_once_the_pointer_comes_onto_it() {
+    let mut probe = Rig::new();
+    probe.ask(1, simple());
+    let yes = probe.middle(Spot::Button(YES));
+    let mut rig = Rig::new();
+    rig.cards.point(&rig.dress, yes);
+    let id = rig.ask(1, simple());
+    rig.presses();
+    assert_eq!(rig.state(), State::Held);
+    // Wherever it goes on the card, it was there before.
+    rig.moves(Spot::Button(NO));
+    rig.presses();
+    rig.moves(Spot::Button(YES));
+    rig.presses();
+    assert_eq!((rig.told(), rig.state()), (vec![(id, Told::Shown)], State::Held));
+    // The buttons are on for the keyboard, once the card has it.
+    rig.pass(SECOND);
+    rig.cards.take_keyboard(&rig.dress);
+    rig.pass(0);
+    assert_eq!(rig.state(), State::Ready);
+    rig.cards.take_keyboard(&rig.dress);
+    rig.pass(0);
+    assert_eq!(rig.state(), State::Held);
+    rig.beside();
+    rig.pass(0);
+    assert_eq!(rig.state(), State::Ready);
+    rig.moves(Spot::Button(YES));
+    rig.presses();
+    assert_eq!(rig.told(), [(id, answered(YES))]);
+}
+
+#[test]
+fn the_card_after_an_answer_waits_for_the_pointer_to_come_onto_it() {
+    let mut rig = Rig::new();
+    let first = rig.ask(1, simple());
+    let second = rig.ask(2, simple());
+    rig.pass(SECOND);
+    rig.click(Spot::Button(YES));
+    rig.presses();
+    rig.presses();
+    assert_eq!(rig.told(), [(first, Told::Shown), (first, answered(YES)), (second, Told::Shown)]);
+    rig.point(Spot::Button(YES));
+    rig.presses();
+    assert_eq!(rig.told(), [(second, answered(YES))]);
+}
+
+#[test]
+fn a_pointer_that_something_else_puts_on_the_card_has_not_come_onto_it() {
+    let mut rig = Rig::new();
+    let id = rig.ask(1, simple());
+    rig.pass(SECOND);
+    let yes = rig.middle(Spot::Button(YES));
+    rig.beside();
+    rig.cards.put_pointer(&rig.dress, yes);
+    rig.presses();
+    assert_eq!(rig.state(), State::Held);
+    // Nor does the person bring it there by a motion on the card.
+    rig.cards.point(&rig.dress, yes + Point::from((1.0, 1.0)));
+    rig.presses();
+    // One that the person brought and something else moves is put there.
+    rig.point(Spot::Button(NO));
+    rig.cards.put_pointer(&rig.dress, yes);
+    rig.presses();
+    assert_eq!(rig.told(), [(id, Told::Shown)]);
+    // Where it stays, it was brought by the person still.
+    rig.point(Spot::Button(YES));
+    rig.cards.put_pointer(&rig.dress, yes);
+    rig.presses();
+    assert_eq!(rig.told(), [(id, answered(YES))]);
+}
+
+#[test]
+fn a_card_that_moves_or_grows_under_the_pointer_waits_for_it_to_come_again() {
+    let mut rig = Rig::new();
+    let id = rig.ask(1, simple());
+    rig.pass(SECOND);
+    rig.point(Spot::Button(YES));
+    let (mut to, zoom) = rig.on;
+    to.loc += (4, 4).into();
+    rig.cards.screens(&rig.dress, |_| (to, zoom));
+    assert!(rig.cards.shown.as_ref().unwrap().showing.spot_at(rig.cards.pointer).is_some());
+    rig.presses();
+    assert_eq!((rig.told(), rig.state()), (vec![(id, Told::Shown)], State::Held));
+    // Whoever asked changes it, and it is wider for a button's words.
+    let mut rig = Rig::new();
+    let id = rig.ask(1, simple());
+    rig.pass(SECOND);
+    rig.point(Spot::Button(NO));
+    let before = rig.cards.area().unwrap();
+    let wide = "Words that take so much room that the card has to be wider for them";
+    let buttons = vec![Button::yes(wide), Button::no("Cancel")];
+    rig.cards.change(&rig.dress, id, Sheet { buttons, ..simple() });
+    let after = rig.cards.area().unwrap();
+    assert!(after.loc.x < before.loc.x && rig.cards.holds(rig.cards.pointer));
+    rig.presses();
+    assert_eq!((rig.told(), rig.state()), (vec![(id, Told::Shown)], State::Held));
+    // It grows over the pointer.
+    let mut rig = Rig::new();
+    let lines = (0..9).map(|at| (format!("Line {at}"), "a value".to_owned())).collect();
+    let id = rig.ask(1, sheet(vec![Part::Details(lines)]));
+    // The pointer is below the card, where the yes comes to be.
+    let open = |rig: &mut Rig| rig.cards.choose(&rig.dress.clone(), rig.now, Spot::Details);
+    open(&mut rig);
+    let yes = rig.middle(Spot::Button(YES));
+    open(&mut rig);
+    rig.cards.point(&rig.dress, yes);
+    assert!(!rig.cards.holds(yes));
+    rig.pass(SECOND);
+    open(&mut rig);
+    rig.presses();
+    assert_eq!((rig.told(), rig.state()), (vec![(id, Told::Shown)], State::Held));
+}
+
+#[test]
+fn a_press_whose_release_never_comes_is_forgotten() {
+    let mut rig = Rig::new();
+    let id = rig.ask(1, simple());
+    rig.pass(SECOND);
+    rig.point(Spot::Button(YES));
+    assert!(rig.down());
+    rig.cards.let_go();
+    assert!(!rig.up(), "a release that comes yet chooses nothing");
+    // The next press beside the card is a window's.
+    rig.beside();
+    assert!(!rig.down() && !rig.up());
+    rig.point(Spot::Button(YES));
+    rig.presses();
+    assert_eq!(rig.told(), [(id, Told::Shown), (id, answered(YES))]);
 }
 
 #[test]
@@ -400,20 +579,128 @@ fn a_yes_is_off_until_every_part_was_shown() {
     rig.pass(SECOND);
     rig.click(Spot::Button(YES));
     assert_eq!(rig.told(), [(id, Told::Shown)]);
-    // The wheel turns the parts, and stops at their end.
-    assert!(rig.cards.scroll(&rig.dress, 100.0));
-    rig.pass(SECOND);
-    rig.click(Spot::Button(YES));
-    assert_eq!(rig.told(), []);
-    rig.cards.scroll(&rig.dress, 1.0e9);
-    rig.cards.scroll(&rig.dress, -50.0);
-    rig.pass(SECOND);
+    // One turn of the wheel goes a page at the most, or a part would be
+    // passed over.
+    let mut turns = 0;
+    while !rig.is_read() {
+        rig.click(Spot::Button(YES));
+        assert_eq!(rig.told(), [], "after {turns} turns");
+        assert!(rig.cards.scroll(&rig.dress, 1.0e9));
+        rig.pass(SECOND);
+        turns += 1;
+    }
+    assert!(turns > 3, "{turns}");
     rig.click(Spot::Button(YES));
     assert_eq!(rig.told(), [(id, answered(YES))]);
     // Away from the card, the wheel is a window's.
     rig.ask(1, long());
-    rig.cards.point(&rig.dress, (0.0, 0.0).into());
+    rig.beside();
     assert!(!rig.cards.scroll(&rig.dress, 10.0));
+}
+
+#[test]
+fn going_to_the_end_and_back_turns_no_yes_on_until_the_rest_was_shown() {
+    let mut rig = Rig::new();
+    let id = rig.ask(1, long());
+    rig.pass(SECOND);
+    rig.cards.take_keyboard(&rig.dress);
+    rig.key(KEY_END);
+    rig.key(KEY_HOME);
+    assert!(!rig.is_read());
+    // What shows counts from where the shown part ends, and down.
+    rig.key(KEY_END);
+    for _ in 0..100 {
+        rig.key(KEY_PAGEUP);
+    }
+    assert!(!rig.is_read());
+    rig.pass(SECOND);
+    rig.click(Spot::Button(YES));
+    assert_eq!(rig.told(), [(id, Told::Shown)]);
+    // The way to the end begins where the person was last.
+    rig.key(KEY_PAGEDOWN);
+    rig.key(KEY_END);
+    assert!(!rig.is_read());
+    rig.key(KEY_HOME);
+    assert!(rig.reads() > 3);
+    rig.pass(SECOND);
+    rig.click(Spot::Button(YES));
+    assert_eq!(rig.told(), [(id, answered(YES))]);
+}
+
+#[test]
+fn a_part_counts_as_shown_once_a_frame_had_it_and_never_where_it_fades() {
+    let mut rig = Rig::new();
+    rig.ask(1, long());
+    // The person goes through all of it before a frame is drawn.
+    for _ in 0..100 {
+        let page = rig.page();
+        rig.cards.scroll_by(&rig.dress, page);
+    }
+    rig.pass(0);
+    assert!(!rig.is_read());
+    rig.scroll(-1.0e9);
+    // Steps that leave a row out that only ever faded turn nothing on.
+    for _ in 0..100 {
+        rig.scroll(rig.page() + 1.0);
+    }
+    assert!(!rig.is_read());
+    rig.scroll(-1.0e9);
+    rig.reads();
+}
+
+#[test]
+fn details_that_open_before_the_card_was_read_are_to_be_shown_too() {
+    let open = |rig: &mut Rig| rig.cards.choose(&rig.dress.clone(), rig.now, Spot::Details);
+    let card = || {
+        let mut card = long();
+        let line = |at| (format!("Detail {at}"), "a value".to_owned());
+        card.parts.push(Part::Details((0..100).map(line).collect()));
+        card
+    };
+    let mut rig = Rig::new();
+    rig.ask(1, card());
+    let closed = rig.reads();
+    // What was read stays so: the person opened the rest themselves.
+    open(&mut rig);
+    rig.pass(0);
+    assert!(rig.is_read());
+    let mut rig = Rig::new();
+    rig.ask(1, card());
+    (1..closed).for_each(|_| rig.scroll(rig.page()));
+    assert!(!rig.is_read());
+    open(&mut rig);
+    rig.scroll(rig.page());
+    assert!(!rig.is_read());
+    assert!(rig.reads() > 1);
+}
+
+#[test]
+fn a_card_that_lies_otherwise_before_it_was_read_begins_anew() {
+    let mut rig = Rig::new();
+    let id = rig.ask(1, long());
+    let pages = rig.reads();
+    rig.pass(SECOND);
+    rig.click(Spot::Button(NO));
+    assert_eq!(rig.told(), [(id, Told::Shown), (id, answered(NO))]);
+    let other = Rectangle::new((0, 0).into(), (1280, 800).into());
+    let moves = |rig: &mut Rig| rig.cards.screens(&rig.dress, |_| (other, Zoom::ONE));
+    for dresses in [true, false] {
+        let mut rig = Rig::new();
+        rig.ask(1, long());
+        (1..pages).for_each(|_| rig.scroll(rig.page()));
+        if dresses {
+            rig.cards.dress_in(&rig.dress);
+        } else {
+            moves(&mut rig);
+        }
+        rig.pass(0);
+        assert!(!rig.is_read());
+        assert_eq!(rig.reads(), pages);
+        // Once it was read, it stays so.
+        moves(&mut rig);
+        rig.pass(0);
+        assert!(rig.is_read());
+    }
 }
 
 #[test]
@@ -541,11 +828,41 @@ fn the_keyboard_scrolls_a_long_card() {
     rig.key(KEY_LEFT);
     rig.key(KEY_ENTER);
     assert_eq!(rig.told(), [(id, Told::Shown)], "not read yet");
-    for code in [KEY_DOWN, KEY_PAGEDOWN, KEY_UP, KEY_HOME, KEY_PAGEUP, KEY_END] {
+    for code in [KEY_DOWN, KEY_PAGEDOWN, KEY_UP, KEY_END, KEY_HOME, KEY_PAGEUP] {
         rig.key(code);
     }
     rig.key(KEY_ENTER);
+    assert_eq!(rig.told(), []);
+    let mut pages = 0;
+    while !rig.is_read() {
+        rig.key(KEY_PAGEDOWN);
+        pages += 1;
+        assert!(pages < 100);
+    }
+    rig.key(KEY_ENTER);
     assert_eq!(rig.told(), [(id, answered(YES))]);
+}
+
+#[test]
+fn a_press_beside_the_card_or_for_a_window_takes_the_keyboard_off_it() {
+    let mut rig = Rig::new();
+    let id = rig.ask(1, simple());
+    rig.pass(SECOND);
+    // One on the card leaves it there.
+    rig.cards.take_keyboard(&rig.dress);
+    rig.point(Spot::Button(YES));
+    rig.cards.press(&rig.dress, rig.now, BTN_RIGHT, true);
+    rig.cards.release(&rig.dress, rig.now, BTN_RIGHT);
+    assert!(rig.cards.takes_keys());
+    assert!(!rig.cards.press(&rig.dress, rig.now, BTN_LEFT, false));
+    assert!(!rig.cards.takes_keys());
+    rig.cards.take_keyboard(&rig.dress);
+    rig.beside();
+    assert!(!rig.down() && !rig.up());
+    assert!(!rig.cards.takes_keys());
+    rig.pass(SECOND);
+    rig.key(KEY_ENTER);
+    assert_eq!(rig.told(), [(id, Told::Shown)]);
 }
 
 #[test]
@@ -622,7 +939,7 @@ fn a_reader_is_told_of_every_part_and_of_what_the_person_made_of_it() {
             },
             Part::Sentence(Words::new().say("Use an app?")),
             Part::Flag { warns: true, words: Words::new().say("You can't undo this.") },
-            Part::Quote { whose: "Notes says:".into(), words: "Hello".into() },
+            Part::Quote { whose: Words::new().name("Notes").say(" says:"), words: "Hello".into() },
             Part::Line { label: "To".into(), value: "Bo".into() },
             Part::Address { before: "https://".into(), host: "a.org".into(), after: "/x".into() },
             Part::Pick(vec![app("Notes"), app("Mail")]),
@@ -676,5 +993,8 @@ fn a_reader_is_told_why_a_card_that_was_not_read_cannot_be_allowed() {
     };
     assert_eq!(yes(&rig), Some("Page Down shows the rest of the card first"));
     rig.key(KEY_END);
+    assert!(yes(&rig).is_some());
+    rig.key(KEY_HOME);
+    rig.reads();
     assert_eq!(yes(&rig), None);
 }

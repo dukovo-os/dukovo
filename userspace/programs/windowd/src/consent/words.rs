@@ -6,13 +6,14 @@
 //! each button answers.
 //!
 //! Every text a program chose goes through [`plain`] and stands apart, as
-//! a name, a path or a line of its own, so none of it reads as the card's
-//! own words. A text too long for its place is cut there, and whole under
-//! Details. An address is never cut.
+//! a name, a path, a quote or a line of its own, so none of it reads as the
+//! card's own words: a name is always a [`Words::name`], and is in no label
+//! under Details. A text too long for its place is cut there, and whole
+//! under Details. An address is never cut.
 
 use consent::{
     Asks, Card, Change, Client, Item, Line, Marked, Note, Offer, Over, Piece, Read, Rule, Wants,
-    plain,
+    plain, plain_address,
 };
 use window_frame::consent::Icon;
 use window_protocols::consent::Answer;
@@ -45,8 +46,7 @@ pub struct Worded {
 /// it says that the request changed.
 pub fn worded(card: &Card, follows: bool) -> Worded {
     let mut writes = Writes::default();
-    let client = name_of(&card.client);
-    let mut says = says(&mut writes, &card.client, &client, &card.asks);
+    let mut says = says(&mut writes, &card.client, &card.asks);
     if follows {
         let words = "What was asked for changed since your answer. This is what it is now.";
         says.parts.insert(0, warns(Words::new().say(words)));
@@ -66,7 +66,8 @@ pub fn worded(card: &Card, follows: bool) -> Worded {
         default,
         takes_key: false,
     };
-    Worded { sheet, means: buttons.iter().map(|(_, answer, _)| *answer).collect(), client }
+    let means = buttons.iter().map(|(_, answer, _)| *answer).collect();
+    Worded { sheet, means, client: called(&card.client, true).plain() }
 }
 
 /// A button, what it answers, and whether it is the default.
@@ -112,9 +113,14 @@ fn text(words: &str) -> Part {
     Part::Text(Words::new().say(words))
 }
 
+/// The line over a quote of the app `app`: that it `does` what follows.
+fn whose(app: &str, does: &str) -> Words {
+    Words::new().name(app).say(format!(" {does}:"))
+}
+
 /// `text` as a card shows it: [`plain`], and never nothing, which would
 /// have the words around it say something else.
-fn shown(text: &str) -> String {
+pub fn shown(text: &str) -> String {
     let text = plain(text);
     if text.trim().is_empty() { "(no name)".to_owned() } else { text }
 }
@@ -130,16 +136,19 @@ fn ago(seconds: u64) -> String {
     format!("{number} {unit}{} ago", if number == 1 { "" } else { "s" })
 }
 
-/// What `client` is called in a sentence.
-fn name_of(client: &Client) -> String {
+/// What `client` is called in a sentence, which `begins` with it or has it
+/// further on.
+fn called(client: &Client, begins: bool) -> Words {
+    let words = Words::new();
     match client {
-        Client::App { app } => short(&app.name),
+        Client::App { app } => words.name(short(&app.name)),
         Client::Typed { terminal, window } => {
-            format!("What you type in {} window {window}", short(&terminal.name))
+            let words = words.say(if begins { "What you type in " } else { "what you type in " });
+            words.name(short(&terminal.name)).say(format!(" window {window}"))
         }
-        Client::Program { owner, .. } => format!("{}'s client", short(&owner.name)),
-        Client::Plugin { app, name } => format!("{} in {}", short(name), short(&app.name)),
-        Client::Remote { .. } => "The client".to_owned(),
+        Client::Program { owner, .. } => words.name(short(&owner.name)).say("'s client"),
+        Client::Plugin { app, name } => words.name(short(name)).say(" in ").name(short(&app.name)),
+        Client::Remote { .. } => words.say(if begins { "The client" } else { "the client" }),
     }
 }
 
@@ -180,11 +189,11 @@ fn who(client: &Client) -> Option<Part> {
         Client::App { .. } | Client::Typed { .. } => return None,
         Client::Program { owner, terminal, path, .. } => {
             let says = if *terminal { "A program you ran in " } else { "A program of " };
-            let words = words.say(says).say(short(&owner.name)).say(": ");
+            let words = words.say(says).name(short(&owner.name)).say(": ");
             (Icon::Client, words.code(short(path)), None)
         }
         Client::Plugin { app, name } => {
-            let words = words.name(short(name)).say(", a plug-in of ").say(short(&app.name));
+            let words = words.name(short(name)).say(", a plug-in of ").name(short(&app.name));
             (Icon::Client, words, None)
         }
         Client::Remote { user, over, from, path, .. } => {
@@ -279,38 +288,23 @@ impl Writes {
     }
 }
 
-/// What the card says that asks `asks` for `client`, which is `asker` in a
-/// sentence.
-fn says(writes: &mut Writes, client: &Client, asker: &str, asks: &Asks) -> Says {
+/// What the card says that asks `asks` for `client`.
+fn says(writes: &mut Writes, client: &Client, asks: &Asks) -> Says {
     // On its first card and where an app's own data is asked for, a client
     // is told of before anything it chose. On the others its short name
     // does, but for one the person may not know of.
     let first = matches!(asks, Asks::Use { .. } | Asks::Data { .. } | Asks::Remotes);
     let who = who(client).filter(|_| first || matches!(client, Client::Remote { .. }));
-    let named = Words::new();
     let (asker, wants) = match (&who, client) {
-        (None, _) => (named.name(asker), " wants to "),
-        (_, Client::Remote { over: Over::Ssh | Over::Web | Over::Console, .. }) if first => {
-            (named.say("They"), " want to ")
+        (Some(_), Client::Remote { over: Over::Ssh | Over::Web | Over::Console, .. }) if first => {
+            (Words::new().say("They"), " want to ")
         }
-        _ if first => (named.say("It"), " wants to "),
-        _ => (named.say(asker), " wants to "),
+        (Some(_), _) if first => (Words::new().say("It"), " wants to "),
+        _ => (called(client, true), " wants to "),
     };
     let mut says = match asks {
         Asks::Use { rule } => to_use(client, asker.say(wants), *rule),
-        Asks::Grant { query, apps } => {
-            // The two that begin with a word of the card's are not at the
-            // start of this sentence.
-            let asker = match client {
-                Client::Typed { terminal, window } => {
-                    let shell = format!("{} window {window}", short(&terminal.name));
-                    Words::new().say("what you type in ").name(shell)
-                }
-                Client::Remote { .. } => Words::new().say("the client"),
-                _ => asker,
-            };
-            grant(writes, asker, query, apps)
-        }
+        Asks::Grant { query, apps } => grant(writes, called(client, false), query, apps),
         Asks::NoMatch { query, kept } => no_match(writes, asker, query, kept),
         Asks::Change(asks) => change(writes, &asker, asks),
         Asks::Read(asks) => read(writes, &asker, asks),
@@ -343,9 +337,8 @@ fn says(writes: &mut Writes, client: &Client, asker: &str, asks: &Asks) -> Says 
 fn to_use(client: &Client, wants: Words, rule: Rule) -> Says {
     let mut parts = vec![Part::Sentence(wants.say("use your apps with an AI client."))];
     if let Client::App { app } = client {
-        let name = short(&app.name);
-        let words = format!("{name} declared itself an actions client when it was installed.");
-        parts.push(Part::Quiet(Words::new().say(words)));
+        let words = " declared itself an actions client when it was installed.";
+        parts.push(Part::Quiet(Words::new().name(short(&app.name)).say(words)));
     }
     match rule {
         Rule::Allowed => Says::new(Icon::Client, parts, allows("Don't allow")),
@@ -373,40 +366,35 @@ fn grant(writes: &mut Writes, asker: Words, query: &str, apps: &[Offer]) -> Says
         let app = short(&offer.app.name);
         parts.push(Part::Sentence(lets.say(" use ").name(&app).say("?")));
         if !offer.says.is_empty() {
-            let whose = format!("{app} says:");
-            parts.push(Part::Quote { words: writes.short(&whose, &offer.says), whose });
+            let words = writes.short("What the app says of itself", &offer.says);
+            parts.push(Part::Quote { whose: whose(&app, "says"), words });
         }
-        let told = if offer.events.is_empty() {
-            String::new()
-        } else {
-            let events = writes.short("What it is told of", &offer.events);
-            format!(
-                ", and be told when something happens in {app}, such as {events}, while it runs"
-            )
-        };
-        let may = "ask to make changes, which you approve one by one";
-        parts.push(text(&format!("It can read what {app} offers and {may}{told}.")));
-        parts.extend(also(writes, &app, offer));
+        let may = " offers and ask to make changes, which you approve one by one.";
+        parts.push(Part::Text(Words::new().say("It can read what ").name(&app).say(may)));
+        parts.extend(also(writes, "the app", offer));
     } else {
         let query = writes.short("The words it asked with", query);
         let asks = lets.say(" use an app for “").name(query).say("”?");
         parts.push(Part::Sentence(asks));
         parts.push(text("Several of your apps match. Choose the one it may use."));
-        let choice = |offer: &Offer| {
-            let name = short(&offer.app.name);
+        let choice = |(offer, which): (&Offer, &String)| {
             let says = if offer.says.is_empty() {
                 String::new()
             } else {
-                writes.short(&format!("{name} says:"), &offer.says)
+                writes.short(&format!("What {which} says of itself"), &offer.says)
             };
-            Choice { name, says }
+            Choice { name: short(&offer.app.name), says }
         };
-        parts.push(Part::Pick(apps.iter().map(choice).collect()));
+        // An app's name is its own to choose, so its place says which one
+        // is meant under Details.
+        let which: Vec<String> =
+            (1..=apps.len()).map(|at| format!("app {at} of the list")).collect();
+        parts.push(Part::Pick(apps.iter().zip(&which).map(choice).collect()));
         let may = "It can read what that app offers and ask to make changes, which you approve \
                    one by one.";
         parts.push(text(may));
-        for offer in apps {
-            parts.extend(also(writes, &short(&offer.app.name), offer));
+        for (offer, which) in apps.iter().zip(&which) {
+            parts.extend(also(writes, which, offer));
         }
     }
     let leaves = "What it reads can leave this computer through the client.";
@@ -414,17 +402,25 @@ fn grant(writes: &mut Writes, asker: Words, query: &str, apps: &[Offer]) -> Says
     Says::new(Icon::Client, parts, allows("Don't allow"))
 }
 
-/// What else a client gets with the app `app` of `offer`.
-fn also(writes: &mut Writes, app: &str, offer: &Offer) -> Vec<Part> {
+/// What else a client gets with the app of `offer`, which the details call
+/// `which`.
+fn also(writes: &mut Writes, which: &str, offer: &Offer) -> Vec<Part> {
+    let app = short(&offer.app.name);
     let mut also = Vec::new();
+    if !offer.events.is_empty() {
+        let told = " runs, the client is told when something happens in it.";
+        also.push(Part::Text(Words::new().say("While ").name(&app).say(told)));
+        let words = writes.short(&format!("What {which} says it tells of"), &offer.events);
+        also.push(Part::Quote { whose: whose(&app, "says it tells of"), words });
+    }
     if offer.skills {
-        also.push(text(&format!("{app} ships skills for AI clients: advice on how to use it.")));
+        let ships = " ships skills for AI clients: advice on how to use it.";
+        also.push(Part::Text(Words::new().name(&app).say(ships)));
     }
     if !offer.added.is_empty() {
         let titles: Vec<String> = offer.added.iter().map(|title| shown(title)).collect();
-        let label = format!("{app} now also offers");
-        let value = writes.short(&label, &titles.join(", "));
-        also.push(Part::Line { label, value });
+        let titles = writes.short(&format!("What {which} now also offers"), &titles.join(", "));
+        also.push(Part::Text(Words::new().name(&app).say(" now also offers: ").name(titles)));
     }
     also
 }
@@ -466,12 +462,12 @@ fn change(writes: &mut Writes, asker: &Words, asks: &Change) -> Says {
         parts.push(Part::Text(through.say(", which asks for this.")));
     }
     if !asks.question.is_empty() {
-        let whose = format!("{app} asks:");
-        parts.push(Part::Quote { words: writes.short(&whose, &asks.question), whose });
+        let words = writes.short("What the app asks", &asks.question);
+        parts.push(Part::Quote { whose: whose(&app, "asks"), words });
     }
     if !asks.managed.is_empty() {
-        let whose = format!("{app} says:");
-        parts.push(Part::Quote { words: writes.short(&whose, &asks.managed), whose });
+        let words = writes.short("What the app says of it", &asks.managed);
+        parts.push(Part::Quote { whose: whose(&app, "says"), words });
         parts.push(text("Someone else set this, so there is nothing to answer."));
         return Says { locked: true, ..Says::new(Icon::Lock, parts, vec![close()]) };
     }
@@ -543,21 +539,22 @@ fn marked(writes: &mut Writes, asks: &Marked) -> Says {
 
 /// The client `asker` would open `address`, which shows whole.
 fn link(asker: Words, address: &str) -> Says {
-    let address = plain(address);
-    let site = Site::of(&address);
+    // The site is found in the address itself: the escapes it is shown
+    // with hold a backslash, which ends a site's name.
+    let site = Site::of(address);
+    let host = &address[site.start..site.end];
     let mut parts = vec![
         Part::Sentence(asker.say(" wants to open this address:")),
         Part::Address {
-            before: address[..site.start].to_owned(),
-            host: address[site.start..site.end].to_owned(),
-            after: address[site.end..].to_owned(),
+            before: plain_address(&address[..site.start]),
+            host: plain_address(host),
+            after: plain_address(&address[site.end..]),
         },
     ];
-    let host = &address[site.start..site.end];
     if host.is_empty() {
         parts.push(text("The whole address is shown."));
     } else {
-        let words = Words::new().say("The site is ").name(host);
+        let words = Words::new().say("The site is ").name(plain_address(host));
         parts.push(Part::Text(words.say(". The whole address is shown.")));
     }
     if site.names_someone {
@@ -572,12 +569,24 @@ fn link(asker: Words, address: &str) -> Says {
 }
 
 /// Whether the site's name `host` can read as another's: with letters
-/// beyond ASCII, which a browser may show for the `xn--` they are sent
-/// as, or with ones written as their numbers.
+/// beyond ASCII, which a browser may show for the `xn--` they are sent as,
+/// with ones written as their numbers, or with a space or a control, some
+/// of which a browser leaves out.
 fn looks_like_another(host: &str) -> bool {
     let encoded =
         |part: &str| part.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("xn--"));
-    !host.is_ascii() || host.contains(['%', ' ']) || host.split('.').any(encoded)
+    let odd = |letter: char| !letter.is_ascii_graphic() || letter == '%';
+    host.contains(odd) || host.split('.').any(encoded)
+}
+
+/// Whether a browser leaves `letter` out of an address, wherever it stands.
+fn left_out(letter: char) -> bool {
+    matches!(letter, '\t' | '\n' | '\r')
+}
+
+/// What of `rest` follows the slash a browser reads it to begin with.
+fn past_a_slash(rest: &str) -> Option<&str> {
+    rest.trim_start_matches(left_out).strip_prefix('/')
 }
 
 /// Where in an address the name of its site stands.
@@ -592,19 +601,24 @@ struct Site {
 impl Site {
     /// Where the site's name stands in `address`, as a browser reads it:
     /// after the user's name, before the port, with a backslash read as a
-    /// slash, and any number of either before it for a web address. It is
-    /// empty, at the start, for an address that names no site.
+    /// slash, any number of either before it for a web address, and line
+    /// breaks and tabs left out. It is empty, at the start, for an address
+    /// that names no site.
     fn of(address: &str) -> Site {
         let none = Site { start: 0, end: 0, names_someone: false };
         let slash = |letter: char| matches!(letter, '/' | '\\');
         let Some(colon) = address.find(':') else { return none };
-        let scheme = address[..colon].trim_start();
+        let scheme: String = address[..colon].chars().filter(|letter| !left_out(*letter)).collect();
+        let scheme = scheme.trim_start_matches(|letter| letter <= ' ');
         let web = ["http", "https", "ws", "wss", "ftp"]
             .iter()
             .any(|name| scheme.eq_ignore_ascii_case(name));
         let rest = &address[colon + 1..];
-        let after =
-            if web { Some(rest.trim_start_matches(slash)) } else { rest.strip_prefix("//") };
+        let after = if web {
+            Some(rest.trim_start_matches(|letter| slash(letter) || left_out(letter)))
+        } else {
+            past_a_slash(rest).and_then(past_a_slash)
+        };
         let Some(after) = after else { return none };
         let from = address.len() - after.len();
         let most = after.find(|letter| slash(letter) || matches!(letter, '?' | '#'));

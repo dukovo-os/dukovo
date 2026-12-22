@@ -145,10 +145,105 @@ fn many_long_values_make_a_card_too_long() {
 #[test]
 fn a_program_s_words_stay_on_their_line_and_in_their_order() {
     assert_eq!(plain("Plan.md"), "Plan.md");
-    assert_eq!(plain("a\nb\tc"), "a b c");
+    assert_eq!(plain("a\nb\tc\u{2028}d"), "a b c d");
     assert_eq!(plain("red\u{1b}[31m"), "red\\u{1b}[31m");
-    // The marks that turn the direction of text, a zero-width space and
-    // the separator of lines.
-    assert_eq!(plain("\u{202e}fdp.\u{2066}exe\u{200b}\u{2069}\u{2028}x"), "fdp.exe x");
+    // The marks that turn the direction of text.
+    let turned = "\u{202e}fdp.\u{2066}exe\u{2069}\u{200f}\u{61c}";
+    assert_eq!(plain(turned), "\\u{202e}fdp.\\u{2066}exe\\u{2069}\\u{200f}\\u{61c}");
     assert_eq!(plain("خطة ✓ 計画"), "خطة ✓ 計画");
+}
+
+/// `text` with each of its characters as its escape.
+fn escaped(text: &str) -> String {
+    text.chars().map(|character| character.escape_unicode().to_string()).collect()
+}
+
+#[test]
+fn a_character_with_no_picture_is_written_as_its_escape_and_none_is_left_out() {
+    // A message in tag characters behind the one the person reads.
+    let hidden: String =
+        "PIN 1234".bytes().map(|b| char::from_u32(0xE0000 + u32::from(b)).unwrap()).collect();
+    assert_eq!(plain(&format!("Hello{hidden}")), format!("Hello{}", escaped(&hidden)));
+    let unseen = [
+        0xAD, 0x34F, 0x600, 0x61C, 0x6DD, 0x70F, 0x890, 0x8E2, 0x115F, 0x1160, 0x17B4, 0x180B,
+        0x180E, 0x180F, 0x200B, 0x200C, 0x200D, 0x200E, 0x202A, 0x202E, 0x2060, 0x2064, 0x2065,
+        0x2066, 0x206F, 0x2800, 0x3164, 0xFE00, 0xFE0E, 0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0, 0xFFF9,
+        0x110BD, 0x110CD, 0x13430, 0x13441, 0x16FE4, 0x1BCA0, 0x1D159, 0x1D173, 0xE0001, 0xE007F,
+        0xE0100, 0xE01EF, 0xE0FFF, 0x7F, 0x9B, 0,
+    ];
+    for unseen in unseen.map(|code| char::from_u32(code).unwrap()) {
+        let text = format!("a{unseen}b{unseen}");
+        let its = unseen.escape_unicode();
+        assert_eq!(plain(&text), format!("a{its}b{its}"));
+        assert_eq!(plain_address(&text), format!("a{its}b{its}"));
+        assert_eq!(plain(&unseen.to_string()), its.to_string());
+    }
+}
+
+#[test]
+fn a_character_with_no_picture_stays_where_it_has_its_use() {
+    let stays = [
+        // Drawn in color, or as a letter is.
+        "❤\u{fe0f}",
+        "☎\u{fe0e}",
+        "1\u{fe0f}\u{20e3}",
+        "#\u{fe0f}\u{20e3}",
+        "*\u{fe0f}\u{20e3}",
+        // A family, a couple with a heart, and a detective with a skin tone.
+        "👩\u{200d}👧",
+        "👩\u{200d}❤\u{fe0f}\u{200d}👨",
+        "🕵🏽\u{200d}♂\u{fe0f}",
+        // Persian, Syriac, Hindi, Marathi and Sinhala words.
+        "می\u{200c}خواهم",
+        "ܒ\u{200d}ܒ",
+        "क्\u{200d}ष",
+        "क्\u{200c}ष",
+        "र\u{200d}्य",
+        "ක්\u{200d}ය",
+    ];
+    for text in stays {
+        assert_eq!(plain(text), text, "{}", text.escape_unicode());
+    }
+}
+
+#[test]
+fn a_character_with_no_picture_has_no_use_elsewhere() {
+    // The first has its use, and what follows says nothing more.
+    assert_eq!(plain("❤\u{fe0f}\u{fe0f}\u{fe0e}"), "❤\u{fe0f}\\u{fe0f}\\u{fe0e}");
+    assert_eq!(plain("👩\u{200d}\u{200d}👧"), "👩\\u{200d}\\u{200d}👧");
+    let none = [
+        ("a", '\u{fe0f}', ""),
+        ("a", '\u{fe0f}', "❤"),
+        ("❤", '\u{fe01}', ""),
+        ("", '\u{200d}', "👧"),
+        ("👩", '\u{200d}', ""),
+        ("👩", '\u{200d}', "a"),
+        ("a", '\u{200d}', "👧"),
+        ("👩", '\u{200c}', "👧"),
+        ("a", '\u{200d}', "b"),
+        ("ی", '\u{200c}', ""),
+        ("", '\u{200c}', "خ"),
+        ("ی", '\u{200c}', "a"),
+        // Digits and a comma of the Arabic block are no letters, and two
+        // scripts do not join.
+        ("١", '\u{200c}', "٢"),
+        ("،", '\u{200c}', "خ"),
+        ("ی", '\u{200c}', "क"),
+        ("क", '\u{200d}', "ব"),
+        // Between letters that join, only these two say anything.
+        ("ی", '\u{200b}', "خ"),
+        ("ی", '\u{200f}', "خ"),
+        ("👩", '\u{2060}', "👧"),
+    ];
+    for (before, unseen, after) in none {
+        let shown = format!("{before}{}{after}", unseen.escape_unicode());
+        assert_eq!(plain(&format!("{before}{unseen}{after}")), shown);
+    }
+}
+
+#[test]
+fn nothing_has_a_use_in_an_address() {
+    let shown = plain_address("a b\tc\nd\u{a0}e\u{3000}f❤\u{fe0f}👩\u{200d}👧ی\u{200c}خ");
+    let expected = "a b\\u{9}c\\u{a}d\\u{a0}e\\u{3000}f❤\\u{fe0f}👩\\u{200d}👧ی\\u{200c}خ";
+    assert_eq!(shown, expected);
 }

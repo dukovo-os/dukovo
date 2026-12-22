@@ -27,7 +27,7 @@ mod plain;
 #[cfg(test)]
 mod tests;
 
-pub use plain::{plain, shown_as_is};
+pub use plain::{plain, plain_address, shown_as_is};
 
 /// How many bytes a card's file has at the most.
 pub const CARD_MOST: usize = 256 * 1024;

@@ -47,6 +47,7 @@ mod words;
 use acting::Acting;
 pub use status::{HEADING, Status};
 use words::Worded;
+pub use words::shown;
 
 /// How long after the person's yes a card that follows it may show before
 /// the others that wait, in nanoseconds.

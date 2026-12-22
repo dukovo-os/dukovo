@@ -983,6 +983,12 @@ where
         self.shown.iter().position(|screen| screen.area().to_f64().contains(at))
     }
 
+    /// Whether the screen the place `at` of the desktop is on has had a
+    /// frame drawn since anything it shows last changed.
+    pub fn is_drawn(&self, at: Point<f64, Logical>) -> bool {
+        self.front && self.on(at).is_some_and(|at| !self.shown[at].pace.is_stale())
+    }
+
     /// The place nearest to `at` that is on a screen.
     pub fn within(&self, at: Point<f64, Logical>) -> Point<f64, Logical> {
         let nearest = |screen: &Screen<L>| {

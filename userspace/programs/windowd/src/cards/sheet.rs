@@ -8,6 +8,8 @@
 //! A [`Sheet`] owns its texts. [`Sheet::as_card`] lends them as
 //! [`window_frame::consent`] draws them.
 
+use std::fmt;
+
 use window_frame::consent::{self, Icon, Kind, Row, Span, Spot, State};
 
 /// A line of a card in pieces, each written in its way. A piece that a
@@ -56,7 +58,20 @@ impl Words {
 
     /// The words as a reader says them.
     pub fn plain(&self) -> String {
-        self.0.iter().map(|(_, text)| text.as_str()).collect()
+        self.to_string()
+    }
+
+    /// Those of the words that are the card's own.
+    #[cfg(test)]
+    pub fn own(&self) -> String {
+        let own = self.0.iter().filter(|(kind, _)| *kind == Kind::Words);
+        own.map(|(_, text)| text.as_str()).collect()
+    }
+}
+
+impl fmt::Display for Words {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|(_, text)| f.write_str(text))
     }
 }
 
@@ -83,8 +98,9 @@ pub enum Part {
     Text(Words),
     /// A quiet line of the card's own words.
     Quiet(Words),
-    /// What an app says of itself.
-    Quote { whose: String, words: String },
+    /// What an app says of itself, after a line that says `whose` words
+    /// they are.
+    Quote { whose: Words, words: String },
     /// A value the sentence does not hold.
     Line { label: String, value: String },
     /// Something to know first.
@@ -163,8 +179,8 @@ pub struct Made {
     pub ticked: bool,
     /// Whether the details are open.
     pub open: bool,
-    /// Whether every part has been shown, if they take more rows than the
-    /// card has for them.
+    /// Whether every part has been on a screen, from the first to the last
+    /// ([`super::Cards::drawn`]).
     pub seen: bool,
 }
 
@@ -224,12 +240,15 @@ impl Sheet {
     /// Hands `draw` the card as it `shows`.
     pub fn as_card<T>(&self, shows: Shows<'_>, draw: impl FnOnce(&consent::Card<'_>) -> T) -> T {
         let lent: Vec<Lent<'_>> = self.parts.iter().map(lend).collect();
-        let parts: Vec<consent::Part<'_>> = self
-            .parts
-            .iter()
-            .zip(&lent)
-            .map(|(part, lent)| as_part(part, lent, shows.made))
-            .collect();
+        let mut parts: Vec<consent::Part<'_>> = Vec::with_capacity(self.parts.len());
+        for (part, lent) in self.parts.iter().zip(&lent) {
+            // The frame of a quote says whose it is in one piece, in which
+            // a name would not stand apart.
+            if matches!(part, Part::Quote { .. }) {
+                parts.push(consent::Part::Text(&lent.spans));
+            }
+            parts.push(as_part(part, lent, shows.made));
+        }
         let buttons: Vec<consent::Button<'_>> = self
             .buttons
             .iter()
@@ -260,6 +279,7 @@ fn lend(part: &Part) -> Lent<'_> {
         | Part::Action(words)
         | Part::Text(words)
         | Part::Quiet(words)
+        | Part::Quote { whose: words, .. }
         | Part::Flag { words, .. } => Lent { spans: words.spans(), ..Lent::default() },
         Part::Pick(apps) => {
             let rows = apps.iter().map(|app| Row { icon: None, name: &app.name, says: &app.says });
@@ -270,9 +290,7 @@ fn lend(part: &Part) -> Lent<'_> {
             let lines = lines.iter().map(|(label, value)| (label.as_str(), value.as_str()));
             Lent { lines: lines.collect(), ..Lent::default() }
         }
-        Part::Quote { .. } | Part::Line { .. } | Part::Address { .. } | Part::Tick(_) => {
-            Lent::default()
-        }
+        Part::Line { .. } | Part::Address { .. } | Part::Tick(_) => Lent::default(),
     }
 }
 
@@ -284,7 +302,7 @@ fn as_part<'a>(part: &'a Part, lent: &'a Lent<'a>, made: Made) -> consent::Part<
         Part::Action(_) => consent::Part::Action(words),
         Part::Text(_) => consent::Part::Text(words),
         Part::Quiet(_) => consent::Part::Quiet(words),
-        Part::Quote { whose, words } => consent::Part::Quote { whose, words },
+        Part::Quote { words, .. } => consent::Part::Quote { whose: "", words },
         Part::Line { label, value } => consent::Part::Line { label, value },
         Part::Flag { warns, .. } => consent::Part::Flag { warns: *warns, words },
         Part::Address { before, host, after } => consent::Part::Address { before, host, after },

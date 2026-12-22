@@ -34,8 +34,10 @@ program, and is out of reach of the person's programs in a screen session
   draws it from data: who asks, which app, which values. The words around
   the data are windowd's own. Whatever a program chose stands apart as a
   name, a path or a quoted line, is cut where it is long, and is whole under
-  Details. An address is never cut. Who asks comes first, in the system's
-  words.
+  Details. Nothing of it is dropped: a character that has no picture of its
+  own is written as its escape, but where it has its use, as a joiner within
+  an emoji has. An address is never cut, and every such character in one is
+  written so. Who asks comes first, in the system's words.
 - **One card at a time, by turns.** Each client's oldest card shows in its
   client's turn, so asking more holds nobody else back. A card waits five
   minutes at the most, shows for one, and unanswered is a no. A card that
@@ -43,14 +45,31 @@ program, and is out of reach of the person's programs in a screen session
 - **Only the person's input answers it.** A press counts when the card has
   been on the screen, unmoved, for half a second, or a second where another
   card or a banner just was; when it is no part of a double click; when the
-  pointer came onto the card since it showed; and when it ends on the button
-  it began on. Any other press starts the wait again. The keyboard is
-  never on a card by itself: Super+A sends it there, onto a button that
-  says no. windowd has presses and keys from the machine's own devices, and
-  a braille display's from consoled. Text from an input method, and whatever
-  else a program sends, answers nothing.
-- **Nothing is allowed unread.** While more is on a card than shows, the
-  buttons that say yes are off until the person has scrolled to its end.
+  pointer came from beside the card onto it since it showed, or since it
+  showed elsewhere under the pointer; and when it ends on the button it
+  began on. Any other press starts the wait again. windowd has presses and
+  keys from the machine's own devices, and a braille display's from
+  consoled. Text from an input method, and whatever else a program sends,
+  answers nothing.
+- **Only a device of the machine's brings the pointer onto a card.** The
+  place at which a program would have the pointer after a lock is not gone
+  to where a card, a banner, a panel or a mark covers it. A pointer that the
+  edge of a program's confines or a change of the screens puts on a card has
+  not come onto it. While the pointer rests on a card without having come
+  onto it, the buttons look off, unless the card has the keyboard.
+- **The keyboard is never on a card by itself.** Super+A sends it there, onto
+  a button that says no. It is a window's again after a press anywhere else,
+  and as soon as another window has the focus or a panel of the desktop's
+  opens. A key with Ctrl, Alt or Super held never presses a button nor steps
+  to another: a chord of the desktop's does what it always does, and any
+  other goes nowhere.
+- **Nothing is allowed unread.** The buttons that say yes are off until every
+  part of the card was on a screen, from its top to its end with none left
+  out. A part counts once a frame that has it was drawn, and not where it
+  fades at the edge of the view. A part that was jumped over, as by End, does
+  not count, nor does what is below it: the person goes on from where they
+  were. A page is what shows between the fades, and a turn of the wheel goes
+  a page at the most.
 - **Never while the person is away.** No card shows on a locked session or
   while another is in front. One that showed waits, and has its minute anew.
 - **The screen reader** says a card when it appears, who asks first, and
@@ -87,6 +106,8 @@ program, and is out of reach of the person's programs in a screen session
 ## Consequences
 
 - A client that asks often makes itself wait, and cannot fill the screen.
+- A person whose pointer is where a card comes up moves it off the card and
+  back to answer, or uses the keyboard.
 - What a program types for the person, as an on-screen keyboard or
   dictation does, cannot allow anything. A person who works through one
   needs a pointer, a keyboard or a braille display for the answer; sticky

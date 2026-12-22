@@ -20,6 +20,11 @@ use crate::scene::Over;
 /// of a panel.
 const FREE: i32 = 2;
 
+/// How far the parts fade where the view cuts them, in hundredths of an em,
+/// as [`window_frame::consent`] draws it: over a quarter of the view at the
+/// most. No line there counts as shown.
+const FADE: i32 = 120;
+
 /// How the card looks besides what it says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
@@ -67,6 +72,11 @@ pub struct Showing {
     made: Made,
     /// How far its parts are scrolled, in pixels.
     scrolled: i32,
+    /// How many rows fade at a cut of the parts, in pixels.
+    fade: i32,
+    /// How far down the parts have been on a screen from their top, with no
+    /// row between that has not, in pixels.
+    shown: i32,
     lit: Lit,
 }
 
@@ -82,6 +92,8 @@ impl Showing {
             look,
             made: Made::default(),
             scrolled: 0,
+            fade: 0,
+            shown: 0,
             lit: Lit::default(),
         };
         showing.draw(dress, sheet);
@@ -115,11 +127,11 @@ impl Showing {
             still = self.at == at
                 && before.view == placed.view
                 && before.spots_at(0) == placed.spots_at(0);
+            self.fade = ((theme.text.body * FADE + 500) / 1000).min(placed.view.h / 4);
             (self.at, self.laid) = (at, laid);
         }
         let placed = &self.laid.placed;
         self.scrolled = self.scrolled.clamp(0, placed.most_scrolled());
-        self.made.seen |= self.scrolled >= placed.most_scrolled();
         let (lit, scrolled, laid) = (self.lit, self.scrolled, &self.laid);
         self.picture.draw(zoom, placed.bounds(&theme), |canvas| {
             sheet.as_card(shows(self.made), |card| {
@@ -135,7 +147,34 @@ impl Showing {
 
     /// The desktop's look changed: the card is laid out in it next.
     pub fn dress_anew(&mut self) {
+        self.begin_anew();
+    }
+
+    /// The parts are to lie otherwise. If the person has yet to see all of
+    /// them, they begin at the top again: where they were says nothing of
+    /// what they have seen.
+    fn begin_anew(&mut self) {
         self.stale = true;
+        if !self.made.seen {
+            (self.scrolled, self.shown) = (0, 0);
+        }
+    }
+
+    /// The card is on a screen as it was last drawn. Returns whether every
+    /// part has been there from now on. A part that was jumped over has
+    /// not, nor what is below it: what shows counts once it goes on where
+    /// what was shown ends.
+    pub fn drawn(&mut self) -> bool {
+        let (placed, scrolled) = (&self.laid.placed, self.scrolled);
+        let from = if scrolled > 0 { scrolled + self.fade } else { 0 };
+        if self.made.seen || from > self.shown {
+            return false;
+        }
+        let cut = scrolled < placed.most_scrolled();
+        let to = scrolled + placed.view.h - if cut { self.fade } else { 0 };
+        self.shown = self.shown.max(to);
+        self.made.seen = self.shown >= placed.whole;
+        self.made.seen
     }
 
     /// The screen it shows on.
@@ -147,7 +186,9 @@ impl Showing {
     /// another than before.
     pub fn show_on(&mut self, on: On) -> bool {
         let other = std::mem::replace(&mut self.on, on) != on;
-        self.stale |= other;
+        if other {
+            self.begin_anew();
+        }
         other
     }
 
@@ -202,9 +243,11 @@ impl Showing {
         std::mem::replace(&mut self.scrolled, to) != to
     }
 
-    /// The rows of the desktop the parts show in.
-    pub fn view_rows(&self) -> f64 {
-        f64::from(self.placed().view.h) / self.on.1.number()
+    /// How many rows of the desktop a page of the parts is: what shows of
+    /// them between the fades, so that the next page begins where this one
+    /// was last clear.
+    pub fn page_rows(&self) -> f64 {
+        f64::from((self.placed().view.h - 2 * self.fade).max(1)) / self.on.1.number()
     }
 
     /// Whether the parts take more rows than show.
@@ -247,5 +290,83 @@ impl Showing {
     /// The card's picture, and where its box lies on the desktop.
     pub fn over(&self) -> Over<'_> {
         Over { at: self.at, picture: &self.picture }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use window_frame::Zoom;
+    use window_frame::consent::Icon;
+
+    use super::*;
+    use crate::cards::sheet::{Button, Part};
+
+    /// A long card on a screen at `zoom`, whose fill is one color, so that a
+    /// row of its parts is drawn the same wherever it shows clear.
+    fn long(zoom: f64) -> (Dress, Sheet, Showing) {
+        let mut dress = Dress::default();
+        dress.theme.consent.contrast = true;
+        let line = |at| Part::Line { label: format!("Line {at}"), value: "a value".into() };
+        let sheet = Sheet {
+            about: "AI client",
+            locked: false,
+            icon: Icon::Client,
+            parts: (0..100).map(line).collect(),
+            buttons: vec![Button::yes("Allow"), Button::no("Cancel")],
+            default: 1,
+            takes_key: false,
+        };
+        let on = (Rectangle::from_size((1280, 800).into()), Zoom::of(zoom).unwrap());
+        let look = Look { foot: Foot::Nothing, behind: 0, state: State::Ready };
+        let showing = Showing::new(&dress, on, &sheet, look);
+        (dress, sheet, showing)
+    }
+
+    /// The row `row` of the view as it is drawn, but for where the bar is.
+    fn row(showing: &Showing, pixels: &[u8], row: i32) -> Vec<u8> {
+        let (view, rect) = (showing.placed().view, showing.picture.rect());
+        let from = ((view.y + row - rect.y) * rect.w + view.x - rect.x) * 4;
+        pixels[from as usize..][..(view.w * 9 / 10 * 4) as usize].to_vec()
+    }
+
+    #[test]
+    fn a_row_that_counts_as_shown_is_drawn_clear() {
+        for zoom in [1.0, 1.5, 2.0] {
+            let (dress, sheet, mut showing) = long(zoom);
+            let (view, fade) = (showing.placed().view.h, showing.fade);
+            // The rows between the fades at `scrolled`, from their top.
+            let mut clear = |scrolled: i32| -> Vec<Vec<u8>> {
+                showing.scrolled = scrolled;
+                showing.draw(&dress, &sheet);
+                let pixels = showing.picture.pixels();
+                (fade..view - fade).map(|at| row(&showing, &pixels, at)).collect()
+            };
+            // The last of each page are in the middle of the other.
+            let by = view / 3;
+            let (first, second) = (clear(view), clear(view + by));
+            assert!(first[by as usize..] == second[..first.len() - by as usize], "at {zoom}");
+        }
+    }
+
+    #[test]
+    fn what_was_shown_goes_on_from_page_to_page_and_never_over_a_gap() {
+        for zoom in [1.0, 1.5, 2.0] {
+            let (_, _, mut showing) = long(zoom);
+            assert!(!showing.drawn());
+            let whole = showing.placed().whole;
+            while showing.scroll(showing.page_rows()) {
+                let last = showing.scrolled == showing.placed().most_scrolled();
+                assert_eq!((showing.drawn(), showing.made().seen), (last, last), "at {zoom}");
+            }
+            assert_eq!(showing.shown, whole);
+            let (_, _, mut showing) = long(zoom);
+            assert!(!showing.drawn());
+            // A row more than a page leaves one out.
+            showing.scroll(showing.page_rows() + 1.0);
+            let before = showing.shown;
+            assert!(!showing.drawn() && showing.shown == before);
+            showing.scroll(1.0e9);
+            assert!(!showing.drawn() && showing.shown == before);
+        }
     }
 }

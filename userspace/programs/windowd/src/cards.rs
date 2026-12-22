@@ -23,10 +23,12 @@
 //! go on that button of the card as it was; or a key, once the person sent
 //! the keyboard to the card ([`Cards::take_keyboard`]). A card never takes
 //! the keyboard by itself, so nothing typed for a window answers it.
-//! windowd reads both from the machine's own devices. A button that says
-//! yes is off until every part of the card has been shown. Every other
-//! press on the card is the card's and does nothing, and no window hears
-//! of it.
+//! windowd reads both from the machine's own devices, and so the motion
+//! that brings the pointer onto a card ([`Cards::point`]): what else moves
+//! the pointer does not ([`Cards::put_pointer`]). A button that says yes is
+//! off until every part of the card has been on a screen, from the first to
+//! the last. Every other press on the card is the card's and does nothing,
+//! and no window hears of it.
 
 use input::abi::{
     BTN_LEFT, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_HOME, KEY_KPENTER, KEY_LEFT, KEY_PAGEDOWN,
@@ -154,6 +156,9 @@ pub struct Cards {
     were: Vec<(Rectangle<i32, Logical>, u64)>,
     away: bool,
     told: Vec<(Id, Told)>,
+    /// Whether the last frame showed the last of a card's parts, so that
+    /// its yes is to be drawn on.
+    read: bool,
     /// The number of the last card.
     last: u64,
 }
@@ -174,6 +179,7 @@ impl Cards {
             were: Vec::new(),
             away: false,
             told: Vec::new(),
+            read: false,
             last: 0,
         }
     }
@@ -204,7 +210,7 @@ impl Cards {
         if let Some(shown) = self.shown.as_mut().filter(|shown| shown.held.id == id) {
             shown.held.sheet = sheet;
             let keyed = shown.showing.keyed().is_some();
-            let look = shown.showing.look();
+            let (look, before) = (shown.showing.look(), shown.showing.area());
             shown.showing = Showing::new(dress, shown.showing.on(), &shown.held.sheet, look);
             if keyed {
                 let default = Spot::Button(shown.held.sheet.default);
@@ -212,6 +218,7 @@ impl Cards {
             }
             self.pressed = None;
             self.guard.moves();
+            self.lies(before);
             self.redraw(dress);
         } else if let Some(waiting) = self.queue.iter_mut().find(|waiting| waiting.card.id == id) {
             waiting.card.sheet = sheet;
@@ -269,7 +276,7 @@ impl Cards {
             self.show(now_ns, dress, on, next);
             changed = true;
         }
-        if self.look(now_ns) {
+        if self.look(now_ns) | std::mem::take(&mut self.read) {
             self.redraw(dress);
             changed = true;
         }
@@ -307,7 +314,7 @@ impl Cards {
 
     /// Takes the card that shows off the screen.
     fn gone(&mut self, now_ns: u64) -> Option<Shown> {
-        self.pressed = None;
+        (self.pressed, self.read) = (None, false);
         self.went = Some(now_ns);
         self.shown.take()
     }
@@ -334,10 +341,14 @@ impl Cards {
     /// behind it. Returns whether that is another look than before.
     fn look(&mut self, now_ns: u64) -> bool {
         let behind = self.queue.len();
+        // The pointer has been there since the card came up: no press of it
+        // counts, and only the keyboard's do.
+        let rests = self.holds(self.pointer) && !self.guard.entered();
         let Some(shown) = &mut self.shown else { return false };
         let held = !self.guard.looks_on(now_ns);
-        // The longer time is over once the buttons have been on.
+        // The longer time is over once it has passed.
         shown.long &= held;
+        let held = held || rests && shown.showing.keyed().is_none();
         let state = match (shown.withdrawn, held) {
             (true, _) => State::Withdrawn,
             (false, true) => State::Held,
@@ -355,6 +366,7 @@ impl Cards {
     /// lies elsewhere then, the card is held as one that appears is.
     fn redraw(&mut self, dress: &Dress) {
         let Some(shown) = &mut self.shown else { return };
+        let before = shown.showing.area();
         if shown.showing.draw(dress, &shown.held.sheet) {
             self.pressed = None;
             self.guard.moves();
@@ -366,6 +378,14 @@ impl Cards {
             }
         }
         shown.showing.point(self.pointer);
+        self.lies(before);
+    }
+
+    /// The card that shows lay at `before`. If it lies elsewhere under the
+    /// pointer, or has come under it, the pointer has yet to come onto it.
+    fn lies(&mut self, before: Rectangle<i32, Logical>) {
+        let there = self.area().is_some_and(|area| area.loc == before.loc);
+        self.guard.set_entered(self.guard.entered() && there && self.holds(self.pointer));
     }
 
     /// Draws the card anew, for a change of the look.
@@ -386,10 +406,12 @@ impl Cards {
         }
     }
 
-    /// A frame was drawn at `now_ns` with the card as it is.
+    /// The screen the card is on had a frame drawn at `now_ns` with the card
+    /// as it is.
     pub fn drawn(&mut self, now_ns: u64) {
-        if self.shown.is_some() {
+        if let Some(shown) = &mut self.shown {
             self.guard.drawn(now_ns);
+            self.read |= shown.showing.drawn();
         }
     }
 
@@ -398,7 +420,8 @@ impl Cards {
         let shown = self.shown.as_ref();
         let of_shown = shown.map(|shown| shown.until);
         let on = shown.filter(|shown| !shown.withdrawn).and_then(|_| self.guard.due(now_ns));
-        [of_shown, on, self.queue.due()].into_iter().flatten().min()
+        let read = self.read.then_some(now_ns);
+        [of_shown, on, read, self.queue.due()].into_iter().flatten().min()
     }
 
     /// The card that shows, over the windows.
@@ -430,13 +453,27 @@ impl Cards {
         self.area().is_some_and(|area| area.to_f64().contains(at))
     }
 
-    /// The person moved the pointer to the place `at`. Returns whether the
-    /// card looks different for it.
+    /// The person moved the pointer to the place `at`, with a device of the
+    /// machine's. Returns whether the card looks different for it.
     pub fn point(&mut self, dress: &Dress, at: Point<f64, Logical>) -> bool {
+        let came = !self.holds(self.pointer);
+        self.lead(dress, at, came || self.guard.entered())
+    }
+
+    /// The pointer is put at the place `at` by something else: the end of a
+    /// program's lock, the edge of what a program confines it to, or a
+    /// change of the screens. That never counts as coming onto the card.
+    /// Returns whether the card looks different for it.
+    pub fn put_pointer(&mut self, dress: &Dress, at: Point<f64, Logical>) -> bool {
+        let stays = at == self.pointer;
+        self.lead(dress, at, stays && self.guard.entered())
+    }
+
+    /// The pointer goes to the place `at`, where it has `entered` the card
+    /// if it is on it.
+    fn lead(&mut self, dress: &Dress, at: Point<f64, Logical>, entered: bool) -> bool {
         self.pointer = at;
-        if self.holds(at) {
-            self.guard.entered();
-        }
+        self.guard.set_entered(entered && self.holds(at));
         let changed = self.shown.as_mut().is_some_and(|shown| shown.showing.point(at));
         if changed {
             self.redraw(dress);
@@ -448,7 +485,8 @@ impl Cards {
     /// wherever that is. A press is no card's if it is not `free`: another
     /// button is held for a window, or a window has the pointer. Returns
     /// whether it is on the card, whose press and release no window is
-    /// given.
+    /// given. Any other takes the keyboard off the card: the person works
+    /// elsewhere.
     pub fn press(&mut self, dress: &Dress, now_ns: u64, code: u16, free: bool) -> bool {
         // While a button is down on the card, the others are the card's
         // too, and none of them chooses.
@@ -465,6 +503,8 @@ impl Cards {
             } else if self.look(now_ns) {
                 self.redraw(dress);
             }
+        } else {
+            self.give_keyboard_back(dress);
         }
         on_card
     }
@@ -480,6 +520,13 @@ impl Cards {
             self.choose(dress, now_ns, spot);
         }
         true
+    }
+
+    /// Every button of the pointer that is held counts as let go, and
+    /// chooses nothing: its release never comes.
+    pub fn let_go(&mut self) {
+        self.down.clear();
+        self.pressed = None;
     }
 
     /// The person chose `spot` of the card that shows.
@@ -505,12 +552,14 @@ impl Cards {
     }
 
     /// The person turned the wheel, or scrolled, by `rows` of the desktop
-    /// where the pointer is. Returns whether that is on the card.
+    /// where the pointer is: a page at the most, or a line would be passed
+    /// over. Returns whether that is on the card.
     pub fn scroll(&mut self, dress: &Dress, rows: f64) -> bool {
         if !self.holds(self.pointer) {
             return false;
         }
-        self.scroll_by(dress, rows);
+        let page = self.shown.as_ref().map_or(0.0, |shown| shown.showing.page_rows());
+        self.scroll_by(dress, rows.clamp(-page, page));
         true
     }
 
@@ -535,6 +584,18 @@ impl Cards {
         true
     }
 
+    /// The keyboard is a window's again, if a card has it. Returns whether
+    /// one had.
+    pub fn give_keyboard_back(&mut self, dress: &Dress) -> bool {
+        let Some(shown) = self.shown.as_mut().filter(|shown| shown.showing.keyed().is_some())
+        else {
+            return false;
+        };
+        shown.showing.set_keyed(None);
+        self.redraw(dress);
+        true
+    }
+
     /// Whether the card has the keyboard.
     pub fn takes_keys(&self) -> bool {
         self.shown.as_ref().is_some_and(|shown| shown.showing.keyed().is_some())
@@ -548,13 +609,13 @@ impl Cards {
     }
 
     /// The person pressed the key `code` at `now_ns`, with Shift held if
-    /// `shift`, while the card has the keyboard ([`Cards::takes_keys`]).
-    /// Whatever it is, it is the card's.
+    /// `shift` and neither Ctrl, Alt nor Super, while the card has the
+    /// keyboard ([`Cards::takes_keys`]). Whatever it is, it is the card's.
     pub fn key(&mut self, dress: &Dress, now_ns: u64, code: u16, shift: bool) {
         let Some(shown) = &mut self.shown else { return };
         let Some(keyed) = shown.showing.keyed() else { return };
-        let page = shown.showing.view_rows();
-        let scrolls = shown.showing.scrolls();
+        let page = shown.showing.page_rows();
+        let (scrolls, line) = (shown.showing.scrolls(), LINE_ROWS.min(page));
         match code {
             KEY_ENTER | KEY_KPENTER | KEY_SPACE => {
                 if self.guard.key(now_ns) {
@@ -564,11 +625,10 @@ impl Cards {
                 }
             }
             KEY_ESC => {
-                shown.showing.set_keyed(None);
-                self.redraw(dress);
+                self.give_keyboard_back(dress);
             }
-            KEY_UP if scrolls => self.scroll_by(dress, -LINE_ROWS),
-            KEY_DOWN if scrolls => self.scroll_by(dress, LINE_ROWS),
+            KEY_UP if scrolls => self.scroll_by(dress, -line),
+            KEY_DOWN if scrolls => self.scroll_by(dress, line),
             KEY_PAGEUP => self.scroll_by(dress, -page),
             KEY_PAGEDOWN => self.scroll_by(dress, page),
             KEY_HOME => self.scroll_by(dress, f64::from(i32::MIN)),

@@ -28,7 +28,9 @@
 //! Each answer is kept in the person's settings (`global_shortcuts` in
 //! windowd.json(5)) and the app is not asked again. Of a card that
 //! nobody answers the app is told `refused`, and nothing is kept, so the
-//! app asks again when it next starts.
+//! app may propose again. After such a card and after a refusal it has the
+//! next only once a pause is over ([`pauses`]), and what it proposes before
+//! is refused at once.
 //!
 //! **When.** [`Shortcuts::fired`] finds the accepted shortcut a key
 //! press is, and fires none while the session is locked or this desktop
@@ -68,6 +70,7 @@ use window_protocols::global_shortcuts::{
 
 use crate::cards::{Button, Cards, Id, Owner, Part, Place, Sheet, Told, Words};
 use crate::clients::Peer;
+use crate::consent::shown;
 use crate::keys;
 use crate::look::Dress;
 use crate::session_protocol::names_of;
@@ -75,11 +78,13 @@ use crate::settings;
 use crate::shell::Shell;
 
 mod chord;
+mod pauses;
 #[cfg(test)]
 mod tests;
 mod waking;
 
 pub use chord::{Chord, Layout, Parsed, is_key};
+use pauses::Pauses;
 use waking::Waking;
 
 /// What the person has chosen, by bundle ID and then command ID: the
@@ -92,7 +97,8 @@ pub const GROUP: &str = "global_shortcuts";
 /// What a program did wrong, which ends its connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
-    /// A text is empty where it may not be, too long or not UTF-8.
+    /// A text is empty where it may not be, or shows as nothing, is too
+    /// long or not UTF-8.
     BadText,
     /// It proposed for more commands than [`COMMANDS_MOST`].
     TooMany,
@@ -196,6 +202,8 @@ impl Step {
 struct Asked {
     /// Its card, once the cards have it.
     card: Option<Id>,
+    /// Whether that has shown.
+    shown: bool,
     /// Where in the line that goes.
     place: Place,
     object: ObjectId,
@@ -280,6 +288,8 @@ pub struct Shortcuts {
     gone: Vec<Id>,
     /// The apps that are being started for a key that was pressed.
     waking: Waking,
+    /// The apps that wait for their next card.
+    pauses: Pauses,
     kept: Kept,
     /// What the person chose since this was last asked, for their
     /// settings file.
@@ -301,6 +311,7 @@ impl Shortcuts {
             asking: Vec::new(),
             gone: Vec::new(),
             waking: Waking::default(),
+            pauses: Pauses::default(),
             kept: Kept::new(),
             chose: Vec::new(),
             locked: false,
@@ -355,12 +366,12 @@ impl Shortcuts {
     /// which the card calls `app`.
     pub fn bound(&mut self, id: ObjectId, bundle: Option<String>, app: &str) {
         let commands = Vec::new();
-        self.objects.push(Bound { id, bundle, app: consent::plain(app), commands });
+        self.objects.push(Bound { id, bundle, app: shown(app), commands });
     }
 
-    /// The object `id` is gone, or its program is: its shortcuts stop
-    /// working, and its proposals are dropped.
-    pub fn unbound(&mut self, id: &ObjectId) {
+    /// The object `id` is gone at `now_ns`, or its program is: its
+    /// shortcuts stop working, and its proposals are dropped.
+    pub fn unbound(&mut self, now_ns: u64, id: &ObjectId) {
         for gone in self.objects.extract_if(.., |bound| bound.id == *id) {
             if let Some(bundle) = &gone.bundle {
                 self.waking.ended(bundle);
@@ -368,13 +379,18 @@ impl Shortcuts {
         }
         self.entries.retain(|entry| entry.object != *id);
         self.held.retain(|held| held.object != *id);
-        self.drop_asked(|asked| asked.object == *id);
+        self.drop_asked(now_ns, |asked| asked.object == *id);
     }
 
-    /// Drops the proposals that `is` finds, and their cards.
-    fn drop_asked(&mut self, is: impl Fn(&Asked) -> bool) {
-        let gone = self.asking.extract_if(.., |asked| is(asked));
-        self.gone.extend(gone.filter_map(|asked| asked.card));
+    /// Drops the proposals that `is` finds, which their app takes back at
+    /// `now_ns`, and their cards.
+    fn drop_asked(&mut self, now_ns: u64, is: impl Fn(&Asked) -> bool) {
+        for asked in self.asking.extract_if(.., |asked| is(asked)) {
+            if asked.shown {
+                self.pauses.took_back(now_ns, &asked.bundle);
+            }
+            self.gone.extend(asked.card);
+        }
     }
 
     /// Why `chord` cannot be the key of `command` of the bundle
@@ -395,19 +411,27 @@ impl Shortcuts {
         (held || chosen).then_some(Reason::Taken)
     }
 
-    /// The program of the object `id` proposes the key `key` for the
-    /// command `command`, which `label` names.
+    /// The program of the object `id` proposes at `now_ns` the key `key`
+    /// for the command `command`, which `label` names.
     ///
     /// # Errors
     ///
     /// What the program did wrong.
     pub fn propose(
         &mut self,
+        now_ns: u64,
         id: &ObjectId,
         [command, label, key]: [&str; 3],
     ) -> Result<(), Fault> {
         let fits = |text: &str, most: usize| !text.is_empty() && text.len() <= most;
-        if !fits(command, COMMAND_MOST) || !fits(label, LABEL_MOST) || key.len() > KEY_MOST {
+        if !fits(command, COMMAND_MOST) || label.len() > LABEL_MOST || key.len() > KEY_MOST {
+            return Err(Fault::BadText);
+        }
+        // The card names the command by its label alone, so one that shows
+        // as nothing is none.
+        let label = consent::plain(label);
+        let label = label.trim();
+        if label.is_empty() {
             return Err(Fault::BadText);
         }
         let Some(bound) = self.objects.iter_mut().find(|bound| bound.id == *id) else {
@@ -424,10 +448,10 @@ impl Shortcuts {
             return Ok(());
         };
         let app = bound.app.clone();
-        self.withdraw(id, command);
+        self.withdraw(now_ns, id, command);
         match self.layout.read(key) {
             Ok(proposed) => {
-                self.consider(id, (&bundle, &app), (command, &consent::plain(label)), proposed);
+                self.consider(now_ns, id, (&bundle, &app), (command, label), proposed);
             }
             Err(reason) => self.refuse(id, command, reason),
         }
@@ -448,9 +472,11 @@ impl Shortcuts {
 
     /// Answers the proposal of the key `proposed` for `command` of the
     /// app `app` of the bundle `bundle`: from what the person chose
-    /// before, or at once if the key cannot be had, or by asking.
+    /// before, or at once if the key cannot be had or the app has to wait
+    /// for its next card at `now_ns`, or by asking.
     fn consider(
         &mut self,
+        now_ns: u64,
         id: &ObjectId,
         (bundle, app): (&str, &str),
         (command, label): (&str, &str),
@@ -469,12 +495,14 @@ impl Shortcuts {
         // An app's cards wait no deeper than the commands it may propose
         // for, however many objects it binds: more is refused as the
         // person's refusal, the one reason that says nothing of the key,
-        // and nothing is kept of it.
-        if self.asking.iter().filter(|asked| asked.bundle == bundle).count() >= COMMANDS_MOST {
+        // and nothing is kept of it. So is what it proposes in a pause.
+        let waiting = self.asking.iter().filter(|asked| asked.bundle == bundle).count();
+        if waiting >= COMMANDS_MOST || self.pauses.holds(now_ns, bundle) {
             return self.refuse(id, command, Reason::Declined);
         }
         self.asking.push(Asked {
             card: None,
+            shown: false,
             place: Place::Patient,
             object: id.clone(),
             bundle: bundle.to_owned(),
@@ -488,13 +516,14 @@ impl Shortcuts {
         });
     }
 
-    /// Drops what the object `id` has of `command`: its shortcut, a
-    /// proposal that waits for the person, and the key that is down.
-    fn withdraw(&mut self, id: &ObjectId, command: &str) {
+    /// Drops what the object `id` has of `command` at `now_ns`: its
+    /// shortcut, a proposal that waits for the person, and the key that is
+    /// down.
+    fn withdraw(&mut self, now_ns: u64, id: &ObjectId, command: &str) {
         let same = |object: &ObjectId, other: &str| object == id && other == command;
         self.entries.retain(|entry| !same(&entry.object, &entry.command));
         self.held.retain(|held| !same(&held.object, &held.command));
-        self.drop_asked(|asked| same(&asked.object, &asked.command));
+        self.drop_asked(now_ns, |asked| same(&asked.object, &asked.command));
     }
 
     /// Gives the command `(bundle, command)` of the object `id` the key
@@ -611,30 +640,56 @@ impl Shortcuts {
         }
     }
 
-    /// Of the card `id`, `told` was told. Returns whether it is a card of
-    /// these.
-    pub fn told(&mut self, dress: &Dress, cards: &mut Cards, id: Id, told: Told) -> bool {
+    /// Of the card `id`, `told` was told at `now_ns`. Returns whether it is
+    /// a card of these.
+    pub fn told(
+        &mut self,
+        now_ns: u64,
+        dress: &Dress,
+        cards: &mut Cards,
+        id: Id,
+        told: Told,
+    ) -> bool {
         let Some(at) = self.asking.iter().position(|asked| asked.card == Some(id)) else {
             return false;
         };
         match told {
-            Told::Shown => {}
-            Told::Unanswered | Told::Waited | Told::Away => {
+            Told::Shown => self.asking[at].shown = true,
+            Told::Unanswered => {
+                let asked = self.asking.remove(at);
+                self.refuse(&asked.object, &asked.command, Reason::Declined);
+                self.pause(now_ns, &asked.bundle);
+            }
+            // The person did not leave it unanswered: they were not there,
+            // or it never showed.
+            Told::Waited | Told::Away => {
                 let asked = self.asking.remove(at);
                 self.refuse(&asked.object, &asked.command, Reason::Declined);
             }
             Told::Answered(answer) => {
                 if let Some(choice) = self.asking[at].step.choices().get(answer.button) {
-                    self.choose(dress, cards, at, *choice);
+                    self.choose(now_ns, dress, cards, at, *choice);
                 }
             }
         }
         true
     }
 
+    /// A card of `bundle` brought no yes at `now_ns`: the app has its next
+    /// one after a pause, and what it has waiting is refused with it.
+    fn pause(&mut self, now_ns: u64, bundle: &str) {
+        self.pauses.begin(now_ns, bundle);
+        let waited: Vec<Asked> =
+            self.asking.extract_if(.., |asked| asked.bundle == bundle).collect();
+        for asked in waited {
+            self.refuse(&asked.object, &asked.command, Reason::Declined);
+            self.gone.extend(asked.card);
+        }
+    }
+
     /// The person chose the button `choice` of the card of the proposal at
-    /// place `at`.
-    fn choose(&mut self, dress: &Dress, cards: &mut Cards, at: usize, choice: Choice) {
+    /// place `at`, at `now_ns`.
+    fn choose(&mut self, now_ns: u64, dress: &Dress, cards: &mut Cards, at: usize, choice: Choice) {
         match choice {
             Choice::ChangeKey => self.go(dress, cards, at, Step::Press, None),
             Choice::Back => self.go(dress, cards, at, Step::Ask, None),
@@ -642,16 +697,19 @@ impl Shortcuts {
                 let asked = self.asking.remove(at);
                 self.keep(&asked.bundle, &asked.command, "");
                 self.refuse(&asked.object, &asked.command, Reason::Declined);
+                self.pause(now_ns, &asked.bundle);
             }
             Choice::Allow => {
                 let asked = self.asking.remove(at);
+                self.pauses.forget(&asked.bundle);
                 let why = self.why_not(&asked.bundle, &asked.command, asked.key.chord);
                 if let Some(reason) = why {
                     // Another app was given the key while the card waited.
                     // The next card asks for another.
                     let note = Some(note(reason, &asked.key.written));
                     let (step, place) = (Step::Press, Place::Next);
-                    self.asking.push(Asked { card: None, place, step, note, ..asked });
+                    let (card, shown) = (None, false);
+                    self.asking.push(Asked { card, shown, place, step, note, ..asked });
                 } else {
                     self.keep(&asked.bundle, &asked.command, &asked.key.written);
                     let names = (&asked.bundle[..], &asked.command[..]);
@@ -779,11 +837,11 @@ impl ObjectData<Shell> for Offer {
         }
         let proposal = texts(&request.args[..])
             .unwrap_or(Err(Fault::BadText))
-            .and_then(|texts| shell.shortcuts.propose(&request.sender_id, texts));
+            .and_then(|texts| shell.shortcuts.propose(monotonic_ns(), &request.sender_id, texts));
         match proposal {
             Ok(()) => {}
             Err(Fault::BadText) => {
-                let said = c"a command, a label or a key is empty, too long or not UTF-8";
+                let said = c"a command or a label is empty, or a text is too long or not UTF-8";
                 handle.post_error(request.sender_id, object::BAD_TEXT, said.to_owned());
             }
             Err(Fault::TooMany) => {
@@ -801,6 +859,6 @@ impl ObjectData<Shell> for Offer {
         _client: ClientId,
         id: ObjectId,
     ) {
-        shell.shortcuts.unbound(&id);
+        shell.shortcuts.unbound(monotonic_ns(), &id);
     }
 }

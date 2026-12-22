@@ -3,19 +3,26 @@
 
 //! What actionsd has windowd do (`dukovo_consent_v1`, ADR 1048): who is
 //! offered it, what it hears, and how the person answers its cards with
-//! the pointer.
+//! the pointer and the keyboard, and nothing else does.
 
 use std::os::unix::net::UnixStream;
 
-use ::consent::{App, Asks, Card, Change, Client, Offer, Piece, Rule as Managers};
+use ::consent::{App, Asks, Card, Change, Client, Line, Offer, Piece, Rule as Managers};
 use display::screen_link::{AiRule, Says};
-use input::abi::{BTN_LEFT, KEY_ENTER};
+use input::abi::{
+    BTN_LEFT, KEY_A, KEY_ENTER, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
+    KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
+};
 use window_frame::consent::Spot;
 use window_protocols::client::{CardTold, Consent, ConsentCard, ConsentTold as Told};
 use window_protocols::consent::{Answer, CARDS_MOST, CLIENTS_MOST, How, Rule};
+use window_test::Heard;
 
+use super::desks::chord;
+use super::notices::{notice, notify};
+use super::screens::set;
 use super::who::app;
-use super::{PERSON, Program, World};
+use super::{PERSON, Program, World, middle};
 use crate::clients::{Kind, Serves, Who};
 
 /// Longer than a card is held, and no double click.
@@ -96,16 +103,72 @@ pub(super) fn change(app: &str) -> Asks {
 }
 
 impl World {
-    /// The person moves the pointer to `spot` of the card that shows and,
-    /// once the card is not held any more, presses there.
+    /// The person moves the pointer from beside the card that shows to
+    /// `spot` of it and, once the card is not held any more, presses
+    /// there.
     pub(super) fn answers(&mut self, spot: Spot) {
+        let at = self.spot(spot);
+        self.point(0, 0);
+        self.point(at.0, at.1);
+        self.presses();
+    }
+
+    /// The pixel in the middle of `spot` of the card that shows.
+    fn spot(&self, spot: Spot) -> (i32, i32) {
         let at = self.desktop.cards().middle_of(spot).to_i32_floor();
-        self.point(at.x, at.y);
+        (at.x, at.y)
+    }
+
+    /// The person clicks where the pointer is, once a card there is not
+    /// held any more.
+    fn presses(&mut self) {
         self.kernel.borrow_mut().pass(HOLD_NS);
+        self.settle();
         self.button(BTN_LEFT, true);
         self.button(BTN_LEFT, false);
         self.settle();
     }
+
+    /// The pixel the pointer is on.
+    fn pointer(&self) -> (i32, i32) {
+        let (x, y) = self.desktop.pointer_at();
+        (x as i32, y as i32)
+    }
+
+    /// What of the card that shows has the keyboard, by its words.
+    fn keyed(&self) -> Option<String> {
+        let pieces = self.desktop.cards().reads()?.pieces;
+        pieces.into_iter().find(|piece| piece.keyed).map(|piece| piece.words)
+    }
+
+    /// The person sends the keyboard to the card that shows.
+    fn super_a(&mut self) {
+        chord(self, &[KEY_LEFTMETA], KEY_A);
+    }
+}
+
+/// A window under nearly all of the screen of 1024 by 768.
+const WIDE: (u32, u32) = (900, 660);
+
+/// Has `program` lock the pointer at `from` of the screen, on its window of
+/// the size [`WIDE`], and runs `meanwhile`. Then the program ends its lock
+/// and would have the pointer at `to`. Returns where it is.
+fn hinted(
+    world: &mut World,
+    program: &Program,
+    (from, to): ((i32, i32), (i32, i32)),
+    meanwhile: impl FnOnce(&mut World),
+) -> (i32, i32) {
+    world.point(from.0, from.1);
+    world.ask(program, |client| client.lock(false)).unwrap();
+    world.heard(program, |heard| *heard == Heard::Locked(true));
+    meanwhile(world);
+    let (left, top) = middle(WIDE);
+    let hint = (f64::from(to.0) - f64::from(left), f64::from(to.1) - f64::from(top));
+    world.ask(program, move |client| client.let_go(Some(hint))).unwrap();
+    world.told(program);
+    world.settle();
+    world.pointer()
 }
 
 fn answered(answer: Answer, choice: u32) -> CardTold {
@@ -348,4 +411,264 @@ fn an_enter_is_told_of_once() {
         actionsd.consent.typed(serial, TERMINAL, SHELL).unwrap();
         assert_eq!(actionsd.told(&mut world), [Told::WasTyped { serial, typed }]);
     }
+}
+
+#[test]
+fn no_lock_of_a_program_s_puts_the_pointer_on_a_card() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let program = world.program();
+    world.show(&program, WIDE, 7);
+    // Where the yes of such a card is.
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    let (allow, below) = (world.spot(Spot::Button(0)), (512, 700));
+    world.answers(Spot::Button(1));
+    drop(card);
+    assert_eq!(hinted(&mut world, &program, (below, allow), |_| ()), allow);
+    // The card comes up with the pointer on it: a click there is not one
+    // of a person who went to it.
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    world.presses();
+    assert!(world.desktop.cards().area().is_some());
+    world.answers(Spot::Button(1));
+    actionsd.catches_up(&mut world);
+    assert_eq!(card.told(), [CardTold::Shown, answered(Answer::Refused, 0)]);
+    // It comes up while the pointer is locked beside it.
+    let mut card = None;
+    let at = hinted(&mut world, &program, (below, allow), |world| {
+        card = Some(actionsd.asks(world, 1, false, change("Notes")));
+    });
+    assert_eq!((at, world.spot(Spot::Button(0))), (below, allow));
+    world.presses();
+    actionsd.catches_up(&mut world);
+    assert_eq!(card.unwrap().told(), [CardTold::Shown]);
+}
+
+#[test]
+fn no_lock_of_a_program_s_puts_the_pointer_on_a_banner_a_mark_or_under_a_panel() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let program = world.program();
+    world.show(&program, WIDE, 7);
+    let from = (300, 400);
+    let banner = (850, middle(WIDE).1 as i32 + 3);
+    assert_eq!(hinted(&mut world, &program, (from, banner), |_| ()), banner);
+    let at = hinted(&mut world, &program, (from, banner), |world| {
+        notify(world, notice("The backup is done"));
+    });
+    assert_eq!(at, from);
+    // The mark of the AI clients, and the panel of the list of windows.
+    set(&mut world, r#"{"notifications": {"position": "bottom-right"}}"#);
+    let mut mark = from;
+    hinted(&mut world, &program, (from, from), |world| {
+        actionsd.consent.client(1, "Assistant", "reading Notes").unwrap();
+        actionsd.catches_up(world);
+        let area = world.desktop.status().unwrap().area();
+        mark = (area.loc.x + area.size.w / 2, area.loc.y + 1);
+    });
+    assert_eq!(hinted(&mut world, &program, (from, mark), |_| ()), from);
+    drop(actionsd);
+    world.settle();
+    assert!(world.desktop.status().is_none());
+    assert_eq!(hinted(&mut world, &program, (from, mark), |_| ()), mark);
+    let at = hinted(&mut world, &program, (from, (512, 384)), |world| {
+        world.key(KEY_LEFTALT, true);
+        world.tap(KEY_TAB);
+        world.settle();
+    });
+    assert_eq!(at, from);
+}
+
+#[test]
+fn a_program_s_confines_bring_no_pointer_onto_a_card() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let program = world.program();
+    world.show(&program, WIDE, 7);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    let allow = world.spot(Spot::Button(0));
+    world.point(allow.0, 600);
+    // A shaft from there up to the yes, which stops the pointer on it.
+    let (left, top) = middle(WIDE);
+    let shaft = (allow.0 - left as i32 - 1, allow.1 - top as i32, 3, 700 - allow.1);
+    world.ask(&program, move |client| client.confine(false, Some(shaft))).unwrap();
+    world.heard(&program, |heard| *heard == Heard::Confined(true));
+    let now = world.now();
+    world.desktop.moved(now, 0, -3000);
+    assert_eq!(world.pointer(), allow);
+    world.presses();
+    actionsd.catches_up(&mut world);
+    assert_eq!(card.told(), [CardTold::Shown]);
+    world.answers(Spot::Button(0));
+    actionsd.catches_up(&mut world);
+    assert_eq!(card.told(), [answered(Answer::Allowed, 0)]);
+}
+
+#[test]
+fn a_change_of_the_screens_brings_no_pointer_onto_a_card() {
+    let screen = |scale| format!(r#"{{"screens": {{"virtio0/0": {{"scale": {scale}}}}}}}"#);
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    let before = world.desktop.cards().area();
+    set(&mut world, &screen("1.5"));
+    assert_ne!(world.desktop.cards().area(), before);
+    let allow = world.spot(Spot::Button(0));
+    set(&mut world, &screen("1"));
+    // The pointer is where the yes comes to be.
+    world.point(0, 0);
+    world.point(allow.0, allow.1);
+    set(&mut world, &screen("1.5"));
+    assert_eq!((world.pointer(), world.spot(Spot::Button(0))), (allow, allow));
+    world.presses();
+    actionsd.catches_up(&mut world);
+    assert_eq!(card.told(), [CardTold::Shown]);
+}
+
+#[test]
+fn the_keyboard_is_a_window_s_again_once_the_person_works_in_one() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let program = world.program();
+    world.show(&program, WIDE, 7);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    let enter =
+        |heard: &Heard| matches!(heard, Heard::Key { code, .. } if *code == u32::from(KEY_ENTER));
+    // A press in the window that has the focus already.
+    world.super_a();
+    assert_eq!(world.keyed().as_deref(), Some("Cancel"));
+    world.click(512, 700);
+    assert_eq!(world.keyed(), None);
+    world.kernel.borrow_mut().pass(HOLD_NS);
+    world.tap(KEY_ENTER);
+    world.heard(&program, enter);
+    // Another window comes up, and has the focus; then it goes.
+    world.super_a();
+    let second = world.program();
+    world.show(&second, (320, 200), 8);
+    world.settle();
+    assert_eq!(world.keyed(), None);
+    world.kernel.borrow_mut().pass(HOLD_NS);
+    world.tap(KEY_ENTER);
+    world.heard(&second, enter);
+    world.super_a();
+    assert!(world.keyed().is_some());
+    drop(second);
+    world.heard(&program, |heard| *heard == Heard::Keyboard(true));
+    world.settle();
+    assert_eq!(world.keyed(), None);
+    actionsd.catches_up(&mut world);
+    assert_eq!(card.told(), [CardTold::Shown]);
+}
+
+#[test]
+fn a_key_with_a_modifier_held_never_steps_or_presses_on_a_card() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let (back, program) = (world.program(), world.program());
+    world.show(&back, (320, 200), 6);
+    world.show(&program, (320, 200), 7);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    world.super_a();
+    let default = world.keyed();
+    assert_eq!(default.as_deref(), Some("Cancel"));
+    world.kernel.borrow_mut().pass(HOLD_NS);
+    world.settle();
+    world.told(&program);
+    for held in [KEY_LEFTCTRL, KEY_LEFTALT, KEY_LEFTMETA] {
+        for key in [KEY_ENTER, KEY_ESC, KEY_RIGHT, KEY_SPACE, KEY_TAB] {
+            // What the desktop does with these is looked at below.
+            let own = [(KEY_LEFTALT, KEY_SPACE), (KEY_LEFTALT, KEY_TAB), (KEY_LEFTMETA, KEY_RIGHT)];
+            if own.contains(&(held, key)) {
+                continue;
+            }
+            chord(&mut world, &[held], key);
+            assert_eq!(world.keyed(), default, "{key} with {held}");
+        }
+    }
+    let codes = |heard: Vec<Heard>| -> Vec<u32> {
+        let codes = heard.into_iter().filter_map(|heard| match heard {
+            Heard::Key { code, .. } => Some(code),
+            _ => None,
+        });
+        let modifiers = [KEY_LEFTCTRL, KEY_LEFTALT, KEY_LEFTMETA].map(u32::from);
+        codes.filter(|code| !modifiers.contains(code)).collect()
+    };
+    assert_eq!(codes(world.told(&program)), Vec::<u32>::new());
+    // Shift is the one that is the card's: Shift+Tab steps back.
+    world.tap(KEY_TAB);
+    assert_ne!(world.keyed(), default);
+    chord(&mut world, &[KEY_LEFTSHIFT], KEY_TAB);
+    assert_eq!(world.keyed(), default);
+    // The desktop's own do what they always do.
+    chord(&mut world, &[KEY_LEFTMETA], KEY_UP);
+    assert_eq!(world.keyed(), default);
+    let sized = world.told(&program);
+    assert!(sized.iter().any(|heard| matches!(heard, Heard::Size { .. })), "{sized:?}");
+    chord(&mut world, &[KEY_LEFTALT], KEY_TAB);
+    assert_eq!(world.keyed(), None);
+    world.heard(&back, |heard| *heard == Heard::Keyboard(true));
+    actionsd.catches_up(&mut world);
+    assert_eq!(card.told(), [CardTold::Shown]);
+}
+
+#[test]
+fn a_press_on_a_card_whose_release_is_lost_keeps_no_other_from_a_window() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let program = world.program();
+    world.show(&program, WIDE, 7);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    let allow = world.spot(Spot::Button(0));
+    world.point(0, 0);
+    world.point(allow.0, allow.1);
+    world.kernel.borrow_mut().pass(HOLD_NS);
+    world.settle();
+    world.button(BTN_LEFT, true);
+    let now = world.now();
+    world.desktop.let_go(now);
+    world.button(BTN_LEFT, false);
+    world.told(&program);
+    world.click(512, 700);
+    let heard = world.told(&program);
+    assert!(heard.iter().any(|heard| matches!(heard, Heard::Button { .. })), "{heard:?}");
+    actionsd.catches_up(&mut world);
+    assert_eq!(card.told(), [CardTold::Shown]);
+}
+
+#[test]
+fn a_part_of_a_card_counts_as_shown_once_a_frame_with_it_was_drawn() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let line = |at| Line { label: format!("Line {at}"), value: "a value".to_owned() };
+    let Asks::Change(notes) = change("Notes") else { unreachable!() };
+    let asks = Asks::Change(Change { lines: (0..60).map(line).collect(), ..notes });
+    let card = actionsd.asks(&mut world, 1, false, asks);
+    let allow = world.spot(Spot::Button(0));
+    let turns = |world: &mut World, notches: i32| {
+        let now = world.now();
+        world.desktop.wheel(now, 120 * notches, 0);
+        // The desktop may look for what is due at any time.
+        world.desktop.draw(now).unwrap();
+    };
+    let off = |world: &World| {
+        let mut pieces = world.desktop.cards().reads().unwrap().pieces.into_iter();
+        pieces.find(|piece| piece.words == "Allow").unwrap().off
+    };
+    world.point(0, 0);
+    world.point(allow.0, allow.1 - 100);
+    // The pages go by while the screen has yet to show the first.
+    (0..40).for_each(|_| turns(&mut world, -100));
+    world.settle();
+    assert!(off(&world).is_some());
+    (0..40).for_each(|_| turns(&mut world, 100));
+    world.settle();
+    for _ in 0..40 {
+        turns(&mut world, -100);
+        world.settle();
+    }
+    assert_eq!(off(&world), None);
+    world.answers(Spot::Button(0));
+    actionsd.catches_up(&mut world);
+    assert_eq!(card.told(), [CardTold::Shown, answered(Answer::Allowed, 0)]);
 }
