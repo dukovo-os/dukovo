@@ -249,16 +249,19 @@ impl Monitor {
         (&self.start).write_all(&[0]).expect("the start byte is written");
     }
 
-    /// One message from `socket`, as text.
-    fn message(socket: &Socket) -> String {
+    /// One message from `socket`, `what` in words, as text.
+    fn message(&self, socket: &Socket, what: &str) -> String {
         let mut buffer = [0u8; 9000];
-        assert!(poll::wait_readable(socket, PATIENCE).expect("a wait"), "no message came");
+        if !poll::wait_readable(socket, PATIENCE).expect("a wait") {
+            let said = fs::read_to_string(self.folder.join("monitor.err")).unwrap_or_default();
+            panic!("{what} did not come; the monitor said: {said:?}");
+        }
         let read = (&*socket).read(&mut buffer).expect("a message");
         String::from_utf8_lossy(&buffer[..read]).into_owned()
     }
 
     fn sync_line(&self) -> String {
-        Monitor::message(&self.sync)
+        self.message(&self.sync, "a line on the sync socket")
     }
 
     /// Waits for the monitor to end and gives its exit status.
@@ -407,7 +410,7 @@ fn an_exec_session_is_attached_before_it_starts_and_reports_its_exit_code() {
     ]);
     let mut monitor = fx.start(&args, "echo exec-out; exit 5");
     monitor.signal_start();
-    assert_eq!(Monitor::message(&monitor.attach), "{\"data\": 0}\n");
+    assert_eq!(monitor.message(&monitor.attach, "the word that it is attached"), "{\"data\": 0}\n");
     let client = connect(&fx.path("bundle/attach"));
     // Podman attaches first and then lets the runtime run the exec, so
     // that no output is lost.

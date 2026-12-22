@@ -506,7 +506,7 @@ fn pick_emoji_in_the_apps_own_chain_opens() {
     app.send_as(Chat::React, Origin::App);
     app.expect(Role::Dialog, "Emoji & Symbols");
     app.answer_emoji_picker("👍");
-    assert_eq!(reacted(), [(Some("👍".to_owned()), Origin::Person)]);
+    assert_eq!(reacted(), [(Some("👍".to_owned()), Origin::App)]);
 }
 
 #[test]
@@ -577,4 +577,120 @@ fn a_picker_that_reads_right_to_left_ends_at_the_carets_far_edge() {
     app.set_direction(Direction::RightToLeft);
     let (place, caret) = picker_and_caret(&mut app);
     assert_eq!(f64::from(place.x) + f64::from(place.width), caret.right());
+}
+
+mod between_runs {
+    //! What the picker remembers is there in the app's next run.
+
+    use std::fs;
+
+    use super::{StandIn, committed};
+    use crate::access::Role;
+    use crate::element::{Element, IntoElement, Kind};
+    use crate::testing::{Ending, TestApp};
+    use crate::{App, Attributes, Commands, Component, Cx, Text, Window, button, col};
+
+    use std::rc::Rc;
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct OpenPrivate;
+
+    impl Commands for OpenPrivate {
+        fn id(&self) -> &'static str {
+            "note.private"
+        }
+
+        fn attributes(&self) -> Attributes {
+            Attributes::new()
+        }
+
+        fn message(&self) -> Option<Text> {
+            Some(Text::verbatim("Private"))
+        }
+    }
+
+    #[derive(Default)]
+    struct Notes;
+
+    impl Component for Notes {
+        type Command = OpenPrivate;
+
+        fn view(&self) -> Element<OpenPrivate> {
+            let note = Element::new(Kind::Widget(Rc::new(StandIn)), Vec::new(), false);
+            col![note, button(OpenPrivate)].into_element()
+        }
+
+        fn run(&mut self, _: OpenPrivate, cx: &mut Cx<Notes>) {
+            cx.open_window(Window::new(Notes).private());
+        }
+    }
+
+    fn notes() -> App {
+        App::new("org.example.notes").window(Notes::default)
+    }
+
+    /// Opens the picker, and picks what `keys` lead to.
+    fn pick(app: &mut TestApp, keys: &str) -> Vec<String> {
+        app.press("Ctrl+.");
+        app.expect(Role::Dialog, "Emoji & Symbols");
+        app.press(keys);
+        committed()
+    }
+
+    #[test]
+    fn a_pick_is_first_among_the_recents_and_the_tone_comes_back_after_a_restart() {
+        committed();
+        let mut app = TestApp::new(notes());
+        app.press("Tab Shift+Tab");
+        assert_eq!(pick(&mut app, "Right Enter"), ["😃"]);
+        app.press("Ctrl+.");
+        for letter in ["w", "a", "v", "i", "n", "g"] {
+            app.press(letter);
+        }
+        // Two tones along from the plain one.
+        app.press("Tab Tab Escape");
+
+        let mut app = app.restarted(Ending::Quit, notes());
+        assert_eq!(pick(&mut app, "Enter"), ["😃"]);
+        app.press("Ctrl+.");
+        app.expect(Role::Heading, "Recent");
+        for letter in ["w", "a", "v", "i", "n", "g"] {
+            app.press(letter);
+        }
+        app.press("Enter");
+        assert_eq!(committed(), ["👋🏼"]);
+    }
+
+    #[test]
+    fn a_private_windows_picks_and_tone_are_not_kept() {
+        committed();
+        let mut app = TestApp::new(notes());
+        app.click(Role::Button, "Private");
+        app.window(1);
+        assert_eq!(pick(&mut app, "Tab Right Enter"), ["😃"]);
+        app.window(0);
+        app.press("Ctrl+.");
+        app.expect_none(Role::Heading, "Recent");
+        app.press("Escape");
+        let folder = app.data_folder().join(".dukui");
+        let app = app.restarted(Ending::Quit, notes());
+        assert!(!folder.join("emoji.toml").exists());
+        drop(app);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_an_empty_one_and_a_long_one_is_cut() {
+        committed();
+        for (file, first) in [
+            ("this is no TOML [", "😀".to_owned()),
+            ("recent = 7\ntone = \"mauve\"", "😀".to_owned()),
+            (&format!("recent = [\"{}\", \"\", \"🙂\"]", "x".repeat(1_000)), "🙂".to_owned()),
+        ] {
+            let mut app = TestApp::new(notes());
+            let folder = app.data_folder().join(".dukui");
+            fs::create_dir_all(&folder).expect("the test's own folder");
+            fs::write(folder.join("emoji.toml"), file).expect("the test writes its own file");
+            assert_eq!(pick(&mut app, "Enter"), [first]);
+        }
+    }
 }

@@ -38,11 +38,18 @@
 mod app;
 #[cfg(test)]
 mod app_host_tests;
+mod chains;
+#[cfg(test)]
+mod chains_tests;
 mod check;
+mod chooser;
+#[cfg(test)]
+mod chooser_tests;
 mod clipboard;
 mod drag;
 mod effects;
 mod emoji;
+mod files;
 mod found;
 mod global_shortcuts;
 #[cfg(test)]
@@ -52,10 +59,14 @@ mod glue_tests;
 #[cfg(test)]
 mod confirm_tests;
 #[cfg(test)]
+mod dialog_part_tests;
+#[cfg(test)]
 mod dialog_tests;
 #[doc(hidden)]
 pub mod frames;
 mod input;
+#[cfg(test)]
+mod kept_tests;
 mod keyboard;
 #[cfg(test)]
 mod keys_tests;
@@ -67,11 +78,36 @@ mod modal_tests;
 #[cfg(test)]
 mod motion_tests;
 mod notes;
+#[cfg(test)]
+mod notification_tests;
+mod notifications;
+mod opening;
+#[cfg(test)]
+mod opening_tests;
 mod owner;
+mod permission;
+#[cfg(test)]
+mod permission_tests;
 mod pictures;
 mod popups;
+#[cfg(test)]
+mod reconnect_tests;
+mod restarted;
+#[cfg(test)]
+mod restore_tests;
+mod session;
+#[cfg(test)]
+mod session_tests;
+#[cfg(test)]
+mod settings_tests;
+mod sign_in;
+#[cfg(test)]
+mod sign_in_tests;
 #[doc(hidden)]
 pub mod standin;
+mod stored;
+#[cfg(test)]
+mod stored_tests;
 #[cfg(test)]
 mod surface_input_tests;
 #[cfg(test)]
@@ -96,23 +132,31 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub use app::{TestApp, TestWindow};
+pub use chains::{ChainMark, ChainRecord, OpenedLink};
 pub use dukui_text::Direction;
 pub use effects::{Effects, SpawnedTask};
+pub use files::{TestFile, TestFolder, file_ref};
 pub use found::{Found, Moving, MovingKind};
 pub use input::Modifiers;
 pub use keyboard::Layout;
 pub use layout::layout_of;
 pub use notes::ShownNote;
+pub use notifications::PostedNotification;
 pub use pictures::Variants;
+pub use restarted::Ending;
+pub use session::SignOut;
+pub use sign_in::PendingAuthentication;
 pub use times::{FrameTimes, budget};
 pub use voice::{Announcement, ScanStop};
 
 pub use crate::access::Role;
+pub use crate::chain::DialogKind;
 #[doc(hidden)]
 pub use layout::{LaidNode, lay_out_in_window};
 use owner::{Owner, Recording};
 
-use crate::chain::Chain;
+use crate::chain::{Chain, WorkOf};
+use crate::command::uses;
 use crate::cx::{CxCore, TaskSeam};
 use crate::rng::Rng;
 use crate::task::Inbox;
@@ -202,6 +246,13 @@ fn run_with<K, T: Owner<K>>(
     };
     let core = CxCore::new(Recording::address::<K, T>(), chain, now, Rng::seeded(SEED), seam)
         .running(&command);
-    let priority = core.priority;
-    Effects::of(owner.run_in(command, Recording(core)).0, priority)
+    let (priority, work) = (core.priority, WorkOf::command(command.id(), &attributes));
+    let core = owner.run_in(command, Recording(core)).0;
+    core.chain.note_command(work.id);
+    for _ in &core.links {
+        core.chain.note_use(work, uses::LINK_OPEN);
+    }
+    let faults = std::mem::take(&mut core.chain.seen().faults);
+    assert!(faults.is_empty(), "{}", faults.join("; "));
+    Effects::of(core, priority)
 }

@@ -32,10 +32,10 @@ use std::time::{Duration, Instant};
 use super::sample::{Disk, Filesystem, Network as Card, Service, Snapshot, Volume};
 use super::settings::Network;
 use crate::alerts::protocol::{Active, End, Refusal, Request, Severity};
-use crate::deadline::Deadline;
 use crate::hardware::topology::Node;
 use crate::util;
 use crate::wake::{Poke, Wake};
+use sysapi::deadline::Deadline;
 use sysapi::poll::{self, PollFd};
 
 /// The longest a request's head may be, and how long it has to arrive.

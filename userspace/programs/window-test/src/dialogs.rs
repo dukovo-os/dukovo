@@ -285,7 +285,10 @@ impl Client {
 
     /// Waits up to ten seconds for `what` to take something of what the
     /// window server told, and returns that.
-    fn awaited<T>(&mut self, mut what: impl FnMut(&mut Told) -> Option<T>) -> Outcome<T> {
+    pub(crate) fn awaited<T>(
+        &mut self,
+        mut what: impl FnMut(&mut Told) -> Option<T>,
+    ) -> Outcome<T> {
         let until = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(found) = what(&mut self.told) {

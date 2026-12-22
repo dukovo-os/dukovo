@@ -299,6 +299,9 @@ impl Clipboard {
             device.drop();
             device.leave();
         }
+        if let Some(program) = over.offers.first().and_then(|(device, _)| device.client()) {
+            self.inputs.brought(&program.id(), monotonic_ns());
+        }
         if source.version() >= 3 {
             source.dnd_drop_performed();
         }

@@ -36,6 +36,7 @@
 mod access;
 pub mod clipboard;
 pub mod event_loop;
+pub mod files;
 pub mod global_shortcuts;
 pub mod headless;
 pub mod keys;
@@ -194,6 +195,11 @@ pub struct WindowOptions {
     /// The app's ID, as its bundle names it (`org.example.notes`): what
     /// the desktop groups the app's windows and finds its icon by.
     pub app_id: String,
+    /// The name the app gives the same window whenever it opens it, for a
+    /// toplevel or a dialog: with it the window server shows the window
+    /// where it was the last time. It is not empty and has at most
+    /// [`NAME_MOST`] bytes, and no other open window of the app has it.
+    pub name: Option<String>,
     /// The size it asks to have at first; the window server may give
     /// another.
     pub size: Size,
@@ -205,6 +211,29 @@ pub struct WindowOptions {
     pub above: bool,
     /// What the window server shows of it.
     pub hints: Hints,
+    /// On whose behalf it comes forward as it first shows, for a toplevel
+    /// or a dialog. With none it shows as the window server shows a
+    /// window of a program it knows nothing more of: windowd gives it the
+    /// keyboard.
+    pub claim: Option<Claim>,
+}
+
+/// On whose behalf an app brings a window of its own forward. The window
+/// server gives the keyboard to a window the person asked for, and shows
+/// any other behind the window they work in, so that what they type next
+/// never goes where they did not send it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// The person's, who just asked for it with a key or a button in one
+    /// of the app's windows, or with the app's global shortcut, the close
+    /// button or their screen reader. The window server knows, and takes
+    /// it for a second.
+    Person,
+    /// Nobody's: a timer's, a script's, or work's that ended.
+    Nobody,
+    /// The person's, who asked for it in another program: this token is
+    /// what that program was given for it and gave to the app.
+    Token(String),
 }
 
 /// What kind of window a window is.
@@ -489,6 +518,11 @@ impl Look {
 /// What the platform tells the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The app is connected to a window server again, as it asked
+    /// ([`Platform::reconnect`]). None of its windows is open there: it
+    /// opens each again, takes the presenter and the clipboard's handles
+    /// anew, and proposes its global shortcuts again.
+    Connected,
     /// The person's look, when the app starts and whenever it changes:
     /// the whole of it each time.
     Look(Look),
@@ -627,6 +661,27 @@ pub enum Event {
         /// Whether it was dropped on a window of the app's.
         dropped: bool,
     },
+    /// The person's session is signing out (`dukovo_session_v1`): the app
+    /// saves and closes what it can, says [`Platform::unsaved`] for each
+    /// window that holds the sign-out, then [`Platform::signed_out`].
+    SigningOut {
+        /// Names this sign-out, which a second one that comes while it
+        /// runs does not share.
+        serial: u32,
+        /// Whether nothing can hold it: the app saves at once and asks the
+        /// person nothing.
+        forced: bool,
+    },
+    /// The person canceled the sign-out of `serial`.
+    SignOutCanceled {
+        /// The sign-out's.
+        serial: u32,
+    },
+    /// A newer version of the app is installed.
+    Updated {
+        /// The new version.
+        version: String,
+    },
 }
 
 /// What a drop of the app's drag does.
@@ -718,12 +773,21 @@ pub enum Interest {
     ReadWrite,
 }
 
+/// The bytes a window's lasting name has at most.
+pub const NAME_MOST: usize = 255;
+
 /// Where an app's windows live: the window server, or no screen at all.
 ///
 /// The UI thread calls it in a cycle, through [`EventLoop::wait_with`]:
 /// [`Platform::prepare`], a wait on [`Platform::fd`] with what else the
 /// thread waits for, [`Platform::ready`], then [`Platform::events`]; in
 /// between, it opens windows and hands over frames.
+///
+/// Only the wait finds the window server gone, and says so once
+/// ([`PlatformError::Gone`]). Every window went with it. From then until
+/// [`Event::Connected`] answers a [`Platform::reconnect`], what the app
+/// asks goes nowhere: a window opened then has a number and nothing else,
+/// as those opened before do, and the app opens them all again.
 pub trait Platform {
     /// Gets ready for the UI thread to wait: handles what was read
     /// already, sends what waits to be sent, and says what to wait for.
@@ -756,12 +820,37 @@ pub trait Platform {
     /// The events that came since this was last asked, in their order.
     fn events(&mut self) -> Vec<Event>;
 
+    /// Begins to connect to the window server again, after a wait found
+    /// it gone. [`Event::Connected`] says when windows can open; a wait
+    /// that says it is gone before that says that this came to nothing. A
+    /// connection there is ends.
+    ///
+    /// # Errors
+    ///
+    /// When there is no window server to connect to.
+    fn reconnect(&mut self) -> Result<(), PlatformError> {
+        Err(PlatformError::Gone)
+    }
+
+    /// Says that `window` has unsaved work, which holds the sign-out of
+    /// `serial` back ([`Event::SigningOut`]). The window server ignores it
+    /// for a forced sign-out and for a window that is not a toplevel.
+    fn unsaved(&mut self, serial: u32, window: WindowId) {
+        let _ = (serial, window);
+    }
+
+    /// Says that the app has said all it will for the sign-out of
+    /// `serial`, and sends it at once: the app may end right after.
+    fn signed_out(&mut self, serial: u32) {
+        let _ = serial;
+    }
+
     /// Opens a window as `options` ask. It shows once it has drawn its
     /// first frame, after its first [`Event::Configure`].
     ///
     /// # Errors
     ///
-    /// When the window server is gone, or lacks what a window needs.
+    /// When the window server lacks what a window needs.
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError>;
 
     /// Closes the window. Closing one that is not open does nothing.
@@ -774,6 +863,26 @@ pub trait Platform {
     /// When the window is not open.
     fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError>;
 
+    /// Gives the window another lasting name, under which the window
+    /// server keeps its place from then on ([`WindowOptions::name`]).
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open toplevel or dialog, or the name is
+    /// empty or longer than [`NAME_MOST`] bytes.
+    fn set_name(&mut self, window: WindowId, name: &str) -> Result<(), PlatformError> {
+        let _ = (window, name);
+        Ok(())
+    }
+
+    /// Hands the web address `url` to the system to open in the person's
+    /// browser, and says whether it took it: a system with no program that
+    /// opens links takes none.
+    fn open_link(&mut self, url: &str) -> bool {
+        let _ = url;
+        false
+    }
+
     /// Asks the window server for a window of `size` points. The server
     /// answers with a configure, which may give another size: the window
     /// keeps the size it is configured with, and draws for that.
@@ -783,8 +892,7 @@ pub trait Platform {
     ///
     /// # Errors
     ///
-    /// When the window is not open, the window server is gone, or the
-    /// platform cannot ask for a size.
+    /// When the window is not open, or the platform cannot ask for a size.
     fn resize(&mut self, _window: WindowId, _size: Size) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("a request for a window's size"))
     }
@@ -795,8 +903,8 @@ pub trait Platform {
     ///
     /// # Errors
     ///
-    /// When the window is not an open popup, the window server is gone,
-    /// or it cannot move a popup.
+    /// When the window is not an open popup, or the window server cannot
+    /// move a popup.
     fn reposition(
         &mut self,
         _window: WindowId,
@@ -838,8 +946,7 @@ pub trait Platform {
     ///
     /// # Errors
     ///
-    /// When the window is not open, no file can be made for the update,
-    /// or the window server is gone.
+    /// When the window is not open, or no file can be made for the update.
     fn access(
         &mut self,
         window: WindowId,
@@ -886,7 +993,7 @@ pub trait Platform {
     ///
     /// # Errors
     ///
-    /// When the window is not open, or the window server is gone.
+    /// When the window is not open.
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
         let _ = (window, spots);
         Ok(())
@@ -899,7 +1006,7 @@ pub trait Platform {
     ///
     /// # Errors
     ///
-    /// When the window server is gone.
+    /// When the window server cannot be asked.
     fn propose_shortcut(
         &mut self,
         command: &str,
@@ -916,8 +1023,8 @@ pub trait Platform {
     ///
     /// # Errors
     ///
-    /// When the window is not an open toplevel or dialog, the window
-    /// server is gone, or the platform cannot ask.
+    /// When the window is not an open toplevel or dialog, or the platform
+    /// cannot ask.
     fn set_limits(&mut self, _window: WindowId, _limits: Limits) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("a window's limits"))
     }
@@ -953,14 +1060,13 @@ pub trait Platform {
         Err(PlatformError::Lacks("a full-screen window"))
     }
 
-    /// Brings `window` forward and gives it the keyboard, as the app's
-    /// own request: a window server lets an app do so for a window of its
-    /// own while the person works in the app.
+    /// Brings `window` forward on behalf of whom `claim` says, which
+    /// decides whether it is given the keyboard.
     ///
     /// # Errors
     ///
     /// As [`Platform::set_limits`].
-    fn activate(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+    fn activate(&mut self, _window: WindowId, _claim: Claim) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("bringing a window forward"))
     }
 
@@ -970,7 +1076,7 @@ pub trait Platform {
     ///
     /// # Errors
     ///
-    /// When it was taken already.
+    /// When it was taken already, or the window server is gone.
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError>;
 
     /// Starts a drag from `window` with the press of a pointer's button
@@ -983,8 +1089,8 @@ pub trait Platform {
     ///
     /// # Errors
     ///
-    /// When the window is not open, a drag of the app's runs already, the
-    /// window server has no drags, or it is gone.
+    /// When the window is not open, a drag of the app's runs already, or
+    /// the window server has no drags.
     fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
         let _ = window;
         Err(PlatformError::Lacks("drags"))

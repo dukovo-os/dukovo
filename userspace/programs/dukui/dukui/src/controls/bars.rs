@@ -7,8 +7,9 @@
 //!
 //! `info` draws the message on the ground of its kind, `status` places
 //! the items of the bar, `command` fits the entries of a command bar into
-//! its room and `customize` lets the person arrange them. When a bar reads wrong, compare its node in the
-//! accessibility tree with the tests of this module.
+//! its room and `customize` lets the person arrange them. When a bar reads
+//! wrong, compare its node in the accessibility tree with the tests of this
+//! module.
 
 mod command;
 mod customize;
@@ -25,5 +26,7 @@ mod golden;
 mod tests;
 
 pub use command::{CommandBar, IntoBarEntries, KeepVisible, Kept, command_bar_of};
+pub(crate) use customize::Bars;
+pub(crate) use info::own_info_bar;
 pub use info::{InfoBar, InfoKind, info_bar};
 pub use status::status_bar_of;

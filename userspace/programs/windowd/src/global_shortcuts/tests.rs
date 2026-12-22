@@ -543,8 +543,9 @@ fn an_accepted_shortcut_is_pressed_and_released_for_its_app_alone() {
     rig.flush();
     mail.heard();
     let fired = rig.shortcuts.fired(&ctrl_alt(), KEY_N);
-    let expected = Fired { bundle: "org.example.notes".to_owned(), command: "quick".to_owned() };
-    assert_eq!(fired, Some(expected));
+    let fired = fired.unwrap();
+    assert_eq!((&*fired.bundle, &*fired.command), ("org.example.notes", "quick"));
+    assert!(fired.program.is_some());
     // A press that comes again while it is down is no second press.
     assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_some());
     rig.shortcuts.released(KEY_N);

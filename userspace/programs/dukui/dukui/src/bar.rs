@@ -186,8 +186,9 @@ impl AnyWidget for BarWidget {
 pub(crate) struct DockKind;
 
 /// The element of the dock holding `bar` and `question`.
-pub(crate) fn dock<C>(bar: Element<C>, question: Element<C>) -> Element<C> {
-    Element::new(Kind::Widget(Rc::new(DockKind)), vec![bar, question], false).align_self(Align::End)
+pub(crate) fn dock<C>(bar: Element<C>, question: Element<C>, chooser: Element<C>) -> Element<C> {
+    let children = vec![bar, question, chooser];
+    Element::new(Kind::Widget(Rc::new(DockKind)), children, false).align_self(Align::End)
 }
 
 impl ElementKind for DockKind {
@@ -211,6 +212,8 @@ impl AnyWidget for DockWidget {
         let none = Size::new(0.0, 0.0);
         let question = cx.measure(1, Constraints::tight(none));
         cx.place(1, Point::new(0.0, 0.0), question);
+        let chooser = cx.measure(2, Constraints::tight(none));
+        cx.place(2, Point::new(0.0, 0.0), chooser);
         room.fit(bar)
     }
 

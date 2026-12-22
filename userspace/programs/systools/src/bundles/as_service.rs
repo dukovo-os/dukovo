@@ -43,8 +43,8 @@ use super::registry::{self, Place};
 use super::run::{self, ARCH};
 use super::services::{self, Record};
 use super::{answer, ask};
-use crate::deadline::Deadline;
 use crate::util;
+use sysapi::deadline::Deadline;
 
 /// How long to wait for Spark's answer: the program's time, and room for
 /// Spark to start it.

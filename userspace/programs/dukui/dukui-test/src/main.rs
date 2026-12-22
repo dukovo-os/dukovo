@@ -85,14 +85,20 @@
 //! by the pointer, an item that runs, and a dialog attached to the window
 //! that is answered. It is described in `widgets.rs`, and takes no socket.
 //!
+//! `dukui-test notes` runs one whole DukUI app whose windows come back,
+//! for the `dukui-reconnect` test: a window with a button that counts,
+//! which goes on while the window server ends and another is started.
+//! `dukui-test notes LINK` opens a link with the app that runs. It is
+//! described in `notes.rs`, and takes no socket.
+//!
 //! The program ends with status 1 when the window server does not take
 //! a request for a size, or gives no configure for one within 5 seconds.
 //! The same socket as the other modes' takes `timeline` and `quit`.
 //!
-//! The window server going away ends the program with status 1. A
-//! window that is not visible has no frame drawn, and the timeline is
-//! read on a timer of its own only while a `shown`, `color` or `reshown`
-//! line waits.
+//! The window server going away ends the program with status 1, but for
+//! the whole apps, which look for the next one for a minute. A window
+//! that is not visible has no frame drawn, and the timeline is read on a
+//! timer of its own only while a `shown`, `color` or `reshown` line waits.
 //!
 //! It listens on a Unix socket, `dukui-test/NAME` in the folder
 //! `XDG_RUNTIME_DIR` names, or `/tmp/dukui-test/NAME` where the
@@ -116,6 +122,7 @@
 
 mod frames;
 mod input;
+mod notes;
 mod resize;
 mod socket;
 mod text;
@@ -130,7 +137,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test notes [LINK]";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +155,8 @@ enum Mode {
     Text,
     /// The app of the `dukui-widgets` test, run whole.
     Widgets,
+    /// The app of the `dukui-reconnect` test, run whole.
+    Notes,
 }
 
 /// What the command line asks for: the mode and the window's name.
@@ -166,6 +175,9 @@ fn command_of(words: &[String]) -> Result<(Mode, String), String> {
     }
     if words == ["widgets"] {
         return Ok((Mode::Widgets, "widgets".to_owned()));
+    }
+    if words.first().is_some_and(|word| word == "notes") && words.len() <= 2 {
+        return Ok((Mode::Notes, "notes".to_owned()));
     }
     let mut mode = match words.first().map(String::as_str) {
         Some("window") => Mode::Window,
@@ -241,6 +253,7 @@ fn main() -> ExitCode {
         Mode::Input(which) => input::run(which),
         Mode::Text => text::run(),
         Mode::Widgets => widgets::run(),
+        Mode::Notes => notes::run(),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,

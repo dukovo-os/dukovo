@@ -21,12 +21,13 @@ use super::{
     Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, TaskEnd, TaskRecord,
     TaskShared, Work,
 };
-use crate::chain::Chain;
+use crate::chain::{Chain, WorkOf};
 use crate::command::AnyCommand;
 use crate::ids::{Address, StepId};
 use crate::key::ElementKey;
 use crate::pool::{self, BlockingKind, JobId};
-use crate::{Origin, Text, log};
+use crate::stored::store::FileId;
+use crate::{FileError, Origin, Text, log};
 
 /// A command a task hands its owner, for the runtime to queue.
 pub(crate) struct Delivery {
@@ -50,12 +51,15 @@ pub(crate) struct Outcome {
     pub(crate) refreshed: Vec<Address>,
     /// `dukui::outbound`'s questions for the marks a chain met.
     pub(crate) asks: Vec<Ask>,
+    /// The writes of stored files that ended.
+    pub(crate) stored: Vec<(FileId, Result<(), FileError>)>,
 }
 
 /// Whether the marks `chain` met allow it to use `identifier`, and where
 /// the answer goes.
 pub(crate) struct Ask {
     pub(crate) chain: Arc<Chain>,
+    pub(crate) work: WorkOf,
     pub(crate) identifier: &'static str,
     pub(crate) answer: tokio::sync::oneshot::Sender<Option<crate::chain::Refusal>>,
 }
@@ -76,12 +80,14 @@ enum State {
 struct Live {
     owner: Address,
     chain: Arc<Chain>,
+    work: WorkOf,
     priority: Priority,
     joins: Option<StepId>,
     key: Option<(ElementKey, KeyMode)>,
     make: Make,
     on_progress: Option<OnProgress>,
     on_end: Option<OnEnd>,
+    label: Option<Text>,
     state: State,
 }
 
@@ -141,15 +147,28 @@ impl Tasks {
         &mut self,
         owner: Address,
         chain: Arc<Chain>,
+        work: WorkOf,
         priority: Priority,
         joins: Option<StepId>,
         task: TaskRecord,
     ) -> TaskId {
-        let TaskRecord { begin, make, key, priority: asked, on_progress, on_end, .. } = task;
+        let TaskRecord { begin, make, key, priority: asked, on_progress, on_end, label, .. } = task;
         let priority = task_priority(asked, priority);
         let id = TaskId::new();
         let state = State::Waiting(begin);
-        let live = Live { owner, chain, priority, joins, key, make, on_progress, on_end, state };
+        let live = Live {
+            owner,
+            chain,
+            work,
+            priority,
+            joins,
+            key,
+            make,
+            on_progress,
+            on_end,
+            label,
+            state,
+        };
         self.live.insert(id, live);
         self.to_start.push(id);
         id
@@ -211,7 +230,8 @@ impl Tasks {
         if latest && quitting {
             priority = priority.min(Priority::UserInitiated);
         }
-        let task = TaskShared::new(id, priority, Arc::clone(&live.chain), Arc::clone(&self.inbox));
+        let (chain, inbox) = (Arc::clone(&live.chain), Arc::clone(&self.inbox));
+        let task = TaskShared::new(id, priority, chain, live.work, inbox);
         let State::Waiting(begin) = std::mem::replace(
             &mut live.state,
             State::Running { task: Arc::clone(&task), job: None },
@@ -372,6 +392,33 @@ impl Tasks {
         }
     }
 
+    /// The `.latest` writes not yet done, running or waiting behind one:
+    /// what an app waits for before it ends (section 18.1). Each with the
+    /// command that spawned it and the words it is named by.
+    pub(crate) fn writes(&self) -> impl Iterator<Item = (&'static str, Option<Text>)> + '_ {
+        let writes = |live: &&Live| matches!(live.key, Some((_, KeyMode::Latest)));
+        self.live.values().filter(writes).map(|live| {
+            let said = match &live.state {
+                State::Running { task, .. } => task.said(),
+                State::Waiting(_) => None,
+            };
+            (live.work.id, said.or_else(|| live.label.clone()))
+        })
+    }
+
+    /// Cancels every `.latest` write, as the person says to stop waiting:
+    /// a blocking closure sees it through `is_canceled` and is left behind.
+    pub(crate) fn stop_writes(&mut self) {
+        for (_, live) in
+            self.live.extract_if(|_, live| matches!(live.key, Some((_, KeyMode::Latest))))
+        {
+            if let State::Running { task, .. } = &live.state {
+                task.cancel();
+            }
+        }
+        self.keys.clear();
+    }
+
     /// Takes what came back: outputs become their owners' commands,
     /// reports become `.on_progress` commands, senders' commands are
     /// queued, and what canceled tasks still owned is dropped.
@@ -408,9 +455,10 @@ impl Tasks {
                         joins: None,
                     });
                 }
-                Event::Outbound { chain, identifier, answer } => {
-                    out.asks.push(Ask { chain, identifier, answer });
+                Event::Outbound { chain, work, identifier, answer } => {
+                    out.asks.push(Ask { chain, work, identifier, answer });
                 }
+                Event::Stored { file, written } => out.stored.push((file, written)),
             }
         }
     }

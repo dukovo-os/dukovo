@@ -49,7 +49,7 @@ use crate::controls::badge;
 use crate::drag::{
     DataKind, DragData, Dragging, DropOffer, DropOperation, DropSpec, Landed, PlaceAny,
 };
-use crate::element::{Act, Element, Kind, Node};
+use crate::element::{Act, Element, Node};
 use crate::ids::{Address, InstanceId};
 use crate::layout::{Point, Size};
 use crate::pool::{self, BlockingKind};
@@ -57,6 +57,7 @@ use crate::widget::Event;
 use crate::{Origin, Priority, Text, log};
 
 use super::dock::Held;
+use super::keys::owner_at;
 use super::{Common, WindowHost};
 
 /// How far a press moves, in logical pixels, before it becomes a drag.
@@ -246,21 +247,6 @@ fn node_of(view: &Rc<Node>, path: &[usize]) -> Option<Rc<Node>> {
         node = node.children.get(index)?;
     }
     Some(Rc::clone(node))
-}
-
-/// The component whose view holds the element at `path` of `view`, the
-/// window's view of `root`: the part's around it, if one is.
-fn owner_of(view: &Node, root: InstanceId, path: &[usize]) -> InstanceId {
-    let mut owner = root;
-    let mut node = view;
-    for &index in path {
-        if let Kind::Part(part) = &node.kind {
-            owner = part.id;
-        }
-        let Some(child) = node.children.get(index) else { break };
-        node = child;
-    }
-    owner
 }
 
 /// The operation the platform's rules propose (section 16.4) for the
@@ -472,7 +458,8 @@ impl WindowHost {
         paths: &[std::path::PathBuf],
     ) {
         let Some(view) = self.view.clone() else { return };
-        let data = DragData::files(paths).operations(&[DropOperation::Copy, DropOperation::Link]);
+        let files = paths.iter().map(crate::FileRef::at);
+        let data = DragData::files(files).operations(&[DropOperation::Copy, DropOperation::Link]);
         let kinds = data.kinds();
         self.drag.state = State::Dragging(Box::new(Session {
             root: self.root,
@@ -530,7 +517,7 @@ impl WindowHost {
             return false;
         };
         let keys = self.tree.drag_keys(&source, press.local);
-        let owner = owner_of(&view, self.root, &source);
+        let owner = owner_at(&view, self.root, &source);
         let built = app
             .runtime
             .with_component(owner, |component| method.build(component, keys.as_deref()))
@@ -593,7 +580,7 @@ impl WindowHost {
         count: usize,
         (at, grab): (Point, Point),
     ) -> (Option<Preview>, Point) {
-        let owner = owner_of(view, self.root, source);
+        let owner = owner_at(view, self.root, source);
         let made = dragging_at(view, source)
             .and_then(|dragging| dragging.preview.clone())
             .and_then(|preview| {
@@ -705,7 +692,7 @@ impl WindowHost {
         offer: &DropOffer,
     ) -> Option<DropOperation> {
         let Some(accepts) = &dragging.accepts else { return Some(offer.proposed) };
-        let owner = owner_of(view, self.root, path);
+        let owner = owner_at(view, self.root, path);
         let answer =
             app.runtime.with_component(owner, |component| accepts.accepts(component, offer));
         let Some(answer) = answer.flatten() else {
@@ -1020,7 +1007,7 @@ impl WindowHost {
     }
 
     /// Cancels the drag under way, if one is.
-    fn cancel_drag<P: Platform>(&mut self, app: &mut Common<P>) {
+    pub(super) fn cancel_drag<P: Platform>(&mut self, app: &mut Common<P>) {
         let State::Dragging(session) = mem::take(&mut self.drag.state) else { return };
         self.tree.set_drop_highlight(None);
         self.tree.clear_drag_preview();

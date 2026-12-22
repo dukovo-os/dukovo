@@ -170,8 +170,8 @@ pub(crate) trait AnyComponent: 'static {
     fn start(&self, core: CxCore) -> CxCore;
     /// The commands of its group a key reaches without an offer.
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
-    /// The type of its command group, which a test's `run` is sent by.
-    #[cfg(feature = "testing")]
+    /// The type of its command group, which a test's `run` and a
+    /// notification's button are sent by.
     fn group(&self) -> std::any::TypeId;
 }
 
@@ -217,7 +217,6 @@ impl<T: Component> AnyComponent for T {
         cx.into_core()
     }
 
-    #[cfg(feature = "testing")]
     fn group(&self) -> std::any::TypeId {
         std::any::TypeId::of::<T::Command>()
     }

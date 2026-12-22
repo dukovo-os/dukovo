@@ -150,6 +150,14 @@ pub(crate) fn bubble(ground: Ground, content: Rc<Node>) -> Rc<Node> {
     Element::<()>::new(Kind::Widget(Rc::new(Bubble { ground })), children, false).node
 }
 
+/// Whether `content`, a surface's, is a popover's bubble.
+pub(crate) fn is_panel(content: &Node) -> bool {
+    let Kind::Widget(kind) = &content.kind else { return false };
+    let kind: &dyn Any = kind.as_ref();
+    kind.downcast_ref::<Bubble>()
+        .is_some_and(|bubble| matches!(bubble.ground, Ground::Panel { .. }))
+}
+
 /// `anchor` grown by `gap` on the sides a popup that prefers `edge` is
 /// placed beyond: the gap is in the anchor, not in an offset, which the
 /// window server would not turn over when it flips the popup.

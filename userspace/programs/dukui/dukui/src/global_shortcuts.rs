@@ -97,6 +97,16 @@ impl Shortcuts {
         }
     }
 
+    /// The platform the proposals were sent to is gone: each is sent again
+    /// to the next, and the last answer holds until it gives its own. A key
+    /// that was down is up.
+    pub(crate) fn propose_again(&mut self) {
+        for route in self.routes.values_mut() {
+            route.held = None;
+            route.unsent = true;
+        }
+    }
+
     /// The proposals the platform has not been sent, which are then
     /// waiting for its answer.
     pub(crate) fn take_unsent(&mut self) -> Vec<Unsent> {

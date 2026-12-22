@@ -38,6 +38,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::mem;
 use std::ops::Range;
 use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -51,9 +52,9 @@ use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::{
-    Area, Clipboard, CursorShape, DropEffect, Event, Frame, Hints, Interest, Limits, Placement,
-    Platform, PlatformError, Rect, Role, Shortcut, Size, Spots, TextInputEvent, TextInputState,
-    Why, WindowId, WindowOptions, WindowState,
+    Area, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, Hints, Interest, Limits,
+    Placement, Platform, PlatformError, Rect, Role, Shortcut, Size, Spots, TextInputEvent,
+    TextInputState, Why, WindowId, WindowOptions, WindowState,
 };
 
 mod drag;
@@ -81,6 +82,7 @@ pub struct Shown {
 #[derive(Debug)]
 struct Screenless {
     title: String,
+    name: Option<String>,
     cursor: CursorShape,
     listener: Listener,
     /// The window's tree as a reader that listens keeps it.
@@ -139,8 +141,8 @@ impl Glass {
             slot,
             shape,
             behind: self.ledger.behind(slot),
-            pixels: std::mem::take(&mut self.buffers[slot]),
-            last: last.map(|last| (last, std::mem::take(&mut self.buffers[last]))),
+            pixels: mem::take(&mut self.buffers[slot]),
+            last: last.map(|last| (last, mem::take(&mut self.buffers[last]))),
         }
     }
 
@@ -257,6 +259,27 @@ pub struct Headless {
     drag: Option<drag::Drag>,
     /// The window with the keyboard, which the app last brought forward.
     active: Option<WindowId>,
+    /// On whose behalf each window came forward last.
+    claims: BTreeMap<WindowId, Claim>,
+    /// The app's `unsaved`, in order: each sign-out's serial and the
+    /// window it named.
+    unsaved: Vec<(u32, WindowId)>,
+    /// The serials of the sign-outs the app said it was done with.
+    signed_out: Vec<u32>,
+    server: Server,
+}
+
+/// How the window server of a platform with no screen is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Server {
+    #[default]
+    Up,
+    /// It ended, which the app's next wait says.
+    Ended,
+    /// It is away, and the app knows.
+    Away,
+    /// It is there again, for the app to connect to.
+    Back,
 }
 
 impl Default for Headless {
@@ -290,12 +313,47 @@ impl Headless {
             moves_popups: true,
             drag: None,
             active: None,
+            claims: BTreeMap::new(),
+            unsaved: Vec::new(),
+            signed_out: Vec::new(),
+            server: Server::Up,
         }
+    }
+
+    /// The window server ends, as when it crashes: the app's next wait
+    /// says that it is gone, and no connection is made until
+    /// [`Headless::start_server`].
+    pub fn end_server(&mut self) {
+        self.server = Server::Ended;
+    }
+
+    /// The window server is there again: the app's next
+    /// [`Platform::reconnect`] succeeds. It knows no windows, and its
+    /// clipboard is empty.
+    pub fn start_server(&mut self) {
+        self.server = Server::Back;
     }
 
     /// Has the app be told `event`, after what it was told already.
     pub fn push(&mut self, event: Event) {
         self.events.push_back(event);
+    }
+
+    /// Whether the window server said something the app has not read yet,
+    /// such as the size of a window that just opened.
+    pub fn has_said(&self) -> bool {
+        !self.events.is_empty()
+    }
+
+    /// The windows the app said hold a sign-out back, with the sign-out's
+    /// serial, in the order it said so.
+    pub fn unsaved_told(&self) -> &[(u32, WindowId)] {
+        &self.unsaved
+    }
+
+    /// The serials of the sign-outs the app said it was done with.
+    pub fn signed_out_told(&self) -> &[u32] {
+        &self.signed_out
     }
 
     /// The clipboard, which a test reads what the app copied from and
@@ -405,7 +463,7 @@ impl Headless {
     /// Answers the proposals made since the app last listened: the key as
     /// proposed, or a refusal of a key that is kept.
     fn answer_proposals(&mut self) {
-        for (command, key) in std::mem::take(&mut self.proposed) {
+        for (command, key) in mem::take(&mut self.proposed) {
             let told = if self.kept_keys.iter().any(|kept| kept.eq_ignore_ascii_case(&key)) {
                 self.shortcuts.remove(&command);
                 Shortcut::Lacks { command, why: Why::Kept }
@@ -440,10 +498,10 @@ impl Headless {
             let Some((frame, buffer)) = glass.waiting.take() else { continue };
             let window = *window;
             told.push_back(Event::Presented { window, frame, time, refresh: None });
-            let before = std::mem::replace(&mut glass.showing, buffer);
+            let before = mem::replace(&mut glass.showing, buffer);
             if let Some(before) = before.filter(|before| Some(*before) != buffer) {
                 glass.ledger.released(before);
-                if std::mem::take(&mut glass.starved) {
+                if mem::take(&mut glass.starved) {
                     told.push_back(Event::Free(window));
                 }
             }
@@ -462,9 +520,19 @@ impl Headless {
         screen.windows.get(&window).map_or_else(Vec::new, |glass| glass.acknowledged.clone())
     }
 
+    /// On whose behalf the window last came forward, if the app said.
+    pub fn claim(&self, window: WindowId) -> Option<&Claim> {
+        self.claims.get(&window)
+    }
+
     /// The window's title, if it is open.
     pub fn title(&self, window: WindowId) -> Option<&str> {
         self.windows.get(&window).map(|screenless| screenless.title.as_str())
+    }
+
+    /// The lasting name the window was given, if it was given one.
+    pub fn name(&self, window: WindowId) -> Option<&str> {
+        self.windows.get(&window)?.name.as_deref()
     }
 
     /// The shape the window has the pointer show, if it is open.
@@ -552,13 +620,37 @@ impl Headless {
 
 impl Platform for Headless {
     fn prepare(&mut self) -> Result<Interest, PlatformError> {
+        if self.server == Server::Ended {
+            self.server = Server::Away;
+            return Err(PlatformError::Gone);
+        }
         if !self.taken {
             self.events.append(&mut locked(&self.screen).told);
         }
         self.events.extend(self.clipboard.take_change().map(Event::Clipboard));
         self.primary.serve_asked();
         self.answer_proposals();
+        if self.server != Server::Up {
+            self.events.clear();
+        }
         Ok(if self.events.is_empty() { Interest::Read } else { Interest::Nothing })
+    }
+
+    fn reconnect(&mut self) -> Result<(), PlatformError> {
+        if !matches!(self.server, Server::Up | Server::Back) {
+            return Err(PlatformError::Gone);
+        }
+        // The windows of the old connection are gone, and so are its
+        // frames, which the presenter of the old one goes on with alone.
+        *self = Headless {
+            next_window: self.next_window,
+            kept_keys: mem::take(&mut self.kept_keys),
+            screen_area: self.screen_area,
+            moves_popups: self.moves_popups,
+            events: VecDeque::from([Event::Connected]),
+            ..Headless::with_scale(self.scale)
+        };
+        Ok(())
     }
 
     fn fd(&self) -> Option<BorrowedFd<'_>> {
@@ -580,7 +672,19 @@ impl Platform for Headless {
         self.events.extend(self.clipboard.take_change().map(Event::Clipboard));
         self.primary.serve_asked();
         self.answer_proposals();
+        if self.server != Server::Up {
+            // No one is there to say anything.
+            self.events.clear();
+        }
         self.events.drain(..).collect()
+    }
+
+    fn unsaved(&mut self, serial: u32, window: WindowId) {
+        self.unsaved.push((serial, window));
+    }
+
+    fn signed_out(&mut self, serial: u32) {
+        self.signed_out.push(serial);
     }
 
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
@@ -589,6 +693,7 @@ impl Platform for Headless {
         self.next_window += 1;
         let screenless = Screenless {
             title: options.title.clone(),
+            name: options.name.clone(),
             cursor: CursorShape::default(),
             listener: Listener::default(),
             tree: Tree::default(),
@@ -606,6 +711,9 @@ impl Platform for Headless {
             self.place_popup(window, &placement);
             return Ok(window);
         }
+        if let Some(claim) = &options.claim {
+            self.claims.insert(window, claim.clone());
+        }
         self.configure(window, options.size);
         Ok(window)
     }
@@ -615,11 +723,21 @@ impl Platform for Headless {
         self.windows.remove(&window);
         self.text_inputs.remove(&window);
         self.spots.remove(&window);
+        self.claims.remove(&window);
         locked(&self.screen).windows.remove(&window);
     }
 
     fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError> {
         title.clone_into(&mut self.window_mut(window)?.title);
+        Ok(())
+    }
+
+    fn open_link(&mut self, _url: &str) -> bool {
+        true
+    }
+
+    fn set_name(&mut self, window: WindowId, name: &str) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.name = Some(name.to_owned());
         Ok(())
     }
 
@@ -643,7 +761,7 @@ impl Platform for Headless {
 
     fn set_above(&mut self, window: WindowId, above: bool) -> Result<(), PlatformError> {
         let screenless = self.toplevel_mut(window)?;
-        if std::mem::replace(&mut screenless.above, above) != above {
+        if mem::replace(&mut screenless.above, above) != above {
             let size = screenless.size;
             self.configure(window, size);
         }
@@ -774,7 +892,7 @@ impl Platform for Headless {
     }
 
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
-        if std::mem::replace(&mut self.taken, true) {
+        if mem::replace(&mut self.taken, true) {
             return Err(PlatformError::PresenterTaken);
         }
         Ok(Box::new(HeadlessPresenter { screen: Arc::clone(&self.screen), out: None }))
@@ -784,8 +902,13 @@ impl Platform for Headless {
         self.start_dragging(window)
     }
 
-    fn activate(&mut self, window: WindowId) -> Result<(), PlatformError> {
+    fn activate(&mut self, window: WindowId, claim: Claim) -> Result<(), PlatformError> {
         self.toplevel_mut(window)?;
+        let unasked = claim == Claim::Nobody;
+        self.claims.insert(window, claim);
+        if unasked {
+            return Ok(());
+        }
         if let Some(before) = self.active.replace(window).filter(|before| *before != window) {
             self.push(Event::Focus { window: before, focused: false });
         }

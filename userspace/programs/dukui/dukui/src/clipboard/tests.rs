@@ -4,10 +4,11 @@
 //! What is copied, how it is told and read back, and what the clipboard
 //! says of itself.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use super::*;
+use crate::chain::Chain;
+use crate::{Attributes, DateTime, FileRef, Origin};
 
 fn mimes(held: &[&str]) -> Vec<String> {
     held.iter().map(|mime| (*mime).to_owned()).collect()
@@ -34,14 +35,14 @@ fn rich_text_carries_its_plain_text_beside_the_html() {
 #[test]
 fn files_are_a_uri_list_that_reads_back_to_the_same_paths() {
     let paths = ["/home/a/My Photos/été.png", "/tmp/100%/x#y"];
-    let data = ClipboardData::files(paths);
+    let data = ClipboardData::files(paths.map(FileRef::at));
     let offer = data.offer();
     let list = std::str::from_utf8(offer.bytes("text/uri-list").unwrap()).unwrap();
     assert_eq!(
         list,
         "file:///home/a/My%20Photos/%C3%A9t%C3%A9.png\r\nfile:///tmp/100%25/x%23y\r\n"
     );
-    let expected: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let expected: Vec<FileRef> = paths.into_iter().map(FileRef::at).collect();
     assert_eq!(data.as_files(), Some(expected));
 }
 
@@ -53,7 +54,7 @@ fn a_uri_list_skips_comments_and_what_is_not_a_file() {
         b"# a comment\r\nhttps://example.org/\r\nfile:///a%2\r\nfile:///b\r\n".to_vec(),
     )
     .unwrap();
-    assert_eq!(read.as_files(), Some(vec![PathBuf::from("/b")]));
+    assert_eq!(read.as_files(), Some(vec![FileRef::at("/b")]));
 }
 
 #[test]
@@ -170,7 +171,7 @@ fn a_list_of_files_gives_the_paths_of_its_file_lines_and_no_escape_is_lost() {
     let read = ClipboardData::from_mime("text/uri-list", list.to_vec()).expect("a list reads");
     let paths = read.as_files().expect("it holds files");
     assert_eq!(paths.len(), 2, "the web address and the torn escape are left out: {paths:?}");
-    assert_eq!(paths[0], PathBuf::from("/home/a b.txt"));
+    assert_eq!(paths[0], FileRef::at("/home/a b.txt"));
     let again = ClipboardData::files(&paths);
     assert_eq!(again.as_files(), Some(paths), "put into a list again, the same paths come back");
 }
@@ -204,4 +205,18 @@ fn every_byte_pattern_in_every_type_reads_or_fails_with_its_reason() {
             }
         }
     }
+}
+
+#[test]
+fn a_chain_a_client_set_going_never_copies_even_as_the_person_types() {
+    let copied = |chain: &Chain| {
+        let mut calls = Calls { recent_input: true, ..Calls::default() };
+        calls.copy(chain, "note.copy", ClipboardData::text("words"));
+        calls.copies.len()
+    };
+    assert_eq!(copied(&Chain::of_app("tick")), 1);
+    let client = Chain::new(Origin::client("Terminal"), "note.add", &Attributes::new());
+    assert_eq!(copied(&client), 0);
+    let apart = client.apart("tick", &Attributes::new(), "note.add", DateTime::UNIX_EPOCH);
+    assert_eq!(copied(&apart), 0);
 }

@@ -58,6 +58,12 @@ struct Sent {
 #[derive(Debug, Default)]
 pub struct Inputs {
     programs: Vec<Sent>,
+    /// The program that was sent the last press of all, or brought the
+    /// last act, and when.
+    last_press: Option<(ClientId, u64)>,
+    /// The programs that were brought an act of the person's in the last
+    /// [`PASTE_WINDOW`], with the time of the last.
+    acts: Vec<(ClientId, u64)>,
 }
 
 impl Inputs {
@@ -74,6 +80,7 @@ impl Inputs {
         let sent = &mut self.programs[at];
         if pressed {
             sent.pressed_at = Some(now_ns);
+            self.last_press = Some((program.clone(), now_ns));
         }
         sent.serials.retain(|(_, at)| within(*at, now_ns));
         sent.serials.push((serial, now_ns));
@@ -93,6 +100,30 @@ impl Inputs {
             .find(|sent| sent.program == *program)
             .and_then(|sent| sent.pressed_at)
             .is_some_and(|at| within(at, now_ns))
+    }
+
+    /// At `now_ns` the person did something for `program` that reaches it
+    /// as no key or button event: they pressed its global shortcut,
+    /// dropped something on its window, asked for the window to close, or
+    /// had their screen reader do something in it. A window of the
+    /// program may come forward for it ([`crate::activation`]); it is no
+    /// reason to give the program the clipboard.
+    pub fn brought(&mut self, program: &ClientId, now_ns: u64) {
+        self.acts.retain(|(other, at)| other != program && within(*at, now_ns));
+        self.acts.push((program.clone(), now_ns));
+        self.last_press = Some((program.clone(), now_ns));
+    }
+
+    /// Whether `program` was brought an act of the person's in the last
+    /// [`PASTE_WINDOW`] before `now_ns`.
+    pub fn brought_lately(&self, program: &ClientId, now_ns: u64) -> bool {
+        self.acts.iter().any(|(other, at)| other == program && within(*at, now_ns))
+    }
+
+    /// The program that was sent the last press, or brought the last act,
+    /// if that was after `at_ns`.
+    pub fn pressed_since(&self, at_ns: u64) -> Option<&ClientId> {
+        self.last_press.as_ref().filter(|(_, at)| *at > at_ns).map(|(program, _)| program)
     }
 
     /// Whether `serial` is that of a key or button event `program` was
@@ -205,6 +236,20 @@ mod tests {
         assert!(!inputs.carries(&program, 8, 2_000));
         assert!(inputs.carries(&program, 9, 2_000 + PASTE_WINDOW_NS));
         assert!(!inputs.carries(&program, 7, 1_001 + PASTE_WINDOW_NS));
+    }
+
+    #[test]
+    fn an_act_that_is_no_event_gives_a_program_no_clipboard() {
+        let mut inputs = Inputs::default();
+        let (first, second) = two();
+        inputs.brought(&first, 1_000);
+        assert!(inputs.brought_lately(&first, 1_000 + PASTE_WINDOW_NS));
+        assert!(!inputs.brought_lately(&first, 1_001 + PASTE_WINDOW_NS));
+        assert!(!inputs.brought_lately(&second, 1_000));
+        assert!(!inputs.pressed_lately(&first, 1_000));
+        // The person is at work in that program.
+        assert_eq!(inputs.pressed_since(999), Some(&first));
+        assert_eq!(inputs.pressed_since(1_000), None);
     }
 
     #[test]

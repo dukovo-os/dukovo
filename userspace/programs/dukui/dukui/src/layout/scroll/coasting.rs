@@ -205,6 +205,13 @@ impl Coasting {
         self.stop.set(None);
     }
 
+    /// The render thread is gone, with every motion it was told or was to
+    /// be: the next is told the offset alone.
+    pub(crate) fn unmoved(&mut self) {
+        self.rested();
+        self.resend();
+    }
+
     /// The offset was set by other means, which end the motion, a lift's
     /// the render thread was not told, and a stop.
     pub(crate) fn rested(&mut self) {

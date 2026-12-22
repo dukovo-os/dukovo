@@ -25,7 +25,6 @@ use crate::Text;
 use crate::access::{self, Role, State};
 use crate::controls::look::from_start;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
-use crate::layout::{Align, Arrangement, arrange};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
@@ -138,27 +137,99 @@ pub(super) fn overlay(window: f64, dialog: String, field: Piece, rows: Vec<Piece
     node(Piece::Sheet { width: width(window) }, vec![dialog]).into_element().node
 }
 
-/// `app` in a stack, then the dock at the window's foot (`host::dock`),
-/// then the layers of the surfaces the window's widgets show
-/// (`host::surfaces`). The dock's slot is kept while surfaces show without
-/// it, empty and of no size so that the pointer passes it, and the app's
-/// widgets and the layers stay where they are when the dock or a surface
-/// comes and goes.
+/// `app`, then the dock at the window's foot (`host::dock`), the notice
+/// under both (`host::notices`), which the layers of the surfaces the
+/// window's widgets show go after (`host::surfaces`), when it is `layered`.
+/// The dock's and the notice's places are kept while something after them
+/// shows without them, empty and of no size so that the pointer passes
+/// them, and the app's widgets and the layers stay where they are when any
+/// of these comes and goes.
 pub(in crate::host) fn framed(
     app: &Rc<Node>,
     dock: Option<Rc<Node>>,
-    surfaces: Vec<Rc<Node>>,
+    notice: Option<Rc<Node>>,
+    layered: bool,
 ) -> Rc<Node> {
-    let dock = match dock {
-        Some(dock) => Some(Element::<()>::from_rc(dock)),
-        None if !surfaces.is_empty() => Some(Element::empty().align_self(Align::End)),
-        None => None,
+    let mut children = vec![Element::<()>::from_rc(Rc::clone(app))];
+    let mut slots = [dock, notice].map(|slot| slot.map(Element::from_rc));
+    let used = if layered {
+        slots.len()
+    } else {
+        slots.iter().rposition(Option::is_some).map_or(0, |last| last + 1)
     };
-    let children = std::iter::once(Element::<()>::from_rc(Rc::clone(app)))
-        .chain(dock)
-        .chain(surfaces.into_iter().map(Element::from_rc))
-        .collect::<Vec<_>>();
-    arrange(Arrangement::Stack, children).node
+    for slot in &mut slots[..used] {
+        children.push(slot.take().unwrap_or_else(Element::empty));
+    }
+    Element::<()>::new(Kind::Widget(Rc::new(RootKind)), children, false).node
+}
+
+/// The root of a window's tree, which holds what [`framed`] lists.
+struct RootKind;
+
+impl ElementKind for RootKind {
+    fn name(&self) -> &'static str {
+        "root"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(RootWidget)
+    }
+}
+
+struct RootWidget;
+
+/// The root's child that is the dock.
+const DOCK: usize = 1;
+
+/// The root's child that is the notice.
+const NOTICE: usize = 2;
+
+impl AnyWidget for RootWidget {
+    fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
+
+    /// The notice takes its height from the window's foot. The app has the
+    /// rest, with the dock over its own foot, and each surface's layer the
+    /// whole window.
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let own = |cx: &mut LayoutCx<'_>, index: usize, room: Constraints| {
+            if index < cx.len() { cx.measure(index, room.loosen()) } else { Size::default() }
+        };
+        let notice = own(cx, NOTICE, room);
+        let above = room.deflate(0.0, notice.height);
+        let app = cx.measure(0, above);
+        let dock = own(cx, DOCK, above);
+        let mut size = Size::new(
+            app.width.max(dock.width).max(notice.width),
+            app.height.max(dock.height) + notice.height,
+        );
+        for index in NOTICE + 1..cx.len() {
+            let layer = cx.measure(index, room);
+            size = Size::new(size.width.max(layer.width), size.height.max(layer.height));
+        }
+        let size = room.grow(size);
+        let foot = size.height - notice.height;
+        cx.place(0, Point::new(0.0, 0.0), Size::new(size.width, foot));
+        if cx.len() > DOCK {
+            cx.place(DOCK, Point::new(size.width - dock.width, foot - dock.height), dock);
+        }
+        if cx.len() > NOTICE {
+            cx.place(NOTICE, Point::new(size.width - notice.width, foot), notice);
+        }
+        for index in NOTICE + 1..cx.len() {
+            cx.place(index, Point::new(0.0, 0.0), size);
+        }
+        size
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        cx.paint_children(painter);
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
 }
 
 /// A piece's widget: its text, laid out at the last layout.
