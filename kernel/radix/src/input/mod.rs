@@ -334,10 +334,11 @@ static LID_CLOSED: AtomicBool = AtomicBool::new(false);
 /// was meant for no program; so does a lid that opens. Motion and touches
 /// do not, as a desk that is bumped moves a mouse, and neither do the keys
 /// of the laptop itself while its lid is closed, as a lid that is pressed
-/// presses them. Returns whether the report was used up here.
+/// presses them. A key that is only held, as the one that put the machine
+/// to sleep, is no press. Returns whether the report was used up here.
 fn heard_asleep(number: u32, time_ns: u64, said: &[Said]) -> bool {
     let presses =
-        |said: &Said| said.kind == EV_KEY && said.value != 0 && !TOUCHES.contains(&said.code);
+        |said: &Said| said.kind == EV_KEY && said.value == 1 && !TOUCHES.contains(&said.code);
     if !said.iter().any(presses) {
         return false;
     }

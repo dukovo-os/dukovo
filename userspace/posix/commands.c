@@ -24,6 +24,7 @@ static const char *const ELSEWHERE[][2] = {
 		{"sessiond", "the session-sign-in boot test's service: it draws the sign-in on the screen consoled lends it and takes the input devices inputd hands out"},
 		{"session", "the session-sign-in boot test's: it asks sessiond for the state of a screen session, locks it, and lists them"},
 		{"battery", "the laptop lab tests': it says the battery's charge, which a machine with no battery has none of"},
+		{"power", "the power-sleep boot test's: it puts the machine to sleep, which stops every program until something wakes it"},
 		{"brightness", "the laptop lab tests': it asks sessiond for the panel's brightness, which a machine with no backlight has none of"},
 		{"desktop-reader", "the desktop-reader boot test's: the desktop's screen reader, which the window server starts with its connection"},
 		{"terminal", "the desktop-terminal boot test's: the desktop's terminal, which needs a window server to show its window"},

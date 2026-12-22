@@ -117,6 +117,19 @@ pub fn warning(percent: u8, seconds: Option<u64>) -> Warning {
     Warning { title: format!("Battery low: {percent}%"), body, urgent: false }
 }
 
+/// The notice of an almost empty battery, `seconds` before the machine
+/// shuts down, or `sleeps`: title `Battery almost empty: 3%`, body `This
+/// computer shuts down in 60 seconds. Plug it in to go on working.`
+#[must_use]
+pub fn critical(percent: u8, sleeps: bool, seconds: u32) -> Warning {
+    let rests = if sleeps { "sleeps" } else { "shuts down" };
+    Warning {
+        title: format!("Battery almost empty: {percent}%"),
+        body: format!("This computer {rests} in {seconds} seconds. Plug it in to go on working."),
+        urgent: true,
+    }
+}
+
 /// `words` with its first letter in capitals.
 fn capitalized(words: &str) -> String {
     let mut letters = words.chars();
@@ -204,5 +217,15 @@ mod tests {
         );
         assert_eq!(warning(6, None).body, "Plug in soon.");
         assert_eq!(warning(6, Some(30)).body, "Less than a minute left. Plug in soon.");
+    }
+
+    #[test]
+    fn an_almost_empty_battery_s_notice_says_what_the_machine_does_and_when() {
+        let off = critical(3, false, 60);
+        assert_eq!((off.title.as_str(), off.urgent), ("Battery almost empty: 3%", true));
+        let words = "This computer shuts down in 60 seconds. Plug it in to go on working.";
+        assert_eq!(off.body, words);
+        let words = "This computer sleeps in 20 seconds. Plug it in to go on working.";
+        assert_eq!(critical(2, true, 20).body, words);
     }
 }

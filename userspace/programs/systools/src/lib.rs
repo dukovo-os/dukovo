@@ -66,7 +66,8 @@
 //! the battery and the network cards for faults, and keeps what it found
 //! (ADR 0488). `battery` says how full the batteries are and how long they
 //! last, and `brightness` the laptop panel's brightness, which sessiond(8)
-//! keeps.
+//! keeps. `power` puts the machine to sleep and keeps it awake while a
+//! command runs (ADR 1182).
 //! `bmc` shows a server's baseboard management controller, its sensors,
 //! event log, inventory and network settings, through the kernel's IPMI
 //! interface, and blinks its identify light.
@@ -231,6 +232,7 @@ mod nvme;
 mod pidstat;
 mod ping;
 mod power;
+mod power_sleep;
 mod priority;
 mod private_access;
 mod probe;
@@ -456,6 +458,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("pidstat", pidstat::main),
     ("ping", ping::main),
     ("pkill", signals::pkill),
+    ("power", power_sleep::main),
     ("poweroff", power::poweroff),
     ("ps", ps::main),
     ("quota", quota::main),

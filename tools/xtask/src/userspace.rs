@@ -320,6 +320,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/pidstat", "systools"),
     ("system/commands/ping", "systools"),
     ("system/commands/pkill", "systools"),
+    ("system/commands/power", "systools"),
     ("system/commands/poweroff", "systools"),
     ("system/commands/ps", "systools"),
     ("system/commands/quota", "systools"),

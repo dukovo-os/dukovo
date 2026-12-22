@@ -47,7 +47,7 @@ use input::abi::{
     KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_L,
     KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N,
     KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT,
-    KEY_SCROLLLOCK, KEY_SPACE, KEY_T, KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP,
+    KEY_SCROLLLOCK, KEY_SLEEP, KEY_SPACE, KEY_T, KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP,
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
@@ -105,6 +105,9 @@ pub enum Chord {
     Terminal,
     /// A brightness key: sessiond is asked for the step (ADR 1135).
     Brightness(Step),
+    /// The sleep key: sessiond is asked to put the machine to sleep (ADR
+    /// 1183).
+    Sleep,
 }
 
 /// What pressing the key of Linux code `code` asks of windowd while the
@@ -113,6 +116,9 @@ pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
     // Whatever is held.
     if let Some(step) = Step::of_key(code) {
         return Some(Chord::Brightness(step));
+    }
+    if code == KEY_SLEEP {
+        return Some(Chord::Sleep);
     }
     if code == KEY_L && held.logo && !held.ctrl && !held.alt && !held.shift {
         return Some(Chord::Lock);
@@ -382,6 +388,9 @@ mod tests {
         assert_eq!(chord(&held(true, true, true), input::abi::KEY_BRIGHTNESSUP), up);
         let least = Some(Chord::Brightness(Step::Least));
         assert_eq!(chord(&held(false, false, false), input::abi::KEY_BRIGHTNESS_ZERO), least);
+        // So does the sleep key.
+        assert_eq!(chord(&held(false, false, false), KEY_SLEEP), Some(Chord::Sleep));
+        assert_eq!(chord(&held(true, true, true), KEY_SLEEP), Some(Chord::Sleep));
     }
 
     #[test]

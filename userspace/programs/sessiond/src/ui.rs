@@ -120,6 +120,8 @@ pub enum Intent {
     /// The machine is to power off or restart: sessiond says what it
     /// would end first, if anything.
     Power(PowerItem),
+    /// Put the machine to sleep.
+    Sleep,
     /// What it would end was seen, and an administrator's password
     /// typed if one was asked for.
     PowerConfirmed {
@@ -655,6 +657,16 @@ impl Ui {
     /// password.
     pub fn failed(&mut self, words: &str) {
         self.set_lines(vec![wrong(words)]);
+    }
+
+    /// Tells the person `words` until `until`, on whatever page shows.
+    pub fn tell(&mut self, words: String, until: u64) {
+        self.notice = Some((words, until));
+    }
+
+    /// Takes away what the person is told.
+    pub fn untell(&mut self) {
+        self.notice = None;
     }
 
     /// The password was changed from the secure screen.
@@ -1330,6 +1342,10 @@ impl Ui {
                 (self.power_open, self.aids_open) = (!self.power_open, false);
                 Vec::new()
             }
+            Control::Sleep => {
+                self.power_open = false;
+                vec![Intent::Sleep]
+            }
             Control::PowerItem(item) => {
                 self.power_open = false;
                 vec![Intent::Power(item)]
@@ -1932,6 +1948,9 @@ mod tests {
         let mut ui = two();
         assert_eq!(ui.click(Control::Power), []);
         assert!(ui.view(0, "", "").corners.power_menu);
+        assert_eq!(ui.click(Control::Sleep), [Intent::Sleep]);
+        assert!(!ui.view(0, "", "").corners.power_menu);
+        assert_eq!(ui.click(Control::Power), []);
         assert_eq!(
             ui.click(Control::PowerItem(PowerItem::Restart)),
             [Intent::Power(PowerItem::Restart)]

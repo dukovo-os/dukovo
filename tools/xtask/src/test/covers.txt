@@ -1108,6 +1108,8 @@ postgresql-service tools/xtask/src/licenses.rs tools/xtask/src/ports.rs userspac
 postgresql-service userspace/programs/manifest/ userspace/programs/systools/src/authd.rs
 postgresql-service userspace/programs/systools/src/bundled.rs
 postgresql-service userspace/programs/systools/src/bundles/ userspace/spark/src/supervisor/
+power-sleep kernel/radix/src/sleep/ kernel/radix/src/user/hold.rs kernel/hal/src/standstill.rs kernel/arch/x86_64/src/standstill.rs kernel/radix/src/acpi/
+power-sleep userspace/programs/spark-api/ userspace/programs/systools/src/power_sleep.rs userspace/spark/src/supervisor/ userspace/posix/sleeptest.c
 posix docs/man/ kernel/lib/posix/ ports/7zip/ ports/bc/ ports/bzip2/ ports/curl/ ports/db1/
 posix ports/diffutils/ ports/file/ ports/git/ ports/grep/ ports/gzip/ ports/iperf3/ ports/jq/
 posix ports/ipmitool/ ports/less/ ports/libarchive/ ports/libc-test/ ports/libevent/ ports/libpcap/ ports/libuv/
@@ -1313,6 +1315,8 @@ services userspace/defaults/spark/ userspace/posix/servicetest.c userspace/progr
 services userspace/programs/systools/src/servicefiles.rs
 session-laptop userspace/programs/sessiond/ userspace/programs/windowd/ userspace/programs/supplies/ userspace/programs/inputd/ userspace/programs/display/src/screen_link.rs
 session-laptop userspace/programs/systools/src/battery.rs userspace/programs/systools/src/brightness.rs kernel/radix/src/backlight/ kernel/radix/src/acpi/ userspace/defaults/spark/services/sessiond.toml
+session-sleep userspace/programs/sessiond/ userspace/programs/windowd/ userspace/programs/supplies/ userspace/programs/inputd/ userspace/programs/display/src/screen_link.rs
+session-sleep userspace/programs/spark-api/ kernel/radix/src/sleep/ kernel/radix/src/acpi/ userspace/defaults/spark/services/sessiond.toml
 session-sign-in userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/systools/src/session.rs
 session-sign-in userspace/programs/consoled/ userspace/programs/windowd/ userspace/programs/display/ userspace/programs/installer/src/features.rs
 session-sign-in userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml

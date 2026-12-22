@@ -417,7 +417,7 @@ impl Sessions {
             }
             // sessiond's prompts take these, before the session table
             // hears the rest.
-            Says::Verify { .. } | Says::Picture | Says::Brightness(_) => {
+            Says::Verify { .. } | Says::Picture | Says::Brightness(_) | Says::Sleep => {
                 return Err(OutOfTurn("not the table's"));
             }
         }
