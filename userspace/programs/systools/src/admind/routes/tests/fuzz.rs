@@ -98,6 +98,13 @@ const ROUNDS_PER_SESSION: usize = 60;
 /// of the page for its clients.
 const CLIENTS_SHARE: usize = 15;
 
+/// The requests in a hundred that answer a client's while one waits, and
+/// those that have a client ask while none does: both are two requests
+/// among hundreds, and one that waits is gone after a few rounds.
+const ANSWERS_SHARE: usize = 60;
+/// See [`ANSWERS_SHARE`].
+const ASKS_SHARE: usize = 5;
+
 /// Who sends a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Caller {
@@ -1617,6 +1624,9 @@ fn requests_of_every_caller_bent_at_random_keep_what_the_console_promises() {
             .iter()
             .filter(|seed| seed.template == MCP || seed.template.contains("/clients"))
             .collect();
+        let of_answers: Vec<&Seed> = seeds.iter().filter(|seed| answers(seed)).collect();
+        let of_asks: Vec<&Seed> =
+            seeds.iter().filter(|seed| seed.what.starts_with("mcp ask")).collect();
         let mut approved = 0;
         let address = reach::counted(PEER.parse().unwrap());
         let mut rng = Rng::new();
@@ -1627,7 +1637,16 @@ fn requests_of_every_caller_bent_at_random_keep_what_the_console_promises() {
                 sessions.end(&world).await;
                 sessions = Sessions::new(&world).await;
             }
-            let seed = if rng.chance(CLIENTS_SHARE) {
+            // A yes or a no is to a request that waits, when one does.
+            let waits = {
+                let requests = world.console.shared.client_requests.borrow();
+                requests.waiting().next().map(|request| request.id)
+            };
+            let seed = if waits.is_some() && rng.chance(ANSWERS_SHARE) {
+                *rng.pick(&of_answers)
+            } else if waits.is_none() && rng.chance(ASKS_SHARE) {
+                *rng.pick(&of_asks)
+            } else if rng.chance(CLIENTS_SHARE) {
                 *rng.pick(&of_clients)
             } else if rng.chance(75) {
                 *rng.pick(&good)
@@ -1645,11 +1664,6 @@ fn requests_of_every_caller_bent_at_random_keep_what_the_console_promises() {
                 Caller::Unlocked
             } else {
                 *rng.pick(&ADMITTED)
-            };
-            // A yes or a no is to a request that waits, when one does.
-            let waits = {
-                let requests = world.console.shared.client_requests.borrow();
-                requests.waiting().next().map(|request| request.id)
             };
             let answering;
             let seed = match waits {
