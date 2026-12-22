@@ -10,8 +10,17 @@
 //! controller's folder in `/kernel/raid` says it is a SAS1078 in RAID
 //! mode whose volume is `sda`, the second's that it is a SAS2108 passing
 //! disk 0 through as `sdb`, both run, and *storage raid* names both.
-//! The disk's health file fails to open, as QEMU's disks keep no log
-//! pages.
+//! The disk's health file and its file of self-tests fail to open, as
+//! QEMU's disks keep no log pages.
+//!
+//! Then root changes the controllers through `control` (ADR 0670). A line
+//! that is no change is refused, and so is a write to any other file of
+//! the folder. *storage raid blink* has the disk's bay blink, which `disks`
+//! then says. A second volume is given to the first controller while the
+//! machine runs: QEMU's model sends no event for it, so a *scan* has the
+//! kernel ask, and it is `sdc` with a Btrfs made on it. Mounted, it cannot
+//! be deleted. Pulled out from under the mount, it is gone with the next
+//! *scan*, and its name with it.
 //!
 //! QEMU's models differ from a controller's firmware in three ways the
 //! kernel meets here. They fail every SCSI command that moves no data,
@@ -46,7 +55,7 @@ const CONTROLLERS: &[&str] = &[
 
 pub const CASE: Case = Case {
     name: "megaraid",
-    about: "two of QEMU's MegaRAID controllers, a SAS 1078 with a volume and a SAS 2108 in JBOD mode with a disk passed through: the kernel names them sda and sdb, /kernel/raid shows each controller's chip, mode, volume and disk and that both run, storage raid names both, and the disk's health file fails to open as QEMU's disks keep no log pages (ADR 0664)",
+    about: "two of QEMU's MegaRAID controllers, a SAS 1078 with a volume and a SAS 2108 in JBOD mode with a disk passed through: the kernel names them sda and sdb, /kernel/raid shows each controller's chip, mode, volume and disk and that both run, storage raid names both, and the disk's health and self-test files fail to open as QEMU's disks keep no log pages (ADR 0664); then the control file refuses what is no change, blinks a bay, and a volume that is added while the machine runs becomes sdc, cannot be deleted while it is mounted, and is gone when it is pulled out (ADR 0670)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "console-sign-in=off",
@@ -69,7 +78,29 @@ const READ_FILES: &str = "clear; \
     echo \"second $(grep -c '^chip SAS2108$' /kernel/raid/1/controller) $(grep -c '^mode hba$' /kernel/raid/1/controller) $(grep -c '^id=0.*os=sdb' /kernel/raid/1/disks)\"; \
     echo \"running $(cat /kernel/raid/*/controller | grep -c '^state operational$')\"; \
     echo \"health $(cat /kernel/raid/1/health/0 > /dev/null 2>&1; echo $?)\"; \
+    echo \"tests $(cat /kernel/raid/1/test/0 > /dev/null 2>&1; echo $?)\"; \
     echo \"named $(storage raid | grep -c -E '^Controller (0: LSI MegaRAID SAS 8708EM2|1: LSI MegaRAID SAS 9260-8i)')\"";
+
+/// What the `control` files take and refuse. The lines' labels are typed
+/// before their `$(`, as in [`READ_FILES`].
+const CHANGE: &str = "clear; \
+    echo \"nonsense $(echo nonsense 2> /dev/null > /kernel/raid/0/control; echo $?)\"; \
+    echo \"other $(echo scan 2> /dev/null > /kernel/raid/0/volumes; echo $?)\"; \
+    echo \"blinked $(storage raid blink 0 -c 1 > /dev/null; echo $?) $(grep -c 'blink=on' /kernel/raid/1/disks)\"; \
+    echo \"dark $(storage raid blink --off 0 -c 1 > /dev/null; echo $?) $(grep -c 'blink=on' /kernel/raid/1/disks)\"";
+
+/// With the second volume there: the kernel asks for it, and it is used.
+const ADDED: &str = "clear; \
+    echo \"scanned $(printf scan > /kernel/raid/0/control; echo $?) $(grep -c 'os=sdc' /kernel/raid/0/volumes)\"; \
+    mkfs-btrfs -q sdc && mkdir /tmp/second && mount sdc /tmp/second; \
+    echo \"deleted $(storage raid delete sdc -c 0 --yes 2>&1 | grep -c 'in use') $(grep -c 'os=sdc' /kernel/raid/0/volumes)\"";
+
+/// With the second volume pulled out.
+const PULLED: &str = "clear; \
+    echo \"pulled $(printf scan > /kernel/raid/0/control; echo $?) $(grep -c '^target' /kernel/raid/0/volumes) $(ls /devices/sdc 2> /dev/null | wc -l)\"";
+
+/// The size of the second volume.
+const SECOND: u64 = 256 << 20;
 
 /// Checks that the kernel's log has a line with every one of `needles`;
 /// fails with what it said of the controllers, which a run on CI shows
@@ -121,5 +152,30 @@ fn megaraid(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect("spark: started consoled (/system/commands/consoled) as process ")?;
     vm.expect_screen(&[&format!("{RELEASE} {VERSION} (tty1)"), "# "])?;
     answer_prompt(vm, "#", READ_FILES)?;
-    vm.expect_screen(&["first 1 1 1", "second 1 1 1", "running 2", "health 1", "named 2"])
+    vm.expect_screen(&[
+        "first 1 1 1",
+        "second 1 1 1",
+        "running 2",
+        "health 1",
+        "tests 1",
+        "named 2",
+    ])?;
+
+    answer_prompt(vm, "#", CHANGE)?;
+    vm.expect_screen(&["nonsense 1", "other 1", "blinked 0 1", "dark 0 0"])?;
+
+    let image = vm.dir().join("megaraid-second.img");
+    std::fs::File::create(&image)
+        .and_then(|file| file.set_len(SECOND))
+        .map_err(|err| format!("making {}: {err}", image.display()))?;
+    vm.add_disk_file("second", &image)?;
+    vm.monitor("device_add scsi-hd,drive=second,bus=raid0.0,scsi-id=1,lun=0,id=second")?;
+    answer_prompt(vm, "#", ADDED)?;
+    vm.expect("Disk: sdc is volume 1 of 256 MiB on the MegaRAID controller at ")?;
+    vm.expect_screen(&["scanned 0 1", "deleted 1 1"])?;
+
+    vm.monitor("device_del second")?;
+    answer_prompt(vm, "#", PULLED)?;
+    vm.expect("Disk: sdc is gone: the MegaRAID controller at ")?;
+    vm.expect_screen(&["pulled 0 1 0"])
 }
