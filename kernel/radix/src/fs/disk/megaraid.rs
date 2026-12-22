@@ -136,7 +136,7 @@ struct Shared {
     /// Whose each context in flight is.
     owner: Vec<Owner, Kmalloc>,
     /// The slots of each disk whose commands ended, not yet collected.
-    ended: [u64; MAX_DISKS],
+    ended: Vec<u64, Kmalloc>,
     /// How the command in each disk's slot ended, and why, for the log: at
     /// `disk * SLOTS + slot`.
     outcome: Vec<(Outcome, Option<&'static str>), Kmalloc>,
@@ -927,6 +927,7 @@ fn new_adapter(
     // All that can fail comes first: a controller half made, to be dropped
     // on the way out, would be on the stack more than once.
     let owner = list(CONTEXTS, || Owner::None)?;
+    let ended = list(MAX_DISKS, || 0)?;
     let outcome = list(MAX_DISKS * SLOTS, || (Outcome::Failed, None))?;
     let scratch = list(MANAGE_BYTES, || 0)?;
     let disks = list(MAX_DISKS, || None)?;
@@ -943,7 +944,7 @@ fn new_adapter(
             raid,
             gone: 0,
             owner,
-            ended: [0; MAX_DISKS],
+            ended,
             outcome,
             manage: None,
             managed: None,
