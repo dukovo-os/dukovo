@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use input::abi::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use window_protocols::client::{NotSent, TestInput, TextInputSaid, WindowsSaid};
+use window_protocols::power::State as PowerState;
 use window_protocols::test_input::Axis;
 
 use crate::driver::{Driver, Error};
@@ -111,6 +112,8 @@ pub enum Command {
         /// The bytes to delete after it.
         after: u32,
     },
+    /// Have the programs told what powers the machine.
+    Power(PowerState),
     /// Say what the window that has the keyboard last told of its text
     /// input, waiting for it that long if it has enabled none.
     TextInput {
@@ -204,6 +207,8 @@ impl Command {
                 before: number(before, "the bytes before the cursor")?,
                 after: number(after, "the bytes after the cursor")?,
             }),
+            ["power", source] => power(source, false),
+            ["power", source, "saving"] => power(source, true),
             ["text-input"] => Ok(Command::TextInput { patience: Duration::ZERO }),
             ["text-input", "wait", seconds] => {
                 Ok(Command::TextInput { patience: patience(seconds)? })
@@ -225,6 +230,16 @@ impl Command {
             [other, ..] => Err(format!("`{other}` is not a command, or lacks its arguments")),
         }
     }
+}
+
+/// The power of a machine on `source`, `saving` power or not.
+fn power(source: &str, saving: bool) -> Result<Command, String> {
+    let on_battery = match source {
+        "battery" => true,
+        "mains" => false,
+        _ => return Err(format!("`{source}` powers no machine: it is `mains` or `battery`")),
+    };
+    Ok(Command::Power(PowerState { on_battery, saving }))
 }
 
 /// The click `words`, which follow `click`, ask for: a button of the
@@ -398,6 +413,9 @@ pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
         Command::DeleteAround { before, after } => {
             send_text(&mut connect()?, |input| input.delete_around(before, after))
         }
+        Command::Power(state) => {
+            send_or(&mut connect()?, |input| input.power(state), Error::of_power)
+        }
         Command::TextInput { patience } => {
             let line = text_input_line(&mut connect()?, patience)?;
             writeln!(out, "{line}").map_err(|e| e.to_string())
@@ -566,8 +584,7 @@ fn send(
     driver: &mut Driver,
     how: impl FnOnce(&TestInput) -> Result<(), NotSent>,
 ) -> Result<(), String> {
-    how(driver.input()).map_err(|why| Error::from(why).to_string())?;
-    driver.finish().map_err(|why| why.to_string())
+    send_or(driver, how, Error::from)
 }
 
 /// Sends what `how` has the input method send, and has the window server
@@ -576,7 +593,17 @@ fn send_text(
     driver: &mut Driver,
     how: impl FnOnce(&TestInput) -> Result<(), NotSent>,
 ) -> Result<(), String> {
-    how(driver.input()).map_err(|why| Error::of_text_input(why).to_string())?;
+    send_or(driver, how, Error::of_text_input)
+}
+
+/// Sends what `how` has the test input send, and has the window server
+/// answer for it; `error` says why it could not be sent.
+fn send_or(
+    driver: &mut Driver,
+    how: impl FnOnce(&TestInput) -> Result<(), NotSent>,
+    error: fn(NotSent) -> Error,
+) -> Result<(), String> {
+    how(driver.input()).map_err(|why| error(why).to_string())?;
     driver.finish().map_err(|why| why.to_string())
 }
 
@@ -768,6 +795,16 @@ mod tests {
         assert!(parsed("delete-around 3").is_err());
         assert!(parsed("delete-around three 0").unwrap_err().contains("`three`"));
         assert!(parsed("delete-around -1 0").unwrap_err().contains("`-1` is not a number"));
+    }
+
+    #[test]
+    fn power_is_of_mains_or_of_the_battery_and_saves_when_it_says_so() {
+        let of = |on_battery, saving| Command::Power(PowerState { on_battery, saving });
+        assert_eq!(parsed("power mains").unwrap(), of(false, false));
+        assert_eq!(parsed("power battery").unwrap(), of(true, false));
+        assert_eq!(parsed("power battery saving").unwrap(), of(true, true));
+        assert!(parsed("power wind").unwrap_err().contains("`wind`"));
+        assert!(parsed("power mains slowly").is_err());
     }
 
     #[test]

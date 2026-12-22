@@ -9,6 +9,9 @@ dukui-task-stopped = The task was stopped.
 dukui-connection-ended = The connection ended.
 dukui-refused-not-scriptable = This command is not open to scripts or clients.
 dukui-refused-undeclared = This chain did not declare { $identifier }, which a command in it uses.
+dukui-refused-local = This command keeps what it does in the app, so nothing it sets going may use { $identifier }.
+dukui-refused-stricter = This command needs a yes of its own from the person, who was asked about another one.
+dukui-refused-change = This command changes the app's data, and the one that reached it may change only what a window shows.
 dukui-refused-marked = The person did not allow { $identifier } for this chain.
 dukui-refused-unknown = No one can say for whom { $identifier } is used here.
 dukui-refused-out-of-range = The value is outside the range this accepts.
@@ -130,6 +133,7 @@ dukui-palette-search = Search commands
 dukui-palette-placeholder = Type a command
 dukui-palette-none = No command matches.
 dukui-palette-unavailable = This command cannot run right now.
+dukui-palette-choice = { $name }: { $choice }
 
 # The window that lists every shortcut (section 9.6).
 

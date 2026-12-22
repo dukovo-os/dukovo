@@ -10,12 +10,14 @@
 //! identifier the send uses (`network.local` for this machine and the
 //! local network, `network.outbound` for anything else), refuses it in a
 //! client's or a page's chain whose first command did not declare that
-//! identifier, and, in a chain of `Origin::App` that met a mark, asks the
-//! runtime on the UI thread, which holds the marks and the card that asks
-//! about them (section 8.4). Only a chain of `Origin::App` meets marks: a
-//! client's or a page's chain is held to its first command's `uses` alone
-//! (sections 8.4 and 42.3). Until that card comes (PR 23b), a mark that
-//! would need it refuses, as DukUI's own sending calls do.
+//! identifier or is `local`, and, in a chain of `Origin::App` that met a
+//! mark, asks the runtime on the UI thread, which holds the marks and the
+//! card that asks about them (section 8.4). Only a chain of `Origin::App`
+//! meets marks: a client's or a page's chain is held to its first
+//! command's `uses` alone (sections 8.4 and 42.3). Until that card comes
+//! (PR 23b), a mark that would need it refuses, as DukUI's own sending
+//! calls do. Outside a task of a running app there is no chain to charge,
+//! so nothing may be sent.
 //!
 //! "Local" is decided from the address as written, with no lookup: a
 //! literal loopback, link-local, private or unique-local address, and
@@ -32,13 +34,14 @@ use std::sync::Arc;
 
 use crate::chain::Refusal;
 use crate::command::uses;
-use crate::task::{self, Event};
+use crate::task::{self, CurrentWork, Event};
 use crate::{Reason, Text, Url, log};
 
 /// Why [`outbound`] refused a send. Its [`Reason`] is the sentence the
 /// person, a script or a client reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutboundError {
+    identifier: &'static str,
     refusal: Refusal,
 }
 
@@ -46,12 +49,7 @@ impl OutboundError {
     /// The identifier the refused send would have used.
     #[must_use]
     pub fn identifier(&self) -> &'static str {
-        match self.refusal {
-            Refusal::Undeclared(identifier)
-            | Refusal::Marked(identifier)
-            | Refusal::Unknown(identifier) => identifier,
-            Refusal::NotScriptable => uses::NETWORK_OUTBOUND,
-        }
+        self.identifier
     }
 }
 
@@ -63,18 +61,7 @@ impl Reason for OutboundError {
 
 impl fmt::Display for OutboundError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.refusal {
-            Refusal::Undeclared(identifier) => {
-                write!(f, "the chain's first command does not declare {identifier}")
-            }
-            Refusal::Marked(identifier) => {
-                write!(f, "a mark the chain met was not allowed for {identifier}")
-            }
-            Refusal::Unknown(identifier) => {
-                write!(f, "no chain can be told for a use of {identifier}")
-            }
-            Refusal::NotScriptable => f.write_str("the chain may not send"),
-        }
+        self.refusal.fmt(f)
     }
 }
 
@@ -88,63 +75,66 @@ impl std::error::Error for OutboundError {}
 /// Only a chain of `Origin::App` meets marks; a client's or a page's chain
 /// is held to its first command's `uses` alone.
 ///
-/// # Panics
-///
-/// In a debug build, when it is awaited where no task runs: the chain the
-/// send belongs to was lost on the way.
-///
 /// # Errors
 ///
 /// An [`OutboundError`] when the chain may not send there: a client's or
-/// a page's chain whose first command did not declare the identifier, or
-/// a chain that met a mark not allowed for it; and, in a release build,
-/// where no task runs, since no one can say for whom the send is.
+/// a page's chain whose first command did not declare the identifier or is
+/// `local`, or a chain that met a mark not allowed for it. Where no task of
+/// a running app runs, no one can say for whom the send is, so it is an
+/// error too: a send from a thread of the app's own is made in a task
+/// instead.
 pub async fn outbound(url: &Url) -> Result<(), OutboundError> {
     let identifier = identifier_of(url);
-    let Some((chain, work, inbox)) = task::current_work() else {
-        log::bug(format_args!(
-            "outbound({}) was called outside a task, so its chain was lost",
-            url.as_str()
-        ));
-        return Err(OutboundError { refusal: Refusal::Unknown(identifier) });
-    };
-    chain.note_use(work, identifier);
-    let told = |refused: Option<&Refusal>| {
-        let refused = refused.map(|refused| refused.reason());
-        inbox.sends.asked(url, identifier, work.id, chain.origin(), refused);
-    };
-    if let Some(refusal) = chain.refusal(&attributes_of(identifier)) {
-        told(Some(&refusal));
+    let Some(asking) = task::current_work() else {
         log::info(format_args!(
-            "{} may not reach {} ({identifier}): {}, its chain's first command, does not declare \
-             it",
+            "Nothing is sent to {}: outbound was awaited outside a task, so its chain is lost",
+            url.origin().as_str()
+        ));
+        return Err(OutboundError { identifier, refusal: Refusal::Unknown(identifier) });
+    };
+    let refusal = may_use(&asking, identifier).await.err();
+    let (chain, work, inbox) = asking;
+    inbox.sends.asked(url, identifier, work.id, chain.origin(), refusal.map(Refusal::reason));
+    let Some(refusal) = refusal else { return Ok(()) };
+    log::info(format_args!("{} sends nothing to {}", work.id, url.origin().as_str()));
+    Err(OutboundError { identifier, refusal })
+}
+
+/// Charges a use of `identifier` to the chain whose task asks for it, and
+/// says whether the chain may go on to it.
+///
+/// # Errors
+///
+/// The reason it may not.
+pub(crate) async fn may_use(
+    (chain, work, inbox): &CurrentWork,
+    identifier: &'static str,
+) -> Result<(), Refusal> {
+    chain.note_use(*work, identifier);
+    if let Some(refusal) = chain.use_refusal(*work, identifier) {
+        log::info(format_args!(
+            "{} may not use {identifier} in the chain {} began: {refusal}",
             work.id,
-            url.origin().as_str(),
             chain.first()
         ));
-        return Err(OutboundError { refusal });
+        return Err(refusal);
+    }
+    // Work that outlives its app has no one left to answer for it.
+    let unknown = Refusal::Unknown(identifier);
+    if inbox.has_ended() {
+        return Err(unknown);
     }
     if !chain.may_meet_marks() {
-        told(None);
         return Ok(());
     }
     let (answer, answered) = tokio::sync::oneshot::channel();
-    inbox.push(Event::Outbound { chain: Arc::clone(&chain), work, identifier, answer });
-    let refusal = match answered.await {
-        Ok(refusal) => refusal,
-        // The runtime ended before it answered: nothing may be sent for a
-        // chain no one can vouch for.
-        Err(_) => Some(Refusal::Marked(identifier)),
-    };
-    told(refusal.as_ref());
-    refusal.map_or(Ok(()), |refusal| Err(OutboundError { refusal }))
-}
-
-/// The command attributes that say a command uses `identifier`.
-pub(crate) fn attributes_of(identifier: &'static str) -> crate::Attributes {
-    const LOCAL: &[&str] = &[uses::NETWORK_LOCAL];
-    const OUTBOUND: &[&str] = &[uses::NETWORK_OUTBOUND];
-    crate::Attributes::new().uses(if identifier == uses::NETWORK_LOCAL { LOCAL } else { OUTBOUND })
+    inbox.push(Event::MayUse { chain: Arc::clone(chain), work: *work, identifier, answer });
+    match answered.await {
+        Ok(None) => Ok(()),
+        Ok(Some(refusal)) => Err(refusal),
+        // The app ended before it answered.
+        Err(_) => Err(unknown),
+    }
 }
 
 /// `network.local` for an address on this machine or the local network,
@@ -232,9 +222,11 @@ fn is_local_v6(address: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use std::future::Future;
+    use std::task::{Context, Poll, Waker};
 
     use super::{identifier_of, inet_aton, is_local};
     use crate::Url;
+    use crate::chain::Refusal;
     use crate::command::uses;
 
     #[test]
@@ -339,11 +331,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "its chain was lost")]
-    fn a_send_outside_a_task_is_a_bug() {
+    fn nothing_is_sent_outside_a_task() {
         let url = Url::parse("http://localhost/").unwrap();
-        let mut send = std::pin::pin!(super::outbound(&url));
-        let _ = send.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        let send = std::pin::pin!(super::outbound(&url));
+        let context = &mut Context::from_waker(Waker::noop());
+        let Poll::Ready(Err(refused)) = send.poll(context) else { panic!("it was not refused") };
+        assert_eq!(refused.refusal, Refusal::Unknown(uses::NETWORK_LOCAL));
+        assert_eq!(refused.identifier(), uses::NETWORK_LOCAL);
     }
 }

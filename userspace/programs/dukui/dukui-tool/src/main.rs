@@ -105,7 +105,7 @@ fn execute(command: Command, here: &Path) -> ExitCode {
         }
         Command::New { name, language } => match new::command(here, &name, &language) {
             Ok(folder) => {
-                println!("Wrote {}. Next: cd {name}; dukui run; cargo test", folder.display());
+                println!("Wrote {}. Next: cd {name}; cargo test; dukui run", folder.display());
                 ExitCode::SUCCESS
             }
             Err(new::Refusal::Language(message)) => {

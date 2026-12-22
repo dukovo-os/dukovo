@@ -22,6 +22,10 @@ in every language, and key bindings, the palette, actionsd, the bundle
 build and the conformance suite read it. It is kept in the source tree so
 that a change to an app's interface shows up in review.
 
+The bundle build makes the *actions* of the app's manifest from it
+(*manifest.json*(5)), which is what AI clients are offered, and checks it on
+the way (see *THE BUNDLE BUILD*).
+
 A command's ID is its prefix and its name in kebab case: *note.set-pinned*.
 
 In Rust the test that *#[derive(Commands)]* generates compares the file
@@ -58,8 +62,8 @@ of the enum; then *[internal.<id>]*, *[queries.<id>]*, *[prompts.<id>]*
 and *[types.<id>]*, the types sorted by ID. Within a table the keys come
 in a fixed order: *standard*, *icon*, *flags*, *description*, *args*,
 *value*, *returns*, *uses*, *shortcut*, *global-shortcut*, *gamepad*,
-*bind*, *range*, *id*. *args* is one array of inline tables, and strings
-are TOML basic strings.
+*bind*, *range*, *id*, *message*, *card-leaves-out*. *args* is one array of
+inline tables, and strings are TOML basic strings.
 
 ```
 format = 1
@@ -106,11 +110,13 @@ type = "u64"
 	newer DukUI wrote it. A newer check reads every older format and
 	writes the newest only when it writes the file.
 
-*prefix =* _"name"_, *owner =* *"model"* | *"component"*, *uses =* _[..]_
-	The group's prefix, which may not be one DukUI keeps; whether a model
-	or a component runs the group; and the groups whose commands its
-	views may show. In a model's file, *uses* also names the first
-	window's group, whose commands the model's notifications carry.
+*prefix =* _"name"_, *owner =* *"model"* | *"component"* | *"document"*, *uses =* _[..]_
+	The group's prefix, which may not be one DukUI keeps; whether a
+	model, a component or a document type runs the group; and the groups
+	whose commands its views may show. A document type has queries and
+	prompts alone, each with a first argument *document*. In a model's
+	file, *uses* also names the first window's group, whose commands the
+	model's notifications carry.
 
 *[commands.<id>]*
 	A command that people, scripts and clients may send. _<id>_ is the
@@ -140,7 +146,8 @@ type = "u64"
 	*visible*; a *move* or a *place* has *section* beside it for the
 	section key. *choices = "<query>"* names the query that lists the
 	values the argument may take now, and for a prompt's argument it also
-	answers MCP's completion.
+	answers MCP's completion. *description = "<text>"* is what the
+	argument's own doc comment says, which a client reads beside it.
 
 *value =* _"name"_
 	The argument the command sets. A value control fills it, undo merges
@@ -159,7 +166,12 @@ type = "u64"
 	*long*, *not-scriptable*, *no-merge*, *sensitive*, *private*,
 	*bridge* and *while-locked*. *sensitive* marks a query that returns
 	the person's own content, and the person is asked before each call.
-	*private* keeps a query for the app's own tests.
+	*private* keeps a query for the app's own tests. *local* promises that
+	the work sends nothing out, so that what a client puts in an argument
+	makes no card. The system takes that promise from the sealed image and
+	the Dukovo catalog alone: in any other bundle, the person sees a card
+	for a *local* query or *view* command that would need one without the
+	flag.
 
 *standard*, *icon*, *shortcut*, *global-shortcut*, *gamepad*, *bind*, *range*, *id*
 	The attributes of a command. *gamepad* is its game controller
@@ -167,6 +179,19 @@ type = "u64"
 	anywhere, and *id* the name that differs from the variant's. *bind*
 	is a table of keys, each with the *value* that key sends, written as
 	*VALUES* says.
+
+*message =* _"note-pin"_
+	The ID of the command's Fluent message, when *id* gives the command
+	another name than its variant's. Without it the ID is the prefix, *-*
+	and the command's name.
+
+*card-leaves-out =* _["title", ..]_
+	The arguments that the *.card* text of the command's English message
+	does not place. The card shows each on a line of its own below the
+	text. An argument that only chooses a variant of a select counts as
+	placed when it is a *bool* or an enum, whose value the select shows.
+	A command without a *.card* leaves none out: its card is its label
+	followed by every argument.
 
 *description =* _"text"_
 	The English description for developers and clients: the doc comment.
@@ -320,14 +345,217 @@ the *.ftl* files of *i18n/en-US*, which only it can check because it knows the p
 
 An error names the file and the line to add.
 
+# TEST RECORDS
+
+Each kind of chain that an app's tests run (*testing::run*,
+*testing::run_as* and a *TestApp*) leaves a file in _commands/.tests_,
+whether its test passes or fails. The bundle build holds the marks of the
+commands to what the files say. A repository leaves the folder out (*dukui
+new* writes a _.gitignore_ that does), since any run of the tests makes it
+again, and the folder's own test does not look at it.
+
+```
+format = 1
+folder = "7f514b0a07b357285af74c6992d16685cc7f2f7c44bc5ba1f8686c3dd4c695c3"
+first = "mail.send"
+ran = ["mail.send", "draft.sent"]
+uses = ["network.outbound"]
+
+[[own]]
+command = "draft.sent"
+uses = ["network.outbound"]
+```
+
+*format =* _1_
+	The version of the record's format.
+
+*folder =* _"digest"_
+	The digest of the commands folder the test ran with. A record with
+	another was made before the commands changed: it is passed over, and
+	removed when the tests leave the next record.
+
+*first =* _"id"_
+	The command that began the chain, or what began one that no command
+	did: *start*, *subscription*, *undo*, *redo*, or *link.open* for what
+	another app had this one open. Only *own* says anything of the app's
+	commands in such a chain, as in one whose first command is internal.
+
+*ran =* _["id", ..]_
+	The commands of the chain in order from the first, each once. After
+	them come the stricter ones that a chain reached which it set going
+	apart: a client's call is refused those as its own.
+
+*uses =* _["network.outbound", ..]_
+	What the work of the whole chain used, its tasks among it.
+
+*[[own]]*
+	A *command* whose own work used something, and what it *uses*. A
+	command that used nothing has no table.
+
+A reader passes over a key it does not know. The digest is the SHA-256, in
+hex, of the folder's _\*.toml_ files in the order of their names' bytes: for
+each its name, a zero byte, its length in decimal, a zero byte and its
+bytes. The digest above is that of a folder with _a.toml_, which holds *one*
+and a line's end, and _b.toml_, which holds *two* and a line's end.
+
+A file is named by the first 16 hexadecimal digits of the SHA-256 of its
+text, and is written whole or not at all. No record is written for an app
+without a _commands/_ folder, for a chain that ran none of the app's
+commands, or with *CI* set (to anything but *false*, *0* or nothing) unless
+*DUKUI_RECORD=1*. A folder that cannot be written fails no test.
+
+# THE LAST RELEASE
+
+_commands/.released_ holds a copy of the folder's _\*.toml_ files as the
+app's last release had them, and the file _version_ with that release's
+version. *./ob app* _FOLDER_ *--released* writes it when an app is released
+(*ob*(1)), and it is kept in the source tree with the rest of the folder.
+
+A command's name and its arguments are in key bindings and scripts, so a
+version that takes away a command, a query or a prompt, or takes less for
+its arguments, is refused unless its major version is another, or its minor
+version while the major is 0. A version may add an *option* argument, make
+an argument an *option*, add a variant to an enum an argument takes, widen a
+*range*, and rename a type.
+
+# THE BUNDLE BUILD
+
+*./ob app*, *dukui run* and *./ob build* hold the folder to these rules. Each
+line they print names the command, the rule and what to do. An *error* stops
+the build, a *warning* or a *note* does not.
+
+*folder-format*, *folder-file*
+	Error: a file is of a later format; does not read, holds a key the
+	format does not have or is not named by its prefix; or declares a type
+	that another file declares otherwise.
+
+*prefix-reserved*, *prefix-twice*
+	Error: a prefix is one DukUI keeps, or begins with *dukui-*
+	(*dukui-reserved*(7)), or two
+	groups of the app and its libraries have it. A prefix that the last
+	release had is a warning, since DukUI may come to keep one an app
+	has.
+
+*flag-unknown*, *uses-unknown*, *standard-unknown*
+	Error: a flag, a permission in *uses* or a standard command that does
+	not exist.
+
+*argument-name*
+	Error: an argument's name is not in kebab case. Names that begin with
+	*\_* are DukUI's.
+
+*type-unknown*
+	Error: a command, a query or a prompt that is not internal has a type
+	that no script or client can write.
+
+*event-field*
+	Error: a field of an event is no ID.
+
+*shortcut-unread*, *shortcut-shared*
+	Error: a shortcut does not read. Warning: commands of two groups have
+	the same one.
+
+*short-name*
+	Error: the last part of the app's ID is not lowercase letters and
+	digits alone, and the app names no *short_name*.
+
+*name-too-long*, *name-shared*, *name-read-two-ways*
+	Error: the name a client calls an action by, _note\_set\_pinned_ for
+	*note.set-pinned*, has more than 44 characters with the app's short
+	name and *\_* in front; is that of another action, or with those in
+	front that of a tool of actionsd's own (*apps*, *request\_access*,
+	*call*); or is that of another with the short name and *\_* in
+	front.
+
+*description-too-long*, *description-characters*
+	Error: a description has more than 1000 characters, or the app's own
+	more than 500; or holds one that does not show, such as a control
+	character or one that turns the text's direction.
+
+*choices-query*
+	Error: *choices* names no query of the owner, or a private one.
+
+*view-takes-link*
+	Error: a *view* command that is not *local* takes a *url*, since
+	opening a link sends data out.
+
+*local-sends*
+	Error: a *local* command or query names in *uses* a permission that
+	sends data out.
+
+*sends-unasked*
+	Note: a command that sends data out, and that a client may call, is
+	not *confirm*, *always-ask* or *destructive*.
+
+*card-leaves-out*
+	Warning, and an error for a command that sends data out: the text of
+	a card does not place every argument.
+
+*schedule-send*
+	Warning: beside a command that sends data out and is always asked
+	about is one of the same group that a client may call without being
+	asked about each time. What it changes may be sent later.
+
+*command-removed*, *command-changed*
+	Error: the version takes away from the last release (see *THE LAST
+	RELEASE*).
+
+*commands-not-recorded*
+	Warning: the app's sources in _src_ derive *Commands*, and _commands_
+	has no file, so the bundle offers none of them. *cargo test* in the
+	app's folder writes the files, or *DUKUI_BLESS=1 cargo test* where
+	*CI* is set; then build again.
+
+*tests-not-run*
+	Warning: there is no record of a test with this folder.
+
+*record-unreadable*
+	Warning: a file in _commands/.tests_ is no record.
+
+*tests-saw-uses*, *tests-saw-chain-uses*
+	Error: a test saw the work of a command, or the whole chain of one a
+	client may call, use a permission that its *uses* leaves out.
+
+*chain-stricter*
+	Warning: a command that a client may call runs another that has a
+	stricter mark than its own: the other is *always-ask* or
+	*destructive* and the first is not; the other's *uses* names
+	*device.camera*, *device.microphone*, *location*, *screen.capture* or
+	*system.elevate* and the first's does not; or the other is *confirm*,
+	which is always said, whatever the first is, since its question is
+	its own.
+
+*kind-unknown*
+	Error: *kinds* in the app's *[actions]* names none of the kinds of
+	*manifest.json*(5).
+
+*skill-file*, *skill-head*, *skill-characters*, *skill-too-big*, *skills-too-big*
+	Error: a skill in _skills_ holds a link or no _SKILL.md_; the head of
+	its _SKILL.md_ gives another name than its folder's, or lists a tool
+	that is not the app's; a file or its name holds a character that does
+	not show;
+	or it has more than 64 files or 1 MiB, or all of them more than 4
+	MiB.
+
+*own-sockets*, *sockets-unchecked*
+	Warning: the app's program opens sockets with *std::net* or
+	*tokio::net* and never calls *dukui::outbound*, so DukUI does not see
+	what it sends; or it has no table of names to look in.
+
 # FILES
 
 _commands/<prefix>.toml_
 	A group's file.
+
+_commands/.tests/<16 digits>.toml_
+	What the tests saw of one kind of chain.
+
+_commands/.released/_
+	The folder of the app's last release.
 
 _i18n/en-US/_
 	The English messages the check reads.
 
 # SEE ALSO
 
-*dukui-reserved*(7)
+*bundle*(1), *dukui*(1), *ob*(1), *manifest.json*(5), *dukui-reserved*(7)

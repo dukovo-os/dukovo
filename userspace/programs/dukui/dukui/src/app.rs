@@ -313,8 +313,9 @@ impl App {
     /// belongs to the person's chain, but for a link that was followed in
     /// a client's or a page's, which comes as the app's own work
     /// ([`Origin::App`](crate::Origin::App)) and leaves their mark on what
-    /// it changes. Read a link as a request to show something, and ask the
-    /// person before you change anything for one.
+    /// it changes. It reaches no command that a client may not send, nor one
+    /// the person is asked about. Read a link as a request to show something,
+    /// and ask the person before you change anything for one.
     ///
     /// The arguments that begin with `-` are the app's own to read, with
     /// `std::env::args`.

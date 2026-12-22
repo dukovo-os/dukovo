@@ -34,6 +34,9 @@ pub(crate) struct Cell {
     pub(crate) entry: Option<usize>,
     /// The skin tone `text` has, when the entry comes in tones.
     pub(crate) tone: Tone,
+    /// Whether it stands among the person's recent picks, where an emoji of
+    /// a group shows a second time.
+    pub(crate) recent: bool,
 }
 
 /// One line of the list.
@@ -141,14 +144,6 @@ impl Picker {
         }
     }
 
-    /// The tone `by` places after the current one, around the six.
-    pub(crate) fn tone_after(&self, by: isize) -> Tone {
-        let at = Tone::ALL.iter().position(|tone| *tone == self.tone).unwrap_or(0);
-        let count = isize::try_from(Tone::ALL.len()).unwrap_or(0);
-        let next = (isize::try_from(at).unwrap_or(0) + by).rem_euclid(count);
-        Tone::ALL[usize::try_from(next).unwrap_or(0)]
-    }
-
     /// Moves the choice, stopping at either end.
     pub(crate) fn go(&mut self, motion: Move) {
         if self.cells.is_empty() {
@@ -215,7 +210,7 @@ impl Picker {
     fn cell(&self, index: usize) -> Cell {
         let entry = &data().entries()[index];
         let tone = if entry.has_tones() { self.tone } else { Tone::Plain };
-        Cell { text: entry.text(tone).to_owned(), entry: Some(index), tone }
+        Cell { text: entry.text(tone).to_owned(), entry: Some(index), tone, recent: false }
     }
 
     /// Adds `cells` as a section, under a title when `title` names one.
@@ -287,5 +282,5 @@ fn remembered_cell(text: &str) -> Cell {
         Some((entry, tone)) => (Some(entry), tone),
         None => (None, Tone::Plain),
     };
-    Cell { text: text.to_owned(), entry, tone }
+    Cell { text: text.to_owned(), entry, tone, recent: true }
 }

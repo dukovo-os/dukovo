@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use super::{Address, Runtime};
-use crate::chain::{Chain, Met};
+use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::notification::{Notice, NotifyCall};
 use crate::{DateTime, Origin, log};
@@ -111,8 +111,7 @@ impl Runtime {
             origin = mark.origin;
         }
         if origin == Origin::App {
-            let met: Met = chain.met();
-            self.visit_marks(&met, &mut |_, mark| {
+            self.visit_marks(&mut chain.met(), &mut |_, mark| {
                 if origin == Origin::App {
                     origin = mark.origin.clone();
                 }

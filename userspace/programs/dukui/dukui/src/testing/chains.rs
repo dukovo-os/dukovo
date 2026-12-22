@@ -10,11 +10,14 @@
 //! used what its own leaves out, when a `local` command's chain sent data
 //! out, and when a chain of the app's own reached, past a mark, what the
 //! mark's first command leaves out. A client's or a page's call would be
-//! refused there, and the person never asked.
+//! refused there, and the person never asked. Each chain leaves a record
+//! for the build of the app's bundle, whether its test passes or fails.
 
 use std::any::TypeId;
 
 use super::TestApp;
+use super::app::Engine;
+use super::recorded::leave_records;
 use crate::chain::{Chain, DialogKind, Mark};
 use crate::ids::Address;
 use crate::{Model, Origin, Url};
@@ -38,6 +41,15 @@ pub struct ChainRecord {
     pub marks: Vec<ChainMark>,
     /// The person's own dialogs it asked for, which stayed closed.
     pub canceled_dialogs: Vec<DialogKind>,
+    /// The commands it reached with a stricter mark than its first
+    /// command's: `always_ask`, `destructive`, or an always-asked
+    /// identifier in its `uses`, that the first lacks, or `confirm` with a
+    /// question the person was not asked. A client's or a page's chain is
+    /// refused them. None when the first is `internal`, which no script,
+    /// client or page can send. A chain set going apart is held to the
+    /// first command of the one that did it too, but for the identifiers,
+    /// and the records of both name what is stricter than that.
+    pub stricter: Vec<&'static str>,
 }
 
 /// A mark that a client's or a page's chain left on what it changed.
@@ -49,7 +61,7 @@ pub struct ChainMark {
     /// The first command of the chain that left it.
     pub first: String,
     /// The text of the key it is on, or none on a whole model or
-    /// component.
+    /// component, and for one that a `Sender` handed on.
     pub key: Option<String>,
     /// The command that changed it.
     pub command: String,
@@ -67,10 +79,10 @@ impl ChainMark {
 }
 
 impl ChainRecord {
-    /// The record of `chain`, or none for a `start` that did nothing.
+    /// The record of `chain`, or none for one that did nothing.
     fn of(chain: &Chain) -> Option<ChainRecord> {
         let seen = chain.seen().clone();
-        if seen.commands.is_empty() && seen.used.is_empty() {
+        if seen.commands.is_empty() && seen.used.is_empty() && seen.marks.is_empty() {
             return None;
         }
         Some(ChainRecord {
@@ -80,6 +92,7 @@ impl ChainRecord {
             permissions: seen.used,
             marks: seen.marks.into_iter().map(ChainMark::of).collect(),
             canceled_dialogs: seen.canceled,
+            stricter: seen.stricter,
         })
     }
 }
@@ -165,6 +178,13 @@ impl TestApp {
             "commands leave out of `#[command(uses(..))]` what their work uses:\n  {}",
             faults.join("\n  ")
         );
+    }
+}
+
+/// The app is over, so its chains did all they will.
+impl Drop for Engine {
+    fn drop(&mut self) {
+        leave_records(self.host.runtime().chains());
     }
 }
 

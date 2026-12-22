@@ -12,6 +12,9 @@
 # Cargo for Radix's link to the toolchain's Rust folder (ob(1))
 .radix-rust
 
+# What an app's tests recorded of its commands (dukui-commands(5))
+**/commands/.tests/
+
 # Caches used by ./ob --container
 /.cache/
 

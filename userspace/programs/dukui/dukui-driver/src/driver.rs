@@ -30,6 +30,9 @@ pub enum Error {
     /// The window server's test input is older than version 3, which
     /// plays no input method.
     NoTextInput,
+    /// The window server's test input is older than version 4, which says
+    /// nothing of the machine's power.
+    NoPower,
     /// The window server gave no answer in time.
     Silent,
     /// The window server is gone.
@@ -57,6 +60,9 @@ impl fmt::Display for Error {
             Error::NoTextInput => f.write_str(
                 "the window server's test input is older than version 3, which has no text input",
             ),
+            Error::NoPower => f.write_str(
+                "the window server's test input is older than version 4, which has no power",
+            ),
             Error::Silent => f.write_str("the window server did not answer in time"),
             Error::Gone => f.write_str("the window server is gone"),
             Error::Refused(why) => write!(f, "the window server refused: {why}"),
@@ -73,6 +79,15 @@ impl Error {
     pub fn of_text_input(why: NotSent) -> Error {
         match why {
             NotSent::Older => Error::NoTextInput,
+            other => Error::from(other),
+        }
+    }
+
+    /// Why the power was not sent: a window server of a version before it
+    /// says so.
+    pub fn of_power(why: NotSent) -> Error {
+        match why {
+            NotSent::Older => Error::NoPower,
             other => Error::from(other),
         }
     }

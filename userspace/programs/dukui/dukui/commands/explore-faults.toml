@@ -1,0 +1,27 @@
+format = 1
+prefix = "explore-faults"
+
+[commands.count]
+description = "Counts, and never says how many."
+returns = "u32"
+
+[commands.visit]
+description = "Opens a page, and leaves that out of its `uses`."
+
+[commands.archive]
+description = "Puts the notes away."
+
+[commands.purge]
+flags = ["destructive"]
+description = "Deletes them for good."
+
+[commands.write]
+description = "Keeps words to send."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.once]
+description = "Says it can run, and then that it cannot."
+
+[internal.send]
+uses = ["link.open"]

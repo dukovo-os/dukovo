@@ -168,6 +168,8 @@ pub struct TestApp {
     pub(super) layout: KeyboardLayout,
     /// The app's data folder.
     pub(super) data: TestFolder,
+    /// The seed of `cx.new_id()` and `cx.random()` from the app's start.
+    pub(super) seed: u64,
 }
 
 impl Engine {
@@ -218,6 +220,7 @@ impl TestApp {
             settle_most: SETTLE_MOST,
             real_frames: false,
             layout: KeyboardLayout::default(),
+            seed: SEED,
         }
     }
 
@@ -762,7 +765,7 @@ impl TestApp {
         let clock = Rc::clone(&self.clock);
         let folders = Folders::in_data(self.data_folder());
         let (id, mut runtime, windows) =
-            app.start_with_window(Box::new(move || clock.get()), Rng::seeded(SEED), folders);
+            app.start_with_window(Box::new(move || clock.get()), Rng::seeded(self.seed), folders);
         let Some(windows) = windows else {
             panic!("{id} has no window to show: `App::window` names the function that makes it");
         };

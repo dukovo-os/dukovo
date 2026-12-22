@@ -20,9 +20,16 @@
 //! [`contains`] is how a search box matches: as the person's language
 //! folds case and accents.
 
+use crate::Choices;
 use std::borrow::Cow;
 
 use crate::collate;
+use crate::i18n::Translations;
+
+thread_local! {
+    /// What the log and an MCP client read.
+    static ENGLISH: Translations = Translations::english();
+}
 
 /// Something a person reads: a translated message, data, or words that
 /// are never translated.
@@ -124,10 +131,12 @@ impl Text {
     /// (section 14.2 of the design).
     #[must_use]
     pub fn in_english(&self) -> String {
-        thread_local! {
-            static ENGLISH: crate::i18n::Translations = crate::i18n::Translations::english();
-        }
         ENGLISH.with(|english| english.format(self))
+    }
+
+    /// The attribute `name` of the message the text is, in English.
+    pub(crate) fn english_attribute(&self, name: &str) -> Option<String> {
+        ENGLISH.with(|english| english.attribute(self, name))
     }
 
     /// The message with the argument `name` set to `value`, for `t!`.
@@ -328,6 +337,33 @@ pub trait Unreadable {
 
 impl<T> Unreadable for &Probe<'_, T> {
     fn probe(&self) -> Option<Arg> {
+        None
+    }
+}
+
+/// The probe of a command's value that is one of [`Choices`]: the derive
+/// writes `(&Probe(value)).choice()`, resolved as `probe` is.
+#[doc(hidden)]
+pub trait Chosen {
+    /// What the value reads as.
+    fn choice(&self) -> Option<Text>;
+}
+
+impl<T: Choices> Chosen for Probe<'_, T> {
+    fn choice(&self) -> Option<Text> {
+        Some(self.0.label())
+    }
+}
+
+/// The probe of a value of any other type.
+#[doc(hidden)]
+pub trait Unchosen {
+    /// None.
+    fn choice(&self) -> Option<Text>;
+}
+
+impl<T> Unchosen for &Probe<'_, T> {
+    fn choice(&self) -> Option<Text> {
         None
     }
 }

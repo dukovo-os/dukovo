@@ -923,35 +923,22 @@ impl Rng {
 
 #[test]
 fn damaged_manifests_get_errors_not_panics() {
-    // The examples with bytes taken out, pieces put in and lines doubled:
-    // each reads, or fails with errors on lines the text has. The seed is
-    // fixed, so a failure repeats; MANIFEST_FUZZ_SEED changes it.
+    for (_, example) in EXAMPLES {
+        damaged(example, 4000 / EXAMPLES.len());
+    }
+}
+
+/// Reads `base` damaged in `rounds` ways, with bytes taken out, pieces put
+/// in and lines doubled: each reads, or fails with errors on lines the text
+/// has. The seed is fixed, so a failure repeats; `MANIFEST_FUZZ_SEED`
+/// changes it.
+pub(super) fn damaged(base: &str, rounds: usize) {
     let seed = std::env::var("MANIFEST_FUZZ_SEED").ok().and_then(|s| s.parse().ok());
     let mut rng = Rng(seed.unwrap_or(0x9e37_79b9_7f4a_7c15) | 1);
-    let pieces =
-        ["{", "}", "[", "]", ",", ":", "\"", "\\", "1", "-", " ", "x-", "null", "\"a\"", "\u{e9}"];
-    for round in 0..4000 {
-        let (_, base) = EXAMPLES[round % EXAMPLES.len()];
+    for _ in 0..rounds {
         let mut text = String::from(base);
         for _ in 0..=rng.below(4) {
-            let mut at = rng.below(text.len());
-            while !text.is_char_boundary(at) {
-                at -= 1;
-            }
-            match rng.below(3) {
-                0 => {
-                    let mut end = (at + 1 + rng.below(8)).min(text.len());
-                    while !text.is_char_boundary(end) {
-                        end += 1;
-                    }
-                    text.replace_range(at..end, "");
-                }
-                1 => text.insert_str(at, pieces[rng.below(pieces.len())]),
-                _ => {
-                    let line = text[at..].lines().next().unwrap_or("").to_string();
-                    text.insert_str(at, &line);
-                }
-            }
+            damage(&mut text, &mut rng);
         }
         if let Err(errors) = from_json(&text) {
             assert!(!errors.is_empty());
@@ -963,6 +950,29 @@ fn damaged_manifests_get_errors_not_panics() {
                 );
                 assert!(!error.message.is_empty());
             }
+        }
+    }
+}
+
+fn damage(text: &mut String, rng: &mut Rng) {
+    let pieces =
+        ["{", "}", "[", "]", ",", ":", "\"", "\\", "1", "-", " ", "x-", "null", "\"a\"", "\u{e9}"];
+    let mut at = rng.below(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    match rng.below(3) {
+        0 => {
+            let mut end = (at + 1 + rng.below(8)).min(text.len());
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
+            text.replace_range(at..end, "");
+        }
+        1 => text.insert_str(at, pieces[rng.below(pieces.len())]),
+        _ => {
+            let line = text[at..].lines().next().unwrap_or("").to_string();
+            text.insert_str(at, &line);
         }
     }
 }

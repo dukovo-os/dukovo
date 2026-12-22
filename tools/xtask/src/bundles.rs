@@ -17,8 +17,10 @@
 //! checkout unable to update.
 //!
 //! Before it packs one, ob checks that ld.so will find every library its
-//! programs and libraries need ([`libraries`], ADR 0900).
+//! programs and libraries need ([`libraries`], ADR 0900), and holds what
+//! an app offers AI clients to its rules ([`actions`], ADR 1044).
 
+pub(crate) mod actions;
 mod libraries;
 
 use std::fmt::Write as _;
@@ -27,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use dkv::minisign::SecretKey;
 
-use crate::ports::{Port, Ports};
+use crate::ports::{BundleRecipe, Port, Ports};
 use crate::process::{self, step};
 use crate::{Context, Ctx, Error, Result};
 
@@ -42,7 +44,8 @@ pub const KEY_VARIABLE: &str = "OB_BUNDLE_KEY";
 const REQUIRES_OS: &str = "0.12";
 
 /// The lowest release that reads what a service needs and when it is
-/// ready (ADR 0470): a bundle whose services say so requires it.
+/// ready (ADR 0470), and what an app offers AI clients (ADR 1044): a
+/// bundle that says so requires it.
 const REQUIRES_OS_GRAPH: &str = "1.0";
 
 /// The keys of a bundle's service that only [`REQUIRES_OS_GRAPH`] reads.
@@ -168,7 +171,7 @@ fn pack(ctx: &Ctx, ports: &Ports, port: &Port, key: &SecretKey, version: &str) -
         crate::personality::check_folder(&what, &folder)?;
         check_libraries(ports, port, &folder)?;
     }
-    let manifest = manifest(port, version);
+    let manifest = with_actions(spec, &folder, manifest(port, version))?;
     // The reader bundle(1) installs with must take it.
     dkv::signed::parse_manifest(manifest.as_bytes())
         .map_err(|why| Error::new(format!("port {}: its bundle's {why}", recipe.name)))?;
@@ -199,6 +202,21 @@ fn pack(ctx: &Ctx, ports: &Ports, port: &Port, key: &SecretKey, version: &str) -
         checked.key.encoded()
     ));
     Ok(out)
+}
+
+/// The bundle's `manifest` with what its app offers AI clients, when its
+/// recipe says what the app is to them: made from the folder `commands` the
+/// port installed into `folder`, which the bundle does not hold.
+fn with_actions(spec: &BundleRecipe, folder: &Path, manifest: String) -> Result<String> {
+    let Some(declared) = &spec.actions else { return Ok(manifest) };
+    let programs = spec.commands.iter().chain(&spec.programs);
+    let programs: Vec<PathBuf> = programs.map(|name| folder.join("bin").join(name)).collect();
+    let manifest = actions::add(folder, &manifest, declared, &programs)?;
+    let commands = folder.join(dkv::actions::COMMANDS);
+    if commands.exists() {
+        remove(&commands)?;
+    }
+    Ok(manifest)
 }
 
 /// Refuses `port`'s bundle, copied into `folder`, if ld.so would not
@@ -488,11 +506,15 @@ pub fn manifest(port: &Port, version: &str) -> String {
     let spec = recipe.bundle.as_ref().expect("a bundle's port");
     let mut o = String::new();
     let _ = writeln!(o, "{{");
-    // Version 2 has `runtime` (ADR 0625); a bundle without it is written
-    // as before.
-    let manifest_version = if spec.runtime.is_some() { 2 } else { 1 };
+    // Version 2 has `runtime` (ADR 0625), and `short_name` and
+    // `arguments_reach_data` (ADR 1044); a bundle without them is version 1.
+    let is_two = spec.runtime.is_some() || spec.short_name.is_some() || spec.arguments_reach_data;
+    let manifest_version = if is_two { 2 } else { 1 };
     let _ = writeln!(o, "  \"manifest_version\": {manifest_version},");
     let _ = writeln!(o, "  \"id\": {},", json(&spec.id));
+    if let Some(short) = &spec.short_name {
+        let _ = writeln!(o, "  \"short_name\": {},", json(short));
+    }
     let _ = writeln!(o, "  \"name\": {},", json(&spec.name));
     let _ = writeln!(o, "  \"version\": {},", json(version));
     if let Some(line) = &spec.line {
@@ -517,7 +539,11 @@ pub fn manifest(port: &Port, version: &str) -> String {
         GRAPH_KEYS.iter().any(|key| service.contains_key(*key))
             || service.get("health").and_then(|health| health.get("command")).is_some()
     });
-    let requires_os = if graph { REQUIRES_OS_GRAPH } else { REQUIRES_OS };
+    let requires_os = if graph || spec.actions.is_some() || spec.arguments_reach_data {
+        REQUIRES_OS_GRAPH
+    } else {
+        REQUIRES_OS
+    };
     let _ = writeln!(o, "  \"requires_os\": {},", json(requires_os));
     let _ = writeln!(o, "  \"architectures\": [\"x86_64\"],");
     if let Some(runtime) = &spec.runtime {
@@ -566,6 +592,9 @@ pub fn manifest(port: &Port, version: &str) -> String {
     }
     if let Some(data) = &spec.data {
         let _ = write!(o, ",\n  \"data\": {}", table_json(data));
+    }
+    if spec.arguments_reach_data {
+        let _ = write!(o, ",\n  \"arguments_reach_data\": true");
     }
     let _ = writeln!(o, "\n}}");
     o
@@ -737,7 +766,7 @@ fn random<const N: usize>() -> Result<[u8; N]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::{BundleRecipe, Recipe};
+    use crate::ports::Recipe;
     use manifest::bundle::ReadyWord;
 
     fn port() -> Port {
@@ -928,6 +957,42 @@ mod tests {
         assert!(text.contains("\"source\": \"https://github.com/BurntSushi/ripgrep\""));
         assert!(text.contains("\"runs_with\": \"your-access\""));
         let _: Option<&BundleRecipe> = port.recipe.bundle.as_ref();
+    }
+
+    /// A recipe that says what its app is to AI clients gets the section
+    /// from the commands folder the port installed, which is not shipped.
+    #[test]
+    fn a_ports_app_offers_its_commands() {
+        let mut port = port();
+        let spec = port.recipe.bundle.as_mut().unwrap();
+        spec.short_name = Some("rip".into());
+        spec.arguments_reach_data = true;
+        let folder = std::env::temp_dir().join(format!("ob-port-offers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        for dir in ["bin", "commands"] {
+            std::fs::create_dir_all(folder.join(dir)).unwrap();
+        }
+        std::fs::write(folder.join("bin/rg"), "#!/bin/sh\n").unwrap();
+        let commands = "prefix = \"search\"\n\n[commands.start]\ndescription = \"Searches.\"\n";
+        std::fs::write(folder.join("commands/search.toml"), commands).unwrap();
+        let made = |port: &Port| {
+            let spec = port.recipe.bundle.as_ref().unwrap();
+            let text = with_actions(spec, &folder, manifest(port, &port.recipe.version)).unwrap();
+            dkv::signed::parse_manifest(text.as_bytes()).unwrap()
+        };
+        let plain = made(&port);
+        assert!(plain.actions.is_none() && plain.arguments_reach_data);
+        assert_eq!(plain.short_name(), Some("rip"));
+        assert!(folder.join("commands").exists(), "a folder of the port's own is left alone");
+        let declared: dkv::actions::Declared = toml::from_str("client = [\"rg\"]").unwrap();
+        port.recipe.bundle.as_mut().unwrap().actions = Some(declared);
+        let manifest = made(&port);
+        let actions = manifest.actions.unwrap();
+        assert_eq!(actions.client[0], *"rg");
+        assert_eq!(actions.list[0].id, *"search.start");
+        assert!(actions.sends_out, "it runs with the access of whoever runs it");
+        assert!(!folder.join("commands").exists());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A game's recipe, whose command runs in the bundle's sandbox with

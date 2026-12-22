@@ -301,5 +301,5 @@ impl NoteSummary {
 
 /// A note's title as a person reads it.
 pub fn title_of(note: &Note) -> Text {
-    if note.title.is_empty() { t!("note-untitled") } else { Text::data(&note.title) }
+    if note.title.trim().is_empty() { t!("note-untitled") } else { Text::data(&note.title) }
 }

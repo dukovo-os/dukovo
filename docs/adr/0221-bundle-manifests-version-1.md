@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0221. Bundle manifests, version 1: strict JSON, read by the manifest crate, with a schema made from the same types
 
-- Status: Accepted; a reserved permission is defined within the manifest version there is since [0842](0842-a-reserved-permission-is-defined-by-the-release-that-brings-it-in-the-manifest-version-there-is.md)
+- Status: Accepted; a reserved permission is defined within the manifest version there is since [0842](0842-a-reserved-permission-is-defined-by-the-release-that-brings-it-in-the-manifest-version-there-is.md), and manifest version 2 defines `actions` in [1044](1044-manifest-version-2-defines-the-actions-section-with-sends-out-actions-client-and-skills-and-the-same-commands-give-mcp-tools-resources-prompts-completion-progress-tasks-and-skills.md)
 - Date: 2026-10-31
 
 ## Context

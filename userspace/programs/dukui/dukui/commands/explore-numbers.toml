@@ -1,0 +1,8 @@
+format = 1
+prefix = "explore-numbers"
+
+[commands.add]
+description = "Adds a number."
+
+[commands.remove]
+description = "Removes the first number."

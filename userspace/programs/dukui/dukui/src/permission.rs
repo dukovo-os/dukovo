@@ -357,7 +357,7 @@ impl Runtime {
     /// Answers `ask`, which asked the person nothing, with the present
     /// state, in its own chain, which keeps what it met.
     fn answer_in_chain(&mut self, ask: PermissionAsk) {
-        let command = (ask.make)(current(ask.kind));
+        let command = ask.chain.making(|| (ask.make)(current(ask.kind)));
         self.send_in(ask.to, command, ask.chain);
     }
 
@@ -371,7 +371,8 @@ impl Runtime {
             let Some(ask) = self.permissions.waiting.pop_front() else { return };
             if settled {
                 // The person answered it while it waited.
-                self.send_answer(ask.to, (ask.make)(current(kind)), ask.chain);
+                let command = ask.chain.making(|| (ask.make)(current(kind)));
+                self.send_answer(ask.to, command, ask.chain);
             } else {
                 log::info(format_args!(
                     "nothing of this system asks for a permission ({kind:?}) yet; it is \
@@ -425,7 +426,8 @@ impl Runtime {
                 .partition(|ask| ask.kind == kind);
         self.permissions.waiting = kept;
         for ask in answered {
-            self.send_answer(ask.to, (ask.make)(state), ask.chain);
+            let command = ask.chain.making(|| (ask.make)(state));
+            self.send_answer(ask.to, command, ask.chain);
         }
         // The question of another kind that is open stays the open one.
         if asked {

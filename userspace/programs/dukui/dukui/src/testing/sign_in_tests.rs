@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 
-use super::{DialogKind, TestApp};
+use super::{DialogKind, TestApp, run, run_as};
 use crate::access::Role;
 use crate::command::uses;
 use crate::element::Element;
@@ -124,6 +124,14 @@ fn a_second_sign_in_is_refused_while_one_waits() {
     app.click(Role::Button, "Sign In");
     app.click(Role::Button, "Sign In");
     assert_eq!(got(), [Err(Text::message("dukui-sign-in-busy"))]);
+}
+
+#[test]
+fn the_effects_of_one_command_have_the_sign_in_it_asked_for() {
+    let sign_in = AccountCommand::SignIn { private: false };
+    assert_eq!(run(&mut Account, sign_in.clone()).permissions(), [uses::NETWORK_OUTBOUND]);
+    let client = run_as(Origin::client("Terminal"), &mut Account, sign_in);
+    assert!(client.permissions().is_empty(), "none opens, so it sends nothing");
 }
 
 #[test]

@@ -21,7 +21,7 @@ use input::abi::{
 };
 use window_protocols::client::{TreeSaid, WindowSaid, WindowsSaid};
 use window_protocols::test_input::Axis;
-use window_test::Heard;
+use window_test::{Heard, PowerState, PowerTold};
 
 use super::{PATIENCE, PERSON, Program, World, middle};
 use crate::clients::{Kind, Who};
@@ -368,6 +368,30 @@ fn a_scroll_of_an_axis_that_is_neither_ends_the_connection() {
     let refused = send(&mut world, &tester, |driver| driver.input().scroll_numbered(2, 1).unwrap());
     let Err(Error::Refused(why)) = refused else { panic!("not refused: {refused:?}") };
     assert!(why.contains("vertical"), "{why}");
+}
+
+#[test]
+fn a_power_that_is_neither_zero_nor_one_ends_the_connection() {
+    let sends: [Ask; 2] = [
+        |driver| driver.input().power_numbered(2, 0).unwrap(),
+        |driver| driver.input().power_numbered(0, 2).unwrap(),
+    ];
+    for send_it in sends {
+        let (mut world, _program, tester) = with_window();
+        let refused = send(&mut world, &tester, send_it);
+        let Err(Error::Refused(why)) = refused else { panic!("not refused: {refused:?}") };
+        assert!(why.contains("saving"), "{why}");
+    }
+}
+
+#[test]
+fn the_power_a_test_says_is_what_the_programs_hear() {
+    let (mut world, program, tester) = with_window();
+    world.ask(&program, |client| client.hear_power().unwrap());
+    let saving = PowerState { on_battery: true, saving: true };
+    send(&mut world, &tester, move |driver| driver.input().power(saving).unwrap()).unwrap();
+    let told = world.ask(&program, |client| client.power_told().unwrap());
+    assert_eq!(told.last(), Some(&PowerTold::State(saving)));
 }
 
 #[test]

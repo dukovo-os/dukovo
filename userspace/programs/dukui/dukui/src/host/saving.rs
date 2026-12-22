@@ -38,7 +38,7 @@ use super::windows::AppAsk;
 use super::windows::{Opening, nanos, or_logged};
 use super::{AppHost, WindowHost};
 use crate::DateTime;
-use crate::chain::SavedMark;
+use crate::chain::{self, SavedMark};
 use crate::context;
 use crate::ids::InstanceId;
 use crate::keep::{Here, Place};
@@ -313,8 +313,7 @@ impl<P: Platform> AppHost<P> {
         };
         let public = PublicId::new();
         context::window_asked(public, component, spec.unique.clone());
-        let marks = marks.into_iter().map(|mark| mark.into_mark().1).collect();
-        let root = self.app.runtime.made_with(marks, make);
+        let root = self.app.runtime.made_with(chain::window_marks(marks), make);
         let returning = Some(Returning { place, unknown });
         or_logged(self.open_window(public, root, &spec, Opening { owner, returning, claim }));
         if !self.windows.iter().any(|window| window.root == root) {

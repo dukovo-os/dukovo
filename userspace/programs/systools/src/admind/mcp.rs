@@ -14,11 +14,11 @@
 //!   ([`read`](super::read)) all ask it, so that they cannot disagree.
 //! - [`client`] asks authd whose client a credential is, on every
 //!   message, and counts what each client has running.
-//! - [`rpc`] reads and writes JSON-RPC, and [`protocol`] says what each
-//!   method means in the revisions of MCP that are spoken (ADR 0692).
-//! - [`server`] answers a client's bytes, whichever way they came in:
-//!   by `/mcp`, or by [`local`], the socket of the clients that connect
-//!   over SSH.
+//! - [`server`] is the console's MCP server, which answers a client's
+//!   bytes, whichever way they came in: by `/mcp`, or by [`local`], the
+//!   socket of the clients that connect over SSH. The protocol, JSON-RPC
+//!   and the revisions of MCP that are spoken (ADR 0692), is the `mcp`
+//!   crate's.
 //! - [`tools`] are the six tools a client is given, and [`areas`] the
 //!   console's areas as they and the page name them.
 //! - [`requests`] holds what clients asked to change until an
@@ -29,9 +29,7 @@ pub(crate) mod client;
 pub(crate) mod history;
 pub(crate) mod local;
 pub(crate) mod offer;
-pub(crate) mod protocol;
 pub(crate) mod requests;
-pub(crate) mod rpc;
 pub(crate) mod server;
 pub(crate) mod tools;
 

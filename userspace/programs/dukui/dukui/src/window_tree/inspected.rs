@@ -159,6 +159,24 @@ impl WindowTree {
         found
     }
 
+    /// The numbers the screen reader knows the rows of the collections by:
+    /// a list's, a tree's and a table's rows, and a grid's cells.
+    pub(crate) fn row_numbers(&self) -> Vec<u32> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| {
+                let (Some(id), Some(widget)) = (node.access_id, &node.state) else { return };
+                let mut written = crate::access::Node::default();
+                widget
+                    .accessibility(&crate::widget::AccessCx { bounds: node.content }, &mut written);
+                if written.is_row() || written.role() == Some(crate::access::Role::GridCell) {
+                    found.push(id);
+                }
+            });
+        }
+        found
+    }
+
     /// For each widget whose element carries `.accessible_name`: its
     /// number, the name it was given, and the label its widget shows, as
     /// the person reads them.

@@ -90,6 +90,40 @@ fn a_group_writes_each_command_s_id_attributes_and_owner() {
 }
 
 #[test]
+fn the_schema_says_what_a_card_uses_and_names_a_message_an_id_hides() {
+    let messages = "\
+note-set-title = Title
+    .card = { $loud ->
+        [true] Rename { $note }!
+       *[false] Rename { $note }
+    }
+";
+    let input = parse_quote! {
+        #[commands(prefix = "note")]
+        enum NoteCommand {
+            /// Changes a note's title.
+            #[command(id = "retitle")]
+            SetTitle {
+                note: NoteId,
+                /// The words to show in its place.
+                title: String,
+                loud: bool,
+            },
+        }
+    };
+    let tokens =
+        expand(&input, &Context::for_tests(messages, None)).unwrap().to_string().replace(' ', "");
+    let some = "::core::option::Option::Some";
+    for expected in [
+        format!("message:{some}(\"note-set-title\".to_owned())"),
+        format!("description:{some}(\"Thewordstoshowinitsplace.\".to_owned())"),
+        "placed:::std::vec![\"note\"],chosen_on:::std::vec![\"loud\"]".to_owned(),
+    ] {
+        assert!(tokens.contains(&expected), "no `{expected}` in {tokens}");
+    }
+}
+
+#[test]
 fn an_internal_command_with_a_shortcut_is_refused() {
     let error = refusal(&parse_quote! {
         enum NoteCommand {
@@ -1084,4 +1118,22 @@ fn a_command_carries_its_message_with_the_english_entry_and_its_arguments() {
         tokens.contains("_ => :: core :: option :: Option :: None"),
         "a command with no message answers none: {tokens}"
     );
+}
+
+#[test]
+fn a_value_says_its_choice_unless_the_label_already_does() {
+    let tokens = derive(&parse_quote! {
+        #[commands(prefix = "note", model = Library)]
+        enum NoteCommand {
+            /// Sorts the list.
+            Sort(NoteOrder),
+            /// Opens a note opened before.
+            OpenRecent { name: String },
+        }
+    })
+    .unwrap()
+    .to_string()
+    .replace(' ', "");
+    assert!(tokens.contains("fnchoice(&self)"), "{tokens}");
+    assert_eq!(tokens.matches("{Chosenas_,Unchosenas_}").count(), 1, "{tokens}");
 }

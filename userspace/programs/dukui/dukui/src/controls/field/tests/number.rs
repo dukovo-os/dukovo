@@ -6,6 +6,7 @@
 //! node the screen reader gets.
 
 use std::cell::RefCell;
+use std::ops::RangeInclusive;
 
 use super::said;
 use crate::access::{Action, Role};
@@ -53,6 +54,10 @@ impl Commands for Sheet {
             Sheet::Rate(_) => "Rate",
             Sheet::Amount(_) => "Amount",
         }))
+    }
+
+    fn value_range(&self) -> Option<RangeInclusive<f64>> {
+        matches!(self, Sheet::Quantity(_)).then_some(0.0..=20.0)
     }
 }
 
@@ -226,6 +231,36 @@ fn up_and_down_step_by_the_step_of_the_format() {
     app.press("Down");
     assert_eq!(sent(), [Sheet::Price(4.0), Sheet::Price(3.5)]);
     assert_eq!(field(&mut app, "Price"), "3.50");
+}
+
+/// A quantity in a field whose format has no range.
+struct Unformatted {
+    quantity: i32,
+}
+
+impl Component for Unformatted {
+    type Command = Sheet;
+
+    fn view(&self) -> Element<Sheet> {
+        stepper(self.quantity, Sheet::Quantity).into_element()
+    }
+
+    fn run(&mut self, command: Sheet, _cx: &mut Cx<Unformatted>) {
+        SENT.with_borrow_mut(|sent| sent.push(command.clone()));
+        if let Sheet::Quantity(quantity) = command {
+            self.quantity = quantity;
+        }
+    }
+}
+
+#[test]
+fn a_field_without_a_range_holds_to_the_range_of_its_command() {
+    sent();
+    let mut app = TestApp::showing(Unformatted { quantity: 2 });
+    enter(&mut app, "Quantity", "42");
+    assert_eq!(sent(), [Sheet::Quantity(4)]);
+    let range = super::node(&mut app, Role::SpinButton, "Quantity").range.expect("a range");
+    assert_eq!((range.min, range.max), (0.0, 20.0));
 }
 
 #[test]

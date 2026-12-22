@@ -93,6 +93,41 @@ A component may hold another as a `Part<T>` field and show it with
 holder sends it commands as it does to a model. For a part found by key,
 `part!(self.tabs[id])` reads it from a map or a `Vec`.
 
+## What an AI client leaves behind
+
+What a command of an AI client or a web page changes keeps a mark, and so
+does the work it sets going. Later the app may send something by itself, as
+a timer does. DukUI then looks at the marks on all that this work read, and
+holds the send back when the client's own command named no such use in its
+`uses`. The system has no card yet that asks the person about it, so the
+send is refused.
+
+An app that sends by itself says which item it sends, so that a client's
+item holds up none of the person's:
+
+- The model declares `reports_touched` and calls `cx.touched(key)` for each
+  item it changes. A mark is then on that item alone.
+- `cx.sending_from(&self.outbox, &id)` names the item a command sends. The
+  send meets the marks of that item and of nothing else the command read.
+- `cx.run_apart(command)` begins work of the app's own, such as the next
+  send. A command with arguments takes along the marks that this work met,
+  since they may hold what a client wrote. One without, such as `Try`,
+  takes none.
+
+A copy is a client's only where DukUI can tell. A command of the app's own
+that touches an item leaves on it the marks of the items it named with
+`cx.sending_from`, or, when it named none, those of the windows and parts it
+read. So a draft that a timer saves from a window a client changed is still
+the client's. These are not copied:
+
+- the marks of a model that the command read without naming an item. Name
+  the item with `cx.sending_from` before copying it to another model;
+- any mark to a whole model, a window or a part.
+
+A `Sender` from `cx.sender()` carries the marks that the command that made
+it had met. DukUI cannot tell whose words a thread of the app's own sends.
+Give what a client asked for to a task, never to such a thread.
+
 ## Troubleshooting
 
 - A button stays dimmed: read its reason in a test with `.reason()`, or

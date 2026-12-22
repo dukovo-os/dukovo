@@ -143,7 +143,7 @@ pub mod __private {
 
         pub use crate::stored::{Fields, deserialize, migrate, serialize};
     }
-    pub use crate::text::{Probe, Readable, TextArg, Unreadable};
+    pub use crate::text::{Chosen, Probe, Readable, TextArg, Unchosen, Unreadable};
 }
 
 pub use app::App;

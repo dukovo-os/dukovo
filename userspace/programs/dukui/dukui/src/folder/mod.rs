@@ -232,6 +232,20 @@ pub struct CommandSchema {
     /// The name `#[command(id = ..)]` fixes, when it differs from the
     /// variant's.
     pub id: Option<String>,
+    /// The Fluent ID of its message, which follows the variant's name,
+    /// when `id` fixes another: nothing else in the folder has it.
+    pub message: Option<String>,
+    /// What the `.card` of its English message uses, when it has one.
+    pub card: Option<Card>,
+}
+
+/// The arguments a `.card` uses, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Card {
+    /// Those its text places, whatever a select around them chooses on.
+    pub placed: Vec<&'static str>,
+    /// Those a select chooses on.
+    pub chosen_on: Vec<&'static str>,
 }
 
 /// One `bind` of a command.
@@ -270,6 +284,8 @@ pub struct ArgSchema {
     pub ty: TypeRef,
     /// The query that lists the values it may take now.
     pub choices: Option<String>,
+    /// Its doc comment, which a client reads beside it.
+    pub description: Option<String>,
 }
 
 /// One query of a group's file.

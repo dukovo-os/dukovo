@@ -618,7 +618,21 @@ impl WindowHost {
                 _ => None,
             };
             let env = self.tree.env();
-            let label = step.unwrap_or_else(|| env.label(command));
+            // One choice of a command reads with that choice, or the
+            // entries for its other choices would read the same.
+            let choice = command.choice();
+            let label = step.unwrap_or_else(|| match &choice {
+                Some(choice) => {
+                    let name = env
+                        .command_attribute(command, "title")
+                        .unwrap_or_else(|| env.label(command));
+                    let words = Text::message("dukui-palette-choice")
+                        .arg("name", name)
+                        .arg("choice", env.text(choice));
+                    env.text(&words)
+                }
+                None => env.label(command),
+            });
             let message = label_message(command);
             let keywords = |translations: &Translations| {
                 command.message().and_then(|text| translations.attribute(&text, "keywords"))
@@ -628,6 +642,7 @@ impl WindowHost {
                 keywords(&env.translations),
                 Some(english.format(&message)),
                 keywords(&english),
+                choice.as_ref().map(|choice| english.format(choice)),
             ]
             .into_iter()
             .flatten()

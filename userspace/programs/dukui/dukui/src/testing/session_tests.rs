@@ -7,9 +7,11 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::{Ending, TestApp};
+use dukui_platform::{Button, Event, FrameTiming, PointerKind};
+
+use super::{Ending, Modifiers, TestApp};
 use crate::access::Role;
 use crate::element::{Element, IntoElement};
 use crate::window::Window;
@@ -223,6 +225,19 @@ fn an_edited_window_holds_the_sign_out_and_the_list_holds_the_one_that_closed() 
     test.advance(Duration::from_mins(2));
     let mut test = test.restarted(Ending::Crash, app());
     assert_eq!(shown(&mut test), ["Doc 1 edits 1", "Doc 2 edits 0"]);
+}
+
+#[test]
+fn a_window_edited_while_hidden_holds_the_sign_out_before_its_view_is_read() {
+    let mut test = TestApp::new(app());
+    test.window(0).hide();
+    // A hidden window's view is read once a second at most: the second
+    // command finds what the first changed, and the edit then waits.
+    test.run(Cmd::Stay);
+    test.run(Cmd::Stay);
+    test.run(Cmd::Edit);
+    let told = test.sign_out();
+    assert_eq!((told.unsaved.len(), told.done), (1, true));
 }
 
 #[test]
@@ -449,6 +464,98 @@ fn a_restart_goes_on_once_the_person_answered_and_brings_every_window_back() {
     assert!(test.restarts());
     let mut test = test.restarted(Ending::Crash, app());
     assert_eq!(shown(&mut test), ["Doc 10 edits 0", "Doc 9 edits 1"]);
+}
+
+/// Clicks Restart on a screen that shows a frame an hour, so that the frame
+/// that opens the document's dialog comes long after the last write is done.
+fn restart_with_the_next_frame_held_back(test: &mut TestApp) {
+    let at = test.middle_of(Role::Button, "Restart");
+    let engine = test.engine_mut();
+    let (window, hour) = (engine.window(), Duration::from_hours(1));
+    let timing =
+        FrameTiming { refresh: Some(hour), lead: Duration::ZERO, variable: false, screen: None };
+    engine.host.platform_mut().push(Event::Timing { window, timing });
+    let button = Button::Primary;
+    for kind in [
+        PointerKind::Move,
+        PointerKind::Button { button, pressed: true },
+        PointerKind::Button { button, pressed: false },
+    ] {
+        test.pointer(kind, at, Modifiers::NONE);
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    test.turn();
+    while test.engine().host.tasks_left() > 0 || test.engine().host.behind() {
+        assert!(Instant::now() < until, "the windows' list was not written");
+        test.engine_mut().host.wait(until).unwrap();
+        test.turn();
+    }
+    let engine = test.engine();
+    let due = engine.host.due().expect("the frame with the dialog is still to come");
+    assert!(due > engine.now() + 60_000_000_000, "the frame was not held back");
+}
+
+#[test]
+fn a_restart_waits_for_a_dialog_that_opens_after_the_last_write_is_done() {
+    let mut test = TestApp::new(app_of(9));
+    click(&mut test, "Edit");
+    test.set_installed_version("2.1.0");
+    restart_with_the_next_frame_held_back(&mut test);
+    test.expect(Role::Heading, "Save the changes?");
+    click(&mut test, "Don't Save");
+    test.finish_writes();
+    assert!(test.restarts());
+}
+
+/// An app whose document `number`, edited, is out of sight as the person
+/// restarts it for an update from its other window, which closes.
+fn restarted_with_one_hidden(number: u16) -> TestApp {
+    let mut test = TestApp::new(app_of(number));
+    click(&mut test, "Edit");
+    click(&mut test, "Open");
+    test.set_installed_version("2.1.0");
+    test.window(0).hide();
+    test.window(1);
+    click(&mut test, "Restart");
+    test.settle();
+    assert_eq!(test.windows(), 1);
+    test
+}
+
+#[test]
+fn a_restart_waits_for_a_hidden_window_that_asks_once_it_shows() {
+    let mut test = restarted_with_one_hidden(9);
+    test.window(0).show();
+    test.expect(Role::Heading, "Save the changes?");
+    click(&mut test, "Don't Save");
+    test.finish_writes();
+    assert!(test.restarts());
+}
+
+#[test]
+fn a_hidden_window_that_stays_open_and_asks_nothing_ends_the_restart() {
+    drop(log::take());
+    let mut test = restarted_with_one_hidden(1);
+    let lines = log::take();
+    assert!(lines.iter().any(|line| line.contains("was not restarted")), "{lines:?}");
+    assert_eq!(shown(&mut test), ["Doc 1 edits 1"]);
+}
+
+#[test]
+fn a_restart_that_waits_for_a_write_is_not_given_up_for_the_window_that_names_it() {
+    let gate = gate();
+    let mut test = TestApp::new(app());
+    test.set_installed_version("2.1.0");
+    click(&mut test, "Save Plans");
+    drop(log::take());
+    click(&mut test, "Restart");
+    test.advance(Duration::from_secs(3));
+    assert_eq!(test.windows(), 1, "the window that names the write");
+    gate.open.store(true, Ordering::Release);
+    test.finish_writes();
+    assert!(test.restarts());
+    let lines = log::take();
+    assert!(!lines.iter().any(|line| line.contains("was not restarted")), "{lines:?}");
 }
 
 #[test]

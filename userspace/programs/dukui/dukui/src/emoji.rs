@@ -105,7 +105,7 @@ impl Pick {
     /// `text`, the emoji picked, or from none when the picker closed. The
     /// last is the chain that asked.
     pub(crate) fn answer(self, text: Option<String>) -> (Address, Box<dyn AnyCommand>, Arc<Chain>) {
-        (self.to, (self.make)(text), self.chain)
+        (self.to, self.chain.making(|| (self.make)(text)), self.chain)
     }
 }
 

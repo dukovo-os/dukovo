@@ -1271,3 +1271,26 @@ fn what_an_empty_list_shows_is_keyed_as_its_rows_are() {
     let said = crate::log::take();
     assert!(!said.iter().any(|line| line.contains("have no keys")), "{said:?}");
 }
+
+/// Two notes that both read "Untitled".
+struct Untitled;
+
+impl Component for Untitled {
+    type Command = Note;
+
+    fn view(&self) -> Element<Note> {
+        list(
+            |_: &Untitled| vec![1_u32, 2],
+            |_: &Untitled, _: &u32| text(Text::verbatim("Untitled")).into_element(),
+        )
+        .accessible_name(Text::verbatim("Notes"))
+    }
+
+    fn run(&mut self, _: Note, _: &mut Cx<Untitled>) {}
+}
+
+#[test]
+fn rows_the_apps_data_names_alike_pass_the_screen_readers_rules() {
+    let mut app = TestApp::showing(Untitled);
+    app.check_accessibility();
+}

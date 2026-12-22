@@ -160,8 +160,9 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
 }
 
 /// Writes the counter with the real `dukui new`, in a folder below the
-/// tree, and builds and packs it for Dukovo, as `ob app` does. Gives the
-/// bundle's file.
+/// tree, and builds and packs it for Dukovo, as `ob app` does, which must
+/// leave the counter's lock as its own tests take it. Gives the bundle's
+/// file.
 fn counter_bundle(ctx: &Ctx) -> Result<PathBuf, String> {
     let scratch = ctx.root.join(COUNTER_FOLDER);
     if scratch.exists() {
@@ -177,7 +178,13 @@ fn counter_bundle(ctx: &Ctx) -> Result<PathBuf, String> {
     let mut new = std::process::Command::new(ctx.target.join("programs-host/debug/dukui"));
     new.args(["new", "counter"]).current_dir(&scratch);
     host_tool(&mut new)?;
-    let bundle = crate::app::bundle(ctx, &scratch.join("counter")).map_err(|err| err.to_string())?;
+    let app = scratch.join("counter");
+    let bundle = crate::app::bundle(ctx, &app).map_err(|err| err.to_string())?;
+    // `cargo test` in the app's folder builds from the lock `ob app` left
+    // it, and moves no crate of it.
+    let mut locked = process::cargo(ctx);
+    locked.args(["metadata", "--locked", "--format-version", "1", "--manifest-path"]);
+    process::output(ctx, locked.arg(app.join("Cargo.toml"))).map_err(|err| err.to_string())?;
     if bundle.file_name().and_then(|name| name.to_str()) != Some(COUNTER_FILE) {
         return Err(format!("`dukui new counter` made {}, not {COUNTER_FILE}", bundle.display()));
     }

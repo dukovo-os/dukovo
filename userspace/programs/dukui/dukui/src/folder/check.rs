@@ -688,6 +688,17 @@ mod tests {
     }
 
     #[test]
+    fn what_the_tests_and_the_last_release_keep_in_the_folder_is_not_read() {
+        let dir = Scratch::new("kept").with_messages();
+        let earlier = "format = 1\nprefix = \"a\"\n\n[types.note-id]\ntype = \"u64\"\n";
+        dir.put("commands/.tests/a.toml", earlier);
+        dir.put("commands/.released/a.toml", earlier);
+        verify(dir.path(), &note_group(), PLAIN).expect("a missing file passes");
+        assert_eq!(dir.read("commands/note.toml"), NOTE_FILE);
+        verify(dir.path(), &note_group(), CI).expect("the file written matches");
+    }
+
+    #[test]
     fn a_sensitive_query_without_a_card_names_the_line_to_add() {
         let dir = Scratch::new("card");
         dir.put(

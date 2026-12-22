@@ -34,12 +34,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     input that window's program enabled, and learns whether it enabled
     one from the event text_input_state.
 
+    Version 4 adds the machine's power: a test says with the request
+    power what powers it and whether it saves power, which the programs
+    are told as sessiond's word is (dukovo_power_v1, ADR 1183).
+
     Each window is known by a number the window server gives it for as
     long as it lives. The numbers are the test input's own: they say
     nothing to any other protocol.
   </description>
 
-  <interface name="dukovo_test_input_v1" version="3">
+  <interface name="dukovo_test_input_v1" version="4">
     <description summary="input and windows, for a test">
       The global a test program binds. A program that binds it more than
       once has each object told of the windows and sends input of its
@@ -52,7 +56,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="bad_axis" value="1"
              summary="a scroll names an axis that is neither"/>
       <entry name="invalid" value="2"
-             summary="a key or button has a code or a state no device sends"/>
+             summary="a key, a button or the power has a code or a state there is none of"/>
     </enum>
 
     <enum name="axis">
@@ -177,6 +181,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="before" type="uint"/>
       <arg name="after" type="uint"/>
+    </request>
+    <request name="power" since="4">
+      <description summary="say what powers the machine">
+        Every program that hears of the machine's power is told that it
+        runs on its battery (battery is 1) or on mains (0), and that it
+        saves power (saving is 1) or not (0), until it is said anew.
+        Another number is the error invalid.
+      </description>
+      <arg name="battery" type="uint"/>
+      <arg name="saving" type="uint"/>
     </request>
 
     <event name="window">

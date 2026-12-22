@@ -6,7 +6,7 @@
 
 use dukui::app;
 use dukui::prelude::{Component, Shared};
-use dukui::testing::{Modifiers, Role, TestApp};
+use dukui::testing::{Explore, Modifiers, Role, TestApp};
 use dukui::time::TimeZone;
 use dukui::{Keys, Text, t};
 
@@ -348,6 +348,15 @@ fn a_new_note_is_listed_selected_and_open() {
 }
 
 #[test]
+fn a_title_of_spaces_alone_is_listed_as_untitled() {
+    let mut app = app();
+    app.press("Ctrl+N");
+    app.settle();
+    app.type_text(" ");
+    assert!(app.find(Role::ListItem, "Untitled").is_selected());
+}
+
+#[test]
 fn a_note_the_library_could_not_make_is_announced_by_its_reason() {
     let mut app = app();
     app.run(NotesCommand::Created(Err(t!("note-still-loading"))));
@@ -373,6 +382,37 @@ fn app_in_folder() -> TestApp {
     crate::store::write_samples(&app.data_folder());
     app.settle();
     app
+}
+
+/// The palette's entries for the two orders read with their order, both in
+/// the window whose menu offers them and in one where only their keys
+/// reach them.
+#[test]
+fn the_palette_names_each_sort_order() {
+    let mut app = app();
+    for window in [0, 1] {
+        if window == 1 {
+            app.click(Role::MenuItem, "Help");
+            app.click(Role::MenuItem, "About");
+            app.window(1);
+        }
+        app.press("Ctrl+Shift+P");
+        for letter in ["s", "o", "r", "t"] {
+            app.press(letter);
+        }
+        app.expect(Role::ListItem, "Sort notes by: Title");
+        app.expect(Role::ListItem, "Sort notes by: Last changed");
+        app.check_accessibility();
+        app.press("Escape");
+    }
+}
+
+/// Random commands find nothing that breaks.
+#[test]
+fn notes_survive_random_use() {
+    let fresh = || notes_app(NoteStore::in_memory(sample_notes()));
+    let run = Explore::steps(1_000).seed(7);
+    TestApp::new(fresh()).explore(run.fresh(fresh));
 }
 
 #[test]
