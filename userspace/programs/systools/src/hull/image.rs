@@ -28,13 +28,13 @@
 //! `hull layer` (the [`layer`] module) makes, fills and removes a single
 //! layer at a path of the caller's choosing, with the same unpacking.
 
-mod compress;
+pub(crate) mod compress;
 mod digest;
 pub(crate) mod layer;
 mod layout;
 mod record;
 pub(crate) mod store;
-mod tar;
+pub(crate) mod tar;
 #[cfg(test)]
 mod tests;
 mod unpack;

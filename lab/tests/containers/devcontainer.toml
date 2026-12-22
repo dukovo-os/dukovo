@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Dev Containers on the machine (ADR 1155). The lab PC reaches the Docker API
+# as a developer's machine does with DOCKER_HOST=ssh://, through `docker
+# system dial-stdio` over SSH, and the Dev Containers CLI on the machine makes
+# a container from a sample on Node.js 24 and runs node in it, with Podman as
+# its Docker. npm and Docker Hub are on the network, so a machine with no way
+# out, as on the lab network (ADR 0429), skips the test. The CLI's release is
+# pinned, so that a run fails for what Dukovo does.
+#
+# Podman and Node.js run with the account's access, which only a person at the
+# console can allow, so the lab account signs in there first and answers the
+# question of each first run.
+about = "The Docker API answers /_ping over SSH from the lab PC, with its service started on demand, and @devcontainers/cli 0.93.0 on the machine, with Podman as Docker, brings up a sample dev container on Node.js 24 and runs node in it (ADR 1155). Runs on QEMU and on real machines with a way out to registry.npmjs.org and Docker Hub"
+time = "60m"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+run = "sh -c 'host registry.npmjs.org && host registry-1.docker.io'"
+or_skip = "needs a way out to registry.npmjs.org and Docker Hub"
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/copy-devcontainer.sh {machine} {machine-port:22}"
+expect = "copied: the dev container's bundles and sample"
+# From nothing: a run before may have left them installed. Removing them also
+# forgets what the account allowed, so that each first run asks again.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+root = true
+expect = "installed io.podman.podman"
+[[step]]
+run = "sh -c 'bundle remove --purge org.nodejs.node@24 > /dev/null 2>&1; bundle remove --purge org.dukovo.linux-base > /dev/null 2>&1; bundle install --yes /users/lab/org.dukovo.linux-base.dkv | tail -1; bundle install --yes /users/lab/org.nodejs.node.dkv | tail -1'"
+expect = ["installed org.dukovo.linux-base", "installed org.nodejs.node@24"]
+
+# The console: sign in, and allow Podman and Node.js their access.
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+[[step]]
+screen = "lab@dukovo ~ $"
+[[step]]
+type = "podman --version\n"
+[[step]]
+screen = "A: always"
+[[step]]
+type = "a"
+[[step]]
+screen = "podman version 6.2.1"
+[[step]]
+type = "clear; npx --version\n"
+[[step]]
+screen = "A: always"
+[[step]]
+type = "a"
+[[step]]
+screen = "lab@dukovo ~ $"
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"
+
+# The API over SSH, from the lab PC, which starts its service.
+[[step]]
+host = "sh {here}/ping-dial-stdio.sh {machine} {machine-port:22}"
+expect = "ping: OK"
+
+# The CLI brings the sample up, and node runs in it.
+[[step]]
+run = "sh -c 'cd /users/lab/lab-devcontainer && /users/lab/applications/commands/npx --yes @devcontainers/cli@0.93.0 up --workspace-folder . --docker-path podman; echo \"up exit $?\"'"
+expect = ["\"outcome\":\"success\"", "up exit 0"]
+[[step]]
+run = "sh -c 'cd /users/lab/lab-devcontainer && /users/lab/applications/commands/npx --yes @devcontainers/cli@0.93.0 exec --workspace-folder . --docker-path podman node --version'"
+expect = "v24."
+
+# What the test made goes: the container, its images, the sample and the
+# bundles.
+[[step]]
+run = "sh -c 'p=/applications/io.podman.podman/bin/podman; $p ps -aq --filter label=devcontainer.local_folder=/users/lab/lab-devcontainer | xargs -r $p rm -f > /dev/null; $p system prune -a -f > /dev/null; rm -rf /users/lab/lab-devcontainer; echo \"containers done: $((40 + 2))\"'"
+expect = "containers done: 42"
+[[step]]
+run = "sh -c 'bundle remove --purge org.nodejs.node@24 > /dev/null && bundle remove --purge org.dukovo.linux-base > /dev/null && rm -f /users/lab/org.nodejs.node.dkv /users/lab/org.dukovo.linux-base.dkv /users/lab/io.podman.podman.dkv && echo gone'"
+expect = "gone"
+[[step]]
+run = "bundle remove --for-everyone --purge io.podman.podman"
+root = true
+expect = "removed io.podman.podman"

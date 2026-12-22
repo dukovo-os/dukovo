@@ -102,10 +102,14 @@ error that starts with the tool's name.
 :  keep the machine's own certificate, and watch those added by hand
 |  *chgrp*(1), *chmod*(1), *chown*(1)
 :  change a file's group, mode or owner
+|  *containers*(1)
+:  look at and change containers: a person's, the machine's and a service's
 |  *crontab*(1)
 :  a person's crontab, and whether their jobs run while they are signed out
 |  *column*(1)
 :  put lines in columns, or a table
+|  *devbox*(1)
+:  a Linux distribution's tools in a container that shares the home folder
 |  *df*(1)
 :  the space of each filesystem
 |  *device*(8)

@@ -813,6 +813,21 @@ impl<'a> InsideWho<'a> {
         if self.owns(access) || usable { Ok(()) } else { Err(Error::NotPermitted) }
     }
 
+    /// Whether it is the map's maker standing as themselves (ADR 1157):
+    /// its file-system user and group are the inside ids the map gives the
+    /// maker's real ones, that user is not the map's root, and it acts from
+    /// no map below `map`. What it makes is then the maker's own file, as
+    /// one made outside: no record, and the mode it asked for. Under
+    /// Podman's keep-id the person runs as their own id inside; in a
+    /// rootless container's default map the maker is the container's root,
+    /// whose files are the container's and keep their records.
+    pub fn is_maker(&self) -> bool {
+        self.user != 0
+            && self.within.is_none()
+            && self.map.user_of(self.map.owner) == Some(self.user)
+            && self.map.group_of(self.map.owner_group) == Some(self.group)
+    }
+
     /// The record of a node of `kind` it makes in `dir` with the mode
     /// `mode` (its file mode mask already taken away): its own user and
     /// group, or in a directory that shows the set-group-ID bit, the
@@ -898,6 +913,11 @@ pub fn forced_mode(kind: Kind, mode: u16) -> u16 {
 /// to [`forced_mode`]'s. The real owner and group never change. A caller
 /// below the map names ids of its own map, which are made the map's first
 /// ([`InsideWho::lowered`]).
+///
+/// A chmod by the maker standing as themselves ([`InsideWho::is_maker`])
+/// of a node with no record sets the real mode, as a chmod outside does,
+/// and the access list's entries follow it (ADR 1157): the maker's own
+/// files stay the same files inside and out.
 pub fn set_access(
     who: &Who,
     inside: &InsideWho,
@@ -915,8 +935,14 @@ pub fn set_access(
     let shown = record.map_or_else(|| inside.map.shown(real), |record| record.access());
     let checked = record.map_or_else(|| inside.map.checked(real), |record| record.access());
     let allowed = inside.may_change(checked, change)?;
-    let new = allowed.apply(shown);
     let kind = node.kind();
+    let mode_alone = allowed.owner.is_none() && allowed.group.is_none();
+    if record.is_none() && mode_alone && inside.is_maker() {
+        let Some(mode) = allowed.mode else { return Ok(()) };
+        node.set_access(&AccessChange { mode: Some(mode), ..AccessChange::default() })?;
+        return crate::attributes::mode_changed(node, node.access().mode);
+    }
+    let new = allowed.apply(shown);
     let written = OwnerRecord {
         uid: new.owner,
         gid: new.group,

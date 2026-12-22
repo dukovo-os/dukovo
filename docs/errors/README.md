@@ -46,6 +46,7 @@ table and say what the area is, in two to five capitals.
 | `BAK` | Snapshots and backups: snap(1), backup(8) and moving a machine | 0.16.0 |
 | `BOOT` | Starting the computer: the health check of each start | 0.15.0 |
 | `CRT` | Certificates: cert(8), certd(8) and the checks before an order | 0.16.0 |
+| `CTR` | Containers: containers(1), devbox(1) and Podman's stores | 1.0.0 |
 | `DB` | Databases: database(8) and PostgreSQL's databases and roles | 0.16.0 |
 | `DSK` | Disks and storage: storage(8), the disks' health and their checks | 0.16.0 |
 | `FW` | Firmware sets and the firmware the kernel loads | 0.15.0 |

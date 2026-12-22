@@ -5,7 +5,8 @@
 //! (spark(8)): `service list`, and a service's `status`, `explain`, `start`,
 //! `stop`, `restart`, `reload` and `logs`. `check`, `new`, `edit`, `secret`,
 //! `enable` and `disable`, which work on the services' files, are in
-//! `servicefiles`. The command line is Debian's, with more.
+//! `servicefiles`, and `add` and `remove`, of a container's service, in
+//! `service::container`. The command line is Debian's, with more.
 //!
 //! A start, stop or restart waits until the service has settled (ADR
 //! 0471): the request asks Spark to watch, and Spark writes each of its
@@ -22,6 +23,8 @@
 //! from `spark_api::explain`, the words the web console says too (ADR
 //! 0471). The `service-graph` boot test and the lab's `services/command`
 //! and `services/explain` tests cover this file.
+
+mod container;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -53,6 +56,8 @@ const USAGE: &str = "Usage: service list [--failed] [--json] [--timers]
        service NAME enable | disable
        service check [--brief] [NAME | FILE]... | new NAME | edit NAME
        service try NAME [--for SECONDS] | keep NAME | undo NAME
+       service add NAME --container --spec JSON [--no-outbound] [--dry-run] [--json]
+       service remove NAME [--forget] [--json]
        service secret set NAME SECRET | list NAME | remove NAME SECRET
        service --status-all";
 
@@ -153,6 +158,8 @@ pub fn service(args: &mut Args) -> Result<i32, Fail> {
         Some("check") => return servicefiles::check(&operands[1..]),
         Some("new") => return servicefiles::new(&operands[1..]),
         Some("edit") => return servicefiles::edit(&operands[1..]),
+        Some("add") => return container::add(&operands[1..]),
+        Some("remove") => return container::remove(&operands[1..]),
         Some("try") => return servicetry::try_change(&operands[1..]),
         Some(verb @ ("keep" | "undo")) => return servicetry::end(verb, &operands[1..]),
         Some("secret") => return servicefiles::secret(&operands[1..]),

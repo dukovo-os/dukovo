@@ -1,0 +1,99 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Devboxes from the Toolbx images of Ubuntu and Fedora on the machine's real
+# disk (ADR 1154), which the boot test containers-devbox cannot run: its
+# machine has no network. Each devbox takes a package with sudo from the
+# distribution's mirrors, runs it and is removed. The images and packages come
+# from the network, so a machine with no way out, as on the lab network (ADR
+# 0429), skips the test.
+#
+# Podman runs with the account's access, which only a person at the console
+# can allow, so the lab account signs in there first and answers the question
+# of its first run.
+about = "devbox makes devboxes from Ubuntu's and Fedora's Toolbx images, pulled from their registries, in which the lab account installs cowsay with sudo through apt-get and dnf, runs it, and removes the devbox (ADR 1154). Runs on QEMU and on real machines with a way out to quay.io and registry.fedoraproject.org"
+time = "60m"
+host_needs = ["scp"]
+
+[[step]]
+run = "sh -c 'host quay.io && host registry.fedoraproject.org'"
+or_skip = "needs a way out to quay.io and registry.fedoraproject.org"
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+# From nothing: a run before may have left it installed. Removing it also
+# forgets what the account allowed, so that its first run asks again.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+root = true
+expect = "installed io.podman.podman"
+
+# The console: sign in, and allow Podman to run with the account's access.
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+[[step]]
+screen = "lab@dukovo ~ $"
+[[step]]
+type = "podman --version\n"
+[[step]]
+screen = "A: always"
+[[step]]
+type = "a"
+[[step]]
+screen = "podman version 6.2.1"
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"
+
+# Ubuntu. The image holds no package lists.
+[[step]]
+run = "sh -c 'devbox create ubuntu --image ubuntu; echo \"create exit $?\"'"
+expect = "create exit 0"
+[[step]]
+run = "devbox run ubuntu -- id -un"
+expect = "lab"
+[[step]]
+run = "containers list"
+expect = "ubuntu"
+[[step]]
+run = "sh -c 'devbox run ubuntu -- sudo apt-get update > /dev/null && devbox run ubuntu -- sudo apt-get install -y cowsay; echo \"install exit $?\"'"
+expect = "install exit 0"
+[[step]]
+run = "devbox run ubuntu -- /usr/games/cowsay devbox-ubuntu"
+expect = "devbox-ubuntu"
+[[step]]
+run = "sh -c 'devbox list; devbox stop ubuntu && devbox remove ubuntu && echo removed-ubuntu'"
+expect = ["ubuntu", "removed-ubuntu"]
+
+# Fedora.
+[[step]]
+run = "sh -c 'devbox create fedora --image fedora; echo \"create exit $?\"'"
+expect = "create exit 0"
+[[step]]
+run = "sh -c 'devbox run fedora -- sudo dnf install -y cowsay; echo \"install exit $?\"'"
+expect = "install exit 0"
+[[step]]
+run = "devbox run fedora -- cowsay devbox-fedora"
+expect = "devbox-fedora"
+[[step]]
+run = "sh -c 'devbox stop fedora && devbox remove fedora && echo removed-fedora'"
+expect = "removed-fedora"
+
+# What the test made goes: the images, Podman's storage of them and the
+# bundle.
+[[step]]
+run = "sh -c '/applications/io.podman.podman/bin/podman rmi quay.io/toolbx/ubuntu-toolbox:24.04 registry.fedoraproject.org/fedora-toolbox:43 > /dev/null; echo \"images done: $?\"'"
+expect = "images done: 0"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman && rm -f /users/lab/io.podman.podman.dkv && echo bundles-gone'"
+root = true
+expect = "bundles-gone"

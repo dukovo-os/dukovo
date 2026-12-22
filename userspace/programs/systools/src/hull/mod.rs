@@ -44,7 +44,7 @@ mod hooks;
 // `hull image` unpacks; the snapshot of a container is the image tool's,
 // which nothing outside the tests calls yet.
 #[allow(dead_code)]
-mod image;
+pub(crate) mod image;
 mod keeper;
 mod lease;
 pub mod monitor;

@@ -110,6 +110,10 @@ const FIRMWARE_ALLOW: &[&str] =
 /// flex is under the University of California's BSD license with a preface
 /// from the Lawrence Berkeley Laboratory, which SPDX names
 /// `BSD-3-Clause-flex`.
+/// libgit2 is under version 2 of the GPL with an exception that lets any
+/// program link it, which SPDX names `GCC-exception-2.0`, and builds in
+/// PCRE2, whose exception frees a program that only includes a library
+/// that includes PCRE2 from its condition on binaries.
 const PORT_EXTRA_ALLOW: &[&str] = &[
     "CC0-1.0",
     "GPL-2.0-only",
@@ -157,6 +161,8 @@ const PORT_EXTRA_ALLOW: &[&str] = &[
     "Unicode-DFS-2015",
     "pkgconf",
     "BSD-3-Clause-flex",
+    "GPL-2.0-only WITH GCC-exception-2.0",
+    "BSD-3-Clause WITH PCRE2-exception",
 ];
 
 /// Crates from crates.io that compile another project's C code into what

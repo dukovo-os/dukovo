@@ -67,6 +67,8 @@ static const char *const ELSEWHERE[][2] = {
 		{"hull-monitor", "the containers-monitor boot test's: it watches a container hull starts, as Podman starts conmon"},
 		{"hull-network", "the containers-podman boot test's: Podman runs it as netavark, to make a network and to put a container on it"},
 		{"hull-dns", "the containers-podman boot test's: hull-network starts it, as netavark starts aardvark-dns, to answer the containers' names"},
+		{"containers", "the containers-cli boot test's: it runs a person's and root's containers from images that test loads into their Btrfs storage"},
+		{"devbox", "the containers-devbox boot test's: it makes a container for work in a person's Btrfs home and opens a shell in it"},
 		{"setfacl", "the signin boot test's: alice shares a folder with bob"},
 		{"getfacl", "the signin boot test's: it shows the list a file took of its folder"},
 		{"netd", "the dhcp boot test's service: it sets a card up by DHCP, which only QEMU's network answers"},
