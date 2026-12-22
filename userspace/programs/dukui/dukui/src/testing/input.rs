@@ -45,7 +45,7 @@ impl Modifiers {
     }
 
     /// The platform's modifiers for these.
-    fn platform(self) -> dukui_platform::Modifiers {
+    pub(super) fn platform(self) -> dukui_platform::Modifiers {
         dukui_platform::Modifiers {
             control: self.contains(Modifiers::CTRL),
             shift: self.contains(Modifiers::SHIFT),
@@ -227,7 +227,7 @@ impl TestApp {
         self.start();
         let time = self.input_time();
         let engine = self.engine_mut();
-        let window = engine.window;
+        let window = engine.window();
         for pressed in [true, false] {
             let key = KeyEvent {
                 window,
@@ -310,7 +310,7 @@ impl TestApp {
         self.start();
         let time = self.input_time();
         let engine = self.engine_mut();
-        let window = engine.window;
+        let window = engine.window();
         for pressed in [true, false] {
             let key = KeyEvent {
                 window,
@@ -361,7 +361,7 @@ impl TestApp {
         let time = self.input_time();
         let layout = self.layout;
         let engine = self.engine_mut();
-        let window = engine.window;
+        let window = engine.window();
         let Pressed { key, text, code, latin } = pressed(chord.key, chord.text, layout);
         let presses = std::iter::once((true, false))
             .chain(std::iter::repeat_n((true, true), repeats))
@@ -416,7 +416,7 @@ impl TestApp {
             let time = self.input_time();
             let engine = self.engine_mut();
             let (window, (left, top)) =
-                engine.host.surface_at((x, y)).unwrap_or((engine.window, (0.0, 0.0)));
+                engine.host.shown().surface_at((x, y)).unwrap_or((engine.window(), (0.0, 0.0)));
             engine.host.touch(window, (x - left, y - top), down, time);
         }
         self.show();
@@ -506,16 +506,32 @@ impl TestApp {
 
     /// Has the platform report the pointer's `kind` at `at`, in the
     /// window's points: to the surface that takes input there, from that
-    /// surface's corner, as windowd reports it, else to the window.
+    /// surface's corner, as windowd reports it, else to the window. While
+    /// the window server carries a drag of the app's, it reports that in
+    /// place of the pointer.
     pub(crate) fn pointer(&mut self, kind: PointerKind, (x, y): (f64, f64), modifiers: Modifiers) {
         self.start();
+        if self.engine().host.platform().dragging().is_some() {
+            return self.carry_drag(kind, (x, y));
+        }
         let time = self.input_time();
         let engine = self.engine_mut();
         let (window, (left, top)) =
-            engine.host.surface_at((x, y)).unwrap_or((engine.window, (0.0, 0.0)));
+            engine.host.shown().surface_at((x, y)).unwrap_or((engine.window(), (0.0, 0.0)));
         let modifiers = modifiers.platform();
         let event = PointerEvent { window, kind, x: x - left, y: y - top, modifiers, time };
         engine.host.platform_mut().push(Event::Pointer(event));
+        // With one window open, no drag leaves it.
+        if engine.host.windows().len() < 2 {
+            return;
+        }
+        self.turn();
+        let platform = self.engine_mut().host.platform_mut();
+        if platform.dragging().is_some() {
+            let left = PointerEvent { kind: PointerKind::Leave, ..event };
+            platform.push(Event::Pointer(left));
+            self.carry_drag(PointerKind::Move, (x, y));
+        }
     }
 
     /// When input comes, on the frames' clock, as the platform stamps it.

@@ -20,8 +20,8 @@ use std::rc::Rc;
 
 use dukui_platform::{Button, CursorShape, Platform, PointerEvent, PointerKind, WindowId};
 
-use super::WindowHost;
 use super::dock::Held;
+use super::{Common, WindowHost};
 use crate::Origin;
 use crate::element::{Act, Node};
 use crate::layout::Point;
@@ -96,6 +96,12 @@ impl Pointer {
         given_up
     }
 
+    /// windowd took the pointer with its buttons down, whose releases the
+    /// window is not told of.
+    pub(super) fn released_elsewhere(&mut self) {
+        self.held.clear();
+    }
+
     /// `event` with what the platform leaves out: every button held, and
     /// for a move, the place reported and the one the pointer will most
     /// likely be at when the frame shows (section 16.3).
@@ -162,35 +168,37 @@ fn foretold(moves: &[PointerSample], lead: u64) -> Option<PointerSample> {
     Some(PointerSample::new(Point::new(x, y), last.time().saturating_add(lead)))
 }
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// Sends the pointer's `event` to the widgets it is for.
-    pub(super) fn pointer(&mut self, event: &PointerEvent) {
+    pub(super) fn pointer<P: Platform>(&mut self, app: &mut Common<P>, event: &PointerEvent) {
         let in_window = self.pointer_layer.is_none();
-        if self.pointer_in_overlay() && (self.palette_pointer(event) || self.emoji_pointer(event)) {
+        if self.pointer_in_overlay()
+            && (self.palette_pointer(app, event) || self.emoji_pointer(app, event))
+        {
             return;
         }
-        self.lay_out();
-        if self.list_pointer(event) {
+        self.lay_out(app);
+        if self.list_pointer(app, event) {
             return;
         }
         if matches!(event.kind, PointerKind::Button { pressed: true, .. })
             && !self.pointer_in_card()
         {
-            self.tip_pressed();
+            self.tip_pressed(app);
         }
         // A press in the window outside the popups that grab closes them,
         // as windowd leaves a press in the app's own window to the app.
         if in_window
             && matches!(event.kind, PointerKind::Button { pressed: true, .. })
             && self.pointer.pressed.is_none()
-            && self.pressed_outside_surfaces()
+            && self.pressed_outside_surfaces(app)
         {
             return;
         }
         let text_size = self.tree.env().text_size;
         let widget_event = self.pointer.complete(Event::from_platform(event, text_size));
         let at = Point::new(event.x / text_size, event.y / text_size);
-        if self.drag_pointer(event, at, &widget_event, in_window) {
+        if self.drag_pointer(app, event, at, &widget_event, in_window) {
             return;
         }
         let mut sent = Vec::new();
@@ -220,7 +228,7 @@ impl<P: Platform> WindowHost<P> {
                     self.drag_pressed(&chain, at, dispatched.by.as_deref());
                 }
                 if button == Button::Middle {
-                    self.paste_primary(&chain);
+                    self.paste_primary(app, &chain);
                 }
                 self.pointer.pressed = Some(chain);
                 Some(dispatched)
@@ -244,7 +252,7 @@ impl<P: Platform> WindowHost<P> {
                     let chain = self.hit_at(at);
                     sent = self.hover(chain.clone(), event);
                     let dispatched = self.tree.deliver(&chain, &widget_event);
-                    self.set_cursor(dispatched.cursor.unwrap_or_default());
+                    self.set_cursor(app, dispatched.cursor.unwrap_or_default());
                     Some(dispatched)
                 }
             },
@@ -252,7 +260,7 @@ impl<P: Platform> WindowHost<P> {
         if let Some(dispatched) = dispatched {
             sent.extend(dispatched.sent);
         }
-        self.send(&sent);
+        self.send(app, &sent);
     }
 
     /// A finger touched the platform's window `window` at `(x, y)`, in
@@ -265,23 +273,24 @@ impl<P: Platform> WindowHost<P> {
     /// as a press does. A touch hides the focus ring and gives no focus:
     /// only text controls and lists take it from a touch, from PR 3b
     /// (section 16.1).
-    pub(crate) fn touch(
+    pub(crate) fn touch<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         window: WindowId,
         (x, y): (f64, f64),
         down: bool,
         time: std::time::Duration,
     ) {
-        self.lay_out();
+        self.lay_out(app);
         self.tree.show_ring(false);
         let kept = if down { None } else { self.pointer.touched.take() };
         let (chain, landed) = match kept {
             Some(kept) => kept,
             None => {
-                let Some((layer, corner)) = self.touched_surface(window, down) else { return };
+                let Some((layer, corner)) = self.touched_surface(app, window, down) else { return };
                 let text_size = self.tree.env().text_size;
                 let at = Point::new(corner.x + x / text_size, corner.y + y / text_size);
-                if down && layer.is_none() && self.pressed_outside_surfaces() {
+                if down && layer.is_none() && self.pressed_outside_surfaces(app) {
                     // Its lift goes to no widget, as no widget had its touch.
                     self.pointer.touched = Some((Vec::new(), at));
                     return;
@@ -302,7 +311,7 @@ impl<P: Platform> WindowHost<P> {
             .of_pointer(PointerId::contact(1))
             .of_button(PointerButton::Primary, held);
         let dispatched = self.tree.deliver(&chain, &Event::Pointer(event));
-        self.send(&dispatched.sent);
+        self.send(app, &dispatched.sent);
     }
 
     /// The pointer moved over the widgets of `chain`: each it left is
@@ -320,24 +329,29 @@ impl<P: Platform> WindowHost<P> {
 
     /// Sends the commands widgets sent, each with the path of its widget,
     /// runs them in a batch, and shows the view they leave.
-    pub(super) fn send(&mut self, sent: &[(Vec<usize>, Act)]) {
+    pub(super) fn send<P: Platform>(&mut self, app: &mut Common<P>, sent: &[(Vec<usize>, Act)]) {
         let Some(view) = self.view.clone() else { return };
-        self.send_in(&view, sent);
+        self.send_in(app, &view, sent);
     }
 
     /// [`WindowHost::send`] from elements at paths of `view`, which may
     /// be a view the window showed before, as the one a drag began in:
     /// each command marked `confirm` is held for the person's answer.
-    pub(super) fn send_in(&mut self, view: &Rc<Node>, sent: &[(Vec<usize>, Act)]) {
+    pub(super) fn send_in<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Rc<Node>,
+        sent: &[(Vec<usize>, Act)],
+    ) {
         if sent.is_empty() {
             return;
         }
         for (path, act) in sent {
             if act.command.attributes().confirm {
-                match self.runtime.address_of(self.root, view, path, act) {
+                match app.runtime.address_of(self.root, view, path, act) {
                     Some(to) => {
                         let held = Held { to, command: act.command.clone_command(), drop: None };
-                        self.ask_confirm(held, &*act.command);
+                        self.ask_confirm(app, held, &*act.command);
                     }
                     None => crate::log::debug(format_args!(
                         "{} needs a confirmation, but nothing receives it; it is dropped",
@@ -356,10 +370,9 @@ impl<P: Platform> WindowHost<P> {
                 (None, true) => Some(EditBy::Value),
                 (None, false) => None,
             };
-            self.runtime.send_act_by(self.root, view, path, act, Origin::Person, edit_by);
+            app.runtime.send_act_by(self.root, view, path, act, Origin::Person, edit_by);
         }
-        let ran = self.runtime.run_batch();
-        self.show_view(ran);
+        self.run_batch(app);
     }
 }
 

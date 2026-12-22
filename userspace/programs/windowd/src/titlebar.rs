@@ -21,6 +21,12 @@
 //! the bar's [`Tone`] too, before the first `bar` event and whenever
 //! the person's look changes it (ADR 0876).
 //!
+//! Every window also has what its program says of it from version 3
+//! (ADR 1055): its [`Hints`], its aspect ratio and whether it stays
+//! above the others, each the window's from its next commit. The
+//! person's choice of Keep Above is kept here too, so a window with no
+//! object has it as well.
+//!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
@@ -40,7 +46,7 @@ use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::utils::Serial;
 use window_frame::theme::Scheme;
 use window_frame::{Bar, Colour, Layout, Rect, Theme};
-use window_protocols::title_bar::{self, MANAGER, Mode, bar, manager};
+use window_protocols::title_bar::{self, Kind, MANAGER, Mode, bar, manager};
 
 use crate::look::Dress;
 use crate::shell::Shell;
@@ -77,13 +83,51 @@ impl Tone {
     }
 }
 
-/// Whose the title bar of one window is.
+/// What a program says of its window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hints {
+    /// No other program is shown the window.
+    pub private: bool,
+    /// The close button has the dot of unsaved changes.
+    pub edited: bool,
+    /// The frame's glass goes on behind the command bar. It is kept for
+    /// the frame, which does not draw it yet (docs/deferred.md).
+    pub glass: bool,
+    /// What the window is for. A utility window has no taskbar entry.
+    pub kind: Kind,
+}
+
+/// What a commit changed of what a program said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// Whether the window is kept above.
+    pub above: bool,
+    /// The aspect ratio.
+    pub aspect: bool,
+}
+
+/// Whose the title bar of one window is, and what its program says of
+/// it.
 #[derive(Debug)]
 pub struct TitleBar {
     /// The program's title bar object for the window, while it has one,
     /// and whether it is of a version that hears the tone.
     object: Option<ObjectId>,
     toned: bool,
+    /// Whether the object is of a version that hears `above`.
+    hinted: bool,
+    /// Whether the object draws no part of the bar.
+    keeps_full: bool,
+    /// What the program said, and what of it is the window's now.
+    named_hints: Hints,
+    hints: Hints,
+    named_aspect: Option<f64>,
+    aspect: Option<f64>,
+    named_above: Option<bool>,
+    above: bool,
+    /// Whether the program was the last to change `above`, so that the
+    /// choice goes with its object.
+    above_by_program: bool,
     /// Whether the object has been sent a `bar` event, and the tone it
     /// was last sent.
     heard: bool,
@@ -108,24 +152,64 @@ impl TitleBar {
     /// If it is taken while it is held already: every use here is over
     /// before the next begins.
     pub fn of(window: &Window) -> RefMut<'_, TitleBar> {
-        let new = || {
-            RefCell::new(TitleBar {
-                object: None,
-                toned: false,
-                heard: false,
-                tone: None,
-                named: None,
-                region: None,
-                out: VecDeque::new(),
-                drawn: Bar::Full,
-            })
-        };
-        window.user_data().get_or_insert(new).borrow_mut()
+        window.user_data().get_or_insert(|| RefCell::new(TitleBar::new())).borrow_mut()
+    }
+
+    fn new() -> TitleBar {
+        TitleBar {
+            object: None,
+            toned: false,
+            hinted: false,
+            keeps_full: false,
+            named_hints: Hints::default(),
+            hints: Hints::default(),
+            named_aspect: None,
+            aspect: None,
+            named_above: None,
+            above: false,
+            above_by_program: false,
+            heard: false,
+            tone: None,
+            named: None,
+            region: None,
+            out: VecDeque::new(),
+            drawn: Bar::Full,
+        }
+    }
+
+    /// What the program says of the window.
+    pub fn hints(&self) -> Hints {
+        self.hints
+    }
+
+    /// The width over height the window's content keeps, if any.
+    pub fn aspect(&self) -> Option<f64> {
+        self.aspect
+    }
+
+    /// Whether the window is kept above the others.
+    pub fn above(&self) -> bool {
+        self.above
+    }
+
+    /// Keeps the window above the others, or not, as the person asks,
+    /// and tells a program that hears it if that is a change.
+    pub fn keep_above(&mut self, display: &DisplayHandle, above: bool) {
+        if std::mem::replace(&mut self.above, above) != above {
+            self.above_by_program = false;
+            self.say_above(display);
+        }
+    }
+
+    /// Tells a program that hears it whether the window is kept above.
+    pub fn say_above(&self, display: &DisplayHandle) {
+        let Some(object) = self.object.as_ref().filter(|_| self.hinted) else { return };
+        send(display, object, bar::ABOVE, &[u32::from(self.above)]);
     }
 
     /// Whether the window's program asks to share the bar.
     pub fn asked(&self) -> bool {
-        self.object.is_some()
+        self.object.is_some() && !self.keeps_full
     }
 
     /// Whose the bar is as the program was last told.
@@ -144,15 +228,25 @@ impl TitleBar {
     }
 
     /// The program committed the window's surface, having answered the
-    /// configure of `answered` and those before it.
-    pub fn committed(&mut self, answered: Option<Serial>) {
+    /// configure of `answered` and those before it. What the program
+    /// said of the window is the window's now. Returns what of it
+    /// changed.
+    pub fn committed(&mut self, display: &DisplayHandle, answered: Option<Serial>) -> Applied {
         self.region = self.named;
+        self.hints = self.named_hints;
+        let aspect = std::mem::replace(&mut self.aspect, self.named_aspect) != self.named_aspect;
+        let above = self.named_above.take().filter(|above| *above != self.above);
+        if let Some(above) = above {
+            self.keep_above(display, above);
+            self.above_by_program = true;
+        }
         while let Some((serial, bar)) = self.out.front().copied()
             && answered.is_some_and(|answered| answered.is_no_older_than(&serial))
         {
             self.drawn = bar;
             self.out.pop_front();
         }
+        Applied { above: above.is_some(), aspect }
     }
 
     /// Whether the program is to hear that the bar is `bar`'s, in the
@@ -168,14 +262,8 @@ impl TitleBar {
     /// object hears it and was last told another.
     pub fn tell(&mut self, display: &DisplayHandle, theme: &Theme, bar: Bar, tone: Tone) {
         let Some(object) = &self.object else { return };
-        let send = |opcode: u16, args: &[u32]| {
-            let args = args.iter().copied().map(Argument::Uint).collect();
-            let event = Message { sender_id: object.clone(), opcode, args };
-            // An object whose program is gone hears nothing.
-            let _ = display.backend_handle().send_event(event);
-        };
         if self.toned && self.tone != Some(tone) {
-            send(bar::TONE, &[tone.scheme as u32, tone.ground, tone.words]);
+            send(display, object, bar::TONE, &[tone.scheme as u32, tone.ground, tone.words]);
             self.tone = Some(tone);
         }
         let mode = match bar {
@@ -183,7 +271,12 @@ impl TitleBar {
             Bar::Shared => Mode::Shared,
         };
         let (left, right) = Layout::insets(theme);
-        send(bar::BAR, &[mode as u32, theme.bar as u32, left as u32, right as u32]);
+        send(
+            display,
+            object,
+            bar::BAR,
+            &[mode as u32, theme.bar as u32, left as u32, right as u32],
+        );
         self.heard = true;
     }
 
@@ -196,6 +289,14 @@ impl TitleBar {
             None => self.drawn = bar,
         }
     }
+}
+
+/// Sends the event `opcode` with `args` from `object`.
+fn send(display: &DisplayHandle, object: &ObjectId, opcode: u16, args: &[u32]) {
+    let args = args.iter().copied().map(Argument::Uint).collect();
+    let event = Message { sender_id: object.clone(), opcode, args };
+    // An object whose program is gone hears nothing.
+    let _ = display.backend_handle().send_event(event);
 }
 
 /// The global, and each program's bound manager: a manager keeps
@@ -259,7 +360,7 @@ impl ObjectData<Shell> for Manager {
             .ok()
             .and_then(|toplevel| shell.window_of_toplevel(&toplevel));
         let Some(window) = window else { return Some(Arc::new(Object { surface: None })) };
-        let has = TitleBar::of(&window).asked();
+        let has = TitleBar::of(&window).object.is_some();
         if has {
             let said = c"the toplevel has a title bar object already".to_owned();
             handle.post_error(request.sender_id, manager::ALREADY_EXISTS, said);
@@ -270,12 +371,15 @@ impl ObjectData<Shell> for Manager {
             let mut bar = TitleBar::of(&window);
             bar.object = Some(object.clone());
             bar.toned = version >= bar::TONE_SINCE;
+            bar.hinted = version >= bar::HINTS_SINCE;
+            bar.keeps_full = false;
             bar.heard = false;
             bar.tone = None;
             bar.named = None;
         }
         let surface = window.toplevel().map(|toplevel| toplevel.wl_surface().clone());
         shell.settle_bar(&window);
+        TitleBar::of(&window).say_above(&display);
         Some(Arc::new(Object { surface }))
     }
 
@@ -292,22 +396,58 @@ impl ObjectData<Shell> for Manager {
 impl ObjectData<Shell> for Object {
     fn request(
         self: Arc<Self>,
-        _handle: &Handle,
+        handle: &Handle,
         shell: &mut Shell,
         _client: ClientId,
         request: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData<Shell>>> {
         // `destroy` has no arguments, and is told of in `destroyed`.
-        let [Argument::Int(x), Argument::Int(y), Argument::Int(width), Argument::Int(height)] =
-            request.args[..]
-        else {
+        if request.opcode == bar::DESTROY {
             return None;
-        };
-        debug_assert_eq!(request.opcode, bar::SET_REGION);
+        }
         let window = self.window(shell, &request.sender_id)?;
-        let near = |value: i32| value.clamp(-FAR, FAR);
-        let named = Rect::new(near(x), near(y), near(width), near(height));
-        TitleBar::of(&window).named = (!named.is_empty()).then_some(named);
+        match (request.opcode, &request.args[..]) {
+            (
+                bar::SET_REGION,
+                &[Argument::Int(x), Argument::Int(y), Argument::Int(width), Argument::Int(height)],
+            ) => {
+                let near = |value: i32| value.clamp(-FAR, FAR);
+                let named = Rect::new(near(x), near(y), near(width), near(height));
+                TitleBar::of(&window).named = (!named.is_empty()).then_some(named);
+            }
+            (bar::SET_HINTS, &[Argument::Uint(flags), Argument::Uint(kind)]) => {
+                let known = bar::PRIVATE | bar::EDITED | bar::GLASS;
+                let kind = Kind::of(kind).filter(|_| flags & !known == 0);
+                let Some(kind) = kind else {
+                    let said = c"a flag or a kind that is not named".to_owned();
+                    handle.post_error(request.sender_id, bar::INVALID_HINTS, said);
+                    return None;
+                };
+                TitleBar::of(&window).named_hints = Hints {
+                    private: flags & bar::PRIVATE != 0,
+                    edited: flags & bar::EDITED != 0,
+                    glass: flags & bar::GLASS != 0,
+                    kind,
+                };
+            }
+            (bar::SET_ABOVE, &[Argument::Uint(above)]) => {
+                TitleBar::of(&window).named_above = Some(above != 0);
+            }
+            (bar::SET_ASPECT, &[Argument::Fixed(ratio)]) => {
+                let ratio = f64::from(ratio) / 256.0;
+                if ratio != 0.0 && !bar::ASPECTS.contains(&ratio) {
+                    let said = c"an aspect ratio outside 0.05 to 20".to_owned();
+                    handle.post_error(request.sender_id, bar::INVALID_ASPECT, said);
+                    return None;
+                }
+                TitleBar::of(&window).named_aspect = (ratio != 0.0).then_some(ratio);
+            }
+            (bar::KEEP_FULL, []) => {
+                TitleBar::of(&window).keeps_full = true;
+                shell.settle_bar(&window);
+            }
+            _ => {}
+        }
         None
     }
 
@@ -319,10 +459,22 @@ impl ObjectData<Shell> for Object {
         object: ObjectId,
     ) {
         let Some(window) = self.window(shell, &object) else { return };
-        {
+        let lowered = {
             let mut bar = TitleBar::of(&window);
             bar.object = None;
             bar.named = None;
+            // What the program said of the window goes with the object:
+            // that it is kept above too, unless the person was the last
+            // to choose that.
+            (bar.named_hints, bar.hints) = (Hints::default(), Hints::default());
+            (bar.named_aspect, bar.aspect, bar.named_above) = (None, None, None);
+            let lowered = std::mem::take(&mut bar.above_by_program) && bar.above;
+            bar.above &= !lowered;
+            lowered
+        };
+        if lowered {
+            shell.windows.restack();
+            shell.changed.windows = true;
         }
         shell.settle_bar(&window);
     }
@@ -333,16 +485,18 @@ mod tests {
     use super::*;
 
     fn bar() -> TitleBar {
-        TitleBar {
-            object: None,
-            toned: false,
-            heard: false,
-            tone: None,
-            named: None,
-            region: None,
-            out: VecDeque::new(),
-            drawn: Bar::Full,
-        }
+        TitleBar::new()
+    }
+
+    /// A display with no program, to say events to.
+    fn display() -> DisplayHandle {
+        static DISPLAY: std::sync::OnceLock<
+            std::sync::Mutex<smithay::reexports::wayland_server::Display<()>>,
+        > = std::sync::OnceLock::new();
+        let display = DISPLAY.get_or_init(|| {
+            std::sync::Mutex::new(smithay::reexports::wayland_server::Display::new().unwrap())
+        });
+        display.lock().unwrap().handle()
     }
 
     #[test]
@@ -353,14 +507,14 @@ mod tests {
         bar.sent(Bar::Full, Some(second));
         assert_eq!((bar.told(), bar.drawn().0), (Bar::Full, Bar::Full));
         // A commit that answers an older configure changes nothing.
-        bar.committed(Some(Serial::from(6)));
+        bar.committed(&display(), Some(Serial::from(6)));
         assert_eq!(bar.drawn().0, Bar::Full);
-        bar.committed(Some(first));
+        bar.committed(&display(), Some(first));
         assert_eq!((bar.told(), bar.drawn().0), (Bar::Full, Bar::Shared));
-        bar.committed(Some(Serial::from(8)));
+        bar.committed(&display(), Some(Serial::from(8)));
         assert_eq!(bar.drawn().0, Bar::Shared);
         // One that answers a later configure answers those before it.
-        bar.committed(Some(Serial::from(12)));
+        bar.committed(&display(), Some(Serial::from(12)));
         assert_eq!((bar.told(), bar.drawn().0), (Bar::Full, Bar::Full));
         assert!(bar.out.is_empty());
     }
@@ -400,7 +554,7 @@ mod tests {
         bar.named = Some(region);
         bar.sent(Bar::Shared, None);
         assert_eq!(bar.drawn(), (Bar::Shared, None));
-        bar.committed(None);
+        bar.committed(&display(), None);
         assert_eq!(bar.drawn(), (Bar::Shared, Some(region)));
         bar.sent(Bar::Full, None);
         assert_eq!(bar.drawn(), (Bar::Full, None));

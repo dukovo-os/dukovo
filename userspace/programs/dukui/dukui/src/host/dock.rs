@@ -26,8 +26,8 @@ use std::time::Duration;
 
 use dukui_platform::Platform;
 
-use super::WindowHost;
 use super::drag::HeldDrop;
+use super::{Common, WindowHost};
 use crate::Origin;
 use crate::access::Politeness;
 use crate::bar::{self, BASE, BarAsk};
@@ -79,7 +79,7 @@ pub(super) struct Held {
     pub(super) drop: Option<HeldDrop>,
 }
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// The dock for the root stack, when there is a bar or a question.
     pub(super) fn dock_node(&self) -> Option<Rc<Node>> {
         if self.dock.bar.is_none() && self.dock.confirm.is_empty() {
@@ -104,12 +104,12 @@ impl<P: Platform> WindowHost<P> {
     /// Shows the bar the batch asked for, and takes the bar down when the
     /// person's command recorded a step of its own. Returns whether the
     /// dock changed, which the view must show.
-    pub(super) fn take_bar(&mut self) -> bool {
-        let recorded = self.runtime.recorded_step(self.root);
-        let ask = self.runtime.take_bar(self.root);
+    pub(super) fn take_bar<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
+        let recorded = app.runtime.recorded_step(self.root);
+        let ask = app.runtime.take_bar(self.root);
         match ask {
             Some(ask) => {
-                self.show_bar(ask);
+                self.show_bar(app, ask);
                 true
             }
             None if recorded && self.dock.bar.is_some() => {
@@ -120,9 +120,9 @@ impl<P: Platform> WindowHost<P> {
         }
     }
 
-    fn show_bar(&mut self, ask: BarAsk) {
+    fn show_bar<P: Platform>(&mut self, app: &mut Common<P>, ask: BarAsk) {
         let BarAsk { text, undo, step, command } = ask;
-        let now = self.app_now();
+        let now = self.app_now(app);
         let words = self.tree.env().text(&text);
         self.tree.say(words, Politeness::Polite);
         let expires = now + crate::system::accessibility().timeout(BASE);
@@ -152,21 +152,21 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// The app's clock, from when the window opened.
-    fn app_now(&mut self) -> Duration {
-        self.runtime.time().since(self.started)
+    fn app_now<P: Platform>(&mut self, app: &mut Common<P>) -> Duration {
+        app.runtime.time().since(self.started)
     }
 
     /// How long until the bar goes, unless it is held.
-    pub(super) fn bar_left(&mut self) -> Option<Duration> {
+    pub(super) fn bar_left<P: Platform>(&mut self, app: &mut Common<P>) -> Option<Duration> {
         let expires = self.dock.bar.as_ref()?.expires;
-        Some(expires.saturating_sub(self.app_now()))
+        Some(expires.saturating_sub(self.app_now(app)))
     }
 
     /// Takes the bar down once its time is over; while the pointer or the
     /// focus is in it, its time starts again.
-    pub(super) fn retire_bar(&mut self) {
+    pub(super) fn retire_bar<P: Platform>(&mut self, app: &mut Common<P>) {
         let held = self.bar_held();
-        let now = self.app_now();
+        let now = self.app_now(app);
         let Some(shown) = &mut self.dock.bar else { return };
         if held {
             shown.expires = now + crate::system::accessibility().timeout(BASE);
@@ -176,21 +176,21 @@ impl<P: Platform> WindowHost<P> {
             return;
         }
         self.dock.bar = None;
-        self.shown_again();
+        self.shown_again(app);
     }
 
     /// The person pressed the bar's button: Undo runs the step Ctrl+Z
     /// would, and a note's button sends its command.
-    pub(super) fn press_bar(&mut self) {
+    pub(super) fn press_bar<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(shown) = self.dock.bar.take() else { return };
-        self.shown_again();
+        self.shown_again(app);
         if shown.undo {
             // Another step may have come since, which the bar did not offer.
-            if shown.step.is_some() && shown.step == self.runtime.next_undo(self.root) {
-                self.replay(false);
+            if shown.step.is_some() && shown.step == app.runtime.next_undo(self.root) {
+                self.replay(app, false);
             }
         } else if let Some((to, command)) = shown.command {
-            self.send_to(to, command);
+            self.send_to(app, to, command);
         }
     }
 
@@ -233,27 +233,41 @@ impl<P: Platform> WindowHost<P> {
     /// Sends `command` to `to` as the person's own, a command marked
     /// `confirm` after the person says yes: the one place a command that
     /// has no control sends from, so none is run unasked.
-    pub(super) fn send_to(&mut self, to: Address, command: Box<dyn AnyCommand>) {
+    pub(super) fn send_to<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        to: Address,
+        command: Box<dyn AnyCommand>,
+    ) {
         if command.attributes().confirm {
             let held = Held { to, command: command.clone_command(), drop: None };
-            self.ask_confirm(held, &*command);
+            self.ask_confirm(app, held, &*command);
             return;
         }
-        self.send_to_confirmed(to, command);
+        self.send_to_confirmed(app, to, command);
     }
 
     /// Sends `command` to `to` as the person's own and runs the batch.
-    pub(super) fn send_to_confirmed(&mut self, to: Address, command: Box<dyn AnyCommand>) {
-        self.runtime.send(to, command, Origin::Person);
-        let ran = self.runtime.run_batch();
-        self.show_view(ran);
+    pub(super) fn send_to_confirmed<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        to: Address,
+        command: Box<dyn AnyCommand>,
+    ) {
+        app.runtime.send(to, command, Origin::Person);
+        self.run_batch(app);
     }
 
     /// Holds `held`, a command marked `confirm`, and asks the person
     /// about it with its message's `.confirm` attribute. One question
     /// shows at a time: one asked while another is open waits for the
     /// answer to that.
-    pub(super) fn ask_confirm(&mut self, held: Held, command: &dyn AnyCommand) {
+    pub(super) fn ask_confirm<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        held: Held,
+        command: &dyn AnyCommand,
+    ) {
         let env = self.tree.env();
         let question = match env.command_attribute(command, "confirm") {
             Some(words) => Text::data(&words),
@@ -268,25 +282,25 @@ impl<P: Platform> WindowHost<P> {
             ));
             return;
         }
-        self.shown_again();
+        self.shown_again(app);
     }
 
     /// The person answered the question: yes sends the held command as it
     /// was, no drops it. The next question waiting shows after.
-    pub(super) fn answer_confirm(&mut self, yes: bool) {
+    pub(super) fn answer_confirm<P: Platform>(&mut self, app: &mut Common<P>, yes: bool) {
         let Some(asked) = self.dock.confirm.pop_front() else { return };
-        self.shown_again();
+        self.shown_again(app);
         let Held { to, command, drop } = asked.held;
         match drop {
-            Some(drop) => self.answer_drop(drop, yes, (to, command)),
-            None if yes => self.send_to_confirmed(to, command),
+            Some(drop) => self.answer_drop(app, drop, yes, (to, command)),
+            None if yes => self.send_to_confirmed(app, to, command),
             None => {}
         }
     }
 
     /// Shows the stack again with the dock as it is, and lays it out.
-    fn shown_again(&mut self) {
-        self.reshow();
-        self.lay_out();
+    fn shown_again<P: Platform>(&mut self, app: &mut Common<P>) {
+        self.reshow(app);
+        self.lay_out(app);
     }
 }

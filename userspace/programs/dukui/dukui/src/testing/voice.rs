@@ -87,6 +87,7 @@ impl TestApp {
         self.show();
         self.engine()
             .host
+            .shown()
             .tree()
             .said()
             .iter()
@@ -135,11 +136,11 @@ impl TestApp {
             );
         };
         let engine = self.engine_mut();
-        let root = engine.host.root();
-        let view = engine.host.view().expect("the window shows a view").clone();
+        let root = engine.host.shown().root();
+        let view = engine.host.shown().view().expect("the window shows a view").clone();
         let state = engine.host.runtime_mut().act_state(root, &view, &one.path, &one.act);
         if !state.is_available() {
-            let reason = state.reason().map(|reason| engine.host.tree().env().text(reason));
+            let reason = state.reason().map(|reason| engine.host.shown().tree().env().text(reason));
             panic!(
                 "{} is refused by command_state, so voice control does not run it: {}",
                 one.act.command.id(),
@@ -154,7 +155,7 @@ impl TestApp {
     pub(super) fn reachable_numbers(&mut self) -> Vec<u32> {
         self.start();
         self.show();
-        self.engine().host.tree().focusable_numbers()
+        self.engine().host.shown().tree().focusable_numbers()
     }
 
     /// The commands of the window that `said` names: those it names
@@ -174,10 +175,10 @@ impl TestApp {
     fn spoken(&mut self) -> Vec<Spoken> {
         let engine = self.engine();
         let (host, tree) = (&engine.host, self.tree());
-        let Some(view) = host.view() else { return Vec::new() };
+        let Some(view) = host.shown().view() else { return Vec::new() };
         let mut held = Vec::new();
         held_by(view, &mut Vec::new(), &mut held);
-        let env = host.tree().env();
+        let env = host.shown().tree().env();
         let mut spoken: Vec<Spoken> = Vec::new();
         for (path, act) in held {
             if spoken
@@ -191,6 +192,7 @@ impl TestApp {
             let mut exact: Vec<String> = vec![spoken_words(&label)];
             exact.extend(keywords.split(',').map(spoken_words).filter(|words| !words.is_empty()));
             let read = host
+                .shown()
                 .tree()
                 .node(&path)
                 .and_then(|node| node.access_id)
@@ -222,7 +224,7 @@ impl TestApp {
         self.start();
         let time = self.input_time();
         let engine = self.engine_mut();
-        let window = engine.window;
+        let window = engine.window();
         let modifiers = Modifiers { alt: held, ..Modifiers::default() };
         let key = KeyEvent {
             window,

@@ -42,7 +42,8 @@ use std::time::Duration;
 
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform};
 
-use super::WindowHost;
+use super::windows::AppAsk;
+use super::{Common, WindowHost};
 use crate::access::{Action, Politeness};
 use crate::access_keys;
 use crate::command::{AnyCommand, ErasedMake};
@@ -109,15 +110,23 @@ pub(super) enum Own {
     Palette,
     ShowShortcuts,
     Quit,
+    NewWindow,
+    Preferences,
+    Close,
+    FullScreen,
 }
 
 impl Own {
-    const ALL: [(Own, &'static str); 5] = [
+    const ALL: [(Own, &'static str); 9] = [
         (Own::Undo, "edit.undo"),
         (Own::Redo, "edit.redo"),
         (Own::Palette, keymap::PALETTE),
         (Own::ShowShortcuts, "app.show-shortcuts"),
         (Own::Quit, "app.quit"),
+        (Own::NewWindow, "app.new-window"),
+        (Own::Preferences, "app.preferences"),
+        (Own::Close, "app.close"),
+        (Own::FullScreen, "view.full-screen"),
     ];
 
     /// The ID of the command in the keymap.
@@ -132,16 +141,18 @@ pub(super) struct Reachable {
     pub(super) reached: Reached,
 }
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// Sends `key` where section 16.2 says, and runs what it reaches.
-    pub(super) fn key(&mut self, key: &PlatformKey) {
-        self.lay_out();
-        if key.pressed && key.key == Key::Named(Named::Escape) && self.drag_escape() {
+    pub(super) fn key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) {
+        self.lay_out(app);
+        if key.pressed && key.key == Key::Named(Named::Escape) && self.drag_escape(app) {
             return;
         }
         // Ctrl and Shift held or let go change what a drag offers, with the
         // pointer still.
-        self.drag_modifiers(key.modifiers);
+        if app.drag.is_none() {
+            self.drag_modifiers(app, key.modifiers);
+        }
         self.keys.last = key.time;
         let code = KeyCode::from_evdev(key.code);
         if key.pressed {
@@ -163,7 +174,7 @@ impl<P: Platform> WindowHost<P> {
             paths.extend(self.tree.menu_bar_path());
         }
         self.tree.show_access_keys(alt, &paths);
-        if self.menu_bar_key(key, code) {
+        if self.menu_bar_key(app, key, code) {
             return;
         }
         // A key a sequence took is its own until it comes up, the palette
@@ -181,16 +192,16 @@ impl<P: Platform> WindowHost<P> {
             self.keys.canceled.swap_remove(at);
             return;
         }
-        if self.palette_key(key) || self.emoji_key(key) {
+        if self.palette_key(app, key) || self.emoji_key(app, key) {
             return;
         }
         let escape = key.pressed && key.key == Key::Named(Named::Escape);
         // An Escape that hid a tooltip did what the person saw it do.
-        if escape && self.tip_escaped() {
+        if escape && self.tip_escaped(app) {
             self.keys.taken.push(code);
             return;
         }
-        if escape && !self.escape_reaches_focus() && self.escape_surface() {
+        if escape && !self.escape_reaches_focus() && self.escape_surface(app) {
             self.keys.taken.push(code);
             return;
         }
@@ -208,18 +219,18 @@ impl<P: Platform> WindowHost<P> {
             // The key after a sequence's first chord only finishes one. A
             // repeat of the first chord, whose press the widgets were
             // sent, is not taken.
-            self.shortcut(key);
+            self.shortcut(app, key);
             if !key.repeat {
                 self.keys.taken.push(code);
             }
             return;
         }
-        if self.dead_key(key) || self.composition_escaped(key) {
+        if self.dead_key(app, key) || self.composition_escaped(app, key) {
             self.keys.taken.push(code);
             return;
         }
         let dispatched = self.tree.event(&Event::from_platform_key(key, self.keys.down.clone()));
-        self.send(&dispatched.sent);
+        self.send(app, &dispatched.sent);
         if dispatched.handled {
             // Arrows a list or a group took move the keyboard's place, which
             // the ring then shows, however the focus came there (16.1).
@@ -231,8 +242,14 @@ impl<P: Platform> WindowHost<P> {
         // An Escape the focused widget and those around it left closes the
         // last surface opened that takes input.
         if escape && self.escape_closes_surface() {
-            self.take_sent_key(code);
-            self.escape_surface();
+            self.take_sent_key(app, code);
+            self.escape_surface(app);
+            return;
+        }
+        // An Escape nothing else took leaves full screen (section 7.3).
+        if escape && self.full_screen {
+            self.take_sent_key(app, code);
+            self.toggle_full_screen(app);
             return;
         }
         if !begins {
@@ -246,18 +263,23 @@ impl<P: Platform> WindowHost<P> {
         let held = key.modifiers;
         let types_first =
             !(held.control || held.alt || held.logo) && self.tree.focused_text_input().is_some();
-        let taken = (types_first && self.typed(key))
-            || self.shortcut(key)
-            || (!types_first && self.typed(key))
-            || self.access_key(key);
+        let taken = (types_first && self.typed(app, key))
+            || self.shortcut(app, key)
+            || (!types_first && self.typed(app, key))
+            || self.access_key(app, key);
         if !taken {
-            self.window_key(key);
+            self.window_key(app, key);
         }
     }
 
     /// F10, and Alt pressed and let go alone, open the menu bar's first
     /// menu (section 16.2). Returns whether the key was taken.
-    fn menu_bar_key(&mut self, key: &PlatformKey, code: KeyCode) -> bool {
+    fn menu_bar_key<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        key: &PlatformKey,
+        code: KeyCode,
+    ) -> bool {
         let alt = key.key == Key::Named(Named::Alt);
         if key.pressed {
             if alt && !key.repeat {
@@ -271,7 +293,7 @@ impl<P: Platform> WindowHost<P> {
                 && plain
                 && !key.repeat
                 && !self.surfaces.takes_input()
-                && self.open_menu_bar_over_tips()
+                && self.open_menu_bar_over_tips(app)
             {
                 self.keys.taken.push(code);
                 return true;
@@ -280,26 +302,26 @@ impl<P: Platform> WindowHost<P> {
         }
         alt && std::mem::take(&mut self.keys.alt_alone)
             && !self.surfaces.takes_input()
-            && self.open_menu_bar_over_tips()
+            && self.open_menu_bar_over_tips(app)
     }
 
     /// Opens the menu bar's first menu, first hiding the tip that shows,
     /// which takes no input and so keeps no key from the bar. Returns
     /// whether the window has a menu bar.
-    fn open_menu_bar_over_tips(&mut self) -> bool {
+    fn open_menu_bar_over_tips<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
         if self.tree.menu_bar_path().is_none() {
             return false;
         }
-        self.tip_pressed();
-        self.open_menu_bar()
+        self.tip_pressed(app);
+        self.open_menu_bar(app)
     }
 
     /// Types the text of `key`, which no widget took, into the widget with
     /// the focus. Returns whether that widget took it.
-    fn typed(&mut self, key: &PlatformKey) -> bool {
+    fn typed<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) -> bool {
         let Some(text) = key.text.clone().filter(|text| !text.is_empty()) else { return false };
         let dispatched = self.tree.deliver_focused(&Event::Text(text));
-        self.send(&dispatched.sent);
+        self.send(app, &dispatched.sent);
         dispatched.handled
     }
 
@@ -350,7 +372,7 @@ impl<P: Platform> WindowHost<P> {
     /// Presses the button whose access key `key` is, when Alt is held
     /// with it alone, saying why when its command cannot run. Returns
     /// whether the key was taken.
-    fn access_key(&mut self, key: &PlatformKey) -> bool {
+    fn access_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) -> bool {
         let held = key.modifiers;
         if !held.alt || held.control || held.logo || held.shift {
             return false;
@@ -362,7 +384,7 @@ impl<P: Platform> WindowHost<P> {
         let Some(typed) = typed.map(|typed| typed.to_lowercase().next().unwrap_or(typed)) else {
             return false;
         };
-        if self.menu_title_key(typed) {
+        if self.menu_title_key(app, typed) {
             return true;
         }
         let Some(path) =
@@ -377,19 +399,19 @@ impl<P: Platform> WindowHost<P> {
         }) else {
             return false;
         };
-        self.reach(&view, Reached::Act(path, act));
+        self.reach(app, &view, Reached::Act(path, act));
         true
     }
 
     /// Opens the menu of the menu bar whose title has `letter` as its
     /// access key. Returns whether one did.
-    fn menu_title_key(&mut self, letter: char) -> bool {
+    fn menu_title_key<P: Platform>(&mut self, app: &mut Common<P>, letter: char) -> bool {
         if self.surfaces.takes_input() {
             return false;
         }
         let Some(bar) = self.tree.menu_bar_path() else { return false };
         let sent = self.tree.deliver(&[bar], &Event::Popup(PopupEvent::AccessKey(letter)));
-        self.send(&sent.sent);
+        self.send(app, &sent.sent);
         sent.handled
     }
 
@@ -397,7 +419,7 @@ impl<P: Platform> WindowHost<P> {
     /// the widgets, which then act on none of them, a sequence begun ends,
     /// and so does a dead key's accent waiting for its letter; the access
     /// keys Alt showed go, and Alt let go elsewhere opens no menu.
-    pub(super) fn keyboard_left(&mut self) {
+    pub(super) fn keyboard_left<P: Platform>(&mut self, app: &mut Common<P>) {
         self.keys.pending = None;
         self.keys.alt_alone = false;
         let mut paths: Vec<Vec<usize>> =
@@ -407,7 +429,7 @@ impl<P: Platform> WindowHost<P> {
         self.tree.show_access_keys(false, &paths);
         let taken = std::mem::take(&mut self.keys.taken);
         let canceled = std::mem::take(&mut self.keys.canceled);
-        self.end_composition();
+        self.end_composition(app);
         let held: Vec<KeyCode> = self.keys.down.iter().collect();
         let mut sent = Vec::new();
         for code in held {
@@ -420,14 +442,14 @@ impl<P: Platform> WindowHost<P> {
             let cancel = KeyEvent::cancel(code, self.keys.down.clone(), self.keys.last);
             sent.extend(self.tree.event(&Event::Key(cancel)).sent);
         }
-        self.send(&sent);
+        self.send(app, &sent);
     }
 
     /// The widget whose serial is `serial` lost the focus: each key held
     /// that it was sent the press of is canceled to it and the widgets
     /// above it, which act on none of them, and their releases go to no
     /// widget (section 16.2).
-    pub(super) fn cancel_keys_to(&mut self, serial: u64) {
+    pub(super) fn cancel_keys_to<P: Platform>(&mut self, app: &mut Common<P>, serial: u64) {
         let held: Vec<KeyCode> = self.keys.down.iter().collect();
         let chain = self.tree.chain_of_serial(serial);
         let mut sent = Vec::new();
@@ -442,28 +464,28 @@ impl<P: Platform> WindowHost<P> {
             let cancel = KeyEvent::cancel(code, self.keys.down.clone(), self.keys.last);
             sent.extend(self.tree.deliver(&chain, &Event::Key(cancel)).sent);
         }
-        self.send(&sent);
+        self.send(app, &sent);
     }
 
     /// Takes the key at `code`, whose press the widgets on the focus path
     /// were sent and left, for the window itself: they are sent its
     /// cancel, since its repeats and its release go to no widget.
-    fn take_sent_key(&mut self, code: KeyCode) {
+    fn take_sent_key<P: Platform>(&mut self, app: &mut Common<P>, code: KeyCode) {
         let chain =
             self.tree.focused_serial().map_or_else(Vec::new, |at| self.tree.chain_of_serial(at));
         if !chain.is_empty() {
             let cancel = KeyEvent::cancel(code, self.keys.down.clone(), self.keys.last);
             let sent = self.tree.deliver(&chain, &Event::Key(cancel)).sent;
-            self.send(&sent);
+            self.send(app, &sent);
         }
         self.keys.taken.push(code);
     }
 
     /// Runs the nearest command whose shortcut `key` is, or keeps `key` as
     /// a sequence's first chord. Returns whether the key was taken.
-    fn shortcut(&mut self, key: &PlatformKey) -> bool {
+    fn shortcut<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) -> bool {
         let Some(view) = self.view.clone() else { return false };
-        let reachable = self.reachable(&view);
+        let reachable = self.reachable(app, &view);
         let Some(begun) = self.keys.pending.take() else {
             // The nearest command the key runs, or whose sequence it
             // begins, has it.
@@ -480,7 +502,7 @@ impl<P: Platform> WindowHost<P> {
             });
             return match nearest {
                 Some((Ok(()), reached)) => {
-                    self.reach(&view, reached);
+                    self.reach(app, &view, reached);
                     true
                 }
                 Some((Err(first), _)) => {
@@ -499,7 +521,7 @@ impl<P: Platform> WindowHost<P> {
         if let Some(found) =
             reachable.into_iter().find(|found| found.keys.iter().any(|keys| finishes(keys)))
         {
-            self.reach(&view, found.reached);
+            self.reach(app, &view, found.reached);
         }
         // A sequence the person began takes the key that follows, whether
         // it finishes one or not.
@@ -508,24 +530,34 @@ impl<P: Platform> WindowHost<P> {
 
     /// The commands a key may reach now, the nearest first: those in the
     /// surface that holds the keys while one has the keyboard.
-    pub(super) fn reachable(&mut self, view: &Node) -> Vec<Reachable> {
+    pub(super) fn reachable<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Node,
+    ) -> Vec<Reachable> {
         let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
         let scope = self.surfaces.key_scope().or_else(|| self.surfaces.scope_of(&focus));
-        self.reachable_within(view, &focus, scope)
+        self.reachable_within(app, view, &focus, scope)
     }
 
     /// The commands reachable as if the focus were at `focus`, the
     /// nearest first: what the menus list while they have the focus.
-    pub(super) fn reachable_from(&mut self, view: &Node, focus: &[usize]) -> Vec<Reachable> {
+    pub(super) fn reachable_from<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Node,
+        focus: &[usize],
+    ) -> Vec<Reachable> {
         let scope = self.surfaces.scope_of(focus);
-        self.reachable_within(view, focus, scope)
+        self.reachable_within(app, view, focus, scope)
     }
 
     /// The commands reachable as if the focus were at `focus`, the
     /// nearest first, in the root's child `scope` alone when there is
     /// one: a modal dialog's or a popup's that grabs.
-    fn reachable_within(
+    fn reachable_within<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         view: &Node,
         focus: &[usize],
         scope: Option<usize>,
@@ -573,7 +605,7 @@ impl<P: Platform> WindowHost<P> {
         // In a surface that holds the keys, the components and models
         // whose elements are in it answer, and not the window's.
         let inside = scope.map(|scope| answering_within(view, focus, scope));
-        let keyed = self.runtime.keyed_along(self.root, view, focus);
+        let keyed = app.runtime.keyed_along(self.root, view, focus);
         let keyed = keyed
             .into_iter()
             .filter(|(to, _)| inside.as_ref().is_none_or(|inside| inside.contains(to)));
@@ -604,12 +636,16 @@ impl<P: Platform> WindowHost<P> {
         }
         let dialog = scope.is_some_and(|scope| self.surfaces.is_dialog(scope));
         for (own, id) in Own::ALL {
-            // Undo, Redo and Quit act on the window, which a modal dialog
-            // or a menu keeps the keys from; the palette and the
-            // shortcuts window list what the keys reach in a dialog.
+            // The window's own act on the window, which a modal dialog or
+            // a menu keeps the keys from; the palette and the shortcuts
+            // window list what the keys reach in a dialog. A new window
+            // is the app's first kind, which a single-window app has one
+            // of at most, and not every app has a Preferences window.
             let reaches = match own {
                 Own::Palette | Own::ShowShortcuts => scope.is_none() || dialog,
-                Own::Undo | Own::Redo | Own::Quit => scope.is_none(),
+                Own::NewWindow => scope.is_none() && app.new_window,
+                Own::Preferences => scope.is_none() && app.preferences,
+                Own::Undo | Own::Redo | Own::Quit | Own::Close | Own::FullScreen => scope.is_none(),
             };
             if reaches {
                 reachable
@@ -620,43 +656,52 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// Runs `reached`, or says why it cannot run.
-    pub(super) fn reach(&mut self, view: &Node, reached: Reached) {
-        self.runtime.window_used(self.root);
+    pub(super) fn reach<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Node,
+        reached: Reached,
+    ) {
+        app.runtime.window_used(self.root);
         match reached {
             Reached::Standard(standard, state) => {
                 if self.refused(&state) {
                     return;
                 }
                 if standard == Standard::EmojiAndSymbols {
-                    self.open_emoji_to_type();
+                    self.open_emoji_to_type(app);
                     return;
                 }
                 let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
                 let Some(offer) = self.tree.standard_offer(&focus, standard) else { return };
                 let dispatched = self.tree.deliver(&[offer], &Event::Standard(standard));
-                self.send(&dispatched.sent);
+                self.send(app, &dispatched.sent);
             }
             Reached::Act(path, act) => {
-                let state = self.runtime.act_state(self.root, view, &path, &act);
+                let state = app.runtime.act_state(self.root, view, &path, &act);
                 if !self.refused(&state) {
-                    self.send(&[(path, act)]);
+                    self.send(app, &[(path, act)]);
                 }
             }
             Reached::Keyed(to, command) => {
                 let state = if command.attributes().internal {
                     CommandState::available()
                 } else {
-                    self.runtime.state_at(to, &*command).unwrap_or_else(CommandState::available)
+                    app.runtime.state_at(to, &*command).unwrap_or_else(CommandState::available)
                 };
                 if !self.refused(&state) {
-                    self.send_to(to, command);
+                    self.send_to(app, to, command);
                 }
             }
-            Reached::Own(Own::Undo) => self.replay(false),
-            Reached::Own(Own::Redo) => self.replay(true),
-            Reached::Own(Own::Palette) => self.open_palette(),
-            Reached::Own(Own::ShowShortcuts) => self.show_shortcuts(),
-            Reached::Own(Own::Quit) => self.close(),
+            Reached::Own(Own::Undo) => self.replay(app, false),
+            Reached::Own(Own::Redo) => self.replay(app, true),
+            Reached::Own(Own::Palette) => self.open_palette(app),
+            Reached::Own(Own::ShowShortcuts) => self.show_shortcuts(app),
+            Reached::Own(Own::Quit) => app.asks.push(AppAsk::Quit),
+            Reached::Own(Own::NewWindow) => app.asks.push(AppAsk::NewWindow),
+            Reached::Own(Own::Preferences) => app.asks.push(AppAsk::Preferences),
+            Reached::Own(Own::Close) => self.ask_close(app),
+            Reached::Own(Own::FullScreen) => self.toggle_full_screen(app),
         }
     }
 
@@ -664,14 +709,11 @@ impl<P: Platform> WindowHost<P> {
     /// `redo`: a step whose inverse can no longer run is dropped, and the
     /// person told so; one that cannot run yet stays, and the person is
     /// told why (section 9.10).
-    pub(super) fn replay(&mut self, redo: bool) {
+    pub(super) fn replay<P: Platform>(&mut self, app: &mut Common<P>, redo: bool) {
         let root = Some(self.root);
-        let done = if redo { self.runtime.redo(root) } else { self.runtime.undo(root) };
+        let done = if redo { app.runtime.redo(root) } else { app.runtime.undo(root) };
         match done {
-            Undone::Ran => {
-                let ran = self.runtime.run_batch();
-                self.show_view(ran);
-            }
+            Undone::Ran => self.run_batch(app),
             Undone::Nothing => {
                 let words = self.tree.env().text(&crate::text::nothing_to_undo(redo));
                 self.tree.say(words, Politeness::Polite);
@@ -692,10 +734,10 @@ impl<P: Platform> WindowHost<P> {
 
     /// The names of the window's undo steps, or of its redo steps when
     /// `redo`, the next first, as the Undo and Redo items name them.
-    pub(crate) fn undo_names(&self, redo: bool) -> Vec<String> {
+    pub(crate) fn undo_names<P: Platform>(&self, app: &Common<P>, redo: bool) -> Vec<String> {
         let env = self.tree.env();
         let id = if redo { "dukui-redo-named" } else { "dukui-undo-named" };
-        self.runtime
+        app.runtime
             .steps(Some(self.root), redo)
             .into_iter()
             .map(|step| env.text(&Text::message(id).arg("step", step_name(env, step))))
@@ -704,8 +746,8 @@ impl<P: Platform> WindowHost<P> {
 
     /// What the Undo item reads, or the Redo item when `redo`: the next
     /// step's name, or the command's own label when there is none.
-    pub(crate) fn undo_label(&self, redo: bool) -> String {
-        self.undo_names(redo).into_iter().next().unwrap_or_else(|| {
+    pub(crate) fn undo_label<P: Platform>(&self, app: &Common<P>, redo: bool) -> String {
+        self.undo_names(app, redo).into_iter().next().unwrap_or_else(|| {
             let standard = if redo { Standard::Redo } else { Standard::Undo };
             self.tree.env().label(&standard)
         })
@@ -726,7 +768,7 @@ impl<P: Platform> WindowHost<P> {
 
     /// The window's own keys: Tab and Shift+Tab move the focus from stop
     /// to stop, and the arrows within the group around it.
-    fn window_key(&mut self, key: &PlatformKey) {
+    fn window_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) {
         let held = key.modifiers;
         if held.control || held.alt || held.logo {
             return;
@@ -748,7 +790,7 @@ impl<P: Platform> WindowHost<P> {
             && let Some(item) = moved.to
         {
             let chosen = self.tree.deliver(&[item], &Event::Action(Action::Default));
-            self.send(&chosen.sent);
+            self.send(app, &chosen.sent);
         }
     }
 
@@ -756,7 +798,7 @@ impl<P: Platform> WindowHost<P> {
     /// stop when the window first shows, else where it was, followed to
     /// the element that took the place of one that went; then on each
     /// element `cx.focus` named, the last one asked winning.
-    pub(super) fn place_focus(&mut self, first: bool) {
+    pub(super) fn place_focus<P: Platform>(&mut self, app: &mut Common<P>, first: bool) {
         let in_surface = self
             .tree
             .focus()
@@ -771,7 +813,7 @@ impl<P: Platform> WindowHost<P> {
             self.tree.refocus();
         }
         let Some(view) = self.view.clone() else { return };
-        for (instance, name) in self.runtime.take_focus_asks(self.root) {
+        for (instance, name) in app.runtime.take_focus_asks(self.root) {
             match named_path(&view, self.root, instance, &name, &mut Vec::new()) {
                 Some(path) if self.overlay_restores_focus(path.clone()) => {}
                 Some(path) => {

@@ -18,7 +18,7 @@
 
 use dukui_platform::{Platform, PointerEvent, PointerKind};
 
-use super::WindowHost;
+use super::{Common, WindowHost};
 use crate::layout::Point;
 use crate::widget::{Event, PopupEvent};
 
@@ -26,12 +26,16 @@ use crate::widget::{Event, PopupEvent};
 /// knows a surface whose widget keeps the focus.
 pub(super) const LIST: &str = "choice list";
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// Takes the pointer's `event` where it is over a list a widget shows:
     /// a press on a row picks it, and the wheel over the list scrolls it.
     /// The pointer moving over a row lights it, and goes on. Returns
     /// whether the event was taken.
-    pub(super) fn list_pointer(&mut self, event: &PointerEvent) -> bool {
+    pub(super) fn list_pointer<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        event: &PointerEvent,
+    ) -> bool {
         let Some((layer, owner)) = self.pointer_list() else { return false };
         let text_size = self.tree.env().text_size;
         let chain = self.hit_at(Point::new(event.x / text_size, event.y / text_size));
@@ -48,7 +52,7 @@ impl<P: Platform> WindowHost<P> {
         };
         if let Some(told) = told {
             let dispatched = self.tree.deliver(&[owner], &Event::Popup(told));
-            self.send(&dispatched.sent);
+            self.send(app, &dispatched.sent);
         }
         taken
     }

@@ -10,6 +10,11 @@ use super::{Modifiers, TestApp};
 use crate::access::Role;
 use crate::drag::DropOperation;
 
+/// A press of the primary button, or its release.
+fn primary(pressed: bool) -> PointerKind {
+    PointerKind::Button { button: Button::Primary, pressed }
+}
+
 impl TestApp {
     /// Drags the element of role `from.0` named `from.1` onto the one of
     /// role `to.0` named `to.1` with the primary button, as a person
@@ -30,21 +35,98 @@ impl TestApp {
     ///
     /// As [`TestApp::click`], for either element.
     pub fn drag_with(&mut self, from: (Role, &str), to: (Role, &str), modifiers: Modifiers) {
-        let start = self.middle_of(from.0, from.1);
         let end = self.middle_of(to.0, to.1);
-        let text_size = self.text_size();
-        // Twice the distance that starts a drag, toward the target.
+        self.start_drag(from, end, modifiers);
+        self.drop_at(end, modifiers);
+    }
+
+    /// Drags the element of role `from.0` named `from.1` in the driven
+    /// window to the element of role `to.0` named `to.1` in the app's open
+    /// window `window`, as a person does: a press in its middle, a move
+    /// past the distance that starts a drag, which the window server then
+    /// carries, a move to the target's middle and a release there. The
+    /// test drives the target's window from then on.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::click`], for either element, and when no drag that
+    /// another window can take starts.
+    pub fn drag_to_window(&mut self, from: (Role, &str), window: usize, to: (Role, &str)) {
+        self.start_drag_away(from);
+        let _ = self.window(window);
+        let end = self.middle_of(to.0, to.1);
+        self.drop_at(end, Modifiers::NONE);
+    }
+
+    /// Drags the element of role `from.0` named `from.1` out of the driven
+    /// window and lets go of it where no window of the app is: nothing is
+    /// dropped.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::drag_to_window`].
+    pub fn drag_out_and_drop_nowhere(&mut self, from: (Role, &str)) {
+        self.start_drag_away(from);
+        self.drop_at((-1.0, -1.0), Modifiers::NONE);
+    }
+
+    /// Presses the element of role `from.0` named `from.1` and drags it a
+    /// little toward `end`, in the window's points, with `modifiers` held.
+    pub(super) fn start_drag(&mut self, from: (Role, &str), end: (f64, f64), modifiers: Modifiers) {
+        let start = self.middle_of(from.0, from.1);
+        // Twice the distance that starts a drag.
         let (dx, dy) = (end.0 - start.0, end.1 - start.1);
         let length = dx.hypot(dy).max(f64::EPSILON);
-        let step = (crate::host::DRAG_START * 2.0 * text_size).min(length);
+        let step = (crate::host::DRAG_START * 2.0 * self.text_size()).min(length);
         let past = (start.0 + dx / length * step, start.1 + dy / length * step);
-        let primary = |pressed| PointerKind::Button { button: Button::Primary, pressed };
         self.pointer(PointerKind::Move, start, modifiers);
         self.pointer(primary(true), start, modifiers);
         self.pointer(PointerKind::Move, past, modifiers);
+    }
+
+    /// Starts a drag of the element of role `from.0` named `from.1` that
+    /// the window server carries over the app's windows.
+    pub(super) fn start_drag_away(&mut self, from: (Role, &str)) {
+        self.start_drag(from, (0.0, 0.0), Modifiers::NONE);
+        let carried = self.engine().host.platform().dragging().is_some();
+        assert!(
+            carried,
+            "no drag that another window can take started from the {:?} named {:?}: the app has \
+             one window open, or the element has no `.drag`",
+            from.0, from.1
+        );
+    }
+
+    /// Carries the drag to `end` in the driven window's points and lets
+    /// go of it there.
+    pub(super) fn drop_at(&mut self, end: (f64, f64), modifiers: Modifiers) {
         self.pointer(PointerKind::Move, end, modifiers);
         self.pointer(primary(false), end, modifiers);
         self.settle();
+    }
+
+    /// The pointer does `kind` at `(x, y)`, in the driven window's points,
+    /// while the window server carries a drag of the app's, which it
+    /// moves over the window there or lets go of. The app then says what a
+    /// drop there does, which the next report follows.
+    pub(super) fn carry_drag(&mut self, kind: PointerKind, (x, y): (f64, f64)) {
+        let host = &mut self.engine_mut().host;
+        let shown = host.shown();
+        let over = shown
+            .surface_at((x, y))
+            .or_else(|| shown.holds((x, y)).then(|| (shown.window(), (0.0, 0.0))));
+        let platform = host.platform_mut();
+        match (kind, over) {
+            (PointerKind::Move, Some((window, (left, top)))) => {
+                platform.drag_to(window, (x - left, y - top));
+            }
+            (PointerKind::Move, None) => platform.drag_off(),
+            (PointerKind::Button { button: Button::Primary, pressed: false }, _) => {
+                platform.let_go_drag();
+            }
+            _ => {}
+        }
+        self.turn();
     }
 
     /// Drops the files at `paths` on the element of role `to.0` named
@@ -84,41 +166,41 @@ impl TestApp {
     #[cfg(test)]
     pub(crate) fn drag_preview(&mut self) -> Option<crate::layout::Rect> {
         let text_size = self.text_size();
-        Some(in_points(self.engine().host.tree().drag_preview()?, text_size))
+        Some(in_points(self.engine().host.shown().tree().drag_preview()?, text_size))
     }
 
     /// The drop highlight, if one shows, in the window's points.
     #[cfg(test)]
     pub(crate) fn drop_highlight(&mut self) -> Option<crate::layout::Rect> {
         let text_size = self.text_size();
-        Some(in_points(self.engine().host.tree().drop_highlight()?, text_size))
+        Some(in_points(self.engine().host.shown().tree().drop_highlight()?, text_size))
     }
 
     /// The pointer's shape the window last asked for.
     #[cfg(test)]
     pub(crate) fn pointer_shape(&mut self) -> Option<dukui_platform::CursorShape> {
         let engine = self.engine();
-        engine.host.platform().cursor(engine.window)
+        engine.host.platform().cursor(engine.window())
     }
 
-    /// Presses Ctrl alone, with the pointer still.
+    /// The person holds `modifiers` and no other, with the pointer still:
+    /// the driven window hears a key of theirs go down.
     #[cfg(test)]
-    pub(crate) fn press_ctrl_alone(&mut self) {
+    pub(crate) fn hold_modifiers(&mut self, modifiers: Modifiers) {
         use dukui_platform::{Event, Key, KeyEvent, Named};
+        let shift = modifiers.contains(Modifiers::SHIFT);
+        let (key, code) = if shift { (Named::Shift, 42) } else { (Named::Control, 29) };
         let time = self.input_time();
         let engine = self.engine_mut();
         let key = KeyEvent {
-            window: engine.window,
-            key: Key::Named(Named::Control),
-            code: 29,
+            window: engine.window(),
+            key: Key::Named(key),
+            code,
             text: None,
             latin: None,
             pressed: true,
             repeat: false,
-            modifiers: dukui_platform::Modifiers {
-                control: true,
-                ..dukui_platform::Modifiers::default()
-            },
+            modifiers: modifiers.platform(),
             time,
         };
         engine.host.platform_mut().push(Event::Key(key));

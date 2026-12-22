@@ -10,7 +10,9 @@
 //! the command's key to the platform with the command's label in the
 //! person's language, so that the window server can ask the person once.
 //! What the platform answers is kept with the route, and what the person
-//! presses reaches the route's command with the person as its origin.
+//! presses reaches the route's command with the person as its origin. A
+//! command that several windows of the app proposed, as windows of one
+//! kind each do, reaches the one the person used last.
 //!
 //! When a shortcut does not work, read the log for the command's ID, then
 //! the answer: a command with no `global_shortcut` is never proposed, and
@@ -24,7 +26,7 @@ use crate::command::AnyCommand;
 use crate::ids::Address;
 use crate::log;
 
-/// What one `run` or `start` proposed.
+/// One command that a `run` or a `start` proposed.
 pub(crate) struct Proposal {
     /// Who receives the command when the person presses the key.
     pub(crate) to: Address,
@@ -36,9 +38,10 @@ pub(crate) struct Proposal {
 }
 
 /// What the platform answered of a command's key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Answer {
     /// Not yet proposed, or proposed and not yet answered.
+    #[default]
     Waiting,
     /// The person has the key.
     Key(String),
@@ -46,11 +49,13 @@ pub(crate) enum Answer {
     None(Why),
 }
 
-/// One proposed command: where its presses go, and what the platform said.
-pub(crate) struct Route {
-    to: Address,
-    press: Box<dyn AnyCommand>,
-    release: Option<Box<dyn AnyCommand>>,
+/// One proposed command: who proposed it, and what the platform said.
+#[derive(Default)]
+struct Route {
+    /// The last to propose it last, each once.
+    targets: Vec<Proposal>,
+    /// Who the key that is down was sent to, which hears it let go.
+    held: Option<Address>,
     answer: Answer,
     /// The proposal waits to be sent to the platform.
     unsent: bool,
@@ -71,21 +76,24 @@ pub(crate) struct Shortcuts {
 }
 
 impl Shortcuts {
-    /// Keeps what a command proposed. A command proposed again replaces
-    /// its route and is proposed to the platform again; one with no
-    /// `global_shortcut` is not proposed.
+    /// Keeps what was proposed. A command proposed again is proposed to
+    /// the platform again, and replaces what the same component or model
+    /// proposed before; one with no `global_shortcut` is not proposed.
     pub(crate) fn propose(&mut self, proposals: Vec<Proposal>) {
-        for Proposal { to, press, release } in proposals {
-            let id = press.id();
-            if press.attributes().global_shortcut.is_none() {
+        for proposal in proposals {
+            let id = proposal.press.id();
+            if proposal.press.attributes().global_shortcut.is_none() {
                 log::bug(format_args!(
                     "{id} is proposed as a global shortcut, but names none: add \
                      `global_shortcut = ..` to its `#[command]`"
                 ));
                 continue;
             }
-            let route = Route { to, press, release, answer: Answer::Waiting, unsent: true };
-            self.routes.insert(id, route);
+            let route = self.routes.entry(id).or_default();
+            route.targets.retain(|target| target.to != proposal.to);
+            route.targets.push(proposal);
+            route.answer = Answer::Waiting;
+            route.unsent = true;
         }
     }
 
@@ -97,8 +105,9 @@ impl Shortcuts {
             if !std::mem::take(&mut route.unsent) {
                 continue;
             }
-            let Some(key) = route.press.attributes().global_shortcut else { continue };
-            unsent.push(Unsent { id, key, label: route.press.clone_command() });
+            let Some(press) = route.targets.last().map(|target| &target.press) else { continue };
+            let Some(key) = press.attributes().global_shortcut else { continue };
+            unsent.push(Unsent { id, key, label: press.clone_command() });
         }
         unsent
     }
@@ -124,15 +133,31 @@ impl Shortcuts {
     }
 
     /// Where the key of the command `id` goes when pressed, and what it
-    /// sends. A key that was not answered with a key reaches nothing.
-    pub(crate) fn pressed(&self, id: &str) -> Option<(Address, Box<dyn AnyCommand>)> {
-        let route = self.routes.get(id).filter(|route| matches!(route.answer, Answer::Key(_)))?;
-        Some((route.to, route.press.clone_command()))
+    /// sends: of those that proposed it, the one `nearness` answers the
+    /// most for, the last if several are as near. One it answers nothing
+    /// for has ended, and is let go. A key that was not answered with a
+    /// key reaches nothing.
+    pub(crate) fn pressed(
+        &mut self,
+        id: &str,
+        nearness: impl Fn(Address) -> Option<usize>,
+    ) -> Option<(Address, Box<dyn AnyCommand>)> {
+        let route = self.routes.get_mut(id)?;
+        route.targets.retain(|target| nearness(target.to).is_some());
+        if !matches!(route.answer, Answer::Key(_)) {
+            return None;
+        }
+        let target = route.targets.iter().max_by_key(|target| nearness(target.to))?;
+        route.held = Some(target.to);
+        Some((target.to, target.press.clone_command()))
     }
 
-    /// The same for letting go of the key of a command that is held.
-    pub(crate) fn released(&self, id: &str) -> Option<(Address, Box<dyn AnyCommand>)> {
-        let route = self.routes.get(id).filter(|route| matches!(route.answer, Answer::Key(_)))?;
-        Some((route.to, route.release.as_ref()?.clone_command()))
+    /// The same for letting go of the key of a command that is held,
+    /// which goes where its press went.
+    pub(crate) fn released(&mut self, id: &str) -> Option<(Address, Box<dyn AnyCommand>)> {
+        let route = self.routes.get_mut(id)?;
+        let held = route.held.take()?;
+        let target = route.targets.iter().find(|target| target.to == held)?;
+        Some((held, target.release.as_ref()?.clone_command()))
     }
 }

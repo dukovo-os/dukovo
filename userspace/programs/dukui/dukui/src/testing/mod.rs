@@ -36,6 +36,8 @@
 //! report resizes.
 
 mod app;
+#[cfg(test)]
+mod app_host_tests;
 mod check;
 mod clipboard;
 mod drag;
@@ -87,6 +89,8 @@ mod typing;
 #[cfg(test)]
 mod undo_bar_tests;
 mod voice;
+#[cfg(test)]
+mod windows_tests;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

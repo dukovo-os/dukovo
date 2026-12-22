@@ -14,6 +14,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::Text;
+use crate::element::{Act, Node};
 use crate::layout::{Align, Gap, Length, Point, Transform, Vector};
 use crate::motion::{Motion, Transition};
 use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
@@ -87,6 +88,19 @@ pub(crate) struct Modifiers {
     pub(crate) transition: Option<Transition>,
     /// What `.drag`, `.drop` and their kin set (section 16.4).
     pub(crate) drag: Option<Rc<crate::drag::Dragging>>,
+    // What the element says about its window (section 7.3). The title and
+    // the taskbar's bar tell a `None` the view wrote from no modifier: a
+    // hidden window keeps reading the views that write either.
+    /// What `.window_title(..)` says.
+    pub(crate) window_title: Option<Option<Text>>,
+    /// What `.edited(..)` says.
+    pub(crate) edited: Option<bool>,
+    /// What `.full_screen(..)` says.
+    pub(crate) full_screen: Option<FullScreen>,
+    /// The content `.title_bar(..)` puts in the title bar.
+    pub(crate) title_bar: Option<TitleBar>,
+    /// What `.taskbar_progress(..)` says, from 0 to 1.
+    pub(crate) taskbar_progress: Option<Option<f64>>,
 }
 
 impl Modifiers {
@@ -130,6 +144,41 @@ impl PartialEq for LayoutData {
 impl fmt::Debug for LayoutData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("LayoutData(..)")
+    }
+}
+
+/// Whether a view says its window is full screen, and what a person's
+/// asking for the other state sends.
+#[derive(Clone)]
+pub(crate) struct FullScreen {
+    pub(crate) full: bool,
+    /// `make(!full)`.
+    pub(crate) toggle: Act,
+}
+
+impl PartialEq for FullScreen {
+    fn eq(&self, other: &FullScreen) -> bool {
+        self.full == other.full && self.toggle.command.same(&*other.toggle.command)
+    }
+}
+
+impl fmt::Debug for FullScreen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FullScreen")
+            .field("full", &self.full)
+            .field("toggle", &self.toggle.command.id())
+            .finish()
+    }
+}
+
+/// The element of a title bar. Two are the same only when they are the one
+/// node, as nodes are not compared.
+#[derive(Clone, Debug)]
+pub(crate) struct TitleBar(pub(crate) Rc<Node>);
+
+impl PartialEq for TitleBar {
+    fn eq(&self, other: &TitleBar) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 

@@ -124,10 +124,7 @@ fn run(
             heard(&mut windows, &event);
         }
         let now = sysapi::time::monotonic_ns();
-        // The window with the focus goes first: its frame is the one the person waits on.
-        let mut order: Vec<WindowId> = windows.keys().copied().collect();
-        order.sort_by_key(|id| !windows[id].active());
-        for id in order {
+        for id in in_order(&windows, now) {
             let Some(window) = windows.get_mut(&id) else { continue };
             if window.due(now).is_some_and(|due| due <= now)
                 && let Err(error) = window.work(now, &mut *presenter, &renderer, tell)
@@ -198,6 +195,20 @@ fn noted(
     }
 }
 
+/// The windows in the order they are drawn at `now`: the soonest latch
+/// first, so that a long frame in one window does not make another, on
+/// another display, miss its latch. Of windows on one display, whose
+/// latches are the same to the millisecond, the one with the focus goes
+/// first, as its frame is the one the person waits on.
+fn in_order(windows: &BTreeMap<WindowId, Window>, now: u64) -> Vec<WindowId> {
+    let mut order: Vec<WindowId> = windows.keys().copied().collect();
+    order.sort_by_key(|id| {
+        let window = &windows[id];
+        (window.latch(now) / 1_000_000, !window.active())
+    });
+    order
+}
+
 /// Passes what the window server said of the frames to their windows.
 fn heard(windows: &mut BTreeMap<WindowId, Window>, event: &Event) {
     let nanos = |time: Duration| u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
@@ -254,4 +265,46 @@ fn wait(
     };
     presenter.ready(readable, writable)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use dukui_platform::{FrameTiming, Platform, Size, WindowOptions, WindowState};
+
+    use super::*;
+
+    const MS: u64 = 1_000_000;
+
+    #[test]
+    fn the_soonest_latch_is_drawn_first_and_on_one_display_the_window_with_the_focus() {
+        let mut platform = dukui_platform::Headless::default();
+        let size = Size { width: 100, height: 100 };
+        let mut open = || {
+            let options = WindowOptions { size, ..WindowOptions::default() };
+            platform.open(&options).unwrap()
+        };
+        let [left, right, other] = [open(), open(), open()];
+        let mut presenter = platform.presenter().unwrap();
+        let timelines = Timelines::default();
+        // Two windows on a display that refreshed at 100 ms, the second
+        // with the focus, and one on a display that refreshes at 105 ms.
+        let mut windows = BTreeMap::new();
+        for (id, shown, active) in [(left, 100, false), (right, 100, true), (other, 95, false)] {
+            let mut window = Window::new(id, Arc::clone(&timelines));
+            window.timed(FrameTiming {
+                refresh: Some(Duration::from_millis(10)),
+                lead: Duration::from_millis(2),
+                variable: false,
+                screen: None,
+            });
+            window.presented(1, shown * MS, None);
+            let state = WindowState { active, ..WindowState::default() };
+            window.state(state, None, 0, &mut *presenter).unwrap();
+            windows.insert(id, window);
+        }
+        // The other display latches at 103 ms, this one at 108 ms.
+        assert_eq!(in_order(&windows, 101 * MS), [other, right, left]);
+        // Past 103 ms, its next latch is at 113 ms.
+        assert_eq!(in_order(&windows, 104 * MS), [right, left, other]);
+    }
 }

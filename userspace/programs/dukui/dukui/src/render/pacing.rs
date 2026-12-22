@@ -132,6 +132,12 @@ impl Pacing {
         anchor.saturating_add(refreshes.saturating_mul(self.refresh))
     }
 
+    /// The next time after `now` by which a frame must be committed to
+    /// show at a refresh.
+    pub(crate) fn latch(&self, now: u64) -> u64 {
+        self.shows_at(now).saturating_sub(self.lead)
+    }
+
     /// When a frame the render thread draws by itself, a motion's, starts
     /// so that it shows at the soonest refresh after `after` it can make
     /// from `now`, and that refresh.

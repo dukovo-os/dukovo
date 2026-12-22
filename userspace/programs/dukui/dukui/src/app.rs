@@ -22,14 +22,14 @@ use unic_langid::LanguageIdentifier;
 
 use crate::component::Component;
 use crate::error::{Error, Result};
-use crate::host::WindowHost;
+use crate::host::{AppHost, OwnWindow, OwnWindows};
 use crate::i18n::{self, Catalog, Translations};
-use crate::ids::InstanceId;
 use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::log;
 use crate::model::Model;
 use crate::rng::Rng;
 use crate::runtime::Runtime;
+use crate::window::{IntoWindow, WindowKind};
 use crate::window_tree::env::Shared;
 use crate::{DateTime, Text};
 
@@ -46,7 +46,11 @@ const APP_NAME: &str = "app-name";
 pub struct App {
     id: String,
     models: Vec<(TypeId, MakeModel)>,
-    window: Option<MakeWindow>,
+    window: Option<OwnWindow>,
+    /// Whether the app has one window of its first kind at most.
+    single_window: bool,
+    /// The app's Preferences window, if it has one.
+    preferences: Option<OwnWindow>,
     /// The bytes the app's decoded pictures are kept to.
     image_cache: usize,
 }
@@ -54,14 +58,18 @@ pub struct App {
 /// Makes one of the app's models in its runtime.
 type MakeModel = Box<dyn FnOnce(&mut Runtime)>;
 
-/// Makes a window's root component in the app's runtime.
-type MakeWindow = Box<dyn Fn(&mut Runtime) -> InstanceId>;
-
 impl App {
     /// An app whose ID is `id`, in reverse-DNS form: `org.dukovo.notes`.
     #[must_use]
     pub fn new(id: &str) -> App {
-        App { id: id.to_owned(), models: Vec::new(), window: None, image_cache: DEFAULT_BUDGET }
+        App {
+            id: id.to_owned(),
+            models: Vec::new(),
+            window: None,
+            single_window: false,
+            preferences: None,
+            image_cache: DEFAULT_BUDGET,
+        }
     }
 
     /// Keeps the app's decoded pictures to `bytes`, rather than 64 MB.
@@ -99,11 +107,36 @@ impl App {
     }
 
     /// Makes the app's first window with `make`, which returns the
-    /// component it shows: `.window(Counter::default)`.
+    /// component it shows, or the component in a [`Window`] with the
+    /// window's options: `.window(Counter::default)`, or
+    /// `.window(|| Window::new(Editor::default()).min_size(400.0, 300.0))`.
+    /// The person's New Window (Ctrl+Shift+N) opens another window of it
+    /// unless the app is [`App::single_window`].
     #[must_use]
-    pub fn window<C: Component>(mut self, make: impl Fn() -> C + 'static) -> App {
-        self.window = Some(Box::new(move |runtime: &mut Runtime| runtime.open_root(make())));
+    pub fn window<C: Component, W: IntoWindow<C>>(mut self, make: impl Fn() -> W + 'static) -> App {
+        self.window = Some(OwnWindow::new(move || make().into_window()));
         self
+    }
+
+    /// Makes the app's Preferences window with `make`, which takes and
+    /// returns what [`App::window`]'s does: the person's Preferences
+    /// (Ctrl+Comma, and the Edit menu) opens it. It is a utility window,
+    /// and there is one of it at most: asked for again, it comes forward.
+    #[must_use]
+    pub fn preferences<C: Component, W: IntoWindow<C>>(
+        mut self,
+        make: impl Fn() -> W + 'static,
+    ) -> App {
+        self.preferences =
+            Some(OwnWindow::new(move || make().into_window().kind(WindowKind::Utility).unique(())));
+        self
+    }
+
+    /// Has the app one window of its first kind at most: New Window is not
+    /// offered, as for a game or a calculator.
+    #[must_use]
+    pub fn single_window(self) -> App {
+        App { single_window: true, ..self }
     }
 
     /// The languages the app's bundle has messages in, American English
@@ -148,15 +181,14 @@ impl App {
         };
         let id = self.id.clone();
         let image_cache = self.image_cache;
-        let Some(make_window) = self.window.take() else {
+        let Some(windows) = self.take_windows() else {
             return Err(Error::new(
                 format!("{id} has no window to show"),
                 "`App::window` names the function that makes the app's first window",
             ));
         };
         let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
-        let mut runtime = self.start_on_system();
-        let root = make_window(&mut runtime);
+        let runtime = self.start_on_system();
         let catalog = bundle.as_deref().map_or_else(Catalog::new, Catalog::read);
         let options = WindowOptions {
             title: opening_title(&id, &catalog),
@@ -167,10 +199,20 @@ impl App {
         let mut shared = Shared::new(shaper, catalog);
         shared.pictures = Rc::new(Pictures::new(bundle, image_cache));
         let mut host =
-            WindowHost::open(platform, runtime, root, options, shared, sysapi::time::monotonic_ns)
+            AppHost::start(platform, runtime, shared, options, sysapi::time::monotonic_ns)
                 .map_err(|error| desktop_error(&id, &error))?;
+        host.open_first(windows).map_err(|error| desktop_error(&id, &error))?;
         host.run()
             .map_err(|error| Error::new(format!("{id} stopped: its window could not go on"), error))
+    }
+
+    /// The windows `main` described, if it named the first.
+    fn take_windows(&mut self) -> Option<OwnWindows> {
+        Some(OwnWindows {
+            first: self.window.take()?,
+            single: self.single_window,
+            preferences: self.preferences.take(),
+        })
     }
 
     /// Starts the app's runtime on this thread: its models are made and
@@ -189,21 +231,19 @@ impl App {
         self.start(Box::new(DateTime::now), Rng::from_system())
     }
 
-    /// Starts the app as `launch` does, with `clock` and `rng`, and makes
-    /// its first window's root component, if it names one: the app's ID,
-    /// its runtime and the root, for `TestApp`, which opens the window on
-    /// the platform with no screen.
+    /// Starts the app as `launch` does, with `clock` and `rng`: the app's
+    /// ID, its runtime and its windows, if it names the first, for
+    /// `TestApp`, which opens that one on the platform with no screen.
     #[cfg(feature = "testing")]
     pub(crate) fn start_with_window(
         mut self,
         clock: Box<dyn FnMut() -> DateTime>,
         rng: Rng,
-    ) -> (String, Runtime, Option<InstanceId>) {
-        let make_window = self.window.take();
+    ) -> (String, Runtime, Option<OwnWindows>) {
+        let windows = self.take_windows();
         let id = self.id.clone();
-        let mut runtime = self.start(clock, rng);
-        let root = make_window.map(|make| make(&mut runtime));
-        (id, runtime, root)
+        let runtime = self.start(clock, rng);
+        (id, runtime, windows)
     }
 }
 

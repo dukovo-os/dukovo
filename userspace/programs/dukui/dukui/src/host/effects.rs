@@ -16,12 +16,11 @@
 //! on a text control reads the primary selection the same way.
 
 use std::mem;
-use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use dukui_platform::Platform;
 
-use super::WindowHost;
+use super::{Common, WindowHost};
 use crate::Priority;
 use crate::access::{Action, Politeness};
 use crate::clipboard::{self, ClipboardData, DataKind, PasteError, Reading};
@@ -48,32 +47,32 @@ pub(super) struct PageShown {
     title: Option<Text>,
 }
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// Carries out what the widgets' events asked since this was last
     /// called, in order.
-    pub(super) fn carry_out_effects(&mut self) {
+    pub(super) fn carry_out_effects<P: Platform>(&mut self, app: &mut Common<P>) {
         let effects = self.tree.take_effects();
-        self.carry_out(effects);
+        self.carry_out(app, effects);
     }
 
     /// Carries out `effects`, each with the serial of the widget that
     /// asked, in order.
-    fn carry_out(&mut self, effects: Vec<(u64, Effect)>) {
+    fn carry_out<P: Platform>(&mut self, app: &mut Common<P>, effects: Vec<(u64, Effect)>) {
         for (serial, effect) in effects {
             match effect {
-                Effect::Copy(data) => self.runtime.copy_for_control(data),
-                Effect::Paste => match self.runtime.paste_for_control() {
-                    Ok(reading) => self.read_paste(serial, reading),
+                Effect::Copy(data) => app.runtime.copy_for_control(data),
+                Effect::Paste => match app.runtime.paste_for_control() {
+                    Ok(reading) => self.read_paste(app, serial, reading),
                     Err(error) => log::debug(format_args!("a text control's paste: {error}")),
                 },
-                Effect::PrimarySelection(text) => self.offer_primary(text),
+                Effect::PrimarySelection(text) => Self::offer_primary(app, text),
                 Effect::Announce(text, politeness) => {
                     let words = self.tree.env().text(&text);
                     self.tree.say(words, politeness);
                 }
-                Effect::Renamed(text) => self.renamed(serial, text),
-                Effect::Confirmed(yes) => self.answer_confirm(yes),
-                Effect::BarPressed => self.press_bar(),
+                Effect::Renamed(text) => self.renamed(app, serial, text),
+                Effect::Confirmed(yes) => self.answer_confirm(app, yes),
+                Effect::BarPressed => self.press_bar(app),
                 Effect::Standard(standard) => self.surfaces.chosen = Some(standard),
                 Effect::Details(path) => self.details_chosen = Some(path),
                 Effect::FocusChild(index) => {
@@ -99,17 +98,17 @@ impl<P: Platform> WindowHost<P> {
                     if let Some(mut path) = self.tree.path_of_serial(serial) {
                         path.push(index);
                         let done = self.tree.deliver(&[path], &Event::Action(Action::Default));
-                        self.send(&done.sent);
-                        self.carry_out_effects();
+                        self.send(app, &done.sent);
+                        self.carry_out_effects(app);
                     }
                 }
                 Effect::StepBar(by) => {
                     if let Some(path) = self.tree.path_of_serial(serial) {
-                        self.step_bar(&path, by);
+                        self.step_bar(app, &path, by);
                     }
                 }
-                Effect::Retry(source) => self.shared.pictures.retry(&source),
-                Effect::ViewDue => self.runtime.rebuild_every_view(),
+                Effect::Retry(source) => app.shared.pictures.retry(&source),
+                Effect::ViewDue => app.runtime.rebuild_every_view(),
             }
         }
     }
@@ -158,9 +157,9 @@ impl<P: Platform> WindowHost<P> {
 
     /// Reads `reading` on the blocking pool for the widget whose serial
     /// is `serial`, and wakes the loop once it is read.
-    fn read_paste(&mut self, serial: u64, reading: Reading) {
+    fn read_paste<P: Platform>(&mut self, app: &mut Common<P>, serial: u64, reading: Reading) {
         let (answer, read) = mpsc::channel();
-        let waker = self.event_loop.waker();
+        let waker = app.event_loop.waker();
         let job = move || {
             // A window that closed meanwhile has no one to hear it.
             let _ = answer.send(clipboard::read_from(reading));
@@ -177,7 +176,7 @@ impl<P: Platform> WindowHost<P> {
 
     /// Hands each paste read since the last turn to the widget that asked,
     /// as its text.
-    pub(super) fn deliver_pastes(&mut self) {
+    pub(super) fn deliver_pastes<P: Platform>(&mut self, app: &mut Common<P>) {
         if self.pastes.is_empty() {
             return;
         }
@@ -199,26 +198,11 @@ impl<P: Platform> WindowHost<P> {
                     None => continue,
                 },
             };
-            self.lay_out();
+            self.lay_out(app);
             sent.extend(self.tree.deliver_to_serial(paste.serial, &Event::Pasted(text)).sent);
         }
-        self.send(&sent);
-        self.carry_out_effects();
-    }
-
-    /// Lays out again the widgets whose pictures arrived, and takes back
-    /// the decoding queued for widgets that are gone.
-    pub(super) fn deliver_pictures(&mut self) {
-        let pictures = Rc::clone(&self.shared.pictures);
-        for serial in pictures.arrived() {
-            self.tree.relayout_serial(serial);
-        }
-        for serial in pictures.frames_due(self.tree.time()) {
-            self.tree.repaint_serial(serial);
-        }
-        if pictures.pending() > 0 {
-            pictures.withdraw_unless(|serial| self.tree.path_of_serial(serial).is_some());
-        }
+        self.send(app, &sent);
+        self.carry_out_effects(app);
     }
 
     /// How many pastes are still being read.
@@ -228,8 +212,8 @@ impl<P: Platform> WindowHost<P> {
 
     /// Offers `text` as the primary selection, or takes the window's offer
     /// back with none, when windowd offers a primary selection.
-    fn offer_primary(&mut self, text: Option<String>) {
-        let Some(port) = self.platform.primary_selection() else { return };
+    fn offer_primary<P: Platform>(app: &mut Common<P>, text: Option<String>) {
+        let Some(port) = app.platform.primary_selection() else { return };
         let Some(text) = text else {
             port.clear();
             return;
@@ -246,8 +230,8 @@ impl<P: Platform> WindowHost<P> {
     /// An effect that takes back the control's selection before the paste
     /// is read is dropped: the offer stays until another selection replaces
     /// it, as X11 keeps one, so the window can still serve the paste.
-    pub(super) fn paste_primary(&mut self, chain: &[Vec<usize>]) {
-        let Some(port) = self.platform.primary_selection() else { return };
+    pub(super) fn paste_primary<P: Platform>(&mut self, app: &mut Common<P>, chain: &[Vec<usize>]) {
+        let Some(port) = app.platform.primary_selection() else { return };
         let Some(focus) = self.tree.focus() else { return };
         if !chain.iter().any(|path| path.as_slice() == focus)
             || self.tree.focused_text_input().is_none()
@@ -260,9 +244,9 @@ impl<P: Platform> WindowHost<P> {
             .into_iter()
             .filter(|(_, effect)| !matches!(effect, Effect::PrimarySelection(None)))
             .collect();
-        self.carry_out(kept);
+        self.carry_out(app, kept);
         match clipboard::ask(&*port, &[DataKind::Text]) {
-            Ok(reading) => self.read_paste(serial, reading),
+            Ok(reading) => self.read_paste(app, serial, reading),
             Err(error) => log::debug(format_args!("the primary selection's paste: {error}")),
         }
     }

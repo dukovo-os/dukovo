@@ -51,11 +51,12 @@ use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::{
-    Area, Clipboard, CursorShape, Event, Frame, Interest, Placement, Platform, PlatformError, Rect,
-    Role, Shortcut, Size, Spots, TextInputEvent, TextInputState, Why, WindowId, WindowOptions,
-    WindowState,
+    Area, Clipboard, CursorShape, DropEffect, Event, Frame, Hints, Interest, Limits, Placement,
+    Platform, PlatformError, Rect, Role, Shortcut, Size, Spots, TextInputEvent, TextInputState,
+    Why, WindowId, WindowOptions, WindowState,
 };
 
+mod drag;
 mod popups;
 
 /// A frame the platform was handed, as the screen would have it.
@@ -87,6 +88,13 @@ struct Screenless {
     role: Role,
     /// Where a popup is against its parent.
     place: Option<Area>,
+    /// The size it was last configured to, and the one it had before it
+    /// filled the screen.
+    size: Size,
+    before_full: Option<Size>,
+    limits: Limits,
+    above: bool,
+    hints: Hints,
 }
 
 /// A window's frames as the screen has them.
@@ -244,6 +252,11 @@ pub struct Headless {
     /// Whether a popup open is moved when asked, as a window server
     /// with `xdg_wm_base` version 3 or later does.
     moves_popups: bool,
+
+    /// The app's drag, while one runs.
+    drag: Option<drag::Drag>,
+    /// The window with the keyboard, which the app last brought forward.
+    active: Option<WindowId>,
 }
 
 impl Default for Headless {
@@ -275,6 +288,8 @@ impl Headless {
             kept_keys: Vec::new(),
             screen_area: popups::SCREEN,
             moves_popups: true,
+            drag: None,
+            active: None,
         }
     }
 
@@ -487,6 +502,49 @@ impl Headless {
         true
     }
 
+    /// The limits the window asks to keep.
+    pub fn limits(&self, window: WindowId) -> Option<Limits> {
+        self.windows.get(&window).map(|screenless| screenless.limits)
+    }
+
+    /// Whether the window is kept above the others.
+    pub fn is_above(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|screenless| screenless.above)
+    }
+
+    /// What is said of the window.
+    pub fn hints(&self, window: WindowId) -> Option<Hints> {
+        self.windows.get(&window).map(|screenless| screenless.hints)
+    }
+
+    /// Whether the window fills the screen.
+    pub fn is_full_screen(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|screenless| screenless.before_full.is_some())
+    }
+
+    /// The window `window`, which is a toplevel or a dialog.
+    fn toplevel_mut(&mut self, window: WindowId) -> Result<&mut Screenless, PlatformError> {
+        let screenless = self.window_mut(window)?;
+        if matches!(screenless.role, Role::Popup { .. }) {
+            return Err(PlatformError::Lacks("this of a popup"));
+        }
+        Ok(screenless)
+    }
+
+    /// Tells that `window` is `size` now, in the state it is in.
+    fn configure(&mut self, window: WindowId, size: Size) {
+        let Some(screenless) = self.windows.get_mut(&window) else { return };
+        screenless.size = size;
+        let state = WindowState {
+            active: true,
+            above: screenless.above,
+            fullscreen: screenless.before_full.is_some(),
+            ..WindowState::default()
+        };
+        let (size, scale) = (Some(size), self.scale);
+        self.events.push_back(Event::Configure { window, size, state, scale, serial: None });
+    }
+
     fn window_mut(&mut self, window: WindowId) -> Result<&mut Screenless, PlatformError> {
         self.windows.get_mut(&window).ok_or(PlatformError::NoWindow(window))
     }
@@ -536,6 +594,11 @@ impl Platform for Headless {
             tree: Tree::default(),
             role: options.role,
             place: None,
+            size: options.size,
+            before_full: None,
+            limits: options.limits,
+            above: options.above,
+            hints: options.hints,
         };
         self.windows.insert(window, screenless);
         locked(&self.screen).windows.insert(window, Glass::default());
@@ -543,13 +606,12 @@ impl Platform for Headless {
             self.place_popup(window, &placement);
             return Ok(window);
         }
-        let state = WindowState { active: true, ..WindowState::default() };
-        let (size, scale) = (Some(options.size), self.scale);
-        self.events.push_back(Event::Configure { window, size, state, scale, serial: None });
+        self.configure(window, options.size);
         Ok(window)
     }
 
     fn close(&mut self, window: WindowId) {
+        self.drag_window_closed(window);
         self.windows.remove(&window);
         self.text_inputs.remove(&window);
         self.spots.remove(&window);
@@ -562,16 +624,52 @@ impl Platform for Headless {
     }
 
     fn resize(&mut self, window: WindowId, size: Size) -> Result<(), PlatformError> {
-        self.window_mut(window)?;
-        let state = WindowState { active: true, ..WindowState::default() };
-        let scale = self.scale;
-        self.events.push_back(Event::Configure {
-            window,
-            size: Some(size),
-            state,
-            scale,
-            serial: None,
-        });
+        let limits = self.window_mut(window)?.limits;
+        self.configure(window, limits.fit(size));
+        Ok(())
+    }
+
+    fn set_limits(&mut self, window: WindowId, limits: Limits) -> Result<(), PlatformError> {
+        let screenless = self.toplevel_mut(window)?;
+        screenless.limits = limits;
+        // A window that fills the screen keeps its size there.
+        let (size, full) = (screenless.size, screenless.before_full.is_some());
+        let within = limits.fit(size);
+        if !full && within != size {
+            self.configure(window, within);
+        }
+        Ok(())
+    }
+
+    fn set_above(&mut self, window: WindowId, above: bool) -> Result<(), PlatformError> {
+        let screenless = self.toplevel_mut(window)?;
+        if std::mem::replace(&mut screenless.above, above) != above {
+            let size = screenless.size;
+            self.configure(window, size);
+        }
+        Ok(())
+    }
+
+    fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.hints = hints;
+        Ok(())
+    }
+
+    fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
+        let screen = self.screen().unwrap_or_default();
+        let screenless = self.toplevel_mut(window)?;
+        let size = match (full, screenless.before_full) {
+            (true, None) => {
+                screenless.before_full = Some(screenless.size);
+                screen
+            }
+            (false, Some(before)) => {
+                screenless.before_full = None;
+                before
+            }
+            _ => return Ok(()),
+        };
+        self.configure(window, size);
         Ok(())
     }
 
@@ -680,6 +778,27 @@ impl Platform for Headless {
             return Err(PlatformError::PresenterTaken);
         }
         Ok(Box::new(HeadlessPresenter { screen: Arc::clone(&self.screen), out: None }))
+    }
+
+    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.start_dragging(window)
+    }
+
+    fn activate(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?;
+        if let Some(before) = self.active.replace(window).filter(|before| *before != window) {
+            self.push(Event::Focus { window: before, focused: false });
+        }
+        self.push(Event::Focus { window, focused: true });
+        Ok(())
+    }
+
+    fn set_drop(&mut self, effect: Option<DropEffect>) {
+        self.take_effect(effect);
+    }
+
+    fn end_drag(&mut self) {
+        self.end_dragging();
     }
 }
 
@@ -905,7 +1024,6 @@ mod tests {
             title: "Notes".into(),
             app_id: "org.example.notes".into(),
             size: Size { width: 320, height: 200 },
-            min_size: None,
             ..WindowOptions::default()
         }
     }
@@ -950,6 +1068,62 @@ mod tests {
             self.open(&options()).unwrap();
             self.events()
         }
+    }
+
+    #[test]
+    fn a_resized_window_keeps_its_limits_and_its_ratio() {
+        let mut platform = Headless::default();
+        let limits = Limits {
+            min: Some(Size { width: 100, height: 50 }),
+            max: Some(Size { width: 600, height: 400 }),
+            aspect: Some(2.0),
+        };
+        let window = platform.open(&WindowOptions { limits, ..options() }).unwrap();
+        let sized = |platform: &mut Headless| match platform.events()[..] {
+            [Event::Configure { size, .. }] => size.map(|size| (size.width, size.height)),
+            ref other => panic!("{other:?}"),
+        };
+        // The app fits the first size itself, as with windowd.
+        assert_eq!(sized(&mut platform), Some((320, 200)));
+        for (asked, given) in [((900, 900), (600, 300)), ((10, 10), (100, 50))] {
+            platform.resize(window, Size { width: asked.0, height: asked.1 }).unwrap();
+            assert_eq!(sized(&mut platform), Some(given));
+        }
+        // New limits reach a window drawn outside them.
+        let wide = Limits { aspect: Some(100.0), min: None, max: None };
+        platform.set_limits(window, wide).unwrap();
+        assert_eq!(sized(&mut platform), Some((100, 5)));
+        assert_eq!(platform.limits(window), Some(wide));
+    }
+
+    #[test]
+    fn full_screen_is_the_screens_size_and_back_and_above_and_hints_are_kept() {
+        let mut platform = Headless::default();
+        let window = platform.open(&options()).unwrap();
+        platform.events();
+        platform.set_full_screen(window, true).unwrap();
+        assert!(platform.is_full_screen(window));
+        let screen = platform.screen();
+        assert!(matches!(
+            platform.events()[..],
+            [Event::Configure { size, state, .. }] if size == screen && state.fullscreen
+        ));
+        platform.set_full_screen(window, false).unwrap();
+        assert!(!platform.is_full_screen(window));
+        let size = Some(Size { width: 320, height: 200 });
+        assert!(matches!(
+            platform.events()[..],
+            [Event::Configure { size: back, state, .. }] if back == size && !state.fullscreen
+        ));
+        platform.set_above(window, true).unwrap();
+        assert!(platform.is_above(window));
+        assert!(matches!(
+            platform.events()[..],
+            [Event::Configure { state, .. }] if state.above
+        ));
+        let hints = Hints { private: true, edited: true, ..Hints::default() };
+        platform.set_hints(window, hints).unwrap();
+        assert_eq!(platform.hints(window), Some(hints));
     }
 
     #[test]
