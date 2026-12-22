@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_typed_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="which shell a key the person pressed went to">
+    A command the person types themselves at a shell's prompt may use
+    their apps on their own word (actions(1)). Any program can write to a
+    shell's terminal, so the shell's word that a line was typed is not
+    enough: the window server, which reads the keyboard itself, has to
+    have seen the Enter that ran it.
+
+    The window server knows which window a key went to, and only the
+    terminal knows which of its shells got it. This protocol's global
+    shows only to a terminal that the system itself started, whose
+    program and arguments no other program chose.
+  </description>
+
+  <interface name="dukovo_typed_v1" version="1">
+    <description summary="a terminal's word of where Enter went"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="the terminal is done"/>
+    </request>
+
+    <request name="entered">
+      <description summary="an Enter went to this pseudo-terminal">
+        The terminal passed the Enter of the wl_keyboard key event of this
+        serial on to the shell on the pseudo-terminal of this number,
+        which is the file number of the shell's terminal, its high half
+        first. The window server keeps it for two seconds if the serial is
+        that of a press of Enter on a real key, sent to this program, and
+        passes over any other.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="terminal_high" type="uint"/>
+      <arg name="terminal_low" type="uint"/>
+    </request>
+  </interface>
+</protocol>

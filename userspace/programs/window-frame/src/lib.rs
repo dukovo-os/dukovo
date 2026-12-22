@@ -30,6 +30,7 @@
 //! - [`picker`] is the picker of layouts a window snaps to.
 //! - [`card`] is the card where the person decides on a shortcut a
 //!   program proposes, which works from anywhere.
+//! - [`consent`] is the card that asks the person yes or no.
 //! - [`tip`] is the name of a button, shown under it.
 //! - [`level`] is the box shown for a moment when the brightness
 //!   changes, the touchpad is switched or the charger is plugged in or
@@ -46,6 +47,7 @@ pub mod banner;
 pub mod canvas;
 pub mod card;
 pub mod colour;
+pub mod consent;
 pub mod draw;
 pub mod layout;
 pub mod letters;

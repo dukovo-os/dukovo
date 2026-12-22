@@ -950,6 +950,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "consent"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "consoled"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -6740,6 +6748,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "libc",
  "mio",
+ "radix-abi",
  "sysapi",
 ]
 
