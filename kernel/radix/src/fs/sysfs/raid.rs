@@ -187,6 +187,10 @@ impl Node for DiskFile {
         Access { owner: 0, group: 0, mode: 0o400 }
     }
 
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn stat(&self) -> Stat {
         stat(self.id, self.record.size(), 0)
     }
@@ -216,6 +220,10 @@ struct Answered {
 impl Node for Answered {
     fn access(&self) -> Access {
         Access { owner: 0, group: 0, mode: 0o400 }
+    }
+
+    fn read_only(&self) -> bool {
+        true
     }
 
     fn stat(&self) -> Stat {

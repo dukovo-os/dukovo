@@ -14,9 +14,12 @@ A *sys* filesystem, which Spark mounts at _/kernel_ (*spark*(8)), with
 _/sys_, Linux's name for it, a link to it (*radix-files*(7)), holds the
 kernel's view of the hardware and its settings, one value per file, each
 ending in a newline, but for the bytes of a HID device's report descriptor
-and of the firmware's ACPI tables. It is read-only. Every file is written
-when it is opened, and its size in *stat* is 0 until then, so read a file
-to its end rather than by its size; an ACPI table's file says its length.
+and of the firmware's ACPI tables. Its files are read-only (*EROFS*), but for
+the few that ask the kernel for something, such as a disk's _locate_ and
+_remove_: root writes those, and services and apps have all of _/kernel_
+read-only. Every file is made when it is opened, and its size in *stat* is
+0 until then, so read a file to its end rather than by its size; an ACPI
+table's file says its length.
 
 Wherever Linux has the same thing, the path beneath the folder and the
 format are Linux's, so that ported tools find it where they look through
@@ -795,9 +798,7 @@ _/kernel/raid/_*n*_/control_
 
 	*storage*(8) and the console ask for changes through this file, and
 	have the name of a volume typed before it is deleted; the file does
-	not ask. In a machine with a controller, _/kernel_ is mounted to be
-	written, though this file alone takes writes; services and apps have
-	it read-only.
+	not ask.
 
 _/kernel/class/dmi/id/sys_vendor_, _product_name_, _product_version_, _product_family_, _product_sku_
 	Where the firmware has SMBIOS tables (ADR 0231), what it calls the
@@ -917,7 +918,7 @@ _/kernel/class/backlight/_*name*_/type_, _max_brightness_, _brightness_, _actual
 	_actual_brightness_ is the level the hardware says it has now, read
 	with _\_BQC_ or from the PWM's register, which differs when the
 	firmware changed it; it fails to read (EIO) when the hardware does not
-	say. The files are read-only, as the whole tree is: a level is set
+	say. The files are read-only: a level is set
 	through _/devices/backlight/_*name* (*radix-files*(7)), root's and
 	the *display* group's, mode 0660, with the request *BACKLIGHT_SET*,
 	which returns at once and is written soon after on the ACPI notify

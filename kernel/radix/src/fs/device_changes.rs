@@ -74,6 +74,10 @@ impl Node for ChangesFile {
         Access { owner: 0, group: 0, mode: 0o444 }
     }
 
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn stat(&self) -> Stat {
         Stat {
             kind: Kind::CharDevice,

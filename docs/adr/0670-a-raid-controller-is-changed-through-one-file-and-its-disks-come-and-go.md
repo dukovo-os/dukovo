@@ -55,9 +55,10 @@ ioctl that takes any opcode.
   another now is another disk. If the controller does not answer, nothing
   is taken away. A write to `control` returns after this, so its outcome
   names the new disk.
-- **`/kernel` is mounted to be written where there is a controller.** Its
-  other files and folders refuse a write themselves, and services and apps
-  still see it read-only.
+- **`/kernel` is no longer mounted read-only.** Its other files are
+  read-only themselves and its folders refuse a change, so that a write to
+  them still fails with EROFS, and services and apps still see all of it
+  read-only.
 
 ## Consequences
 
