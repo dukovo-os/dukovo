@@ -90,6 +90,7 @@ mod health;
 mod read;
 mod runs;
 mod show;
+mod sleep;
 mod starting;
 pub mod trial;
 mod watch;
@@ -932,8 +933,11 @@ struct Connection {
     written: usize,
     /// While its request waits for the service to settle.
     watch: Option<Watch>,
+    /// What it stays open for, at the power socket.
+    role: Option<sleep::Role>,
     /// The socket it came to, which decides what it may ask: certd's
-    /// answers certd alone, and the read socket only what reads.
+    /// answers certd alone, the read socket only what reads, and the
+    /// power socket only what is about the machine's sleep.
     door: Door,
 }
 
@@ -1003,6 +1007,9 @@ pub struct Supervisor {
     /// The read socket, which anyone may ask what Spark knows; its
     /// connections are in `connections` too.
     read_listener: Option<File>,
+    /// The power socket (ADR 1182), whose connections are in
+    /// `connections` too.
+    power_listener: Option<File>,
     connections: Vec<Connection>,
     services: Vec<Service>,
     /// What Spark said about the services in this turn of its loop, for
@@ -1040,6 +1047,8 @@ pub struct Supervisor {
     trials: Vec<trial::Trial>,
     /// The trials undone since boot, the newest last, for `show`.
     undone: Vec<spark_api::show::Undone>,
+    /// The machine's sleep, and a press of its power button that waits.
+    sleep: sleep::Sleeping,
 }
 
 impl Supervisor {
@@ -1105,6 +1114,7 @@ impl Supervisor {
             listener: None,
             certd_listener: None,
             read_listener: None,
+            power_listener: None,
             connections: Vec::new(),
             services: Vec::new(),
             told: Vec::new(),
@@ -1122,6 +1132,7 @@ impl Supervisor {
             pets: None,
             trials: Vec::new(),
             undone: Vec::new(),
+            sleep: sleep::Sleeping::default(),
         }
     }
 
@@ -1211,9 +1222,9 @@ impl Supervisor {
         }
     }
 
-    /// Opens the control socket, the read socket, and certd's. The control
-    /// socket's folder may be there already: the record of a root on a disk
-    /// is written beside it first (ADR 0473).
+    /// Opens the control socket, the read and power sockets, and certd's.
+    /// The control socket's folder may be there already: the record of a
+    /// root on a disk is written beside it first (ADR 0473).
     pub fn listen(&mut self) {
         if let Err(err) = services::make_dirs(&self.root, CONTROL_DIR) {
             println!("spark: cannot make {err}");
@@ -1221,10 +1232,17 @@ impl Supervisor {
         }
         self.listener = self.listen_at(CONTROL, CONNECTIONS_MAX);
         self.read_listener = self.listen_at(read::SOCKET, Door::Read.room());
-        if self.read_listener.is_some()
-            && let Err(err) = self.root.set_access(read::SOCKET, None, None, Some(read::MODE))
-        {
-            println!("spark: cannot let everyone ask at /{}: {err}", read::SOCKET);
+        self.power_listener = self.listen_at(sleep::SOCKET, Door::Power.room());
+        let open = [
+            (&self.read_listener, read::SOCKET, read::MODE),
+            (&self.power_listener, sleep::SOCKET, sleep::MODE),
+        ];
+        for (listener, socket, mode) in open {
+            if listener.is_some()
+                && let Err(err) = self.root.set_access(socket, None, None, Some(mode))
+            {
+                println!("spark: cannot let everyone ask at /{socket}: {err}");
+            }
         }
         if let Err(err) = self.root.make_dir(certd::SOCKET_DIR) {
             println!("spark: cannot make /{}: {err}", certd::SOCKET_DIR);
@@ -2101,6 +2119,7 @@ impl Supervisor {
             Door::Control => &self.listener,
             Door::Certd => &self.certd_listener,
             Door::Read => &self.read_listener,
+            Door::Power => &self.power_listener,
         };
         let Some(listener) = listener else { return };
         while self.has_room(door) {
@@ -2113,6 +2132,11 @@ impl Supervisor {
                 let until = now() + CONNECTION_WAIT;
                 let (peer, user) = file_abi::socket_state(&SYS, slot)
                     .map_or((0, 0), |state| (state.peer, state.user));
+                if door == Door::Power && !self.power_has_room(peer, user) {
+                    let refusal = b"error: Spark serves too many connections of others already\n";
+                    let _ = file_abi::write(&SYS, slot, file_abi::CURRENT, refusal);
+                    continue;
+                }
                 self.connections.push(Connection {
                     file,
                     peer,
@@ -2123,6 +2147,7 @@ impl Supervisor {
                     out: Vec::new(),
                     written: 0,
                     watch: None,
+                    role: None,
                     door,
                 });
             }
@@ -2140,6 +2165,9 @@ impl Supervisor {
     /// or, for a watch, once it has settled. A watch with nothing to write
     /// is polled only for its reader going.
     fn serve(&mut self, index: usize) {
+        if self.connections[index].role.is_some() {
+            return self.serve_power(index);
+        }
         if self.connections[index].idle() {
             self.connections.remove(index);
             return;
@@ -2165,6 +2193,9 @@ impl Supervisor {
         let request = request.lines().next().unwrap_or("").trim().to_string();
         let asker = (connection.peer, connection.user);
         let door = connection.door;
+        if door == Door::Power {
+            return self.begin_power(index, &request);
+        }
         if door != Door::Control {
             let answer = match door {
                 Door::Certd => self.answer_certd(&request, asker.0),
@@ -2195,7 +2226,8 @@ impl Supervisor {
 
     /// Writes what the socket takes of what connection `index` has to
     /// write, and closes the connection once all of it is written, unless
-    /// it is a watch that has not settled, or once its reader has gone.
+    /// it is a watch that has not settled or one that stays open at the
+    /// power socket, or once its reader has gone.
     fn write_answer(&mut self, index: usize) {
         let connection = &mut self.connections[index];
         while connection.written < connection.out.len() {
@@ -2210,7 +2242,7 @@ impl Supervisor {
                 }
             }
         }
-        if connection.watch.is_some() {
+        if connection.watch.is_some() || connection.role.is_some() {
             connection.out.clear();
             connection.written = 0;
         } else {
@@ -2715,14 +2747,22 @@ impl Supervisor {
         self.want(index, Wanted::Connection);
     }
 
-    /// The power button was pressed: powers the machine off now, unless it
-    /// is shutting down already. A shutdown set for later is moved to now,
-    /// and a restart or halt becomes a power-off.
+    /// The power button was pressed: the watcher that asked for its presses
+    /// decides (ADR 1182), or without one the machine powers off, unless it
+    /// is shutting down already.
     fn button_pressed(&mut self) {
         if let Some(Shutdown::Stopping { end, .. }) = self.shutdown {
             println!("spark: the power button was pressed; going to {} already", end.words());
             return;
         }
+        if !self.hand_over_press() {
+            self.power_off_now();
+        }
+    }
+
+    /// Powers the machine off for a press of its button. A shutdown set for
+    /// later is moved to now, and a restart or halt becomes a power-off.
+    fn power_off_now(&mut self) {
         audit!("the power button was pressed; powering off the machine");
         self.shutdown = Some(Shutdown::Pending { end: End::PowerOff, at: now() });
     }
@@ -2877,7 +2917,8 @@ impl Supervisor {
 
     /// When the loop must look again without a wake-up: the next restart,
     /// readiness look, health check or shutdown step, the watchdog's next
-    /// pet, a hook's or a run's time limit, or the end of a trial.
+    /// pet, a hook's or a run's time limit, the end of a trial, or that of
+    /// a wait for the power socket's watchers.
     fn deadline(&self) -> Option<u64> {
         let time = now();
         let restarts = self.services.iter().filter_map(|s| s.next_look(time));
@@ -2886,7 +2927,7 @@ impl Supervisor {
             Some(Shutdown::Stopping { deadline, .. }) => Some(deadline),
             None => None,
         };
-        let connections = self.connections.iter().map(|c| c.until);
+        let connections = self.connections.iter().filter(|c| c.role.is_none()).map(|c| c.until);
         let pet = self.pets.map(|(_, next)| next);
         let hook = self.hooks.as_ref().and_then(|h| h.running.as_ref()).map(|r| r.until);
         let run = self.running.as_ref().and_then(runs::Running::next_look);
@@ -2898,6 +2939,7 @@ impl Supervisor {
             .chain(hook)
             .chain(run)
             .chain(trial)
+            .chain(self.sleep.deadline())
             .min()
     }
 
@@ -3029,9 +3071,9 @@ impl Supervisor {
         self.start_watchdog();
         loop {
             // The children's notification, the power button's, the host's
-            // restarts', the control socket, certd's, the read socket, the
-            // connections, the services' outputs, their health checks' and
-            // the program's terminal, in that order.
+            // restarts', the control socket, certd's, the read and power
+            // sockets, the connections, the services' outputs, their health
+            // checks' and the program's terminal, in that order.
             let mut entries: Vec<(PollEntry, Source)> = Vec::new();
             let readable = PollEvents::READABLE.0 as u16;
             let writable = PollEvents::WRITABLE.0 as u16;
@@ -3053,6 +3095,7 @@ impl Supervisor {
                 (&self.listener, Door::Control),
                 (&self.certd_listener, Door::Certd),
                 (&self.read_listener, Door::Read),
+                (&self.power_listener, Door::Power),
             ];
             for (listener, door) in listeners {
                 if let Some(listener) = listener.as_ref().filter(|_| self.has_room(door)) {
@@ -3062,8 +3105,12 @@ impl Supervisor {
             for (i, connection) in self.connections.iter().enumerate() {
                 // Its request, or room for the rest of its answer; a watch
                 // with nothing to write hears only of its reader going,
-                // which poll always says.
-                let events = if connection.idle() {
+                // which poll always says. One that stays open at the power
+                // socket may say something at any time.
+                let unwritten = connection.written < connection.out.len();
+                let events = if connection.role.is_some() {
+                    if unwritten { readable | writable } else { readable }
+                } else if connection.idle() {
                     0
                 } else if connection.answered {
                     writable
@@ -3181,8 +3228,9 @@ impl Supervisor {
             self.reap();
             let time = now();
             // A connection that sent no whole request in time is closed;
-            // its client reads the end. A watch's time is its own.
-            self.connections.retain(|c| c.watch.is_some() || c.until > time);
+            // its client reads the end. A watch's time is its own, and one
+            // that stays open at the power socket has none.
+            self.connections.retain(|c| c.watch.is_some() || c.role.is_some() || c.until > time);
             self.step_stops(time);
             self.step_hook(time);
             self.step_run(time);
@@ -3211,6 +3259,7 @@ impl Supervisor {
             }
             self.step_trials(time);
             self.step_pending();
+            self.step_power(time);
             self.step_shutdown();
             self.step_watches(now());
             self.pet_watchdog(time);

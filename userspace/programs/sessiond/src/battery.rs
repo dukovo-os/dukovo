@@ -139,6 +139,15 @@ impl Battery {
         self.charge.is_some_and(|charge| !charge.on_mains)
     }
 
+    /// The percent left, while the machine runs on its battery and that
+    /// is at most `critical`, 0 for never.
+    pub fn almost_empty(&self, critical: u8) -> Option<u8> {
+        let empty = |charge: &Charge| {
+            !charge.on_mains && charge.state != State::Charging && charge.percent <= critical
+        };
+        self.charge.filter(|charge| critical > 0 && empty(charge)).map(|charge| charge.percent)
+    }
+
     /// The charge, on a machine with a battery.
     pub fn charge(&self) -> Option<Charge> {
         self.charge
@@ -304,9 +313,12 @@ mod tests {
         assert_eq!(battery.due(), Some(5 + READ_EVERY));
         assert!(battery.on_battery() && battery.waited_on().is_none());
         assert_eq!(battery.words(5), "On battery, 72%");
+        let empty = [battery.almost_empty(71), battery.almost_empty(72), battery.almost_empty(0)];
+        assert_eq!(empty, [None, Some(72), None]);
         write("Full");
         battery.read(10);
         assert_eq!(battery.due(), None);
+        assert_eq!(battery.almost_empty(72), None);
         let corner = battery.corner(10).unwrap();
         assert_eq!((corner.percent, corner.charging), (72, false));
         std::fs::remove_dir_all(&folder).unwrap();

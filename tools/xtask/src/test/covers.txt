@@ -135,6 +135,7 @@ admin-hardware userspace/programs/systools/src/hardware.rs userspace/programs/sy
 admin-hardware userspace/programs/systools/src/lscpu.rs userspace/programs/systools/src/admin_about.rs userspace/programs/systools/src/dukofetch.rs
 admin-hardware userspace/programs/systools/src/sensors.rs userspace/programs/systools/src/nic.rs kernel/lib/smbios/ kernel/lib/sensors/
 admin-hardware userspace/programs/systools/src/ipmi.rs userspace/programs/systools/src/ipmi/
+admin-hardware userspace/programs/systools/src/power_sleep.rs userspace/programs/systools/src/power_usage.rs userspace/programs/systools/src/tune.rs userspace/programs/systools/src/tune/
 admin-hardware userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/ userspace/programs/systools/src/lspci.rs
 admin-hardware userspace/programs/systools/src/lsusb.rs userspace/programs/systools/src/diskhealth.rs ports/pciids/ ports/usbids/
 admin-hardware kernel/radix/src/fs/sysfs/net.rs userspace/defaults/spark/services/metricsd.toml userspace/defaults/spark/services/diskhealth.toml
@@ -1163,6 +1164,9 @@ postgresql-service tools/xtask/src/licenses.rs tools/xtask/src/ports.rs userspac
 postgresql-service userspace/programs/manifest/ userspace/programs/systools/src/authd.rs
 postgresql-service userspace/programs/systools/src/bundled.rs
 postgresql-service userspace/programs/systools/src/bundles/ userspace/spark/src/supervisor/
+power-sleep kernel/radix/src/sleep/ kernel/radix/src/user/hold.rs kernel/hal/src/standstill.rs kernel/arch/x86_64/src/standstill.rs kernel/radix/src/acpi/
+power-sleep kernel/drivers/ahci/ kernel/drivers/nvme/ kernel/radix/src/fs/disk/ahci.rs kernel/radix/src/fs/disk/nvme.rs
+power-sleep userspace/programs/spark-api/ userspace/programs/systools/src/power_sleep.rs userspace/spark/src/supervisor/ userspace/posix/sleeptest.c
 posix docs/man/ kernel/lib/posix/ ports/7zip/ ports/bc/ ports/bzip2/ ports/curl/ ports/db1/
 posix ports/diffutils/ ports/file/ ports/git/ ports/grep/ ports/gzip/ ports/iperf3/ ports/jq/
 posix ports/ipmitool/ ports/less/ ports/libarchive/ ports/libc-test/ ports/libevent/ ports/libgit2/
@@ -1366,10 +1370,13 @@ services-at-rest userspace/programs/systools/src/metricsd.rs userspace/programs/
 services-at-rest userspace/programs/systools/src/reportd.rs userspace/programs/systools/src/reportd/ userspace/programs/systools/src/logd.rs userspace/programs/systools/src/wgd.rs
 services-at-rest userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/sound.rs userspace/programs/systools/src/braille.rs
 services-at-rest userspace/defaults/spark/services/
+services-at-rest kernel/radix/src/sched/ kernel/radix/src/work.rs kernel/radix/src/watchdog.rs kernel/radix/src/usb/ kernel/radix/src/net/
 services userspace/defaults/spark/ userspace/posix/servicetest.c userspace/programs/manifest/
 services userspace/programs/systools/src/servicefiles.rs
 session-laptop userspace/programs/sessiond/ userspace/programs/windowd/ userspace/programs/supplies/ userspace/programs/inputd/ userspace/programs/display/src/screen_link.rs
 session-laptop userspace/programs/systools/src/battery.rs userspace/programs/systools/src/brightness.rs kernel/radix/src/backlight/ kernel/radix/src/acpi/ userspace/defaults/spark/services/sessiond.toml
+session-sleep userspace/programs/sessiond/ userspace/programs/windowd/ userspace/programs/supplies/ userspace/programs/inputd/ userspace/programs/display/src/screen_link.rs
+session-sleep userspace/programs/spark-api/ kernel/radix/src/sleep/ kernel/radix/src/acpi/ userspace/defaults/spark/services/sessiond.toml
 session-sign-in userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/systools/src/session.rs
 session-sign-in userspace/programs/consoled/ userspace/programs/windowd/ userspace/programs/display/ userspace/programs/installer/src/features.rs
 session-sign-in userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml
@@ -1464,9 +1471,13 @@ troubleshoot userspace/defaults/spark/services/sysupdate.toml userspace/programs
 troubleshoot userspace/programs/systools/src/sysupdate/ userspace/programs/systools/src/troubleshoot.rs
 troubleshoot userspace/programs/systools/src/troubleshoot/ userspace/troubleshoot/
 tune kernel/radix/src/settings.rs kernel/radix/src/user/settings.rs
+tune userspace/programs/systools/src/tune/
 tune userspace/defaults/spark/services/tune.toml userspace/programs/manifest/src/service.rs
 tune userspace/programs/systools/src/sign_in_notices.rs userspace/programs/systools/src/tune.rs
 tune userspace/spark/src/supervisor.rs userspace/tune/
+tune-battery kernel/radix/src/settings.rs kernel/radix/src/usb/unused.rs kernel/drivers/xhci/ kernel/radix/src/acpi/devices.rs kernel/radix/src/fs/device_changes.rs
+tune-battery userspace/programs/systools/src/tune.rs userspace/programs/systools/src/tune/ userspace/programs/systools/src/power_usage.rs userspace/programs/systools/src/device_changes.rs userspace/programs/supplies/
+tune-battery userspace/tune/ userspace/defaults/spark/services/tune.toml userspace/defaults/spark/services/tune-battery.toml
 uefi-cdrom image/grub/grub.cfg.in kernel/arch/ kernel/fs/iso9660/ kernel/hal/ kernel/lib/acpi/
 uefi-cdrom kernel/lib/bootinfo/ kernel/lib/uacpi/ tools/xtask/src/grub.rs
 uefi-usb image/grub/grub.cfg.in kernel/arch/ kernel/drivers/scsi/ kernel/drivers/usb/

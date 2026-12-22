@@ -12,8 +12,13 @@
 //! with an administrator's password. At the sign-in with nobody signed
 //! in, anyone may, unless `power-at-sign-in = "administrators"`, which
 //! asks an administrator's password there too, and the locked person's
-//! own for one locked session.
+//! own for one locked session. Sleep, in the same menu, ends nothing and
+//! asks nothing.
+//!
+//! Here too is what the machine is set to do when its lid closes, its power
+//! button is pressed, and its battery is almost empty (ADR 1183).
 
+use display::screen_link::Rest;
 use session_screens::view::PowerItem;
 
 /// Who may shut down and restart at the sign-in (session.toml(5)).
@@ -24,6 +29,82 @@ pub enum AtSignIn {
     Anyone,
     /// An administrator, with their password.
     Administrators,
+}
+
+/// What closing the lid does (session.toml(5)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LidClose {
+    /// The machine sleeps, unless another screen shows.
+    #[default]
+    Sleep,
+    /// The session locks, if its person has it so, and the screens turn off.
+    Lock,
+    /// Nothing.
+    Nothing,
+}
+
+impl LidClose {
+    /// The one session.toml calls `word`.
+    pub fn of(word: &str) -> Option<LidClose> {
+        match word {
+            "sleep" => Some(LidClose::Sleep),
+            "lock" => Some(LidClose::Lock),
+            "nothing" => Some(LidClose::Nothing),
+            _ => None,
+        }
+    }
+}
+
+/// What the machine's power button does (session.toml(5)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PowerButton {
+    /// The machine shuts down, as it does without sessiond.
+    #[default]
+    ShutDown,
+    /// It sleeps.
+    Sleep,
+    /// Nothing.
+    Nothing,
+}
+
+impl PowerButton {
+    /// The one session.toml calls `word`.
+    pub fn of(word: &str) -> Option<PowerButton> {
+        match word {
+            "shut-down" => Some(PowerButton::ShutDown),
+            "sleep" => Some(PowerButton::Sleep),
+            "nothing" => Some(PowerButton::Nothing),
+            _ => None,
+        }
+    }
+}
+
+/// What the machine does about its lid, its power button and an almost
+/// empty battery (session.toml(5)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// When the lid closes on mains.
+    pub lid_close: LidClose,
+    /// When it closes on battery.
+    pub lid_close_on_battery: LidClose,
+    /// When the power button is pressed.
+    pub button: PowerButton,
+    /// How many percent are almost empty; 0 for none.
+    pub critical: u8,
+    /// What the machine does then, a minute after it said so.
+    pub at_critical: Rest,
+}
+
+impl Default for Policy {
+    fn default() -> Policy {
+        Policy {
+            lid_close: LidClose::Sleep,
+            lid_close_on_battery: LidClose::Sleep,
+            button: PowerButton::ShutDown,
+            critical: 3,
+            at_critical: Rest::ShutDown,
+        }
+    }
 }
 
 /// A screen session, as the power button sees it.

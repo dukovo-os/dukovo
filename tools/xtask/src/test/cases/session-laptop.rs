@@ -8,7 +8,9 @@
 //! in and out.
 //!
 //! The first boot sets sessiond up as session-sign-in does, with nothing
-//! that locks or turns the screens off on its own time, and writes alice
+//! that locks or turns the screens off on its own time, and a lid that
+//! locks where it would put the machine to sleep, which session-sleep
+//! tests; and writes alice
 //! two scripts: one that runs a method, and one that runs methods from
 //! the background once her desktop is in front, so that they come while
 //! it shows. In the second boot alice signs in at the sign-in
@@ -88,7 +90,8 @@ const BACKLIGHT: &str = "/kernel/class/backlight/acpi_video0";
 
 fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Zero is never, for lock_after and for both screens' times.
-    prepare(vm, case, 0, &["screen-off = 0", "sign-in-screen-off = 0"])?;
+    let lines = ["screen-off = 0", "sign-in-screen-off = 0", "lid-close = \"lock\""];
+    prepare(vm, case, 0, &lines)?;
     write_script(vm, "~/method.sh", METHOD_LINES)?;
     write_script(vm, "~/later.sh", LATER_LINES)?;
     vm.press_power_button()?;

@@ -32,6 +32,9 @@
 //! armed too early fires, finds nothing due, and is armed again, at most
 //! once per deadline; it is never armed too late (ADR 0037).
 //!
+//! While the machine sleeps the clock stands still ([`start_again`], ADR
+//! 1181): the TSC runs on, and where the clock counts from moves with it.
+//!
 //! Some hosts hold an interrupt for a running virtual CPU until it next
 //! leaves the guest for another reason, often for hundreds of
 //! microseconds. Under KVM, a CPU that answers a TLB shootdown late
@@ -168,6 +171,22 @@ pub fn now_ns() -> u64 {
     }
     let ticks = cpu::rdtsc().wrapping_sub(TSC_START.load(Ordering::Relaxed));
     clock::ticks_to_ns(ticks, ns_per_tick)
+}
+
+/// Lets the clock run on from what it read when the TSC was `stood_at`, as
+/// if no time had passed since: where it counts from moves on by the ticks
+/// that have, for programs too, and the time of day and the boot time
+/// clock keep the time it did not count (ADR 1181). Every other CPU rests
+/// or waits meanwhile (`crate::standstill`), so nothing reads the clock
+/// halfway.
+pub fn start_again(stood_at: u64) {
+    // A TSC that lost time in a deep sleep of the processor's must not run
+    // the clock back.
+    let stood = cpu::rdtsc().wrapping_sub(stood_at).cast_signed().max(0).cast_unsigned();
+    let start = TSC_START.load(Ordering::Relaxed).wrapping_add(stood);
+    TSC_START.store(start, Ordering::Relaxed);
+    let ns = clock::ticks_to_ns(stood, NS_PER_TICK.load(Ordering::Relaxed));
+    crate::rtc::WALL_CLOCK.stood(start, ns);
 }
 
 /// Waits at least `us` microseconds.
@@ -452,10 +471,7 @@ fn program(at_ns: u64) {
         let scale = NS_PER_TICK.load(Ordering::Relaxed);
         apic::timer_arm_deadline(clock::counter_at(start, at_ns, scale));
     } else {
-        let delta = at_ns.saturating_sub(now_ns()).max(1_000);
-        let rate = APIC_TIMER_HZ.load(Ordering::Relaxed) / 16;
-        let count = (u128::from(delta) * u128::from(rate)).div_ceil(1_000_000_000);
-        apic::timer_arm(count.clamp(1, u128::from(u32::MAX)) as u32);
+        apic::timer_arm(apic_count(at_ns.saturating_sub(now_ns()).max(1_000)));
     }
 }
 
@@ -508,6 +524,54 @@ pub fn tick_resume() -> bool {
         program(next.min(cpu.deadline_ns.load(Ordering::Relaxed)));
     }
     stopped
+}
+
+/// The deadline the scheduler asked for on this CPU, or `u64::MAX`.
+pub fn deadline_ns() -> u64 {
+    percpu::current().deadline_ns.load(Ordering::Relaxed)
+}
+
+/// Disarms this CPU's timer while the clock may stop (`crate::standstill`),
+/// until [`arm_again`]. With interrupts masked.
+pub fn disarm() {
+    rearm(u64::MAX);
+}
+
+/// Arms the timer that [`disarm`] disarmed for this CPU's next tick or
+/// deadline. With interrupts masked.
+pub fn arm_again() {
+    let cpu = percpu::current();
+    // The timer may be armed for a time the clock does not know
+    // (`arm_after`).
+    cpu.armed_ns.store(u64::MAX, Ordering::Relaxed);
+    let next = cpu.next_tick_ns.load(Ordering::Relaxed);
+    let at = next.min(cpu.deadline_ns.load(Ordering::Relaxed));
+    if at == u64::MAX {
+        apic::timer_disarm(DEADLINE_MODE.load(Ordering::Relaxed));
+    } else {
+        program(at);
+    }
+}
+
+/// Arms this CPU's timer to interrupt `ns` from now though the clock
+/// stands, or as late as the timer can if that is sooner. With interrupts
+/// masked, and the timer disarmed.
+pub fn arm_after(ns: u64) {
+    percpu::current().timer_writes.fetch_add(1, Ordering::Relaxed);
+    if DEADLINE_MODE.load(Ordering::Relaxed) {
+        let ticks = clock::first_tick_at(ns, NS_PER_TICK.load(Ordering::Relaxed));
+        apic::timer_arm_deadline(cpu::rdtsc().saturating_add(ticks));
+    } else {
+        apic::timer_arm(apic_count(ns));
+    }
+}
+
+/// The local APIC timer's count for `ns`, at least 1: it counts for a
+/// minute or so at most.
+fn apic_count(ns: u64) -> u32 {
+    let rate = APIC_TIMER_HZ.load(Ordering::Relaxed) / 16;
+    let count = (u128::from(ns) * u128::from(rate)).div_ceil(1_000_000_000);
+    count.clamp(1, u128::from(u32::MAX)) as u32
 }
 
 /// Registers the kernel's timer handler.

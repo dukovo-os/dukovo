@@ -34,7 +34,8 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `snap(1)`, `snap.toml(5)` | Snapshots: the daily ones of `/users`, `/shared` and `/system/settings` in `/snapshots`, how many are kept, and restoring a file from one |
 | `service(8)`, `shutdown(8)`, `reboot(8)` | Starting, stopping and looking at services; stopping, restarting or powering off the machine |
 | `systemctl(1)`, `hostnamectl(1)`, `sendmail(8)` | Linux's front ends for services, the machine's name and mail from scripts: what each takes and what to run for the rest |
-| `tune(8)` | Performance profiles: the kernel's settings for speed, power and waiting, chosen together, and which fits the machine |
+| `tune(8)` | Performance profiles: the kernel's settings for speed, power and waiting, chosen together, what each sets while the machine runs on its battery, and which fits the machine |
+| `power(8)` | Putting the machine to sleep, keeping it awake, how it last slept, and which programs use its power |
 | `consoled(8)` | The virtual consoles on the screen and keyboard, and their keys |
 | `inputd(8)` | Handing the keyboards, mice and other input devices to the program that has the screens: who is handed them, the exchange on its socket, and what each device is called |
 | `authd(8)`, `user(8)`, `group(8)`, `passwd(1)`, `login(1)` | Accounts: the service that keeps them, checks passwords and starts sessions, making and listing accounts, making groups of them, changing a password, signing in at a console, and who may sign in to the web console |

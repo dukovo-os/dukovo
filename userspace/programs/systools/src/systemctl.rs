@@ -185,8 +185,10 @@ fn elsewhere(verb: &str) -> String {
         "poweroff" => "`elevate poweroff` ends the machine",
         "reboot" | "kexec" => "`elevate reboot` restarts the machine",
         "halt" => "`elevate halt` stops the machine",
-        "suspend" | "hibernate" | "hybrid-sleep" | "suspend-then-hibernate" => {
-            "Dukovo does not suspend; `elevate poweroff` ends the machine"
+        "suspend" => "`elevate power sleep` puts the machine to sleep",
+        "hibernate" | "hybrid-sleep" | "suspend-then-hibernate" => {
+            "Dukovo does not hibernate: `elevate power sleep` puts the machine to sleep, and \
+             `elevate poweroff` ends it"
         }
         "list-dependencies" => {
             "`service NAME status` shows what a service needs, and `service NAME explain` what \
@@ -976,7 +978,7 @@ mod tests {
             ("list-dependencies", "service NAME explain"),
             ("try-restart", "elevate service NAME restart"),
             ("list-unit-files", "service list"),
-            ("suspend", "elevate poweroff"),
+            ("suspend", "elevate power sleep"),
             ("frobnicate", "no command 'frobnicate'"),
         ] {
             let text = elsewhere(verb);

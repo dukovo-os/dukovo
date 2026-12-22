@@ -10,13 +10,16 @@
 //! work on a clock (timed, metricsd, alertd, reportd, logd, admind) 20
 //! times at most. A service that sleeps a short time between looks at a
 //! flag or at its devices waits once for each sleep, and fails the test;
-//! so does one that does not run. The counts go to the kernel's log.
+//! so does one that does not run. The machine as a whole has a budget too
+//! (ADR 1187): how often its processors left their idle states in that
+//! time, whatever woke them, which is what a laptop's battery pays for.
+//! The counts go to the kernel's log.
 
 use super::super::*;
 
 pub const CASE: Case = Case {
     name: "services-at-rest",
-    about: "On a settled machine each background service waits for its work: in half a minute those with nothing to do wait twice at most, and those with work on a clock 20 times",
+    about: "On a settled machine each background service waits for its work: in half a minute those with nothing to do wait twice at most, and those with work on a clock 20 times, and the processors wake no more often than a machine at rest may",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // No program: Spark starts the services, as on a normal boot.
@@ -50,6 +53,11 @@ const TIMED: &str = "timed metricsd alertd reportd logd admind";
 const MOST_IDLE: u32 = 2;
 const MOST_TIMED: u32 = 20;
 
+/// The most times the machine's processors may wake in the half minute, for
+/// the kernel's own work, the services' and the interrupts of its devices.
+/// At rest they wake some 370 times, about 12 times a second.
+const MOST_WAKES: u32 = 750;
+
 /// How long the machine is left alone before the first reading, for the
 /// services to finish what they do after their start.
 const SETTLE: Duration = Duration::from_secs(20);
@@ -65,10 +73,13 @@ fn services_at_rest(vm: &mut Vm, case: &Case) -> Result<(), String> {
     std::thread::sleep(SETTLE);
     // Each service's name and how many times its threads have given up
     // the CPU to wait; 0 for one that does not run, which fails the test:
-    // a service that is not there waits for nothing.
+    // a service that is not there waits for nothing. The last line is the
+    // machine's: how often its processors entered an idle state.
     vm.type_text(&format!(
         "waits() {{ for s in {IDLE} {TIMED}; do p=$(systemctl show -p MainPID --value $s); \
-         echo \"$s $(awk '/^voluntary_switches:/ {{ print $2 }}' /processes/$p/status)\"; done; }}\n"
+         echo \"$s $(awk '/^voluntary_switches:/ {{ print $2 }}' /processes/$p/status)\"; done; \
+         cat /kernel/devices/system/cpu/cpu[0-9]*/cpuidle/state*/usage | \
+         awk '{{ rests += $1 }} END {{ print \"machine\", rests }}'; }}\n"
     ))?;
     // The counts go to the screen below the verdict, and to the kernel's
     // log for whoever reads a run's.
@@ -76,6 +87,7 @@ fn services_at_rest(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "clear; waits > /tmp/before; sleep 30; waits > /tmp/after; awk 'NR == FNR {{ before[$1] = $2; next }} \
          {{ waited = $2 - before[$1]; all = all \" \" $1 \" \" waited; \
          most = index(\" {IDLE} \", \" \" $1 \" \") ? {MOST_IDLE} : {MOST_TIMED}; \
+         if ($1 == \"machine\") most = {MOST_WAKES}; \
          if ($2 + 0 == 0) gone = gone \" \" $1; else if (waited > most) often = often \" \" $1 }} \
          END {{ print \"at rest \" 6 * 7 \": \" (gone != \"\" ? \"not running:\" gone : \
          often != \"\" ? \"woke on a timer:\" often : \"every service waited for its work\"); \

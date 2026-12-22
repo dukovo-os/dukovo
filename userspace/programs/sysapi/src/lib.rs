@@ -12,10 +12,10 @@
 //! interface, who connected to a local socket and who started it, the
 //! sockets of a network space the program holds, the
 //! descriptor numbers a shell keeps, jobs that borrow from the thread
-//! that waits for them, and on Linux what the lab's Linux programs need.
-//! It is the one place in user space, beside the runtime, where such a
-//! call is written, so it is where a review of how a program meets the
-//! system starts.
+//! that waits for them, files and folders that change, and on Linux what
+//! the lab's Linux programs need. It is the one place in user space,
+//! beside the runtime, where such a call is written, so it is where a
+//! review of how a program meets the system starts.
 //!
 //! Each function takes descriptors as `AsFd` and gives new ones as
 //! `OwnedFd`, never as numbers, so that a program cannot close or use a

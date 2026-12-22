@@ -741,6 +741,52 @@ folder, and its two files regular files of 64 KiB or less, none a link.
 Anything else keeps the services that name it from starting, with the
 reason.
 
+# POWER SOCKET
+
+Spark holds the kernel's *power* capability, so every sleep of the machine
+goes through it (ADR 1182). It listens at _/system/live/spark/power_, mode
+0666. A client writes one request on a line of its own, and some
+connections stay open after the answer. *power*(8) and *sessiond*(8) are
+its clients. A refusal is a line that begins *error:*.
+
+*sleep* [*for=*_SECONDS_] [*idle*]
+	Root's and sessiond's. Spark tells every watcher, waits until each
+	is ready, for 5 seconds at the most, puts the machine to sleep and,
+	once it is awake, answers *ok: woke* _REASON_ _SECONDS_. _REASON_ is
+	*timer*, *power-button*, *lid*, *key*, *battery* or *system*. With
+	*for* it wakes by itself after so long. *idle* says that nobody asked
+	for it: it is refused while an *awake* is out, or while Spark runs a
+	hook or a program for a request. The sleep is called off if the
+	connection closes before the machine sleeps.
+
+*watch* [*button*]
+	Root's and sessiond's. The connection stays open and hears *sleep*
+	before the machine sleeps, and *woke* _REASON_ _SECONDS_ after, or
+	*woke* alone if the machine did not sleep. It answers *sleep* with
+	*ready*, or with *ready low=*_PERCENT_ to have the machine wake when
+	no battery has more than so much left and no charger is plugged in.
+	With *button* it hears *button* for each press of the power
+	button, and answers *taken* if it deals with it. If it does not
+	within 3 seconds, Spark shuts the machine down as it does when
+	nobody watches. The last that asked for them hears the presses.
+
+*awake* _WHO_*:* _WHY_
+	Anyone's. Answered *ok:*, and as long as the connection is open the
+	machine does not go to sleep by itself. _WHO_ is up to 64 bytes and
+	_WHY_ up to 200.
+
+*status*
+	Anyone's. One line of JSON: who keeps the machine awake, and how it
+	last slept (*power*(8), *--json*).
+
+24 connections are served at once. Those that are neither root's nor
+sessiond's may take 16 of them, and one user 4, so that nobody keeps the
+sign-in out.
+
+Spark logs *spark: awake after* _N_ *s of sleep, woken by* _WHAT_, who keeps
+the machine awake and since when no longer, and each sleep that did not
+come, with the reason. Who asked for a sleep is in the audit.
+
 # SHUTTING DOWN
 
 When a shutdown is due, Spark first tells the kernel it has begun
@@ -900,8 +946,9 @@ The kernel gives Spark the kernel settings capability, with the rights to
 read the settings and to change them (*radix-kernel-settings*(2), ADR
 0476). A service whose file says *admin.tune = true* gets a copy in
 _SLOT_SETTINGS_ (*radix-startup*(2)), with the copy and transfer rights.
-Only the *tune* service's file asks, to give the kernel the performance
-profile an administrator chose (*tune*(8)); every setting's value is
+Only the files of the services *tune* and *tune-battery* ask, to give the
+kernel the performance profile an administrator chose, or the one for a low
+battery (*tune*(8)); every setting's value is
 readable by everyone in _/kernel/settings_ (*radix-sysfs*(5)). A service
 that does not ask cannot change them.
 
@@ -1182,6 +1229,9 @@ _/system/live/spark/control_
 
 _/system/live/spark/read_
 	The read socket (see *READ SOCKET*).
+
+_/system/live/spark/power_
+	The power socket (see *POWER SOCKET*).
 
 _/system/live/spark/root_
 	Which root this is: its disk, UUID and partitions (see *WHAT A

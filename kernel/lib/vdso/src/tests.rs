@@ -235,6 +235,25 @@ fn a_number_spaces_offsets_move_its_monotonic_and_boot_time_clocks() {
 }
 
 #[test]
+fn the_boot_time_clock_counts_the_time_the_monotonic_clock_stood() {
+    let mapped = Mapped::new();
+    let start = counter();
+    let wall = clock_counting_from(start);
+    wall.set(0, 1_700_000_000_000_000_000);
+    wall.stood(start, 8_000_000_000);
+    mapped.set_page(wall.page());
+    mapped.set_offsets(0, 0);
+    let read = |clock| read_between(&mapped, clock).expect("a reading");
+    let (before, ns, after) = read(1);
+    assert!((before - start..=after - start).contains(&ns));
+    let (before, ns, after) = read(7);
+    assert!((before - start + 8_000_000_000..=after - start + 8_000_000_000).contains(&ns));
+    let (before, ns, after) = read(0);
+    let day = 1_700_000_008_000_000_000;
+    assert!((day + before - start..=day + after - start).contains(&ns));
+}
+
+#[test]
 fn linuxs_clock_gettime_reads_the_offsets_too() {
     let mapped = Mapped::new();
     let start = counter();

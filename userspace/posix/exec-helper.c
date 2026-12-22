@@ -11,6 +11,13 @@
 
 extern char **environ;
 
+// The CPU time its process has used, in nanoseconds.
+static long long cpu_ns(void) {
+	struct timespec used;
+	clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &used);
+	return used.tv_sec * 1000000000LL + used.tv_nsec;
+}
+
 int main(int argc, char **argv) {
 	check_start("exec-helper");
 	const char *mode = argc > 1 ? argv[1] : "";
@@ -53,6 +60,31 @@ int main(int argc, char **argv) {
 		CHECK(getppid() == atoi(argv[3]));
 		char cwd[PATH_MAX];
 		CHECK(getcwd(cwd, sizeof(cwd)) && !strcmp(cwd, argv[4]));
+	} else if(!strcmp(mode, "alone")) {
+		// exec-helper alone <times>: it runs itself that many times, and
+		// each time it is its process's one thread from the start, though
+		// the one that called exec may not have ended yet.
+		char path[64], text[4096], left[16];
+		snprintf(path, sizeof(path), "/processes/%d/threads", (int)getpid());
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		ssize_t got = read(fd, text, sizeof(text) - 1);
+		CHECK(got > 0);
+		text[got > 0 ? got : 0] = '\0';
+		CHECK(strchr(text, '\n') == text + strlen(text) - 1);
+		if(check_failures)
+			printf("%s", text);
+		int times = atoi(argv[2]);
+		if(times > 0 && !check_failures) {
+			// A thread that has had more than its share of the CPU gives
+			// it up to one that wakes, as the new program's does: it runs
+			// for up to 3 ms first.
+			long long until = cpu_ns() + times % 4 * 1000000LL;
+			while(cpu_ns() < until) {
+			}
+			snprintf(left, sizeof(left), "%d", times - 1);
+			execl(argv[0], argv[0], mode, left, (char *)NULL);
+			CHECK(!"it runs itself");
+		}
 	} else if(!strcmp(mode, "script")) {
 		// From "#!/system/tests/posix/exec-helper script" in <path>, run
 		// as <path> extra.

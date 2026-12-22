@@ -55,6 +55,8 @@
 //! ([`coverage`]).
 
 mod actions;
+#[cfg(test)]
+mod battery;
 mod coverage;
 mod servers;
 

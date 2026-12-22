@@ -16,33 +16,50 @@
 //! each setting's value, from the files everyone reads in
 //! `/kernel/settings`.
 //!
+//! A profile can also list settings for a machine that runs on its
+//! battery, which take the place of the others there, and while the
+//! battery is low `power-saver` is in use whatever was chosen (ADR 1185).
+//! The `tune-battery` service runs `tune follow`, which waits for the
+//! charger to be plugged in or pulled and for the charge to change, and
+//! applies what that asks for; on a machine with no battery it ends at
+//! once. `tune apply` looks at the battery too, so either gives the kernel
+//! the same, and a lock lets one do so at a time. What was last given is
+//! kept in [`power::STATE`].
+//!
 //! In a virtual machine, the first start after an install tells the
 //! sign-in screens that `elevate tune set vm-guest` suits it (ADR 0504);
 //! choosing any profile, `balanced` among them, ends that.
 //!
 //! What needs no kernel is plain functions with host tests: reading a
 //! profile and the kernel's lines, the plan of what to set, the report of
-//! what came of it, and which profile fits. The boot test `tune` and the
-//! lab test `system/tune` run the rest; when a profile does not take
-//! effect, `log tune` has the service's lines.
+//! what came of it, which profile fits, and what the battery makes of it.
+//! The boot tests `tune` and `tune-battery` and the lab test `system/tune`
+//! run the rest; when a profile does not take effect, `log tune` and
+//! `log tune-battery` have the services' lines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use radix_abi::errors::Kernel;
 use radix_abi::kernel_settings::{self as abi, LINE_MAX};
 use radix_abi::startup::SLOT_SETTINGS;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::args::{Arg, Args};
+use crate::device_changes::DeviceChanges;
 use crate::sign_in_notices;
 use crate::sys::{SYS, status_name};
 use crate::util::{Fail, fail, usage};
 
-const USAGE: &str = "Usage: tune\n       tune list\n       tune show NAME\n       elevate tune set \
-                     NAME\n       tune recommend";
+mod power;
+
+use power::{Now, SAVER, SAVER_BELOW};
+
+const USAGE: &str = "Usage: tune [--json]\n       tune list\n       tune show NAME\n       elevate \
+                     tune set [NAME] [--saver-below PERCENT]\n       tune recommend";
 
 /// Where the profiles are, one file each.
 const PROFILES: &str = "/system/resources/tune";
@@ -57,12 +74,16 @@ const SETTINGS: &str = "/kernel/settings";
 /// for `tune set` to say.
 const PROBLEMS: &str = "/system/live/tune/problems";
 
+/// The file whose lock one `tune apply` or `tune follow` holds while it
+/// sets the kernel's settings.
+const LOCK: &str = "/system/live/tune/lock";
+
 /// The mark that the notice about virtual machines was given, which a
 /// start does only once.
 const NOTICE_GIVEN: &str = "/system/state/tune/vm-notice";
 
 /// The profile of a machine nobody chose one for: every setting at its
-/// start value.
+/// start value while it is plugged in.
 const DEFAULT: &str = "balanced";
 
 /// What the notice for a virtual machine says.
@@ -84,6 +105,9 @@ struct ProfileFile {
     description: String,
     #[serde(default)]
     settings: BTreeMap<String, Value>,
+    /// Those that take the place of `settings` on the battery.
+    #[serde(default, rename = "on-battery")]
+    on_battery: BTreeMap<String, Value>,
 }
 
 /// A setting a profile sets, and why.
@@ -101,12 +125,23 @@ struct Profile {
     description: String,
     /// The settings it sets, by name.
     settings: Vec<Choice>,
+    /// Those it sets in their place, and beside them, while the machine
+    /// runs on its battery, by name.
+    on_battery: Vec<Choice>,
 }
 
 impl Profile {
-    /// What the profile sets `name` to, if it lists it.
-    fn value_of(&self, name: &str) -> Option<&str> {
-        self.settings.iter().find(|c| c.name == name).map(|c| c.value.as_str())
+    /// What the profile sets, on the battery or not, a name once.
+    fn sets(&self, on_battery: bool) -> impl Iterator<Item = &Choice> {
+        let first = if on_battery { self.on_battery.as_slice() } else { &[] };
+        let rest = self.settings.iter().filter(|c| first.iter().all(|f| f.name != c.name));
+        first.iter().chain(rest)
+    }
+
+    /// What the profile sets `name` to, on the battery or not, if it lists
+    /// it.
+    fn value_of(&self, name: &str, on_battery: bool) -> Option<&str> {
+        self.sets(on_battery).find(|c| c.name == name).map(|c| c.value.as_str())
     }
 }
 
@@ -115,57 +150,92 @@ fn parse_profile(name: &str, text: &str) -> Result<Profile, String> {
     let file: ProfileFile =
         toml::from_str(text).map_err(|err| format!("{name}: {}", err.message()))?;
     let mut why = reasons(text);
-    let settings = file
-        .settings
-        .into_iter()
-        .map(|(setting, value)| Choice {
-            why: why.remove(&setting).unwrap_or_default(),
-            value: match value {
-                Value::Word(word) => word,
-                Value::Number(number) => number.to_string(),
-            },
-            name: setting,
-        })
-        .collect();
-    Ok(Profile { name: name.to_string(), description: file.description, settings })
+    let mut choices = |table: &str, settings: BTreeMap<String, Value>| {
+        settings
+            .into_iter()
+            .map(|(name, value)| Choice {
+                why: why.remove(&(table.to_string(), name.clone())).unwrap_or_default(),
+                value: match value {
+                    Value::Word(word) => word,
+                    Value::Number(number) => number.to_string(),
+                },
+                name,
+            })
+            .collect()
+    };
+    Ok(Profile {
+        name: name.to_string(),
+        description: file.description,
+        settings: choices("[settings]", file.settings),
+        on_battery: choices("[on-battery]", file.on_battery),
+    })
 }
 
-/// The reason each setting of a profile's `text` has: the comment lines
-/// just above the line that names it. Setting names are quoted keys, as
-/// `"sched.slice_us" = 6000`.
-fn reasons(text: &str) -> BTreeMap<String, String> {
+/// The reason each setting of a profile's `text` has, by the header of its
+/// table and its name: the comment lines just above the line that names
+/// it. Setting names are quoted keys, as `"sched.slice_us" = 6000`.
+fn reasons(text: &str) -> BTreeMap<(String, String), String> {
     let mut found = BTreeMap::new();
+    let mut table = "";
     let mut comment: Vec<&str> = Vec::new();
     for line in text.lines().map(str::trim) {
         if let Some(said) = line.strip_prefix('#') {
             comment.push(said.trim());
-        } else if let Some(key) = line.strip_prefix('"').and_then(|rest| rest.split('"').next()) {
-            found.insert(key.to_string(), comment.join(" "));
-            comment.clear();
-        } else {
-            comment.clear();
+            continue;
         }
+        if let Some(key) = line.strip_prefix('"').and_then(|rest| rest.split('"').next()) {
+            found.insert((table.to_string(), key.to_string()), comment.join(" "));
+        } else if line.starts_with('[') {
+            table = line;
+        }
+        comment.clear();
     }
     found
 }
 
-/// The profile an administrator chose, from its file's `text`.
-fn parse_choice(text: &str) -> Result<String, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Chosen {
-        profile: String,
-    }
-    let chosen: Chosen = toml::from_str(text).map_err(|err| err.message().to_string())?;
-    Ok(chosen.profile)
+/// What an administrator chose: the file [`CHOSEN`].
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct Chosen {
+    /// The profile; [`DEFAULT`] without one.
+    profile: Option<String>,
+    /// The charge, in percent, at which a low battery has [`SAVER`] in use;
+    /// 0 for never, [`SAVER_BELOW`] without one.
+    saver_below: Option<u8>,
 }
 
-/// The file `tune set` writes for profile `name`.
-fn choice_text(name: &str) -> String {
-    format!(
-        "# The performance profile tune(8) applies at each start; `elevate tune set NAME` \
-         writes it.\nprofile = \"{name}\"\n"
-    )
+impl Chosen {
+    /// Reads the file's `text`.
+    fn parse(text: &str) -> Result<Chosen, String> {
+        let chosen: Chosen = toml::from_str(text).map_err(|err| err.message().to_string())?;
+        match chosen.saver_below {
+            Some(percent @ 101..) => Err(format!("saver-below is {percent}, over 100 percent")),
+            _ => Ok(chosen),
+        }
+    }
+
+    /// The file's text.
+    fn text(&self) -> String {
+        let mut text =
+            "# What tune(8) applies at each start; `elevate tune set` writes it.\n".to_string();
+        if let Some(profile) = &self.profile {
+            let _ = writeln!(text, "profile = \"{profile}\"");
+        }
+        if let Some(percent) = self.saver_below {
+            let _ = writeln!(text, "saver-below = {percent}");
+        }
+        text
+    }
+
+    /// The name of the profile.
+    fn name(&self) -> &str {
+        self.profile.as_deref().unwrap_or(DEFAULT)
+    }
+
+    /// The charge at which the battery is low, 0 for never.
+    fn low(&self) -> u8 {
+        self.saver_below.unwrap_or(SAVER_BELOW)
+    }
 }
 
 /// A kernel setting, from a line of radix-kernel-settings(2)'s `list`.
@@ -194,14 +264,15 @@ struct Change {
     to: String,
 }
 
-/// What it takes to have `profile`: each setting not at the value the
-/// profile gives it, or at its start value when it gives none. Also the
-/// names the profile lists that the kernel has no setting for.
-fn plan(settings: &[Setting], profile: &Profile) -> (Vec<Change>, Vec<String>) {
+/// What it takes to have `profile`, on the battery or not: each setting not
+/// at the value the profile gives it, or at its start value when it gives
+/// none. Also the names the profile lists that the kernel has no setting
+/// for.
+fn plan(settings: &[Setting], profile: &Profile, on_battery: bool) -> (Vec<Change>, Vec<String>) {
     let changes = settings
         .iter()
         .filter_map(|setting| {
-            let to = profile.value_of(&setting.name).unwrap_or(setting.start.as_str());
+            let to = profile.value_of(&setting.name, on_battery).unwrap_or(&setting.start);
             (setting.value != to).then(|| Change {
                 name: setting.name.clone(),
                 from: setting.value.clone(),
@@ -210,8 +281,7 @@ fn plan(settings: &[Setting], profile: &Profile) -> (Vec<Change>, Vec<String>) {
         })
         .collect();
     let unknown = profile
-        .settings
-        .iter()
+        .sets(on_battery)
         .filter(|choice| !settings.iter().any(|s| s.name == choice.name))
         .map(|choice| choice.name.clone())
         .collect();
@@ -255,7 +325,7 @@ fn problems(results: &[(Change, Taken)], unknown: &[String]) -> (Vec<String>, bo
     (lines, faulty)
 }
 
-/// The line that says what applying `profile` did.
+/// The line that says what applying `profile` did, in [`Now::words`].
 fn summary(profile: &str, results: &[(Change, Taken)]) -> String {
     let set: Vec<String> = results
         .iter()
@@ -269,13 +339,13 @@ fn summary(profile: &str, results: &[(Change, Taken)]) -> String {
     }
 }
 
-/// The profile that fits a machine: in a virtual machine the guest's, on
-/// its battery the one that saves power, else the default; and why.
-fn recommended(virtual_machine: bool, on_battery: bool) -> (&'static str, &'static str) {
+/// The profile that fits a machine: in a virtual machine the guest's, else
+/// the default; and why.
+fn recommended(virtual_machine: bool, battery: bool) -> (&'static str, &'static str) {
     if virtual_machine {
         ("vm-guest", "this machine runs in a virtual machine, where the host sets the CPUs' speed")
-    } else if on_battery {
-        ("power-saver", "this machine runs on its battery")
+    } else if battery {
+        (DEFAULT, "it saves power whenever this machine runs on its battery")
     } else {
         (DEFAULT, "nothing about this machine asks for another")
     }
@@ -288,14 +358,15 @@ fn notice_due(virtual_machine: bool, chosen: bool, given: bool) -> bool {
 }
 
 /// The settings table of `tune`: each name with its value, a `*` before
-/// those the profile set, and a note on one the profile asks for that is
-/// not in effect. `values` are the kernel's, by name.
-fn table(profile: &Profile, values: &[(String, String)]) -> Vec<String> {
+/// those the profile set, on the battery or not, and a note on one the
+/// profile asks for that is not in effect. `values` are the kernel's, by
+/// name.
+fn table(profile: &Profile, on_battery: bool, values: &[(String, String)]) -> Vec<String> {
     let width = values.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
     values
         .iter()
         .map(|(name, value)| {
-            let (mark, note) = match profile.value_of(name) {
+            let (mark, note) = match profile.value_of(name, on_battery) {
                 Some(wanted) if wanted == value.as_str() => ('*', String::new()),
                 Some(wanted) => (' ', format!("  (the profile asks for {wanted}; not in effect)")),
                 None => (' ', String::new()),
@@ -309,21 +380,41 @@ fn table(profile: &Profile, values: &[(String, String)]) -> Vec<String> {
 /// sets with its reason.
 fn description(profile: &Profile) -> Vec<String> {
     let mut lines = vec![format!("{}: {}", profile.name, profile.description)];
-    if profile.settings.is_empty() {
-        lines.push("  It sets nothing: every setting is at its start value.".into());
-        return lines;
-    }
-    let name_width = profile.settings.iter().map(|c| c.name.len()).max().unwrap_or(0);
-    let value_width = profile.settings.iter().map(|c| c.value.len()).max().unwrap_or(0);
-    for choice in &profile.settings {
+    let both = || profile.settings.iter().chain(&profile.on_battery);
+    let name_width = both().map(|c| c.name.len()).max().unwrap_or(0);
+    let value_width = both().map(|c| c.value.len()).max().unwrap_or(0);
+    let listed = |choice: &Choice| {
         let mut line = format!("  {:name_width$}  {:value_width$}", choice.name, choice.value);
         if !choice.why.is_empty() {
             let _ = write!(line, "  {}", choice.why);
         }
-        lines.push(line.trim_end().to_string());
+        line.trim_end().to_string()
+    };
+    if profile.settings.is_empty() {
+        lines.push("  It sets nothing: every setting is at its start value.".into());
     }
-    lines.push("Every other setting is at its start value.".into());
+    lines.extend(profile.settings.iter().map(listed));
+    if !profile.on_battery.is_empty() {
+        lines.push("While the machine runs on its battery:".into());
+        lines.extend(profile.on_battery.iter().map(listed));
+    }
+    if both().next().is_some() {
+        lines.push("Every other setting is at its start value.".into());
+    }
     lines
+}
+
+/// The line of `tune` that says what the battery makes of the profile
+/// `chosen`, which a low battery replaces at `low` percent; none while the
+/// machine is plugged in.
+fn on_battery_line(chosen: &Profile, now: &Now, low: u8) -> Option<String> {
+    if now.low {
+        Some(format!("In use: {SAVER}, as the battery is at {low}% or less."))
+    } else if now.on_battery && !chosen.on_battery.is_empty() {
+        Some("In use: its settings for a machine that runs on its battery.".to_string())
+    } else {
+        None
+    }
 }
 
 /// The profile named `name`, read from its file.
@@ -348,15 +439,19 @@ fn profile_names() -> Vec<String> {
     names
 }
 
-/// The name of the profile in use: the one an administrator chose, or the
-/// default. Whether one was chosen is the second answer.
-fn in_use() -> Result<(String, bool), Fail> {
+/// What an administrator chose, if anything.
+fn chosen() -> Result<Chosen, Fail> {
     match fs::read_to_string(CHOSEN) {
-        Ok(text) => parse_choice(&text)
-            .map(|name| (name, true))
-            .map_err(|why| fail(format!("{CHOSEN}: {why}"))),
-        Err(_) => Ok((DEFAULT.into(), false)),
+        Ok(text) => Chosen::parse(&text).map_err(|why| fail(format!("{CHOSEN}: {why}"))),
+        Err(_) => Ok(Chosen::default()),
     }
+}
+
+/// What `chosen` comes to with the battery as it is.
+fn now(chosen: &Chosen) -> Now {
+    let charge = supplies::charge(Path::new(supplies::POWER_SUPPLY));
+    let before = Now::kept(Path::new(power::STATE));
+    Now::of(chosen.name(), chosen.low(), charge, before.as_ref())
 }
 
 /// The kernel's settings and their values, from the files everyone reads.
@@ -380,13 +475,11 @@ fn in_virtual_machine() -> bool {
     crate::lscpu::cpuid(1, 0)[2] & (1 << 31) != 0
 }
 
-/// Whether the machine runs on a battery: one of its batteries
-/// discharges.
-fn on_battery() -> bool {
-    let Ok(supplies) = fs::read_dir("/kernel/class/power_supply") else { return false };
+/// Whether the machine has a battery, or a place for one that is out.
+fn has_battery() -> bool {
+    let Ok(supplies) = fs::read_dir(supplies::POWER_SUPPLY) else { return false };
     supplies.flatten().any(|supply| {
-        let read = |file: &str| fs::read_to_string(supply.path().join(file)).unwrap_or_default();
-        read("type").trim() == "Battery" && read("status").trim() == "Discharging"
+        fs::read_to_string(supply.path().join("type")).is_ok_and(|kind| kind.trim() == "Battery")
     })
 }
 
@@ -394,46 +487,121 @@ fn on_battery() -> bool {
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let command = args.subcommand().map(|command| command.to_string_lossy().into_owned());
     let mut operands = Vec::new();
+    let (mut json, mut saver) = (false, None);
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(name) if name == "help" => {
                 println!("{USAGE}");
                 return Ok(0);
             }
+            Arg::Long(name) if name == "json" && command.is_none() => json = true,
+            Arg::Long(name) if name == "saver-below" && command.as_deref() == Some("set") => {
+                saver = Some(percent(&args.text()?)?);
+            }
             Arg::Operand(operand) => operands.push(operand.to_string_lossy().into_owned()),
             other => return Err(args.unknown(&other)),
         }
     }
     match (command.as_deref(), operands.as_slice()) {
+        (None, []) if json => report(),
         (None, []) => show_in_use(),
         (Some("list"), []) => list(),
         (Some("show"), [name]) => show(name),
-        (Some("set"), [name]) => set(name),
+        (Some("set"), [name]) => set(Some(name), saver),
+        (Some("set"), []) if saver.is_some() => set(None, saver),
         (Some("recommend"), []) => recommend(),
         (Some("apply"), []) => apply(),
+        (Some("follow"), []) => follow(),
         _ => Err(usage(USAGE.into())),
     }
 }
 
 /// `tune`: the profile in use and each setting's value.
 fn show_in_use() -> Result<i32, Fail> {
-    let (name, chosen) = in_use()?;
-    let profile = profile(&name)?;
-    let how = if chosen { "chosen by an administrator" } else { "the default" };
-    println!("Profile: {name}, {how}; {}", profile.description);
-    for line in table(&profile, &values()) {
+    let chosen = chosen()?;
+    let name = chosen.name();
+    let listed = profile(name)?;
+    let how = if chosen.profile.is_some() { "chosen by an administrator" } else { "the default" };
+    println!("Profile: {name}, {how}; {}", listed.description);
+    let now = now(&chosen);
+    if let Some(line) = on_battery_line(&listed, &now, chosen.low()) {
+        println!("{line}");
+    }
+    let listed = if now.low { profile(SAVER)? } else { listed };
+    for line in table(&listed, now.on_battery, &values()) {
         println!("{line}");
     }
     println!("\n* set by the profile");
     Ok(0)
 }
 
+/// The charge `text` says, in percent.
+fn percent(text: &str) -> Result<u8, Fail> {
+    let number = text.strip_suffix('%').unwrap_or(text).parse().ok();
+    number.filter(|&number| number <= 100).ok_or_else(|| {
+        usage(format!(
+            "--saver-below takes a charge from 0 to 100 percent, 0 for never, not '{text}'"
+        ))
+    })
+}
+
+/// What `tune --json` prints, for the web console and scripts.
+#[derive(Serialize)]
+struct Report {
+    format: u32,
+    /// What is in use, and why.
+    #[serde(flatten)]
+    now: Now,
+    /// Whether an administrator chose the profile.
+    by_administrator: bool,
+    /// The charge at which the battery is low, 0 for never.
+    saver_below: u8,
+    /// Whether the machine has a battery.
+    battery: bool,
+    /// The profile that fits the machine.
+    recommended: &'static str,
+    profiles: Vec<Listed>,
+}
+
+/// A profile there is, in a [`Report`].
+#[derive(Serialize)]
+struct Listed {
+    name: String,
+    description: String,
+}
+
+/// `tune --json`: the profile in use, and those there are.
+fn report() -> Result<i32, Fail> {
+    let chosen = chosen()?;
+    let battery = has_battery();
+    let mut profiles = Vec::new();
+    for name in profile_names() {
+        let Profile { name, description, .. } = profile(&name)?;
+        profiles.push(Listed { name, description });
+    }
+    let report = Report {
+        format: 1,
+        now: now(&chosen),
+        by_administrator: chosen.profile.is_some(),
+        saver_below: chosen.low(),
+        battery,
+        recommended: recommended(in_virtual_machine(), battery).0,
+        profiles,
+    };
+    println!("{}", serde_json::to_string(&report).map_err(|err| fail(err.to_string()))?);
+    Ok(0)
+}
+
 /// `tune list`: each profile and what it is for.
 fn list() -> Result<i32, Fail> {
-    let (current, _) = in_use()?;
+    let now = now(&chosen()?);
     for name in profile_names() {
         let profile = profile(&name)?;
-        let mark = if name == current { "  (in use)" } else { "" };
+        let mark = match () {
+            () if name == now.in_use => "  (in use)",
+            () if name == now.chosen => "  (chosen)",
+            () => "",
+        };
         println!("{name:12} {}{mark}", profile.description);
     }
     Ok(0)
@@ -449,10 +617,9 @@ fn show(name: &str) -> Result<i32, Fail> {
 
 /// `tune recommend`: the profile that fits this machine.
 fn recommend() -> Result<i32, Fail> {
-    let (name, why) = recommended(in_virtual_machine(), on_battery());
+    let (name, why) = recommended(in_virtual_machine(), has_battery());
     println!("{name}: {why}.");
-    let (current, _) = in_use()?;
-    if current == name {
+    if chosen()?.name() == name {
         println!("It is the profile in use.");
     } else {
         println!("`elevate tune set {name}` chooses it.");
@@ -460,33 +627,59 @@ fn recommend() -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// `elevate tune set NAME`: chooses a profile and has the `tune` service
-/// apply it.
-fn set(name: &str) -> Result<i32, Fail> {
-    profile(name)?;
-    let part = format!("{CHOSEN}.new");
-    let written = fs::write(&part, choice_text(name)).and_then(|()| fs::rename(&part, CHOSEN));
-    if let Err(err) = written {
-        let _ = fs::remove_file(&part);
-        let why = if err.kind() == std::io::ErrorKind::PermissionDenied {
-            "choosing a profile needs an administrator: run it with elevate(8)".to_string()
-        } else {
-            format!("{CHOSEN}: {err}")
-        };
-        return Err(fail(why));
+/// `elevate tune set [NAME] [--saver-below PERCENT]`: chooses a profile, or
+/// the charge at which a low battery has [`SAVER`] in use, and has the
+/// `tune` service apply what that comes to.
+fn set(name: Option<&str>, saver: Option<u8>) -> Result<i32, Fail> {
+    let mut chosen = chosen().unwrap_or_else(|unread| {
+        // Choosing again is the way out of a file that somebody broke.
+        eprintln!("{}; it is written afresh", unread.message);
+        Chosen::default()
+    });
+    let mut done = Vec::new();
+    if let Some(name) = name {
+        profile(name)?;
+        chosen.profile = Some(name.to_string());
+        done.push(format!("the profile is {name}"));
     }
-    // The notice about virtual machines is for those who chose nothing.
-    sign_in_notices::put("tune", &[]);
+    if let Some(percent) = saver {
+        chosen.saver_below = Some(percent);
+        done.push(match percent {
+            0 => "a low battery changes no profile".to_string(),
+            _ => format!("{SAVER} is in use while the battery is at {percent}% or less"),
+        });
+    }
+    write_chosen(&chosen)?;
+    if name.is_some() {
+        // The notice about virtual machines is for those who chose nothing.
+        sign_in_notices::put("tune", &[]);
+    }
     // A profile that does not apply well ends the service with a failure,
     // so the restart says so; what it could not set is said either way.
     let restarted = crate::service::change("restart", "tune", &["-q".to_string()]);
     if restarted.is_ok() {
-        println!("the profile is {name}");
+        for line in done {
+            println!("{line}");
+        }
     }
     if let Ok(text) = fs::read_to_string(PROBLEMS) {
         print!("{text}");
     }
     restarted
+}
+
+/// Writes what an administrator chose, in one step.
+fn write_chosen(chosen: &Chosen) -> Result<(), Fail> {
+    let part = format!("{CHOSEN}.new");
+    let written = fs::write(&part, chosen.text()).and_then(|()| fs::rename(&part, CHOSEN));
+    written.map_err(|err| {
+        let _ = fs::remove_file(&part);
+        fail(if err.kind() == std::io::ErrorKind::PermissionDenied {
+            "choosing a profile needs an administrator: run it with elevate(8)".to_string()
+        } else {
+            format!("{CHOSEN}: {err}")
+        })
+    })
 }
 
 /// What the kernel's settings are, through the capability the `tune`
@@ -531,9 +724,70 @@ fn take(change: &Change) -> Taken {
 /// when a profile is chosen: gives the kernel the settings of the profile
 /// in use, and says what it could not.
 fn apply() -> Result<i32, Fail> {
-    let (name, chosen) = in_use()?;
-    let profile = profile(&name)?;
-    let (changes, unknown) = plan(&held_settings()?, &profile);
+    let _lock = one_at_a_time()?;
+    let chosen = chosen()?;
+    let faulty = give(&now(&chosen), &mut problems_kept())?;
+    tell_virtual_machine(chosen.profile.is_some());
+    Ok(i32::from(faulty))
+}
+
+/// `tune follow`, which the `tune-battery` service runs: applies the
+/// profile in use again whenever the battery changes what it comes to. It
+/// ends on a machine with no battery.
+fn follow() -> Result<i32, Fail> {
+    if !has_battery() {
+        println!("this machine has no battery to follow");
+        return Ok(0);
+    }
+    let mut changes = DeviceChanges::supplies(|line| println!("{line}"));
+    // The charger that comes and goes meets the same lacks each time.
+    let mut said = problems_kept();
+    loop {
+        changes.note();
+        {
+            let _lock = one_at_a_time()?;
+            let now = now(&chosen()?);
+            if Now::kept(Path::new(power::STATE)).as_ref() != Some(&now) {
+                give(&now, &mut said)?;
+            }
+        }
+        changes.wait(None, None);
+    }
+}
+
+/// Waits until no other `tune apply` or `tune follow` sets the kernel's
+/// settings, and keeps others out until the answer is dropped. Each looks
+/// at what was chosen, and at the battery, once it is its turn, so the last
+/// leaves the settings right.
+fn one_at_a_time() -> Result<File, Fail> {
+    let open = || {
+        // The folder of what is in use, in the lock's own, is there from
+        // here on even if no profile can be given: sessiond(8) watches it.
+        if let Some(folder) = Path::new(power::STATE).parent() {
+            fs::create_dir_all(folder)?;
+        }
+        // Root's alone: whoever can open a file can hold its lock.
+        let file =
+            File::options().write(true).create(true).truncate(false).mode(0o600).open(LOCK)?;
+        file.lock()?;
+        Ok(file)
+    };
+    open().map_err(|err: std::io::Error| fail(format!("cannot lock {LOCK}: {err}")))
+}
+
+/// The lines the last `tune apply` or `tune follow` kept of what it could
+/// not do.
+fn problems_kept() -> BTreeSet<String> {
+    let kept = fs::read_to_string(PROBLEMS).unwrap_or_default();
+    kept.lines().map(str::to_string).collect()
+}
+
+/// Gives the kernel what `now` says, keeps that, and says in the log what it
+/// did and could not do, but for the lines in `said`, where it adds the
+/// others. Whether the profile has a fault of its own.
+fn give(now: &Now, said: &mut BTreeSet<String>) -> Result<bool, Fail> {
+    let profile = profile(&now.in_use)?;
+    let (changes, unknown) = plan(&held_settings()?, &profile, now.on_battery);
     let results: Vec<(Change, Taken)> = changes
         .into_iter()
         .map(|change| {
@@ -541,14 +795,18 @@ fn apply() -> Result<i32, Fail> {
             (change, taken)
         })
         .collect();
-    println!("{}", summary(&name, &results));
+    println!("{}", summary(&now.words(), &results));
     let (lines, faulty) = problems(&results, &unknown);
     for line in &lines {
-        eprintln!("{line}");
+        if said.insert(line.clone()) {
+            eprintln!("{line}");
+        }
     }
     keep_problems(&lines);
-    tell_virtual_machine(chosen);
-    Ok(i32::from(faulty))
+    if let Err(err) = now.keep(Path::new(power::STATE)) {
+        eprintln!("cannot keep what is in use in {}: {err}", power::STATE);
+    }
+    Ok(faulty)
 }
 
 /// Keeps `lines` for `tune set` to say, or removes what an earlier apply
@@ -616,6 +874,10 @@ description = "Most work done a second"
             setting("net.congestion", "cubic", "cubic"),
             setting("cpu.boost", "on", "on"),
             setting("cpu.speed", "chosen", "chosen"),
+            setting("nvme.idle_power", "performance", "performance"),
+            setting("pci.link_power", "firmware", "firmware"),
+            setting("sata.link_power", "performance", "performance"),
+            setting("usb.unused", "on", "on"),
         ]
     }
 
@@ -658,6 +920,15 @@ description = "Most work done a second"
     }
 
     #[test]
+    fn a_charge_is_a_percentage() {
+        assert_eq!(percent("20").ok(), Some(20));
+        assert_eq!(percent("0%").ok(), Some(0));
+        for wrong in ["", "%", "101", "-1", "low", "300"] {
+            assert!(percent(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
     fn a_profile_that_does_not_read_says_which() {
         let no_description = parse_profile("odd", "[settings]\n\"sched.slice_us\" = 1\n");
         assert!(no_description.unwrap_err().starts_with("odd: "));
@@ -669,10 +940,16 @@ description = "Most work done a second"
 
     #[test]
     fn the_choice_is_written_and_read_back() {
-        assert_eq!(parse_choice(&choice_text("vm-guest")), Ok("vm-guest".to_string()));
-        assert!(choice_text("low-latency").ends_with("profile = \"low-latency\"\n"));
-        assert!(parse_choice("profile = 3\n").is_err());
-        assert!(parse_choice("profile = \"a\"\nmore = 1\n").is_err());
+        let none = Chosen::default();
+        assert_eq!((none.name(), none.low()), ("balanced", 20));
+        assert_eq!(Chosen::parse(&none.text()), Ok(none));
+        let both = Chosen { profile: Some("vm-guest".into()), saver_below: Some(0) };
+        assert!(both.text().ends_with(".\nprofile = \"vm-guest\"\nsaver-below = 0\n"));
+        assert_eq!((both.name(), both.low()), ("vm-guest", 0));
+        assert_eq!(Chosen::parse(&both.text()), Ok(both));
+        assert!(Chosen::parse("profile = 3\n").is_err());
+        assert!(Chosen::parse("profile = \"a\"\nmore = 1\n").is_err());
+        assert!(Chosen::parse("saver-below = 101\n").unwrap_err().contains("over 100"));
     }
 
     #[test]
@@ -692,7 +969,7 @@ description = "Most work done a second"
 
     #[test]
     fn a_profile_sets_what_it_lists_and_nothing_else() {
-        let (changes, unknown) = plan(&kernel(), &throughput());
+        let (changes, unknown) = plan(&kernel(), &throughput(), false);
         let names: Vec<(&str, &str, &str)> =
             changes.iter().map(|c| (c.name.as_str(), c.from.as_str(), c.to.as_str())).collect();
         assert_eq!(
@@ -710,7 +987,7 @@ description = "Most work done a second"
     fn a_setting_at_its_value_is_not_set_again() {
         let mut now = kernel();
         now[1].value = "6000".into();
-        let (changes, _) = plan(&now, &throughput());
+        let (changes, _) = plan(&now, &throughput(), false);
         assert!(changes.iter().all(|c| c.name != "sched.slice_us"));
         assert_eq!(changes.len(), 2);
     }
@@ -727,7 +1004,7 @@ description = "Most work done a second"
             "description = \"x\"\n[settings]\n\"sched.slice_us\" = 1000\n",
         )
         .unwrap();
-        let (changes, _) = plan(&now, &low_latency);
+        let (changes, _) = plan(&now, &low_latency, false);
         let seen: Vec<(&str, &str)> =
             changes.iter().map(|c| (c.name.as_str(), c.to.as_str())).collect();
         assert_eq!(
@@ -740,11 +1017,66 @@ description = "Most work done a second"
         );
         // The default lists nothing: all go back.
         let balanced = parse_profile("balanced", "description = \"x\"\n").unwrap();
-        let (changes, _) = plan(&now, &balanced);
+        let (changes, _) = plan(&now, &balanced, false);
         let back: Vec<&str> = changes.iter().map(|c| c.to.as_str()).collect();
         assert_eq!(back, ["firmware", "3000", "128"]);
         // And with everything at its start, there is nothing to do.
-        assert_eq!(plan(&kernel(), &balanced), (Vec::new(), Vec::new()));
+        assert_eq!(plan(&kernel(), &balanced, false), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn the_settings_for_the_battery_take_the_place_of_the_others() {
+        let laptop = parse_profile(
+            "laptop",
+            "description = \"x\"\n[settings]\n# Turns.\n\"sched.slice_us\" = 1000\n# Fast.\n\
+             \"cpu.boost\" = \"on\"\n[on-battery]\n# Cool.\n\"cpu.boost\" = \"off\"\n",
+        )
+        .unwrap();
+        assert_eq!(laptop.on_battery[0].why, "Cool.");
+        assert_eq!(laptop.value_of("cpu.boost", false), Some("on"));
+        assert_eq!(laptop.value_of("cpu.boost", true), Some("off"));
+        assert_eq!(laptop.value_of("sched.slice_us", true), Some("1000"));
+        assert_eq!(laptop.sets(true).count(), 2);
+        // The charger is pulled, and plugged in again.
+        let mut now = kernel();
+        now[1].value = "1000".into();
+        let (changes, _) = plan(&now, &laptop, true);
+        assert_eq!(changes, [change("cpu.boost", "on", "off")]);
+        now[4].value = "off".into();
+        let (changes, _) = plan(&now, &laptop, false);
+        assert_eq!(changes, [change("cpu.boost", "off", "on")]);
+        assert_eq!(
+            description(&laptop),
+            [
+                "laptop: x",
+                "  cpu.boost       on    Fast.",
+                "  sched.slice_us  1000  Turns.",
+                "While the machine runs on its battery:",
+                "  cpu.boost       off   Cool.",
+                "Every other setting is at its start value.",
+            ]
+        );
+    }
+
+    #[test]
+    fn tune_says_what_the_battery_makes_of_the_profile() {
+        let line = |name: &str, on_battery, low| {
+            let now = Now {
+                chosen: name.into(),
+                in_use: if low { SAVER.into() } else { name.into() },
+                on_battery,
+                low,
+                saving: low,
+            };
+            on_battery_line(&shipped(name), &now, 15)
+        };
+        assert_eq!(line("balanced", false, false), None);
+        assert!(line("balanced", true, false).unwrap().contains("runs on its battery"));
+        assert_eq!(line("throughput", true, false), None);
+        assert_eq!(
+            line("throughput", true, true).unwrap(),
+            "In use: power-saver, as the battery is at 15% or less."
+        );
     }
 
     #[test]
@@ -754,7 +1086,7 @@ description = "Most work done a second"
             "description = \"x\"\n[settings]\n\"net.tcp_buffer_kib\" = 4096\n",
         )
         .unwrap();
-        let (changes, unknown) = plan(&kernel(), &odd);
+        let (changes, unknown) = plan(&kernel(), &odd, false);
         assert!(changes.is_empty());
         assert_eq!(unknown, ["net.tcp_buffer_kib"]);
     }
@@ -811,7 +1143,7 @@ description = "Most work done a second"
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .into();
         assert_eq!(
-            table(&throughput(), &values),
+            table(&throughput(), false, &values),
             [
                 "  cpu.energy_preference  firmware  (the profile asks for performance; not in effect)",
                 "* disk.read_ahead_kib    1024",
@@ -841,7 +1173,8 @@ description = "Most work done a second"
         assert_eq!(recommended(true, false).0, "vm-guest");
         // A virtual machine's battery is the host's business.
         assert_eq!(recommended(true, true).0, "vm-guest");
-        assert_eq!(recommended(false, true).0, "power-saver");
+        assert_eq!(recommended(false, true).0, "balanced");
+        assert!(recommended(false, true).1.contains("battery"));
         assert_eq!(recommended(false, false).0, "balanced");
     }
 
@@ -854,10 +1187,11 @@ description = "Most work done a second"
     }
 
     /// The profiles Dukovo ships, as tune(8) finds them.
-    const SHIPPED: [(&str, &str); 7] = [
+    const SHIPPED: [(&str, &str); 8] = [
         ("balanced", include_str!("../../../tune/balanced.toml")),
         ("benchmark", include_str!("../../../tune/benchmark.toml")),
         ("low-latency", include_str!("../../../tune/low-latency.toml")),
+        ("performance", include_str!("../../../tune/performance.toml")),
         ("power-saver", include_str!("../../../tune/power-saver.toml")),
         ("throughput", include_str!("../../../tune/throughput.toml")),
         ("vm-guest", include_str!("../../../tune/vm-guest.toml")),
@@ -873,6 +1207,10 @@ description = "Most work done a second"
         shipped(name).settings.into_iter().map(|c| (c.name, c.value)).collect()
     }
 
+    fn sets_on_battery(name: &str) -> Vec<(String, String)> {
+        shipped(name).on_battery.into_iter().map(|c| (c.name, c.value)).collect()
+    }
+
     #[test]
     fn every_shipped_profile_reads_with_a_reason_for_each_setting() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tune");
@@ -881,7 +1219,7 @@ description = "Most work done a second"
             let profile = parse_profile(name, text).unwrap_or_else(|why| panic!("{why}"));
             // `tune list` writes it after the name, on a line of 80.
             assert!(!profile.description.is_empty() && profile.description.len() <= 54, "{name}");
-            for choice in &profile.settings {
+            for choice in profile.settings.iter().chain(&profile.on_battery) {
                 assert!(!choice.why.is_empty(), "{name}: {} has no reason", choice.name);
                 assert!(choice.why.len() <= 76, "{name}: {}'s reason is one line", choice.name);
             }
@@ -893,12 +1231,16 @@ description = "Most work done a second"
         let words = ["firmware", "performance", "balance_performance", "balance_power", "power"];
         let speeds = ["chosen", "highest"];
         for (name, _) in SHIPPED {
-            for (setting, value) in sets(name) {
+            for (setting, value) in sets(name).into_iter().chain(sets_on_battery(name)) {
                 let number: u64 = value.parse().unwrap_or(0);
                 let takes = match setting.as_str() {
                     "cpu.energy_preference" => words.contains(&value.as_str()),
                     "cpu.boost" => ["on", "off"].contains(&value.as_str()),
                     "cpu.speed" => speeds.contains(&value.as_str()),
+                    "pci.link_power" | "sata.link_power" | "nvme.idle_power" => {
+                        ["performance", "save"].contains(&value.as_str())
+                    }
+                    "usb.unused" => ["on", "suspended"].contains(&value.as_str()),
                     "sched.slice_us" => (500..=20_000).contains(&number),
                     "disk.read_ahead_kib" => number <= 1024 && number.is_multiple_of(4),
                     _ => false,
@@ -932,12 +1274,42 @@ description = "Most work done a second"
         );
         assert_eq!(
             sets("low-latency"),
-            pairs(&[("cpu.energy_preference", "performance"), ("sched.slice_us", "1000")])
+            pairs(&[
+                ("cpu.energy_preference", "performance"),
+                ("pci.link_power", "performance"),
+                ("sched.slice_us", "1000")
+            ])
+        );
+        assert_eq!(
+            sets("performance"),
+            pairs(&[("cpu.energy_preference", "performance"), ("pci.link_power", "performance")])
         );
         assert_eq!(
             sets("power-saver"),
-            pairs(&[("cpu.energy_preference", "power"), ("sched.slice_us", "4000")])
+            pairs(&[
+                ("cpu.energy_preference", "power"),
+                ("nvme.idle_power", "save"),
+                ("pci.link_power", "save"),
+                ("sata.link_power", "save"),
+                ("sched.slice_us", "4000"),
+                ("usb.unused", "suspended")
+            ])
         );
+        assert_eq!(sets_on_battery("power-saver"), pairs(&[("cpu.boost", "off")]));
+        assert_eq!(
+            sets_on_battery("balanced"),
+            pairs(&[
+                ("cpu.energy_preference", "balance_power"),
+                ("nvme.idle_power", "save"),
+                ("pci.link_power", "save"),
+                ("sata.link_power", "save"),
+                ("usb.unused", "suspended")
+            ])
+        );
+        for (name, _) in SHIPPED {
+            let follows = !shipped(name).on_battery.is_empty();
+            assert_eq!(follows, ["balanced", "power-saver"].contains(&name), "{name}");
+        }
         assert_eq!(
             sets("vm-host"),
             pairs(&[
@@ -957,8 +1329,9 @@ description = "Most work done a second"
         let start = kernel();
         for (name, _) in SHIPPED {
             let mut now = start.clone();
-            for profile in [shipped(name), shipped("balanced")] {
-                let (changes, unknown) = plan(&now, &profile);
+            // Chosen on the battery, then plugged in, then the default.
+            for (name, on_battery) in [(name, true), (name, false), ("balanced", false)] {
+                let (changes, unknown) = plan(&now, &shipped(name), on_battery);
                 assert!(unknown.is_empty(), "{name}");
                 for change in changes {
                     now.iter_mut().find(|s| s.name == change.name).unwrap().value = change.to;

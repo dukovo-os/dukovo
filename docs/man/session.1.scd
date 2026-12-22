@@ -31,7 +31,7 @@ session - the graphical session: show its state, lock it, switch people, sign ou
 
 *session settings* [*--json*]
 
-*session settings* [*--show-people* *on*|*off*] [*--power-at-sign-in* *anyone*|*administrators*] [*--auto-sign-in* *off*|_NAME_] [*--lock-after-most* *off*|_SECONDS_]
+*session settings* [*--show-people* *on*|*off*] [*--power-at-sign-in* *anyone*|*administrators*] [*--auto-sign-in* *off*|_NAME_] [*--lock-after-most* *off*|_SECONDS_] [*--sleep* *off*|_SECONDS_] [*--sleep-on-battery* *off*|_SECONDS_] [*--lid-close* *sleep*|*lock*|*nothing*] [*--lid-close-on-battery* *sleep*|*lock*|*nothing*] [*--power-button* *shut-down*|*sleep*|*nothing*] [*--battery-critical* *off*|_PERCENT_] [*--battery-critical-does* *shut-down*|*sleep*]
 
 # DESCRIPTION
 
@@ -115,17 +115,24 @@ _/system/live/authd/socket_, which keeps the guest's account.
 
 *session settings* [*--json*]
 	Says what _/system/settings/session.toml_ gives for *show-people*,
-	*power-at-sign-in*, *auto-sign-in* and *lock-after-most*
-	(*session.toml*(5)); with *--json*, as one JSON object.
+	*power-at-sign-in*, *auto-sign-in* and *lock-after-most*, and for
+	what the machine does with its power: *sleep*, *sleep-on-battery*,
+	*lid-close*, *lid-close-on-battery*, *power-button*,
+	*battery-critical* and *battery-critical-does* (*session.toml*(5));
+	with *--json*, as one JSON object, whose names have a *\_* for each
+	*-* and whose _graphical_sign_in_ says whether the graphical sign-in,
+	which alone heeds them, is turned on.
 
 *session settings* _options_
 	Root only. Sets the keys given and writes nothing else: the file's
 	other keys and its comments stay. *--auto-sign-in* is refused for an
 	administrator's account (SES-104). *--auto-sign-in off* and
 	*--lock-after-most off* take the key away. A time is 1 to 86400
-	seconds. The change takes effect when *sessiond* starts again,
-	which locks every session, and the command does not restart it.
-	The web console's Accounts page does the same.
+	seconds, and a percent 1 to 20. *sessiond* is told, and the change
+	counts at once, but for *--show-people*, which waits for the next
+	start of *sessiond*, and *--auto-sign-in*, which waits for the next
+	restart of the machine. The command restarts neither. The web
+	console's Accounts and Hardware pages do the same.
 
 # EXIT STATUS
 

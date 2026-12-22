@@ -3167,6 +3167,90 @@ compares = true
 tests = { checks = "admind::actions::power::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
 
 [[action]]
+id = "power.sleep-status"
+title = "Show what keeps this machine awake, and its last sleep"
+area = "power"
+changes = false
+method = "GET"
+path = "/api/1/power/sleep"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::sleep::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "power.sleep"
+title = "Put this machine to sleep"
+area = "power"
+changes = true
+method = "POST"
+path = "/api/1/power/sleep/now"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::sleep::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "power.sleep-settings"
+title = "Show when this machine sleeps"
+area = "power"
+changes = false
+method = "GET"
+path = "/api/1/power/sleep/settings"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::sleep::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "power.sleep-settings-set"
+title = "Change when this machine sleeps"
+area = "power"
+changes = true
+method = "POST"
+path = "/api/1/power/sleep/settings/set"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::sleep::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "power.usage"
+title = "Show what uses this machine's power"
+area = "power"
+changes = false
+method = "GET"
+path = "/api/1/power/usage"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::power_use::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "power.profile"
+title = "Show the performance profile"
+area = "power"
+changes = false
+method = "GET"
+path = "/api/1/power/profile"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::power_use::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
+id = "power.profile-set"
+title = "Change the performance profile"
+area = "power"
+changes = true
+method = "POST"
+path = "/api/1/power/profile/set"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::power_use::tests", route = "admin-hardware", same_as_command = "admin-hardware", browser = "web-console/hardware", ansible = "web-console/ansible" }
+
+[[action]]
 id = "updates.bisect-status"
 title = "Show the search for a bad change"
 area = "updates"

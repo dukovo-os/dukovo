@@ -14,5 +14,7 @@ description = "Quick answers: short slices, CPUs at speed"
 [settings]
 # The CPUs are at speed when work arrives, so nothing waits for them.
 "cpu.energy_preference" = "performance"
+# No PCI Express link rests, so nothing waits for one to wake.
+"pci.link_power" = "performance"
 # Each waiting thread gets its turn sooner, at the cost of more switches.
 "sched.slice_us" = 1000

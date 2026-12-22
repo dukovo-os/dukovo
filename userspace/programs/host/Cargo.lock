@@ -6284,6 +6284,7 @@ dependencies = [
  "screen-loan",
  "serde_json",
  "session-screens",
+ "spark-api",
  "supplies",
  "sysapi",
  "toml 0.9.12+spec-1.1.0",

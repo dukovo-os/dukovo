@@ -45,7 +45,7 @@ use radix_sync::{Mutex, Once, SpinLock};
 use super::bay::{BayLight, light_of};
 use super::port::{self, POLL_NS, Port, READY_NS, wait};
 use super::recover::{ANSWER_NS, revive};
-use super::{Entry, aer, config_address, osc};
+use super::{Entry, aer, config_address, link, osc};
 use crate::Arch;
 use crate::fs::disk::{self, Kept};
 use crate::sched::{self, Options, ThreadRef};
@@ -520,6 +520,7 @@ impl Slot {
             );
             return false;
         }
+        link::start_anew(&port.entry);
         socket.switch_on(&port.entry.function);
         match self.set_up() {
             Ok(count) => {
@@ -601,6 +602,7 @@ impl Slot {
                 super::add(entry);
             }
         });
+        link::settle(&port.entry);
         for function in &functions {
             if !disk::bind_added(function) {
                 info!(

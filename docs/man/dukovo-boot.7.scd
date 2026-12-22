@@ -900,6 +900,11 @@ them to *init*, and the kernel does not read them.
 	machine cannot serve gives no backlight. The log's *Backlight:* line
 	says what was chosen and why (*radix-sysfs*(5), ADR 1135).
 
+*sleep.firmware*=*off*
+	Do not tell the firmware's power engine (_PNP0D80_) that the machine
+	sleeps (see *SLEEP*). For a machine that does not wake, or wakes at
+	once, by its firmware's fault; it uses more power asleep.
+
 *idle*=_mode_
 	How idle CPUs wait (see *IDLE STATES*). *halt* keeps them in C1,
 	with HLT, and uses no deeper state, as Linux's *idle=halt* does;
@@ -1655,8 +1660,9 @@ a notify reads it again and reports only a change (ADR 1134). The
 kernel counts the changes of the adapters and batteries in
 _/kernel/supply_changes_, reads a battery again when the firmware
 notifies it or an adapter, and every 60 seconds (every 20 under 10
-percent) while a battery charges or discharges (ADR 1136). Nothing yet
-acts on a closed lid.
+percent) while a battery charges or discharges (ADR 1136). What a closed
+lid does is *sessiond*(8)'s to say, and one that opens wakes a machine
+that sleeps (see *SLEEP*).
 
 It then finds the thermal zones (ADR 0203), up to eight, and says what
 each is: its temperature, its trip points, and how often it is looked at
@@ -1699,6 +1705,35 @@ With *aml=off*, or if uACPI cannot start, which the kernel logs, no AML
 runs; the kernel hears a fixed power button by itself and powers off
 with the sleep types of the DSDT's _\_S5_ (ADR 0142), and no battery,
 adapter, lid, thermal zone or USB-C port is found.
+
+# SLEEP
+
+The machine sleeps with its power on and nothing running (ADR 1180), as
+Linux does with *s2idle*. The kernel writes the filesystems back, stops
+every program where it is, and has the devices rest: the backlight goes
+off, the sound outputs and the network cards' receive side stop, disks
+write back their caches and stop turning, and touchpads sleep. Every CPU
+then waits in its deepest idle state, and the kernel's clock stands
+still (ADR 1181), so that no timer wakes it. The machine needs no
+support of the firmware's for this. S3, in which the firmware turns off
+all but the memory, is not used: it needs a graphics driver to light the
+screen again.
+
+At the first sleep the kernel says whether the firmware has a power engine,
+which it tells of each sleep so that the whole chipset can rest, and at
+each sleep it says when it began and what ended it:
+
+	Sleep: \_SB_.PEPD is told, which has the functions 0x79
+	Power: going to sleep
+	Power: woken by the lid after 25933.1 s of sleep; the clock stood for 25901.8 s of it
+
+The two times are close on a machine that sleeps well. If the clock stood
+for much less, something kept interrupting the machine:
+_/kernel/interrupts_ counts every device's interrupts, and what grew the
+most is the one. *sleep.firmware=off* leaves the power engine alone.
+
+*power*(8) puts the machine to sleep, through *spark*(8), and
+*sessiond*(8) does when the lid closes.
 
 # IDLE STATES
 

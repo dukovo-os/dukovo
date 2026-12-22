@@ -334,6 +334,21 @@ impl Banners {
         went
     }
 
+    /// Takes away the notification `notice` at `now_ns`, whether it shows
+    /// or waits: what it says is no longer so. Returns whether what shows
+    /// changed.
+    pub fn take_back(&mut self, dress: &Dress, notice: &Notice, now_ns: u64) -> bool {
+        self.waiting.retain(|waiting| waiting != notice);
+        let before = self.shown.len();
+        self.shown.retain(|shown| shown.notice.as_ref() != Some(notice));
+        let went = self.shown.len() != before;
+        if went {
+            self.stack(&dress.theme);
+            self.fill(dress, now_ns);
+        }
+        went
+    }
+
     /// Has the banners be as `set`, the person's settings, say, from
     /// `now_ns` on. Returns whether what shows changed.
     pub fn set(&mut self, dress: &Dress, set: Notifications, now_ns: u64) -> bool {
