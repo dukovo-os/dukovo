@@ -258,8 +258,7 @@ fn choices_impl(
     messages: &[(String, String)],
 ) -> TokenStream {
     let variants: Vec<_> = data.variants.iter().map(|variant| &variant.ident).collect();
-    let (ids, sources): (Vec<_>, Vec<_>) =
-        messages.iter().map(|(id, source)| (id, source)).unzip();
+    let (ids, sources): (Vec<_>, Vec<_>) = messages.iter().map(|(id, source)| (id, source)).unzip();
     quote! {
         impl ::dukui::Choices for #name {
             fn all() -> &'static [#name] {
