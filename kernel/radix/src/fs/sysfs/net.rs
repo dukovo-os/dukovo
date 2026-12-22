@@ -66,7 +66,7 @@
 //! only `driver program` or `driver radix-usb`; for the others, nothing.
 //! `features` says who makes the checksums of what it sends
 //! (`checksum-send card`, or `kernel`) and cuts large packets into frames
-//! (`cut card`; ADR 0674); and `queues`, for a card with several receive
+//! (`cut card`; ADR 0674), and `blink card` if its lights can (ADR 0678); and `queues`, for a card with several receive
 //! queues, how many frames each took and dropped (`rx0 frames 1200 dropped
 //! 0`; ADR 0675).
 //!
@@ -447,7 +447,9 @@ fn write_features(interface: &'static Interface, text: &mut Text) -> fmt::Result
     let does = interface.stack.lock().link().offloads();
     let who = |is_card| if is_card { "card" } else { "kernel" };
     writeln!(text, "checksum-send {}", who(does.checksums))?;
-    writeln!(text, "cut {}", who(does.cut > 0))
+    writeln!(text, "cut {}", who(does.cut > 0))?;
+    let blinks = interface.jack.get().is_some_and(net::jack::Jack::has_lights);
+    if blinks { writeln!(text, "blink card") } else { Ok(()) }
 }
 
 /// `queues`: a line for each of the card's receive queues.

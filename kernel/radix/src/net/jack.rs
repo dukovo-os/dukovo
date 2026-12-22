@@ -28,6 +28,8 @@ pub struct Jack {
     driver: Mutex<Box<dyn radix_nic::Jack, Kmalloc>>,
     /// Whether modules go in it.
     is_cage: bool,
+    /// Whether its lights can be told what to show.
+    has_lights: bool,
     /// Until when its lights blink: 0 if they do not.
     until: AtomicU64,
     /// When they change next.
@@ -37,16 +39,22 @@ pub struct Jack {
 impl Jack {
     /// The jack of a card, by its driver's `jack`: `None` without the memory
     /// for it.
-    pub fn new(jack: impl radix_nic::Jack + 'static) -> Option<Jack> {
+    pub fn new(mut jack: impl radix_nic::Jack + 'static) -> Option<Jack> {
         let is_cage = jack.is_cage();
+        let has_lights = jack.light(Light::Usual).is_ok();
         let driver: Box<dyn radix_nic::Jack, Kmalloc> = Box::try_new_in(jack, kmalloc()).ok()?;
         let (until, next) = (AtomicU64::new(0), AtomicU64::new(0));
-        Some(Jack { driver: Mutex::new(driver), is_cage, until, next })
+        Some(Jack { driver: Mutex::new(driver), is_cage, has_lights, until, next })
     }
 
     /// Whether modules go in it, which [`Jack::module`] reads.
     pub fn is_cage(&self) -> bool {
         self.is_cage
+    }
+
+    /// Whether its lights blink when told ([`Interface::blink`]).
+    pub fn has_lights(&self) -> bool {
+        self.has_lights
     }
 
     /// What the module in it says of itself, as [`read_module`] has it:
