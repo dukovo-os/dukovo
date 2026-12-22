@@ -15,10 +15,11 @@
 //! read from its `/processes/N/status`, which a child of a sign-in's
 //! shell shows as its parent's.
 //!
-//! `new-login` asks for a login session for this very process, as only
-//! authd may, and says `new_login: refused` with the status if the
-//! kernel refused it, as it must: the program holds its person's
-//! domain, not the domain `people`. `signal-login` asks the same way to
+//! `new-login` asks for a login session for this very process, and to
+//! start it beside its parent as a job of the parent's, as only authd may,
+//! and says `new_login: refused` and `start_beside: refused` with the
+//! status if the kernel refused both, as it must: the program holds its
+//! person's domain, not the domain `people`. `signal-login` asks the same way to
 //! hang up a login session numbered as none is, and says
 //! `signal_login: refused` with the status.
 
@@ -75,15 +76,27 @@ pub fn own_login() -> Outcome {
     Ok(())
 }
 
-/// Asks for a login session for this process, which must be refused.
+/// Asks for a login session for this process, and to start it beside its
+/// parent, which must both be refused.
 pub fn new_login() -> Outcome {
     let (own, logins) = (startup::SLOT_PROCESS, startup::SLOT_DOMAIN);
     match process::new_login(&SYS, own, logins, own, LoginKind::Console) {
         Err(status) if Kernel::from_status(status) == Some(Kernel::NotPermitted) => {
             println!("new_login: refused: not_permitted");
+        }
+        other => {
+            return Err(format!("new_login by a program that is not authd gave {other:?}"));
+        }
+    }
+    // The kernel looks at the domain before the process: one that runs,
+    // as this one does, is refused with busy to whoever holds the domain.
+    let parent = u64::from(std::os::unix::process::parent_id());
+    match process::start_beside(&SYS, own, logins, own, parent) {
+        Err(status) if Kernel::from_status(status) == Some(Kernel::NotPermitted) => {
+            println!("start_beside: refused: not_permitted");
             Ok(())
         }
-        other => Err(format!("new_login by a program that is not authd gave {other:?}")),
+        other => Err(format!("start_beside by a program that is not authd gave {other:?}")),
     }
 }
 

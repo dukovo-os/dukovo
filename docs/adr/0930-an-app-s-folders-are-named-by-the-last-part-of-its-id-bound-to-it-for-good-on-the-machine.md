@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0930. An app's folders are named by the last part of its ID, bound to it for good on the machine
 
-- Status: Accepted
+- Status: Accepted; `/tmp/.app-NAME`
+  is `/system/live/bundled/tmp/NUMBER/NAME` since [1098](1098-authd-starts-every-app-and-every-terminal-of-a-session.md)
 - Date: 2026-12-11
 
 ## Context

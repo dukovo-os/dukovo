@@ -253,7 +253,21 @@ const BUNDLE: &str = "/users/alice/applications/org.example.notes";
 
 /// Her home, as on a machine from before names (ADR 0930): each app's
 /// folders by its full ID.
-const ALICE: Home<'static> = Home { path: "/users/alice", names: &[] };
+/// A file in her app's own `/tmp`, whose folder's name is `name`.
+fn app_tmp(name: &str) -> Way {
+    let folder = |owner: u32, mode: u32| node(owner, owner, mode, true);
+    let above = [
+        folder(0, 0o755),
+        folder(0, 0o755),
+        folder(0, 0o700),
+        folder(1000, 0o700),
+        folder(1000, 0o700),
+    ];
+    let file = node(1000, 1000, 0o600, false);
+    way(&format!("/system/live/bundled/tmp/1000/{name}/x"), &above, file)
+}
+
+const ALICE: Home<'static> = Home { uid: 1000, path: "/users/alice", names: &[] };
 
 #[test]
 fn an_app_reaches_the_folders_she_allowed() {
@@ -291,11 +305,9 @@ fn an_app_reaches_its_own_and_no_more_than_she_does() {
     assert_eq!((can, why.as_str()), (Can { read: true, write: true }, "its own data"));
     let other = hers("/users/alice/app-data/org.example.mail/inbox");
     assert_eq!(app_reach(&other, &m, BUNDLE, &[], &ALICE, &alice), None);
-    let tmp = way(
-        "/tmp/.app-org.example.notes/x",
-        &[node(1000, 1000, 0o700, true)],
-        node(1000, 1000, 0o600, false),
-    );
+    // Which her other programs do not reach, as root's folder holds it.
+    let tmp = app_tmp("org.example.notes");
+    assert_eq!(tmp.can(&alice, 0), Can::NOTHING);
     assert_eq!(app_reach(&tmp, &m, BUNDLE, &[], &ALICE, &alice).unwrap().1, "its /tmp");
     // Her file it may change, which she may only read: read.
     let read_only = way(
@@ -316,14 +328,13 @@ fn an_apps_own_folders_are_found_by_their_names() {
     let alice = who(1000, 1000, &[]);
     let m = manifest("{}", "");
     let named = [("org.example.notes".to_string(), "notes".to_string())];
-    let home = Home { path: "/users/alice", names: &named };
+    let home = Home { uid: 1000, path: "/users/alice", names: &named };
     let data = hers("/users/alice/app-data/notes/notes.db");
     let (can, why, _) = app_reach(&data, &m, BUNDLE, &[], &home, &alice).unwrap();
     assert_eq!((can, why.as_str()), (Can { read: true, write: true }, "its own data"));
     let by_id = hers("/users/alice/app-data/org.example.notes/notes.db");
     assert_eq!(app_reach(&by_id, &m, BUNDLE, &[], &home, &alice), None);
-    let tmp =
-        way("/tmp/.app-notes/x", &[node(1000, 1000, 0o700, true)], node(1000, 1000, 0o600, false));
+    let tmp = app_tmp("notes");
     assert_eq!(app_reach(&tmp, &m, BUNDLE, &[], &home, &alice).unwrap().1, "its /tmp");
 }
 

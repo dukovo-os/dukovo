@@ -262,11 +262,27 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
     /// session, and in its number space until [`Tree::set_space`] says
     /// otherwise: a forked process, or one that `exec` started for it.
     pub fn insert_child(&mut self, pid: u64, parent: u64, handle: T) -> Result<(), TreeError> {
-        let above = self.get(parent).ok_or(TreeError::NoSuchProcess)?;
-        if above.life != Life::Alive && above.life != Life::Stopped {
-            return Err(TreeError::NoSuchProcess);
-        }
-        let (group, session, space_first) = (above.group, above.session, above.space_first);
+        self.insert_child_beside(pid, parent, parent, handle)
+    }
+
+    /// Adds `pid` as a child of `parent`, as [`Tree::insert_child`] does,
+    /// but in the process group and session of `beside`: one started for
+    /// that process by another.
+    pub fn insert_child_beside(
+        &mut self,
+        pid: u64,
+        parent: u64,
+        beside: u64,
+        handle: T,
+    ) -> Result<(), TreeError> {
+        let lives = |pid: u64| {
+            self.get(pid)
+                .filter(|m| matches!(m.life, Life::Alive | Life::Stopped))
+                .ok_or(TreeError::NoSuchProcess)
+        };
+        let space_first = lives(parent)?.space_first;
+        let beside = lives(beside)?;
+        let (group, session) = (beside.group, beside.session);
         self.insert(Member {
             pid,
             parent,

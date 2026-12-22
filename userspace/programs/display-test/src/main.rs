@@ -30,9 +30,9 @@
 //!   given, as `display-test input /devices/ttyS1`.
 //!
 //! The words of the second line are for the boot test `login-sessions`:
-//! a process's own login session, the refusal of `new_login` and
-//! `signal_login` to a program that is not authd, and a socket's peer's
-//! login session ([`peer`]).
+//! a process's own login session, the refusal of `new_login`,
+//! `start_beside` and `signal_login` to a program that is not authd, and a
+//! socket's peer's login session ([`peer`]).
 //!
 //! `backlight NAME LEVEL` sets a backlight with BACKLIGHT_SET, and
 //! `video-keys SECONDS` says the brightness keys of the firmware's video

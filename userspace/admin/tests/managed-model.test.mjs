@@ -137,6 +137,7 @@ test('the asks that wait come first, the oldest first, then the answered ones, t
 test('an ask says what it is for and how it stands', () => {
   assert.deepEqual(askWords(waiting(1, 0)), { title: '30 more minutes', detail: '' });
   assert.equal(askWords(waiting(1, 0, { minutes: 1 })).title, '1 more minute');
+  assert.deepEqual(askWords(waiting(1, 0, { kind: 'ai-actions', client: 'claw' })), { title: 'Actions by claw', detail: 'an AI client' });
   const install = (more) => waiting(2, 0, {
     kind: 'install', minutes: null, install: {
       id: 'org.example.paint', name: 'Paint', version: '2.1', publisher: 'Example', asks_for: [], update: false, ...more,

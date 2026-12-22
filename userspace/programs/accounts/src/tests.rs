@@ -3,7 +3,7 @@
 
 use super::group::Members;
 use super::lifecycle::{Day, Expiry, LifecycleChange};
-use super::managed::{Installs, Places, RulesChange, Window};
+use super::managed::{AiActions, Installs, Places, RulesChange, Window};
 use super::request::{
     Answer, BlockedEntry, CONTINUE, Choice, HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted,
     INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Mode, PROMPT_SHOWN_MAX,
@@ -1510,6 +1510,7 @@ fn managed_requests() -> Vec<Request> {
     let change = RulesChange {
         installs: Some(Installs::Never),
         places: Some(Places::parse("screen ssh").unwrap()),
+        ai_actions: Some(AiActions::Ask),
         hours: Some(vec![
             Window::parse("mon-fri 07:00-20:00").unwrap(),
             Window::parse("sat,sun 08:00-21:30").unwrap(),
@@ -1563,7 +1564,27 @@ fn managed_requests() -> Vec<Request> {
             asks_for: Vec::new(),
             ..install_check()
         }),
-        Request::Asks,
+        Request::Asks { password: None, ask: false },
+        Request::Asks { password: None, ask: true },
+        Request::Asks { password: Some(b"s3cret".to_vec()), ask: false },
+        Request::Rules { name: "dana".into(), change: None, password: None, ask: true },
+        Request::Rules {
+            name: "dana".into(),
+            change: None,
+            password: Some(b"s3cret".to_vec()),
+            ask: false,
+        },
+        Request::Rules {
+            name: "dana".into(),
+            change: Some(RulesChange {
+                ai_actions: Some(AiActions::Never),
+                ..RulesChange::default()
+            }),
+            password: None,
+            ask: false,
+        },
+        Request::AiActions { number: 1002 },
+        Request::AskAiActions { number: 1002, client: "python3 export.py".into() },
         Request::AnswerAsk { id: 7, yes: true, password: None, ask: true },
         Request::AnswerAsk { id: 8, yes: false, password: Some(b"s3cret".to_vec()), ask: false },
     ]
@@ -1596,6 +1617,8 @@ fn managed_requests_are_written_as_their_man_page_shows() {
         Request::AnswerAsk { id: 7, yes: true, password: None, ask: false }.encode(),
         b"answer\x007\0yes\0none\0\0"
     );
+    assert_eq!(Request::Asks { password: None, ask: false }.encode(), b"asks\0");
+    assert_eq!(Request::AiActions { number: 1002 }.encode(), b"ai-actions\x001002\0");
 }
 
 #[test]
@@ -1606,6 +1629,11 @@ fn malformed_managed_requests_are_refused() {
         b"rules\0dana\0none\0\0installs\0ask\0installs\0never\0",
         // A rule that is no rule, a window across midnight, too many minutes.
         b"rules\0dana\0none\0\0installs\0sometimes\0",
+        b"rules\0dana\0none\0\0ai-actions\0sometimes\0",
+        b"asks\0none\0\0",
+        b"ai-actions\0dana\0",
+        b"ask-ai-actions\x001002\0\0",
+        b"ask-ai-actions\x001002\0cl\x1baw\0",
         b"rules\0dana\0none\0\0hours\0mon 20:00-07:00\0",
         b"rules\0dana\0none\0\0more\x00241\0",
         b"ask-time\x000\0",
@@ -1733,8 +1761,30 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             Request::ScreenNewPassword { ticket: vec![0x9f, 0x86], new: b"new pw".to_vec() },
             b"screen-new-password\x009f86\0new pw\0".to_vec(),
         ),
-        (Request::ScreenReady { number: 412 }, b"screen-ready\x00412\0".to_vec()),
+        (Request::ScreenReady { number: 412, terminal: false }, b"screen-ready\x00412\0".to_vec()),
+        (
+            Request::ScreenReady { number: 412, terminal: true },
+            b"screen-ready\x00412\0terminal\0".to_vec(),
+        ),
         (Request::ScreenTerminal { number: 412 }, b"screen-terminal\x00412\0".to_vec()),
+        (Request::ScreenAiService { number: 412 }, b"screen-ai-service\x00412\0".to_vec()),
+        (
+            Request::ScreenApp { number: 412, id: "org.example.notes".into(), quiet: true },
+            b"screen-app\x00412\0org.example.notes\0quiet\0".to_vec(),
+        ),
+        (
+            Request::ScreenApp { number: 412, id: "org.nodejs.node@24".into(), quiet: false },
+            b"screen-app\x00412\0org.nodejs.node@24\0shown\0".to_vec(),
+        ),
+        (
+            Request::RunApp {
+                id: "org.example.notes".into(),
+                display: b"/system/live/authd/screens/412/wayland-0".to_vec(),
+            },
+            b"run-app\0org.example.notes\0/system/live/authd/screens/412/wayland-0\0".to_vec(),
+        ),
+        (Request::AppDesktop, b"app-desktop\0".to_vec()),
+        (Request::AppAgain, b"app-again\0".to_vec()),
         (
             Request::ScreenUnlock { number: 412, password: b"pw".to_vec() },
             b"screen-unlock\x00412\0pw\0".to_vec(),
@@ -1769,6 +1819,24 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
     ] {
         assert!(Request::decode(malformed).is_err(), "{malformed:?}");
     }
+}
+
+#[test]
+fn the_sessions_authd_keeps_come_with_their_terminals() {
+    use super::screens::KeptScreen;
+    let kept = [
+        KeptScreen { number: 412, terminals: vec![640, 702] },
+        KeptScreen { number: 530, terminals: Vec::new() },
+    ];
+    let words = KeptScreen::encode_all(&kept);
+    assert_eq!(words, "412=640,702 530");
+    assert_eq!(KeptScreen::decode_all(&words), kept);
+    assert_eq!(KeptScreen::decode_all(""), []);
+    // A word that names no session, or no process, is passed over.
+    assert_eq!(
+        KeptScreen::decode_all("x 412=640,x 412= 530"),
+        [KeptScreen { number: 412, terminals: Vec::new() }, kept[1].clone(),]
+    );
 }
 
 #[test]

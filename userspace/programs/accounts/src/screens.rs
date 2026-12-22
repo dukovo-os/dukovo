@@ -196,6 +196,44 @@ impl Ended {
     }
 }
 
+/// A screen session authd keeps, in its answer to `screen-sessions`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptScreen {
+    /// The session.
+    pub number: u64,
+    /// The processes of the terminals authd started in it that still run,
+    /// the oldest first: sessiond, which tells each window server of them,
+    /// has them from here once it started again.
+    pub terminals: Vec<u64>,
+}
+
+impl KeptScreen {
+    /// The answer's words, one for each of `kept`: `412=640,702`, or `412`
+    /// for a session with no terminal.
+    pub fn encode_all(kept: &[KeptScreen]) -> String {
+        let word = |kept: &KeptScreen| {
+            let terminals: Vec<String> = kept.terminals.iter().map(u64::to_string).collect();
+            let mark = if terminals.is_empty() { "" } else { "=" };
+            format!("{}{mark}{}", kept.number, terminals.join(","))
+        };
+        kept.iter().map(word).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The sessions the answer `text` names. A word of another form is
+    /// passed over.
+    pub fn decode_all(text: &str) -> Vec<KeptScreen> {
+        let read = |word: &str| {
+            let (number, terminals) = word.split_once('=').unwrap_or((word, ""));
+            let terminals = terminals.split(',').filter(|_| !terminals.is_empty());
+            Some(KeptScreen {
+                number: number.parse().ok()?,
+                terminals: terminals.map(str::parse).collect::<Result<_, _>>().ok()?,
+            })
+        };
+        text.split_whitespace().filter_map(read).collect()
+    }
+}
+
 /// A line authd writes on a `screen-events` connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScreenEvent {

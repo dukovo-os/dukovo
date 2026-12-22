@@ -1044,7 +1044,8 @@ fn an_app_with_no_window_left_that_says_done_lets_the_sign_out_go_on() {
 #[test]
 fn an_app_is_told_of_a_newer_version_of_itself() {
     let mut world = World::one_screen();
-    let kind = Kind::App(Arc::new(Bundle { id: APP_ID.to_owned(), reads_clipboard: false }));
+    let kind =
+        Kind::App(Arc::new(Bundle { id: APP_ID.to_owned(), reads_clipboard: false, quiet: false }));
     let app = start_as(&mut world, kind);
     ask(&mut world, &app, |pump| {
         pump.open("Notes");

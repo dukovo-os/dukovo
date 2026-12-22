@@ -35,7 +35,9 @@ user - make, list, disable, remove, rename and change accounts
 
 *user rules* [*--json*] [_name_]
 
-*user rules* [*--preset* _preset_] [*--installs* *allowed* | *ask* | *never*] [*--places* _places_] [*--hours* _window_]... [*--no-hours*] [*--more* _minutes_] _name_
+*user rules* [*--preset* _preset_] [*--installs* *allowed* | *ask* | *never*] [*--ai-actions* *allowed* | *ask* | *never*] [*--places* _places_] [*--hours* _window_]... [*--no-hours*] [*--more* _minutes_] _name_
+
+*user rules* _name_ *ai-actions* *allowed* | *ask* | *never*
 
 *user picture* _name_ _file_
 
@@ -104,6 +106,9 @@ group it is in, its own too), and *disabled* (true or false) and
 (the names of its managers, empty when it is not managed). *disabled*,
 *password*, *managed* and *managers* are root's to read, as above, and
 null to anyone else, so that the list is the same for every person.
+*user show* gives *managed* and *managers* to root, and to a manager whose
+terminal typed their password for *elevate* or *user* in the last 15
+minutes; to anyone else, the account's own person too, they are null.
 
 *user show* shows one account whole. Root shows any; anyone else shows
 their own, with no _name_. With *--json* it writes one JSON object:
@@ -114,7 +119,7 @@ their own, with no _name_. With *--json* it writes one JSON object:
              "home": "/users/alice", "shell": "/system/commands/nukesh",
              "admin": true, "console": true, "groups": ["admins", "alice"],
              "disabled": null, "password": null,
-             "managed": false, "managers": [],
+             "managed": null, "managers": null,
              "since_ms": 1760900000000, "expires": "2027-06-30",
              "change_password": false, "password_changed_ms": 1764000000000},
  "keys": [{"type": "ssh-ed25519", "comment": "laptop",
@@ -323,7 +328,9 @@ managers, people whose accounts are not managed, and rules they set:
 - where they sign in: at this machine (*screen*), over SSH (*ssh*), to the
   shared folders (*shares*), or a list of them;
 - when: their sign-in hours, windows of the week in the machine's time
-  zone, or any time.
+  zone, or any time;
+- whether an AI client may take actions on their behalf: *allowed*, *ask*
+  a manager first, or *never*.
 
 Root makes an account managed with *user add --managed*, or with
 *user set --managers*, and names its managers; *user set --not-managed*
@@ -337,21 +344,23 @@ A preset sets the rules by what a person needs:
 
 *strict*
 	Installs: ask a manager. Signs in: at this machine. Hours: daily
-	07:00-20:00.
+	07:00-20:00. AI actions: never.
 
 *balanced*
 	Installs: ask a manager. Signs in: at this machine. Hours: any time.
+	AI actions: ask a manager.
 
 *light*
 	Installs: allowed. Signs in: at this machine and over SSH. Hours:
-	any time.
+	any time. AI actions: allowed.
 
 *user rules* shows an account's rules, and how long its person may stay
-signed in now: root, the person and their managers read them. With a
-change it sets them: root does, and so do its managers, who type their
-own password unless their terminal typed it for *elevate* or *user* in
-the last 15 minutes. Each change goes in the audit log, and the person
-is told of it.
+signed in now. With a change it sets them. Root does both, and so do the
+account's managers, who type their own password unless their terminal
+typed it for *elevate* or *user* in the last 15 minutes. Anyone else, the
+account's own person too, is refused with the same words whether or not
+the account is managed, so that no program learns whether it is. Each
+change goes in the audit log, and the person is told of it.
 
 A person signs in within their hours only, and only where their rules
 let them; a refusal says when they may sign in next (*ACC-109*). Ten and
@@ -360,13 +369,15 @@ programs are paused, not closed: nothing is lost, and they go on when a
 manager gives more time with *--more* or *user answer*, or when their next
 window starts. Their jobs (*crontab*(1)) run within their hours only.
 
-*user ask time* asks one's managers for more minutes. *bundle install*
-(*bundle*(1)) asks them for an app, when the rule is *ask* and no manager
-allowed it before; an update that asks for more than the version before
-asks again. *user asks* lists the asks one may see: one's own, those of
-the accounts one manages, or for root every one. *user answer* says yes or
-no to one, with the manager's password as above; a yes to an app lets its
-person install it. An ask waits seven days, and is kept 30.
+*user ask time* asks one's managers for more minutes, and prints *Sent.*
+on every account, managed or not. *bundle install* (*bundle*(1)) asks them
+for an app, when the rule is *ask* and no manager allowed it before; an
+update that asks for more than the version before asks again. *user asks*
+lists the asks of the accounts one manages, after one's password as above,
+or for root every one; anyone else, the person who asked too, is refused.
+*user answer* says yes or no to one, with the manager's password; a yes to
+an app lets its person install it, and a yes to an AI client marks the
+ask. An ask waits seven days, and is kept 30.
 
 An administrator does not disable, remove or rename the account they
 are signed in with: another administrator does. Nothing disables or
@@ -449,6 +460,11 @@ resets a disabled administrator's password and enables the account.
 
 *--installs* *allowed* | *ask* | *never*
 	With *user rules*: what the person installs for themselves.
+
+*--ai-actions* *allowed* | *ask* | *never*
+	With *user rules*: whether an AI client may take actions on the
+	person's behalf; *ask* until it is set. *user rules* _name_
+	*ai-actions* _rule_ sets the same.
 
 *--places* _places_
 	With *user rules*: where the person signs in, from *screen*, *ssh*

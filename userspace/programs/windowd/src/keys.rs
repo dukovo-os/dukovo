@@ -43,8 +43,8 @@
 //! show, and Super+Shift+N closes them.
 
 use input::abi::{
-    KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC, KEY_F1,
-    KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_L,
+    KEY_A, KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC,
+    KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_L,
     KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N,
     KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT,
     KEY_SCROLLLOCK, KEY_SPACE, KEY_T, KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP,
@@ -162,6 +162,9 @@ pub enum Aid {
     },
     /// The touchpads are to be heard no more, or again.
     Touchpads,
+    /// The keyboard is to go to the card that asks the person, or back to
+    /// the window it came from (ADR 1048).
+    Card,
 }
 
 /// What pressing the key of Linux code `code` asks of the desktop's
@@ -181,6 +184,7 @@ pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
         KEY_MINUS | KEY_KPMINUS if super_only && !held.shift => Some(Aid::Magnify { out: true }),
         KEY_ESC if super_only && !held.shift => Some(Aid::MagnifyOff),
         KEY_N if super_only => Some(Aid::Notices { close: held.shift }),
+        KEY_A if super_only && !held.shift => Some(Aid::Card),
         // A laptop's touchpad key, as Linux's keymaps and Windows'
         // touchpad drivers have it sent.
         KEY_TOUCHPAD_TOGGLE | KEY_F21 => Some(Aid::Touchpads),
@@ -340,7 +344,7 @@ mod tests {
 
     #[test]
     fn a_character_is_typed_by_the_key_and_the_level_that_has_it() {
-        use input::abi::{KEY_1, KEY_A, KEY_E, KEY_Q};
+        use input::abi::{KEY_1, KEY_E, KEY_Q};
         let us = typing("us");
         assert_eq!(key_typing(&us, 'a', false), Some((KEY_A, false, false)));
         assert_eq!(key_typing(&us, 'A', false), Some((KEY_A, true, false)));
@@ -372,7 +376,7 @@ mod tests {
         assert_eq!(chord(&held(true, true, false), KEY_T), Some(Chord::Terminal));
         assert_eq!(chord(&held(true, false, false), KEY_T), None);
         assert_eq!(chord(&held(true, true, true), KEY_T), None);
-        assert_eq!(chord(&held(true, true, false), input::abi::KEY_A), None);
+        assert_eq!(chord(&held(true, true, false), KEY_A), None);
         assert_eq!(chord(&held(true, false, false), KEY_F1), None);
         assert_eq!(chord(&held(false, true, false), KEY_F1), None);
         assert_eq!(chord(&held(true, true, true), KEY_F1), None);
@@ -457,6 +461,9 @@ mod tests {
     #[test]
     fn super_and_n_is_the_notifications_and_with_shift_closes_them() {
         let held = |logo, shift| ModifiersState { logo, shift, ..Default::default() };
+        assert_eq!(aid(&held(true, false), KEY_A), Some(Aid::Card));
+        assert_eq!(aid(&held(true, true), KEY_A), None);
+        assert_eq!(aid(&held(false, false), KEY_A), None);
         assert_eq!(aid(&held(true, false), KEY_N), Some(Aid::Notices { close: false }));
         assert_eq!(aid(&held(true, true), KEY_N), Some(Aid::Notices { close: true }));
         assert_eq!(aid(&held(false, false), KEY_N), None);
@@ -521,7 +528,7 @@ mod tests {
         for code in [KEY_LEFTSHIFT, KEY_RIGHTCTRL, KEY_LEFTALT, KEY_RIGHTMETA, KEY_CAPSLOCK] {
             assert!(modifier(code), "{code}");
         }
-        assert!(!modifier(KEY_TAB) && !modifier(input::abi::KEY_A));
+        assert!(!modifier(KEY_TAB) && !modifier(KEY_A));
         assert!(is_super(KEY_LEFTMETA) && !is_super(KEY_LEFTALT));
     }
 

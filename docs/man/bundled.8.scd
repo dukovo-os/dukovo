@@ -62,7 +62,8 @@ _~/applications/NAME_, _.previous-NAME_ beside each,
 _applications/add-ons/NAME@LINE_, the app's data _~/app-data/NAME_, which
 is its *HOME* when it runs, its copies _~/app-data/.snapshots/NAME_, what a
 person's *--purge* sets aside, _~/app-data/.set-aside/NAME-YYYY-MM-DD_, and
-the app's temporary folder _/tmp/.app-NAME_. The ID is still the name of
+the app's temporary folder _/system/live/bundled/tmp/NUMBER/NAME_, with
+NUMBER the person's. The ID is still the name of
 everything else: the records in _/system/state/bundled_, the grants, the
 history, the holds, the keyring, the catalogs, a service bundle's data
 _/shared/services/ID/ACCOUNT_ (which the service files bundled writes name),
@@ -197,7 +198,11 @@ An answer for good is recorded, and every answer is a security event of
 the audit log. A terminal that is not a console's is answered
 *elsewhere*, and nothing is given. Taking a permission away needs no
 question: bundled records it, and tells each run of the bundle that
-watches, on the *watch* connection its runner keeps, at once.
+watches, on the *watch* connection its runner keeps, at once. It follows
+256 such connections of a person at most and drops the oldest past that, of
+the bundle in question if it has any there; the runs *authd*(8) started are
+counted apart from those any program opens, so that none of these pushes out
+one of an app.
 
 Asked *forget-person* _UID_ by root, bundled forgets every grant of that
 account, in its memory and its file: *authd*(8) asks it as it erases the

@@ -214,7 +214,8 @@ fn the_rust_bindings_compile_without_std() {
          let args = memory::RetypeArgs {{ kind: capability::ObjectKind::Frame, order: 2, to: 9, count: 3 }};\n    \
          memory::RetypeArgs::decode(&args.encode()) == Ok(args)\n        \
          && memory::RetypeArgs::decode(&[99, 0, 0, 0, 0, 0, 0, 0]) == Err(Invalid(0))\n        \
-         && errors::Kernel::from_status(errors::Kernel::Gone.status(7)) == Some(errors::Kernel::Gone)\n\
+         && errors::Kernel::from_status(errors::Kernel::Gone.status(7)) == Some(errors::Kernel::Gone)\n        \
+         && file::LineageEntry::default().path == [0; 104]\n\
          }}\n",
         rust(&abi)
     );

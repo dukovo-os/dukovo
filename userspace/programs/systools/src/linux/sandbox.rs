@@ -35,6 +35,7 @@ use std::os::unix::net::UnixStream;
 
 use super::view::View;
 use crate::bundles::run::{Given, Sealed};
+use crate::bundles::started;
 
 /// What the sandbox is built from.
 #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
@@ -58,6 +59,8 @@ pub struct Plan<'a> {
     /// What to do, the person is told, when the program ended badly after
     /// it was refused memory that is writable and executable.
     pub jit_hint: &'a str,
+    /// The run authd started, for its runner.
+    pub run: Option<&'a started::Run>,
 }
 
 /// bundled's connection, followed while a bundle's program runs: `names`
@@ -99,6 +102,7 @@ mod radix {
     use crate::bundles::run::sandbox::{
         Followed, GIVEN, READ_ONLY, failed, give_jit, give_network,
     };
+    use crate::bundles::started;
     use crate::linux::supervise::{self, Restarts};
     use crate::linux::view::{Attach, Source};
     use crate::signin::{self, Spares};
@@ -277,6 +281,9 @@ mod radix {
         let program = start(&ctx, &parts, &mut linuxd)?;
         let followed = follow.map(|f| Followed::start(Some(f.input), program, f.names, f.id));
         let code = wait_for(&ctx, &mut linuxd, program);
+        if let Some(run) = plan.run {
+            run.ended();
+        }
         if let Some(followed) = followed {
             followed.ended();
         }
@@ -475,8 +482,10 @@ mod radix {
             plan.env,
         );
         let program = sys::slot_of(plan.program.as_raw_fd());
-        process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
         let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
+        let starting = plan.run.map(|run| run.starting(number)).transpose()?;
+        process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
+        drop(starting);
         Ok(number)
     }
 
@@ -539,9 +548,11 @@ mod radix {
     /// program, as a shell asks for. The program's exit status.
     fn wait_for(ctx: &Ctx<'_>, linuxd: &mut Daemon, number: u64) -> Result<i32, String> {
         let program = libc::pid_t::try_from(number).map_err(|_| "its number".to_string())?;
-        // As system(3): the terminal's Ctrl+C is the program's to take.
-        let old = [libc::SIGINT, libc::SIGQUIT].map(signal::save);
-        for number in [libc::SIGINT, libc::SIGQUIT] {
+        // As system(3): the terminal's Ctrl+C is the program's to take. A
+        // runner of authd's takes what it was sent for itself.
+        let ignored = if ctx.plan.run.is_some() { &[][..] } else { &[libc::SIGINT, libc::SIGQUIT] };
+        let old: Vec<_> = ignored.iter().filter_map(|&number| signal::save(number).ok()).collect();
+        for &number in ignored {
             // sigaction fails only for a number that is no signal.
             let _ = signal::ignore(number);
         }
@@ -561,7 +572,7 @@ mod radix {
                     break Ok(code);
                 }
                 if supervise::stopped(status) {
-                    relay_stop(number, program);
+                    relay_stop(ctx.plan.run, number, program);
                 }
             } else if Some(pid) == linuxd.pid {
                 if supervise::stopped(status) {
@@ -573,7 +584,7 @@ mod radix {
                 }
             }
         };
-        for saved in old.into_iter().flatten() {
+        for saved in old {
             // sigaction fails only for a number that is no signal.
             let _ = saved.restore();
         }
@@ -617,11 +628,15 @@ mod radix {
     /// it has its terminal back, and has the program go on when it does.
     /// A stop that the terminal's Ctrl+Z gave `linux` as well is reported
     /// after `linux` has gone on, when the program is running again, and is
-    /// not a stop to relay.
-    fn relay_stop(number: u64, program: libc::pid_t) {
+    /// not a stop to relay. For a run that authd started, the program that
+    /// asked for it stops instead, and has it go on.
+    fn relay_stop(run: Option<&started::Run>, number: u64, program: libc::pid_t) {
         let stopped = crate::proc::process(number).map_or(true, |process| process.run == "stopped");
         if !stopped {
             return;
+        }
+        if let Some(run) = run {
+            return run.stopped();
         }
         // A stop of this process cannot fail, and the program may have
         // ended meanwhile, which the next wait sees.

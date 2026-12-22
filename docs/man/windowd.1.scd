@@ -119,6 +119,14 @@ windowd offers these Wayland globals:
 :  Keys that run an app's command while another program is in front,
    which the person allowed (*GLOBAL SHORTCUTS*,
    *dukovo-global-shortcuts*(7)).
+|  *dukovo_typed_v1*
+:  A terminal's word that an Enter the person pressed went to one of
+   its tabs, offered to the session's terminals alone (*THE PERSON'S
+   TYPING*).
+|  *dukovo_consent_v1*
+:  The cards that ask the person for an AI client, and the marks that
+   show where one acts, offered to the *actionsd* windowd started and
+   to nothing else (*CARDS*, *AI CLIENTS*).
 
 A window shows when its program has drawn it for the first time, at
 the size the program drew, in a frame windowd draws around it
@@ -264,11 +272,21 @@ line, *ok* or *refused* and why, and from *ok* on takes in each program
 that connects to the runner's socket as that app. A line is at most
 512 bytes, and a runner says one.
 
+In a screen session windowd takes apps from root's connections alone.
+*authd*(8) makes one for each runner it started, and writes which app the
+runner is of before it hands the connection over (ADR 1098):
+
+```
+noted org.example.notes
+```
+
+windowd refuses a runner that then names another app.
+
 The runner keeps its connection for as long as its program runs. When
 the connection ends, windowd stops listening at that socket; the
-programs that came through it stay until they end. A runner is a
-program that could connect to windowd itself: the person's own, or
-root's. At most 64 runners are connected, and one more is refused.
+programs that came through it stay until they end. In a desktop that
+*desktop* started, a runner is a program that could connect to windowd
+itself: the person's own, or root's. At most 64 runners are connected, and one more is refused.
 
 # CLIPBOARD
 
@@ -664,11 +682,13 @@ with it, when it is a key windowd or the desktop keeps (every chord of
 this page's *KEYBOARD AND POINTER*, the mouse keys', the secure key,
 Super with no other modifier, Alt with the key above Tab, the screen
 reader's keys), and when another app holds it. Otherwise windowd asks
-the person once, on a card at the top of the screen, which names the
-app, the label and the key, with *Allow*, *Change key* and *Don't
-allow*. *Change key* takes the next chord the person presses. A card
-nobody answers in a minute goes, and the app is told that the command
-has no shortcut.
+the person once, on a card (*CARDS*), which names the app, the label
+and the key, with *Allow*, *Change key* and *Don't allow*. *Change key*
+takes the next chord the person presses. A card nobody answers in a
+minute goes, and the app is told that the command has no shortcut. After
+such a card or a refusal the app's next card comes after a minute at the
+soonest, and after twice as long each time in a row, up to an hour; what it
+proposes before is refused. Allowing one ends that.
 
 The answer is kept for the app's bundle ID in the person's settings
 (*windowd.json*(5), *GLOBAL SHORTCUTS*), so that the person is not
@@ -676,6 +696,118 @@ asked again. A shortcut fires while the session is open and this
 desktop is in front, whichever window has the keyboard, and the key
 reaches no window. When the session locks while a key is down, the app
 is sent *released*.
+
+In a screen session the key of an app that does not run starts the app
+(*A SCREEN SESSION*). The press waits for the app to propose the command
+again, for 30 seconds at the most, and is told to it then.
+
+# CARDS
+
+windowd asks the person on a card (ADR 1048): before an AI client uses an
+app (*AI CLIENTS*), and before an app has a shortcut that works anywhere
+(*GLOBAL SHORTCUTS*). It draws the card itself, near the top of the
+screen the pointer is on, in front of every window and banner. The words
+are windowd's; what a program chose, as a name or a value, stands apart
+from them, is cut after 160 letters, and is whole under *Details*. An
+address is never cut. A character that shows as nothing, or that turns the
+text around it, is written as its number, as *\\u{202e}*.
+
+One card shows at a time. Those that wait show in turns, one of each app
+or client, and one that has waited five minutes goes unanswered. A card
+shows for a minute at the most, and no answer is a no. None shows while
+the session is locked or this desktop is not in front: one that showed
+shows again later, with its whole minute.
+
+A press on a button answers when all of this holds; any other press on a
+card does nothing, and no window hears of it:
+
+- the card has been on the screen, where it is and as it is, for half a
+  second, or for a second where another card or a banner had just been;
+- it is no part of a double click (*windowd.json*(5), *pointer.double_click_ms*);
+- the pointer came from beside the card onto it since the card showed, or
+  since it showed elsewhere under the pointer;
+- the button is let go where it went down.
+
+Where a card comes up under the pointer, its buttons look off until the
+pointer is moved off the card and back, or the card has the keyboard. Only
+a mouse, a touchpad or another pointing device brings the pointer onto a
+card. No program can: where one asks for the pointer to be after a lock is
+not gone to if a card, a banner, a panel or a mark is there.
+
+A card never takes the keyboard by itself. Super+A sends the keyboard to
+the card that shows, onto the button that says no, and back. There Tab and
+the arrow keys go from one part to the next, Shift+Tab goes back, Space and
+Enter press it, the arrow keys, Page Up, Page Down, Home and End scroll a
+long card, and Esc gives the keyboard back without an answer. A press beside
+the card gives it back too, and so does another window that has the focus or
+a panel of the desktop's that opens. A key with Ctrl, Alt or Super held is
+none of the card's: a chord of the desktop's does what it always does, and
+any other does nothing.
+
+The buttons that say yes are off until every part of the card has been on
+the screen, from its top to its end. What was jumped over, as with End, is
+still to be shown: they turn on once the person has gone through the card
+from where they left it. Page Down goes just so far that no line is left out.
+
+windowd takes an answer from the machine's own keyboards and pointers and
+from a braille display alone: no program can send one.
+
+# AI CLIENTS
+
+A program that speaks the Model Context Protocol, an AI client, uses the
+person's apps through *actionsd*, a service of the session. In a screen
+session windowd holds the socket AI clients connect to, *actions-0*, which
+authd bound beside the desktop's own. When a client connects and no
+actionsd runs, windowd asks *sessiond*(8) for what the service needs and
+starts _/system/commands/actionsd_, at most 3 times a minute. Dukovo has
+no program of that name yet, so nothing answers there, and no client acts.
+
+actionsd is started with one argument, the numbers of four descriptors
+with commas between them: that socket; the folder in which it keeps what
+it knows of the person, _/system/state/actionsd/_*uid*; a connection to
+*bundled*(8) that authd opened for the person; and its connection to this
+desktop, the only one *dukovo_consent_v1* is offered on. It ends when the
+connection to bundled does, and is started again for the next client.
+
+Through that protocol actionsd has windowd ask the person (*CARDS*), start
+an app of the person's, whose windows open behind the one in front, and
+say whether the person pressed Enter in a terminal (*THE PERSON'S
+TYPING*).
+
+While a client acts, windowd shows its name (ADR 1049): on the title bar
+of each window it acts in, after the title or over the end of the part the
+program draws, and on a mark at the bottom right of the first screen, in
+front of every window and banner, or at the bottom left where the banners
+have the right corner. While the magnifier enlarges the whole of that
+screen, the mark is in the corner of the part that shows. It takes a third
+of the width at the most. Each stays for 10 seconds after what it shows is
+over, and none shows while the session is locked.
+
+Of several clients the mark in the corner names the first and says how many
+more there are. A title bar names, of those whose call goes on, the one
+that acted last, and otherwise the one that acted last of all, with how
+many more acted there. A longer name is cut before that count. A bar too
+narrow for a name has the client's sign alone. A modal dialog fastened to
+its window has no bar, and a client that acts in it is named on the bar of
+that window.
+
+A press on any of these marks, or Super+A while no card shows, opens the
+list of the clients and what each does now, and puts it away again. A press
+on a title bar's mark reaches no program. The list opens at its first row,
+and the arrow keys, Page Up, Page Down, Home, End, the wheel and a drag
+scroll it. *Open the actions log* asks actionsd to show what clients did.
+
+# THE PERSON'S TYPING
+
+windowd notes each press of Enter, on the keyboard or its keypad, that
+comes from a keyboard and goes to a window of one of the session's
+terminals. A key that repeats, and a key from the on-screen keyboard,
+an input method, a braille display, the mouse keys or the screen reader,
+is not noted. The
+terminal then says which terminal of its own the press went to
+(*dukovo_typed_v1*), within 2 seconds. A word so completed counts once,
+for 2 seconds, and shows that the person pressed Enter in that
+terminal.
 
 # TOUCHPADS
 
@@ -955,7 +1087,9 @@ the layout types is dropped.
 
 windowd's own lists, the window menu and the notifications are read
 as a window's, and what it does to the window with the keyboard is
-said in a word. Around the thing the reader is on windowd draws the
+said in a word. A card (*CARDS*) is said as it appears, who asks first,
+and read part by part once Super+A sent the keyboard to it. The name of
+an AI client is said as it begins to act. Around the thing the reader is on windowd draws the
 mark, in the theme's *reading-mark-color* (*windowd-theme*(5)), unless
 *reader.mark* is *false* (*windowd.json*(5)).
 
@@ -1129,20 +1263,20 @@ windowd --keep-screen
 
 with the descriptors the session needs already open: _/devices/null_ as 0
 to 2, the display holder *sessiond* opened for the session as 3, the link
-to *sessiond* as 4, and the listening sockets *wayland-0* and
-*wayland-0.apps*, which authd bound in _/system/live/authd/screens/_*N*,
-as 5 and 6. It takes no other argument. This keeper binds nothing, runs no
+to *sessiond* as 4, and the listening sockets *wayland-0*,
+*wayland-0.apps* and *actions-0*, which authd bound in
+_/system/live/authd/screens/_*N*, as 5 to 7. It takes no other argument. This keeper binds nothing, runs no
 command and has no pipe to *desktop*: it starts the window server as
 
 ```
-windowd --serve --screen HOLDER,LINK,DESKTOP,RUNNERS
-windowd --serve --screen HOLDER,LINK,DESKTOP,RUNNERS --again
+windowd --serve --screen HOLDER,LINK,DESKTOP,RUNNERS,CLIENTS
+windowd --serve --screen HOLDER,LINK,DESKTOP,RUNNERS,CLIENTS --again
 ```
 
-the four numbers being the descriptors it hands down, copies of its own
-3 to 6, in the order holder, link, desktop's socket and runners' socket,
-and *--again* meaning
-as it does for *--serve*. It hands all four to each window server it
+the five numbers being the descriptors it hands down, copies of its own
+3 to 7, in the order holder, link, desktop's socket, runners' socket and
+AI clients' socket, and *--again* meaning
+as it does for *--serve*. It hands all five to each window server it
 starts, so the sockets and the link outlast one, and starts another after
 a fault as *desktop* does (*THE WINDOW SERVER'S START*). One that cannot
 stay up, more than 3 starts in 60 seconds, ends the keeper with a failure
@@ -1180,6 +1314,13 @@ screens, and it says *up* on the link, not on a pipe. It speaks to
   with Ctrl+Alt+F1 to F6. *sessiond* shows the console and gives the screens
   back. Ctrl+Alt+Backspace does not end a screen session, whose person
   signs out instead, and goes to the focused program.
+- It asks for an app to be started (*app*), for a global shortcut of one
+  that does not run and for *actionsd*, and hears the process of the app's
+  runner. It hears the process of each terminal *authd* started
+  (*terminal*). For *actionsd* it also asks what the account's managers
+  allow AI clients (*ai-actions*), for a manager to allow one
+  (*ask-manager*), and for the store and the connection the service is
+  started with (*ai-service*).
 - If *sessiond* ends, the link hangs up, and the window server goes on
   with what it has. It connects to *sessiond*'s socket
   _/system/live/sessiond/screens_, a second after the hang-up and then ever
@@ -1351,8 +1492,17 @@ or to the window server itself:
 
 _/system/live/authd/screens/_*N*_/wayland-0_, _wayland-0.apps_
 	The sockets of a screen session, which *authd*(8) binds, as the
-	next two are in a desktop that *desktop* starts. The folder is root's,
-	and each socket is the person's, mode 0600 (*A SCREEN SESSION*).
+	next two are in a desktop that *desktop* starts. The folder is root's.
+	The first is the person's and the second root's, mode 0600 (*A SCREEN
+	SESSION*).
+
+_/system/live/authd/screens/_*N*_/actions-0_
+	The socket AI clients connect to, bound and kept the same way (*AI
+	CLIENTS*).
+
+_/system/commands/actionsd_
+	The service of the person's AI clients, which windowd starts (*AI
+	CLIENTS*).
 
 _$XDG_RUNTIME_DIR/wayland-N_
 	The socket programs connect to, in a folder that is the person's

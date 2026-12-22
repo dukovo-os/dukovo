@@ -33,7 +33,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
-use window_protocols::client::Global;
+use window_protocols::client::{Global, TypedEnter};
 
 /// The number the terminal knows a window by.
 pub type Number = u32;
@@ -149,6 +149,9 @@ pub struct Told {
     /// The global through which a program says what its windows hold,
     /// for a screen reader.
     pub describes: Option<Global>,
+    /// The global through which a terminal the system started says
+    /// which shell an Enter went to.
+    typing: Option<Global>,
     /// What was heard and is not yet acted on.
     pub heard: VecDeque<Heard>,
     /// What a window was asked to be since its last configure.
@@ -169,6 +172,10 @@ pub struct Desktop {
     /// The connection.
     pub connection: Connection,
     queue: EventQueue<Told>,
+    /// The object that says which shell an Enter went to, from the first
+    /// one after the window server offered it, which it may do once the
+    /// terminal has started.
+    typed: Option<TypedEnter>,
     /// What the window server offers and said.
     pub told: Told,
 }
@@ -196,7 +203,7 @@ impl Desktop {
         let registry = connection.display().get_registry(&handle, ());
         connection.display().sync(&handle, Round(1));
         let told = Told { registry: Some(registry), ..Told::default() };
-        Ok(Desktop { connection, queue, told })
+        Ok(Desktop { connection, queue, typed: None, told })
     }
 
     /// Takes what the window server offers into use, once it said all
@@ -289,6 +296,25 @@ impl Desktop {
         offer.receive(kind.to_owned(), to.as_fd());
         drop(to);
         true
+    }
+
+    /// Tells the window server, where it wants to know, that the Enter
+    /// of the key event `serial` goes to the shell on the
+    /// pseudo-terminal of the file number `terminal`.
+    pub fn entered(&mut self, serial: u32, terminal: u64) {
+        if self.typed.is_none()
+            && let (Some(global), Some(registry)) = (self.told.typing, &self.told.registry)
+        {
+            let backend = self.connection.backend();
+            self.typed = TypedEnter::bind(&backend, &registry.id(), global).ok();
+        }
+        let Some(typed) = &self.typed else { return };
+        // A window server that is gone takes no word of the line, which
+        // then is not one the person is known to have typed. The loop
+        // finds the loss when it next reads or flushes.
+        if typed.entered(serial, terminal).is_ok() {
+            let _ = self.flush();
+        }
     }
 
     /// Lets the person move the window `toplevel` with the pointer, as
@@ -387,6 +413,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
             "dukovo_session_manager_v1" => told.names = Some(name),
             "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
+            "dukovo_typed_v1" => told.typing = Some((name, version)),
             _ => {}
         }
     }

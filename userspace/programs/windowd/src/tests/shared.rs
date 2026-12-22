@@ -70,7 +70,7 @@ impl World {
     /// A program whose window asks for the bar from the first and
     /// shows with [`REGION`] of it, the pattern of the seed 7 all over
     /// its surface.
-    fn sharing(&mut self) -> Program {
+    pub(super) fn sharing(&mut self) -> Program {
         let program = self.program();
         let said = self.ask(&program, |client| {
             client.open(Open { shares_bar: true, ..Open::default() }).unwrap();

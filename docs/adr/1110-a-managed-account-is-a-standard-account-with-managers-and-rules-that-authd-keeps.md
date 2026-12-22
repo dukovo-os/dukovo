@@ -36,30 +36,41 @@ sets its rules, and where they are kept.
   release's rules survive an older authd. There is no group and nothing
   in `/system/settings`: a sandboxed app sees neither, and so never
   learns that its person is managed.
-- authd answers an account's rules to root, to the account and to its
-  managers, and anyone else has one refusal whether the account is
-  managed or not. An app in a sandbox, and every program it starts
-  there, reaches no more of authd than its own keyring: every other
-  request, for the rules, the asks or more time, has one refusal on every
-  account, and `user list` and `user show` say null for `managed` and
-  `managers`. No app learns whether its person is managed. A program the person runs outside a
-  sandbox acts with all their rights, and could run `user rules` itself:
-  authd does not try to tell such programs apart.
+- No app and no AI client learns whether an account has managers. authd
+  answers an account's rules, and the asks (ADR 1111), to root, to the
+  system's own accounts, whose numbers are 100 to 999 as those of
+  admind(8), sessiond(8) and notifyd(8) are, and to a manager of the
+  account who gives their password, as for a change of rules. Everyone
+  else, the account's own person included, has one refusal, the same
+  bytes on every account. `user list` and `user show` say null for
+  `managed` and `managers` to a caller authd does not tell. Asking for
+  more time has one answer on every account, sent. An app in a sandbox,
+  and every program it starts there, reaches no more of authd than its
+  own keyring.
+- A program the person runs outside a sandbox, an AI client's among
+  them, is anyone else to authd, although it runs as the person.
+- What tells that an account is managed reaches notifyd(8) addressed to
+  the accounts that are to see it, the person and their managers, since
+  every program may ask notifyd for what it keeps.
 - Root, an administrator inside elevate, makes an account managed or
   Standard and names its managers. A manager who is not root changes the
   rules of the accounts they manage, after their own password, which
   their terminal pane typed in the last 15 minutes for elevate (ADR 0251)
-  or now. Root, the account's person and its managers read the rules;
-  each change is in the audit log, and the person is told of it at their
-  next sign-in and by a notification.
+  or now. Each change is in the audit log, and the person is told of it
+  at their next sign-in and by a notification.
 - Presets set the rules by what a person needs, never by age: `strict`,
   `balanced` and `light`.
+- `ai-actions` is whether an AI client may take actions on the person's
+  behalf: `allowed`, `ask` a manager, or `never`. An account with no
+  managers has `allowed`, and a managed one with no line of it `ask`, as
+  `balanced` has; `strict` sets `never` and `light` `allowed`. actionsd
+  runs as the person, so the rule is asked for it: `ai-actions NUMBER`
+  answers root and the system's own accounts.
 - The keys of later rules are reserved, so that their steps do not
   collide: `permission` (an app's permission: allowed, not allowed, ask a
   manager), `app-time` (a daily limit for an app), `web` (the web
-  filter), `reports` (what a manager sees of the person's use; never what
-  their apps hold) and `ai-actions` (actions an app takes on the
-  person's behalf: allowed, ask, never).
+  filter) and `reports` (what a manager sees of the person's use; never
+  what their apps hold).
 
 ## Consequences
 
@@ -69,3 +80,11 @@ sets its rules, and where they are kept.
   later releases too, and lapses its asks.
 - Nothing in Dukovo asks for or keeps a person's age. If a law someday
   needs an age signal, it is one more reserved key, set by a manager.
+- A managed person does not read their own rules with `user rules`, nor
+  their asks. Their sign-in says until when they may stay, and they are
+  told of each change and each answer.
+- Some things still differ, since a rule has to act: an install waits or
+  is refused, a sign-in outside the hours or places is refused after the
+  right password, and programs pause. A program that runs as the person
+  also sees what is addressed to them: their notifications and the lines
+  their sign-in writes to its terminal.

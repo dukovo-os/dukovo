@@ -58,10 +58,18 @@ fn any_child_is_waited_for_and_a_stopped_one_is_seen() {
 
 fn a_new_session_takes_control_of_a_terminal() {
     let pty = terminal::open_pty(None).unwrap();
+    let other = terminal::open_pty(None).unwrap();
     match process::fork().unwrap() {
         Fork::Child => {
             let session = process::new_session().unwrap();
+            if terminal::is_controlling(&pty.terminal) {
+                process::exit_now(2);
+            }
             terminal::take_control(&pty.terminal).unwrap();
+            if !terminal::is_controlling(&pty.terminal) || terminal::is_controlling(&other.terminal)
+            {
+                process::exit_now(3);
+            }
             terminal::set_foreground_group(&pty.terminal, session).unwrap();
             let foreground = terminal::foreground_group(&pty.terminal).unwrap();
             process::exit_now(if foreground == session { 0 } else { 1 })

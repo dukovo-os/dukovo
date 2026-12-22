@@ -47,6 +47,7 @@
 pub(super) mod exec;
 pub(super) mod fork;
 pub mod limits;
+pub mod lineage;
 pub mod poll;
 pub mod priority;
 pub mod signal;
@@ -168,6 +169,9 @@ pub struct PosixState {
     /// Its resource limits, by LimitKind (on the heap: the kernel's stack
     /// frames are too small for them).
     pub limits: Box<limits::Limits, Kmalloc>,
+    /// The process it starts beside, once `exec` starts it, in place of
+    /// its maker (`start_beside`); 0 for its maker.
+    pub beside: u64,
     /// The limits its maker set with `start_limit` before it started, a
     /// bit for each LimitKind: `exec` keeps them where it takes the
     /// maker's others (ADR 0476).
@@ -187,6 +191,9 @@ pub struct PosixState {
     /// as `exec` was given it: what its crash record names (ADR 0530). A
     /// child has its parent's until it runs its own.
     pub image: Option<crate::fs::MapName>,
+    /// That file, and how many programs it has run: what a lineage tells
+    /// of it (ADR 1097).
+    pub ran: lineage::Ran,
 }
 
 /// Whether two processes act for the same user, which `kill` asks of
@@ -258,11 +265,13 @@ impl PosixState {
             posix_timers: Vec::new_in(kmalloc()),
             terminal: None,
             limits: Box::try_new_in(limits::Limits::DEFAULT, kmalloc()).ok()?,
+            beside: 0,
             started_limits: 0,
             file_mask: 0o022,
             directory: None,
             program: crate::net::firewall::Program::NONE,
             image: None,
+            ran: lineage::Ran::NONE,
         })
     }
 
@@ -275,8 +284,8 @@ impl PosixState {
         // in the tree as it is restored into one; its timers are written
         // by `timer::save`, which reads them here; its terminal and
         // program are open files, the files part's; its firewall program
-        // is the keeper's to set again; and the limits its maker set
-        // before it started are its own once it runs.
+        // is the keeper's to set again; and what its maker said before it
+        // started, its limits and what it started beside, is done.
         let PosixState {
             actions,
             pending,
@@ -288,11 +297,13 @@ impl PosixState {
             posix_timers: _,
             terminal: _,
             limits,
+            beside: _,
             started_limits: _,
             file_mask,
             directory,
             program: _,
             image: _,
+            ran: _,
         } = self;
         checkpoint::write_actions(writer, |signal| actions.get(signal));
         signal::save_pending(pending, writer, tags::process::PENDING);
@@ -331,25 +342,26 @@ impl PosixState {
         self.stopped = record.stopped;
         self.children_ns = record.children_times;
         self.file_mask = record.file_mask;
+        self.ran = lineage::Ran::RESTORED;
         Ok(())
     }
 
     /// Takes what a child has of its parent's `parent` (`fork`, or `exec`
-    /// on a created process): its resource limits but those its maker
+    /// on a created process, whose maker's it is or that of the process it
+    /// starts beside): its resource limits but those its maker
     /// set before it started, file mode mask and, unless `exec` noted its
     /// own, working directory and program.
     pub fn inherit(&mut self, parent: &PosixState) {
         self.limits.inherit(&parent.limits, self.started_limits);
         self.started_limits = 0;
         self.file_mask = parent.file_mask;
-        if self.program == crate::net::firewall::Program::NONE {
-            self.program = parent.program;
-        }
         if self.directory.is_none() {
             self.directory.clone_from(&parent.directory);
         }
-        if self.image.is_none() {
+        if self.ran.count == 0 {
+            self.program = parent.program;
             self.image.clone_from(&parent.image);
+            self.ran.file = parent.ran.file;
         }
     }
 }

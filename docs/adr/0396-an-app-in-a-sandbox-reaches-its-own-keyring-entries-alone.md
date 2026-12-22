@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0396. An app in a sandbox reaches its own keyring entries alone
 
-- Status: Accepted
+- Status: Accepted; the folder of its
+  keyring's socket is in `/system/live/bundled/tmp` since [1098](1098-authd-starts-every-app-and-every-terminal-of-a-session.md)
 - Date: 2026-11-06
 
 ## Context

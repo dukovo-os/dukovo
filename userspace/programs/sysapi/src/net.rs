@@ -464,16 +464,50 @@ pub fn connect_now(path: &Path) -> io::Result<UnixStream> {
     for (to, &from) in address.sun_path.iter_mut().zip(path) {
         *to = from as libc::c_char;
     }
+    let stream = unconnected()?;
+    let length = size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    // SAFETY: `address` is a sockaddr_un of `length` bytes.
+    checked(unsafe { libc::connect(stream.as_raw_fd(), (&raw const address).cast(), length) })?;
+    Ok(stream)
+}
+
+/// A new local stream socket, connected to nothing, that does not block.
+fn unconnected() -> io::Result<UnixStream> {
     // SAFETY: socket(2) takes no pointers.
     let fd = checked(unsafe {
         libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0)
     })?;
     // SAFETY: `fd` is a new socket, which nothing else holds.
-    let stream = unsafe { UnixStream::from_raw_fd(fd) };
-    let length = size_of::<libc::sockaddr_un>() as libc::socklen_t;
-    // SAFETY: `address` is a sockaddr_un of `length` bytes.
-    checked(unsafe { libc::connect(stream.as_raw_fd(), (&raw const address).cast(), length) })?;
+    Ok(unsafe { UnixStream::from_raw_fd(fd) })
+}
+
+/// As [`connect_now`], to the socket at `path` beneath the directory
+/// `folder`, which neither `..` nor a symbolic link leads out of: for a
+/// folder whose owner is not to choose what the caller, who may reach
+/// more than they do, connects to.
+///
+/// # Errors
+///
+/// As [`connect_now`]'s, and EXDEV for a path that leads out of `folder`.
+#[cfg(target_os = "radix")]
+pub fn connect_beneath(folder: impl AsFd, path: &Path) -> io::Result<UnixStream> {
+    use crate::kernel::{SYS, io_error, slot_of};
+    let stream = unconnected()?;
+    let path = path.as_os_str().as_bytes();
+    radix_abi::directory::connect_socket(&SYS, slot_of(folder), path, slot_of(&stream))
+        .map_err(io_error)?;
     Ok(stream)
+}
+
+/// As on Radix, but for links, which it follows anywhere: for the host's
+/// tests.
+#[cfg(not(target_os = "radix"))]
+pub fn connect_beneath(folder: impl AsFd, path: &Path) -> io::Result<UnixStream> {
+    if path.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return Err(io::Error::from_raw_os_error(libc::EXDEV));
+    }
+    let folder = format!("/proc/self/fd/{}", folder.as_fd().as_raw_fd());
+    connect_now(&Path::new(&folder).join(path))
 }
 
 #[cfg(test)]
@@ -483,8 +517,8 @@ mod tests {
     use std::os::unix::net::{UnixListener, UnixStream};
 
     use super::{
-        FDS_MAX, ReceiveFlags, connect_now, name_of, peer_user, receive_message, receive_now,
-        receive_with_fds, send_with_fds, set_int_option, set_keepalive,
+        FDS_MAX, ReceiveFlags, connect_beneath, connect_now, name_of, peer_user, receive_message,
+        receive_now, receive_with_fds, send_with_fds, set_int_option, set_keepalive,
     };
     use crate::fd;
 
@@ -580,6 +614,21 @@ mod tests {
             .find(|c| c.level == libc::IPPROTO_IP && c.kind == libc::IP_TTL)
             .expect("the TTL came with it");
         assert_eq!(ttl.data, 42i32.to_ne_bytes());
+    }
+
+    #[test]
+    fn a_connection_beneath_a_folder_does_not_leave_it() {
+        let folder = std::env::temp_dir().join(format!("sysapi-beneath-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("in")).unwrap();
+        let _listener = UnixListener::bind(folder.join("in/socket")).unwrap();
+        let held = std::fs::File::open(&folder).unwrap();
+        connect_beneath(&held, "in/socket".as_ref()).unwrap();
+        let missing = connect_beneath(&held, "in/other".as_ref()).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        let inner = std::fs::File::open(folder.join("in")).unwrap();
+        let out = connect_beneath(&inner, "../in/socket".as_ref()).unwrap_err();
+        assert_eq!(out.raw_os_error(), Some(libc::EXDEV));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

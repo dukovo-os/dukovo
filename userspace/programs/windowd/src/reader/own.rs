@@ -3,7 +3,8 @@
 
 //! windowd's own things, as the screen reader is told of them: the
 //! window menu, the list of windows, the windows offered for a zone,
-//! the sign-out sheet, and the notices (ADR 0883).
+//! the sign-out sheet, the notices (ADR 0883), the card that asks the
+//! person (ADR 1048) and the mark of the AI clients that act (ADR 1049).
 //!
 //! They are a tree of nodes as a program's window is
 //! (dukovo-accessibility(7)), which the reader hears as the tree of
@@ -11,12 +12,16 @@
 //! made whole each time the desktop settles; it is sent when it is
 //! another than the reader has ([`super::Reader`]).
 
+use std::borrow::Cow;
+
 use display::loan::Asked;
 use reading::tree::{Node, Role, State, Update};
 use smithay::utils::{Logical, Rectangle};
 use window_frame::panel::Mark;
 
 use crate::banners::Banners;
+use crate::cards::{Id, Reads, Sheet, What};
+use crate::consent::{Consents, HEADING, Status};
 use crate::manager::{Showing, window_of};
 use crate::panel::{Panel, Row};
 use crate::windows::{Framed, Windows, elevated};
@@ -35,6 +40,15 @@ const ROWS: u32 = 1000;
 const NOTICES: u32 = 3;
 const PROMPT: u32 = 4;
 const NOTIFICATIONS: u32 = 100;
+
+/// The mark of the AI clients that act.
+const STATUS: u32 = 5;
+
+/// The card that asks the person, the list of apps to pick one of on it,
+/// and its first piece: the others follow.
+const CARD: u32 = 6;
+const PICK: u32 = 7;
+const PIECES: u32 = 10_000;
 
 /// What the sign-out sheet is called.
 const SIGN_OUT: &str = "Sign out";
@@ -55,6 +69,28 @@ pub struct Own {
     nodes: Vec<Node>,
     /// The node that has the keys, or 0 while a program has them.
     focus: u32,
+    /// The AI clients that act, by number and name.
+    acting: Vec<(u32, String)>,
+    /// The card that asks.
+    card: Option<Asking>,
+}
+
+/// The card that asks the person.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asking {
+    id: Id,
+    /// What whoever asks had it say, and none once it was withdrawn.
+    sheet: Option<Sheet>,
+    /// What is said of it.
+    pub said: String,
+}
+
+impl Asking {
+    /// Whether it is the card `other` with no more asked of it: what the
+    /// person made of it, such as details they opened, is not said again.
+    pub fn same_as(&self, other: &Asking) -> bool {
+        self.id == other.id && self.sheet == other.sheet
+    }
 }
 
 /// `area` as a node has it.
@@ -105,6 +141,73 @@ impl Own {
         own
     }
 
+    /// And the mark `status` of the clients that act, if one does, of which
+    /// `consents` knows.
+    pub fn with_clients(mut self, consents: &Consents, status: Option<&Status>) -> Own {
+        let Some(status) = status else { return self };
+        let clients = consents.acting.clients();
+        self.acting = clients.map(|client| (client.number, client.name.to_owned())).collect();
+        let names: Vec<&str> = self.acting.iter().map(|(_, name)| name.as_str()).collect();
+        let name = format!("{HEADING}: {}", names.join(", "));
+        self.on_desktop(Node {
+            at: at(status.area()),
+            hint: "Super+A".to_owned(),
+            ..node(STATUS, Role::Status, &name, Vec::new())
+        });
+        self
+    }
+
+    /// And the card `reads`, if one shows, with the keys where they are on
+    /// it.
+    pub fn with_card(mut self, reads: Option<Reads>) -> Own {
+        let Some(reads) = reads else { return self };
+        let said = reads.said();
+        self.card = Some(Asking { id: reads.id, sheet: reads.sheet, said });
+        let (mut children, mut apps) = (Vec::new(), Vec::new());
+        for (id, piece) in (PIECES..).zip(reads.pieces) {
+            let (role, state) = match piece.what {
+                What::Words => (Role::Label, None),
+                What::Choice(picked) => (Role::Radio, picked.then_some(State::Checked)),
+                What::Tick(on) => (Role::Check, on.then_some(State::Checked)),
+                What::Details(open) => {
+                    (Role::Button, Some(if open { State::Expanded } else { State::Collapsed }))
+                }
+                What::Button => (Role::Button, None),
+            };
+            if role == Role::Radio {
+                if apps.is_empty() {
+                    children.push(PICK);
+                }
+                apps.push(id);
+            } else {
+                children.push(id);
+            }
+            if piece.keyed {
+                self.focus = id;
+            }
+            self.nodes.push(Node {
+                description: piece.more,
+                states: state.into_iter().chain(piece.off.map(|_| State::Disabled)).collect(),
+                reason: piece.off.unwrap_or_default().to_owned(),
+                at: piece.at.and_then(at),
+                ..node(id, role, &piece.words, Vec::new())
+            });
+        }
+        if !apps.is_empty() {
+            self.nodes.push(node(PICK, Role::RadioGroup, "Apps", apps));
+        }
+        let card = node(CARD, Role::AlertDialog, reads.about, children);
+        self.on_desktop(Node { at: at(reads.area), ..card });
+        self
+    }
+
+    /// Adds `node` under the desktop itself.
+    fn on_desktop(&mut self, node: Node) {
+        let root = self.nodes.iter_mut().find(|node| node.id == ROOT);
+        root.into_iter().for_each(|root| root.children.push(node.id));
+        self.nodes.push(node);
+    }
+
     /// Adds the panel `showing` and its rows, with the keys on the row
     /// that is chosen, or on the panel while none is.
     fn panel(&mut self, showing: Showing<'_>, windows: &Windows) {
@@ -119,18 +222,28 @@ impl Own {
                 (panel, Role::List, format!("Windows for the {}", zone_name(zone)), listed, 0)
             }
             Showing::SignOut(panel) => (panel, Role::Dialog, SIGN_OUT.to_owned(), &[], 0),
+            Showing::Clients(panel) => (panel, Role::Dialog, HEADING.to_owned(), &[], 0),
         };
         let mut children = Vec::new();
         self.focus = PANEL;
         for (place, (row, area)) in panel.rows().enumerate() {
-            let Row::Line { words, key, mark, off } = row else { continue };
+            let (words, key, mark, off) = match row {
+                Row::Line { words, key, mark, off } => {
+                    (Cow::Borrowed(words.as_str()), *key, *mark, *off)
+                }
+                Row::Says(words) => (Cow::Borrowed(words.as_str()), "", Mark::None, false),
+                Row::Client { name, doing } => {
+                    (Cow::from(format!("{name}: {doing}")), "", Mark::None, false)
+                }
+                Row::Gap => continue,
+            };
             let Ok(place_id) = u32::try_from(place) else { break };
             let id = ROWS.saturating_add(place_id);
             let mut states = Vec::new();
-            if *off {
+            if off {
                 states.push(State::Disabled);
             }
-            if *mark == Mark::Tick {
+            if mark == Mark::Tick {
                 states.push(State::Checked);
             }
             let window = window_of(listed, first, place);
@@ -143,13 +256,14 @@ impl Own {
             }
             let role = match role {
                 Role::Menu => Role::MenuItem,
-                Role::Dialog if *off => Role::Label,
+                _ if matches!(row, Row::Says(_) | Row::Client { .. }) => Role::Label,
+                Role::Dialog if off => Role::Label,
                 Role::Dialog => Role::Button,
                 _ => Role::Item,
             };
-            let name = if words.is_empty() { UNTITLED } else { words };
+            let name = if words.is_empty() { UNTITLED } else { &words };
             self.nodes.push(Node {
-                hint: (*key).to_owned(),
+                hint: key.to_owned(),
                 states,
                 at: area.and_then(at),
                 ..node(id, role, name, Vec::new())
@@ -171,6 +285,16 @@ impl Own {
     pub fn notices(&self) -> Vec<String> {
         let alerts = self.nodes.iter().filter(|node| node.role == Role::Alert);
         alerts.map(|node| node.name.clone()).collect()
+    }
+
+    /// The AI clients that act, by number and name.
+    pub fn acting(&self) -> &[(u32, String)] {
+        &self.acting
+    }
+
+    /// The card that asks the person.
+    pub fn card(&self) -> Option<&Asking> {
+        self.card.as_ref()
     }
 
     /// Where on the desktop the thing of windowd's own that has the

@@ -46,7 +46,7 @@ use radix_abi::process::LoginKind;
 use radix_abi::resource_domain;
 
 use super::{
-    Authd, Files, Notices, Peer, console, keyring, make_home, read_text, replace, screens,
+    Authd, Files, Notices, Peer, ai_store, console, keyring, make_home, read_text, replace, screens,
 };
 use crate::args::{Arg, Args};
 use crate::bundles::{self, grants, protocol};
@@ -230,7 +230,7 @@ pub(super) enum Step {
     /// Rename the home to this folder of [`WIPING`].
     MoveHome(String),
     /// Start the child that deletes what waits in [`WIPING`], and the
-    /// last number's `/tmp` and runtime folder.
+    /// last number's `/tmp`, runtime folder and [`ai_store`].
     Erase,
     /// Drop the keyring held in memory for the last number, and any
     /// file of it.
@@ -602,7 +602,7 @@ fn start_eraser(numbers: &[u32]) -> io::Result<i32> {
 
 /// What `authd --erase` deletes for `numbers`, with `waiting`, the
 /// folders in [`WIPING`]: those, and each number's `/tmp` and runtime
-/// folder. Only a number of the guests' block is taken, and nothing of
+/// folder and what it allowed AI clients. Only a number of the guests' block is taken, and nothing of
 /// a number in `running`, whose processes run on (a session from before
 /// authd started again is taken back, not ended): what they still hold
 /// open they could change under the deleting, so it waits, in
@@ -615,14 +615,16 @@ fn erased(numbers: &[u32], waiting: impl Iterator<Item = String>, running: &[u32
     let mut paths: Vec<String> = waiting.filter(|path| !runs(path)).collect();
     for number in numbers.iter().filter(|n| guest::BLOCK.contains(n) && !running.contains(n)) {
         paths.push(format!("{}/{number}", signin::TMP));
+        paths.push(format!("{}/{number}", signin::APPS_TMP));
         paths.push(format!("{}/{number}", signin::RUN));
+        paths.push(format!("{}/{number}", ai_store::FOLDER));
     }
     paths
 }
 
 /// `authd --erase [NUMBER...]`: deletes what waits in [`WIPING`], and
-/// the `/tmp` and runtime folder of each guest's NUMBER, as authd's
-/// child, so that authd itself never waits for it.
+/// the `/tmp`, runtime folder and [`ai_store`] of each guest's NUMBER, as
+/// authd's child, so that authd itself never waits for it.
 pub(super) fn erase(args: &mut Args) -> Result<i32, Fail> {
     let mut numbers = Vec::new();
     while let Some(arg) = args.next()? {
@@ -1204,7 +1206,9 @@ pub(super) mod tests {
             [
                 "/users/.wiping/guest-7-59000",
                 "/system/live/authd/tmp/59001",
+                "/system/live/bundled/tmp/59001",
                 "/system/live/authd/run/59001",
+                "/system/state/actionsd/59001",
             ]
         );
         assert!(erased(&[], std::iter::empty(), &[]).is_empty());
