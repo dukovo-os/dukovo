@@ -24,7 +24,7 @@
 
 use std::fmt::Write as _;
 
-use accounts::managed::{AiActions, Installs, Places, Preset, RulesChange, Window, windows_text};
+use accounts::managed::{AiActions, Installs, Places, RulesChange, Window, windows_text};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;

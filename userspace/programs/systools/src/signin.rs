@@ -140,10 +140,17 @@ pub fn remove_runtime_folders(keep: impl Fn(u32) -> bool) {
 
 /// Builds a session's view in `view`, acting for `root`'s name without
 /// the bypass right: each name of the root at its place, but `tmp`, which
-/// is `tmp` of the root, the person's own. Each place is opened through
-/// `stamped`, with the bypass right, into `scratch`, and given without
+/// is `tmp` of the root, the person's own, and each of `places`, a folder
+/// of the root, by its name. Each place is opened through `stamped`, with the bypass right, into `scratch`, and given without
 /// it, so the owners and modes of its files decide, as without the view.
-fn build_view(root: u32, stamped: u32, view: u32, scratch: u32, tmp: &str) -> Result<(), String> {
+fn build_view(
+    root: u32,
+    stamped: u32,
+    view: u32,
+    scratch: u32,
+    tmp: &str,
+    places: &[(String, &str)],
+) -> Result<(), String> {
     let failed =
         |what: String| move |status: Status| format!("{what}: {}", sys::status_name(status.0));
     directory::make_view(&SYS, root, view).map_err(failed("making its view".into()))?;
@@ -173,6 +180,9 @@ fn build_view(root: u32, stamped: u32, view: u32, scratch: u32, tmp: &str) -> Re
         } else if meta.is_file() {
             attach(&name, &name, OpenFlags::NONE)?;
         }
+    }
+    for (path, name) in places {
+        attach(path.trim_start_matches('/'), name, OpenFlags::DIRECTORY)?;
     }
     attach(tmp.trim_start_matches('/'), "tmp", OpenFlags::DIRECTORY)
 }
@@ -228,7 +238,8 @@ pub fn names_slot() -> Option<u32> {
 }
 
 /// The most descriptors a request comes with: an `elevate` request's
-/// three for the command and its pipe.
+/// three for the command and its pipe, and a `run-app` request's three for
+/// the app and its link.
 pub const DESCRIPTORS_MAX: usize = 4;
 
 /// Reads from `stream` into `buffer`, as read(2) does, and keeps the
@@ -927,15 +938,27 @@ pub fn start_keeper(
         Ok(Late {
             descriptors: vec![(wayland, 5), (apps, 6)],
             env: screen_environment(user, number),
+            ..Late::default()
         })
     })
+}
+
+/// What the first program of a screen session starts.
+#[derive(Clone, Copy, Debug)]
+pub enum Starts<'a> {
+    /// What the person's settings name.
+    Theirs,
+    /// This command, in place of the person's own.
+    Command(&'a [String]),
+    /// Nothing: authd starts the system's terminal itself
+    /// ([`start_terminal`]).
+    Nothing,
 }
 
 /// Starts the first program of `user`'s screen session `number`, `login
 /// --screen`, acting for them and the groups `groups`, joined to that
 /// login session, in the domain in slot `domain` if there is one, with
-/// `null` as its 0, 1 and 2, and `command` after `--` when it is not
-/// empty, which login starts in place of the person's own. Returns the
+/// `null` as its 0, 1 and 2; it starts what `starts` says. Returns the
 /// number of its process, a child of authd's.
 pub fn start_screen(
     names: u32,
@@ -944,12 +967,16 @@ pub fn start_screen(
     number: u64,
     null: BorrowedFd<'_>,
     domain: Option<u32>,
-    command: &[String],
+    starts: Starts<'_>,
 ) -> Result<u64, String> {
     let mut args: Vec<&[u8]> = vec![b"login", b"--screen"];
-    if !command.is_empty() {
-        args.push(b"--");
-        args.extend(command.iter().map(String::as_bytes));
+    match starts {
+        Starts::Theirs => {}
+        Starts::Command(command) => {
+            args.push(b"--");
+            args.extend(command.iter().map(String::as_bytes));
+        }
+        Starts::Nothing => args.push(b"--no-command"),
     }
     let program = Program {
         what: "the screen session",
@@ -968,12 +995,13 @@ pub fn start_screen(
     launch(names, user, groups, &program)
 }
 
-/// The terminal of the system (ADR 1063), which Ctrl+Alt+T starts in a
-/// screen session.
+/// The terminal of the system (ADR 1063), which a screen session starts
+/// with unless its person set another command, and Ctrl+Alt+T starts.
 pub const TERMINAL: &str = "/system/commands/terminal";
 
 /// Starts [`TERMINAL`] in `user`'s screen session `number`, for
-/// Ctrl+Alt+T, as [`start_screen`] starts its first program: acting for
+/// Ctrl+Alt+T or as what the session starts with, as [`start_screen`]
+/// starts its first program: acting for
 /// them and the groups `groups`, joined to that login session, in the
 /// domain in slot `domain` if there is one, with `null` as its 0, 1 and
 /// 2. It is started itself, with no `login` waiting for it: a first
@@ -1005,12 +1033,132 @@ pub fn start_terminal(
     launch(names, user, groups, &program)
 }
 
+/// The runner of apps, bundle(1), which authd starts as the person for
+/// each run of an app in its sandbox (ADR 1098).
+pub const RUNNER: &str = "/system/commands/bundle";
+
+/// The word after `bundle` that has it run an app authd started it for.
+pub const RUNNER_WORD: &str = "run-started";
+
+/// The runner's descriptor of its link to the program that asked for the
+/// app; closed when none did, as when a desktop starts one.
+pub const RUNNER_LINK: u32 = 3;
+
+/// The runner's descriptor of the connection to bundled that authd opened
+/// for this run, which is how bundled knows the run for one of the
+/// system's.
+pub const RUNNER_PROOF: u32 = 4;
+
+/// Where the runner's view holds the folder of its person's apps' own
+/// `/tmp`s, which no other program of theirs reaches ([`apps_tmp`]).
+pub const APPS_TMP_AT: &str = "app-tmp";
+
+/// Where people's apps' own `/tmp`s are: a folder of root's, mode 0700,
+/// with one for each person, named by their number.
+pub const APPS_TMP: &str = "/system/live/bundled/tmp";
+
+/// The folder of the apps' own `/tmp`s of the account `uid`, whose group
+/// is `gid`: theirs, mode 0700, made if it is not there, in [`APPS_TMP`],
+/// which only root enters.
+pub fn apps_tmp(uid: u32, gid: u32) -> io::Result<String> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(APPS_TMP)?;
+    fs::set_permissions(APPS_TMP, fs::Permissions::from_mode(0o700))?;
+    let path = format!("{APPS_TMP}/{uid}");
+    match fs::DirBuilder::new().mode(0o700).create(&path) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    std::os::unix::fs::chown(&path, Some(uid), Some(gid))?;
+    Ok(path)
+}
+
+/// Where an app shows its windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shows {
+    /// On the desktop that listens at this path.
+    At(String),
+    /// Nowhere, as it was asked for with no desktop.
+    Nowhere,
+    /// Nowhere, though a desktop was named: why, for the person.
+    Refused(String),
+}
+
+/// What authd starts an app's runner with.
+pub struct Runner<'a> {
+    /// The app's full ID.
+    pub id: &'a str,
+    /// The app's 0, 1 and 2.
+    pub descriptors: [BorrowedFd<'a>; 3],
+    /// Its [`RUNNER_LINK`].
+    pub link: Option<BorrowedFd<'a>>,
+    /// Its [`RUNNER_PROOF`].
+    pub proof: BorrowedFd<'a>,
+    /// Where the app shows its windows, and whether they open behind the
+    /// one in front.
+    pub shows: Shows,
+    pub quiet: bool,
+    /// The program that asked, beside which the runner starts.
+    pub beside: Option<u64>,
+    /// The number of the login session it joins, 0 for none.
+    pub login: u64,
+    /// The slot of the domain it runs in.
+    pub domain: Option<u32>,
+}
+
+/// Starts an app's runner as `user`, acting for them and the groups
+/// `groups`, in a view authd builds, which holds the folder of their apps'
+/// own `/tmp`s at [`APPS_TMP_AT`]: nothing the person's other programs do
+/// changes what it runs or takes its libraries from. Returns the number of
+/// its process, a child of authd's.
+pub fn start_runner(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    runner: &Runner<'_>,
+) -> Result<u64, String> {
+    let tmp = apps_tmp(user.uid, user.gid)
+        .map_err(|err| format!("cannot start the app: the folder of its /tmp: {err}"))?;
+    let mut args: Vec<&[u8]> = vec![b"bundle", RUNNER_WORD.as_bytes()];
+    let mut env = environment(user, "");
+    env.retain(|setting| !setting.starts_with("TERM="));
+    match &runner.shows {
+        Shows::At(display) => env.push(format!("WAYLAND_DISPLAY={display}")),
+        Shows::Nowhere => {}
+        Shows::Refused(why) => args.extend([b"--no-windows".as_slice(), why.as_bytes()]),
+    }
+    if runner.quiet {
+        args.push(b"--quiet");
+    }
+    args.push(runner.id.as_bytes());
+    let [input, output, error] = runner.descriptors;
+    let mut descriptors = vec![(input, 0), (output, 1), (error, 2), (runner.proof, RUNNER_PROOF)];
+    descriptors.extend(runner.link.map(|link| (link, RUNNER_LINK)));
+    let program = Program {
+        what: "the app",
+        path: RUNNER,
+        args: &args,
+        folder: b"/",
+        env,
+        descriptors: &descriptors,
+        network: true,
+        jit: true,
+        shares: None,
+        domain: runner.domain,
+        divides: true,
+        login: Login::Join(runner.login),
+    };
+    launch_then(names, user, groups, &program, |_| {
+        Ok(Late { places: vec![(tmp, APPS_TMP_AT)], beside: runner.beside, ..Late::default() })
+    })
+}
+
 /// The login session a program starts in (ADR 1121).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Login {
     /// A new one of this kind, whose first process the program is.
     New(LoginKind),
-    /// The one with this number, which a process runs in now.
+    /// The one with this number, which a process runs in now; 0 for none,
+    /// as a service's program is in.
     Join(u64),
 }
 
@@ -1023,7 +1171,7 @@ pub enum Login {
 /// session's number, 0 for none.
 pub fn give_login(child: u32, login: Login) -> Result<u64, Status> {
     let held = capability::info(&SYS, startup::SLOT_DOMAIN);
-    if !held.is_ok_and(|info| info.kind == ObjectKind::ResourceDomain) {
+    if login == Login::Join(0) || !held.is_ok_and(|info| info.kind == ObjectKind::ResourceDomain) {
         return Ok(0);
     }
     let (own, logins) = (startup::SLOT_PROCESS, startup::SLOT_DOMAIN);
@@ -1033,6 +1181,18 @@ pub fn give_login(child: u32, login: Login) -> Result<u64, Status> {
             process::join_login(&SYS, own, logins, child, number).map(|()| number)
         }
     }
+}
+
+/// Has `child`, which has not run, start beside process `asker`, in its
+/// process group and session, at its terminal and with its limits (ADR
+/// 1098), with the logins capability as [`give_login`]. Without one it
+/// starts in authd's group, where a terminal's keys do not reach it.
+fn start_beside(child: u32, asker: u64) -> Result<(), Status> {
+    let held = capability::info(&SYS, startup::SLOT_DOMAIN);
+    if !held.is_ok_and(|info| info.kind == ObjectKind::ResourceDomain) {
+        return Ok(());
+    }
+    process::start_beside(&SYS, startup::SLOT_PROCESS, startup::SLOT_DOMAIN, child, asker)
 }
 
 /// Sends `signal` to every process of login session `number`, whoever runs
@@ -1050,12 +1210,15 @@ pub fn signal_login(number: u64, signal: u32) -> Result<u32, Status> {
 }
 
 /// What [`launch_then`] adds to a program once its process is made: more
-/// descriptors, each with the number it has in the program, and more of
-/// its environment.
+/// descriptors, each with the number it has in the program, more of its
+/// environment, more folders of the root for its view, each with its name
+/// there, and the process it starts beside.
 #[derive(Default)]
 struct Late {
     descriptors: Vec<(OwnedFd, u32)>,
     env: Vec<String>,
+    places: Vec<(String, &'static str)>,
+    beside: Option<u64>,
 }
 
 /// A program to start as a person.
@@ -1143,6 +1306,9 @@ fn launch_then(
     // The child stays in the tree after its capability goes, for wait.
     let number = process::info(&SYS, child).map_err(failed("its number"))?.number;
     let late = late(number).map_err(|why| format!("cannot start {what}: {why}"))?;
+    if let Some(asker) = late.beside {
+        start_beside(child, asker).map_err(failed("putting it beside who asked"))?;
+    }
     let mut env = program.env.clone();
     env.extend(late.env);
     if program.shares.is_none() {
@@ -1161,7 +1327,7 @@ fn launch_then(
         root
     } else {
         let tmp = own_tmp(user).map_err(|err| format!("cannot start {what}: its /tmp: {err}"))?;
-        build_view(root, stamped, view, scratch, &tmp)
+        build_view(root, stamped, view, scratch, &tmp, &late.places)
             .map_err(|why| format!("cannot start {what}: {why}"))?;
         capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("its view"))?;
         given

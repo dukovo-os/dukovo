@@ -18,13 +18,19 @@
 //! view (ADR 0215) of the system's commands, libraries, resources and
 //! settings, read-only, the devices every program has, the bundle's
 //! folder, read-only, its data folder, `~/app-data/NAME`, which it may
-//! change, and a `/tmp` of its own, `/tmp/.app-NAME`, each at its real
-//! path. NAME is the app's folder name, which bundled gives it (ADR
-//! 0930); a data folder by its ID, from before names, is taken first. It
+//! change, each at its real path, and a `/tmp` of its own. NAME is the
+//! app's folder name, which bundled gives it (ADR 0930); a data folder by
+//! its ID, from before names, is taken first. It
 //! runs with the network only as its manifest asks, a clean environment,
 //! and the terminal as descriptors 0 to 2. One that was given `display` also
 //! finds the desktop it was started in, through a socket of its own
 //! (`bundles::desktop`, ADR 0841).
+//!
+//! A person's app is started so by authd, which `bundle run` asks and then
+//! waits for (`bundles::started`, ADR 1098): this is the runner's part,
+//! and [`By`] is what the two ways to it differ in. A command that runs
+//! with your access is the asker's own to run, and so is any of root's or
+//! of a system account's, which belong to no desktop.
 //!
 //! What else it gets is what the person allowed (ADR 0224,
 //! `bundles::grants`): bundled says what they said of the app's
@@ -60,6 +66,7 @@ use super::names;
 use super::protocol::{AddOn, Answer, FOLDERS_MAX, Find, Found, Lines, Request};
 use super::registry::Place;
 use super::signed::{self, LIST_MAX, MANIFEST_MAX, SIGNATURE_MAX};
+use super::started;
 use super::sums::{self, Entry, LIST, SIGNATURE};
 use super::{MANIFEST, answer, ask};
 use crate::bundled;
@@ -123,6 +130,10 @@ pub const SHARED: &str = "/shared";
 /// The serial ports' terminals that `devices.serial` gives, by the
 /// beginnings of their names in `/devices` (ADR 0246).
 pub const SERIAL: &[&str] = &["ttyACM", "ttyUSB"];
+
+/// Where a runner of authd's finds the folder of its person's apps' own
+/// `/tmp`s: at [`crate::signin::APPS_TMP_AT`] of its view.
+const RUNNER_TMPS: &str = "/app-tmp";
 
 /// The folder in its `/tmp` that a program with a desktop has as its
 /// XDG_RUNTIME_DIR.
@@ -354,7 +365,7 @@ fn run_linux_add_on(add_on: &AddOn, name: &str, args: Vec<OsString>) -> Result<i
     let file = File::open(path).map_err(|e| util::failed(&path, e))?;
     let linux =
         Linux { found: &found, said: &said, sealed: &sealed, your_access: true, program: name };
-    linux.run(file.into(), path.into(), name.into(), args)
+    linux.run(file.into(), path.into(), name.into(), args, By::itself())
 }
 
 /// Runs `command`, a command of `found`'s line that runs with your
@@ -792,16 +803,18 @@ pub fn environment(user: &accounts::User, home: &str, caller: &[(String, String)
     ];
     let term = caller.iter().find(|(name, _)| name == "TERM").map_or("", |(_, v)| v.as_str());
     env.push(format!("TERM={}", crate::signin::terminal_type(term)));
-    for (name, value) in caller {
-        let entry = format!("{name}={value}");
-        let zone = name == "TZ"
-            && value.len() <= 64
-            && value.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-:,.".contains(c));
-        if zone || crate::elevate::language_setting(&entry) {
-            env.push(entry);
-        }
-    }
+    let settings = caller.iter().filter(|setting| setting.0 != "TERM" && passes_on(setting));
+    env.extend(settings.map(|(name, value)| format!("{name}={value}")));
     env
+}
+
+/// Whether a sandboxed program's environment has something of `setting`,
+/// one of the caller's: its terminal type, language and time zone.
+pub(super) fn passes_on((name, value): &(String, String)) -> bool {
+    let zone = name == "TZ"
+        && value.len() <= 64
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-:,.".contains(c));
+    zone || name == "TERM" || crate::elevate::language_setting(&format!("{name}={value}"))
 }
 
 /// Opens the program at `path` in the sealed folder, one part at a time,
@@ -863,6 +876,20 @@ pub fn system_program(id: &str, name: &str) -> Result<SystemProgram, String> {
     Ok(SystemProgram { path: format!("{}/{}", sealed.path, chosen.path), arg0: chosen.arg0 })
 }
 
+/// The processes of the program `number` and those it started, as
+/// /processes shows them now.
+pub(super) fn tree(number: u64) -> Vec<u64> {
+    let all = crate::proc::processes().unwrap_or_default();
+    let mut found = vec![number];
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        let children = all.iter().filter(|p| p.parent == parent && p.state != "exited");
+        found.extend(children.map(|p| p.number).filter(|n| !found.contains(n)).collect::<Vec<_>>());
+        next += 1;
+    }
+    found
+}
+
 /// The caller's environment, as pairs.
 pub(crate) fn caller_environment() -> Vec<(String, String)> {
     std::env::vars_os()
@@ -893,24 +920,105 @@ pub(crate) fn folder_of(path: &str, uid: u32, mode: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The way to the desktop for a program of `found`'s bundle that was
-/// `given` `display`, if the environment `caller` names a desktop: a
-/// folder of the person's alone beside the app's `/tmp`, `tmp`, with
-/// the socket the window server now listens at. Without one the program
-/// runs and finds no desktop, and the runner says why.
-fn shown(
-    found: &Found,
-    given: &Given,
-    tmp: &str,
-    uid: u32,
-    caller: &[(String, String)],
-) -> Option<desktop::Shown> {
-    let runners = desktop::runners_socket(caller).filter(|_| given.display)?;
-    let folder = format!("{tmp}.display-{}", std::process::id());
-    own_folder(&folder, uid)
-        .and_then(|()| desktop::hand_over(folder, &found.id, given.clipboard_read, &runners))
-        .inspect_err(|why| eprintln!("bundle: {}: no windows: {why}", found.id))
-        .ok()
+/// How a run came to be, and what differs with that: made by authd for a
+/// person, or by the program that wants it.
+pub(crate) struct By<'a> {
+    /// The environment of the program that asked.
+    pub(crate) caller: Vec<(String, String)>,
+    /// The folder the apps' own `/tmp`s are in, and what each one's name
+    /// starts with there.
+    tmps: (String, &'static str),
+    /// The socket for runners of the desktop its windows show on.
+    desktop: Option<PathBuf>,
+    /// Why it shows none, when it was asked for on a desktop.
+    no_windows: Option<String>,
+    /// Its first window opens behind the one in front.
+    quiet: bool,
+    /// bundled's connection, which says what ends the run; none for one
+    /// that is still to ask for it.
+    watching: Option<BufReader<UnixStream>>,
+    /// The run authd started, for its runner.
+    pub(crate) run: Option<&'a started::Run>,
+}
+
+impl<'a> By<'a> {
+    /// For a run that authd started.
+    pub(super) fn authd(
+        caller: Vec<(String, String)>,
+        no_windows: Option<String>,
+        quiet: bool,
+        watching: BufReader<UnixStream>,
+        run: &'a started::Run,
+    ) -> By<'a> {
+        By {
+            caller,
+            tmps: (RUNNER_TMPS.into(), ""),
+            desktop: desktop::runners_socket(&caller_environment()),
+            no_windows,
+            quiet,
+            watching: Some(watching),
+            run: Some(run),
+        }
+    }
+
+    /// For a run this program makes for itself. Root's apps have their own
+    /// `/tmp`s where people's are. A system account, which has none there
+    /// and no program to keep an app from, keeps them in its `/tmp`.
+    fn itself() -> By<'static> {
+        let caller = caller_environment();
+        let roots = || crate::signin::apps_tmp(0, 0).ok().map(|tmps| (tmps, ""));
+        let tmps = (sysapi::process::uid() == 0).then(roots).flatten();
+        By {
+            tmps: tmps.unwrap_or_else(|| ("/tmp".into(), ".app-")),
+            desktop: desktop::runners_socket(&caller),
+            caller,
+            no_windows: None,
+            quiet: false,
+            watching: None,
+            run: None,
+        }
+    }
+
+    /// The path of the own `/tmp` of the app whose folder name is `name`.
+    fn tmp(&self, name: &str) -> String {
+        format!("{}/{}{name}", self.tmps.0, self.tmps.1)
+    }
+
+    /// The folder in which a Linux bundle's run makes the one it keeps to
+    /// itself.
+    pub(crate) fn private(&self) -> &str {
+        &self.tmps.0
+    }
+
+    /// The way to the desktop for a program of `found`'s bundle that was
+    /// `given` `display`, if it was asked for on one: a folder of the
+    /// person's alone beside the app's `/tmp`, `tmp`, with the socket the
+    /// window server now listens at. Without one the program runs and finds
+    /// no desktop, and the runner says why.
+    fn shown(&self, found: &Found, given: &Given, tmp: &str, uid: u32) -> Option<desktop::Shown> {
+        if !given.display {
+            return None;
+        }
+        let no_windows = |why: &String| eprintln!("bundle: {}: no windows: {why}", found.id);
+        self.no_windows.as_ref().inspect(|why| no_windows(why));
+        let runners = self.desktop.as_ref()?;
+        let folder = format!("{tmp}.display-{}", std::process::id());
+        let ask = display::apps::Ask {
+            id: found.id.clone(),
+            reads_clipboard: given.clipboard_read,
+            quiet: self.quiet,
+        };
+        own_folder(&folder, uid)
+            .and_then(|()| desktop::hand_over(folder, &ask, runners))
+            .inspect_err(no_windows)
+            .ok()
+    }
+}
+
+/// Whether authd starts the apps of the account `uid`: a person's, or the
+/// guest's.
+fn started_by_authd(uid: u32) -> bool {
+    (accounts::FIRST_USER..=accounts::LAST_USER).contains(&uid)
 }
 
 /// The serial ports' terminals there are now, by path.
@@ -926,8 +1034,9 @@ fn serial_ports() -> Vec<String> {
     ports
 }
 
-/// Runs what `command` names of the bundle `found` names, with `args`,
-/// given what the person allows of what `said` says.
+/// Runs what `command` names of the bundle `found` names, with `args`: as
+/// this program does it, or through authd, for what runs in the sandbox of
+/// a person's app.
 fn start(
     found: &Found,
     said: &[Grant],
@@ -936,17 +1045,54 @@ fn start(
 ) -> Result<i32, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
     let chosen = choose(&sealed.manifest, command).map_err(fail)?;
-    let program = open_program(&sealed, &chosen.path).map_err(fail)?;
+    if chosen.runs_with != RunsWith::YourAccess && started_by_authd(sysapi::process::uid()) {
+        return started::ask(found, command, args);
+    }
+    start_chosen(found, said, (&sealed, &chosen), args, By::itself())
+}
+
+/// Runs what `command` names of the bundle `found` names, with `args`, in
+/// its sandbox, as `by` says: a runner's.
+///
+/// # Errors
+///
+/// As a run fails, and for a command that runs with the person's access:
+/// authd starts none.
+pub(super) fn start_here(
+    found: &Found,
+    said: &[Grant],
+    command: Option<&str>,
+    args: Vec<OsString>,
+    by: By<'_>,
+) -> Result<i32, Fail> {
+    let sealed = open_sealed(found).map_err(fail)?;
+    let chosen = choose(&sealed.manifest, command).map_err(fail)?;
+    if chosen.runs_with == RunsWith::YourAccess {
+        return Err(fail(format!("{} runs with your access, not as an app", chosen.arg0)));
+    }
+    start_chosen(found, said, (&sealed, &chosen), args, by)
+}
+
+/// Runs the program `chosen` of `sealed`, the bundle `found` names, with
+/// `args`, given what the person allows of what `said` says.
+fn start_chosen(
+    found: &Found,
+    said: &[Grant],
+    (sealed, chosen): (&Sealed, &Chosen),
+    args: Vec<OsString>,
+    mut by: By<'_>,
+) -> Result<i32, Fail> {
+    let program = open_program(sealed, &chosen.path).map_err(fail)?;
     let path = format!("{}/{}", sealed.path, chosen.path);
     if sealed.manifest.runtime == Runtime::Linux {
         let linux = Linux {
             found,
             said,
-            sealed: &sealed,
+            sealed,
             your_access: chosen.runs_with == RunsWith::YourAccess,
             program: &chosen.program,
         };
-        return linux.run(program, path, chosen.arg0, args);
+        return linux.run(program, path, chosen.arg0.clone(), args, by);
     }
     if chosen.runs_with == RunsWith::YourAccess {
         your_access(found, said).map_err(fail)?;
@@ -990,7 +1136,7 @@ fn start(
     } else {
         other_apps_data(&app_data, &given.app_data, &found.id)
     };
-    let tmp = format!("/tmp/.app-{}", found.name);
+    let tmp = by.tmp(&found.name);
     own_folder(&tmp, uid).map_err(fail)?;
     // Its keyring, served for this run at authd's path in its view (ADR
     // 0396), from a folder of the person's alone. Without it, the program
@@ -1000,9 +1146,8 @@ fn start(
         .and_then(|()| super::keyring::serve(keyring, &found.id, given.keyring_shared))
         .inspect_err(|why| eprintln!("bundle: {}: no keyring: {why}", found.id))
         .ok();
-    let caller = caller_environment();
-    let mut env = environment(&user, &data, &caller);
-    let shown = shown(found, &given, &tmp, uid, &caller);
+    let mut env = environment(&user, &data, &by.caller);
+    let shown = by.shown(found, &given, &tmp, uid);
     if shown.is_some() {
         env.push(desktop::Shown::environment());
         // A folder of its own for what a toolkit keeps beside a
@@ -1013,8 +1158,15 @@ fn start(
     }
     let mut argv: Vec<Vec<u8>> = vec![chosen.arg0.clone().into_bytes()];
     argv.extend(args.iter().map(|a| a.as_bytes().to_vec()));
+    // Opened before the sandbox takes its slots, as reading anything is.
+    // Every run follows bundled, for a withdrawal of its version (ADR
+    // 0593) as much as for a permission taken away.
+    let watching = match by.watching.take() {
+        Some(input) => Some(input),
+        None => watch(found).map_err(fail)?,
+    };
     let plan = Plan {
-        sealed: &sealed,
+        sealed,
         program: &program,
         path: &path,
         argv: &argv,
@@ -1027,11 +1179,8 @@ fn start(
         serial: &serial,
         keyring: served.as_ref(),
         shown: shown.as_ref(),
+        run: by.run,
     };
-    // Opened before the sandbox takes its slots, as reading anything is.
-    // Every run follows bundled, for a withdrawal of its version (ADR
-    // 0593) as much as for a permission taken away.
-    let watching = watch(found).map_err(fail)?;
     sandbox::run(&plan, watching).map_err(|why| fail(format!("{}: {why}", found.id)))
 }
 
@@ -1059,6 +1208,7 @@ impl Linux<'_> {
         path: String,
         arg0: String,
         args: Vec<OsString>,
+        mut by: By<'_>,
     ) -> Result<i32, Fail> {
         let (found, manifest) = (self.found, &self.sealed.manifest);
         let given = if self.your_access {
@@ -1106,7 +1256,11 @@ impl Linux<'_> {
         let commands = add_ons.as_ref().map(|(folder, _, commands)| format!("{folder}/{commands}"));
         let before = commands.as_deref().map(stamp);
         // Opened before the view takes its slots, as reading anything is.
-        let follow = watch(found).map_err(fail)?.map(|input| crate::linux::Follow {
+        let watching = match by.watching.take() {
+            Some(input) => Some(input),
+            None => watch(found).map_err(fail)?,
+        };
+        let follow = watching.map(|input| crate::linux::Follow {
             input,
             names: given.names.clone(),
             id: found.id.clone(),
@@ -1124,6 +1278,7 @@ impl Linux<'_> {
             others,
             add_ons: add_ons.map(|(folder, variables, _)| (folder, variables)),
             follow,
+            by,
         })?;
         if let Some(commands) = commands
             && before != Some(stamp(&commands))
@@ -1176,6 +1331,8 @@ pub struct Plan<'a> {
     /// Its way to the desktop, whose folder its view holds at
     /// [`desktop::AT`].
     pub shown: Option<&'a desktop::Shown>,
+    /// The run authd started, for its runner.
+    pub run: Option<&'a started::Run>,
 }
 
 #[cfg(not(target_os = "radix"))]
@@ -1205,7 +1362,7 @@ pub(crate) mod sandbox {
     use radix_abi::directory::{self, OpenFlags};
     use radix_abi::{Status, jit, network, process, startup};
 
-    use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, stopped_line};
+    use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, stopped_line, tree};
     use crate::bundles::protocol::Answer;
     use crate::bundles::{desktop, keyring};
     use crate::signin::{self, Spares};
@@ -1261,7 +1418,10 @@ pub(crate) mod sandbox {
         }
         let id = plan.sealed.manifest.full_id();
         let followed = Followed::start(watching, number, plan.given.names.clone(), id);
-        let code = wait(number);
+        let code = wait(number, plan.run.is_some());
+        if let Some(run) = plan.run {
+            run.ended();
+        }
         followed.ended();
         Ok(code)
     }
@@ -1304,22 +1464,6 @@ pub(crate) mod sandbox {
                 let _ = thread.join();
             }
         }
-    }
-
-    /// The processes of the program `number` and those it started,
-    /// as /processes shows them now.
-    fn tree(number: u64) -> Vec<u64> {
-        let all = crate::proc::processes().unwrap_or_default();
-        let mut found = vec![number];
-        let mut next = 0;
-        while let Some(&parent) = found.get(next) {
-            let children = all.iter().filter(|p| p.parent == parent && p.state != "exited");
-            found.extend(
-                children.map(|p| p.number).filter(|n| !found.contains(n)).collect::<Vec<_>>(),
-            );
-            next += 1;
-        }
-        found
     }
 
     /// Stops program `number` and what it started when bundled says that
@@ -1538,8 +1682,10 @@ pub(crate) mod sandbox {
         let block =
             signin::exec_block_in(plan.data.as_bytes(), plan.path.as_bytes(), &argv, plan.env);
         let program = sys::slot_of(plan.program.as_raw_fd());
-        process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
         let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
+        let starting = plan.run.map(|run| run.starting(number)).transpose()?;
+        process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
+        drop(starting);
         Ok(number)
     }
 
@@ -1629,12 +1775,14 @@ pub(crate) mod sandbox {
     }
 
     /// Waits for the program, and gives its exit status as a shell does:
-    /// 128 and the signal's number for one a signal ended.
-    fn wait(number: u64) -> i32 {
+    /// 128 and the signal's number for one a signal ended. A runner of
+    /// authd's (`asked`) takes the signals it was sent for itself.
+    fn wait(number: u64, asked: bool) -> i32 {
         use std::os::unix::process::ExitStatusExt;
         let pid = i32::try_from(number).unwrap_or(-1);
+        let wait = || sysapi::process::wait(pid);
         // A wait that fails is taken as an exit with 0, as it always was.
-        let status = super::as_system(|| sysapi::process::wait(pid)).unwrap_or_default();
+        let status = if asked { wait() } else { super::as_system(wait) }.unwrap_or_default();
         status.code().or_else(|| status.signal().map(|signal| 128 + signal)).unwrap_or(1)
     }
 }

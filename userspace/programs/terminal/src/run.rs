@@ -531,7 +531,7 @@ impl Terminal {
                 // The window server has the word before the shell has
                 // the Enter, so it is there when the shell asks.
                 if let Some(serial) = keys::enter(pressed.sym, serial)
-                    && let Some(desktop) = &self.desktop
+                    && let Some(desktop) = &mut self.desktop
                 {
                     desktop.entered(serial, window.front_tab().terminal());
                 }

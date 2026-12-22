@@ -58,6 +58,7 @@ pub(crate) mod services;
 pub(crate) mod sheet;
 pub(crate) mod sizes;
 pub(crate) mod snapshots;
+pub(crate) mod started;
 pub(crate) mod tonight;
 
 use std::fs::{self, File, OpenOptions};
@@ -144,6 +145,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let subcommand = args.subcommand().map(|s| s.to_string_lossy().into_owned());
     if subcommand.as_deref() == Some("run") {
         return run_main(args);
+    }
+    if subcommand.as_deref() == Some(crate::signin::RUNNER_WORD) {
+        return started::main(args);
     }
     let mut operands = Vec::new();
     let mut name = None;

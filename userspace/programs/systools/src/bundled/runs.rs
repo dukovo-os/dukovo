@@ -1,0 +1,310 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The runs of apps that bundled follows, and what it says of them (ADR
+//! 1098).
+//!
+//! Each run has a connection to bundled for as long as it lasts, on which
+//! bundled tells it what ends it: a permission the person takes away (ADR
+//! 0224), or a withdrawal of its version (ADR 0593).
+//!
+//! A run in the sandbox of a person's app is started by authd, which opens
+//! its connection as root, says whose app it is, and hands the connection
+//! to the app's runner. So whoever holds such a connection is a runner the
+//! system made, and bundled takes its word for which process is the app.
+//! That is how the service that answers AI clients tells an app from a
+//! program that runs an app's file: it asks bundled (`run-of`), on a
+//! connection authd opened for the account.
+//!
+//! What is known is lost when bundled starts again. An app that ran before
+//! is then no app to `run-of`, which refuses it, and is one again when it
+//! is next started. Nothing is taken from a program's own word instead.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Instant;
+
+use super::{Shared, new_name, readable, runnable};
+use crate::bundles::folder::Dir;
+use crate::bundles::minisign::PublicKey;
+use crate::bundles::protocol::{
+    APP_SOCKET, Answer, LINE_MAX, Request, RunOf, STARTED_MAX, Started, started_process,
+};
+use crate::bundles::registry::Place;
+use crate::{signin, util};
+
+/// The most runs of apps one person's connections follow: more than one
+/// person has open, and few enough that a program that starts apps without
+/// end costs bundled little.
+pub(super) const WATCHERS_MAX: usize = 256;
+
+/// A run of an app, by its runner's connection.
+pub(super) struct Watcher {
+    pub(super) uid: u32,
+    pub(super) id: String,
+    pub(super) stream: UnixStream,
+    /// What `run-of` says of it, for a run that authd started.
+    app: Option<App>,
+}
+
+/// An app that authd started.
+struct App {
+    /// Its first process, once its runner said which it is.
+    process: Option<u64>,
+    how: Started,
+    key: PublicKey,
+    version: String,
+}
+
+impl Watcher {
+    /// Whether the run goes on, after reading what its runner said since. A
+    /// runner says one thing, which process the app is, so any other word
+    /// is the end of its connection.
+    fn goes_on(&mut self) -> bool {
+        if readable(&self.stream, Instant::now()).is_err() {
+            return true;
+        }
+        let Some(app) = self.app.as_mut().filter(|app| app.process.is_none()) else {
+            return false;
+        };
+        let mut line = [0u8; STARTED_MAX];
+        let Ok(read) = (&self.stream).read(&mut line) else { return false };
+        app.process = started_process(&line[..read]);
+        app.process.is_some()
+    }
+}
+
+/// Keeps a run's `watch` connection. Its writes never wait: a runner that
+/// does not read is forgotten rather than hold up every revoke.
+pub(super) fn watch(shared: &Shared, uid: u32, id: String, stream: UnixStream) {
+    if stream.set_nonblocking(true).is_ok() {
+        keep(&mut shared.watchers(), Watcher { uid, id, stream, app: None });
+    }
+}
+
+/// Adds a run to those followed, after forgetting those that ended.
+fn keep(watchers: &mut Vec<Watcher>, run: Watcher) {
+    watchers.retain_mut(Watcher::goes_on);
+    let theirs = watchers.iter().filter(|w| w.uid == run.uid).count();
+    // Every run is followed (ADR 0593), so past the most, the oldest run
+    // of the same app goes first: a build's many runs of one compiler do
+    // not leave another app's run unfollowed.
+    let oldest = || {
+        let same = watchers.iter().position(|w| w.uid == run.uid && w.id == run.id);
+        same.or_else(|| watchers.iter().position(|w| w.uid == run.uid))
+    };
+    if theirs >= WATCHERS_MAX
+        && let Some(oldest) = oldest()
+    {
+        watchers.remove(oldest);
+    }
+    watchers.push(run);
+}
+
+/// `started`: authd starts app `id` for the account `uid`. Answers on
+/// `stream` as to `run`, and follows the run from then on.
+///
+/// The run is followed from the moment its grants are read, with nothing
+/// between: a permission taken away or a version stopped meanwhile waits
+/// for the locks held here, and is then told to this run too.
+///
+/// # Errors
+///
+/// When root does not ask, and as `run` fails.
+pub(super) fn started(
+    shared: &Shared,
+    asker: u32,
+    (uid, id, how): (u32, &str, Started),
+    stream: &UnixStream,
+) -> Result<(), String> {
+    if asker != 0 {
+        return Err("only authd, which runs as root, starts apps for people".into());
+    }
+    // The locks in the order that stopping a version takes them.
+    let registry = shared.lock();
+    let installed = [Place::User(uid), Place::Everyone]
+        .iter()
+        .find_map(|place| registry.installed(*place, id))
+        .ok_or_else(|| format!("{id} is not installed"))?;
+    let mut answers = Answer::Found(runnable(shared, &registry, installed)?).bytes();
+    let stream = stream.try_clone().map_err(|e| format!("{e}"))?;
+    stream.set_nonblocking(true).map_err(|e| format!("{e}"))?;
+    let mut watchers = shared.watchers();
+    for grant in shared.grants().of(uid, id, &installed.key) {
+        answers.extend(Answer::Granted(grant).bytes());
+    }
+    answers.extend(Answer::Ok(format!("{id} {}", installed.version)).bytes());
+    // A new connection takes far more at once than the longest answer.
+    (&stream).write_all(&answers).map_err(|e| format!("{e}"))?;
+    let app = App { process: None, how, key: installed.key, version: installed.version.clone() };
+    keep(&mut watchers, Watcher { uid, id: id.into(), stream, app: Some(app) });
+    Ok(())
+}
+
+/// Answers the lines of a connection that speaks for the account `uid`,
+/// until it ends.
+pub(super) fn serve_account(shared: &Shared, uid: u32, mut stream: &UnixStream) {
+    let Ok(input) = stream.try_clone() else { return };
+    let mut input = BufReader::new(input);
+    loop {
+        let mut line = Vec::new();
+        match input.by_ref().take(LINE_MAX as u64).read_until(b'\n', &mut line) {
+            Ok(read) if read > 0 && line.pop() == Some(b'\n') => {}
+            _ => return,
+        }
+        let request = String::from_utf8(line).map_err(|_| "not text".to_string());
+        let sent = match request.and_then(|line| Request::read(&line)) {
+            Ok(Request::RunOf { process }) => match run_of(shared, uid, process) {
+                Ok(run) => stream.write_all(&Answer::Run(run).bytes()),
+                Err(why) => stream.write_all(&Answer::Error(why).bytes()),
+            },
+            Ok(Request::Reach { id }) => match reach(shared, uid, &id) {
+                Ok(app) => {
+                    let answer = Answer::Ok(format!("reached {id}")).bytes();
+                    sysapi::net::send_with_fds(stream, &answer, &[app.as_fd()])
+                }
+                Err(why) => stream.write_all(&Answer::Error(why).bytes()),
+            },
+            Ok(_) => {
+                let why = "a connection for an account asks run-of and reach alone";
+                stream.write_all(&Answer::Error(why.into()).bytes())
+            }
+            Err(why) => stream.write_all(&Answer::Error(why).bytes()),
+        };
+        if sent.is_err() {
+            return;
+        }
+    }
+}
+
+/// `run-of`: the app of `uid`'s whose first process is `process`.
+fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
+    let mut watchers = shared.watchers();
+    watchers.retain_mut(Watcher::goes_on);
+    let run = watchers.iter().filter(|w| w.uid == uid).find_map(|w| {
+        let app = w.app.as_ref().filter(|app| app.process == Some(process))?;
+        Some(RunOf { id: w.id.clone(), key: app.key, how: app.how, version: app.version.clone() })
+    });
+    run.ok_or_else(|| format!("process {process} is no app that authd started"))
+}
+
+/// `reach`: a connection to the socket on which app `id` of `uid`'s takes
+/// what other programs hand it, in the app's own `/tmp`, which no other
+/// program of theirs enters. No link in it leads the connection out of it.
+fn reach(shared: &Shared, uid: u32, id: &str) -> Result<UnixStream, String> {
+    let name = new_name(shared, &shared.lock(), id);
+    let folder = Dir::open(&format!("{}/{uid}/{name}", signin::APPS_TMP));
+    let folder = folder.map_err(|_| format!("{id} has not run since the system started"))?;
+    sysapi::net::connect_beneath(&folder, Path::new(APP_SOCKET))
+        .map_err(|e| format!("{id} takes nothing now: {}", util::strip_os_error(&e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Shutdown;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Condvar, Mutex};
+
+    use super::super::{Grants, Kept, Registry, Wake};
+    use super::*;
+    use crate::bundles::minisign::SecretKey;
+    use crate::bundles::protocol::started_line;
+
+    fn shared() -> Shared {
+        Shared {
+            registry: Mutex::new(Registry::default()),
+            grants: Mutex::new(Grants::default()),
+            watchers: Mutex::new(Vec::new()),
+            connections: AtomicUsize::new(0),
+            catalogs: Mutex::new(()),
+            wake: (Mutex::new(Wake::default()), Condvar::new()),
+            tonight: Mutex::new(()),
+            sheet: Kept::default(),
+            in_force: true,
+        }
+    }
+
+    /// A run of `id` by `uid` as authd starts one, and its runner's end.
+    fn run(shared: &Shared, uid: u32, id: &str, how: Started) -> UnixStream {
+        let (ours, runner) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let key = SecretKey::generate(&[7; 40]).unwrap().public();
+        let app = App { process: None, how, key, version: "1.2".into() };
+        keep(&mut shared.watchers(), Watcher { uid, id: id.into(), stream: ours, app: Some(app) });
+        runner
+    }
+
+    #[test]
+    fn a_process_is_an_app_by_its_runners_word_and_while_it_runs() {
+        let shared = shared();
+        let mut runner = run(&shared, 1000, "org.example.mail", Started::Launched);
+        assert!(run_of(&shared, 1000, 71).is_err(), "its runner has not said yet");
+        runner.write_all(started_line(71).as_bytes()).unwrap();
+        let said = run_of(&shared, 1000, 71).unwrap();
+        assert_eq!((said.id.as_str(), said.how), ("org.example.mail", Started::Launched));
+        assert_eq!(said.version, "1.2");
+        assert!(run_of(&shared, 1000, 72).is_err(), "another process of theirs");
+        assert!(run_of(&shared, 1001, 71).is_err(), "another account asks");
+        assert!(run_of(&shared, 1000, 71).is_ok(), "asked again");
+        drop(runner);
+        assert!(run_of(&shared, 1000, 71).is_err(), "it ended");
+        assert!(shared.watchers().is_empty());
+    }
+
+    #[test]
+    fn a_runner_says_one_thing_once() {
+        let shared = shared();
+        // Not a process, and a second word after the first.
+        let mut runner = run(&shared, 1000, "org.example.mail", Started::Asked);
+        runner.write_all(b"started\tsoon\n").unwrap();
+        assert!(run_of(&shared, 1000, 71).is_err());
+        assert!(shared.watchers().is_empty());
+        let mut runner = run(&shared, 1000, "org.example.mail", Started::Asked);
+        runner.write_all(started_line(71).as_bytes()).unwrap();
+        assert!(run_of(&shared, 1000, 71).is_ok());
+        runner.write_all(started_line(72).as_bytes()).unwrap();
+        assert!(run_of(&shared, 1000, 72).is_err());
+        assert!(run_of(&shared, 1000, 71).is_err());
+    }
+
+    #[test]
+    fn a_plain_watch_names_no_app() {
+        let shared = shared();
+        let (ours, mut runner) = UnixStream::pair().unwrap();
+        watch(&shared, 1000, "org.example.mail".into(), ours);
+        runner.write_all(started_line(71).as_bytes()).unwrap();
+        assert!(run_of(&shared, 1000, 71).is_err(), "a program of the person's says so itself");
+    }
+
+    #[test]
+    fn only_root_starts_apps_and_only_those_installed() {
+        let shared = shared();
+        let (ours, _runner) = UnixStream::pair().unwrap();
+        let what = (1000, "org.example.mail", Started::Launched);
+        assert!(started(&shared, 1000, what, &ours).unwrap_err().contains("only authd"));
+        let missing = started(&shared, 0, what, &ours);
+        assert_eq!(missing, Err("org.example.mail is not installed".into()));
+        assert!(shared.watchers().is_empty());
+    }
+
+    #[test]
+    fn a_connection_for_an_account_asks_two_things_alone() {
+        let shared = shared();
+        let mut runner = run(&shared, 1000, "org.example.mail", Started::Asked);
+        runner.write_all(started_line(71).as_bytes()).unwrap();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        (&theirs).write_all(b"run-of\t71\nrun-of\t72\nlist\nreach\torg.example.mail\n").unwrap();
+        theirs.shutdown(Shutdown::Write).unwrap();
+        serve_account(&shared, 1000, &ours);
+        drop(ours);
+        let mut input = BufReader::new(theirs);
+        let mut next = || Answer::read(&mut input).unwrap();
+        assert!(matches!(next(), Some(Answer::Run(run)) if run.id == "org.example.mail"));
+        assert!(matches!(next(), Some(Answer::Error(_))), "no app");
+        assert!(matches!(next(), Some(Answer::Error(why)) if why.contains("alone")));
+        assert!(matches!(next(), Some(Answer::Error(_))), "nothing listens");
+        assert_eq!(next(), None);
+    }
+}

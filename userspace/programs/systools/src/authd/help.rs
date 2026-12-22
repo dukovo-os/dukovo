@@ -367,10 +367,10 @@ impl Authd {
         self.helps[at].elevate_until.is_some_and(|until| until > Instant::now())
     }
 
-    /// The domain an elevate from `peer` starts its command in: the help
-    /// screen's, when it comes from one, so that the session's end ends
-    /// it too.
-    pub(super) fn elevate_domain(&self, peer: Peer) -> Result<Option<u32>, String> {
+    /// The domain that what authd starts for `peer` runs in, an elevate's
+    /// command or an app: the help screen's, when `peer` is in one, so that
+    /// the session's end ends it too.
+    pub(super) fn help_domain(&self, peer: Peer) -> Result<Option<u32>, String> {
         Ok(self.help_of(peer.process)?.map(|at| self.helps[at].domain()))
     }
 

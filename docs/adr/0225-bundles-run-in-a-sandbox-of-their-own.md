@@ -6,7 +6,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 # 0225. Bundles run in a sandbox of their own
 
 - Status: Accepted; what a program gets of the permissions asked on
-  first use and with a warning is ADR 0224's; its folders are named by the app's name since [0930](0930-an-app-s-folders-are-named-by-the-last-part-of-its-id-bound-to-it-for-good-on-the-machine.md)
+  first use and with a warning is ADR 0224's; its folders are named by the app's name since [0930](0930-an-app-s-folders-are-named-by-the-last-part-of-its-id-bound-to-it-for-good-on-the-machine.md); authd starts
+  the runner, and an app's `/tmp` is out of other programs' reach, since [1098](1098-authd-starts-every-app-and-every-terminal-of-a-session.md)
 - Date: 2026-11-01
 
 ## Context

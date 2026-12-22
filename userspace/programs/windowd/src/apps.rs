@@ -123,7 +123,7 @@ impl Runner {
         let socket = self.brought.take().ok_or("no socket came with the line")?;
         let socket = UnixListener::from(socket);
         socket.set_nonblocking(true).map_err(|_| "the app's socket could not be waited on")?;
-        let app = App { id: asked.id, reads_clipboard: asked.reads_clipboard };
+        let app = App { id: asked.id, reads_clipboard: asked.reads_clipboard, quiet: asked.quiet };
         self.serving = Some((socket, Arc::new(app)));
         Ok(())
     }

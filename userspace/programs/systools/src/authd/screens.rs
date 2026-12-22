@@ -58,7 +58,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use super::people::{self, People};
 use super::{Authd, Checked, Files, Peer, Session, disabled_words, guest, lifecycle, managing};
 use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
-use crate::signin::{self, Keeper, Spares};
+use crate::signin::{self, Keeper, Spares, Starts};
 use crate::{proc, sessions, sys};
 
 /// The most screen sessions at once (SES-101).
@@ -108,7 +108,7 @@ pub(super) struct Screen {
     /// --screen` starts in place of the person's `at_sign_in`; empty for
     /// theirs.
     command: Vec<String>,
-    /// The terminals authd started in it for Ctrl+Alt+T that still run.
+    /// The terminals authd started in it that still run.
     terminals: Vec<u64>,
 }
 
@@ -144,6 +144,11 @@ impl Screens {
     /// The open session of the person `uid`, if they have one.
     pub(super) fn of(&self, uid: u32) -> Option<&Screen> {
         self.open.iter().find(|screen| screen.uid == uid)
+    }
+
+    /// The numbers of the open screen sessions of `uid`.
+    pub(super) fn numbers_of(&self, uid: u32) -> impl Iterator<Item = u64> + '_ {
+        self.open.iter().filter(move |screen| screen.uid == uid).map(|screen| screen.number)
     }
 
     /// The numbers of the people with a screen session, whose keyrings
@@ -277,7 +282,7 @@ fn not_sessiond() -> Answer {
     failed("only sessiond, as the account session, asks for the screens")
 }
 
-fn failed(words: &str) -> Answer {
+pub(super) fn failed(words: &str) -> Answer {
     Answer::Refused(ScreenRefusal::Failed(words.into()).encode())
 }
 
@@ -735,7 +740,13 @@ impl Authd {
     /// in front, so its person's first program starts, `login --screen`,
     /// in their own domain, joined to the session; and the sign-in is
     /// recorded. Once only.
-    pub(super) fn screen_ready(&mut self, files: &Files, number: u64, peer: Peer) -> Answer {
+    pub(super) fn screen_ready(
+        &mut self,
+        files: &Files,
+        number: u64,
+        terminal: bool,
+        peer: Peer,
+    ) -> Answer {
         if !is_sessiond(files, peer) {
             return not_sessiond();
         }
@@ -758,8 +769,16 @@ impl Authd {
         let groups = guest::other_groups(files, &user);
         let domain = self.people.of(&user);
         let command = screen.command.clone();
+        // The terminal is authd's to start, so that it is known for the
+        // system's (ADR 1098).
+        let terminal = terminal && command.is_empty();
+        let starts = match &command[..] {
+            [] if terminal => Starts::Nothing,
+            [] => Starts::Theirs,
+            command => Starts::Command(command),
+        };
         let started =
-            signin::start_screen(names, &user, &groups, number, null.as_fd(), domain, &command);
+            signin::start_screen(names, &user, &groups, number, null.as_fd(), domain, starts);
         let first = match started {
             Ok(first) => first,
             Err(why) => return failed(&why),
@@ -798,7 +817,18 @@ impl Authd {
                 job: None,
             },
         );
-        Answer::Done(String::new())
+        if !terminal {
+            return Answer::Done(String::new());
+        }
+        // A session with no terminal is one its person can still press
+        // Ctrl+Alt+T in.
+        match self.start_terminal(files, number, &user) {
+            Ok(process) => Answer::Done(process.to_string()),
+            Err(why) => {
+                audit!("the terminal of screen session {number} did not start: {why}");
+                Answer::Done(String::new())
+            }
+        }
     }
 
     /// `screen-unlock`: whether `password` is the person's of screen
@@ -845,6 +875,28 @@ impl Authd {
         (Answer::Done(String::new()), now)
     }
 
+    /// The person of screen session `number`, for a request that `peer`
+    /// makes of it as it runs: sessiond's alone.
+    pub(super) fn running_screen(
+        &mut self,
+        files: &Files,
+        number: u64,
+        peer: Peer,
+    ) -> Result<User, Answer> {
+        if !is_sessiond(files, peer) {
+            return Err(not_sessiond());
+        }
+        let Some(screen) = self.screens.by_number(number) else {
+            return Err(failed(&format!("there is no screen session {number}")));
+        };
+        if !screen.ready || screen.ending.is_some() {
+            return Err(failed(&format!("screen session {number} is not running")));
+        }
+        let uid = screen.uid;
+        let user = files.users.entries().find(|user| user.uid == uid).cloned();
+        user.ok_or_else(|| failed(&format!("the account of screen session {number} is gone")))
+    }
+
     /// `screen-terminal`: the person in screen session `number` pressed
     /// Ctrl+Alt+T, which its window server told sessiond: the terminal
     /// starts as their first program does, as them, in their own domain
@@ -852,41 +904,30 @@ impl Authd {
     /// itself: what it starts runs in the screen domain, out of the
     /// person's limits and able to signal it (ADR 1120).
     pub(super) fn screen_terminal(&mut self, files: &Files, number: u64, peer: Peer) -> Answer {
-        if !is_sessiond(files, peer) {
-            return not_sessiond();
-        }
-        let Some(screen) = self.screens.by_number(number) else {
-            return failed(&format!("there is no screen session {number}"));
+        let user = match self.running_screen(files, number, peer) {
+            Ok(user) => user,
+            Err(refusal) => return refusal,
         };
-        if !screen.ready || screen.ending.is_some() {
-            return failed(&format!("screen session {number} is not running"));
-        }
-        let uid = screen.uid;
-        let Some(user) = files.users.entries().find(|user| user.uid == uid).cloned() else {
-            return failed(&format!("the account of screen session {number} is gone"));
-        };
-        let Some(names) = self.names else {
-            return failed("authd holds no names capability to start programs with");
-        };
-        let null = match fs::File::open("/devices/null") {
-            Ok(null) => null,
-            Err(err) => return failed(&format!("cannot open /devices/null: {err}")),
-        };
-        let groups = guest::other_groups(files, &user);
-        let domain = self.people.of(&user);
-        match signin::start_terminal(names, &user, &groups, number, null.as_fd(), domain) {
-            Ok(process) => {
-                if let Some(screen) = self.screens.by_number(number) {
-                    screen.terminals.push(process);
-                }
-                audit!(
-                    "{} started a terminal in screen session {number}: process {process}",
-                    user.name
-                );
-                Answer::Done(process.to_string())
-            }
+        match self.start_terminal(files, number, &user) {
+            Ok(process) => Answer::Done(process.to_string()),
             Err(why) => failed(&why),
         }
+    }
+
+    /// Starts the system's terminal in `user`'s screen session `number`:
+    /// its process number.
+    fn start_terminal(&mut self, files: &Files, number: u64, user: &User) -> Result<u64, String> {
+        let names = self.names.ok_or("authd holds no names capability to start programs with")?;
+        let null = fs::File::open("/devices/null")
+            .map_err(|err| format!("cannot open /devices/null: {err}"))?;
+        let groups = guest::other_groups(files, user);
+        let domain = self.people.of(user);
+        let process = signin::start_terminal(names, user, &groups, number, null.as_fd(), domain)?;
+        if let Some(screen) = self.screens.by_number(number) {
+            screen.terminals.push(process);
+        }
+        audit!("{} started a terminal in screen session {number}: process {process}", user.name);
+        Ok(process)
     }
 
     /// `screen-start`: opens `name`'s screen session with no password, as

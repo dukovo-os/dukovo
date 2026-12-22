@@ -159,7 +159,7 @@ mod tests {
         let (holder, _) = UnixStream::pair().unwrap();
         let mut link = Link::new(40, OwnedFd::from(ours), OwnedFd::from(holder)).unwrap();
         windowd.write_all(b"up\nrm -rf /\nlock\nconsole 2\n").unwrap();
-        assert_eq!(link.hear(40), [Says::Up, Says::Lock, Says::Console(2)]);
+        assert_eq!(link.hear(40), [Says::Up { terminal: false }, Says::Lock, Says::Console(2)]);
         link.say(&Said::GiveBack(Why::Lock));
         let mut got = [0u8; 64];
         let read = windowd.read(&mut got).unwrap();

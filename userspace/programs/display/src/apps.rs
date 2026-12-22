@@ -38,6 +38,9 @@ pub const LINE_MAX: usize = 512;
 /// another program has the keyboard: the permission's own name.
 pub const READS_CLIPBOARD: &str = "clipboard.read";
 
+/// The word for an app that is not to come to the front as it opens.
+const QUIET: &str = "quiet";
+
 /// Where the desktop's socket is as a program's environment names it:
 /// `named` is what WAYLAND_DISPLAY says, a whole path or a name in the
 /// folder `folder`, which is what XDG_RUNTIME_DIR says. `None` when
@@ -65,15 +68,23 @@ pub struct Ask {
     pub id: String,
     /// Whether the app was given `clipboard.read`.
     pub reads_clipboard: bool,
+    /// Whether the app was started for something that is not to bring it
+    /// up, such as what an AI client asked of it: its first window opens
+    /// behind the one in front.
+    pub quiet: bool,
 }
 
 impl Ask {
     /// The line that says it, or `None` when the ID is not one word or
     /// the line would be longer than [`LINE_MAX`].
     pub fn line(&self) -> Option<String> {
-        let grant =
-            if self.reads_clipboard { format!(" {READS_CLIPBOARD}") } else { String::new() };
-        let line = format!("app {}{grant}\n", self.id);
+        let mut line = format!("app {}", self.id);
+        for (said, word) in [(self.reads_clipboard, READS_CLIPBOARD), (self.quiet, QUIET)] {
+            if said {
+                line.extend([" ", word]);
+            }
+        }
+        line.push('\n');
         (one_word(&self.id) && line.len() <= LINE_MAX).then_some(line)
     }
 
@@ -83,12 +94,19 @@ impl Ask {
         let line = line.strip_suffix('\n').unwrap_or(line);
         let mut words = line.strip_prefix("app ")?.split(' ');
         let id = words.next().filter(|id| one_word(id))?;
-        let reads_clipboard = match words.next() {
-            None => false,
-            Some(READS_CLIPBOARD) => true,
-            Some(_) => return None,
-        };
-        words.next().is_none().then(|| Ask { id: id.to_owned(), reads_clipboard })
+        let mut ask = Ask { id: id.to_owned(), reads_clipboard: false, quiet: false };
+        for word in words {
+            let said = match word {
+                READS_CLIPBOARD => &mut ask.reads_clipboard,
+                QUIET => &mut ask.quiet,
+                _ => return None,
+            };
+            // Each once.
+            if core::mem::replace(said, true) {
+                return None;
+            }
+        }
+        Some(ask)
     }
 }
 
@@ -131,12 +149,13 @@ mod tests {
     use super::*;
 
     fn ask(id: &str, reads_clipboard: bool) -> Ask {
-        Ask { id: id.to_owned(), reads_clipboard }
+        Ask { id: id.to_owned(), reads_clipboard, quiet: false }
     }
 
     #[test]
     fn every_line_is_read_as_what_it_was_written_for() {
-        for asked in [ask("org.example.notes", false), ask("org.example.notes@2", true)] {
+        let quiet = Ask { quiet: true, ..ask("org.example.notes", true) };
+        for asked in [ask("org.example.notes", false), ask("org.example.notes@2", true), quiet] {
             let line = asked.line().unwrap();
             assert!(line.ends_with('\n') && line.len() <= LINE_MAX, "{line:?}");
             assert_eq!(Ask::parse(&line), Some(asked.clone()));
@@ -152,7 +171,8 @@ mod tests {
     #[test]
     fn a_line_that_is_none_of_them_is_nothing() {
         let lines = ["", "app", "app ", "app  x", "app a b", "app a clipboard.read b", "App a"];
-        for line in lines.into_iter().chain(["app a\tb", "app a clipboard.write", "ok app a"]) {
+        let more = ["app a\tb", "app a clipboard.write", "ok app a", "app a quiet quiet"];
+        for line in lines.into_iter().chain(more) {
             assert_eq!(Ask::parse(line), None, "{line:?}");
         }
         for line in ["", "OK", "ok ", "refused", "lent 1"] {

@@ -615,6 +615,7 @@ fn erased(numbers: &[u32], waiting: impl Iterator<Item = String>, running: &[u32
     let mut paths: Vec<String> = waiting.filter(|path| !runs(path)).collect();
     for number in numbers.iter().filter(|n| guest::BLOCK.contains(n) && !running.contains(n)) {
         paths.push(format!("{}/{number}", signin::TMP));
+        paths.push(format!("{}/{number}", signin::APPS_TMP));
         paths.push(format!("{}/{number}", signin::RUN));
     }
     paths
@@ -1204,6 +1205,7 @@ pub(super) mod tests {
             [
                 "/users/.wiping/guest-7-59000",
                 "/system/live/authd/tmp/59001",
+                "/system/live/bundled/tmp/59001",
                 "/system/live/authd/run/59001",
             ]
         );

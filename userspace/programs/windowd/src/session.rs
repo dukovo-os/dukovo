@@ -257,7 +257,8 @@ impl Screen {
     /// has `holder`.
     fn connect(&self, holder: &OwnedFd) -> io::Result<ScreenLink> {
         let stream = net::connect_now(&self.socket)?;
-        net::send_with_fds(&stream, Says::Up.line().as_bytes(), &[holder.as_fd()])?;
+        let up = Says::Up { terminal: false }.line();
+        net::send_with_fds(&stream, up.as_bytes(), &[holder.as_fd()])?;
         ScreenLink::new(OwnedFd::from(stream))
     }
 }
@@ -641,6 +642,10 @@ impl Session {
                 Said::Lid { closed } => {
                     eprintln!("desktop: the lid {}", if closed { "closed" } else { "opened" });
                 }
+                Said::Terminal(process) => {
+                    self.desktop.typed_keys().add_terminal(process);
+                }
+                Said::Started { .. } | Said::AiActions { .. } => {}
                 // The layer says when the front is here.
                 Said::Front | Said::ConsoleDone => {}
             }

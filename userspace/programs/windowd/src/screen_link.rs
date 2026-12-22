@@ -124,7 +124,7 @@ mod tests {
             link.hear(),
             [Said::Front, Said::Locked, Said::Lid { closed: true }, Said::GiveBack(Why::Console)]
         );
-        link.say(&Says::Up);
+        link.say(&Says::Up { terminal: false });
         link.say(&Says::Settings { lock_after: 60, lock_on_lid: false });
         let mut got = [0u8; 128];
         let read = sessiond.read(&mut got).unwrap();

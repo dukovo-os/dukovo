@@ -74,6 +74,14 @@ pub enum For {
     AskTime(Number),
     /// A terminal for session `number`, as its person (Ctrl+Alt+T).
     Terminal(Number),
+    /// An app for session `number`, for its window server's request of
+    /// this number.
+    App(Number, u32),
+    /// What the managers of session `number`'s person allow AI clients,
+    /// for its window server's request of this number.
+    AiActions(Number, u32),
+    /// An ask for a manager's yes, from session `number`.
+    AskManager(Number),
     /// A session of the account of this name opened with no password, for
     /// root's `session start` on the connection `client`, or by itself at
     /// the boot when there is none.

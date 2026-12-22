@@ -298,7 +298,7 @@ impl Shell {
             text_input: TextInput::offer(display),
             sessions: Sessions::new(display),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
-            typed: Typed::offer(display),
+            typed: Typed::new(display),
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,
@@ -687,8 +687,13 @@ impl Shell {
         let parent = self.parent_of(&toplevel);
         self.windows.show(window.clone(), self.pointer_at(), known, parent);
         // A window that is put back where the person is not, or
-        // minimized, leaves the keyboard where it is.
-        if self.windows.showing(&window) {
+        // minimized, leaves the keyboard where it is, as one of an app
+        // that is not to come up does, behind the window that has it.
+        if self.windows.opens_behind(&window) {
+            if let Some(active) = &self.active {
+                self.windows.bring_forward(active);
+            }
+        } else if self.windows.showing(&window) {
             self.focus(Some(&window));
         }
         self.changed.windows = true;

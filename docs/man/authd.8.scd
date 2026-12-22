@@ -513,15 +513,19 @@ closes the connection, but for a session (below):
 	it has been held 5 minutes. authd keeps 8 tickets at most, and the
 	oldest goes first. Only the process that was given the ticket may.
 
-*screen-ready* _N_
+*screen-ready* _N_ [*terminal*]
 	The session's window server is up and in front. authd records the
 	sign-in (SIGN-IN RECORDS), as on the terminal *screen*, and starts
 	the person's first program, *login --screen* (*login*(1)), joined to
 	login session _N_, with the environment *HOME*, *SHELL*, *USER*,
 	*LOGNAME*, *PATH*, *LANG* and *EDITOR* as for any session, and
 	*XDG_RUNTIME_DIR*, *WAYLAND_DISPLAY*, *XDG_SESSION_TYPE=wayland*,
-	*XDG_SESSION_ID=*_N_ and *XDG_CURRENT_DESKTOP=Dukovo*. Refused for
-	a session that is ready already. Only *sessiond* may ask.
+	*XDG_SESSION_ID=*_N_ and *XDG_CURRENT_DESKTOP=Dukovo*. With
+	*terminal*, the person's settings name no command of their own to
+	start with: *login* starts none, authd starts
+	_/system/commands/terminal_ as for *screen-terminal*, and the
+	answer is *ok* and its process number. Refused for a session that
+	is ready already. Only *sessiond* may ask.
 
 *screen-terminal* _N_
 	Starts _/system/commands/terminal_ (*terminal*(1)) in session _N_,
@@ -532,6 +536,23 @@ closes the connection, but for a session (below):
 	domain. The answer is *ok* and the new process's number, and the
 	start is in the audit log. Refused for a session that is not ready
 	or is ending. Only *sessiond* may ask.
+
+*screen-app* _N_ _id_ *shown*|*quiet*
+	Starts the app _id_ in session _N_, for the session's window
+	server (APPS). A *quiet* one's windows open behind the one in
+	front until the person uses one. The answer is *ok* and the
+	process number of the app's runner, and the start is in the audit
+	log. Refused for a session that is not ready or is ending. Only
+	*sessiond* may ask.
+
+*run-app* _id_ _display_
+	Runs the app _id_ for the person who asks, or the guest, with four
+	descriptors sent with the request's first bytes: the app's 0, 1
+	and 2, and its runner's end of a link to the asker (APPS).
+	_display_ is the path of the desktop's socket the app is to show
+	its windows on, empty for none. The answer is *ok* and the process
+	number of the app's runner. *bundle*(1) asks this for each run of
+	an app in its sandbox.
 
 *screen-unlock* _N_ _password_
 	*ok* if _password_ is the password of session _N_'s person and
@@ -1069,6 +1090,36 @@ person, in a session of any kind, a job or a help session, has
 *XDG_RUNTIME_DIR* name it, but not an NFS worker (*nfsd*(8)); an elevated
 command runs as root and has none. authd removes it, with what is in it,
 once the person has no session left and no process of theirs runs.
+
+# APPS
+
+authd starts every app that runs in its sandbox for a person or the
+guest, whether they type its command (*run-app*) or their desktop opens it
+(*screen-app*), so that no program of theirs makes an app's process
+(ADR 1098). What it starts is the app's runner, *bundle run-started*
+(*bundle*(1)), as the person, from _/system/commands_, in a view of authd's
+own making and with a clean environment. For *run-app* it is started
+beside the asker (*radix-process*(2)'s *start_beside*): in its process
+group, at its terminal and with its limits, in its login session. For
+*screen-app* it joins login session _N_ with _/devices/null_ as its 0, 1
+and 2.
+
+For each run authd opens a connection to *bundled*(8), says on it whose
+app it is and how it was started, and hands it to the runner as its
+descriptor 4. The link to the asker is its descriptor 3. authd does not
+read the link and keeps nothing of a run: apps go on when authd starts
+again.
+
+The view holds the folder of the person's apps' temporary files, which is
+in _/system/live/bundled/tmp_ and named by the person's number: theirs,
+mode 0700, in a folder of root's with the same mode, which no program of
+the person's walks into. Each app's folder in it is that app's _/tmp_.
+It is erased with the account and at the end of the guest's session.
+
+An app shows its windows on the desktop of the login session it was asked
+for in, and a request that names another is refused. From a login session
+with no desktop, such as an SSH session, it may name any desktop the
+person is signed in to.
 
 # GUEST
 

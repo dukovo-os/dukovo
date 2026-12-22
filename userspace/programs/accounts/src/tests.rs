@@ -1761,8 +1761,27 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             Request::ScreenNewPassword { ticket: vec![0x9f, 0x86], new: b"new pw".to_vec() },
             b"screen-new-password\x009f86\0new pw\0".to_vec(),
         ),
-        (Request::ScreenReady { number: 412 }, b"screen-ready\x00412\0".to_vec()),
+        (Request::ScreenReady { number: 412, terminal: false }, b"screen-ready\x00412\0".to_vec()),
+        (
+            Request::ScreenReady { number: 412, terminal: true },
+            b"screen-ready\x00412\0terminal\0".to_vec(),
+        ),
         (Request::ScreenTerminal { number: 412 }, b"screen-terminal\x00412\0".to_vec()),
+        (
+            Request::ScreenApp { number: 412, id: "org.example.notes".into(), quiet: true },
+            b"screen-app\x00412\0org.example.notes\0quiet\0".to_vec(),
+        ),
+        (
+            Request::ScreenApp { number: 412, id: "org.nodejs.node@24".into(), quiet: false },
+            b"screen-app\x00412\0org.nodejs.node@24\0shown\0".to_vec(),
+        ),
+        (
+            Request::RunApp {
+                id: "org.example.notes".into(),
+                display: b"/system/live/authd/screens/412/wayland-0".to_vec(),
+            },
+            b"run-app\0org.example.notes\0/system/live/authd/screens/412/wayland-0\0".to_vec(),
+        ),
         (
             Request::ScreenUnlock { number: 412, password: b"pw".to_vec() },
             b"screen-unlock\x00412\0pw\0".to_vec(),

@@ -449,6 +449,7 @@ mod people;
 mod pictures;
 pub(crate) mod proofs;
 mod rescue_mode;
+mod runs;
 mod screens;
 
 /// Whether the first sign-in since authd started was noted.
@@ -972,9 +973,17 @@ impl Authd {
                 Request::ScreenNewPassword { ticket, new } => {
                     self.screen_new_password(i, &files, ticket, new, peer, now)
                 }
-                Request::ScreenReady { number } => (self.screen_ready(&files, *number, peer), now),
+                Request::ScreenReady { number, terminal } => {
+                    (self.screen_ready(&files, *number, *terminal, peer), now)
+                }
                 Request::ScreenTerminal { number } => {
                     (self.screen_terminal(&files, *number, peer), now)
+                }
+                Request::ScreenApp { number, id, quiet } => {
+                    (self.screen_app(&files, *number, id, *quiet, peer), now)
+                }
+                Request::RunApp { id, display } => {
+                    (self.run_app(i, &files, id, display, peer), now)
                 }
                 Request::ScreenUnlock { number, password } => {
                     self.screen_unlock(&files, *number, password, peer, now)
@@ -1844,7 +1853,7 @@ impl Authd {
         // From a help screen whose owner allows it, with no password; its
         // command runs in the screen's domain, which the session's end
         // stops (ADR 0540).
-        let help_domain = match self.elevate_domain(peer) {
+        let help_domain = match self.help_domain(peer) {
             Ok(domain) => domain,
             Err(why) => return (Answer::Refused(why), now),
         };
@@ -3034,13 +3043,15 @@ impl Authd {
         pictures::forget(user.uid);
         console::removed(name);
         self.console.account_gone(name);
-        // Its own /tmp goes with it (ADR 0255); its sign-in records stay,
-        // root's to read.
-        let tmp = format!("{}/{}", signin::TMP, user.uid);
-        if let Err(err) = fs::remove_dir_all(&tmp)
-            && err.kind() != io::ErrorKind::NotFound
-        {
-            eprintln!("authd: cannot remove {tmp}: {}", util::strip_os_error(&err));
+        // Its own /tmp goes with it (ADR 0255), and its apps'; its sign-in
+        // records stay, root's to read.
+        for place in [signin::TMP, signin::APPS_TMP] {
+            let tmp = format!("{place}/{}", user.uid);
+            if let Err(err) = fs::remove_dir_all(&tmp)
+                && err.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("authd: cannot remove {tmp}: {}", util::strip_os_error(&err));
+            }
         }
         audit!(
             "removed the account {name} ({}), for process {} (user {}); {ended} of its processes \

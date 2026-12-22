@@ -66,6 +66,22 @@ fn a_terminal_the_system_started_is_offered_the_word_and_no_other_program() {
 }
 
 #[test]
+fn a_terminal_that_connects_before_windowd_hears_of_it_is_offered_the_word_then() {
+    let mut world = World::one_screen();
+    let terminal = program(&mut world, TERMINAL, Kind::Own);
+    world.show(&terminal, (320, 200), 7);
+    let offered = |client: &mut window_test::Client| {
+        client.offered().iter().filter(|name| *name == "dukovo_typed_v1").count()
+    };
+    assert_eq!(world.ask(&terminal, offered), 0);
+    world.desktop.typed_keys().add_terminal(TERMINAL);
+    world.desktop.typed_keys().add_terminal(TERMINAL);
+    world.tap(KEY_ENTER);
+    assert!(said(&mut world, &terminal));
+    assert_eq!(world.ask(&terminal, offered), 1);
+}
+
+#[test]
 fn an_enter_of_a_key_is_taken_once() {
     let (mut world, terminal) = with_terminal();
     for code in [KEY_ENTER, KEY_KPENTER] {

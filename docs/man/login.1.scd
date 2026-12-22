@@ -200,7 +200,9 @@ person's first program, on _/devices/null_ and in the session's login
 session (*authd*(8), LOGIN SESSIONS). It starts the command that
 *at_sign_in* names in the person's _windowd.json_ (*windowd.json*(5)), as
 the *terminal* program if the key is not there, in a process group of its
-own. A _windowd.json_ that is not read, or has a value that is not a
+own. Where that is the *terminal*, *authd* starts it itself, beside
+*login --screen --no-command*, so that it is known for the system's own
+(ADR 1098). A _windowd.json_ that is not read, or has a value that is not a
 list of a command's words, is said on standard error, which goes nowhere
 in this session, and the *terminal* is started. An empty list starts
 nothing. A command that cannot start is said the same way; look for the
@@ -215,7 +217,11 @@ status 0. It ends too if authd ends it with the session.
 
 *--screen*
 	Run as a screen session's first program, as above. authd passes
-	it, and it takes no other option.
+	it, and it takes no other option than *--no-command*.
+
+*--no-command*
+	With *--screen*, start nothing and wait for the session's end.
+	authd passes it when it starts the session's terminal itself.
 
 *--session*
 	Run as a session's first process, as above. authd passes it.

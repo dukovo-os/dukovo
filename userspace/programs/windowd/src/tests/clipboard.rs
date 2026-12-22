@@ -22,7 +22,7 @@ const SIZE: (u32, u32) = (320, 200);
 /// A program of a bundle, which the person gave `clipboard.read` or
 /// did not.
 pub(super) fn app(reads_clipboard: bool) -> Kind {
-    Kind::App(Arc::new(App { id: "org.example.notes".to_owned(), reads_clipboard }))
+    Kind::App(Arc::new(App { id: "org.example.notes".to_owned(), reads_clipboard, quiet: false }))
 }
 
 /// What a program is told of a clipboard that holds a text.

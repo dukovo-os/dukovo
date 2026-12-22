@@ -388,7 +388,9 @@ fn serve_on(
     // there to be told. The pipe is kept for the word that the first
     // frame shows.
     if let Some(screen) = &mut session.screen {
-        screen.link.say(&Says::Up);
+        let file = settings::personal();
+        let terminal = file.is_none_or(|file| settings::at_sign_in::is_the_terminal(&file));
+        screen.link.say(&Says::Up { terminal });
     }
     if let Some(says_up) = says_up {
         let _ = fd::write(&says_up, keeper::UP);

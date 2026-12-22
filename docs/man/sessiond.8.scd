@@ -375,10 +375,24 @@ From sessiond:
 	Warn of a low battery, with the time left if it is known; at 5
 	percent or less, urgently.
 
+*terminal* _PROCESS_
+	*authd*(8) started a terminal in the session, as this process, for
+	*up terminal* or *terminal*. A window server that starts again is
+	told of each there was.
+
+*started* _SERIAL_ _PROCESS_, *not-started* _SERIAL_ _WORDS_
+	The answer to *app*: the process of the app's runner, or why there
+	is none.
+
+*ai-actions* _SERIAL_ *allowed*|*ask*|*never*|*unknown*
+	The answer to *ai-actions*; *unknown* when authd could not say.
+
 From the window server:
 
-*up*
-	The server is up.
+*up* [*terminal*]
+	The server is up. With *terminal*, the person's settings name no
+	command of their own to start with, and authd starts the terminal
+	(*screen-ready* _N_ *terminal*).
 
 *look* _SCHEME_ _COLOR_ _INTENSITY_ _SIZE_
 	The person's look, for the lock screen.
@@ -394,6 +408,18 @@ From the window server:
 	unlocked, sessiond has *authd*(8) start the terminal as the person
 	(*screen-terminal*), and logs *sessiond: session* _N_ *has a new
 	terminal: process* _P_, or why it did not start.
+
+*app* _SERIAL_ *shown*|*quiet* _ID_
+	Start the app _ID_ in the session: sessiond has *authd*(8) start
+	it (*screen-app*) and answers *started* or *not-started*.
+
+*ai-actions* _SERIAL_
+	What do the account's managers allow AI clients? sessiond asks
+	*authd*(8) and answers with the same word.
+
+*ask-manager* _NAME_
+	The person would have a manager allow the AI client _NAME_:
+	sessiond files the ask with *authd*(8).
 
 *inhibit* _ID_ _WORDS_, *uninhibit* _ID_
 	Hold idle off, or stop holding it.

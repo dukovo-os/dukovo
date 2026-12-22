@@ -40,6 +40,7 @@ use smithay::desktop::utils::with_surfaces_surface_tree;
 use smithay::desktop::{PopupManager, Space, Window, WindowSurfaceType};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{SurfaceData, send_surface_state, with_states};
@@ -56,7 +57,7 @@ use desks::{Desks, Row};
 use resize::Resize;
 use zones::{Fills, Outer, Side, Splits, Zone};
 
-use crate::clients;
+use crate::clients::{self, Kind, Peer};
 use crate::look::Dress;
 use crate::picture::{On, Picture};
 use crate::screens::layout;
@@ -931,6 +932,17 @@ impl Windows {
         let screen = self.screen_name_at(at)?;
         let shows = |framed: &&Framed| framed.screen == screen && self.showing(&framed.window);
         self.by_use().into_iter().find(shows).map(|framed| framed.window.clone())
+    }
+
+    /// Whether `window` is of an app that was started quietly and none of
+    /// whose windows the person has used: it opens behind.
+    pub fn opens_behind(&self, window: &Window) -> bool {
+        let client = |window: &Window| Resource::client(&*window.wl_surface()?);
+        let Some(its) = client(window) else { return false };
+        let Kind::App(app) = &Peer::of(&its).who.kind else { return false };
+        let used =
+            |framed: &Framed| framed.used > 0 && client(&framed.window).as_ref() == Some(&its);
+        app.quiet && !self.framed.iter().any(used)
     }
 
     /// The window in front.

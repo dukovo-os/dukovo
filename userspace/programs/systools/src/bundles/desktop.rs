@@ -158,7 +158,8 @@ fn waited(desktop: Option<&UnixStream>, run: Option<&UnixStream>, until: Option<
 struct Told {
     /// The app's ID, for what the runner says of it.
     id: String,
-    /// The line: the ID and the grant.
+    /// The line a window server started later is told: the ID and the
+    /// grant.
     line: String,
     /// The app's socket, which each window server listens at in turn.
     listener: UnixListener,
@@ -220,7 +221,7 @@ impl Told {
             // a connection waits there for the window server it starts,
             // and so does the answer.
             if let Ok(stream) = UnixStream::connect(&self.runners)
-                && self.tell(&stream).is_ok()
+                && self.tell(&stream, &self.line).is_ok()
             {
                 let left = until.saturating_duration_since(Instant::now());
                 match answer(&stream, left, Some(run)) {
@@ -240,9 +241,9 @@ impl Told {
     }
 
     /// Hands the socket to the window server at the other end of
-    /// `stream`, with the app's line.
-    fn tell(&self, stream: &UnixStream) -> std::io::Result<()> {
-        sysapi::net::send_with_fds(stream, self.line.as_bytes(), &[self.listener.as_fd()]).map(drop)
+    /// `stream`, with `line`.
+    fn tell(&self, stream: &UnixStream, line: &str) -> std::io::Result<()> {
+        sysapi::net::send_with_fds(stream, line.as_bytes(), &[self.listener.as_fd()])
     }
 }
 
@@ -291,10 +292,9 @@ fn answer(
     std::str::from_utf8(&line).ok().and_then(Answer::parse).ok_or_else(|| gone.into())
 }
 
-/// Makes the socket of the app `id` in `folder`, which the caller made
-/// as theirs alone, mode 0700, and hands it to the window server that
-/// listens for runners at `runners`, saying whether the app
-/// `reads_clipboard`. The socket is brought to each window server
+/// Makes the socket of the app `ask` names in `folder`, which the caller
+/// made as theirs alone, mode 0700, and hands it to the window server
+/// that listens for runners at `runners`, saying `ask`. The socket is brought to each window server
 /// started in that one's place once the run is followed
 /// ([`Shown::follow`]).
 ///
@@ -302,33 +302,30 @@ fn answer(
 ///
 /// Why the app has no way to the desktop: no window server listens
 /// there, or it refused, in its words. The folder is gone then.
-pub fn hand_over(
-    folder: String,
-    id: &str,
-    reads_clipboard: bool,
-    runners: &Path,
-) -> Result<Shown, String> {
-    hand_over_within(folder, id, reads_clipboard, runners, FIND)
+pub fn hand_over(folder: String, ask: &Ask, runners: &Path) -> Result<Shown, String> {
+    hand_over_within(folder, ask, runners, FIND)
 }
 
 /// [`hand_over`], with the time a later window server is looked for.
 fn hand_over_within(
     folder: String,
-    id: &str,
-    reads_clipboard: bool,
+    ask: &Ask,
     runners: &Path,
     find: Find,
 ) -> Result<Shown, String> {
     // From here on the folder goes with this, however this ends.
     let mut shown = Shown { folder, following: None };
     let path = format!("{}/{SOCKET}", shown.folder);
-    let ask = Ask { id: id.into(), reads_clipboard };
-    let line = ask.line().ok_or_else(|| format!("{id} is no ID the desktop takes"))?;
+    let no_id = || format!("{} is no ID the desktop takes", ask.id);
+    let line = ask.line().ok_or_else(no_id)?;
+    // A window server started later finds an app that was started long ago.
+    let again = Ask { quiet: false, ..ask.clone() }.line().ok_or_else(no_id)?;
     let listener = UnixListener::bind(&path).map_err(|err| format!("{path}: {err}"))?;
     let held = UnixStream::connect(runners)
         .map_err(|err| format!("the desktop is not reached at {}: {err}", runners.display()))?;
-    let told = Told { id: id.into(), line, listener, runners: runners.into(), held };
-    told.tell(&told.held).map_err(|err| format!("the desktop was not told: {err}"))?;
+    let runners = runners.into();
+    let told = Told { id: ask.id.clone(), line: again, listener, runners, held };
+    told.tell(&told.held, &line).map_err(|err| format!("the desktop was not told: {err}"))?;
     match answer(&told.held, PATIENCE, None)? {
         Answer::Ok => {}
         Answer::Refused(why) => return Err(format!("the desktop refused: {why}")),
@@ -407,6 +404,14 @@ mod tests {
         }
     }
 
+    fn ask(id: &str, reads_clipboard: bool) -> Ask {
+        Ask { id: id.into(), reads_clipboard, quiet: false }
+    }
+
+    fn notes(reads_clipboard: bool) -> Ask {
+        ask("org.example.notes", reads_clipboard)
+    }
+
     fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
     }
@@ -431,8 +436,7 @@ mod tests {
         let scratch = Scratch::new("handed");
         let folder = scratch.folder();
         let serving = scratch.serve("ok\n");
-        let shown =
-            hand_over(folder.clone(), "org.example.notes", true, &scratch.runners()).unwrap();
+        let shown = hand_over(folder.clone(), &notes(true), &scratch.runners()).unwrap();
         let served = serving.join().unwrap();
         assert_eq!(served.said, "app org.example.notes clipboard.read\n");
         // What it brought listens where the app's programs connect.
@@ -493,7 +497,8 @@ mod tests {
         let folder = scratch.folder();
         let serving = scratch.serve("ok\n");
         let id = "org.example.notes";
-        let shown = hand_over_within(folder.clone(), id, true, &scratch.runners(), SOON).unwrap();
+        let shown =
+            hand_over_within(folder.clone(), &ask(id, true), &scratch.runners(), SOON).unwrap();
         let first = serving.join().unwrap();
         shown.follow();
         // The window server ends, and its socket and connection with
@@ -532,7 +537,7 @@ mod tests {
         let folder = scratch.folder();
         let serving = scratch.serve("ok\n");
         let id = "org.example.notes";
-        let shown = hand_over_within(folder, id, false, &scratch.runners(), SOON).unwrap();
+        let shown = hand_over_within(folder, &ask(id, false), &scratch.runners(), SOON).unwrap();
         drop(serving.join().unwrap());
         // Until the program runs, the runner opens nothing: no
         // connection comes.
@@ -553,7 +558,8 @@ mod tests {
         let brief = Find { within: Duration::from_millis(200), every: Duration::from_millis(20) };
         let folder = scratch.folder();
         let serving = scratch.serve("ok\n");
-        let shown = hand_over_within(folder.clone(), id, false, &scratch.runners(), brief).unwrap();
+        let shown =
+            hand_over_within(folder.clone(), &ask(id, false), &scratch.runners(), brief).unwrap();
         shown.follow();
         drop(serving.join().unwrap());
         scratch.let_go(&folder);
@@ -562,7 +568,8 @@ mod tests {
         // One comes and refuses.
         let folder = scratch.folder();
         let serving = scratch.serve("ok\n");
-        let shown = hand_over_within(folder.clone(), id, false, &scratch.runners(), SOON).unwrap();
+        let shown =
+            hand_over_within(folder.clone(), &ask(id, false), &scratch.runners(), SOON).unwrap();
         shown.follow();
         drop(serving.join().unwrap());
         drop(scratch.serve("refused too many apps show windows\n").join().unwrap());
@@ -576,7 +583,7 @@ mod tests {
         let folder = scratch.folder();
         let serving = scratch.serve("ok\n");
         let id = "org.example.notes";
-        let shown = hand_over_within(folder, id, false, &scratch.runners(), FIND).unwrap();
+        let shown = hand_over_within(folder, &ask(id, false), &scratch.runners(), FIND).unwrap();
         shown.follow();
         drop(serving.join().unwrap());
         // The runner now waits for an answer no one gives.
@@ -591,7 +598,7 @@ mod tests {
         let scratch = Scratch::new("refused");
         let folder = scratch.folder();
         let serving = scratch.serve("refused too many apps show windows\n");
-        let refused = hand_over(folder.clone(), "org.example.notes", false, &scratch.runners());
+        let refused = hand_over(folder.clone(), &notes(false), &scratch.runners());
         assert_eq!(refused.unwrap_err(), "the desktop refused: too many apps show windows");
         assert_eq!(serving.join().unwrap().said, "app org.example.notes\n");
         assert!(!Path::new(&folder).exists());
@@ -599,7 +606,7 @@ mod tests {
         let folder = scratch.folder();
         let runners = scratch.runners.try_clone().unwrap();
         let hanging_up = std::thread::spawn(move || drop(runners.accept().unwrap()));
-        let hung_up = hand_over(folder.clone(), "org.example.notes", false, &scratch.runners());
+        let hung_up = hand_over(folder.clone(), &notes(false), &scratch.runners());
         hanging_up.join().unwrap();
         // It hung up before the runner's words reached it, or after.
         let why = hung_up.unwrap_err();
@@ -608,7 +615,7 @@ mod tests {
         assert!(!Path::new(&folder).exists());
         let folder = scratch.folder();
         let nowhere = scratch.root.join("wayland-9.apps");
-        let unreached = hand_over(folder.clone(), "org.example.notes", false, &nowhere);
+        let unreached = hand_over(folder.clone(), &notes(false), &nowhere);
         assert!(unreached.unwrap_err().starts_with("the desktop is not reached at "));
         assert!(!Path::new(&folder).exists());
     }

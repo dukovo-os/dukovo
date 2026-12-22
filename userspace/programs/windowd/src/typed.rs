@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use input::abi::{KEY_ENTER, KEY_KPENTER};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
@@ -61,14 +61,12 @@ struct Said {
     at_ns: u64,
 }
 
-/// The processes of the terminals the system started, which the global's
-/// handler reads too.
-type Terminals = Arc<Mutex<BTreeSet<u64>>>;
-
 /// What windowd knows of the lines the person typed.
 #[derive(Debug)]
 pub struct Typed {
-    terminals: Terminals,
+    display: DisplayHandle,
+    /// The processes of the terminals the system started.
+    terminals: BTreeSet<u64>,
     /// The Enter of a device that windowd is dealing with.
     device: Option<u16>,
     sent: VecDeque<Sent>,
@@ -90,22 +88,30 @@ fn fresh(at_ns: u64, now_ns: u64) -> bool {
 }
 
 impl Typed {
-    /// Offers `dukovo_typed_v1` on `display`, to the connections of the
-    /// terminals that are added and to no other.
-    pub fn offer(display: &DisplayHandle) -> Typed {
-        let terminals = Terminals::default();
-        let handler = Arc::new(Offered(terminals.clone()));
-        display.backend_handle().create_global::<Shell>(&TYPED, TYPED.version, handler);
-        Typed { terminals, device: None, sent: VecDeque::new(), said: VecDeque::new() }
+    /// The word of the programs of `display`, none of which is a terminal
+    /// of the system's yet.
+    pub fn new(display: &DisplayHandle) -> Typed {
+        Typed {
+            display: display.clone(),
+            terminals: BTreeSet::new(),
+            device: None,
+            sent: VecDeque::new(),
+            said: VecDeque::new(),
+        }
     }
 
-    /// The system started a terminal as the process `process`. It is
-    /// added before the terminal asks what windowd offers, which is not
-    /// told of again.
-    // Only the tests add one until windowd is told of the terminals.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The system started a terminal as the process `process`, which may
+    /// have connected by now: it alone is offered `dukovo_typed_v1`.
     pub fn add_terminal(&mut self, process: u64) {
-        self.terminals.lock().unwrap_or_else(PoisonError::into_inner).insert(process);
+        if self.terminals.insert(process) {
+            let handler = Arc::new(Offered(process));
+            self.display.backend_handle().create_global::<Shell>(&TYPED, TYPED.version, handler);
+        }
+    }
+
+    /// The processes of the terminals the system started.
+    pub fn terminals(&self) -> impl Iterator<Item = u64> {
+        self.terminals.iter().copied()
     }
 
     /// A key of a device that went down as `code` is being dealt with,
@@ -123,7 +129,7 @@ impl Typed {
         }
         let Some(client) = focus.and_then(Resource::client) else { return };
         let who = &Peer::of(&client).who;
-        if who.kind == Kind::Own && is_one(&self.terminals, who.process) {
+        if who.kind == Kind::Own && self.terminals.contains(&who.process) {
             let at_ns = monotonic_ns();
             let sent = Sent { client: client.id(), process: who.process, serial, at_ns };
             keep(&mut self.sent, sent);
@@ -145,8 +151,6 @@ impl Typed {
     /// pseudo-terminal `terminal` of the terminal that is the process
     /// `process`. Every such press is spent with the answer, so none is
     /// left to vouch for another line.
-    // Only the tests ask until windowd is asked over its socket.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn take(&mut self, process: u64, terminal: u64, now_ns: u64) -> bool {
         let mut typed = false;
         self.said.retain(|said| {
@@ -158,21 +162,17 @@ impl Typed {
     }
 }
 
-/// Whether the system started a terminal as the process `process`.
-fn is_one(terminals: &Terminals, process: u64) -> bool {
-    terminals.lock().unwrap_or_else(PoisonError::into_inner).contains(&process)
-}
-
-/// The global, and a terminal's bound object.
+/// The global of the terminal that is this process, and its bound
+/// object.
 #[derive(Debug)]
-struct Offered(Terminals);
+struct Offered(u64);
 
 impl GlobalHandler<Shell> for Offered {
     fn can_view(&self, _client: ClientId, data: &Arc<dyn ClientData>, _global: GlobalId) -> bool {
         // A sandboxed program or root's is no terminal of the
         // desktop's, whatever its process number.
         data.downcast_ref::<Peer>()
-            .is_some_and(|peer| peer.who.kind == Kind::Own && is_one(&self.0, peer.who.process))
+            .is_some_and(|peer| peer.who.kind == Kind::Own && peer.who.process == self.0)
     }
 
     fn bind(
@@ -229,7 +229,7 @@ mod tests {
     /// terminal's client.
     fn pressed_at(at_ns: u64) -> (Display<Shell>, Typed, ClientId) {
         let display = Display::<Shell>::new().unwrap();
-        let mut typed = Typed::offer(&display.handle());
+        let mut typed = Typed::new(&display.handle());
         let client = some_client(&display);
         keep(&mut typed.sent, Sent { client: client.clone(), process: 40, serial: 7, at_ns });
         (display, typed, client)

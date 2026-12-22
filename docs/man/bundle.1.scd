@@ -487,7 +487,9 @@ sandbox (ADR 0225), a process whose root is a view of:
 - the bundle's own folder, read-only, at its path;
 - its data folder, _~/app-data/NAME_, which it may change, made if it
   is not there, mode 0700, and its home;
-- a _/tmp_ of its own, which is _/tmp/.app-NAME_ of yours;
+- a _/tmp_ of its own, which none of your other programs reaches: it is
+  _/system/live/bundled/tmp/NUMBER/NAME_, with NUMBER yours, in a folder
+  only an administrator opens;
 - the links of _/_ and _/system_, so _/bin/sh_ is there;
 - what you allowed it (PERMISSIONS).
 

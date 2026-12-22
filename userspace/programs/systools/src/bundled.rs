@@ -85,6 +85,10 @@ use crate::{proc, signin, sys};
 use sysapi::poll::{self, PollFd};
 use sysapi::signal;
 
+mod runs;
+
+use self::runs::Watcher;
+
 /// Where bundles for everyone are.
 pub const EVERYONE: &str = "/applications";
 /// A person's bundles' folder, in their home.
@@ -113,8 +117,6 @@ const CONNECTIONS_MAX: usize = 16;
 /// How long a permission's question waits for the person: authd's own
 /// wait, and a little more.
 const CHOICE_TIME: Duration = Duration::from_mins(6);
-/// The most runs of apps one person's watching connections follow.
-const WATCHERS_MAX: usize = 64;
 /// The longest app name a question shows.
 const NAME_SHOWN: usize = 40;
 /// When bundles that update by themselves first do, after bundled
@@ -226,13 +228,6 @@ struct Wake {
     /// A catalog or feed withdrew a version bundled did not know of, or
     /// bundled started: act on what applies now (ADR 0593).
     withdrawals: bool,
-}
-
-/// A run of an app, by its runner's `watch` connection.
-struct Watcher {
-    uid: u32,
-    id: String,
-    stream: UnixStream,
 }
 
 impl Shared {
@@ -2269,25 +2264,26 @@ fn find(
             }
         });
     };
-    let (folder, name) = {
-        let registry = shared.lock();
-        if let Some(why) = stopped_refusal(&registry, &installed) {
-            return Err(why);
-        }
-        let (_, folder) = bundle_folder(&registry, installed.place, &installed.id)?;
-        (folder, new_name(shared, &registry, &installed.id))
-    };
-    let answer = Answer::Found(Found {
+    let answer = Answer::Found(runnable(shared, &shared.lock(), &installed)?);
+    connection.send(&answer).map_err(|e| format!("{e}"))?;
+    send_grants(shared, connection, asker, &installed.id, &installed.key)?;
+    Ok(format!("{} {}", installed.id, installed.version))
+}
+
+/// What a runner needs to know of the bundle `installed`, which may run.
+fn runnable(shared: &Shared, registry: &Registry, installed: &Installed) -> Result<Found, String> {
+    if let Some(why) = stopped_refusal(registry, installed) {
+        return Err(why);
+    }
+    let (_, folder) = bundle_folder(registry, installed.place, &installed.id)?;
+    Ok(Found {
         place: installed.place,
         id: installed.id.clone(),
         key: installed.key,
         list: installed.list.clone(),
         folder,
-        name,
-    });
-    connection.send(&answer).map_err(|e| format!("{e}"))?;
-    send_grants(shared, connection, asker, &installed.id, &installed.key)?;
-    Ok(format!("{} {}", installed.id, installed.version))
+        name: new_name(shared, registry, &installed.id),
+    })
 }
 
 /// Answers the folder names of the apps `ids` that are installed for
@@ -2687,6 +2683,10 @@ fn remove(
             }
             data = format!(", and its data in {folder}/{at}");
             purged = true;
+        }
+        // Its own /tmp, which nothing of theirs but the app reaches.
+        if let Ok(tmps) = Dir::open(&format!("{}/{uid}", signin::APPS_TMP)) {
+            let _ = tmps.remove_tree(&named, 0);
         }
         // What they said of it goes with its data.
         let mut grants = shared.grants();
@@ -3331,32 +3331,6 @@ fn tell_watchers(shared: &Shared, uid: u32, id: &str, permission: &str) -> usize
         sent
     });
     told
-}
-
-/// Keeps a run's `watch` connection, after forgetting those whose runs
-/// ended: one that has something to read has ended, as a runner sends
-/// nothing on it. Its writes never wait: a runner that does not read is
-/// forgotten rather than hold up every revoke.
-fn watch(shared: &Shared, uid: u32, id: String, stream: UnixStream) {
-    if stream.set_nonblocking(true).is_err() {
-        return;
-    }
-    let mut watchers = shared.watchers();
-    watchers.retain(|w| readable(&w.stream, Instant::now()).is_err());
-    let theirs = watchers.iter().filter(|w| w.uid == uid).count();
-    // Every run is followed (ADR 0593), so past the most, the oldest run
-    // of the same app goes first: a build's many runs of one compiler do
-    // not leave another app's run unfollowed.
-    let oldest = || {
-        let same = watchers.iter().position(|w| w.uid == uid && w.id == id);
-        same.or_else(|| watchers.iter().position(|w| w.uid == uid))
-    };
-    if theirs >= WATCHERS_MAX
-        && let Some(oldest) = oldest()
-    {
-        watchers.remove(oldest);
-    }
-    watchers.push(Watcher { uid, id, stream });
 }
 
 /// Answers one connection.
@@ -5698,9 +5672,21 @@ fn serve(shared: &Shared, stream: UnixStream) {
             } else if installed.is_ok()
                 && connection.send(&Answer::Ok(format!("watching {id}"))).is_ok()
             {
-                watch(shared, asker, id, connection.stream);
+                runs::watch(shared, asker, id, connection.stream);
             }
             return;
+        }
+        Ok(Request::Started { id, uid, how }) => {
+            match runs::started(shared, asker, (uid, &id, how), &connection.stream) {
+                Ok(()) => return,
+                Err(why) => Err(why),
+            }
+        }
+        Ok(Request::Account { uid }) if asker == 0 => {
+            return runs::serve_account(shared, uid, &connection.stream);
+        }
+        Ok(Request::Account { .. } | Request::RunOf { .. } | Request::Reach { .. }) => {
+            Err("only authd, which runs as root, asks for an account's apps".into())
         }
         Ok(Request::DeveloperKey { key }) => {
             let mut registry = shared.lock();
@@ -5973,8 +5959,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        if shared.connections.fetch_add(1, Ordering::SeqCst) >= CONNECTIONS_MAX {
-            shared.connections.fetch_sub(1, Ordering::SeqCst);
+        // authd's connections, one for each run of an app and each desktop,
+        // are not among those that people's programs may fill.
+        let counted = usize::from(asker(&stream) != Some(0));
+        if shared.connections.fetch_add(counted, Ordering::SeqCst) >= CONNECTIONS_MAX
+            && counted != 0
+        {
+            shared.connections.fetch_sub(counted, Ordering::SeqCst);
             let mut stream = stream;
             let _ = stream.write_all(&Answer::Error("bundled is busy: try again".into()).bytes());
             continue;
@@ -5982,10 +5973,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         let answering = Arc::clone(&shared);
         let started = std::thread::Builder::new().name("answer".into()).spawn(move || {
             serve(&answering, stream);
-            answering.connections.fetch_sub(1, Ordering::SeqCst);
+            answering.connections.fetch_sub(counted, Ordering::SeqCst);
         });
         if started.is_err() {
-            shared.connections.fetch_sub(1, Ordering::SeqCst);
+            shared.connections.fetch_sub(counted, Ordering::SeqCst);
             eprintln!("bundled: cannot start a thread for a connection");
         }
     }
@@ -5994,6 +5985,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 
 #[cfg(test)]
 mod tests {
+    use super::runs::WATCHERS_MAX;
     use super::*;
 
     #[test]
@@ -6583,7 +6575,7 @@ mod tests {
         let mut runners = Vec::new();
         let mut follow = |id: &str| {
             let (ours, theirs) = UnixStream::pair().unwrap();
-            watch(&shared, 1000, id.into(), ours);
+            runs::watch(&shared, 1000, id.into(), ours);
             runners.push(theirs);
         };
         follow("org.example.mail");
@@ -6598,11 +6590,11 @@ mod tests {
         let mut only = Vec::new();
         for _ in 0..WATCHERS_MAX {
             let (ours, theirs) = UnixStream::pair().unwrap();
-            watch(&shared, 1001, "org.example.cc".into(), ours);
+            runs::watch(&shared, 1001, "org.example.cc".into(), ours);
             only.push(theirs);
         }
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        watch(&shared, 1001, "org.example.mail".into(), ours);
+        runs::watch(&shared, 1001, "org.example.mail".into(), ours);
         let theirs: Vec<String> =
             shared.watchers().iter().filter(|w| w.uid == 1001).map(|w| w.id.clone()).collect();
         assert_eq!(theirs.len(), WATCHERS_MAX);

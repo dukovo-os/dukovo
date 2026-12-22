@@ -66,6 +66,18 @@ pub fn kept(file: &Path) -> Result<Vec<String>, String> {
     }
 }
 
+/// Whether a screen session of a person with the settings file `file`
+/// starts with the system's terminal: they keep no command, or that one
+/// alone, or the file keeps none that can be told, which `login --screen`
+/// says as it starts the terminal (login(1)). An empty list is the wish
+/// to start nothing.
+pub fn is_the_terminal(file: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(file) else { return true };
+    let root = serde_json::from_str::<Value>(&text).ok();
+    let kept = root.as_ref().and_then(|root| root.as_object()?.get(KEY));
+    kept.is_none_or(|value| words(value).map_or(true, |words| words == [crate::terminal::PROGRAM]))
+}
+
 /// The text of a settings file that had `text`, or was not there, once
 /// it keeps `command`, or keeps none if that is empty. Everything else
 /// in the file stays; its keys are written in the alphabet's order.

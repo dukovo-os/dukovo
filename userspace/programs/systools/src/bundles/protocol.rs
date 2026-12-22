@@ -141,6 +141,71 @@ pub enum Request {
     /// Forgets every grant held for the account `uid`, in memory and on
     /// disk: root's, which authd asks as it erases the guest (ADR 1126).
     ForgetPerson { uid: u32 },
+    /// authd starts app `id` for the account `uid`, `how` (ADR 1098): root's
+    /// alone. bundled answers as it does `run`, and the connection stays,
+    /// as a `watch` one does. authd gives it to the app's runner, and
+    /// bundled takes the word of whoever holds it for that one run: the
+    /// runner says which process is the app ([`started_line`]) before it
+    /// runs.
+    Started { id: String, uid: u32, how: Started },
+    /// Has the rest of this connection speak for the account `uid`: root's
+    /// alone, which authd opens for the service that answers AI clients on
+    /// a person's desktop. Only `RunOf` and `Reach` come after it.
+    Account { uid: u32 },
+    /// Which app the process is, if it is one that bundled knows as an
+    /// app's first, of a run of the account's.
+    RunOf { process: u64 },
+    /// A connection to the socket on which app `id` of the account's, which
+    /// runs, takes what other programs hand it ([`APP_SOCKET`]).
+    Reach { id: String },
+}
+
+/// How an app that authd starts came to be started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Started {
+    /// A program of the person's asked for it, as `bundle run` does.
+    Asked,
+    /// Their desktop started it, with no program of theirs between.
+    Launched,
+}
+
+impl Started {
+    fn word(self) -> &'static str {
+        match self {
+            Started::Asked => "asked",
+            Started::Launched => "launched",
+        }
+    }
+
+    fn from_word(word: &str) -> Result<Started, String> {
+        match word {
+            "asked" => Ok(Started::Asked),
+            "launched" => Ok(Started::Launched),
+            _ => Err(format!("{word:?} is neither asked nor launched")),
+        }
+    }
+}
+
+/// The socket in an app's own `/tmp` on which it takes what other programs
+/// hand it, as `$XDG_RUNTIME_DIR/app` names it to the app. Only what runs
+/// in the app's sandbox can listen there.
+pub const APP_SOCKET: &str = "runtime/app";
+
+/// The longest line of a runner's ([`started_line`]).
+pub const STARTED_MAX: usize = 32;
+
+/// What an app's runner says on the run's connection before the app runs:
+/// that process `process` is the app.
+#[must_use]
+pub fn started_line(process: u64) -> String {
+    format!("started\t{process}\n")
+}
+
+/// The process of a [`started_line`].
+#[must_use]
+pub fn started_process(line: &[u8]) -> Option<u64> {
+    let line = std::str::from_utf8(line).ok()?.strip_suffix('\n')?;
+    line.strip_prefix("started\t")?.parse().ok()
 }
 
 /// The most apps one `folders` request names.
@@ -164,6 +229,10 @@ fn whose(everyone: bool) -> &'static str {
 fn checked_id(id: &str) -> Result<String, String> {
     manifest::bundle::check_full_id(id).map_err(|why| format!("{id:?}: {why}"))?;
     Ok(id.into())
+}
+
+fn checked_uid(uid: &str) -> Result<u32, String> {
+    uid.parse().map_err(|_| format!("{uid:?} is no account's number"))
 }
 
 /// Checks a word that names a bundle (ADR 0931): a full ID, an app's
@@ -359,6 +428,10 @@ impl Request {
                 line + "\n"
             }
             Request::ForgetPerson { uid } => format!("forget-person\t{uid}\n"),
+            Request::Started { id, uid, how } => format!("started\t{id}\t{uid}\t{}\n", how.word()),
+            Request::Account { uid } => format!("account\t{uid}\n"),
+            Request::RunOf { process } => format!("run-of\t{process}\n"),
+            Request::Reach { id } => format!("reach\t{id}\n"),
         }
     }
 
@@ -488,9 +561,17 @@ impl Request {
                 permission: checked_permission(permission)?,
             }),
             ["watch", id] => Ok(Request::Watch { id: checked_id(id)? }),
-            ["forget-person", uid] => Ok(Request::ForgetPerson {
-                uid: uid.parse().map_err(|_| format!("{uid:?} is no account's number"))?,
+            ["forget-person", uid] => Ok(Request::ForgetPerson { uid: checked_uid(uid)? }),
+            ["started", id, uid, how] => Ok(Request::Started {
+                id: checked_id(id)?,
+                uid: checked_uid(uid)?,
+                how: Started::from_word(how)?,
             }),
+            ["account", uid] => Ok(Request::Account { uid: checked_uid(uid)? }),
+            ["run-of", process] => Ok(Request::RunOf {
+                process: process.parse().map_err(|_| format!("{process:?} is no process"))?,
+            }),
+            ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
             ["folders", ids @ ..] if (1..=FOLDERS_MAX).contains(&ids.len()) => {
                 Ok(Request::Folders {
                     ids: ids.iter().map(|id| checked_id(id)).collect::<Result<_, _>>()?,
@@ -602,6 +683,16 @@ pub struct Found {
     /// are in force, else its full ID. A folder its ID names is found
     /// first.
     pub name: String,
+}
+
+/// An app that runs, as `run-of` says (ADR 1098).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOf {
+    pub id: String,
+    /// The key that signed the version that runs.
+    pub key: PublicKey,
+    pub how: Started,
+    pub version: String,
 }
 
 /// A command of a line's add-ons, as `run` finds it (ADR 0388): the
@@ -748,6 +839,8 @@ pub enum Answer {
     AddOn(AddOn),
     /// The folder name of an app a `folders` request named (ADR 0930).
     Folder { id: String, name: String },
+    /// The app a process is.
+    Run(RunOf),
     /// What the asker said of one of its permissions.
     Granted(Grant),
     /// A permission the person took away, on a `watch` connection.
@@ -833,6 +926,14 @@ impl Answer {
             )
             .into_bytes(),
             Answer::Folder { id, name } => format!("folder\t{id}\t{name}\n").into_bytes(),
+            Answer::Run(run) => format!(
+                "run\t{}\t{}\t{}\t{}\n",
+                run.id,
+                run.key.encoded(),
+                run.how.word(),
+                one_line(&run.version)
+            )
+            .into_bytes(),
             Answer::Lines(l) => format!(
                 "lines\t{}\t{}\t{}\t{}\t{}\n",
                 l.id,
@@ -1012,6 +1113,14 @@ impl Answer {
                 list: checked_list(list).map_err(|_| bad("a found bundle's list"))?,
                 folder: checked_folder(folder).map_err(|why| bad(&why))?,
                 name: checked_folder(name).map_err(|why| bad(&why))?,
+            })));
+        }
+        if let ["run", id, key, how, version] = words.as_slice() {
+            return Ok(Some(Answer::Run(RunOf {
+                id: checked_id(id).map_err(|why| bad(&why))?,
+                key: PublicKey::decode(key).map_err(|why| bad(&why))?,
+                how: Started::from_word(how).map_err(|why| bad(&why))?,
+                version: one_line(version),
             })));
         }
         if let ["folder", id, name] = words.as_slice() {
@@ -1339,6 +1448,11 @@ mod tests {
             Request::AutomaticForEveryone,
             Request::Folders { ids: vec!["org.example.notes".into(), "org.nodejs.node@22".into()] },
             Request::ForgetPerson { uid: 59_001 },
+            Request::Started { id: "org.nodejs.node@22".into(), uid: 1000, how: Started::Asked },
+            Request::Started { id: "org.example.a".into(), uid: 1000, how: Started::Launched },
+            Request::Account { uid: 1000 },
+            Request::RunOf { process: 71 },
+            Request::Reach { id: "org.example.a".into() },
         ] {
             let line = request.line();
             assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
@@ -1572,6 +1686,12 @@ mod tests {
                 name: "org.example.notes".into(),
             }),
             Answer::Folder { id: "org.nodejs.node@22".into(), name: "node@22".into() },
+            Answer::Run(RunOf {
+                id: "org.example.a".into(),
+                key: key(),
+                how: Started::Launched,
+                version: "1.2.0".into(),
+            }),
             Answer::Granted(Grant {
                 permission: "files.folder".into(),
                 said: Said::Allow,

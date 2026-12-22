@@ -481,6 +481,18 @@ pub enum Request {
         /// `-c`, if anything.
         command: Vec<Vec<u8>>,
     },
+    /// Runs the app `id` in its sandbox for the program that asks, in the
+    /// asker's process group and at its terminal (ADR 1098): authd starts
+    /// the app's runner, so that nothing of the person's makes it. Comes
+    /// with the app's three descriptors and the runner's end of the link
+    /// on which the asker says what to run and hears how it ended.
+    RunApp {
+        /// The bundle's full ID.
+        id: String,
+        /// The path of the socket of the desktop the asker is in; empty
+        /// for none.
+        display: Vec<u8>,
+    },
     /// Unlock elevate in the asker's terminal pane for 15 minutes, or for
     /// 15 more, as `sudo -v` does: after the password, unless it is
     /// unlocked already.
@@ -889,10 +901,15 @@ pub enum Request {
         new: Vec<u8>,
     },
     /// The window server of screen session `number` is up and in front:
-    /// authd starts the person's first program in it.
+    /// authd starts the person's first program in it. Answered `ok`, or
+    /// `ok PROCESS` where that is the system's terminal, started with no
+    /// program of the person's between (ADR 1098).
     ScreenReady {
         /// The session.
         number: u64,
+        /// Whether the person's settings name no command of their own to
+        /// start with.
+        terminal: bool,
     },
     /// The person in screen session `number` pressed Ctrl+Alt+T: authd
     /// starts a terminal in it, as their own program in their own
@@ -900,6 +917,18 @@ pub enum Request {
     ScreenTerminal {
         /// The session.
         number: u64,
+    },
+    /// The desktop of screen session `number` starts the app `id` in it,
+    /// as it starts a terminal: with no program of the person's between
+    /// (ADR 1098). A `quiet` one was started for a call an AI client made:
+    /// its first window opens behind the one in front.
+    ScreenApp {
+        /// The session.
+        number: u64,
+        /// The bundle's full ID.
+        id: String,
+        /// Whether its windows wait behind.
+        quiet: bool,
     },
     /// Unlocks screen session `number` if `password` is its person's.
     ScreenUnlock {
@@ -2029,6 +2058,7 @@ impl Request {
                 fields.extend(command.iter().map(Vec::as_slice));
                 fields
             }
+            Request::RunApp { id, display } => vec![b"run-app", id.as_bytes(), display],
             Request::Unlock { password, ask } => {
                 let [kind, password] = password_fields(password, *ask);
                 vec![b"unlock", kind, password]
@@ -2244,13 +2274,20 @@ impl Request {
                 hexed = [hex(ticket), String::new(), String::new()];
                 vec![b"screen-new-password", hexed[0].as_bytes(), new]
             }
-            Request::ScreenReady { number: session } => {
+            Request::ScreenReady { number: session, terminal } => {
                 number = session.to_string();
-                vec![b"screen-ready", number.as_bytes()]
+                let mut fields: Vec<&[u8]> = vec![b"screen-ready", number.as_bytes()];
+                fields.extend(terminal.then_some(&b"terminal"[..]));
+                fields
             }
             Request::ScreenTerminal { number: session } => {
                 number = session.to_string();
                 vec![b"screen-terminal", number.as_bytes()]
+            }
+            Request::ScreenApp { number: session, id, quiet } => {
+                number = session.to_string();
+                let how: &[u8] = if *quiet { b"quiet" } else { b"shown" };
+                vec![b"screen-app", number.as_bytes(), id.as_bytes(), how]
             }
             Request::ScreenUnlock { number: session, password } => {
                 number = session.to_string();
@@ -2508,6 +2545,9 @@ impl Request {
                     language,
                     command,
                 })
+            }
+            [b"run-app", id, display] => {
+                Ok(Request::RunApp { id: text(id)?, display: display.to_vec() })
             }
             [b"unlock", kind, password] => {
                 let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
@@ -2772,11 +2812,21 @@ impl Request {
                 let ticket = ticket.filter(|t| !t.is_empty()).ok_or_else(malformed)?;
                 Ok(Request::ScreenNewPassword { ticket, new: new.to_vec() })
             }
-            [b"screen-ready", number] => {
-                Ok(Request::ScreenReady { number: text(number)?.parse().map_err(|_| malformed())? })
-            }
+            [b"screen-ready", number] => Ok(Request::ScreenReady {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                terminal: false,
+            }),
+            [b"screen-ready", number, b"terminal"] => Ok(Request::ScreenReady {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                terminal: true,
+            }),
             [b"screen-terminal", number] => Ok(Request::ScreenTerminal {
                 number: text(number)?.parse().map_err(|_| malformed())?,
+            }),
+            [b"screen-app", number, id, how @ (b"quiet" | b"shown")] => Ok(Request::ScreenApp {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                id: text(id)?,
+                quiet: how == b"quiet",
             }),
             [b"screen-unlock", number, password] => Ok(Request::ScreenUnlock {
                 number: text(number)?.parse().map_err(|_| malformed())?,
@@ -2951,6 +3001,8 @@ impl Request {
             | Request::Tiles
             | Request::ScreenReady { .. }
             | Request::ScreenTerminal { .. }
+            | Request::ScreenApp { .. }
+            | Request::RunApp { .. }
             | Request::EndScreenSession { .. }
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
@@ -3160,9 +3212,18 @@ impl std::fmt::Debug for Request {
             Request::Tiles => write!(f, "Tiles"),
             Request::ScreenSession { name, .. } => write!(f, "ScreenSession {{ name: {name:?} }}"),
             Request::ScreenNewPassword { .. } => write!(f, "ScreenNewPassword"),
-            Request::ScreenReady { number } => write!(f, "ScreenReady {{ number: {number} }}"),
+            Request::ScreenReady { number, terminal } => {
+                write!(f, "ScreenReady {{ number: {number}, terminal: {terminal} }}")
+            }
             Request::ScreenTerminal { number } => {
                 write!(f, "ScreenTerminal {{ number: {number} }}")
+            }
+            Request::ScreenApp { number, id, quiet } => {
+                write!(f, "ScreenApp {{ number: {number}, id: {id:?}, quiet: {quiet} }}")
+            }
+            Request::RunApp { id, display } => {
+                let display = String::from_utf8_lossy(display);
+                write!(f, "RunApp {{ id: {id:?}, display: {display:?} }}")
             }
             Request::ScreenUnlock { number, .. } => {
                 write!(f, "ScreenUnlock {{ number: {number} }}")

@@ -241,7 +241,7 @@ pub fn environment(
 
 /// The socket of the desktop this program was started in, as its
 /// environment names it; empty when it names none.
-fn own_display() -> Vec<u8> {
+pub(crate) fn own_display() -> Vec<u8> {
     let (named, folder) =
         (std::env::var_os("WAYLAND_DISPLAY"), std::env::var_os("XDG_RUNTIME_DIR"));
     let socket = display::apps::socket_named(named.as_deref(), folder.as_deref());
@@ -354,10 +354,8 @@ pub fn start(
         }
     }
     .map_err(failed("making its process"))?;
-    if login != 0 {
-        signin::give_login(child, signin::Login::Join(login))
-            .map_err(failed("joining its asker's login session"))?;
-    }
+    signin::give_login(child, signin::Login::Join(login))
+        .map_err(failed("joining its asker's login session"))?;
     let mut shares = vec![
         (startup::SLOT_ROOT, startup::SLOT_ROOT),
         (startup::SLOT_RANDOM, startup::SLOT_RANDOM),
@@ -433,7 +431,7 @@ fn started(words: &[OsString]) -> Result<i32, Fail> {
 }
 
 /// Descriptors 0 to 2.
-fn standard() -> [BorrowedFd<'static>; 3] {
+pub(crate) fn standard() -> [BorrowedFd<'static>; 3] {
     [Standard::Input, Standard::Output, Standard::Error].map(Standard::fd)
 }
 

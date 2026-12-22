@@ -814,7 +814,7 @@ mod tests {
     const SECOND: u64 = 1_000_000_000;
 
     fn app(id: &str) -> Kind {
-        Kind::App(Arc::new(App { id: id.to_owned(), reads_clipboard: false }))
+        Kind::App(Arc::new(App { id: id.to_owned(), reads_clipboard: false, quiet: false }))
     }
 
     fn open(surface: &WlSurface, title: &str) -> Open {

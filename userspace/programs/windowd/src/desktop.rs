@@ -1391,8 +1391,6 @@ where
     }
 
     /// The word of the lines the person typed.
-    // Only the tests use it until windowd is told of the terminals.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn typed_keys(&mut self) -> &mut Typed {
         &mut self.shell.typed
     }

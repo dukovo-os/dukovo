@@ -42,6 +42,10 @@ pub struct App {
     pub id: String,
     /// Whether the person gave it `clipboard.read`.
     pub reads_clipboard: bool,
+    /// Whether it was started for something that is not to bring it up,
+    /// such as what an AI client asked of it: its windows open behind
+    /// the one in front until the person has used one (ADR 1098).
+    pub quiet: bool,
 }
 
 /// What a program is to the desktop.
@@ -288,7 +292,7 @@ mod tests {
     use super::*;
 
     fn app() -> Arc<App> {
-        Arc::new(App { id: "org.example.notes".to_owned(), reads_clipboard: false })
+        Arc::new(App { id: "org.example.notes".to_owned(), reads_clipboard: false, quiet: false })
     }
 
     #[test]

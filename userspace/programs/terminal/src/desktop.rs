@@ -172,8 +172,9 @@ pub struct Desktop {
     /// The connection.
     pub connection: Connection,
     queue: EventQueue<Told>,
-    /// The object that says which shell an Enter went to, where the
-    /// window server offers it to this terminal.
+    /// The object that says which shell an Enter went to, from the first
+    /// one after the window server offered it, which it may do once the
+    /// terminal has started.
     typed: Option<TypedEnter>,
     /// What the window server offers and said.
     pub told: Told,
@@ -225,11 +226,6 @@ impl Desktop {
         if let (Some(copies), Some(seat)) = (&told.copies, &told.seat) {
             told.device = Some(copies.get_data_device(seat, &self.queue.handle(), ()));
         }
-        let backend = self.connection.backend();
-        self.typed = told
-            .typing
-            .zip(told.registry.as_ref())
-            .and_then(|(global, registry)| TypedEnter::bind(&backend, &registry.id(), global).ok());
         Ok(())
     }
 
@@ -305,7 +301,13 @@ impl Desktop {
     /// Tells the window server, where it wants to know, that the Enter
     /// of the key event `serial` goes to the shell on the
     /// pseudo-terminal of the file number `terminal`.
-    pub fn entered(&self, serial: u32, terminal: u64) {
+    pub fn entered(&mut self, serial: u32, terminal: u64) {
+        if self.typed.is_none()
+            && let (Some(global), Some(registry)) = (self.told.typing, &self.told.registry)
+        {
+            let backend = self.connection.backend();
+            self.typed = TypedEnter::bind(&backend, &registry.id(), global).ok();
+        }
         let Some(typed) = &self.typed else { return };
         // A window server that is gone takes no word of the line, which
         // then is not one the person is known to have typed. The loop
