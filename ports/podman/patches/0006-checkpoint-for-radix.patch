@@ -235,10 +235,10 @@ index 4f559a3..3749e9e 100644
  	}
 diff --git a/pkg/checkpoint/places.go b/pkg/checkpoint/places.go
 new file mode 100644
-index 0000000..454d81d
+index 0000000..7d757cc
 --- /dev/null
 +++ b/pkg/checkpoint/places.go
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,66 @@
 +//go:build !remote && (linux || freebsd || radix)
 +
 +package checkpoint
@@ -280,8 +280,9 @@ index 0000000..454d81d
 +// and of the named volumes, the folder of its shared memory, which Podman
 +// unmounts when the container goes, and its pid files.
 +func forgetPlaces(config *libpod.ContainerConfig, ctrSpec *spec.Spec) {
++	// The folder above is named for the storage's driver: btrfs-containers.
 +	made := func(path, name string) bool {
-+		return strings.HasSuffix(path, "/overlay-containers/"+config.ID+"/userdata/"+name)
++		return strings.HasSuffix(path, "-containers/"+config.ID+"/userdata/"+name)
 +	}
 +	ctrSpec.Mounts = slices.DeleteFunc(ctrSpec.Mounts, func(mount spec.Mount) bool {
 +		at := mount.Destination
@@ -306,7 +307,7 @@ index 0000000..454d81d
 +}
 diff --git a/pkg/checkpoint/places_test.go b/pkg/checkpoint/places_test.go
 new file mode 100644
-index 0000000..1da6bef
+index 0000000..06470c8
 --- /dev/null
 +++ b/pkg/checkpoint/places_test.go
 @@ -0,0 +1,48 @@
@@ -326,7 +327,7 @@ index 0000000..1da6bef
 +func TestForgetPlaces(t *testing.T) {
 +	id := strings.Repeat("0123456789abcdef", 4)
 +	store := "/users/alice/.local/share/containers/storage"
-+	made := func(name string) string { return store + "/overlay-containers/" + id + "/userdata/" + name }
++	made := func(name string) string { return store + "/btrfs-containers/" + id + "/userdata/" + name }
 +	bind := func(source, destination string) spec.Mount {
 +		return spec.Mount{Destination: destination, Type: "bind", Source: source}
 +	}

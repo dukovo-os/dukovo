@@ -87,6 +87,12 @@ neither group nor others, the end is not in a refused place, and under
 container without the annotation, as a container service without an account
 is, is bounded by Spark's view and is as before.
 
+Hull opens the folder with root's rights, so it may be in the
+administrator's private home folder. The container's processes do not have
+them: they act as the machine's root without its bypass right (ADR 0632), so
+they read there what everyone may read, and write only where root's or
+everyone's permission lets them.
+
 `containers` run as root takes the asker from `SUDO_USER`, which
 `elevate`(8) sets, and gives every root `run` the annotation. Podman patch
 `0009-root-containers-name-who-asked.patch` gives it to a root `podman
@@ -121,7 +127,8 @@ a secret, remove a file. So:
 - **The dumps are read against lists.** A field in no list refuses the
   file, also one that differs in case, which Go would take. Of the listed
   ones, those that reach outside the container must be empty or have a
-  value that `run` could have given.
+  value that `run` could have given. The tests read dumps that Podman wrote
+  on Dukovo.
 - **A file is one that `run` could have made for the caller.** Refused with
   CTR-111 are hooks, `--privileged`, added capabilities and devices, a
   namespace shared or joined by path, a mount the folder rule refuses, a

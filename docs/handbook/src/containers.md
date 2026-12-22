@@ -472,7 +472,9 @@ restored on the machine it came from.
 A root container that you make with `elevate`, with `containers` or `podman`,
 has its folders checked by Hull each time it starts: every part of each path
 belongs to root or to you and is writable by no one else, with no symbolic
-link. containers(1) has every command.
+link. In a folder of yours such a container reads what everyone may read and
+writes only what everyone may write: give it a folder of root's in `/shared`
+for data it keeps. containers(1) has every command.
 
 ## Devboxes
 

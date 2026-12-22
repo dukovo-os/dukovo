@@ -1049,8 +1049,8 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     let space = network_space(sys, input)?;
     // Without the bypass right or control: the views act for the person.
     let base = sys.narrow(startup::SLOT_ROOT, GIVEN)?;
-    // The container's files of the person's are opened through the map,
-    // so that owners show as the container's ids (ADR 0632).
+    // The container's view is made through the map, so that owners show as
+    // the container's ids (ADR 0632).
     let mapped = sys.map_owners(base, users)?;
     // The container's `/dev/shm` is its own memory filesystem in an IPC
     // namespace of its own and in another process's: a mount of the mount
@@ -1108,7 +1108,7 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
 struct Sources {
     /// The container's root filesystem, open.
     rootfs: Option<u32>,
-    /// The person's root, mapped for the container's view.
+    /// The person's root.
     person: u32,
     fs_root: u32,
     /// What memory filesystems act for.
@@ -1211,10 +1211,16 @@ fn build_view(
     } else {
         sys.make_view_shared(o.mapped)?
     };
-    let rootfs = sys.open(o.mapped, input.rootfs, true, !input.plan.root_read_only)?;
+    // What the view is given is opened as this process, not through the
+    // map: the kernel would check it as the container too, and a person who
+    // keeps their own id (ADR 1153) is not its root, whose files Podman
+    // binds for it; nor may root's container search a private folder that
+    // root binds a part of. A place acts for the view's name once it is
+    // attached, whatever it was opened through.
+    let rootfs = sys.open(startup::SLOT_ROOT, input.rootfs, true, !input.plan.root_read_only)?;
     let sources = Sources {
         rootfs: Some(rootfs),
-        person: o.mapped,
+        person: startup::SLOT_ROOT,
         fs_root: o.fs_root,
         memory: o.base,
         ipc: o.ipc,

@@ -386,9 +386,13 @@ store root elevate rbox
 seconds=180
 rm -rf "$HOME/bound" "$HOME/bound.real"
 mkdir "$HOME/bound"
+echo page > "$HOME/bound/page"
 spec="{\"image\": \"$alpine\", \"name\": \"rootbind\", \"command\": [\"sh\", \"-c\", \"trap exit TERM; while :; do sleep 1; done\"], \"folders\": [{\"source\": \"$HOME/bound\", \"target\": \"/data\", \"read_only\": false}]}"
 ask bind-run elevate containers run --spec "$spec" --json
 did bind-run
+run bind-read elevate podman exec rootbind sh -c 'cat /data/page; touch /data/mine'
+check bind-page '^page$' "$out/bind-read.out"
+check bind-not-its-own 'Permission denied' "$out/bind-read.out"
 ask bind-stop elevate containers stop rootbind --json
 did bind-stop
 mv "$HOME/bound" "$HOME/bound.real"

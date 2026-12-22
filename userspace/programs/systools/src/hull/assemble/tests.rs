@@ -937,7 +937,8 @@ fn each_place_is_opened_from_its_source_and_attached() {
     let (result, fake) = assembled(&plan(), None);
     result.unwrap();
     let mapped = fake.made("map_owners");
-    let rootfs = fake.made(&format!("open {mapped} /home/alice/b/rootfs folder=true write=true"));
+    let rootfs = fake
+        .made(&format!("open {} /home/alice/b/rootfs folder=true write=true", startup::SLOT_ROOT));
     let usr = fake.made(&format!("open {rootfs} usr folder=true write=true"));
     let view = fake.made_nth("make_view", 1);
     // The view acts through the map, as every path in it is walked from
@@ -952,10 +953,12 @@ fn each_place_is_opened_from_its_source_and_attached() {
     let dev = fake.at(&format!("attach_under {view} dev "));
     assert!(fake.calls[dev - 1].starts_with("memory_filesystem"));
     assert!(dev < fake.at(&format!("attach {view} dev/null")));
-    let null = fake.made(&format!("open {mapped} /devices/null folder=false write=true"));
+    let null =
+        fake.made(&format!("open {} /devices/null folder=false write=true", startup::SLOT_ROOT));
     assert!(fake.has(&format!("attach {view} dev/null {null}")));
     assert!(fake.has(&format!("attach_link {view} dev/fd /proc/self/fd")));
-    let devices = fake.made(&format!("open {mapped} /devices folder=true write=true"));
+    let devices =
+        fake.made(&format!("open {} /devices folder=true write=true", startup::SLOT_ROOT));
     assert!(fake.has(&format!("attach_names {view} devices {devices} ptmx,tty")));
     // A devpts mount is a folder of pseudo-terminals of the container's
     // own.

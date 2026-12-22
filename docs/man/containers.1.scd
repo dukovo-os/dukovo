@@ -255,7 +255,9 @@ or another person's _/users/_ folder. Nor is it a volume that holds a Dukovo
 system or a disk's snapshots. For root's containers every step is also owned by root or
 the administrator who asked and writable by no one else. A refused folder is
 CTR-110, which names the folder and the rule. *hull*(1) checks a root
-container's folders again at every start.
+container's folders again at every start. In a folder of the administrator's
+own, a root container reads what everyone may read and writes only what
+everyone may write.
 
 # CHECKPOINTS
 
@@ -275,8 +277,8 @@ made for the caller, and anything else in it refuses it (CTR-111): a folder
 the rule above refuses, *--privileged*, added devices or capabilities, hooks,
 a namespace shared with or joined from elsewhere, a user map other than the
 caller's, or a setting that containers does not know. A container with
-secrets is restored only where the same secrets still are, as the file names
-them and does not hold them. A restore that fails leaves neither the
+secrets is restored only where the same secrets still are, as it reads them
+again at every start. A restore that fails leaves neither the
 container nor its volumes behind.
 
 # EXIT STATUS
