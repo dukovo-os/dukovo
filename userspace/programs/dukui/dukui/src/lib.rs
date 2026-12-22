@@ -102,6 +102,7 @@ pub mod text;
 pub mod time;
 mod url;
 pub mod widget;
+mod window;
 mod window_tree;
 
 /// What the macros' expansions name, which no app names itself.
@@ -174,3 +175,4 @@ pub use text::{Arg, Reason, Text};
 pub use time::{DateTime, DateTimeError};
 pub use url::{Url, UrlError};
 pub use widget::{Capitalize, Content, SubmitLabel};
+pub use window::{IntoWindow, Tabbing, Window, WindowId, WindowKind};

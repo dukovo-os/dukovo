@@ -96,12 +96,19 @@ pub struct Look<'a> {
     pub active: bool,
     /// Whether the window is an elevated program's.
     pub elevated: bool,
+    /// Whether the window has changes not saved: its close button has a
+    /// dot in the place of its cross until the pointer is on it.
+    pub edited: bool,
     /// How far each button is lit: the one the pointer is on in full,
     /// once its fade is over.
     pub lit: Lit,
     /// The button that is pressed.
     pub pressed: Option<Button>,
 }
+
+/// How wide the dot of unsaved changes is, as a share of a mark's side
+/// in quarters.
+const DOT_QUARTERS: i32 = 3;
 
 /// The side of the box the buttons' marks are given in.
 const MARK_BOX: f32 = 10.0;
@@ -311,7 +318,15 @@ fn button(
         inside.x as f32 + (inside.w as f32 - side) / 2.0,
         inside.y as f32 + (inside.h as f32 - side) / 2.0,
     );
-    mark(canvas, theme, at, strokes, colour);
+    let resting = look.pressed != Some(button) && look.lit.of(button) == 0;
+    if button == Button::Close && look.edited && resting {
+        let dot = (theme.mark_side * DOT_QUARTERS / 4).max(2);
+        let corner = |from: i32, room: i32| from + (room - dot) / 2;
+        let around = Rect::new(corner(inside.x, inside.w), corner(inside.y, inside.h), dot, dot);
+        canvas.round(around, all_round(dot / 2), |_| colour);
+    } else {
+        mark(canvas, theme, at, strokes, colour);
+    }
 }
 
 /// The box of a frame that is not of glass: its shadow, the line
@@ -714,8 +729,14 @@ pub(crate) mod tests {
         [(value >> 16) as u8, (value >> 8) as u8, value as u8, 255]
     }
 
-    const PLAIN: Look<'static> =
-        Look { title: "Terminal", active: true, elevated: false, lit: Lit::NONE, pressed: None };
+    const PLAIN: Look<'static> = Look {
+        title: "Terminal",
+        active: true,
+        elevated: false,
+        edited: false,
+        lit: Lit::NONE,
+        pressed: None,
+    };
 
     const ELEVATED: Look<'static> = Look { elevated: true, ..PLAIN };
 
@@ -979,6 +1000,31 @@ pub(crate) mod tests {
         assert_ne!(at(minimize.x, 21), line);
         assert_ne!(at(close.right() - 1, 21), line);
         assert_eq!(at(minimize.x + 6, 21), line);
+    }
+
+    #[test]
+    fn an_edited_window_has_a_dot_on_its_close_button_until_the_pointer_is_on_it() {
+        let layout = normal();
+        let bounds = layout.bounds();
+        let close = layout.button(Button::Close);
+        let theme = Theme::basic();
+        let middle =
+            (close.x + (close.w - theme.hairline) / 2, (close.y + close.h - theme.hairline) / 2);
+        let plain = drawn(&layout, &PLAIN, bounds);
+        let edited = drawn(&layout, &Look { edited: true, ..PLAIN }, bounds);
+        let mark = theme.tone(true, false).close_mark;
+        let dot = [mark.red, mark.green, mark.blue, 255];
+        // The dot fills the middle and what is beside it, where the
+        // cross's two strokes leave the fill.
+        for (x, y) in [middle, (middle.0, middle.1 - 2), (middle.0 + 2, middle.1)] {
+            assert_eq!(at(&edited, bounds, x, y), dot, "{x} {y}");
+        }
+        assert_ne!(at(&plain, bounds, middle.0, middle.1 - 3), dot);
+        // Under the pointer it is the cross again.
+        let lit = Lit::on(Some(Button::Close));
+        let hot = drawn(&layout, &Look { lit, ..PLAIN }, bounds);
+        let edited = drawn(&layout, &Look { edited: true, lit, ..PLAIN }, bounds);
+        assert_eq!(edited, hot);
     }
 
     #[test]

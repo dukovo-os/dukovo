@@ -28,8 +28,8 @@ use std::mem;
 
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, TextInputEvent};
 
-use super::WindowHost;
 use super::keys::is_modifier;
+use super::{Common, WindowHost};
 use crate::layout::Point;
 use crate::log;
 use crate::widget::{Composition, Event};
@@ -52,10 +52,10 @@ pub(super) struct Typing {
     focused: Option<u64>,
 }
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// Sends what the input method asks, `event`, to the focused control.
-    pub(super) fn text_input(&mut self, event: TextInputEvent) {
-        self.lay_out();
+    pub(super) fn text_input<P: Platform>(&mut self, app: &mut Common<P>, event: TextInputEvent) {
+        self.lay_out(app);
         let event = match event {
             TextInputEvent::Compose { text, cursor } => {
                 Event::Compose(Composition { text, cursor })
@@ -66,7 +66,7 @@ impl<P: Platform> WindowHost<P> {
                 Event::DeleteAround(before, after)
             }
         };
-        self.send_focused(&event);
+        self.send_focused(app, &event);
     }
 
     /// The characters of what the platform was last told that `before`
@@ -87,7 +87,7 @@ impl<P: Platform> WindowHost<P> {
     /// text control. Returns whether `key` was taken, which a dead key,
     /// the letter after it and the Escape or Backspace that takes the
     /// accent back are.
-    pub(super) fn dead_key(&mut self, key: &PlatformKey) -> bool {
+    pub(super) fn dead_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) -> bool {
         if !key.pressed || is_modifier(&key.key) {
             // A modifier on the way to a capital leaves the accent waiting.
             return false;
@@ -99,11 +99,11 @@ impl<P: Platform> WindowHost<P> {
             && self.tree.focused_text_input().is_some()
         {
             if self.typing.dead.take() == Some(dead) {
-                self.commit_typed(dead.spacing().to_string());
+                self.commit_typed(app, dead.spacing().to_string());
             } else {
                 self.typing.dead = Some(dead);
                 let shown = Composition { text: dead.spacing().to_string(), cursor: None };
-                self.send_focused(&Event::Compose(shown));
+                self.send_focused(app, &Event::Compose(shown));
             }
             return true;
         }
@@ -114,56 +114,60 @@ impl<P: Platform> WindowHost<P> {
                 Some(composed) => composed.to_string(),
                 None => [dead.spacing(), letter].iter().collect(),
             };
-            self.commit_typed(text);
+            self.commit_typed(app, text);
             return true;
         }
-        self.end_composition();
+        self.end_composition(app);
         matches!(key.key, Key::Named(Named::Escape | Named::Backspace))
     }
 
     /// Escape takes the input method's composition in the focused control
     /// back, as it takes a dead key's accent back, before the control or
     /// a surface it is in sees the key. Returns whether it did.
-    pub(super) fn composition_escaped(&mut self, key: &PlatformKey) -> bool {
+    pub(super) fn composition_escaped<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        key: &PlatformKey,
+    ) -> bool {
         if !key.pressed || key.key != Key::Named(Named::Escape) || !self.typing.composing {
             return false;
         }
-        self.end_composition();
+        self.end_composition(app);
         true
     }
 
     /// Commits `text` to the focused control as typed, in place of its
     /// composition.
-    fn commit_typed(&mut self, text: String) {
-        self.send_focused(&Event::Commit(text));
+    fn commit_typed<P: Platform>(&mut self, app: &mut Common<P>, text: String) {
+        self.send_focused(app, &Event::Commit(text));
     }
 
     /// Ends the focused control's composition, if it shows one: a dead
     /// key's accent waiting goes, and so does the input method's text.
-    pub(super) fn end_composition(&mut self) {
+    pub(super) fn end_composition<P: Platform>(&mut self, app: &mut Common<P>) {
         self.typing.dead = None;
         if self.typing.composing {
-            self.send_focused(&Event::Compose(Composition::default()));
+            self.send_focused(app, &Event::Compose(Composition::default()));
         }
     }
 
     /// Sends `event` to the focused control alone, and keeps whether it
     /// shows a composition after it.
-    fn send_focused(&mut self, event: &Event) {
+    fn send_focused<P: Platform>(&mut self, app: &mut Common<P>, event: &Event) {
         match event {
             Event::Compose(shown) => self.typing.composing = !shown.text.is_empty(),
             Event::Commit(_) => self.typing.composing = false,
             _ => {}
         }
         let dispatched = self.tree.deliver_focused(event);
-        self.send(&dispatched.sent);
+        self.send(app, &dispatched.sent);
     }
 
     /// Ends what the widget that had the focus was doing, if the focus
     /// moved since this last looked: its composition, the keys held that
     /// it was sent the press of, and the run of edits the undo history
     /// keeps merging (section 9.10).
-    pub(super) fn focus_moved(&mut self) {
+    pub(super) fn focus_moved<P: Platform>(&mut self, app: &mut Common<P>) {
         if !self.open {
             return;
         }
@@ -172,23 +176,24 @@ impl<P: Platform> WindowHost<P> {
         if before == now {
             return;
         }
-        self.runtime.end_run();
+        app.runtime.end_run();
         self.typing.dead = None;
         let composing = mem::take(&mut self.typing.composing);
         if let Some(left) = before {
             if composing {
                 let ended = Event::Compose(Composition::default());
                 let dispatched = self.tree.deliver_to_serial(left, &ended);
-                self.send(&dispatched.sent);
+                self.send(app, &dispatched.sent);
             }
-            self.cancel_keys_to(left);
+            self.cancel_keys_to(app, left);
             let dispatched = self.tree.deliver_to_serial(left, &Event::Focus(false));
-            self.send(&dispatched.sent);
+            self.send(app, &dispatched.sent);
         }
         if let Some(entered) = now {
             let dispatched = self.tree.deliver_to_serial(entered, &Event::Focus(true));
-            self.send(&dispatched.sent);
+            self.send(app, &dispatched.sent);
         }
+        self.apply_mods(app, false);
     }
 
     /// The surface `window` closed: what it was told of a field went with
@@ -204,7 +209,7 @@ impl<P: Platform> WindowHost<P> {
     /// method, when it changed since the platform was last told, or that
     /// no text control has the focus. A window waiting for its layout is
     /// told once it is laid out, as the caret's place comes from it.
-    pub(super) fn tell_text_input(&mut self) {
+    pub(super) fn tell_text_input<P: Platform>(&mut self, app: &mut Common<P>) {
         if !self.open || self.tree.needs_layout() {
             return;
         }
@@ -221,11 +226,11 @@ impl<P: Platform> WindowHost<P> {
         }
         if window != told_in
             && self.typing.told.is_some()
-            && let Err(error) = self.platform.set_text_input(told_in, None)
+            && let Err(error) = app.platform.set_text_input(told_in, None)
         {
             log::info(format_args!("the input method could not be told the field left: {error}"));
         }
-        if let Err(error) = self.platform.set_text_input(window, state.as_ref()) {
+        if let Err(error) = app.platform.set_text_input(window, state.as_ref()) {
             log::info(format_args!("the input method could not be told of the field: {error}"));
         }
         self.typing.told = state;

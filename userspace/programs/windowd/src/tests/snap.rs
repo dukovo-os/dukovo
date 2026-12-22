@@ -477,6 +477,30 @@ fn the_edge_two_snapped_windows_share_resizes_both() {
 }
 
 #[test]
+fn a_window_on_the_right_whose_program_lags_a_split_stays_against_the_screen_s_edge() {
+    let mut world = World::one_screen();
+    let (first, second) = (world.program(), world.program());
+    world.show(&first, (320, 200), 7);
+    world.show(&second, (320, 200), 8);
+    arrow(&mut world, &second, KEY_LEFT, 9);
+    world.tap(KEY_ENTER);
+    world.follow(&first, (320, 200), 10);
+    world.settle();
+    // The split goes fifty to the right and, before the right window's
+    // program has drawn for that, fifty further.
+    world.point(510, 400);
+    world.button(BTN_LEFT, true);
+    world.point(560, 400);
+    world.point(610, 400);
+    let (size, _) = world.follow(&first, (320, 200), 12);
+    world.settle();
+    // What it drew is fifty wider than its zone is now, and lies
+    // against the right edge: the lag shows at the split.
+    fills(&mut world, ((562, 0), (462, 768)), size, 12);
+    world.button(BTN_LEFT, false);
+}
+
+#[test]
 fn a_window_along_a_split_that_was_dragged_is_as_it_was_when_dragged_by_its_bar() {
     let mut world = World::one_screen();
     let (first, second) = (world.program(), world.program());
@@ -613,6 +637,7 @@ fn the_window_menu_restores_a_snapped_window_and_maximizes_it() {
         line("Size", "", true),
         line("Minimize", "", false),
         line("Maximize", "", false),
+        line("Keep Above", "", false),
         Entry::Gap,
         line("Close", "Alt+F4", false),
     ];

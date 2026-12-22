@@ -514,7 +514,7 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     // Down chooses the first line that can be chosen: a window that is
     // neither maximized nor minimized has nothing to restore.
     world.tap(KEY_DOWN);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 6"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 7"]);
 }
 
 #[test]

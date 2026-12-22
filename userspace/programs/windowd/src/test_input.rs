@@ -33,7 +33,9 @@
 //! [`Input::DeleteAround`]), which the desktop hands to the text input
 //! the window's program enabled ([`crate::text_input`]), and tells it
 //! what that program last committed of the text input
-//! (`text_input_state`): when it binds, and whenever that changes.
+//! (`text_input_state`): when it binds, and whenever that changes. A
+//! private window ([`Windows::private`]) is told to no test, and while
+//! it has the keyboard the text input is told as disabled.
 //!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
@@ -114,6 +116,9 @@ pub struct TestInput {
     /// The number of the window that has the keyboard, which is 0 for
     /// none.
     active: u32,
+    /// Whether the window that has the keyboard was private, so that
+    /// its field was told as none.
+    private: bool,
     /// What the tests asked for, in the order they asked, with the
     /// object each was asked of.
     asked: Vec<(ObjectId, Input)>,
@@ -175,6 +180,7 @@ impl TestInput {
             known: Vec::new(),
             last: 0,
             active: 0,
+            private: false,
             asked: Vec::new(),
             held: Vec::new(),
         }
@@ -327,7 +333,9 @@ impl TestInput {
         if self.objects.is_empty() {
             return;
         }
-        let all = windows.by_use();
+        // A private window is told to no test, which is another program.
+        let mut all = windows.by_use();
+        all.retain(|framed| !windows.private(&framed.window));
         let (there, gone): (Vec<Known>, Vec<Known>) = core::mem::take(&mut self.known)
             .into_iter()
             .partition(|known| all.iter().any(|framed| framed.window == known.window));
@@ -359,7 +367,10 @@ impl TestInput {
         if core::mem::replace(&mut self.active, has) != has {
             changes.push(Change::Active(has));
         }
-        let field = text_input.focused();
+        // What is typed in a private window is told to no test either.
+        let private = active.is_some_and(|has| windows.private(has));
+        let text_changed = std::mem::replace(&mut self.private, private) != private || text_changed;
+        let field = text_input.focused().filter(|_| !private);
         let field = field.as_ref();
         for bound in &self.objects {
             if bound.told {
@@ -480,7 +491,7 @@ fn want_trees(shell: &mut Shell) {
     for framed in windows.by_use() {
         let listens = reader.listens_to(&framed.window);
         let mut accessible = Accessible::of(&framed.window);
-        accessible.tests = bound;
+        accessible.tests = bound && !windows.private(&framed.window);
         accessible.want(&test_input.display, listens);
     }
 }

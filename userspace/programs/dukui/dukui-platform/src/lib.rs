@@ -116,8 +116,78 @@ pub struct Spots {
     pub caret: Option<Rect>,
 }
 
+/// What a window asks of its size and shape beyond its size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Limits {
+    /// The least size its content can be laid out in, if it has one.
+    pub min: Option<Size>,
+    /// The greatest size the person can give it, if it has one.
+    pub max: Option<Size>,
+    /// Width over height, kept while the person resizes: from 0.05 to
+    /// 20. A ratio beyond either end is that end, and one that is not
+    /// above 0 is none.
+    pub aspect: Option<f64>,
+}
+
+impl Limits {
+    /// The aspect ratio as the window server keeps it.
+    pub(crate) fn ratio(self) -> Option<f64> {
+        let ratio = self.aspect.filter(|ratio| *ratio > 0.0)?;
+        Some(ratio.clamp(0.05, 20.0))
+    }
+
+    /// The largest size within `size` that the limits and the ratio
+    /// allow, or the least size where nothing does. A window opens at the
+    /// size it is asked to, so an app asks for one its limits fit.
+    #[must_use]
+    pub fn fit(self, size: Size) -> Size {
+        let least = self.min.unwrap_or_default();
+        let none = |side: u32| if side == 0 { u32::MAX } else { side };
+        let most = self.max.unwrap_or_default();
+        let (most_width, most_height) = (none(most.width), none(most.height));
+        let Some(ratio) = self.ratio() else {
+            return Size {
+                width: size.width.min(most_width).max(least.width),
+                height: size.height.min(most_height).max(least.height),
+            };
+        };
+        let lowest = f64::from(least.width).max(f64::from(least.height) * ratio).ceil();
+        let highest = f64::from(most_width).min(f64::from(most_height) * ratio).floor();
+        let asked = f64::from(size.width).min(f64::from(size.height) * ratio);
+        let width = asked.min(highest).max(lowest).round().max(1.0);
+        Size { width: width as u32, height: (width / ratio).round().max(1.0) as u32 }
+    }
+}
+
+/// What windowd shows of a window beside its content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hints {
+    /// No other program is shown the window.
+    pub private: bool,
+    /// The window has changes not saved.
+    pub edited: bool,
+    /// The frame's glass continues behind the app's command bar.
+    pub glass: bool,
+    /// What the window is for.
+    pub kind: HintKind,
+}
+
+/// What a window is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HintKind {
+    /// An ordinary window.
+    #[default]
+    Normal,
+    /// A small window with no taskbar entry of its own.
+    Utility,
+    /// A window on a document.
+    Document,
+    /// A game's window.
+    Game,
+}
+
 /// What an app asks of a window it opens.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowOptions {
     /// The title its frame and the window lists show.
     pub title: String,
@@ -127,10 +197,14 @@ pub struct WindowOptions {
     /// The size it asks to have at first; the window server may give
     /// another.
     pub size: Size,
-    /// The least size its content can be laid out in, if it has one.
-    pub min_size: Option<Size>,
+    /// The least and greatest size and the shape it asks to keep.
+    pub limits: Limits,
     /// What kind of window it is.
     pub role: Role,
+    /// Whether it stays above the person's other windows.
+    pub above: bool,
+    /// What the window server shows of it.
+    pub hints: Hints,
 }
 
 /// What kind of window a window is.
@@ -193,6 +267,9 @@ pub struct WindowState {
     /// buffers are cut from memory reserved for its screen's size, and
     /// it is drawn with no layers (section 35.5).
     pub resizing: bool,
+    /// The window server keeps it above the person's other windows: the
+    /// app asked, or the person chose Keep Above.
+    pub above: bool,
 }
 
 /// What a frame shows: the window's pixels, as premultiplied BGRA in
@@ -534,6 +611,64 @@ pub enum Event {
         /// What is asked.
         request: accesskit::ActionRequest,
     },
+
+    /// A drag the app started ([`Platform::start_drag`]) is over one of
+    /// its windows.
+    Drag {
+        /// The window.
+        window: WindowId,
+        /// What the drag did there.
+        event: DragEvent,
+    },
+    /// The window server ended the app's drag: dropped on one of its
+    /// windows, after the [`DragEvent::Drop`] there, or with nothing
+    /// dropped (let go elsewhere, Escape, or its window gone).
+    DragEnded {
+        /// Whether it was dropped on a window of the app's.
+        dropped: bool,
+    },
+}
+
+/// What a drop of the app's drag does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropEffect {
+    /// It copies what is dragged.
+    Copy,
+    /// It moves what is dragged.
+    Move,
+    /// It makes a link to what is dragged. Wayland has no word for a
+    /// link, so there the pointer shows a copy.
+    Link,
+}
+
+/// What a drag the app started does over one of its windows, at places
+/// in the window's points. Only the app's own windows hear of its drags.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DragEvent {
+    /// The drag came onto the window at (`x`, `y`).
+    Enter {
+        /// Across.
+        x: f64,
+        /// Down.
+        y: f64,
+    },
+    /// The drag moved to (`x`, `y`).
+    Motion {
+        /// Across.
+        x: f64,
+        /// Down.
+        y: f64,
+    },
+    /// The drag left the window.
+    Leave,
+    /// The drag was let go over the window at (`x`, `y`): the app
+    /// resolves the drop itself, and [`Event::DragEnded`] follows.
+    Drop {
+        /// Across.
+        x: f64,
+        /// Down.
+        y: f64,
+    },
 }
 
 /// Why the platform could not do what was asked.
@@ -775,6 +910,60 @@ pub trait Platform {
         Ok(())
     }
 
+    /// Has the window keep `limits` from its next commit, which the
+    /// platform makes. A window server that offers no way to keep an
+    /// aspect ratio keeps the sizes alone.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open toplevel or dialog, the window
+    /// server is gone, or the platform cannot ask.
+    fn set_limits(&mut self, _window: WindowId, _limits: Limits) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a window's limits"))
+    }
+
+    /// Has the window stay above the person's other windows, or not. A
+    /// window server that offers no way to does nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_above(&mut self, _window: WindowId, _above: bool) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a window kept above"))
+    }
+
+    /// Says what the window server is to show of the window beside its
+    /// content. A window server that offers no way to hear it does
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_hints(&mut self, _window: WindowId, _hints: Hints) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a window's hints"))
+    }
+
+    /// Asks for the window to fill its screen with no frame, or to be as
+    /// it was before. The window server answers with a configure.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_full_screen(&mut self, _window: WindowId, _full: bool) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a full-screen window"))
+    }
+
+    /// Brings `window` forward and gives it the keyboard, as the app's
+    /// own request: a window server lets an app do so for a window of its
+    /// own while the person works in the app.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn activate(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("bringing a window forward"))
+    }
+
     /// Gives the render thread the presenter, through which it draws and
     /// commits every window's frames from then on; the platform then
     /// tells nothing of the frames' buffers or presentation.
@@ -783,4 +972,35 @@ pub trait Platform {
     ///
     /// When it was taken already.
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError>;
+
+    /// Starts a drag from `window` with the press of a pointer's button
+    /// that holds the pointer, so that the drag goes over the app's
+    /// other windows too: it is told as [`Event::Drag`] over each of the
+    /// app's windows, `window` included, and ends with
+    /// [`Event::DragEnded`]. Meanwhile the pointer is over none of them.
+    /// What is dragged stays in the app, which says what a drop would do
+    /// ([`Platform::set_drop`]) and resolves the drop itself.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open, a drag of the app's runs already, the
+    /// window server has no drags, or it is gone.
+    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        let _ = window;
+        Err(PlatformError::Lacks("drags"))
+    }
+
+    /// Says what a drop of the app's drag would do where it is now: the
+    /// window server shows it with the pointer, and drops the drag there
+    /// only if it does something. Until the app says, a drop on a window
+    /// the drag comes to does nothing. A platform with no drags does
+    /// nothing.
+    fn set_drop(&mut self, effect: Option<DropEffect>) {
+        let _ = effect;
+    }
+
+    /// Ends the app's drag with nothing dropped, as at Escape or when
+    /// its window closes. No [`Event::DragEnded`] follows: the app ended
+    /// it. A platform with no drags does nothing.
+    fn end_drag(&mut self) {}
 }

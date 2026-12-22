@@ -42,7 +42,7 @@ use dukui_platform::{
 use dukui_render::scene::Scene;
 
 use crate::feedback::{Feedback, Haptic, Sound};
-use crate::host::WindowHost;
+use crate::host::AppHost;
 use crate::render::Record;
 use crate::rng::Rng;
 use crate::style::Scheme;
@@ -137,10 +137,16 @@ pub struct TestApp {
     pub(super) layout: Layout,
 }
 
+impl Engine {
+    /// The driven window's ID on the platform.
+    pub(super) fn window(&self) -> WindowId {
+        self.host.shown().window()
+    }
+}
+
 /// The running app.
 pub(super) struct Engine {
-    pub(super) host: WindowHost<Headless>,
-    pub(super) window: WindowId,
+    pub(super) host: AppHost<Headless>,
     /// How far the frames' clock is ahead of the monotonic clock.
     ahead: u64,
     /// The scene of the last frame built, by which a new one is counted.
@@ -218,9 +224,9 @@ impl TestApp {
         self.settle_work();
         for _ in 0..MOTION_ROUNDS_MOST {
             let engine = self.engine_mut();
-            let Some(end) = engine.host.tree().motions_end(REFRESH) else { return };
+            let Some(end) = engine.host.shown().tree().motions_end(REFRESH) else { return };
             engine.animation = engine.animation.max(end.div_ceil(REFRESH) * REFRESH);
-            engine.host.set_motion_clock(engine.animation);
+            engine.host.shown_mut().set_motion_clock(engine.animation);
             self.settle_work();
         }
         panic!(
@@ -237,7 +243,7 @@ impl TestApp {
         for _ in 0..BATCHES_MOST {
             self.show();
             let engine = self.engine_mut();
-            if !engine.host.is_open() {
+            if !engine.host.is_running() {
                 return;
             }
             if engine.host.runtime().has_input() {
@@ -361,7 +367,7 @@ impl TestApp {
         if let Some(engine) = &mut self.engine {
             let by = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
             engine.animation = engine.animation.saturating_add(by);
-            engine.host.set_motion_clock(engine.animation - engine.animation % REFRESH);
+            engine.host.shown_mut().set_motion_clock(engine.animation - engine.animation % REFRESH);
         }
         self.settle_if_started();
     }
@@ -434,7 +440,7 @@ impl TestApp {
     pub(crate) fn surfaces(&mut self) -> Vec<(WindowId, Option<dukui_platform::Area>)> {
         self.show();
         let host = &self.engine().host;
-        let windows = host.surface_windows();
+        let windows = host.shown().surface_windows();
         windows.into_iter().map(|window| (window, host.platform().place(window))).collect()
     }
 
@@ -443,7 +449,7 @@ impl TestApp {
     #[cfg(test)]
     pub(crate) fn surface_size(&mut self, window: WindowId) -> Option<(u32, u32)> {
         self.show();
-        let size = self.engine().host.surface_size(window)?;
+        let size = self.engine().host.shown().surface_size(window)?;
         Some((size.width, size.height))
     }
 
@@ -452,7 +458,7 @@ impl TestApp {
     #[cfg(test)]
     pub(crate) fn caret(&mut self) -> Option<dukui_render::geometry::Rect> {
         self.start();
-        self.engine().host.tree().focused_caret()
+        self.engine().host.shown().tree().focused_caret()
     }
 
     /// The person presses in another program: the popups that grab are
@@ -490,17 +496,60 @@ impl TestApp {
         self.settle_if_started();
     }
 
-    /// The app's window `n`, counting from 0 in the order the windows
-    /// opened.
+    /// How many windows the app has open.
+    #[must_use]
+    pub fn windows(&mut self) -> usize {
+        self.start();
+        self.show();
+        self.engine().host.windows().len()
+    }
+
+    /// The app's open window `n`, counting from 0 in the order the
+    /// windows opened, which the test drives from now on: the clicks, the
+    /// keys and what is found go to it.
     ///
     /// # Panics
     ///
-    /// When the app has no such window: in this version an app has one.
+    /// When the app has no such window.
     pub fn window(&mut self, n: usize) -> TestWindow<'_> {
-        assert!(n == 0, "the app has 1 window, so there is no window {n}");
         self.start();
         self.show();
+        let open = self.engine().host.windows().len();
+        let windows = if open == 1 { "window" } else { "windows" };
+        assert!(n < open, "the app has {open} {windows} open, so there is no window {n}");
+        self.engine_mut().host.select(n);
         TestWindow { app: self }
+    }
+
+    /// The open window of the component `C` opened with the `.unique` key
+    /// `key`, which the test drives from now on, if one is open.
+    pub fn window_of<C: Component>(
+        &mut self,
+        key: &(impl std::hash::Hash + Eq + Clone + std::fmt::Debug + 'static),
+    ) -> Option<TestWindow<'_>> {
+        self.start();
+        self.show();
+        let unique = crate::window::UniqueKey::new(key.clone());
+        let id = crate::context::unique_window(std::any::TypeId::of::<C>(), &unique)?;
+        let windows = self.engine().host.windows();
+        let n = windows.iter().position(|window| window.public() == id)?;
+        self.engine_mut().host.select(n);
+        Some(TestWindow { app: self })
+    }
+
+    /// The count the app shows on its taskbar button (`cx.set_badge`), if
+    /// any.
+    #[must_use]
+    pub fn badge(&self) -> Option<u32> {
+        crate::context::taskbar().0
+    }
+
+    /// Whether the app's taskbar button asks for attention
+    /// (`cx.request_attention`), as it does until the person comes to one
+    /// of the app's windows.
+    #[must_use]
+    pub fn attention(&self) -> bool {
+        crate::context::taskbar().1
     }
 
     /// Runs `command` as the person would send it, without the input that
@@ -515,7 +564,7 @@ impl TestApp {
     pub fn run<C: Commands>(&mut self, command: C) {
         self.start();
         let engine = self.engine_mut();
-        let root = engine.host.root();
+        let root = engine.host.shown().root();
         let runtime = engine.host.runtime_mut();
         let Some(to) = runtime.owner_of(root, std::any::TypeId::of::<C>()) else {
             panic!(
@@ -530,7 +579,8 @@ impl TestApp {
             let state =
                 runtime.state_at(to, &command).unwrap_or_else(crate::CommandState::available);
             if !state.is_available() {
-                let reason = state.reason().map(|reason| engine.host.tree().env().text(reason));
+                let reason =
+                    state.reason().map(|reason| engine.host.shown().tree().env().text(reason));
                 panic!(
                     "{} is refused by command_state, so it is not run: {}",
                     command.id(),
@@ -542,10 +592,10 @@ impl TestApp {
         self.show();
     }
 
-    /// Whether the app runs: it stops when its window closes.
+    /// Whether the app runs: it stops when its last window closes.
     #[must_use]
     pub fn is_running(&self) -> bool {
-        self.engine.as_ref().is_none_or(|engine| engine.host.is_open())
+        self.engine.as_ref().is_none_or(|engine| engine.host.is_running())
     }
 
     /// Starts the app, if it has not started: its runtime, its window, the
@@ -553,9 +603,9 @@ impl TestApp {
     pub(super) fn start(&mut self) {
         let Some(app) = self.waiting.take() else { return };
         let clock = Rc::clone(&self.clock);
-        let (id, runtime, root) =
+        let (id, runtime, windows) =
             app.start_with_window(Box::new(move || clock.get()), Rng::seeded(SEED));
-        let Some(root) = root else {
+        let Some(windows) = windows else {
             panic!("{id} has no window to show: `App::window` names the function that makes it");
         };
         let (width, height) = self.size;
@@ -566,19 +616,20 @@ impl TestApp {
             ..WindowOptions::default()
         };
         AHEAD.set(0);
-        let mut host = WindowHost::open(
+        let mut host = AppHost::start(
             Headless::default(),
             runtime,
-            root,
-            options,
             Shared::for_tests(),
+            options,
             frames_clock,
         )
-        .unwrap_or_else(|error| panic!("the test's window could not be opened: {error}"));
-        let window = host.window();
+        .unwrap_or_else(|error| panic!("the test's app could not start: {error}"));
+        host.open_first(windows)
+            .unwrap_or_else(|error| panic!("the test's window could not be opened: {error}"));
+        let window = host.shown().window();
         // Element motions run on the test's animation clock, flat on the
         // UI thread, so a snapshot draws them where that clock has them.
-        host.set_motion_clock(0);
+        host.shown_mut().set_motion_clock(0);
         host.platform_mut().push(Event::Look(self.look.clone()));
         host.platform_mut().listen(window, true);
         // Middle-click paste is off on a new desktop.
@@ -588,7 +639,6 @@ impl TestApp {
         }
         self.engine = Some(Engine {
             host,
-            window,
             ahead: 0,
             seen: None,
             beat: 0,
@@ -611,7 +661,7 @@ impl TestApp {
     pub(crate) fn send_as<C: crate::Commands>(&mut self, command: C, origin: crate::Origin) {
         self.start();
         let engine = self.engine_mut();
-        let root = engine.host.root();
+        let root = engine.host.shown().root();
         let runtime = engine.host.runtime_mut();
         let to = runtime
             .owner_of(root, std::any::TypeId::of::<C>())
@@ -626,7 +676,7 @@ impl TestApp {
     #[cfg(test)]
     pub(crate) fn scroll_layers(&mut self) -> Vec<crate::render::ScrollLayer> {
         self.show();
-        let tree = self.engine_mut().host.tree_mut();
+        let tree = self.engine_mut().host.shown_mut().tree_mut();
         tree.set_layered(true);
         // The scene is the window's; the test reads only the layers.
         drop(tree.paint());
@@ -651,6 +701,9 @@ impl TestApp {
             self.turn();
             let real_frames = self.real_frames;
             let engine = self.engine_mut();
+            if engine.host.behind() {
+                continue;
+            }
             let Some(due) = engine.host.due() else { return };
             let now = engine.now();
             if due <= now {
@@ -666,23 +719,26 @@ impl TestApp {
     }
 
     /// One turn of the window's host, on the test's CPU pool.
-    fn turn(&mut self) {
+    pub(super) fn turn(&mut self) {
         let workers = self.workers;
         let engine = self.engine_mut();
         AHEAD.set(engine.ahead);
-        // The screen reader listens to each of the app's dialogs as to its
-        // window, as the desktop's reader listens to every window: from
-        // the turn after the dialog opened, which tells the host so.
-        let dialogs: Vec<WindowId> = engine
+        // The screen reader listens to each of the app's windows and their
+        // dialogs, as the desktop's reader listens to every window: from
+        // the turn after one opened, which tells the host so.
+        let listened: Vec<WindowId> = engine
             .host
-            .surface_windows()
-            .into_iter()
-            .filter(|window| {
-                matches!(engine.host.platform().role(*window), Some(ShellRole::Dialog { .. }))
+            .windows()
+            .iter()
+            .flat_map(|window| {
+                let dialogs = window.surface_windows().into_iter().filter(|surface| {
+                    matches!(engine.host.platform().role(*surface), Some(ShellRole::Dialog { .. }))
+                });
+                std::iter::once(window.window()).chain(dialogs)
             })
             .collect();
-        for dialog in dialogs {
-            engine.host.platform_mut().listen(dialog, true);
+        for window in listened {
+            engine.host.platform_mut().listen(window, true);
         }
         let turned = match workers {
             Some(workers) => crate::pool::with_workers(workers, || engine.host.turn()),
@@ -728,11 +784,11 @@ impl TestApp {
         let direction = self.direction;
         let (width, height) = self.size;
         let Some(engine) = &mut self.engine else { return };
-        let window = engine.window;
+        let window = engine.window();
         engine.host.platform_mut().push(Event::Look(look));
         engine.host.set_direction(direction);
         let size = Size { width, height };
-        if engine.host.size() != size {
+        if engine.host.shown().size() != size {
             let state = WindowState { active: true, ..WindowState::default() };
             let configure =
                 Event::Configure { window, size: Some(size), state, scale: 1.0, serial: None };
@@ -745,7 +801,7 @@ impl TestApp {
     /// text size.
     pub(super) fn text_size(&mut self) -> f64 {
         self.start();
-        self.engine_mut().host.tree().env().text_size
+        self.engine_mut().host.shown().tree().env().text_size
     }
 }
 
@@ -758,12 +814,13 @@ impl Engine {
     /// Counts a frame the host built since the last look, and records
     /// what was built and drawn while `frame_times` runs.
     fn heard_frames(&mut self) {
-        let scene = self.host.scene();
+        let scene = self.host.shown().scene();
         let fresh = scene
             .is_some_and(|scene| self.seen.as_ref().is_none_or(|seen| !Arc::ptr_eq(seen, scene)));
         if fresh {
             self.seen = scene.cloned();
-            if let (Some(builds), Some(built)) = (&mut self.builds, self.host.last_built()) {
+            if let (Some(builds), Some(built)) = (&mut self.builds, self.host.shown().last_built())
+            {
                 builds.push(built);
             }
         }
@@ -779,7 +836,7 @@ impl Engine {
     /// drawn, so the last frame is the newest record built since it
     /// started.
     fn all_shown(&self) -> bool {
-        let Some((start, _)) = self.host.last_built() else { return true };
+        let Some((start, _)) = self.host.shown().last_built() else { return true };
         let timeline = self.host.timeline();
         let last = timeline.iter().rev().find(|record| record.build.is_some());
         last.is_some_and(|last| {
@@ -819,13 +876,58 @@ impl TestWindow<'_> {
     #[must_use]
     pub fn title(&self) -> String {
         let engine = self.app.engine();
-        engine.host.platform().title(engine.window).unwrap_or_default().to_owned()
+        engine.host.platform().title(engine.window()).unwrap_or_default().to_owned()
     }
 
     /// Its size in points, as the window server made it: width, height.
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
-        let Size { width, height } = self.app.engine().host.size();
+        let Size { width, height } = self.app.engine().host.shown().size();
         (width, height)
+    }
+
+    /// Whether it shows full screen.
+    #[must_use]
+    pub fn is_full_screen(&self) -> bool {
+        let engine = self.app.engine();
+        engine.host.platform().is_full_screen(engine.window())
+    }
+
+    /// Whether it stays above the other windows (`.keep_above`, or the
+    /// window menu's Keep Above).
+    #[must_use]
+    pub fn is_above(&self) -> bool {
+        let engine = self.app.engine();
+        engine.host.platform().is_above(engine.window())
+    }
+
+    /// Whether its title bar shows that it has changes not saved
+    /// (`.edited`).
+    #[must_use]
+    pub fn is_edited(&self) -> bool {
+        let engine = self.app.engine();
+        engine.host.platform().hints(engine.window()).is_some_and(|hints| hints.edited)
+    }
+
+    /// The progress its taskbar button shows (`.taskbar_progress`), from 0
+    /// to 1, if any.
+    #[must_use]
+    pub fn taskbar_progress(&self) -> Option<f64> {
+        self.app.engine().host.shown().taskbar_progress()
+    }
+
+    /// The size limits and the shape it keeps, as the window server was
+    /// told them (`.min_size`, `.max_size`, `.aspect_ratio`).
+    #[must_use]
+    pub fn limits(&self) -> dukui_platform::Limits {
+        let engine = self.app.engine();
+        engine.host.platform().limits(engine.window()).unwrap_or_default()
+    }
+
+    /// Whether it is open: a window closed by the person, by its app or
+    /// with its owner is not.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.app.engine().host.shown().is_open()
     }
 }

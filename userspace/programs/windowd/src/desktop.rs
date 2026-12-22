@@ -30,7 +30,8 @@ use display::loan::Asked;
 use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
 use display::screen_link::Rest;
 use input::abi::{
-    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_N, KEY_RIGHTALT,
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_N,
+    KEY_RIGHTALT,
 };
 use keymap::Keymap;
 use radix_abi::input::{PRESSED, RELEASED};
@@ -121,6 +122,8 @@ enum Kept {
     /// A key the global shortcut card took, or an app's global
     /// shortcut, whose program was sent `pressed` (ADR 1087).
     Shortcut,
+    /// Escape while a program drags, which ends the drag.
+    Drag,
 }
 
 /// A thing the magnifier's view is brought to: a rectangle of a
@@ -1268,6 +1271,12 @@ where
         Some(rows.collect())
     }
 
+    /// The shape the pointer shows, if it is one of the set's.
+    #[cfg(test)]
+    pub fn pointer_shape(&self) -> Option<Shape> {
+        self.shown().shape()
+    }
+
     /// How many requests of the tests for a window's tree wait for it.
     #[cfg(all(test, feature = "test-input"))]
     pub fn trees_held(&self) -> usize {
@@ -1352,7 +1361,11 @@ where
             self.banners.on(&dress, screen);
         }
         let mut changed = self.shell.windows.redraw(active.as_ref(), hot, pressed);
-        let own = if programs { None } else { self.manager.picture(&self.under) };
+        let own = match self.shell.clipboard.drag_shape() {
+            Some(icon) => Some(Shape::asked(icon.name())),
+            None if programs => None,
+            None => self.manager.picture(&self.under),
+        };
         if own != self.own {
             self.own = own;
             self.pointer_picture += 1;
@@ -1382,7 +1395,11 @@ where
         self.under = self.under_at(at);
         self.manager.stays(&mut self.shell, &self.under);
         let focus = self.focus();
-        if focus.as_ref().map(|(surface, _)| surface) == pointer.current_focus().as_ref() {
+        // A drag's grab leaves the pointer on no surface, so the drag is
+        // told what is under it even when that is nothing.
+        let told = !self.shell.clipboard.drags()
+            && focus.as_ref().map(|(surface, _)| surface) == pointer.current_focus().as_ref();
+        if told {
             return;
         }
         let (serial, now) = (SERIAL_COUNTER.next_serial(), monotonic_ns());
@@ -1643,6 +1660,8 @@ where
                     // The card asks for the key the person wants: it is
                     // no program's.
                     Kept::Shortcut
+                } else if code == KEY_ESC && shell.clipboard.drags() {
+                    Kept::Drag
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
                 } else if takes && !(offers && keys::ask(held, code).is_some()) {
@@ -1695,6 +1714,7 @@ where
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
             None if tapped => self.ask(Ask::List, at),
             Some(Kept::Shortcut) => self.shell.changed.windows = true,
+            Some(Kept::Drag) => self.shell.end_drag(),
             Some(Kept::Secure) | None => {}
         }
         if !keyboard.modifier_state().alt {
