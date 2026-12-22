@@ -276,14 +276,11 @@ impl Authd {
 }
 
 /// A connection to the window server that takes runners at `socket`, on
-/// which the app `id` was noted. It never waits, as [`tell_bundled`] does not.
+/// which the app `id` was noted.
 fn to_window_server(socket: &Path, id: &str) -> Result<OwnedFd, String> {
-    let failed =
-        |err: io::Error| format!("the desktop is not reached: {}", util::strip_os_error(&err));
     let line = Noted(id.to_owned()).line().ok_or("no desktop takes that app's ID")?;
-    let mut stream = sysapi::net::connect_now(socket).map_err(failed)?;
-    stream.write_all(line.as_bytes()).map_err(failed)?;
-    Ok(stream.into())
+    connected(socket, &line)
+        .map_err(|err| format!("the desktop is not reached: {}", util::strip_os_error(&err)))
 }
 
 impl Authd {
@@ -340,15 +337,21 @@ fn proof(id: &str, uid: u32, started: Started) -> Result<OwnedFd, String> {
     tell_bundled(&protocol::Request::Started { id: id.into(), uid, how: started }.line())
 }
 
-/// A connection to bundled that has said `line`, as root. It never waits:
-/// bundled may be busy, and authd is not to stop for it. The line is far
-/// shorter than what a new connection takes at once.
+/// A connection to bundled that has said `line`, as root.
 fn tell_bundled(line: &str) -> Result<OwnedFd, String> {
-    let failed = |err: std::io::Error| {
+    connected(Path::new(protocol::SOCKET), line).map_err(|err| {
         format!("bundled, which keeps the apps, does not answer: {}", util::strip_os_error(&err))
-    };
-    let mut stream = sysapi::net::connect_now(Path::new(protocol::SOCKET)).map_err(failed)?;
-    stream.write_all(line.as_bytes()).map_err(failed)?;
+    })
+}
+
+/// A connection to `socket` that has said `line`. This never waits: the
+/// server may be busy, and authd is not to stop for it. The line is far
+/// shorter than what a new connection takes at once. Whoever is handed the
+/// connection waits for its answers, as on any other.
+fn connected(socket: &Path, line: &str) -> io::Result<OwnedFd> {
+    let mut stream = sysapi::net::connect_now(socket)?;
+    stream.write_all(line.as_bytes())?;
+    stream.set_nonblocking(false)?;
     Ok(stream.into())
 }
 
@@ -441,6 +444,26 @@ mod tests {
         let mut said = String::new();
         listener.accept().unwrap().0.read_to_string(&mut said).unwrap();
         assert_eq!(said, "noted org.example.mail\napp org.example.notes\n");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn who_is_handed_a_connection_waits_for_its_answers() {
+        let folder = std::env::temp_dir().join(format!("authd-connected-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let handed = connected(&socket, "started\n").unwrap();
+        let answers = std::thread::spawn(move || {
+            let mut server = listener.accept().unwrap().0;
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            server.write_all(b"ok\n").unwrap();
+        });
+        let mut answer = String::new();
+        UnixStream::from(handed).read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "ok\n");
+        answers.join().unwrap();
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

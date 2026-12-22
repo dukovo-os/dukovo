@@ -601,10 +601,7 @@ fn started(id: &str, run: &mut Run, mut shows: Shows) -> Result<i32, Fail> {
 /// bundled's answer on `proof`: the bundle, what the person said of its
 /// permissions, and the connection, to read what ends the run from.
 fn found(id: &str, proof: &UnixStream) -> Result<(Found, Vec<Grant>, BufReader<UnixStream>), Fail> {
-    let proof = proof
-        .set_nonblocking(false)
-        .and_then(|()| proof.try_clone())
-        .map_err(|e| util::failed(&"bundled's connection", e))?;
+    let proof = proof.try_clone().map_err(|e| util::failed(&"bundled's connection", e))?;
     let mut input = BufReader::new(proof);
     let mut found = None;
     let mut said = Vec::new();
