@@ -885,11 +885,13 @@ fn tokens(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     line("ci-all", "*")?;
 
     // The first read and the first change of the services, and a read of
-    // another area.
+    // another area that works in this guest.
     let actions = test.actions.clone();
     let read = actions.iter().find(|action| action.area == "services" && !action.changes);
     let change = actions.iter().find(|action| action.area == "services" && action.changes);
-    let other = actions.iter().find(|action| action.area != "services" && !action.changes);
+    let other = actions.iter().find(|action| {
+        action.area != "services" && !action.changes && may_refuse(&action.id).is_empty()
+    });
     let (Some(read), Some(change), Some(other)) = (read, change, other) else {
         return Err("the list has no read and no change in services, or no read in another area".into());
     };

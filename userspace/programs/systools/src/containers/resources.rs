@@ -44,6 +44,10 @@ struct NetworkRow {
     labels: BTreeMap<String, String>,
 }
 
+/// The network that Podman has with no file of it. Podman makes it up at
+/// each call, and gives the time of the call as the one it was created at.
+const MADE_UP: &str = "podman";
+
 /// A network.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Network {
@@ -51,7 +55,8 @@ pub struct Network {
     pub id: String,
     pub driver: String,
     pub interface: String,
-    pub created: String,
+    /// When it was created; none for [`MADE_UP`], which never was.
+    pub created: Option<String>,
     pub subnets: Vec<Subnet>,
     pub ipv6: bool,
     pub internal: bool,
@@ -61,11 +66,11 @@ pub struct Network {
 
 fn network(row: NetworkRow) -> Network {
     Network {
+        created: (row.name != MADE_UP).then_some(row.created),
         name: row.name,
         id: row.id,
         driver: row.driver,
         interface: row.network_interface,
-        created: row.created,
         subnets: row.subnets,
         ipv6: row.ipv6_enabled,
         internal: row.internal,
@@ -426,12 +431,14 @@ mod tests {
     fn networks_volumes_and_secrets_are_shaped() {
         let rows: Vec<NetworkRow> = output::rows(
             "network list",
-            br#"[{"name": "cnet", "id": "1", "driver": "bridge", "network_interface": "podman1", "created": "t", "subnets": [{"subnet": "10.89.0.0/24", "gateway": "10.89.0.1"}], "ipv6_enabled": false, "internal": false, "dns_enabled": true, "labels": null}]"#,
+            br#"[{"name": "cnet", "id": "1", "driver": "bridge", "network_interface": "podman1", "created": "t", "subnets": [{"subnet": "10.89.0.0/24", "gateway": "10.89.0.1"}], "ipv6_enabled": false, "internal": false, "dns_enabled": true, "labels": null}, {"name": "podman", "created": "the time of the call"}]"#,
         )
         .unwrap();
-        let shaped = network(rows.into_iter().next().unwrap());
-        assert!(shaped.dns && shaped.interface == "podman1");
-        assert_eq!(shaped.subnets[0].gateway.as_deref(), Some("10.89.0.1"));
+        let shaped: Vec<Network> = rows.into_iter().map(network).collect();
+        assert!(shaped[0].dns && shaped[0].interface == "podman1");
+        assert_eq!(shaped[0].subnets[0].gateway.as_deref(), Some("10.89.0.1"));
+        let created: Vec<_> = shaped.iter().map(|network| network.created.as_deref()).collect();
+        assert_eq!(created, [Some("t"), None]);
         let rows: Vec<VolumeRow> = output::rows(
             "volume list",
             br#"[{"Name": "cvol", "Driver": "local", "Mountpoint": "/m", "CreatedAt": "t", "Labels": {}, "Scope": "local", "Options": {}}]"#,

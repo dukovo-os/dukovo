@@ -174,6 +174,8 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 *networks*
 	An array of *name*, *id*, *driver*, *interface*, *created*, *subnets*
 	(each *subnet* and *gateway*), *ipv6*, *internal*, *dns* and *labels*.
+	*created* is *null* for the network *podman*, which Podman has from the
+	start.
 
 *volumes*
 	An array of *name*, *driver*, *mountpoint*, *created* and *labels*.
