@@ -119,6 +119,7 @@ disk-check 79
 disk-errors 23
 disk-grow 91
 disk-health 38
+disk-hotplug 130
 disk-raw 17
 disk-raw-4k 29
 disk-readers 139
@@ -207,6 +208,7 @@ msr 15
 net 21
 netcheck 162
 network-capture 28
+network-bond 178
 network-cards 17
 network-discovery 57
 network-pair 99
