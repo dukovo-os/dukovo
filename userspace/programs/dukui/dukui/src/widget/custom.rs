@@ -60,8 +60,8 @@ use crate::render::Painter;
 /// use dukui::render::Painter;
 /// use dukui::style::Token;
 /// use dukui::widget::{
-///     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerPhase,
-///     UpdateCx, Widget, value_command,
+///     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerButton,
+///     PointerPhase, UpdateCx, Widget, value_command,
 /// };
 /// use dukui::{Element, IntoElement, SetsValue, Uses};
 ///
