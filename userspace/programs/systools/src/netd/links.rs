@@ -29,7 +29,7 @@ use crate::network::link::{self, Bond, Edit};
 
 /// What netd made or set, a line each, which lasts until the machine
 /// restarts, as the interfaces do.
-pub(super) const MADE: &str = "/system/live/netd/made";
+pub(crate) const MADE: &str = "/system/live/netd/made";
 
 /// The bond settings of a section, as its lines give them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

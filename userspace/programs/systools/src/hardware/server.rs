@@ -17,7 +17,7 @@
 //! the BMC said, `cat /kernel/firmware/slots` for the slots, `cat
 //! /kernel/raid/0/disks` for the bays, and the test of each part.
 
-mod places;
+pub(super) mod places;
 mod settings;
 pub(super) mod snapshot;
 

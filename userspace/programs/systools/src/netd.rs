@@ -79,6 +79,7 @@ use crate::util::{self, Fail};
 mod links;
 
 pub use links::BondLines;
+pub(crate) use links::MADE;
 pub(crate) use links::bond_settings;
 
 /// The settings file, the leases' directory and the resolver's file.

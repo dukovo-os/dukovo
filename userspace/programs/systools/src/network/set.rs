@@ -489,7 +489,7 @@ fn edited(text: &str, card: &Card, checked: &Checked) -> String {
 
 /// What netd says is wrong in `text`, without the line numbers, which the
 /// edit moves.
-fn wrong_of(text: &str) -> Vec<String> {
+pub(super) fn wrong_of(text: &str) -> Vec<String> {
     let (_, wrong) = netd::parse_settings(text);
     wrong
         .into_iter()
@@ -589,7 +589,7 @@ fn said_of(card: &Card, checked: &Checked) -> String {
 
 /// Fails unless this runs as root, whose the settings file and Spark's
 /// control socket are.
-fn need_root(words: &str) -> Result<(), Fail> {
+pub(super) fn need_root(words: &str) -> Result<(), Fail> {
     if util::own_user() == 0 {
         return Ok(());
     }
@@ -635,7 +635,7 @@ pub fn run(words: &[&str], seconds: Option<u32>) -> Result<i32, Fail> {
 
 /// Puts `new` in place of the settings at `path` and has netd read it:
 /// at once, or as a trial of `seconds`.
-fn put(path: &Path, new: &str, seconds: Option<u32>) -> Result<i32, Fail> {
+pub(super) fn put(path: &Path, new: &str, seconds: Option<u32>) -> Result<i32, Fail> {
     let Some(seconds) = seconds else {
         trial::replace(path, new.as_bytes(), MODE)?;
         let answer = ask(&format!("reload {NETD}"))?;

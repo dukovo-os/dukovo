@@ -373,7 +373,7 @@ const BOND_FILES: [&str; 8] = [
 ];
 
 /// A bond's port's.
-const PORT_FILES: [&str; 8] = [
+const PORT_FILES: [&str; 9] = [
     "state",
     "mii_status",
     "link_failure_count",
@@ -382,23 +382,25 @@ const PORT_FILES: [&str; 8] = [
     "ad_actor_oper_port_state",
     "ad_partner_oper_port_state",
     "ad_partner_system",
+    // Last, as ip(8) does not show it: `network bonds` does.
+    "ad_partner_key",
 ];
 
 /// What the files of the bond or the bond's port at `path` say, without
 /// those that say nothing.
 fn read_bonding(path: &Path) -> Vec<(&'static str, String)> {
-    let of = |folder: &str, files: [&'static str; 8]| {
+    let of = |folder: &str, files: &[&'static str]| {
         let folder = path.join(folder);
         files
-            .into_iter()
-            .filter_map(move |file| {
+            .iter()
+            .filter_map(move |&file| {
                 let word = read(&folder, file)?.split_whitespace().next()?.to_string();
                 (word != "N/A").then_some((file, word))
             })
             .collect::<Vec<_>>()
     };
-    let mut bonding = of("bonding", BOND_FILES);
-    bonding.extend(of("bonding_slave", PORT_FILES));
+    let mut bonding = of("bonding", &BOND_FILES);
+    bonding.extend(of("bonding_slave", &PORT_FILES));
     bonding
 }
 
@@ -492,7 +494,6 @@ pub trait Network {
     fn announce(&self, index: u32, unit: &[u8]) -> Result<(), Status>;
 
     /// Has the lights of card `index` blink for `seconds`, or stop for 0.
-    #[allow(dead_code)]
     fn blink(&self, index: u32, seconds: u32) -> Result<(), Status>;
 }
 
@@ -977,7 +978,7 @@ fn heading(
             Kind::Card | Kind::Loopback | Kind::Tunnel => {}
         }
         if is_bond_port(interface) {
-            writeln!(out, "{}", bond_line(interface, "bond_slave", &PORT_FILES))?;
+            writeln!(out, "{}", bond_line(interface, "bond_slave", &PORT_FILES[..8]))?;
         } else if interface.master.is_some() {
             writeln!(out, "    bridge_slave ")?;
         }

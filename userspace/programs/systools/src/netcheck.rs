@@ -331,7 +331,7 @@ fn address(machine: &Machine) -> Outcome {
         .linked()
         .into_iter()
         .map(|card| {
-            let setup = netd::setup_of(&machine.settings, &card.name, &card.mac);
+            let setup = netd::setup_of(&machine.settings, &card.name, netd::settings_mac(card));
             (card, setup.dhcp())
         })
         .collect();
