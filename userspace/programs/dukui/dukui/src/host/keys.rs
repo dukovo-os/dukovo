@@ -974,9 +974,11 @@ fn shown_rest(
     }
 }
 
-/// Whether the element at `path` shows.
+/// Whether the element at `path` shows. One of a window that has not been
+/// laid out yet counts, so that a window asked to close before its first
+/// frame still runs its Close command.
 fn shown(tree: &WindowTree, path: &[usize]) -> bool {
-    tree.node(path).is_some_and(|node| node.laid.placed)
+    tree.node(path).is_some_and(|node| node.laid.placed || !tree.is_laid_out())
 }
 
 /// The node at `path` under `node`.

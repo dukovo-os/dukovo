@@ -717,7 +717,8 @@ impl TestApp {
             self.turn();
             let real_frames = self.real_frames;
             let engine = self.engine_mut();
-            if engine.host.behind() {
+            // A window that just opened has its size to hear.
+            if engine.host.behind() || engine.host.platform().has_said() {
                 continue;
             }
             let Some(due) = engine.host.due() else { return };
