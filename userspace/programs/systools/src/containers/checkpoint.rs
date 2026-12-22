@@ -21,13 +21,14 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
 use serde_json::Value;
 use sysapi::dir::Dir;
 
 use super::dumps::Allowed;
 use super::podman::Podman;
 use super::rules::{self, Caller};
-use super::{archive, dumps, resources};
+use super::{archive, dumps, output, resources};
 use crate::hull::assemble::layout::ROOT_CHECKPOINTS;
 use crate::util::{self, Fail, fail};
 
@@ -69,32 +70,27 @@ struct Folder {
 }
 
 impl Folder {
-    /// The caller's checkpoints folder: `~/checkpoints`, or
+    /// The path of the caller's checkpoints folder: `~/checkpoints`, or
     /// `/shared/checkpoints` for root.
+    fn path_for(caller: &Caller) -> Result<String, Fail> {
+        match (caller.is_root(), caller.home.as_deref()) {
+            (true, _) => Ok(ROOT_CHECKPOINTS.to_string()),
+            (false, Some(home)) => Ok(format!("{}/{OWN}", home.trim_end_matches('/'))),
+            (false, None) => Err(refused("your account has no home folder")),
+        }
+    }
+
+    /// The caller's checkpoints folder, made when missing.
     fn of(caller: &Caller) -> Result<Folder, Fail> {
-        let path = match (caller.is_root(), caller.home.as_deref()) {
-            (true, _) => ROOT_CHECKPOINTS.to_string(),
-            (false, Some(home)) => format!("{}/{OWN}", home.trim_end_matches('/')),
-            (false, None) => return Err(refused("your account has no home folder")),
-        };
-        Folder::open(&path, caller.uid)
+        Folder::open(&Folder::path_for(caller)?, caller.uid)
     }
 
     /// The folder at `path` and its work folder, each made when missing,
     /// each `owner`'s with mode 0700, reached from `/` with no link at any
     /// part.
     fn open(path: &str, owner: u32) -> Result<Folder, Fail> {
-        let clean = rules::clean_path(path)
-            .ok_or_else(|| refused(format!("{path} is not a clean full path")))?;
-        let (above, name) = clean.rsplit_once('/').unwrap_or_default();
-        let mut parent = Dir::open("/").map_err(|error| refused(trouble("/", &error)))?;
-        let mut at = String::new();
-        for part in above.split('/').filter(|part| !part.is_empty()) {
-            at = format!("{at}/{part}");
-            parent =
-                rules::folder_at(&parent, part).map_err(|error| refused(trouble(&at, &error)))?;
-        }
-        let dir = own_folder(&parent, name, owner, &clean)?;
+        let (clean, parent) = above(path)?;
+        let dir = own_folder(&parent, name_of(&clean), owner, &clean)?;
         let work = own_folder(&dir, WORK, owner, &format!("{clean}/{WORK}"))?;
         Ok(Folder { path: clean, dir, work })
     }
@@ -103,6 +99,26 @@ impl Folder {
     fn work_path(&self, name: &str) -> String {
         format!("{}/{WORK}/{name}", self.path)
     }
+}
+
+/// The clean form of `path`, and the folder above it, reached from `/` with
+/// no link at any part.
+fn above(path: &str) -> Result<(String, Dir), Fail> {
+    let clean = rules::clean_path(path)
+        .ok_or_else(|| refused(format!("{path} is not a clean full path")))?;
+    let mut parent = Dir::open("/").map_err(|error| refused(trouble("/", &error)))?;
+    let mut at = String::new();
+    let parts = clean.rsplit_once('/').map_or("", |(above, _)| above);
+    for part in parts.split('/').filter(|part| !part.is_empty()) {
+        at = format!("{at}/{part}");
+        parent = rules::folder_at(&parent, part).map_err(|error| refused(trouble(&at, &error)))?;
+    }
+    Ok((clean, parent))
+}
+
+/// The last part of the clean path `path`.
+fn name_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 /// The folder `name` in `parent`, at `path`, made mode 0700 when it is
@@ -114,6 +130,12 @@ fn own_folder(parent: &Dir, name: &str, owner: u32, path: &str) -> Result<Dir, F
         Err(error) => return Err(refused(format!("cannot make {}", trouble(path, &error)))),
     }
     let dir = rules::folder_at(parent, name).map_err(|error| refused(trouble(path, &error)))?;
+    is_own(&dir, owner, path)?;
+    Ok(dir)
+}
+
+/// Refuses the folder `dir`, at `path`, unless it is `owner`'s, mode 0700.
+fn is_own(dir: &Dir, owner: u32, path: &str) -> Result<(), Fail> {
     let status = dir.stat().map_err(|error| refused(trouble(path, &error)))?;
     if status.st_uid != owner {
         let theirs = util::user_name(status.st_uid);
@@ -123,7 +145,7 @@ fn own_folder(parent: &Dir, name: &str, owner: u32, path: &str) -> Result<Dir, F
     if mode != 0o700 {
         return Err(refused(format!("{path} has mode {mode:04o}: run chmod 700 {path}")));
     }
-    Ok(dir)
+    Ok(())
 }
 
 /// A file in the work folder, removed when it goes.
@@ -225,6 +247,63 @@ pub fn save(
     unreachable!("the last try returns")
 }
 
+/// A checkpoint file, as `checkpoints` lists it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Listed {
+    /// Its name.
+    file: String,
+    path: String,
+    /// Bytes.
+    size: u64,
+    /// When it was last written.
+    made: String,
+}
+
+/// `containers checkpoints`: the files in the caller's checkpoints folder,
+/// newest first. A folder that is missing has none, and is not made.
+///
+/// # Errors
+///
+/// CTR-111 for the folder.
+pub fn list(caller: &Caller, json: bool) -> Result<(), Fail> {
+    let files = files_in(&Folder::path_for(caller)?, caller.uid)?;
+    output::answer(json, &files, || {
+        let rows: Vec<Vec<String>> = files
+            .iter()
+            .map(|file| vec![file.file.clone(), util::human(file.size, false), file.made.clone()])
+            .collect();
+        output::table(&["FILE", "SIZE", "MADE"], &rows)
+    })
+}
+
+/// The regular files of `owner`'s in the folder at `path`, newest first.
+fn files_in(path: &str, owner: u32) -> Result<Vec<Listed>, Fail> {
+    let (path, parent) = above(path)?;
+    let dir = match rules::folder_at(&parent, name_of(&path)) {
+        Ok(dir) => dir,
+        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(Vec::new()),
+        Err(error) => return Err(refused(trouble(&path, &error))),
+    };
+    is_own(&dir, owner, &path)?;
+    let failed = |error: io::Error| refused(trouble(&path, &error));
+    let mut files = Vec::new();
+    for file in dir.names().map_err(failed)? {
+        // One that went meanwhile is no longer in the folder.
+        let Some(status) = dir.stat_at(&file).map_err(failed)? else { continue };
+        if status.st_mode & libc::S_IFMT == libc::S_IFREG && status.st_uid == owner {
+            files.push((status.st_mtime, file, status.st_size));
+        }
+    }
+    files.sort_by(|a, b| (b.0, &a.1).cmp(&(a.0, &b.1)));
+    let listed = |(written, file, size): (i64, String, i64)| Listed {
+        path: format!("{path}/{file}"),
+        file,
+        size: u64::try_from(size).unwrap_or_default(),
+        made: util::time_text(written, "%Y-%m-%dT%H:%M:%SZ", true),
+    };
+    Ok(files.into_iter().map(listed).collect())
+}
+
 /// The name in the checkpoints folder at `folder` of `file`: a name alone,
 /// or a path directly in that folder.
 fn name_in<'a>(folder: &str, file: &'a str) -> Result<&'a str, Fail> {
@@ -323,6 +402,33 @@ mod tests {
 
     fn own() -> u32 {
         sysapi::process::euid()
+    }
+
+    #[test]
+    fn the_checkpoints_of_the_folder_are_listed_newest_first() {
+        let home = scratch("listed");
+        let path = format!("{home}/{OWN}");
+        assert_eq!(files_in(&path, own()).unwrap().len(), 0, "no folder has no checkpoints");
+        drop(Folder::open(&path, own()).unwrap());
+        for (file, written) in [("web-1.tar.zst", 100), ("web-2.tar.zst", 300), ("db.tar.zst", 100)]
+        {
+            let made = File::create(format!("{path}/{file}")).unwrap();
+            made.set_len(written).unwrap();
+            made.set_modified(UNIX_EPOCH + Duration::from_secs(written)).unwrap();
+        }
+        std::os::unix::fs::symlink("/etc/passwd", format!("{path}/link")).unwrap();
+        let listed = files_in(&path, own()).unwrap();
+        let shown: Vec<(&str, u64)> =
+            listed.iter().map(|one| (one.file.as_str(), one.size)).collect();
+        assert_eq!(
+            shown,
+            [("web-2.tar.zst", 300), ("db.tar.zst", 100), ("web-1.tar.zst", 100)],
+            "neither the work folder nor a link is a checkpoint"
+        );
+        assert_eq!(listed[0].path, format!("{path}/web-2.tar.zst"));
+        assert_eq!(listed[0].made, "1970-01-01T00:05:00Z");
+        let other = files_in(&path, own() + 1).err().unwrap().message;
+        assert!(other.contains("not to the caller"), "{other}");
     }
 
     #[test]

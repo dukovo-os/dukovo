@@ -14,7 +14,8 @@ navigation, the keys and the command palette; the first sign-in of a new
 account and your own preferences; the Overview; the Logs; what changed on
 the machine, and how to put a change back; showing the command of an action,
 and using the API from a script; following a long task; the network cards
-and the firewall; the disks and the log's own space; the snapshots and the
+and the firewall; the services and the
+containers; the disks and the log's own space; the snapshots and the
 backups; moving to new hardware; the accounts, with their keys, tokens and
 sessions, and your own; the apps, and their updates, holds and data; adding an app, a website and a
 database; the certificates, with the machine's name and the certificate the
@@ -34,10 +35,10 @@ storage(8), diskhealth(8),
 scrub(8), logtrim(8), snap(1), backup(8), snap.toml(5), backup.toml(5), update(8),
 updates.toml(5), sysupdate(8), updated(8), bundle(1), bundled(8), changes(1),
 hardware(8), shutdown(8), metrics(1), cert(8), certd(8), hostnamectl(1),
-report(1), reportd(8), alerts(8), alertd(8), database(8), website(8) and alerts.toml(5); the
+report(1), reportd(8), containers(1), devbox(1), service(8), alerts(8), alertd(8), database(8), website(8) and alerts.toml(5); the
 decisions are ADR 0514, ADR 0515, ADR 0516, ADR 0517, ADR 0461, ADR 0463, ADR
 0561, ADR 0562, ADR 0565, ADR 0566, ADR 0567, ADR 0568, ADR 0569, ADR 0570,
-ADR 0690, ADR 0691 and ADR 0692.
+ADR 0690, ADR 0691, ADR 0692, ADR 1150 and ADR 1151.
 
 | Task | How |
 | --- | --- |
@@ -64,6 +65,9 @@ ADR 0690, ADR 0691 and ADR 0692.
 | Put a change back | `elevate admin put-back ID` |
 | Follow a long task | **Tasks** in the header; see "Tasks" |
 | See why a service is not running, and start, stop or restart it | **Services**, then the service; see "Services" |
+| See your containers and the machine's, and start, stop or remove one | **Containers**; see "Containers" |
+| Run a container | **Run a container** on **Containers**, or `containers run`; see "Running a container" |
+| Open a shell in a container or a devbox | **Open a shell** on its page, or `containers shell NAME` or `devbox enter NAME`; see "A shell in a container" |
 | See the network cards, or change a card's address | **Networking**, then **Change…**; see "Networking" |
 | Allow or deny a port, or see what the firewall blocked | **Firewall**; see "Firewall" |
 | See the disks, how full they are and when they will be full | **Storage**; see "Storage" |
@@ -440,7 +444,7 @@ at once (see "Your preferences"); and **Sign out**. When terminals run,
 The list of pages shows the machine's name above it, then one entry for
 each page the session may use: **Overview**, **Logs**, **Reliability**,
 **Storage**, **Snapshots and backups**, **Networking**, **Firewall**,
-**Accounts**, **Services**, **Apps**, **Certificates**, **Security**,
+**Accounts**, **Services**, **Containers**, **Apps**, **Certificates**, **Security**,
 **Hardware**, **Server**, which only a machine with a BMC has, **Updates** and **Terminal**, which an account that may not open
 one does not see (see "The Terminal entry is missing"), and, at the foot,
 **Report a problem**. **Add an app**, **Websites** and **Databases** are not
@@ -448,7 +452,8 @@ entries of the list: **Apps** is marked while you are on them, and they open fro
 **Apps**, from the pages that link to them and from the command palette. The page
 you are on is marked, and the entries under it show
 while you are in it: **Snapshots and backups** has **Backups**,
-**Services** has **Scheduled tasks**, and **Terminal**
+**Services** has **Scheduled tasks**, **Containers**
+has **Images**, **Networks**, **Volumes** and **Secrets**, and **Terminal**
 has **Sessions** and **Terminal settings**. A number beside **Sessions**
 says how many terminals you have, and a screen reader says it with the
 name, "Sessions, 2 running". A number beside **Server** says how many power supplies, fans, drive bays or
@@ -515,8 +520,8 @@ reader hears a note politely, without taking the keyboard.
 
 ## The command palette
 
-The palette finds a page, an action, a service, a certificate or a terminal
-by a few of its letters, and does what Enter asks of it. Press `Ctrl+K` (or
+The palette finds a page, an action, a service, a container, a certificate or
+a terminal by a few of its letters, and does what Enter asks of it. Press `Ctrl+K` (or
 `Meta+K`) on any page, or **Search or run a command** in the header. It
 opens over the page with the cursor in its box. `Esc` closes it, and so
 does `Ctrl+K` again. Inside a terminal the key is `Alt+Shift+K` (see "The
@@ -532,6 +537,7 @@ With nothing typed it lists up to 50 rows, the ones you used last first, in
 | Recent | The last 8 rows you opened or ran, kept for your account in this browser, and only there |
 | Actions | Each action the console has, by its title, such as **Restart a service**. Each service has its own rows to start, stop, restart, enable and disable it (**Restart nginx**), and each certificate one to renew it (**Renew this-machine**); these show once you type, or when they are in **Recent**. The console's own services, `admind` and `authd`, have none: an action that would end the console is refused |
 | Services | Each service Spark runs, with its state: **Failed**, **Running**, **Stopped**, and so on, failed ones first |
+| Containers | Each container's page, with rows to start, stop and restart it, and **Run a container** |
 | Certificates | Each certificate certd keeps, with its state and when it ends |
 | Terminal | **New terminal**, **New administrator terminal** for an administrator, and each terminal you have, by its name and how many panes it has |
 | Settings and pages | Each page, and the parts of a page, as **Terminal › Sessions** or **Your account › Time zone** |
@@ -709,6 +715,7 @@ reads for itself. A card that cannot read says why in its own place, with
 | Usage | Four charts: CPU, memory, disk and network | Every minute for the last hour, every 5 minutes for the rest |
 | This server | What the machine says of itself, and your last sign-ins | Every 5 minutes |
 | Using the most memory | The five services that hold the most, with their CPU | Every minute |
+| Containers | How many containers are running, stopped and in trouble (see "Containers") | When the page opens |
 
 A notice is shown as the terminal shows it. **Dismiss** hides it in this
 browser only. The same notice with other words is shown again.
@@ -885,7 +892,9 @@ The first lists the newest changes first: 50 of them, or as many as
 `?limit=N` says, up to 200, and `?since=T`, a Unix time, leaves out the
 older ones. The second is one change, with a diff for each file it changed
 and the command that would put it back. Everyone who signs in reads the
-journal, locked or not. A script's token does not
+journal, locked or not, but for the rows of another person's changes to their
+own containers, and of another administrator's changes to a container, which
+only the person who asked and administrators read. A script's token does not
 ([ADM-124](../../errors/ADM-124.md)), since the journal names people and
 files.
 
@@ -1392,7 +1401,8 @@ long: you close the browser, or lose the network, long before. An action
 like that is **long**, and `admin actions --json` says which are, in its
 `long`. A long action answers at once with a task number, `202` and
 `{"task": 42}`, and the console runs its command on its own, as an
-administrator, with no 30 seconds' limit. The work goes on without the page,
+administrator, or as you for a change to your own containers, with no 30
+seconds' limit. The work goes on without the page,
 shows from another browser, and can be stopped. An update, the install of an
 app, a backup, a scrub and a certificate order are long, and so are adding a
 website, serving it over HTTPS and removing it.
@@ -1405,14 +1415,14 @@ A task is in one of five states:
 
 | State | What it is |
 | --- | --- |
-| `waiting` | Asked for, and waiting for a place: at most 32 commands run as an administrator at once, for all sessions and tokens together, tasks included |
+| `waiting` | Asked for, and waiting for a place: at most 32 commands run as an administrator at once, for all sessions and tokens together, and 8 of one person's own containers at once, tasks included |
 | `running` | Its command runs |
 | `done` | Its command ended with status 0 |
 | `failed` | Its command ended with another status, could not start, or ran out of its 12 hours |
 | `stopped` | Someone stopped it, or the console restarted |
 
-Tasks wait for a place in the order they were asked for. At most 64 wait;
-another is **Too many tries**
+Tasks wait for a place in the order they were asked for. At most 64 wait
+for the administrators' places, and 16 of a person's own; another is **Too many tries**
 ([ADM-105](../../errors/ADM-105.md)), with `Retry-After`, 30 seconds.
 
 A task shows where it is. Its command says so with lines on its standard
@@ -1421,6 +1431,10 @@ as "Step 2 of 4: Copying the files", and `progress 40%` is how far the step
 has come, which it shows as a bar. Every other line the command writes, and
 everything on its error output, is its log, of which the console keeps the
 last 2,000 lines.
+
+A task for a change to your own containers, or to a container, is shown to
+you and to administrators alone, with its log, as its row in "What changed"
+is: what such a command prints may hold what is yours.
 
 `GET /api/1/tasks` lists the tasks that wait or run and those that ended in
 the last 24 hours, newest first (`?since=T` and `?limit=N` as for the
@@ -1706,6 +1720,160 @@ to a row and as wide as the page, 44 pixels tall at least. **Open its log**
 goes to the card of the log, which is below the others. The list is a stack of
 cards, each service's state and start under its name, and so are the scheduled
 tasks.
+
+## Containers
+
+**Containers**, in the list of pages after **Services**, shows the machine's
+containers and works on them. It does what `containers` does (see
+[Containers](containers.md) and containers(1)), so every button has its
+command and its `curl` line and Ansible task (see "Showing the command").
+Podman must be installed for everyone, and allowed to run with your access,
+which only the machine's own console can do: until then the page says so, with
+[CTR-101](../../errors/CTR-101.md) or [CTR-102](../../errors/CTR-102.md). The
+list is at `/containers`, and a container's page at
+`/containers/yours/NAME` or `/containers/machine/NAME`.
+
+### Whose containers
+
+| Group | Whose | Who sees it, and what a change needs |
+| --- | --- | --- |
+| **Yours** | Your own, in your own store, the ones `podman ps` lists for you | Anyone who signs in. A change needs no unlock, locked or not, as at a terminal |
+| **The machine's** | Root's, the ones `elevate podman ps` lists | An administrator, with the console unlocked, to read as to change |
+| **Services** | The containers that services run | Anyone sees them; they are started and stopped as services are (see "Services") |
+
+Other people's containers are not shown: not even an administrator can open
+another person's store. A locked administrator sees one row for the machine's,
+**Unlock to see the machine's containers**, and someone who is not an
+administrator sees no such group. What you change in **Yours** runs as you, in
+your own resource domain, so it counts against your own limits. Each look at
+the machine's containers is a line of the audit log.
+
+### The list
+
+Each group has a row for each container, and the containers of a Compose
+project are together in it, with **Start all**, **Stop all** and **Restart
+all**. The columns are **Container**, **Now** (its state and its health),
+**Image**, **Ports**, **CPU**, **Memory** and **Since**. A state is
+**Running**, **Paused**, **Created**, **Stopping**, **Exited (status 1)** or
+**Removing**; a container that you stopped is **Stopped**, though its program
+ended with 137 or 143. A devbox has a **Devbox** mark and **Open in
+Terminal**. **Filter**, **Owner** (**Any owner**, **Yours**, **The machine's**,
+**Services**) and **State** (**Any state**, **Running**, **Stopped**, **In
+trouble**) narrow the list, and are in the address.
+
+A published port has **Open** only when the firewall lets that port in from the
+network; otherwise it says **Allowed only on this machine** (see "Firewall").
+The number beside **Containers** in the list of pages says how many containers
+are in trouble: unhealthy, or ended with a status other than 0 that no one
+stopped. The Overview has a card with how many are running, stopped and in
+trouble.
+
+CPU and memory come from the machine as they change, over one follow for each
+owner shown, while the page is open (see "How the figures stay current").
+
+### One container
+
+The page of a container has **Start** or **Stop**, **Restart**, **Pause** or
+**Resume**, **Checkpoint**, **Restore** and **Open a shell**, and under
+**More**: **Rename**, **Run another like this**, **Check health now** and
+**Remove**. **Remove** asks first; for a container that runs it says that it
+will be stopped, and offers to remove its unnamed volumes too.
+
+Its cards are **Overview** (the image, the command, when it started, its
+restart policy, the administrator it was made for, its project and whether it
+is a devbox), **Usage** (charts of the last 5 minutes), **Ports**,
+**Networks** (with connecting and disconnecting), **Storage** (the folders and
+volumes it is given), **Environment**, **Health** (the last results, for a
+container with a check), **Processes** (read when you ask) and **Logs**, which
+follows the log, searches it and saves the lines shown. **Environment** lists
+the variables' names alone. **Show values** reads the values, and they are
+hidden again when you leave the page or the console locks.
+
+### Running a container
+
+**Run a container** opens a form: the image (one the machine has, or a full
+name such as `docker.io/library/nginx:1.29.3`, which **Search a registry**
+fills in), a name, whose it is, the command, ports, folders or volumes,
+environment variables, the network, the restart policy, limits of processor,
+memory and processes, and a health check. A port that is published follows the
+firewall's rule for programs that listen. A variable marked **Secret** is kept
+as a Podman secret: the console sends it once, and never shows it or keeps it.
+The console checks the form as `containers run` does, so an image named short,
+or a folder a container may not have, is refused in the command's words (CTR
+IDs). **Run it** starts a task (see "Tasks"), since the image may have to be
+pulled. **Run another like this**, under **More**, fills the form from a
+container; give each secret's value again.
+
+For the machine's containers, **Start it at boot as a service** makes a
+service of the container with `service add` (see [A container as a service
+with service add](services.md#a-container-as-a-service-with-service-add)),
+then starts it and has it start at boot. A service holds no secrets and Spark
+restarts it, so **Secret**, **Restart**, **Health**, the host's network and the
+processor limit are off, each saying why, and the values of the environment can
+be read by every service. The form shows what the service may do before you
+make it. **Remove this service**, under **More** on the service's page, removes such a
+service, with **Also remove its images and volumes** for what it stored.
+
+A service that runs a container has a **Container** card on its page under
+**Services**, with its image and ports. An administrator can read its folders,
+network and state there, and check its image for known flaws; a service that is
+stopped has no container then.
+
+### Images, networks, volumes and secrets
+
+**Images**, under **Containers**, lists each owner's images with their size,
+when they were made and what uses them, and has **Pull an image**, **Run** and
+**Remove**. **Known flaws** is empty until you ask: **Check now** fetches what
+is known of flaws first, which may be up to about 1 GB the first time, and
+checks the image against it. The **Disk use** card has **Remove unused
+images**, which can take every unused one, and **Signature rules** shows the
+signature policy, which `podman image trust set` changes (see [Registries and
+signatures](containers.md#registries-and-signatures)).
+
+**Networks** lists each network's kind, subnet and containers. **Make a
+network** asks for a name, a subnet and a gateway; a network of the machine's
+may also be `macvlan` or `ipvlan` on one of the machine's interfaces, or
+internal. **Volumes** lists each volume with its size and what uses it, and has
+**Make a volume**, **Remove** and **Remove unused volumes**, which asks first,
+since it deletes their data. **Secrets** lists the names, the container each
+was made for and when, never a value, and **Remove** warns while that
+container is there.
+
+### Checkpoints
+
+**Checkpoint** saves a running container's state: **Keep it running**, **Save
+to a file** and **Include open connections**. A file holds the container's
+memory, with any passwords in it, and only you can read it; yours are in
+`~/checkpoints` and the machine's in `/shared/checkpoints`. **Restore** starts
+a container again from its last checkpoint, or from a file in that folder, also
+under a new name. A volume that still exists has to be removed first
+([CTR-106](../../errors/CTR-106.md)), and a file that asks for more than you
+could run is refused ([CTR-111](../../errors/CTR-111.md)). A container on the
+machine's network, such as a devbox, cannot be checkpointed; its **Overview**
+says why.
+
+### A shell in a container
+
+**Open a shell** opens the **Terminal** page with a pane that runs `/bin/sh`
+in the container, and a devbox opens with its own shell (`devbox enter`). The
+pane says which it is, **web**, **web (the machine's)** or **work (devbox)**,
+and follows every rule of a terminal's pane (see "The terminal"): yours is
+yours and recorded as a sign-in, and a shell in one of the machine's
+containers is an administrator's pane, which needs the console unlocked and
+ends when it locks. When the shell ends, the pane says so and offers to open it
+again. A split of such a pane opens another shell in the same container.
+
+### How the figures stay current
+
+The pages do not run a command every few seconds to stay current. They read
+again when a task or a change comes, and for the figures and the log they hold
+a follow, one command for as long as the page is open: one for each owner on the list, and one for the container
+on its page, with its figures and its log. A session holds one follow of each
+owner and one of the log, and a second of a kind, in another tab, ends the
+first. A follow lasts an hour at most, and the console runs 16 at once in all
+([ADM-134](../../errors/ADM-134.md)). A follow of the machine's containers ends
+when the console locks. A container that stops keeps its lines on the page, and
+one that is removed is said to be removed.
 
 ## The Logs
 
@@ -5522,7 +5690,8 @@ start and, with the reason, for its end: `elevate log --audit`. Only the
 session that opened it sees it: the Terminal and Sessions pages of another
 session, even of the same person, do not list an administrator pane, and a
 terminal with no pane to show is left out. A pane you make with **Split**
-is your own shell, in a terminal of either kind. For root's, open **New
+is your own shell, in a terminal of either kind, unless you split a pane in
+a container or a devbox (see "A shell in a container"). For root's, open **New
 administrator terminal**.
 
 ### Tabs, panes and layouts

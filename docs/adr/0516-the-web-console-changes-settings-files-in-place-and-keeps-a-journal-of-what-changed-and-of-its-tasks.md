@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0516. The web console changes settings files in place, and keeps a journal of what changed and of its tasks
 
-- Status: Accepted
+- Status: Accepted; the tasks and journal rows of changes to containers are shown to the person who asked and to administrators only, since [1150](1150-the-web-console-s-containers-page-changes-a-person-s-own-containers-in-their-resource-domain-and-the-machine-s-as-an-administrator.md)
 - Date: 2026-11-14
 
 ## Context

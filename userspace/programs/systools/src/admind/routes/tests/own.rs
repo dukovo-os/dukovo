@@ -177,7 +177,7 @@ fn only_its_person_s_and_administrators_tabs_are_told_of_a_private_task() {
             while !told.contains("event: change\n") {
                 let frame = tokio::time::timeout(Duration::from_secs(5), body.frame());
                 let bytes = frame.await.expect("an event").unwrap().unwrap().into_data().unwrap();
-                told.push_str(&String::from_utf8(bytes.to_vec()).unwrap());
+                told.push_str(std::str::from_utf8(&bytes).unwrap());
             }
             assert_eq!(told.contains("event: task\n"), name != "carol", "{name}: {told}");
             assert!(!told.contains("lab-steps"), "{name}: {told}");

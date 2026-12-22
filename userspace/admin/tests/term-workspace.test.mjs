@@ -9,8 +9,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  adminWords, ATTACH_MOST, attachPlan, closesAtOnce, endedWords, fitOf, LAYOUT_WORDS, LAYOUTS, nearsEnd, sizeStep, tabAfter, tabName, withKept,
+  adminWords, ATTACH_MOST, attachPlan, closesAtOnce, endedWords, fitOf, LAYOUT_WORDS, LAYOUTS, nearsEnd, sizeStep, tabAfter, tabName, targetWords, withKept,
 } from '../pages/terminal/workspace-model.js';
+import { targetOfQuery } from '../pages/terminal/shells.js';
 
 const terminal = (id, panes, used = 0, extra = {}) => ({
   id, name: `t${id}`, used, panes: panes.map((pane) => ({ id: pane })), ...extra,
@@ -94,4 +95,18 @@ test('the text size moves by 2 pixels within 12 to 20', () => {
 test('the layouts are the five admind has, each in words', () => {
   assert.deepEqual(LAYOUTS, ['one', 'columns', 'rows', 'main-left', 'grid']);
   for (const layout of LAYOUTS) assert.ok(LAYOUT_WORDS[layout], layout);
+});
+
+test('the address asks for a shell in a container or a devbox, and nothing else does', () => {
+  const asked = (query) => targetOfQuery(new URLSearchParams(query));
+  assert.deepEqual(asked('container=mine:web'), { container: { owner: 'mine', name: 'web' } });
+  assert.deepEqual(asked('container=machine%3Adb'), { container: { owner: 'machine', name: 'db' } });
+  assert.deepEqual(asked('devbox=work'), { devbox: 'work' });
+  for (const query of ['', 'new', 'container=web', 'container=other:web', 'container=mine:', 'devbox=']) assert.equal(asked(query), null, query);
+});
+
+test('a pane in a container or a devbox is named for it', () => {
+  const mine = { container: { owner: 'mine', name: 'web' } };
+  const machine = { container: { owner: 'machine', name: 'web' } };
+  assert.deepEqual([mine, machine, { devbox: 'work' }].map(targetWords), ['web', 'web (the machine\'s)', 'work (devbox)']);
 });

@@ -48,6 +48,8 @@ a service's
 
 *containers secret remove* _secret_ [*--json*]
 
+*containers checkpoints* [*--json*]
+
 *containers trust*|*usage* [*--json*]
 
 *containers start*|*stop*|*restart*|*pause*|*resume*|*remove*|*health* _container_ [*--force*] [*--volumes*] [*--json*]
@@ -159,6 +161,10 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 *secrets*
 	An array of *name*, *id*, *container* and *created*. *container* is
 	the one *run* made the secret for, else *null*.
+
+*checkpoints*
+	The checkpoint files (CHECKPOINTS), newest first: an array of *file*
+	(its name), *path*, *size* (bytes) and *made*.
 
 *trust*
 	An array of *transport*, *scope*, *type* and *keys*: the signature
@@ -323,4 +329,4 @@ In Ansible, register the output and take *changed* from it:
 
 # SEE ALSO
 
-*devbox*(1), *hull*(1), *podman*(1), *service*(8), *bundle*(1), *elevate*(8)
+*admind*(8), *devbox*(1), *hull*(1), *podman*(1), *service*(8), *bundle*(1), *elevate*(8)

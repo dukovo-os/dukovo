@@ -178,9 +178,27 @@ minute after its last page closed.
 	*replaced* (the session began another follow), *time* (an hour
 	passed), *slow* (the tab left 256 KiB unread), *stopped* (admind is
 	stopping) or *failed*, with *error*, log's last line of errors. A
-	session has one follow, admind runs 8 at once, and a ninth is ADM-134
-	with *Retry-After: 30*. A refusal is a JSON answer before the stream
-	begins. When admind ends a follow, it asks authd to end its process.
+	refusal is a JSON answer before the stream begins. When admind ends a
+	follow, it asks authd to end its process.
+
+*GET /api/1/containers/follow*
+	The Containers page's follow (ADR 1150), as server-sent events. It
+	takes *owner* (*mine* or *machine*), *name* for one container,
+	*stats=true* for the figures, and *logs=true* with *lines* (0 to
+	5000) for the one container's log. authd writes one *containers
+	follow ... --output json* from them, which runs as the person for
+	their own and as root for the machine's, for an administrator whose
+	session is unlocked (ADM-122, ADM-106); either comes from the
+	console's own page (ADM-109). The events are *command*, once; *stats*
+	and *line*, as *containers*(1) prints them; *skipped*; and *ended*,
+	whose *why* is one of the log's follow's or *container-stopped* or
+	*container-removed*. A follow of the machine's ends as *locked* or
+	*unlock-ended* with the session; one of the person's own goes on.
+
+A session has one follow of the log, one of its own containers and one of
+the machine's, and another of a kind ends the older as *replaced*. admind
+runs 16 follows at once, each for an hour at most, and a seventeenth is
+ADM-134 with *Retry-After: 30*.
 
 ## Trying a change
 
@@ -268,7 +286,10 @@ areas'. Besides the routes of the actions there are these:
 	whatever its folder's name, and takes the newest version the
 	catalogs list. The task of every other action is *ansible.builtin.command*
 	with the command's words as *argv*, with *become: true* for what runs
-	as an administrator and *changed_when: false* for a read.
+	as an administrator and *changed_when: false* for a read. The task
+	of a change to containers takes *changed* from the command's answer,
+	with *register: answer* and *changed_when: (answer.stdout |
+	from_json).changed*, so that a second run reports none.
 
 *POST /api/1/check*
 	Takes what *show* takes and makes no change. It runs the action's
@@ -278,7 +299,9 @@ areas'. Besides the routes of the actions there are these:
 	change leaves it, *true* when it would move something, and *null* when
 	admind cannot tell; *now* is the part of the probe's output that the
 	action compares, or *null*. A read answers *false*; a change that has no
-	probe and names no file, as a restart, answers *true*. Nothing is
+	probe and names no file, as a restart, answers *true*. A change whose
+	command says itself what it changed, as the containers' do, answers
+	*null*. Nothing is
 	written to the journal or the log. A probe that does not answer makes
 	*changed* *null*, not an error. It is refused as *show* is.
 
@@ -984,12 +1007,18 @@ one, a flag as *true* or *false*, and a name the action does not take is
 ADM-108. A read whose command prints a JSON value a line, as *log -o
 json* does, answers an array of the lines' values.
 
-A change that runs as the person runs in the worker too. A change that runs as an administrator goes through *authd*(8), for
+A change that runs as the person runs in the worker too. A change that runs
+*in-session*, one to the person's own containers (ADR 1150), is run by
+*authd*(8) as the person in their resource domain, for any session of
+theirs, locked or not, or a token of theirs; a person has 8 of their own
+commands running at once. A change that runs as an administrator goes through *authd*(8), for
 an unlocked session of an administrator, or for a token whose owner is an
 administrator. A change answers *{"done": true, "changed": true,
 "output": [...]}* with the first 200 lines the command printed.
 *changed* says whether the change moved anything, so that asking for
-what is so already answers *false*. For an action whose *compares* is
+what is so already answers *false*. For the containers' changes it is the
+*changed* that *containers*(1) answers, and they have no probe; the JSON
+it answers is the answer's *answer* then. For an action whose *compares* is
 true, admind runs a read of what the change moves, in the worker of the
 person or the token's owner and so as that person, before the command
 and again after it, and *changed* is whether the part of the two outputs
@@ -1007,7 +1036,8 @@ command runs 30 seconds at most (ADM-121 for one that has not ended; an
 action marked *long* is a task, below), a worker runs 8 at once, and
 another waits up to 5 seconds for one of them to end (ADM-105 after that),
 and admind runs 32 at once as an administrator, for all sessions and
-tokens together, the commands of tasks among them (ADM-105 for the next
+tokens together, the commands of tasks among them (a person's own
+*in-session* commands are counted apart, 8 for each person) (ADM-105 for the next
 short command; a task waits for a place instead). A command
 that ends with a status other than 0 is ADM-123 (422), except a read
 that answers with other statuses too: *service explain*, which ends
@@ -1036,6 +1066,56 @@ by a token:
 
 *admin token add* and *admin token remove* (*admin*(8)) do the same from a
 terminal.
+
+The Containers page's actions (ADR 1150) come once for each owner:
+*containers.*_verb_, in the area *containers*, under
+*/api/1/containers/mine*, for the person's own containers, and
+*containers-machine.*_verb_, in the area *containers-machine*, under
+*/api/1/containers/machine*, for the machine's. A read of the person's own
+runs as the person, a change of theirs *in-session*, and everything of the
+machine's as an administrator, unlocked (ADM-106, ADM-122). Each runs
+*containers*(1), with *elevate* for the machine's. The reads, *GET* but for
+*env*, which is a *POST* since its answer may hold secrets, are *list*
+(no further address), *stats*, *inspect* (*/container/{name}*), *env*,
+*processes* and *logs* (*/container/{name}/env*, */processes*, */logs*),
+*images*, *image-flaws* (*/image/{id}/flaws*), *search* (with *term*),
+*networks*, *volumes*, *secrets*, *checkpoints*, *trust* and *usage*. The
+changes are all *POST*. Those of one container, *start*, *stop*,
+*restart*, *pause*, *resume*, *remove*, *health*, *rename*, *connect*,
+*disconnect*, *checkpoint* and *restore*, are at
+*/container/{name}/*_verb_. The others are *restore-file*
+(*/checkpoints/restore*); *project-start*, *project-stop* and
+*project-restart* (*/project/{project}/start*, */stop*, */restart*); *run*
+(*/run*); *pull* and *image-prune* (*/images/pull*, */images/prune*);
+*image-check* and *image-remove* (*/image/{id}/check*,
+*/image/{id}/remove*); *network-create* and *network-remove*
+(*/networks/create*, */network/{network}/remove*); *volume-create*,
+*volume-remove* and *volume-prune* (*/volumes/create*,
+*/volume/{volume}/remove*, */volumes/prune*); and *secret-remove*
+(*/secret/{secret}/remove*).
+
+An image's *{id}* is 12 to 64 lowercase hex digits, without *sha256:*.
+*stop*, *restart*, *remove*, *health*, *checkpoint*, *restore*,
+*restore-file*, the three of a project, *run*, *pull*, *image-check*,
+*image-prune* and *volume-prune* are tasks. *run* takes *spec*, the JSON
+that *containers run --spec* takes, as text of at most 16 KiB, and
+*secrets*, the text of a JSON object of names and values whose names are the
+spec's *secret_names*; it is write-only, and its command reads it as
+*containers*(1) says, each name and value ended by a NUL. *network-create* takes *spec* too. A value
+that cannot work is ADM-125 with its *field*, and the command's own refusal
+is ADM-123 or its CTR ID, with Podman's first line.
+
+A service that runs a container has five actions more, in the area
+*services*, each as an administrator: *service.container* (*GET
+/api/1/services/{name}/container*) and *service.container-flaws* (*GET
+/api/1/services/{name}/container/flaws/{id}*), which read it with
+*containers --service*; *service.container-check* (*POST
+/api/1/services/{name}/container/check*; *name*, *id*), a task that fetches
+the advisories *container-flaws* reads; and *service.add-container* (*POST
+/api/1/services/add-container*; *name*, *spec*, *no_outbound*, *dry_run*)
+and *service.remove* (*POST /api/1/services/{name}/remove*; *name*,
+*forget*), which run *service add* and *service remove* (*service*(8)).
+*add-container* does not start the service.
 
 ## Secrets
 
@@ -1147,6 +1227,9 @@ it is:
   line on its error output, an error ID and words, and the status 125.
 - A change that runs as an administrator may be asked for, and runs when
   an administrator approves it.
+- No client is offered a change to a person's own containers, which would
+  be done to those of the administrator who approved it (ADR 1150), nor a
+  run of the machine's, which takes a secret field.
 - No client is offered an action that takes or answers a secret, one that
   takes a document, a read that runs as a task, a change that runs as the
   person, or a change in the six areas that decide who gets in:
@@ -1342,7 +1425,9 @@ tasks answer ADM-126 (503). The store keeps at most:
 The journal says what changed on the machine and who changed it. Any
 signed-in session reads it, locked or not, since it names people and files
 and never the contents of a secret; only a session that may just add a
-second step does not (ADM-118). A token does not read it (ADM-124).
+second step does not (ADM-118). A token does not read it (ADM-124). The row
+of an *in-session* change, or of a change to a container, is read by the
+person who made it and by administrators only, as its task is (ADR 1150).
 
 A change made through the console has a row when its command has ended,
 worked or not: the Unix time, who (the person, or the owner of the token),
@@ -1465,14 +1550,17 @@ was changed again after the change says that the later text is gone.
 
 An action marked *long* in the list (*GET /api/1/actions*) does not wait for
 its command. Its route answers 202 with *{"task": 42}* at once, after the
-checks of any action, and admind runs the command as an administrator
-through authd, without the 30 seconds that a short command has, so that the
-work goes on when the browser has gone and can be seen from another. Only an
-action that runs as an administrator can be long. The task is kept in the
+checks of any action, and admind runs the command through authd, as an
+administrator or, for a change to the person's own containers, as the person
+(*in-session*), without the 30 seconds that a short command has, so that the
+work goes on when the browser has gone and can be seen from another. Only a
+change that authd runs can be long. The task is kept in the
 store: with none, the action is not started (ADM-126).
 
 A task is *waiting* for one of the 32 places that elevated commands share,
-in the order the tasks were asked for; *running* while its command runs;
+in the order the tasks were asked for (an *in-session* task waits for one
+of the person's own 8 instead, and at most 16 of a person's wait);
+*running* while its command runs;
 and then *done* (the command ended with status 0), *failed* (it ended with
 another status, did not start, or ran out of time) or *stopped*. At most 64
 tasks wait; asking for another is ADM-105 (429) with *Retry-After*, 30
@@ -1527,7 +1615,10 @@ its command ended; a task that was stopped before it began has none.
 	or unlocked, since a stop only has the command put back what it did.
 	A task that has ended is ADM-128 (409).
 
-A session reads every task, as it reads the journal. A token reads the tasks
+A session reads every task, as it reads the journal, but for those of an
+*in-session* change or of a change to a container, which only the person who
+asked and administrators read, with their log (ADR 1150): what such a
+command says may be theirs alone. A token reads the tasks
 of the actions whose area its scopes let it read, which is how a script that
 asked for a long action finds how it went; a task it may not read is not
 there for it (ADM-127), and the list leaves it out. A token stops a task only
@@ -1608,8 +1699,8 @@ a signed-in session. It tells:
 	that has ended: its number, how it was made (*console*, *token* and the
 	token's name, *client* and the client's name and owner, or *by hand*)
 	and when, in seconds since 1970. It is told
-	once to every stream of every signed-in session, as the journal is
-	everyone's to read, and says no person, action or file. A stream that
+	once to every stream of every signed-in session, and says no person,
+	action or file. A stream that
 	opens is told of the rows after it opened; the page reads the rest from
 	*GET /api/1/changes*.
 
@@ -1671,8 +1762,10 @@ end when admind stops or restarts.
 
 *admin.toml*(5)'s *[terminal] allowed* says who may have one (everyone, the
 administrators, or no one), and *sessions-per-account* how many each account
-keeps (32 unless set). An account with no shell has none (ADM-132). The
-routes are for a signed-in session that may do all that is a person's: a
+keeps (32 unless set). An account with no shell has none (ADM-132). A pane
+may run a shell in a container or a devbox in place of the login shell (ADR
+1151): admind names it, and authd writes *containers shell* or *devbox
+enter*. The routes are for a signed-in session that may do all that is a person's: a
 token never may (ADM-124), since a terminal is a person's and a script has
 SSH. Each POST needs the session's token, as every change does.
 
@@ -1683,7 +1776,8 @@ SSH. Each POST needs the session's token, as every change does.
 	*sizes* and *panes*, each pane with *id*, *admin*, *cols*, *rows*,
 	*busy* (whether a program other than the shell runs in it, or null when
 	that cannot be told), *started* and *attached* (how many pages show it).
-	An administrator's pane of another session is left out, and so is a
+	A pane has *container* (*owner* and *name*) and *devbox* too, each null
+	but in a pane that runs one. An administrator's pane of another session is left out, and so is a
 	terminal with no pane left to show.
 
 *POST /api/1/terminals* *{"cols": 80, "rows": 24, "name": "logs",
@@ -1700,6 +1794,13 @@ SSH. Each POST needs the session's token, as every change does.
 false, "layout": "columns"}*
 	One more pane, four at most (ADM-130). A terminal of one pane is laid
 	out in columns unless *layout* says otherwise.
+
+Both take *container*, *{"owner": "mine"|"machine", "name": "web"}*, or
+*devbox*, a name, one of the two alone. A container of the person's own and
+a devbox run as the person; a container of the machine's runs as root, as
+an administrator's pane, so it needs an unlocked administrator and ends at
+the lock. *admin* with a container of the person's own or with a devbox is
+refused (ADM-125).
 
 *POST /api/1/terminals/{id}/layout* *{"layout": "grid", "sizes": [0.5]}*
 	The layout, one of *one*, *columns*, *rows*, *main-left* and *grid*,
@@ -1833,7 +1934,7 @@ that cannot be done to this change or task, *ADM-129* this machine does not
 have the program yet, *ADM-130* too many terminals, *ADM-131* no such
 terminal, *ADM-132* the terminal is not open to this account, *ADM-133* the
 question came by a connection opened before the change, *ADM-134* the
-console follows as many logs as it may, *ADM-135* nothing is being tried by
+console has as many follows as it may, *ADM-135* nothing is being tried by
 that name, *ADM-136* not on your own account from the console, *ADM-137* the
 browser comes through what the change takes away, *ADM-139* the session has
 ended already, *ADM-140* the one-time link was used or has ended, *ADM-141*

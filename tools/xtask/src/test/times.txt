@@ -29,6 +29,7 @@ admin-alerts 350
 admin-backups 179
 admin-certificates 249
 admin-commands 145
+admin-containers 900
 admin-hardware 143
 admin-journal 134
 admin-logs 77

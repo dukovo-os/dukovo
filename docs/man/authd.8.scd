@@ -466,7 +466,7 @@ closes the connection, but for a session (below):
 *console* _verb_ _field_...
 	A request of the web console (ADR 0514): *begin*, *trusted*, *code*,
 	*challenge*, *passkey*, *start*, *unlock*, *extend*, *lock*, *end*,
-	*elevate*, *token*, *token-start*, *client*, *client-start*,
+	*elevate*, *run*, *token*, *token-start*, *client*, *client-start*,
 	*client-read*, *client-of*, *terminal*, *follow* and
 	*follow-end*, which only *admind*(8) asks, as root, and *steps*,
 	*app-begin*, *app-confirm*, *app-remove*,
@@ -1329,6 +1329,20 @@ answered for the user the connection gives.
 	name. The audit log says whose right ran it, and for a token, the
 	area.
 
+*run* *session* _session_|*token* _token_ _area_ [_language_...] *--* _command_...
+	Runs _command_ as the person of the session or the token's owner
+	themselves (ADR 1150), with their own rights and groups and their
+	resource domain, which the command holds with the read and write
+	rights, as a shell of theirs does, and with its four descriptors, as
+	*elevate* has them. It asks for no unlocked session and no
+	administrator: a locked session runs it too, and a token needs scopes
+	that name _area_ or are *\**, as for *elevate*. The command is found
+	and held to the rules of *elevate*'s (no shell, the same limits), and
+	its environment is that of a command of the console's, with
+	*DUKOVO\_CONSOLE\_SESSION*. The console starts a person's programs no
+	other way. An AI client's token or pass is refused with *ADM-144:*.
+	The audit log has a line when it starts and one when it ends.
+
 *token* _token_ _address_, *token-start* _token_
 	Check an API token, which has the form dkv_ACCOUNT_SECRET, with
 	SECRET 64 hexadecimal digits, and start a worker for its owner as
@@ -1354,8 +1368,8 @@ answered for the user the connection gives.
 	as *client* does for the client _name_ of _owner_, with nothing
 	shown, which admind asks before it shows or runs what a client
 	asked to change. Neither a token nor a pass runs a command:
-	*elevate* refuses both, before it looks anything up, in words that
-	start with *ADM-144:*.
+	*elevate* and *run* refuse both, before they look anything up, in
+	words that start with *ADM-144:*.
 
 *client-read* _credential_ _action_ _arguments_
 	Runs one of the console's reads as an administrator for an AI
@@ -1370,7 +1384,7 @@ answered for the user the connection gives.
 	client that was given no area whole is refused, in words that start
 	with *ADM-144:*. Each read is an audit line.
 
-*terminal* _session_ *own*|*admin* _term_ [_language_...]
+*terminal* _session_ *own*|*admin* _term_ *shell*|*container*|*devbox* _name_ [_language_...]
 	Starts the shell of a pane of the console's Terminal (ADR 0517) on
 	the terminal that comes with the request as its one descriptor,
 	whose other side admind holds, as *sshd*(8) holds an SSH session's.
@@ -1381,6 +1395,13 @@ answered for the user the connection gives.
 	whose session is unlocked; it is not recorded, as an elevated
 	command is not. _term_ must be a terminal type the machine knows,
 	and _language_ is the browser's language settings, as _NAME=value_.
+	With *container* or *devbox* and a _name_ (ADR 1151), the pane runs
+	*containers shell* _name_ or *devbox enter* _name_ in place of the
+	login shell, which authd writes after it has checked the name; _name_
+	is empty for *shell*. *own* runs it as an SSH session's command on a
+	terminal is run, with no sign-in notices; *admin* runs *containers
+	shell* as root, as *elevate* does, and no devbox. Every other rule of
+	a pane holds.
 	The session must be one that may do all that is a person's, and its
 	account one that may still sign in. *admin.toml*(5)'s *[terminal]
 	allowed* must let the account, which must have a shell, else the
@@ -1395,13 +1416,15 @@ answered for the user the connection gives.
 	SIGKILL 5 seconds later to what is left of the group. The audit log
 	has each shell's start and end, and why an administrator's ended.
 
-*follow* _session_ *own*|*all* _service_ _kernel_ _priority_ _grep_, *follow-end* _session_ _process_
-	Follow the log for the console's Logs page (ADR 0518): authd starts
+*follow* _session_ *log* *own*|*all* _service_ _kernel_ _priority_ _grep_ _source_, *follow* _session_ *containers* *mine*|*machine* _name_ _stats_ _logs_ _lines_, *follow-end* _session_ _process_
+	Follow the log for the console's Logs page (ADR 0518), or containers for
+	its Containers page (ADR 1150). For the log, authd starts
 	*log --output json --follow --lines 0* with the options it is given,
 	on the two descriptors that come with the request, the write ends of
 	the pipes admind reads the output and the errors from. authd checks
 	the options as *log*(1) does and writes the command itself; admind
-	sends no command, and nothing but *log* is started this way. An empty
+	sends no command, and nothing but *log* and *containers* is started
+	this way. An empty
 	field is an option not given, and _kernel_ is *kernel* or empty.
 	*own* runs as the person, and shows the records of their own
 	programs, as *log* does at their terminal (ADR 0252). *all* runs as
@@ -1409,7 +1432,15 @@ answered for the user the connection gives.
 	unlocked, with an audit line for its start and for a refusal; authd
 	ends it when the session locks, its unlock runs out or it ends, as an
 	administrator's shell (*terminal*) ends. A follow of either kind ends
-	with its session. The answer is *ok* _process_, and authd does not
+	with its session.
+	For containers, authd writes *containers follow*
+	with a name, *--stats*, *--logs* *--lines* and *--output json* from
+	the fields, after it has checked them: a _name_ is one container's, and
+	empty for every one; _stats_ is *stats* or empty, _logs_ *logs* or
+	empty, and a log needs a name. *mine* runs as the person, with their
+	resource domain, as *run* does; *machine* runs as root, as *elevate*
+	does, under the rules of the whole log. authd keeps at most 32 follows
+	at once (ADM-134). The answer is *ok* _process_, and authd does not
 	hold the request. *follow-end* ends the follow _process_ of
 	_session_, which admind no longer reads: SIGHUP, then SIGKILL 5
 	seconds later; authd, which reaps it, signals it, so that the number

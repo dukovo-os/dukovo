@@ -25,6 +25,13 @@ admin-commands userspace/programs/systools/src/systemctl.rs userspace/programs/s
 admin-commands userspace/programs/systools/src/hostnamectl.rs userspace/programs/systools/src/sendmail.rs
 admin-commands userspace/programs/systools/src/mail.rs userspace/programs/systools/src/log.rs
 admin-commands userspace/programs/systools/src/service.rs userspace/programs/systools/src/servicefiles.rs
+admin-containers userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/admin/
+admin-containers userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+admin-containers userspace/programs/systools/src/containers.rs userspace/programs/systools/src/containers/
+admin-containers userspace/programs/systools/src/service.rs userspace/programs/systools/src/service/
+admin-containers userspace/programs/systools/src/hull/ ports/podman/ ports/netcat/
+admin-containers tools/xtask/src/test/console_client.rs tools/xtask/src/test/cases/containers-podman.rs
+admin-containers tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
 acpi-power kernel/lib/acpi/ kernel/lib/uacpi/ tools/xtask/src/acpi/
 acpi-power userspace/programs/systools/src/power.rs
 acpi-power kernel/radix/src/acpi/devices.rs kernel/radix/src/acpi/hook.rs

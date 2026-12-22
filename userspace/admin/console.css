@@ -2,14 +2,11 @@
  * SPDX-FileCopyrightText: 2026 The Dukovo contributors
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  *
- * The console's look: the approved boards' components, the shell's frame,
- * and the classes that stand in for the boards' inline styles (the content
- * security policy allows none). Lengths are rem against a root of 87.5% (14
- * px); the text size preference sets it to 98%, 109.375% or 131.25%. Borders
- * and focus rings stay in px. theme.js puts the theme on the root: light is
- * the base, dark and hc (high contrast) swap the tokens. Nothing loads from
- * outside. Rules only some pages need are in pages.css, those of a dialog
- * or the sign-in page in dialogs.css and sign-in.css.
+ * The approved boards' components, the shell's frame, and classes for the
+ * boards' inline styles (the content security policy allows none). Lengths
+ * are rem against 14 px, which the text size preference scales. theme.js puts
+ * light, dark or hc on the root. Nothing loads from outside. Rules that only
+ * some pages need are in pages.css, dialogs.css and sign-in.css.
  */
 .dk {
   --page: #F2F5F9; --bg: #FFFFFF; --pane: #F5F8FC; --sunken: #ECF1F6; --border: #D4DDE7; --control: #6B7989;
@@ -67,7 +64,7 @@ html, body { margin: 0; }
 .dk.t112 { font-size: 98%; }
 .dk.t125 { font-size: 109.375%; }
 .dk.t150 { font-size: 131.25%; }
-/* Icons: one stroke set, drawn in the text colour through a mask. */
+/* One stroke set, in the text colour through a mask. */
 .ic { display: inline-block; width: 1.143rem; height: 1.143rem; flex: none; background: currentColor;
   -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
 .ic-overview { --m: url("/icons/overview.svg"); }
@@ -79,6 +76,7 @@ html, body { margin: 0; }
 .ic-firewall { --m: url("/icons/firewall.svg"); }
 .ic-accounts { --m: url("/icons/accounts.svg"); }
 .ic-services { --m: url("/icons/services.svg"); }
+.ic-containers { --m: url("/icons/containers.svg"); }
 .ic-apps { --m: url("/icons/apps.svg"); }
 .ic-certs { --m: url("/icons/certs.svg"); }
 .ic-security { --m: url("/icons/security.svg"); }
@@ -108,7 +106,6 @@ html, body { margin: 0; }
 .ic-power { --m: url("/icons/power.svg"); }
 .ic-chip { --m: url("/icons/chip.svg"); }
 .ic-push { --m: url("/icons/push.svg"); }
-/* The boards' components */
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: .714rem 1rem; padding: .5rem 1rem;
   background: linear-gradient(var(--cmd-1), var(--cmd-2)); border-bottom: 1px solid var(--cmd-b); }
 .brand { display: flex; align-items: center; gap: .571rem; font: 600 1rem var(--font-brand); color: var(--text); text-decoration: none; }
@@ -215,11 +212,9 @@ html, body { margin: 0; }
 .cmd pre { margin: 0; font: .893rem/1.55 var(--font-mono); white-space: pre-wrap; color: var(--text); }
 .inline-cmd { display: block; margin-top: .286rem; font: .893rem var(--font-mono); color: var(--muted); }
 .dialog { width: 100%; max-width: 44.286rem; border: 1px solid var(--btn-b); border-radius: .5rem; background: var(--bg); box-shadow: var(--shadow); display: flex; flex-direction: column; }
-/* The pages C2a built, and what they added to the boards */
 .dk .mark-dark { display: none; }
 .dk.dark .mark-dark, .dk.hc .mark-dark { display: block; }
 .dk.dark .mark-light, .dk.hc .mark-light { display: none; }
-/* The top bar and the page frame */
 .access { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .286rem .429rem; font-size: .929rem; }
 .access-box { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .286rem .714rem; }
 .topbtn { display: inline-flex; align-items: center; gap: .429rem; min-height: 2.143rem; padding: 0 .571rem; border: 1px solid transparent; border-radius: .214rem;
@@ -227,7 +222,6 @@ html, body { margin: 0; }
 #app { min-height: 100vh; display: flex; flex-direction: column; }
 .shell { flex: 1; display: flex; flex-wrap: wrap; align-items: stretch; }
 .main { --gap: 1.143rem; flex: 999 1 40rem; min-width: 0; padding: 1.286rem 1.714rem 2rem; background: var(--bg); display: flex; flex-direction: column; gap: var(--gap); }
-/* Buttons and fields */
 .btn:disabled { cursor: default; opacity: .6; }
 .btn:disabled:hover { border-color: var(--btn-b); background: linear-gradient(var(--btn-1), var(--btn-2) 49%, var(--btn-3) 50%, var(--btn-4)); }
 .btn.link:hover { background: none; text-decoration: underline; }
@@ -239,20 +233,18 @@ html, body { margin: 0; }
 .input.bad { border-color: var(--bad); border-top-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
 .msg { display: flex; gap: .429rem; align-items: flex-start; color: var(--bad); font-size: .929rem; }
 .msg:empty { display: none; }
-/* A live region has to stay on the page to be announced, so an empty one is
-   kept, and the gap its container puts before it is taken back. */
+/* A live region stays on the page to be announced, so an empty one takes back
+   its container's gap. */
 .dk [role="status"]:empty { margin-top: calc(var(--gap) * -1); }
 .msg .ic { margin-top: .143rem; flex: none; }
 .msg:focus { outline: none; }
 .msg:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-/* Cards, rows and tables */
 .cards { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(21.429rem, 1fr)); align-items: start; }
 .card { --gap: .714rem; border: 1px solid var(--border); border-radius: .429rem; background: var(--pane); padding: 1rem 1.143rem; display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
 .tbl { width: 100%; border-collapse: collapse; min-width: 0; }
 .tbl td.end { text-align: right; white-space: nowrap; }
-/* States and banners */
 .fingerprint { overflow-wrap: anywhere; user-select: all; }
-/* Dialogs: the sign-in boxes on the page, and the unlock dialog, a modal <dialog>. */
+/* The sign-in boxes, and the unlock dialog, a modal <dialog>. */
 .dialog.narrow { max-width: 25.714rem; }
 .dialog.medium { max-width: 28.571rem; }
 dialog.dialog { padding: 0; margin: 5rem auto 1.143rem; color: var(--text); }
@@ -260,7 +252,6 @@ dialog.dialog:not([open]) { display: none; }
 dialog.dialog::backdrop { background: var(--scrim); }
 /* The sign-in page's frame; its dialogs and its note are in sign-in.css. */
 .sign-in { flex: 1; display: flex; flex-direction: column; }
-/* The second step's pages */
 .panel { --gap: .714rem; display: flex; flex-direction: column; gap: var(--gap); padding: .857rem; border: 1px solid var(--border); border-radius: .357rem; background: var(--bg); }
 .panel h3 { font-size: 1rem; }
 .qr-row { display: flex; flex-wrap: wrap; gap: 1.143rem; align-items: flex-start; }
@@ -270,7 +261,6 @@ dialog.dialog::backdrop { background: var(--scrim); }
 @media (max-width: 480px) {
   .main { padding: 1rem 1.143rem 1.714rem; }
 }
-/* ---- The shell (design 4) ---- */
 .skip { position: absolute; left: .571rem; top: -4.571rem; z-index: 100; padding: .571rem .857rem; background: var(--bg); color: var(--text);
   border: 2px solid var(--focus); border-radius: .214rem; }
 .skip:focus { top: .571rem; }
@@ -293,7 +283,6 @@ dialog.dialog::backdrop { background: var(--scrim); }
 .ph { margin-bottom: .286rem; }
 .status-region .banner { border-radius: 0; border-width: 0 0 1px; }
 .asof { margin: 0; }
-/* The header */
 .top { position: relative; z-index: 10; }
 .host .ic { color: var(--muted); }
 .access-wide, .help-wide, .account-wide { display: inline-flex; align-items: center; }
@@ -328,7 +317,6 @@ dialog.dialog::backdrop { background: var(--scrim); }
 .popover .rows { grid-template-columns: 1fr; gap: .143rem 0; }
 .popover .rows dd { display: flex; flex-wrap: wrap; gap: .429rem; align-items: center; margin-bottom: .429rem; }
 .popover .value { overflow-wrap: anywhere; }
-/* The drawer */
 .drawer { background: var(--pane); border-left: 1px solid var(--border); padding: 1.143rem 1.286rem 1.714rem; display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 .drawer[hidden] { display: none; }
 .drawer-head { display: flex; align-items: center; gap: .714rem; flex-wrap: wrap; }
@@ -353,7 +341,6 @@ dialog.dialog::backdrop { background: var(--scrim); }
 .done-list li:last-child { border-bottom: 0; }
 .done-list li > .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .done-list time { font-size: .929rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* Notices */
 .notices { position: fixed; right: 1.143rem; bottom: 1.143rem; z-index: 70; width: 28.571rem; max-width: calc(100% - 2.286rem); display: flex; flex-direction: column; gap: .571rem; pointer-events: none; }
 .notice { pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: .429rem .714rem; padding: .714rem .857rem; border: 1px solid var(--btn-b); border-left-width: 4px;
   border-radius: .429rem; background: var(--bg); color: var(--text); box-shadow: var(--shadow); }
@@ -364,7 +351,6 @@ dialog.dialog::backdrop { background: var(--scrim); }
 .notice.ok > .ic { color: var(--ok); }
 .notice.info { border-left-color: var(--accent); }
 .notice.info > .ic { color: var(--accent); }
-/* The error view of the Errors board */
 .err { border: 1px solid var(--bad); border-left-width: 4px; border-radius: .429rem; background: var(--pane); padding: 1rem 1.143rem; display: flex; flex-direction: column; gap: .714rem; min-width: 0; }
 .err h2 { font: 600 1.214rem var(--font-ui); display: flex; gap: .571rem; align-items: center; }
 .err h2 .ic { color: var(--bad); }
@@ -376,7 +362,6 @@ dialog.dialog::backdrop { background: var(--scrim); }
 .note { color: var(--muted); }
 details summary { cursor: pointer; font-weight: 600; font-size: .929rem; }
 details[open] summary { margin-bottom: .429rem; }
-/* Show command */
 .showcmd { background: none; border: 0; padding: 0; font: inherit; font-size: .929rem; cursor: pointer; min-height: 2rem; }
 .cmd-holder { display: flex; flex-direction: column; gap: .429rem; min-width: 0; }
 .tabs { display: inline-flex; border: 1px solid var(--btn-b); border-radius: .214rem; overflow: hidden; }
@@ -392,7 +377,6 @@ details[open] summary { margin-bottom: .429rem; }
 .diff .hunk { color: var(--muted); }
 button.inline-cmd { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 button.inline-cmd:hover { text-decoration: underline; }
-/* The account page and /welcome */
 fieldset.choices { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: .429rem; }
 fieldset.choices legend { font-weight: 600; padding: 0; margin-bottom: .286rem; }
 .cards-row { display: flex; flex-wrap: wrap; gap: .571rem; }
@@ -408,7 +392,7 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
 .sheet .nav { min-height: 3.143rem; width: 100%; background: none; font: inherit; cursor: pointer; text-align: left; }
 .sheet-nav, .sheet-account { display: flex; flex-direction: column; padding: .571rem .857rem; }
 /* A table that becomes a list of cards on a phone (its rules are in the narrow block below) */
-/* Narrower than 78.5rem (1100 px at 100% text): the navigation and a drawer open over the page. */
+/* Under 78.5rem (1100 px at 100% text) the navigation and a drawer lie over the page. */
 @container (max-width: 78.55rem) {
   .frame, .frame.with-drawer { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "content"; }
   .frame > .side { grid-area: content; justify-self: start; z-index: 20; width: 16.571rem; max-width: 85%; display: none; box-shadow: var(--shadow); border-right: 1px solid var(--btn-b); }
@@ -416,7 +400,7 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .frame > .drawer { grid-area: content; justify-self: end; z-index: 15; width: 28.571rem; max-width: 100%; box-shadow: var(--shadow); }
   .pages-btn { display: inline-flex; }
 }
-/* Narrower than 51.4rem (720 px at 100% text): the phone layout (4.7), with a tab bar, drawers that fill the screen and targets of 44 px. */
+/* Under 51.4rem (720 px at 100% text) is the phone layout (4.7): a tab bar, full-screen drawers, 44 px targets. */
 @container (max-width: 51.4rem) {
   .frame, .frame.with-drawer { grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "top" "content" "tabbar"; }
   .frame > .side { display: none; }
@@ -448,10 +432,8 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .err dl { grid-template-columns: 1fr; gap: .143rem; }
   .err dd { margin-bottom: .571rem; }
 }
-/* The system's own accessibility settings win over the console's look: with
-   forced colours borders and states use system colours, an outline marks
-   each state a tinted background alone would show, and focus and selection
-   are `Highlight`. */
+/* In forced colours borders and states use system colours, an outline marks
+   what a tint alone would show, and selection is `Highlight`. */
 @media (forced-colors: active) {
   .dk :focus-visible { outline-color: Highlight; }
   .dk .btn, .dk .input, .dk .select, .dk .iconbtn, .dk .host, .dk .find, .dk .topbtn, .dk .tab, .dk .tabs, .dk .card, .dk .task, .dk .err, .dk .notice, .dk .showcmd,
@@ -465,6 +447,5 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .dk .tick { border-color: ButtonText; }
   .dk .tick.done { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
-/* Less motion: the console's switch, and the system's, take away transitions,
-   the stripes of progress bars, smooth scrolling and anything that moves. */
+/* Less motion, the console's switch or the system's: nothing moves. */
 .dk.calm *, .dk.calm *::before, .dk.calm *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }

@@ -417,11 +417,24 @@ A `build:` section goes to Podman's builder, so its `RUN` steps run as in
 work: Compose watches files with fsnotify, which has no backend for Radix
 (ADR 0644).
 
+## Containers in the web console
+
+The web console's **Containers** page shows your containers, the machine's and
+the services' in one list, and does there what the `containers` command does:
+it starts and stops them, runs new ones, shows their logs and figures, opens a
+shell in one, saves and restores checkpoints, and works on images, networks,
+volumes and secrets. Each button shows the command it runs. Your own
+containers need no unlock; the machine's need an administrator with the console
+unlocked. The console cannot ask you to let Podman run with your access, so do
+that once at the machine's own console (CTR-102 says how). See
+[Containers](web-console.md#containers) in the web console's chapter.
+
 ## Containers from the command line
 
 The `containers` command is one command for every container on the machine
 that you may reach: your own, the machine's and the services'. It is for a
-terminal and for scripts, and it is what the web console runs. It runs
+terminal and for scripts, and it is what [the web
+console](#containers-in-the-web-console) runs. It runs
 Podman for you, so Podman must be installed for everyone (CTR-101) and
 allowed to run with your access (CTR-102).
 
@@ -501,7 +514,9 @@ touched.
 A devbox shares the machine's network and your home folder, so it reaches
 what your own terminal reaches. It keeps the distribution's programs apart
 from Dukovo's; it is not a place for code you do not trust. It cannot be
-checkpointed. devbox(1) has the images' full names.
+checkpointed. In the web console, a devbox has a **Devbox** mark on the
+Containers page, and **Open in Terminal** opens a shell in it. devbox(1) has the
+images' full names.
 
 ## Dev Containers
 

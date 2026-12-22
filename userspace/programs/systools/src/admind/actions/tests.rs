@@ -567,7 +567,11 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             ("lab.log", &json!(false))
         ]
     );
-    let console = listed(REGISTRY);
+    // A command that says itself what it changed has no probe, and tests of
+    // its own.
+    let probing: Vec<&dyn Registered> =
+        REGISTRY.iter().copied().filter(|action| !action.changed_from_answer()).collect();
+    let console = listed(&probing);
     let comparing: Vec<&str> = console
         .as_array()
         .unwrap()
@@ -1384,6 +1388,17 @@ fn the_service_patterns_are_made_of_the_words_the_checks_refuse() {
 /// describes, which is all the schema promises a client; one the schema
 /// describes may still be refused.
 const CODE_DECIDES: &[(&str, &str)] = &[
+    // A request's text is JSON of the shape its command reads, its secrets
+    // are those it names, and an image's name is one with its registry.
+    ("service.add-container", "spec"),
+    ("containers.run", "spec"),
+    ("containers.run", "secrets"),
+    ("containers.pull", "image"),
+    ("containers.network-create", "spec"),
+    ("containers-machine.run", "spec"),
+    ("containers-machine.run", "secrets"),
+    ("containers-machine.pull", "image"),
+    ("containers-machine.network-create", "spec"),
     // The tests' read takes the key or its file, which one is the code's.
     ("lab.unlock", "file"),
     // The guest ends a session only as it goes off: `now` goes with `on` false.
@@ -1534,6 +1549,15 @@ const CODE_DECIDES: &[(&str, &str)] = &[
 /// compile, and a value that the clock, a parser or the other fields rule
 /// out.
 const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
+    // What a request's text says, and an image's name without its registry.
+    ("containers.run", r#"{"spec":"{\"image\":\"a\",\"privileged\":true}"}"#),
+    ("containers.pull", r#"{"image":"nginx"}"#),
+    ("containers.network-create", r#"{"spec":"{}"}"#),
+    ("containers.network-create", r#"{"spec":"{\"name\":\"lan\",\"options\":[]}"}"#),
+    ("containers-machine.run", r#"{"spec":"{\"image\":\"a\",\"privileged\":true}"}"#),
+    ("containers-machine.pull", r#"{"image":"nginx"}"#),
+    ("containers-machine.network-create", r#"{"spec":"{}"}"#),
+    ("containers-machine.network-create", r#"{"spec":"{\"name\":\"lan\",\"options\":[]}"}"#),
     // The guest ends a session only as it goes off; a change needs a setting.
     ("accounts.guest-set", r#"{"now":true,"on":true}"#),
     ("accounts.sign-in-screen-set", "{}"),

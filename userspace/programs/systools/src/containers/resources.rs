@@ -140,14 +140,13 @@ fn subnet_ok(subnet: &str) -> bool {
     }
 }
 
-/// Reads and checks a network's spec: a name, a subnet and gateway that
-/// read, and a macvlan, ipvlan or internal network for root alone, as
-/// Podman's rootless rules have it.
+/// Reads and checks a network's spec, whoever asks: a name, and a subnet
+/// and gateway that read.
 ///
 /// # Errors
 ///
 /// A usage failure naming what is wrong.
-pub fn network_spec(text: &str, caller: &Caller) -> Result<NetworkSpec, Fail> {
+pub fn read_network_spec(text: &str) -> Result<NetworkSpec, Fail> {
     if text.len() > SPEC_MAX {
         return Err(usage(format!("the spec has more than {SPEC_MAX} bytes")));
     }
@@ -166,6 +165,18 @@ pub fn network_spec(text: &str, caller: &Caller) -> Result<NetworkSpec, Fail> {
         }
         rules::check_name("interface", parent)?;
     }
+    Ok(spec)
+}
+
+/// Reads and checks a network's spec ([`read_network_spec`]) that `caller`
+/// gives: a macvlan, ipvlan or internal network is for root alone, as
+/// Podman's rootless rules have it.
+///
+/// # Errors
+///
+/// A usage failure naming what is wrong.
+pub fn network_spec(text: &str, caller: &Caller) -> Result<NetworkSpec, Fail> {
+    let spec = read_network_spec(text)?;
     if !caller.is_root() && (spec.driver != Driver::Bridge || spec.internal) {
         return Err(usage(
             "macvlan, ipvlan and internal networks are for the administrator, under elevate".into(),

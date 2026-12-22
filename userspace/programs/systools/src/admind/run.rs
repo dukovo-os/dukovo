@@ -536,7 +536,8 @@ pub async fn read_up_to(mut pipe: Receiver, max: usize) -> std::io::Result<Vec<u
 
 /// The API's answer for `prepared`, which ran as `ran`: a read's JSON as
 /// its command printed it, a change's `{done, changed, output}` with the
-/// `changed` it is given (ADR 0515), or ADM-123 with the command's own
+/// `changed` it is given (ADR 0515), and the JSON of a command that says
+/// itself what it changed as `answer` (ADR 1150), or ADM-123 with the command's own
 /// words.
 ///
 /// # Errors
@@ -571,7 +572,13 @@ pub fn answer(prepared: &Prepared, ran: &Ran, changed: bool) -> Result<Value, Fa
         return serde_json::from_str(&ran.output).map_err(|_| not_json());
     }
     let lines: Vec<&str> = ran.output.lines().take(LINES_MAX).collect();
-    Ok(json!({ "done": true, "changed": changed, "output": lines }))
+    let mut answer = json!({ "done": true, "changed": changed, "output": lines });
+    if action.changed_from_answer()
+        && let Ok(said) = serde_json::from_str::<Value>(ran.output.trim())
+    {
+        answer["answer"] = said;
+    }
+    Ok(answer)
 }
 
 /// Whether a change whose command says so itself
@@ -775,6 +782,11 @@ mod tests {
             ("apps.search", [0, 1].as_slice()),
             ("websites.check", [0, 1].as_slice()),
             ("websites.plan", [0, 1].as_slice()),
+            // 3 is an image with known flaws, which the JSON lists.
+            ("service.container-flaws", [0, 3].as_slice()),
+            ("service.container-check", [0, 3].as_slice()),
+            ("containers.image-flaws", [0, 3].as_slice()),
+            ("containers.image-check", [0, 3].as_slice()),
         ] {
             let action =
                 crate::admind::actions::REGISTRY.iter().find(|action| action.id() == id).unwrap();
@@ -799,6 +811,12 @@ mod tests {
             "apps.search",
             "websites.check",
             "websites.plan",
+            "service.container-flaws",
+            "service.container-check",
+            "containers.image-flaws",
+            "containers.image-check",
+            "containers-machine.image-flaws",
+            "containers-machine.image-check",
         ];
         for action in crate::admind::actions::REGISTRY.iter().filter(|a| !named.contains(&a.id())) {
             assert_eq!(action.answers(), [0], "{}", action.id());

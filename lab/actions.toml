@@ -131,6 +131,1074 @@ compares = false
 tests = { checks = "admind::actions::service::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/services", ansible = "web-console/ansible" }
 
 [[action]]
+id = "service.container"
+title = "Show a service's container"
+area = "services"
+changes = false
+method = "GET"
+path = "/api/1/services/{name}/container"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::container_service::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "service.container-flaws"
+title = "Show the known flaws of a service's image"
+area = "services"
+changes = false
+method = "GET"
+path = "/api/1/services/{name}/container/flaws/{id}"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::container_service::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "service.container-check"
+title = "Check a service's image for known flaws"
+area = "services"
+changes = true
+method = "POST"
+path = "/api/1/services/{name}/container/check"
+runs = "as-administrator"
+long = true
+compares = false
+tests = { checks = "admind::actions::container_service::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "service.add-container"
+title = "Make a service that runs a container"
+area = "services"
+changes = true
+method = "POST"
+path = "/api/1/services/add-container"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::container_service::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "service.remove"
+title = "Remove a service"
+area = "services"
+changes = true
+method = "POST"
+path = "/api/1/services/{name}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::container_service::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.list"
+title = "List the containers"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.stats"
+title = "Show what containers use"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/stats"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.inspect"
+title = "Show a container"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/container/{name}"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.env"
+title = "Show a container's environment"
+area = "containers"
+changes = false
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/env"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.processes"
+title = "Show a container's processes"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/container/{name}/processes"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.logs"
+title = "Show a container's log"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/container/{name}/logs"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.images"
+title = "List the images"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/images"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.image-flaws"
+title = "Show an image's known flaws"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/image/{id}/flaws"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.search"
+title = "Search the registries for an image"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/search"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.networks"
+title = "List the networks"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/networks"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.volumes"
+title = "List the volumes"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/volumes"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.secrets"
+title = "List the containers' secrets"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/secrets"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.checkpoints"
+title = "List the checkpoint files"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/checkpoints"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.trust"
+title = "Show the images' signature rules"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/trust"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.usage"
+title = "Show what containers take on the disk"
+area = "containers"
+changes = false
+method = "GET"
+path = "/api/1/containers/mine/usage"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.start"
+title = "Start a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/start"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.stop"
+title = "Stop a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/stop"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.restart"
+title = "Restart a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/restart"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.pause"
+title = "Pause a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/pause"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.resume"
+title = "Resume a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/resume"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.remove"
+title = "Remove a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/remove"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.health"
+title = "Check a container's health"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/health"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.rename"
+title = "Rename a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/rename"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.connect"
+title = "Connect a container to a network"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/connect"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.disconnect"
+title = "Disconnect a container from a network"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/disconnect"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.checkpoint"
+title = "Checkpoint a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/checkpoint"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.restore"
+title = "Restore a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/container/{name}/restore"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.restore-file"
+title = "Restore a container from a file"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/checkpoints/restore"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.project-start"
+title = "Start a project's containers"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/project/{project}/start"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.project-stop"
+title = "Stop a project's containers"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/project/{project}/stop"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.project-restart"
+title = "Restart a project's containers"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/project/{project}/restart"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.run"
+title = "Run a container"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/run"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.pull"
+title = "Pull an image"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/images/pull"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.image-check"
+title = "Check an image for known flaws"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/image/{id}/check"
+runs = "in-session"
+long = true
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.image-remove"
+title = "Remove an image"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/image/{id}/remove"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.image-prune"
+title = "Remove the unused images"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/images/prune"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.network-create"
+title = "Make a network"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/networks/create"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.network-remove"
+title = "Remove a network"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/network/{network}/remove"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.volume-create"
+title = "Make a volume"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/volumes/create"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.volume-remove"
+title = "Remove a volume"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/volume/{volume}/remove"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.volume-prune"
+title = "Remove the unused volumes"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/volumes/prune"
+runs = "in-session"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers.secret-remove"
+title = "Remove a container's secret"
+area = "containers"
+changes = true
+method = "POST"
+path = "/api/1/containers/mine/secret/{secret}/remove"
+runs = "in-session"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.list"
+title = "List the containers (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.stats"
+title = "Show what containers use (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/stats"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.inspect"
+title = "Show a container (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/container/{name}"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.env"
+title = "Show a container's environment (the machine's)"
+area = "containers-machine"
+changes = false
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/env"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.processes"
+title = "Show a container's processes (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/container/{name}/processes"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.logs"
+title = "Show a container's log (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/container/{name}/logs"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.images"
+title = "List the images (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/images"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.image-flaws"
+title = "Show an image's known flaws (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/image/{id}/flaws"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.search"
+title = "Search the registries for an image (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/search"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.networks"
+title = "List the networks (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/networks"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.volumes"
+title = "List the volumes (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/volumes"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.secrets"
+title = "List the containers' secrets (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/secrets"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.checkpoints"
+title = "List the checkpoint files (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/checkpoints"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.trust"
+title = "Show the images' signature rules (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/trust"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.usage"
+title = "Show what containers take on the disk (the machine's)"
+area = "containers-machine"
+changes = false
+method = "GET"
+path = "/api/1/containers/machine/usage"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.start"
+title = "Start a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/start"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.stop"
+title = "Stop a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/stop"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.restart"
+title = "Restart a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/restart"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.pause"
+title = "Pause a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/pause"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.resume"
+title = "Resume a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/resume"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.remove"
+title = "Remove a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/remove"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.health"
+title = "Check a container's health (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/health"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.rename"
+title = "Rename a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/rename"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.connect"
+title = "Connect a container to a network (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/connect"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.disconnect"
+title = "Disconnect a container from a network (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/disconnect"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.checkpoint"
+title = "Checkpoint a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/checkpoint"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.restore"
+title = "Restore a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/container/{name}/restore"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.restore-file"
+title = "Restore a container from a file (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/checkpoints/restore"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.project-start"
+title = "Start a project's containers (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/project/{project}/start"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.project-stop"
+title = "Stop a project's containers (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/project/{project}/stop"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.project-restart"
+title = "Restart a project's containers (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/project/{project}/restart"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.run"
+title = "Run a container (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/run"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.pull"
+title = "Pull an image (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/images/pull"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.image-check"
+title = "Check an image for known flaws (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/image/{id}/check"
+runs = "as-administrator"
+long = true
+compares = false
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.image-remove"
+title = "Remove an image (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/image/{id}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.image-prune"
+title = "Remove the unused images (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/images/prune"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.network-create"
+title = "Make a network (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/networks/create"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.network-remove"
+title = "Remove a network (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/network/{network}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.volume-create"
+title = "Make a volume (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/volumes/create"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.volume-remove"
+title = "Remove a volume (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/volume/{volume}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.volume-prune"
+title = "Remove the unused volumes (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/volumes/prune"
+runs = "as-administrator"
+long = true
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
+id = "containers-machine.secret-remove"
+title = "Remove a container's secret (the machine's)"
+area = "containers-machine"
+changes = true
+method = "POST"
+path = "/api/1/containers/machine/secret/{secret}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::containers::tests", route = "admin-containers", same_as_command = "admin-containers", browser = "web-console/containers", ansible = "web-console/ansible" }
+
+[[action]]
 id = "certificate.list"
 title = "List the certificates"
 area = "certificates"

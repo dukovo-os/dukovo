@@ -55,6 +55,7 @@ mod bisect;
 mod certificate;
 pub mod checks;
 mod console;
+mod container_service;
 pub mod containers;
 mod databases;
 mod firewall;
@@ -515,7 +516,8 @@ impl Ansible {
         if !given.is_empty() {
             let stdin: Vec<String> =
                 given.iter().map(|field| format!("{{{{ {} }}}}", field.name)).collect();
-            self.params.insert("stdin".into(), stdin.join("\n").into());
+            // An action whose command reads them in another form says so.
+            self.params.entry("stdin").or_insert_with(|| stdin.join("\n").into());
             self.no_log |= given.iter().any(|field| field.is_secret());
         }
         if answer {
@@ -590,7 +592,13 @@ pub fn command_task<A: Action + ?Sized>(args: &A::Args) -> Ansible {
         None => A::TITLE.to_string(),
     };
     let elevated = A::RUNS == Runs::AsAdministrator;
-    Ansible::command(name, &A::argv(args), elevated, A::CHANGES).answering(A::ANSWERS)
+    let mut task =
+        Ansible::command(name, &A::argv(args), elevated, A::CHANGES).answering(A::ANSWERS);
+    if A::CHANGED_FROM_ANSWER {
+        task.register = Some(RESULT);
+        task.changed_when = Some(format!("({RESULT}.stdout | from_json).changed"));
+    }
+    task
 }
 
 /// One action of the console.
@@ -1147,6 +1155,95 @@ registry![
     service::Disable,
     service::Usage,
     service::Timers,
+    container_service::Show,
+    container_service::Flaws,
+    container_service::Check,
+    container_service::Add,
+    container_service::Remove,
+    containers::Mine<containers::verbs::List>,
+    containers::Mine<containers::verbs::Stats>,
+    containers::Mine<containers::verbs::Inspect>,
+    containers::Mine<containers::verbs::Env>,
+    containers::Mine<containers::verbs::Processes>,
+    containers::Mine<containers::verbs::Logs>,
+    containers::Mine<containers::verbs::Images>,
+    containers::Mine<containers::verbs::ImageFlaws>,
+    containers::Mine<containers::verbs::Search>,
+    containers::Mine<containers::verbs::Networks>,
+    containers::Mine<containers::verbs::Volumes>,
+    containers::Mine<containers::verbs::Secrets>,
+    containers::Mine<containers::verbs::Checkpoints>,
+    containers::Mine<containers::verbs::Trust>,
+    containers::Mine<containers::verbs::Usage>,
+    containers::Mine<containers::verbs::Start>,
+    containers::Mine<containers::verbs::Stop>,
+    containers::Mine<containers::verbs::Restart>,
+    containers::Mine<containers::verbs::Pause>,
+    containers::Mine<containers::verbs::Resume>,
+    containers::Mine<containers::verbs::Remove>,
+    containers::Mine<containers::verbs::Health>,
+    containers::Mine<containers::verbs::Rename>,
+    containers::Mine<containers::verbs::Connect>,
+    containers::Mine<containers::verbs::Disconnect>,
+    containers::Mine<containers::verbs::Checkpoint>,
+    containers::Mine<containers::verbs::Restore>,
+    containers::Mine<containers::verbs::RestoreFile>,
+    containers::Mine<containers::verbs::ProjectStart>,
+    containers::Mine<containers::verbs::ProjectStop>,
+    containers::Mine<containers::verbs::ProjectRestart>,
+    containers::Mine<containers::verbs::Run>,
+    containers::Mine<containers::verbs::Pull>,
+    containers::Mine<containers::verbs::ImageCheck>,
+    containers::Mine<containers::verbs::ImageRemove>,
+    containers::Mine<containers::verbs::ImagePrune>,
+    containers::Mine<containers::verbs::NetworkCreate>,
+    containers::Mine<containers::verbs::NetworkRemove>,
+    containers::Mine<containers::verbs::VolumeCreate>,
+    containers::Mine<containers::verbs::VolumeRemove>,
+    containers::Mine<containers::verbs::VolumePrune>,
+    containers::Mine<containers::verbs::SecretRemove>,
+    containers::Machine<containers::verbs::List>,
+    containers::Machine<containers::verbs::Stats>,
+    containers::Machine<containers::verbs::Inspect>,
+    containers::Machine<containers::verbs::Env>,
+    containers::Machine<containers::verbs::Processes>,
+    containers::Machine<containers::verbs::Logs>,
+    containers::Machine<containers::verbs::Images>,
+    containers::Machine<containers::verbs::ImageFlaws>,
+    containers::Machine<containers::verbs::Search>,
+    containers::Machine<containers::verbs::Networks>,
+    containers::Machine<containers::verbs::Volumes>,
+    containers::Machine<containers::verbs::Secrets>,
+    containers::Machine<containers::verbs::Checkpoints>,
+    containers::Machine<containers::verbs::Trust>,
+    containers::Machine<containers::verbs::Usage>,
+    containers::Machine<containers::verbs::Start>,
+    containers::Machine<containers::verbs::Stop>,
+    containers::Machine<containers::verbs::Restart>,
+    containers::Machine<containers::verbs::Pause>,
+    containers::Machine<containers::verbs::Resume>,
+    containers::Machine<containers::verbs::Remove>,
+    containers::Machine<containers::verbs::Health>,
+    containers::Machine<containers::verbs::Rename>,
+    containers::Machine<containers::verbs::Connect>,
+    containers::Machine<containers::verbs::Disconnect>,
+    containers::Machine<containers::verbs::Checkpoint>,
+    containers::Machine<containers::verbs::Restore>,
+    containers::Machine<containers::verbs::RestoreFile>,
+    containers::Machine<containers::verbs::ProjectStart>,
+    containers::Machine<containers::verbs::ProjectStop>,
+    containers::Machine<containers::verbs::ProjectRestart>,
+    containers::Machine<containers::verbs::Run>,
+    containers::Machine<containers::verbs::Pull>,
+    containers::Machine<containers::verbs::ImageCheck>,
+    containers::Machine<containers::verbs::ImageRemove>,
+    containers::Machine<containers::verbs::ImagePrune>,
+    containers::Machine<containers::verbs::NetworkCreate>,
+    containers::Machine<containers::verbs::NetworkRemove>,
+    containers::Machine<containers::verbs::VolumeCreate>,
+    containers::Machine<containers::verbs::VolumeRemove>,
+    containers::Machine<containers::verbs::VolumePrune>,
+    containers::Machine<containers::verbs::SecretRemove>,
     certificate::List,
     certificate::Show,
     certificate::Renew,

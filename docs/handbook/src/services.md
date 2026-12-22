@@ -564,6 +564,12 @@ a file that `service add` made. The service's images and volumes stay;
 `--forget` removes them too, also later, once the service is gone. service(8)
 has the options.
 
+The web console does the same from its **Containers** page: in **Run a
+container**, choose the machine's and **Start it at boot as a service**. It
+shows what the service may do, then adds it, starts it and has it start at
+boot, and **Remove this service** on the service's page removes it (see
+[Containers](web-console.md#containers)).
+
 ## Commands you know from other Linux servers
 
 An administrator used to a Linux server can type what they know. These

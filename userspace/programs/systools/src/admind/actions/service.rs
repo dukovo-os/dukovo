@@ -1042,7 +1042,9 @@ mod tests {
 
     #[test]
     fn the_examples_work_and_the_bad_ones_do_not() {
-        for action in REGISTRY.iter().filter(|action| action.id().starts_with("service.")) {
+        // Those of a container service are `container_service`'s to test.
+        let own = |action: &&&dyn Registered| action.tests().checks == TESTS.checks;
+        for action in REGISTRY.iter().filter(own) {
             let id = action.id();
             let (good, bad, undo) = action.example_values();
             assert!(!bad.is_empty(), "{id}");

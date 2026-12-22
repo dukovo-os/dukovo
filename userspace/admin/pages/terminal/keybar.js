@@ -10,6 +10,19 @@ import { KEYS, KeyBar } from './keybar-model.js';
 
 export { KeyBar };
 
+/** Puts the key bar of the workspace `ws` on the page, for the pane that has focus. */
+export function mountKeys(ws) {
+  if (!ws.dom || ws.dom.keys.children.length > 0) return;
+  ws.keys ??= new KeyBar();
+  ws.syncKeys = fillKeys(ws.dom.keys, ws.keys, {
+    press: (bytes) => ws.panes.get(ws.focused)?.send(bytes),
+    modes: () => ws.panes.get(ws.focused)?.screen,
+    refocus: () => ws.panes.get(ws.focused)?.focus(),
+  });
+  // A key of the keyboard spends a waiting Ctrl or Alt in the pane: the bar shows it.
+  ws.keys.changed = ws.syncKeys;
+}
+
 /**
  * Fills `element` with the keys. `bar` is the KeyBar; `press(bytes)` sends
  * the bytes of a key to the pane that has focus; `modes()` gives its

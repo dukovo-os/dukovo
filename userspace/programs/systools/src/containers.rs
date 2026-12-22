@@ -69,6 +69,7 @@ fn carry_out(invocation: &Invocation) -> Result<i32, Fail> {
         Command::ImagePrune { all } => images::prune(podman, *all, json)?,
         Command::Pull(reference) => images::pull(podman, reference, json)?,
         Command::Search(term) => images::search(podman, term, json)?,
+        Command::Checkpoints => checkpoint::list(&caller, json)?,
         Command::Trust => images::trust(podman, json)?,
         Command::Usage => images::usage(podman, json)?,
         Command::Networks => resources::networks(podman, json)?,

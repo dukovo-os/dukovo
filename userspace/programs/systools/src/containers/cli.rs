@@ -17,7 +17,7 @@ const LINES_DEFAULT: u32 = 200;
 pub const LINES_MAX: u32 = 5000;
 
 /// The longest search term taken.
-const TERM_MAX: usize = 256;
+pub const TERM_MAX: usize = 256;
 
 /// The options that take no value.
 const FLAGS: [&str; 9] = [
@@ -60,6 +60,7 @@ pub enum Command {
     VolumePrune,
     Secrets,
     SecretRemove(String),
+    Checkpoints,
     Trust,
     Usage,
     State { verb: Verb, container: String },
@@ -250,6 +251,7 @@ fn command(words: &mut Operands, given: &mut Given) -> Result<Command, Fail> {
             "remove" => Command::SecretRemove(words.name("secret")?),
             other => return Err(wrong(&format!("there is no `secret {other}`"))),
         },
+        "checkpoints" => Command::Checkpoints,
         "trust" => Command::Trust,
         "usage" => Command::Usage,
         "remove" => Command::Remove {

@@ -204,6 +204,10 @@ fn schemas() -> Value {
                     "items": { "type": "string" },
                     "description": "The first lines the command printed.",
                 },
+                "answer": {
+                    "description": "What the command answered, for one whose output is JSON \
+                        that says whether it changed anything.",
+                },
             },
         },
         "Started": {

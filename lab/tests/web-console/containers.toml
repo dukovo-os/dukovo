@@ -1,0 +1,272 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The Containers page of the web console in each engine (ADRs 1150 and 1151),
+# for an administrator's own containers and for the machine's: run one with a
+# secret, a limit and a health check; stop, start, pause, resume, restart,
+# check and rename it; its values, processes, log and a shell in the Terminal;
+# networks, volumes, secrets, images and checkpoints; a Compose project; and a
+# service that runs a container, made from the same dialog and removed from
+# its page. A locked console reads nothing of the machine's, a reader who was
+# never allowed to run Podman is told so, and a phone at 390 by 844 shows the
+# list and a container. containers.mjs says what each step is held to.
+#
+# Podman is installed from the catalog. Podman
+# runs with an account's access only when a person at the machine's console
+# allows it, so wc-containers signs in there, allows it for itself and, with
+# elevate, for root, and stays signed in to give its own store its images
+# again before each engine. The lab network has no way out (ADR 0429): the
+# images are loaded from the lab PC, and a pull, a search or the fetching of
+# the advisories may fail, which the page is then held to say.
+#
+# The pages this test opens:
+#   /containers, /containers/images, /containers/networks,
+#   /containers/volumes, /containers/secrets, /containers/yours/{name},
+#   /containers/machine/{name}.
+#
+# The console's actions (lab/actions.toml) that this test uses, by id:
+#   containers.list, containers.stats, containers.inspect, containers.env,
+#   containers.processes, containers.logs, containers.images,
+#   containers.image-flaws, containers.search, containers.networks,
+#   containers.volumes, containers.secrets, containers.checkpoints,
+#   containers.trust, containers.usage, containers.start, containers.stop,
+#   containers.restart, containers.pause, containers.resume,
+#   containers.remove, containers.health, containers.rename,
+#   containers.connect, containers.disconnect, containers.checkpoint,
+#   containers.restore, containers.restore-file, containers.project-start,
+#   containers.project-stop, containers.project-restart, containers.run,
+#   containers.pull, containers.image-check, containers.image-remove,
+#   containers.image-prune, containers.network-create,
+#   containers.network-remove, containers.volume-create,
+#   containers.volume-remove, containers.volume-prune,
+#   containers.secret-remove, containers-machine.list,
+#   containers-machine.stats, containers-machine.inspect,
+#   containers-machine.env, containers-machine.processes,
+#   containers-machine.logs, containers-machine.images,
+#   containers-machine.image-flaws, containers-machine.search,
+#   containers-machine.networks, containers-machine.volumes,
+#   containers-machine.secrets, containers-machine.checkpoints,
+#   containers-machine.trust, containers-machine.usage,
+#   containers-machine.start, containers-machine.stop,
+#   containers-machine.restart, containers-machine.pause,
+#   containers-machine.resume, containers-machine.remove,
+#   containers-machine.health, containers-machine.rename,
+#   containers-machine.connect, containers-machine.disconnect,
+#   containers-machine.checkpoint, containers-machine.restore,
+#   containers-machine.restore-file, containers-machine.project-start,
+#   containers-machine.project-stop, containers-machine.project-restart,
+#   containers-machine.run, containers-machine.pull,
+#   containers-machine.image-check, containers-machine.image-remove,
+#   containers-machine.image-prune, containers-machine.network-create,
+#   containers-machine.network-remove, containers-machine.volume-create,
+#   containers-machine.volume-remove, containers-machine.volume-prune,
+#   containers-machine.secret-remove, service.container,
+#   service.container-flaws, service.container-check,
+#   service.add-container, service.remove.
+#
+# The routes that the browser must have called by the end:
+#   GET /api/1/containers/mine, GET /api/1/containers/mine/stats,
+#   GET /api/1/containers/mine/container/{name},
+#   POST /api/1/containers/mine/container/{name}/env,
+#   GET /api/1/containers/mine/container/{name}/processes,
+#   GET /api/1/containers/mine/container/{name}/logs,
+#   GET /api/1/containers/mine/images,
+#   GET /api/1/containers/mine/image/{id}/flaws,
+#   GET /api/1/containers/mine/search, GET /api/1/containers/mine/networks,
+#   GET /api/1/containers/mine/volumes, GET /api/1/containers/mine/secrets,
+#   GET /api/1/containers/mine/checkpoints,
+#   GET /api/1/containers/mine/trust, GET /api/1/containers/mine/usage,
+#   POST /api/1/containers/mine/container/{name}/start,
+#   POST /api/1/containers/mine/container/{name}/stop,
+#   POST /api/1/containers/mine/container/{name}/restart,
+#   POST /api/1/containers/mine/container/{name}/pause,
+#   POST /api/1/containers/mine/container/{name}/resume,
+#   POST /api/1/containers/mine/container/{name}/remove,
+#   POST /api/1/containers/mine/container/{name}/health,
+#   POST /api/1/containers/mine/container/{name}/rename,
+#   POST /api/1/containers/mine/container/{name}/connect,
+#   POST /api/1/containers/mine/container/{name}/disconnect,
+#   POST /api/1/containers/mine/container/{name}/checkpoint,
+#   POST /api/1/containers/mine/container/{name}/restore,
+#   POST /api/1/containers/mine/checkpoints/restore,
+#   POST /api/1/containers/mine/project/{project}/start,
+#   POST /api/1/containers/mine/project/{project}/stop,
+#   POST /api/1/containers/mine/project/{project}/restart,
+#   POST /api/1/containers/mine/run,
+#   POST /api/1/containers/mine/images/pull,
+#   POST /api/1/containers/mine/image/{id}/check,
+#   POST /api/1/containers/mine/image/{id}/remove,
+#   POST /api/1/containers/mine/images/prune,
+#   POST /api/1/containers/mine/networks/create,
+#   POST /api/1/containers/mine/network/{network}/remove,
+#   POST /api/1/containers/mine/volumes/create,
+#   POST /api/1/containers/mine/volume/{volume}/remove,
+#   POST /api/1/containers/mine/volumes/prune,
+#   POST /api/1/containers/mine/secret/{secret}/remove,
+#   GET /api/1/containers/machine, GET /api/1/containers/machine/stats,
+#   GET /api/1/containers/machine/container/{name},
+#   POST /api/1/containers/machine/container/{name}/env,
+#   GET /api/1/containers/machine/container/{name}/processes,
+#   GET /api/1/containers/machine/container/{name}/logs,
+#   GET /api/1/containers/machine/images,
+#   GET /api/1/containers/machine/image/{id}/flaws,
+#   GET /api/1/containers/machine/search,
+#   GET /api/1/containers/machine/networks,
+#   GET /api/1/containers/machine/volumes,
+#   GET /api/1/containers/machine/secrets,
+#   GET /api/1/containers/machine/checkpoints,
+#   GET /api/1/containers/machine/trust,
+#   GET /api/1/containers/machine/usage,
+#   POST /api/1/containers/machine/container/{name}/start,
+#   POST /api/1/containers/machine/container/{name}/stop,
+#   POST /api/1/containers/machine/container/{name}/restart,
+#   POST /api/1/containers/machine/container/{name}/pause,
+#   POST /api/1/containers/machine/container/{name}/resume,
+#   POST /api/1/containers/machine/container/{name}/remove,
+#   POST /api/1/containers/machine/container/{name}/health,
+#   POST /api/1/containers/machine/container/{name}/rename,
+#   POST /api/1/containers/machine/container/{name}/connect,
+#   POST /api/1/containers/machine/container/{name}/disconnect,
+#   POST /api/1/containers/machine/container/{name}/checkpoint,
+#   POST /api/1/containers/machine/container/{name}/restore,
+#   POST /api/1/containers/machine/checkpoints/restore,
+#   POST /api/1/containers/machine/project/{project}/start,
+#   POST /api/1/containers/machine/project/{project}/stop,
+#   POST /api/1/containers/machine/project/{project}/restart,
+#   POST /api/1/containers/machine/run,
+#   POST /api/1/containers/machine/images/pull,
+#   POST /api/1/containers/machine/image/{id}/check,
+#   POST /api/1/containers/machine/image/{id}/remove,
+#   POST /api/1/containers/machine/images/prune,
+#   POST /api/1/containers/machine/networks/create,
+#   POST /api/1/containers/machine/network/{network}/remove,
+#   POST /api/1/containers/machine/volumes/create,
+#   POST /api/1/containers/machine/volume/{volume}/remove,
+#   POST /api/1/containers/machine/volumes/prune,
+#   POST /api/1/containers/machine/secret/{secret}/remove,
+#   GET /api/1/services/{name}/container,
+#   GET /api/1/services/{name}/container/flaws/{id},
+#   POST /api/1/services/add-container, POST /api/1/services/{name}/remove,
+#   GET /api/1/containers/follow.
+about = "The web console's Containers page in each engine, for an administrator's own containers and the machine's: run with a secret, a limit and a health check, every change of its state, values, processes, log and Terminal shell, networks, volumes, secrets, images, checkpoints and a Compose project, a container service made and removed, the locked row, a reader who may not run Podman, and the phone"
+time = "90m"
+host_needs = ["curl", "scp", "ssh"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/../containers/copy-pull-images.sh {machine} {machine-port:22} alpine nginx"
+expect = "copied: the images alpine nginx"
+[[step]]
+host = "sh {here}/../services/copy-file.sh {here}/containers.sh {machine} {machine-port:22}"
+expect = "copied: containers.sh"
+[[step]]
+run = "sh -c 'echo lab-console-password | user add --admin wc-containers && echo lab-console-password | user add wc-containers-reader && user set --console --yes wc-containers-reader'"
+root = true
+expect = ["Made wc-containers", "Made wc-containers-reader", "wc-containers-reader is changed"]
+# From nothing: a run before may have left Podman and the service, and
+# removing Podman forgets what each account allowed.
+[[step]]
+run = "sh -c 'service remove --forget wc-svc > /dev/null 2>&1; bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+root = true
+expect = "installed io.podman.podman"
+[[step]]
+run = "sh -c 'rm -rf /shared/wc-containers && mkdir -p /shared/wc-containers && cp /users/lab/podman-images/*.tar /users/lab/podman-images/pull-or-load.sh /users/lab/containers.sh /shared/wc-containers/ && chmod -R a+rX /shared/wc-containers && echo shared'"
+root = true
+expect = "shared"
+# The console answers within seconds of the boot; its last answer is shown
+# so that a console that refuses this address says so in the failure.
+[[step]]
+host = "sh -c 'i=0; while [ $i -lt 60 ] && ! curl -sk --max-time 5 -o /dev/null https://{machine}:{machine-port:9090}/api/1/health; do sleep 1; i=$((i + 1)); done; curl -sk --max-time 5 https://{machine}:{machine-port:9090}/api/1/health'"
+expect = "{\"ok\":true}"
+
+# The console: sign in, and allow Podman for the account and for root.
+[[step]]
+screen = "Name:"
+[[step]]
+type = "wc-containers\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "lab-console-password\n"
+[[step]]
+serial = "authd: wc-containers signed in on pts/"
+[[step]]
+screen = "wc-containers@"
+[[step]]
+type = "clear; podman --version\n"
+[[step]]
+screen = "A: always"
+[[step]]
+type = "a"
+[[step]]
+screen = "podman version 6.2.1"
+[[step]]
+type = "clear; elevate podman --version\n"
+[[step]]
+screen = "[elevate] Password for wc-containers"
+[[step]]
+type = "lab-console-password\n"
+[[step]]
+screen = "A: always"
+[[step]]
+type = "a"
+[[step]]
+screen = "podman version 6.2.1"
+
+# Chromium.
+[[step]]
+type = "clear; sh /shared/wc-containers/containers.sh own\n"
+[[step]]
+screen = "ready: own"
+[[step]]
+run = "sh /shared/wc-containers/containers.sh root"
+root = true
+expect = "ready: root"
+[[step]]
+browser = "containers.mjs"
+engines = ["chromium"]
+port = 9090
+
+# Firefox.
+[[step]]
+type = "clear; sh /shared/wc-containers/containers.sh own\n"
+[[step]]
+screen = "ready: own"
+[[step]]
+run = "sh /shared/wc-containers/containers.sh root"
+root = true
+expect = "ready: root"
+[[step]]
+browser = "containers.mjs"
+engines = ["firefox"]
+port = 9090
+
+# WebKit.
+[[step]]
+type = "clear; sh /shared/wc-containers/containers.sh own\n"
+[[step]]
+screen = "ready: own"
+[[step]]
+run = "sh /shared/wc-containers/containers.sh root"
+root = true
+expect = "ready: root"
+[[step]]
+browser = "containers.mjs"
+engines = ["webkit"]
+port = 9090
+
+# The machine as it was: the service, Podman and its stores, and the accounts.
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: wc-containers signed out on pts/"
+[[step]]
+run = "sh -c 'service remove --forget wc-svc > /dev/null 2>&1; bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; rm -rf /shared/wc-containers /users/lab/containers.sh /users/lab/podman-images; echo cleaned'"
+root = true
+expect = "cleaned"
+[[step]]
+run = "sh -c 'for name in wc-containers wc-containers-reader; do user remove --delete-home --yes $name || exit 1; done'"
+root = true
+expect = ["wc-containers is removed", "wc-containers-reader is removed"]

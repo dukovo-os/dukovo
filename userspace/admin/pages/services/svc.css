@@ -32,6 +32,8 @@
 .svc-warnings { display: flex; flex-direction: column; gap: .571rem; }
 .svc-controls { display: flex; flex-direction: column; gap: .857rem; }
 .svc-controls:empty { display: none; }
+/* The menu sits at the page's left edge, so it opens to the right of its button. */
+.svc-menu .menu { right: auto; left: 0; }
 .svc-actions { align-items: flex-start; }
 .svc-action { display: flex; flex-direction: column; gap: .286rem; align-items: flex-start; min-width: 0; }
 .svc-switch .hint { max-width: 40rem; }
