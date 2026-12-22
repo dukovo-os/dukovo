@@ -15,16 +15,19 @@
 # percent, and a test they did not run, keeps its earlier time. The Go
 # tests (go-*) and python-wheels keep lines above what those runs took:
 # with Go's build cache or the wheels' cache cold, they take longer.
+# Lines that later runs outgrew by 20 seconds and 15 percent, and those of
+# tests that had none, are the middle of main's runs of b02baeca,
+# 9f3bc804, c74d7dbf, b602a1f6 and 35aefc32 (2026-12-22).
 #
 # A test's line also sets how long its boot may take before a wait gives
 # up: three times the line, when that is more than `--timeout` (300
 # seconds), for a test that must wait out minutes of the clock.
 accounts 37
-acpi-power 43
+acpi-power 144
 acpi-thermal 32
 admin 161
-admin-accounts 150
-admin-actions 1040
+admin-accounts 254
+admin-actions 1242
 admin-alerts 350
 admin-backups 179
 admin-certificates 249
@@ -54,6 +57,11 @@ bios-usb 23
 bisect 420
 bitlocker 39
 blocking 82
+boot-manager-fallback 65
+boot-manager-move 175
+boot-manager-move-refused 156
+boot-manager-speech 75
+boot-manager-speech-kept 79
 btrfs 32
 btrfs-log 16
 btrfs-power-cut 56
@@ -62,14 +70,16 @@ btrfs-raid-pull 61
 btrfs-stress 176
 btrfs-tools 53
 btrfs-write 50
-bundle-feed 205
+bundle-feed 266
+bundle-folder-move 87
+bundle-folder-names 141
 bundle-grants 100
 bundle-keyring 63
 bundle-leaves-nothing 207
 bundle-lines 116
 bundle-run 112
 bundle-update 68
-bundles 116
+bundles 140
 caddy 115
 caps 15
 card-reader 70
@@ -109,6 +119,11 @@ crash-dump 105
 crash-log-bios 37
 crash-log-uefi 37
 crontab 480
+desktop-apps 76
+desktop-games 88
+desktop-more-games 100
+desktop-session 109
+desktop-terminal 75
 developer-tools 240
 dhcp 25
 dirty-limit 68
@@ -122,6 +137,11 @@ disk-raw 17
 disk-raw-4k 29
 disk-readers 139
 dukovo-check 240
+dukui-frames 264
+dukui-input 296
+dukui-text 242
+dukui-widgets 332
+dukui-window 394
 efi-boot-entries 87
 elevate 103
 essentials 94
@@ -148,11 +168,13 @@ help-session 61
 hollama 110
 i2c 22
 idle-reader-lock 78
+input-ps2-pads 232
 install-beside 283
 install-bios 163
-install-dvd 168
-install-free 143
-install-manual 132
+install-dvd 198
+install-free 184
+install-iso-usb 186
+install-manual 178
 install-mirror 180
 install-screens 118
 install-serial 100
@@ -188,6 +210,7 @@ ls-views 77
 machine-check 45
 machine-check-program 20
 machine-restore 190
+managed-accounts 190
 memory-test 34
 memory-test-bios 32
 memory-test-start 143
@@ -224,7 +247,7 @@ page-fault 22
 pci-serial 29
 php 116
 php-fpm 340
-posix 90
+posix 205
 postgresql 86
 postgresql-service 150
 power-button 17
@@ -236,6 +259,7 @@ python 183
 python-wheels 900
 rcu 21
 rdisk 57
+reboot-into 138
 repair-startup 225
 rescue 257
 rescue-ssh 188
@@ -251,16 +275,21 @@ sched-pi 20
 sched-rt 13
 screen 27
 sd-card-change 88
+secure-boot 107
+secure-boot-own-keys 158
+secure-boot-rescue 157
+secure-boot-revoked-stub 66
+secure-boot-stick 69
 send-receive 121
 serial-firmware 75
 service-bundle 96
 service-update 147
 services 23
-services-at-rest 80
+services-at-rest 115
 session-guest 260
-session-laptop 240
+session-laptop 288
 session-prompts 320
-session-sign-in 200
+session-sign-in 332
 session-sleep 330
 session-switching 330
 signin 115
@@ -280,6 +309,7 @@ ssh 40
 ssh-keyring 84
 sshd 52
 stack-overflow 12
+start-menu 62
 startup 155
 startup-trouble 39
 storage 54
@@ -299,9 +329,9 @@ tls 22
 troubleshoot 146
 tune 73
 tune-battery 160
-uefi-cdrom 11
+uefi-cdrom 32
 uefi-usb 21
-update-bad-network 81
+update-bad-network 104
 update-clock-ahead 76
 update-clock-behind 86
 update-disk-full 95
@@ -319,7 +349,7 @@ update-power-cut 53
 update-power-replay 65
 update-power-replay-bios 65
 update-root-missing 150
-update-stage 110
+update-stage 153
 usb-c 35
 usb-companions 22
 usb-devices 34
