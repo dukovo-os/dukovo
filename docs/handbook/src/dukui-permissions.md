@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
 # Permissions in DukUI apps
 
 A person grants an app some things one by one, such as the camera or their

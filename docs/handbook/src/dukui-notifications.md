@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
 # Notifications in DukUI apps
 
 A component or a model posts a notification with `cx.notify` and takes it
