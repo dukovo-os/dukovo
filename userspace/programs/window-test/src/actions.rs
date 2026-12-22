@@ -28,7 +28,9 @@
 //! ([`app`]).
 //!
 //! All of them say in the system's log what the system told them, where
-//! the host reads it.
+//! the host reads it. A sandbox has no way to the log, so the app says it
+//! in a file of its own data, and `relays FILE`, which the person runs,
+//! passes that on ([`relays`]).
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -46,7 +48,7 @@ use window_protocols::client::{CardTold, Consent, ConsentTold as Told, ShortcutT
 use window_protocols::consent::How;
 use window_test::{Client, Outcome};
 
-use crate::{PATIENCE, STEP_PATIENCE, TURN, ensure, say_in_log, write};
+use crate::{PATIENCE, STEP_PATIENCE, TURN, ensure, say_in, say_in_log, write};
 
 /// The threads' names, with which the log starts their lines.
 const SERVICE: &str = "actionsd";
@@ -63,6 +65,9 @@ const SOCKET: &str = "actions-0";
 /// Where authd answers, and how a runner asks it for the desktop.
 const AUTHD: &str = "/system/live/authd/socket";
 const DESKTOP_PLEASE: &[u8] = b"app-desktop\0";
+
+/// The file among the app's own data that has what it says.
+const SAID: &str = "said";
 
 /// The file in the service's folder that has a line for each start.
 const STARTS: &str = "starts";
@@ -387,7 +392,10 @@ pub fn poses() -> Outcome {
 /// One that `only_proposes` ends once the person answered. One that runs
 /// on ends when the key is pressed a second time, or with the desktop.
 pub fn app(only_proposes: bool) -> Outcome {
-    say_in_log(APP)?;
+    let its_data = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let said = Path::new(&its_data).join(SAID);
+    let said = File::options().append(true).create(true).open(&said).map_err(failed(SAID))?;
+    say_in(said)?;
     write(&format!("runs as process {}", std::process::id()));
     let mut client = Client::of_environment()?;
     let shortcuts = client.proposes_shortcuts()?;
@@ -419,6 +427,31 @@ pub fn app(only_proposes: bool) -> Outcome {
         }
     }
     Ok(())
+}
+
+/// Says in the log, as the app does it, each line the app adds to `file`,
+/// from its first on. It waits for the app to make the file, and never
+/// ends by itself.
+pub fn relays(file: &Path) -> Outcome {
+    say_in_log(APP)?;
+    let mut said = loop {
+        match File::open(file) {
+            Ok(file) => break BufReader::new(file),
+            Err(err) if err.kind() == ErrorKind::NotFound => std::thread::sleep(TURN),
+            Err(err) => return Err(format!("what the app says: {err}")),
+        }
+    };
+    let mut line = String::new();
+    loop {
+        said.read_line(&mut line).map_err(failed("what the app says"))?;
+        // The rest of a line may be yet to come.
+        if let Some(whole) = line.strip_suffix('\n') {
+            write(whole);
+            line.clear();
+        } else {
+            std::thread::sleep(TURN);
+        }
+    }
 }
 
 #[cfg(test)]

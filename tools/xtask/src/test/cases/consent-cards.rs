@@ -221,6 +221,8 @@ fn asks_on_cards(vm: &mut Vm, alice: u64) -> Result<(), String> {
 /// The app's shortcut is allowed on a card, and starts it when it does not
 /// run; and the service starts it.
 fn starts_an_app(vm: &mut Vm, alice: u64) -> Result<(), String> {
+    // What the app says reaches the log through a program of alice's.
+    vm.type_text("/system/tests/posix/window-test relays ~/app-data/notes/said &\n")?;
     vm.type_text("bundle run org.example.notes propose\n")?;
     heard(vm, "notes: has proposed its key")?;
     on_the_card(vm, &["left", "left", "ret"])?;

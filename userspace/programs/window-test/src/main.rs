@@ -121,8 +121,12 @@ fn name_thread(thread: &str) -> Outcome {
 fn say_in_log(thread: &str) -> Outcome {
     name_thread(thread)?;
     let log = OpenOptions::new().write(true).open(LOG_FILE);
-    let log = log.map_err(|err| format!("{LOG_FILE}: {err}"))?;
-    LOG.set(log).map_err(|_| "the log was opened twice".to_owned())
+    say_in(log.map_err(|err| format!("{LOG_FILE}: {err}"))?)
+}
+
+/// Has the program say its lines in `file` from now on.
+fn say_in(file: File) -> Outcome {
+    LOG.set(file).map_err(|_| "the log was opened twice".to_owned())
 }
 
 /// Starts `command` with the log for its output, for a program that
@@ -179,7 +183,7 @@ fn write(line: &str) {
     match LOG.get() {
         // One write is one line of the log.
         Some(mut log) => {
-            let _ = log.write_all(line.as_bytes());
+            let _ = log.write_all(format!("{line}\n").as_bytes());
         }
         None => println!("{line}"),
     }
@@ -503,6 +507,7 @@ fn main() -> ExitCode {
         ["poses"] => return quietly(actions::poses()),
         ["notes"] => return quietly(actions::app(false)),
         ["notes", "propose"] => return quietly(actions::app(true)),
+        ["relays", file] => return quietly(actions::relays(Path::new(file))),
         ["steps"] => steps(false),
         ["steps", "pointer-drawn"] => steps(true),
         ["alone"] => alone(),
