@@ -60,7 +60,8 @@ pub struct Sleeping {
     falling: Option<Falling>,
     /// Whether the lid is closed.
     lid_closed: bool,
-    /// Idle asks for no sleep before this time, as it just did.
+    /// Idle asks for no sleep before this time, as it just did or as the
+    /// machine is to shut down for its battery.
     awake_until: u64,
     /// When an almost empty battery has the machine rest, if it is counted.
     critical_at: Option<u64>,
@@ -338,6 +339,10 @@ impl Sessiond {
                 );
                 let at = now + u64::from(CRITICAL_WAIT) * SECOND;
                 self.sleeping.critical_at = Some(at);
+                // The person hears of it, and the machine then has its time
+                // to shut down, without idle putting it to sleep.
+                let over = at + u64::from(idle::SLEEP_AGAIN) * SECOND;
+                self.sleeping.awake_until = self.sleeping.awake_until.max(over);
                 for number in self.links.keys().copied().collect::<Vec<_>>() {
                     self.tell_critical(number, now);
                 }
