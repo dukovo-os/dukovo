@@ -1110,6 +1110,7 @@ postgresql-service userspace/programs/manifest/ userspace/programs/systools/src/
 postgresql-service userspace/programs/systools/src/bundled.rs
 postgresql-service userspace/programs/systools/src/bundles/ userspace/spark/src/supervisor/
 power-sleep kernel/radix/src/sleep/ kernel/radix/src/user/hold.rs kernel/hal/src/standstill.rs kernel/arch/x86_64/src/standstill.rs kernel/radix/src/acpi/
+power-sleep kernel/drivers/ahci/ kernel/drivers/nvme/ kernel/radix/src/fs/disk/ahci.rs kernel/radix/src/fs/disk/nvme.rs
 power-sleep userspace/programs/spark-api/ userspace/programs/systools/src/power_sleep.rs userspace/spark/src/supervisor/ userspace/posix/sleeptest.c
 posix docs/man/ kernel/lib/posix/ ports/7zip/ ports/bc/ ports/bzip2/ ports/curl/ ports/db1/
 posix ports/diffutils/ ports/file/ ports/git/ ports/grep/ ports/gzip/ ports/iperf3/ ports/jq/
