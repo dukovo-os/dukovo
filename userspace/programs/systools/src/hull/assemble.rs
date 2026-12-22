@@ -1117,6 +1117,22 @@ struct Sources {
     processes: u32,
 }
 
+/// Opens the source of `attach`, a path of the person's, from `person`:
+/// one within a folder from that folder, opened first, as the kernel keeps
+/// a walk from an opened folder in it, links and all.
+fn open_persons(sys: &mut dyn System, person: u32, attach: &Attach) -> Result<u32, String> {
+    match &attach.source {
+        Source::Person(path) => sys.open(person, path, attach.folder, attach.write),
+        Source::Within { folder, path } => {
+            let from = sys.open(person, folder, true, attach.write)?;
+            let opened = sys.open(from, path, attach.folder, attach.write);
+            sys.close(from);
+            opened.map_err(|why| format!("in {folder}: {why}"))
+        }
+        source => Err(format!("{}: {source:?} is no path of the person's", attach.at)),
+    }
+}
+
 /// Attaches each of `attaches` to `view`, in order: a folder that goes
 /// under the view's comes before the places beneath it. A person's folder
 /// that is a view's own, as a service's view has (ADR 0646), is attached
@@ -1147,17 +1163,17 @@ fn attach_all(
                     sys.open(rootfs, path, attach.folder, attach.write)?
                 }
             }
-            Source::Person(path) if attach.folder && !attach.under => {
-                let opened = sys.open(from.person, path, true, attach.write)?;
+            Source::Person(_) | Source::Within { .. } if attach.folder && !attach.under => {
+                let opened = open_persons(sys, from.person, attach)?;
                 let attached = sys.attach_folder(view, at, opened);
                 sys.close(opened);
                 if !attached? {
-                    let entries = layout::entries(look, &attach.at, path, attach.write)?;
+                    let entries = layout::entries(look, &attach.at, &attach.source, attach.write)?;
                     attach_all(sys, view, &entries, from, look)?;
                 }
                 continue;
             }
-            Source::Person(path) => sys.open(from.person, path, attach.folder, attach.write)?,
+            Source::Person(_) | Source::Within { .. } => open_persons(sys, from.person, attach)?,
             Source::Linuxd(path) => sys.open(from.fs_root, path, true, attach.write)?,
             Source::Memory if attach.write => sys.memory_filesystem(from.memory)?,
             Source::Memory => {

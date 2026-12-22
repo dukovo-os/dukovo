@@ -132,10 +132,11 @@ a secret, remove a file. So:
 - **A file is one that `run` could have made for the caller.** Refused with
   CTR-111 are hooks, `--privileged`, added capabilities and devices, a
   namespace shared or joined by path, a mount the folder rule refuses, a
-  mount or volume option that Podman acts on itself, unmasked system paths,
-  a system call filter that is missing or lets through what Podman's
-  withholds, and a person's user map onto ids other than their own and their
-  containers' 65536.
+  mount or volume option that Podman acts on itself, a system path left
+  unmasked, a masked or read-only path that Podman does not name itself, a
+  system call filter that is missing, lets unnamed calls through or allows a
+  call that Podman's filter refuses by name, and a person's user map onto ids
+  other than their own and their containers' 65536.
 - **A secret must be the store's own,** of the same name and ID as when the
   container was made, so that a file cannot ask for another container's by
   name. A container with secrets is thus restored where its secrets are.
@@ -144,7 +145,13 @@ a secret, remove a file. So:
   file came from (the container's own `hosts`, `passwd` and like files, its
   volumes' folders, its process ID files) and makes them anew.
 
-A restore that fails takes away the container and the volumes it made.
+The file has the content of the container's volumes, so a volume that is
+there already refuses it (CTR-106): the file's content would have to replace
+the volume's. A restored volume is what the file has: nothing of the image is
+copied into it, and its folder keeps its owner. A restore that fails removes
+the container and the volumes it made. Podman does this itself (patch 0006),
+as only the process that made them can tell them from those that another
+restore or `run` made under the same names meanwhile.
 
 ### Secrets
 

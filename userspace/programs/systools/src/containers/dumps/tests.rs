@@ -222,6 +222,14 @@ fn a_specification_that_reaches_the_machine_is_refused() {
             ("/linux/rootfsPropagation", json!("shared"), "its mounts are"),
             ("/linux/maskedPaths/1", json!("/x"), "maskedPaths leave out /proc/kcore"),
             ("/linux/readonlyPaths", Value::Null, "readonlyPaths leave out /proc/asound"),
+            ("/linux/readonlyPaths/-", json!("/data/s/x"), "readonlyPaths name /data/s/x"),
+            ("/linux/readonlyPaths/-", json!("/sys/kernel"), "readonlyPaths name /sys/kernel"),
+            ("/linux/maskedPaths/-", json!("/data/s/x"), "maskedPaths name /data/s/x"),
+            (
+                "/linux/maskedPaths/-",
+                json!("/sys/devices/system/cpu/cpu0/../thermal_throttle"),
+                "maskedPaths name /sys/devices",
+            ),
             ("/linux/seccomp", Value::Null, "no filter of system calls"),
             ("/linux/seccomp/defaultAction", json!("SCMP_ACT_ALLOW"), "no filter of system calls"),
             ("/linux/seccomp/listenerPath", json!("/x"), "sets listenerPath"),
@@ -237,6 +245,26 @@ fn a_specification_that_reaches_the_machine_is_refused() {
             ),
         ],
     );
+}
+
+#[test]
+fn a_path_that_podman_hides_on_some_machines_passes() {
+    for path in ["/sys/kernel", "/sys/devices/system/cpu/cpu11/thermal_throttle"] {
+        let mut dumps = alices();
+        set(&mut dumps.spec, "/linux/maskedPaths/-", json!(path));
+        assert_eq!(judged(&dumps, ALICE), Ok(()), "{path}");
+    }
+}
+
+#[test]
+fn a_volume_at_dev_shm_hides_no_mount_that_podman_keeps() {
+    let mut dumps = alices();
+    set(&mut dumps.config, "/namedVolumes/0/dest", json!("/dev/shm"));
+    let shm = json!({"destination": "/dev/shm", "type": "tmpfs", "source": "/system/settings",
+                     "options": ["bind"]});
+    set(&mut dumps.spec, "/mounts/-", shm);
+    let refused = judged(&dumps, ALICE).unwrap_err();
+    assert!(refused.contains("its mount at /dev/shm: /system/settings"), "{refused}");
 }
 
 #[test]

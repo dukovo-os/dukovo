@@ -603,12 +603,13 @@ fn check_mounts(config: &Value, mounts: &Value, allowed: &Allowed) -> Result<(),
         };
         let source = text(&mount["source"]).unwrap_or("");
         let kind = mount["type"].as_str();
-        // Hull's memory filesystem at /dev/shm is a mount as any other.
-        let own = OWN_FILES.contains(&at) && !(at == "/dev/shm" && kind == Some("tmpfs"));
-        let remade = own
+        // Podman keeps Hull's memory filesystem at /dev/shm, whatever else
+        // it makes again there.
+        let kept = at == "/dev/shm" && kind == Some("tmpfs");
+        let remade = OWN_FILES.contains(&at)
             || SHARED_FILES.iter().any(|(file, name)| at == *file && made(config, source, name))
             || volumes.iter().any(|volume| volume["dest"].as_str() == Some(at));
-        if remade {
+        if remade && !kept {
             continue;
         }
         check_options(&format!("mount at {at}"), &mount["options"])?;
@@ -681,8 +682,25 @@ fn check_linux(linux: &Value, allowed: &Allowed) -> Result<(), String> {
         if let Some(open) = paths.iter().find(|path| !given.contains(*path)) {
             return Err(format!("its {field} leave out {open}"));
         }
+        // A path of the file's own could lead through a link of its volumes.
+        let known = |path: &str| paths.contains(&path) || field == "maskedPaths" && masks(path);
+        if let Some(own) = given.iter().find(|path| !known(path)) {
+            return Err(format!("its {field} name {own}"));
+        }
     }
     check_filter(&linux["seccomp"])
+}
+
+/// Whether Podman hides `path` in the containers of some machines, besides
+/// [`MASKED`]: each processor's `thermal_throttle`, and `/sys/kernel` where
+/// it binds the machine's `/sys`.
+fn masks(path: &str) -> bool {
+    let processor = path
+        .strip_prefix("/sys/devices/system/cpu/cpu")
+        .and_then(|rest| rest.strip_suffix("/thermal_throttle"));
+    path == "/sys/kernel"
+        || processor
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Checks the filter of system calls: it refuses what it does not name, and

@@ -38,7 +38,14 @@ runs CRIU through runc. What changes:
   /etc/localtime, whose folders are gone, so the restore failed.
 - libpod/imported_volumes.go: an import mounts its container's volumes from
   this storage, in which it just made and filled them. Upstream has their
-  mounts from the export's specification alone.
+  mounts from the export's specification alone. The volumes take their files
+  and the owner of their folder from the archive: upstream copies the image's
+  folder into each first, so that files removed before the checkpoint come
+  back, and gives the folder to the container's user at the next start.
+- An import that fails removes the container and the volumes it made, unless
+  `--keep` asks for its logs, and never one that was there before or that
+  another process made meanwhile. Upstream leaves them, and the volumes refuse
+  the next import of the file.
 - A restored container keeps the memory filesystem at /dev/shm, which the
   specification asks Hull for on Radix. Upstream takes it out, as Podman on
   Linux mounts its own there.
@@ -94,8 +101,22 @@ index 0aba5d3..d8e8cbf 100644
  		return fmt.Errorf("restoring a container requires root")
  	}
  
+diff --git a/libpod/container.go b/libpod/container.go
+index 0c887a8..2e4a92f 100644
+--- a/libpod/container.go
++++ b/libpod/container.go
+@@ -123,6 +123,9 @@ type Container struct {
+ 
+ 	// This is true if a container is restored from a checkpoint.
+ 	restoreFromCheckpoint bool
++	// The volumes that were made for this container as it was made, by this
++	// process.
++	madeVolumes []*Volume
+ 
+ 	pastaResult *pasta.SetupResult
+ }
 diff --git a/libpod/container_internal_common.go b/libpod/container_internal_common.go
-index 177fc0b..de10339 100644
+index 177fc0b..837bfbb 100644
 --- a/libpod/container_internal_common.go
 +++ b/libpod/container_internal_common.go
 @@ -1330,6 +1330,40 @@ func (c *Container) exportCheckpoint(options ContainerCheckpointOptions) error {
@@ -153,7 +174,20 @@ index 177fc0b..de10339 100644
  		return nil, 0, fmt.Errorf("a complete checkpoint for this container cannot be found, cannot restore: %w", err)
  	}
  
-@@ -1863,6 +1902,9 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1741,6 +1780,12 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+ 		}
+ 	}()
+ 
++	if c.restoreFromCheckpoint && !options.IgnoreVolumes {
++		if err := c.takeImportedVolumes(); err != nil {
++			return nil, 0, err
++		}
++	}
++
+ 	if err := c.prepare(ctx); err != nil {
+ 		return nil, 0, err
+ 	}
+@@ -1863,6 +1908,9 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  				g.AddMount(newMount)
  			}
  		}
@@ -163,7 +197,7 @@ index 177fc0b..de10339 100644
  	}
  
  	// Restore /dev/shm content
-@@ -1934,13 +1976,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1934,13 +1982,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  		}
  	}
  
@@ -188,7 +222,7 @@ index 177fc0b..de10339 100644
  	}
  
  	runtimeRestoreDuration, err = c.ociRuntime.CreateContainer(c, &options)
-@@ -1948,6 +1999,13 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1948,6 +2005,13 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  		return nil, 0, err
  	}
  
@@ -204,23 +238,86 @@ index 177fc0b..de10339 100644
  			return nil, nil
 diff --git a/libpod/imported_volumes.go b/libpod/imported_volumes.go
 new file mode 100644
-index 0000000..d0aaa78
+index 0000000..9b8bd04
 --- /dev/null
 +++ b/libpod/imported_volumes.go
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,126 @@
 +//go:build !remote && (linux || freebsd || radix)
 +
 +package libpod
 +
 +import (
++	"context"
++	"errors"
 +	"fmt"
 +	"slices"
 +	"strings"
 +
 +	spec "github.com/opencontainers/runtime-spec/specs-go"
 +	"github.com/opencontainers/runtime-tools/generate"
++	"github.com/sirupsen/logrus"
 +	"go.podman.io/podman/v6/libpod/define"
 +)
++
++// setupImported sets up ctr, a container of an archive's, and removes the
++// volumes made for it if that fails.
++func (r *Runtime) setupImported(ctx context.Context, ctr *Container) (*Container, error) {
++	container, err := r.setupContainer(ctx, ctr)
++	if err != nil {
++		r.removeMadeVolumes(ctx, ctr)
++		return nil, err
++	}
++	return container, nil
++}
++
++// RemoveImported removes ctr, a container that this process imported and could
++// not restore, and the volumes made for it, none that were there before.
++func (r *Runtime) RemoveImported(ctx context.Context, ctr *Container) {
++	if err := r.RemoveContainer(ctx, ctr, true, false, nil); err != nil {
++		logrus.Errorf("Removing container %s, which was not restored: %v", ctr.ID(), err)
++		return
++	}
++	r.removeMadeVolumes(ctx, ctr)
++}
++
++func (r *Runtime) removeMadeVolumes(ctx context.Context, ctr *Container) {
++	for _, volume := range ctr.madeVolumes {
++		if err := r.RemoveVolume(ctx, volume, false, nil); err != nil && !errors.Is(err, define.ErrNoSuchVolume) {
++			logrus.Errorf("Removing volume %s of a container that was not restored: %v", volume.Name(), err)
++		}
++	}
++}
++
++// takeImportedVolumes makes the volumes of an imported container ready for
++// their archives, which have the files of each and the owner of its folder:
++// nothing of the image is copied into them, and no start gives them another
++// owner. A volume that another container's making gave the name meanwhile is
++// not written to.
++func (c *Container) takeImportedVolumes() error {
++	for _, named := range c.config.NamedVolumes {
++		at := slices.IndexFunc(c.madeVolumes, func(volume *Volume) bool { return volume.Name() == named.Name })
++		if at < 0 {
++			return fmt.Errorf("volume with name %s was not made for container %s: %w", named.Name, c.ID(), define.ErrVolumeExists)
++		}
++		if err := c.madeVolumes[at].takeArchive(); err != nil {
++			return fmt.Errorf("saving volume %s state: %w", named.Name, err)
++		}
++	}
++	return nil
++}
++
++// takeArchive notes that the volume has its files from an archive.
++func (v *Volume) takeArchive() error {
++	v.lock.Lock()
++	defer v.lock.Unlock()
++
++	if err := v.update(); err != nil {
++		return err
++	}
++	v.state.NeedsCopyUp = false
++	v.state.NeedsChown = false
++	return v.save()
++}
 +
 +// mountImportedVolumes gives an imported container its named volumes, which
 +// are in this storage by now. The specification that it comes with has no
@@ -252,9 +349,9 @@ index 0000000..d0aaa78
 +}
 +
 +// importedVolumeMount is the mount of the volume named from source, its
-+// folder, with the options that generateSpec leaves for the runtime. The
-+// folder takes its files and their owners from the archive, so nothing is
-+// copied or given to another owner.
++// folder, with the options that generateSpec leaves for the runtime. Those
++// that copy into the folder or give it an owner are left out: its archive has
++// its files and its owner (takeImportedVolumes).
 +func importedVolumeMount(named *ContainerNamedVolume, source string) (spec.Mount, error) {
 +	if named.SubPath != "" {
 +		return spec.Mount{}, fmt.Errorf("cannot import volume %s, of which the container has the folder %s alone: %w", named.Name, named.SubPath, define.ErrInvalidArg)
@@ -273,10 +370,10 @@ index 0000000..d0aaa78
 +}
 diff --git a/libpod/imported_volumes_test.go b/libpod/imported_volumes_test.go
 new file mode 100644
-index 0000000..56a4ad3
+index 0000000..e704cfc
 --- /dev/null
 +++ b/libpod/imported_volumes_test.go
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,56 @@
 +//go:build !remote && (linux || freebsd || radix)
 +
 +package libpod
@@ -286,7 +383,9 @@ index 0000000..56a4ad3
 +
 +	spec "github.com/opencontainers/runtime-spec/specs-go"
 +	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
 +	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/libpod/lock"
 +)
 +
 +func TestImportedVolumeMount(t *testing.T) {
@@ -302,6 +401,34 @@ index 0000000..56a4ad3
 +	}
 +	_, err = importedVolumeMount(&ContainerNamedVolume{Name: "data", Dest: "/data", SubPath: "web"}, "/volumes/data/_data")
 +	assert.ErrorIs(t, err, define.ErrInvalidArg)
++}
++
++func TestTakeImportedVolumes(t *testing.T) {
++	runForAllStates(t, func(t *testing.T, state State, manager lock.Manager) {
++		volume := newVolume(&Runtime{state: state})
++		volume.config.Name = "data"
++		volume.valid = true
++		var err error
++		volume.lock, err = manager.AllocateLock()
++		require.NoError(t, err)
++		require.NoError(t, state.AddVolume(volume))
++
++		ctr, err := getTestCtr1(manager)
++		require.NoError(t, err)
++		ctr.madeVolumes = []*Volume{volume}
++		// A volume may be at two places.
++		ctr.config.NamedVolumes = []*ContainerNamedVolume{{Name: "data", Dest: "/a"}, {Name: "data", Dest: "/b"}}
++		require.NoError(t, ctr.takeImportedVolumes())
++		kept, err := state.Volume("data")
++		require.NoError(t, err)
++		require.NoError(t, state.UpdateVolume(kept))
++		assert.False(t, kept.state.NeedsCopyUp)
++		assert.False(t, kept.state.NeedsChown)
++
++		// Another's volume of the name is left as it is.
++		ctr.config.NamedVolumes = append(ctr.config.NamedVolumes, &ContainerNamedVolume{Name: "other", Dest: "/c"})
++		assert.ErrorIs(t, ctr.takeImportedVolumes(), define.ErrVolumeExists)
++	})
 +}
 diff --git a/libpod/oci_conmon_common.go b/libpod/oci_conmon_common.go
 index 732b46f..ce7b303 100644
@@ -320,9 +447,18 @@ index 732b46f..ce7b303 100644
  			mountLabel := ctr.config.MountLabel
  			processLabel := ctr.config.ProcessLabel
 diff --git a/libpod/runtime_ctr.go b/libpod/runtime_ctr.go
-index bf819b3..7737e0b 100644
+index bf819b3..0acf09c 100644
 --- a/libpod/runtime_ctr.go
 +++ b/libpod/runtime_ctr.go
+@@ -111,7 +111,7 @@ func (r *Runtime) RestoreContainer(ctx context.Context, rSpec *spec.Spec, config
+ 		ctr.config.PidFile = ""
+ 	}
+ 
+-	return r.setupContainer(ctx, ctr)
++	return r.setupImported(ctx, ctr)
+ }
+ 
+ // RenameContainer renames the given container.
 @@ -454,7 +454,9 @@ func (r *Runtime) setupContainer(ctx context.Context, ctr *Container) (_ *Contai
  		// NewFromSpec() is deprecated according to its comment
  		// however the recommended replace just causes a nil map panic
@@ -334,6 +470,19 @@ index bf819b3..7737e0b 100644
  		ctr.config.ShmDir = ""
  		g.RemoveMount("/etc/resolv.conf")
  		g.RemoveMount("/etc/hostname")
+@@ -580,10 +582,11 @@ func (r *Runtime) setupContainer(ctx context.Context, ctr *Container) (_ *Contai
+ 
+ 		volOptions = append(volOptions, WithVolumeUID(ctr.RootUID()), WithVolumeGID(ctr.RootGID()))
+ 
+-		_, err = r.newVolume(ctx, false, volOptions...)
++		volume, err := r.newVolume(ctx, false, volOptions...)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("creating named volume %q: %w", vol.Name, err)
+ 		}
++		ctr.madeVolumes = append(ctr.madeVolumes, volume)
+ 	}
+ 
+ 	switch ctr.config.LogDriver {
 diff --git a/pkg/checkpoint/checkpoint_restore.go b/pkg/checkpoint/checkpoint_restore.go
 index 4f559a3..3749e9e 100644
 --- a/pkg/checkpoint/checkpoint_restore.go
@@ -661,3 +810,18 @@ index 0000000..1625c83
 +		t.Error("go-criu read a dump that lacks pages_lazy")
 +	}
 +}
+diff --git a/pkg/domain/infra/abi/containers.go b/pkg/domain/infra/abi/containers.go
+index 64bc386..6b85bb8 100644
+--- a/pkg/domain/infra/abi/containers.go
++++ b/pkg/domain/infra/abi/containers.go
+@@ -818,6 +818,10 @@ func (ic *ContainerEngine) ContainerRestore(ctx context.Context, namesOrIds []st
+ 	reports := make([]*entities.RestoreReport, 0, len(ctrs))
+ 	for _, c := range ctrs {
+ 		criuStatistics, runtimeRestoreDuration, err := c.Restore(ctx, restoreOptions)
++		// What a failed import made would be in the way of the next.
++		if err != nil && options.Import != "" && !options.Keep {
++			ic.Libpod.RemoveImported(ctx, c)
++		}
+ 		reports = append(reports, &entities.RestoreReport{
+ 			Err:             err,
+ 			Id:              c.ID(),

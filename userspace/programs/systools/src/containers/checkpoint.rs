@@ -27,7 +27,7 @@ use sysapi::dir::Dir;
 use super::dumps::Allowed;
 use super::podman::Podman;
 use super::rules::{self, Caller};
-use super::{archive, dumps, read, resources};
+use super::{archive, dumps, resources};
 use crate::util::{self, Fail, fail};
 
 /// A person's checkpoints folder, in their home folder.
@@ -244,12 +244,13 @@ fn name_in<'a>(folder: &str, file: &'a str) -> Result<&'a str, Fail> {
 
 /// Restores a container from the checkpoint file `file` in the caller's
 /// checkpoints folder, under the name `name` if one is given, once its
-/// dumps pass [`dumps::check`]. A restore that fails takes away the
-/// container and the volumes it made.
+/// dumps pass [`dumps::check`]. Podman takes away the container and the
+/// volumes that a failed restore made (`ports/podman/patches`).
 ///
 /// # Errors
 ///
-/// CTR-111 for the folder or file, else Podman's failure.
+/// CTR-111 for the folder or file, CTR-106 for a volume that is there
+/// already, else Podman's failure.
 pub fn restore(
     podman: &Podman,
     caller: &Caller,
@@ -281,7 +282,7 @@ pub fn restore(
         secrets: &secrets,
     };
     dumps::check(&read, &allowed).map_err(not_restored)?;
-    let new = New::of(podman, name.or(config["name"].as_str()), &config["namedVolumes"])?;
+    volumes_are_new(podman, &config["namedVolumes"])?;
     let mut args = vec!["container", "restore", "--import", &path];
     if let Some(name) = name {
         args.extend(["--name", name]);
@@ -289,62 +290,22 @@ pub fn restore(
     if tcp_established {
         args.push("--tcp-established");
     }
-    podman.output(&args).map(drop).inspect_err(|_| new.remove(podman))
+    podman.output(&args).map(drop)
 }
 
-/// Whether a container has the name `name`, which may also be the start of
-/// another's ID.
-fn is_named(podman: &Podman, name: &str) -> Result<bool, Fail> {
-    Ok(podman.has("container", name)?
-        && read::inspect_one(podman, name)?.name.trim_start_matches('/') == name)
-}
-
-/// What a restore makes in the caller's store.
-#[derive(Default)]
-struct New<'a> {
-    container: Option<&'a str>,
-    volumes: Vec<&'a str>,
-}
-
-impl<'a> New<'a> {
-    /// The container `container`, unless the store has it already: Podman
-    /// then refuses the file, and what is there stays. And the volumes that
-    /// `named`, the file's `namedVolumes`, names.
-    ///
-    /// # Errors
-    ///
-    /// CTR-106 for a volume that the store has, whose content the file's
-    /// would have to replace.
-    fn of(podman: &Podman, container: Option<&'a str>, named: &'a Value) -> Result<New<'a>, Fail> {
-        let mut new = New::default();
-        if let Some(name) = container
-            && !is_named(podman, name)?
-        {
-            new.container = Some(name);
-        }
-        let volumes = named.as_array().into_iter().flatten();
-        for name in volumes.filter_map(|volume| volume["volumeName"].as_str()) {
-            if podman.has("volume", name)? {
-                return Err(fail(format!(
-                    "the volume {name} exists already, and the file has a {name} of its own (CTR-106)"
-                )));
-            }
-            new.volumes.push(name);
-        }
-        Ok(new)
-    }
-
-    /// Takes them away after a failure, which is what is told whether or
-    /// not this works. Each is looked for first: `rm` takes a name's start
-    /// for the name, which another may have.
-    fn remove(&self, podman: &Podman) {
-        if let Some(name) = self.container.filter(|name| is_named(podman, name).unwrap_or(false)) {
-            let _ = podman.output(&["container", "rm", "--force", name]);
-        }
-        for name in self.volumes.iter().filter(|name| podman.has("volume", name).unwrap_or(false)) {
-            let _ = podman.output(&["volume", "rm", name]);
+/// Refuses a file whose `namedVolumes` are `named` if the store has one of
+/// them, whose content the file's would have to replace. Podman looks again,
+/// with a message that names a flag `containers` has not.
+fn volumes_are_new(podman: &Podman, named: &Value) -> Result<(), Fail> {
+    let volumes = named.as_array().into_iter().flatten();
+    for name in volumes.filter_map(|volume| volume["volumeName"].as_str()) {
+        if podman.has("volume", name)? {
+            return Err(fail(format!(
+                "the volume {name} exists already, and the file has a {name} of its own (CTR-106)"
+            )));
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

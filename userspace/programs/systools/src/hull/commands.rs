@@ -1217,6 +1217,7 @@ impl Disk {
             Source::Rootfs(path) if path.is_empty() => Some(self.rootfs.clone()),
             Source::Rootfs(path) => Some(self.rootfs.join(path)),
             Source::Person(path) => Some(PathBuf::from(path)),
+            Source::Within { folder, path } => Some(Path::new(folder).join(path)),
             _ => None,
         }
     }
@@ -1450,6 +1451,12 @@ mod tests {
         assert_eq!(disk.kind(&Source::Rootfs("nope".into())), None);
         let person = Source::Person(rootfs.join("etc").to_string_lossy().into_owned());
         assert_eq!(disk.list(&person).unwrap().len(), 1);
+        let within = |path: &str| Source::Within {
+            folder: rootfs.to_string_lossy().into_owned(),
+            path: path.into(),
+        };
+        assert_eq!(disk.list(&within("etc")).unwrap().len(), 1);
+        assert_eq!(disk.kind(&within("etc/hosts")), Some(Kind::File));
         assert_eq!(disk.kind(&Source::Memory), None);
         assert!(disk.list(&Source::Rootfs("nope".into())).is_err());
         let _ = fs::remove_dir_all(&dir);

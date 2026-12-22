@@ -440,7 +440,9 @@ impl Look for Listing {
                 entry("motd", Kind::File),
                 entry("current", Kind::Link("commands".into())),
             ]),
-            Source::Person(path) if path == "/system/commands" => Ok(vec![entry("ls", Kind::File)]),
+            Source::Within { folder, path } if folder == "/system" && path == "commands" => {
+                Ok(vec![entry("ls", Kind::File)])
+            }
             _ => Err(format!("{source:?}: not listed")),
         }
     }
@@ -574,12 +576,39 @@ fn a_folder_that_is_a_views_own_is_attached_entry_by_entry() {
         let call = fake.calls.iter().find(|call| call.starts_with("open ") && call.contains(path));
         call.unwrap().rsplit(' ').next().unwrap().to_string()
     };
-    let commands = opened(" /system/commands folder=true write=true");
+    // Each is opened from the folder, which is opened for it.
+    let commands = opened(" commands folder=true write=true");
     assert!(fake.has(&format!("attach {view} system/commands {commands}")), "{:#?}", fake.calls);
-    let motd = opened(" /system/motd folder=false write=false");
+    let motd = opened(" motd folder=false write=false");
     assert!(fake.has(&format!("attach {view} system/motd {motd}")));
     assert!(fake.has(&format!("attach_link {view} system/current commands")));
     assert!(fake.all(&format!("attach {view} system ")).is_empty());
+}
+
+#[test]
+fn a_place_within_a_folder_is_opened_from_the_folder() {
+    let attach = Attach {
+        at: "/data/sub/file".into(),
+        source: Source::Within { folder: "/home/alice/web".into(), path: "sub/file".into() },
+        write: false,
+        folder: false,
+        under: false,
+    };
+    let from = Sources { rootfs: None, person: 5, fs_root: 0, memory: 0, ipc: 0, processes: 0 };
+    let mut fake = Fake::new();
+    attach_all(&mut fake, 9, std::slice::from_ref(&attach), &from, &Listing).unwrap();
+    let folder = fake.made("open 5 /home/alice/web folder=true write=false");
+    let file = fake.made(&format!("open {folder} sub/file folder=false write=false"));
+    assert!(fake.has(&format!("attach 9 data/sub/file {file}")), "{:#?}", fake.calls);
+    for slot in [folder, file] {
+        assert!(fake.has(&format!("close {slot}")), "{:#?}", fake.calls);
+    }
+
+    // Both are closed when the place cannot be attached.
+    let mut fake = Fake::new();
+    fake.failing = Some("attach");
+    attach_all(&mut fake, 9, &[attach], &from, &Listing).unwrap_err();
+    assert_eq!(fake.all("close ").len(), 2, "{:#?}", fake.calls);
 }
 
 #[test]

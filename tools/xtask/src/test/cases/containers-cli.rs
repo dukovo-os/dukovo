@@ -158,10 +158,11 @@ store() {
 	run $p-missing $e containers inspect $n --json
 	refuses $p-missing-refused CTR-103
 }
-# round PREFIX ELEVATE FOLDER: a container with a port, a folder, a volume,
-# limits, a health check and a restart policy goes through a checkpoint file
-# in FOLDER, which has the volume's files and their owners and is refused
-# while the volume is there.
+# round PREFIX ELEVATE FOLDER: a container with a port, a folder, a volume over
+# a folder of the image, limits, a health check and a restart policy goes
+# through a checkpoint file in FOLDER, which has the volume's files and owners,
+# and no file of the image that was removed. The file is refused while the
+# volume is there, and a restore that fails leaves no container and no volume.
 round() {
 	p=$1-round
 	e=$2
@@ -169,10 +170,10 @@ round() {
 	rm -rf "$HOME/bound"
 	mkdir "$HOME/bound"
 	echo page > "$HOME/bound/page"
-	spec="{\"image\": \"$alpine\", \"name\": \"full\", \"command\": [\"sh\", \"-c\", \"trap exit TERM; while :; do sleep 1; done\"], \"ports\": [{\"host\": 8084, \"container\": 80, \"protocol\": \"tcp\"}], \"folders\": [{\"source\": \"$HOME/bound\", \"target\": \"/data\", \"read_only\": true}, {\"volume\": \"fullvol\", \"target\": \"/vol\"}], \"restart\": \"always\", \"cpus\": 1.5, \"memory\": 268435456, \"processes\": 100, \"health\": {\"command\": [\"true\"], \"every\": 30}}"
+	spec="{\"image\": \"$alpine\", \"name\": \"full\", \"command\": [\"sh\", \"-c\", \"trap exit TERM; while :; do sleep 1; done\"], \"ports\": [{\"host\": 8084, \"container\": 80, \"protocol\": \"tcp\"}], \"folders\": [{\"source\": \"$HOME/bound\", \"target\": \"/data\", \"read_only\": true}, {\"volume\": \"fullvol\", \"target\": \"/etc/apk\"}], \"restart\": \"always\", \"cpus\": 1.5, \"memory\": 268435456, \"processes\": 100, \"health\": {\"command\": [\"true\"], \"every\": 30}}"
 	ask $p-run $e containers run --spec "$spec" --json
 	did $p-run
-	run $p-write $e podman exec full sh -c 'echo kept > /vol/file && chown 5:6 /vol/file'
+	run $p-write $e podman exec full sh -c 'cd /etc/apk && rm repositories && echo kept > file && chown 5:6 file && chown 7:8 .'
 	exits $p-write 0
 	ask $p-file $e containers checkpoint full --to-file --json
 	exits $p-file 0
@@ -184,18 +185,28 @@ round() {
 	refuses $p-taken-refused CTR-106
 	ask $p-volume $e containers volume remove fullvol --json
 	did $p-volume
+	run $p-busy $e podman run -d --name busy -p 8084:80 "$alpine" sleep 600
+	exits $p-busy 0
+	run $p-failed $e containers restore --from-file "$file" --json
+	refuses $p-failed-refused CTR-107
+	run $p-failed-rest $e sh -c 'podman ps -a --format "{{.Names}}"; podman volume ls -q'
+	lacks $p-failed-left-nothing '^full' "$out/$p-failed-rest.out"
+	run $p-busy-gone $e podman rm -f -t 2 busy
+	exits $p-busy-gone 0
 	ask $p-restore $e containers restore --from-file "$file" --json
 	did $p-restore
-	run $p-read $e podman exec full sh -c 'cat /vol/file /data/page; stat -c %u:%g /vol/file'
+	run $p-read $e podman exec full sh -c 'cat /etc/apk/file /data/page; stat -c %u:%g /etc/apk/file; ls -a /etc/apk'
 	check $p-volume-kept '^kept$' "$out/$p-read.out"
 	check $p-owner-kept '^5:6$' "$out/$p-read.out"
 	check $p-folder '^page$' "$out/$p-read.out"
+	lacks $p-removed-stays-so '^repositories$' "$out/$p-read.out"
 	ask $p-list $e containers list --json
 	holds $p-port $p-list 'any(.name == "full" and .state == "running" and (.ports | any(.host == 8084 and .container == 80)))'
 	run $p-restart $e podman restart -t 2 full
 	exits $p-restart 0
-	run $p-again $e podman exec full cat /vol/file
+	run $p-again $e podman exec full sh -c 'cat /etc/apk/file; stat -c "folder %u:%g" /etc/apk'
 	check $p-volume-stays '^kept$' "$out/$p-again.out"
+	check $p-volume-owner '^folder 7:8$' "$out/$p-again.out"
 	run $p-clean $e podman rm -f -t 2 full
 	exits $p-clean 0
 	run $p-volume-gone $e podman volume rm fullvol
@@ -374,8 +385,9 @@ run ck-shm podman exec cck2 grep ' /dev/shm ' /proc/mounts
 check ck-shm-kept ' /dev/shm tmpfs ' "$out/ck-shm.out"
 
 # Crafted archives: the same checkpoint with a mount of /system/settings, with
-# a hook, with a key that only Go takes for `mounts`, and in config.dump with
-# another of her secrets.
+# a hook, with a key that only Go takes for `mounts`, with a read-only path of
+# its own, which a link in a volume could lead out of it, and in config.dump
+# with another of her secrets.
 crafted="$HOME/checkpoints/crafted.tar.gz"
 run craft-secret sh -c 'printf other | podman secret create other -'
 exits craft-secret 0
@@ -399,6 +411,7 @@ settings='{"destination": "/mnt/settings", "type": "bind", "source": "/system/se
 craft mount spec.dump '/system/settings' ".mounts += [$settings]"
 craft hook spec.dump 'hooks' '.hooks = {"prestart": [{"path": "/system/commands/true"}]}'
 craft key spec.dump 'Mounts' ".Mounts = .mounts + [$settings]"
+craft path spec.dump 'readonlyPaths name /data/s/shadow' '.linux.readonlyPaths += ["/data/s/shadow"]'
 craft secret config.dump 'other' '.secret_env.KEEP.name = "other"'
 run craft-none podman ps -a --format '{{.Names}}'
 lacks craft-no-container '^cck3$' "$out/craft-none.out"
