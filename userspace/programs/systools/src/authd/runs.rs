@@ -454,9 +454,12 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let socket = folder.join("socket");
         let listener = UnixListener::bind(&socket).unwrap();
-        let handed = connected(&socket, "started\n").unwrap();
+        let handed = connected(&socket, "ask\n").unwrap();
         let answers = std::thread::spawn(move || {
             let mut server = listener.accept().unwrap().0;
+            let mut asked = [0; 4];
+            server.read_exact(&mut asked).unwrap();
+            assert_eq!(&asked, b"ask\n");
             std::thread::sleep(std::time::Duration::from_millis(50));
             server.write_all(b"ok\n").unwrap();
         });
