@@ -15,8 +15,9 @@
 // beneath directory descriptors, the identity of a named pipe opened by
 // its path, a slash after the name an open makes, a slash or a dot after
 // a file and mkdir of a dot, close_range, the space a removed tmpfs
-// file gives back, a tmpfs folder of 40,000 entries, and a file no one
-// may write, which refuses writers while programs share its pages.
+// file gives back, a tmpfs folder of 40,000 entries, a file no one may
+// write, which refuses writers while programs share its pages, and a name
+// that is there at every moment while files are renamed over it.
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -25,6 +26,7 @@
 #include <stdint.h>
 #include <ftw.h>
 #include <poll.h>
+#include <stdatomic.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -703,6 +705,72 @@ static void hard_links(void) {
 	CHECK(pread(fd, text, sizeof(text), 0) == 6);
 	close(fd);
 	CHECK(rmdir("/tmp/hard/sub") == 0 && rmdir("/tmp/hard") == 0);
+}
+
+// How long each part of the race below lasts, and how many processes look
+// the name up meanwhile.
+enum { REPLACE_MS = 300, SEEKERS = 3 };
+
+// What the processes of the race share.
+struct seekers {
+	atomic_int stop;
+	// Lookups that found the name, and those that did not.
+	atomic_long found, missed;
+};
+
+// Looks `name` up, by stat and by open in turn, until told to stop.
+static void seek_name(const char *name, struct seekers *all) {
+	while(!atomic_load(&all->stop)) {
+		struct stat st;
+		int there = stat(name, &st) == 0;
+		atomic_fetch_add(there ? &all->found : &all->missed, 1);
+		int fd = open(name, O_RDONLY);
+		atomic_fetch_add(fd >= 0 ? &all->found : &all->missed, 1);
+		if(fd >= 0)
+			close(fd);
+	}
+}
+
+// Renames new files, made as `from`, over `name` for a while. Whoever
+// looks `name` up meanwhile finds the old file or the new one: a rename
+// over a name never leaves a moment without it (POSIX).
+static void replace_name(const char *from, const char *name) {
+	struct seekers *all = mmap(NULL, sizeof(*all), PROT_READ | PROT_WRITE,
+			MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	CHECK(all != MAP_FAILED);
+	if(all == MAP_FAILED)
+		return;
+	close(open(name, O_WRONLY | O_CREAT, 0644));
+	pid_t pids[SEEKERS];
+	for(int i = 0; i < SEEKERS; i++) {
+		pids[i] = check_fork();
+		if(pids[i] == 0) {
+			seek_name(name, all);
+			check_exit_child();
+		}
+	}
+	int failed = 0;
+	long long end = check_now_ns() + REPLACE_MS * 1000000LL;
+	while(!failed && check_now_ns() < end) {
+		int fd = open(from, O_WRONLY | O_CREAT | O_EXCL, 0644);
+		failed = fd < 0 || close(fd) != 0 || rename(from, name) != 0;
+	}
+	CHECK(!failed);
+	atomic_store(&all->stop, 1);
+	for(int i = 0; i < SEEKERS; i++)
+		CHECK_CHILD(pids[i]);
+	CHECK(atomic_load(&all->found) > 0);
+	CHECK(atomic_load(&all->missed) == 0);
+	munmap(all, sizeof(*all));
+	CHECK(unlink(name) == 0);
+}
+
+// From the same folder, and from another.
+static void replaced_names(void) {
+	CHECK(mkdir("/tmp/replaced", 0755) == 0 && mkdir("/tmp/replaced/from", 0755) == 0);
+	replace_name("/tmp/replaced/new", "/tmp/replaced/name");
+	replace_name("/tmp/replaced/from/new", "/tmp/replaced/name");
+	CHECK(rmdir("/tmp/replaced/from") == 0 && rmdir("/tmp/replaced") == 0);
 }
 
 // How long one open of the race below may wait, in seconds.
@@ -2183,6 +2251,7 @@ int main(void) {
 	RUN(links);
 	RUN(links_beneath_descriptors);
 	RUN(hard_links);
+	RUN(replaced_names);
 	RUN(special_files);
 	RUN(named_pipe_identity);
 	RUN(climbing);

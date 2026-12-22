@@ -13,7 +13,8 @@
 //!
 //! A lookup sees the map as one write left it: a name being added or
 //! removed meanwhile is found or not, as if the lookup came before or
-//! after.
+//! after, and one whose value is being replaced is found with the old
+//! value or the new.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -52,6 +53,9 @@ struct Table<V, A: Allocator> {
 pub struct Pending<V, A: Allocator> {
     link: Box<Link<V, A>, A>,
 }
+
+/// Where a link is, which is the pointer to it, and the link.
+type Place<'a, V, A> = (&'a AtomicPtr<Link<V, A>>, &'a Link<V, A>);
 
 /// The map. See the module's documentation.
 pub struct RcuMap<V, A: Allocator + Clone> {
@@ -248,12 +252,40 @@ impl<V: Clone + Send + Sync, A: Allocator + Clone + Send + Sync> RcuMap<V, A> {
     }
 
     /// Puts `pending` in, in place of the value its key has if the map
-    /// holds it: a lookup meanwhile finds the old value, the new, or, as
-    /// the one goes before the other comes, neither.
+    /// holds it: a lookup meanwhile finds the old value or the new, never
+    /// neither.
     pub fn put(&self, pending: Pending<V, A>) {
         let _writing = self.writer.lock();
-        self.take_out(&pending.link.key);
-        self.insert_locked(pending);
+        if let Some(pending) = self.replace(pending) {
+            self.insert_locked(pending);
+        }
+    }
+
+    /// Puts `pending` where the link of its key is, and frees that link
+    /// once no reader can see it; gives it back if the map does not hold
+    /// the key. Called with the writer lock held.
+    #[allow(unsafe_code)]
+    fn replace(&self, pending: Pending<V, A>) -> Option<Pending<V, A>> {
+        let Some(table) = NonNull::new(self.table.load(Ordering::Relaxed)) else {
+            return Some(pending);
+        };
+        // SAFETY: as in `insert_locked`. One store puts the new link in the
+        // old one's place, with the rest of the chain after it, so a reader
+        // meets one of the two; one that is at the old link goes on from it
+        // to the rest. The old link is then in no chain, and goes to a
+        // deferred call that frees it.
+        unsafe {
+            let Some((place, old)) =
+                Self::place_of(table.as_ref(), pending.link.hash, &pending.link.key)
+            else {
+                return Some(pending);
+            };
+            let new = Box::into_raw_with_allocator(pending.link).0;
+            (*new).next.store(old.next.load(Ordering::Relaxed), Ordering::Relaxed);
+            place.store(new, Ordering::Release);
+            rcu::defer(NonNull::from(&old.deferred));
+        }
+        None
     }
 
     /// Takes every name out, and frees them once no reader can see them.
@@ -313,24 +345,43 @@ impl<V: Clone + Send + Sync, A: Allocator + Clone + Send + Sync> RcuMap<V, A> {
     #[allow(unsafe_code)]
     fn take_out(&self, key: &[u8]) -> bool {
         let Some(table) = NonNull::new(self.table.load(Ordering::Relaxed)) else { return false };
-        let hash = hash(key);
-        // SAFETY: as in `insert`; a link taken out of its chain is in no
-        // other, and goes to a deferred call that frees it.
+        // SAFETY: as in `insert_locked`; a link taken out of its chain is in
+        // no other, and goes to a deferred call that frees it.
         unsafe {
-            let table = table.as_ref();
-            let mut from = &table.buckets[(hash as usize) & table.mask];
-            while let Some(link) = NonNull::new(from.load(Ordering::Relaxed)) {
-                let found = link.as_ref();
-                if found.hash == hash && found.key[..] == *key {
-                    from.store(found.next.load(Ordering::Relaxed), Ordering::Release);
-                    self.len.fetch_sub(1, Ordering::Relaxed);
-                    rcu::defer(NonNull::from(&found.deferred));
-                    return true;
-                }
-                from = &found.next;
-            }
+            let Some((place, found)) = Self::place_of(table.as_ref(), hash(key), key) else {
+                return false;
+            };
+            place.store(found.next.load(Ordering::Relaxed), Ordering::Release);
+            self.len.fetch_sub(1, Ordering::Relaxed);
+            rcu::defer(NonNull::from(&found.deferred));
         }
-        false
+        true
+    }
+
+    /// The link of `key`, whose hash is `hash`, in `table`, and what points
+    /// to it: its chain's start, or the link before it.
+    ///
+    /// # Safety
+    ///
+    /// `table` is the published one, and the caller holds the writer lock
+    /// for as long as it uses what this gives.
+    #[allow(unsafe_code)]
+    unsafe fn place_of<'a>(
+        table: &'a Table<V, A>,
+        hash: u64,
+        key: &[u8],
+    ) -> Option<Place<'a, V, A>> {
+        let mut place = &table.buckets[(hash as usize) & table.mask];
+        while let Some(link) = NonNull::new(place.load(Ordering::Relaxed)) {
+            // SAFETY: a link in a chain of the published table is live
+            // while the writer lock is held: only writers take links out.
+            let link = unsafe { link.as_ref() };
+            if link.hash == hash && link.key[..] == *key {
+                return Some((place, link));
+            }
+            place = &link.next;
+        }
+        None
     }
 
     /// Makes a table of twice the chains once there are more names than
@@ -522,6 +573,41 @@ mod tests {
         map.clear();
         map.insert(pending);
         assert_eq!(map.len(), 1, "a name made ready before a clear still goes in");
+    }
+
+    /// A name whose value is replaced over and over is found by every
+    /// lookup, alone in its chain or with names before and after it.
+    #[test]
+    fn readers_find_a_name_while_its_value_is_replaced() {
+        crate::testing::install();
+        let map = RcuMap::new_in(Global);
+        // More names than chains, so that some share one.
+        for n in 0..8u32 {
+            map.insert(map.pending(format!("beside{n}").as_bytes(), n).unwrap());
+        }
+        map.put(map.pending(b"index", 0).unwrap());
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    let mut last = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        let found = map.get(b"index").expect("the name is there all along");
+                        assert!(found >= last, "{found} after {last}");
+                        last = found;
+                        for n in 0..8u32 {
+                            assert_eq!(map.get(format!("beside{n}").as_bytes()), Some(n));
+                        }
+                    }
+                });
+            }
+            for n in 1..=2000u32 {
+                map.put(map.pending(b"index", n).unwrap());
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(map.get(b"index"), Some(2000));
+        assert_eq!(map.len(), 9);
     }
 
     #[test]
