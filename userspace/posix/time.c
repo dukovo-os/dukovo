@@ -711,11 +711,13 @@ static void stay_on(int cpu) {
 
 // A process asleep until 285 years from now, which is more than the
 // processor's counter reaches, does not hold up its CPU: another process
-// there answers each time it is asked, after rests long enough for the CPU
-// to be idle with that sleep as the next thing its timer waits for. Nor is
-// the timer armed over and over for a time that has passed, which could
-// be a hundred times a millisecond, where a CPU at rest arms it a few times
-// a second.
+// there answers each time it is asked, after rests that leave the CPU idle.
+// Nor is the timer armed over and over for a time that has passed, which
+// could be a hundred times a millisecond, where a CPU at rest arms it a few
+// times a second. A shorter sleep of any other thread on that CPU comes
+// first at its timer, so not every run gets as far as arming it for this
+// one: the unit test `a_far_deadline_is_never_in_the_counters_past` checks
+// what it is armed for.
 static void centuries(void) {
 	cpu_set_t ours;
 	CHECK(sched_getaffinity(0, sizeof(ours), &ours) == 0);
