@@ -1,0 +1,29 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The tests are run on another machine than the one that builds them, so
+the folder they find their fixtures in, compiled into them, can be set
+with -DCLAR_FIXTURES.
+
+--- a/tests/libgit2/CMakeLists.txt
++++ b/tests/libgit2/CMakeLists.txt
+@@ -13,7 +13,7 @@
+ endif()
+ 
+ set(CLAR_PATH "${PROJECT_SOURCE_DIR}/deps/clar")
+-set(CLAR_FIXTURES "${PROJECT_SOURCE_DIR}/tests/resources/")
++set(CLAR_FIXTURES "${PROJECT_SOURCE_DIR}/tests/resources/" CACHE PATH "The folder the tests find their fixtures in")
+ set(TEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}")
+ add_definitions(-DCLAR_FIXTURE_PATH=\"${CLAR_FIXTURES}\")
+ add_definitions(-DCLAR_TMPDIR=\"libgit2_tests\")
+--- a/tests/util/CMakeLists.txt
++++ b/tests/util/CMakeLists.txt
+@@ -13,7 +13,7 @@
+ endif()
+ 
+ set(CLAR_PATH "${libgit2_SOURCE_DIR}/deps/clar")
+-set(CLAR_FIXTURES "${libgit2_SOURCE_DIR}/tests/resources/")
++set(CLAR_FIXTURES "${libgit2_SOURCE_DIR}/tests/resources/" CACHE PATH "The folder the tests find their fixtures in")
+ set(TEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}")
+ add_definitions(-DCLAR_FIXTURE_PATH=\"${CLAR_FIXTURES}\")
+ add_definitions(-DCLAR_TMPDIR=\"libgit2_tests\")

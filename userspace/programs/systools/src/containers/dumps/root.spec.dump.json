@@ -1,0 +1,186 @@
+{
+  "ociVersion": "1.3.0",
+  "process": {
+    "user": {
+      "uid": 0,
+      "gid": 0,
+      "umask": 18,
+      "additionalGids": [0, 1, 2, 3, 4, 6, 10, 11, 20, 26, 27]
+    },
+    "args": ["sh", "-c", "trap exit TERM; while :; do sleep 1; done"],
+    "env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "container=podman",
+      "A=b", "HOME=/root", "HOSTNAME=63c4d3bed084", "PASSWORD=hidden"
+    ],
+    "cwd": "/",
+    "capabilities": {
+      "bounding": [
+        "CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID", "CAP_KILL",
+        "CAP_NET_BIND_SERVICE", "CAP_SETFCAP", "CAP_SETGID", "CAP_SETPCAP", "CAP_SETUID",
+        "CAP_SYS_CHROOT"
+      ],
+      "effective": [
+        "CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID", "CAP_KILL",
+        "CAP_NET_BIND_SERVICE", "CAP_SETFCAP", "CAP_SETGID", "CAP_SETPCAP", "CAP_SETUID",
+        "CAP_SYS_CHROOT"
+      ],
+      "permitted": [
+        "CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID", "CAP_KILL",
+        "CAP_NET_BIND_SERVICE", "CAP_SETFCAP", "CAP_SETGID", "CAP_SETPCAP", "CAP_SETUID",
+        "CAP_SYS_CHROOT"
+      ]
+    },
+    "rlimits": [
+      {"type": "RLIMIT_NOFILE", "hard": 1048576, "soft": 1048576},
+      {"type": "RLIMIT_NPROC", "hard": 1048576, "soft": 1048576}
+    ]
+  },
+  "root": {
+    "path": "/system/state/containers/storage/btrfs/subvolumes/60346d6054a27b769aeed098c5e7fc2a93a96d7cdee3258c6528403f9fc0ee55"
+  },
+  "hostname": "63c4d3bed084",
+  "mounts": [
+    {
+      "destination": "/data",
+      "type": "bind",
+      "source": "/users/alice/bound",
+      "options": ["ro", "rprivate", "rbind"]
+    },
+    {
+      "destination": "/proc",
+      "type": "proc",
+      "source": "proc",
+      "options": ["nosuid", "noexec", "nodev"]
+    },
+    {
+      "destination": "/dev",
+      "type": "tmpfs",
+      "source": "tmpfs",
+      "options": ["nosuid", "strictatime", "mode=755", "size=65536k"]
+    },
+    {
+      "destination": "/sys",
+      "type": "sysfs",
+      "source": "sysfs",
+      "options": ["nosuid", "noexec", "nodev", "ro"]
+    },
+    {
+      "destination": "/vol",
+      "type": "bind",
+      "source": "/system/state/containers/storage/volumes/fullvol/_data",
+      "options": ["rprivate", "rbind"]
+    },
+    {
+      "destination": "/dev/pts",
+      "type": "devpts",
+      "source": "devpts",
+      "options": [
+        "nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620", "gid=5"
+      ]
+    },
+    {
+      "destination": "/dev/shm",
+      "type": "tmpfs",
+      "source": "shm",
+      "options": [
+        "nosuid", "noexec", "nodev", "mode=1777", "size=65536000", "rprivate", "tmpcopyup"
+      ]
+    },
+    {
+      "destination": "/etc/hosts",
+      "type": "bind",
+      "source": "/system/live/containers/storage/btrfs-containers/63c4d3bed084393840f9871b34354ebc4d4017d1ee2a6719bfd10611307eec31/userdata/hosts"
+    },
+    {
+      "destination": "/run/.containerenv",
+      "type": "bind",
+      "source": "/system/live/containers/storage/btrfs-containers/63c4d3bed084393840f9871b34354ebc4d4017d1ee2a6719bfd10611307eec31/userdata/.containerenv"
+    },
+    {
+      "destination": "/etc/resolv.conf",
+      "type": "bind",
+      "source": "/system/live/containers/storage/btrfs-containers/63c4d3bed084393840f9871b34354ebc4d4017d1ee2a6719bfd10611307eec31/userdata/resolv.conf"
+    },
+    {
+      "destination": "/sys/fs/cgroup",
+      "type": "cgroup",
+      "source": "cgroup",
+      "options": ["rprivate", "nosuid", "noexec", "nodev", "relatime", "ro"]
+    }
+  ],
+  "annotations": {
+    "io.container.manager": "libpod",
+    "io.dukovo.asker": "alice",
+    "io.dukovo.binds": "/users/alice/bound",
+    "io.podman.annotations.pids-limit": "100",
+    "org.dukovo.hull.network": "none",
+    "org.opencontainers.image.stopSignal": "15",
+    "org.systemd.property.KillSignal": "15",
+    "org.systemd.property.TimeoutStopUSec": "uint64 10000000"
+  },
+  "linux": {
+    "resources": {
+      "devices": [{"allow": false, "access": "rwm"}],
+      "memory": {"limit": 268435456, "swap": 536870912},
+      "cpu": {"quota": 150000, "period": 100000},
+      "pids": {"limit": 100}
+    },
+    "namespaces": [
+      {"type": "pid"},
+      {"type": "network"},
+      {"type": "ipc"},
+      {"type": "uts"},
+      {"type": "mount"},
+      {"type": "cgroup"}
+    ],
+    "maskedPaths": [
+      "/proc/acpi", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug",
+      "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap",
+      "/sys/firmware", "/sys/fs/selinux", "/proc/interrupts", "/sys/devices/virtual/powercap"
+    ],
+    "readonlyPaths": [
+      "/proc/asound", "/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"
+    ],
+    "seccomp": {
+      "defaultAction": "SCMP_ACT_ERRNO",
+      "defaultErrnoRet": 38,
+      "architectures": [
+        "SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"
+      ],
+      "syscalls": [
+        {
+          "names": [
+            "bdflush", "cachestat", "swapon", "userfaultfd"
+          ],
+          "action": "SCMP_ACT_ERRNO",
+          "errnoRet": 1
+        },
+        {
+          "names": ["accept", "read", "setns", "write"],
+          "action": "SCMP_ACT_ALLOW"
+        },
+        {
+          "names": ["personality"],
+          "action": "SCMP_ACT_ALLOW",
+          "args": [
+            {
+              "index": 0,
+              "value": 8,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        {
+          "names": ["setns", "sethostname"],
+          "action": "SCMP_ACT_ERRNO",
+          "errnoRet": 1
+        },
+        {
+          "names": ["bpf"],
+          "action": "SCMP_ACT_ERRNO",
+          "errnoRet": 1
+        }
+      ]
+    }
+  }
+}
