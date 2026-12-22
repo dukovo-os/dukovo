@@ -96,7 +96,7 @@ pub struct Bad {
 }
 
 impl Bad {
-    fn new(field: &'static str, why: impl Into<String>) -> Bad {
+    pub(super) fn new(field: &'static str, why: impl Into<String>) -> Bad {
         Bad { field, why: why.into() }
     }
 }

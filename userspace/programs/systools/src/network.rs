@@ -16,6 +16,8 @@
 //! kernel and netd hold, and read `/system/settings/network` for what
 //! netd was told.
 
+#[allow(dead_code)]
+pub mod link;
 pub mod set;
 mod show;
 
