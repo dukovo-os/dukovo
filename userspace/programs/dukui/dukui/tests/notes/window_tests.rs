@@ -326,3 +326,12 @@ fn a_new_note_ends_a_search_that_would_hide_it() {
     assert!(app.find(Role::ListItem, "Untitled").is_selected());
     assert_eq!(listed(&mut app).len(), 4);
 }
+
+#[test]
+fn a_person_who_reads_german_reads_in_german_what_is_translated() {
+    let mut app = app_over(vec![note(1, "Milch", "Zwei Liter", true, "2026-12-01T10:00:00Z")]);
+    app.set_languages(&["de"], "de");
+    app.expect(Role::Label, "Wählen Sie eine Notiz oder legen Sie eine neue an");
+    assert_eq!(app.find(Role::ListItem, "Milch").description(), "Angeheftet. Zwei Liter");
+    app.expect(Role::List, "Notes");
+}

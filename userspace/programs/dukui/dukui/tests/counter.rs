@@ -4,8 +4,7 @@
 //! Section 5's first app, the counter, and its test, as the design writes
 //! them: the test finds the buttons and the heading as the screen reader
 //! does and drives the window headless. Its messages are in
-//! `i18n/en-US/counter.ftl`, some of them in German in
-//! `i18n/de/counter.ftl`, and the record of its commands in
+//! `i18n/en-US/counter.ftl`, and the record of its commands in
 //! `commands/counter.toml`. Each command carries the doc comment the
 //! derive takes as its description.
 
@@ -64,14 +63,5 @@ mod tests {
         app.press("Ctrl+Up");
         app.press("Ctrl+Down");
         app.expect(Role::Heading, "Count: 1");
-    }
-
-    #[test]
-    fn a_person_who_reads_german_reads_the_app_in_german() {
-        let mut app = TestApp::showing(Counter::default());
-        app.set_languages(&["de"], "de");
-        app.click(Role::Button, "Erhöhen");
-        app.expect(Role::Heading, "Stand: 1");
-        app.expect(Role::Button, "Decrement");
     }
 }
